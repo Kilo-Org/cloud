@@ -393,7 +393,10 @@ export function createInternalServiceReceiver(
       environment,
       resourceMetadataUrl: `${origin}${metadataPath}`,
       // The registry is the default `STS_SCOPE_REGISTRY`, where every receiver scope lives.
-      sts: { issuer, jwks: httpJwksSource(issuer) },
+      sts: {
+        issuer,
+        jwks: httpJwksSource(issuer),
+      },
     });
     verifiers.set(key, verifier);
     return verifier;

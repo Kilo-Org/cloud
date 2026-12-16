@@ -181,7 +181,6 @@ export function CloudAgentProvider({ children, userId, organizationId }: CloudAg
     const payload = {
       cloudAgentSessionId: input.sessionId,
       payload: input.payload,
-      autoCommit: true,
       messageId: input.messageId,
       attachments: input.attachments,
       expectedWorktreeId: input.expectedWorktreeId

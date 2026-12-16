@@ -147,10 +147,14 @@ describe('one alarm run', () => {
     const destroyed: string[] = [];
     const retainedWorkspace: NonNullable<ProviderAdapter['retainedWorkspace']> = {
       available: async () => true,
-      generation: async () => 'gen-1',
-      destroy: async generation => {
-        destroyed.push(generation);
-        return 'terminal';
+      target: async () => ({
+        generation: 'gen-1',
+        allocationId: 'eeeeeeee-ffff-4000-8111-222222222222',
+        retained: true,
+      }),
+      destroy: async disk => {
+        destroyed.push(disk.generation);
+        return 'destroyed';
       },
     };
     // The DO holds this adapter, so the disk is seen from the next alarm on.
@@ -243,10 +247,14 @@ describe('one alarm run', () => {
     const order: string[] = [];
     const retainedWorkspace: NonNullable<ProviderAdapter['retainedWorkspace']> = {
       available: async () => true,
-      generation: async () => 'gen-1',
-      destroy: async generation => {
-        order.push(`destroy ${generation}`);
-        return 'terminal';
+      target: async () => ({
+        generation: 'gen-1',
+        allocationId: 'eeeeeeee-ffff-4000-8111-222222222222',
+        retained: true,
+      }),
+      destroy: async disk => {
+        order.push(`destroy ${disk.generation}`);
+        return 'destroyed';
       },
     };
     Object.assign(sandbox.adapter, { retainedWorkspace });

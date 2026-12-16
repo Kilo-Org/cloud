@@ -53,6 +53,7 @@ import {
   STS_SESSION_SYNC_HOSTED_LIFECYCLE_WRITE,
   STS_SESSION_SYNC_INTERNAL_CALL,
   STS_SESSION_SYNC_SUMMARIES_READ,
+  STS_SESSION_SYNC_TRANSCRIPT_READ,
   STS_USAGE_PUBLISH,
   STS_USAGE_RECORD,
   STS_USER_DATA_EXPORT_DISPATCH,
@@ -277,6 +278,8 @@ describe('STS scope registry', () => {
           'web:pages-auth.organization-members.read',
           'web:internal-read-proxy.eligibility.read',
           'web:kiloclaw.billing-side-effects.write',
+          'web:kiloclaw.instance-ready.write',
+          'web:kiloclaw.scheduled-actions.write',
         ],
       },
       'usage-ingest': { scopes: ['usage-ingest:sts.canary', 'usage-ingest:usage.publish'] },
@@ -317,7 +320,6 @@ describe('STS scope registry', () => {
           'uts:preview-session.verify',
           'uts:pats.lookup',
           'uts:bot-keys.lookup',
-          'uts:sandbox-pats.lookup',
           'uts:selected-organization-grants.current',
           'uts:signup-ja4.write',
         ],
@@ -401,6 +403,7 @@ describe('STS scope registry', () => {
           'session-sync:internal.call',
           'session-sync:hosted-lifecycle.write',
           'session-sync:summaries.read',
+          'session-sync:transcript.read',
         ],
       },
       notifications: {
@@ -449,8 +452,11 @@ describe('STS scope registry', () => {
           'internal-read-proxy:tokens.manage',
           'internal-read-proxy:subjects.revoke',
           'internal-read-proxy:sentry.read',
+          'internal-read-proxy:axiom.read',
+          'internal-read-proxy:db.explain',
         ],
       },
+
       kiloclaw: {
         scopes: [
           'kiloclaw:platform.status.read',
@@ -637,6 +643,7 @@ describe('STS scope registry', () => {
       STS_SESSION_SYNC_HOSTED_LIFECYCLE_WRITE,
     ],
     ['session-sync:summaries.read', 'session-sync', STS_SESSION_SYNC_SUMMARIES_READ],
+    ['session-sync:transcript.read', 'session-sync', STS_SESSION_SYNC_TRANSCRIPT_READ],
     ['notifications:internal.call', 'notifications', STS_NOTIFICATIONS_INTERNAL_CALL],
     ['notifications:low-balance.dispatch', 'notifications', STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH],
     ['kilo-chat:messages.post-as-user', 'kilo-chat', STS_KILO_CHAT_MESSAGES_POST_AS_USER],
@@ -859,12 +866,12 @@ describe('issuers', () => {
   it('match STS_ISSUER of each wrangler environment', () => {
     expect(STS_ISSUERS).toEqual({
       development: 'http://localhost:8825',
-      production: 'https://sts.kiloapps.io',
+      production: 'https://sts.kilo-sts.dev',
     });
   });
 
   it('accept only the configured environment issuer', () => {
-    expect(stsIssuerOf('production')).toBe('https://sts.kiloapps.io');
+    expect(stsIssuerOf('production')).toBe('https://sts.kilo-sts.dev');
     expect(stsIssuerOf('development', '')).toBe('http://localhost:8825');
     expect(stsIssuerOf('production', 'http://localhost:8825')).toBeNull();
     expect(stsIssuerOf('development', 'https://sts.example.test')).toBeNull();

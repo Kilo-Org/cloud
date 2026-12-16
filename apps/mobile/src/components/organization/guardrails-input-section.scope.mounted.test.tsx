@@ -1,14 +1,18 @@
 // The input guardrail's scope line, its detectors and the Block notice. The
 // scope row states who the guardrail covers even when there is no group to
 // pick, so the reader always learns it is everyone; the PII detector offers its
-// entity choice only while it is on; the notice that blocking scans can delay
+// group choices only while it is on; the notice that blocking scans can delay
 // requests shows only while a detector is set to Block.
 import { createElement, type ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { InputGuardrailsSection } from './guardrails-input-section';
 import { i18n } from '@/i18n';
-import { type GuardrailsDraft, type OrgGuardrailsGroup } from '@/lib/organization/guardrails-draft';
+import {
+  type GuardrailsDraft,
+  type OrgGuardrailsGroup,
+  type PiiGroup,
+} from '@/lib/organization/guardrails-draft';
 import { act } from '@/test/renderer';
 import { renderWithProviders, type RenderWithProvidersResult } from '@/test/render-with-providers';
 
@@ -64,7 +68,7 @@ vi.mock('@/components/organization/guardrails-detector-editor', () => ({
       props.description,
       props.choice === 'off' ? null : props.children
     ),
-  PiiEntitiesField: 'PiiEntitiesField',
+  PiiGroupsField: 'PiiGroupsField',
 }));
 
 type WidgetProps = Record<string, unknown>;
@@ -87,7 +91,7 @@ function draftFor(
     groupId,
     detectors: {
       injection_attack: { enabled: true, action: 'log' },
-      pii: { enabled: piiEnabled, action: 'block', entities: ['secrets'] },
+      pii: { enabled: piiEnabled, action: 'block', groups: ['api_key', 'credentials'] },
       keyword_detector: { enabled: false, action: 'block', banned_keywords: [] },
       topic_detector: { enabled: false, topic: [] },
       policy_violation: {
@@ -106,6 +110,7 @@ function draftFor(
 }
 
 const GROUP = { id: 'group-1', name: 'Group One' };
+const PII_DESCRIPTION = 'Names, email addresses, phone numbers. API keys, tokens.';
 
 /** The strings a node's text descendants render, in render order. */
 function textOf(node: TestNode): string {
@@ -166,14 +171,15 @@ const openUnmounts: (() => void)[] = [];
 
 async function mountSection(
   draft: GuardrailsDraft,
-  groups: readonly OrgGuardrailsGroup[]
+  groups: readonly OrgGuardrailsGroup[],
+  onChange: (update: (current: GuardrailsDraft) => GuardrailsDraft) => void = () => undefined
 ): Promise<RenderWithProvidersResult['renderer']> {
   const { renderer, unmount } = await renderWithProviders(
     createElement(InputGuardrailsSection, {
       draft,
       groups,
       disabled: false,
-      onChange: () => undefined,
+      onChange,
     })
   );
   openUnmounts.push(unmount);
@@ -242,16 +248,35 @@ describe('InputGuardrailsSection detectors', () => {
     expect(detectors).toHaveLength(2);
     expect(detectors[0]).toContain(i18n.t('organizationGuardrails.detector.promptInjection.label'));
     expect(detectors[1]).toContain(i18n.t('organizationGuardrails.detector.pii.label'));
-    expect(detectors[1]).toContain(i18n.t('organizationGuardrails.pii.personalData.description'));
-    expect(detectors[1]).toContain(i18n.t('organizationGuardrails.pii.secrets.description'));
+    expect(detectors[1]).toContain(PII_DESCRIPTION);
   });
 
-  it('offers the entity choice only while PII detection is on', async () => {
+  it('offers the group choices only while PII detection is on', async () => {
     const off = await mountSection(draftFor(null), []);
-    expect(findAll(off.root, 'PiiEntitiesField')).toEqual([]);
+    expect(findAll(off.root, 'PiiGroupsField')).toEqual([]);
 
     const on = await mountSection(draftFor(null, true, true), []);
-    expect(findAll(on.root, 'PiiEntitiesField')).toHaveLength(1);
+    expect(findAll(on.root, 'PiiGroupsField')).toHaveLength(1);
+  });
+
+  it('toggles each group independently against the latest draft', async () => {
+    let draft = draftFor(null, true, true);
+    const on = await mountSection(draft, [], update => {
+      draft = update(draft);
+    });
+    const field = findOne(on.root, 'PiiGroupsField');
+    expect(field.props.groups).toEqual(['api_key', 'credentials']);
+    const { onToggle } = field.props;
+    if (typeof onToggle !== 'function') {
+      throw new TypeError('the group field has no onToggle');
+    }
+    const toggle = onToggle as (group: PiiGroup) => void;
+    act(() => {
+      toggle('api_key');
+      toggle('personal_info');
+      toggle('contact_info');
+    });
+    expect(draft.detectors.pii.groups).toEqual(['credentials', 'personal_info', 'contact_info']);
   });
 });
 
@@ -263,7 +288,7 @@ describe('InputGuardrailsSection Block notice', () => {
     expect(renderedText(logOnly.root)).not.toContain(notice());
 
     const draft = draftFor(null);
-    draft.detectors.pii = { enabled: true, action: 'log', entities: ['secrets'] };
+    draft.detectors.pii = { enabled: true, action: 'log', groups: ['api_key', 'credentials'] };
     const piiLogged = await mountSection(draft, []);
     expect(renderedText(piiLogged.root)).not.toContain(notice());
   });
@@ -276,9 +301,7 @@ describe('InputGuardrailsSection Block notice', () => {
     // After the cards, so choosing Block never moves the control just pressed.
     const text = textOf(renderer.root);
     expect(text).toContain(notice());
-    expect(text.indexOf(notice())).toBeGreaterThan(
-      text.indexOf(i18n.t('organizationGuardrails.pii.secrets.description'))
-    );
+    expect(text.indexOf(notice())).toBeGreaterThan(text.indexOf(PII_DESCRIPTION));
   });
 
   it('shows while PII detection blocks', async () => {

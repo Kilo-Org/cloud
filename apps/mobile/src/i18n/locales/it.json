@@ -5272,17 +5272,20 @@
         "description": "Rileva tentativi di ignorare le istruzioni o aggirare le protezioni del modello."
       },
       "pii": {
-        "label": "PII e segreti"
+        "label": "PII e segreti",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "Chiavi API",
+      "contactInformation": "Recapiti",
       "personalData": {
         "label": "Dati personali",
         "description": "Nomi, indirizzi email, numeri di telefono."
       },
       "secrets": {
         "label": "Segreti",
-        "description": "Chiavi API, token, password."
+        "description": "Chiavi API, token."
       }
     }
   },

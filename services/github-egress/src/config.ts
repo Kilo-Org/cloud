@@ -80,27 +80,6 @@ function publicUrl(env: NodeJS.ProcessEnv): string {
   return `${url.origin}${url.pathname.replace(/\/+$/, '')}`;
 }
 
-function environments(env: NodeJS.ProcessEnv): StsEnvironment[] {
-  const raw = env.GITHUB_EGRESS_STS_ENVIRONMENTS ?? 'production';
-  const values = raw
-    .split(',')
-    .map(value => value.trim())
-    .filter(value => value !== '');
-  if (values.length === 0) {
-    throw new ConfigurationError('GITHUB_EGRESS_STS_ENVIRONMENTS', 'must name an environment');
-  }
-  for (const value of values) {
-    // Production only: `development` resolves to a loopback issuer, never valid on a deployed host.
-    if (value !== 'production') {
-      throw new ConfigurationError(
-        'GITHUB_EGRESS_STS_ENVIRONMENTS',
-        'must be a comma-separated list of sts environments (production only)'
-      );
-    }
-  }
-  return ['production'];
-}
-
 export function readConfig(env: NodeJS.ProcessEnv): EgressConfig {
   const limits: LimitConfig = {
     orgPerMinute: integer(
@@ -136,7 +115,7 @@ export function readConfig(env: NodeJS.ProcessEnv): EgressConfig {
   return {
     port: integer(env, 'GITHUB_EGRESS_PORT', DEFAULT_PORT, 1, 65_535),
     publicUrl: publicUrl(env),
-    environments: environments(env),
+    environments: ['production'],
     limits,
     connectTimeoutMs: integer(
       env,

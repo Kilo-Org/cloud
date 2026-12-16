@@ -24,6 +24,7 @@ import {
 } from '../../shared/control-plane-protocol.js';
 import { projectStoredRouteSpec } from '../../shared/runtime-profile.js';
 import { sandboxIdlePolicyForOrigins } from '../../shared/control-plane-timers.js';
+import { isInteractiveSessionOrigin } from '../../shared/control-plane-permission.js';
 import {
   SessionCredentialUpgradeRequiredError,
   type SessionCredentialGrant,
@@ -48,8 +49,11 @@ import {
   OrganizationAccessRevokedError,
   OrganizationMembershipUnavailableError,
 } from './organization-membership.js';
-import { VercelScmContainmentError } from '../../scm-broker/vercel-identity.js';
-import { ScmCapabilityIssueError } from '../../scm-broker/failure.js';
+import {
+  isGitHubRepositoryAccessDenialReason,
+  ScmCapabilityIssueError,
+  type GitHubCapabilityDenialReason,
+} from '../../scm-broker/failure.js';
 import { NetworkSecretConfigurationError } from '../../network-secrets/errors.js';
 
 export type RouteDatabase = ReturnType<typeof drizzle>;
@@ -125,6 +129,8 @@ export type RouteContext = {
   releasePreparation: (sessionId: string) => void;
   /** Short bounded notification to the session's V2 DO; dropped on failure. */
   notify: (sessionId: string, update: ControlPlaneRouteNotification) => Promise<void>;
+  /** Records an interactive origin for the release grace before a route is retired. */
+  markInteractive: () => void;
   /**
    * Mints the route grant and returns the wrapper-safe spec. Only called when a
    * credential source is present; a null source means the route has no grant.
@@ -135,12 +141,6 @@ export type RouteContext = {
     environment: SessionEnvironmentReference | null,
     diagnostic?: GrantDiagnostic
   ) => Promise<RouteGrantIssue>;
-  /**
-   * Applies the provider credential policy for the current grants. Resolves
-   * `true` when applied (or not applicable) and `false` on failure; callers must
-   * not send a credential-bearing frame when it returns `false`.
-   */
-  applyPolicy: (candidate?: RouteGrant) => Promise<boolean>;
   publishGrant: (route: RouteRecord) => void;
   /**
    * Starts making a restarted route's new attempt current in its Session DO, replacing
@@ -503,13 +503,15 @@ export async function failCurrentAttempt(
 }
 
 /**
- * Bounded in-attempt retries for a transient credential-policy failure. Only the
- * Vercel network-policy refresh is retried, and each call is bounded at ~30 s
- * inside the Sandbox DO serial queue, so the budget is one retry (two attempts).
- * Grant issuance is not retried — its validation errors are permanent and a hung
- * issuer must fail fast rather than hold the queue.
+ * The route reason for a GitHub denial. The three installation-lookup denials
+ * name one account fix, so they share the repository-access reason; the
+ * capability denials keep their own reasons.
  */
-const ATTEMPT_POLICY_ATTEMPTS = 2;
+function githubDenialFailureReason(
+  reason: GitHubCapabilityDenialReason
+): ControlPlaneFailureReason {
+  return isGitHubRepositoryAccessDenialReason(reason) ? 'github_repository_access_denied' : reason;
+}
 
 /**
  * The failure reason and diagnostic stage for an error that grant issuance
@@ -526,9 +528,12 @@ export function grantIssueFailure(
     error instanceof ScmCapabilityIssueError &&
     error.githubCapabilityDenialReason !== undefined
   ) {
-    // GitHub answered and refused the installation token. The attempt fails and
-    // a later attempt may succeed once the organization's access policy changes.
-    return { reason: error.githubCapabilityDenialReason, stage: fallbackStage };
+    // GitHub answered and refused repository access. The attempt fails and
+    // a later attempt may succeed once the account's access policy changes.
+    return {
+      reason: githubDenialFailureReason(error.githubCapabilityDenialReason),
+      stage: fallbackStage,
+    };
   }
   if (error instanceof NetworkSecretConfigurationError) {
     return {
@@ -550,18 +555,22 @@ export function grantIssueFailure(
     return { reason: 'credential_upgrade_required', stage: 'credential_upgrade_required' };
   }
   if (error instanceof EnvironmentMemberCredentialError) {
-    // A member's bounded denial keeps the member stage; every other member
-    // failure keeps the existing repository-access reason.
+    // A member's bounded capability denial keeps the member stage and its own
+    // reason. A lookup denial names a repository of the environment rather than
+    // the route's repository, so it keeps the existing repository-access reason.
     const deniedReason =
       error.cause instanceof ScmCapabilityIssueError
         ? error.cause.githubCapabilityDenialReason
         : undefined;
     return {
-      reason: deniedReason ?? 'repository_access_failed',
+      reason:
+        deniedReason === undefined || isGitHubRepositoryAccessDenialReason(deniedReason)
+          ? 'repository_access_failed'
+          : deniedReason,
       stage: memberCredentialFailureStage(error),
     };
   }
-  if (error instanceof VercelScmContainmentError || error instanceof AwsScmContainmentError) {
+  if (error instanceof AwsScmContainmentError) {
     return { reason: error.reason, stage: admissionFailureStage(error, fallbackStage) };
   }
   return { reason: 'workspace_setup_failed', stage: admissionFailureStage(error, fallbackStage) };
@@ -573,8 +582,7 @@ export function grantIssueFailure(
  * When a credential source is present the DO mints a fresh grant and the stored
  * spec is the wrapper-safe projection of it. Issuance failure fails the route
  * closed at once (permanent validation errors and hung issuers must not be
- * retried); a transient policy failure is retried in-attempt. Either way the
- * failure does not throw, so a sibling route still gets its attempt.
+ * retried). The failure does not throw, so a sibling route still gets its attempt.
  */
 export async function startAttempt(
   ctx: RouteContext,
@@ -623,21 +631,10 @@ export async function startAttempt(
     source,
     environment
   );
-  for (let attempt = 1; attempt <= ATTEMPT_POLICY_ATTEMPTS; attempt += 1) {
-    if (await ctx.applyPolicy(issued.grant)) {
-      if (restartOf !== undefined) ctx.announceRestart(route, restartOf);
-      ctx.publishGrant(route);
-      ctx.sendPrepare(route);
-      return route;
-    }
-  }
-  return failRoute(
-    ctx,
-    attemptSpec,
-    attemptId,
-    'workspace_setup_failed',
-    'credential_policy_unavailable'
-  );
+  if (restartOf !== undefined) ctx.announceRestart(route, restartOf);
+  ctx.publishGrant(route);
+  ctx.sendPrepare(route);
+  return route;
 }
 
 function sameWorktreeRecovery(
@@ -743,14 +740,7 @@ export async function onWrapperConnected(ctx: RouteContext, restarted: boolean):
       await ctx.notify(route.sessionId, { state: 'ready', attemptId: route.attemptId });
       continue;
     }
-    if (route.state === 'preparing') {
-      // Policy first: the wrapper must not receive aliases the firewall rejects.
-      if (!(await ctx.applyPolicy())) {
-        await onRouteFailed(ctx, route.sessionId, 'workspace_setup_failed', undefined, true);
-        continue;
-      }
-      ctx.sendPrepare(route);
-    }
+    if (route.state === 'preparing') ctx.sendPrepare(route);
   }
 }
 
@@ -766,13 +756,29 @@ export async function notifyReadyRoutes(ctx: RouteContext): Promise<void> {
   }
 }
 
+/**
+ * Records an interactive origin before any route that carries one is retired.
+ * The stop path deletes routes, so the workspace must keep the classification
+ * for the release grace. Every retirement owner calls this first.
+ */
+export function rememberInteractiveOrigin(
+  routes: readonly Pick<RouteRecord, 'credentialSource'>[],
+  markInteractive: () => void
+): void {
+  if (routes.some(route => isInteractiveSessionOrigin(route.credentialSource?.createdOnPlatform)))
+    markInteractive();
+}
+
 /** Settle routes when an allocation stops. Permanent launch failures also fail pending preparation. */
 export async function stopAllocationRoutes(
   ctx: RouteContext,
   reason: ControlPlaneFailureReason,
   billingFailure?: CustomerBillingFailure
 ): Promise<void> {
-  for (const route of await listRoutes(ctx.db)) {
+  const routes = await listRoutes(ctx.db);
+  // An automatic stop (idle or disconnect) retires ready routes too.
+  rememberInteractiveOrigin(routes, ctx.markInteractive);
+  for (const route of routes) {
     if (
       route.state === 'preparing' &&
       (reason === 'provider_identity_mismatch' ||

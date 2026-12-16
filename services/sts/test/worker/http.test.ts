@@ -13,6 +13,7 @@ import {
   mintResponse,
   readCappedText,
 } from '../../src/http';
+import { readConfig } from '../../src/env';
 import { IdentityVerifier } from '../../src/identity/verify';
 import { servedPolicies } from '../fixtures/served-policies';
 import { installManager, stubOfflineNetwork } from './manager';
@@ -475,6 +476,13 @@ describe('HTTP denials', () => {
     );
     const logged = JSON.stringify(warnings.mock.calls);
     expect(logged).not.toContain(token);
+  });
+});
+
+describe('issuer configuration', () => {
+  it('caches an unchanged env', () => {
+    const primary = readConfig(env);
+    expect(readConfig(env)).toBe(primary);
   });
 });
 

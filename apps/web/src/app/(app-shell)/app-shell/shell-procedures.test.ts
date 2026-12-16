@@ -124,7 +124,7 @@ describe('the shell tRPC entry point', () => {
   it('mounts the organization reads behind the SSO and data-collection pages', () => {
     expect(shellPaths).toContain('organizations.withMembers');
     expect(shellPaths).toContain('organizations.seats');
-    expect(shellPaths).toContain('organizations.subscription.getLatestSeatPurchaseStatus');
+    expect(shellPaths).toContain('organizations.trialStatus');
     expect(shellPaths).toContain('organizations.sso.getConfig');
     expect(shellPaths).toContain('organizations.settings.updateDataCollection');
   });

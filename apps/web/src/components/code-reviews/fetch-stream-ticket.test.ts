@@ -1,62 +1,156 @@
-import { fetchStreamTicket } from './fetch-stream-ticket';
+import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { fetchStreamTicket, StreamTicketFetchError } from './fetch-stream-ticket';
 
-const mockFetch = jest.fn();
-global.fetch = mockFetch;
+const originalFetch = globalThis.fetch;
 
 describe('fetchStreamTicket', () => {
+  const mockFetch = jest.fn<typeof fetch>();
+
   beforeEach(() => {
     mockFetch.mockReset();
+    Object.defineProperty(globalThis, 'fetch', {
+      configurable: true,
+      writable: true,
+      value: mockFetch,
+    });
   });
 
-  it('returns the ticket and expiresAt from a 200 response', async () => {
-    mockFetch.mockResolvedValue({
-      ok: true,
-      json: () => Promise.resolve({ ticket: 't', expiresAt: 123 }),
+  afterEach(() => {
+    Object.defineProperty(globalThis, 'fetch', {
+      configurable: true,
+      writable: true,
+      value: originalFetch,
     });
+  });
 
-    await expect(fetchStreamTicket('session-1', 'org-1')).resolves.toEqual({
-      ticket: 't',
-      expiresAt: 123,
-    });
-
-    expect(mockFetch).toHaveBeenCalledWith(
-      '/api/cloud-agent-next/sessions/stream-ticket',
-      expect.objectContaining({
-        method: 'POST',
+  it('returns ticket and expiresAt on success', async () => {
+    mockFetch.mockResolvedValue(
+      new Response(JSON.stringify({ ticket: 'uts-ticket-1', expiresAt: 1_800_000_000 }), {
+        status: 200,
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ cloudAgentSessionId: 'session-1', organizationId: 'org-1' }),
       })
     );
+
+    await expect(fetchStreamTicket('workspace_123', 'org_456')).resolves.toEqual({
+      ticket: 'uts-ticket-1',
+      expiresAt: 1_800_000_000,
+    });
+    expect(mockFetch).toHaveBeenCalledWith('/api/cloud-agent-next/sessions/stream-ticket', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        cloudAgentSessionId: 'workspace_123',
+        organizationId: 'org_456',
+      }),
+      signal: expect.any(AbortSignal),
+    });
   });
 
-  it('throws when the response is missing expiresAt', async () => {
-    mockFetch.mockResolvedValue({
-      ok: true,
-      json: () => Promise.resolve({ ticket: 't' }),
+  it('marks network, 429, and 5xx failures (including non-JSON error pages) as retryable', async () => {
+    mockFetch.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await expect(fetchStreamTicket('workspace_123')).rejects.toMatchObject({
+      name: 'StreamTicketFetchError',
+      retryable: true,
     });
 
-    await expect(fetchStreamTicket('session-1')).rejects.toThrow(
-      'Missing expiresAt in stream-ticket response'
+    mockFetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: 'Rate limited' }), {
+        status: 429,
+        headers: { 'Retry-After': '5' },
+      })
     );
-  });
-
-  it('throws when the response is missing ticket', async () => {
-    mockFetch.mockResolvedValue({
-      ok: true,
-      json: () => Promise.resolve({ expiresAt: 123 }),
+    await expect(fetchStreamTicket('workspace_123')).rejects.toMatchObject({
+      name: 'StreamTicketFetchError',
+      message: 'Rate limited',
+      retryable: true,
+      retryAfterMs: 5_000,
     });
 
-    await expect(fetchStreamTicket('session-1')).rejects.toThrow(
-      'Missing ticket in stream-ticket response'
+    mockFetch.mockResolvedValueOnce(new Response('<html>Bad Gateway</html>', { status: 502 }));
+    await expect(fetchStreamTicket('workspace_123')).rejects.toMatchObject({
+      name: 'StreamTicketFetchError',
+      message: 'Failed to get stream ticket',
+      retryable: true,
+    });
+
+    mockFetch.mockResolvedValueOnce(
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.error(new TypeError('stream aborted'));
+          },
+        }),
+        { status: 200 }
+      )
     );
+    await expect(fetchStreamTicket('workspace_123')).rejects.toMatchObject({
+      name: 'StreamTicketFetchError',
+      message: 'Failed to get stream ticket',
+      retryable: true,
+    });
   });
 
-  it('throws the server error from a non-OK response', async () => {
-    mockFetch.mockResolvedValue({
-      ok: false,
-      json: () => Promise.resolve({ error: 'boom' }),
+  it('marks 4xx refusals and malformed 200 payloads as non-retryable', async () => {
+    mockFetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: 'Unauthorized' }), { status: 401 })
+    );
+    await expect(fetchStreamTicket('workspace_123')).rejects.toMatchObject({
+      name: 'StreamTicketFetchError',
+      message: 'Unauthorized',
+      retryable: false,
     });
 
-    await expect(fetchStreamTicket('session-1')).rejects.toThrow('boom');
+    mockFetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: 'Forbidden' }), { status: 403 })
+    );
+    const forbidden = await fetchStreamTicket('workspace_123').catch((err: unknown) => err);
+    if (!(forbidden instanceof StreamTicketFetchError)) {
+      throw new Error('Expected StreamTicketFetchError');
+    }
+    expect(forbidden.retryable).toBe(false);
+
+    mockFetch.mockResolvedValueOnce(new Response(JSON.stringify({ ticket: '' }), { status: 200 }));
+    await expect(fetchStreamTicket('workspace_123')).rejects.toMatchObject({
+      name: 'StreamTicketFetchError',
+      message: 'Missing ticket in stream-ticket response',
+      retryable: false,
+    });
+
+    mockFetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ ticket: 'uts-ticket-1' }), { status: 200 })
+    );
+    await expect(fetchStreamTicket('workspace_123')).rejects.toMatchObject({
+      name: 'StreamTicketFetchError',
+      message: 'Missing expiresAt in stream-ticket response',
+      retryable: false,
+    });
+
+    mockFetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ expiresAt: 123 }), { status: 200 })
+    );
+    await expect(fetchStreamTicket('workspace_123')).rejects.toMatchObject({
+      name: 'StreamTicketFetchError',
+      message: 'Missing ticket in stream-ticket response',
+      retryable: false,
+    });
+
+    const teardownController = new AbortController();
+    mockFetch.mockImplementationOnce(
+      (_input, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () =>
+            reject(new DOMException('Aborted', 'AbortError'))
+          );
+        })
+    );
+    const pending = fetchStreamTicket('workspace_123', undefined, {
+      signal: teardownController.signal,
+    });
+    teardownController.abort();
+    await expect(pending).rejects.toMatchObject({
+      name: 'StreamTicketFetchError',
+      message: 'Review stream disconnected',
+      retryable: false,
+    });
   });
 });

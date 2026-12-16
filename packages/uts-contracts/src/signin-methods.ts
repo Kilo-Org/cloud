@@ -1,3 +1,7 @@
+import {
+  STS_WEB_UTS_SIGN_IN_CREATE,
+  STS_WEB_UTS_SIGN_IN_RESOLVE,
+} from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 
 /**
@@ -21,17 +25,40 @@ export const UTS_OAUTH_PROVIDERS = [
 export const UtsOAuthProviderSchema = z.enum(UTS_OAUTH_PROVIDERS);
 export type UtsOAuthProvider = z.infer<typeof UtsOAuthProviderSchema>;
 
+/** The provider display names the issuer sign-in tiles show, keyed by UTS provider name. */
+export const UTS_OAUTH_PROVIDER_DISPLAY_NAMES: Readonly<Record<UtsOAuthProvider, string>> = {
+  google: 'Google',
+  openai: 'ChatGPT',
+  anthropic: 'Claude',
+  anaconda: 'Anaconda',
+  apple: 'Apple',
+  github: 'GitHub',
+  gitlab: 'GitLab',
+  discord: 'Discord',
+  linkedin: 'LinkedIn',
+};
+
+/** The issuer identifiers OpenAI and Anthropic ID tokens carry; Web pins the same strings. */
+export const UTS_OPENAI_ISSUER = 'https://auth.openai.com';
+export const UTS_ANTHROPIC_ISSUER = 'https://identity.anthropic.com/users';
+
+/** The default token endpoint OpenAI's discovery document names, pinned on both sides. */
+export const UTS_OPENAI_TOKEN_ENDPOINT = 'https://auth.openai.com/api/accounts/oauth/token';
+/** The default authorization and token endpoints Anthropic names, pinned on both sides. */
+export const UTS_ANTHROPIC_AUTHORIZATION_ENDPOINT = 'https://auth.claude.com/oauth/authorize';
+export const UTS_ANTHROPIC_TOKEN_ENDPOINT = 'https://auth.claude.com/v1/oauth/token';
+
+/** The only providers a sign-up step-up may ask for, in offer order. */
+export const UTS_SIGNUP_STEP_UP_PROVIDERS = ['google', 'apple'] as const;
+export type UtsSignupStepUpProvider = (typeof UTS_SIGNUP_STEP_UP_PROVIDERS)[number];
+
 export function providerSubjectKeys(
   provider: UtsOAuthProvider | 'workos' | 'email',
   subject: string,
-  anthropicIssuer = 'https://identity.anthropic.com/users'
+  anthropicIssuer: string = UTS_ANTHROPIC_ISSUER
 ): readonly [bare: string] | readonly [bare: string, qualified: string] {
   const issuer =
-    provider === 'anthropic'
-      ? anthropicIssuer
-      : provider === 'openai'
-        ? 'https://auth.openai.com'
-        : null;
+    provider === 'anthropic' ? anthropicIssuer : provider === 'openai' ? UTS_OPENAI_ISSUER : null;
   if (!issuer) return [subject];
   const prefix = `${issuer}#`;
   if (subject.startsWith(prefix) && subject.length > prefix.length)
@@ -76,28 +103,49 @@ export const UTS_SIGNUP_PATH = '/signin/create';
 export const UTS_SIGNIN_MODE_PARAM = 'mode';
 export const UTS_SIGNIN_MODE_SIGNUP = 'signup';
 
-export const UTS_SIGN_IN_RESOLVE_SCOPE = 'web:uts-sign-in.resolve';
+export const UTS_SIGN_IN_RESOLVE_SCOPE = STS_WEB_UTS_SIGN_IN_RESOLVE.scope;
 export const UTS_SIGN_IN_RESOLVE_PATH = '/api/internal/uts/sign-in/resolve';
 
+/**
+ * The headers a sign-in resolve request may carry beside its body. Web answers
+ * `mailbox_unverified` only to a caller that names that capability, records the OAuth client
+ * UTS authenticated with for the proof it may keep, and records the instant UTS's provider
+ * exchange completed rather than its own lock time.
+ */
+export const UTS_SIGN_IN_RESOLVE_CAPABILITIES_HEADER = 'x-uts-resolve-capabilities';
+export const UTS_SIGN_IN_RESOLVE_CAPABILITY_MAILBOX_UNVERIFIED = 'mailbox_unverified';
+export const UTS_SIGN_IN_RESOLVE_CAPABILITY_BOUND_MAILBOX_RECOVERY = 'bound_mailbox_recovery_v1';
+export const UTS_MAILBOX_RECOVERY_HEADER = 'x-uts-mailbox-recovery';
+export const UTS_PROVIDER_CLIENT_HEADER = 'x-uts-provider-client';
+export const UTS_PROVIDER_OBSERVED_AT_HEADER = 'x-uts-provider-observed-at';
+
 /** The first-time Web account creation a sign-up asks UTS to run before it signs the user in. */
-export const UTS_SIGN_IN_CREATE_SCOPE = 'web:uts-sign-in.create';
+export const UTS_SIGN_IN_CREATE_SCOPE = STS_WEB_UTS_SIGN_IN_CREATE.scope;
 export const UTS_SIGN_IN_CREATE_PATH = '/api/internal/uts/sign-in/create';
 
+export const UTS_WEB_EMAIL_MAX_LENGTH = 254;
+const WebEmail = z.email().max(UTS_WEB_EMAIL_MAX_LENGTH);
 const ExactSubject = z.string().min(1).max(1024);
+const AccountId = z.string().min(1).max(256);
+export const UtsMailboxRecoveryHeaderSchema = z.base64url().min(1).max(4096);
+export const UtsMailboxRecoveryClaimsSchema = z.strictObject({
+  accountId: AccountId,
+  email: WebEmail,
+});
 export const UtsSignInResolveRequestSchema = z.union([
   z.strictObject({
     provider: UtsOAuthProviderSchema,
     subject: ExactSubject,
     emailHint: z.email().max(320).optional(),
   }),
-  z.strictObject({ provider: z.literal('email'), subject: z.email().max(254) }),
+  z.strictObject({ provider: z.literal('email'), subject: WebEmail }),
   z.strictObject({
     provider: z.literal('workos'),
     subject: ExactSubject,
     connection: ExactSubject,
     organization: ExactSubject,
     domain: z.string().min(1).max(253),
-    email: z.email().max(254),
+    email: WebEmail,
     appOrganizationId: z.uuid(),
     clientId: ExactSubject,
     clientIp: z.union([z.ipv4(), z.ipv6()]).optional(),
@@ -122,11 +170,15 @@ export const UtsSignInResolveResponseSchema = z.discriminatedUnion('outcome', [
    * private or different provider address). Confirming the address once through the email sign-in
    * finishes the move, so this is a step and not a refusal.
    */
-  z.object({ outcome: z.literal('mailbox_unverified') }),
+  z.object({ outcome: z.literal('mailbox_unverified'), accountId: AccountId.optional() }),
   /** The proven method belongs to an account whose organization requires SSO sign-in. */
   z.object({ outcome: z.literal('sso_required') }),
   z.object({ outcome: z.literal('retry') }),
-  z.object({ outcome: z.literal('ready'), accountId: z.string().min(1) }),
+  z.object({
+    outcome: z.literal('ready'),
+    accountId: z.string().min(1),
+    mailboxRecovery: z.literal(true).optional(),
+  }),
   z.object({
     outcome: z.literal('credential'),
     accountId: z.string().min(1),
@@ -162,7 +214,7 @@ export const UtsSignInCreateRequestSchema = z.union([
   }),
   z.strictObject({
     provider: z.literal('email'),
-    email: z.email().max(254),
+    email: WebEmail,
     admissionId: z.uuid(),
     clientIp: ClientIp,
     ja4: Ja4.optional(),

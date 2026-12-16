@@ -74,7 +74,6 @@ beforeEach(() => {
 
 afterEach(async () => {
   setAdminAccessSinkForTest(null);
-  delete process.env.SUPPORT_ACCESS_ENABLED;
   await cleanupDbForTest();
 });
 
@@ -143,7 +142,7 @@ describe('organizations.securityAgent.getAuditReport staff actor unmask', () => 
     expect(await organizationReportAccessRows(organization.id)).toEqual([]);
   });
 
-  it('records the unmask for a non-member staff browser session the guard admits', async () => {
+  it('refuses a non-member staff browser session without a support grant', async () => {
     const owner = await insertTestUser();
     const organization = await insertOrganization(owner.id);
     const admin = await insertAdmin('report-admin-staff@example.test');
@@ -155,12 +154,10 @@ describe('organizations.securityAgent.getAuditReport staff actor unmask', () => 
           organizationId: organization.id,
           ...REPORT_RANGE,
         })
-      ).resolves.toMatchObject({ status: 'ok' });
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
     });
-    expect(auditReportElevations()).toEqual([
-      expect.objectContaining({ target: `organization:${organization.id}` }),
-    ]);
-    expect(await organizationReportAccessRows(organization.id)).toHaveLength(1);
+    expect(auditReportElevations()).toEqual([]);
+    expect(await organizationReportAccessRows(organization.id)).toEqual([]);
   });
 
   it('refuses a non-member staff browser session off the admin network before any record', async () => {
@@ -189,6 +186,18 @@ describe('organizations.securityAgent.getAuditReport staff actor unmask', () => 
     const organization = await insertOrganization(owner.id);
     const admin = await insertAdmin('report-admin-step-up@example.test');
 
+    const now = new Date();
+    await db.insert(support_access_grants).values({
+      actor_kilo_user_id: admin.id,
+      organization_id: organization.id,
+      action_class: 'support_read',
+      status: 'active',
+      reason: 'investigating a customer report',
+      requested_duration_seconds: 1800,
+      issued_at: now.toISOString(),
+      expires_at: new Date(now.getTime() + 30 * 60 * 1000).toISOString(),
+    });
+
     await withAdminStepUpEnabled(async () => {
       const caller = await createSessionCallerForUser(admin.id);
       const error: unknown = await caller.organizations.securityAgent
@@ -199,6 +208,7 @@ describe('organizations.securityAgent.getAuditReport staff actor unmask', () => 
       expect(error.cause).toBeInstanceOf(StepUpRequiredError);
       expect(error.cause).toMatchObject({ actionClass: 'support_read' });
     });
+
     expect(auditReportElevations()).toEqual([]);
   });
 
@@ -222,8 +232,8 @@ describe('organizations.securityAgent.getAuditReport staff actor unmask', () => 
   });
 
   it('keeps the report masked under a support grant', async () => {
-    process.env.SUPPORT_ACCESS_ENABLED = 'true';
     const owner = await insertTestUser();
+
     const organization = await insertOrganization(owner.id);
     const admin = await insertAdmin('report-admin-support@example.test');
     const now = new Date();

@@ -1,10 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { WorkerDb } from '@kilocode/db/client';
-import {
-  organization_memberships,
-  organization_seats_purchases,
-  organizations,
-} from '@kilocode/db/schema';
+import { organization_memberships, organizations } from '@kilocode/db/schema';
 import {
   organizationUnavailableCause,
   organizationUnavailableRecord,
@@ -18,7 +14,6 @@ type FakeRows = {
   organization?: unknown[];
   membership?: unknown[];
   child?: unknown[];
-  purchase?: unknown[];
 };
 
 function fakeDb(rows: FakeRows): WorkerDb {
@@ -26,7 +21,6 @@ function fakeDb(rows: FakeRows): WorkerDb {
   // child query reads `id` only, so the projection selects the fixture.
   const byProjection = (table: unknown, fields: unknown): unknown[] => {
     if (table === organization_memberships) return rows.membership ?? [];
-    if (table === organization_seats_purchases) return rows.purchase ?? [];
     if (table === organizations) {
       return typeof fields === 'object' && fields !== null && 'deletedAt' in fields
         ? (rows.organization ?? [])
@@ -48,6 +42,7 @@ function fakeDb(rows: FakeRows): WorkerDb {
         const afterWhere: Record<string, unknown> = {
           ...projected,
           innerJoin: () => ({ where: () => projected }),
+          leftJoin: () => ({ where: () => projected }),
         };
         afterWhere.where = () => afterWhere;
         return afterWhere;
@@ -144,10 +139,13 @@ describe('readOrganizationVisibilityFacts', () => {
     return {
       id: organizationId,
       deletedAt: null,
-      createdAt: '2026-11-01T00:00:00Z',
-      freeTrialEndAt: '2026-11-15T00:00:00Z',
-      requireSeats: true,
-      settings: {},
+      billingEntitlement: {
+        created_at: '2026-11-01T00:00:00Z',
+        free_trial_end_at: '2026-11-15T00:00:00Z',
+        require_seats: true,
+        settings: {},
+      },
+      latestSeatPurchaseStatus: null,
       ...overrides,
     };
   }
@@ -157,7 +155,6 @@ describe('readOrganizationVisibilityFacts', () => {
       fakeDb({
         organization: [liveOrganization()],
         membership: [{ id: 'membership-1' }],
-        purchase: [],
       }),
       { userId, organizationId, now }
     );
@@ -174,9 +171,8 @@ describe('readOrganizationVisibilityFacts', () => {
   it('does not treat a paying seat subscription as an expired trial', async () => {
     const result = await readOrganizationVisibilityFacts(
       fakeDb({
-        organization: [liveOrganization()],
+        organization: [liveOrganization({ latestSeatPurchaseStatus: 'active' })],
         membership: [{ id: 'membership-1' }],
-        purchase: [{ subscriptionStatus: 'active' }],
         child: [{ id: organizationId }],
       }),
       { userId, organizationId, now }
@@ -220,7 +216,11 @@ describe('readOrganizationVisibilityFacts', () => {
   it('treats an organization without a seat requirement as entitled', async () => {
     const result = await readOrganizationVisibilityFacts(
       fakeDb({
-        organization: [liveOrganization({ requireSeats: false })],
+        organization: [
+          liveOrganization({
+            billingEntitlement: { ...liveOrganization().billingEntitlement, require_seats: false },
+          }),
+        ],
         membership: [{ id: 'membership-1' }],
       }),
       { userId, organizationId, now }

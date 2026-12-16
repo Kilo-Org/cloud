@@ -1,6 +1,7 @@
 import {
   NAMED_POLICY_EXECUTION_OSES,
   type NamedPolicyDocument,
+  type NamedPolicyV2Document,
 } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/named-policy.schema';
 
 export const namedPolicyKindLabels = {
@@ -9,19 +10,40 @@ export const namedPolicyKindLabels = {
 } as const;
 
 export type NamedPolicyKind = keyof typeof namedPolicyKindLabels;
-export type NamedPolicyEditorValue = NamedPolicyDocument & {
-  name: string;
-  restrictToOrganization?: boolean;
-};
+export type NamedPolicyEditorValue = (
+  | (NamedPolicyDocument & { schema_version: 1 })
+  | (NamedPolicyV2Document & { schema_version: 2 })
+) & { name: string; restrictToOrganization?: boolean };
 
 export function newNamedPolicy(
   kind: NamedPolicyKind,
-  policies: readonly { name: string }[]
+  policies: readonly { name: string }[],
+  schemaVersion: 1 | 2
 ): NamedPolicyEditorValue {
   const name = nextPolicyName(kind, policies);
+  if (schemaVersion === 2) {
+    return kind === 'agent_permissions'
+      ? {
+          kind,
+          name,
+          schema_version: schemaVersion,
+          document: namedPolicyDefaults.agent_permissions,
+        }
+      : {
+          kind,
+          name,
+          schema_version: schemaVersion,
+          document: namedPolicyDefaults.client_configuration,
+        };
+  }
   return kind === 'agent_permissions'
-    ? { kind, name, document: namedPolicyDefaults.agent_permissions }
-    : { kind, name, document: namedPolicyDefaults.client_configuration };
+    ? { kind, name, schema_version: schemaVersion, document: namedPolicyDefaults.agent_permissions }
+    : {
+        kind,
+        name,
+        schema_version: schemaVersion,
+        document: namedPolicyDefaults.client_configuration,
+      };
 }
 
 export const clientConfigurationFields = [

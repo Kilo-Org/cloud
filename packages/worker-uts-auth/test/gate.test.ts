@@ -206,6 +206,62 @@ describe('each bearer family routes to its own path', () => {
   });
 });
 
+describe('legacyAccept', () => {
+  async function denyProductionSetup() {
+    const fixture = await createUtsFixture();
+    const gate = createUtsUserGate({
+      audience: AUDIENCE,
+      legacyAccept: environment => environment !== 'production',
+      resourceOriginOf: () => 'https://example.kiloapps.io',
+      routes: { read: { scope: READ, requiresSession: true, org: 'forbidden' } },
+      scopeRegistry: fixtureScopeRegistry({
+        [READ]: { allowedClients: [FIXTURE_CLIENT], delegable: true },
+      }),
+    });
+    const decide = (token: string | null, environment: string | undefined) =>
+      gate.decide(token, { environment, feed: fixture.feed }, 'read', () => {});
+    return { fixture, decide };
+  }
+
+  it('refuses a legacy bearer with a challenged 401 in production', async () => {
+    const { decide } = await denyProductionSetup();
+    const refused = await refusal(decide(LEGACY_TOKEN, 'production'));
+    expect([refused.status, refused.reason]).toEqual([401, 'legacy_not_accepted']);
+    expect(refused.body).toEqual({ error: 'invalid_token' });
+    expect(refused.headers.get('www-authenticate')).toBe(
+      'Bearer error="invalid_token", resource_metadata="https://example.kiloapps.io/.well-known/oauth-protected-resource"'
+    );
+  });
+
+  it('sends a legacy bearer to the legacy path in development', async () => {
+    const { decide } = await denyProductionSetup();
+    expect(await decide(LEGACY_TOKEN, 'development')).toEqual({ kind: 'legacy' });
+  });
+
+  it('refuses a legacy bearer with a challenged 401 and no resource metadata for an unknown environment', async () => {
+    const { decide } = await denyProductionSetup();
+    for (const environment of [undefined, 'staging']) {
+      const refused = await refusal(decide(LEGACY_TOKEN, environment));
+      expect([refused.status, refused.reason]).toEqual([401, 'legacy_not_accepted']);
+      expect(refused.body).toEqual({ error: 'invalid_token' });
+      expect(refused.headers.get('www-authenticate')).toBe('Bearer error="invalid_token"');
+      expect(refused.headers.get('www-authenticate')).not.toContain('resource_metadata');
+    }
+  });
+
+  it('keeps a missing bearer on the legacy path in production', async () => {
+    const { decide } = await denyProductionSetup();
+    expect(await decide(null, 'production')).toEqual({ kind: 'legacy' });
+  });
+
+  it('leaves a UTS bearer unaffected', async () => {
+    const { fixture, decide } = await denyProductionSetup();
+    const decision = await decide(await read(fixture, { sub: 'user-1' }), 'development');
+    if (decision.kind !== 'uts') throw new Error(`expected uts, got ${decision.kind}`);
+    expect(decision.caller.userId).toBe('user-1');
+  });
+});
+
 describe('signed feed fixtures', () => {
   it('keeps fixture controls out of the production entry point', () => {
     expect(runtime).not.toHaveProperty('createUtsFixture');
@@ -298,7 +354,7 @@ describe('a UTS user token', () => {
     ],
     ['another scope of this audience', { scope: WRITE }, 403, 'scope_mismatch'],
     ['an unregistered scope', { scope: `${AUDIENCE}:unknown.read` }, 403, 'scope_unknown'],
-    ['the STS issuer', { iss: 'https://sts.kiloapps.io' }, 401, 'issuer'],
+    ['the STS issuer', { iss: 'https://sts.kilo-sts.dev' }, 401, 'issuer'],
     ['the production UTS issuer', { iss: 'https://uts.kiloapps.io' }, 401, 'issuer'],
     ['an expired token', { iat: 1_000, exp: 1_600 }, 401, 'expired'],
     ['no session', { sid: undefined }, 401, 'session_required'],
@@ -587,7 +643,7 @@ describe('the RFC 9728 metadata merge', () => {
   it('keeps the STS document when the two documents name different resources', async () => {
     const document = (resource: string) => ({
       resource,
-      authorization_servers: ['https://sts.kiloapps.io'],
+      authorization_servers: ['https://sts.kilo-sts.dev'],
       bearer_methods_supported: ['header'],
       scopes_supported: ['example-service:things.read'],
     });
@@ -628,7 +684,7 @@ describe('the RFC 9728 metadata merge', () => {
   it('merges both issuers and both scope sets on the shared resource', async () => {
     const sts = Response.json({
       resource: RESOURCE,
-      authorization_servers: ['https://sts.kiloapps.io', 'https://both.kiloapps.io'],
+      authorization_servers: ['https://sts.kilo-sts.dev', 'https://both.kiloapps.io'],
       bearer_methods_supported: ['header'],
       scopes_supported: ['example-service:sts.read'],
     });
@@ -644,7 +700,7 @@ describe('the RFC 9728 metadata merge', () => {
     expect(await response?.json()).toEqual({
       resource: RESOURCE,
       authorization_servers: [
-        'https://sts.kiloapps.io',
+        'https://sts.kilo-sts.dev',
         'https://both.kiloapps.io',
         'https://uts.kiloapps.io',
       ],

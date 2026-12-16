@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo } from 'react';
+import type { OrganizationSettings } from '@kilocode/db/schema-types';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import {
   useOrganizationWithMembers,
@@ -13,6 +14,7 @@ import { useRoleTesting } from '@/contexts/RoleTestingContext';
 import { OrganizationContextProvider } from '../OrganizationContext';
 import { OrganizationPageHeader } from '../OrganizationPageHeader';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { Button } from '@/components/ui/button';
 import { formatPrice, getCountryDisplayName } from '@/components/models/util';
 import { ModelSelectionStatusBar } from '@/components/models/ModelSelectionStatusBar';
 import { toast } from 'sonner';
@@ -30,7 +32,7 @@ import {
   useProvidersAndModelsAllowListsState,
   type ProviderPolicyFilter,
 } from '@/components/organizations/providers-and-models/useProvidersAndModelsAllowListsState';
-import { modelDenyListChanges } from '@/components/organizations/providers-and-models/allowLists.domain';
+import { modelSelectionFromSettings } from '@kilocode/app-shared/organizations/model-access';
 import { usePreferredModels } from '@/components/shared/usePreferredModels';
 import { CustomRoutersCard } from '@/components/auto-routing/CustomRoutersCard';
 import { AutoRoutingModeCard } from '@/components/auto-routing/AutoRoutingModeCard';
@@ -102,6 +104,7 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
     isKiloAdmin || canManageOrganization(currentRole) || currentRole === 'billing_manager';
 
   const updateOrganizationSettings = useUpdateOrganizationSettings();
+  const canEditLists = canEdit && !updateOrganizationSettings.isPending;
 
   const { data: organizationData } = useOrganizationWithMembers(organizationId);
   const trpc = useTRPC();
@@ -128,6 +131,7 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
     models: openRouterModels,
     providers: openRouterProviders,
     isLoading: isOpenRouterLoading,
+    refetch: refetchCatalog,
   } = useOpenRouterModelsAndProviders();
 
   const { state, actions, selectors, dispatch } = useProvidersAndModelsAllowListsState({
@@ -170,31 +174,33 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
     return rows;
   }, [openRouterModels, preferredIndexByModelId, providerIndex]);
 
-  const initialModelDenyList = organizationData?.settings?.model_deny_list ?? [];
-
-  const initialProviderAllowList = useMemo(() => {
-    if (!organizationData) return [];
-    if (organizationData.settings?.provider_allow_list !== undefined) {
-      return organizationData.settings.provider_allow_list;
-    }
-    return selectors.allProviderSlugsWithEndpoints;
-  }, [organizationData, selectors.allProviderSlugsWithEndpoints]);
+  const loadAllowLists = useCallback(
+    (saved: OrganizationSettings, type: 'INIT_FROM_SERVER' | 'REFRESH_FROM_SERVER') => {
+      dispatch({
+        type,
+        models: modelSelectionFromSettings(saved, selectors.allModelIds),
+        providerAllowList: saved.provider_allow_list ?? selectors.allProviderSlugsWithEndpoints,
+      });
+    },
+    [dispatch, selectors.allModelIds, selectors.allProviderSlugsWithEndpoints]
+  );
 
   useEffect(() => {
-    if (!organizationData) return;
-    if (isOpenRouterLoading) return;
-    if (state.status === 'ready') return;
-    actions.initFromServer({
-      modelDenyList: initialModelDenyList,
-      providerAllowList: initialProviderAllowList,
-    });
+    // An empty or failed fetch cannot initialize the catalog-minus-denials fallback.
+    if (!organizationData || !selectors.allModelIds.length) return;
+    loadAllowLists(
+      {
+        ...organizationData.settings,
+        disable_new_models:
+          gatewaySettings?.disable_new_models ?? organizationData.settings?.disable_new_models,
+      },
+      'REFRESH_FROM_SERVER'
+    );
   }, [
-    actions,
-    initialModelDenyList,
-    initialProviderAllowList,
-    isOpenRouterLoading,
+    gatewaySettings?.disable_new_models,
+    loadAllowLists,
     organizationData,
-    state.status,
+    selectors.allModelIds.length,
   ]);
 
   const enabledProviderSlugs = selectors.enabledProviderSlugs;
@@ -206,52 +212,61 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
 
   const handleToggleProviderEnabled = useCallback(
     (providerSlug: string, nextEnabled: boolean) => {
-      if (!canEdit) return;
+      if (!canEditLists) return;
       actions.toggleProvider({ providerSlug, nextEnabled });
     },
-    [actions, canEdit]
+    [actions, canEditLists]
   );
 
   const handleToggleModelAllowed = useCallback(
     (modelId: string, nextAllowed: boolean) => {
-      if (!canEdit) return;
-      actions.toggleModel({ modelId, nextAllowed });
+      if (!canEditLists) return;
+      actions.setModelsAllowed({ modelIds: [modelId], nextAllowed });
     },
-    [actions, canEdit]
+    [actions, canEditLists]
   );
 
   const handleSetModelsAllowed = useCallback(
     (modelIds: ReadonlyArray<string>, nextAllowed: boolean) => {
-      if (!canEdit) return;
+      if (!canEditLists) return;
       actions.setModelsAllowed({ modelIds, nextAllowed });
     },
-    [actions, canEdit]
+    [actions, canEditLists]
   );
 
   const handleCancelChanges = useCallback(() => {
-    if (!canEdit) return;
+    if (!canEditLists) return;
     actions.resetToInitial();
-  }, [actions, canEdit]);
+  }, [actions, canEditLists]);
 
   const handleSaveChanges = useCallback(async () => {
-    if (!canEdit) return;
+    if (!hasUnsavedChanges || !canEditLists) return;
     if (state.status !== 'ready') return;
 
-    const modelChanges = modelDenyListChanges(state.initialModelDenyList, state.draftModelDenyList);
+    const { modelChanges, providerChanges } = selectors;
     try {
-      await updateOrganizationSettings.mutateAsync({
+      const result = await updateOrganizationSettings.mutateAsync({
         organizationId,
         // The server applies only the models this page changed.
         ...(modelChanges ? { model_changes: modelChanges } : {}),
-        provider_allow_list: state.draftProviderAllowList,
+        ...(providerChanges ? { provider_allow_list: providerChanges } : {}),
       });
 
-      actions.markSaved();
+      // Saving can also classify unseen models or preserve changes from another admin.
+      loadAllowLists(result.settings, 'INIT_FROM_SERVER');
       toast.success('Success! The providers and models have been updated for your organization.');
     } catch {
       toast.error('Failed to save settings. Please try again.');
     }
-  }, [actions, canEdit, organizationId, state, updateOrganizationSettings]);
+  }, [
+    canEditLists,
+    hasUnsavedChanges,
+    loadAllowLists,
+    organizationId,
+    selectors,
+    state,
+    updateOrganizationSettings,
+  ]);
 
   const filteredModelRows = useMemo((): ModelRow[] => {
     const normalizedSearch = state.modelSearch.trim().toLowerCase();
@@ -507,6 +522,15 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
 
   const providerTrainsFilter: ProviderPolicyFilter = state.providerTrainsFilter;
   const providerRetainsPromptsFilter: ProviderPolicyFilter = state.providerRetainsPromptsFilter;
+  const catalogUnavailable =
+    !isOpenRouterLoading && selectors.allModelIds.length === 0 ? (
+      <div className="flex items-center gap-3" role="alert">
+        Unable to load the model catalog.
+        <Button variant="outline" size="sm" onClick={() => void refetchCatalog()}>
+          Retry
+        </Button>
+      </div>
+    ) : null;
 
   return (
     <OrganizationContextProvider value={{ userRole: currentRole, isKiloAdmin }}>
@@ -528,50 +552,57 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
           </TabsList>
 
           <TabsContent value="models" className="mt-6">
-            <ModelsTab
-              isLoading={isLoading}
-              canEdit={canEdit}
-              search={state.modelSearch}
-              enabledOnly={state.modelSelectedOnly}
-              onSearchChange={actions.setModelSearch}
-              onEnabledOnlyChange={actions.setModelSelectedOnly}
-              allowedModelIds={allowedModelIds}
-              enabledProviderSlugs={enabledProviderSlugs}
-              byokOnlyProviderSlugs={byokOnlyProviderSlugs}
-              isKiloByokOnlyOffering={isKiloByokOnlyOffering}
-              filteredModelRows={filteredModelRows}
-              onToggleModelAllowed={handleToggleModelAllowed}
-              onSetModelsAllowed={handleSetModelsAllowed}
-              onOpenModelDetails={actions.setInfoModelId}
-              newModelsDisabledByDefault={gatewaySettings?.disable_new_models === true}
-            />
+            {catalogUnavailable ?? (
+              <ModelsTab
+                isLoading={isLoading}
+                canEdit={canEdit}
+                isSaving={updateOrganizationSettings.isPending}
+                search={state.modelSearch}
+                enabledOnly={state.modelSelectedOnly}
+                onSearchChange={actions.setModelSearch}
+                onEnabledOnlyChange={actions.setModelSelectedOnly}
+                allowedModelIds={allowedModelIds}
+                pendingAutoEnable={selectors.pendingAutoEnable}
+                enabledProviderSlugs={enabledProviderSlugs}
+                byokOnlyProviderSlugs={byokOnlyProviderSlugs}
+                isKiloByokOnlyOffering={isKiloByokOnlyOffering}
+                filteredModelRows={filteredModelRows}
+                onToggleModelAllowed={handleToggleModelAllowed}
+                onSetModelsAllowed={handleSetModelsAllowed}
+                onOpenModelDetails={actions.setInfoModelId}
+                newModelsDisabledByDefault={gatewaySettings?.disable_new_models === true}
+              />
+            )}
           </TabsContent>
 
           <TabsContent value="providers" className="mt-6">
-            <ProvidersTab
-              isLoading={isProvidersLoading}
-              canEdit={canEdit}
-              search={state.providerSearch}
-              enabledOnly={state.enabledProvidersOnly}
-              providerTrainsFilter={providerTrainsFilter}
-              providerRetainsPromptsFilter={providerRetainsPromptsFilter}
-              providerLocationsFilter={state.providerLocationsFilter}
-              providerLocationOptions={providerLocationOptions}
-              filteredProviderRows={filteredProviderRows}
-              enabledProviderSlugs={enabledProviderSlugs}
-              enabledModelCountByProviderSlug={enabledModelCountByProviderSlug}
-              onSearchChange={actions.setProviderSearch}
-              onEnabledOnlyChange={actions.setEnabledProvidersOnly}
-              onProviderTrainsFilterChange={actions.setProviderTrainsFilter}
-              onProviderRetainsPromptsFilterChange={actions.setProviderRetainsPromptsFilter}
-              onProviderLocationsFilterChange={actions.setProviderLocationsFilter}
-              onToggleProviderEnabled={handleToggleProviderEnabled}
-              onSetProvidersEnabled={(providerSlugs, nextEnabled) => {
-                if (canEdit)
-                  dispatch({ type: 'SET_PROVIDERS_ENABLED', providerSlugs, nextEnabled });
-              }}
-              onOpenProviderDetails={actions.setInfoProviderSlug}
-            />
+            {catalogUnavailable ?? (
+              <ProvidersTab
+                isLoading={isProvidersLoading}
+                canEdit={canEdit}
+                isSaving={updateOrganizationSettings.isPending}
+                search={state.providerSearch}
+                enabledOnly={state.enabledProvidersOnly}
+                providerTrainsFilter={providerTrainsFilter}
+                providerRetainsPromptsFilter={providerRetainsPromptsFilter}
+                providerLocationsFilter={state.providerLocationsFilter}
+                providerLocationOptions={providerLocationOptions}
+                filteredProviderRows={filteredProviderRows}
+                enabledProviderSlugs={enabledProviderSlugs}
+                enabledModelCountByProviderSlug={enabledModelCountByProviderSlug}
+                onSearchChange={actions.setProviderSearch}
+                onEnabledOnlyChange={actions.setEnabledProvidersOnly}
+                onProviderTrainsFilterChange={actions.setProviderTrainsFilter}
+                onProviderRetainsPromptsFilterChange={actions.setProviderRetainsPromptsFilter}
+                onProviderLocationsFilterChange={actions.setProviderLocationsFilter}
+                onToggleProviderEnabled={handleToggleProviderEnabled}
+                onSetProvidersEnabled={(providerSlugs, nextEnabled) => {
+                  if (canEditLists)
+                    dispatch({ type: 'SET_PROVIDERS_ENABLED', providerSlugs, nextEnabled });
+                }}
+                onOpenProviderDetails={actions.setInfoProviderSlug}
+              />
+            )}
           </TabsContent>
 
           <TabsContent
@@ -598,7 +629,7 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
           organizationId={organizationId}
           showGatewayAvailability={showGatewayAvailability}
           open={state.infoModelId !== null}
-          canEdit={canEdit}
+          canEdit={canEditLists}
           infoModel={infoModel}
           infoBaseModel={
             infoBaseModel
@@ -623,11 +654,12 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
         <ProviderDetailsDialog
           showGatewayAvailability={showGatewayAvailability}
           open={state.infoProviderSlug !== null}
-          canEdit={canEdit}
+          canEdit={canEditLists}
           infoProvider={infoProvider}
           enabledProviderSlugs={enabledProviderSlugs}
           infoProviderModels={infoProviderModels}
           allowedModelIds={allowedModelIds}
+          pendingAutoEnable={selectors.pendingAutoEnable}
           isKiloByokOnlyOffering={isKiloByokOnlyOffering}
           formatPriceCompact={formatPriceCompact}
           onToggleProviderEnabled={handleToggleProviderEnabled}
@@ -638,6 +670,7 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
 
         <ModelSelectionStatusBar
           isVisible={hasUnsavedChanges}
+          isSaving={updateOrganizationSettings.isPending}
           selectedProvidersCount={enabledProviderSlugs.size}
           selectedModelsCount={allowedModelIds.size}
           onSave={handleSaveChanges}

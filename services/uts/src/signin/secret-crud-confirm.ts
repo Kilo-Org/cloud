@@ -1,8 +1,15 @@
 import {
   SecretCrudChallengeLookupResultSchema,
+  mintBrokerProof,
+  validateBrokerProofOptions,
+  type BrokerProofOptions,
   type SecretCrudChallengeLookupRequest,
   type SecretCrudChallengeLookupResult,
 } from '@kilocode/sts-contracts';
+import {
+  SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH,
+  SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH,
+} from '@kilocode/sts-contracts/service-names';
 import {
   UTS_SECRET_CRUD_CONFIRM_PATH,
   resourceOriginOf,
@@ -56,20 +63,30 @@ import type { BrowserSession } from './store';
 export type SecretCrudChallengeBinding = {
   secretCrudChallenge(
     request: SecretCrudChallengeLookupRequest,
-    options?: { includeContext?: boolean }
+    options?: { includeContext?: boolean },
+    proof?: string
   ): Promise<SecretCrudChallengeLookupResult>;
 };
 
 /** Adapts the optional broker binding to the sign-in deps lookup; absent binding = no answer. */
 export function secretCrudChallengeLookup(
-  binding: Partial<SecretCrudChallengeBinding> | undefined
+  binding: Partial<SecretCrudChallengeBinding> | undefined,
+  brokerProof?: BrokerProofOptions
 ): SignInDeps['secretCrudChallenge'] {
+  const proofOptions =
+    brokerProof === undefined ? undefined : validateBrokerProofOptions(brokerProof);
   return async request => {
     if (binding === undefined || typeof binding.secretCrudChallenge !== 'function') return null;
     // Opt in to the requester/reason/ticket context (`x-sts-challenge-context: 1` on the
     // HTTP form of this pattern): this consumer's schema accepts the extra fields, and an
-    // older STS simply ignores the option and answers the legacy six-field view.
-    const raw: unknown = await binding.secretCrudChallenge(request, { includeContext: true });
+    // older STS simply ignores the option and answers the legacy six-field view. The caller
+    // proof is a fresh trailing argument for the same reason; unprovisioned, the call keeps
+    // its exact pre-rollout shape.
+    const proof = await mintBrokerProof(proofOptions, 'secretCrudChallenge');
+    const raw: unknown =
+      proof === undefined
+        ? await binding.secretCrudChallenge(request, { includeContext: true })
+        : await binding.secretCrudChallenge(request, { includeContext: true }, proof);
     return withRpcResult(raw, () => {
       const parsed = SecretCrudChallengeLookupResultSchema.safeParse(raw);
       if (!parsed.success) throw new Error('Invalid secret challenge broker response');
@@ -83,7 +100,10 @@ const WEB_SIGN_IN_PATH = `/users/sign_in?callbackPath=${encodeURIComponent(PRODU
 
 const ChallengeRefSchema = z.strictObject({
   requestId: z.uuid(),
-  nonce: z.string().min(32).max(128),
+  nonce: z
+    .string()
+    .min(SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH)
+    .max(SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH),
 });
 type ChallengeRef = z.output<typeof ChallengeRefSchema>;
 

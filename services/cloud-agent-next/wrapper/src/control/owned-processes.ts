@@ -28,8 +28,8 @@ import { releaseGate, spawnGated } from './gated-spawn.js';
 
 /**
  * Native stderr is captured as operational logs, so the raw containment error
- * text (paths, syscall detail) must not be projected there. The Sandbox SDK and
- * Vercel wrapper keep the full message.
+ * text (paths, syscall detail) must not be projected there. Other wrapper
+ * launchers keep the full message.
  */
 function warnContainmentUnavailable(label: string, message: string): void {
   if (nativeControlPlaneLogsEnabled(process.env)) {

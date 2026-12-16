@@ -1,9 +1,11 @@
-import { FeedListHashSchema } from '@kilocode/uts-contracts';
+import { FEED_SHARD_COUNT, FeedListHashSchema } from '@kilocode/uts-contracts';
 import {
   dropExpired,
   FEED_MAX_ENTRIES,
   mergeEntry,
+  mergeSerializedShards,
   serializeList,
+  serializeShards,
   type FeedEntries,
   type FeedEntry,
   type SerializedList,
@@ -43,7 +45,9 @@ export const FEED_LIST_KEEP_MS = 30 * 1000;
  * is no count bound: a list kept for its 30 seconds is one a verifier may still fetch by hash, and
  * small lists cost little. At the 50,000-entry cap one list is a few megabytes, so this bound
  * decides there; at the design's rates the list changes well under once per second and the bound
- * stays far away.
+ * stays far away. A replaced list is kept as its shards (their text is the whole list's, shard by
+ * shard, plus each shard's framing), so the bound counts shard bytes — and a rebuilt whole list
+ * once one was served — which keeps the retained memory what it was before shards.
  */
 export const FEED_MAX_OLD_LIST_BYTES = 16 * 1024 * 1024;
 
@@ -57,7 +61,14 @@ export const FEED_EXPIRY_INTERVAL_MS = 60 * 1000;
 /** The key a head is signed with: the feed object's current key. */
 export type HeadSigner = { kid: string; signingKey: CryptoKey };
 
-export type SignedHead = { compact: string; listHash: string; issuedAt: number; rev: number };
+export type SignedHead = {
+  compact: string;
+  listHash: string;
+  issuedAt: number;
+  rev: number;
+  /** The `FEED_SHARD_COUNT` shard list hashes the signed payload names beside `listHash`. */
+  shards: readonly string[];
+};
 
 /** One good backfill: its entries and the sequence `rev` read with them (`0` when none yet issued). */
 export type BackfillResult = { entries: readonly FeedEntry[]; rev: number };
@@ -67,7 +78,26 @@ export type HeadAnswer = { status: 'signed'; head: SignedHead } | { status: 'ref
 
 type Backfill = { status: 'idle' } | { status: 'reading'; startedAt: number };
 
-type OldList = { list: SerializedList; replacedAt: number };
+/**
+ * One replaced list, kept by its shards: the whole list is rebuilt from them on demand
+ * (`mergeSerializedShards`), so retaining a generation costs one list's text, not two.
+ */
+type OldList = {
+  shards: readonly SerializedList[];
+  listHash: string;
+  replacedAt: number;
+  whole?: SerializedList;
+};
+
+/** The retained bytes of one replaced generation: its shards, plus its whole list once rebuilt. */
+function oldListBytes(old: OldList): number {
+  return old.shards.reduce((total, shard) => total + shard.bytes, 0) + (old.whole?.bytes ?? 0);
+}
+
+/** Whether two shard sets name the same lists, hash by hash in shard order. */
+function sameShards(a: readonly SerializedList[], b: readonly SerializedList[]): boolean {
+  return a.length === b.length && a.every((shard, index) => shard.hash === b[index]?.hash);
+}
 
 /**
  * The list the object vouches for under one head date (`iat`, whole seconds). Once a head of that
@@ -76,7 +106,12 @@ type OldList = { list: SerializedList; replacedAt: number };
  * refused until a later date. A list that changes under a claimed date waits for the next good
  * backfill that starts in a later second.
  */
-type Claim = { issuedAt: number; list: SerializedList; rev: number };
+type Claim = {
+  issuedAt: number;
+  list: SerializedList;
+  shards: readonly SerializedList[];
+  rev: number;
+};
 
 /**
  * One feed object's entries, lists and head, as plain data (design 5.6). The object holds no entry
@@ -95,6 +130,7 @@ type Claim = { issuedAt: number; list: SerializedList; rev: number };
 export class FeedLedger {
   readonly #entries: FeedEntries = new Map();
   #list: SerializedList = serializeList([]);
+  #shards: readonly SerializedList[] = serializeShards([]);
   #oldLists: OldList[] = [];
   #head: SignedHead | null = null;
   #claim: Claim | null = null;
@@ -182,25 +218,46 @@ export class FeedLedger {
    */
   backfillWantedAt(now: number): number | null {
     const claim = this.#claim;
-    if (claim === null || (claim.list.hash === this.#list.hash && claim.rev === this.#rev)) {
+    if (
+      claim === null ||
+      (claim.list.hash === this.#list.hash &&
+        claim.rev === this.#rev &&
+        sameShards(claim.shards, this.#shards))
+    ) {
       return null;
     }
     return Math.max(now, (claim.issuedAt + 1) * 1000);
   }
 
   /**
-   * The list with this hash: the current one, the one the held head date vouches for, or one
-   * replaced in the last 30 seconds.
+   * The list with this hash: the current whole list or one of its shards, the ones the held head
+   * date vouches for, or one replaced in the last 30 seconds (whole, rebuilt from its retained
+   * shards, or a shard). A shard hash and a whole-list hash name lists the same way, so a
+   * verifier fetches either by the hash the signed head names, with no other route.
    */
   list(listHash: unknown, now: number): SerializedList | null {
     const hash = FeedListHashSchema.safeParse(listHash);
     if (!hash.success) return null;
     if (this.#list.hash === hash.data) return this.#list;
+    const shard = this.#shards.find(held => held.hash === hash.data);
+    if (shard !== undefined) return shard;
     if (this.#claim?.list.hash === hash.data) return this.#claim.list;
-    const old = this.#oldLists.find(
-      held => held.list.hash === hash.data && now - held.replacedAt < FEED_LIST_KEEP_MS
-    );
-    return old?.list ?? null;
+    const claimShard = this.#claim?.shards.find(held => held.hash === hash.data);
+    if (claimShard !== undefined) return claimShard;
+    for (const old of this.#oldLists) {
+      if (now - old.replacedAt >= FEED_LIST_KEEP_MS) continue;
+      if (old.listHash === hash.data) {
+        old.whole ??= mergeSerializedShards(old.shards);
+        const whole = old.whole;
+        // Caching the rebuilt whole counts toward the bound: re-enforce it now, evicting the
+        // oldest generations, so retained memory stays at most FEED_MAX_OLD_LIST_BYTES.
+        this.#pruneOldLists();
+        return whole;
+      }
+      const oldShard = old.shards.find(held => held.hash === hash.data);
+      if (oldShard !== undefined) return oldShard;
+    }
+    return null;
   }
 
   /**
@@ -214,15 +271,18 @@ export class FeedLedger {
     if (!this.vouches(now) || this.#lastGoodBackfillAt === null) return { status: 'refused' };
     const issuedAt = Math.floor(this.#lastGoodBackfillAt / 1000);
     if (this.#claim === null || this.#claim.issuedAt < issuedAt) {
-      this.#claim = { issuedAt, list: this.#list, rev: this.#rev };
+      this.#claim = { issuedAt, list: this.#list, shards: this.#shards, rev: this.#rev };
     }
-    const { list, rev } = this.#claim;
+    const { list, shards, rev } = this.#claim;
+    const shardHashes = shards.map(shard => shard.hash);
     const held = this.#head;
     if (
       held !== null &&
       held.listHash === list.hash &&
       held.issuedAt === issuedAt &&
-      held.rev === rev
+      held.rev === rev &&
+      held.shards.length === shardHashes.length &&
+      held.shards.every((hash, index) => hash === shardHashes[index])
     ) {
       return { status: 'signed', head: held };
     }
@@ -230,24 +290,37 @@ export class FeedLedger {
       iat: issuedAt,
       list_hash: list.hash,
       rev,
+      shards: shardHashes,
     });
-    const signed: SignedHead = { compact, listHash: list.hash, issuedAt, rev };
+    const signed: SignedHead = { compact, listHash: list.hash, issuedAt, rev, shards: shardHashes };
     const latest = this.#head;
     if (latest === null || latest.issuedAt <= issuedAt) this.#head = signed;
     return { status: 'signed', head: signed };
   }
 
+  /** Drops the oldest replaced generations until their retained bytes fit the memory bound. */
+  #pruneOldLists(): void {
+    let bytes = this.#oldLists.reduce((total, old) => total + oldListBytes(old), 0);
+    while (bytes > FEED_MAX_OLD_LIST_BYTES && this.#oldLists.length > 0) {
+      const dropped = this.#oldLists.pop();
+      bytes -= dropped === undefined ? 0 : oldListBytes(dropped);
+    }
+  }
+
   #rebuildList(now: number): boolean {
     const list = serializeList(this.#entries.values());
     if (list.hash === this.#list.hash) return false;
-    const replaced: OldList = { list: this.#list, replacedAt: now };
-    const kept = [replaced, ...this.#oldLists];
-    let bytes = kept.reduce((total, old) => total + old.list.bytes, 0);
-    while (bytes > FEED_MAX_OLD_LIST_BYTES && kept.length > 0) {
-      bytes -= kept.pop()?.list.bytes ?? 0;
+    const shards = serializeShards(this.#entries.values(), FEED_SHARD_COUNT);
+    // The shards must union to exactly the whole list they are signed beside: refuse a rebuild
+    // whose shard union disagrees with the whole hash rather than serve an inconsistent head.
+    if (mergeSerializedShards(shards).hash !== list.hash) {
+      throw new Error('shard union does not match the whole list hash');
     }
-    this.#oldLists = kept;
+    const replaced: OldList = { shards: this.#shards, listHash: this.#list.hash, replacedAt: now };
+    this.#oldLists = [replaced, ...this.#oldLists];
+    this.#pruneOldLists();
     this.#list = list;
+    this.#shards = shards;
     return true;
   }
 }

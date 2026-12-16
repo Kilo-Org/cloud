@@ -1,4 +1,5 @@
 export * from './bundle';
+export * from './broker-auth';
 export * from './audit';
 export * from './audit-relay';
 export * from './credential-issuance';

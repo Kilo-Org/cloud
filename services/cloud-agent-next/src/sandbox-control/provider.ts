@@ -1,11 +1,7 @@
 import type { SandboxBillingInput, SandboxClassName } from '../container-usage-context.js';
 import type { CustomerBillingFailure } from '@kilocode/session-ingest-contracts';
 import type { CloudAgentRunContainer } from '@kilocode/worker-utils/cloud-agent-queue-report';
-import type { SessionCredentialGrant } from './session-credentials.js';
-import {
-  CLOUDFLARE_CONTAINERS_INSTANCES,
-  vercelSandboxResourcesSchema,
-} from '@kilocode/worker-utils/sandbox-allocation';
+import { CLOUDFLARE_CONTAINERS_INSTANCES } from '@kilocode/worker-utils/sandbox-allocation';
 import { awsEc2InstanceTypeSchema } from '@kilocode/worker-utils/aws-ec2';
 import { CODE_REVIEW_CONTAINERS_INSTANCE } from '../sandbox-containers/instance-size.js';
 import { z } from 'zod';
@@ -68,26 +64,17 @@ export class ProviderCreationError extends AgentSandboxUnavailableError {
   }
 }
 
-/**
- * A sandbox egress allowlist cannot be applied: the provider policy cannot be
- * built from the list, so no sandbox is created and no update is sent.
- */
-export class SandboxNetworkPolicyError extends Error {
-  readonly reason = 'network_policy_failed';
-
-  constructor() {
-    super('The sandbox network allowlist could not be applied');
-    this.name = 'SandboxNetworkPolicyError';
-  }
-}
-
 export const sandboxProviderConfigurationSchema = z.discriminatedUnion('provider', [
   z
     .object({ provider: z.literal('aws-ec2'), instanceType: awsEc2InstanceTypeSchema.optional() })
     .strict(),
   z.object({ provider: z.literal('cloudflare') }).strict(),
+  // Legacy decode only: a pin on the retired Vercel runtime.
   z
-    .object({ provider: z.literal('vercel'), resources: vercelSandboxResourcesSchema.optional() })
+    .object({
+      provider: z.literal('vercel'),
+      resources: z.object({ vcpus: z.number(), memory: z.number() }).strict().optional(),
+    })
     .strict(),
   z
     .object({
@@ -104,6 +91,31 @@ export type SandboxProviderConfiguration = z.infer<typeof sandboxProviderConfigu
 export type ObserveResult = 'active' | 'terminal' | 'unknown';
 
 export type StopResult = 'terminal' | 'retryable';
+
+/**
+ * One retained disk and the allocation that used it. The allocation is part of
+ * the identity: a provider can give a retained disk to a newer allocation with
+ * the same generation, and a teardown of the old one must not destroy it.
+ */
+export type RetainedWorkspaceTarget = {
+  generation: string;
+  allocationId: string;
+  /** True only while the provider holds the disk for a resume. */
+  retained: boolean;
+};
+
+/** A teardown request. A caller that already owns the disk names only its generation. */
+export type RetainedWorkspaceTeardown = {
+  generation: string;
+  allocationId?: string;
+};
+
+/**
+ * One retained-disk teardown. `refused` means the provider no longer holds the
+ * named disk: a newer allocation reserved it, or it is already gone. A caller
+ * that reports a completed release must require `destroyed`.
+ */
+export type RetainedWorkspaceDestroyResult = 'destroyed' | 'refused' | 'retryable';
 
 export class ProviderStoppedError extends Error {
   constructor() {
@@ -248,13 +260,20 @@ export type ProviderAdapter = {
   logs(ref: string): Promise<string>;
   /** A retained workspace supplies its own disk, so snapshot selection is skipped on a wake. */
   readonly retainedWorkspace?: {
+    /** The size of the retained disk, when the provider pins one. Release telemetry only. */
+    readonly diskSizeGiB?: number;
     available(verifiedRef?: string): Promise<boolean>;
-    generation(): Promise<string | undefined>;
+    /** The retained disk and the allocation that used it, or undefined. */
+    target(): Promise<RetainedWorkspaceTarget | undefined>;
     /** Verify the current allocation has a recoverable retained disk. */
     verifyCurrentDisk?(ref: string): Promise<boolean>;
     /** Stop only the admitted instance with the verified retained root. */
     stopVerified?(ref: string): Promise<StopResult>;
-    destroy(generation: string): Promise<StopResult>;
+    /**
+     * Destroy the named disk. A named allocation is verified in the same
+     * provider lock as the teardown, so another allocation keeps the disk.
+     */
+    destroy(disk: RetainedWorkspaceTeardown): Promise<RetainedWorkspaceDestroyResult>;
   };
   /**
    * Present on a provider that can start a session from an environment snapshot.
@@ -276,13 +295,6 @@ export type ProviderAdapter = {
     ): Promise<{ currentBaseImage: string } | { reason: 'image_mismatch' }>;
     capture?(ref: string, request: WorkspaceSnapshotCaptureRequest): Promise<SnapshotCaptureResult>;
   };
-  /**
-   * Replace the live sandbox's contained-credential network policy with one
-   * built from the authoritative grants. Only a provider whose network policy
-   * carries contained credentials implements it; a missing hook on a live
-   * provider is a failure the caller treats as fail-closed.
-   */
-  applyContainedCredentials?(ref: string, grants: readonly SessionCredentialGrant[]): Promise<void>;
 };
 
 export function snapshotStartsDuringCreate(

@@ -25,6 +25,7 @@ import {
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import {
+  ACCOUNT_WIDE_SCRIPTS_WORKLOADS,
   CLOUDFLARE_DEPLOY_PINS,
   CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID,
   type CloudflareDeployPins,
@@ -260,7 +261,7 @@ const VercelEnvironmentSchema = z.literal('production');
 
 export type VercelEnvironment = z.infer<typeof VercelEnvironmentSchema>;
 
-export const VERCEL_ISSUER_PREFIX = 'https://oidc.vercel.com/';
+export { VERCEL_ISSUER_PREFIX } from '@kilocode/sts-contracts';
 
 /**
  * Vercel function tokens after the custom-audience exchange (https://vercel.com/docs/oidc/reference).
@@ -511,6 +512,9 @@ export const Q71_CLOUDFLARE_DEPLOY_CARVE_OUT = {
     'Kilo-Org/cloud/.github/workflows/deploy-sts.yml@refs/heads/main',
     'Kilo-Org/cloud/.github/workflows/deploy-uts.yml@refs/heads/main',
     'Kilo-Org/cloud/.github/workflows/deploy-uts-feed.yml@refs/heads/main',
+    'Kilo-Org/cloud/.github/workflows/deploy-audit-relay.yml@refs/heads/main',
+    'Kilo-Org/cloud/.github/workflows/deploy-internal-read-proxy.yml@refs/heads/main',
+    'Kilo-Org/cloud/.github/workflows/deploy-cloud-agent-next.yml@refs/heads/main',
     'Kilo-Org/cloud/.github/workflows/cloud-agent-runtime-publish.yml@refs/heads/main',
   ],
 } as const;
@@ -614,10 +618,46 @@ export const GITHUB_APP_TOKEN_GRANT = 'github-app-token';
 /** The most mints a GitHub job's grant may allow per hour, and per run attempt under `maxPerRun`. */
 export const GITHUB_APP_TOKEN_MAX_PER_HOUR_CEILING = 12;
 /**
- * The most mints a read-only Vercel grant may allow per hour: an admin page on a quiet deployment
- * cold starts a fresh function instance, and each instance mints once per token lifetime.
+ * The most mints a read-only Vercel or non-fleet GCP grant (and kwf-publisher write grant) may
+ * allow per hour.
  */
 export const GITHUB_APP_TOKEN_READ_ONLY_MAX_PER_HOUR_CEILING = 60;
+/**
+ * The most mints the pinned read-only KWF fixer fleet (`kwf-fixer` / `kwf-fixer-launcher` on
+ * `kwf-readonly`) may allow per hour at 64-worker / 120-launches-per-hour scale.
+ */
+export const KWF_READONLY_FLEET_MAX_PER_HOUR_CEILING = 240;
+export const KWF_READONLY_FLEET_WORKLOADS: readonly Readonly<{
+  workload: string;
+  serviceAccountEmail: string;
+  subject: string;
+}>[] = [
+  {
+    workload: 'kwf-fixer',
+    serviceAccountEmail: 'kwf-fixer@kilocode.iam.gserviceaccount.com',
+    subject: '102614159542622075779',
+  },
+  {
+    workload: 'kwf-fixer-launcher',
+    serviceAccountEmail: 'kwf-fixer-launcher@kilocode.iam.gserviceaccount.com',
+    subject: '100757197578204354553',
+  },
+];
+
+export function isPinnedKwfReadonlyFleetIdentity(
+  policy: Readonly<{ workload: string; identity: Policy['identity'] }>
+): boolean {
+  const { identity } = policy;
+  return (
+    identity.kind === 'gcp-oidc' &&
+    KWF_READONLY_FLEET_WORKLOADS.some(
+      pinned =>
+        pinned.workload === policy.workload &&
+        pinned.serviceAccountEmail === identity.serviceAccountEmail &&
+        pinned.subject === identity.subject
+    )
+  );
+}
 export const GITHUB_APP_TOKEN_MAX_PER_RUN_CEILING = 64;
 /** The most disjoint `github-app-token` entries one policy may list. */
 export const GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY = 4;
@@ -630,6 +670,66 @@ export type GithubAppInstallationName = keyof typeof GITHUB_APP_INSTALLATIONS;
 export const GITHUB_APP_INSTALLATION_NAMES = Object.keys(GITHUB_APP_INSTALLATIONS) as [
   GithubAppInstallationName,
   ...GithubAppInstallationName[],
+];
+
+/**
+ * The one GCP workload that may hold a write `github-app-token` grant, and the only installation
+ * it may write through. This cap mirrors the live `kilo-kwf-publisher` App's installed permissions
+ * (including `workflows: write` for guarded CI-domain workflow PRs on cloud and bouncer), so a
+ * policy cannot widen the grant past the App (any other name, `checks`/`statuses` at write, or
+ * `administration` at any level, is refused). `metadata: read` is implicit on every GitHub
+ * installation token and never listed.
+ */
+export const KWF_PUBLISHER_WORKLOAD = 'kwf-publisher';
+/** The exact GCP identity the one write grant is pinned to: a workload merely named `kwf-publisher` never qualifies. */
+export const KWF_PUBLISHER_SERVICE_ACCOUNT_EMAIL = 'kwf-publisher@kilocode.iam.gserviceaccount.com';
+export const KWF_PUBLISHER_GCP_SUBJECT = '105242345012212103847';
+export const KWF_PUBLISHER_PERMISSION_CAPS: Readonly<Record<string, 'read' | 'write'>> = {
+  contents: 'write',
+  pull_requests: 'write',
+  issues: 'write',
+  workflows: 'write',
+  checks: 'read',
+  statuses: 'read',
+};
+export const KWF_PUBLISHER_WRITE_PERMISSIONS: readonly string[] = [
+  'contents',
+  'pull_requests',
+  'issues',
+  'workflows',
+];
+export const KWF_PUBLISHER_WORKFLOWS_WRITE_REPOS: readonly string[] = [
+  'Kilo-Org/cloud',
+  'Kilo-Org/bouncer',
+];
+
+/**
+ * The sole GitHub Actions workload that may mint tokens for `kilo-release-committer`: the
+ * hardened `release-push` job of `Kilo-Org/kilocode/.github/workflows/publish.yml` in the
+ * protected `release-commit-push` environment. Capped to `contents: write` on `Kilo-Org/kilocode`.
+ */
+export const KILOCODE_RELEASE_COMMITTER_WORKLOAD = 'ci-kilocode-release-push';
+export const KILOCODE_RELEASE_COMMITTER_REPOSITORY = 'Kilo-Org/kilocode';
+export const KILOCODE_RELEASE_COMMITTER_REPOSITORY_ID = '946087422';
+export const KILOCODE_RELEASE_COMMITTER_OWNER_ID = '201822503';
+export const KILOCODE_RELEASE_COMMITTER_ENVIRONMENT = 'release-commit-push';
+export const KILOCODE_RELEASE_COMMITTER_WORKFLOW_REF =
+  'Kilo-Org/kilocode/.github/workflows/publish.yml@refs/heads/main';
+
+/**
+ * Hard pin for `kilo-env-sync`: only reusable `reconcile-env-vars.yml` runs in a repo's protected
+ * `production-env-sync` environment under `Kilo-Org` (`ownerId: 201822503`), with explicit
+ * `callerWorkflowRefs` and `events` limited to `push`, `schedule`, and `workflow_dispatch`.
+ * Each policy may mint ONLY `actions_variables` for its own repository.
+ */
+export const KILO_ENV_SYNC_OWNER_ID = '201822503';
+export const KILO_ENV_SYNC_ENVIRONMENT = 'production-env-sync';
+export const KILO_ENV_SYNC_WORKFLOW_REF =
+  'Kilo-Org/cloud/.github/workflows/reconcile-env-vars.yml@refs/heads/main';
+export const KILO_ENV_SYNC_ALLOWED_EVENTS: readonly string[] = [
+  'push',
+  'schedule',
+  'workflow_dispatch',
 ];
 
 /**
@@ -666,7 +766,7 @@ export const GithubAppTokenGrantSchema = z.strictObject({
   installation: z.enum(GITHUB_APP_INSTALLATION_NAMES),
   repositories: z.array(GithubRepositoryNameSchema).min(1).max(32),
   permissions: GithubAppPermissionMapSchema,
-  maxPerHour: z.number().int().min(1).max(GITHUB_APP_TOKEN_READ_ONLY_MAX_PER_HOUR_CEILING),
+  maxPerHour: z.number().int().min(1).max(KWF_READONLY_FLEET_MAX_PER_HOUR_CEILING),
   /** Counts each GitHub run attempt instead, and allows it this many mints per hour. */
   maxPerRun: z.number().int().min(1).max(GITHUB_APP_TOKEN_MAX_PER_RUN_CEILING).optional(),
 });
@@ -1028,13 +1128,141 @@ function dbMigrationLeaseProblems(policy: Policy, entry: DbMigrationLeaseGrant):
  * exactly (its workload, repository and ids, environment, ref, workflow file, events, secrets and
  * permissions) is the one way a policy off `main` holds it. A Vercel deployment or GCP workload
  * holds the grant read-only, in production alone (an installation token can write where the App is
- * installed, and a preview deployment runs any pull request's code), and names no run. No grant may
+ * installed, and a preview deployment runs any pull request's code), and names no run. The sole
+ * exception is the `kwf-publisher` GCP workload on the `kwf-publisher` installation, capped to
+ * `KWF_PUBLISHER_PERMISSION_CAPS`; `kwf-readonly` never holds a write on any identity. No grant may
  * hold a permission whose write level can mint or grant a credential that outlives the one-hour
  * token, and every list is explicit (the schema refuses a wildcard).
  */
 function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): string[] {
   const problems: string[] = [];
   const { identity } = policy;
+  const isKwfPublisherGrant =
+    entry.installation === 'kwf-publisher' &&
+    identity.kind === 'gcp-oidc' &&
+    policy.workload === KWF_PUBLISHER_WORKLOAD &&
+    identity.serviceAccountEmail === KWF_PUBLISHER_SERVICE_ACCOUNT_EMAIL &&
+    identity.subject === KWF_PUBLISHER_GCP_SUBJECT;
+  const isKwfReadonlyFleetGrant =
+    entry.installation === 'kwf-readonly' && isPinnedKwfReadonlyFleetIdentity(policy);
+  if (entry.installation === 'kwf-publisher' && !isKwfPublisherGrant) {
+    problems.push(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: kwf-publisher is only for the ${KWF_PUBLISHER_WORKLOAD} gcp-oidc workload`
+    );
+  }
+  const isKilocodeReleaseCommitterGrant =
+    entry.installation === 'kilo-release-committer' &&
+    policy.environments.length === 1 &&
+    policy.environments[0] === 'production' &&
+    identity.kind === 'github-oidc' &&
+    policy.workload === KILOCODE_RELEASE_COMMITTER_WORKLOAD &&
+    identity.repository === KILOCODE_RELEASE_COMMITTER_REPOSITORY &&
+    identity.repositoryId === KILOCODE_RELEASE_COMMITTER_REPOSITORY_ID &&
+    identity.repositoryOwnerId === KILOCODE_RELEASE_COMMITTER_OWNER_ID &&
+    identity.environment === KILOCODE_RELEASE_COMMITTER_ENVIRONMENT &&
+    identity.jobWorkflowRefs?.length === 1 &&
+    identity.jobWorkflowRefs[0] === KILOCODE_RELEASE_COMMITTER_WORKFLOW_REF &&
+    identity.events?.length === 1 &&
+    identity.events[0] === 'workflow_dispatch' &&
+    identity.jobWorkflowEvents === undefined &&
+    identity.callerWorkflowRefs === undefined &&
+    identity.directWorkflow !== true;
+  if (entry.installation === 'kilo-release-committer' && !isKilocodeReleaseCommitterGrant) {
+    problems.push(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-release-committer is only for the ${KILOCODE_RELEASE_COMMITTER_WORKLOAD} github-oidc workload`
+    );
+  }
+  if (entry.installation === 'kilo-release-committer') {
+    if (
+      entry.repositories.length !== 1 ||
+      entry.repositories[0] !== KILOCODE_RELEASE_COMMITTER_REPOSITORY
+    ) {
+      problems.push(
+        `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-release-committer is limited to ${KILOCODE_RELEASE_COMMITTER_REPOSITORY}`
+      );
+    }
+    for (const [name, level] of Object.entries(entry.permissions)) {
+      if (name !== 'contents') {
+        problems.push(
+          `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-release-committer holds ${name} at no access only`
+        );
+      } else if (level !== 'write' && level !== 'read') {
+        problems.push(
+          `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-release-committer holds contents at write only`
+        );
+      }
+    }
+  }
+  if (entry.installation === 'kilo-env-sync') {
+    const validEnvSyncIdentity =
+      policy.environments.length === 1 &&
+      policy.environments[0] === 'production' &&
+      identity.kind === 'github-oidc' &&
+      identity.repositoryOwnerId === KILO_ENV_SYNC_OWNER_ID &&
+      identity.environment === KILO_ENV_SYNC_ENVIRONMENT &&
+      identity.jobWorkflowRefs?.length === 1 &&
+      identity.jobWorkflowRefs[0] === KILO_ENV_SYNC_WORKFLOW_REF &&
+      identity.callerWorkflowRefs !== undefined &&
+      identity.callerWorkflowRefs.length >= 1 &&
+      identity.events.length >= 1 &&
+      identity.events.every(event => KILO_ENV_SYNC_ALLOWED_EVENTS.includes(event)) &&
+      identity.jobWorkflowEvents === undefined &&
+      identity.directWorkflow !== true;
+    if (!validEnvSyncIdentity) {
+      problems.push(
+        `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-env-sync is only for production github-oidc policies running ${KILO_ENV_SYNC_WORKFLOW_REF} in ${KILO_ENV_SYNC_ENVIRONMENT} with callerWorkflowRefs`
+      );
+    }
+    if (
+      identity.kind === 'github-oidc' &&
+      (entry.repositories.length !== 1 || entry.repositories[0] !== identity.repository)
+    ) {
+      problems.push(
+        `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-env-sync is limited to the policy's own repository (${identity.repository})`
+      );
+    }
+    for (const [name, level] of Object.entries(entry.permissions)) {
+      if (name !== 'actions_variables') {
+        problems.push(
+          `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-env-sync holds ${name} at no access only`
+        );
+      } else if (level !== 'write' && level !== 'read') {
+        problems.push(
+          `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-env-sync holds actions_variables at read or write only`
+        );
+      }
+    }
+  }
+  if (entry.installation === 'kwf-publisher') {
+    for (const [name, level] of Object.entries(entry.permissions)) {
+      const cap = KWF_PUBLISHER_PERMISSION_CAPS[name];
+      if (cap === undefined || (level === 'write' && cap !== 'write')) {
+        problems.push(
+          `dynamic ${GITHUB_APP_TOKEN_GRANT}: kwf-publisher holds ${name} at ${cap ?? 'no access'} only`
+        );
+      }
+    }
+    if (entry.permissions.workflows === 'write') {
+      for (const repository of entry.repositories) {
+        if (!KWF_PUBLISHER_WORKFLOWS_WRITE_REPOS.includes(repository)) {
+          problems.push(
+            `dynamic ${GITHUB_APP_TOKEN_GRANT}: kwf-publisher holds workflows at write only on ${KWF_PUBLISHER_WORKFLOWS_WRITE_REPOS.join(', ')}`
+          );
+        }
+      }
+    }
+  }
+  if (
+    entry.installation === 'kwf-readonly' &&
+    identity.kind !== 'vercel-oidc' &&
+    identity.kind !== 'gcp-oidc'
+  ) {
+    for (const [name, level] of Object.entries(entry.permissions)) {
+      if (level === 'write') {
+        problems.push(`dynamic ${GITHUB_APP_TOKEN_GRANT}: kwf-readonly holds ${name} at read only`);
+      }
+    }
+  }
   if (identity.kind === 'vercel-oidc' || identity.kind === 'gcp-oidc') {
     if (
       identity.kind === 'gcp-oidc' &&
@@ -1049,8 +1277,19 @@ function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): str
         `dynamic ${GITHUB_APP_TOKEN_GRANT}: a ${identity.kind} policy names no run, so it cannot set maxPerRun`
       );
     }
+    const maxAllowedPerHour = isKwfReadonlyFleetGrant
+      ? KWF_READONLY_FLEET_MAX_PER_HOUR_CEILING
+      : GITHUB_APP_TOKEN_READ_ONLY_MAX_PER_HOUR_CEILING;
+    if (entry.maxPerHour > maxAllowedPerHour) {
+      problems.push(
+        `dynamic ${GITHUB_APP_TOKEN_GRANT}: a ${identity.kind} policy allows at most ${String(maxAllowedPerHour)} mints per hour`
+      );
+    }
     for (const [name, level] of Object.entries(entry.permissions)) {
-      if (level === 'write') {
+      if (
+        level === 'write' &&
+        !(isKwfPublisherGrant && KWF_PUBLISHER_WRITE_PERMISSIONS.includes(name))
+      ) {
         problems.push(
           `dynamic ${GITHUB_APP_TOKEN_GRANT}: a ${identity.kind} policy holds ${name} at read only`
         );
@@ -1105,7 +1344,7 @@ function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): str
       `a github-oidc policy with dynamic ${GITHUB_APP_TOKEN_GRANT} cannot accept workflow_run`
     );
   }
-  if (identity.kind !== 'vercel-oidc' && identity.kind !== 'gcp-oidc') {
+  if ((identity.kind !== 'vercel-oidc' && identity.kind !== 'gcp-oidc') || isKwfPublisherGrant) {
     const permissions: Readonly<Record<string, 'read' | 'write'>> = entry.permissions;
     for (const [name, level] of Object.entries(permissions)) {
       if (level === 'write' && FORBIDDEN_GITHUB_APP_WRITE_PERMISSIONS.includes(name)) {
@@ -1132,12 +1371,21 @@ function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): str
 }
 
 const CUSTOM_DOMAIN_CLOUD_WORKFLOWS: Readonly<Record<string, string>> = {
+  'ci-deploy-audit-relay': 'deploy-audit-relay.yml',
+  'ci-deploy-internal-read-proxy': 'deploy-internal-read-proxy.yml',
   'ci-deploy-o11y': 'deploy-o11y.yml',
   'ci-deploy-sts': 'deploy-sts.yml',
   'ci-deploy-uts': 'deploy-uts.yml',
   'ci-deploy-uts-feed': 'deploy-uts-feed.yml',
 };
 const KILOAPPS_IO_ZONE_ID = '9f7103cbcadbe93a052c120f231e8507';
+const KILO_STS_DEV_ZONE_ID = '9015982a6cbafaed20fc9ed84b5fdaca';
+
+function matchesCustomDomainZones(policy: Policy, zones: readonly string[]): boolean {
+  if (!matchesCustomDomainDeployIdentity(policy)) return false;
+  if (policy.workload === 'ci-deploy-sts') return sameList(zones, [KILO_STS_DEV_ZONE_ID]);
+  return sameList(zones, [KILOAPPS_IO_ZONE_ID]);
+}
 
 function matchesCustomDomainDeployIdentity(policy: Policy): boolean {
   const { identity } = policy;
@@ -1184,12 +1432,17 @@ function matchesCustomDomainDeployIdentity(policy: Policy): boolean {
 }
 
 /**
- * o11y's Basin Pipelines upload fails with Cloudflare 10164 under Individual Workers Editor.
- * The bench workflow deploys both Workers with one token; only dashboard has a script tag until
- * the first ingest deploy creates its Worker. Remove each exception when its blocker is gone.
+ * The sole account-wide Scripts Write exceptions (`ACCOUNT_WIDE_SCRIPTS_WORKLOADS`, shared with
+ * the deploy-token object's defence in depth): o11y's Basin Pipelines upload fails with
+ * Cloudflare 10164 under Individual Workers Editor (T6-A1), and the bench workflow deploys both
+ * Workers with one token while only dashboard has a script tag until the first ingest deploy
+ * creates its Worker (T6-A2). Until T6-A1/A2 tags their Workers, these two tokens stay
+ * account-wide and can still in principle replace a reserved Worker; every other grant with
+ * Workers Scripts Write must declare `scriptTags`. Remove each exception when its blocker is gone.
  */
 function allowsAccountWideScripts(policy: Policy, entry: CloudflareDeployGrant): boolean {
   const { identity } = policy;
+  if (!ACCOUNT_WIDE_SCRIPTS_WORKLOADS.includes(policy.workload)) return false;
   if (
     identity.kind !== 'github-oidc' ||
     identity.repositoryOwnerId !== KILO_ORG_CLOUD_REPOSITORY.repositoryOwnerId ||
@@ -1295,12 +1548,28 @@ function cloudflareDeployProblems(
       `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: allowAllScripts requires scriptTags for at least two Workers`
     );
   }
+  if (Object.keys(pins.reservedScriptTags).length === 0) {
+    problems.push(
+      `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: CLOUDFLARE_DEPLOY_PINS pins no reserved script tags`
+    );
+  }
   const { scriptTags } = entry;
   if (scriptTags !== undefined) {
-    for (const script of Object.keys(scriptTags)) {
+    for (const [script, tag] of Object.entries(scriptTags)) {
       if (!entry.intendedScripts.includes(script)) {
         problems.push(
           `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: scriptTags maps ${script}, which intendedScripts does not list`
+        );
+      }
+      const reserved = Object.hasOwn(pins.reservedScriptTags, tag)
+        ? pins.reservedScriptTags[tag]
+        : undefined;
+      if (
+        reserved !== undefined &&
+        (policy.workload !== reserved.ownerWorkload || script !== reserved.script)
+      ) {
+        problems.push(
+          `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: scriptTags maps ${script} to the script tag of ${reserved.script}, which is reserved for ${reserved.ownerWorkload}`
         );
       }
     }
@@ -1399,7 +1668,7 @@ function cloudflareDeployProblems(
     if (
       group.id === CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID &&
       entry.intendedRoutes.length === 0 &&
-      !(sameList(entry.zones, [KILOAPPS_IO_ZONE_ID]) && matchesCustomDomainDeployIdentity(policy))
+      !matchesCustomDomainZones(policy, entry.zones)
     ) {
       problems.push(
         `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: Workers Routes Write requires zone patterns in intendedRoutes or a pinned Custom Domain workload and zone`
@@ -1424,6 +1693,14 @@ function cloudflareDeployProblems(
     }
   }
   for (const zone of entry.zones) {
+    if (
+      zone === KILO_STS_DEV_ZONE_ID &&
+      !(policy.workload === 'ci-deploy-sts' && matchesCustomDomainDeployIdentity(policy))
+    ) {
+      problems.push(
+        `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: zone ${KILO_STS_DEV_ZONE_ID} (kilo-sts.dev) is reserved for ci-deploy-sts`
+      );
+    }
     for (const environment of policy.environments) {
       if (!pins.allowedZones[environment].includes(zone)) {
         problems.push(

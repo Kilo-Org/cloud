@@ -5272,17 +5272,20 @@
         "description": "Otkiva pokušaje zaobilaženja uputa ili probijanja zaštita modela."
       },
       "pii": {
-        "label": "PII i tajne"
+        "label": "PII i tajne",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API ključevi",
+      "contactInformation": "Podaci za kontakt",
       "personalData": {
         "label": "Osobni podaci",
         "description": "Imena, adrese e-pošte, telefonski brojevi."
       },
       "secrets": {
         "label": "Tajne",
-        "description": "API ključevi, tokeni, zaporke."
+        "description": "API ključevi, tokeni."
       }
     }
   },

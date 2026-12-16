@@ -1,0 +1,12 @@
+# The kiloclaw Worker (services/kiloclaw/wrangler.jsonc). It mints scoped STS tokens over its
+# `STS` SecretsBroker binding for its two web-app internal calls (instance-ready and
+# scheduled-action side effects) once `WEB_INTERNAL_AUTH=sts`; it reads no bundle secrets.
+workload: kiloclaw
+environments:
+  - production
+identity:
+  kind: worker-binding
+secrets: []
+scopes:
+  - web:kiloclaw.instance-ready.write
+  - web:kiloclaw.scheduled-actions.write

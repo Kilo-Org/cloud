@@ -227,7 +227,10 @@ async function persistAnonymizeSuccessTx(params: {
       for (const sessionId of deletedDeviceSessionIds ?? []) {
         invalidateDeviceSession(sessionId);
       }
-      void scheduleDeviceSessionRealtimeClose({ kiloUserId: rest.anonymizedUserId });
+      void scheduleDeviceSessionRealtimeClose(
+        { kiloUserId: rest.anonymizedUserId },
+        { persist: false }
+      );
     }
     return rest;
   };

@@ -9,11 +9,10 @@ jest.mock('@kilocode/worker-utils/scheduled-job-observability', () => ({
   emitScheduledJobEvent: jest.fn(),
 }));
 
-jest.mock('@/lib/device-auth/device-auth', () => ({ cleanupExpiredDeviceAuthRequests: jest.fn() }));
 jest.mock('@/lib/device-auth/desktop-poll-token-provenance', () => ({
-  cleanupExpiredDesktopPollTokenProvenance: jest.fn(),
-  reportDesktopPollProvenanceFailure: jest.fn(),
+  cleanupExpiredDesktopProvenance: jest.fn(),
 }));
+jest.mock('@/lib/device-auth/device-auth', () => ({ cleanupExpiredDeviceAuthRequests: jest.fn() }));
 jest.mock('@/lib/auth/native-admission', () => ({ cleanupExpiredAdmissionChallenges: jest.fn() }));
 jest.mock('@/lib/auth/pending-link', () => ({ cleanupExpiredPendingAuthLinks: jest.fn() }));
 jest.mock('@/lib/auth/device-sessions', () => ({
@@ -42,11 +41,8 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   sentryLogger: jest.fn(() => jest.fn()),
 }));
 
+import { cleanupExpiredDesktopProvenance } from '@/lib/device-auth/desktop-poll-token-provenance';
 import { cleanupExpiredDeviceAuthRequests } from '@/lib/device-auth/device-auth';
-import {
-  cleanupExpiredDesktopPollTokenProvenance,
-  reportDesktopPollProvenanceFailure,
-} from '@/lib/device-auth/desktop-poll-token-provenance';
 import { cleanupExpiredBrowserAuthorityRows } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { cleanupExpiredAdmissionChallenges } from '@/lib/auth/native-admission';
 import { cleanupExpiredPendingAuthLinks } from '@/lib/auth/pending-link';
@@ -93,13 +89,10 @@ describe('GET /api/cron/cleanup-device-auth', () => {
     }
   );
 
-  it.each([
-    ['successful', false],
-    ['failed', true],
-  ])('emits all legacy cleanup counts with a %s provenance sweep', async (_label, fails) => {
-    const sweep = jest.mocked(cleanupExpiredDesktopPollTokenProvenance);
-    if (fails) sweep.mockRejectedValueOnce(new Error('provenance sweep fixture'));
-    else sweep.mockResolvedValueOnce(undefined);
+  it.each([false, true])('emits cleanup counts when provenance sweep fails: %s', async fails => {
+    if (fails) {
+      jest.mocked(cleanupExpiredDesktopProvenance).mockRejectedValueOnce(new Error('sweep failed'));
+    }
     jest.mocked(cleanupExpiredDeviceAuthRequests).mockResolvedValue(2);
     jest.mocked(cleanupExpiredDeviceRefreshTokens).mockResolvedValue(7);
     jest.mocked(cleanupExpiredAdmissionChallenges).mockResolvedValue(1);
@@ -120,12 +113,9 @@ describe('GET /api/cron/cleanup-device-auth', () => {
     );
 
     expect(response.status).toBe(200);
+    expect(cleanupExpiredDesktopProvenance).toHaveBeenCalledTimes(1);
     expect(cleanupExpiredBrowserAuthorityRows).toHaveBeenCalledTimes(1);
     expect(cleanupExpiredWebSessionRevocations).toHaveBeenCalledTimes(1);
-    expect(sweep).toHaveBeenCalledTimes(1);
-    expect(jest.mocked(reportDesktopPollProvenanceFailure).mock.calls).toEqual(
-      fails ? [['sweep']] : []
-    );
     expect(mockEmitScheduledJobEvent).toHaveBeenCalledWith({
       outcome: 'succeeded',
       deleted_device_auth_request_count: 2,

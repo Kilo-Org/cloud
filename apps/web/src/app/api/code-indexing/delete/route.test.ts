@@ -241,7 +241,7 @@ describe('POST /api/code-indexing/delete', () => {
     expect(await manifestFiles(organization.id)).toEqual(['src/old.ts']);
   });
 
-  test('lets an organization member delete files through its membership', async () => {
+  test('returns 403 when a member requests a delete across branches', async () => {
     signInWithSession(member);
 
     const response = await POST(
@@ -250,6 +250,25 @@ describe('POST /api/code-indexing/delete', () => {
           organizationId: organization.id,
           projectId: 'acme/app',
           filePaths: ['src/old.ts'],
+        })
+      )
+    );
+
+    expect(response.status).toBe(403);
+    expect(await manifestFiles(organization.id)).toEqual(['src/old.ts']);
+    expect(milvusDeletes()).toHaveLength(0);
+  });
+
+  test('lets an organization member delete files through its membership', async () => {
+    signInWithSession(member);
+
+    const response = await POST(
+      createRequest(
+        JSON.stringify({
+          organizationId: organization.id,
+          projectId: 'acme/app',
+          gitBranch: 'main',
+          filePaths: ['src/old.ts', 'src/missing.ts'],
         })
       )
     );
@@ -269,7 +288,7 @@ describe('POST /api/code-indexing/delete', () => {
     expect(milvusDeletes()).toHaveLength(0);
   });
 
-  test('binds a staff organization write proof to this REST pathname and method', async () => {
+  test('denies a non-member staff write without an approved support grant and changes nothing', async () => {
     signInWithSession(admin);
 
     const response = await withEnforcedAdminNetwork(() =>
@@ -287,16 +306,8 @@ describe('POST /api/code-indexing/delete', () => {
       )
     );
 
-    expect(response.status).toBe(403);
-    const body = (await response.json()) as { stepUp?: { binding?: unknown } };
-    expect(body.stepUp?.binding).toEqual({
-      actionClass: 'support_write',
-      surface: 'rest',
-      route: ROUTE,
-      method: 'post',
-      targetKind: 'organization',
-      targetId: organization.id,
-    });
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ success: false, deletedFiles: 0 });
     expect(await manifestFiles(organization.id)).toEqual(['src/old.ts']);
     expect(milvusDeletes()).toHaveLength(0);
   });
@@ -341,6 +352,7 @@ describe('POST /api/code-indexing/delete', () => {
       JSON.stringify({
         organizationId: organization.id,
         projectId: 'acme/app',
+        gitBranch: 'main',
         filePaths: ['src/old.ts'],
       });
 

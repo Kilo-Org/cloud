@@ -12,9 +12,11 @@ import { accounts as accountRows, revocations, workflowGrants, workSources } fro
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 import { lockAccount } from '../subjects/authority-locks';
 import {
+  authorityAnswerFenced,
   orgAuthorityIsMember,
   orgAuthorityRole,
   selectedOrgAuthorityIsCurrent,
+  subjectAuthorityHeld,
 } from '../subjects/selected-sso';
 import { lockLiveWorkSourceRoot } from '../workflow-grants/work-source-store';
 
@@ -86,6 +88,17 @@ export async function automationRuntimePurpose(
   if (candidate === undefined) return null;
   await lockAccount(tx, candidate.owner, 'share');
   if (candidate.owner !== source.subject) await lockAccount(tx, source.subject, 'share');
+  // Fence every prefetched membership this mint rests on — the grant owner's and the automation
+  // principal's (the subject the token acts as) — not only the authorizer: a prepared hold, or a
+  // subject operation newer than either answer, refuses the source. The root answer is fenced
+  // inside `lockLiveWorkSourceRoot` above.
+  if (await subjectAuthorityHeld(tx, candidate.owner)) return null;
+  if (candidate.owner !== source.subject && (await subjectAuthorityHeld(tx, source.subject)))
+    return null;
+  if (org !== null && (await authorityAnswerFenced(tx, candidate.owner, authorities.org)))
+    return null;
+  if (org !== null && (await authorityAnswerFenced(tx, source.subject, authorities.principal)))
+    return null;
   const [authority] = await tx
     .select({
       owner: grant.accountId,

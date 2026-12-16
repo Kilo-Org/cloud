@@ -40,7 +40,7 @@ import {
  *    `audience`, exactly the scope `kilo-api:home-widget.use` (`invalid_scope`), an optional
  *    `kilo-api` resource (`invalid_target`) and an optional organization id;
  * 3. the DPoP proof of the request (`invalid_dpop_proof`);
- * 4. one SQL statement (`uts.exchange_home_widget_grant`, migration 0024): the app grant and its
+ * 4. one store transaction (`grants.exchangeHomeWidget` in `src/grants/store.ts`): the app grant and its
  *    key, the proof's `jti`, the scope, the hourly limit, the organization, the replaced widget
  *    grant and the audit rows;
  * 5. one feed publish when a previous widget grant was replaced, and one signer call.

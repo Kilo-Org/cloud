@@ -200,8 +200,11 @@ export function CodeReviewStreamView({
   }, [reviewStatus, onComplete]);
 
   const getTicket = useCallback(
-    async (sessionId: string): Promise<{ ticket: string; expiresAt: number }> => {
-      return fetchStreamTicket(sessionId, organizationId);
+    async (
+      sessionId: string,
+      signal?: AbortSignal
+    ): Promise<{ ticket: string; expiresAt: number }> => {
+      return fetchStreamTicket(sessionId, organizationId, signal ? { signal } : undefined);
     },
     [organizationId]
   );
@@ -239,12 +242,13 @@ export function CodeReviewStreamView({
     }
 
     let cancelled = false;
+    const abortController = new AbortController();
     setWsError(null);
 
     async function connect() {
       if (cancelled || !cloudAgentSessionId) return;
       try {
-        const result = await getTicket(cloudAgentSessionId);
+        const result = await getTicket(cloudAgentSessionId, abortController.signal);
         if (cancelled) return;
 
         const url = new URL('/stream', CLOUD_AGENT_NEXT_WS_URL);
@@ -263,7 +267,7 @@ export function CodeReviewStreamView({
             if (!cancelled) setConnectionState(state);
           },
           onRefreshTicket: async () => {
-            const refreshed = await getTicket(cloudAgentSessionId);
+            const refreshed = await getTicket(cloudAgentSessionId, abortController.signal);
             if (cancelled) throw new Error('Review stream disconnected');
             return refreshed.ticket;
           },
@@ -282,6 +286,7 @@ export function CodeReviewStreamView({
 
     return () => {
       cancelled = true;
+      abortController.abort();
       wsManagerRef.current?.disconnect();
       wsManagerRef.current = null;
     };

@@ -92,7 +92,7 @@ function run({ sts = [{ status: 200, body: bundle() }], inputs = {} } = {}) {
         ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'request-token-value',
         INPUT_WORKLOAD: 'ci-vercel-promote',
         INPUT_SECRETS: 'SENTRY_AUTH_TOKEN\nAXIOM_ANNOTATION_TOKEN\n',
-        INPUT_STS_URL: 'https://sts.kiloapps.io',
+        INPUT_STS_URL: 'https://sts.kilo-sts.dev',
         ...inputs,
       },
     });
@@ -125,8 +125,8 @@ test('sets the requested keys as outputs and masks the token and every value', (
     assert.ok(result.stdout.includes(`::add-mask::${value}`), `masks ${value}`);
     assert.ok(!result.argv.includes(value), 'never in a command line');
   }
-  assert.ok(result.configs.includes('url = "https://sts.kiloapps.io/v1/bundle"'));
-  assert.ok(result.configs.includes('audience=https%3A%2F%2Fsts.kiloapps.io'));
+  assert.ok(result.configs.includes('url = "https://sts.kilo-sts.dev/v1/bundle"'));
+  assert.ok(result.configs.includes('audience=https%3A%2F%2Fsts.kilo-sts.dev'));
 });
 
 test('refuses a bundle of another workload, a stale bundle and a missing key', () => {
@@ -206,7 +206,7 @@ test('refuses an undeclared key, another STS origin and a missing OIDC permissio
     [{ INPUT_STS_URL: 'https://sts.example.test' }, /input sts-url must be/],
     [
       { INPUT_STS_URL: 'https://sts-staging.kiloapps.io' },
-      /input sts-url must be https:\/\/sts\.kiloapps\.io/,
+      /input sts-url must be https:\/\/sts\.kilo-sts\.dev/,
     ],
     [{ ACTIONS_ID_TOKEN_REQUEST_TOKEN: '' }, /id-token: write/],
   ]) {

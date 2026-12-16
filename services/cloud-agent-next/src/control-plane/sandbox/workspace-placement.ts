@@ -2,20 +2,18 @@ import {
   getAwsEc2AllocationInstanceType,
   getSandboxAllocationInstance,
   getSandboxAllocationProvider,
-  getSandboxAllocationResources,
   normalizeSandboxAllocation,
   sandboxAllocationSchema,
 } from '@kilocode/worker-utils/sandbox-allocation';
-import type { ByocVercelSource } from '../../byoc/vercel-provider.js';
+import type { ByocSource } from '../../byoc/owner.js';
 import {
   buildWorkspaceSandboxBillingInput,
   type SandboxBillingInput,
 } from '../../container-usage-context.js';
 import type { SessionEnvironmentReference } from '../../environment-build/reference.js';
-import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
 import { sandboxProviderConfigurationSchema } from '../../sandbox-control/provider.js';
-import type { VercelProviderLocator } from '../../sandbox-control/vercel-provider.js';
 import { SandboxProviderBindingSchema } from '../../sandbox-provider-binding.js';
+import { isRetiredSandboxProvider } from '../../shared/sandbox-provider.js';
 import {
   environmentWorkspaceDirectory,
   ISOLATED_CONTAINER_WORKSPACE_PATH,
@@ -79,60 +77,11 @@ export function workspaceCwd(input: string | undefined, directory: string): stri
   return segments.length === 0 ? undefined : segments.join('/');
 }
 /**
- * Checks a caller's ensure input against the workspace placement. The stored
- * record owns every launch decision: a caller field that differs, or that the
- * record does not carry, is refused instead of merged.
- */
-export function mergeWorkspaceEnsure(
-  workspace: WorkspaceSpecRecord | null,
-  sandboxId: string,
-  input?: EnsureAllocationInput
-): EnsureAllocationInput {
-  const base = workspacePlacementInput(workspace, sandboxId);
-  if (input === undefined) return base;
-  const conflict = (field: string): never => {
-    logControlDiagnostic(
-      'sandbox_v1_placement_conflict',
-      { sandboxId, workspaceId: workspace?.workspaceId, field },
-      'warn'
-    );
-    throw new Error('The sandbox placement conflicts with the workspace record');
-  };
-  const differs = (left: unknown, right: unknown): boolean =>
-    left !== undefined && right !== undefined && JSON.stringify(left) !== JSON.stringify(right);
-  if (differs(base.provider, input.provider)) conflict('provider');
-  if (differs(base.sandboxKind, input.sandboxKind)) conflict('sandboxKind');
-  if (differs(base.allocationName, input.allocationName)) conflict('allocationName');
-  if (differs(base.configuration, input.configuration)) conflict('configuration');
-  if (differs(base.byoc, input.byoc)) conflict('byoc');
-  if (differs(base.locator, input.locator)) conflict('locator');
-  if (differs(base.egressMode, input.egressMode)) conflict('egressMode');
-  if (differs(base.egressAllowlist, input.egressAllowlist)) conflict('egressAllowlist');
-  if (differs(base.egressAudit, input.egressAudit)) conflict('egressAudit');
-  // The stored placement owns every launch decision. A caller field the
-  // record does not carry is still a new decision, so it is refused rather
-  // than merged: a chat may attach, not re-place.
-  for (const field of [
-    'provider',
-    'sandboxKind',
-    'allocationName',
-    'configuration',
-    'byoc',
-    'locator',
-    'egressMode',
-    'egressAllowlist',
-    'egressAudit',
-  ] as const) {
-    if (input[field] !== undefined && base[field] === undefined) conflict(field);
-  }
-  return base;
-}
-/**
  * The placement the workspace owns. Every launch path (adopt, prepare, wake,
- * status) resolves it from this record, so waking a BYOC workspace cannot
- * replace its stored provider with the default pool.
+ * status, chat) resolves it from this record and ignores a caller's selection,
+ * so neither a wake nor a chat can move a BYOC workspace to another provider.
  */
-function workspacePlacementInput(
+export function workspacePlacementInput(
   workspace: WorkspaceSpecRecord | null,
   sandboxId: string
 ): EnsureAllocationInput {
@@ -148,8 +97,10 @@ function workspacePlacementInput(
     throw new Error('The workspace provider binding is invalid');
   const bound = binding?.success === true ? binding.data : null;
   const requiredProvider = internalWorkspaceProvider(workspace.spec.provider);
-  if (bound?.kind === 'cloudflare') throw new Error('The workspace provider binding is retired');
-  if (bound?.kind === 'vercel' && bound.source.kind !== 'byoc')
+  if (
+    isRetiredSandboxProvider(requiredProvider) ||
+    (bound !== null && isRetiredSandboxProvider(bound.kind))
+  )
     throw new Error('The workspace provider binding is retired');
   if (bound !== null && bound.kind !== requiredProvider)
     throw new Error('The workspace provider binding conflicts with its provider');
@@ -170,9 +121,7 @@ function workspacePlacementInput(
   const derivedConfiguration = sandboxProviderConfigurationSchema.parse(
     provider === 'cloudflare-containers'
       ? { provider, instance: getSandboxAllocationInstance(normalized) }
-      : provider === 'aws-ec2'
-        ? { provider, instanceType: getAwsEc2AllocationInstanceType(normalized) }
-        : { provider, resources: getSandboxAllocationResources(normalized) }
+      : { provider, instanceType: getAwsEc2AllocationInstanceType(normalized) }
   );
   if (
     placement.configuration !== undefined &&
@@ -181,14 +130,12 @@ function workspacePlacementInput(
   )
     throw new Error('The workspace placement configuration conflicts with its allocation');
   const byoc = source ?? placement.byoc;
-  const locator = placement.locator;
   return {
     provider,
     ...(allocationName === undefined ? {} : { allocationName }),
     ...(sandboxKind === undefined ? {} : { sandboxKind }),
-    ...(byoc === undefined ? {} : { byoc: byoc as ByocVercelSource }),
+    ...(byoc === undefined ? {} : { byoc: byoc as ByocSource }),
     configuration: derivedConfiguration,
-    ...(locator === undefined ? {} : { locator: locator as VercelProviderLocator }),
     ...(placement.egressMode === undefined ? {} : { egressMode: placement.egressMode }),
     ...(placement.egressAllowlist === undefined
       ? {}

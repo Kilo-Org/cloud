@@ -40,6 +40,13 @@ describe('stsIssuerOfDeployment', () => {
     expect(stsIssuerOfDeployment(PRODUCTION, FOREIGN_ISSUER)).toBeNull();
   });
 
+  it('refuses every issuer other than the production primary in confirmed production', () => {
+    expect(STS_ISSUERS.production).toBe('https://sts.kilo-sts.dev');
+    expect(stsIssuerOfDeployment(PRODUCTION, FOREIGN_ISSUER)).toBeNull();
+    expect(stsIssuerOfDeployment(LOCAL, FOREIGN_ISSUER)).toBeNull();
+    expect(stsIssuerOfDeployment(STAGING, FOREIGN_ISSUER)).toBeNull();
+  });
+
   it('admits only the loopback issuer outside Vercel', () => {
     expect(stsIssuerOfDeployment(LOCAL, LOCAL_STS_ISSUER)).toBe(LOCAL_STS_ISSUER);
     expect(stsIssuerOfDeployment(LOCAL, FOREIGN_ISSUER)).toBeNull();

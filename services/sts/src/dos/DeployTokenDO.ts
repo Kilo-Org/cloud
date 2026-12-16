@@ -37,6 +37,7 @@ import {
   type ReturnedTokenPolicy,
 } from '../cloudflare/client';
 import {
+  ACCOUNT_WIDE_SCRIPTS_WORKLOADS,
   CLOUDFLARE_DEPLOY_PINS,
   CLOUDFLARE_MINTING_TOKEN_SECRET,
   DEPLOY_TOKEN_ACCOUNT_LIMIT_RETRY_AFTER_SECONDS,
@@ -53,6 +54,7 @@ import {
   DEPLOY_TOKEN_MINT_BUDGET_MS,
   DEPLOY_TOKEN_PRUNE_INTERVAL_MS,
   DEPLOY_TOKEN_RETRY_AFTER_SECONDS,
+  DEPLOY_TOKEN_REVOKE_CHECK_MS,
   DEPLOY_TOKEN_ROUTE_ZONES_PER_CHECK,
   DEPLOY_TOKEN_ROW_RETENTION_MS,
   DEPLOY_TOKEN_SWEEP_INTERVAL_MS,
@@ -87,6 +89,7 @@ import {
   retryAfterSeconds,
   runKey,
 } from './common';
+import { doCapabilityRefused } from './capability-auth';
 
 type DeployTokenDatabase = DrizzleSqliteDODatabase<typeof schema>;
 type DeployTokenRow = typeof schema.deployToken.$inferSelect;
@@ -342,6 +345,8 @@ const SLOT_ROUTES_BY_SCRIPT_PREFIX = 'slot_routes_by_script:';
  * existed hold none and keep the permission-set-name check alone.
  */
 const SLOT_GRANT_FINGERPRINT_PREFIX = 'slot_grant_fingerprint:';
+/** Per slot: the minting policy's identity digest, so narrowing `policy.identity` revokes the token. */
+const SLOT_POLICY_IDENTITY_DIGEST_PREFIX = 'slot_identity_digest:';
 
 /**
  * The canonical text whose SHA-256 fingerprints a grant's compiled coverage: its permission
@@ -406,6 +411,48 @@ function selectedTagsForRow(
     if (tag !== undefined) return [tag];
   }
   return everyTag;
+}
+
+/**
+ * The script name a selected tag maps under, when it is reserved for another workload or name,
+ * or `*` when the grant would mint account-wide Workers Scripts Write outside the sole
+ * exceptions: `deployTokenPolicies` puts `scriptsWriteGroupId` on resource `*` exactly when no
+ * tags are selected, which can deploy every reserved Worker. That path is allowed only for
+ * `ACCOUNT_WIDE_SCRIPTS_WORKLOADS` (`ci-deploy-o11y` and `ci-deploy-kilo-bench`, until T6-A1/A2
+ * tags their Workers) with no `scriptTags` at all; with `scriptTags` declared but none selected
+ * it fails closed for every workload. A grant without that group cannot write scripts
+ * account-wide, so an unscoped mint of its other groups is no reserved-tag violation.
+ */
+function reservedScriptTagViolation(
+  pins: CloudflareDeployPins,
+  workload: string,
+  grant: Pick<CloudflareDeployGrant, 'permissionGroups' | 'scriptTags'>,
+  selectedTags: readonly string[] | undefined
+): string | undefined {
+  const { scriptTags } = grant;
+  const hasAccountWideScripts = grant.permissionGroups.some(
+    group => group.id === pins.scriptsWriteGroupId && group.scope === 'account'
+  );
+  if (hasAccountWideScripts && selectedTags === undefined) {
+    if (scriptTags === undefined && ACCOUNT_WIDE_SCRIPTS_WORKLOADS.includes(workload)) {
+      return undefined;
+    }
+    return '*';
+  }
+  if (scriptTags === undefined || selectedTags === undefined) return undefined;
+  for (const [name, tag] of Object.entries(scriptTags)) {
+    if (!selectedTags.includes(tag)) continue;
+    const reserved = Object.hasOwn(pins.reservedScriptTags, tag)
+      ? pins.reservedScriptTags[tag]
+      : undefined;
+    if (
+      reserved !== undefined &&
+      (reserved.ownerWorkload !== workload || name !== reserved.script)
+    ) {
+      return name;
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -581,7 +628,18 @@ export class DeployTokenDO extends DurableObject<Env> {
    * a fresh slot while the failed slot stays recorded as `outcomeUnknown` (counted against limits
    * and swept); unreadable 200 and 3xx answers are never retried.
    */
-  async mint(raw: DeployTokenMintRequest): Promise<DeployTokenMintResult> {
+  async mint(raw: DeployTokenMintRequest, capability?: string): Promise<DeployTokenMintResult> {
+    if (
+      await doCapabilityRefused(
+        this.env,
+        'DeployTokenDO',
+        'mint',
+        this.#config.environment,
+        capability
+      )
+    ) {
+      return UNAVAILABLE;
+    }
     const input = DeployTokenMintRequestSchema.parse(raw);
     if (input.environment !== this.#config.environment) return UNAVAILABLE;
     const accountId = this.#config.cloudflareDeployAccountId;
@@ -590,10 +648,14 @@ export class DeployTokenDO extends DurableObject<Env> {
       return UNAVAILABLE;
     }
     const pins = (this.constructor as typeof DeployTokenDO).cloudflareDeployPins;
-    if (pins.forbiddenGroupIds.length === 0 || pins.allowedGroups.length === 0) {
+    if (
+      pins.forbiddenGroupIds.length === 0 ||
+      pins.allowedGroups.length === 0 ||
+      Object.keys(pins.reservedScriptTags).length === 0
+    ) {
       // Setup step 5 set the account before step 3 pinned the groups.
       console.error(
-        'sts: deploy token refused: CF_DEPLOY_ACCOUNT_ID is set but CLOUDFLARE_DEPLOY_PINS has no forbidden or allowed groups'
+        'sts: deploy token refused: CF_DEPLOY_ACCOUNT_ID is set but CLOUDFLARE_DEPLOY_PINS has no forbidden or allowed groups, or no reserved script tags'
       );
       return { status: 'refused', reason: 'not_configured' };
     }
@@ -611,10 +673,11 @@ export class DeployTokenDO extends DurableObject<Env> {
       });
       return { status: 'refused', reason: 'grant_not_allowed' };
     }
+    if (bundledPolicy === null) return UNAVAILABLE;
+    const computedPolicyIdentityDigest = await policyIdentityDigest(bundledPolicy);
     if (
-      bundledPolicy === null ||
-      (input.policyIdentityDigest !== undefined &&
-        input.policyIdentityDigest !== (await policyIdentityDigest(bundledPolicy)))
+      input.policyIdentityDigest !== undefined &&
+      input.policyIdentityDigest !== computedPolicyIdentityDigest
     ) {
       return UNAVAILABLE;
     }
@@ -640,6 +703,23 @@ export class DeployTokenDO extends DurableObject<Env> {
         return { status: 'refused', reason: 'script_not_allowed' };
       }
       selectedTags = Object.values(scriptTags);
+    }
+    // Defense in depth past the loader: a reserved tag may only be minted by its dedicated
+    // workload under its own script name, and account-wide Scripts Write only by the sole
+    // allowlisted exceptions, whatever a (stale or direct) grant maps. This runs before any
+    // manager or Cloudflare call.
+    const reservedViolation = reservedScriptTagViolation(
+      pins,
+      caller.workload,
+      grant,
+      selectedTags
+    );
+    if (reservedViolation !== undefined) {
+      console.error('sts: deploy token refused: a reserved script tag outside its owner', {
+        workload: caller.workload,
+        script: reservedViolation,
+      });
+      return { status: 'refused', reason: 'script_not_allowed' };
     }
     const callStartedAt = Date.now();
     // A Worker clock ahead of this one must not lengthen the budget.
@@ -738,6 +818,10 @@ export class DeployTokenDO extends DurableObject<Env> {
         await sha256Base64Url(
           deployGrantFingerprintSource(grant, accountId, pins, selectedTags, script)
         )
+      );
+      this.ctx.storage.kv.put(
+        `${SLOT_POLICY_IDENTITY_DIGEST_PREFIX}${slot}`,
+        computedPolicyIdentityDigest
       );
       this.#creating.add(slot);
       let outcome: { result: DeployTokenMintResult; retryDelayMs: number | null };
@@ -1033,7 +1117,21 @@ export class DeployTokenDO extends DurableObject<Env> {
    * by the caller as by the alarm: until then the caller hears `unavailable` with the time left,
    * and no call is made.
    */
-  async revoke(raw: DeployTokenRevokeRequest): Promise<DeployTokenRevokeOutcome> {
+  async revoke(
+    raw: DeployTokenRevokeRequest,
+    capability?: string
+  ): Promise<DeployTokenRevokeOutcome> {
+    if (
+      await doCapabilityRefused(
+        this.env,
+        'DeployTokenDO',
+        'revoke',
+        this.#config.environment,
+        capability
+      )
+    ) {
+      return UNAVAILABLE;
+    }
     const input = DeployTokenRevokeRequestSchema.parse(raw);
     if (input.environment !== this.#config.environment) return UNAVAILABLE;
     let row = this.#rowFor(input.tokenId);
@@ -1168,16 +1266,29 @@ export class DeployTokenDO extends DurableObject<Env> {
     const pins = (this.constructor as typeof DeployTokenDO).cloudflareDeployPins;
     const grants = new Map<
       string,
-      { permissionSet: string | null; grant: CloudflareDeployGrant | undefined }
+      {
+        permissionSet: string | null;
+        grant: CloudflareDeployGrant | undefined;
+        policy: ReturnType<PolicyIndex['get']>;
+      }
     >();
     for (const row of rows) {
       let live = grants.get(row.workload);
       if (live === undefined) {
         const policy = index.get(this.#config.environment, row.workload);
         const grant = policy === null ? undefined : cloudflareDeployGrant(policy);
-        live = { permissionSet: grant?.permissionSet ?? null, grant };
+        live = { permissionSet: grant?.permissionSet ?? null, grant, policy };
         grants.set(row.workload, live);
       }
+      const storedIdentityDigest = this.ctx.storage.kv.get<string>(
+        `${SLOT_POLICY_IDENTITY_DIGEST_PREFIX}${row.slot}`
+      );
+      // A row minted before identity digests were stored holds none and is grandfathered
+      // until natural expiry, like a pre-fingerprint row.
+      const identityMatches =
+        storedIdentityDigest === undefined ||
+        live.policy === null ||
+        storedIdentityDigest === (await policyIdentityDigest(live.policy));
       const stored = this.ctx.storage.kv.get<string>(`${SLOT_GRANT_FINGERPRINT_PREFIX}${row.slot}`);
       let fingerprintMatches = stored === undefined;
       if (!fingerprintMatches && live.grant !== undefined) {
@@ -1204,7 +1315,29 @@ export class DeployTokenDO extends DurableObject<Env> {
         const coverageOnly = await sha256Base64Url(deployGrantCoverageSource(live.grant));
         fingerprintMatches = stored === fingerprint || stored === coverageOnly;
       }
-      if (live.permissionSet === row.permissionSet && fingerprintMatches) {
+      // A live token minted before a tag was reserved (or under a grant the loader would now
+      // refuse) is withdrawn, not left to run to expiry.
+      let reservedViolation: string | undefined;
+      if (
+        live.grant !== undefined &&
+        live.permissionSet === row.permissionSet &&
+        fingerprintMatches
+      ) {
+        const intended = StringListSchema.safeParse(JSON.parse(row.intendedScripts));
+        const rowScripts = intended.success ? intended.data : [];
+        reservedViolation = reservedScriptTagViolation(
+          pins,
+          row.workload,
+          live.grant,
+          selectedTagsForRow(live.grant, rowScripts)
+        );
+      }
+      if (
+        live.permissionSet === row.permissionSet &&
+        fingerprintMatches &&
+        identityMatches &&
+        reservedViolation === undefined
+      ) {
         continue;
       }
       console.warn('sts: deploy token owed for deletion; its grant was withdrawn or narrowed', {
@@ -1460,6 +1593,7 @@ export class DeployTokenDO extends DurableObject<Env> {
   #forgetRouteTuples(slot: number): void {
     this.ctx.storage.kv.delete(`${SLOT_ROUTES_BY_SCRIPT_PREFIX}${slot}`);
     this.ctx.storage.kv.delete(`${SLOT_GRANT_FINGERPRINT_PREFIX}${slot}`);
+    this.ctx.storage.kv.delete(`${SLOT_POLICY_IDENTITY_DIGEST_PREFIX}${slot}`);
   }
 
   /** Earliest time token creation may call Cloudflare again (429 hold or create-only 503 hold). */
@@ -2200,8 +2334,11 @@ export class DeployTokenDO extends DurableObject<Env> {
    * since that list. Such a route is expected only when one live token intends both its Worker
    * (`intendedScripts`) and its pattern (`intendedRoutes`), so a new or changed pattern that sends
    * traffic to an intended Worker counts too, and so does one token's pattern pointed at another
-   * token's Worker. A removed route, or one changed to run no Worker, counts unless one live
-   * token intended its previous (pattern, script) — a teardown of a token's own route.
+   * token's Worker. A changed existing route is expected only when the same live token also
+   * intended its previous (script, pattern), so taking over another service's route or a scriptless
+   * route counts even to an intended (script, pattern). A removed route, or one changed to run no
+   * Worker at its previous pattern, counts unless one live token intended its previous
+   * (pattern, script) — a teardown of a token's own route.
    */
   async #auditUnexpectedRoutes(
     routeDiffs: Map<string, ZoneRouteDiff>,
@@ -2216,13 +2353,13 @@ export class DeployTokenDO extends DurableObject<Env> {
       since: number | undefined;
       live: LiveWindow[];
     }[] = [];
-    const intends = (live: LiveWindow[], script: string | null, pattern: string): boolean =>
+    const windowIntends = (window: LiveWindow, script: string | null, pattern: string): boolean =>
       script !== null &&
-      live.some(window =>
-        window.routesByScript !== null
-          ? (window.routesByScript.get(script)?.includes(pattern) ?? false)
-          : window.intended.includes(script) && window.routes.includes(pattern)
-      );
+      (window.routesByScript !== null
+        ? (window.routesByScript.get(script)?.includes(pattern) ?? false)
+        : window.intended.includes(script) && window.routes.includes(pattern));
+    const intends = (live: LiveWindow[], script: string | null, pattern: string): boolean =>
+      live.some(window => windowIntends(window, script, pattern));
     for (const { zone, since, existing, changed, removed } of routeDiffs.values()) {
       const live = windows.filter(
         window => window.zones.includes(zone) && (since === undefined || window.to >= since)
@@ -2231,8 +2368,22 @@ export class DeployTokenDO extends DurableObject<Env> {
         const before = existing.get(route.id);
         const { script } = route;
         if (script !== null) {
-          if (intends(live, script, route.pattern)) continue;
-        } else if (intends(live, before?.script ?? null, before?.pattern ?? route.pattern)) {
+          if (
+            before === undefined
+              ? intends(live, script, route.pattern)
+              : live.some(
+                  window =>
+                    windowIntends(window, before.script, before.pattern) &&
+                    windowIntends(window, script, route.pattern)
+                )
+          ) {
+            continue;
+          }
+        } else if (
+          before !== undefined &&
+          route.pattern === before.pattern &&
+          intends(live, before.script, before.pattern)
+        ) {
           continue;
         }
         unexpected.push({
@@ -2601,7 +2752,7 @@ export class DeployTokenDO extends DurableObject<Env> {
       target = Math.min(target, Math.max(windowCheck, this.#cloudflareResumeAt()));
     }
     const expiry = this.#nextExpiry();
-    if (expiry !== null) target = Math.min(target, expiry);
+    if (expiry !== null) target = Math.min(target, expiry, now + DEPLOY_TOKEN_REVOKE_CHECK_MS);
     const interrupted = this.#nextInterruptedCreation();
     if (interrupted !== null) target = Math.min(target, interrupted);
     const sweepRetry =

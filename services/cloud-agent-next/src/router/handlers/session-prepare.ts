@@ -163,6 +163,9 @@ export function prepareInputToSessionCreateRequest(input: PrepareInput): Session
       ...(input.githubPullRequestNumber !== undefined
         ? { pullRequestNumber: input.githubPullRequestNumber }
         : {}),
+      ...(input.githubExpectedHeadSha === undefined
+        ? {}
+        : { expectedHeadSha: input.githubExpectedHeadSha }),
       branch: input.upstreamBranch,
     };
   } else {
@@ -279,6 +282,7 @@ export function prepareInputToSessionCreateRequest(input: PrepareInput): Session
     },
     finalization: {
       autoCommit: input.autoCommit,
+      autoBranch: input.autoBranch,
       condenseOnComplete: input.condenseOnComplete,
       gateThreshold: input.gateThreshold,
     },

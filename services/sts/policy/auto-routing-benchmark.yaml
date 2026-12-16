@@ -10,9 +10,8 @@
 # `uts:bot-token.mint` in every environment, and no Web-mint arm remains. A rollback that re-admits
 # a shared mint must restore this grant and deploy it first, because production reads every secret
 # over STS and the retained Secrets Store binding is no runtime fallback.
-# INTERNAL_API_SECRET is not granted: production pins BENCHMARK_CASE_GATEWAY_AUTH=sts and every
-# other edge is STS-only, so no production path reads the shared key. Local `pnpm dev` keeps
-# BENCHMARK_CASE_GATEWAY_AUTH=legacy and signs the gateway assignment with the shared secret from
+# INTERNAL_API_SECRET is not granted: production uses STS for every edge. Local `pnpm dev`
+# signs the gateway assignment with the shared secret from
 # dev/local/auth/workloads.json. A rollback that re-admits the shared key must restore this grant
 # and deploy it first, because production reads every secret over STS and the retained Secrets
 # Store binding is no runtime fallback.

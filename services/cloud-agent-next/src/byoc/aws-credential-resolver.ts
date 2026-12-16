@@ -10,7 +10,11 @@ import { AWS_BYOC_ENVELOPE_KEY_ID } from '@kilocode/worker-utils/aws-byoc';
 import { z } from 'zod';
 import { byocOwnerKey, byocOwnerSchema, type ByocOwner, type ByocSource } from './owner.js';
 import type { Env } from '../types.js';
-import { readCloudAgentNextSecret, readCloudAgentNextStoreSecret } from '../secrets.js';
+import {
+  stsBrokerProof,
+  readCloudAgentNextSecret,
+  readCloudAgentNextStoreSecret,
+} from '../secrets.js';
 import { SecretUnavailableError, type SecretsExecutionContext } from '@kilocode/secrets-client';
 import { logger } from '../logger.js';
 import { STS_WEB_BYOC_CREDENTIALS_READ } from '@kilocode/sts-contracts';
@@ -61,8 +65,9 @@ export async function fetchAwsByocConnection(
   });
   const url = `${base}/api/internal/byoc/connections?${query.toString()}`;
   const credential = await webInternalCredential({
-    auth: webSenderAuth(env, 'BYOC_LOOKUP_SENDER_AUTH'),
+    auth: webSenderAuth(env),
     sts: env.STS,
+    brokerProof: stsBrokerProof(env),
     stsIssuer: env.STS_ISSUER,
     production: env.ENVIRONMENT === 'production',
     url,

@@ -143,6 +143,55 @@ describe('organization admin router', () => {
       ).toMatchObject({ freeTrialEndAt: '2099-01-01T00:00:00.000Z' });
     });
 
+    it('toggles GitHub Egress only for Kilo admins and audits both values', async () => {
+      await expect(
+        (
+          await createSessionCallerForUser(nonAdminUser.id)
+        ).organizations.admin.updateGitHubEgressEnabled({
+          organizationId: testOrganization.id,
+          github_egress_enabled: true,
+        })
+      ).rejects.toThrow();
+
+      const adminCaller = await createSessionCallerForUser(adminUser.id);
+      await adminCaller.organizations.admin.updateGitHubEgressEnabled({
+        organizationId: testOrganization.id,
+        github_egress_enabled: true,
+      });
+      const [enabled] = await db
+        .select({ settings: organizations.settings })
+        .from(organizations)
+        .where(eq(organizations.id, testOrganization.id));
+      expect(enabled?.settings.github_egress_enabled).toBe(true);
+
+      await adminCaller.organizations.admin.updateGitHubEgressEnabled({
+        organizationId: testOrganization.id,
+        github_egress_enabled: false,
+      });
+      const [disabled] = await db
+        .select({ settings: organizations.settings })
+        .from(organizations)
+        .where(eq(organizations.id, testOrganization.id));
+      expect(disabled?.settings.github_egress_enabled).toBe(false);
+
+      const audits = await db
+        .select()
+        .from(admin_action_audit_logs)
+        .where(
+          and(
+            eq(admin_action_audit_logs.action, 'organization.github_egress.set'),
+            eq(admin_action_audit_logs.target_id, testOrganization.id)
+          )
+        );
+      expect(audits).toHaveLength(2);
+      expect(audits.map(audit => audit.metadata)).toEqual(
+        expect.arrayContaining([
+          { previousGitHubEgressEnabled: null, githubEgressEnabled: true },
+          { previousGitHubEgressEnabled: true, githubEgressEnabled: false },
+        ])
+      );
+    });
+
     it('revokes organization shares and invalidates every affected member on delete', async () => {
       const member = await insertTestUser();
       const otherUser = await insertTestUser();
@@ -224,16 +273,15 @@ describe('organization admin router', () => {
         expect(bySession.get(otherOrgSession)).toBe(otherOrgPublicId);
         expect(invalidateOrganizationSessionAccess).toHaveBeenCalledWith(
           adminUser.id,
-          organization.id
+          organization.id,
+          { allSessions: true }
         );
         expect(invalidateOrganizationSessionAccess).toHaveBeenCalledWith(
           member.id,
-          organization.id
+          organization.id,
+          { allSessions: true }
         );
-        expect(invalidateOrganizationSessionAccess).not.toHaveBeenCalledWith(
-          otherUser.id,
-          organization.id
-        );
+        expect(invalidateOrganizationSessionAccess).toHaveBeenCalledTimes(2);
       } finally {
         await db
           .delete(cli_sessions_v2)
@@ -1279,6 +1327,66 @@ describe('organization admin router', () => {
     });
   });
 
+  it('reports saved controls independently of catalog drift and plan', async () => {
+    const caller = await createSessionCallerForUser(adminUser.id);
+    const prefix = 'Admin provider control fixture';
+    const cases = [
+      {
+        name: 'full',
+        settings: { model_allow_list: ['a/x:free', 'b/y'], model_deny_list: ['a/x'] },
+        active: false,
+      },
+      { name: 'pending', settings: { model_allow_list: ['a/x', 'gone/id'] }, active: false },
+      {
+        name: 'partial',
+        settings: { model_allow_list: ['a/x'], model_deny_list: ['b/y:free'] },
+        active: true,
+      },
+      {
+        name: 'downgraded with a retained opt-out',
+        settings: { model_allow_list: ['a/x', 'b/y'], model_deny_list: ['retired/id'] },
+        teams: true,
+        active: true,
+      },
+      { name: 'empty', settings: { model_allow_list: [] }, active: true },
+      { name: 'uninitialized', settings: { model_deny_list: [] }, active: false },
+      { name: 'legacy', settings: { model_deny_list: ['b/y'] }, active: true },
+      { name: 'providers', settings: { provider_allow_list: [] }, active: true },
+      {
+        name: 'new models',
+        settings: { model_allow_list: ['a/x', 'b/y'], disable_new_models: true },
+        active: true,
+      },
+    ];
+    const ids: string[] = [];
+    try {
+      for (const { name, settings, teams } of cases) {
+        const org = await createTestOrganization(
+          `${prefix} ${name}`,
+          adminUser.id,
+          0,
+          settings,
+          teams ?? false
+        );
+        ids.push(org.id);
+      }
+      const page = await caller.organizations.admin.list({
+        page: 1,
+        limit: 25,
+        sortBy: 'name',
+        sortOrder: 'asc',
+        search: prefix,
+        mode: 'all',
+        include_deleted: false,
+      });
+      expect(
+        Object.fromEntries(page.organizations.map(org => [org.name, org.has_provider_controls]))
+      ).toEqual(Object.fromEntries(cases.map(({ name, active }) => [`${prefix} ${name}`, active])));
+    } finally {
+      await db.delete(organizations).where(inArray(organizations.id, ids));
+    }
+  });
+
   // Regressions for the count query branches:
   //   - the stripe_status branch joins latestSubscriptions; previously the
   //     countQuery omitted that join, so any stripe_status value referenced
@@ -1567,11 +1675,11 @@ describe('organization admin router', () => {
         expect(result.organization.parent_organization_id).toBe(parentOrganization.id);
         expect(result.organization.require_seats).toBe(false);
         expect(result.organization.free_trial_end_at).toBeNull();
-        expect(result.organization.settings.suppress_trial_messaging).toBe(true);
+        expect(result.organization.settings).not.toHaveProperty('suppress_trial_messaging');
         expect(childOrganization.parent_organization_id).toBe(parentOrganization.id);
         expect(childOrganization.require_seats).toBe(false);
         expect(childOrganization.free_trial_end_at).toBeNull();
-        expect(childOrganization.settings.suppress_trial_messaging).toBe(true);
+        expect(childOrganization.settings).not.toHaveProperty('suppress_trial_messaging');
         expect(childOrganization.member_count).toBe(0);
       } finally {
         await db
@@ -1628,7 +1736,7 @@ describe('organization admin router', () => {
         });
         expect(updatedChildOrganization.require_seats).toBe(false);
         expect(updatedChildOrganization.free_trial_end_at).toBeNull();
-        expect(updatedChildOrganization.settings.suppress_trial_messaging).toBe(true);
+        expect(updatedChildOrganization.settings).not.toHaveProperty('suppress_trial_messaging');
       } finally {
         await db
           .update(organizations)

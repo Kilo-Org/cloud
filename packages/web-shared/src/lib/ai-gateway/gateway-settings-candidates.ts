@@ -12,7 +12,10 @@ import {
   getOpenAiChatGptByokModelIds,
   openAiChatGptOwnerCandidates,
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing';
-import { resolveModelProviderAccess } from '@kilocode/web-shared/lib/ai-gateway/model-provider-access';
+import {
+  resolveModelProviderAccess,
+  type ModelProviderAccess,
+} from '@kilocode/web-shared/lib/ai-gateway/model-provider-access';
 import type { getEffectiveProviderPrivacy } from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
 import { withIgnoredProviders } from '@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic';
 import { getByokOnlyProviders } from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config';
@@ -86,7 +89,7 @@ async function kiloRouteServes(
  * `getGatewaySettingsRefusal`).
  */
 async function isCatalogModelServable(routing: CandidateRouting, model: string): Promise<boolean> {
-  const { policy, loadStoredByokKeys } = routing;
+  const { policy } = routing;
   const access = await resolveModelProviderAccess({
     model,
     groupPolicy: policy,
@@ -105,6 +108,19 @@ async function isCatalogModelServable(routing: CandidateRouting, model: string):
   ) {
     return true;
   }
+  return catalogKeyServes(routing, model, access);
+}
+
+/** Check the caller's own routes without applying restrictions on Kilo-paid providers. */
+export async function catalogKeyServes(
+  routing: Pick<
+    GatewaySettingsRouting,
+    'policy' | 'apiKind' | 'loadStoredByokKeys' | 'requestProvider'
+  >,
+  model: string,
+  access: ModelProviderAccess
+): Promise<boolean> {
+  const { policy, loadStoredByokKeys } = routing;
   if (!loadStoredByokKeys) return false;
   const plan = await planRoutes({
     requestedModel: model,
@@ -116,7 +132,7 @@ async function isCatalogModelServable(routing: CandidateRouting, model: string):
         ? !policy || (await isModelAllowedForProviderKey(policy, model, target.providerSlug))
         : !access.groupDecision || allowsInferenceProviderUserByok(access.groupDecision),
     getAllowedProviders: async () => access.allowedProviders,
-    getRoutingProviderConfig: async () => routingConfig,
+    getRoutingProviderConfig: async () => access.effectiveProviderConfig ?? routing.requestProvider,
     requestIgnoredProviders: getRequestIgnoredVercelProviderIds(routing.requestProvider),
   });
   // Without the request's API, a key that serves the model over any API counts.
@@ -207,18 +223,10 @@ async function candidatesServedByConnection(
 ): Promise<ReadonlySet<string>> {
   const { userId, organizationId, botId } = routing.caller;
   const [chatGptModelIds, claudeLinkTakesRequests] = await Promise.all([
-    // ChatGPT serves only Responses requests; a CLI decision does not know its API yet. Routing
-    // tries each connection the caller may use, so any of them serving a model counts.
-    routing.apiKind === 'responses' || routing.apiKind === null
-      ? Promise.all(
-          openAiChatGptOwnerCandidates({ userId, organizationId, botId }).map(owner =>
-            getOpenAiChatGptByokModelIds(owner, candidateIds)
-          )
-        )
-      : [],
+    chatGptCandidateIds({ userId, organizationId, botId }, routing.apiKind, candidateIds),
     claudeBillingLinkTakesRequests({ userId, organizationId }),
   ]);
-  const served = new Set(chatGptModelIds.flatMap(modelIds => [...(modelIds ?? [])]));
+  const served = new Set(chatGptModelIds);
   if (claudeLinkTakesRequests) {
     const claudeModels = await Promise.all(candidateIds.map(resolveClaudeBillingModel));
     candidateIds.forEach((modelId, index) => {
@@ -226,4 +234,19 @@ async function candidatesServedByConnection(
     });
   }
   return served;
+}
+
+/** ChatGPT serves only Responses requests; a CLI decision does not know its API yet. */
+export async function chatGptCandidateIds(
+  caller: Parameters<typeof openAiChatGptOwnerCandidates>[0],
+  apiKind: GatewayChatApiKind | null,
+  candidateIds: readonly string[]
+): Promise<string[]> {
+  if (apiKind !== 'responses' && apiKind !== null) return [];
+  const results = await Promise.all(
+    openAiChatGptOwnerCandidates(caller).map(owner =>
+      getOpenAiChatGptByokModelIds(owner, candidateIds)
+    )
+  );
+  return results.flatMap(ids => [...(ids ?? [])]);
 }

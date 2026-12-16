@@ -1,5 +1,5 @@
 import { FlashList, type ListRenderItemInfo } from '@shopify/flash-list';
-import { type ReactNode, useCallback, useState } from 'react';
+import { type ReactNode, useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View, type ViewStyle } from 'react-native';
 
@@ -14,10 +14,10 @@ import { SearchField } from '@/components/ui/search-field';
 import { Text } from '@/components/ui/text';
 import { TAB_SCREEN_TRAILING_GAP, useTabScreenFrame } from '@/components/tab-screen';
 import {
-  type DenyListModel,
-  denyListRowNote,
   matchesSearch,
   type ModelAccessDraft,
+  type ModelRow,
+  modelRowNote,
   setModelsAllowed,
   setProvidersAllowed,
   toggleModel,
@@ -207,24 +207,23 @@ export function ProviderAllowList({
 }
 
 /**
- * The organization's denied models: every model in the gateway's catalog with a
- * switch, on while the model is not in the deny list. The list comes from the
+ * The organization's enabled models: every model in the gateway's catalog with a
+ * switch, on while the model is allowed. The list comes from the
  * unfiltered catalog, so a model the policy already denies still renders and
- * can be allowed again. It can run to hundreds of models, so a search field and
- * the web page's denied-only filter narrow it.
+ * can be allowed again. Search and the denied-only filter narrow the list.
  *
  * A row is titled with the catalog name and shows the model id as its second
  * line only when the name differs from the id. A row whose name equals its id
- * (every entry the deny list synthesises for an id no catalog carries) shows
+ * (every entry the list synthesises for an id no catalog carries) shows
  * the title alone.
  */
-export function ModelDenyList({
+export function ModelAllowList({
   models,
   draft,
   onChange,
   disabled,
 }: Readonly<{
-  models: readonly DenyListModel[];
+  models: readonly ModelRow[];
   draft: ModelAccessDraft;
   onChange: (next: ModelAccessDraft) => void;
   disabled: boolean;
@@ -233,31 +232,34 @@ export function ModelDenyList({
   const [search, setSearch] = useState('');
   const [deniedOnly, setDeniedOnly] = useState(false);
   const { frameStyle, measureFrame } = useTabScreenFrame();
+  const enabled = useMemo(() => new Set(draft.modelAllowList), [draft.modelAllowList]);
   const shown = models.filter(
     model =>
       matchesSearch([model.name, model.id], search) &&
-      (!deniedOnly || draft.modelDenyList.includes(model.id))
+      (!deniedOnly || (!model.exempt && !enabled.has(model.id)))
   );
-  const shownIds = shown.map(model => model.id);
+  const shownIds = shown.filter(model => !model.exempt).map(model => model.id);
 
   const renderItem = useCallback(
-    ({ item, index }: ListRenderItemInfo<DenyListModel>) => (
+    ({ item, index }: ListRenderItemInfo<ModelRow>) => (
       <RowGroupItem
         position={rowGroupPosition({ first: index === 0, last: index === shown.length - 1 })}
       >
         <PreferenceRow
           title={item.name}
           subtitle={item.id === item.name ? undefined : item.id}
-          note={denyListRowNote(item, t)}
-          value={!draft.modelDenyList.includes(item.id)}
-          disabled={disabled}
+          note={modelRowNote(item, t)}
+          value={item.exempt === true || enabled.has(item.id)}
+          disabled={disabled || item.exempt === true}
           onValueChange={next => {
-            onChange(toggleModel(draft, item.id, next));
+            if (!disabled && !item.exempt) {
+              onChange(toggleModel(draft, item.id, next));
+            }
           }}
         />
       </RowGroupItem>
     ),
-    [draft, disabled, onChange, shown.length, t]
+    [draft, disabled, enabled, onChange, shown.length, t]
   );
 
   const emptyLabel = (() => {

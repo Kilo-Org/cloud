@@ -155,6 +155,8 @@ See [AGENTS.md](./AGENTS.md) for the full architecture map, file structure, and 
 
 KiloClaw reads its provider credentials (`FLY_API_TOKEN`, `NF_API_TOKEN`, `NF_EDGE_HEADER_VALUE`,
 `AGENT_ENV_VARS_PRIVATE_KEY` and the Google Workspace OAuth pair) from its own deployed Worker
-secrets. It binds no STS broker and no STS policy grants them: the wire stays frozen, and
-Cloudflare Workers Secret Sync keeps the values current. Tenant credentials and developer
-bindings are never part of that set.
+secrets, and Cloudflare Workers Secret Sync keeps the values current. It also binds the STS
+`SecretsBroker` (`services/sts/policy/kiloclaw.yaml`), but only to mint its web internal scopes
+(`web:kiloclaw.instance-ready.write`, `web:kiloclaw.scheduled-actions.write`): that policy grants
+no secrets (`secrets: []`), so provider credentials and plain secret copies are unchanged. Tenant
+credentials and developer bindings are never part of that set.

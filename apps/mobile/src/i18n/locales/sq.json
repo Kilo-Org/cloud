@@ -5178,17 +5178,20 @@
         "description": "Zbulon përpjekjet për të anashkaluar udhëzimet ose kufizimet e modelit."
       },
       "pii": {
-        "label": "PII dhe sekrete"
+        "label": "PII dhe sekrete",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "Çelësa API",
+      "contactInformation": "Të dhëna kontakti",
       "personalData": {
         "label": "Të dhëna personale",
         "description": "Emra, adresa të postës elektronike, numra telefoni."
       },
       "secrets": {
         "label": "Sekrete",
-        "description": "Çelësa API, tokena, fjalëkalime."
+        "description": "Çelësa API, tokena."
       }
     }
   },

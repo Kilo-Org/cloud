@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { STS_DENIED_PROBE_APL_EXCLUSION } from '@kilocode/sts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { resolveWorkloadSecrets, type FolderCopy } from '../../src/bundle/resolve';
 import { IdentityVerifier, issuerForPolicyIdentity } from '../../src/identity/verify';
 import { POLICY_FILES, policyIndex } from '../../src/policy';
 import compiledPolicies from '../../src/policy/compiled.generated.json';
@@ -15,9 +16,11 @@ import {
 import {
   PolicySchema,
   PolicySnapshotSchema,
+  bundleFolder,
   githubAppTokenGrants,
   policyFileProblems,
 } from '../../src/policy/schema';
+import { checkProductionWriteTarget } from '../../src/secret-crud/gates';
 import {
   policyFileNames,
   repoRoot,
@@ -119,6 +122,76 @@ describe('policy files', () => {
     expect(policies.get('production', 'ai-gateway-secure-proxy')).toBeNull();
   });
 
+  it('grants no bundle secrets to the KiloClaw sender Workers, which mint STS tokens only', () => {
+    const policies = loadPolicies(shippedPolicySources());
+    for (const workload of [
+      'kiloclaw-billing',
+      'cloudflare-gmail-push',
+      'kiloclaw-inbound-email',
+    ]) {
+      const policy = policies.get('production', workload);
+      if (policy === null) throw new Error(`${workload}: missing production policy`);
+      expect(policy.secrets, workload).toEqual([]);
+    }
+  });
+
+  it('keeps user-data-export R2 credentials local to its own folder', () => {
+    const policies = loadPolicies(shippedPolicySources());
+    const policy = policies.get('production', 'user-data-export');
+    if (policy === null) throw new Error('user-data-export: missing production policy');
+    const r2Secrets = ['R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY'];
+    expect(policy.localOnlySecrets).toEqual(r2Secrets);
+    expect(policyFileProblems(policy)).toEqual([]);
+    const path = bundleFolder(policy).path;
+    expect(path).toBe('/workloads/user-data-export');
+    const entry = (folder: string, name: string) => ({
+      path: folder,
+      name,
+      value: `${folder}:${name}`,
+      id: `${folder}/${name}`,
+      version: 1,
+    });
+    const shared: FolderCopy = {
+      entries: policy.secrets.map(name => entry('/shared', name)),
+      refused: [],
+    };
+    const resolve = (entries: FolderCopy['entries']) =>
+      resolveWorkloadSecrets(
+        path,
+        policy.secrets,
+        { entries, refused: [] },
+        shared,
+        policy.aliases,
+        policy.localOnlySecrets
+      );
+    const served = resolve(r2Secrets.map(name => entry(path, name)));
+    expect(served.missing).toEqual([]);
+    for (const name of r2Secrets) {
+      expect(served.secrets[name]).toMatchObject({ value: `${path}:${name}`, source: 'own' });
+    }
+    expect(served.secrets.NEXTAUTH_SECRET).toMatchObject({
+      value: '/shared:NEXTAUTH_SECRET',
+      source: 'shared',
+    });
+    expect(served.secrets.USER_DATA_EXPORT_DISPATCH_SECRET).toMatchObject({
+      value: '/shared:USER_DATA_EXPORT_DISPATCH_SECRET',
+      source: 'shared',
+    });
+    const withoutOwn = resolve([]);
+    expect(withoutOwn.missing).toEqual(r2Secrets);
+    for (const name of r2Secrets) {
+      expect(withoutOwn.secrets).not.toHaveProperty(name);
+      expect(checkProductionWriteTarget([policy], '/shared', name)).toEqual({
+        ok: false,
+        reason: 'undeclared_in_production_policy',
+      });
+      expect(checkProductionWriteTarget([policy], path, name)).toEqual({ ok: true });
+    }
+    expect(checkProductionWriteTarget([policy], '/shared', 'NEXTAUTH_SECRET')).toEqual({
+      ok: true,
+    });
+  });
+
   it('grants only the assigned bundle secrets to each KWF workload', () => {
     const policies = loadPolicies(shippedPolicySources());
     const slackOnly = ['KWF_SLACK_ALERT_WEBHOOK_URL'];
@@ -128,6 +201,7 @@ describe('policy files', () => {
       return policy.secrets;
     };
     for (const workload of [
+      'kwf-e2e-runner',
       'kwf-publisher',
       'kwf-fixer-launcher',
       'kwf-scanner',
@@ -137,19 +211,79 @@ describe('policy files', () => {
     ]) {
       expect(secretsOf(workload), workload).toBeDefined();
     }
+    expect(secretsOf('kwf-e2e-runner')).toEqual([
+      'KWF_E2E_WEB_PASSKEY_JSON',
+      'KWF_E2E_EXT_PASSKEY_JSON',
+      'KWF_E2E_MOBILE_ATTESTATION_PRIVATE_KEY_PEM',
+    ]);
+    const e2ePolicy = policies.get('production', 'kwf-e2e-runner');
+    if (e2ePolicy === null) throw new Error('kwf-e2e-runner: missing production policy');
+    expect(e2ePolicy.localOnlySecrets).toEqual([
+      'KWF_E2E_WEB_PASSKEY_JSON',
+      'KWF_E2E_EXT_PASSKEY_JSON',
+      'KWF_E2E_MOBILE_ATTESTATION_PRIVATE_KEY_PEM',
+    ]);
+    const e2ePath = bundleFolder(e2ePolicy).path;
+    expect(e2ePath).toBe('/workloads/kwf-e2e-runner');
+    const sharedOnly: FolderCopy = {
+      entries: e2ePolicy.secrets.map(name => ({
+        path: '/shared',
+        name,
+        value: `/shared:${name}`,
+        id: `/shared/${name}`,
+        version: 1,
+      })),
+      refused: [],
+    };
+    const e2eResolved = resolveWorkloadSecrets(
+      e2ePath,
+      e2ePolicy.secrets,
+      { entries: [], refused: [] },
+      sharedOnly,
+      e2ePolicy.aliases,
+      e2ePolicy.localOnlySecrets
+    );
+    expect(e2eResolved.secrets).toEqual({});
+    expect(e2eResolved.missing).toEqual([
+      'KWF_E2E_WEB_PASSKEY_JSON',
+      'KWF_E2E_EXT_PASSKEY_JSON',
+      'KWF_E2E_MOBILE_ATTESTATION_PRIVATE_KEY_PEM',
+    ]);
+    for (const forbidden of [
+      'KWF_GITHUB_PAT',
+      'KWF_GPG_SIGNING_KEY',
+      'KWF_GITHUB_WEBHOOK_SECRET',
+      'KWF_EVGENY_REVIEW_SECRET',
+      'KWF_SLACK_ALERT_WEBHOOK_URL',
+    ]) {
+      expect(
+        secretsOf('kwf-e2e-runner'),
+        `kwf-e2e-runner must not hold ${forbidden}`
+      ).not.toContain(forbidden);
+    }
     expect(secretsOf('kwf-webhook')).toEqual(['KWF_GITHUB_WEBHOOK_SECRET']);
     expect(secretsOf('kwf-publisher')).toEqual([
-      'KWF_GITHUB_PAT',
       'KWF_GPG_SIGNING_KEY',
       'KWF_SLACK_ALERT_WEBHOOK_URL',
     ]);
-    for (const workload of [
-      'kwf-scanner',
-      'kwf-fixer',
-      'kwf-fixer-launcher',
-      'ci-kwf-infra-drift',
-    ]) {
+    expect(secretsOf('kwf-publisher')).not.toContain('KWF_GITHUB_PAT');
+    expect(secretsOf('kwf-fixer-launcher')).toEqual([
+      'KWF_EVGENY_REVIEW_SECRET',
+      'KWF_SLACK_ALERT_WEBHOOK_URL',
+    ]);
+    for (const workload of ['kwf-scanner', 'kwf-fixer', 'ci-kwf-infra-drift']) {
       expect(secretsOf(workload)).toEqual(slackOnly);
+      for (const forbidden of [
+        'KWF_GITHUB_PAT',
+        'KWF_GPG_SIGNING_KEY',
+        'KWF_GITHUB_WEBHOOK_SECRET',
+      ]) {
+        expect(secretsOf(workload), `${workload} must not hold ${forbidden}`).not.toContain(
+          forbidden
+        );
+      }
+    }
+    for (const workload of ['kwf-fixer-launcher']) {
       for (const forbidden of [
         'KWF_GITHUB_PAT',
         'KWF_GPG_SIGNING_KEY',
@@ -165,6 +299,10 @@ describe('policy files', () => {
   it('grants kwf-readonly read-only tokens to the KWF workloads on the three installed repositories', () => {
     const policies = loadPolicies(shippedPolicySources());
     const repositories = ['Kilo-Org/cloud', 'Kilo-Org/bouncer', 'Kilo-Org/kilocode'];
+    const ciRepos: Record<string, true> = {
+      'Kilo-Org/cloud': true,
+      'Kilo-Org/bouncer': true,
+    };
     const readPermissions: Record<string, string> = {
       contents: 'read',
       pull_requests: 'read',
@@ -174,12 +312,12 @@ describe('policy files', () => {
       checks: 'read',
       statuses: 'read',
     };
-    const expected: Record<string, Record<string, string>> = {
-      'kwf-scanner': readPermissions,
-      'kwf-fixer-launcher': fixerPermissions,
-      'kwf-fixer': fixerPermissions,
+    const expected: Record<string, { maxPerHour: number; permissions: Record<string, string> }> = {
+      'kwf-scanner': { maxPerHour: 60, permissions: readPermissions },
+      'kwf-fixer-launcher': { maxPerHour: 120, permissions: fixerPermissions },
+      'kwf-fixer': { maxPerHour: 240, permissions: fixerPermissions },
     };
-    for (const [workload, permissions] of Object.entries(expected)) {
+    for (const [workload, { maxPerHour, permissions }] of Object.entries(expected)) {
       const policy = policies.get('production', workload);
       if (policy === null) throw new Error(`${workload}: missing production policy`);
       expect(githubAppTokenGrants(policy), workload).toEqual(
@@ -187,11 +325,42 @@ describe('policy files', () => {
           grant: 'github-app-token',
           installation: 'kwf-readonly',
           repositories: [repository],
-          permissions,
-          maxPerHour: 30,
+          permissions: ciRepos[repository] ? { actions: 'read', ...permissions } : permissions,
+          maxPerHour,
         }))
       );
     }
+  });
+
+  it('grants kwf-publisher disjoint write tokens on the three installed repositories without KWF_GITHUB_PAT', () => {
+    const policies = loadPolicies(shippedPolicySources());
+    const policy = policies.get('production', 'kwf-publisher');
+    if (policy === null) throw new Error('kwf-publisher: missing production policy');
+    expect(policy.secrets).toEqual(['KWF_GPG_SIGNING_KEY', 'KWF_SLACK_ALERT_WEBHOOK_URL']);
+    expect(policy.secrets).not.toContain('KWF_GITHUB_PAT');
+    expect(policy.secrets).not.toContain('KWF_PUBLISHER_APP_PRIVATE_KEY');
+    const basePermissions: Record<string, string> = {
+      contents: 'write',
+      pull_requests: 'write',
+      issues: 'write',
+      checks: 'read',
+      statuses: 'read',
+    };
+    const ciRepos: Record<string, true> = {
+      'Kilo-Org/cloud': true,
+      'Kilo-Org/bouncer': true,
+    };
+    expect(githubAppTokenGrants(policy)).toEqual(
+      ['Kilo-Org/cloud', 'Kilo-Org/bouncer', 'Kilo-Org/kilocode'].map(repository => ({
+        grant: 'github-app-token',
+        installation: 'kwf-publisher',
+        repositories: [repository],
+        permissions: ciRepos[repository]
+          ? { ...basePermissions, workflows: 'write' }
+          : basePermissions,
+        maxPerHour: 60,
+      }))
+    );
   });
 
   it.each([
@@ -430,6 +599,116 @@ describe('lazy policy index', () => {
         { lazy: true }
       )
     ).toThrow(/maps the sts script tag; only ci-deploy-sts may/);
+
+    // 2b. Non-dedicated workload claiming audit-relay under another tag, or its tag under
+    // another script name: both directions stay exclusive to ci-deploy-audit-relay.
+    const auditRelayDoc = documents['ci-deploy-audit-relay.yaml'];
+    expect(auditRelayDoc).toBeDefined();
+    expect(() =>
+      loadPolicyDocuments(
+        {
+          'rogue-audit-relay.yaml': {
+            ...auditRelayDoc,
+            workload: 'rogue-audit-relay',
+            identity: { kind: 'worker-binding' },
+          },
+        },
+        { lazy: true }
+      )
+    ).toThrow(/maps the audit-relay script tag; only ci-deploy-audit-relay may/);
+    expect(() =>
+      loadPolicyDocuments(
+        {
+          'ci-deploy-rogue.yaml': {
+            ...auditRelayDoc,
+            workload: 'ci-deploy-rogue',
+            identity: { kind: 'worker-binding' },
+            dynamic: [
+              {
+                grant: 'cloudflare-deploy',
+                maxActive: 1,
+                scriptTags: { 'innocent-worker': '154c59e51d944e0bbd17e07a3eb5e334' },
+              },
+            ],
+          },
+        },
+        { lazy: true }
+      )
+    ).toThrow(/reserved for ci-deploy-audit-relay/);
+
+    // 2c. Non-dedicated workload claiming internal-read-proxy under another tag, or its tag
+    // under another script name: both directions stay exclusive to
+    // ci-deploy-internal-read-proxy.
+    const internalReadProxyDoc = documents['ci-deploy-internal-read-proxy.yaml'];
+    expect(internalReadProxyDoc).toBeDefined();
+    expect(() =>
+      loadPolicyDocuments(
+        {
+          'rogue-internal-read-proxy.yaml': {
+            ...internalReadProxyDoc,
+            workload: 'rogue-internal-read-proxy',
+            identity: { kind: 'worker-binding' },
+          },
+        },
+        { lazy: true }
+      )
+    ).toThrow(/maps the internal-read-proxy script tag; only ci-deploy-internal-read-proxy may/);
+    expect(() =>
+      loadPolicyDocuments(
+        {
+          'ci-deploy-rogue.yaml': {
+            ...internalReadProxyDoc,
+            workload: 'ci-deploy-rogue',
+            identity: { kind: 'worker-binding' },
+            dynamic: [
+              {
+                grant: 'cloudflare-deploy',
+                maxActive: 1,
+                scriptTags: { 'innocent-worker': 'cec5847b0e364a1389272729d561a5cf' },
+              },
+            ],
+          },
+        },
+        { lazy: true }
+      )
+    ).toThrow(/reserved for ci-deploy-internal-read-proxy/);
+
+    // 2d. Non-dedicated workload claiming cloud-agent-next under another tag, or its tag
+    // under another script name: both directions stay exclusive to
+    // ci-deploy-cloud-agent-next.
+    const cloudAgentNextDoc = documents['ci-deploy-cloud-agent-next.yaml'];
+    expect(cloudAgentNextDoc).toBeDefined();
+    expect(() =>
+      loadPolicyDocuments(
+        {
+          'rogue-cloud-agent-next.yaml': {
+            ...cloudAgentNextDoc,
+            workload: 'rogue-cloud-agent-next',
+            identity: { kind: 'worker-binding' },
+          },
+        },
+        { lazy: true }
+      )
+    ).toThrow(/maps the cloud-agent-next script tag; only ci-deploy-cloud-agent-next may/);
+    expect(() =>
+      loadPolicyDocuments(
+        {
+          'ci-deploy-rogue.yaml': {
+            ...cloudAgentNextDoc,
+            workload: 'ci-deploy-rogue',
+            identity: { kind: 'worker-binding' },
+            dynamic: [
+              {
+                grant: 'cloudflare-deploy',
+                maxActive: 1,
+                scriptTags: { 'innocent-worker': 'c9d11be997b14c28934f5ba5161bfa96' },
+              },
+            ],
+          },
+        },
+        { lazy: true }
+      )
+    ).toThrow(/reserved for ci-deploy-cloud-agent-next/);
 
     // 3. Duplicate Cloudflare script tag across two policies
     const o11yDoc = documents['o11y.yaml'];

@@ -15,7 +15,7 @@ import type { KidRemoval } from '../../src/keys/lifecycle';
 import { KID_REVOCATION_MIN_LIFETIME_MS } from '../../src/keys/revoke-store';
 import type { StaffCheck } from '../../src/operator/staff';
 import type { FeedEntry } from '../../src/revocation/entries';
-import { claims, keySet, resetSigner, utsFeed } from './support';
+import { claims, keySet, resetSigner, utsFeed, fixtureRpcAuth } from './support';
 import { config, env } from './test-env';
 
 /**
@@ -31,7 +31,8 @@ const STAFF = { accountId: 'staff-1', sessionId: 'staff-session-1' };
 
 async function signToken() {
   const signed = await getSignerStub(env, config, SIGNER).sign(
-    claims({ aud: 'kilo-gateway', scope: KILO_GATEWAY_INFERENCE_SCOPE })
+    claims({ aud: 'kilo-gateway', scope: KILO_GATEWAY_INFERENCE_SCOPE }),
+    fixtureRpcAuth('signer', 'sign', SIGNER)
   );
   if (signed.status !== 'signed') throw new Error(`signer answered ${signed.status}`);
   return signed;
@@ -55,7 +56,11 @@ function deps(
     deps: {
       callers: developmentServiceTokens,
       staff: overrides.staff ?? (async () => ({ status: 'ok' as const, ...STAFF })),
-      removeKid: (kid: string) => getSignerStub(env, config, SIGNER).removeKid(kid),
+      removeKid: (kid: string) =>
+        getSignerStub(env, config, SIGNER).removeKid(
+          kid,
+          fixtureRpcAuth('signer', 'removeKid', SIGNER)
+        ),
       record: async (kid: string, removal: KidRemoval, staff: typeof STAFF) => {
         recorded.push({ kid, removal, staff });
         const entry: FeedEntry = {
@@ -201,7 +206,9 @@ describe('the emergency key removal route', () => {
     expect(batch[0].expiresAt).toBeGreaterThanOrEqual(
       first.removal.removedAt + KID_REVOCATION_MIN_LIFETIME_MS
     );
-    const keys = await getSignerStub(env, config, SIGNER).publicKeys();
+    const keys = await getSignerStub(env, config, SIGNER).publicKeys(
+      fixtureRpcAuth('signer', 'publicKeys', SIGNER)
+    );
     if (keys.status !== 'ok') throw new Error(`signer answered ${keys.status}`);
     expect(keys.keys.map(key => key.kid)).not.toContain(signed.kid);
 

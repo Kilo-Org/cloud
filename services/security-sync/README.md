@@ -5,8 +5,8 @@ Cloudflare Worker that syncs security alerts on a cron schedule, enqueuing one q
 ## Endpoints
 
 - `GET /health` - health check
-- `POST /internal/manual-sync` - manual sync command ingress; `MANUAL_SYNC_COMMAND_ROUTING_ENABLED=false` pauses new Worker sync commands
-- `POST /internal/dismiss-finding` - dismissal command ingress; `DISMISS_FINDING_COMMAND_ROUTING_ENABLED=false` pauses new Worker dismissal commands
+- `POST /internal/manual-sync` - manual sync command ingress
+- `POST /internal/dismiss-finding` - dismissal command ingress
 - Cron trigger (`0 */6 * * *`) — queries enabled owners from DB and enqueues sync messages
 - Cron trigger (`15 * * * *`) — notification sweep
 

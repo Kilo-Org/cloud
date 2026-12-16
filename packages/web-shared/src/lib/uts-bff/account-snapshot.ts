@@ -20,7 +20,10 @@ import {
 import {
   AccountImportRequestSchema,
   OrgRoleSchema,
+  UTS_LEGACY_IMPORT_METHOD_LIMIT,
+  UTS_LEGACY_IMPORT_PASSKEY_LIMIT,
   UTS_WEB_MIRROR_PASSKEY_LIMIT,
+  isUtsBaseImportProvider,
   WebMirrorImportRequestSchema,
   type WebMirrorImportRequest,
   aaguidOrNull,
@@ -55,6 +58,8 @@ import {
   isBlockedAccount,
 } from '@kilocode/web-shared/lib/user/account-status';
 import { webAuthorityEnabled, type UserAuthorityRecord } from './web-authority-outbox';
+import { authorityVersionOrUserUpdatedAt } from './web-authority-events';
+import { ssoClaimsJsonAgg } from './user-sso-authority';
 import { getWebCopyRpId } from './account-import-config';
 import {
   isContinuityProvider,
@@ -75,9 +80,6 @@ type ImportedIdentity = AccountImportRequest['verified_identities'][number];
 type SnapshotMode = 'manual' | 'bulk' | 'mirror';
 type LegacySsoAuthority = NonNullable<AccountImportRequest['sso_authority']>;
 type SsoAuthorityIds = Omit<LegacySsoAuthority, 'role'>;
-type SsoAdmission =
-  | { kind: 'member'; role: LegacySsoAuthority['role'] }
-  | { kind: 'pending_workos_invite' };
 
 type IdentityRefusal =
   | 'unsupported_provider'
@@ -140,9 +142,9 @@ export type WebMirrorAccountRead =
 type MirrorAccountRead = MirrorRead | { outcome: 'read_failed'; error: unknown };
 
 /** The most provider methods one account may keep; one extra row tells the read it exceeded it. */
-const METHOD_ROWS = 33;
+const METHOD_ROWS = UTS_LEGACY_IMPORT_METHOD_LIMIT + 1;
 /** The passkey cap of the pre-mirror import, whose passkeys are not capped by the mirror limit. */
-const LEGACY_PASSKEY_CAP = 16;
+const LEGACY_PASSKEY_CAP = UTS_LEGACY_IMPORT_PASSKEY_LIMIT;
 /**
  * Effects that revoke credentials without changing the method set. One must settle before a mirror
  * snapshot publishes, or its delayed delivery ends the sessions the replacement issues. A method
@@ -221,14 +223,7 @@ function identityFor(
     if (decision.status === 'refused') return decision.reason;
     return 'unsupported_provider';
   }
-  if (
-    provider !== 'google' &&
-    provider !== 'github' &&
-    provider !== 'gitlab' &&
-    provider !== 'discord' &&
-    provider !== 'email'
-  )
-    return 'unsupported_provider';
+  if (!isUtsBaseImportProvider(provider)) return 'unsupported_provider';
   let subject = row.provider_account_id;
   let hostedDomain = row.hosted_domain;
   let verifiedEmail: string | null = null;
@@ -510,7 +505,7 @@ async function readPendingRestorationInvites(
       },
       tx
     );
-    if (hasInvite) entry.ssoAdmission = { kind: 'pending_workos_invite' };
+    if (hasInvite) entry.ssoAdmission = true;
   }
 }
 
@@ -595,7 +590,7 @@ type SnapshotRows = {
    */
   pendingSessionEnd: boolean;
   sso?: SsoDomainAuthority;
-  ssoAdmission?: SsoAdmission;
+  ssoAdmission?: true;
   methods: MethodRow[];
   holds: HoldRow[];
   passkeys: PasskeyRow[];
@@ -709,13 +704,7 @@ async function readSnapshotRows(
       LEFT JOIN ${kilocode_users}
         ON ${kilocode_users.id} = owner.user_id
       LEFT JOIN LATERAL (
-        SELECT jsonb_agg(jsonb_build_object(
-          'id', ${organizations.id},
-          'domain', ${organization_sso_domains.domain},
-          'matchedDomain', lower(${organization_sso_domains.domain}),
-          'parentOrganizationId', ${organizations.parent_organization_id},
-          'workosOrganizationId', ${organizations.external_org_id}
-        )) AS claims
+        SELECT ${ssoClaimsJsonAgg} AS claims
         FROM ${organization_sso_domains}
         INNER JOIN ${organizations}
           ON ${organizations.id} = ${organization_sso_domains.organization_id}
@@ -879,7 +868,7 @@ async function readSnapshotRows(
       entry.sso = authority;
       if (authority.status === 'required') {
         const role = OrgRoleSchema.safeParse(roleByUser.get(userId)).data;
-        if (role !== undefined) entry.ssoAdmission = { kind: 'member', role };
+        if (role !== undefined) entry.ssoAdmission = true;
       }
     } else {
       fallbackDomains.add(domain);
@@ -938,18 +927,10 @@ async function resolveFallbackSsoAuthorities(
         )
       ) {
         const role = OrgRoleSchema.safeParse(membership.role).data;
-        if (role !== undefined)
-          rowsFor(rows, membership.userId).ssoAdmission = { kind: 'member', role };
+        if (role !== undefined) rowsFor(rows, membership.userId).ssoAdmission = true;
       }
     }
   }
-}
-
-function mirrorSsoAuthority(authority: SsoAuthorityIds, admission: SsoAdmission) {
-  // Enable only after every UTS mirror reader accepts role-free input. Until then the role is
-  // a wire compatibility field only; a restoration invite never stands for membership.
-  if (process.env.UTS_WEB_MIRROR_ROLE_FREE === 'on') return authority;
-  return { ...authority, role: admission.kind === 'member' ? admission.role : 'member' };
 }
 
 /**
@@ -999,7 +980,7 @@ function buildSnapshot(
       (user.is_bot || user.id.startsWith('uts_') || user.id.startsWith('sales-demo-member-')))
   )
     return { outcome: 'no_available_account', reason: 'account_missing' };
-  const version = authority?.version ?? Date.parse(user.updated_at);
+  const version = authorityVersionOrUserUpdatedAt(authority?.version, user.updated_at);
   if (isSoftDeletedBlockedReason(user.blocked_reason)) {
     if (mirror) return deletion(version);
     return { outcome: 'no_available_account', reason: 'account_deleted' } as const;
@@ -1034,8 +1015,7 @@ function buildSnapshot(
     };
   }
   let company: SsoAuthorityIds | null = null;
-  const admission = rows.ssoAdmission;
-  if (sso.status === 'required' && admission === undefined)
+  if (sso.status === 'required' && rows.ssoAdmission === undefined)
     return { outcome: 'unsupported_snapshot', reason: 'workos_authority_unsynced' };
   const methods = rows.methods;
   if (methods.length >= METHOD_ROWS) {
@@ -1176,7 +1156,7 @@ function buildSnapshot(
     const parsed = WebMirrorImportRequestSchema.safeParse({
       ...snapshot,
       mode: 'web_mirror',
-      sso_authority: company !== null && admission ? mirrorSsoAuthority(company, admission) : null,
+      sso_authority: company,
       rp_id: getWebCopyRpId(),
     });
     if (!parsed.success)

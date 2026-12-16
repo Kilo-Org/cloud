@@ -1,4 +1,5 @@
 import {
+  isUtsBaseImportProvider,
   type AccountImportRequest,
   type AuthorityHoldAction,
   type AuthorityHoldAnswer,
@@ -173,15 +174,6 @@ export type SubjectAccess = <Result>(
  */
 export type SubjectAuthorityPorts = { sso?: SsoAuthority | null };
 
-/** The providers the bulk import statement admits without an additional-provider setting. */
-const BULK_BASE_PROVIDERS: Readonly<Record<string, true>> = {
-  google: true,
-  github: true,
-  gitlab: true,
-  discord: true,
-  email: true,
-};
-
 const MIRROR_READINESS_EXPIRED = Symbol('Web authority readiness expired during copy');
 
 /** Every subject statement over one identity-store connection. */
@@ -213,7 +205,7 @@ export function identityStoreSubjects(
         request.status !== 'deleted' &&
         request.verified_identities.some(
           identity =>
-            !Object.hasOwn(BULK_BASE_PROVIDERS, identity.provider) &&
+            !isUtsBaseImportProvider(identity.provider) &&
             !additionalBulkProviders.includes(identity.provider)
         )
       ) {
@@ -305,7 +297,7 @@ export function identityStoreSubjects(
         additionalBulkProviders !== undefined &&
         request.verified_identities.some(
           identity =>
-            !Object.hasOwn(BULK_BASE_PROVIDERS, identity.provider) &&
+            !isUtsBaseImportProvider(identity.provider) &&
             !additionalBulkProviders.includes(identity.provider)
         )
       ) {

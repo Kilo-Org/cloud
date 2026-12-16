@@ -106,6 +106,7 @@ import {
   readCloudAgentErrorFields,
   UNCONFIRMED_SESSION_REGISTRATION_MESSAGE,
   isUnconfirmedInitialAdmission,
+  isUnconfirmedMessageSend,
   isRetryableSessionAuthorizationUnavailable,
   SESSION_AUTHORIZATION_UNAVAILABLE_MESSAGE,
   WORKER_SESSION_NOT_FOUND_MESSAGE,
@@ -229,6 +230,7 @@ type PrepareSessionSharedFields = {
   /** The parent worktree when this session starts from another worktree. */
   parentWorktreeId?: string;
   autoCommit?: boolean;
+  autoBranch?: boolean;
   condenseOnComplete?: boolean;
   /** Custom text to append to the system prompt (required when mode is 'custom') */
   appendSystemPrompt?: string;
@@ -292,8 +294,8 @@ export type GetSandboxSelectionOptionsInput = {
   /** With `repositoryType`, resolves saved repository overrides into `effectiveDestination`. */
   repositoryFullName?: string;
   /**
-   * The work the choice is for. `review` uses organization eligibility and the
-   * Vercel runtime the review tools need; omission keeps the general offer.
+   * The work the choice is for. `review` applies organization eligibility and
+   * the provider tools code review needs; omission keeps the general offer.
    */
   capability?: 'review';
 };
@@ -647,7 +649,8 @@ export function rethrowCloudAgentError(error: unknown): never {
       const workerError = new TRPCError({ code, message: error.message, cause: error });
       if (
         getHTTPStatusCodeFromError(workerError) < 500 ||
-        isUnconfirmedInitialAdmission(code, error.message)
+        isUnconfirmedInitialAdmission(code, error.message) ||
+        isUnconfirmedMessageSend(code, error.message)
       ) {
         throw workerError;
       }

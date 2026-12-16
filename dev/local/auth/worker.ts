@@ -11,6 +11,7 @@ import { identityDbPort, stsOrigin, utsOrigin } from './paths';
 import {
   localGitAssertionJwks,
   localGitEnvelopeVars,
+  localGitHubAppIdentityVars,
   localIdentityFiles,
   localSharedAppSecret,
   localWebJwk,
@@ -49,20 +50,11 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
   'auto-routing': {
     caller: 'auto-routing',
     feed: true,
-    vars: {
-      WEB_INTERNAL_AUTH: 'sts',
-      AUTO_ROUTING_DENIED_MODELS_SENDER_AUTH: 'legacy',
-    },
+    vars: { WEB_INTERNAL_AUTH: 'sts' },
   },
   'auto-routing-benchmark': {
     caller: 'auto-routing-benchmark',
-    vars: {
-      WEB_INTERNAL_AUTH: 'sts',
-      // Production sends the Gateway's paid case-inference credential from STS; the local
-      // STS grant carries only the Web scopes, so the dropped switch keeps the shared
-      // capability secret.
-      BENCHMARK_CASE_GATEWAY_AUTH: 'legacy',
-    },
+    vars: { WEB_INTERNAL_AUTH: 'sts' },
   },
   'code-review-infra': {
     caller: 'kilo-code-review-worker',
@@ -70,8 +62,6 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
       // wrangler.jsonc declares production at the top level; the local profile must not pin the
       // caller credential to STS (`cloud-agent-next-caller-auth.ts` pins on this value).
       ENVIRONMENT: 'development',
-      CLOUD_AGENT_NEXT_CALLER_AUTH: 'legacy',
-      CODE_REVIEW_STATUS_CALLBACK_AUTH: 'legacy',
     },
   },
   'webhook-agent-ingest': {
@@ -80,14 +70,7 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
     useDevVars: true,
   },
   'event-service': { caller: 'event-service', feed: true },
-  notifications: {
-    caller: 'notifications',
-    feed: true,
-    vars: {
-      INTERNAL_CREDENTIAL_ACCEPT: 'sts-only',
-      GLANCEABLE_SNAPSHOT_SENDER_AUTH: 'sts',
-    },
-  },
+  notifications: { caller: 'notifications', feed: true },
   'container-usage-meter': {
     caller: 'container-usage-meter',
     useDevVars: true,
@@ -97,20 +80,13 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
     caller: 'git-token-service-dev',
     feed: true,
     profile: 'dev',
-    vars: {
-      GIT_TOKEN_DEV_SECRET_BINDINGS: 'false',
-      // Every broker route admits the Web-signed legacy assertion beside the STS proof locally.
-      INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
-    },
+    vars: { GIT_TOKEN_DEV_SECRET_BINDINGS: 'false' },
   },
   'kilo-chat': {
     caller: 'kilo-chat-local',
     profile: 'local',
     feed: true,
-    vars: {
-      INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'sts-only',
-      KILO_CHAT_LOCAL_SECRET_BINDINGS: 'false',
-    },
+    vars: { KILO_CHAT_LOCAL_SECRET_BINDINGS: 'false' },
   },
   'kilo-mcp': {
     caller: 'kilo-mcp',
@@ -130,19 +106,7 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
     profile: 'dev',
     vars: { WEB_INTERNAL_AUTH: 'sts' },
   },
-  'session-ingest': {
-    caller: 'session-ingest',
-    feed: true,
-    vars: {
-      // The local Cloud Agent Next worker sends the same binding props as production; keep the
-      // shared-key arm for the remaining local Web callers.
-      SESSION_INGEST_CALLER_ACCEPT: 'legacy-and-binding',
-      // The shared receiver reads its STS settings as development here and is given no canonical
-      // resource origin, so the strict production value would answer every web-route request
-      // with 500 server_misconfigured. Local Web sends the legacy credential anyway.
-      SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: 'legacy-and-sts',
-    },
-  },
+  'session-ingest': { caller: 'session-ingest', feed: true },
   'session-sync': {
     caller: 'session-sync',
     feed: true,
@@ -200,7 +164,11 @@ function localize(value: unknown): unknown {
 export function renderLocalWorker(
   directory: string,
   portOffset: number,
-  service = basename(directory)
+  service = basename(directory),
+  localAppEnv?: {
+    fileVars?: Record<string, string>;
+    env?: Record<string, string | undefined>;
+  }
 ) {
   const local = localWorkers[service];
   if (!local) throw new Error(`No strict local configuration for ${service}`);
@@ -282,6 +250,7 @@ export function renderLocalWorker(
   }
   if (service === 'git-token-service') {
     Object.assign(vars, localGitEnvelopeVars(false));
+    Object.assign(vars, localGitHubAppIdentityVars(localAppEnv?.fileVars, localAppEnv?.env));
     // The receiver verifies Web's legacy assertion with this deployment's JWKS; locally the key
     // pair is generated, so the checked-in production public key cannot be used.
     vars.GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS = localGitAssertionJwks();

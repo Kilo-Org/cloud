@@ -44,7 +44,6 @@ jest.mock('@kilocode/web-shared/lib/constants', () => {
 
 beforeEach(() => {
   process.env = { ...originalEnv };
-  delete process.env.MCP_CATALOG_TOKEN_RECEIVER_AUTH;
   delete process.env.VERCEL_ENV;
   delete process.env.VERCEL_TARGET_ENV;
   process.env.MCP_CATALOG_TOKEN_SECRET = 'catalog-secret';
@@ -187,16 +186,9 @@ describe('POST /api/internal/mcp-catalog/token', () => {
       return { authorization: `Bearer ${token}` };
     }
 
-    it('leaves STS off by default and does not reach account lookup', async () => {
-      const res = await POST(createRequest(await bearer()));
-      expect(res.status).toBe(401);
-      expect(mockGetBenchmarkConfig).not.toHaveBeenCalled();
-    });
-
     it.each([...callers, 'legacy'])(
-      'preserves the mint contract in dual mode for %s',
+      'preserves the mint contract outside production for %s',
       async caller => {
-        process.env.MCP_CATALOG_TOKEN_RECEIVER_AUTH = 'dual';
         const user = eligibleAccount();
         mockRows.push(user);
         mockMembershipRows.push({ role: 'member' });
@@ -231,7 +223,6 @@ describe('POST /api/internal/mcp-catalog/token', () => {
       ['wrong environment', { environment: 'production' }, 401],
       ['expired', { expiresIn: -120 }, 401],
     ] as const)('refuses %s before account lookup', async (_test, claims, status) => {
-      process.env.MCP_CATALOG_TOKEN_RECEIVER_AUTH = 'dual';
       const res = await POST(
         createRequest({
           ...(await bearer(claims)),
@@ -244,7 +235,6 @@ describe('POST /api/internal/mcp-catalog/token', () => {
     });
 
     it('refuses a forged signature and mixed credentials before account lookup', async () => {
-      process.env.MCP_CATALOG_TOKEN_RECEIVER_AUTH = 'dual';
       const forged = await generateKeyPair('EdDSA', { crv: 'Ed25519' });
       const res = await POST(createRequest(await bearer({ key: forged.privateKey })));
       expect(res.status).toBe(401);
@@ -258,29 +248,9 @@ describe('POST /api/internal/mcp-catalog/token', () => {
       expect(mockGetBenchmarkConfig).not.toHaveBeenCalled();
     });
 
-    it('under sts never reads the shared secret, including when presented with it', async () => {
-      process.env.MCP_CATALOG_TOKEN_RECEIVER_AUTH = 'sts';
-      const previousRead = globalThis.__kilocodeServerSecretRead;
-      const read = jest.fn(async () => 'catalog-secret');
-      installServerSecretRead(read);
-      try {
-        const legacy = await POST(createRequest({ authorization: 'Bearer catalog-secret' }));
-        expect(legacy.status).toBe(401);
-        expect(mockGetBenchmarkConfig).not.toHaveBeenCalled();
-        mockRows.push(eligibleAccount());
-        mockMembershipRows.push({ role: 'member' });
-        const sts = await POST(createRequest(await bearer()));
-        expect(sts.status).toBe(200);
-        expect(read).not.toHaveBeenCalled();
-      } finally {
-        globalThis.__kilocodeServerSecretRead = previousRead;
-      }
-    });
-
-    it('refuses the shared secret on the production target whatever the switch says', async () => {
+    it('refuses the shared secret without reading it on the production target', async () => {
       process.env.VERCEL_ENV = 'production';
       process.env.VERCEL_TARGET_ENV = 'production';
-      process.env.MCP_CATALOG_TOKEN_RECEIVER_AUTH = 'dual';
       const previousRead = globalThis.__kilocodeServerSecretRead;
       const read = jest.fn(async () => 'catalog-secret');
       installServerSecretRead(read);
@@ -295,10 +265,9 @@ describe('POST /api/internal/mcp-catalog/token', () => {
       }
     });
 
-    it.each(callers)('admits %s on the production target with the switch on dual', async caller => {
+    it.each(callers)('admits %s on the production target', async caller => {
       process.env.VERCEL_ENV = 'production';
       process.env.VERCEL_TARGET_ENV = 'production';
-      process.env.MCP_CATALOG_TOKEN_RECEIVER_AUTH = 'dual';
       mockRows.push(eligibleAccount());
       mockMembershipRows.push({ role: 'member' });
 

@@ -734,6 +734,75 @@ function restrictionList(values: string[] | null, unrestrictedLabel: string) {
   return values.join(', ');
 }
 
+function modelCoverageLabel(count: number | undefined, catalog: ModelPolicy['catalog']) {
+  if (catalog.status === 'unavailable' || count === undefined) return 'Catalog unavailable';
+  const total = catalog.kiloRouteModelCount;
+  if (total === 0) return 'No catalog models';
+  return count === total
+    ? `All ${total} catalog ${total === 1 ? 'model' : 'models'}`
+    : `${count} of ${total} ${total === 1 ? 'model' : 'models'}`;
+}
+
+function AllowedModels({
+  child,
+  catalog,
+}: {
+  child: ModelPolicy['children'][number];
+  catalog: ModelPolicy['catalog'];
+}) {
+  const { configured, effective, enforcement, pendingAutoEnableCount } =
+    child.organizationRestrictions;
+  const inactive = enforcement === 'inactive_plan';
+  const stored = configured.modelAllowList;
+  const current = effective.modelAllowList;
+  const outsideCatalog = stored && current ? stored.count - current.count : 0;
+  const models = stored ?? current;
+  const remaining = models ? models.count - models.preview.length : 0;
+  const source = stored
+    ? stored.count === 0
+      ? 'Empty allow list'
+      : `${stored.count} configured`
+    : inactive
+      ? 'No allow list'
+      : 'No allow list. Legacy deny list applies.';
+
+  return (
+    <div className="space-y-1 tabular-nums">
+      <p>{inactive ? 'Not enforced' : modelCoverageLabel(current?.count, catalog)}</p>
+      <div className="text-muted-foreground text-xs">
+        {pendingAutoEnableCount ? <p>{pendingAutoEnableCount} pending auto-enable</p> : null}
+        {models && models.count > 0 ? (
+          <details>
+            <summary className="cursor-pointer">
+              {source}
+              {outsideCatalog > 0 && ` · ${outsideCatalog} outside the catalog`}
+            </summary>
+            <div className="mt-2 space-y-1">
+              <p>{stored ? 'Configured model IDs' : 'Allowed catalog models'}</p>
+              <ul className="font-mono break-all">
+                {models.preview.map(id => (
+                  <li key={id}>{id}</li>
+                ))}
+              </ul>
+              {remaining > 0 && <p>{remaining} more</p>}
+              {remaining > 0 && !inactive && (
+                <Link
+                  className="text-foreground underline underline-offset-4"
+                  href={`/organizations/${encodeURIComponent(child.id)}/providers-and-models`}
+                >
+                  View providers and models
+                </Link>
+              )}
+            </div>
+          </details>
+        ) : (
+          source
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function ModelsSection({ data }: { data: ModelPolicy }) {
   return (
     <div className="flex flex-col gap-4">
@@ -748,8 +817,8 @@ export function ModelsSection({ data }: { data: ModelPolicy }) {
           <CardTitle>Model policy</CardTitle>
           <CardDescription>
             {data.catalog.status === 'available'
-              ? `Divergence uses the current catalog (${data.catalog.distinctModelCount} models).`
-              : 'Catalog divergence is unavailable; configured policy is still shown.'}
+              ? `Model counts cover Kilo routes before provider and group restrictions. Divergence uses the full catalog (${data.catalog.distinctModelCount} models).`
+              : 'Catalog coverage and divergence are unavailable. You can still review configured policies.'}
           </CardDescription>
         </CardHeader>
         <CardContent className="overflow-x-auto">
@@ -759,7 +828,7 @@ export function ModelsSection({ data }: { data: ModelPolicy }) {
                 <TableHead>Sub-organization</TableHead>
                 <TableHead>Default model</TableHead>
                 <TableHead>Providers</TableHead>
-                <TableHead>Denied models</TableHead>
+                <TableHead>Allowed models</TableHead>
                 <TableHead>Default access</TableHead>
                 <TableHead>Org Auto</TableHead>
                 <TableHead>Groups</TableHead>
@@ -788,8 +857,8 @@ export function ModelsSection({ data }: { data: ModelPolicy }) {
                         'All providers'
                       )}
                     </TableCell>
-                    <TableCell className="max-w-64 truncate">
-                      {child.organizationRestrictions.configured.modelDenyList.join(', ') || 'None'}
+                    <TableCell className="min-w-48 max-w-64">
+                      <AllowedModels child={child} catalog={data.catalog} />
                     </TableCell>
                     <TableCell className="whitespace-nowrap">
                       Configured: {child.defaultPolicy.configured?.mode ?? 'not configured'} /

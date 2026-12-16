@@ -60,7 +60,7 @@ beforeAll(async () => {
   client = createDrizzleClient({ connectionString, poolConfig: { max: 1 }, ssl: false });
   vi.mocked(getWorkerDb).mockReturnValue(client.db);
   rpc = new SessionIngestRPC(
-    { waitUntil() {}, passThroughOnException() {} } as never,
+    { waitUntil() {}, passThroughOnException() {}, props: { caller: 'cloud-agent-next' } } as never,
     { HYPERDRIVE: { connectionString } } as never
   );
   await client.db.execute(sql`

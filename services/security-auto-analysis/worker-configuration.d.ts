@@ -103,18 +103,14 @@ declare type CloudflareEnv = {
     import('@kilocode/service-token-client').MintBinding;
   /** `legacy` (absent: `legacy`) or `sts`: `@kilocode/worker-utils/web-internal-credential`. */
   WEB_INTERNAL_AUTH?: string;
-  SECURITY_ANALYSIS_RESULT_READ_AUTH?: string;
   KILOCODE_BACKEND_BASE_URL: string;
   SESSION_INGEST_WORKER_URL: string;
   ENVIRONMENT: string;
   STS_ENVIRONMENT?: string;
   STS_RESOURCE_ORIGIN?: string;
-  SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE: 'worker' | 'web';
   SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL: string;
   SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL: string;
-  SECURITY_ANALYSIS_CALLBACK_WORKER_INGRESS_ENABLED: string | undefined;
   MANUAL_ANALYSIS_COMMAND_ROUTING_ENABLED: string | undefined;
-  SHARED_RESOURCE_TOKENS_ENABLED: string | boolean | undefined;
   NEXT_PUBLIC_POSTHOG_KEY: string | undefined;
 };
 

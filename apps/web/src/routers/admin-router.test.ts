@@ -16,6 +16,8 @@ import {
 } from '@kilocode/db/schema';
 import { StepUpRequiredError } from '@kilocode/web-shared/lib/admin/privileged-access';
 import { hashStepUpBinding, hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
+import { setAdminStepUpEnabledForTest } from '@kilocode/web-shared/lib/config.server';
+
 import {
   createDeletionInProgressBlockedReason,
   createSoftDeletedBlockedReason,
@@ -1200,13 +1202,12 @@ describe('admin.users.addNote', () => {
 
 describe('admin.users.deleteNote step-up binding', () => {
   const webSessionId = 'delete-note-web-session';
-  const originalSwitch = process.env.ADMIN_STEP_UP_ENABLED;
 
   beforeEach(() => {
-    process.env.ADMIN_STEP_UP_ENABLED = 'true';
+    setAdminStepUpEnabledForTest(true);
   });
   afterEach(() => {
-    process.env.ADMIN_STEP_UP_ENABLED = originalSwitch;
+    setAdminStepUpEnabledForTest(undefined);
   });
 
   async function insertNote(adminId: string, ownerId: string) {
@@ -1343,10 +1344,7 @@ describe('admin.users.deleteNote step-up binding', () => {
 });
 
 test('CI bot provisioning requires step-up', async () => {
-  const env = jest.replaceProperty(process, 'env', {
-    ...process.env,
-    ADMIN_STEP_UP_ENABLED: 'true',
-  });
+  setAdminStepUpEnabledForTest(true);
   try {
     const admin = await insertTestUser({ is_admin: true });
     await db.insert(passkey_credentials).values({
@@ -1370,7 +1368,7 @@ test('CI bot provisioning requires step-up', async () => {
       }),
     });
   } finally {
-    env.restore();
+    setAdminStepUpEnabledForTest(undefined);
   }
 });
 
@@ -1383,12 +1381,10 @@ test('internal bot ensure binds step-up to the bot key and writes no bot row bef
   const admin = await insertTestUser({ is_admin: true });
   const before = await botRows();
 
-  const env = jest.replaceProperty(process, 'env', {
-    ...process.env,
-    ADMIN_STEP_UP_ENABLED: 'true',
-  });
+  setAdminStepUpEnabledForTest(true);
   try {
     const [credential] = await db
+
       .insert(passkey_credentials)
       .values({
         kilo_user_id: admin.id,
@@ -1441,15 +1437,12 @@ test('internal bot ensure binds step-up to the bot key and writes no bot row bef
     });
     expect(await botRows()).toEqual(before);
   } finally {
-    env.restore();
+    setAdminStepUpEnabledForTest(undefined);
   }
 });
 
 test('internal bot ensure requires both an admin session and enabled admin step-up', async () => {
-  const env = jest.replaceProperty(process, 'env', {
-    ...process.env,
-    ADMIN_STEP_UP_ENABLED: 'false',
-  });
+  setAdminStepUpEnabledForTest(false);
   try {
     const user = await insertTestUser();
     const caller = await createSessionCallerForUser(user.id);
@@ -1466,7 +1459,7 @@ test('internal bot ensure requires both an admin session and enabled admin step-
       message: 'Admin step-up must be enabled',
     });
   } finally {
-    env.restore();
+    setAdminStepUpEnabledForTest(undefined);
   }
 });
 

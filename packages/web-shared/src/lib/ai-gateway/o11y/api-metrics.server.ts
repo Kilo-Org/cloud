@@ -264,10 +264,12 @@ async function stsAuthorization(
     // client or the Vercel OIDC exchange.
     const { apiMetricsToken } = await import('./api-metrics-sts');
     // o11y's local origin verifies the issuer this deployment names (`sts-local`'s loopback one on
-    // a local run); a deployment that names none mints from its environment's.
-    read = await apiMetricsToken(
-      stsIssuerOfDeployment(process.env, STS_URL) ?? STS_ISSUERS[environment]
-    );
+    // a local run); a deployment that names none mints from its environment's. A set `STS_URL`
+    // that names no issuer for this deployment is stale: fail closed.
+    const deploymentIssuer = stsIssuerOfDeployment(process.env, STS_URL);
+    if (STS_URL !== '' && deploymentIssuer === null)
+      throw new Error('STS_URL does not match this deployment STS issuer');
+    read = await apiMetricsToken(deploymentIssuer ?? STS_ISSUERS[environment]);
   } catch (error) {
     read = {
       kind: 'failed',

@@ -3,16 +3,23 @@ import {
   assistantFailureMessage,
   classifyAssistantFailure,
   hasAccountQuotaBodyEvidence,
+  hasGatewayByokTag,
   NATIVE_CHATGPT_USAGE_LIMIT_TYPE,
 } from '../../../src/shared/assistant-failure.js';
 import { assistantUnknownSubtype } from '../../../src/shared/assistant-unknown-subtype.js';
+
+// The only body evidence a translated native error carries: the gateway's fixed
+// BYOK tag. A canonical body keeps the classification rule in one place and
+// never copies provider text.
+const BYOK_EVIDENCE_BODY = '{"error_type":"byok_error"}';
 
 export const nativeErrorSchema = z.object({
   type: z.string(),
   message: z.string(),
   status: z.number().int().optional(),
   // The pinned runtime's `providerError` puts the provider or gateway HTTP body
-  // here. It is the only place a rate-limit type keeps the quota evidence.
+  // here. It is the only place a rate-limit type keeps the quota evidence, and
+  // where the gateway tags a BYOK refusal.
   response: z
     .object({ body: z.string() })
     .optional()
@@ -55,6 +62,15 @@ export function nativeTurnError(error: z.infer<typeof nativeErrorSchema>) {
       ? (NATIVE_ERROR_NAMES.get(error.type) ?? error.name ?? 'UnknownError')
       : 'APIError';
   const data = status === undefined ? {} : { statusCode: status };
+  // A gateway refusal marks BYOK ownership only in its body's fixed `error_type`.
+  // The shared classifier reads that tag from the v1 `responseBody` field. Carry
+  // a canonical body with only that tag, so no other gateway origin token can
+  // change the classification and no provider text travels with the error.
+  const byokEvidence = hasGatewayByokTag(error.response?.body) ? BYOK_EVIDENCE_BODY : undefined;
+  const evidence = {
+    ...data,
+    ...(byokEvidence === undefined ? {} : { responseBody: byokEvidence }),
+  };
   const message = classifyAssistantFailure({ type: error.type, message: error.message });
   const byokPrefix = message.providerOwnership === 'byok' ? '[BYOK] ' : '';
   // The ChatGPT limit belongs to the user's ChatGPT account. Kilo v2 types only
@@ -86,10 +102,12 @@ export function nativeTurnError(error: z.infer<typeof nativeErrorSchema>) {
     };
   }
   // Generic request rejections omit the native context-overflow classification.
+  // A canonical BYOK body, when present, keeps the ownership the message alone
+  // cannot name.
   const structured = classifyAssistantFailure({
     name,
     data: {
-      ...data,
+      ...evidence,
       ...(error.type === 'provider.invalid-request' &&
       (error.status === undefined || error.status === 400 || error.status === 413) &&
       (message.reason === 'context_limit' || message.reason === 'output_limit')
@@ -106,7 +124,7 @@ export function nativeTurnError(error: z.infer<typeof nativeErrorSchema>) {
   return {
     name,
     data: {
-      ...data,
+      ...evidence,
       message:
         structured.reason === 'unknown' ? error.message : `${byokPrefix}${structured.safeMessage}`,
       ...(nativeType === undefined ? {} : { nativeType }),

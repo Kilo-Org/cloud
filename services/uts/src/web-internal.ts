@@ -1,4 +1,4 @@
-import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
+import type { BrokerProofOptions, MintRequest, MintResult } from '@kilocode/sts-contracts';
 import { resourceOriginOf } from '@kilocode/uts-contracts';
 import { fetchWithTimeout } from '@kilocode/worker-utils';
 import { readStsToken } from '@kilocode/worker-utils/sts-sender';
@@ -33,6 +33,8 @@ export type WebPostCall = {
   headers?: Record<string, string>;
   /** Defaults to the authority and sign-in calls' 8 seconds. */
   timeoutMs?: number;
+  /** The per-workload broker caller proof settings the `mintTokens` call carries, when provisioned. */
+  brokerProof?: BrokerProofOptions;
 };
 
 export async function postWeb(
@@ -53,7 +55,9 @@ export async function postWeb(
   if (!canMint(binding)) return { status: 'unavailable', reason: 'no_binding' };
   let read;
   try {
-    read = await readStsToken(binding, { audience: 'web', scope: call.scope }, context);
+    read = await readStsToken(binding, { audience: 'web', scope: call.scope }, context, {
+      ...(call.brokerProof === undefined ? {} : { brokerProof: call.brokerProof }),
+    });
   } catch {
     return { status: 'token_failed', reason: 'threw' };
   }

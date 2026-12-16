@@ -19,21 +19,8 @@ import { admitGitSigningAttempt } from './git-sign-quota.js';
 
 import { DurableObject } from 'cloudflare:workers';
 import { markRetryable } from '../../utils/retryable-registry.js';
-import { admitVercelScmForward } from '../../scm-broker/vercel-admission.js';
-import type {
-  SandboxEgressAdmission,
-  SandboxEgressAdmissionResult,
-} from '../../egress/egress-admission.js';
-import {
-  admitVercelEgressForward,
-  createEgressIdentityCache,
-} from '../../egress/vercel-egress-admission.js';
 import { admitScmRequest } from '../../scm-broker/admission.js';
-import { verifiedVercelSandboxIdentityContract } from '../../scm-broker/vercel-identity.js';
-import type {
-  ControlPlaneScmForwardAdmission,
-  ControlPlaneScmForwardAdmissionResult,
-} from '../../shared/control-plane-protocol.js';
+import type { ControlPlaneScmForwardAdmissionResult } from '../../shared/control-plane-protocol.js';
 import { z } from 'zod';
 import {
   readWorkspaceSnapshot,
@@ -113,7 +100,6 @@ import type { SessionSyncLeaseBindResult } from '../../session-sync-hosted-lease
 import { logger, withLogTags } from '../../logger.js';
 import type { PreviewTunnelDemandResult } from '../../preview-tunnel/tunnel-demand.js';
 import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
-import { type CredentialContainmentRequirements } from '../../sandbox-control/credential-containment.js';
 import {
   isUtsRuntimeHandle,
   RuntimeHandleVerificationUnavailable,
@@ -124,7 +110,6 @@ import {
 } from '../../runtime-credential-proxy.js';
 import {
   acceptedHandleIssuerLocator,
-  listAcceptedHandleStringsByScopeId,
   lookupAcceptedHandle,
   type ScopeBackingAnswer,
   type ScopeHandleResolution,
@@ -188,6 +173,7 @@ import {
   failReadyRoutesForScope,
   listRoutes,
   readRoute,
+  rememberInteractiveOrigin,
   routesKeepInteractiveIdle,
   routeView,
   type RouteRecord,
@@ -293,6 +279,8 @@ import {
   type WorkspaceSpecRecord,
 } from './workspace-spec.js';
 import { listSandboxProcesses, type SandboxProcessRecord } from './sandbox-processes.js';
+import { V1Terminals } from './v1-terminals.js';
+import { networkSecretEnvironment } from '../../network-secrets/grants.js';
 import { WorkspaceIo } from './workspace-io.js';
 import {
   createWorkspacePrepareState,
@@ -305,6 +293,7 @@ import {
   deleteWorkspace,
   deleteWorktree,
   scheduleRetainedWorkspaceDeletion,
+  scheduleRetainedWorkspaceRelease,
 } from './workspace-teardown.js';
 import {
   createSharedWorktreeChanges,
@@ -333,12 +322,6 @@ import {
   resolveControlReply,
   scanPreviewServices,
 } from './control-requests.js';
-import {
-  confirmValidatorStopped,
-  initializeValidator,
-  validatorStatus,
-  type SnapshotValidatorInput,
-} from './snapshot-validator.js';
 
 import { readSentryIdentity, sentryIdentityFromBilling } from '../../sentry-identity.js';
 import {
@@ -389,7 +372,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
   static {
     /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
     markRetryable(
-      this.prototype.getSnapshotValidatorStatus,
       this.prototype.getAllocationState,
       this.prototype.getWorkspaceSnapshotRecovery,
       this.prototype.getWrapperId,
@@ -408,11 +390,17 @@ export class SandboxControlV2 extends DurableObject<Env> {
   private readonly alarmBackoff: SandboxAlarmBackoff = new Map();
   private readonly io: WorkspaceIo;
   private readonly processes: WorkspaceProcesses;
+  private readonly terminals: V1Terminals;
   /** The owners plus the process and file APIs, which are built from the owners. */
   private readonly allOwners: FrameOwners & StorageInitOwners & AllocationEventOwners;
   private readonly initialized: Promise<void>;
   private readonly operations: { tail: Promise<unknown> } = { tail: Promise.resolve() };
-  private readonly egressIdentities = createEgressIdentityCache();
+  /**
+   * One queue for the AWS EC2 workspace storage this object owns. The provider
+   * adapters are created per allocation and their own locks are not shared, so
+   * a reserve and a teardown would otherwise interleave on the same record.
+   */
+  private providerStorageQueue: Promise<unknown> = Promise.resolve();
   private readonly worktreeChanges = createSharedWorktreeChanges({
     storage: this.ctx.storage,
     capture: input => this.worktreeCapture(input),
@@ -476,15 +464,22 @@ export class SandboxControlV2 extends DurableObject<Env> {
       ctx: this.ctx,
       sandboxId: this.sandboxId,
       operationStorage: this.ctx.storage,
-      persistRuntimeLocator: (allocationName, locator) =>
-        this.enqueue(() => this.owners.provider.storeLocator(allocationName, pin.byoc, locator)),
-      // Authoritative live grants: read at create and on every credential
-      // refresh, never frozen into the adapter at construction.
-      readContainedGrants: () => this.owners.credentials.activeGrants(Date.now()),
-      readAcceptedRuntimeProxyHandles: () =>
-        listAcceptedHandleStringsByScopeId(this.ctx.storage, Date.now()),
       getSandboxContainer: id => this.env.SANDBOX_CONTAINERS.getByName(id),
+      serializeWorkspaceStorage: run => this.serializeProviderStorage(run),
     });
+
+  /**
+   * Serialize every AWS EC2 workspace storage operation for this sandbox, so a
+   * teardown cannot interleave with a reserve from another adapter instance.
+   */
+  private serializeProviderStorage<T>(run: () => Promise<T>): Promise<T> {
+    const result = this.providerStorageQueue.then(run);
+    this.providerStorageQueue = result.then(
+      () => {},
+      () => {}
+    );
+    return result;
+  }
 
   /**
    * The owners, by name. A member built by a `create…` call is that owner's own state, from its
@@ -593,6 +588,18 @@ export class SandboxControlV2 extends DurableObject<Env> {
       ...this.owners,
       io: this.io,
     });
+    this.terminals = new V1Terminals({
+      supported: async () => {
+        const socket = this.owners.wrapper.bound(await this.owners.allocation.read());
+        if (socket === null) return null;
+        return this.owners.wrapper.runsTerminals(socket);
+      },
+      request: frame => this.io.request(frame),
+      environment: () => {
+        const grants = this.owners.workspace.networkSecretGrants();
+        return grants === undefined ? undefined : networkSecretEnvironment(grants);
+      },
+    });
     this.allOwners = { ...this.owners, io: this.io, processes: this.processes };
     this.initialized = ctx.blockConcurrencyWhile(() =>
       this.inLogContext(() =>
@@ -668,21 +675,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
     await ensureCompute(this.platform, this.db, this.owners, input);
   }
 
-  async initializeSnapshotValidator(input: SnapshotValidatorInput): Promise<void> {
-    await this.initialized;
-    await initializeValidator(this.platform, this.ctx.storage, this.owners, input);
-  }
-
-  async getSnapshotValidatorStatus(): Promise<{ physical: string; connection: string }> {
-    await this.initialized;
-    return validatorStatus(this.ctx.storage, this.owners);
-  }
-
-  async confirmSnapshotValidatorStopped(providerRef: string): Promise<void> {
-    await this.initialized;
-    await confirmValidatorStopped(this.platform, this.ctx.storage, this.owners, providerRef);
-  }
-
   /** Passive read of the allocation: it never probes the provider or the wrapper. */
   async getAllocationState(): Promise<AllocationView> {
     await this.initialized;
@@ -756,7 +748,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
         sandboxSelection,
         environment,
         {
-          ...(input.profileId === undefined ? {} : { profileId: z.uuid().parse(input.profileId) }),
           ...(stopEpoch === undefined ? {} : { stopEpoch }),
           ...(intentAt === undefined ? {} : { intentAt }),
         }
@@ -849,6 +840,10 @@ export class SandboxControlV2 extends DurableObject<Env> {
           route.attemptDeadlineAt - this.sandboxTimers().routePreparationMs <= stop.at);
       // A fresh Stop retires everything that exists now; a replay keeps newer routes.
       const allRoutes = await listRoutes(this.db);
+      // A route attached before this deploy carries no interactive mark. An
+      // explicit Stop still sees its origin before the route is retired, so the
+      // workspace keeps the longer grace period.
+      rememberInteractiveOrigin(allRoutes, () => this.owners.teardown.markInteractive());
       const routes = alreadyStopped ? allRoutes.filter(startedBeforeStop) : allRoutes;
       for (const route of routes) {
         const payload: ControlPlaneWorkspaceStoppedPayload = {
@@ -874,14 +869,10 @@ export class SandboxControlV2 extends DurableObject<Env> {
         return { stopEpoch: stop.epoch, stopAt: stop.at };
       }
       if (alreadyStopped && routes.length === 0) return { stopEpoch: stop.epoch, stopAt: stop.at };
-      // Rebuild the Vercel policy before entering stopping; refresh is a no-op once stopping.
-      const policyApplied = await this.owners.credentials.refreshPolicy();
       await this.platform.dispatch({
         type: 'stop-requested',
         at: Date.now(),
-        reason: policyApplied
-          ? 'preparation_cancelled'
-          : this.owners.credentials.refusedStopReason(),
+        reason: 'preparation_cancelled',
       });
       return { stopEpoch: stop.epoch, stopAt: stop.at };
     });
@@ -903,8 +894,43 @@ export class SandboxControlV2 extends DurableObject<Env> {
     await this.initialized;
     const parsed = controlPlaneReleasePayloadSchema.parse(payload);
     await this.enqueue(async () => {
-      await retireRoute(this.platform, this.ctx.storage, this.db, this.owners, parsed.sessionId);
-      if (parsed.reason !== 'standalone_session_deleted') return;
+      const retired = await retireRoute(
+        this.platform,
+        this.ctx.storage,
+        this.db,
+        this.owners,
+        parsed.sessionId
+      );
+      if (parsed.reason !== 'standalone_session_deleted') {
+        // A release that retires no route is not a session detachment: credential
+        // recovery and access revocation also call this, and a stopped workspace
+        // with no route must not start the cleanup timer.
+        if (!retired) return;
+        // The deleted session may have been the last interactive route of a
+        // workspace whose disk is already retained. Scheduling is cleanup: a
+        // read, provider read or rearm failure must not fail a release whose
+        // route is gone.
+        try {
+          // A remaining legacy route still names an interactive session even
+          // when no mark was written before this deploy.
+          rememberInteractiveOrigin(await listRoutes(this.db), () =>
+            this.owners.teardown.markInteractive()
+          );
+          const state = await this.owners.allocation.read();
+          await scheduleRetainedWorkspaceRelease(this.platform, this.db, this.owners, state);
+          await this.platform.reschedule(state);
+        } catch (error) {
+          logControlDiagnostic(
+            'retained_workspace_release_schedule_failed',
+            {
+              sandboxId: this.sandboxId,
+              errorName: error instanceof Error ? error.name : 'unknown',
+            },
+            'warn'
+          );
+        }
+        return;
+      }
       deleteNetworkSecretSnapshot(this.db, parsed.sessionId);
       const sandboxClass = classifySandboxId(this.sandboxId);
       if (sandboxClass === 'shared' || sandboxClass === 'legacy-shared') return;
@@ -1390,32 +1416,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
     }
   }
 
-  async admitScmForward(
-    input: ControlPlaneScmForwardAdmission
-  ): Promise<ControlPlaneScmForwardAdmissionResult> {
-    await this.initialized;
-    return admitVercelScmForward(input, {
-      ...this.scmAdmissionDependencies(),
-      env: this.env,
-      ctx: this.ctx,
-      contract: verifiedVercelSandboxIdentityContract,
-      readContext: () => this.readScmAdmissionContext(),
-    });
-  }
-
-  /** Admits one request to the sandbox egress proxy route, without the lifecycle queue. */
-  async admitEgressForward(input: SandboxEgressAdmission): Promise<SandboxEgressAdmissionResult> {
-    await this.initialized;
-    return admitVercelEgressForward(input, {
-      env: this.env,
-      ctx: this.ctx,
-      contract: verifiedVercelSandboxIdentityContract,
-      pin: this.owners.provider.pin(),
-      identities: this.egressIdentities,
-      readContext: () => this.readScmAdmissionContext(),
-    });
-  }
-
   private readonly awsEgressAdmission = createAwsSandboxEgress({
     env: this.env,
     admission: this.scmAdmissionDependencies(),
@@ -1592,7 +1592,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
           : this.owners.credentials.outboundContainerId(),
       physicalName: this.owners.provider.allocationName(),
       byoc: this.owners.provider.pin()?.byoc,
-      locator: this.owners.provider.pin()?.locator ?? null,
       grants: listScopeGrants(this.db),
       liveSessionIds: (await listRoutes(this.db))
         .filter(route => route.state !== 'failed')
@@ -2053,48 +2052,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
     return { type: 'denied' };
   }
 
-  /**
-   * Vercel network policy entry point (spec §10 runtime credential proxy). The
-   * caller-supplied `networkPolicy` is accepted for RPC compatibility but its
-   * value is ignored: the policy is rebuilt from the stored grants so this
-   * cannot become a second source of truth, and the caller must own the sandbox:
-   * a sandbox has one owner.
-   */
-  async updateNetworkPolicy(input: {
-    ownerId: string;
-    networkPolicy?: unknown;
-    requiredContainment: CredentialContainmentRequirements;
-  }): Promise<void> {
-    await this.initialized;
-    await this.enqueue(async () => {
-      const owner = await this.owners.sessions.owner();
-      if (owner === null || owner !== input.ownerId) {
-        throw new Error('Sandbox owner mismatch');
-      }
-      if (
-        PROVIDER_DESCRIPTORS[this.owners.provider.kind()].credentialTransport !== 'network-policy'
-      ) {
-        throw new Error('Sandbox network policy requires a Vercel provider');
-      }
-      const state = await this.owners.allocation.read();
-      if (
-        (state.kind !== 'connected' && state.kind !== 'disconnected') ||
-        state.providerRef === null
-      ) {
-        throw new Error('Sandbox network policy requires a running instance');
-      }
-      if (
-        (!input.requiredContainment.kilocode && !input.requiredContainment.github) ||
-        !this.matchesContainment(input.requiredContainment)
-      ) {
-        throw new Error('Sandbox credential containment mismatch');
-      }
-      if (!(await this.owners.credentials.refreshPolicy())) {
-        throw new Error('Sandbox credential policy is unavailable');
-      }
-    });
-  }
-
   async reportStartupFailure(
     input: {
       allocationId: string;
@@ -2157,6 +2114,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
       // Only the authorized Session DO forwards this internal path, using stored ownership.
       if (url.pathname === '/status-stream')
         return openStatusSocket(this.platform, this.owners, request, url);
+      // Internal terminal paths: the `/v1` handler and the dial-back route build them.
+      const terminal = this.terminals.upgrade(request, url);
+      if (terminal !== null) return terminal;
       const token = parseSandboxLaunchBearer(request.headers.get('Authorization'));
       if (token === null)
         return new Response('Invalid or missing Authorization header', { status: 401 });
@@ -2262,15 +2222,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
       provider: this.owners.provider.kind(),
       configuration: this.owners.provider.pin()?.configuration ?? null,
     };
-  }
-
-  private matchesContainment(required: CredentialContainmentRequirements): boolean {
-    const stored = this.owners.provider.containment();
-    return (
-      stored.kilocode === required.kilocode &&
-      stored.github === required.github &&
-      stored.worktreeScoped === (required.worktreeScoped ?? true)
-    );
   }
 
   private async admitRuntimeProxyOrigin(
@@ -2416,6 +2367,19 @@ export class SandboxControlV2 extends DurableObject<Env> {
   ): ReturnType<WorkspaceProcesses['signal']> {
     await this.initialized;
     return this.processes.signal(input);
+  }
+
+  /** Starts one interactive terminal on the bound wrapper. */
+  async createWorkspaceTerminal(
+    input: Parameters<V1Terminals['create']>[0]
+  ): ReturnType<V1Terminals['create']> {
+    await this.initialized;
+    return this.terminals.create(input);
+  }
+
+  async closeWorkspaceTerminal(terminalId: string): ReturnType<V1Terminals['close']> {
+    await this.initialized;
+    return this.terminals.close(terminalId);
   }
 
   async getWorkspaceProcesses(): Promise<SandboxProcessRecord[]> {

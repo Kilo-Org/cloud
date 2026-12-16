@@ -287,6 +287,7 @@ function createHarness(
     clientThrowsWhileRestarting?: boolean;
     runCondense?: TurnManagerDeps['runCondense'];
     runAutoCommit?: TurnManagerDeps['runAutoCommit'];
+    readCurrentBranch?: (directory: string) => Promise<string>;
     flushArtifacts?: () => void;
     materializeAttachments?: (
       message: { prompt?: string; parts?: unknown[] },
@@ -346,6 +347,9 @@ function createHarness(
     runCondense:
       options.runCondense ?? (async () => ({ wasAborted: false, success: true }) as never),
     runAutoCommit: options.runAutoCommit ?? ((async () => ({ success: true })) as never),
+    ...(options.readCurrentBranch === undefined
+      ? {}
+      : { readCurrentBranch: options.readCurrentBranch }),
   });
 
   function observeDispatch(id: string, key?: string): void {
@@ -3156,6 +3160,138 @@ describe('turn finalization', () => {
   });
 });
 
+describe('branch observation', () => {
+  it('reports the current branch on a completed turn even when auto-commit is off', async () => {
+    const directories: string[] = [];
+    const h = createHarness({
+      readCurrentBranch: async directory => {
+        directories.push(directory);
+        return 'feature/switched';
+      },
+    });
+    const spec = routeSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1', { finalization: { autoCommit: false } }));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+
+    expect(directories).toEqual([spec.directory]);
+    expect(h.frames.find(frame => frame.type === 'session.outcome')).toMatchObject({
+      type: 'session.outcome',
+      status: 'completed',
+      branch: 'feature/switched',
+    });
+  });
+
+  it('observes the launch repository when an environment lists it second', async () => {
+    const directories: string[] = [];
+    const h = createHarness({
+      readCurrentBranch: async directory => {
+        directories.push(directory);
+        return 'feature/launch';
+      },
+    });
+    const spec = routeSpec({
+      directory: '/workspace',
+      git: { url: 'https://github.com/acme/launch.git', platform: 'github' },
+      roots: [
+        {
+          directory: '/workspace/other',
+          repoFullName: 'acme/other',
+          git: { url: 'https://github.com/acme/other.git', platform: 'github' },
+          branch: 'feature/other',
+        },
+        {
+          directory: '/workspace/launch',
+          repoFullName: 'acme/launch',
+          git: { url: 'https://github.com/acme/launch.git', platform: 'github' },
+          branchMode: 'working',
+        },
+      ],
+    });
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+
+    expect(directories).toEqual(['/workspace/launch']);
+    expect(h.frames.find(frame => frame.type === 'session.outcome')).toMatchObject({
+      branch: 'feature/launch',
+      branchRepoFullName: 'acme/launch',
+    });
+  });
+
+  it('does not settle the turn when a follow-up arrives during the branch read', async () => {
+    const read = Promise.withResolvers<string>();
+    const calls: string[] = [];
+    const h = createHarness({
+      nativeDrain: false,
+      readCurrentBranch: async directory => {
+        calls.push(directory);
+        return read.promise;
+      },
+    });
+    const spec = routeSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(calls).toEqual([DIRECTORY]);
+
+    h.manager.submit(SESSION_ID, promptPayload('m2'));
+    await settle();
+    read.resolve('feature/switched');
+    await settle();
+
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+
+    const outcomes = h.frames.filter(frame => frame.type === 'session.outcome');
+    expect(outcomes).toHaveLength(1);
+    expect(outcomes[0]).toMatchObject({ lastMessageId: 'm2', status: 'completed' });
+  });
+
+  it('does not auto-commit from a native branch read invalidated by a follow-up', async () => {
+    const firstRead = Promise.withResolvers<string>();
+    let reads = 0;
+    const commits: string[] = [];
+    const h = createHarness({
+      readCurrentBranch: async () => {
+        reads += 1;
+        return reads === 1 ? firstRead.promise : 'feature/follow-up';
+      },
+      runAutoCommit: (async () => {
+        commits.push('commit');
+        return { success: true };
+      }) as never,
+    });
+    h.registerRoute(routeSpec());
+    h.manager.submit(SESSION_ID, promptPayload('m1', { finalization: { autoCommit: true } }));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(reads).toBe(1);
+
+    h.manager.submit(SESSION_ID, promptPayload('m2', { finalization: { autoCommit: true } }));
+    await settle();
+    firstRead.resolve('feature/stale');
+    await settle();
+
+    expect(commits).toEqual([]);
+    expect(outcomeFrames(h.frames)).toHaveLength(0);
+
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(commits).toHaveLength(1);
+    const outcomes = outcomeFrames(h.frames);
+    expect(outcomes).toHaveLength(1);
+    expect(outcomes[0]).toMatchObject({ lastMessageId: 'm2', status: 'completed' });
+  });
+});
+
 describe('turn drain completion', () => {
   it('captures child and resumed-parent edits only after paired native completion', async () => {
     const drained = Promise.withResolvers<boolean>();
@@ -5056,6 +5192,7 @@ describe('Bitbucket review publication recovery', () => {
       fatal: false,
       gitLabReviewRecoveryWarning: 'recovery_failed',
       reviewPublicationRecoveryProvider: 'bitbucket',
+      reviewPublicationSummaryWrite: 'not_attempted',
     },
   };
 
@@ -5091,6 +5228,153 @@ describe('Bitbucket review publication recovery', () => {
           fatal: false,
           gitLabReviewRecoveryWarning: 'unverified',
           reviewPublicationRecoveryProvider: 'bitbucket',
+          reviewPublicationSummaryWrite: 'not_attempted',
+        },
+      },
+    ]);
+  });
+
+  it('records a summary write that exited non-zero in the seal warning', async () => {
+    const h = createHarness();
+    const spec = bitbucketReviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeActivity({
+      activity: {
+        type: 'message',
+        message: { sessionId: KILO_SESSION, id: 'msg_assistant', role: 'assistant' },
+      },
+      nativeRuntimeId: 'rt',
+      runtimeKey: runtimeKey(spec),
+    });
+    h.manager.observeActivity(
+      bitbucketPost(
+        `bb comments create 42 --input - < ${SCRATCH}`,
+        1,
+        runtimeKey(spec),
+        SUMMARY_RESPONSE
+      )
+    );
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(h.client(spec).prompts).toHaveLength(2);
+    expect(
+      eventFrames(h.frames).filter(
+        event =>
+          event.properties.gitLabReviewRecoveryWarning !== undefined &&
+          event.properties.reviewPublicationRecoveryProvider === 'bitbucket'
+      )
+    ).toEqual([
+      {
+        type: 'error',
+        properties: {
+          error: 'Review summary was not verified as published',
+          fatal: false,
+          gitLabReviewRecoveryWarning: 'unverified',
+          reviewPublicationRecoveryProvider: 'bitbucket',
+          reviewPublicationSummaryWrite: 'attempted_exit_nonzero',
+        },
+      },
+    ]);
+  });
+
+  it('records a zero-exit write the classifier did not credit', async () => {
+    const h = createHarness();
+    const spec = bitbucketReviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeActivity({
+      activity: {
+        type: 'message',
+        message: { sessionId: KILO_SESSION, id: 'msg_assistant', role: 'assistant' },
+      },
+      nativeRuntimeId: 'rt',
+      runtimeKey: runtimeKey(spec),
+    });
+    h.manager.observeActivity(
+      bitbucketPost(
+        `bb comments create 42 --input - < ${SCRATCH}`,
+        0,
+        runtimeKey(spec),
+        INLINE_RESPONSE
+      )
+    );
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(h.client(spec).prompts).toHaveLength(2);
+    expect(
+      eventFrames(h.frames).filter(
+        event =>
+          event.properties.gitLabReviewRecoveryWarning !== undefined &&
+          event.properties.reviewPublicationRecoveryProvider === 'bitbucket'
+      )
+    ).toEqual([
+      {
+        type: 'error',
+        properties: {
+          error: 'Review summary was not verified as published',
+          fatal: false,
+          gitLabReviewRecoveryWarning: 'unverified',
+          reviewPublicationRecoveryProvider: 'bitbucket',
+          reviewPublicationSummaryWrite: 'attempted_exit_zero',
+        },
+      },
+    ]);
+  });
+
+  it('records the stop signal when the recovery turn fails after a non-zero write', async () => {
+    const h = createHarness();
+    const spec = bitbucketReviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(h.client(spec).prompts).toHaveLength(2);
+    h.manager.observeActivity({
+      activity: {
+        type: 'message',
+        message: { sessionId: KILO_SESSION, id: 'msg_assistant', role: 'assistant' },
+      },
+      nativeRuntimeId: 'rt',
+      runtimeKey: runtimeKey(spec),
+    });
+    h.manager.observeActivity(
+      bitbucketPost(
+        `bb comments create 42 --input - < ${SCRATCH}`,
+        1,
+        runtimeKey(spec),
+        SUMMARY_RESPONSE
+      )
+    );
+    // The recovery turn fails after the failed write, so the review stays completed.
+    h.manager.observeKiloEvent(
+      kiloEvent('session.turn.close', {
+        sessionID: KILO_SESSION,
+        reason: 'error',
+        error: {
+          name: 'APIError',
+          data: { statusCode: 503, message: 'Assistant service is unavailable' },
+        },
+      })
+    );
+    await settle();
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'completed' }]);
+    expect(bitbucketWarnings(h.frames)).toEqual([
+      {
+        type: 'error',
+        properties: {
+          error: 'Review publication recovery failed',
+          fatal: false,
+          gitLabReviewRecoveryWarning: 'recovery_failed',
+          reviewPublicationRecoveryProvider: 'bitbucket',
+          reviewPublicationSummaryWrite: 'attempted_exit_nonzero',
         },
       },
     ]);

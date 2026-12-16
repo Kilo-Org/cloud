@@ -118,7 +118,7 @@ function payload(): OrgGuardrails {
     // saved guardrails.
     detectors: {
       injection_attack: { enabled: true, action: 'log' },
-      pii: { enabled: false, action: 'log', entities: ['secrets'] },
+      pii: { enabled: false, action: 'log', groups: ['api_key', 'credentials'] },
       keyword_detector: { enabled: false, action: 'block', banned_keywords: [] },
       topic_detector: { enabled: false, topic: [] },
       policy_violation: {
@@ -136,7 +136,7 @@ function payload(): OrgGuardrails {
     output: {
       enabled: false,
       detectors: {
-        pii: { enabled: false, action: 'block', entities: ['secrets'] },
+        pii: { enabled: false, action: 'block', groups: ['api_key', 'credentials'] },
         toxicity: { enabled: false, action: 'block' },
         nsfw: { enabled: false, action: 'block' },
         bias: { enabled: false, action: 'log' },

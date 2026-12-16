@@ -14,6 +14,8 @@ import {
   claudeBillingOutcomeParam,
 } from '@/lib/claude-billing/constants';
 import { canManageClaudeBillingOrganization } from '@/lib/claude-billing/access';
+import { cleanupRemovedClaudeProfilesForUser } from '@/lib/claude-billing/delete';
+import { runAfterResponse } from '@/lib/after-response';
 
 function outcomeRedirect(
   returnPath: string,
@@ -94,6 +96,11 @@ export async function GET(request: NextRequest) {
       codeVerifier,
       userProfileId,
       connectionVersion,
+    });
+    await runAfterResponse(async () => {
+      await cleanupRemovedClaudeProfilesForUser(user.id, { limit: 3, timeoutMs: 3_000 }).catch(
+        () => undefined
+      );
     });
     return NextResponse.redirect(authorizeUrl);
   } catch (error) {

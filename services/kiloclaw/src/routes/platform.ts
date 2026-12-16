@@ -46,6 +46,7 @@ import { upsertCatalogVersion } from '../lib/catalog-registration';
 import { runScheduledActionNoticesSweep } from '../scheduled/scheduled-action-notices';
 import { flattenError, z } from 'zod';
 import { KiloclawStartReasonSchema, KiloclawStopReasonSchema } from '@kilocode/worker-utils';
+import { honoExecutionCtx } from '@kilocode/worker-utils/sts-sender';
 import { readBillingCorrelationHeaders } from '@kilocode/worker-utils/kiloclaw-billing-observability';
 import {
   getOrphanVolumeContextProtections,
@@ -5514,7 +5515,7 @@ platform.post('/scheduled-action/wake', async c => {
 // invoking it on demand is safe.
 platform.post('/scheduled-action/run-notice-sweep', async c => {
   try {
-    const result = await runScheduledActionNoticesSweep(c.env);
+    const result = await runScheduledActionNoticesSweep(c.env, { ctx: honoExecutionCtx(c) });
     return c.json(result);
   } catch (err) {
     const { message, status } = sanitizeError(err, 'scheduled-action-run-notice-sweep');

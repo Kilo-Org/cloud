@@ -4,7 +4,6 @@ import { useTRPC } from '@/lib/trpc/utils';
 const GATEWAY_NAMES = {
   vercel: 'Vercel AI Gateway',
   openrouter: 'OpenRouter',
-  direct: 'Direct provider connection',
 } as const;
 
 export function GatewayAvailabilityList({
@@ -30,13 +29,16 @@ export function GatewayAvailabilityList({
     );
   }
 
+  const gateways = data.gateways.filter(
+    gateway => gateway === 'vercel' || gateway === 'openrouter'
+  );
+  if (gateways.length === 0) return null;
+
   return (
     <p className="text-muted-foreground text-xs">
-      Available on:{' '}
+      Gateway availability:{' '}
       <span className="text-foreground">
-        {data.gateways.length === 0
-          ? 'no gateway'
-          : data.gateways.map(gateway => GATEWAY_NAMES[gateway]).join(', ')}
+        {gateways.map(gateway => GATEWAY_NAMES[gateway]).join(', ')}
       </span>
     </p>
   );

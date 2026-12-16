@@ -105,6 +105,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import { getCachedRoutingTable } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache';
 import { gatewaySettingsIneligibleCandidates } from '@kilocode/web-shared/lib/ai-gateway/gateway-settings-candidates';
+import { byokOnlyIneligibleCandidates } from '@kilocode/web-shared/lib/ai-gateway/byok-only-candidates';
 import type * as AutoRoutingDeniedModelsModule from '@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models';
 import type * as ByokOnlyProvidersModule from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers';
 import type * as ByokOnlyProvidersHelper from '@kilocode/web-shared/tests/helpers/byok-only-providers.helper';
@@ -174,15 +175,8 @@ import { handleLlmProxyRequest } from './llm-proxy';
 import {
   createEmptyEnkryptOutputDetectors,
   createDefaultEnkryptInputDetectors,
-  ENKRYPT_CREDENTIAL_ENTITIES,
-  ENKRYPT_PERSONAL_DATA_ENTITIES,
   storableEnkryptInputDetectors,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detectors';
-
-const PII_AND_SECRETS_REQUEST_ENTITIES = [
-  ...ENKRYPT_PERSONAL_DATA_ENTITIES,
-  ...ENKRYPT_CREDENTIAL_ENTITIES,
-];
 import { ENKRYPT_MAX_SCAN_CHARACTERS } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detect';
 import { ENKRYPT_SLICE_OVERLAP_CHARACTERS } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/scan-chunks';
 import { recordEnkryptUsage } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/usage';
@@ -292,6 +286,7 @@ jest.mock('@kilocode/worker-utils/organization-sso', () => ({
   admitsInteractiveOrganizationCredential: jest.fn(async () => true),
   findEffectiveOrganizationSsoStatus: jest.fn(async () => 'not_required'),
   readInteractiveOrganizationAccess: jest.fn(async () => 'admitted'),
+  readOrganizationCredentialAccess: jest.fn(async () => 'admitted'),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/latest-alias-targets', () => {
   const actual = jest.requireActual<Record<string, unknown>>(
@@ -485,6 +480,9 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache', () => 
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/gateway-settings-candidates', () => ({
   gatewaySettingsIneligibleCandidates: jest.fn(async () => []),
+}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/byok-only-candidates', () => ({
+  byokOnlyIneligibleCandidates: jest.fn(async () => []),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models', () => {
   const actual = jest.requireActual<typeof AutoRoutingDeniedModelsModule>(
@@ -4500,7 +4498,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
       setAnonymousAuth();
       jest
         .mocked(utsEnvironmentTransport)
-        .mockReturnValueOnce(utsEnvironmentTransportFor('production', 'https://sts.kiloapps.io'));
+        .mockReturnValueOnce(utsEnvironmentTransportFor('production', 'https://sts.kilo-sts.dev'));
       const paid = await handleLlmProxyRequest(makeDiscoveryRequest(makeBody()));
       expect(paid.status).toBe(401);
       expect(paid.headers.get('www-authenticate')).toBe(
@@ -4522,7 +4520,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
       setAnonymousAuth();
       jest
         .mocked(utsEnvironmentTransport)
-        .mockReturnValueOnce(utsEnvironmentTransportFor('production', 'https://sts.kiloapps.io'));
+        .mockReturnValueOnce(utsEnvironmentTransportFor('production', 'https://sts.kilo-sts.dev'));
       const response = await handleLlmProxyRequest(
         makeDiscoveryRequest(makeBody('kilo-auto/custom/my-router'))
       );
@@ -4544,7 +4542,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
       setAnonymousAuth();
       jest
         .mocked(utsEnvironmentTransport)
-        .mockReturnValueOnce(utsEnvironmentTransportFor('production', 'https://sts.kiloapps.io'));
+        .mockReturnValueOnce(utsEnvironmentTransportFor('production', 'https://sts.kilo-sts.dev'));
       const response = await handleLlmProxyRequest(
         makeDiscoveryRequest(
           makeBody(),
@@ -4568,7 +4566,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
       setAnonymousAuth();
       jest
         .mocked(utsEnvironmentTransport)
-        .mockReturnValueOnce(utsEnvironmentTransportFor('production', 'https://sts.kiloapps.io'));
+        .mockReturnValueOnce(utsEnvironmentTransportFor('production', 'https://sts.kilo-sts.dev'));
       // `NextRequest` normalizes the empty delimiter away, so this raw request carries the URL the
       // handler must refuse: `URL.search` is empty for an explicit `?`, but it is not the resource.
       const request = new Request('https://ai-gateway.kilo.ai/api/v1/chat/completions?', {
@@ -4597,8 +4595,8 @@ describe('POST /api/v1/chat/completions request handling', () => {
       setAnonymousAuth();
       jest
         .mocked(utsEnvironmentTransport)
-        .mockReturnValueOnce(utsEnvironmentTransportFor('production', 'https://sts.kiloapps.io'))
-        .mockReturnValueOnce(utsEnvironmentTransportFor('production', 'https://sts.kiloapps.io'));
+        .mockReturnValueOnce(utsEnvironmentTransportFor('production', 'https://sts.kilo-sts.dev'))
+        .mockReturnValueOnce(utsEnvironmentTransportFor('production', 'https://sts.kilo-sts.dev'));
       // The client used an alias origin, so the canonical document is not its resource.
       const aliasedOrigin = await handleLlmProxyRequest(
         makeDiscoveryRequest(makeBody(), 'https://app.kilo.ai/api/v1/chat/completions', {
@@ -4627,7 +4625,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
       setAnonymousAuth();
       jest
         .mocked(utsEnvironmentTransport)
-        .mockReturnValueOnce(utsEnvironmentTransportFor('production', 'https://sts.kiloapps.io'));
+        .mockReturnValueOnce(utsEnvironmentTransportFor('production', 'https://sts.kilo-sts.dev'));
       // Even with canonical host signals, a URL on another origin is not this resource.
       const response = await handleLlmProxyRequest(
         makeDiscoveryRequest(
@@ -8311,6 +8309,51 @@ describe('auto routing with organization gateway settings', () => {
     expect(deniedModelIds).not.toContain(inRegionModel);
   });
 
+  it('filters personal classifier candidates and rechecks a pick outside the cached table', async () => {
+    const newModel = 'vendor/new-model';
+    jest
+      .mocked(byokOnlyIneligibleCandidates)
+      .mockImplementationOnce(async (_routing, candidates) => {
+        expect(await candidates()).toEqual([inRegionModel, outOfRegionModel]);
+        return [outOfRegionModel];
+      })
+      .mockImplementationOnce(async (_routing, candidates) => {
+        expect(await candidates()).toEqual([newModel]);
+        return [newModel];
+      });
+    mockedFetchEfficientAutoDecision.mockResolvedValueOnce({
+      decision: { ...routedDecision, model: newModel, entry: { kind: 'gateway', model: newModel } },
+      costUsd: 0,
+      routingUsage: NO_ROUTING_USAGE,
+    });
+    const decide = jest.fn();
+    mockedApplyResolvedAutoModel.mockImplementationOnce(async params => {
+      decide(await params.efficientDecision?.());
+      return { kind: 'auto_routing_unavailable' };
+    });
+    await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/efficient')));
+    expect(mockedFetchEfficientAutoDecision).toHaveBeenCalledWith(
+      expect.objectContaining({ deniedModelIds: [outOfRegionModel] })
+    );
+    expect(decide).toHaveBeenCalledWith(null);
+  });
+
+  it('excludes an exhausted Auto Free candidate without consulting personal keys', async () => {
+    const model = `${outOfRegionModel}:free`;
+    jest.mocked(byokOnlyIneligibleCandidates).mockResolvedValueOnce([model]);
+    let allowed: boolean | undefined;
+    mockedApplyResolvedAutoModel.mockImplementationOnce(async params => {
+      allowed = await params.isAutoFreeCandidateAllowed?.(model);
+      return { kind: 'no_free_models_available' };
+    });
+    await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/free')));
+    expect(allowed).toBe(false);
+    expect(byokOnlyIneligibleCandidates).toHaveBeenCalledWith(
+      expect.objectContaining({ loadStoredByokKeys: null }),
+      expect.any(Function)
+    );
+  });
+
   it('denies the frontier routing table candidates the region rules out', async () => {
     regionEnabled();
 
@@ -9057,6 +9100,7 @@ describe('auto routing with organization gateway settings', () => {
         expect.objectContaining({ deniedModelIds: [] })
       );
       expect(mockedGatewaySettingsIneligibleCandidates).not.toHaveBeenCalled();
+      expect(byokOnlyIneligibleCandidates).not.toHaveBeenCalled();
     });
 
     it('accepts every Auto Free candidate', async () => {
@@ -10080,7 +10124,7 @@ describe('Enkrypt output guardrail (support removed)', () => {
           enabled: true,
           detectors: {
             ...createEmptyEnkryptOutputDetectors(),
-            pii: { enabled: true, action, entities: ['secrets'] },
+            pii: { enabled: true, action, groups: ['credentials'] },
           },
         },
       },
@@ -10217,6 +10261,12 @@ describe('Enkrypt output guardrail (support removed)', () => {
 });
 
 describe('Enkrypt input guardrail', () => {
+  const defaultPiiRequest = {
+    enabled: true,
+    entities: [],
+    groups: ['api_key', 'credentials'],
+    exclude: ['password'],
+  };
   const enkryptDetectUrl = 'https://api.enkryptai.com/guardrails/detect';
   const blockingDetectors = storableEnkryptInputDetectors({
     ...createDefaultEnkryptInputDetectors(),
@@ -11246,7 +11296,7 @@ describe('Enkrypt input guardrail', () => {
   it('makes no Enkrypt call when every configurable detector is off, whatever hidden detectors say', async () => {
     const detectors = createDefaultEnkryptInputDetectors();
     detectors.injection_attack.enabled = false;
-    detectors.pii = { enabled: false, action: 'block', entities: ['pii', 'secrets'] };
+    detectors.pii = { enabled: false, action: 'block', groups: ['api_key', 'credentials'] };
     detectors.nsfw.enabled = true;
     detectors.toxicity.enabled = true;
     setOrganization({
@@ -11359,7 +11409,7 @@ describe('Enkrypt input guardrail', () => {
     function setBlockingInjectionAndLogOnlyPii() {
       const detectors = createDefaultEnkryptInputDetectors();
       detectors.injection_attack.action = 'block';
-      detectors.pii = { enabled: true, action: 'log', entities: ['pii', 'secrets'] };
+      detectors.pii.enabled = true;
       setOrganization({
         enkrypt: {
           input_guardrail: { enabled: true, detectors: storableEnkryptInputDetectors(detectors) },
@@ -11376,7 +11426,7 @@ describe('Enkrypt input guardrail', () => {
       async ({ injection, pii }) => {
         const detectors = createDefaultEnkryptInputDetectors();
         detectors.injection_attack = { enabled: injection === 'log', action: 'log' };
-        detectors.pii = { enabled: pii === 'log', action: 'log', entities: ['pii', 'secrets'] };
+        detectors.pii.enabled = pii === 'log';
         setOrganization({
           enkrypt: {
             input_guardrail: { enabled: true, detectors: storableEnkryptInputDetectors(detectors) },
@@ -11405,9 +11455,7 @@ describe('Enkrypt input guardrail', () => {
                 ...(injection === 'log'
                   ? { injection_attack: { enabled: true, need_explanation: false } }
                   : {}),
-                ...(pii === 'log'
-                  ? { pii: { enabled: true, entities: PII_AND_SECRETS_REQUEST_ENTITIES } }
-                  : {}),
+                ...(pii === 'log' ? { pii: defaultPiiRequest } : {}),
               },
             }),
           ]);
@@ -11471,7 +11519,7 @@ describe('Enkrypt input guardrail', () => {
         enkryptResponds(async detectors =>
           Response.json(
             'pii' in detectors
-              ? { summary: { pii: 1 }, result_message: 'my key is <secrets_0>' }
+              ? { summary: { pii: 1 }, result_message: 'my key is <GENERIC_API_KEY_0>' }
               : {
                   summary: blockingSummary,
                   result_message: 'Potential prompt injection detected.',
@@ -11485,7 +11533,7 @@ describe('Enkrypt input guardrail', () => {
         expect(response.status).toBe(status);
         const body = JSON.stringify(await response.json());
         expect(body).not.toContain('pii');
-        expect(body).not.toContain('<secrets_0>');
+        expect(body).not.toContain('<GENERIC_API_KEY_0>');
         await runAfterTasks();
         expect(mockedRecordEnkryptUsage.mock.calls).toEqual([
           [expect.objectContaining({ decision, addedLatencyMs: expect.any(Number) })],
@@ -11544,11 +11592,11 @@ describe('Enkrypt input guardrail', () => {
       async ({ summary, scanStatus, status, error }) => {
         const detectors = createDefaultEnkryptInputDetectors();
         detectors.injection_attack.enabled = false;
-        detectors.pii = { enabled: true, action: 'block', entities: ['pii', 'secrets'] };
+        detectors.pii = { enabled: true, action: 'block', groups: ['api_key', 'credentials'] };
         setOrganization({ enkrypt: { input_guardrail: { enabled: true, detectors } } });
         enkryptResponds(async () =>
           Response.json(
-            { summary, result_message: 'my key is <secrets_0>' },
+            { summary, result_message: 'my key is <GENERIC_API_KEY_0>' },
             { status: scanStatus, headers: credits }
           )
         );
@@ -11565,13 +11613,13 @@ describe('Enkrypt input guardrail', () => {
           expect(body.error.message).toContain(
             'The request contains personal data or credentials, which your organization does not allow to be sent to AI models.'
           );
-          expect(body.error.message).not.toContain('<secrets_0>');
+          expect(body.error.message).not.toContain('<GENERIC_API_KEY_0>');
           expect(mockedUpstreamRequest).not.toHaveBeenCalled();
         } else {
           expect(mockedUpstreamRequest).toHaveBeenCalledTimes(1);
         }
         expect(enkryptRequestBodies().map(body => body.detectors)).toEqual([
-          { pii: { enabled: true, entities: PII_AND_SECRETS_REQUEST_ENTITIES } },
+          { pii: defaultPiiRequest },
         ]);
         await runAfterTasks();
         expect(mockedRecordEnkryptUsage.mock.calls.map(([record]) => record.decision)).toEqual([
@@ -11925,7 +11973,7 @@ describe('Enkrypt input guardrail', () => {
     it('passes a getter to the response rewrite that waits for the delayed log-only input call', async () => {
       const detectors = createDefaultEnkryptInputDetectors();
       detectors.injection_attack.action = 'block';
-      detectors.pii = { enabled: true, action: 'log', entities: ['pii', 'secrets'] };
+      detectors.pii.enabled = true;
       setOrganization({
         enkrypt: {
           input_guardrail: { enabled: true, detectors: storableEnkryptInputDetectors(detectors) },
@@ -11986,7 +12034,7 @@ describe('Enkrypt input guardrail', () => {
             request: {
               text: HELLO_SCAN_TEXT,
               detectors: {
-                pii: { enabled: true, entities: PII_AND_SECRETS_REQUEST_ENTITIES },
+                pii: defaultPiiRequest,
               },
               user_metadata: { organization_id: 'org-1' },
             },
@@ -12423,7 +12471,7 @@ describe('BYOK failover', () => {
           expect.objectContaining({ customLlmPricing: null })
         );
         expect(console.warn).toHaveBeenCalledWith(
-          '[byok-failover] Upstream failed, trying the next route',
+          '[route-failover] Upstream failed, trying the next route',
           expect.objectContaining({
             failedProviderType: 'partner',
             nextProviderType: 'openrouter',
@@ -12465,7 +12513,7 @@ describe('BYOK failover', () => {
     expect(failovers[1]).toHaveBeenCalledTimes(1);
     expect(sentApiKeys()).toEqual(['primary-byok-key', 'next-byok-key']);
     expect(console.warn).toHaveBeenCalledWith(
-      '[byok-failover] Skipping a failover route the policy refuses',
+      '[route-failover] Skipping a failover route the policy refuses',
       { providerIds: ['anthropic'] }
     );
   });
@@ -12495,7 +12543,7 @@ describe('BYOK failover', () => {
     expect(next).toHaveBeenCalledTimes(1);
     expect(sentApiKeys()).toEqual(['primary-byok-key', 'next-byok-key']);
     expect(consoleError).toHaveBeenCalledWith(
-      '[byok-failover] Skipping a failover route that could not be resolved',
+      '[route-failover] Skipping a failover route that could not be resolved',
       { errorType: 'TypeError' }
     );
     expect(JSON.stringify(consoleError.mock.calls)).not.toMatch(/byok-key/);

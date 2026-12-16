@@ -33,7 +33,11 @@ async function start(
       ? {
           bindings: {
             STS_ENVIRONMENT: { type: 'plain_text', value: 'production' },
-            STS_ISSUER: { type: 'plain_text', value: 'https://sts.kiloapps.io' },
+            STS_ISSUER: { type: 'plain_text', value: 'https://sts.kilo-sts.dev' },
+            STS_DO_CAPABILITY_KEY: {
+              type: 'plain_text',
+              value: 'test-runtime-do-capability-key-0123456789',
+            },
           },
         }
       : {}),

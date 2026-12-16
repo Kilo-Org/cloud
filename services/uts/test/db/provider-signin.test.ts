@@ -8,6 +8,11 @@ import { maintainRows } from '../../src/audit/outbox';
 import { IdentityStore } from '../../src/db/client';
 import { deviceRenewalReturnTo } from '../../src/signin/device/continuation';
 import { sendLimitAddress } from '../../src/signin/email/address';
+import {
+  issueMailboxRecovery,
+  openMailboxRecovery,
+  readMailboxRecovery,
+} from '../../src/signin/email/recovery';
 import { openBrowserTierAGatePass } from '../../src/signin/gates-store';
 import { signInWithMethod } from '../../src/signin/identity-settlement';
 import {
@@ -227,6 +232,263 @@ async function sessionSso(tokenValue: string) {
   );
   return result.rows[0];
 }
+
+it('transfers one OAuth flow and keeps its challenge separate from ordinary email', async () => {
+  const { flow } = await startFlow('linkedin');
+  const email = address();
+  const links = [token(), token()];
+  const binderHash = sha256(token());
+  const codeHash = keyed('kilo-uts-email-code', `${email}:123456`);
+  const emailHash = keyed('kilo-uts-email', email);
+  const sendLimitHash = limitKey(email);
+  const returnTo = '/authorize?client_id=kilo-cli';
+  const expiresAt = new Date(Date.now() + 90_000);
+  const recovery = {
+    sealed: 'opaque-recovery-fixture',
+    expiresAt,
+    provider: 'linkedin' as const,
+    stateHash: sha256(flow.state),
+    binderHash: sha256(flow.binder),
+  };
+  const start = {
+    environment,
+    email,
+    emailHash,
+    sendLimitHash,
+    codeHash,
+    binderHash,
+    returnTo,
+    clientIp: network.clientIp,
+    turnstilePassed: true,
+    recovery,
+  } as const;
+  const clients = await Promise.all([db.connect('uts_app_a'), db.connect('uts_app_a')]);
+  const [one, two] = clients.map(client =>
+    identityStoreProviderSignIn(new IdentityStore(client), authorityFixture.sso, {
+      orgs: authorityFixture.orgs,
+    })
+  );
+  try {
+    const results = await Promise.all(
+      links.map((link, index) =>
+        (index === 0 ? one : two).startEmail({ ...start, linkHash: sha256(link) })
+      )
+    );
+    expect(results.map(x => x.outcome).sort()).toEqual(['invalid_recovery', 'stored']);
+    const winner = results.findIndex(x => x.outcome === 'stored');
+    expect(results[winner]).toMatchObject({ expiresAt });
+    const link = links[winner];
+    const row = await app.query(
+      `SELECT purpose FROM uts.email_codes WHERE link_hash = $1 AND status = 'pending'`,
+      [sha256(link)]
+    );
+    expect(row.rows).toEqual([{ purpose: 'mailbox_recovery' }]);
+    const legacy = await app.query(
+      `SELECT id FROM uts.email_codes WHERE purpose = 'sign_in' AND status = 'pending'
+       AND (link_hash = $1 OR (email_hash = $2 AND code_hash = $3))`,
+      [sha256(link), emailHash, codeHash]
+    );
+    expect(legacy.rowCount).toBe(0);
+    const quota = await app.query(
+      `SELECT sent_in_hour, links_in_hour, status FROM uts.email_code_limits
+       WHERE purpose = 'sign_in' AND email_hash = $1`,
+      [sendLimitHash]
+    );
+    expect(quota.rows).toEqual([{ sent_in_hour: 1, links_in_hour: 0, status: 'open' }]);
+    const challenge = {
+      environment,
+      network,
+      sessionTokenHash: sha256(token()),
+      redeemOnly: true,
+    } as const;
+    const code = {
+      ...challenge,
+      emailHash,
+      sendLimitHash,
+      codeHash,
+      purpose: 'mailbox_recovery' as const,
+      unboundReturnTo: '/signin/done',
+    };
+    const follow = { ...challenge, linkHash: sha256(link), otherBrowser: true };
+    expect(await store.readRecoveryDeadline({ emailHash, binderHashes: [binderHash] })).toEqual(
+      expiresAt
+    );
+    expect(
+      await store.readRecoveryDeadline({ emailHash, binderHashes: [sha256(token())] })
+    ).toBeUndefined();
+    expect(
+      await store.verifyEmailCode({
+        ...code,
+        binderHashes: [binderHash],
+        codeHash: keyed('kilo-uts-email-code', `${email}:987654`),
+      })
+    ).toMatchObject({
+      outcome: 'invalid_code',
+      entriesLeft: 4,
+      bound: true,
+      recoveryDeadline: expiresAt,
+    });
+    expect(await store.verifyEmailCode({ ...code, binderHashes: [] })).toEqual({
+      outcome: 'invalid_code',
+      entriesLeft: 0,
+      returnTo: null,
+      bound: false,
+    });
+    expect(await store.completeEmailLink({ ...follow, binderHash: null })).toEqual({
+      outcome: 'invalid_link',
+    });
+    const ordinaryHash = keyed('kilo-uts-email-code', `${email}:654321`);
+    const ordinaryBinder = sha256(token());
+    const ordinary = await store.startEmail({
+      ...start,
+      recovery: undefined,
+      codeHash: ordinaryHash,
+      binderHash: ordinaryBinder,
+      linkHash: sha256(token()),
+    });
+    if (ordinary.outcome !== 'stored') throw new Error('ordinary challenge was not stored');
+    await store.settleEmailStart({ emailHash, sendLimitHash, id: ordinary.id, delivered: true });
+
+    const binderHashes = [binderHash, ordinaryBinder];
+    expect(
+      await store.verifyEmailCode({ ...code, binderHashes, codeHash: ordinaryHash })
+    ).toMatchObject({ outcome: 'invalid_code', bound: true });
+    expect(
+      await store.verifyEmailCode({ ...code, binderHashes, purpose: 'sign_in' })
+    ).toMatchObject({ outcome: 'invalid_code', bound: true });
+    expect(
+      await store.verifyEmailCode({
+        ...code,
+        binderHashes,
+        purpose: 'sign_in',
+        codeHash: ordinaryHash,
+      })
+    ).toEqual({ outcome: 'redeemed_email', email, returnTo, turnstilePassed: true });
+    const redeemed = await Promise.all([
+      one.verifyEmailCode({ ...code, binderHashes: [binderHash] }),
+      two.completeEmailLink({ ...follow, binderHash }),
+    ]);
+    expect(redeemed.filter(x => x.outcome === 'redeemed_email')).toEqual([
+      {
+        outcome: 'redeemed_email',
+        email,
+        returnTo,
+        turnstilePassed: true,
+        mailboxRecovery: recovery.sealed,
+      },
+    ]);
+    expect(
+      await store.readRecoveryDeadline({ emailHash, binderHashes: [binderHash] })
+    ).toBeUndefined();
+    const { flow: secondFlow } = await startFlow('linkedin');
+    const second = {
+      ...start,
+      recovery: {
+        ...recovery,
+        stateHash: sha256(secondFlow.state),
+        binderHash: sha256(secondFlow.binder),
+      },
+    };
+    await expect(one.startEmail({ ...second, linkHash: sha256(link) })).rejects.toThrow();
+    const secondHash = sha256(token());
+    expect(await two.startEmail({ ...second, linkHash: secondHash })).toMatchObject({
+      outcome: 'stored',
+    });
+    await owner.query(
+      `UPDATE uts.email_codes SET created_at = now() - interval '2 hours 5 minutes',
+       expires_at = now() - interval '2 hours' WHERE link_hash = $1`,
+      [secondHash]
+    );
+    await new IdentityStore(app).transaction(maintainProviderSignInRows);
+    expect(
+      await app.query('SELECT id FROM uts.email_codes WHERE link_hash = $1', [secondHash])
+    ).toMatchObject({ rowCount: 0 });
+  } finally {
+    await Promise.all(clients.map(client => client.end()));
+  }
+});
+
+it('refuses to settle a redeemed recovery proof when an account reset wins the account lock', async () => {
+  const email = address();
+  const accountId = await accountWithEmailMethod(email);
+  const returnTo = '/signin/done';
+  const { flow } = await startFlow('linkedin', { returnTo });
+  const issued = await issueMailboxRecovery(hashKey, {
+    accountId,
+    provider: 'linkedin',
+    subject: randomUUID(),
+    observedAt: new Date().toISOString(),
+    stateHash: sha256(flow.state),
+    binderHash: sha256(flow.binder),
+    returnTo,
+  });
+  if (!issued) throw new Error('test recovery did not seal');
+  const transfer = await readMailboxRecovery(
+    new Request('https://issuer.example/signin/email/recovery/start', {
+      headers: { Cookie: issued.cookie.split(';')[0] },
+    }),
+    [issued.selector],
+    hashKey,
+    returnTo
+  );
+  if (transfer.kind !== 'bound') throw new Error('test recovery did not bind');
+  const linkHash = sha256(token());
+  const binderHash = sha256(token());
+  expect(
+    await store.startEmail({
+      environment,
+      email,
+      emailHash: keyed('kilo-uts-email', email),
+      sendLimitHash: limitKey(email),
+      codeHash: keyed('kilo-uts-email-code', `${email}:123456`),
+      linkHash,
+      binderHash,
+      returnTo,
+      clientIp: network.clientIp,
+      turnstilePassed: true,
+      recovery: transfer.transfer,
+    })
+  ).toMatchObject({ outcome: 'stored' });
+  const sessionToken = token();
+  const session = { environment, network, sessionTokenHash: sha256(sessionToken) } as const;
+  const proof = await store.completeEmailLink({
+    ...session,
+    linkHash,
+    binderHash,
+    otherBrowser: false,
+    redeemOnly: true,
+  });
+  if (proof.outcome !== 'redeemed_email' || proof.mailboxRecovery === undefined)
+    throw new Error('test recovery did not redeem');
+  const recovery = await openMailboxRecovery(hashKey, proof.mailboxRecovery);
+  if (!recovery) throw new Error('test recovery did not reopen');
+  const settle = { ...session, proof, method: 'email_link', expectedAccount: accountId } as const;
+  expect(await store.finishResolvedEmail(settle)).toEqual({ outcome: 'link_required', returnTo });
+
+  const reset = await db.connectAsOwner();
+  const {
+    rows: [{ pid }],
+  } = await reset.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+  await reset.query('BEGIN');
+  await reset.query('UPDATE uts.accounts SET revoked_before = clock_timestamp() WHERE id = $1', [
+    accountId,
+  ]);
+  const pending = store.finishResolvedEmail({ ...settle, recoveryObservedAt: recovery.observedAt });
+  try {
+    await waitForLockWaiters(owner, pid, 1);
+    await reset.query('COMMIT');
+  } finally {
+    await reset.query('ROLLBACK');
+    await reset.end();
+  }
+  expect(await pending).toEqual({ outcome: 'link_required', returnTo });
+  expect(await sessionRow(sessionToken)).toBeUndefined();
+  const { mailboxRecovery: _, ...ordinary } = proof;
+  expect(await store.finishResolvedEmail({ ...settle, proof: ordinary })).toMatchObject({
+    outcome: 'signed_in',
+    signedIn: { accountId },
+  });
+});
 
 describe('provider sign-in', () => {
   it('allows only the exact imported method when account creation is off', async () => {

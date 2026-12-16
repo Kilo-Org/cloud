@@ -10,7 +10,6 @@ import {
   Clock,
   Shield,
   ShieldCheck,
-  Ban,
   DatabaseBackup,
   BarChart,
   Bot,
@@ -73,6 +72,11 @@ const userManagementItems: MenuItem[] = [
     icon: () => <Users />,
   },
   {
+    title: () => 'Abuse Prevention',
+    url: '/admin/abuse',
+    icon: () => <Shield />,
+  },
+  {
     title: () => 'Deletion queue',
     url: '/admin/deletion-queue',
     icon: () => <Trash2 />,
@@ -106,16 +110,6 @@ const userManagementItems: MenuItem[] = [
     title: () => 'Internal Bot Users',
     url: '/admin/internal-bot-users',
     icon: () => <Bot />,
-  },
-  {
-    title: () => 'Bulk Block',
-    url: '/admin/bulk-block',
-    icon: () => <Ban />,
-  },
-  {
-    title: () => 'Blacklisted Domains',
-    url: '/admin/blacklisted-domains',
-    icon: () => <Shield />,
   },
   {
     title: () => 'Maintenance',
@@ -328,7 +322,6 @@ type AppSidebarViewProps = {
   canViewSessions?: boolean;
   canUseInternalReadProxy?: boolean;
   isSuperadmin?: boolean;
-  supportAccessEnabled?: boolean;
 } & React.ComponentProps<typeof Sidebar>;
 
 export function AppSidebarView({
@@ -338,7 +331,6 @@ export function AppSidebarView({
   canViewSessions = false,
   canUseInternalReadProxy = false,
   isSuperadmin = false,
-  supportAccessEnabled = false,
   ...props
 }: AppSidebarViewProps) {
   return (
@@ -375,7 +367,7 @@ export function AppSidebarView({
                   .filter(item => item.url !== '/admin/session-traces' || canViewSessions)
                   .filter(item => item.url !== '/admin/read-proxy' || canUseInternalReadProxy)
                   .filter(item => item.url !== '/admin/action-audit-log' || isSuperadmin)
-                  .filter(item => item.url !== '/admin/support-access' || supportAccessEnabled)
+
                   .map(item => {
                     const isActive = isAdminMenuItemActive(pathname, item.url);
 
@@ -420,11 +412,8 @@ export function AppSidebarView({
 
 export function AppSidebar({
   children,
-  supportAccessEnabled,
   ...props
-}: { children: React.ReactNode; supportAccessEnabled: boolean } & React.ComponentProps<
-  typeof Sidebar
->) {
+}: { children: React.ReactNode } & React.ComponentProps<typeof Sidebar>) {
   const pathname = usePathname();
   const trpc = useTRPC();
   const { canViewSessions, canUseInternalReadProxy, isSuperadmin } = useAdminPermissions();
@@ -442,7 +431,6 @@ export function AppSidebar({
       canViewSessions={canViewSessions}
       canUseInternalReadProxy={canUseInternalReadProxy}
       isSuperadmin={isSuperadmin}
-      supportAccessEnabled={supportAccessEnabled}
     >
       {children}
     </AppSidebarView>

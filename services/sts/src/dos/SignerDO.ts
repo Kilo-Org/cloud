@@ -8,6 +8,7 @@ import migrations from '../../drizzle.signer/migrations';
 import { loadOrCreateKey } from '../crypto/key-store';
 import * as schema from '../db/signer-schema';
 import { readConfig, type Env, type ManagerLoginClaims, type ManagerPrincipal } from '../env';
+import { doCapabilityRefused } from './capability-auth';
 import { ensureSchemaVersion } from './common';
 
 type SignerDatabase = DrizzleSqliteDODatabase<typeof schema>;
@@ -86,11 +87,13 @@ export class SignerDO extends DurableObject<Env> {
 
   readonly #logins: Partial<Record<ManagerPrincipal, ManagerLoginClaims>>;
   readonly #db: SignerDatabase;
+  readonly #environment: string;
   #signing: SigningState | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     const config = readConfig(env);
+    this.#environment = config.environment;
     this.#logins = {
       refresher: config.manager.login,
       minting: config.minting.login,
@@ -108,7 +111,21 @@ export class SignerDO extends DurableObject<Env> {
   }
 
   /** Identical claims on retries, even if the first result was signed and then lost. */
-  async signManagerAssertion(identity: ManagerAssertionIdentity): Promise<string> {
+  async signManagerAssertion(
+    identity: ManagerAssertionIdentity,
+    capability?: string
+  ): Promise<string> {
+    if (
+      await doCapabilityRefused(
+        this.env,
+        'SignerDO',
+        'signManagerAssertion',
+        this.#environment,
+        capability
+      )
+    ) {
+      throw new Error('sts do capability refused');
+    }
     const { jti, issuedAt, principal } = ManagerAssertionIdentitySchema.parse(identity);
     const now = Math.floor(Date.now() / 1000);
     if (Math.abs(now - issuedAt) > MAX_ASSERTION_CLOCK_DRIFT_SECONDS) {
@@ -124,7 +141,10 @@ export class SignerDO extends DurableObject<Env> {
       .sign(signing.key);
   }
 
-  async getJwks(): Promise<ManagerJwks> {
+  async getJwks(capability?: string): Promise<ManagerJwks> {
+    if (await doCapabilityRefused(this.env, 'SignerDO', 'getJwks', this.#environment, capability)) {
+      throw new Error('sts do capability refused');
+    }
     return this.#requireSigning().jwks;
   }
 

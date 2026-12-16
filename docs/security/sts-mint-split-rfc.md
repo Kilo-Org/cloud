@@ -55,7 +55,7 @@ extra trust boundary, so it is not considered separately.
 | Durable Objects | `BundleDO`, `RefresherDO`, `SignerDO`, `TokenSignerDO`, `TokenKeySetDO`, `DenialDO` | `DeployTokenDO`, `GithubAppTokenDO`, `DbMigrationLeaseDO`, plus the minting `SignerDO` that authenticates the manager login |
 | Infisical identity | refresher `MANAGER_IDENTITY_ID` (`/shared`, `/workloads/…`, `/ci/**` with the `/ci/minting` deny) | `MINTING_MANAGER_IDENTITY_ID` (`/ci/minting` only), rebound from `sts`'s signer to `sts-mint`'s signer |
 | Audit | existing streams and `kilo-audit` producer | its own stream names and the same `kilo-audit` producer |
-| Hostname | `sts.kiloapps.io` | `sts-mint.kiloapps.io` |
+| Hostname | `sts.kilo-sts.dev` | `sts-mint.kiloapps.io` |
 | Cron | `*/5` refresher | none; minting is request-driven |
 
 The minting routes authenticate the caller directly (GitHub OIDC `workflow_run` claims, the same

@@ -1,3 +1,4 @@
+import { stsBrokerProof, type StsBrokerEnv } from './secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { STS_SESSION_SYNC_HOSTED_LIFECYCLE_WRITE } from '@kilocode/sts-contracts';
 import {
@@ -20,7 +21,7 @@ import { logger } from './logger.js';
  */
 const SESSION_SYNC_ORIGIN = 'https://session-sync';
 
-export type HostedLifecycleEnv = {
+export type HostedLifecycleEnv = StsBrokerEnv & {
   SESSION_SYNC?: Fetcher;
   /** The STS broker's token mint; a deployment without STS skips the dual write. */
   STS?: Pick<StsBinding, 'mintTokens'>;
@@ -116,7 +117,8 @@ async function lifecycleClient(
       audience: STS_SESSION_SYNC_HOSTED_LIFECYCLE_WRITE.audience,
       scope: STS_SESSION_SYNC_HOSTED_LIFECYCLE_WRITE.scope,
     },
-    ctx
+    ctx,
+    { brokerProof: stsBrokerProof(env) }
   );
   if (read.kind !== 'token') {
     logFailure(operation, read.reason, identity);

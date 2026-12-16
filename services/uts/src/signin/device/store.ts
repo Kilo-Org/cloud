@@ -12,6 +12,7 @@ import {
   thirdPartyClients,
 } from '../../db/schema';
 import { codeIssuanceAllowed, grantIssuanceAllowed } from '../../grants/limits';
+import { personalSsoFromBrowser } from '../../grants/personal-sso';
 import { grantAuthority } from '../../grants/refresh-queries';
 import { createThirdPartyFamily } from '../../grants/third-party-family';
 import { identifyClient } from '../../oauth/clients';
@@ -27,6 +28,7 @@ import {
   selectedCliOrgAuthority,
   selectedOrgSsoFromBrowser,
   selectedOrgSsoRequirement,
+  type OrgProof,
 } from '../../subjects/selected-sso';
 import { bytes, col, lockAccount, requireInputs } from '../identity-settlement';
 import { auditSessionGateRefusal, liveBrowserSession } from '../passkey/store';
@@ -399,7 +401,9 @@ export async function decideDeviceCode(
     return 'rate_limited';
   }
   let consent: GrantConsentResult | undefined;
-  let selectedSso: { connection: string; organization: string; activation: string } | null = null;
+  const orgId = input.thirdParty === undefined ? code.orgId : input.thirdParty.orgId;
+  let selectedSso: OrgProof | null =
+    orgId === null ? personalSsoFromBrowser(live, effectiveSso) : null;
   if (thirdParty && input.thirdParty !== undefined) {
     const { orgId, consent: ticked, scopes } = input.thirdParty;
     // The authority prefetch ran only if the pending code was visible before this transaction;
@@ -540,9 +544,7 @@ export async function decideDeviceCode(
       approvalSource: source,
       authTime: sql`greatest(${live.authTime}::timestamptz, ${step?.time ?? null}::timestamptz)`,
       amr: sql`array(select distinct method from unnest(${sql.param(amr)}::uts.auth_method[]) method order by method)`,
-      ...(input.thirdParty === undefined &&
-      selectedSso !== null &&
-      selectedOrgSsoRequirement(authority) === 'required'
+      ...(input.thirdParty === undefined && selectedSso !== null
         ? {
             selectedSsoConnection: selectedSso.connection,
             selectedSsoOrganization: selectedSso.organization,
@@ -553,8 +555,7 @@ export async function decideDeviceCode(
     .where(eq(c.id, code.id))
     .returning({ authTime: sql<string>`${c.authTime}` });
   if (consent?.outcome === 'granted' && input.thirdParty !== undefined) {
-    // The family carries the verified selected-organization proof so redemption and refresh can
-    // re-check the same organization, whichever scope the device requested.
+    // The family carries the approving session's proof so redemption and refresh can re-check it.
     const ssoProof = consent.selectedSso ?? selectedSso;
     await createThirdPartyFamily(tx, {
       refreshable: true,
@@ -563,8 +564,8 @@ export async function decideDeviceCode(
       clientId: code.clientId,
       consentId: consent.consentId,
       scopes: code.scopes,
-      orgId: input.thirdParty.orgId,
-      authTime: ssoProof === null ? approved.authTime : live.authTime,
+      orgId,
+      authTime: orgId !== null && ssoProof !== null ? live.authTime : approved.authTime,
       amr,
       selectedSsoBrowserSessionId: ssoProof === null ? null : live.id,
       selectedSsoConnection: ssoProof?.connection ?? null,

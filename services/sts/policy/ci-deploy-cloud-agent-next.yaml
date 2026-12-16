@@ -1,0 +1,53 @@
+# cloud-agent-next's production deploy: its own workflow (deploy-cloud-agent-next.yml) and
+# therefore its own verified GitHub OIDC identity, so no other Worker's deploy job can mint this
+# token. The policy maps the `cloud-agent-next` script tag, so the mint carries
+# `Individual Workers Editor` on that one script instead of the account-wide Workers Scripts Write
+# group. The remaining groups are exactly what services/cloud-agent-next/wrangler.jsonc applies
+# plus its runtime handoff: its native Containers, its custom domains and zone route, its queues,
+# and R2 Storage Write, which only asks R2 for temporary read-only credentials on the runtime
+# bucket (the runtime token is revoked before the deploy token mints, so maxActive 1 suffices).
+# It has no D1 binding. Script tag from `GET /accounts/<account>/workers/scripts` on 2026-12-08,
+# as in ci-deploy-cloud.yaml before cloud-agent-next moved here.
+workload: ci-deploy-cloud-agent-next
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/cloud
+  repositoryId: '1145038391'
+  repositoryOwnerId: '201822503'
+  environment: production
+  refs: [refs/heads/main]
+  # The one workflow whose job may mint this token: deploy-cloud-agent-next.yml, called by
+  # deploy-workers.yml (automatic detection, ordered after its session prerequisites, and manual
+  # selection) and directly by worker-version-deploy.yml (a pin).
+  jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/deploy-cloud-agent-next.yml@refs/heads/main]
+  callerWorkflowRefs:
+    - Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main
+    - Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main
+    - Kilo-Org/cloud/.github/workflows/worker-version-deploy.yml@refs/heads/main
+  events: [workflow_run, schedule, workflow_dispatch]
+secrets: []
+dynamic:
+  - grant: cloudflare-deploy
+    permissionSet: cloud-cloud-agent-next-deploy
+    permissionGroups:
+      - { id: e086da7e2179491d91ee5f35b3ca210a, name: Workers Scripts Write, scope: account }
+      - { id: bdbcd690c763475a985e8641dddc09f7, name: Workers Containers Write, scope: account }
+      - { id: 28f4b596e7d643029c524985477ae49a, name: Workers Routes Write, scope: zone }
+      - { id: c8fed203ed3043cba015a93ad1616f1f, name: Zone Read, scope: zone }
+      - { id: 366f57075ffc42689627bcf8242a1b6d, name: Queues Write, scope: account }
+      - { id: bf7481a1826f439697cb59a20b22293e, name: Workers R2 Storage Write, scope: account }
+    zones:
+      - '1417bcc629d528e478b1da6615ea3799' # kiloapps.ai; cloud-agent.kiloapps.ai and *.cloud-agent.kiloapps.ai/*
+      - '947a49e543b03ac79e48ac4d37159165' # kilosessions.ai; cloud-agent-next.kilosessions.ai custom domain
+    intendedScripts: [cloud-agent-next]
+    scriptTags: { cloud-agent-next: 'c9d11be997b14c28934f5ba5161bfa96' }
+    intendedRoutes: ['*.cloud-agent.kiloapps.ai/*']
+    # 1 hour: the runtime token polls up to 40 minutes for the exact-SHA handoff
+    # (TEMPORARY_CREDENTIAL_POLL_MS) before its `if: always()` revoke; a shorter TTL would fail
+    # those deploys. One run mints the runtime token and the deploy token in sequence; maxPerRun 4
+    # leaves retry headroom for both.
+    ttlSeconds: 3600
+    maxActive: 1
+    maxPerHour: 12
+    maxPerRun: 4

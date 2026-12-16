@@ -450,6 +450,26 @@ describe('parseResponsesMicrodollarUsageFromStream validation', () => {
     });
   });
 
+  test('counts a standalone native Responses error as a failure even over HTTP 200', async () => {
+    const result = await parseResponsesMicrodollarUsageFromStream(
+      streamFromText(
+        'event: error\ndata: {"type":"error","sequence_number":0,"code":"subscription_sharing_usage_limit_exceeded","message":"Rejected"}\n\n'
+      ),
+      'fake-user-id',
+      undefined,
+      'openai-chatgpt',
+      200,
+      true
+    );
+
+    expect(result).toMatchObject({
+      hasError: true,
+      status_code: 200,
+      inputTokens: 0,
+      outputTokens: 0,
+    });
+  });
+
   test('treats error:null as no error', async () => {
     const result = await parseResponsesMicrodollarUsageFromStream(
       streamFromText(

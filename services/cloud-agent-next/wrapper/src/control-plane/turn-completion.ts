@@ -5,6 +5,10 @@ import {
   type BackgroundActivityInventory,
 } from '../../../src/shared/background-activity.js';
 import type { Harness } from './harness.js';
+import {
+  emitControlDiagnostic,
+  type ControlDiagnosticReporter,
+} from '../../../src/shared/control-diagnostics.js';
 import { createDrainWaiter, type DrainWaiter, type DrainWaitResult } from '../drain-wait.js';
 import { isAssistantInterrupt } from '../../../src/shared/assistant-failure.js';
 import type { KiloFeedEvent } from './kilo-event-feed.js';
@@ -67,6 +71,13 @@ function summarizeBackgroundInventory(inventory: BackgroundActivityInventory) {
   };
 }
 
+/** The bounded observation that becomes the quiet-drain inventory record. */
+type QuietDrainInventoryObservation =
+  | ({ status: 'ok' } & ReturnType<typeof summarizeBackgroundInventory>)
+  | { status: 'timeout' }
+  | { status: 'error'; errorKind: 'rejected' }
+  | { status: 'unavailable' };
+
 /** What the supervisor showed for the route's tree when an established feed ended. */
 type FeedGap = {
   nativeRuntimeId: string;
@@ -120,8 +131,13 @@ type CompletionInput = {
   interruptAndFinalize(client: Harness, nativeRuntimeId: string): void;
   autoCommit: (client: Harness, signal: AbortSignal) => Promise<void>;
   condense: (client: Harness, signal: AbortSignal) => Promise<void>;
+  /** Reads the branch the agent left checked out; it never throws. */
+  observeBranch(): Promise<{ branch: string; repoFullName?: string } | undefined>;
+  observedBranch(branch: { branch: string; repoFullName?: string } | undefined): void;
   finalizing(): void;
   log(message: string): void;
+  /** The control-log batch reporter; the inventory also becomes one uploaded record. */
+  diagnostic?: ControlDiagnosticReporter;
   warn(message: string): void;
   outcome(status: 'completed' | 'failed', reason?: string): void;
   nativeFailure(error: unknown): void;
@@ -398,7 +414,8 @@ export function createTurnCompletion(input: CompletionInput) {
    * shared reader can return a partial inventory, so the counts describe what was
    * observed, not proof of the tree's work. The observation runs during
    * settlement: the interrupt and the failure outcome do not wait for it, and an
-   * unavailable, failed or timed-out read changes only the diagnostic.
+   * unavailable, failed or timed-out read changes only the diagnostic. The file
+   * line and the uploaded control-log record carry the same bounded fields.
    */
   function reportQuietDrainInventory(
     turn: CompletionState,
@@ -411,15 +428,20 @@ export function createTurnCompletion(input: CompletionInput) {
       kiloSessionId: turn.route.kiloSessionId,
       messageId: request.tail.payload.messageId,
     };
-    const logObservation = (diagnostic: Record<string, unknown>): void => {
+    const logObservation = (diagnostic: QuietDrainInventoryObservation): void => {
       const attemptId = input.attemptId();
-      input.log(
-        `turn: quiet drain background inventory ${JSON.stringify({
-          ...identity,
-          ...(attemptId === undefined ? {} : { attemptId }),
-          ...diagnostic,
-        })}`
-      );
+      const fields = {
+        ...identity,
+        ...(attemptId === undefined ? {} : { attemptId }),
+        ...diagnostic,
+      };
+      input.log(`turn: quiet drain background inventory ${JSON.stringify(fields)}`);
+      // The control-log record adds only the phase that identifies it; the Worker
+      // projects the bounded fields to the Axiom log push. Emission is fail-open.
+      emitControlDiagnostic(input.diagnostic, 'session.execution', {
+        ...fields,
+        phase: 'background_inventory',
+      });
     };
     if (read === undefined) {
       logObservation({ status: 'unavailable' });
@@ -434,10 +456,7 @@ export function createTurnCompletion(input: CompletionInput) {
       }, QUIET_DRAIN_INVENTORY_TIMEOUT_MS);
     });
     return (async () => {
-      let diagnostic:
-        | ({ status: 'ok' } & ReturnType<typeof summarizeBackgroundInventory>)
-        | { status: 'timeout' }
-        | { status: 'error'; errorKind: 'rejected' };
+      let diagnostic: QuietDrainInventoryObservation;
       try {
         const result = await Promise.race([
           read.call(reads, turn.route.kiloSessionId, turn.route.directory, abort.signal),
@@ -496,6 +515,9 @@ export function createTurnCompletion(input: CompletionInput) {
         if (turn.publication?.recover()) continue;
         if (!isCurrent(turn, request)) continue;
         input.finalizing();
+        const observed = await input.observeBranch();
+        // A follow-up accepted during the read invalidated this completion.
+        if (!isCurrent(turn, request)) continue;
         if (
           ownsNativeClient(turn, request) &&
           turn.prompts.some(entry => entry.payload.finalization?.autoCommit)
@@ -507,7 +529,13 @@ export function createTurnCompletion(input: CompletionInput) {
           turn.prompts.some(entry => entry.payload.finalization?.condenseOnComplete)
         )
           await optionalStep(turn, request, input.condense);
-        if (isCurrent(turn, request)) input.outcome('completed');
+        if (isCurrent(turn, request)) {
+          // Report the read only for this completion: a follow-up accepted
+          // during auto-commit or condense invalidates it, and a superseded
+          // branch must never travel on a later failed or cancelled outcome.
+          input.observedBranch(observed);
+          input.outcome('completed');
+        }
       } catch (error) {
         if (request.publicationSubmission && isCurrent(turn, request)) {
           invalidateCompletion(turn);

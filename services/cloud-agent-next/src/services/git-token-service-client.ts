@@ -396,6 +396,21 @@ export async function authorizeCloudAgentGitHubRepo(
   }
 }
 
+/**
+ * Older `git-token-service` builds include `githubUserId` on the returned
+ * signing grant. The session credential grant schema is strict and stores
+ * only the five public signing fields, so keep only those at the RPC boundary.
+ */
+function projectGitHubSigningGrant(grant: GitHubCommitSigningGrant): GitHubCommitSigningGrant {
+  return {
+    authorizationId: grant.authorizationId,
+    connectionGeneration: grant.connectionGeneration,
+    signingKeyVersion: grant.signingKeyVersion,
+    publicKey: grant.publicKey,
+    email: grant.email,
+  };
+}
+
 export async function issueCloudAgentGitHubSessionCapability(
   env: GitTokenServiceEnv,
   params: IssueCloudAgentGitHubSessionCapabilityParams
@@ -456,7 +471,7 @@ export async function issueCloudAgentGitHubSessionCapability(
         source: result.source,
         gitAuthor: result.gitAuthor,
         ...(result.commitCoAuthor ? { commitCoAuthor: result.commitCoAuthor } : {}),
-        ...(result.gitSigning ? { gitSigning: result.gitSigning } : {}),
+        ...(result.gitSigning ? { gitSigning: projectGitHubSigningGrant(result.gitSigning) } : {}),
         ...(result.fallbackReason ? { fallbackReason: result.fallbackReason } : {}),
       },
     };

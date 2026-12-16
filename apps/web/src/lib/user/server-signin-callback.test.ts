@@ -5,7 +5,9 @@ import { setImmediate as nextMacrotask } from 'node:timers/promises';
 const cookieStore = new Map<string, { name: string; value: string }>();
 jest.mock('next/headers', () => ({
   headers: async () => {
-    const headers = new Headers({ 'x-forwarded-for': '203.0.113.7' });
+    const headers = new Headers({
+      [process.env.VERCEL ? 'x-vercel-forwarded-for' : 'x-forwarded-for']: '203.0.113.7',
+    });
     const cookie = [...cookieStore.values()]
       .map(({ name, value }) => `${name}=${value}`)
       .join('; ');
@@ -212,7 +214,6 @@ beforeEach(() => {
   delete process.env.VERCEL;
   delete process.env.VERCEL_ENV;
   // The suite covers the NextAuth callbacks, which serve while `UTS_BROWSER_SESSIONS` is off.
-  // The deployment still serves UTS, so the account-import receipts are recorded as before.
   delete process.env.UTS_BROWSER_SESSIONS;
 });
 afterEach(() => {
@@ -1476,7 +1477,9 @@ describe('sign-in audit rows', () => {
   }
 
   it('keeps a newer Workspace withdrawal when an older receipt reserves last at the same clock tick', async () => {
-    process.env.UTS_ACCOUNT_IMPORT_RECORD_PROOF = 'on';
+    process.env.VERCEL = '1';
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
     process.env.UTS_ACCOUNT_IMPORT_LAZY = 'off';
     const user = await insertTestUser({ google_user_email: 'google-recorder@example.test' });
     const subject = randomUUID();
@@ -1524,9 +1527,14 @@ describe('sign-in audit rows', () => {
         allowReservation.promise.then(() => transaction(...args))
       );
     setValidTurnstileCookie();
-    const olderResult = signIn(older);
+    const olderResult = Promise.resolve(signIn(older));
     try {
-      await stalled.promise;
+      await Promise.race([
+        stalled.promise,
+        olderResult.then((result: string | boolean) => {
+          throw new Error(`Expected legacy account settlement, got ${result}`);
+        }),
+      ]);
       expect(holdReservation).toHaveBeenCalledTimes(1);
       holdReservation.mockRestore();
       setValidTurnstileCookie();

@@ -409,6 +409,56 @@ describe('issueCloudAgentGitHubSessionCapability', () => {
     });
   });
 
+  it('projects the personal signing grant to the stored grant shape', async () => {
+    const signingGrant = {
+      authorizationId: '11111111-1111-4111-8111-111111111111',
+      githubUserId: '101',
+      connectionGeneration: '22222222-2222-4222-8222-222222222222',
+      signingKeyVersion: 3,
+      publicKey: 'ssh-ed25519 AAAA',
+      email: '101+octocat@users.noreply.github.com',
+    };
+    const issueGitHubSessionCapability = vi.fn().mockResolvedValue({
+      success: true,
+      capability: 'kgh2.opaque',
+      installationId: '123',
+      accountLogin: 'acme',
+      appType: 'standard',
+      source: 'user',
+      gitAuthor: { name: 'octocat', email: signingGrant.email },
+      gitSigning: signingGrant,
+    });
+
+    const result = await issueCloudAgentGitHubSessionCapability(
+      createEnv({ issueGitHubSessionCapability }),
+      {
+        githubRepo: 'acme/repo',
+        userId: 'user_1',
+        outboundContainerId: 'container-test',
+        allowUserAuthorization: true,
+      }
+    );
+
+    expect(result).toEqual({
+      success: true,
+      value: {
+        capability: 'kgh2.opaque',
+        installationId: '123',
+        appType: 'standard',
+        accountLogin: 'acme',
+        source: 'user',
+        gitAuthor: { name: 'octocat', email: signingGrant.email },
+        gitSigning: {
+          authorizationId: signingGrant.authorizationId,
+          connectionGeneration: signingGrant.connectionGeneration,
+          signingKeyVersion: signingGrant.signingKeyVersion,
+          publicKey: signingGrant.publicKey,
+          email: signingGrant.email,
+        },
+      },
+    });
+  });
+
   it.each([{ source: 'installation' }, { source: 'user', permissionScope: 'repository' }])(
     'rejects an issuer that cannot confirm repository-only installation authority: %j',
     async authority => {

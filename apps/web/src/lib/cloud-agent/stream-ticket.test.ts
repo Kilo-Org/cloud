@@ -104,6 +104,40 @@ describe('signPreviewTicket', () => {
   });
 });
 
+describe('dedicated stream ticket secret', () => {
+  const dedicated = 'dedicated-stream-ticket-secret-fixture';
+
+  afterEach(() => {
+    delete process.env.CLOUD_AGENT_STREAM_TICKET_SECRET;
+  });
+
+  it('signs with the dedicated secret when one is provisioned', async () => {
+    process.env.CLOUD_AGENT_STREAM_TICKET_SECRET = dedicated;
+    const { ticket } = await signStreamTicket({ userId: 'u', cloudAgentSessionId: 's' });
+
+    expect(() =>
+      jwt.verify(ticket, dedicated, { algorithms: ['HS256'], audience: 'cloud-agent-stream' })
+    ).not.toThrow();
+    expect(() =>
+      jwt.verify(ticket, getEnvVariable('NEXTAUTH_SECRET'), {
+        algorithms: ['HS256'],
+        audience: 'cloud-agent-stream',
+      })
+    ).toThrow();
+  });
+
+  it('falls back to NEXTAUTH_SECRET when no dedicated secret is provisioned', async () => {
+    const { ticket } = await signStreamTicket({ userId: 'u', cloudAgentSessionId: 's' });
+
+    expect(() =>
+      jwt.verify(ticket, getEnvVariable('NEXTAUTH_SECRET'), {
+        algorithms: ['HS256'],
+        audience: 'cloud-agent-stream',
+      })
+    ).not.toThrow();
+  });
+});
+
 describe('signStreamTicket', () => {
   it('keeps the stream audience for explicit and unspecified stream purposes', async () => {
     const explicit = decode(

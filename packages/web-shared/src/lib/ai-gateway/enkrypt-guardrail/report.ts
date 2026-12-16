@@ -1,13 +1,10 @@
 import * as z from 'zod';
 import {
   ENKRYPT_DETECTOR_IDS,
-  EnkryptPiiEntitySchema,
+  EnkryptPiiGroupSchema,
   type EnkryptDetectorId,
 } from '@kilocode/db/schema-types';
-import {
-  selectedPiiEntities,
-  type EnkryptDetectRequestDetectors,
-} from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detectors';
+import type { EnkryptDetectRequestDetectors } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detectors';
 import type { EnkryptGuardrailConfig } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/settings';
 
 /**
@@ -29,7 +26,7 @@ const DetectorIdSchema = z.enum(ENKRYPT_DETECTOR_IDS);
 const DetectorSettingsSchema = z.object({
   detector: DetectorIdSchema,
   action: z.enum(['block', 'log']),
-  pii_entities: z.array(EnkryptPiiEntitySchema).optional(),
+  pii_groups: z.array(EnkryptPiiGroupSchema).optional(),
   banned_keyword_count: z.number().optional(),
   topic_count: z.number().optional(),
   policy_format: z.enum(['rules', 'text']).optional(),
@@ -343,7 +340,7 @@ function detectorSettings(
     const { pii, keyword_detector, topic_detector, policy_violation } = detectors;
     switch (detector) {
       case 'pii':
-        return [{ ...base, pii_entities: selectedPiiEntities(pii?.entities ?? []) }];
+        return [{ ...base, pii_groups: pii?.groups }];
       case 'keyword_detector':
         return [{ ...base, banned_keyword_count: keyword_detector?.banned_keywords.length ?? 0 }];
       case 'topic_detector':

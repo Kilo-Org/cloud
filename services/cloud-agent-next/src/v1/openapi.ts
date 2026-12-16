@@ -36,6 +36,8 @@ import {
   signalSchema,
   turnSchema,
   interactionSchema,
+  terminalCreateSchema,
+  terminalInfoSchema,
 } from './schemas.js';
 import {
   chatEventsQuerySchema,
@@ -192,6 +194,22 @@ const OPERATIONS: Readonly<Record<V1RouteId, Operation>> = {
     input: execSchema,
     success: { status: 200, schema: execResultSchema, stream: true },
     idempotent: true,
+  },
+  'POST /v1/sandboxes/:id/terminals': {
+    summary:
+      'Open one interactive login shell on a pseudo-terminal as the workload user. The terminal outlives its connection: output written while no client is attached is kept (the newest 64 KiB) and replayed on the next connect. A terminal with no client for 10 minutes, or open for 24 hours, is closed',
+    input: terminalCreateSchema,
+    success: { status: 201, schema: terminalInfoSchema, locationHeader: true },
+    idempotent: true,
+  },
+  'GET /v1/sandboxes/:id/terminals/:tid/connect': {
+    summary:
+      'Attach to one terminal over a WebSocket. Binary frames carry terminal bytes both ways. The client sends {"type":"resize","cols":N,"rows":N} text frames; the sandbox sends one {"type":"exit","exitCode":N|null,"signal":S|null} text frame before it closes with 1000. A newer connection replaces this one (close 4000). Close 4001 means the credential expired or was revoked: reconnect with a new one. Close 4004 means the terminal does not exist: do not reconnect. Any other close without an exit frame can reconnect',
+    success: { status: 101 },
+  },
+  'DELETE /v1/sandboxes/:id/terminals/:tid': {
+    summary: 'Hang up one terminal; an attached client gets its exit frame',
+    success: { status: 200, schema: z.strictObject({ closed: z.literal(true) }) },
   },
   'GET /v1/sandboxes/:id/files': {
     summary: 'Read one workspace file',

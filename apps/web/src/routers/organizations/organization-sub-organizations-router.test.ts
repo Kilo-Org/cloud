@@ -476,11 +476,14 @@ describe('organization sub-organizations router', () => {
     const alpha = result.children.find(child => child.id === childA.id);
     expect(alpha?.organizationRestrictions).toEqual({
       enforcement: 'inactive_plan',
+      modelDenyListSource: 'legacy',
+      pendingAutoEnableCount: null,
       configured: {
         providerAllowList: ['openai'],
+        modelAllowList: null,
         modelDenyList: ['test/denied'],
       },
-      effective: { providerAllowList: null, modelDenyList: [] },
+      effective: { providerAllowList: null, modelAllowList: null, modelDenyList: [] },
     });
     expect(alpha?.dataCollection).toBe('deny');
   });

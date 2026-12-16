@@ -5178,17 +5178,20 @@
         "description": "Argibideak gainidazteko edo ereduaren mugak saihesteko (jailbreak) saiakerak detektatzen ditu."
       },
       "pii": {
-        "label": "Datu pertsonalak eta sekretuak"
+        "label": "Datu pertsonalak eta sekretuak",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API gakoak",
+      "contactInformation": "Harremanetarako informazioa",
       "personalData": {
         "label": "Datu pertsonalak",
         "description": "Izenak, helbide elektronikoak, telefono-zenbakiak."
       },
       "secrets": {
         "label": "Sekretuak",
-        "description": "API gakoak, tokenak, pasahitzak."
+        "description": "API gakoak, tokenak."
       }
     }
   },

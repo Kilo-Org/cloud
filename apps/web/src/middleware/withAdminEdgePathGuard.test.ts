@@ -137,6 +137,23 @@ describe('withAdminEdgePathGuard', () => {
     expect(nextMiddleware).not.toHaveBeenCalled();
   });
 
+  test.each([
+    '/admin/users/oauth%2Fgoogle%3A123?tab=kiloclaw',
+    '/admin/users/oauth%2Fgithub%3A456/usage',
+    '/admin/api/users/oauth%2Fgitlab%3Aabc123/referrals',
+  ])('enforces the network allowlist for legacy OAuth user URL %s', async path => {
+    enforceAllowlist();
+
+    await expect(guard(path, fromAddress('203.0.113.7'))).resolves.toEqual({
+      status: 200,
+      reachedNext: true,
+    });
+    await expect(guard(path, fromAddress('198.51.100.9'))).resolves.toEqual({
+      status: 403,
+      reachedNext: false,
+    });
+  });
+
   test('refuses an encoded admin path even from an allowlisted address', async () => {
     enforceAllowlist();
 

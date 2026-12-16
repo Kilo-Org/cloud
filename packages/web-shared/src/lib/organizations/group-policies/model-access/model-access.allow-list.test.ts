@@ -83,10 +83,6 @@ function context(
   };
 }
 
-function marked(modelAllowList: string[]): OrganizationSettings {
-  return { model_allow_list: modelAllowList, model_allow_list_version: 1 };
-}
-
 async function decide(
   settings: OrganizationSettings,
   modelId: string,
@@ -111,7 +107,7 @@ describe('organization model allow list enforcement', () => {
   });
 
   it('denies a catalog model that is not on the list, though no deny list names it', async () => {
-    const settings = marked(['anthropic/claude', 'openai/gpt-4o']);
+    const settings = { model_allow_list: ['anthropic/claude', 'openai/gpt-4o'] };
 
     await expect(decide(settings, 'new/model')).resolves.toEqual({
       allowed: false,
@@ -123,17 +119,18 @@ describe('organization model allow list enforcement', () => {
 
   it('decides from the list alone, without consulting the derived deny list', async () => {
     await expect(
-      decide({ ...marked(['openai/o3']), model_deny_list: ['openai/o3'] }, 'openai/o3')
+      decide({ model_allow_list: ['openai/o3'], model_deny_list: ['openai/o3'] }, 'openai/o3')
     ).resolves.toEqual({ allowed: true });
   });
 
-  it('falls back to the deny list for an unmarked or absent list', async () => {
-    await expect(
-      decide(
-        { model_allow_list: ['anthropic/claude'], model_deny_list: ['openai/o3'] },
-        'new/model'
-      )
-    ).resolves.toEqual({ allowed: true });
+  it('falls back to the deny list only when the allow list is absent', async () => {
+    await expect(decide({ model_allow_list: [] }, 'new/model')).resolves.toEqual({
+      allowed: false,
+      denialSource: 'organization_model',
+    });
+    await expect(decide({ model_deny_list: ['openai/o3'] }, 'new/model')).resolves.toEqual({
+      allowed: true,
+    });
     await expect(decide({ model_deny_list: ['openai/o3'] }, 'openai/o3')).resolves.toEqual({
       allowed: false,
       denialSource: 'organization_model',
@@ -143,7 +140,7 @@ describe('organization model allow list enforcement', () => {
   it('is not enforced outside Enterprise', async () => {
     const policy = evaluateEffectiveModelAccessPolicy({
       ...context({}),
-      organization: organization(marked([]), 'teams'),
+      organization: organization({ model_allow_list: [] }, 'teams'),
     });
 
     await expect(getEffectiveModelDecision(policy, 'new/model', catalogLookup)).resolves.toEqual({
@@ -152,22 +149,29 @@ describe('organization model allow list enforcement', () => {
   });
 
   it('keeps models that bypass model policy exempt', async () => {
-    const settings = marked([]);
+    const settings = { model_allow_list: [] };
 
     await expect(decide(settings, 'kilo-auto/frontier')).resolves.toEqual({ allowed: true });
     await expect(decide(settings, PRIVATE_MODEL)).resolves.toEqual({ allowed: true });
   });
 
   it('covers a public custom LLM like any catalog model, whatever providers it pins', async () => {
-    await expect(decide(marked(['anthropic/claude']), PUBLIC_MODEL)).resolves.toEqual({
-      allowed: false,
-      denialSource: 'organization_model',
+    await expect(decide({ model_allow_list: ['anthropic/claude'] }, PUBLIC_MODEL)).resolves.toEqual(
+      {
+        allowed: false,
+        denialSource: 'organization_model',
+      }
+    );
+    await expect(decide({ model_allow_list: [PUBLIC_MODEL] }, PUBLIC_MODEL)).resolves.toEqual({
+      allowed: true,
     });
-    await expect(decide(marked([PUBLIC_MODEL]), PUBLIC_MODEL)).resolves.toEqual({ allowed: true });
   });
 
   it('keeps the provider allow list as a separate gate', async () => {
-    const settings = { ...marked(['openai/gpt-4o', 'meta/llama']), provider_allow_list: ['azure'] };
+    const settings = {
+      model_allow_list: ['openai/gpt-4o', 'meta/llama'],
+      provider_allow_list: ['azure'],
+    };
 
     await expect(decide(settings, 'openai/gpt-4o')).resolves.toEqual({
       allowed: true,
@@ -189,10 +193,14 @@ describe('organization model allow list enforcement', () => {
 
     it('lets a selected grant admit a model the organization list leaves out', async () => {
       await expect(
-        decide(marked(['anthropic/claude']), 'new/model', { defaultPolicies: selected })
+        decide({ model_allow_list: ['anthropic/claude'] }, 'new/model', {
+          defaultPolicies: selected,
+        })
       ).resolves.toEqual({ allowed: true });
       await expect(
-        decide(marked(['anthropic/claude']), 'anthropic/claude', { defaultPolicies: selected })
+        decide({ model_allow_list: ['anthropic/claude'] }, 'anthropic/claude', {
+          defaultPolicies: selected,
+        })
       ).resolves.toEqual({ allowed: false, denialSource: 'no_grant' });
     });
 
@@ -210,9 +218,11 @@ describe('organization model allow list enforcement', () => {
       };
 
       await expect(
-        decide(marked(['anthropic/claude']), 'anthropic/claude', overrides)
+        decide({ model_allow_list: ['anthropic/claude'] }, 'anthropic/claude', overrides)
       ).resolves.toEqual({ allowed: true });
-      await expect(decide(marked(['anthropic/claude']), 'openai/o3', overrides)).resolves.toEqual({
+      await expect(
+        decide({ model_allow_list: ['anthropic/claude'] }, 'openai/o3', overrides)
+      ).resolves.toEqual({
         allowed: false,
         denialSource: 'organization_model',
       });
@@ -223,7 +233,9 @@ describe('organization model allow list enforcement', () => {
     const restrictions = {
       requireModelInCurrentSnapshot: true,
       modelDenyList: [],
-      modelAllowList: getEnforcedModelAllowList(organization(marked(['anthropic/claude']))),
+      modelAllowList: getEnforcedModelAllowList(
+        organization({ model_allow_list: ['anthropic/claude'] })
+      ),
       customLlmGrantee: { organizationId: ORG_ID, groupIds: [] },
     };
     const isAllowed = createAllowPredicateFromRestrictions(restrictions, catalogLookup);
@@ -287,7 +299,7 @@ describe('organization model allow list enforcement', () => {
         for (const provider_allow_list of providerAllowLists) {
           for (const overrides of groupPolicies) {
             const legacy = { model_deny_list: modelDenyList, provider_allow_list };
-            const withList = { ...legacy, ...marked(modelAllowList) };
+            const withList = { ...legacy, model_allow_list: modelAllowList };
             for (const modelId of candidates) {
               const expected = await decide(legacy, modelId, overrides);
               await expect(decide(withList, modelId, overrides)).resolves.toEqual(expected);

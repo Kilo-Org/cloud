@@ -938,6 +938,48 @@ describe('organization model producer publication', () => {
       expect(result.data.map(model => model.id)).not.toContain('anthropic/claude-opus-5');
       expect(mockIsNonTrialEnterprise).not.toHaveBeenCalled();
     });
+
+    it.each(['unrestricted', 'selected'])(
+      'uses catalog providers for a %s grant without a provider restriction',
+      async mode => {
+        mockEvaluatePolicy.mockReturnValueOnce({ ...mockPolicy, memberGrant: { mode } });
+        mockProviderRoutes = {};
+        mockCatalog.data = [
+          catalogModel('openai/gpt-5.5', { inference_provider_ids: ['amazon-bedrock'] }),
+          catalogModel('openai/gpt-5.4', { inference_provider_ids: ['amazon-bedrock', 'virtual'] }),
+          catalogModel('openai/gpt-5.3', { inference_provider_ids: ['amazon-bedrock', 'azure'] }),
+          catalogModel('openai/gpt-5.2', { inference_provider_ids: [] }),
+          catalogModel('anthropic/claude-opus-5', { inference_provider_ids: ['anthropic'] }),
+          catalogModel('vendor/claude-custom', { inference_provider_ids: ['anthropic'] }),
+        ];
+        byokAvailableModelIds = new Set(['openai/gpt-5.5']);
+        mockIsNonTrialEnterprise.mockResolvedValueOnce(true);
+
+        const result = await resultFor();
+
+        expect(result.data.map(model => model.id)).toEqual([
+          'openai/gpt-5.5',
+          'openai/gpt-5.3',
+          'openai/gpt-5.2',
+          'anthropic/claude-opus-5',
+          'vendor/claude-custom',
+          'morph-byok/private',
+          'kilo-internal/private',
+        ]);
+        expect(mockIsNonTrialEnterprise).toHaveBeenCalledTimes(1);
+        if (mode === 'unrestricted') expect(mockDecision).not.toHaveBeenCalled();
+      }
+    );
+
+    it('uses the narrower policy routes even when the catalog lists a Kilo-paid alternative', async () => {
+      mockCatalog.data = [
+        catalogModel('openai/gpt-5.5', { inference_provider_ids: ['amazon-bedrock', 'azure'] }),
+      ];
+
+      const result = await resultFor();
+
+      expect(result.data.map(model => model.id)).not.toContain('openai/gpt-5.5');
+    });
   });
 
   it('lists the whole catalog without per-model access lookups for an unrestricted grant', async () => {

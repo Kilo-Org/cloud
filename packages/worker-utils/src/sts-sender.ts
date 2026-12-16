@@ -5,6 +5,7 @@ import {
   type ServiceTokenReadOptions,
   type ServiceTokenRequest,
   type ServiceTokensExecutionContext,
+  type WorkerServiceTokensOptions,
 } from '@kilocode/service-token-client';
 import type { BundleRequest, BundleResult } from '@kilocode/sts-contracts';
 import { z } from 'zod';
@@ -91,13 +92,15 @@ export async function readStsToken(
   binding: MintBinding | undefined,
   request: ServiceTokenRequest,
   ctx?: ServiceTokensExecutionContext,
-  options?: ServiceTokenReadOptions
+  options?: ServiceTokenReadOptions & WorkerServiceTokensOptions
 ): Promise<StsTokenRead> {
   if (binding === undefined) return { kind: 'unavailable', reason: 'sts_binding_missing' };
   try {
     return {
       kind: 'token',
-      token: await workerServiceTokensFor(binding).get(request, ctx, options),
+      token: await workerServiceTokensFor(binding, {
+        ...(options?.brokerProof === undefined ? {} : { brokerProof: options.brokerProof }),
+      }).get(request, ctx, options),
     };
   } catch (error) {
     if (error instanceof ServiceTokenError && error.reason === 'denied') {

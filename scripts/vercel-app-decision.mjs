@@ -27,11 +27,15 @@
 // Usage: node scripts/vercel-app-decision.mjs --role <app|ai_gateway> \
 //          --live <sha> --target <sha>
 import { execFileSync } from 'node:child_process';
-import { realpathSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const COMMIT = /^[0-9a-f]{40}$/;
 const DETECTOR = fileURLToPath(new URL('./affected-workspaces.mjs', import.meta.url));
+const ENV_CONFIG_CLI = fileURLToPath(new URL('../packages/env-config/src/cli.ts', import.meta.url));
+const TSX_BIN = fileURLToPath(new URL('../node_modules/.bin/tsx', import.meta.url));
 const STAGE_WORKFLOWS = [
   '.github/workflows/stage-vercel-deployment.yml',
   '.github/workflows/install-vercel-cli.yml',
@@ -40,6 +44,7 @@ const STAGE_WORKFLOWS = [
 const ROLES = {
   app: {
     workspace: 'apps/web',
+    envConfigTarget: 'vercel:kilocode-app',
     extra: [
       ['Markdown page under apps/web', [':(glob)apps/web/**/*.md', ':(glob)apps/web/**/*.mdx']],
       ['root .gitattributes', ['.gitattributes']],
@@ -48,6 +53,7 @@ const ROLES = {
   },
   ai_gateway: {
     workspace: 'apps/ai-gateway',
+    envConfigTarget: 'vercel:kilocode-ai-gateway',
     extra: [['staged Vercel deployment workflow', STAGE_WORKFLOWS]],
   },
 };
@@ -62,6 +68,66 @@ function extraInput(cwd, live, target, pathspecs) {
       .split('\n')
       .filter(Boolean)[0] ?? ''
   );
+}
+
+/**
+ * Computes the resolved production env-var SHA-256 for `targetId` at commit `rev` by reading raw
+ * regular-file Git blobs under `config/env` (immune to `.gitattributes` `export-ignore` and
+ * rejecting symlinks or special Git entries). Returns null if `config/env` does not exist at `rev`.
+ */
+function hashEnvConfigTargetAtRev(cwd, rev, targetId) {
+  const rawTree = execFileSync('git', ['ls-tree', '-r', '-z', rev, '--', 'config/env'], {
+    cwd,
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  const entries = rawTree.split('\0').filter(Boolean);
+  if (entries.length === 0) return null;
+
+  const tmp = mkdtempSync(join(tmpdir(), 'vercel-env-hash-'));
+  try {
+    for (const entry of entries) {
+      const tabIdx = entry.indexOf('\t');
+      if (tabIdx === -1) throw new Error('Malformed git ls-tree entry');
+      const [mode, type, oid] = entry.slice(0, tabIdx).split(' ');
+      const relPath = entry.slice(tabIdx + 1);
+      if (type !== 'blob' || (mode !== '100644' && mode !== '100755')) {
+        throw new Error(`Unsupported Git entry mode '${mode}' at '${relPath}'`);
+      }
+      const norm = normalize(relPath);
+      if (norm.startsWith('..') || norm.startsWith(sep)) {
+        throw new Error(`Unsafe manifest path '${relPath}'`);
+      }
+      const dest = join(tmp, norm);
+      mkdirSync(dirname(dest), { recursive: true });
+      const blob = execFileSync('git', ['cat-file', 'blob', oid], {
+        cwd,
+        maxBuffer: 16 * 1024 * 1024,
+      });
+      writeFileSync(dest, blob);
+    }
+
+    const manifestDir = join(tmp, 'config', 'env');
+    if (!existsSync(manifestDir)) return null;
+    const digest = execFileSync(
+      TSX_BIN,
+      [
+        ENV_CONFIG_CLI,
+        'hash-target',
+        '--allow-missing',
+        '--repo-root',
+        tmp,
+        '--manifest',
+        manifestDir,
+        '--target',
+        targetId,
+      ],
+      { encoding: 'utf8', maxBuffer: 1024 * 1024 }
+    ).trim();
+    return digest === 'absent' ? null : digest;
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
 }
 
 /** The detector's selection for `live..HEAD` in `cwd`, or null. */
@@ -105,6 +171,26 @@ export function decide({ role, live, target, cwd = process.cwd() }) {
       return stage(`${name}: diff failed (${error?.message ?? error})`);
     }
     if (path) return stage(`${name}: \`${path}\``);
+  }
+
+  // If centralized env-config changed between live and target, compare this app's resolved
+  // production env var digest so var-only PRs rebuild ONLY the affected Vercel app(s).
+  let envConfigChanged = '';
+  try {
+    envConfigChanged = extraInput(cwd, live, target, ['config/env']);
+  } catch (error) {
+    return stage(`env-config diff failed (${error?.message ?? error})`);
+  }
+  if (envConfigChanged && spec.envConfigTarget) {
+    try {
+      const liveHash = hashEnvConfigTargetAtRev(cwd, live, spec.envConfigTarget);
+      const targetHash = hashEnvConfigTargetAtRev(cwd, target, spec.envConfigTarget);
+      if (liveHash !== targetHash) {
+        return stage(`env-config production vars changed for ${spec.envConfigTarget}`);
+      }
+    } catch (error) {
+      return stage(`env-config hash check failed (${error?.message ?? error})`);
+    }
   }
 
   let selection;

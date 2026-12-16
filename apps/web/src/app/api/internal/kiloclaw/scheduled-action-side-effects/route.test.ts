@@ -53,15 +53,17 @@ function createRequest(body: unknown, headers: Record<string, string> = {}) {
   );
 }
 
-const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
-
 beforeEach(() => {
-  process.env.INTERNAL_API_SECRET = 'kc-internal-secret';
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    INTERNAL_API_SECRET: 'kc-internal-secret',
+    VERCEL_ENV: 'preview',
+    VERCEL_TARGET_ENV: 'preview',
+  });
 });
 
 afterEach(() => {
-  if (originalInternalApiSecret === undefined) delete process.env.INTERNAL_API_SECRET;
-  else process.env.INTERNAL_API_SECRET = originalInternalApiSecret;
+  jest.restoreAllMocks();
 });
 
 describe('POST /api/internal/kiloclaw/scheduled-action-side-effects', () => {

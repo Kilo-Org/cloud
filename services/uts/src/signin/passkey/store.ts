@@ -1,5 +1,8 @@
 import { and, desc, eq, gt, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
-import type { UtsEnvironment } from '@kilocode/uts-contracts';
+import {
+  UTS_PASSKEY_CHALLENGE_LIFETIME_SECONDS,
+  type UtsEnvironment,
+} from '@kilocode/uts-contracts';
 import type { UtsDb } from '../../db/client';
 import { touchLiveSession } from '../../bff/issuer-session';
 import { subjectNotRevoked } from '../../bff/session-queries';
@@ -41,6 +44,8 @@ import { claimSessionDeniedAudit } from '../rate-store';
 import { writeSignInAudit, writeSignInNotice } from '../store-effects';
 
 const now = sql<string>`now()`;
+/** The challenge lifetime in SQL. */
+const passkeyChallengeInterval = sql`make_interval(secs => ${UTS_PASSKEY_CHALLENGE_LIFETIME_SECONDS})`;
 const c = webauthnChallenges;
 const p = passkeyCredentials;
 
@@ -181,7 +186,7 @@ async function insertChallenge(
     insert into ${c} (${col(c.challengeHash)}, ${col(c.ceremony)}, ${col(c.rpId)}, ${col(c.accountId)},
       ${col(c.browserSessionId)}, ${col(c.userHandle)}, ${col(c.expiresAt)})
     values (${bytes(input.challengeHash)}, ${input.ceremony}, ${input.rpId}, ${accountId},
-      ${sessionId}, ${userHandle === null ? null : bytes(userHandle)}, now() + interval '5 minutes')
+      ${sessionId}, ${userHandle === null ? null : bytes(userHandle)}, now() + ${passkeyChallengeInterval})
   `);
 }
 

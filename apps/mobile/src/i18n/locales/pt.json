@@ -5366,17 +5366,20 @@
         "description": "Deteta tentativas de substituir instruções ou de contornar as restrições do modelo."
       },
       "pii": {
-        "label": "PII e segredos"
+        "label": "PII e segredos",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "Chaves de API",
+      "contactInformation": "Informações de contacto",
       "personalData": {
         "label": "Dados pessoais",
         "description": "Nomes, endereços de email e números de telefone."
       },
       "secrets": {
         "label": "Segredos",
-        "description": "Chaves de API, tokens e palavras-passe."
+        "description": "Chaves de API, tokens."
       }
     }
   },

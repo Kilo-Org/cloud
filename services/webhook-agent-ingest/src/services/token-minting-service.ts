@@ -1,4 +1,3 @@
-import { signKiloToken } from '@kilocode/worker-utils';
 import { signModernKiloToken } from '@kilocode/worker-utils/kilo-token-policy';
 import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
@@ -17,7 +16,6 @@ export type TokenMintingEnv = WebhookSecretsSelection & {
   HYPERDRIVE: { connectionString: string };
   NEXTAUTH_SECRET?: SecretsStoreSecret | string; // Same secret used by kilocode-backend
   ENVIRONMENT: string;
-  SHARED_RESOURCE_TOKENS_ENABLED?: string | boolean;
 };
 
 type MintTokenParams = {
@@ -97,16 +95,13 @@ export class TokenMintingService {
           'Creator execution user is no longer a direct organization member'
         );
       }
-      const token = await this.signToken(
-        {
-          kiloUserId: user.id,
-          apiTokenPepper: user.api_token_pepper,
-          organizationId: params.orgId,
-          internalApiUse: true,
-          createdOnPlatform: 'webhook',
-        },
-        true
-      );
+      const token = await this.signToken({
+        kiloUserId: user.id,
+        apiTokenPepper: user.api_token_pepper,
+        organizationId: params.orgId,
+        internalApiUse: true,
+        createdOnPlatform: 'webhook',
+      });
       return { token, userId: user.id, isBot: false };
     }
 
@@ -177,58 +172,35 @@ export class TokenMintingService {
     }
   }
 
-  private async signToken(
-    payload: {
-      kiloUserId: string;
-      apiTokenPepper: string | null;
-      botId?: string;
-      organizationId?: string;
-      internalApiUse: boolean;
-      createdOnPlatform: string;
-    },
-    requireModern = false
-  ): Promise<string> {
+  private async signToken(payload: {
+    kiloUserId: string;
+    apiTokenPepper: string | null;
+    botId?: string;
+    organizationId?: string;
+    internalApiUse: boolean;
+    createdOnPlatform: string;
+  }): Promise<string> {
     const jwtSecret = await this.getJwtSecret();
 
-    if (
-      requireModern ||
-      this.env.SHARED_RESOURCE_TOKENS_ENABLED === true ||
-      this.env.SHARED_RESOURCE_TOKENS_ENABLED === 'true'
-    ) {
-      const { token } = await signModernKiloToken({
-        userId: payload.kiloUserId,
-        pepper: payload.apiTokenPepper,
-        secret: jwtSecret,
-        expiresInSeconds: 60 * 60,
-        env: resolveRuntimeEnvironment(this.env.ENVIRONMENT),
-        audience: CLOUD_AGENT_NEXT_AUDIENCE,
-        tokenPurpose: 'internal-service',
-        credentialExchange: false,
-        extra: {
-          botId: payload.botId,
-          organizationId: payload.organizationId,
-          internalApiUse: payload.internalApiUse,
-          createdOnPlatform: payload.createdOnPlatform,
-          runtimeAdmission: {
-            source: 'automation',
-            authorizationUserId: payload.kiloUserId,
-            authorizationPepper: payload.apiTokenPepper,
-          },
-        },
-      });
-      return token;
-    }
-
-    const { token } = await signKiloToken({
+    const { token } = await signModernKiloToken({
       userId: payload.kiloUserId,
       pepper: payload.apiTokenPepper,
       secret: jwtSecret,
       expiresInSeconds: 60 * 60,
       env: resolveRuntimeEnvironment(this.env.ENVIRONMENT),
+      audience: CLOUD_AGENT_NEXT_AUDIENCE,
+      tokenPurpose: 'internal-service',
+      credentialExchange: false,
       extra: {
         botId: payload.botId,
+        organizationId: payload.organizationId,
         internalApiUse: payload.internalApiUse,
         createdOnPlatform: payload.createdOnPlatform,
+        runtimeAdmission: {
+          source: 'automation',
+          authorizationUserId: payload.kiloUserId,
+          authorizationPepper: payload.apiTokenPepper,
+        },
       },
     });
     return token;

@@ -1,6 +1,5 @@
 import { TRPCError } from '@trpc/server';
 import { WORKSPACE_STOP_RETRY_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
-import { getSandboxAllocationProvider } from '@kilocode/worker-utils/sandbox-allocation';
 import * as z from 'zod';
 import type { WorkerDb } from '@kilocode/db/client';
 import { logger, withLogTags } from '../../logger.js';
@@ -42,7 +41,6 @@ import { expectedSessionOrganizationId } from '../../hosted-tenant.js';
 import {
   getSandboxSelectionCapabilities,
   isSandboxAllocationAvailable,
-  resolveVercelSelectionReadiness,
 } from '../../sandbox-selection.js';
 import { CODE_REVIEW_PLATFORM } from '../../session-identity.js';
 import { authorizeBotExecution } from './session-execution.js';
@@ -657,7 +655,9 @@ export function createSessionManagementHandlers() {
             variant: sessionMetadata.agent?.variant,
             autoCommit: sessionMetadata.finalization?.autoCommit,
             upstreamBranch: sessionMetadata.repository?.upstreamBranch,
-            branchName: sessionMetadata.workspace?.branchName,
+            branchName:
+              sessionMetadata.workspace?.observedBranchName ??
+              sessionMetadata.workspace?.branchName,
             runtimeAgents: metadataProfile.runtimeAgents?.map(agent => ({
               slug: agent.slug,
               name: agent.name,
@@ -863,18 +863,12 @@ export function createSessionManagementHandlers() {
                     ? {}
                     : { orgId: metadata.identity.orgId }),
                 };
-                // Reuse needs an allocation the owner can use now, including a
-                // Vercel runtime that carries the review publishing tools.
-                const readiness =
-                  getSandboxAllocationProvider(storedAllocation) === 'vercel'
-                    ? await resolveVercelSelectionReadiness(env, owner, 'review', ctx.executionCtx)
-                    : {};
+                // Reuse needs an allocation the owner can use now.
                 const capabilities = await getSandboxSelectionCapabilities(env, owner, {
                   ...(metadata.repository === undefined
                     ? {}
                     : { repositoryType: metadata.repository.type }),
                   capability: 'review',
-                  ...readiness,
                   ...(ctx.executionCtx === undefined ? {} : { ctx: ctx.executionCtx }),
                 });
                 sandboxAllocationAuthorized = isSandboxAllocationAvailable(

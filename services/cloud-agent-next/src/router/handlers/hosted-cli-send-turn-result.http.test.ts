@@ -126,7 +126,6 @@ async function env(overrides: Partial<Env> = {}) {
   return {
     NEXTAUTH_SECRET: { get: async () => 'synthetic-legacy-secret' },
     HYPERDRIVE: { connectionString: 'postgres://fixture' },
-    USER_BEARER_ACCEPT: 'legacy-and-uts',
     ENVIRONMENT: 'development',
     UTS_FEED: (await fixture).feed,
     KILOCODE_BACKEND_BASE_URL: 'https://web.test',

@@ -1,12 +1,14 @@
 import { Container, ContainerProxy } from '@cloudflare/containers';
 import { Hono } from 'hono';
 import { withCloudflareAccess } from './cf-access.middleware';
-import { readSecretState } from './secrets';
+import { readSecretState, type KiloOpsSecretsEnv } from './secrets';
 
 export { ContainerProxy };
 
+type WorkerEnv = Env & KiloOpsSecretsEnv;
+
 export type KiloOpsEnv = {
-  Bindings: Env;
+  Bindings: WorkerEnv;
   Variables: {
     userIdentity: string;
   };
@@ -19,7 +21,7 @@ const DEFAULT_COUNTRY = 'US';
 // the Worker runtime (the container cannot reach api.cloudflare.com itself).
 const AE_PROXY_HOST = 'cf-ae';
 
-export class GrafanaContainer extends Container<Env> {
+export class GrafanaContainer extends Container<WorkerEnv> {
   defaultPort = 3000;
   sleepAfter = '1h';
 

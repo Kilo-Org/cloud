@@ -304,10 +304,7 @@ const SendMessageV2Options = z.object({
   cloudAgentSessionId: sessionIdSchema.describe(
     'Cloud agent session ID (required for V2 endpoints)'
   ),
-  autoCommit: z
-    .boolean()
-    .optional()
-    .describe('Automatically commit and push changes after execution'),
+  autoCommit: z.boolean().optional().describe('Automatically commit changes after execution'),
   condenseOnComplete: z
     .boolean()
     .optional()
@@ -554,6 +551,11 @@ const PrepareSessionSharedFields = {
     .safe()
     .optional()
     .describe('GitHub pull request number the code review must publish its summary to'),
+  githubExpectedHeadSha: commitShaSchema
+    .optional()
+    .describe(
+      'Exact GitHub pull request head commit the code review checks out when its pull ref is missing'
+    ),
   gitlabMergeRequestIid: z
     .number()
     .int()
@@ -586,10 +588,11 @@ const PrepareSessionSharedFields = {
     .optional()
     .describe('Optional upstream branch to checkout during session initialization'),
   ...StackedWorkspaceFields,
-  autoCommit: z
+  autoCommit: z.boolean().optional().describe('Automatically commit changes after execution'),
+  autoBranch: z
     .boolean()
     .optional()
-    .describe('Automatically commit and push changes after execution'),
+    .describe('Create the session branch automatically; false uses the default branch'),
   condenseOnComplete: z
     .boolean()
     .optional()
@@ -810,6 +813,14 @@ export const PrepareSessionInput = z
         code: 'custom',
         path: ['allowUserAuthorization'],
         message: 'GitHub user authorization is only valid for GitHub repositories',
+      });
+    }
+
+    if (data.githubExpectedHeadSha !== undefined && data.githubRepo === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['githubExpectedHeadSha'],
+        message: 'GitHub expected head commit is only valid for GitHub repositories',
       });
     }
 
@@ -1049,6 +1060,7 @@ export const StartSessionInput = z
     finalization: z
       .object({
         autoCommit: z.boolean().optional(),
+        autoBranch: z.boolean().optional(),
         condenseOnComplete: z.boolean().optional(),
         gateThreshold: z.enum(['off', 'all', 'warning', 'critical']).optional(),
       })

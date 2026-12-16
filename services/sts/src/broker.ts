@@ -11,13 +11,20 @@ import {
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { z } from 'zod';
 import { recordDenial, type BundleDenial } from './audit/denials';
+import { verifyBrokerCaller } from './broker-auth';
 import {
   BUNDLE_OBJECT_DEADLINE_MS,
   BUNDLE_OBJECT_RETRY_AFTER_SECONDS,
   SECRET_CRUD_CHALLENGE_DEADLINE_MS,
 } from './constants';
 import { errorName } from './dos/common';
-import { getBundleStub, getSecretCrudStub } from './dos/stubs';
+import { mintDoCapability } from './dos/capability-auth';
+import {
+  bundleObjectName,
+  getBundleStub,
+  getSecretCrudStub,
+  secretCrudObjectName,
+} from './dos/stubs';
 import { readConfig, type Env, type StsConfig } from './env';
 import type { GithubRun } from './identity/verify';
 import { policyIndex } from './policy';
@@ -49,9 +56,8 @@ const SecretCrudChallengeOptionsSchema = z.strictObject({
 });
 
 /**
- * The in-account front door: a Worker binds this entrypoint with
- * `props: { caller: '<its own worker name>' }`, and STS authorizes on that value
- * against its policy files. Deploy-level trust, per design 6.4.
+ * The in-account front door: STS verifies a per-workload proof for `props.caller`
+ * before authorizing that caller against its policy files.
  */
 export class SecretsBroker extends WorkerEntrypoint<Env, SecretsBrokerProps> {
   /**
@@ -72,12 +78,29 @@ export class SecretsBroker extends WorkerEntrypoint<Env, SecretsBrokerProps> {
     this.#authority = new.target.mintAuthority;
   }
 
-  async getBundle(request: unknown): Promise<BundleResult> {
+  async getBundle(request: unknown, proof?: unknown): Promise<BundleResult> {
     const config = readConfig(this.env);
     const props = CallerPropsSchema.safeParse(this.ctx.props);
     if (!props.success) {
       // No caller name to audit: a binding without valid props is a deploy error.
       console.warn('sts: bundle call refused: the binding carries no valid props.caller');
+      return { status: 'denied', reason: 'identity_rejected' };
+    }
+    const callerVerdict = await verifyBrokerCaller(
+      this.env,
+      config,
+      'getBundle',
+      props.data.caller,
+      proof
+    );
+    if (callerVerdict.mode === 'refused') {
+      recordDenial(this.env, config, promise => this.ctx.waitUntil(promise), {
+        kind: 'bundle',
+        channel: 'worker-binding',
+        reason: 'identity_rejected',
+        actor: props.data.caller,
+        claims: {},
+      });
       return { status: 'denied', reason: 'identity_rejected' };
     }
     // A Worker binding's request crosses RPC unchecked: the helper reads it after the policy
@@ -97,11 +120,28 @@ export class SecretsBroker extends WorkerEntrypoint<Env, SecretsBrokerProps> {
    * Service tokens for the caller named in props (design 6.1): one per requested audience, issued
    * or denied each by policy. One token-signer hop for the whole call.
    */
-  async mintTokens(request: MintRequest): Promise<MintResult> {
+  async mintTokens(request: MintRequest, proof?: unknown): Promise<MintResult> {
     const config = readConfig(this.env);
     const props = CallerPropsSchema.safeParse(this.ctx.props);
     if (!props.success) {
       console.warn('sts: mint call refused: the binding carries no valid props.caller');
+      return { status: 'identity_rejected' };
+    }
+    const callerVerdict = await verifyBrokerCaller(
+      this.env,
+      config,
+      'mintTokens',
+      props.data.caller,
+      proof
+    );
+    if (callerVerdict.mode === 'refused') {
+      recordDenial(this.env, config, promise => this.ctx.waitUntil(promise), {
+        kind: 'token',
+        channel: 'worker-binding',
+        reason: 'identity_rejected',
+        actor: props.data.caller,
+        claims: {},
+      });
       return { status: 'identity_rejected' };
     }
     return await serveWorkerMint(
@@ -123,23 +163,40 @@ export class SecretsBroker extends WorkerEntrypoint<Env, SecretsBrokerProps> {
    */
   async secretCrudChallenge(
     request: unknown,
-    options?: unknown
+    options?: unknown,
+    proof?: unknown
   ): Promise<SecretCrudChallengeLookupResult> {
     const config = readConfig(this.env);
     const props = CallerPropsSchema.safeParse(this.ctx.props);
     if (!props.success || props.data.caller !== 'uts') return null;
+    const callerVerdict = await verifyBrokerCaller(
+      this.env,
+      config,
+      'secretCrudChallenge',
+      props.data.caller,
+      proof
+    );
+    if (callerVerdict.mode === 'refused') return null;
     const parsed = SecretCrudChallengeLookupRequestSchema.safeParse(request);
     if (!parsed.success) return null;
     const parsedOptions = SecretCrudChallengeOptionsSchema.safeParse(options ?? {});
     const includeContext = parsedOptions.success && parsedOptions.data.includeContext === true;
     const outcome = await callWithDeadline(
-      () =>
-        getSecretCrudStub(this.env, config).challengeView({
-          requestId: parsed.data.requestId,
-          nonceHash: parsed.data.nonceHash,
-          now: Date.now(),
-          includeContext,
-        }),
+      async () =>
+        await getSecretCrudStub(this.env, config).challengeView(
+          {
+            requestId: parsed.data.requestId,
+            nonceHash: parsed.data.nonceHash,
+            now: Date.now(),
+            includeContext,
+          },
+          await mintDoCapability(
+            this.env,
+            'SecretCrudDO',
+            'challengeView',
+            secretCrudObjectName(config)
+          )
+        ),
       SECRET_CRUD_CHALLENGE_DEADLINE_MS
     );
     return outcome.status === 'answered' ? outcome.value : null;
@@ -271,7 +328,13 @@ export async function serveBundle(
         config.environment,
         request,
         options.run ?? null,
-        identityDigest
+        identityDigest,
+        await mintDoCapability(
+          env,
+          'BundleDO',
+          'getBundle',
+          bundleObjectName(config.environment, workload)
+        )
       ),
     options.deadlineMs ?? BUNDLE_OBJECT_DEADLINE_MS
   );

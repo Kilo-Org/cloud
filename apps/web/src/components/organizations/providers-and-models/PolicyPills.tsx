@@ -85,7 +85,7 @@ export function ByokOnlyTag({
   if (!value) return null;
   return (
     <span
-      className={`${PILL_BASE} border-border bg-muted text-muted-foreground`}
+      className={`${PILL_BASE} border-border bg-muted text-muted-foreground shrink-0 whitespace-nowrap`}
       title={description}
     >
       BYOK only

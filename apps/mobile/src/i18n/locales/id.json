@@ -5094,17 +5094,20 @@
         "description": "Mendeteksi upaya untuk mengesampingkan instruksi atau membobol model."
       },
       "pii": {
-        "label": "PII dan rahasia"
+        "label": "PII dan rahasia",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "Kunci API",
+      "contactInformation": "Informasi kontak",
       "personalData": {
         "label": "Data pribadi",
         "description": "Nama, alamat email, nomor telepon."
       },
       "secrets": {
         "label": "Rahasia",
-        "description": "Kunci API, token, kata sandi."
+        "description": "Kunci API, token."
       }
     }
   },

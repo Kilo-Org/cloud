@@ -5178,17 +5178,20 @@
         "description": "Detecteert pogingen om instructies te overschrijven of het model te omzeilen."
       },
       "pii": {
-        "label": "PII en geheimen"
+        "label": "PII en geheimen",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API-sleutels",
+      "contactInformation": "Contactgegevens",
       "personalData": {
         "label": "Persoonsgegevens",
         "description": "Namen, e-mailadressen, telefoonnummers."
       },
       "secrets": {
         "label": "Geheimen",
-        "description": "API-sleutels, toegangstokens, wachtwoorden."
+        "description": "API-sleutels, toegangstokens."
       }
     }
   },

@@ -34,6 +34,9 @@ export const SHARED_SECRET_NAMES: readonly string[] = [
   // The EU read replica of the Kilo database, which Web and AI Gateway read. bouncer-watch reads
   // its own column-scoped login's URL instead (services/sts/policy/bouncer-watch.yaml).
   'POSTGRES_REPLICA_EU_URL',
+  // Dedicated HMAC secrets shared by Web (signer) and one Worker (verifier).
+  'USER_DATA_EXPORT_DISPATCH_SECRET',
+  'CLOUD_AGENT_STREAM_TICKET_SECRET',
 ];
 
 export function policyFileNames(): string[] {

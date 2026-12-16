@@ -3,6 +3,7 @@ import { routes } from './endpoints.js';
 import { bufferFile, fileCollection } from './files.js';
 import { execute, processCollection, processHandle } from './process.js';
 import { sandboxReadiness } from './readiness.js';
+import { terminalCollection } from './terminal.js';
 import { pollInterval, validateInput, within, type Transport } from './transport.js';
 import {
   input,
@@ -109,6 +110,7 @@ export function sandboxHandle(transport: Transport, initial: SandboxInfo) {
       return processHandle(transport, sandboxId, processes, pid);
     },
     chats: chatCollection(transport, sandboxId, ready),
+    terminals: terminalCollection(transport, sandboxId, ready),
   };
 }
 

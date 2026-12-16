@@ -1,3 +1,13 @@
+import {
+  STS_UTS_ACCOUNTS_IMPORT,
+  STS_UTS_ACCOUNTS_READ,
+  STS_UTS_API_CREDENTIALS_REVOKE,
+  STS_UTS_AUTHORITY_SYNC,
+  STS_UTS_BROWSER_SESSIONS_END,
+  STS_UTS_DEVICE_SESSIONS_END,
+  STS_UTS_GRANTS_LIVE_READ,
+  STS_UTS_SUBJECTS_REVOKE,
+} from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import {
   ImportContinuityAttestationSchema,
@@ -15,7 +25,7 @@ import { UTS_OAUTH_PROVIDERS } from './signin-methods';
  */
 
 /** Every STS token for these routes names this audience. */
-export const UTS_INTERNAL_AUDIENCE = 'uts';
+export const UTS_INTERNAL_AUDIENCE = STS_UTS_AUTHORITY_SYNC.audience;
 
 /**
  * The workloads whose STS tokens these routes accept. The STS policy decides which workload may
@@ -58,15 +68,15 @@ export type SubjectOperation = z.infer<typeof SubjectOperationSchema>;
 /** Each subject operation's STS scope and the reasons it accepts. */
 export const UTS_SUBJECT_OPERATIONS = {
   revoke: {
-    scope: 'uts:subjects.revoke',
+    scope: STS_UTS_SUBJECTS_REVOKE.scope,
     reasons: ['access_block', 'account_recovery', 'account_reset', 'account_deleted'],
   },
   unblock: {
-    scope: 'uts:subjects.revoke',
+    scope: STS_UTS_SUBJECTS_REVOKE.scope,
     reasons: ['access_unblock'],
   },
   'end-browser-sessions': {
-    scope: 'uts:browser-sessions.end',
+    scope: STS_UTS_BROWSER_SESSIONS_END.scope,
     // `sign_out`: the user's own sign out everywhere from a browser with no UTS session handle.
     reasons: [
       'staff_signout',
@@ -77,11 +87,11 @@ export const UTS_SUBJECT_OPERATIONS = {
     ],
   },
   'end-device-sessions': {
-    scope: 'uts:device-sessions.end',
+    scope: STS_UTS_DEVICE_SESSIONS_END.scope,
     reasons: ['apple_consent_revoked'],
   },
   'revoke-api-credentials': {
-    scope: 'uts:api-credentials.revoke',
+    scope: STS_UTS_API_CREDENTIALS_REVOKE.scope,
     reasons: ['staff_api_reset'],
   },
 } as const satisfies Record<
@@ -147,6 +157,25 @@ export const SubjectOperationAnswerSchema = z.discriminatedUnion('outcome', [
 export type SubjectOperationAnswer = z.infer<typeof SubjectOperationAnswerSchema>;
 
 const ProviderSchema = z.enum([...UTS_OAUTH_PROVIDERS, 'workos', 'email']);
+
+/**
+ * The providers the bulk import admits without an additional-provider setting: the Web fallback
+ * list and the UTS eligibility check name this one list. Deployment approvals, continuity
+ * evidence, and Web fallback timing stay with their callers.
+ */
+export const UTS_BASE_IMPORT_PROVIDERS = [
+  'google',
+  'github',
+  'gitlab',
+  'discord',
+  'email',
+] as const;
+export type UtsBaseImportProvider = (typeof UTS_BASE_IMPORT_PROVIDERS)[number];
+
+/** Whether `provider` is one the bulk import admits without an additional-provider setting. */
+export function isUtsBaseImportProvider(provider: string): provider is UtsBaseImportProvider {
+  return UTS_BASE_IMPORT_PROVIDERS.some(base => base === provider);
+}
 const ProviderSubjectSchema = z.string().min(1).max(512);
 const PastTimeSchema = z.iso.datetime({ offset: true });
 const Base64UrlSchema = z.string().regex(/^[A-Za-z0-9_-]+$/);
@@ -223,6 +252,11 @@ const SsoAuthorityIds = {
 };
 export const SsoAuthoritySchema = z.strictObject({ ...SsoAuthorityIds, role: OrgRoleSchema });
 
+/** The method ceiling of the legacy (pre-mirror) import; the mirror cap below stays separate. */
+export const UTS_LEGACY_IMPORT_METHOD_LIMIT = 32;
+/** The passkey ceiling of the legacy (pre-mirror) import; the mirror cap below stays separate. */
+export const UTS_LEGACY_IMPORT_PASSKEY_LIMIT = 16;
+
 const AccountImportSnapshotSchema = z
   .strictObject({
     app_user_id: SubjectSchema.refine(
@@ -231,8 +265,8 @@ const AccountImportSnapshotSchema = z
     ),
     primary_email: EmailSchema,
     status: z.enum(['active', 'blocked']),
-    verified_identities: z.array(ImportedIdentitySchema).max(32),
-    passkeys: z.array(ImportedPasskeySchema).max(16),
+    verified_identities: z.array(ImportedIdentitySchema).max(UTS_LEGACY_IMPORT_METHOD_LIMIT),
+    passkeys: z.array(ImportedPasskeySchema).max(UTS_LEGACY_IMPORT_PASSKEY_LIMIT),
     source_version: SourceVersionSchema,
   })
   .refine(
@@ -324,8 +358,8 @@ export const AccountImportAnswerSchema = z.discriminatedUnion('outcome', [
 export type AccountImportAnswer = z.infer<typeof AccountImportAnswerSchema>;
 
 /** The authority sync kinds: `POST /internal/authority/<kind>`, scope `uts:authority.sync`. */
-export const UTS_AUTHORITY_SCOPE = 'uts:authority.sync';
-export const UTS_ACCOUNT_IMPORT_SCOPE = 'uts:accounts.import';
+export const UTS_AUTHORITY_SCOPE = STS_UTS_AUTHORITY_SYNC.scope;
+export const UTS_ACCOUNT_IMPORT_SCOPE = STS_UTS_ACCOUNTS_IMPORT.scope;
 
 /**
  * `POST /internal/accounts/check`, scope `uts:accounts.read`: whether UTS holds an account with
@@ -336,7 +370,7 @@ export const UTS_ACCOUNT_IMPORT_SCOPE = 'uts:accounts.import';
 export const UTS_ACCOUNT_CHECK_PATH = '/internal/accounts/check';
 export const UTS_ACCOUNT_EMAIL_EXISTS_PATH = '/internal/accounts/email-exists';
 export const UTS_ACCOUNT_EMAIL_RESERVED_PATH = '/internal/accounts/email-reserved';
-export const UTS_ACCOUNT_CHECK_SCOPE = 'uts:accounts.read';
+export const UTS_ACCOUNT_CHECK_SCOPE = STS_UTS_ACCOUNTS_READ.scope;
 
 export const AccountCheckRequestSchema = z.strictObject({ app_user_id: SubjectSchema });
 export const AccountEmailExistsRequestSchema = z.strictObject({ email: EmailSchema });
@@ -356,7 +390,7 @@ export type AccountCheckAnswer = z.infer<typeof AccountCheckAnswerSchema>;
  * not live.
  */
 export const UTS_GRANTS_LIVE_PATH = '/internal/grants/live';
-export const UTS_GRANTS_LIVE_SCOPE = 'uts:grants.live.read';
+export const UTS_GRANTS_LIVE_SCOPE = STS_UTS_GRANTS_LIVE_READ.scope;
 export const UTS_GRANTS_LIVE_WORKLOADS = ['notifications', 'web'] as const;
 export const UTS_GRANTS_LIVE_MAX_PAIRS = 200;
 

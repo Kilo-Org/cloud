@@ -1,7 +1,5 @@
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
-import type { Env } from '../../types.js';
-import { isOrgInList } from '../../sandbox-id.js';
 import { resolveSandboxIdClass } from '../../sandbox-placement.js';
 import type {
   ControlPlaneCredentialSource,
@@ -135,16 +133,6 @@ export function sameWorkspaceSnapshotIdentity(
     (['sandboxId', 'workspaceId', 'directory', 'userId', 'orgId'] as const).every(
       key => left[key] === right[key]
     )
-  );
-}
-
-export function workspaceSnapshotsEnabled(
-  env: Pick<Env, 'WORKSPACE_SNAPSHOT_IDS'>,
-  source: Pick<ControlPlaneCredentialSource, 'userId' | 'orgId'>
-): boolean {
-  return (
-    isOrgInList(env.WORKSPACE_SNAPSHOT_IDS, source.userId) ||
-    isOrgInList(env.WORKSPACE_SNAPSHOT_IDS, source.orgId)
   );
 }
 
@@ -813,7 +801,6 @@ export function workspaceSnapshotRouteEligible(
         workspaceId: route.credentialSource?.workspaceId,
         sessionId: route.sessionId,
         reason,
-        configured: Boolean(platform.env().WORKSPACE_SNAPSHOT_IDS?.trim()),
       },
       'info',
       {
@@ -828,8 +815,6 @@ export function workspaceSnapshotRouteEligible(
   // spec, so eligibility does not depend on a chat route's credentials.
   if (requiresSandboxV1(db)) return result('eligible');
   if (route.credentialSource === null) return result('missing_credentials');
-  if (!workspaceSnapshotsEnabled(platform.env(), route.credentialSource))
-    return result('not_allowlisted');
   if (sandboxIdlePolicyForOrigins([route.credentialSource.createdOnPlatform]) !== 'interactive')
     return result('non_interactive');
   if (route.credentialSource.workspaceId === undefined) return result('unregistered_workspace');

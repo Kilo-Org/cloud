@@ -1,4 +1,5 @@
 import {
+  KILO_MOBILE_CLIENT_ID,
   UTS_ATTESTATION_PARAMS,
   UTS_MAX_ATTESTATION_CHARS,
   UtsAttestationTypeSchema,
@@ -30,13 +31,13 @@ import type { AttestationAccess, SettleInput } from './store';
  * DPoP check and the exchange statement:
  *
  * 1. Read the attestation parameters; a malformed one ends the request before any statement.
- * 2. Claim the code's attestation (`uts.claim_code_attestation`), which first checks the code
+ * 2. Claim the code's attestation (`claimCodeAttestation` in `src/attest/statements.ts`), which first checks the code
  *    against the request, so a request without a valid code reaches no verifier and no Google
  *    call. An attested code skips the verification: an exchange retry decodes nothing again.
  * 3. Verify: App Attest in the Worker; Play Integrity through one `decodeIntegrityToken` call,
  *    after one decode of the code's account and of the whole exchange is reserved for today's
  *    Pacific day (a spent budget answers `slow_down` and releases the claim).
- * 4. Settle the claim (`uts.settle_code_attestation`): attested, refused (the code is then
+ * 4. Settle the claim (`settleCodeAttestation` in `src/attest/statements.ts`): attested, refused (the code is then
  *    dead), or released after a retryable failure.
  *
  * Within an isolate a second request for the same code waits for nothing: it is refused before
@@ -136,7 +137,11 @@ export function attestationService(
 type Proof =
   | { type: 'app_attest_key'; keyId: Uint8Array; payload: Uint8Array }
   | { type: 'app_attest_assertion'; keyId: Uint8Array; payload: Uint8Array }
-  | { type: 'play_integrity'; token: string };
+  | { type: 'play_integrity'; token: string }
+  | { type: 'e2e_ed25519'; signature: Uint8Array };
+
+const ED25519_SIGNATURE_BYTES = 64;
+const BASE64URL = /^[A-Za-z0-9_-]+={0,2}$/;
 
 const BASE64 = /^[A-Za-z0-9+/_-]+={0,2}$/;
 /**
@@ -166,6 +171,12 @@ function proofOf(type: unknown, value: string, keyId: string | null): Proof | nu
       return null;
     }
     return { type: 'play_integrity', token: value };
+  }
+  if (kind.data === 'e2e_ed25519') {
+    if (keyId !== null || !BASE64URL.test(value)) return null;
+    const signature = new Uint8Array(Buffer.from(value, 'base64url'));
+    if (signature.length !== ED25519_SIGNATURE_BYTES) return null;
+    return { type: 'e2e_ed25519', signature };
   }
   if (keyId === null || !BASE64.test(keyId) || !BASE64.test(value)) return null;
   const keyIdBytes = new Uint8Array(Buffer.from(keyId, 'base64'));
@@ -230,18 +241,57 @@ type ProofVerdict =
   | { kind: 'app_attest_key'; publicKey: Uint8Array }
   | { kind: 'app_attest_assertion'; signCount: number }
   | { kind: 'play_integrity' }
+  | { kind: 'e2e_ed25519' }
   | { kind: 'refused'; reason: string }
   | { kind: 'released' };
 
 const ATTESTATION_REQUIRED =
   'a device attestation over this code is required; attest a new App Attest key if the stored one is unknown';
 
+async function verifyE2eEd25519(
+  signature: Uint8Array,
+  challenge: string,
+  accountId: string | null,
+  clientId: string | null,
+  deps: AttestationGateDeps
+): Promise<ProofVerdict> {
+  const e2e = deps.settings.e2e;
+  if (e2e === null) return { kind: 'refused', reason: 'synthetic_disabled' };
+  if (clientId !== KILO_MOBILE_CLIENT_ID) {
+    return { kind: 'refused', reason: 'synthetic_client_not_allowed' };
+  }
+  if (accountId === null || !e2e.allowedAccountIds.has(accountId.toLowerCase())) {
+    return { kind: 'refused', reason: 'synthetic_account_not_allowed' };
+  }
+  try {
+    const key = await crypto.subtle.importKey(
+      'spki',
+      e2e.publicKeySpki,
+      { name: 'Ed25519' },
+      false,
+      ['verify']
+    );
+    const valid = await crypto.subtle.verify(
+      'Ed25519',
+      key,
+      signature,
+      new TextEncoder().encode(challenge)
+    );
+    return valid
+      ? { kind: 'e2e_ed25519' }
+      : { kind: 'refused', reason: 'synthetic_signature_invalid' };
+  } catch {
+    return { kind: 'refused', reason: 'synthetic_signature_invalid' };
+  }
+}
+
 /** Verifies the proof; never throws for anything the client sent. */
 async function verifyProof(
   proof: Proof,
   storedKey: { publicKey: Uint8Array; signCount: number } | null,
   target: AttestationChallenge,
-  deps: AttestationGateDeps
+  deps: AttestationGateDeps,
+  context?: { accountId: string; clientId: string }
 ): Promise<ProofVerdict> {
   const { challenge, clientDataHash } = target;
   if (proof.type === 'app_attest_key') {
@@ -269,6 +319,15 @@ async function verifyProof(
       ? { kind: 'app_attest_assertion', signCount: result.signCount }
       : { kind: 'refused', reason: result.reason };
   }
+  if (proof.type === 'e2e_ed25519') {
+    return verifyE2eEd25519(
+      proof.signature,
+      challenge,
+      context?.accountId ?? null,
+      context?.clientId ?? null,
+      deps
+    );
+  }
   const decoded = await deps.decode(proof.token);
   if (decoded.status === 'invalid_token') return { kind: 'refused', reason: 'token_invalid' };
   if (decoded.status === 'unavailable') {
@@ -295,6 +354,7 @@ function settledResult(verdict: ProofVerdict): SettleInput['result'] {
     case 'app_attest_assertion':
       return { kind: 'attested', publicKey: null, signCount: verdict.signCount };
     case 'play_integrity':
+    case 'e2e_ed25519':
       return { kind: 'attested', publicKey: null, signCount: null };
     case 'refused':
       return { kind: 'refused', reason: verdict.reason };
@@ -361,7 +421,13 @@ async function runGate(
       proof:
         proof === null
           ? null
-          : { type: proof.type, keyId: proof.type === 'play_integrity' ? null : proof.keyId },
+          : {
+              type: proof.type,
+              keyId:
+                proof.type === 'play_integrity' || proof.type === 'e2e_ed25519'
+                  ? null
+                  : proof.keyId,
+            },
     })
   );
   switch (claim.outcome) {
@@ -419,7 +485,8 @@ async function runGate(
         proof,
         claim.storedKey,
         await challengeOf(attestationChallengeInput(code.code)),
-        deps
+        deps,
+        { accountId: claim.accountId, clientId: code.clientId }
       )
     );
   } catch (error) {
@@ -518,6 +585,10 @@ export async function attestEmailStart(input: {
   );
   if (proof === null) {
     logEmailStartRefusal(input.attestation.type, 'malformed');
+    return 'refused';
+  }
+  if (proof.type === 'e2e_ed25519') {
+    logEmailStartRefusal(input.attestation.type, 'synthetic_not_allowed_for_email_start');
     return 'refused';
   }
   const target = await challengeOf(emailStartAttestationChallengeInput(input.challenge));

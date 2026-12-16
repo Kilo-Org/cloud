@@ -54,16 +54,33 @@ export const MAX_INSTANCE_ENTRIES = 10_000;
 /** Hard size bound of the per-address window bookkeeping; the oldest window goes first. */
 export const MAX_TRACKED_ADDRESSES = 10_000;
 
-/** What UTS holds for an active PAT: one audience and one scope. `expiresAt` is in seconds. */
-export const PatRecordSchema = z.strictObject({
-  patId: z.string().min(1),
-  subject: z.string().min(1),
-  audience: AudienceSchema,
-  scope: ScopeSchema,
-  org: z.string().min(1).nullable(),
-  expiresAt: z.number().int().nonnegative(),
-});
+/**
+ * What UTS holds for an active PAT (`expiresAt` in seconds). `scopes` and `ssoOrg` are optional
+ * so readers accept both legacy single-scope answers and expanded multi-scope / SSO-proven answers.
+ */
+export const PatRecordSchema = z
+  .strictObject({
+    patId: z.string().min(1),
+    subject: z.string().min(1),
+    audience: AudienceSchema,
+    scope: ScopeSchema,
+    scopes: z.array(ScopeSchema).min(1).optional(),
+    org: z.string().min(1).nullable(),
+    ssoOrg: z.string().min(1).nullable().optional(),
+    expiresAt: z.number().int().nonnegative(),
+  })
+  .refine(
+    record =>
+      record.scope.startsWith(`${record.audience}:`) &&
+      (record.scopes === undefined || record.scopes.includes(record.scope)),
+    { message: 'PAT scope must match audience and be included in scopes when scopes is present' }
+  );
 export type PatRecord = z.infer<typeof PatRecordSchema>;
+
+/** Effective scopes carried by a PAT record, returning a fresh copy so callers cannot mutate cached entries. */
+export function patRecordScopes(record: Pick<PatRecord, 'scope' | 'scopes'>): readonly string[] {
+  return record.scopes === undefined ? [record.scope] : [...record.scopes];
+}
 
 /** A UTS lookup answer for a long-lived credential (a PAT or an org bot key) by its full hash. */
 export type CredentialLookupResult<R> =
@@ -158,19 +175,24 @@ const EnvelopeSchema = z.strictObject({
   m: z.string(),
 });
 
-/** One request's side of a lookup: its client address, its `waitUntil` and its calls. */
-export type PatRequest = { clientAddress: string; waitUntil: WaitUntil; scope: CallScope };
+/** One request's side of a lookup: its client address, its `waitUntil`, its calls, and an optional per-request lookup override. */
+export type PatRequest<R = PatRecord> = {
+  clientAddress: string;
+  waitUntil: WaitUntil;
+  scope: CallScope;
+  lookup?: (hash: string, signal: AbortSignal) => Promise<CredentialLookupResult<R>>;
+};
 
 export type CredentialResolver<R> = {
   /**
    * Starts the shared-cache read for `hash` when no held entry can answer the request, so the
    * caller can run it alongside the feed read; null when there is nothing to read. Never rejects.
    */
-  prefetch(hash: string, request: PatRequest): Promise<CachedAnswer<R> | null> | null;
+  prefetch(hash: string, request: PatRequest<R>): Promise<CachedAnswer<R> | null> | null;
   /** `shared`: the read `prefetch` started for this hash, used instead of a new one. */
   resolve(
     hash: string,
-    request: PatRequest,
+    request: PatRequest<R>,
     shared: Promise<CachedAnswer<R> | null> | null
   ): Promise<CredentialResolution<R>>;
   /** Drops the instance entry, for a PAT the feed revoked. */
@@ -430,7 +452,7 @@ export function createCredentialResolver<R>(
     return running.size < MAX_PENDING_LOOKUPS;
   }
 
-  function start(hash: string, request: PatRequest, at: number): Attempt<R> {
+  function start(hash: string, request: PatRequest<R>, at: number): Attempt<R> {
     const started: Attempt<R> = { ...liveness(request.scope, at), id: nextAttemptId++ };
     running.delete(hash);
     running.set(hash, started);
@@ -438,7 +460,7 @@ export function createCredentialResolver<R>(
       let result: CredentialLookupResult<R>;
       try {
         result = await withTimeoutSignal(PAT_LOOKUP_TIMEOUT_MS, signal =>
-          options.lookup(hash, signal)
+          (request.lookup ?? options.lookup)(hash, signal)
         );
         if (result.status === 'found') {
           result = { status: 'found', record: options.parse(result.record) };
@@ -457,8 +479,12 @@ export function createCredentialResolver<R>(
         answered();
         return;
       }
-      if (result.status === 'rate_limited' || result.status === 'unavailable') {
-        fail(hash, started, now, result.retryAfterSeconds);
+      if (result.status !== 'found' && result.status !== 'not_found') {
+        const retryHint =
+          result.status === 'rate_limited' || result.status === 'unavailable'
+            ? result.retryAfterSeconds
+            : 0;
+        fail(hash, started, now, retryHint);
         answered();
         return;
       }
@@ -507,7 +533,7 @@ export function createCredentialResolver<R>(
 
   async function resolve(
     hash: string,
-    request: PatRequest,
+    request: PatRequest<R>,
     prefetched: Promise<CachedAnswer<R> | null> | null
   ): Promise<CredentialResolution<R>> {
     try {
@@ -519,7 +545,7 @@ export function createCredentialResolver<R>(
 
   async function resolveLoop(
     hash: string,
-    request: PatRequest,
+    request: PatRequest<R>,
     prefetched: Promise<CachedAnswer<R> | null> | null
   ): Promise<CredentialResolution<R>> {
     let sharedRead = prefetched;

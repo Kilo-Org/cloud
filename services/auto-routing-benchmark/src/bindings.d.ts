@@ -6,6 +6,7 @@ import type { WebInternalAuthEnv } from '@kilocode/worker-utils/web-internal-cre
 // service tokens, so call sites that use either surface share it.
 declare global {
   interface Env {
+    STS_BROKER_CALLER_HMAC_KEY?: string;
     STS?: BundleBinding & NonNullable<WebInternalAuthEnv['STS']>;
   }
 }

@@ -26,10 +26,12 @@ import {
 } from '../../telemetry/queue-reports.js';
 import {
   classifyControlPlaneRunFailure,
-  type ControlPlaneRunFailure,
   type ControlPlaneFailureClassification,
+  type ControlPlaneFailureClassificationOptions,
+  type ControlPlaneRunFailure,
 } from '../../telemetry/control-plane-failure.js';
 import type { ReportAnchor } from '../../sandbox-session/report-outbox.js';
+import { storedDiagnosticText } from './failure-messages.js';
 import type { SessionMessage } from './messages.js';
 
 /**
@@ -81,7 +83,8 @@ export function reportAnchorForQueue(anchor: ReportAnchor): RunReportAnchor {
  */
 export function classifySettledMessageFailure(
   message: SessionMessage,
-  facts: ControlPlaneReportFacts
+  facts: ControlPlaneReportFacts,
+  options?: ControlPlaneFailureClassificationOptions
 ): ControlPlaneRunFailure {
   return classifyControlPlaneRunFailure({
     reason: message.reason ?? undefined,
@@ -95,6 +98,9 @@ export function classifySettledMessageFailure(
     ...(message.intent.agent.model === undefined
       ? {}
       : { admittedModel: message.intent.agent.model }),
+    ...(options?.computeAccountLimitCode === undefined
+      ? {}
+      : { computeAccountLimitCode: options.computeAccountLimitCode }),
   });
 }
 
@@ -108,10 +114,11 @@ export type SettledMessageFailure = SafeFailureProjection & ControlPlaneFailureC
  */
 export function projectSettledMessageFailure(
   message: SessionMessage,
-  facts: ControlPlaneReportFacts
+  facts: ControlPlaneReportFacts,
+  options?: ControlPlaneFailureClassificationOptions
 ): SettledMessageFailure | undefined {
   if (message.state !== 'failed' && message.state !== 'cancelled') return undefined;
-  const classification = classifySettledMessageFailure(message, facts);
+  const classification = classifySettledMessageFailure(message, facts, options);
   // The wrapper leaves ownership unknown unless it saw a BYOK marker. The
   // callback reports an admitted model as managed so a receiver separates a
   // Kilo-side rate limit from a BYOK one; the receiver does not get the
@@ -159,7 +166,7 @@ function diagnosticForFailure(
   if (code === 'workspace_setup_failed') {
     errorMessageRedacted = facts.workspaceSubtype
       ? workspaceFailureMessage(facts.workspaceSubtype)
-      : 'Workspace setup failed';
+      : (storedDiagnosticText(message.reason) ?? 'Workspace setup failed');
   } else if (code === 'assistant_error') {
     errorMessageRedacted = assistantFailureMessage(facts.assistantReason ?? 'unknown');
   }
@@ -180,6 +187,7 @@ export function buildControlPlaneMessageReport(params: {
   anchor?: RunReportAnchor;
   facts?: ControlPlaneReportFacts;
   occurrenceAt?: number;
+  computeAccountLimitCode?: boolean;
 }): CloudAgentQueueReport | undefined {
   const { message } = params;
   if (message.settledAt === null) return undefined;
@@ -194,7 +202,9 @@ export function buildControlPlaneMessageReport(params: {
       ...(message.container === undefined ? {} : { container: message.container }),
     };
     if (message.state === 'failed' || message.state === 'cancelled') {
-      const classification = classifySettledMessageFailure(message, facts);
+      const classification = classifySettledMessageFailure(message, facts, {
+        computeAccountLimitCode: params.computeAccountLimitCode === true,
+      });
       // The report status is owned by the mapping, never re-derived here.
       run.status = classification.reportStatus;
       run.failureStage = classification.stage;

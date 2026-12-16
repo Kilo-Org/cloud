@@ -1,4 +1,17 @@
-import { secretsSource as sharedSecretsSource, type SecretsSource } from '@kilocode/secrets-client';
+import {
+  brokerProofFromEnv,
+  secretsSource as sharedSecretsSource,
+  type SecretsSource,
+} from '@kilocode/secrets-client';
+
+export type StsBrokerEnv = { STS_BROKER_CALLER_HMAC_KEY?: string; ENVIRONMENT?: string };
+
+export type Env = CloudflareEnv & StsBrokerEnv;
+
+export function stsBrokerProof(env: StsBrokerEnv) {
+  const environment = env.ENVIRONMENT === 'development' ? 'development' : 'production';
+  return brokerProofFromEnv(env, 'cloudflare-security-sync', environment);
+}
 
 /**
  * What Security Sync reads. Its dispatch credential is a `web:security-notifications.dispatch`
@@ -11,7 +24,7 @@ export type SecuritySyncSecretsSource = SecretsSource;
  * Production uses only STS. Outside production, `SECRETS_SOURCE` still selects the existing
  * Secrets Store or isolated STS binding.
  */
-export type SecuritySyncSecretsEnv = {
+export type SecuritySyncSecretsEnv = StsBrokerEnv & {
   ENVIRONMENT?: string;
   SECRETS_SOURCE?: string;
 };

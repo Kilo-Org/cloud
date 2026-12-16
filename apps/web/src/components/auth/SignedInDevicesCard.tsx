@@ -4,7 +4,12 @@ import { useCallback, useId, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { formatDistanceToNow } from 'date-fns';
 import { AlertTriangle, Laptop, LogOut } from 'lucide-react';
-import { DeviceListSchema, firstPartyClient, type DeviceGrant } from '@kilocode/uts-contracts';
+import {
+  UTS_DEVICE_GRANTS_PER_CLIENT_MAX,
+  DeviceListSchema,
+  firstPartyClient,
+  type DeviceGrant,
+} from '@kilocode/uts-contracts';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -76,6 +81,9 @@ export function SignedInDevicesCard({
     () => new Map(organizations.map(org => [org.id, org.name])),
     [organizations]
   );
+  function organizationLabel(device: DeviceGrant) {
+    return device.org === null ? 'Personal' : (orgNames.get(device.org) ?? 'Organization');
+  }
 
   const queryKey = useMemo(
     () => ['uts-signed-in-devices', sessionRef, instanceId],
@@ -216,8 +224,8 @@ export function SignedInDevicesCard({
           Signed-in apps and devices
         </CardTitle>
         <CardDescription>
-          Apps and devices signed in to your Kilo account. Each app can hold up to 30 active
-          sign-ins; disconnect one you no longer use.
+          Apps and devices using the newer sign-in method. Each app can have up to{' '}
+          {UTS_DEVICE_GRANTS_PER_CLIENT_MAX} active sign-ins.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
@@ -255,7 +263,7 @@ export function SignedInDevicesCard({
 
         {load.status === 'empty' && (
           <p role="status" className="text-muted-foreground text-sm">
-            No apps or devices are signed in.
+            No apps or devices use the newer sign-in method.
           </p>
         )}
 
@@ -308,8 +316,7 @@ export function SignedInDevicesCard({
               const isRowPending = disconnect.status === 'pending' && disconnect.sid === device.sid;
               const rowFailure =
                 disconnect.status === 'failed' && disconnect.sid === device.sid ? disconnect : null;
-              const orgLabel =
-                device.org === null ? 'Personal' : (orgNames.get(device.org) ?? 'Organization');
+              const orgLabel = organizationLabel(device);
               return (
                 <li key={device.sid} className="space-y-2 p-4">
                   <div className="flex flex-wrap items-start justify-between gap-3">
@@ -329,7 +336,7 @@ export function SignedInDevicesCard({
                       size="sm"
                       variant="outline"
                       disabled={blockNewDisconnect}
-                      aria-label={`${isRowPending ? 'Disconnecting' : 'Disconnect'} ${clientDisplayName(device.client_id)} ${device.device_label}`}
+                      aria-label={`${isRowPending ? 'Disconnecting' : 'Disconnect'} ${clientDisplayName(device.client_id)} ${device.device_label} · ${orgLabel}`}
                       onClick={() => setDisconnect({ status: 'confirming', device })}
                     >
                       <LogOut className="mr-1.5 h-3.5 w-3.5" aria-hidden />
@@ -372,7 +379,7 @@ export function SignedInDevicesCard({
               <AlertDialogTitle>Disconnect sign-in?</AlertDialogTitle>
               <AlertDialogDescription>
                 {disconnect.status === 'confirming'
-                  ? `Disconnect ${clientDisplayName(disconnect.device.client_id)} (${disconnect.device.device_label})? That app will stop accessing your Kilo account until it signs in again.`
+                  ? `Disconnect ${clientDisplayName(disconnect.device.client_id)} (${disconnect.device.device_label}) · ${organizationLabel(disconnect.device)}? That app will stop accessing your Kilo account until it signs in again.`
                   : ''}
               </AlertDialogDescription>
             </AlertDialogHeader>

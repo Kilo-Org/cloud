@@ -7,12 +7,19 @@ import { getPreviewCandidateComparisons } from '@kilocode/web-shared/lib/ai-gate
 
 const context: AutoRoutingPreviewComparisonContext = {
   tableVersion: 'published-v1',
+  tableGeneratedAt: '2026-12-01T00:00:00.000Z',
   minAccuracy: 0.8,
   eligibleCandidates: [
-    { model: 'vendor/model', variant: 'high', accuracy: 0.8, avgCostUsd: 0.012 },
-    { model: 'vendor/free', variant: null, accuracy: 0, avgCostUsd: 0 },
-    { model: 'vendor/model', variant: 'medium', accuracy: null, avgCostUsd: null },
-    { model: 'vendor/model', variant: 'high', accuracy: 0.8, avgCostUsd: 0.012 },
+    { model: 'vendor/model', variant: 'high', accuracy: 0.8, avgCostUsd: 0.012, benchmarkRuns: 36 },
+    { model: 'vendor/free', variant: null, accuracy: 0, avgCostUsd: 0, benchmarkRuns: 0 },
+    {
+      model: 'vendor/model',
+      variant: 'medium',
+      accuracy: null,
+      avgCostUsd: null,
+      benchmarkRuns: null,
+    },
+    { model: 'vendor/model', variant: 'high', accuracy: 0.8, avgCostUsd: 0.5, benchmarkRuns: 99 },
   ],
   currentModel: null,
 };
@@ -31,12 +38,14 @@ it('labels the numbers the worker decided from, in routing order and unique by p
   expect(result).toEqual({
     status: 'available',
     tableVersion: 'published-v1',
+    tableGeneratedAt: '2026-12-01T00:00:00.000Z',
     candidates: [
       {
         model: 'vendor/model',
         variant: 'high',
         avgCostUsdPerBenchmarkCase: 0.012,
         taskFit: 'meets_threshold',
+        benchmarkRuns: 36,
         predicted: true,
         current: false,
       },
@@ -45,6 +54,7 @@ it('labels the numbers the worker decided from, in routing order and unique by p
         variant: null,
         avgCostUsdPerBenchmarkCase: 0,
         taskFit: 'below_threshold',
+        benchmarkRuns: 0,
         predicted: false,
         current: false,
       },
@@ -53,6 +63,7 @@ it('labels the numbers the worker decided from, in routing order and unique by p
         variant: 'medium',
         avgCostUsdPerBenchmarkCase: null,
         taskFit: null,
+        benchmarkRuns: null,
         predicted: false,
         current: false,
       },
@@ -82,7 +93,13 @@ it('appends the verified current model with the numbers the worker sent for it',
     comparisonContext: {
       ...context,
       eligibleCandidates: [],
-      currentModel: { model: 'vendor/current', variant: null, accuracy: 0.9, avgCostUsd: 0.035 },
+      currentModel: {
+        model: 'vendor/current',
+        variant: null,
+        accuracy: 0.9,
+        avgCostUsd: 0.035,
+        benchmarkRuns: 12,
+      },
     },
     currentModel: { model: 'vendor/current', variant: null },
   });
@@ -94,6 +111,7 @@ it('appends the verified current model with the numbers the worker sent for it',
         variant: null,
         avgCostUsdPerBenchmarkCase: 0.035,
         taskFit: 'meets_threshold',
+        benchmarkRuns: 12,
         predicted: false,
         current: true,
       },
@@ -116,7 +134,7 @@ it('marks the exact current pair in place and keeps other variants separate', as
 it('does not append a current model the worker did not measure or did not echo', async () => {
   for (const measured of [
     null,
-    { model: 'vendor/other', variant: null, accuracy: 0.9, avgCostUsd: 0.1 },
+    { model: 'vendor/other', variant: null, accuracy: 0.9, avgCostUsd: 0.1, benchmarkRuns: 3 },
   ]) {
     const result = await getPreviewCandidateComparisons({
       ...preview,
@@ -134,6 +152,33 @@ it('reports a known empty candidate list as available with no rows', async () =>
       comparisonContext: { ...context, eligibleCandidates: [] },
     })
   ).resolves.toMatchObject({ status: 'available', candidates: [] });
+});
+
+it('returns null coverage for a worker that predates it and keeps the numbers', async () => {
+  const older = AutoRoutingPreviewResponseSchema.shape.comparisonContext.parse({
+    tableVersion: 'published-v1',
+    minAccuracy: 0.8,
+    eligibleCandidates: [{ model: 'vendor/model', variant: 'high', accuracy: 0.8, avgCostUsd: 0 }],
+    currentModel: null,
+  });
+  await expect(
+    getPreviewCandidateComparisons({ ...preview, comparisonContext: older ?? null })
+  ).resolves.toEqual({
+    status: 'available',
+    tableVersion: 'published-v1',
+    tableGeneratedAt: null,
+    candidates: [
+      {
+        model: 'vendor/model',
+        variant: 'high',
+        avgCostUsdPerBenchmarkCase: 0,
+        taskFit: 'meets_threshold',
+        benchmarkRuns: null,
+        predicted: true,
+        current: false,
+      },
+    ],
+  });
 });
 
 it('reports no_comparison_context when the worker sent none', async () => {

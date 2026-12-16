@@ -8,6 +8,7 @@ jest.mock('@kilocode/web-shared/lib/admin/step-up-store', () => {
   return { ...actual, evaluateStepUp: jest.fn() };
 });
 
+import { setAdminStepUpEnabledForTest } from '@kilocode/web-shared/lib/config.server';
 import type {
   requireSupportWriteUseStepUp as RequireSupportWriteUseStepUpValue,
   supportStepUpPort as SupportStepUpPortValue,
@@ -25,7 +26,13 @@ const mockedEvaluate = (
     evaluateStepUp: jest.Mock<(...args: unknown[]) => Promise<unknown>>;
   }
 ).evaluateStepUp;
-const originalAdminStepUp = process.env.ADMIN_STEP_UP_ENABLED;
+function setStepUpEnabled(enabled: boolean): void {
+  setAdminStepUpEnabledForTest(enabled);
+}
+
+function restoreRuntimeEnv(): void {
+  setAdminStepUpEnabledForTest(undefined);
+}
 
 function requireFresh(
   credential?: 'session' | 'uts_session' | 'human_bearer',
@@ -59,13 +66,12 @@ async function stepUpCode(promise: Promise<unknown>): Promise<string | undefined
 
 describe('support step-up adapter', () => {
   beforeEach(() => {
-    process.env.ADMIN_STEP_UP_ENABLED = 'true';
+    setStepUpEnabled(true);
     mockedEvaluate.mockReset();
   });
 
   afterEach(() => {
-    if (originalAdminStepUp === undefined) delete process.env.ADMIN_STEP_UP_ENABLED;
-    else process.env.ADMIN_STEP_UP_ENABLED = originalAdminStepUp;
+    restoreRuntimeEnv();
   });
 
   test('a missing credential is treated as non-session', async () => {
@@ -125,13 +131,13 @@ describe('support step-up adapter', () => {
   });
 
   test('step-up disabled refuses write authority with MFA_REQUIRED', async () => {
-    delete process.env.ADMIN_STEP_UP_ENABLED;
+    setStepUpEnabled(false);
     expect(await stepUpCode(requireFresh('session'))).toBe('MFA_REQUIRED');
     expect(mockedEvaluate).not.toHaveBeenCalled();
   });
 
   test('step-up disabled skips the read-class requirement', async () => {
-    delete process.env.ADMIN_STEP_UP_ENABLED;
+    setStepUpEnabled(false);
     await expect(requireFresh('session', 'support_read')).resolves.toBeUndefined();
     expect(mockedEvaluate).not.toHaveBeenCalled();
   });
@@ -154,14 +160,13 @@ describe('support write use', () => {
   };
 
   beforeEach(() => {
-    process.env.ADMIN_STEP_UP_ENABLED = 'true';
+    setStepUpEnabled(true);
     mockedEvaluate.mockReset();
   });
 
   afterEach(() => {
     jest.restoreAllMocks();
-    if (originalAdminStepUp === undefined) delete process.env.ADMIN_STEP_UP_ENABLED;
-    else process.env.ADMIN_STEP_UP_ENABLED = originalAdminStepUp;
+    restoreRuntimeEnv();
   });
 
   test('a support write use needs a decision for its own class and organization', async () => {

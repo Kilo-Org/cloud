@@ -1,6 +1,6 @@
 import { describe, test, expect, afterEach, beforeEach } from '@jest/globals';
 import { randomUUID } from 'node:crypto';
-import { db, sql } from '@kilocode/web-shared/lib/drizzle';
+import { db, sql, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
   agent_briefing_context_preferences,
   organizations,
@@ -1457,7 +1457,6 @@ describe('Organizations', () => {
           ...previousEnv,
           UTS_WEB_AUTHORITY_SCRUB: 'on',
           UTS_WEB_AUTHORITY_OUTBOX: 'on',
-          UTS_WEB_ACCOUNT_COPY: 'off',
           UTS_BROWSER_SESSIONS: 'off',
         };
       });
@@ -1587,7 +1586,11 @@ describe('Organizations', () => {
         const { owner, member, organization } = await memberWithRole('admin');
         const check = jest.fn<
           Promise<void>,
-          [lockedRole: OrganizationRole, actorRoles: { role: OrganizationRole }[]]
+          [
+            lockedRole: OrganizationRole,
+            actorRoles: { role: OrganizationRole }[],
+            tx: DrizzleTransaction,
+          ]
         >(async () => undefined);
 
         await expect(
@@ -1596,7 +1599,7 @@ describe('Organizations', () => {
           })
         ).resolves.toEqual({ success: true, updated: 'membership' });
 
-        expect(check).toHaveBeenCalledWith('admin', expect.any(Array));
+        expect(check).toHaveBeenCalledWith('admin', expect.any(Array), expect.anything());
         await expect(authorityRows(member.id)).resolves.toEqual([
           {
             kind: 'membership-removed',

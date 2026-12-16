@@ -1,8 +1,13 @@
 import { describe, test, expect, beforeEach, afterEach } from '@jest/globals';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { device_refresh_tokens, device_sessions, kilocode_users } from '@kilocode/db/schema';
-import { asc, inArray } from 'drizzle-orm';
+import {
+  device_refresh_tokens,
+  device_session_realtime_closes,
+  device_sessions,
+  kilocode_users,
+} from '@kilocode/db/schema';
+import { and, asc, eq, inArray } from 'drizzle-orm';
 import {
   isDeviceSessionActive,
   resetDeviceSessionCacheForTest,
@@ -14,6 +19,7 @@ import {
   countLiveDeviceSessions,
   countSecretRotationRevokedSessions,
   revokeAllLiveDeviceSessions,
+  summarizeSecretRotationRealtimeCloses,
 } from './revoke-all-device-sessions';
 
 jest.mock('./device-session-realtime', () => ({
@@ -117,6 +123,9 @@ describe('revokeAllLiveDeviceSessions', () => {
   });
 
   afterEach(async () => {
+    await db
+      .delete(device_session_realtime_closes)
+      .where(inArray(device_session_realtime_closes.kilo_user_id, userIds));
     await db.delete(kilocode_users).where(inArray(kilocode_users.id, userIds));
   });
 
@@ -142,6 +151,7 @@ describe('revokeAllLiveDeviceSessions', () => {
     expect(result).toEqual({
       revoked: 5,
       batches: 3,
+      realtimeClosesEnqueued: 0,
       unconfirmedRealtimeClosures: { 'session-ingest': 0, 'event-service': 0 },
     });
     expect(batches).toEqual([2, 2, 1]);
@@ -174,6 +184,7 @@ describe('revokeAllLiveDeviceSessions', () => {
     expect(rerun).toEqual({
       revoked: 0,
       batches: 0,
+      realtimeClosesEnqueued: 0,
       unconfirmedRealtimeClosures: { 'session-ingest': 0, 'event-service': 0 },
     });
     expect(await readSessions()).toEqual(afterFirstRun);
@@ -236,6 +247,7 @@ describe('revokeAllLiveDeviceSessions', () => {
     ).resolves.toEqual({
       revoked: 5,
       batches: 3,
+      realtimeClosesEnqueued: 0,
       unconfirmedRealtimeClosures: { 'session-ingest': 5, 'event-service': 1 },
     });
   });
@@ -253,6 +265,7 @@ describe('revokeAllLiveDeviceSessions', () => {
     expect(result).toEqual({
       scanned: 5,
       batches: 3,
+      realtimeClosesEnqueued: 0,
       unconfirmedRealtimeClosures: { 'session-ingest': 0, 'event-service': 0 },
     });
     const closedSessionIds = mockCloseRealtime.mock.calls
@@ -272,11 +285,12 @@ describe('revokeAllLiveDeviceSessions', () => {
     ).resolves.toEqual({
       scanned: 5,
       batches: 3,
+      realtimeClosesEnqueued: 0,
       unconfirmedRealtimeClosures: { 'session-ingest': 5, 'event-service': 0 },
     });
   });
 
-  test('skipRealtimeClose revokes without closes and one later pass closes each session once', async () => {
+  test("realtimeClose: 'skip' revokes without closes and one later pass closes each session once", async () => {
     const [sessionId] = fixture.liveApp;
     const [userId] = userIds;
     expect(
@@ -286,12 +300,13 @@ describe('revokeAllLiveDeviceSessions', () => {
     const result = await revokeAllLiveDeviceSessions({
       createdBefore: cutoff,
       batchSize: 2,
-      skipRealtimeClose: true,
+      realtimeClose: 'skip',
     });
 
     expect(result).toEqual({
       revoked: 5,
       batches: 3,
+      realtimeClosesEnqueued: 0,
       unconfirmedRealtimeClosures: { 'session-ingest': 0, 'event-service': 0 },
     });
     expect(mockCloseRealtime).not.toHaveBeenCalled();
@@ -311,12 +326,135 @@ describe('revokeAllLiveDeviceSessions', () => {
     expect(closed).toEqual({
       scanned: 5,
       batches: 3,
+      realtimeClosesEnqueued: 0,
       unconfirmedRealtimeClosures: { 'session-ingest': 0, 'event-service': 0 },
     });
     const closedSessionIds = mockCloseRealtime.mock.calls
       .map(([arg]) => arg.deviceSessionId)
       .sort();
     expect(closedSessionIds).toEqual([...fixture.liveApp, fixture.liveDeviceAuth].sort());
+  });
+
+  test("realtimeClose: 'enqueue' writes outbox rows for both receivers and sends nothing", async () => {
+    // Regression for the prod-operator cutover: the runner holds no service
+    // credentials, so apply must enqueue durable closes under the lease and
+    // never call the direct send path.
+    const result = await revokeAllLiveDeviceSessions({
+      createdBefore: cutoff,
+      batchSize: 2,
+      realtimeClose: 'enqueue',
+    });
+
+    expect(result).toEqual({
+      revoked: 5,
+      batches: 3,
+      realtimeClosesEnqueued: 10,
+      unconfirmedRealtimeClosures: { 'session-ingest': 0, 'event-service': 0 },
+    });
+    expect(mockCloseRealtime).not.toHaveBeenCalled();
+
+    const closes = await db
+      .select({
+        deviceSessionId: device_session_realtime_closes.device_session_id,
+        receiver: device_session_realtime_closes.receiver,
+        status: device_session_realtime_closes.status,
+      })
+      .from(device_session_realtime_closes)
+      .where(inArray(device_session_realtime_closes.kilo_user_id, userIds));
+    expect(closes).toHaveLength(10);
+    expect(new Set(closes.map(row => row.deviceSessionId))).toEqual(
+      new Set([...fixture.liveApp, fixture.liveDeviceAuth])
+    );
+    expect(new Set(closes.map(row => row.receiver))).toEqual(
+      new Set(['session-ingest', 'event-service'])
+    );
+    expect(closes.every(row => row.status === 'pending')).toBe(true);
+
+    // The retry pass in enqueue mode dedupes against the active rows.
+    const retry = await closeSecretRotationRevokedDeviceSessions({
+      createdBefore: cutoff,
+      batchSize: 2,
+      realtimeClose: 'enqueue',
+    });
+    expect(retry).toEqual({
+      scanned: 5,
+      batches: 3,
+      realtimeClosesEnqueued: 0,
+      unconfirmedRealtimeClosures: { 'session-ingest': 0, 'event-service': 0 },
+    });
+    expect(mockCloseRealtime).not.toHaveBeenCalled();
+
+    await expect(summarizeSecretRotationRealtimeCloses(cutoff)).resolves.toEqual({
+      sessions: 5,
+      coveredTuples: 10,
+      pending: 10,
+      sending: 0,
+      delivered: 0,
+      failed: 0,
+    });
+  });
+
+  test('summary and retry enqueue use the latest row per tuple, not historical failures', async () => {
+    // Regression: counting every historical failed row made the
+    // --require-realtime-close gate unpassable after a successful retry,
+    // and the retry pass re-enqueued already-delivered tuples.
+    await revokeAllLiveDeviceSessions({
+      createdBefore: cutoff,
+      batchSize: 2,
+      realtimeClose: 'enqueue',
+    });
+    const [sessionId, userId] = [fixture.liveApp[0] as string, userIds[0] as string];
+    const tuple = (receiver: string) =>
+      and(
+        eq(device_session_realtime_closes.device_session_id, sessionId),
+        eq(device_session_realtime_closes.receiver, receiver)
+      );
+    // session-ingest: a historical failed row superseded by a delivered row.
+    await db
+      .update(device_session_realtime_closes)
+      .set({ status: 'failed', created_at: '2026-11-20T00:00:00.000Z' })
+      .where(tuple('session-ingest'));
+    await db.insert(device_session_realtime_closes).values({
+      kilo_user_id: userId,
+      device_session_id: sessionId,
+      receiver: 'session-ingest',
+      status: 'delivered',
+      created_at: '2026-11-21T00:00:00.000Z',
+      delivered_at: '2026-11-21T00:00:00.000Z',
+    });
+    // event-service: the latest (only) row is failed, so it still needs a retry.
+    await db
+      .update(device_session_realtime_closes)
+      .set({ status: 'failed' })
+      .where(tuple('event-service'));
+
+    await expect(summarizeSecretRotationRealtimeCloses(cutoff)).resolves.toEqual({
+      sessions: 5,
+      coveredTuples: 10,
+      pending: 8,
+      sending: 0,
+      delivered: 1,
+      failed: 1,
+    });
+
+    // Only the latest-failed tuple is re-enqueued; the delivered tuple and
+    // the pending tuples gain no redundant rows.
+    const retry = await closeSecretRotationRevokedDeviceSessions({
+      createdBefore: cutoff,
+      batchSize: 2,
+      realtimeClose: 'enqueue',
+    });
+    expect(retry.realtimeClosesEnqueued).toBe(1);
+
+    // The fresh pending row is now the failed tuple's latest, so the gate clears.
+    await expect(summarizeSecretRotationRealtimeCloses(cutoff)).resolves.toEqual({
+      sessions: 5,
+      coveredTuples: 10,
+      pending: 9,
+      sending: 0,
+      delivered: 1,
+      failed: 0,
+    });
   });
 
   test('rejects a non-positive batch size', async () => {

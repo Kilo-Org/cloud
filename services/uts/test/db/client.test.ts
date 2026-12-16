@@ -659,7 +659,7 @@ describe('PAT and bot key lookups', () => {
 
     const pat = await db.connect('uts_pat_a');
     const found = async () => [
-      (await pat.query('SELECT 1 FROM uts.lookup_pat($1)', [patHash])).rowCount,
+      (await pat.query('SELECT 1 FROM uts.lookup_pat_v2($1)', [patHash])).rowCount,
       (await pat.query('SELECT 1 FROM uts.lookup_bot_key($1)', [botHash])).rowCount,
     ];
     await pat.query('BEGIN');

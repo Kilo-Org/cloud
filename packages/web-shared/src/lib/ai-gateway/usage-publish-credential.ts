@@ -2,32 +2,6 @@ import 'server-only';
 
 import type { VercelRuntime } from '@kilocode/web-shared/lib/service-sender-auth';
 
-/**
- * `USAGE_PUBLISHER_AUTH`, the publisher's credential switch and its rollback:
- * - absent or `legacy`: `USAGE_INGEST_PUBLISH_SECRET` to the configured `USAGE_INGEST_URL`, exactly
- *   as before this switch existed;
- * - `sts`: only an `STS_USAGE_PUBLISH` service token, only to this deployment's own Usage Ingest
- *   origin; never the secret, and no return to it when the token or the send fails.
- * Any other value publishes nothing. The confirmed Vercel production deployment is pinned to
- * `sts`, whatever the value says; previews and local development read the switch above.
- *
- * This module only validates the switch and the destination and imports nothing else, so a
- * `legacy` deployment never loads the STS token client, the Vercel OIDC exchange or the STS
- * contracts; `usage-publish-token.ts` holds them and is imported only for an STS publication.
- */
-export type UsagePublisherAuth = 'legacy' | 'sts';
-
-export function usagePublisherAuth(
-  value: string | undefined,
-  runtime: VercelRuntime = process.env
-): UsagePublisherAuth | null {
-  if (runtime.VERCEL_ENV === 'production' && runtime.VERCEL_TARGET_ENV === 'production') {
-    return 'sts';
-  }
-  if (value === undefined || value === 'legacy') return 'legacy';
-  return value === 'sts' ? 'sts' : null;
-}
-
 export type PublishEnvironment = 'production';
 
 /**
@@ -43,7 +17,7 @@ export const USAGE_INGEST_STS_ORIGINS: Readonly<Record<PublishEnvironment, strin
  * Only Vercel production publishes over STS. Previews and processes outside Vercel have no STS
  * destination.
  */
-function publishEnvironment(runtime: VercelRuntime): PublishEnvironment | null {
+export function usagePublishEnvironment(runtime: VercelRuntime): PublishEnvironment | null {
   const { VERCEL_ENV: environment, VERCEL_TARGET_ENV: target } = runtime;
   if (environment === 'production' && target === 'production') return 'production';
   return null;
@@ -61,7 +35,7 @@ export function stsPublishTarget(
   runtime: VercelRuntime,
   usageIngestUrl: string | undefined
 ): StsPublishTarget | null {
-  const environment = publishEnvironment(runtime);
+  const environment = usagePublishEnvironment(runtime);
   if (environment === null) return null;
   const origin = USAGE_INGEST_STS_ORIGINS[environment];
   if (usageIngestUrl !== `${origin}/usage`) return null;

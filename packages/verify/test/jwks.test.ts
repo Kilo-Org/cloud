@@ -23,6 +23,7 @@ import {
   SCOPE,
   STS_ISSUER,
   STS_REGISTRY,
+  STS_FOREIGN_ISSUER,
   UTS_FEED_KID,
   UTS_ISSUER,
   UTS_TOKEN_KID,
@@ -67,6 +68,18 @@ async function verifyWith(issuer: Issuer): Promise<VerifyResult> {
 }
 
 const verify = () => verifyWith(h.sts);
+
+describe('foreign STS issuer key set', () => {
+  it('refuses a foreign-iss token without fetching another key set', async () => {
+    const result = await h.verifier.verify(
+      bearer(await sign(h.sts, stsClaims({ iss: STS_FOREIGN_ISSUER }))),
+      { issuer: 'sts', scope: SCOPE },
+      h.ctx
+    );
+    expect(result).toMatchObject({ ok: false, status: 401, reason: 'issuer' });
+    expect(h.stsJwks.calls).toBe(0);
+  });
+});
 
 describe('key-set lifetime', () => {
   // `waits`: whether the request waits for the fetch it starts (held open by a gate) or answers

@@ -50,6 +50,25 @@ export async function readNextAuthSecret(): Promise<string> {
   return secret;
 }
 
+/**
+ * The signing secret for a dedicated HMAC use: the dedicated secret when one is provisioned,
+ * else NEXTAUTH_SECRET. Only an absent dedicated value (a `missing` failure or a blank read)
+ * keeps today's behavior, so the dedicated secret can be provisioned after this code ships with
+ * no flag day. Any other read failure (denial, no grant, outage, transport) means the secret is
+ * provisioned but unreadable: it propagates, because silently signing with NEXTAUTH_SECRET
+ * would mask the failure and mint tokens the dedicated-secret verifiers refuse.
+ */
+export async function readDedicatedOrNextAuthSecret(dedicatedName: string): Promise<string> {
+  let dedicated: string;
+  try {
+    dedicated = await readServerSecret(dedicatedName);
+  } catch (error) {
+    if (stsSecretReadFailureReason(error) !== 'missing') throw error;
+    return readNextAuthSecret();
+  }
+  return /\S/.test(dedicated) ? dedicated : readNextAuthSecret();
+}
+
 export async function readKiloBearerSecret(bearer: string | null): Promise<string> {
   if (bearer === null || bearer === ANONYMOUS_BEARER_SENTINEL) return '';
   return readNextAuthSecret();

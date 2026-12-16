@@ -1,16 +1,17 @@
 import { useCallback, useMemo, useReducer } from 'react';
 import {
+  modelAllowListChanges,
+  type ModelSelection,
+  setModelsAllowed as updateAllowedModels,
+} from '@kilocode/app-shared/organizations/model-access';
+import {
   buildModelProvidersIndex,
-  canonicalizeDenyList,
   canonicalizeProviderAllowList,
-  computeAllowedModelIds,
   computeAllModelIds,
   computeAllProviderSlugsWithEndpoints,
   computeEnabledProviderSlugs,
-  setModelsAllowed as setModelsAllowedInDenyList,
   stringListsEqual,
   sortUniqueStrings,
-  toggleModelAllowed,
   toggleProviderEnabled,
   type OpenRouterModelSlugSnapshot,
   type OpenRouterProviderModelsSnapshot,
@@ -21,9 +22,9 @@ export type ProviderPolicyFilter = 'all' | 'yes' | 'no';
 
 export type ProvidersAndModelsAllowListsReadyState = {
   status: 'ready';
-  draftModelDenyList: string[];
+  draftModels: ModelSelection;
   draftProviderAllowList: string[];
-  initialModelDenyList: string[];
+  initialModels: ModelSelection;
   initialProviderAllowList: string[];
   modelSearch: string;
   modelSelectedOnly: boolean;
@@ -53,19 +54,14 @@ export type ProvidersAndModelsAllowListsState =
 
 export type ProvidersAndModelsAllowListsAction =
   | {
-      type: 'INIT_FROM_SERVER';
-      modelDenyList: ReadonlyArray<string>;
+      type: 'INIT_FROM_SERVER' | 'REFRESH_FROM_SERVER';
+      models: ModelSelection;
       providerAllowList: ReadonlyArray<string>;
     }
   | {
       type: 'TOGGLE_PROVIDER';
       providerSlug: string;
       nextEnabled: boolean;
-    }
-  | {
-      type: 'TOGGLE_MODEL';
-      modelId: string;
-      nextAllowed: boolean;
     }
   | {
       type: 'SET_MODELS_ALLOWED';
@@ -79,9 +75,6 @@ export type ProvidersAndModelsAllowListsAction =
     }
   | {
       type: 'RESET_TO_INITIAL';
-    }
-  | {
-      type: 'MARK_SAVED';
     }
   | {
       type: 'SET_MODEL_SEARCH';
@@ -140,14 +133,38 @@ export function providersAndModelsAllowListsReducer(
   action: ProvidersAndModelsAllowListsAction
 ): ProvidersAndModelsAllowListsState {
   switch (action.type) {
+    case 'REFRESH_FROM_SERVER':
     case 'INIT_FROM_SERVER': {
-      const nextModelDenyList = canonicalizeDenyList(action.modelDenyList);
       const nextProviderAllowList = canonicalizeProviderAllowList(action.providerAllowList);
+      // A new catalog or change to the new-model policy can change which unchecked models
+      // are pending. Replay only explicit edits; a completed save starts a clean draft.
+      if (action.type === 'REFRESH_FROM_SERVER' && state.status === 'ready') {
+        const changes = modelAllowListChanges(state.initialModels, state.draftModels);
+        const draftModels = changes
+          ? updateAllowedModels(
+              updateAllowedModels(action.models, changes.enable, true),
+              changes.disable,
+              false
+            )
+          : action.models;
+        const before = new Set(state.initialProviderAllowList);
+        const draft = new Set(state.draftProviderAllowList);
+        const providers = new Set(nextProviderAllowList);
+        for (const slug of before) if (!draft.has(slug)) providers.delete(slug);
+        for (const slug of draft) if (!before.has(slug)) providers.add(slug);
+        return {
+          ...state,
+          initialModels: action.models,
+          draftModels,
+          initialProviderAllowList: nextProviderAllowList,
+          draftProviderAllowList: sortUniqueStrings([...providers]),
+        };
+      }
       return {
         status: 'ready',
-        draftModelDenyList: nextModelDenyList,
+        draftModels: action.models,
         draftProviderAllowList: nextProviderAllowList,
-        initialModelDenyList: nextModelDenyList,
+        initialModels: action.models,
         initialProviderAllowList: nextProviderAllowList,
         modelSearch: state.modelSearch,
         modelSelectedOnly: state.modelSelectedOnly,
@@ -174,29 +191,11 @@ export function providersAndModelsAllowListsReducer(
       };
     }
 
-    case 'TOGGLE_MODEL': {
-      if (state.status !== 'ready') return state;
-      const nextModelDenyList = toggleModelAllowed({
-        modelId: action.modelId,
-        nextAllowed: action.nextAllowed,
-        draftModelDenyList: state.draftModelDenyList,
-      });
-      return {
-        ...state,
-        draftModelDenyList: nextModelDenyList,
-      };
-    }
-
     case 'SET_MODELS_ALLOWED': {
       if (state.status !== 'ready') return state;
-      const nextModelDenyList = setModelsAllowedInDenyList({
-        modelIds: action.modelIds,
-        nextAllowed: action.nextAllowed,
-        draftModelDenyList: state.draftModelDenyList,
-      });
       return {
         ...state,
-        draftModelDenyList: nextModelDenyList,
+        draftModels: updateAllowedModels(state.draftModels, action.modelIds, action.nextAllowed),
       };
     }
 
@@ -215,17 +214,8 @@ export function providersAndModelsAllowListsReducer(
       if (state.status !== 'ready') return state;
       return {
         ...state,
-        draftModelDenyList: state.initialModelDenyList,
+        draftModels: state.initialModels,
         draftProviderAllowList: state.initialProviderAllowList,
-      };
-    }
-
-    case 'MARK_SAVED': {
-      if (state.status !== 'ready') return state;
-      return {
-        ...state,
-        initialModelDenyList: state.draftModelDenyList,
-        initialProviderAllowList: state.draftProviderAllowList,
       };
     }
 
@@ -254,6 +244,9 @@ export type ProvidersAndModelsAllowListsSelectors = {
   allProviderSlugsWithEndpoints: string[];
   enabledProviderSlugs: Set<string>;
   allowedModelIds: Set<string>;
+  pendingAutoEnable: ReadonlySet<string>;
+  modelChanges: ReturnType<typeof modelAllowListChanges>;
+  providerChanges: string[] | undefined;
   allModelIds: string[];
   modelProvidersIndex: Map<string, Set<string>>;
   hasUnsavedChanges: boolean;
@@ -267,15 +260,9 @@ export function useProvidersAndModelsAllowListsState(params: {
   dispatch: (action: ProvidersAndModelsAllowListsAction) => void;
   selectors: ProvidersAndModelsAllowListsSelectors;
   actions: {
-    initFromServer: (params: {
-      modelDenyList: ReadonlyArray<string>;
-      providerAllowList: ReadonlyArray<string>;
-    }) => void;
     toggleProvider: (params: { providerSlug: string; nextEnabled: boolean }) => void;
-    toggleModel: (params: { modelId: string; nextAllowed: boolean }) => void;
     setModelsAllowed: (params: { modelIds: ReadonlyArray<string>; nextAllowed: boolean }) => void;
     resetToInitial: () => void;
-    markSaved: () => void;
     setModelSearch: (value: string) => void;
     setModelSelectedOnly: (value: boolean) => void;
     setInfoModelId: (value: string | null) => void;
@@ -296,9 +283,9 @@ export function useProvidersAndModelsAllowListsState(params: {
   );
 
   const draftProviderAllowList = state.status === 'ready' ? state.draftProviderAllowList : null;
-  const draftModelDenyList = state.status === 'ready' ? state.draftModelDenyList : null;
+  const draftModels = state.status === 'ready' ? state.draftModels : null;
   const initialProviderAllowList = state.status === 'ready' ? state.initialProviderAllowList : null;
-  const initialModelDenyList = state.status === 'ready' ? state.initialModelDenyList : null;
+  const initialModels = state.status === 'ready' ? state.initialModels : null;
 
   const allProviderSlugsWithEndpoints = useMemo(() => {
     return computeAllProviderSlugsWithEndpoints(openRouterProviders);
@@ -318,49 +305,29 @@ export function useProvidersAndModelsAllowListsState(params: {
   }, [allProviderSlugsWithEndpoints, draftProviderAllowList]);
 
   const allowedModelIds = useMemo(() => {
-    if (!draftModelDenyList) return new Set<string>();
-    return computeAllowedModelIds(draftModelDenyList, openRouterModels);
-  }, [draftModelDenyList, openRouterModels]);
+    const allowed = new Set(draftModels?.modelAllowList);
+    return new Set(allModelIds.filter(id => allowed.has(id)));
+  }, [draftModels, allModelIds]);
 
-  const hasUnsavedChanges = useMemo(() => {
-    if (
-      !draftModelDenyList ||
-      !draftProviderAllowList ||
-      !initialModelDenyList ||
-      !initialProviderAllowList
-    ) {
-      return false;
-    }
-    return (
-      !stringListsEqual(draftModelDenyList, initialModelDenyList) ||
-      !stringListsEqual(draftProviderAllowList, initialProviderAllowList)
-    );
-  }, [draftModelDenyList, draftProviderAllowList, initialModelDenyList, initialProviderAllowList]);
-
-  const initFromServer = useCallback(
-    (init: { modelDenyList: ReadonlyArray<string>; providerAllowList: ReadonlyArray<string> }) => {
-      dispatch({
-        type: 'INIT_FROM_SERVER',
-        modelDenyList: init.modelDenyList,
-        providerAllowList: init.providerAllowList,
-      });
-    },
-    []
+  const pendingAutoEnable = useMemo(() => new Set(draftModels?.pendingAutoEnable), [draftModels]);
+  const modelChanges = useMemo(
+    () =>
+      initialModels && draftModels ? modelAllowListChanges(initialModels, draftModels) : undefined,
+    [initialModels, draftModels]
   );
+  const providerChanges =
+    draftProviderAllowList !== null &&
+    initialProviderAllowList !== null &&
+    !stringListsEqual(draftProviderAllowList, initialProviderAllowList)
+      ? draftProviderAllowList
+      : undefined;
+  const hasUnsavedChanges = modelChanges !== undefined || providerChanges !== undefined;
 
   const toggleProvider = useCallback((input: { providerSlug: string; nextEnabled: boolean }) => {
     dispatch({
       type: 'TOGGLE_PROVIDER',
       providerSlug: input.providerSlug,
       nextEnabled: input.nextEnabled,
-    });
-  }, []);
-
-  const toggleModel = useCallback((input: { modelId: string; nextAllowed: boolean }) => {
-    dispatch({
-      type: 'TOGGLE_MODEL',
-      modelId: input.modelId,
-      nextAllowed: input.nextAllowed,
     });
   }, []);
 
@@ -380,6 +347,9 @@ export function useProvidersAndModelsAllowListsState(params: {
       allProviderSlugsWithEndpoints,
       enabledProviderSlugs,
       allowedModelIds,
+      pendingAutoEnable,
+      modelChanges,
+      providerChanges,
       allModelIds,
       modelProvidersIndex,
       hasUnsavedChanges,
@@ -388,6 +358,9 @@ export function useProvidersAndModelsAllowListsState(params: {
       allModelIds,
       allProviderSlugsWithEndpoints,
       allowedModelIds,
+      pendingAutoEnable,
+      modelChanges,
+      providerChanges,
       enabledProviderSlugs,
       hasUnsavedChanges,
       modelProvidersIndex,
@@ -396,12 +369,9 @@ export function useProvidersAndModelsAllowListsState(params: {
 
   const actions = useMemo(
     () => ({
-      initFromServer,
       toggleProvider,
-      toggleModel,
       setModelsAllowed,
       resetToInitial: () => dispatch({ type: 'RESET_TO_INITIAL' }),
-      markSaved: () => dispatch({ type: 'MARK_SAVED' }),
       setModelSearch: (value: string) => dispatch({ type: 'SET_MODEL_SEARCH', value }),
       setModelSelectedOnly: (value: boolean) =>
         dispatch({ type: 'SET_MODEL_SELECTED_ONLY', value }),
@@ -418,7 +388,7 @@ export function useProvidersAndModelsAllowListsState(params: {
       setInfoProviderSlug: (value: string | null) =>
         dispatch({ type: 'SET_INFO_PROVIDER_SLUG', value }),
     }),
-    [initFromServer, setModelsAllowed, toggleModel, toggleProvider]
+    [setModelsAllowed, toggleProvider]
   );
 
   return {

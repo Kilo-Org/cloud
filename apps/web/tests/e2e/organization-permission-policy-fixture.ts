@@ -19,6 +19,7 @@ import {
 import { hosted_domain_specials } from '@kilocode/web-shared/lib/auth/constants';
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { encode } from 'next-auth/jwt';
 
 function loopbackUrl(value: string | undefined, protocols: readonly string[]) {
   const url = URL.parse(value ?? '');
@@ -186,7 +187,7 @@ function permissionPolicyFixture(db: DrizzleClient['db']) {
           organization_id: organizationId,
           kind,
           name: 'Exclusive organization access',
-          schema_version: 1,
+          schema_version: process.env.ORG_PERMISSION_POLICY_V2 === 'on' ? 2 : 1,
           document: {},
           restrict_to_organization: true,
         });
@@ -201,6 +202,46 @@ function permissionPolicyFixture(db: DrizzleClient['db']) {
           .delete(organization_default_policy_links)
           .where(eq(organization_default_policy_links.policy_id, policyId));
       };
+    },
+    async seedLegacyAgentPolicy(name: string, attachToDefault = false) {
+      const policyId = randomUUID();
+      await db.transaction(async tx => {
+        await tx.insert(organization_named_policies).values({
+          id: policyId,
+          organization_id: managed.id,
+          kind: 'agent_permissions',
+          name,
+          schema_version: 1,
+          document: { tools: { browser_open: 'ask' } },
+        });
+        if (attachToDefault) {
+          await tx.insert(organization_default_policy_links).values({
+            organization_id: managed.id,
+            kind: 'agent_permissions',
+            policy_id: policyId,
+          });
+        }
+      });
+      return policyId;
+    },
+    async browserSessionCookie(kiloUserId: string) {
+      const user = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, kiloUserId),
+      });
+      if (!user) throw new Error('Fixture user not found');
+      const secret = process.env.NEXTAUTH_SECRET;
+      if (!secret) throw new Error('NEXTAUTH_SECRET is required');
+      const token = await encode({
+        secret,
+        token: {
+          sub: user.id,
+          kiloUserId: user.id,
+          webSessionPepper: user.web_session_pepper,
+          authProvider: 'fake-login',
+          authenticatedAt: Math.floor(Date.now() / 1000),
+        },
+      });
+      return `next-auth.session-token=${token}`;
     },
     async readNamedPolicies() {
       const [policies, defaultLinks, groupLinks] = await Promise.all([

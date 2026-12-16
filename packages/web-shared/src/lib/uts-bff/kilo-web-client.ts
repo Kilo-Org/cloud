@@ -1,6 +1,8 @@
 import 'server-only';
+import { STS_SECRET_CRUD, STS_SECRET_CRUD_APPROVE } from '@kilocode/sts-contracts/service-names';
 import {
   KILO_API_DEV_FIXTURES_WRITE_SCOPE,
+  GITHUB_USER_DISCONNECT_SCOPE,
   BrowserSessionEndAllSchema,
   BrowserSessionEndSchema,
   UTS_WORKFLOW_GRANTS_PATH,
@@ -22,11 +24,14 @@ import {
   UTS_BROWSER_CONFIRMATION_CODE_PARAM,
   UTS_BROWSER_INHERITED_MEMBERSHIP_PARAM,
   type BrowserRecoveryBinding,
+  UTS_BROWSER_ACCOUNT_HELD_ERROR,
+  UTS_BROWSER_INVALID_SESSION_ERROR,
   UTS_BROWSER_SESSION_DEADLINE_PARAM,
   UTS_BROWSER_SESSION_END_ALL_PATH,
   UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER,
   UTS_BROWSER_SESSION_END_PATH,
   UTS_BROWSER_SESSION_READ_PATH,
+  INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
   UTS_BROWSER_SESSION_READ_SCOPE,
   UTS_BROWSER_SESSION_TICKET_PATH,
   UTS_BROWSER_SESSION_TOKEN_PATH,
@@ -196,13 +201,13 @@ const ACCOUNT_MINT_SCOPES: ReadonlySet<string> = new Set([
   'kilo-gateway:inference',
   'ai-attribution:identity.read',
   'ai-attribution:attributions.write',
-  'git-token-service:github-user-authorizations.disconnect',
+  GITHUB_USER_DISCONNECT_SCOPE,
   'git-token-service:bitbucket.repositories.read',
   // Staff secret CRUD: forwarded to STS, which verifies the staff member itself (Step 14).
-  'sts:secret-crud',
-  'sts:secret-crud.approve',
+  STS_SECRET_CRUD.scope,
+  STS_SECRET_CRUD_APPROVE.scope,
   // Self-serve internal read-proxy token management: issuer-enforced passkey step-up.
-  'internal-read-proxy:staff.manage',
+  INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
 ]);
 
 /**
@@ -457,7 +462,7 @@ export function createKiloWebClient(config: {
           // unrecognized code) proves nothing about the hold state: it is a
           // failed outcome, never grace-eligible cached admission. Only the
           // recognized transient code may serve the stale-serve grace.
-          if (refusal === 'account_held') {
+          if (refusal === UTS_BROWSER_ACCOUNT_HELD_ERROR) {
             return { kind: 'retryable', reason: 'account_held', retryAfterSeconds };
           }
           if (refusal === 'temporarily_unavailable') {
@@ -507,7 +512,7 @@ export function createKiloWebClient(config: {
       const contentType = (response.headers.get('Content-Type') ?? '').split(';')[0].trim();
       if (response.status !== 200) {
         const error = OAuthErrorBodySchema.safeParse(json).data?.error ?? null;
-        if (error === 'invalid_session') return { kind: 'invalid_session' };
+        if (error === UTS_BROWSER_INVALID_SESSION_ERROR) return { kind: 'invalid_session' };
         return { kind: 'failed', reason: 'refused', error, httpStatus: response.status };
       }
       // RFC 6749 section 5.1 and the contract: every answer is JSON and `no-store`.

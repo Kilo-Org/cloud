@@ -557,7 +557,8 @@ describe('project-bound GitLab webhook reviews', () => {
     expect(mockCancelReview).toHaveBeenCalledWith(
       'legacy-review',
       'Superseded by new push',
-      'legacy-attempt'
+      'legacy-attempt',
+      'superseded'
     );
     expect(mockSetCommitStatus).toHaveBeenCalledTimes(1);
     expect(mockSetCommitStatus).toHaveBeenCalledWith(
@@ -893,7 +894,8 @@ describe('handleMergeRequestCodeReview', () => {
     expect(mockCancelReview).toHaveBeenCalledWith(
       'running-review',
       'Superseded by new push',
-      'running-attempt'
+      'running-attempt',
+      'superseded'
     );
     expect(mockSetCommitStatus).toHaveBeenCalledWith(
       'prat-token',
@@ -1001,13 +1003,15 @@ describe('handleMergeRequestCodeReview', () => {
       1,
       'queued-review',
       'Superseded by new push',
-      'queued-attempt'
+      'queued-attempt',
+      'superseded'
     );
     expect(mockCancelReview).toHaveBeenNthCalledWith(
       2,
       'running-review',
       'Superseded by new push',
-      'running-attempt'
+      'running-attempt',
+      'superseded'
     );
     expect(mockSetCommitStatus).toHaveBeenCalledWith(
       'prat-token',
@@ -1117,7 +1121,8 @@ describe('handleMergeRequestCodeReview', () => {
     expect(mockCancelReview).toHaveBeenCalledWith(
       'review-2',
       'Superseded by duplicate merge-commit continuation',
-      'attempt-review-2'
+      'attempt-review-2',
+      'superseded'
     );
     expect(mockUpdateReviewHeadShaAndCheckRun).toHaveBeenCalledTimes(1);
     expect(mockUpdateReviewHeadShaAndCheckRun).toHaveBeenCalledWith(
@@ -1234,7 +1239,8 @@ describe('handleMergeRequestCodeReview', () => {
     expect(mockCancelReview).toHaveBeenCalledWith(
       'running-review',
       'Superseded by new push',
-      'running-attempt'
+      'running-attempt',
+      'superseded'
     );
     // The cleanup guard is reached: the delivered integration is read and the old SHA's status is
     // written as canceled, with no fresh pending status on the excluded head.

@@ -62,10 +62,15 @@ export function getSignerStub(
   return namespace.getByName(config.environment, options);
 }
 
+/** The secret-CRUD ledger object's name; capability tokens for its RPC methods bind it. */
+export function secretCrudObjectName(config: StsConfig): string {
+  return `secret-crud:${config.environment}`;
+}
+
 /** The environment's secret-CRUD approval ledger (one object, EU-scoped like the rest). */
 export function getSecretCrudStub(env: Env, config: StsConfig): DurableObjectStub<SecretCrudDO> {
   const namespace = scoped(config, env.STS_SECRET_CRUD_DO);
-  return namespace.getByName(`secret-crud:${config.environment}`);
+  return namespace.getByName(secretCrudObjectName(config));
 }
 
 export function getDenialStub(env: Env, config: StsConfig): DurableObjectStub<DenialDO> {
@@ -120,12 +125,13 @@ export function pickTokenSignerShard(): number {
   return crypto.getRandomValues(new Uint32Array(1))[0] % TOKEN_SIGNER_SHARDS;
 }
 
-function tokenSignerName(config: StsConfig, shard: number): string {
+/** One token signer shard's object name; capability tokens for its RPC methods bind it. */
+export function tokenSignerObjectName(config: StsConfig, shard: number): string {
   return `${config.environment}:${shard}`;
 }
 
 export function getTokenSignerId(env: Env, config: StsConfig, shard: number): DurableObjectId {
-  return scoped(config, env.STS_TOKEN_SIGNER_DO).idFromName(tokenSignerName(config, shard));
+  return scoped(config, env.STS_TOKEN_SIGNER_DO).idFromName(tokenSignerObjectName(config, shard));
 }
 
 /**
@@ -138,7 +144,7 @@ export function getTokenSignerStub(
   shard: number
 ): DurableObjectStub<TokenSignerDO> {
   const namespace = scoped(config, env.STS_TOKEN_SIGNER_DO);
-  return namespace.getByName(tokenSignerName(config, shard));
+  return namespace.getByName(tokenSignerObjectName(config, shard));
 }
 
 /** The environment's service-token key set: one document of every shard's public keys. */

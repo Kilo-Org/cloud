@@ -1023,10 +1023,11 @@ export const organizationKiloclawRouter = createTRPCRouter({
 
   gatewayStatus: organizationMemberProcedure.query(async ({ ctx, input }) => {
     try {
-      const instance = await getActiveOrgInstance(ctx.user.id, input.organizationId);
+      const instance = await requireOrgInstance(ctx.user.id, input.organizationId);
       const client = new KiloClawInternalClient();
       return await client.getGatewayStatus(ctx.user.id, workerInstanceId(instance));
     } catch (err) {
+      if (err instanceof TRPCError) throw err;
       if (err instanceof KiloClawApiError && (err.statusCode === 404 || err.statusCode === 409)) {
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Gateway control unavailable' });
       }
@@ -1039,10 +1040,11 @@ export const organizationKiloclawRouter = createTRPCRouter({
 
   gatewayReady: organizationMemberProcedure.query(async ({ ctx, input }) => {
     try {
-      const instance = await getActiveOrgInstance(ctx.user.id, input.organizationId);
+      const instance = await requireOrgInstance(ctx.user.id, input.organizationId);
       const client = new KiloClawInternalClient();
       return await client.getGatewayReady(ctx.user.id, workerInstanceId(instance));
     } catch (err) {
+      if (err instanceof TRPCError) throw err;
       if (err instanceof KiloClawApiError && (err.statusCode === 404 || err.statusCode === 409)) {
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Gateway ready check unavailable' });
       }
@@ -1054,7 +1056,7 @@ export const organizationKiloclawRouter = createTRPCRouter({
   }),
 
   controllerVersion: organizationMemberProcedure.query(async ({ ctx, input }) => {
-    const instance = await getActiveOrgInstance(ctx.user.id, input.organizationId);
+    const instance = await requireOrgInstance(ctx.user.id, input.organizationId);
     const client = new KiloClawInternalClient();
     return client.getControllerVersion(ctx.user.id, workerInstanceId(instance));
   }),
@@ -1064,7 +1066,7 @@ export const organizationKiloclawRouter = createTRPCRouter({
   listPairingRequests: organizationMemberProcedure
     .input(z.object({ organizationId: z.uuid(), refresh: z.boolean().optional() }))
     .query(async ({ ctx, input }) => {
-      const instance = await getActiveOrgInstance(ctx.user.id, input.organizationId);
+      const instance = await requireOrgInstance(ctx.user.id, input.organizationId);
       const client = new KiloClawInternalClient();
       return client.listPairingRequests(ctx.user.id, input.refresh, workerInstanceId(instance));
     }),
@@ -1091,7 +1093,7 @@ export const organizationKiloclawRouter = createTRPCRouter({
   listDevicePairingRequests: organizationMemberProcedure
     .input(z.object({ organizationId: z.uuid(), refresh: z.boolean().optional() }))
     .query(async ({ ctx, input }) => {
-      const instance = await getActiveOrgInstance(ctx.user.id, input.organizationId);
+      const instance = await requireOrgInstance(ctx.user.id, input.organizationId);
       const client = new KiloClawInternalClient();
       return client.listDevicePairingRequests(
         ctx.user.id,
@@ -1542,7 +1544,7 @@ export const organizationKiloclawRouter = createTRPCRouter({
     .input(z.object({ organizationId: z.uuid(), path: kiloclawFilePathSchema.optional() }))
     .query(async ({ ctx, input }) => {
       try {
-        const instance = await getActiveOrgInstance(ctx.user.id, input.organizationId);
+        const instance = await requireOrgInstance(ctx.user.id, input.organizationId);
         const client = new KiloClawInternalClient();
         const result = await client.getFileTree(ctx.user.id, {
           instanceId: workerInstanceId(instance),
@@ -1558,7 +1560,7 @@ export const organizationKiloclawRouter = createTRPCRouter({
     .input(z.object({ organizationId: z.uuid(), path: kiloclawFilePathSchema }))
     .query(async ({ ctx, input }) => {
       try {
-        const instance = await getActiveOrgInstance(ctx.user.id, input.organizationId);
+        const instance = await requireOrgInstance(ctx.user.id, input.organizationId);
         const client = new KiloClawInternalClient();
         return await client.readFile(ctx.user.id, input.path, workerInstanceId(instance));
       } catch (err) {

@@ -1,4 +1,5 @@
 import { captureException } from '@sentry/nextjs';
+import { hasExplicitDenyAll } from '@kilocode/app-shared/organizations/model-access';
 import { and, asc, eq, gt, isNull, or, sql } from 'drizzle-orm';
 import type { Organization } from '@kilocode/db/schema';
 import type { OrganizationSettings } from '@kilocode/db/schema-types';
@@ -17,13 +18,11 @@ import {
   type ModelRestrictions,
 } from '@kilocode/web-shared/lib/model-allow.server';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
-import type { NormalizedOpenRouterResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
-import { computeSnapshotDiff, type SnapshotDiff } from '@/lib/providers/openrouter/snapshot-diff';
+import type { SnapshotDiff } from '@/lib/providers/openrouter/snapshot-diff';
 import {
   isSnapshotSuperseded,
   modelAccessListsAfterSync,
   modelIdListsEqual,
-  withModelAllowList,
 } from '@/lib/organizations/model-allow-list';
 import { readModelAllowList } from '@kilocode/web-shared/lib/organizations/organization-model-allow-list';
 
@@ -69,7 +68,7 @@ function precompute(restrictions: ModelRestrictions): PrecomputedRestrictions {
  * through the `virtual` provider is labelled by the provider the snapshot lists it under.
  */
 function checkAvailability(
-  providerSlugsForModel: Set<string> | undefined,
+  providerSlugsForModel: ReadonlySet<string> | undefined,
   modelId: string,
   precomputed: PrecomputedRestrictions
 ): Availability {
@@ -126,15 +125,11 @@ export function computeRelevantChangesForOrg(
   const removedFromCatalog: string[] = [];
   const removedFromAllowedProviders: string[] = [];
 
-  const affectedModelIds = new Set<string>();
-  for (const list of diff.addedByProvider.values()) {
-    for (const modelId of list) affectedModelIds.add(modelId);
-  }
-  for (const list of diff.removedByProvider.values()) {
-    for (const modelId of list) affectedModelIds.add(modelId);
+  if (!organization.settings.disable_new_models && hasExplicitDenyAll(organization.settings)) {
+    return { addedByReasonProvider, removedFromCatalog, removedFromAllowedProviders };
   }
 
-  for (const modelId of affectedModelIds) {
+  for (const modelId of diff.changedModelIds) {
     const oldProviders = diff.oldModelProvidersIndex.get(modelId);
     const newProviders = diff.newModelProvidersIndex.get(modelId);
 
@@ -261,16 +256,14 @@ function auditDetails(changes: RelevantChanges, addedModelsDisabled: boolean) {
 type SyncContext = {
   previousCatalog: ReadonlySet<string>;
   currentCatalog: ReadonlySet<string>;
-  /** Providers serving each model of `currentCatalog`. */
-  currentModelProvidersIndex: ReadonlyMap<string, Set<string>>;
+  diff: SnapshotDiff;
   /** The `models_by_provider` row this sync published, when known. */
   snapshotId: number | undefined;
 };
 
 /**
  * The organization's settings after one sync: `modelsToDisable` are added to the deny list, and
- * both lists follow the catalog change (`modelAccessListsAfterSync`), the allow list written with
- * its marker. An unmarked list counts as uninitialized. A default model the write disables is
+ * both lists follow the catalog change (`modelAccessListsAfterSync`). A default model the write disables is
  * cleared. Returns `settings` itself when nothing changes, which `mutateOrganizationSettings`
  * treats as a no-op.
  */
@@ -312,7 +305,7 @@ function settingsAfterSync(
     lists.modelAllowList !== undefined &&
     !modelIdListsEqual(currentModelAllowList, lists.modelAllowList)
   ) {
-    next = withModelAllowList(next, lists.modelAllowList);
+    next = { ...next, model_allow_list: lists.modelAllowList };
   }
   return next;
 }
@@ -341,7 +334,7 @@ function withAllDisabledAdditions(
   for (const modelId of new Set((nextSettings.model_deny_list ?? []).map(normalizeModelId))) {
     if (previouslyDenied.has(modelId) || audited.has(modelId)) continue;
     const { allowed, reasonProvider } = checkAvailability(
-      sync.currentModelProvidersIndex.get(modelId),
+      sync.diff.newModelProvidersIndex.get(modelId),
       modelId,
       precomputed
     );
@@ -359,9 +352,8 @@ function withAllDisabledAdditions(
 
 /**
  * Add the models `changes` newly admits to the organization's deny list, update its allow list,
- * and record the change, in one transaction. The policy is read again under the row lock, so an
- * organization that turned it off since the sync read it only gets the audit row and the allow
- * list update.
+ * and record the change, in one transaction. If the policy was switched off while waiting for
+ * the row lock, leave the current settings to regular reconciliation.
  */
 async function disableAddedModelsAndLog(
   organizationId: string,
@@ -369,7 +361,7 @@ async function disableAddedModelsAndLog(
   sync: SyncContext
 ) {
   const addedModels = [...changes.addedByReasonProvider.values()].flat();
-  await db.transaction(async tx => {
+  return db.transaction(async tx => {
     // Same lock order as `updateAllowLists`: the group policy revision, then the organization row.
     await bumpOrganizationGroupPolicyRevision(tx, organizationId, null);
     let addedModelsDisabled = false;
@@ -381,19 +373,22 @@ async function disableAddedModelsAndLog(
           return organization.settings;
         }
         addedModelsDisabled = organization.settings.disable_new_models === true;
+        if (!addedModelsDisabled) {
+          auditedChanges = computeRelevantChangesForOrg(organization, sync.diff);
+          return organization.settings;
+        }
         const nextSettings = settingsAfterSync(
           organization.settings,
-          addedModelsDisabled ? addedModels : [],
+          addedModels,
           sync,
           await isSnapshotSuperseded(tx, sync.snapshotId)
         );
-        if (addedModelsDisabled) {
-          auditedChanges = withAllDisabledAdditions(organization, changes, nextSettings, sync);
-        }
+        auditedChanges = withAllDisabledAdditions(organization, changes, nextSettings, sync);
         return nextSettings;
       },
       tx
     );
+    if (relevantChangesIsEmpty(auditedChanges)) return false;
     await createAuditLog({
       action: 'organization.settings.auto_change',
       actor_id: null,
@@ -404,10 +399,11 @@ async function disableAddedModelsAndLog(
       organization_id: organizationId,
       tx,
     });
+    return true;
   });
 }
 
-function reportOrganizationFailure(organizationId: string, err: unknown, message: string | null) {
+function reportOrganizationFailure(organizationId: string, err: unknown, message: string) {
   console.error(
     `[auto-model-change-log] failed to apply catalog change for org ${organizationId}`,
     err
@@ -421,8 +417,7 @@ function reportOrganizationFailure(organizationId: string, err: unknown, message
 const ORGANIZATION_PAGE_SIZE = 500;
 
 /**
- * Compute the diff between the previous and current OpenRouter snapshots and
- * write one audit log row per active enterprise organization with explicit
+ * Write one audit log row per active enterprise organization with explicit
  * model/provider restrictions whose effective model availability changed.
  * Attributed to `System` via null actor fields.
  *
@@ -432,7 +427,7 @@ const ORGANIZATION_PAGE_SIZE = 500;
  * follow the catalog change, in the same row-locked write as the audit row (see
  * `model-allow-list.ts`). They were never on its allow list, so if that write
  * fails they stay disabled. `snapshotId` is the `models_by_provider` row holding
- * `newSnapshot`, so a sync that finishes after a newer one does not undo its
+ * the new catalog, so a sync that finishes after a newer one does not undo its
  * lists. Every other list update is left to `reconcileModelAllowLists`, which the
  * sync runs after this.
  *
@@ -440,20 +435,17 @@ const ORGANIZATION_PAGE_SIZE = 500;
  * reported to Sentry and do not break the rest of the loop.
  */
 export async function logAutoModelChangesForAllOrgs(
-  oldSnapshot: NormalizedOpenRouterResponse | null,
-  newSnapshot: NormalizedOpenRouterResponse,
+  diff: SnapshotDiff,
   snapshotId?: number
 ): Promise<LogResult> {
-  const diff = computeSnapshotDiff(oldSnapshot, newSnapshot);
-
-  if (diff.addedByProvider.size === 0 && diff.removedByProvider.size === 0) {
+  if (diff.changedModelIds.size === 0) {
     return { orgCount: 0, logCount: 0 };
   }
 
   const sync: SyncContext = {
     previousCatalog: new Set(diff.oldModelProvidersIndex.keys()),
     currentCatalog: new Set(diff.newModelProvidersIndex.keys()),
-    currentModelProvidersIndex: diff.newModelProvidersIndex,
+    diff,
     snapshotId,
   };
 
@@ -479,25 +471,17 @@ export async function logAutoModelChangesForAllOrgs(
     orgCount += page.length;
 
     for (const organization of page) {
-      const relevantChanges = computeRelevantChangesForOrg(organization, diff);
-      const changes = relevantChangesIsEmpty(relevantChanges) ? null : relevantChanges;
-      const message = changes
-        ? buildAutoChangeMessage(changes, { addedModelsDisabled: false })
-        : null;
-      const disablesNewModels = organization.settings.disable_new_models === true;
-
-      if (changes && disablesNewModels && changes.addedByReasonProvider.size > 0) {
-        try {
-          await disableAddedModelsAndLog(organization.id, changes, sync);
-          logCount++;
-        } catch (err) {
-          reportOrganizationFailure(organization.id, err, message);
-        }
-        continue;
-      }
-
-      if (changes && message) {
-        try {
+      const changes = computeRelevantChangesForOrg(organization, diff);
+      if (relevantChangesIsEmpty(changes)) continue;
+      const message = buildAutoChangeMessage(changes, { addedModelsDisabled: false });
+      try {
+        if (
+          organization.settings.disable_new_models === true &&
+          changes.addedByReasonProvider.size > 0
+        ) {
+          const logged = await disableAddedModelsAndLog(organization.id, changes, sync);
+          if (!logged) continue;
+        } else {
           await createAuditLog({
             action: 'organization.settings.auto_change',
             actor_id: null,
@@ -507,10 +491,10 @@ export async function logAutoModelChangesForAllOrgs(
             message,
             organization_id: organization.id,
           });
-          logCount++;
-        } catch (err) {
-          reportOrganizationFailure(organization.id, err, message);
         }
+        logCount++;
+      } catch (err) {
+        reportOrganizationFailure(organization.id, err, message);
       }
     }
   }

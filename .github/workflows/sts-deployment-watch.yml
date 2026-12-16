@@ -3,11 +3,11 @@ name: STS deployment watch
 # The monitor of the STS Worker outside STS (services/sts README, Cloudflare deploy tokens, setup
 # step 7): every Cloudflare deployment of `sts` or `sts-staging` that no STS deploy job of this
 # repository made is posted to Slack, once. It also checks the same-account integrity surface
-# STS cannot see from inside itself: no Workers route on the kiloapps.io zone may intercept
-# sts.kiloapps.io (routes run before Custom Domains), the sts.kiloapps.io Custom Domain must
-# point only to `sts`, the `sts` script tag must stay pinned, and — when the
+# STS cannot see from inside itself: no Workers route on the dedicated kilo-sts.dev zone may
+# intercept sts.kilo-sts.dev (routes run before Custom Domains), the sts.kilo-sts.dev Custom
+# Domain must point only to `sts`, the `sts` script tag must stay pinned, and — when the
 # STS_WATCH_ALLOWED_TOKEN_IDS repo variable is set — no other active account API token may
-# exist. The route and Custom Domain checks are gated on
+# exist. The route, Custom Domain, DNS and WAF checks are gated on
 # vars.STS_WATCH_ROUTES_DOMAINS_ENABLED (default unset/false): they run only after the watch
 # token gains Workers Routes Read and Workers Custom Domains Read and that variable is flipped
 # to `true`, so scheduled runs keep passing until then; the script-tag check always runs on the

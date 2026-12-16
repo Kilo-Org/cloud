@@ -784,7 +784,7 @@ const SSO_ON: FlatSettings = {
 };
 
 describe('sign-in page tiles', () => {
-  it('puts Anaconda, Google, GitHub, ChatGPT and Claude first, and the rest under Other', async () => {
+  it('puts Anaconda, Google, GitHub and ChatGPT first (hiding Claude), and the rest under Other', async () => {
     const html = await configuredPage(EVERY_PROVIDER);
     const [main, disclosure] = html.split('<details class="more-providers">');
     expect(tileLabels(main)).toEqual([
@@ -792,7 +792,6 @@ describe('sign-in page tiles', () => {
       'Continue with Google',
       'Continue with GitHub',
       'Continue with ChatGPT',
-      'Continue with Claude',
     ]);
     expect(tileLabels(disclosure.split('</details>')[0])).toEqual([
       'Continue with Apple',
@@ -800,8 +799,10 @@ describe('sign-in page tiles', () => {
       'Continue with Discord',
       'Continue with LinkedIn',
     ]);
+    expect(html).not.toContain('Continue with Claude');
+    expect(html).not.toContain('href="/signin/oauth/anthropic/start');
     // Each tile still starts its own provider flow, returning to the page's request.
-    for (const provider of ['anaconda', 'google', 'github', 'openai', 'anthropic']) {
+    for (const provider of ['anaconda', 'google', 'github', 'openai']) {
       expect(main).toContain(`href="/signin/oauth/${provider}/start?return_to=%2Fsignin%2Fdone"`);
     }
     for (const provider of ['apple', 'gitlab', 'discord', 'linkedin']) {
@@ -865,8 +866,8 @@ describe('sign-in page tiles', () => {
       SIGNIN_WORKOS_API_KEY: 'sk_test',
     });
     const marks = html.match(/<svg\b[^>]*>/g) ?? [];
-    // The Kilo brand mark, nine providers, the chevron, the SSO note, the email and the passkey.
-    expect(marks).toHaveLength(14);
+    // The Kilo brand mark, eight visible providers (Claude hidden), the chevron, the SSO note, the email and the passkey.
+    expect(marks).toHaveLength(13);
     for (const mark of marks) expect(mark).toMatch(/ aria-hidden="true" focusable="false"/);
     // The page's style-src 'self' would block an inline style; the marks use attributes only.
     expect(html).not.toMatch(/\sstyle=/);
@@ -1321,21 +1322,16 @@ describe('create card', () => {
 describe('lazy import refusal', () => {
   const returnTo = '/authorize?client_id=kilo-web&state=a';
 
-  it('offers the one-time email confirmation for a sign-in that does not prove the account address', async () => {
+  it('asks for a safe retry when the resolver cannot bind recovery to an account', async () => {
     const response = lazyImportRefusal('mailbox_unverified', returnTo, 'person@example.test', true);
-    expect(response.status).toBe(409);
+    expect(response.status).toBe(503);
+    expect(response.headers.has('Retry-After')).toBe(true);
     const html = await response.text();
-    expect(html).toContain(
-      'Enter the address your account uses once to finish signing in; we email you a link'
-    );
-    expect(html).toContain('id="email-recovery-form"');
-    expect(html).toContain('action="/signin/email/start"');
-    // The account exists and its address is unproved; that is not the "already exists" refusal.
-    expect(html).not.toContain('already have a Kilo account');
-    expect(html).not.toContain('already exists');
+    expect(html).not.toContain('id="email-recovery-form"');
+    expect(html).not.toContain('person@example.test');
   });
 
-  it('pre-fills the recovery address only for email_in_use, never for an unproved mailbox', async () => {
+  it('pre-fills the existing-account email form without recovery authority', async () => {
     const inUse = await lazyImportRefusal(
       'email_in_use',
       returnTo,
@@ -1345,14 +1341,7 @@ describe('lazy import refusal', () => {
     expect(inUse).toContain('id="email-recovery-form"');
     expect(inUse).toContain('id="recovery-email" name="email" type="email"');
     expect(inUse).toContain('value="person@example.test"');
-    const unproved = await lazyImportRefusal(
-      'mailbox_unverified',
-      returnTo,
-      'person@example.test',
-      true
-    ).text();
-    expect(unproved).toContain('id="recovery-email" name="email" type="email"');
-    expect(unproved).not.toContain('value="person@example.test"');
+    expect(inUse).not.toContain('name="mailbox_recovery"');
     // The address is an editable pre-fill, not a fixed identity.
     expect(inUse).not.toContain('readonly');
   });

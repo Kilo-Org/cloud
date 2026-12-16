@@ -532,20 +532,6 @@ function normalizeInputItems(
   }
 }
 
-function defaultFunctionToolStrict(tools: GatewayResponsesRequest['tools']): boolean {
-  if (!Array.isArray(tools)) return false;
-
-  // Avoid Responses auto-strict reinterpretation of caller-supplied function schemas.
-  let changed = false;
-  for (const tool of tools) {
-    if (tool?.type === 'function' && tool.strict === undefined) {
-      tool.strict = false;
-      changed = true;
-    }
-  }
-  return changed;
-}
-
 /**
  * Builds the provider that serves the delegated request. Returns null when the
  * partner key is missing: the deployment is misconfigured for token sharing, so
@@ -606,8 +592,6 @@ export function buildOpenAiChatGptProvider(
           normalizations.add(`${field}_removed`);
         }
       }
-      if (defaultFunctionToolStrict(body.tools))
-        normalizations.add('function_tool_strict_defaulted');
       if (
         typeof body.max_output_tokens === 'number' &&
         body.max_output_tokens < MIN_MAX_OUTPUT_TOKENS

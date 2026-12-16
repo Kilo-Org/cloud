@@ -102,7 +102,7 @@ const NAME_RULES: LabRule[] = [
 
   // Kilo-internal deployments of a lab's model match that lab above; the rest
   // are unreleased models under codenames.
-  rule('Stealth', false, String.raw`kilo-internal/|supernova|kopernik|hephaestus|${B}volta-`),
+  rule('Stealth', false, String.raw`kilo-internal/|supernova`),
 ];
 
 // Labs of model ids whose name no rule above recognizes, keyed by a path or

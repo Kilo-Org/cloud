@@ -253,13 +253,17 @@ export type IssueGitHubSessionCapabilityParams = GetCloudAgentAuthForRepoParams 
    */
   repositoryId?: number;
 };
+export type PublicGitHubCommitSigningGrant = Omit<GitHubCommitSigningGrant, 'githubUserId'>;
+
 export type IssueGitHubSessionCapabilitySuccess = Omit<
   GetCloudAgentAuthForRepoSuccess,
-  'githubToken'
+  'githubToken' | 'gitSigning'
 > & {
   capability: string;
   permissionScope?: 'repository';
   taskGrant?: GitHubTaskGrant;
+  /** Present only for a personal, non-task-scoped grant with a stored signing key. */
+  gitSigning?: PublicGitHubCommitSigningGrant;
 };
 export type IssueGitHubSessionCapabilityResult =
   | IssueGitHubSessionCapabilitySuccess
@@ -1235,6 +1239,9 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
               };
             }
           }
+          // The authorization service decides the rollout allowlist; a
+          // task-scoped capability still never carries signing.
+          const signing = params.taskScope === undefined ? auth.gitSigning : undefined;
           let capability: string;
           try {
             const encryptionKey = await readGitTokenServiceSecret(
@@ -1242,9 +1249,6 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
               'SCM_SESSION_CAPABILITY_ENCRYPTION_KEY',
               this.secretsCtx
             );
-            // The authorization service decides the rollout allowlist; a
-            // task-scoped capability still never carries signing.
-            const signing = params.taskScope === undefined ? auth.gitSigning : undefined;
             capability = new GitHubSessionCapabilityCodec(encryptionKey).issue({
               userId: params.userId,
               accessPurpose: params.accessPurpose ?? 'workflow',
@@ -1285,8 +1289,16 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
             ownedByOrganizationId: auth.ownedByOrganizationId,
             gitAuthor: auth.gitAuthor,
             ...(auth.commitCoAuthor !== undefined ? { commitCoAuthor: auth.commitCoAuthor } : {}),
-            ...(params.taskScope === undefined && auth.gitSigning !== undefined
-              ? { gitSigning: auth.gitSigning }
+            ...(signing !== undefined
+              ? {
+                  gitSigning: {
+                    authorizationId: signing.authorizationId,
+                    connectionGeneration: signing.connectionGeneration,
+                    signingKeyVersion: signing.signingKeyVersion,
+                    publicKey: signing.publicKey,
+                    email: signing.email,
+                  },
+                }
               : {}),
             ...(auth.fallbackReason !== undefined ? { fallbackReason: auth.fallbackReason } : {}),
           };
@@ -1337,11 +1349,6 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
                     })
                   : this.resolveCloudAgentAuthForRepo(params),
               resolveUserAuth: params => this.redeemPinnedUserAuthorization(params),
-              // User attachments are name-bound, so a repository-ID capability never uses them.
-              selectUserAuthorization: async params =>
-                repositoryId !== undefined
-                  ? { selected: false, reason: 'no_user_authorization' }
-                  : this.githubUserAuthorizationService.selectUserAuthorization(params),
               scopeUserToken: async ({
                 token,
                 owner,
@@ -2126,9 +2133,7 @@ export default {
     if (admission.kind === 'sts' || admission.kind === 'uts') {
       authorization = admission.actor;
     } else {
-      // The legacy shared-key arm: `admitGitAssertion` returns it only outside production, whose
-      // `INTERNAL_CREDENTIAL_ACCEPT` reads as `sts-only` and never re-admits the shared key. That
-      // is why services/sts/policy/git-token-service.yaml grants no NEXTAUTH_SECRET.
+      // The legacy shared-key arm is only for local development.
       const token = extractBearerToken(request.headers.get('Authorization'));
       if (!token) {
         return Response.json(

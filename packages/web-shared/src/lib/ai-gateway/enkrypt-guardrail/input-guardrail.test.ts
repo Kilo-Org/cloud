@@ -96,7 +96,7 @@ const signal = new AbortController().signal;
 
 const detectors = {
   injection_attack: { enabled: true, need_explanation: false },
-  pii: { enabled: true, entities: ['api_key'] },
+  pii: { enabled: true, entities: [], groups: ['api_key'] },
 } satisfies EnkryptDetectRequestDetectors;
 
 const config = {
@@ -991,7 +991,7 @@ describe('startEnkryptInputGuardrail', () => {
         status: 'ready',
         detectors: [
           { detector: 'injection_attack', action: 'block' },
-          { detector: 'pii', action: 'log', pii_entities: ['secrets'] },
+          { detector: 'pii', action: 'log', pii_groups: ['api_key'] },
         ],
       },
       verdict: 'allow',
@@ -1083,7 +1083,7 @@ describe('startEnkryptInputGuardrail', () => {
     expect(await guardrail.report()).toEqual({
       settings: {
         status: 'ready',
-        detectors: [{ detector: 'pii', action: 'log', pii_entities: ['secrets'] }],
+        detectors: [{ detector: 'pii', action: 'log', pii_groups: ['api_key'] }],
       },
       verdict: 'skip',
       unavailable_reason: null,

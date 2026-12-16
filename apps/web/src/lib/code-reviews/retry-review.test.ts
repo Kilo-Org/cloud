@@ -62,6 +62,7 @@ import { createCheckRun, updateCheckRun } from '@/lib/integrations/platforms/git
 import { setCommitStatus } from '@/lib/integrations/platforms/gitlab/adapter';
 import {
   AUTOMATIC_RETRY_ATTEMPT_LIMIT,
+  canRetryFailedSessionUsage,
   isAutomaticallyRetryableFailure,
   isAutomaticallyRetryableReview,
   isPullRequestClosedCancellation,
@@ -153,6 +154,9 @@ describe('isAutomaticallyRetryableReview', () => {
     ['timeout', 'failed', 1, true],
     ['workspace_capacity', 'failed', 2, true],
     ['repository_clone_failed', 'failed', 1, true],
+    ['model_catalog_unavailable', 'failed', 1, true],
+    ['model_catalog_unavailable', 'failed', 2, true],
+    ['model_catalog_unavailable', 'failed', AUTOMATIC_RETRY_ATTEMPT_LIMIT, false],
     ['assistant_unauthorized', 'failed', 1, true],
     ['assistant_unauthorized', 'failed', AUTOMATIC_RETRY_ATTEMPT_LIMIT, false],
     ['billing', 'failed', 1, false],
@@ -187,7 +191,9 @@ describe('isAutomaticallyRetryableFailure', () => {
     ['workspace_capacity', 'failed', true],
     ['repository_clone_failed', 'failed', true],
     ['assistant_unauthorized', 'failed', true],
+    ['model_catalog_unavailable', 'failed', true],
     ['billing', 'failed', false],
+    ['compute_account_limit_reached', 'failed', false],
     ['repository_auth_failed', 'failed', false],
     [null, 'failed', false],
     ['assistant_timeout', 'cancelled', false],
@@ -212,6 +218,18 @@ describe('isPullRequestClosedCancellation', () => {
     expect(isPullRequestClosedCancellation({ status, terminal_reason: terminalReason })).toBe(
       expected
     );
+  });
+});
+
+describe('canRetryFailedSessionUsage', () => {
+  it.each([
+    [{ totalTokensIn: 0, totalTokensOut: 0, totalCostMusd: 0 }, true],
+    [{ totalTokensIn: 500_000, totalTokensOut: 500_000, totalCostMusd: 0 }, true],
+    [{ totalTokensIn: 50_000, totalTokensOut: 49_999, totalCostMusd: 1 }, true],
+    [{ totalTokensIn: 50_000, totalTokensOut: 50_000, totalCostMusd: 1 }, false],
+    [{ totalTokensIn: 1_000, totalTokensOut: 100, totalCostMusd: 200_000 }, false],
+  ])('usage %o answers %s', (usage, expected) => {
+    expect(canRetryFailedSessionUsage(usage)).toBe(expected);
   });
 });
 

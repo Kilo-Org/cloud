@@ -6,18 +6,18 @@ import { isCustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/cust
 import { withoutVirtualProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/virtual-models';
 
 /**
- * Whether the providers a policy lets serve a model are all providers Kilo does not route that
- * model to on its own accounts (see `getByokOnlyProviders`), so only one of the caller's keys can
- * serve it. `isNonTrialEnterprise` is called only when the answer depends on it.
+ * Whether BYOK-only rules block every known eligible provider. Catalog and Auto checks deliberately
+ * ignore partner routes outside that set. `isNonTrialEnterprise` runs only if it changes the answer.
  */
 export function kiloRoutesExhaustedFor(isNonTrialEnterprise: () => Promise<boolean>) {
   let config: Promise<ByokOnlyProvidersConfig> | undefined;
   return async (
     modelId: string,
-    eligibleProviderRoutes: ReadonlySet<string> | undefined
+    eligibleProviderRoutes: Iterable<string> | undefined
   ): Promise<boolean> => {
     if (!eligibleProviderRoutes) return false;
     const only = withoutVirtualProvider([...eligibleProviderRoutes]);
+    if (only.length === 0) return false;
     const byokOnlyProvidersConfig = await (config ??= getByokOnlyProvidersConfig());
     const exhaustedBy = (nonTrialEnterprise: boolean) =>
       remainingOnlyProviders(

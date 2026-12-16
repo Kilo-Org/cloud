@@ -6,7 +6,7 @@ import { AppSidebar } from './components/AppSidebar';
 import { Toaster } from '@/components/ui/sonner';
 import { BuildInfo } from '@/app/admin/components/BuildInfo';
 import { AppShellSkipLink } from '@/components/AppShellSkipLink';
-import { isSupportAccessEnabled } from '@kilocode/web-shared/lib/admin/support-access';
+
 import { AdminStepUpInterstitial } from '@/components/admin/step-up/AdminStepUpInterstitial';
 import { AdminAccessDenied } from '@/app/admin/components/AdminAccessDenied';
 import { adminNetworkRefusalFor } from '@kilocode/web-shared/lib/admin/admin-network';
@@ -42,7 +42,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
     <div className="flex min-h-screen">
       <SidebarProvider>
         <AppShellSkipLink />
-        <AppSidebar variant="inset" supportAccessEnabled={isSupportAccessEnabled()}>
+        <AppSidebar variant="inset">
           {/* Need to pass BuildInfo as children from a server component to make it have access to the right variables */}
           <BuildInfo />
         </AppSidebar>

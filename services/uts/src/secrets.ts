@@ -4,36 +4,12 @@ import {
   type BundleBinding,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
-import type { BundleResult, OkBundle } from '@kilocode/sts-contracts';
+import { brokerProofFromEnv, type BundleResult, type OkBundle } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import type { UtsConfig } from './env';
+import { UTS_SECRET_NAMES, type UtsSecretName } from './secret-names';
 
-/**
- * Every runtime secret the sign-in, device grant, mail and attestation readers use, by its STS
- * bundle name (manager folder `/workloads/uts`, policy `services/sts/policy/uts.yaml`).
- * Login rotation has its own binding and never uses this bundle.
- */
-export const UTS_SECRET_NAMES = [
-  'DEVICE_USER_CODE_KEY',
-  'SIGNIN_EMAIL_HASH_KEY',
-  'SIGNIN_GOOGLE_CLIENT_SECRET',
-  'SIGNIN_OPENAI_CLIENT_SECRET',
-  'SIGNIN_ANACONDA_CLIENT_SECRET',
-  'SIGNIN_GITHUB_CLIENT_SECRET',
-  'SIGNIN_GITLAB_CLIENT_SECRET',
-  'SIGNIN_DISCORD_CLIENT_SECRET',
-  'SIGNIN_LINKEDIN_CLIENT_SECRET',
-  'SIGNIN_APPLE_PRIVATE_KEY',
-  'SIGNIN_ANTHROPIC_ASSERTION_PRIVATE_KEY',
-  'SIGNIN_WORKOS_API_KEY',
-  'UTS_MAILGUN_SENDING_KEY',
-  'UTS_TURNSTILE_SECRET_KEY',
-  'ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY',
-  'UTS_RUNTIME_DELEGATION_PEPPER',
-  'CLIENT_GEO_HASH_KEY',
-] as const;
-
-export type UtsSecretName = (typeof UTS_SECRET_NAMES)[number];
+export { UTS_SECRET_NAMES, type UtsSecretName };
 
 const SECRET_NAMES: ReadonlySet<string> = new Set(UTS_SECRET_NAMES);
 
@@ -59,6 +35,18 @@ export type UtsSecrets =
 export type SecretsEnv = {
   /** The STS secrets broker for the `uts` runtime bundle. */
   STS?: BundleBinding;
+  /**
+   * This Worker's per-workload `SecretsBroker` caller HMAC key (caller `uts`), held as its own
+   * Worker secret. Absent until provisioned; `getBundle` then carries no caller proof.
+   */
+  STS_BROKER_CALLER_HMAC_KEY?: string;
+  /**
+   * The DO RPC HMAC keys (`src/dos/rpc-auth.ts`) as plain Worker secrets. A valid direct value
+   * wins over the STS bundle and needs no bundle read; a malformed direct value fails closed.
+   * Absent until provisioned with `wrangler secret put`; the bundle then stays the source.
+   */
+  UTS_DO_RPC_HMAC_KEY?: string;
+  UTS_DO_RPC_HMAC_KEY_PREVIOUS?: string;
   /**
    * Development only: the local bundle as a JSON object of secret names to values, read in place
    * of an unbound `STS` (`bundleBinding`). Production never reads it.
@@ -174,7 +162,9 @@ export async function readUtsSecrets(
     logUnavailable('not_bound');
     return { status: 'read', values: NO_VALUES };
   }
-  const client = workerSecretsFor(binding);
+  const client = workerSecretsFor(binding, {
+    brokerProof: brokerProofFromEnv(env, 'uts', config.environment),
+  });
   try {
     const read = await client.getMany(UTS_SECRET_NAMES, ctx);
     const values = utsValues(read.values);

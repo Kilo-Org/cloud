@@ -37,6 +37,9 @@ import {
   clientMetadataFetchBudget,
 } from '../../src/third-party/metadata';
 import type { CachedClient, ThirdPartyAccess, ThirdPartyStore } from '../../src/third-party/store';
+import { getSignerStub } from '../../src/dos/stubs';
+import { signerForGrant } from '../../src/keys/signer-choice';
+import { fixtureRpcAuth } from './support';
 import { signerAccess } from '../../src/token/mint';
 import { signInInput } from '../secrets-support';
 import {
@@ -100,13 +103,13 @@ function fakeStore(implementation: Partial<ThirdPartyStore> = {}) {
     consentOrganizations: recorded(
       'consentOrganizations',
       calls,
-      implementation.consentOrganizations
+      implementation.consentOrganizations ?? (async () => [])
     ),
     findConsent: recorded('findConsent', calls, implementation.findConsent),
     exactConsentedOrganizations: recorded(
       'exactConsentedOrganizations',
       calls,
-      implementation.exactConsentedOrganizations
+      implementation.exactConsentedOrganizations ?? (async () => new Set<string | null>())
     ),
     hasFreshGateStepUp: recorded('hasFreshGateStepUp', calls, implementation.hasFreshGateStepUp),
     // A stale page reads whether a step-up can run at all; default to a passkey existing, as
@@ -658,7 +661,7 @@ async function unexpectedMetadataFetch(): Promise<never> {
   throw new Error('unexpected metadata fetch');
 }
 
-it('allows device authorization only for declared clients when enabled and discloses the application', async () => {
+it('allows device authorization only for declared clients and discloses the application', async () => {
   const deviceClient = {
     ...metadataDocument,
     client_name: 'Terminal <app>',
@@ -733,9 +736,6 @@ it('allows device authorization only for declared clients when enabled and discl
   });
   const start = () =>
     pageForm('/device_authorization', { client_id: CLIENT_ID, scope: KILO_MCP_CATALOG_READ_SCOPE });
-  expect(await (await handleDeviceAuthorization(start(), base)).json()).toMatchObject({
-    error: 'unauthorized_client',
-  });
   expect(
     await (await handleDeviceAuthorization(start(), fixture(metadataDocument))).json()
   ).toMatchObject({ error: 'unauthorized_client' });
@@ -849,6 +849,12 @@ it('allows device authorization only for declared clients when enabled and discl
   expect(failed.status).toBe(400);
   expect(failed.headers.get('Retry-After')).toBeNull();
   expect(await failed.json()).toMatchObject({ error: 'invalid_grant' });
+  const signer = signerForGrant(grantId);
+  expect(
+    await getSignerStub(env, config, signer).publicKeys(
+      fixtureRpcAuth('signer', 'publicKeys', signer)
+    )
+  ).toMatchObject({ status: 'ok' });
   const poll = deviceCodeGrant(
     {
       config,
@@ -1393,7 +1399,7 @@ describe('the consent screen', () => {
     expect(html).not.toContain('Allow with passkey');
     expect(html).not.toContain('<noscript>');
     // The common fresh-session path reads no gate step-up.
-    expect(store.calls.map(call => call.method)).toEqual(['findConsent']);
+    expect(store.calls.map(call => call.method)).toEqual(['findConsent', 'consentOrganizations']);
   });
 
   it('pre-arms the passkey step-up for a stale sign-in without a fresh gate step-up', async () => {
@@ -1419,11 +1425,12 @@ describe('the consent screen', () => {
     expect(html).toMatch(/id="consent-sign-in-again" href="[^"]*choose_method=1[^"]*" hidden/);
     // The step-up is pre-armed, but the user still ticks the box before the one click.
     expect(html).toContain(`name="consent" value="${KILO_MCP_CATALOG_READ_SCOPE}" required`);
-    expect(store.calls.slice(-2).map(call => call.method)).toEqual([
+    expect(store.calls.slice(-3).map(call => call.method)).toEqual([
       'hasFreshGateStepUp',
       'hasPasskey',
+      'exactConsentedOrganizations',
     ]);
-    expect(store.calls.at(-2)).toEqual({
+    expect(store.calls.at(-3)).toEqual({
       method: 'hasFreshGateStepUp',
       input: [session.accountId, session.sessionId],
     });
@@ -1494,10 +1501,7 @@ describe('the consent screen', () => {
             ? { outcome: 'granted', consentId: CONSENT_ID }
             : { outcome: 'org_denied' },
       });
-      return consentStep(
-        { config, thirdParty: store.access, scopes: testScopes, organizationPickerEnabled: true },
-        noSignInMethods
-      );
+      return consentStep({ config, thirdParty: store.access, scopes: testScopes }, noSignInMethods);
     };
     const without = await handoffFor([])(new Request(authorizeUrl), pending, session);
     if (without.status !== 'interaction') throw new Error('expected the consent page');
@@ -1546,7 +1550,6 @@ describe('the consent screen', () => {
       config,
       thirdParty: store.access,
       scopes: testScopes,
-      organizationPickerEnabled: true,
       now: () => NOW,
     };
     const handoff = consentStep(deps, noSignInMethods);
@@ -1622,7 +1625,6 @@ describe('the consent screen', () => {
         config,
         thirdParty: store.access,
         scopes: testScopes,
-        organizationPickerEnabled: true,
         now: () => NOW,
       },
       noSignInMethods
@@ -1662,7 +1664,6 @@ describe('the consent screen', () => {
         config,
         thirdParty: store.access,
         scopes: testScopes,
-        organizationPickerEnabled: true,
         now: () => NOW,
       },
       noSignInMethods
@@ -1708,7 +1709,7 @@ describe('the consent screen', () => {
       grantConsent: async () => ({ outcome: 'granted', consentId: CONSENT_ID }),
     });
     const handoff = consentStep(
-      { config, thirdParty: store.access, scopes: testScopes, organizationPickerEnabled: true },
+      { config, thirdParty: store.access, scopes: testScopes },
       noSignInMethods
     );
     const request: PendingAuthorization = { ...pending, orgHint: hinted };
@@ -1758,7 +1759,7 @@ describe('the consent screen', () => {
       grantConsent: async () => ({ outcome: 'granted', consentId: CONSENT_ID }),
     });
     const handoff = consentStep(
-      { config, thirdParty: store.access, scopes: testScopes, organizationPickerEnabled: true },
+      { config, thirdParty: store.access, scopes: testScopes },
       noSignInMethods
     );
     const request: PendingAuthorization = { ...pending, orgHint: staleHint };
@@ -1848,7 +1849,11 @@ describe('the consent screen', () => {
       session
     );
     expect(readOnly.status).toBe('interaction');
-    expect(store.calls.map(call => call.method)).toEqual(['findConsent']);
+    expect(store.calls.map(call => call.method)).toEqual([
+      'findConsent',
+      'consentOrganizations',
+      'consentOrganizations',
+    ]);
     const approved = await handoff(
       consentPost({ decision: 'allow', consent: KILO_MCP_CATALOG_INVOKE_SCOPE, confirmation }),
       invoke,
@@ -1938,7 +1943,7 @@ describe('the consent screen', () => {
     ).toMatchObject({ status: 'approved', approval: { consentId: CONSENT_ID } });
   });
 
-  it('denies on Deny, and shows the page again without a statement when a box is not ticked', async () => {
+  it('denies on Deny, and shows the page again without granting when a box is not ticked', async () => {
     const store = fakeStore();
     const confirmation = await confirmationFor(session);
     expect(
@@ -1959,7 +1964,10 @@ describe('the consent screen', () => {
       session
     );
     expect(otherScope.status).toBe('interaction');
-    expect(store.calls).toEqual([]);
+    expect(store.calls.map(call => call.method)).toEqual([
+      'consentOrganizations',
+      'consentOrganizations',
+    ]);
   });
 
   it('keeps the box the user ticked checked when another one is missing', async () => {
@@ -1985,7 +1993,7 @@ describe('the consent screen', () => {
     expect(html).not.toContain(`value="${KILO_MCP_CATALOG_INVOKE_SCOPE}" checked`);
     // A recent sign-in needs no step-up on the retry either.
     expect(html).not.toContain('data-step-up');
-    expect(store.calls).toEqual([]);
+    expect(store.calls.map(call => call.method)).toEqual(['consentOrganizations']);
   });
 
   it('pre-arms the step-up on an untick page for a stale sign-in too', async () => {
@@ -2508,7 +2516,6 @@ describe('prompt=consent review-only retries', () => {
       config,
       thirdParty: failing.access,
       scopes: testScopes,
-      organizationPickerEnabled: true,
     };
     const confirmation = await confirmationFor(session);
     const failedPost = await consentStep(deps, noSignInMethods)(
@@ -2554,7 +2561,7 @@ describe('prompt=consent review-only retries', () => {
       exactConsentedOrganizations: async () => new Set<string | null>(),
     });
     const result = await consentStep(
-      { config, thirdParty: store.access, scopes: testScopes, organizationPickerEnabled: true },
+      { config, thirdParty: store.access, scopes: testScopes },
       noSignInMethods
     )(new Request(`${authorizeUrl}&prompt=consent&retry_org=${orgB}`), pending, session);
     if (result.status !== 'interaction') throw new Error('expected the consent page, not a code');
@@ -2578,7 +2585,7 @@ describe('prompt=consent review-only retries', () => {
       exactConsentedOrganizations: async () => new Set<string | null>(),
     });
     const result = await consentStep(
-      { config, thirdParty: store.access, scopes: testScopes, organizationPickerEnabled: true },
+      { config, thirdParty: store.access, scopes: testScopes },
       noSignInMethods
     )(new Request(`${authorizeUrl}&prompt=consent&retry_org=${orgB}`), pending, session);
     if (result.status !== 'interaction') throw new Error('expected the consent page, not a code');
@@ -2626,7 +2633,6 @@ describe('prompt=consent review-only retries', () => {
         config,
         thirdParty: emptyStore.access,
         scopes: orgOnlyRegistry,
-        organizationPickerEnabled: true,
         now: () => now,
       },
       noSignInMethods
@@ -2662,7 +2668,6 @@ describe('prompt=consent review-only retries', () => {
         config,
         thirdParty: oneOrgStore.access,
         scopes: orgOnlyRegistry,
-        organizationPickerEnabled: true,
       },
       noSignInMethods
     )(new Request(`${authorizeUrl}&prompt=consent&retry_org=personal`), orgOnlyPending, session);

@@ -2,14 +2,20 @@ import 'server-only';
 import { after, NextResponse } from 'next/server';
 import { and, asc, eq, isNull } from 'drizzle-orm';
 import { z } from 'zod';
-import { kilocode_users, organization_memberships, organizations } from '@kilocode/db/schema';
+import {
+  kilocode_users,
+  organization_memberships,
+  organization_service_accounts,
+  organizations,
+} from '@kilocode/db/schema';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { ORGANIZATION_BOT_ID } from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
+import { interactiveSsoProof, patSsoProof } from '@kilocode/app-shared/organizations/sso-policy';
 import {
   findEffectiveOrganizationSsoStatus,
-  readInteractiveOrganizationAccess,
+  readOrganizationCredentialAccess,
 } from '@kilocode/worker-utils/organization-sso';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import { ipAddress } from '@vercel/functions';
@@ -61,7 +67,7 @@ export type GatewayBearer =
        */
       interactiveSso?: GatewayInteractiveSso;
     }
-  | { kind: 'uts-org-bot'; organizationId: string }
+  | { kind: 'uts-org-bot'; organizationId: string; botUserId?: string }
   | {
       kind: 'uts-cimd';
       subject: string;
@@ -228,14 +234,23 @@ async function getGatewayUtsAccount(
       if (interactiveSso !== undefined) {
         // One read resolves membership and the organization's live SSO policy. A non-member
         // answers before any domain-authority read; a required policy then decides the token.
-        const access = await readInteractiveOrganizationAccess(readDb, {
+        const proof =
+          interactiveSso.kind === 'pat'
+            ? patSsoProof({
+                tokenOrganizationId: interactiveSso.tokenOrganizationId,
+                workosOrganizationId: interactiveSso.ssoOrganizationId,
+              })
+            : interactiveSsoProof({
+                amr: interactiveSso.amr,
+                tokenOrganizationId: interactiveSso.tokenOrganizationId,
+                ...(interactiveSso.ssoOrganizationId !== undefined && {
+                  workosOrganizationId: interactiveSso.ssoOrganizationId,
+                }),
+              });
+        const access = await readOrganizationCredentialAccess(readDb, {
           kiloUserId: subject,
           organizationId,
-          amr: interactiveSso.amr,
-          tokenOrganizationId: interactiveSso.tokenOrganizationId,
-          ...(interactiveSso.ssoOrganizationId !== undefined && {
-            ssoOrganizationId: interactiveSso.ssoOrganizationId,
-          }),
+          proof,
         });
         if (access === 'not_member') {
           return refuse({ status: 403, error: 'org_mismatch', reason: 'organization_membership' });
@@ -247,6 +262,33 @@ async function getGatewayUtsAccount(
         !(await hasEffectiveOrganizationAccess(readDb, { kiloUserId: subject, organizationId }))
       ) {
         return refuse({ status: 403, error: 'org_mismatch', reason: 'organization_membership' });
+      }
+    }
+    if (user.is_bot && subject.startsWith('bot-sa-')) {
+      if (organizationId === undefined) {
+        return refuse({
+          status: 403,
+          error: 'org_mismatch',
+          reason: 'service_account_org_required',
+        });
+      }
+      const [sa] = await readDb
+        .select({ status: organization_service_accounts.status })
+        .from(organization_service_accounts)
+        .where(
+          and(
+            eq(organization_service_accounts.kilo_user_id, subject),
+            eq(organization_service_accounts.organization_id, organizationId),
+            isNull(organization_service_accounts.deleted_at)
+          )
+        )
+        .limit(1);
+      if (!sa || sa.status !== 'active') {
+        return refuse({
+          status: 403,
+          error: 'access_denied',
+          reason: 'service_account_suspended',
+        });
       }
     }
     return {
@@ -412,6 +454,9 @@ async function authorizePresentedBearer(
     if (requested !== null && requested.toLowerCase() !== bearer.organizationId) {
       return refuse({ status: 403, error: 'org_mismatch', reason: 'bot_key_org' });
     }
+    if (bearer.botUserId !== undefined) {
+      return getGatewayUtsAccount(bearer.botUserId, bearer.organizationId);
+    }
     return getGatewayUtsOrganizationBot(bearer.organizationId);
   }
   if (bearer.kind === 'uts') {
@@ -442,12 +487,17 @@ async function authorizePresentedBearer(
       undefined,
       bearer.interactiveSso === undefined
         ? undefined
-        : {
-            ...bearer.interactiveSso,
-            // A token that binds no organization proves only its own SSO sign-in; naming one here
-            // would refuse every personal session before the organization's policy is read.
-            ...(bound !== undefined ? { tokenOrganizationId: bound } : {}),
-          }
+        : bearer.interactiveSso.kind === 'pat'
+          ? {
+              ...bearer.interactiveSso,
+              tokenOrganizationId: bound ?? bearer.interactiveSso.tokenOrganizationId,
+            }
+          : {
+              ...bearer.interactiveSso,
+              // A token that binds no organization proves only its own SSO sign-in; naming one here
+              // would refuse every personal session before the organization's policy is read.
+              ...(bound !== undefined ? { tokenOrganizationId: bound } : {}),
+            }
     );
   }
   const auth = await getUserFromAuth({ ...LEGACY_AUTH, requestHeaders: headers });

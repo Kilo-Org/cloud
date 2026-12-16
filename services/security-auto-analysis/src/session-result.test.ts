@@ -33,7 +33,6 @@ function fixture(response: Response) {
     env: {
       STS: { mintTokens },
       SESSION_INGEST_WORKER_URL: SESSION_INGEST_PRODUCTION_ORIGIN,
-      SECURITY_ANALYSIS_RESULT_READ_AUTH: 'sts',
     },
     mintTokens,
     fetchStub,
@@ -85,13 +84,6 @@ it('refuses a command-derived restart marked for scoped reads without falling ba
   expect(readLegacy).not.toHaveBeenCalled();
   expect(mintTokens).not.toHaveBeenCalled();
   expect(fetchStub).not.toHaveBeenCalled();
-});
-
-it('keeps a scoped attempt on STS after disabling selection for new attempts', async () => {
-  const { env, readLegacy } = fixture(Response.json({ text: 'Scoped result' }));
-  env.SECURITY_ANALYSIS_RESULT_READ_AUTH = 'legacy';
-  await expect(fetchAnalysisResult(env, target, true, readLegacy)).resolves.toBe('Scoped result');
-  expect(readLegacy).not.toHaveBeenCalled();
 });
 
 it('reads just the scoped result using the private proof at the registered receiver', async () => {

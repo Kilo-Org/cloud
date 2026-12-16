@@ -358,7 +358,8 @@ describe('handlePullRequest', () => {
     expect(mockCancelReview).toHaveBeenCalledWith(
       'running-review',
       'Superseded by new push',
-      'running-attempt'
+      'running-attempt',
+      'superseded'
     );
     expect(mockCreateCodeReviewIfAbsent).not.toHaveBeenCalled();
     expect(mockCreateCheckRun).not.toHaveBeenCalled();
@@ -977,13 +978,15 @@ describe('handlePullRequest', () => {
       1,
       'queued-review',
       'Superseded by new push',
-      'queued-attempt'
+      'queued-attempt',
+      'superseded'
     );
     expect(mockCancelReview).toHaveBeenNthCalledWith(
       2,
       'running-review',
       'Superseded by new push',
-      'running-attempt'
+      'running-attempt',
+      'superseded'
     );
     expect(mockUpdateCheckRun).toHaveBeenCalledWith(
       '98765',
@@ -1393,7 +1396,8 @@ describe('handlePullRequest', () => {
       expect(mockCancelReview).toHaveBeenCalledWith(
         'running-review',
         'Superseded by new push',
-        'running-attempt'
+        'running-attempt',
+        'superseded'
       );
       expect(mockUpdateCheckRun).toHaveBeenCalledWith(
         '98765',

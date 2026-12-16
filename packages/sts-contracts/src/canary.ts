@@ -1,6 +1,9 @@
 import { z } from 'zod';
 import { STS_DENIED_PROBE } from './scopes';
+import { USAGE_INGEST_CANARY_TOKEN, WEB_CANARY_TOKEN } from './service-names';
 import type { MintDeniedReason } from './token';
+
+export { USAGE_INGEST_CANARY_TOKEN, WEB_CANARY_TOKEN };
 
 /**
  * The STS canary pair (decision D6c): usage-ingest, a Worker with the `worker-binding` identity,
@@ -8,13 +11,6 @@ import type { MintDeniedReason } from './token';
  * other and verify the other's token, every 5 minutes, in production.
  */
 
-/** The token usage-ingest presents to the web app's canary route. */
-export const WEB_CANARY_TOKEN = { audience: 'web', scope: 'web:sts.canary' } as const;
-/** The token the web app presents to usage-ingest's verify route. */
-export const USAGE_INGEST_CANARY_TOKEN = {
-  audience: 'usage-ingest',
-  scope: 'usage-ingest:sts.canary',
-} as const;
 /**
  * Each run the web route also asks STS for `STS_DENIED_PROBE`, a reserved scope no policy may
  * grant (`STS_RESERVED_SCOPES`). The scope is registered, so STS identifies the function, refuses

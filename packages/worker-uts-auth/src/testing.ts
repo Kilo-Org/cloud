@@ -233,10 +233,10 @@ export async function createUtsFixture(
 }
 
 /**
- * A scope registry holding `scopes`, each a first-party grant scope that is session-bound, not
- * PAT-eligible and not delegable, in the shape of the phase 3 registry entries, so a gate under
- * test controls its allowed clients and organization binding. `runtimeLease` makes it a
- * runtime-lease scope instead: no client, delegable, 5 minutes.
+ * A scope registry holding `scopes`, each a first-party grant scope in the shape of the phase 3
+ * registry entries, so a gate under test controls its allowed clients, organization binding,
+ * PAT eligibility (`patEligible`, which defaults `requiresSession` to false unless overridden),
+ * and `runtimeLease` (no client, delegable, 5 minutes).
  */
 export function fixtureScopeRegistry(
   scopes: Readonly<
@@ -247,6 +247,8 @@ export function fixtureScopeRegistry(
         orgMember?: boolean;
         delegable?: boolean;
         runtimeLease?: boolean;
+        patEligible?: boolean;
+        requiresSession?: boolean;
       }
     >
   >
@@ -256,6 +258,7 @@ export function fixtureScopeRegistry(
     if (entry === undefined) return null;
     const orgMember = entry.orgMember === true;
     const runtimeLease = entry.runtimeLease === true;
+    const patEligible = entry.patEligible === true;
     return {
       audience: scope.slice(0, scope.indexOf(':')),
       maxLifetimeSeconds: runtimeLease ? 300 : 600,
@@ -263,9 +266,9 @@ export function fixtureScopeRegistry(
       subjects: orgMember ? { kind: 'org_member', roles: 'any' } : { kind: 'any_user' },
       thirdPartySafe: false,
       stepUp: false,
-      patEligible: false,
+      patEligible,
       privileged: false,
-      requiresSession: true,
+      requiresSession: entry.requiresSession ?? !patEligible,
       requiresOrgClaim: orgMember,
       delegable: entry.delegable ?? runtimeLease,
       issuance: runtimeLease ? 'runtime_lease' : 'grant',

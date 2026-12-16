@@ -882,7 +882,8 @@ async function cancelReviewWorkersAndCheckRuns(args: {
           const response = await codeReviewWorkerClient.cancelReview(
             review.id,
             'Superseded by new push',
-            review.latestActiveAttemptId ?? undefined
+            review.latestActiveAttemptId ?? undefined,
+            'superseded'
           );
 
           if (!response.success) {

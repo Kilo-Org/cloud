@@ -60,7 +60,6 @@ type TestBindings = {
   NEXTAUTH_SECRET_RAW?: string;
   STS: ReturnType<typeof testSts>;
   SESSION_SHARE_TOKEN_MIN_IAT: string;
-  SESSION_INGEST_LIVE_ROSTER?: 'on' | 'off';
   SESSION_SYNC?: Fetcher;
 };
 
@@ -214,17 +213,25 @@ describe('session access invalidation route', () => {
     );
   });
 
-  it.each(['on', 'off'] as const)(
-    'refuses a viewer that reconnects during revocation with roster %s',
-    async roster => {
+  it.each([{ allSessions: undefined }, { allSessions: true }] as const)(
+    'refuses a viewer that reconnects during revocation (allSessions=$allSessions)',
+    async ({ allSessions }) => {
       const organizationId = '11111111-1111-4111-8111-111111111111';
+      const childOrganizationId = '22222222-2222-4222-8222-222222222222';
+      const cachedOrganizationId = allSessions ? childOrganizationId : organizationId;
       const sessionId = 'ses_12345678901234567890123456';
       let cached = true;
       const cache = {
         async getAccess() {
-          return cached ? { sessionId, organizationId, cloudAgentSessionScopeId: null } : null;
+          return cached
+            ? { sessionId, organizationId: cachedOrganizationId, cloudAgentSessionScopeId: null }
+            : null;
         },
-        invalidateOrganization: vi.fn(async () => {
+        invalidateOrganization: vi.fn(async (id: string) => {
+          await Promise.resolve();
+          if (id === cachedOrganizationId) cached = false;
+        }),
+        invalidateAll: vi.fn(async () => {
           await Promise.resolve();
           cached = false;
         }),
@@ -232,7 +239,7 @@ describe('session access invalidation route', () => {
       vi.mocked(getSessionAccessCacheDO).mockReturnValue(
         cache as unknown as ReturnType<typeof getSessionAccessCacheDO>
       );
-      const env = { ...defaultEnv, SESSION_INGEST_LIVE_ROSTER: roster };
+      const env = defaultEnv;
       let resumed: AccessibleKiloSession | null | undefined;
       const closeViewerSockets = vi.fn(async () => {
         resumed = await resolveAccessibleKiloSession(env as unknown as Env, {
@@ -244,9 +251,10 @@ describe('session access invalidation route', () => {
       vi.mocked(getUserConnectionDO).mockReturnValue({
         closeViewerSockets,
       } as unknown as ReturnType<typeof getUserConnectionDO>);
-      const update = vi.fn(() => {
+      const where = vi.fn((_condition: SQL | undefined) => {
         throw new Error('Postgres unavailable');
       });
+      const update = vi.fn(() => ({ set: () => ({ where }) }));
       const { db } = makeDbFakes();
       vi.mocked(getWorkerDb).mockReturnValue({ ...db, update } as unknown as ReturnType<
         typeof getWorkerDb
@@ -263,6 +271,7 @@ describe('session access invalidation route', () => {
           body: JSON.stringify({
             kiloUserId: 'usr_removed',
             organizationId,
+            allSessions,
           }),
         },
         env
@@ -270,9 +279,21 @@ describe('session access invalidation route', () => {
 
       expect(res.status).toBe(204);
       expect(resumed).toBeNull();
-      if (roster === 'off') expect(update).not.toHaveBeenCalled();
-      else expect(closeViewerSockets).toHaveBeenCalledBefore(update);
-      expect(cache.invalidateOrganization).toHaveBeenCalledWith(organizationId);
+      expect(closeViewerSockets).toHaveBeenCalledBefore(update);
+      const condition = where.mock.calls[0]?.[0];
+      if (!condition) throw new Error('Expected a roster cleanup predicate');
+      expect(new PgDialect().sqlToQuery(condition).params).toEqual(
+        allSessions
+          ? ['usr_removed', organizationId, organizationId]
+          : ['usr_removed', organizationId]
+      );
+      if (allSessions) {
+        expect(cache.invalidateAll).toHaveBeenCalledOnce();
+        expect(cache.invalidateOrganization).not.toHaveBeenCalled();
+      } else {
+        expect(cache.invalidateOrganization).toHaveBeenCalledWith(organizationId);
+        expect(cache.invalidateAll).not.toHaveBeenCalled();
+      }
     }
   );
 });

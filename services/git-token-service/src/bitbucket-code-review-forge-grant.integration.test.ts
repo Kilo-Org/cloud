@@ -384,7 +384,6 @@ describe.skipIf(!databaseUrl)('Bitbucket Code Reviewer operations under a git-fo
       HYPERDRIVE: { connectionString: databaseUrl },
       WORKER_ENV: uts.environment,
       UTS_FEED: uts.feed,
-      INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
       STS_ENVIRONMENT: 'development',
       STS_RESOURCE_ORIGIN: `https://${randomUUID()}.git-token-verifier.test`,
       GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS: JSON.stringify({

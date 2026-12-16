@@ -953,6 +953,7 @@ export const AdminActionAuditAction = z.enum([
   'organization.free_trial_end.set',
   'organization.trial_messaging.set',
   'organization.kilo_encrypt.set',
+  'organization.github_egress.set',
   'organization.sso.config.create',
   'organization.sso.config.delete',
   'organization.sso.admin_portal_link.generate',
@@ -960,6 +961,10 @@ export const AdminActionAuditAction = z.enum([
   'organization.directory.bind',
   'organization.directory.unbind',
   'internal_bot_user.create',
+  'service_account.create',
+  'service_account.update',
+  'service_account.set_status',
+  'service_account.delete',
   'internal_bot_user.ensure_ci_bot',
   'internal_bot_user.provision_ci_bots',
   'internal_bot_user.ensure_internal_bot',
@@ -1423,24 +1428,14 @@ export const OrganizationAutoModelSettingsSchema = z.object({
 
 export type OrganizationAutoModelSettings = z.infer<typeof OrganizationAutoModelSettingsSchema>;
 
-export const ENKRYPT_PII_ENTITIES = ['pii', 'secrets', 'ip_address', 'url'] as const;
-
-export const EnkryptPiiEntitySchema = z.enum(ENKRYPT_PII_ENTITIES);
-
-export type EnkryptPiiEntity = z.infer<typeof EnkryptPiiEntitySchema>;
-
-/**
- * The PII entities admins can select for the input guardrail: personal data and credentials.
- * `ip_address` and `url` stay in `ENKRYPT_PII_ENTITIES` because saved detectors and guardrail
- * reports may hold them, but they are not offered: source code and tool output name hosts and URLs
- * all the time, so they would flag nearly every coding-agent request.
- */
-export const ENKRYPT_CONFIGURABLE_PII_ENTITIES = [
-  'pii',
-  'secrets',
-] as const satisfies readonly EnkryptPiiEntity[];
-
-export type EnkryptConfigurablePiiEntity = (typeof ENKRYPT_CONFIGURABLE_PII_ENTITIES)[number];
+export const ENKRYPT_PII_GROUPS = [
+  'api_key',
+  'credentials',
+  'personal_info',
+  'contact_info',
+] as const;
+export const EnkryptPiiGroupSchema = z.enum(ENKRYPT_PII_GROUPS);
+export type EnkryptPiiGroup = z.infer<typeof EnkryptPiiGroupSchema>;
 
 /*
  * Policy violation detection is no longer supported: the gateway never sends it to Enkrypt and
@@ -1560,8 +1555,6 @@ export const EnkryptPolicyRuleSchema = z.strictObject({
 
 export type EnkryptPolicyRule = z.infer<typeof EnkryptPolicyRuleSchema>;
 
-const enkryptPiiEntitiesSchema = z.array(EnkryptPiiEntitySchema).max(ENKRYPT_PII_ENTITIES.length);
-
 const enkryptBannedKeywordsSchema = z
   .array(enkryptListItemSchema('keyword', enkryptLimits.keywordLength))
   .max(enkryptLimits.keywords, `Add up to ${enkryptLimits.keywords} keywords.`);
@@ -1587,7 +1580,7 @@ const enkryptPolicyFields = {
 const EnkryptPiiDetectorSchema = z.strictObject({
   enabled: z.boolean(),
   action: EnkryptReviseDetectorActionSchema,
-  entities: enkryptPiiEntitiesSchema,
+  groups: z.array(EnkryptPiiGroupSchema).max(ENKRYPT_PII_GROUPS.length),
 });
 
 const EnkryptKeywordDetectorSchema = z.strictObject({
@@ -1602,7 +1595,7 @@ const EnkryptActionDetectorSchema = z.strictObject({
 });
 
 type EnkryptConfigurableDetectors = {
-  pii: { enabled: boolean; entities: EnkryptPiiEntity[] };
+  pii: { enabled: boolean; groups: EnkryptPiiGroup[] };
   keyword_detector: { enabled: boolean; banned_keywords: string[] };
   topic_detector: { enabled: boolean; topic: string[] };
   policy_violation: {
@@ -1618,17 +1611,17 @@ function refineEnkryptDetectors(
   ctx: z.core.$RefinementCtx
 ) {
   const { pii, keyword_detector, topic_detector, policy_violation } = detectors;
-  if (pii.enabled && pii.entities.length === 0) {
+  if (pii.enabled && pii.groups.length === 0) {
     ctx.addIssue({
       code: 'custom',
-      path: ['pii', 'entities'],
+      path: ['pii', 'groups'],
       message: 'Select at least one type of data to detect.',
     });
   }
-  if (new Set(pii.entities).size !== pii.entities.length) {
+  if (new Set(pii.groups).size !== pii.groups.length) {
     ctx.addIssue({
       code: 'custom',
-      path: ['pii', 'entities'],
+      path: ['pii', 'groups'],
       message: 'Select each type of data once.',
     });
   }
@@ -1766,36 +1759,6 @@ export const ENKRYPT_OUTPUT_DETECTOR_IDS = [
   'nsfw',
   'bias',
 ] as const satisfies readonly (EnkryptOutputDetectorId & EnkryptDetectorId)[];
-
-const ENKRYPT_CONFIGURABLE_PII_ENTITY_SET: ReadonlySet<EnkryptPiiEntity> = new Set(
-  ENKRYPT_CONFIGURABLE_PII_ENTITIES
-);
-
-/**
- * An enabled PII detector may only select `ENKRYPT_CONFIGURABLE_PII_ENTITIES`. A disabled one may
- * still hold other entities saved by the old form, because older clients resend fields they cannot
- * edit; saving strips them (see `storableEnkryptInputDetectors`).
- */
-function refineEnkryptConfigurablePiiEntities(
-  detectors: { pii: { enabled: boolean; entities: EnkryptPiiEntity[] } },
-  ctx: z.core.$RefinementCtx
-) {
-  if (!detectors.pii.enabled) return;
-  detectors.pii.entities.forEach((entity, index) => {
-    if (!ENKRYPT_CONFIGURABLE_PII_ENTITY_SET.has(entity)) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['pii', 'entities', index],
-        message: 'Select personal data, credentials, or both.',
-      });
-    }
-  });
-}
-
-/** Input detectors as an admin saves them, with PII limited to `ENKRYPT_CONFIGURABLE_PII_ENTITIES`. */
-export const EnkryptInputDetectorsUpdateSchema = EnkryptInputDetectorsSchema.superRefine(
-  refineEnkryptConfigurablePiiEntities
-);
 
 /**
  * Enkrypt AI input scan of each gateway chat request. Requests flagged by a blocking detector are
@@ -1964,15 +1927,11 @@ const OrganizationSettingsSchema = z.object({
 
   // The sorted, normalized ids of the current models catalog an enterprise organization may use,
   // independent of `provider_allow_list`. It is authoritative: model access is enforced from it,
-  // whatever `disable_new_models` says. Trusted only when `model_allow_list_version` is set;
-  // otherwise it is not initialized yet and `model_deny_list` applies. See
+  // whatever `disable_new_models` says. An empty list admits no catalog models. Unrestricted
+  // organizations omit the list; a legacy `model_deny_list` still applies when it is absent. See
   // `packages/web-shared/src/lib/organizations/organization-model-allow-list.ts` and
   // `apps/web/src/lib/organizations/model-allow-list.ts`.
   model_allow_list: z.array(z.string()).optional(),
-  // Marker for `model_allow_list`. The key was used before, with different semantics, by a
-  // feature removed in April 2026, so some organizations still carry stale values. Every writer
-  // of `model_allow_list` sets this in the same write; an unmarked list is overwritten.
-  model_allow_list_version: z.literal(1).optional(),
 
   default_model: z.string().optional(),
   org_auto_model: OrganizationAutoModelSettingsSchema.optional(),
@@ -2031,8 +1990,10 @@ const OrganizationSettingsSchema = z.object({
   // lets members of that domain link sign-in methods other than SSO. Absent
   // means members can not link them.
   allow_non_sso_sign_in_methods: z.boolean().optional(),
-  // Enterprise-only advanced policy. Models new to the catalog
-  // are added to `model_allow_list` unless this is true; then they are put on `model_deny_list`
+  // Set by Kilo admins: routes the organization's GitHub App installation calls through Kilo's shared GitHub egress.
+  github_egress_enabled: z.boolean().optional(),
+  // Enterprise-only advanced policy. Models new to the catalog are allowed by default
+  // unless this is true; then they are put on `model_deny_list`
   // instead, and the ones that become available to the organization are recorded in the audit log.
   // See `apps/web/src/lib/organizations/auto-model-change-log.ts`.
   disable_new_models: z.boolean().optional(),
@@ -2256,6 +2217,7 @@ export const AuditLogAction = z.enum([
   'organization.mode.create', // ✅
   'organization.mode.update', // ✅
   'organization.mode.delete', // ✅
+  'organization.code_index.delete',
   'organization.webhook_trigger.update',
   'organization.group.create',
   'organization.group.update',
@@ -2333,28 +2295,8 @@ export type ByocCredentialEnvelope = {
   };
 };
 
-export type VercelComputeCredentialEnvelope = ByocCredentialEnvelope & {
-  scheme: 'byoc-vercel-credential-rsa-aes-256-gcm';
-};
-
 export type ByocSetupStatus = 'pending' | 'building' | 'ready' | 'failed';
 export type ByocUpgradeStatus = 'pending' | 'building' | 'failed';
-export type VercelComputeSetupStatus = ByocSetupStatus;
-export type VercelComputeUpgradeStatus = ByocUpgradeStatus;
-
-export type VercelComputeTokenScope = 'team' | 'project';
-
-export type VercelComputeSetupStep =
-  | 'validating_access'
-  | 'create_builder'
-  | 'install_system_dependencies'
-  | 'install_node_dependencies'
-  | 'snapshot_builder'
-  | 'create_validator'
-  | 'launch_validator_wrapper'
-  | 'verify_validator_call_home'
-  | 'stop_validator'
-  | 'confirm_terminal';
 
 // --- AuthProviderId ---
 
@@ -2822,17 +2764,25 @@ export type ReviewGuidelineImport = {
 export const CODE_REVIEW_SANDBOX_ALLOCATIONS = [
   'cloudflare-containers-standard-3',
   'cloudflare-containers-standard-4',
-  'vercel-small',
-  'vercel-large',
   'aws-ec2-4g',
   'aws-ec2-8g',
   'aws-ec2-8g-4vcpu',
   'aws-ec2-16g',
 ] as const;
 
-export const CodeReviewSandboxAllocationSchema = z.enum(CODE_REVIEW_SANDBOX_ALLOCATIONS);
+/**
+ * A stored code-review compute choice. Retired Vercel allocations still decode;
+ * a review with one falls back to the default compute.
+ */
+export const StoredCodeReviewSandboxAllocationSchema = z.enum([
+  ...CODE_REVIEW_SANDBOX_ALLOCATIONS,
+  'vercel-small',
+  'vercel-large',
+]);
 
-export type CodeReviewSandboxAllocation = z.infer<typeof CodeReviewSandboxAllocationSchema>;
+export type StoredCodeReviewSandboxAllocation = z.infer<
+  typeof StoredCodeReviewSandboxAllocationSchema
+>;
 
 export const CodeReviewAgentConfigSchema = z.object({
   review_style: z.enum(REVIEW_STYLES),
@@ -2888,16 +2838,18 @@ export const CodeReviewAgentConfigSchema = z.object({
   gate_threshold: z.enum(GATE_THRESHOLDS).optional(),
   review_memory_enabled: z.boolean().optional(),
   review_analytics_enabled: z.boolean().optional(),
-  // Default-off: resolve Kilo's own inline review threads when a later automatic
-  // review confirms the reported problem is fixed at the reviewed head. Absent or
-  // non-boolean values mean off. Repository selection and branch exclusions are
-  // honored before a review binds resolution candidates, and the completion
-  // callback rechecks the live thread, head and opt-in before any write.
+  // Default-off: resolve Kilo's own inline review threads when a later review
+  // confirms the reported problem is fixed at the reviewed head. This covers an
+  // automatic follow-up and a manual GitHub review that publishes to the pull
+  // request; manual GitLab reviews and Kilo-only runs never touch provider thread
+  // state. Absent or non-boolean values mean off. Repository selection and branch
+  // exclusions are honored before a review binds resolution candidates, and the
+  // completion callback rechecks the live thread, head and opt-in before any write.
   auto_resolve_fixed_threads: z.boolean().optional(),
   // Cloud Agent compute allocation this platform's reviews run on. Absent or null
   // keeps the dedicated Kilo review container. Organization settings only; a
   // personal config never stores one.
-  sandbox_allocation: CodeReviewSandboxAllocationSchema.nullable().optional(),
+  sandbox_allocation: StoredCodeReviewSandboxAllocationSchema.nullable().optional(),
 });
 
 export type CodeReviewAgentConfig = z.infer<typeof CodeReviewAgentConfigSchema>;
@@ -4877,6 +4829,9 @@ export const CODE_REVIEW_TERMINAL_REASONS = [
   'billing',
   // The billed or acting user is blocked (abuse, ToS, deletion), not short on credit.
   'account_blocked',
+  // The customer's compute account reached a quota (for example an EC2 account
+  // limit). It is a confirmed account limit, separate from the Kilo container limit.
+  'compute_account_limit_reached',
   'model_not_found',
   // The runtime does not support the requested variant (thinking effort) for the model.
   'model_variant_unsupported',
@@ -4979,6 +4934,9 @@ export type CodeReviewTerminalReason = (typeof CODE_REVIEW_TERMINAL_REASONS)[num
 export const CODE_REVIEW_BENIGN_TERMINAL_REASONS = [
   'billing',
   'account_blocked',
+  // The customer's compute account reached a quota. Nothing on our side can
+  // restore it, so it counts as an account limit rather than a system failure.
+  'compute_account_limit_reached',
   'model_not_found',
   'github_installation_required',
   'github_ip_allow_list',

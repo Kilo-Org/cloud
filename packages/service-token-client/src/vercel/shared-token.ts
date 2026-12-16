@@ -2,7 +2,7 @@
  * Decision D10 (design 4.4, Q49): Vercel instances share the exchanged STS token through the
  * Vercel Runtime Cache instead of each exchanging its own, because `https://oidc.vercel.com/~token`
  * answers 429 after about 100 exchanges per burst, refilling within about 65 seconds, for a whole
- * project or team (proof runs 1 to 3). Web APIs only and no imports, so the file runs unchanged in
+ * project or team (proof runs 1 to 3). Web APIs only, so the file runs unchanged in
  * any runtime; `vercelIdentity` uses it.
  *
  * One request:
@@ -71,6 +71,8 @@
  * 1 or 2 reads and at most 1 delete for one it took from the cache. A custom environment (step
  * 2b) makes no cache call.
  */
+
+import { VERCEL_ISSUER_PREFIX } from '@kilocode/sts-contracts';
 
 /** The part of `getCache()` from `@vercel/functions` this uses. */
 export type SharedCache = {
@@ -205,8 +207,7 @@ function deploymentOf(claims: Record<string, unknown> | null): string | null {
   return parts.join('\n');
 }
 
-/** The exchange's issuer: the team slug form `https://oidc.vercel.com/<team slug>`. */
-const VERCEL_ISSUER_PREFIX = 'https://oidc.vercel.com/';
+/** The exchange's issuer is the team slug form `VERCEL_ISSUER_PREFIX/<team slug>` (sts-contracts). */
 
 /**
  * STS's checks of an exchanged token besides its signature and deployment (`services/sts` README,

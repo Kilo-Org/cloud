@@ -14,50 +14,45 @@ import {
 import { guardrailsIssues } from '@/lib/organization/guardrails-issues';
 
 function config(overrides: Partial<OrgGuardrailsConfig> = {}): OrgGuardrailsConfig {
-  const base = {
+  return {
     enabled: false,
     group_id: null,
     detectors: {
-      injection_attack: { enabled: false, action: 'block' as const },
-      pii: { enabled: false, action: 'block' as const, entities: ['secrets' as const] },
-      keyword_detector: { enabled: false, action: 'block' as const, banned_keywords: [] },
+      injection_attack: { enabled: false, action: 'block' },
+      pii: { enabled: false, action: 'log', groups: ['api_key', 'credentials'] },
+      keyword_detector: { enabled: false, action: 'block', banned_keywords: [] },
       topic_detector: { enabled: false, topic: [] },
       policy_violation: {
         enabled: false,
-        action: 'block' as const,
-        format: 'rules' as const,
+        action: 'block',
+        format: 'rules',
         policy_text: '',
         rules: [],
       },
       toxicity: { enabled: false },
       nsfw: { enabled: false },
-      bias: { enabled: false, action: 'block' as const },
+      bias: { enabled: false, action: 'block' },
       sponge_attack: { enabled: false },
     },
+    ...overrides,
   };
-  return { ...base, ...overrides };
 }
 
 describe('draft round trip', () => {
   it('keeps a saved configuration intact through the draft', () => {
     const saved = config();
-    saved.detectors.pii = { enabled: true, action: 'log', entities: ['pii', 'secrets'] };
+    saved.detectors.pii = { enabled: true, action: 'log', groups: ['contact_info', 'credentials'] };
     expect(fromDraft(toDraft(saved))).toEqual(saved);
   });
 
-  it('drops the PII entities the page does not offer, which the server would refuse', () => {
+  it('saves all four PII groups without rewriting them', () => {
     const saved = config();
     saved.detectors.pii = {
       enabled: true,
       action: 'block',
-      entities: ['pii', 'ip_address', 'url', 'secrets'],
+      groups: ['contact_info', 'api_key', 'personal_info', 'credentials'],
     };
-    const draft = toDraft(saved);
-    expect(draft.detectors.pii.entities).toEqual(['pii', 'secrets']);
-
-    const legacy = { ...draft, detectors: saved.detectors };
-    expect(buildUpdateInput(legacy).detectors.pii.entities).toEqual(['pii', 'secrets']);
-    expect(draftsEqual(legacy, draft)).toBe(true);
+    expect(buildUpdateInput(toDraft(saved)).detectors.pii).toEqual(saved.detectors.pii);
   });
 
   it('identifies a configuration by content, not by key order', () => {
@@ -88,9 +83,9 @@ describe('draft round trip', () => {
     expect(draftsEqual(changed, baseline)).toBe(false);
   });
 
-  it('treats a detector action or entity change as an edit', () => {
+  it('treats a detector action or group change as an edit', () => {
     const saved = config();
-    saved.detectors.pii = { enabled: true, action: 'log', entities: ['secrets'] };
+    saved.detectors.pii = { enabled: true, action: 'log', groups: ['credentials'] };
     const baseline = toDraft(saved);
 
     const blocked = structuredClone(baseline);
@@ -98,8 +93,15 @@ describe('draft round trip', () => {
     expect(draftsEqual(blocked, baseline)).toBe(false);
 
     const wider = structuredClone(baseline);
-    wider.detectors.pii.entities = ['pii', 'secrets'];
+    wider.detectors.pii.groups = ['personal_info', 'credentials'];
     expect(draftsEqual(wider, baseline)).toBe(false);
+  });
+
+  it('does not treat reselecting PII groups in a different order as an edit', () => {
+    const baseline = toDraft(config());
+    const reordered = structuredClone(baseline);
+    reordered.detectors.pii.groups.reverse();
+    expect(draftsEqual(reordered, baseline)).toBe(true);
   });
 });
 
@@ -117,13 +119,17 @@ describe('detector choices', () => {
     expect(off.injection_attack).toEqual({ enabled: false, action: 'block' });
   });
 
-  it('turns PII detection on at the chosen action and keeps its entities', () => {
+  it('turns PII detection on at the chosen action and keeps its groups', () => {
     const detectors = config().detectors;
-    detectors.pii = { enabled: false, action: 'block', entities: ['pii', 'secrets'] };
+    detectors.pii = { enabled: false, action: 'block', groups: ['api_key', 'personal_info'] };
     const on = withInputDetectorChoice(detectors, 'pii', 'log');
-    expect(on.pii).toEqual({ enabled: true, action: 'log', entities: ['pii', 'secrets'] });
+    expect(on.pii).toEqual({ enabled: true, action: 'log', groups: ['api_key', 'personal_info'] });
     const off = withInputDetectorChoice(on, 'pii', 'off');
-    expect(off.pii).toEqual({ enabled: false, action: 'log', entities: ['pii', 'secrets'] });
+    expect(off.pii).toEqual({
+      enabled: false,
+      action: 'log',
+      groups: ['api_key', 'personal_info'],
+    });
   });
 });
 
@@ -131,7 +137,7 @@ describe('hasBlockingDetector', () => {
   it('is false while no configured detector is set to Block', () => {
     const detectors = config().detectors;
     detectors.injection_attack = { enabled: true, action: 'log' };
-    detectors.pii = { enabled: false, action: 'block', entities: ['secrets'] };
+    detectors.pii = { enabled: false, action: 'block', groups: ['credentials'] };
     expect(hasBlockingDetector(detectors)).toBe(false);
   });
 
@@ -141,7 +147,7 @@ describe('hasBlockingDetector', () => {
     expect(hasBlockingDetector(injection)).toBe(true);
 
     const pii = config().detectors;
-    pii.pii = { enabled: true, action: 'block', entities: ['secrets'] };
+    pii.pii = { enabled: true, action: 'block', groups: ['credentials'] };
     expect(hasBlockingDetector(pii)).toBe(true);
   });
 
@@ -169,22 +175,16 @@ describe('guardrailsIssues', () => {
     injection.detectors.injection_attack = { enabled: true, action: 'log' };
     expect(guardrailsIssues(toDraft(injection))).toEqual([]);
     const pii = config({ enabled: true });
-    pii.detectors.pii = { enabled: true, action: 'block', entities: ['secrets'] };
+    pii.detectors.pii = { enabled: true, action: 'block', groups: ['credentials'] };
     expect(guardrailsIssues(toDraft(pii))).toEqual([]);
   });
 
-  it('requires an entity while PII detection is on', () => {
+  it('requires a group while PII detection is on', () => {
     const saved = config();
-    saved.detectors.pii = { enabled: true, action: 'block', entities: [] };
-    expect(guardrailsIssues(toDraft(saved))).toEqual(['piiEntityRequired']);
-    saved.detectors.pii = { enabled: false, action: 'block', entities: [] };
+    saved.detectors.pii = { enabled: true, action: 'block', groups: [] };
+    expect(guardrailsIssues(toDraft(saved))).toEqual(['piiGroupRequired']);
+    saved.detectors.pii = { enabled: false, action: 'block', groups: [] };
     expect(guardrailsIssues(toDraft(saved))).toEqual([]);
-  });
-
-  it('counts only the entities the page offers', () => {
-    const saved = config();
-    saved.detectors.pii = { enabled: true, action: 'block', entities: ['ip_address', 'url'] };
-    expect(guardrailsIssues(toDraft(saved))).toEqual(['piiEntityRequired']);
   });
 });
 
@@ -209,9 +209,20 @@ describe('isGuardrailsFormDraft', () => {
 
   it('accepts a draft that breaks a limit, which Save reports instead', () => {
     const saved = config();
-    saved.detectors.pii = { enabled: true, action: 'block', entities: [] };
-    expect(guardrailsIssues(toDraft(saved))).toContain('piiEntityRequired');
+    saved.detectors.pii = { enabled: true, action: 'block', groups: [] };
+    expect(guardrailsIssues(toDraft(saved))).toContain('piiGroupRequired');
     expect(isGuardrailsFormDraft(toDraft(saved))).toBe(true);
+  });
+
+  it('rejects drafts with missing or invalid PII group selections', () => {
+    const draft = toDraft(config());
+    for (const groups of [undefined, ['url'], ['api_key', 'api_key']]) {
+      const invalid = {
+        ...draft,
+        detectors: { ...draft.detectors, pii: { ...draft.detectors.pii, groups } },
+      };
+      expect(isGuardrailsFormDraft(invalid)).toBe(false);
+    }
   });
 
   it('rejects a foreign shape, a missing detector, and an unknown action', () => {

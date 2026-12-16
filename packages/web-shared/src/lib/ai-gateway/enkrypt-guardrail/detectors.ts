@@ -1,14 +1,11 @@
 import {
-  ENKRYPT_CONFIGURABLE_PII_ENTITIES,
   ENKRYPT_DETECTOR_IDS,
-  ENKRYPT_PII_ENTITIES,
-  type EnkryptConfigurablePiiEntity,
   type EnkryptDetectorId,
   type EnkryptInputDetectors,
   type EnkryptInputDetectorsSchema,
   type EnkryptOutputDetectorId,
   type EnkryptOutputDetectors,
-  type EnkryptPiiEntity,
+  type EnkryptPiiGroup,
   type EnkryptPolicyRule,
 } from '@kilocode/db/schema-types';
 import type * as z from 'zod';
@@ -62,7 +59,7 @@ type EnkryptSharedDetectorDefaults = {
  */
 function enkryptDetectorDefaults(): EnkryptSharedDetectorDefaults {
   return {
-    pii: { enabled: false, entities: [...ENKRYPT_CONFIGURABLE_PII_ENTITIES] },
+    pii: { enabled: false, groups: ['api_key', 'credentials'] },
     keyword_detector: { enabled: false, banned_keywords: [] },
     topic_detector: { enabled: false, topic: [] },
     policy_violation: {
@@ -79,10 +76,8 @@ function enkryptDetectorDefaults(): EnkryptSharedDetectorDefaults {
 
 /**
  * The input detectors of an organization that enabled the guardrail without saving any: prompt
- * injection is logged, not blocked, and PII detection is off. When an admin turns PII detection on,
- * it starts at Log only: Enkrypt flags many identifiers in source code as personal data or
- * credentials (for example `access_token_encrypted` or type names), so blocking rejects ordinary
- * coding requests. Detectors without input controls stay off; see `enforcedEnkryptInputDetectors`.
+ * injection is logged, not blocked, and PII detection is off. PII starts with Enkrypt's recommended
+ * groups and Log only so admins can review detections before blocking requests.
  */
 export function createDefaultEnkryptInputDetectors(): EnkryptInputDetectors {
   const defaults = enkryptDetectorDefaults();
@@ -111,31 +106,21 @@ export const ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS = [
 /**
  * The input detectors the gateway enforces: the configurable ones as saved and the defaults, which
  * turns them off, for every other one, whatever was saved for it. A detector without input controls
- * therefore never runs. PII detection only looks for the entities admins can select.
+ * therefore never runs.
  */
 export function enforcedEnkryptInputDetectors(
   detectors: EnkryptInputDetectors
 ): EnkryptInputDetectors {
   const enforced = createDefaultEnkryptInputDetectors();
   enforced.injection_attack = detectors.injection_attack;
-  const entities = detectors.pii.entities.filter(isConfigurablePiiEntity);
-  enforced.pii = {
-    ...detectors.pii,
-    enabled: detectors.pii.enabled && entities.length > 0,
-    entities,
-  };
+  enforced.pii = detectors.pii;
   return enforced;
-}
-
-function isConfigurablePiiEntity(entity: EnkryptPiiEntity): entity is EnkryptConfigurablePiiEntity {
-  return ENKRYPT_CONFIGURABLE_PII_ENTITIES.some(configurable => configurable === entity);
 }
 
 /**
  * The input detectors as saved. Prompt injection is saved with `action` only while it is set to
  * Log only, because versions from before the choice reject the key and then fail every scanned
- * request. A missing `action` reads as block, so a detector turned off resumes at Block. PII
- * detection always had an `action`; it is saved with only the entities admins can select.
+ * request. A missing `action` reads as block, so a detector turned off resumes at Block.
  * Policy violation detection is saved off: its support was removed, and released mobile builds
  * still offer it, so a saved policy must not look enforced. It may be re-added in the future.
  */
@@ -149,7 +134,6 @@ export function storableEnkryptInputDetectors(
       injectionAttack.enabled && action === 'log'
         ? { ...injectionAttack, action }
         : injectionAttack,
-    pii: { ...detectors.pii, entities: detectors.pii.entities.filter(isConfigurablePiiEntity) },
     policy_violation: { ...detectors.policy_violation, enabled: false },
   };
 }
@@ -183,58 +167,6 @@ export function createEmptyEnkryptOutputDetectors(): EnkryptOutputDetectors {
   };
 }
 
-/**
- * The credential entities a `secrets` selection is sent as, as Enkrypt recommended. Enkrypt's own
- * `secrets` entity flags nearly any identifier, file name, hash or ID in coding-agent traffic, and
- * its generic `secret` entity does too.
- */
-export const ENKRYPT_CREDENTIAL_ENTITIES = [
-  'api_tokens',
-  'aws_secret_key',
-  'password',
-  'api_key',
-  'access_token',
-  'recovery_code',
-] as const;
-
-/**
- * The personal data entities a `pii` selection is sent as. Enkrypt ignores its own `pii` and
- * `secrets` entities in a request that names any other entity, so `pii` cannot be sent next to the
- * credential entities.
- */
-export const ENKRYPT_PERSONAL_DATA_ENTITIES = [
-  'person_name',
-  'email_address',
-  'phone_number',
-] as const;
-
-const ENKRYPT_REQUEST_PII_ENTITIES = {
-  pii: ENKRYPT_PERSONAL_DATA_ENTITIES,
-  secrets: ENKRYPT_CREDENTIAL_ENTITIES,
-  ip_address: ['ip_address'],
-  url: ['url'],
-} as const satisfies Record<EnkryptPiiEntity, readonly string[]>;
-
-export type EnkryptDetectRequestPiiEntity =
-  (typeof ENKRYPT_REQUEST_PII_ENTITIES)[EnkryptPiiEntity][number];
-
-function toRequestPiiEntities(
-  entities: readonly EnkryptPiiEntity[]
-): EnkryptDetectRequestPiiEntity[] {
-  return ENKRYPT_PII_ENTITIES.filter(entity => entities.includes(entity)).flatMap(
-    entity => ENKRYPT_REQUEST_PII_ENTITIES[entity]
-  );
-}
-
-/** The selected PII entities a request's entities were built from; see `toRequestPiiEntities`. */
-export function selectedPiiEntities(
-  entities: readonly EnkryptDetectRequestPiiEntity[]
-): EnkryptPiiEntity[] {
-  return ENKRYPT_PII_ENTITIES.filter(entity =>
-    ENKRYPT_REQUEST_PII_ENTITIES[entity].some(requested => entities.includes(requested))
-  );
-}
-
 type EnabledToggle = { enabled: true };
 
 type EnkryptRequestPolicyRule = Omit<EnkryptPolicyRule, 'display_text'> & {
@@ -246,7 +178,7 @@ type EnkryptRequestPolicyRule = Omit<EnkryptPolicyRule, 'display_text'> & {
 /** The `detectors` object of Enkrypt's `POST /guardrails/detect` request. */
 export type EnkryptDetectRequestDetectors = {
   injection_attack?: EnabledToggle & { need_explanation: false };
-  pii?: EnabledToggle & { entities: EnkryptDetectRequestPiiEntity[] };
+  pii?: EnabledToggle & { entities: []; groups: EnkryptPiiGroup[]; exclude?: ['password'] };
   keyword_detector?: EnabledToggle & { banned_keywords: string[] };
   topic_detector?: EnabledToggle & { topic: string[] };
   policy_violation?: EnabledToggle & { need_explanation: false } & (
@@ -296,7 +228,11 @@ export function buildEnkryptDetectRequestDetectors(
   } = detectors;
 
   if (injection_attack.enabled) request.injection_attack = { ...on, need_explanation: false };
-  if (pii.enabled) request.pii = { ...on, entities: toRequestPiiEntities(pii.entities) };
+  if (pii.enabled && pii.groups.length > 0) {
+    // /guardrails/detect requires an entities array even when selecting by group alone.
+    request.pii = { ...on, entities: [], groups: pii.groups };
+    if (pii.groups.includes('credentials')) request.pii.exclude = ['password'];
+  }
   if (keyword_detector.enabled) {
     request.keyword_detector = { ...on, banned_keywords: keyword_detector.banned_keywords };
   }

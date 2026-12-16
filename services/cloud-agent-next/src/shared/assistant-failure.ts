@@ -478,6 +478,16 @@ export function hasAccountQuotaBodyEvidence(body: string | undefined, status?: n
   return evidence !== undefined && (evidence.accountQuota || evidence.providerQuota);
 }
 
+/**
+ * True when a bounded error body carries the gateway's fixed BYOK refusal tag.
+ * The native error adapter translates `response.body` into the v1 `responseBody`
+ * for this one tag only, so a translated error keeps BYOK ownership without
+ * carrying a body that could name another gateway origin.
+ */
+export function hasGatewayByokTag(body: string | undefined): boolean {
+  return body !== undefined && parseBoundedErrorBody(body)?.errorType === 'byok_error';
+}
+
 function classifyGatewayOrigin(
   errorType: string | undefined
 ): CloudAgentAssistantFailureReason | undefined {

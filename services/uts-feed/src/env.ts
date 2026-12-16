@@ -45,7 +45,11 @@ export type Env = {
  */
 export type FeedHttps =
   | { status: 'unconfigured' }
-  | { status: 'on'; stsIssuer: string; workloads: readonly string[] };
+  | {
+      status: 'on';
+      stsIssuer: string;
+      workloads: readonly string[];
+    };
 
 export type FeedConfig = {
   environment: UtsEnvironment;
@@ -79,7 +83,11 @@ function stsIssuerOf(environment: UtsEnvironment, stsUrl: string | undefined): s
 function httpsOf(environment: UtsEnvironment, vars: z.infer<typeof EnvVarsSchema>): FeedHttps {
   const stsIssuer = stsIssuerOf(environment, vars.STS_URL);
   if (stsIssuer === null) return { status: 'unconfigured' };
-  return { status: 'on', stsIssuer, workloads: UTS_FEED_HTTPS_WORKLOADS[environment] };
+  return {
+    status: 'on',
+    stsIssuer,
+    workloads: UTS_FEED_HTTPS_WORKLOADS[environment],
+  };
 }
 
 /** One parsed config per env object; a Worker deployment's env is fixed for the isolate. */

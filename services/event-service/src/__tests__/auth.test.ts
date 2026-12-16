@@ -413,7 +413,7 @@ describe('authenticateBearer', () => {
     ['a revoked subject', { sub: FIXTURE_REVOKED_SUBJECT }, 401],
     ['an expired token', { iat: 1_000, exp: 1_600 }, 401],
     ['a token for another environment', { env: 'development' }, 401],
-    ['an STS issuer', { iss: 'https://sts.kiloapps.io' }, 401],
+    ['an STS issuer', { iss: 'https://sts.kilo-sts.dev' }, 401],
     ['a delegated actor', { act: { sub: 'fixture-actor' } }, 403],
     ['a token without a session', { sid: undefined }, 401],
   ])('refuses %s with the verifier response', async (_name, claims, status) => {

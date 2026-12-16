@@ -26,20 +26,36 @@ import {
   applyKiloPermissions,
   MAX_KILO_CONFIG_BYTES,
   parseAgentPermissions,
+  parseAgentPermissionsV2,
   parseKiloPermissions,
   permissionScopeLabels,
   permissionScopes,
   validateAgentPermissions,
   type AgentPermissionsDocument,
+  type AgentPermissionsV2Document,
   type PermissionDraftMetadata,
   type PermissionScope,
 } from './permission-policy-json';
 
-export type PermissionDraft =
-  | { view: 'rules'; document: AgentPermissionsDocument }
-  | { view: 'json'; text: string; document: AgentPermissionsDocument };
+type V1PermissionDraft =
+  | { schemaVersion: 1; view: 'rules'; document: AgentPermissionsDocument }
+  | { schemaVersion: 1; view: 'json'; text: string; document: AgentPermissionsDocument };
+type V2PermissionDraft = {
+  schemaVersion: 2;
+  view: 'json';
+  text: string;
+  document: AgentPermissionsV2Document;
+};
+export type PermissionDraft = V1PermissionDraft | V2PermissionDraft;
 
+export function validatePermissionDraft(
+  draft: V1PermissionDraft
+): ReturnType<typeof parseAgentPermissions>;
+export function validatePermissionDraft(
+  draft: V2PermissionDraft
+): ReturnType<typeof parseAgentPermissionsV2>;
 export function validatePermissionDraft(draft: PermissionDraft) {
+  if (draft.schemaVersion === 2) return parseAgentPermissionsV2(draft.text);
   return draft.view === 'json'
     ? parseAgentPermissions(draft.text)
     : validateAgentPermissions(draft.document);
@@ -53,6 +69,52 @@ export function AgentPermissionsEditor({
   draft: PermissionDraft;
   busy: boolean;
   onChange: (draft: PermissionDraft) => void;
+}) {
+  return draft.schemaVersion === 2 ? (
+    <AgentPermissionsV2Editor draft={draft} busy={busy} onChange={onChange} />
+  ) : (
+    <AgentPermissionsV1Editor draft={draft} busy={busy} onChange={onChange} />
+  );
+}
+
+function AgentPermissionsV2Editor({
+  draft,
+  busy,
+  onChange,
+}: {
+  draft: V2PermissionDraft;
+  busy: boolean;
+  onChange: (draft: V2PermissionDraft) => void;
+}) {
+  const id = useId();
+  return (
+    <div className="grid min-h-0 flex-1 gap-1.5">
+      <Label htmlFor={`${id}-json`}>Policy JSON</Label>
+      <Textarea
+        id={`${id}-json`}
+        spellCheck={false}
+        rows={12}
+        className="min-h-64 resize-none overflow-auto overscroll-contain font-mono"
+        value={draft.text}
+        disabled={busy}
+        onChange={event => onChange({ ...draft, text: event.target.value })}
+      />
+      <p className="type-label text-muted-foreground">
+        Use strict schema v2 JSON. Top-level rules apply to every OS. Use <code>by_os</code> for
+        OS-specific rules. Do not include the policy name, kind, or schema version.
+      </p>
+    </div>
+  );
+}
+
+function AgentPermissionsV1Editor({
+  draft,
+  busy,
+  onChange,
+}: {
+  draft: V1PermissionDraft;
+  busy: boolean;
+  onChange: (draft: V1PermissionDraft) => void;
 }) {
   const id = useId();
   const fileInput = useRef<HTMLInputElement>(null);
@@ -88,7 +150,7 @@ export function AgentPermissionsEditor({
     } else if (view === 'rules' && draft.view === 'json') {
       if (draft.text === JSON.stringify(draft.document, null, 2)) {
         setJsonError(null);
-        onChange({ view: 'rules', document: draft.document });
+        onChange({ schemaVersion: 1, view: 'rules', document: draft.document });
         return;
       }
       const parsed = parseAgentPermissions(draft.text, draft.document, metadata);
@@ -97,7 +159,7 @@ export function AgentPermissionsEditor({
         return;
       }
       setJsonError(null);
-      onChange({ view: 'rules', document: parsed.value });
+      onChange({ schemaVersion: 1, view: 'rules', document: parsed.value });
     }
   }
 
@@ -155,8 +217,13 @@ export function AgentPermissionsEditor({
     }
     onChange(
       draft.view === 'json'
-        ? { view: 'json', document: result.value, text: JSON.stringify(result.value, null, 2) }
-        : { view: 'rules', document: result.value }
+        ? {
+            schemaVersion: 1,
+            view: 'json',
+            document: result.value,
+            text: JSON.stringify(result.value, null, 2),
+          }
+        : { schemaVersion: 1, view: 'rules', document: result.value }
     );
     setPending(null);
     setImportError(null);
@@ -425,7 +492,7 @@ export function AgentPermissionsEditor({
           onFilterChange={setFilter}
           disabled={busy}
           metadata={metadata}
-          onChange={document => onChange({ view: 'rules', document })}
+          onChange={document => onChange({ schemaVersion: 1, view: 'rules', document })}
         />
       </TabsContent>
       <TabsContent value="json" className="mt-4 flex-1 flex-col gap-1.5 data-[state=active]:flex">

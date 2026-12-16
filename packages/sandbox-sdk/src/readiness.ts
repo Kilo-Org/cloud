@@ -44,6 +44,7 @@ export function sandboxReadiness(
           {
             status: info.status,
             deletionState: info.deletionState,
+            errorCode: info.errorCode,
           }
         );
       }

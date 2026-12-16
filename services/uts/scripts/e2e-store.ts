@@ -50,7 +50,7 @@ export function localDatabaseUrl(name: string, fallback?: string): URL {
 export async function lookupInferencePatId(admin: pg.Client, pat: string): Promise<string | null> {
   const hash = createHash('sha256').update(pat).digest();
   const { rows } = await admin.query<{ pat_id: string }>(
-    'SELECT pat_id FROM uts.lookup_pat($1) WHERE audience = $2 AND scope = $3',
+    'SELECT pat_id FROM uts.lookup_pat_v2($1) WHERE audience = $2 AND scope = $3',
     [hash, KILO_GATEWAY_AUDIENCE, KILO_GATEWAY_INFERENCE_SCOPE]
   );
   return rows[0]?.pat_id ?? null;

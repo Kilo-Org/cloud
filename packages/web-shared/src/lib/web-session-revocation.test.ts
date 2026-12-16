@@ -306,8 +306,8 @@ describe('web session revocation', () => {
   });
 
   it('rotates the pepper of a hold-enrolled account without mutating its held authority row', async () => {
-    const saved = process.env.UTS_WEB_ACCOUNT_COPY;
-    process.env.UTS_WEB_ACCOUNT_COPY = 'on';
+    const saved = process.env.UTS_BROWSER_SESSIONS;
+    process.env.UTS_BROWSER_SESSIONS = 'on';
     // A copy-enabled deployment advances the authority version on an ordinary sign-out, but a
     // hold-enrolled row belongs to its prepared hold: only the local pepper may rotate.
     const user = await insertTestUser({ web_session_pepper: 'held-before' });
@@ -337,8 +337,8 @@ describe('web session revocation', () => {
       await db
         .delete(uts_web_authority_versions)
         .where(eq(uts_web_authority_versions.subject, user.id));
-      if (saved === undefined) delete process.env.UTS_WEB_ACCOUNT_COPY;
-      else process.env.UTS_WEB_ACCOUNT_COPY = saved;
+      if (saved === undefined) delete process.env.UTS_BROWSER_SESSIONS;
+      else process.env.UTS_BROWSER_SESSIONS = saved;
     }
   });
 

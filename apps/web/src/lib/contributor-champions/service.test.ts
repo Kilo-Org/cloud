@@ -19,7 +19,6 @@ const mockCreateGitHubEgressFetch = jest.fn();
 
 const originalEnv = process.env;
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  CONTRIBUTOR_CHAMPION_TEAM_EMAILS: '',
   STS_URL: '',
   isConfirmedProductionRuntime: () => false,
 }));
@@ -171,10 +170,13 @@ describe('contributor champions service', () => {
   beforeEach(async () => {
     jest.clearAllMocks();
     mockCreateGitHubEgressFetch.mockReset();
-    process.env = { ...originalEnv, GITHUB_ADMIN_STATS_TOKEN: 'test-github-token' };
+    process.env = {
+      ...originalEnv,
+      GITHUB_ADMIN_STATS_TOKEN: 'test-github-token',
+      CONTRIBUTOR_CHAMPION_TEAM_EMAILS: '',
+    };
     // The egress route is chosen from the environment, so every test starts on the direct path.
     delete process.env.GITHUB_EGRESS_ORIGIN;
-    delete process.env.GITHUB_EGRESS_ORG_IDS;
     // eslint-disable-next-line drizzle/enforce-delete-with-where
     await db.delete(contributor_champion_memberships);
     // eslint-disable-next-line drizzle/enforce-delete-with-where
@@ -1302,7 +1304,6 @@ describe('contributor champions service', () => {
 
   it('routes contributor champion reads through the egress fetch when GITHUB_EGRESS_ORIGIN is set', async () => {
     process.env.GITHUB_EGRESS_ORIGIN = 'https://egress.example.test';
-    delete process.env.GITHUB_EGRESS_ORG_IDS;
     const egressFetch = jest.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
       jsonResponse({ total_count: 0, items: [] })
     );

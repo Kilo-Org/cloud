@@ -1,20 +1,49 @@
 import { headers } from 'next/headers';
-import { getUserFromAuthOrRedirect } from '@kilocode/web-shared/lib/user/server';
+import { utsOrganizationDisplayName } from '@kilocode/uts-contracts';
+import { loadEffectiveMembershipNames } from '@kilocode/web-shared/lib/organizations/effective-membership';
+import { getUserFromAuth, userOrRedirect } from '@kilocode/web-shared/lib/user/server';
+import { getCredentialCardReference } from '@kilocode/web-shared/lib/uts-bff/credential-management';
+import { SignedInDevicesCard } from '@/components/auth/SignedInDevicesCard';
 import { PageLayout } from '@/components/PageLayout';
 import { describeUserAgent } from '@/lib/auth/sign-in-method-change-request';
 import { SessionsPageContent } from './SessionsPageContent';
 
 export default async function SessionsPage() {
-  const user = await getUserFromAuthOrRedirect('/users/sign_in');
+  const auth = await getUserFromAuth({ adminOnly: false, DANGEROUS_allowBlockedUsers: true });
+  const user = await userOrRedirect(auth, '/users/sign_in');
+  const sessionRef = await getCredentialCardReference(user.id, auth);
+  const memberships = sessionRef
+    ? await loadEffectiveMembershipNames(user.id).catch(() => {
+        console.error('Could not load organization names for signed-in devices');
+        return [];
+      })
+    : [];
   const currentBrowserLabel = describeUserAgent((await headers()).get('user-agent'));
 
   return (
     <PageLayout title="Sessions & devices" subtitle="Review where your Kilo account is signed in.">
-      <SessionsPageContent
-        key={user.id}
-        currentBrowserLabel={currentBrowserLabel}
-        currentUserId={user.id}
-      />
+      <div className="space-y-6">
+        <SessionsPageContent
+          key={user.id}
+          currentBrowserLabel={currentBrowserLabel}
+          currentUserId={user.id}
+        />
+        {sessionRef ? (
+          <SignedInDevicesCard
+            key={sessionRef}
+            sessionRef={sessionRef}
+            canSignIn={false}
+            organizations={memberships.map(({ organizationId, name }) => ({
+              id: organizationId,
+              name: utsOrganizationDisplayName(name, organizationId),
+            }))}
+          />
+        ) : (
+          <p role="status" className="text-muted-foreground">
+            This browser can’t list devices that use the newer sign-in method.
+          </p>
+        )}
+      </div>
     </PageLayout>
   );
 }

@@ -5179,17 +5179,20 @@
         "description": "निर्देशों को ओवरराइड करने या मॉडल को जेलब्रेक करने के प्रयासों का पता लगाता है।"
       },
       "pii": {
-        "label": "PII और गोपनीय जानकारी"
+        "label": "PII और गोपनीय जानकारी",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API कुंजियाँ",
+      "contactInformation": "संपर्क की जानकारी",
       "personalData": {
         "label": "व्यक्तिगत डेटा",
         "description": "नाम, ईमेल पते, फ़ोन नंबर।"
       },
       "secrets": {
         "label": "गोपनीय जानकारी",
-        "description": "API कुंजियाँ, टोकन, पासवर्ड।"
+        "description": "API कुंजियाँ, टोकन।"
       }
     }
   },

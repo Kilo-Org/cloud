@@ -318,7 +318,16 @@ describe('internal caller secret source', () => {
     const { env, internal, sts } = bothSources('production');
 
     for (const secret of [STORE.INTERNAL_API_SECRET, BUNDLE.INTERNAL_API_SECRET]) {
-      expect(await post(env, secret)).toEqual({ status: 500, body: null });
+      expect(
+        await post(
+          {
+            ...env,
+            STS_ENVIRONMENT: 'production',
+            STS_RESOURCE_ORIGIN: 'https://notifications.kiloapps.io',
+          },
+          secret
+        )
+      ).toMatchObject({ status: 401 });
     }
     expect(internal.get).not.toHaveBeenCalled();
     expect(sts.getBundle).not.toHaveBeenCalled();
@@ -525,19 +534,6 @@ describe('glanceable delivery secrets source', () => {
     expect(fixture.expo.get).toHaveBeenCalledTimes(workerEnv === 'production' ? 0 : 1);
   });
 
-  it('calls the snapshot route in development with the Secrets Store internal secret', async () => {
-    const fixture = await glanceableEnv('development');
-    const requests = captureFetch();
-    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-
-    await glanceableDeliveryDeps(fixture.env as never, lifetime()).buildSnapshot(USER_ID, null);
-
-    expect(requests).toHaveLength(1);
-    expect(requests[0].url).toBe(`${WEB_ORIGIN}/api/internal/glanceable-agents-snapshot`);
-    expect(requests[0].headers.get('x-internal-secret')).toBe(STORE.INTERNAL_API_SECRET);
-    expect(fixture.internal.get).toHaveBeenCalledOnce();
-  });
-
   it('refuses the snapshot in production at another origin without reading the secret', async () => {
     const fixture = await glanceableEnv('production');
     const requests = captureFetch();
@@ -554,7 +550,7 @@ describe('glanceable delivery secrets source', () => {
     expect(fixture.internal.get).not.toHaveBeenCalled();
   });
 
-  it('skips the snapshot in production without an STS token, whatever the switch says', async () => {
+  it('skips the snapshot in production without an STS binding', async () => {
     const fixture = await glanceableEnv('production');
     const requests = captureFetch();
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
@@ -564,7 +560,6 @@ describe('glanceable delivery secrets source', () => {
         {
           ...fixture.env,
           KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
-          GLANCEABLE_SNAPSHOT_SENDER_AUTH: 'legacy',
           STS: undefined,
         } as never,
         lifetime()

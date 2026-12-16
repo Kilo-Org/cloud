@@ -104,10 +104,11 @@ describe('V2 values', () => {
     expect(environmentReferenceSchema.parse(v2Reference)).toEqual(v2Reference);
   });
 
-  it('rejects a V2 session reference with a repository without a branch', () => {
-    expect(() =>
-      environmentReferenceSchema.parse({ ...v2Reference, repositories: [API, WEB] })
-    ).toThrow();
+  it('accepts a V2 session reference without a branch for automatic branch creation off', () => {
+    expect(environmentReferenceSchema.parse({ ...v2Reference, repositories: [API, WEB] })).toEqual({
+      ...v2Reference,
+      repositories: [API, WEB],
+    });
   });
 
   it('rejects a reference with both alternatives, or with neither', () => {

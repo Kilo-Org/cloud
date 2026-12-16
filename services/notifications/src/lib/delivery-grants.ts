@@ -1,3 +1,4 @@
+import { stsBrokerProof, type StsBrokerEnv } from '../secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { MintBinding } from '@kilocode/service-token-client';
 import {
@@ -9,6 +10,7 @@ import {
   UTS_GRANTS_LIVE_SCOPE,
   type GrantPair,
 } from '@kilocode/uts-contracts';
+import { fetchWithTimeout } from '@kilocode/worker-utils';
 import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import { z } from 'zod';
 
@@ -63,7 +65,7 @@ const DEVELOPMENT_GRANTS_LIVE_URL = `${UTS_ENDPOINTS.development.issuer}${UTS_GR
 /** How long each UTS request may take before its stamped rows are skipped. */
 const GRANTS_LIVE_TIMEOUT_MS = 5_000;
 
-export type DeliveryGrantsEnv = { STS?: MintBinding; WORKER_ENV?: string };
+export type DeliveryGrantsEnv = StsBrokerEnv & { STS?: MintBinding; WORKER_ENV?: string };
 
 /**
  * One UTS call per invocation, with a `uts:grants.live.read` STS token. Nothing is cached: a
@@ -86,19 +88,25 @@ export function utsGrantLiveness(
       return { live: new Set<string>(), held: new Set<string>(), heldReported: true };
     }
     try {
-      const read = await readStsToken(env.STS, GRANTS_LIVE_READ, ctx);
+      const read = await readStsToken(env.STS, GRANTS_LIVE_READ, ctx, {
+        brokerProof: stsBrokerProof(env),
+      });
       if (read.kind !== 'token') {
         console.warn('delivery_grants_unavailable', { reason: read.reason });
         return null;
       }
       const send = (body: unknown) =>
-        fetch(url, {
-          method: 'POST',
-          headers: { authorization: `Bearer ${read.token}`, 'content-type': 'application/json' },
-          body: JSON.stringify(body),
-          redirect: 'manual',
-          signal: AbortSignal.timeout(GRANTS_LIVE_TIMEOUT_MS),
-        });
+        fetchWithTimeout(
+          fetch,
+          url,
+          {
+            method: 'POST',
+            headers: { authorization: `Bearer ${read.token}`, 'content-type': 'application/json' },
+            body: JSON.stringify(body),
+            redirect: 'manual',
+          },
+          GRANTS_LIVE_TIMEOUT_MS
+        );
       // Ask for the hold separation so a prepared credential removal suppresses delivery
       // instead of retiring a registration that resumes when the hold aborts. A UTS of an
       // earlier release parses its body strictly and rejects the unknown field with 400, so ask
@@ -106,10 +114,11 @@ export function utsGrantLiveness(
       // row retryable rather than retired.
       let response = await send({ pairs, held: true });
       if (response.status === 400) {
-        await response.body?.cancel();
+        void response.body?.cancel().catch(() => undefined);
         response = await send({ pairs });
       }
       if (response.status !== 200) {
+        void response.body?.cancel().catch(() => undefined);
         console.warn('delivery_grants_unavailable', { reason: 'status', status: response.status });
         return null;
       }

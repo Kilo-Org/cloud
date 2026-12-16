@@ -5178,17 +5178,20 @@
         "description": "Greinir tilraunir til að hnekkja fyrirmælum eða komast fram hjá vernd líkansins."
       },
       "pii": {
-        "label": "PII og leyndarmál"
+        "label": "PII og leyndarmál",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API-lyklar",
+      "contactInformation": "Samskiptaupplýsingar",
       "personalData": {
         "label": "Persónugögn",
         "description": "Nöfn, netföng, símanúmer."
       },
       "secrets": {
         "label": "Leyndarmál",
-        "description": "API-lyklar, auðkennistákn og lykilorð."
+        "description": "API-lyklar, auðkennistákn."
       }
     }
   },

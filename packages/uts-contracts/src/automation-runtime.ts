@@ -1,3 +1,4 @@
+import { STS_WEB_CLOUD_AGENT_AUTOMATION_AUTHORIZE } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import {
   BotRuntimeSessionIdSchema,
@@ -7,7 +8,8 @@ import {
 
 export const UTS_AUTOMATION_RUNTIME_ADMISSION_PATH =
   '/api/internal/work-grants/authorize-cloud-agent-automation';
-export const UTS_AUTOMATION_RUNTIME_ADMISSION_SCOPE = 'web:cloud-agent-automation.authorize';
+export const UTS_AUTOMATION_RUNTIME_ADMISSION_SCOPE =
+  STS_WEB_CLOUD_AGENT_AUTOMATION_AUTHORIZE.scope;
 export const UTS_AUTOMATION_REQUEST_HEADER = 'x-kilo-automation-request-id';
 
 const targetSlug = /^[A-Za-z0-9_-]+$/;

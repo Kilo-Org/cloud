@@ -137,7 +137,7 @@ const headers = (cookie = SESSION_A) => new Headers({ cookie });
 
 beforeEach(() => {
   jest.resetAllMocks();
-  delete process.env.UTS_FORGE_GRANT_AUTO_ENROLL;
+
   mockEnrollWorkspaceBind.mockImplementation(
     jest.requireActual<WorkspaceCredentialsModule>('./bitbucket/workspace-access-token-credentials')
       .enrollUnenrolledBitbucketWorkspaceAccessTokenGrant
@@ -247,16 +247,11 @@ function delay(ms: number): Promise<void> {
 }
 
 describe('isGitForgeAutoEnrollCandidate', () => {
-  it('admits only a UTS browser session while the deployment switch is on', () => {
+  it('admits only a UTS browser session', () => {
     expect(isGitForgeAutoEnrollCandidate({ browserSessionFamily: 'uts', webSessionId })).toBe(true);
     expect(isGitForgeAutoEnrollCandidate({ browserSessionFamily: 'uts' })).toBe(false);
     expect(isGitForgeAutoEnrollCandidate({ browserSessionFamily: 'nextauth' })).toBe(false);
     expect(isGitForgeAutoEnrollCandidate({})).toBe(false);
-
-    process.env.UTS_FORGE_GRANT_AUTO_ENROLL = 'off';
-    expect(isGitForgeAutoEnrollCandidate({ browserSessionFamily: 'uts', webSessionId })).toBe(
-      false
-    );
   });
 });
 

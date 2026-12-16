@@ -1,5 +1,6 @@
 import { SecretNameSchema } from '@kilocode/sts-contracts';
 import { z } from 'zod';
+import { RETAINED_LAST_GOOD_MAX_MS } from '../constants';
 import type { ManagerEntry } from '../infisical/client';
 import { SHARED_FOLDER_PATH, type SecretAliases } from '../policy/schema';
 import type { BundleSecrets, RetainedSinceMap } from '../types';
@@ -155,20 +156,30 @@ export function acceptFolderRead(
     const wasRefused = previousRefused.get(key) === reference.version;
     if (canonical === undefined) {
       refused.push(reference);
-      if (lastGood !== undefined) {
+      // A last-good retained past the cap is treated as absent: it is not pushed and its
+      // stamp is omitted, so the next bundle serves the name missing. A row with no stamp
+      // (first retention, or a copy sealed before tracking) never expires on this read.
+      const previousStamp = previousRetainedSince[key];
+      const effectiveLastGood =
+        lastGood !== undefined &&
+        previousStamp !== undefined &&
+        nowMs - previousStamp > RETAINED_LAST_GOOD_MAX_MS
+          ? undefined
+          : lastGood;
+      if (effectiveLastGood !== undefined) {
         // First retention stamps the sidecar entry; an already-retained row keeps its
         // original stamp, and a copy sealed before tracking (no sidecar entry) counts as
         // retained from this read, never as infinitely old. The entry itself is untouched,
         // so an unchanged copy keeps its identity and needs no reseal for the stamp.
-        retainedSince[key] = previousRetainedSince[key] ?? nowMs;
-        entries.push(lastGood);
-        changed ||= lastGood !== prior;
+        retainedSince[key] = previousStamp ?? nowMs;
+        entries.push(effectiveLastGood);
+        changed ||= effectiveLastGood !== prior;
       } else {
-        changed ||= lastGood !== prior;
+        changed ||= effectiveLastGood !== prior;
       }
       if (!wasRefused) {
         changed = true;
-        newlyRefused.push({ ...reference, keptLastGood: lastGood !== undefined });
+        newlyRefused.push({ ...reference, keptLastGood: effectiveLastGood !== undefined });
       }
     } else if (
       lastGood?.sharedTarget === canonical.name &&

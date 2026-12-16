@@ -5178,17 +5178,20 @@
         "description": "Nade-detect ang mga pagtatangkang i-override ang mga tagubilin o i-jailbreak ang modelo."
       },
       "pii": {
-        "label": "PII at mga secret"
+        "label": "PII at mga secret",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "Mga API key",
+      "contactInformation": "Impormasyon sa pakikipag-ugnayan",
       "personalData": {
         "label": "Personal na datos",
         "description": "Mga pangalan, email address, numero ng telepono."
       },
       "secrets": {
         "label": "Mga secret",
-        "description": "Mga API key, token, password."
+        "description": "Mga API key, token."
       }
     }
   },

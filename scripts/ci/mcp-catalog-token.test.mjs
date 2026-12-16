@@ -19,7 +19,7 @@ assert.equal(args[args.indexOf('--proto') + 1], '=https');
 assert.equal(args[args.indexOf('-H') + 1], '@-');
 assert.ok(!args.includes('--location') && !args.includes('-L'));
 
-const issuer = 'https://sts.kiloapps.io';
+const issuer = 'https://sts.kilo-sts.dev';
 const grant = { audience: 'web', scope: 'web:mcp-catalog-token.mint' };
 function record(stage, bearer) {
   appendFileSync(process.env.CALLS, stage + '\n');

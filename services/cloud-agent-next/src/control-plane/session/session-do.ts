@@ -99,6 +99,7 @@ import {
   type CloudAgentWorktreeLocation,
   type PublishCloudAgentSessionStatusParams,
 } from '@kilocode/session-ingest-contracts';
+import { cli_sessions_v2, cloud_agent_worktrees } from '@kilocode/db/schema';
 import { asc, eq } from 'drizzle-orm';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
@@ -261,6 +262,7 @@ import type {
 } from '../../shared/protocol.js';
 import { closeWebSocketQuietly } from '../../shared/websocket-close.js';
 import {
+  CONTROL_PLANE_PREPARATION_DETAIL_MAX_LENGTH,
   CONTROL_PLANE_SETUP_EVENTS,
   CONTROL_PLANE_WRAPPER_FINALIZING_EVENT,
   controlPlaneAdmitAnswerPayloadSchema,
@@ -327,6 +329,7 @@ const WORKTREE_GIT_PREPARE_POLL_MS = 500;
 import { resolveControlPlaneTimers } from '../../shared/control-plane-timers.js';
 import {
   SandboxStatusSnapshotSchema,
+  sandboxStatusHasAllocation,
   type SandboxStatusSnapshot,
 } from '../../shared/sandbox-status.js';
 import type {
@@ -425,6 +428,7 @@ import {
   reportAnchorForQueue,
   type ControlPlaneReportFacts,
 } from './reports.js';
+import { computeAccountLimitCodeEnabled } from '../../telemetry/control-plane-failure.js';
 import {
   logOrganizationUnavailableCause,
   readOrganizationVisibilityFacts,
@@ -435,6 +439,13 @@ import type { AssistantUnknownSubtype } from '../../shared/assistant-unknown-sub
 import { resolveAssistantProviderOwnership } from '../../shared/assistant-failure.js';
 import { getPgDb } from '../../db/pg.js';
 import { createMessageCallbacks, lastSeenBranch, type MessageCallbacks } from './callbacks.js';
+import {
+  isLaunchObservation,
+  nextRegistrationSpecForConfiguredBranch,
+  nextRegistrationSpecForObservedBranch,
+  shouldAdoptObservedBranch,
+  type ObservedBranch,
+} from './observed-branch.js';
 import {
   createReportOutbox,
   readReportAnchor,
@@ -585,6 +596,8 @@ const EVENT_RECEIPT_PREFIX = 'native_event_receipt/';
 const EVENT_RECEIPT_RETENTION_MS = 5 * 60_000;
 /** The sandbox status stream upgrade is a DO-to-DO call; keep a failed one cheap. */
 const SANDBOX_STATUS_OPEN_DEADLINE_MS = 5_000;
+/** The Sandbox DO answers a status request for a sandbox with no owner yet with this status. */
+const SANDBOX_STATUS_NOT_ALLOCATED = 409;
 /** One reopen attempt after a closed proxy; after that the bootstrap reads converge it. */
 const SANDBOX_STATUS_REOPEN_DELAY_MS = 2_000;
 /**
@@ -660,6 +673,7 @@ const PREPARING_STEP_PUBLIC: Record<ControlPlanePreparationStep, string> = {
   snapshot: 'workspace_backup',
   kilo_runtime: 'kilo_server',
   kilo_session: 'kilo_session',
+  workspace_reset: 'workspace_reset',
 };
 
 const PREPARING_STEP_MESSAGE: Record<ControlPlanePreparationStep, string> = {
@@ -674,6 +688,7 @@ const PREPARING_STEP_MESSAGE: Record<ControlPlanePreparationStep, string> = {
   snapshot: 'Saving repository for faster starts',
   kilo_runtime: 'Starting Kilo runtime',
   kilo_session: 'Preparing Kilo session',
+  workspace_reset: 'Workspace files were reset',
 };
 
 /**
@@ -1042,10 +1057,14 @@ function withInitialMessageId(metadata: SessionMetadata, messageId: string): Ses
 function repositoryFingerprint(repository: SessionMetadata['repository']): string {
   if (repository === undefined) return 'none';
   switch (repository.type) {
-    case 'github':
-      return `github:${repository.repo}:${repository.githubIntegrationId ?? ''}:${
+    case 'github': {
+      const identity = `github:${repository.repo}:${repository.githubIntegrationId ?? ''}:${
         repository.githubAccessPurpose ?? 'workflow'
       }:${repository.allowUserAuthorization === true ? 'user' : 'installation'}`;
+      return repository.expectedHeadSha === undefined
+        ? identity
+        : `${identity}:${repository.expectedHeadSha}`;
+    }
     case 'bitbucket': {
       const identity = `bitbucket:${repository.workspaceUuid}:${repository.repositoryUuid}:${
         repository.bitbucketIntegrationId ?? ''
@@ -1172,6 +1191,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   private transcriptActivityAt: number | undefined;
   /** A Kilo v2 rename of the root not yet handed to the list status outbox. */
   private pendingRootRename: string | undefined;
+  /** Serializes observed-branch row mirrors so an older adoption cannot land last. */
+  private branchMirrorChain: Promise<void> = Promise.resolve();
   private readonly historyHydrations = new Map<string, Promise<void>>();
   /** The runtime Session Ingest token minted last (session-ingest-runtime-token.ts). */
   private readonly sessionIngestRuntimeHeld: { current: HeldRuntimeToken } = { current: null };
@@ -1341,6 +1362,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       getMetadata: () => this.metadata,
       getCallbackQueue: () => this.env.CALLBACK_QUEUE,
       getWebhookCallbackSenderAuth: () => webhookCallbackSenderAuth(this.env),
+      computeAccountLimitCodeEnabled: () => computeAccountLimitCodeEnabled(this.env),
       getRecentAssistantAnswersForUserMessage: (sessionId, kiloSessionId, parentMessageId) => {
         this.partText.flush();
         return this.eventQueries.getRecentAssistantAnswersForUserMessage(
@@ -4757,6 +4779,34 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     }
   }
 
+  /**
+   * Records the one-time workspace reset notice on the queued turn that owns
+   * this attempt. False when no queued turn exists (a branch operation), so the
+   * Sandbox DO keeps the marker for the next user send.
+   */
+  async recordWorkspaceReset(input: { attemptId: string; detail: string }): Promise<boolean> {
+    await this.initialized;
+    const parsed = z
+      .object({
+        attemptId: z.string().min(1).max(128),
+        detail: z.string().min(1).max(CONTROL_PLANE_PREPARATION_DETAIL_MAX_LENGTH),
+      })
+      .parse(input);
+    if (this.registration === null) return false;
+    // The prepare may already have accepted the turn, so any open turn owns it.
+    const head = oldestOpenMessage(this.messages);
+    if (head === undefined) return false;
+    const recorder = this.preparationRecorder(parsed.attemptId, head.messageId);
+    recorder.recordNotice('workspace_reset', parsed.detail);
+    // A branch operation can prepare a ready route before the first turn, so
+    // this notice is what created the route's attempt and nothing else will
+    // settle it. A cold start keeps its attempt open until the wrapper reports
+    // that preparation finished.
+    if (this.route.state === 'ready' && this.route.attemptId === parsed.attemptId)
+      this.finalizeAttempt(parsed.attemptId, { status: 'completed' });
+    return true;
+  }
+
   async onRoute(update: ControlPlaneRouteNotification): Promise<void> {
     await this.initialized;
     if (this.registration === null) return;
@@ -4984,9 +5034,183 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   }
 
   /**
+   * Adopts the branch the wrapper observed when a turn settled. It becomes the
+   * workspace branch used for display, callbacks and restore, and the next
+   * preparation checks it out local-first so an unpushed branch survives a
+   * restore. The requested `repository.upstreamBranch` never changes: it is the
+   * only input to the main/master auto-commit guard, so an agent switch cannot
+   * bypass that guard. Returns the branch to mirror once the turn has settled.
+   */
+  private async adoptObservedBranch(observation: ObservedBranch): Promise<string | undefined> {
+    const metadata = this.metadata;
+    if (metadata === null || !shouldAdoptObservedBranch(metadata)) return undefined;
+    const launch = isLaunchObservation(metadata, observation);
+    if (!launch) {
+      await this.updateRegistrationBranch(observation, false, false);
+      return undefined;
+    }
+    const configured = metadata.workspace?.branchName ?? metadata.workspace?.generatedBranchName;
+    const prior = metadata.workspace?.observedBranchName;
+    // A switch back to the configured branch clears the previous observation.
+    // With no previous observation, an observation equal to the configured
+    // branch is not a switch, so the generated/requested checkout rule stays.
+    // Without a configured branch every observed branch stays observed.
+    const clearing = prior !== undefined && observation.branch === configured;
+    if (!clearing && (observation.branch === configured || prior === observation.branch))
+      return undefined;
+    const workspace = { ...metadata.workspace };
+    if (clearing) delete workspace.observedBranchName;
+    else workspace.observedBranchName = observation.branch;
+    const validated = CurrentSessionMetadataSchema.safeParse({ ...metadata, workspace });
+    if (!validated.success) {
+      logger
+        .withFields({ sessionId: this.sessionId })
+        .warn('Observed branch produced invalid session metadata');
+      return undefined;
+    }
+    await this.ctx.storage.put(SESSION_METADATA_KEY, serializeSessionMetadata(validated.data));
+    this.metadata = validated.data;
+    await this.updateRegistrationBranch(observation, true, clearing);
+    return observation.branch;
+  }
+
+  /**
+   * Points the stored registration spec at the observed branch for a re-prepare,
+   * or back at the configured branch after a switch back. Only the launch root
+   * changes, so an environment that lists the launch repository second keeps
+   * every other checkout as it was.
+   */
+  private async updateRegistrationBranch(
+    observation: ObservedBranch,
+    launch: boolean,
+    clearing: boolean
+  ): Promise<void> {
+    const registration = this.registration;
+    if (registration === null) return;
+    const metadata = this.metadata;
+    const spec = clearing
+      ? metadata === null
+        ? registration.spec
+        : nextRegistrationSpecForConfiguredBranch(registration.spec, metadata)
+      : nextRegistrationSpecForObservedBranch(registration.spec, observation, launch);
+    if (spec === registration.spec) return;
+    const updated = { ...registration, spec };
+    await this.ctx.storage.put(REGISTRATION_KEY, updated);
+    this.registration = updated;
+  }
+
+  /**
+   * Runs branch mirrors one at a time in adoption order. Two outcomes can adopt
+   * different branches before the first mirror finishes; without the chain the
+   * older mirror can write its branch into the rows after the newer one, and
+   * nothing re-mirrors the newer branch until it changes again.
+   */
+  private enqueueBranchMirror(branch: string): void {
+    const mirror = this.branchMirrorChain.then(() => this.mirrorObservedBranch(branch));
+    this.branchMirrorChain = mirror.catch(error => {
+      logger
+        .withFields({
+          event: 'cloud_agent_observed_branch_mirror_failed',
+          sessionId: this.sessionId,
+          phase: 'publication',
+          errorClass: error instanceof Error ? error.name : typeof error,
+        })
+        .warn('Could not publish the observed branch');
+    });
+    this.ctx.waitUntil(this.branchMirrorChain);
+  }
+
+  /**
+   * Mirrors the observed branch into the session and worktree rows so the web's
+   * workspace summary shows it. A failed mirror leaves the durable session
+   * metadata authoritative; it is best effort and must not fail the outcome.
+   * The ingest publication runs even after a direct-row failure: it is the
+   * authoritative write and the browser notification.
+   */
+  private async mirrorObservedBranch(branch: string): Promise<void> {
+    const metadata = this.metadata;
+    const kiloSessionId = metadata?.auth.kiloSessionId;
+    if (metadata === null || kiloSessionId === undefined) return;
+    try {
+      const db = getPgDb(this.env);
+      await db
+        .update(cli_sessions_v2)
+        .set({ git_branch: branch })
+        .where(eq(cli_sessions_v2.session_id, kiloSessionId));
+      const worktreeId = metadata.workspace?.worktreeId;
+      if (worktreeId !== undefined) {
+        await db
+          .update(cloud_agent_worktrees)
+          .set({ git_branch: branch })
+          .where(eq(cloud_agent_worktrees.worktree_id, worktreeId));
+      }
+    } catch (error) {
+      logger
+        .withFields({
+          event: 'cloud_agent_observed_branch_mirror_failed',
+          sessionId: this.sessionId,
+          errorClass: error instanceof Error ? error.name : typeof error,
+        })
+        .warn('Could not mirror the observed branch into the session rows');
+    }
+    // The ingest publication applies the branch as a metadata change, so the
+    // browser's open chat receives `session.updated` even when the completion
+    // already published the same idle status.
+    await this.refreshSessionListStatus(branch);
+  }
+
+  /**
+   * Publishes the current list status with the observed branch as a fresh
+   * snapshot. Ingest applies the branch as a metadata change, so the browser's
+   * open chat receives `session.updated` even when the status is unchanged.
+   */
+  private async refreshSessionListStatus(gitBranch: string): Promise<void> {
+    if (
+      this.metadata === null ||
+      this.registration === null ||
+      this.env.SESSION_INGEST === undefined
+    )
+      return;
+    const nativeStatus = this.deriveSessionStatus()?.type;
+    const status = deriveSessionListStatus({
+      messages: this.messages,
+      nativeStatus,
+      pendingInteractions: this.pendingInteractions,
+      routeState: this.route.state,
+    });
+    const liveSummary = this.nativeLiveSummary.settled(status);
+    this.listStatusOutbox.record(
+      {
+        sessionId: this.registration.spec.kiloSessionId,
+        kiloUserId: this.metadata.identity.userId,
+        cloudAgentSessionId: this.sessionId,
+      },
+      status,
+      Date.now(),
+      {
+        force: true,
+        gitBranch,
+        activityAt: this.transcriptActivityAt,
+        ...(liveSummary === undefined
+          ? {}
+          : {
+              transcript: {
+                liveSummary,
+                totalCostMicrodollars: this.eventQueries.getTotalCostMicrodollars(
+                  this.sessionId,
+                  this.registration.spec.kiloSessionId
+                ),
+              },
+            }),
+      }
+    );
+    await this.armAlarm();
+  }
+
+  /**
    * Settles one wrapper outcome. `diagnostic` is the optional second argument
-   * carrying the bounded native subtype; it is validated loosely and can never
-   * block settlement.
+   * carrying the bounded native subtype and the observed branch; it is
+   * validated loosely and can never block settlement.
    */
   async onOutcome(outcome: ControlPlaneOutcome, diagnostic?: unknown): Promise<void> {
     await this.initialized;
@@ -4996,9 +5220,19 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     const assistantUnknownSubtype = parsedDiagnostic.success
       ? parsedDiagnostic.data.assistantUnknownSubtype
       : undefined;
+    const observed = parsedDiagnostic.success ? parsedDiagnostic.data : undefined;
     await this.enqueue('onOutcome', async () => {
       // A delete queued ahead of this outcome wiped the session.
       if (this.registration === null) return;
+      const mirroredBranch =
+        observed?.branch === undefined
+          ? undefined
+          : await this.adoptObservedBranch({
+              branch: observed.branch,
+              ...(observed.branchRepoFullName === undefined
+                ? {}
+                : { repoFullName: observed.branchRepoFullName }),
+            });
       const reduction = settleAcceptedUpTo(
         this.messages,
         parsed.lastMessageId,
@@ -5022,6 +5256,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       );
       // The turn ended: the route is ready for the next one (spec §10).
       if (reduction.changed.length > 0) this.emitCloudStatus({ type: 'ready' });
+      // The row mirror and its browser notification run after settlement, in
+      // adoption order, so the forced snapshot carries the settled status and
+      // the newest branch instead of racing the completion's own idle
+      // publication or an older adoption's mirror.
+      if (mirroredBranch !== undefined) this.enqueueBranchMirror(mirroredBranch);
       // An outcome is a terminal event: capture on it. Interruption is set only
       // by an explicit user cancel (`stop`).
       this.worktreeChanges.onOutcome({ ...parsed });
@@ -5729,14 +5968,17 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     const sandboxId = this.registration?.sandboxId;
     const peer = sandboxId === undefined ? null : this.sandboxPeerFor(sandboxId);
     if (peer === null) return unavailableStatusSnapshot();
+    const snapshot = await peer
+      .getStatusSnapshot(statusWorkspaceIdentity(this.registration))
+      .catch(() => null);
     // A bootstrap read is also the self-healing point for the pushed snapshot:
     // if the object was evicted, the status proxy is gone and this restores it.
-    this.ctx.waitUntil(this.openSandboxStatusSubscription());
-    try {
-      return await peer.getStatusSnapshot(statusWorkspaceIdentity(this.registration));
-    } catch {
-      return unavailableStatusSnapshot();
-    }
+    // Only a read that proves there is no allocation skips that attempt: a sandbox
+    // with no owner has nothing to stream, while a failed read says nothing about
+    // the sandbox.
+    if (snapshot === null || sandboxStatusHasAllocation(snapshot))
+      this.ctx.waitUntil(this.openSandboxStatusSubscription());
+    return snapshot ?? unavailableStatusSnapshot();
   }
 
   /**
@@ -5812,6 +6054,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     return projectMessageResult({
       cloudAgentSessionId: this.sessionId,
       message,
+      computeAccountLimitCode: computeAccountLimitCodeEnabled(this.env),
       readAssistantText: assistantMessageId => {
         try {
           flushAssistantText();
@@ -6728,6 +6971,16 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       );
       const socket = response.webSocket;
       if (!socket) {
+        if (response.status === SANDBOX_STATUS_NOT_ALLOCATED) {
+          logger
+            .withFields({
+              event: 'cloud_sandbox_status_proxy',
+              outcome: 'not_allocated',
+              sessionId: this.sessionId,
+            })
+            .info('Sandbox status stream waits for an allocation');
+          return;
+        }
         logger
           .withFields({
             event: 'cloud_sandbox_status_proxy',
@@ -6996,6 +7249,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     }
     const route = persistedRouteView(view, previous);
     await this.persistRoute(route);
+    // The route leaves `unknown` only after the sandbox claimed this chat's owner,
+    // so an open chat can receive live status from that point without waiting for
+    // a bootstrap read or a new stream socket.
+    if (previous.state === 'unknown' && view.state !== 'unknown')
+      this.ctx.waitUntil(this.openSandboxStatusSubscription());
     if (
       (route.state === 'ready' || route.state === 'failed') &&
       previousAttemptId !== route.attemptId &&
@@ -7937,6 +8195,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         message,
         ...(anchor === undefined ? {} : { anchor: reportAnchorForQueue(anchor) }),
         ...(facts === undefined ? {} : { facts }),
+        computeAccountLimitCode: computeAccountLimitCodeEnabled(this.env),
       });
       if (report !== undefined) this.reportOutbox.record(report);
     } catch {

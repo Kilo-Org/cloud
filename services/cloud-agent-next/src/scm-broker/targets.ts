@@ -1,6 +1,5 @@
 import type { SessionCredentialGrant } from '../sandbox-control/session-credentials.js';
 import { parseControlPlaneCredential } from '../sandbox-control/managed-credential.js';
-import { isSafeSandboxId } from '../shared/control-plane-credential.js';
 import {
   BITBUCKET_API_ORIGIN,
   BITBUCKET_GIT_ORIGIN,
@@ -118,19 +117,4 @@ function additionalEntryProjectsHosts(
     alias.sandboxId === grant.sandboxId &&
     alias.purpose === scm.purpose
   );
-}
-
-export function configuredVercelForwardUrl(
-  env: { WORKER_URL?: string },
-  logicalSandboxId: string
-): string | null {
-  if (!isSafeSandboxId(logicalSandboxId) || !env.WORKER_URL) return null;
-  try {
-    const base = new URL(env.WORKER_URL);
-    if (base.protocol !== 'https:' || base.username || base.password || base.search || base.hash)
-      return null;
-    return new URL(`/scm/vercel/${encodeURIComponent(logicalSandboxId)}`, base).href;
-  } catch {
-    return null;
-  }
 }

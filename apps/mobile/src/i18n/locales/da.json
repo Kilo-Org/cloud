@@ -5178,17 +5178,20 @@
         "description": "Registrerer forsøg på at tilsidesætte instruktioner eller jailbreake modellen."
       },
       "pii": {
-        "label": "Personoplysninger og hemmeligheder"
+        "label": "Personoplysninger og hemmeligheder",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API-nøgler",
+      "contactInformation": "Kontaktoplysninger",
       "personalData": {
         "label": "Personoplysninger",
         "description": "Navne, e-mailadresser, telefonnumre."
       },
       "secrets": {
         "label": "Hemmeligheder",
-        "description": "API-nøgler, tokens, adgangskoder."
+        "description": "API-nøgler, tokens."
       }
     }
   },

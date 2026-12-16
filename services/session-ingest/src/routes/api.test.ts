@@ -111,11 +111,9 @@ type TestBindings = {
     get: ReturnType<typeof vi.fn>;
     newUniqueId: ReturnType<typeof vi.fn>;
   };
-  DIRECT_INGEST_PERCENT: string;
   DIRECT_INGEST_MAX_BYTES: string;
   STS: ReturnType<typeof testSts>;
   SESSION_SHARE_TOKEN_MIN_IAT: string;
-  SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT?: string;
   STS_ENVIRONMENT?: string;
   SESSION_SYNC?: Fetcher;
 };
@@ -136,7 +134,6 @@ function makeTestEnv(overrides: Partial<TestBindings> = {}): TestBindings {
       get: vi.fn(),
       newUniqueId: vi.fn(),
     },
-    DIRECT_INGEST_PERCENT: '0',
     DIRECT_INGEST_MAX_BYTES: '4194304',
     STS: testSts({ SESSION_SHARE_JWT_SECRET: 'session-share-secret-for-tests-32-bytes' }),
     SESSION_SHARE_TOKEN_MIN_IAT: '0',
@@ -177,10 +174,6 @@ function makeApiApp(options?: {
     });
   }
   return app;
-}
-
-function directIngestEnv(overrides: Partial<TestBindings> = {}) {
-  return makeTestEnv({ DIRECT_INGEST_PERCENT: '100', ...overrides });
 }
 
 function ingestRequest(body: string, contentLength = new TextEncoder().encode(body).byteLength) {
@@ -1896,7 +1889,7 @@ describe('api routes', () => {
         changes: [{ name: 'title' as const, value: 'Direct' }],
       }));
       const { app } = prepareIngestRoute(ingest);
-      const env = directIngestEnv();
+      const env = makeTestEnv();
       const body = JSON.stringify({ data: [{ type: 'session', data: { title: 'Direct' } }] });
       const now = vi.spyOn(Date, 'now').mockReturnValue(1234);
 
@@ -1923,7 +1916,7 @@ describe('api routes', () => {
         changes: [{ name: 'title' as const, value: 'Legacy DO' }],
       }));
       const { app } = prepareIngestRoute(ingest);
-      const env = directIngestEnv();
+      const env = makeTestEnv();
       const body = JSON.stringify({ data: [{ type: 'session', data: { title: 'Legacy DO' } }] });
 
       const response = await app.fetch(ingestRequest(body), env);
@@ -1946,7 +1939,7 @@ describe('api routes', () => {
       const { db, fns } = makeDbFakes();
       fns.selectResult.mockResolvedValueOnce([{ parentSessionId: null }]);
       vi.mocked(getWorkerDb).mockReturnValue(db);
-      const env = directIngestEnv();
+      const env = makeTestEnv();
       const body = JSON.stringify({ data: [{ type: 'message', data: { id: 'msg_1' } }] });
 
       const response = await app.fetch(ingestRequest(body), env);
@@ -1974,7 +1967,7 @@ describe('api routes', () => {
       const { db, fns } = makeDbFakes();
       fns.selectResult.mockResolvedValueOnce([{ parentSessionId: null }]);
       vi.mocked(getWorkerDb).mockReturnValue(db);
-      const env = directIngestEnv();
+      const env = makeTestEnv();
       env.NOTIFICATIONS.sendCloudAgentSessionNotification.mockRejectedValueOnce(
         new Error('notifications unavailable')
       );
@@ -2008,8 +2001,7 @@ describe('api routes', () => {
     });
 
     it.each([
-      ['invalid config', { DIRECT_INGEST_PERCENT: 'invalid' }, 'gate_config'],
-      ['percent miss', {}, 'gate_percent'],
+      ['invalid max bytes', { DIRECT_INGEST_MAX_BYTES: 'invalid' }, 'gate_config'],
     ] as const)('uses the legacy path for %s', async (_name, overrides, reason) => {
       const { app, ingest } = prepareIngestRoute();
       const env = makeTestEnv(overrides);
@@ -2039,7 +2031,7 @@ describe('api routes', () => {
       'uses the legacy path for %s Content-Length',
       async (_name, contentLength, reason) => {
         const { app, ingest } = prepareIngestRoute();
-        const env = directIngestEnv();
+        const env = makeTestEnv();
         const headers =
           contentLength === undefined ? undefined : { 'content-length': contentLength };
         const info = vi.spyOn(console, 'info').mockImplementation(() => {});
@@ -2068,7 +2060,7 @@ describe('api routes', () => {
 
     it('answers a declared zero-length body with a no-op that writes nothing', async () => {
       const { app, ingest } = prepareIngestRoute();
-      const env = directIngestEnv();
+      const env = makeTestEnv();
       const info = vi.spyOn(console, 'info').mockImplementation(() => {});
       const request = new Request(
         'http://local/session/ses_12345678901234567890123456/ingest?v=1',
@@ -2112,7 +2104,6 @@ describe('api routes', () => {
         expect(warn).toHaveBeenCalledWith(
           expect.objectContaining({
             event: 'direct_ingest_parse_reject',
-            reason: 'gate_percent',
             declaredBytes: new TextEncoder().encode(body).byteLength,
           })
         );
@@ -2125,7 +2116,7 @@ describe('api routes', () => {
       ['declared far over cap', String(TEST_STAGING_MAX_BYTES)],
     ] as const)('stages a %s body through the queue', async (_name, contentLength) => {
       const { app, ingest } = prepareIngestRoute();
-      const env = directIngestEnv();
+      const env = makeTestEnv();
       const info = vi.spyOn(console, 'info').mockImplementation(() => {});
       const body = JSON.stringify({ data: [] });
 
@@ -2150,7 +2141,7 @@ describe('api routes', () => {
 
     it('enforces the staging ceiling without staging', async () => {
       const { app, ingest } = prepareIngestRoute();
-      const env = directIngestEnv();
+      const env = makeTestEnv();
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
       const response = await app.fetch(
@@ -2178,7 +2169,7 @@ describe('api routes', () => {
 
     it('enforces the staging ceiling for a streamed body without staging', async () => {
       const { app, ingest } = prepareIngestRoute();
-      const env = directIngestEnv();
+      const env = makeTestEnv();
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       const drained: Uint8Array[] = [];
       env.SESSION_INGEST_R2.put.mockImplementationOnce(async (_key, body) => {
@@ -2216,7 +2207,7 @@ describe('api routes', () => {
 
     it('keeps gate-miss staging failures out of the direct fallback denominator', async () => {
       const { app } = prepareIngestRoute();
-      const env = makeTestEnv();
+      const env = makeTestEnv({ DIRECT_INGEST_MAX_BYTES: 'invalid' });
       env.SESSION_INGEST_R2.put.mockRejectedValueOnce(new Error('r2 failed'));
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
@@ -2226,7 +2217,7 @@ describe('api routes', () => {
       expect(warn).toHaveBeenCalledWith(
         expect.objectContaining({
           event: 'direct_ingest_legacy',
-          reason: 'gate_percent',
+          reason: 'gate_config',
           failureStage: 'staging_upload',
         })
       );
@@ -2238,7 +2229,7 @@ describe('api routes', () => {
 
     it('returns 413 when actual bytes exceed the declaration', async () => {
       const { app, ingest } = prepareIngestRoute();
-      const env = directIngestEnv();
+      const env = makeTestEnv();
       const body = JSON.stringify({ data: [] });
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
@@ -2263,7 +2254,7 @@ describe('api routes', () => {
 
     it('logs a terminal event when the selected request body stream fails', async () => {
       const { app, ingest } = prepareIngestRoute();
-      const env = directIngestEnv();
+      const env = makeTestEnv();
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       const error = vi.spyOn(console, 'error').mockImplementation(() => {});
       const body = new ReadableStream<Uint8Array>({
@@ -2301,7 +2292,7 @@ describe('api routes', () => {
     it('accepts a body exactly at the configured cap', async () => {
       const { app, ingest } = prepareIngestRoute();
       const body = JSON.stringify({ data: [{ type: 'message', data: { id: 'msg_cap' } }] });
-      const env = directIngestEnv({ DIRECT_INGEST_MAX_BYTES: String(body.length) });
+      const env = makeTestEnv({ DIRECT_INGEST_MAX_BYTES: String(body.length) });
 
       const response = await app.fetch(ingestRequest(body), env);
 
@@ -2320,7 +2311,7 @@ describe('api routes', () => {
       ],
     ] as const)('rejects %s without persistence', async (_name, body, status, responseError) => {
       const { app, ingest } = prepareIngestRoute();
-      const env = directIngestEnv();
+      const env = makeTestEnv();
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
       const response = await app.fetch(ingestRequest(body), env);
@@ -2340,7 +2331,7 @@ describe('api routes', () => {
       ['all-invalid', { data: [{ type: 'message', data: {} }] }, 'no_valid_items'],
     ])('returns a no-op for %s data', async (_name, payload, reason) => {
       const { app, ingest } = prepareIngestRoute();
-      const env = directIngestEnv();
+      const env = makeTestEnv();
       const info = vi.spyOn(console, 'info').mockImplementation(() => {});
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
@@ -2360,7 +2351,7 @@ describe('api routes', () => {
 
     it('routes an item requiring R2 offload through the queue with exact bytes', async () => {
       const { app, ingest } = prepareIngestRoute();
-      const env = directIngestEnv({ DIRECT_INGEST_MAX_BYTES: '3000000' });
+      const env = makeTestEnv({ DIRECT_INGEST_MAX_BYTES: '3000000' });
       const body = JSON.stringify({
         data: [{ type: 'message', data: { id: 'msg_large', content: 'x'.repeat(2_100_000) } }],
       });
@@ -2383,7 +2374,7 @@ describe('api routes', () => {
 
     it('routes more than 128 valid items through the queue', async () => {
       const { app, ingest } = prepareIngestRoute();
-      const env = directIngestEnv();
+      const env = makeTestEnv();
       const items = Array.from({ length: 129 }, (_, index) => ({
         type: 'message',
         data: { id: `msg_${index}` },
@@ -2411,7 +2402,7 @@ describe('api routes', () => {
         throw retryableError;
       });
       const { app } = prepareIngestRoute(ingest);
-      const env = directIngestEnv();
+      const env = makeTestEnv();
       const body = JSON.stringify({ data: [{ type: 'message', data: { id: 'msg_1' } }] });
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       const now = vi.spyOn(Date, 'now').mockReturnValue(4567);
@@ -2447,7 +2438,7 @@ describe('api routes', () => {
         throw new Error('rpc failed');
       });
       const { app } = prepareIngestRoute(ingest);
-      const env = directIngestEnv();
+      const env = makeTestEnv();
       if (stage === 'staging_upload') {
         env.SESSION_INGEST_R2.put.mockRejectedValueOnce(new Error('r2 failed'));
       } else {
@@ -2474,7 +2465,7 @@ describe('api routes', () => {
         async () => ({ accepted: false, reason: 'deleted', changes: [] }) as const
       );
       const { app } = prepareIngestRoute(ingest);
-      const env = directIngestEnv();
+      const env = makeTestEnv();
       const info = vi.spyOn(console, 'info').mockImplementation(() => {});
       const body = JSON.stringify({ data: [{ type: 'message', data: { id: 'msg_1' } }] });
 
@@ -2496,7 +2487,7 @@ describe('api routes', () => {
         changes: [{ name: 'title' as const, value: 'Direct' }],
       }));
       const { app } = prepareIngestRoute(ingest);
-      const env = directIngestEnv();
+      const env = makeTestEnv();
       vi.mocked(applyMetadataChanges).mockRejectedValueOnce(new Error('metadata failed'));
       const error = vi.spyOn(console, 'error').mockImplementation(() => {});
       const info = vi.spyOn(console, 'info').mockImplementation(() => {});
@@ -2518,7 +2509,7 @@ describe('api routes', () => {
         changes: [{ name: 'title' as const, value: 'Direct' }],
       }));
       const { app } = prepareIngestRoute(ingest);
-      const env = directIngestEnv();
+      const env = makeTestEnv();
       vi.mocked(applyMetadataChanges).mockRejectedValueOnce(new Error('metadata failed'));
       const waitUntil = vi.fn();
       const executionContext = {
@@ -6696,7 +6687,6 @@ describe('api routes', () => {
     const sessionId = 'ses_12345678901234567890123456';
     const cutoverEnv = () =>
       makeTestEnv({
-        SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: 'legacy-and-sts',
         STS_ENVIRONMENT: 'production',
       });
 

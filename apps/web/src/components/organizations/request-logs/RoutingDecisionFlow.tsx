@@ -4,7 +4,7 @@ import { capitalize, cn } from '@/lib/utils';
 import {
   requestNotSentReason,
   type RequestLogByokCandidate,
-  type RequestLogByokFailoverAttempt,
+  type RequestLogRouteFailoverAttempt,
   type RequestLogRoutingDetails,
 } from '@/lib/request-logs/routing-details';
 import { TONE_CLASSNAMES, ToneBadge } from './detail-primitives';
@@ -26,6 +26,7 @@ import {
   partnerInferenceProviderOf,
   partnerName,
   resultOfFinalAttempt,
+  upstreamErrorLabel,
 } from './routing-labels';
 
 const TONE_ICONS: Record<StepTone, typeof CircleCheck> = {
@@ -53,7 +54,7 @@ function byokOutcomeTone(outcome: string): StepTone {
 /** The routing decision predates failover, so the attempts decide which keys failed or served. */
 function withFailoverOutcomes(
   candidates: RequestLogByokCandidate[],
-  attempts: RequestLogByokFailoverAttempt[]
+  attempts: RequestLogRouteFailoverAttempt[]
 ): RequestLogByokCandidate[] {
   if (attempts.length === 0) return candidates;
   const outcomes = new Map<string, string>();
@@ -159,7 +160,7 @@ function FailoverNote({
   fallbackSource,
   ownerType,
 }: {
-  attempts: RequestLogByokFailoverAttempt[];
+  attempts: RequestLogRouteFailoverAttempt[];
   partnerInferenceProvider: string | undefined;
   fallbackSource: string | undefined;
   ownerType: string | null;
@@ -213,6 +214,19 @@ function ResultNode({ routing }: { routing: RequestLogRoutingDetails }) {
       <FlowNode tone="rejected" icon={Flag} isLast>
         <span className="text-sm font-medium">{title}</span>
         {detail && <p className="text-muted-foreground text-xs">{detail}</p>}
+      </FlowNode>
+    );
+  }
+  if (routing.upstream_error_code) {
+    const provider = finalAttempt ? finalAttempt.provider_type : result.provider_type;
+    return (
+      <FlowNode tone="rejected" icon={Flag} isLast>
+        <span className="text-sm font-medium">
+          {upstreamErrorLabel(provider, routing.upstream_error_code)}
+        </span>
+        <p className="text-muted-foreground font-mono text-xs break-all">
+          {routing.upstream_error_code}
+        </p>
       </FlowNode>
     );
   }
@@ -296,7 +310,10 @@ export function RoutingDecisionFlow({ routing }: { routing: RequestLogRoutingDet
       ? 'kilo-credits'
       : failedOver;
 
-  const firstRouteFailure = firstRouteFailureOf(attempts);
+  const firstRouteFailure =
+    routing.upstream_error_code && routing.result?.provider_type && attempts.length === 0
+      ? { providerType: routing.result.provider_type, next: 'none' as const }
+      : firstRouteFailureOf(attempts);
 
   return (
     <ol className="flex flex-col" aria-label="Provider selection steps">

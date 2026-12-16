@@ -5272,17 +5272,20 @@
         "description": "Detecta intentos de anular instrucciones o hacer jailbreak al modelo."
       },
       "pii": {
-        "label": "PII y secretos"
+        "label": "PII y secretos",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "Claves de API",
+      "contactInformation": "Información de contacto",
       "personalData": {
         "label": "Datos personales",
         "description": "Nombres, direcciones de correo electrónico, números de teléfono."
       },
       "secrets": {
         "label": "Secretos",
-        "description": "Claves de API, tokens, contraseñas."
+        "description": "Claves de API, tokens."
       }
     }
   },

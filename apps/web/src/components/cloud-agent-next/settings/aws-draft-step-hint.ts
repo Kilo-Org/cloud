@@ -8,8 +8,16 @@ import type { QueryClient } from '@tanstack/react-query';
  *
  * `since` is when this draft was first observed. A validate submission from before that moment
  * belongs to an earlier draft, so it can neither be shown nor recorded for this one.
+ *
+ * `checksStarted` records that the check window opened for this draft, even before the first
+ * result arrives. A remount then resumes Connect instead of dropping back to Sign-in.
  */
-export type AwsDraftStepHint = { generation: string; since: number; reason?: string };
+export type AwsDraftStepHint = {
+  generation: string;
+  since: number;
+  reason?: string;
+  checksStarted?: true;
+};
 
 const hintsByOwner = new WeakMap<QueryClient, Map<string, AwsDraftStepHint>>();
 
@@ -47,29 +55,46 @@ export function hasOtherDraftStepHint(
 }
 
 /**
- * Record the reason for the current draft. A new generation starts a fresh entry with the current
- * time, and the reason is only stored when the submission happened after that start. A late
- * result from a discarded draft is therefore dropped instead of seeding its replacement.
+ * Record the reason and the check-window state for the current draft. A new generation starts a
+ * fresh entry with the current time, and the reason is only stored when the submission happened
+ * after that start. A late result from a discarded draft is therefore dropped instead of seeding
+ * its replacement.
  */
 export function recordAwsDraftStepHint(
   cache: QueryClient,
   organizationId: string | undefined,
   generation: string,
   submittedAt: number,
-  reason: string | undefined
+  reason: string | undefined,
+  checksStarted = false
 ): void {
   const hints = hintsFor(cache);
   const key = ownerKey(organizationId);
   const hint = hints.get(key);
   if (!hint) {
-    hints.set(key, { generation, since: 0, ...(reason === undefined ? {} : { reason }) });
+    hints.set(key, {
+      generation,
+      since: 0,
+      ...(reason === undefined ? {} : { reason }),
+      ...(checksStarted ? { checksStarted: true as const } : {}),
+    });
     return;
   }
   if (hint.generation !== generation) {
-    hints.set(key, { generation, since: Date.now() });
+    hints.set(key, {
+      generation,
+      since: Date.now(),
+      ...(checksStarted ? { checksStarted: true as const } : {}),
+    });
     return;
   }
-  if (!reason || submittedAt < hint.since) return;
-  if (hint.reason === reason) return;
-  hints.set(key, { ...hint, reason });
+  const storedReason = reason && submittedAt >= hint.since ? reason : hint.reason;
+  const storedChecksStarted = hint.checksStarted || checksStarted || undefined;
+  if (storedReason === hint.reason && storedChecksStarted === hint.checksStarted) return;
+  hints.set(key, {
+    generation,
+    since: hint.since,
+    ...(storedReason === undefined ? {} : { reason: storedReason }),
+    ...(storedChecksStarted ? { checksStarted: true as const } : {}),
+  });
 }

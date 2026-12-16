@@ -5178,17 +5178,20 @@
         "description": "Detecta intentos de anular as instrucións ou de eludir as restricións do modelo."
       },
       "pii": {
-        "label": "PII e segredos"
+        "label": "PII e segredos",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "Chaves de API",
+      "contactInformation": "Información de contacto",
       "personalData": {
         "label": "Datos persoais",
         "description": "Nomes, enderezos de correo electrónico, números de teléfono."
       },
       "secrets": {
         "label": "Segredos",
-        "description": "Chaves de API, testemuños de acceso, contrasinais."
+        "description": "Chaves de API, testemuños de acceso."
       }
     }
   },

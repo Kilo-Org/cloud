@@ -20,7 +20,6 @@ import {
   UTS_RECOVERY_CLEAR_PATH,
   UTS_RECOVERY_CLEAR_SCOPE,
   UTS_PAT_LOOKUP_PATH,
-  UTS_SANDBOX_PAT_LOOKUP_PATH,
   UTS_RUNTIME_DELEGATION_PATHS,
   UTS_PREVIEW_SESSION_PATH,
   UTS_PREVIEW_SESSION_VERIFY_PATH,
@@ -57,6 +56,12 @@ import {
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { shardAccessTokenKeys } from './signer-keys';
+import {
+  UTS_SIGNER_DO_CLASS,
+  doRpcAuthParam,
+  mintDoRpcAuth,
+  signerRpcIdentity,
+} from './dos/rpc-auth';
 import { getSignerStub } from './dos/stubs';
 import { handleRevokeKid } from './keys/revoke-kid';
 import { recordKidRevocation } from './keys/revoke-store';
@@ -80,6 +85,7 @@ import { type HandleWindows } from './bff/limits';
 import { webClientUnavailable } from './bff/responses';
 import { type AccountDeps, handleAccountRequest, isAccountPath } from './account/routes';
 import { type AccountPorts, identityStoreAccount } from './account/store';
+import { brokerProofFromEnv } from '@kilocode/sts-contracts';
 import { stsOrgsDirectory, stsSsoAuthority } from './sso-authority/sts';
 import { withIdentityStore } from './db/client';
 import { patLookupsInFlight, readConfig, type Env, type UtsConfig } from './env';
@@ -94,7 +100,7 @@ import {
   oauthService,
 } from './oauth/routes';
 import type { RecordMintCompletion } from './oauth/token-endpoint';
-import { handleBotKeyLookup, handlePatLookup, handleSandboxPatLookup } from './pat/http';
+import { handleBotKeyLookup, handlePatLookup } from './pat/http';
 import { botKeyLastUsedTouch, patLastUsedTouch } from './pat/last-used';
 import {
   UNSERVED_RETRY_SECONDS,
@@ -265,7 +271,12 @@ function operatorRouteSetup(env: Env, ctx: ExecutionContext, config: UtsConfig, 
       connectionString,
       keys: shardAccessTokenKeys(env, config),
       scope,
-      sso: stsSsoAuthority(env.STS, config, ctx),
+      sso: stsSsoAuthority(
+        env.STS,
+        config,
+        ctx,
+        brokerProofFromEnv(env, 'uts', config.environment)
+      ),
     }),
     publish: feedPublisher(env, config, ctx),
   };
@@ -283,8 +294,12 @@ function liveAuthorityPorts(
   mint: MintOptions | null
 ): AuthorityPorts {
   return {
-    orgs: mint?.orgsDirectory ?? stsOrgsDirectory(env.STS, config, ctx),
-    sso: mint?.ssoAuthority ?? stsSsoAuthority(env.STS, config, ctx),
+    orgs:
+      mint?.orgsDirectory ??
+      stsOrgsDirectory(env.STS, config, ctx, brokerProofFromEnv(env, 'uts', config.environment)),
+    sso:
+      mint?.ssoAuthority ??
+      stsSsoAuthority(env.STS, config, ctx, brokerProofFromEnv(env, 'uts', config.environment)),
   };
 }
 
@@ -347,7 +362,7 @@ function browserSessionDeps(
     config,
     keys: () => webClientKeys(env),
     sessions: webSessionAccess(connectionString, ctx, lazyPorts),
-    sign: options?.signer ?? signerAccess(env, config),
+    sign: options?.signer ?? signerAccess(env, config, ctx),
     scopes: gatedScopes(config, options?.scopes ?? utsScopeEntry),
     publish: feedPublisher(env, config, ctx),
     windows: browserSessionWindows,
@@ -367,7 +382,13 @@ function lookupRoute<Store, Answer>(
   ctx: ExecutionContext,
   config: UtsConfig,
   store: (connectionString: string, ctx: ExecutionContext, target: PatLookupTarget) => Store,
-  lookup: (hash: string, store: Store, inFlightCap: number, targetKey: string) => Promise<Answer>
+  lookup: (
+    hash: string,
+    store: Store,
+    inFlightCap: number,
+    targetKey: string,
+    target: PatLookupTarget
+  ) => Promise<Answer>
 ): (hash: string, target: PatLookupTarget) => Promise<LookupAnswer<Answer>> {
   return async (hash, target) => {
     const binding = patStoreBinding(env);
@@ -378,7 +399,8 @@ function lookupRoute<Store, Answer>(
       hash,
       store(binding.connectionString, ctx, target),
       patLookupsInFlight(config),
-      patTargetKey(target)
+      patTargetKey(target),
+      target
     );
   };
 }
@@ -400,7 +422,7 @@ function botTokenDeps(
     config,
     callers: mint.botTokenCallers,
     scopes: mint.scopes,
-    sign: mint.signer ?? signerAccess(env, config),
+    sign: mint.signer ?? signerAccess(env, config, ctx),
     mint:
       policies.status === 'on'
         ? {
@@ -411,7 +433,13 @@ function botTokenDeps(
                 ? botTokenAccess(
                     binding.connectionString,
                     ctx,
-                    mint.orgsDirectory ?? stsOrgsDirectory(env.STS, config, ctx)
+                    mint.orgsDirectory ??
+                      stsOrgsDirectory(
+                        env.STS,
+                        config,
+                        ctx,
+                        brokerProofFromEnv(env, 'uts', config.environment)
+                      )
                   )
                 : null,
           }
@@ -435,7 +463,7 @@ function sandboxRouteDeps(
   return {
     config,
     callers: mint.serviceTokens,
-    sign: mint.signer ?? signerAccess(env, config),
+    sign: mint.signer ?? signerAccess(env, config, ctx),
     grants:
       binding.kind === 'ready' && ports !== null
         ? sandboxGrantAccess(binding.connectionString, ctx, ports, config.environment)
@@ -460,7 +488,7 @@ function runtimeTokenDeps(
   return {
     config,
     callers: mint.botTokenCallers,
-    sign: mint.signer ?? signerAccess(env, config),
+    sign: mint.signer ?? signerAccess(env, config, ctx),
     mint:
       binding.kind === 'ready' && ports !== null
         ? runtimeTokenStore(binding.connectionString, ctx, ports)
@@ -513,7 +541,7 @@ function workflowTokenDeps(
     config,
     callers: mint.botTokenCallers,
     scopes: mint.scopes,
-    sign: mint.signer ?? signerAccess(env, config),
+    sign: mint.signer ?? signerAccess(env, config, ctx),
     grants:
       binding.kind === 'ready' && ports !== null
         ? workflowGrantAccess(binding.connectionString, ctx, ports)
@@ -574,8 +602,12 @@ function accountDeps(
   // A bot-key action is fenced on Web's live organization list and SSO policy, never on a
   // memoized answer or the organization mirror.
   const ports: AccountPorts = {
-    orgs: mint.orgsDirectory ?? stsOrgsDirectory(env.STS, config, ctx),
-    sso: mint.ssoAuthority ?? stsSsoAuthority(env.STS, config, ctx),
+    orgs:
+      mint.orgsDirectory ??
+      stsOrgsDirectory(env.STS, config, ctx, brokerProofFromEnv(env, 'uts', config.environment)),
+    sso:
+      mint.ssoAuthority ??
+      stsSsoAuthority(env.STS, config, ctx, brokerProofFromEnv(env, 'uts', config.environment)),
   };
   const notices: CredentialNotices = async notice => {
     const email = noticeEmailTransport(await mailSettingsFor(env, secrets, config), platformFetch);
@@ -744,22 +776,26 @@ async function handleMintRequest(
   if (pathname === UTS_SIGNIN_SCRIPT_PATH) return signInScript(request);
   let deployed: ReturnType<typeof deployedStsCallers> | undefined;
   const deployedOf = () => (deployed ??= deployedStsCallers(config, ctx));
-  if (pathname === UTS_PAT_LOOKUP_PATH || pathname === UTS_SANDBOX_PAT_LOOKUP_PATH) {
-    const sandbox = pathname === UTS_SANDBOX_PAT_LOOKUP_PATH;
-    const callers = deployedOf();
-    const handleLookup = sandbox ? handleSandboxPatLookup : handlePatLookup;
-    return await handleLookup(request, {
+  if (pathname === UTS_PAT_LOOKUP_PATH) {
+    return await handlePatLookup(request, {
       environment: config.environment,
-      callers: sandbox ? callers.sandboxPatLookupCallers : callers.patLookupCallers,
-      lookup: lookupRoute(env, ctx, config, identityStorePatLookup, (hash, store, cap, targetKey) =>
-        lookupPatHash(
-          hash,
-          store,
-          cap,
-          sandbox ? sandboxPatLookupLimiter : gatewayPatLookupLimiter,
-          undefined,
-          targetKey
-        )
+      callers: deployedOf().patLookupCallers,
+      lookup: lookupRoute(
+        env,
+        ctx,
+        config,
+        identityStorePatLookup,
+        (hash, store, cap, targetKey, target) =>
+          lookupPatHash(
+            hash,
+            store,
+            cap,
+            target.audience === 'cloud-agent-next'
+              ? sandboxPatLookupLimiter
+              : gatewayPatLookupLimiter,
+            undefined,
+            targetKey
+          )
       ),
       touch: patLastUsedTouch(env, ctx),
     });
@@ -807,7 +843,7 @@ async function handleMintRequest(
     if (request.method !== 'GET') {
       return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });
     }
-    return await managerKeySet(env, config);
+    return await managerKeySet(env, config, ctx);
   }
 
   const secrets = requestSecrets(env, config, ctx);
@@ -849,7 +885,12 @@ async function handleMintRequest(
       connectionString,
       ctx,
       mintOf().serviceTokens,
-      botRuntimeLinkValidator(env.STS, config, ctx),
+      botRuntimeLinkValidator(
+        env.STS,
+        config,
+        ctx,
+        brokerProofFromEnv(env, 'uts', config.environment)
+      ),
       liveAuthorityPorts(env, ctx, config, mintOf())
     );
   }
@@ -870,12 +911,18 @@ async function handleMintRequest(
         ? {
             config,
             store: botRuntimeDelegations(binding.connectionString, ctx, service.deps.ports),
-            validateLink: botRuntimeLinkValidator(env.STS, config, ctx),
+            validateLink: botRuntimeLinkValidator(
+              env.STS,
+              config,
+              ctx,
+              brokerProofFromEnv(env, 'uts', config.environment)
+            ),
             validateAutomation: automationRuntimeLinkValidator(
               env.STS,
               config,
               ctx,
-              env.WEBHOOK_RUNTIME_ADMISSION
+              env.WEBHOOK_RUNTIME_ADMISSION,
+              brokerProofFromEnv(env, 'uts', config.environment)
             ),
             publish: feedPublisher(env, config, ctx),
             sign: service.deps.sign,
@@ -1111,7 +1158,12 @@ async function handleMintRequest(
       config,
       callers: mintOf().serviceTokens,
       store: workSources(connectionString, ctx, lightPorts()),
-      validateLink: workGrantLinkValidator(env.STS, config, ctx),
+      validateLink: workGrantLinkValidator(
+        env.STS,
+        config,
+        ctx,
+        brokerProofFromEnv(env, 'uts', config.environment)
+      ),
     });
   }
   if (pathname === UTS_KEYS_REVOKE_KID_PATH) {
@@ -1127,7 +1179,15 @@ async function handleMintRequest(
         // 5 seconds the race rejects, `handleRevokeKid` logs it and answers its retryable 503,
         // and a retry is safe because `removeKid` answers the same removal receipt. A late
         // rejection of the abandoned call is observed here so it can never surface unhandled.
-        const removal = getSignerStub(env, config, signer).removeKid(kid);
+        const auth = doRpcAuthParam(
+          await mintDoRpcAuth(env, config, ctx, {
+            class: UTS_SIGNER_DO_CLASS,
+            method: 'removeKid',
+            object: signerRpcIdentity(config, signer),
+          })
+        );
+        if (auth === 'unavailable') return { status: 'unavailable' };
+        const removal = getSignerStub(env, config, signer).removeKid(kid, auth);
         void removal.catch(() => undefined);
         const deadline = Promise.withResolvers<never>();
         const timer = setTimeout(
@@ -1193,7 +1253,12 @@ async function handleMintRequest(
       callers: mintOf().serviceTokens,
       store: workSources(connectionString, ctx, lightPorts()),
       publish: feedPublisher(env, config, ctx),
-      validateWebRevocation: workGrantLinkValidator(env.STS, config, ctx),
+      validateWebRevocation: workGrantLinkValidator(
+        env.STS,
+        config,
+        ctx,
+        brokerProofFromEnv(env, 'uts', config.environment)
+      ),
       revokeGitForgeGrant: (grantId: string, scope: string) =>
         revokeGitForgeGrant(connectionString, ctx, config.environment, grantId, scope),
     });

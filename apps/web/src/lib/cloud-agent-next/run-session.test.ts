@@ -119,7 +119,7 @@ describe('runSessionToCompletion', () => {
         discordRunStream: true,
       });
       const subscription = socket.mock.calls[0]?.[0];
-      expect(subscription).toMatchObject({ ticket: 'first-ticket', singleUseTicket: true });
+      expect(subscription).toMatchObject({ ticket: 'first-ticket' });
       await expect(subscription?.onRefreshTicket?.()).resolves.toBe('renewed-ticket');
       await expect(subscription?.onRefreshTicket?.()).rejects.toThrow(
         'Discord session stream authorization is unavailable.'
@@ -183,7 +183,6 @@ describe('runSessionToCompletion', () => {
       expect(issue.mock.calls).toEqual([[reference], [reference]]);
       expect(socket.mock.calls[0]?.[0]).toMatchObject({
         ticket: 'recovered-ticket',
-        singleUseTicket: true,
       });
     } finally {
       issue.mockReset();

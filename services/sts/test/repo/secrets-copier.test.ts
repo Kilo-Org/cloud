@@ -13,7 +13,6 @@ import {
 } from '../../../auto-routing/src/secrets';
 import { stsBinding as routingSts } from '../../../auto-routing/src/test-support/sts-bundle';
 import { readCodeReviewInfraSecret } from '../../../code-review-infra/src/secrets';
-import { readKiloclawBillingSecret } from '../../../kiloclaw-billing/src/secrets';
 import { readScimSyncSecret } from '../../../scim-sync/src/secrets';
 import { readSessionSyncSecret } from '../../../session-sync/src/secrets';
 import {
@@ -63,6 +62,7 @@ const PUBLISHED_PATHS: Record<string, string> = {
   'session-sync|SESSION_SYNC_SECRET': '/workloads/session-sync/SESSION_SYNC_SECRET',
   'session-sync|CLIENT_GEO_HASH_KEY': '/workloads/session-sync/CLIENT_GEO_HASH_KEY',
   'user-data-export|NEXTAUTH_SECRET': '/shared/NEXTAUTH_SECRET',
+  'user-data-export|USER_DATA_EXPORT_DISPATCH_SECRET': '/shared/USER_DATA_EXPORT_DISPATCH_SECRET',
   'user-data-export|R2_ACCESS_KEY_ID': '/workloads/user-data-export/R2_ACCESS_KEY_ID',
   'user-data-export|R2_SECRET_ACCESS_KEY': '/workloads/user-data-export/R2_SECRET_ACCESS_KEY',
   'user-data-export|CLIENT_GEO_HASH_KEY': '/workloads/user-data-export/CLIENT_GEO_HASH_KEY',
@@ -77,7 +77,6 @@ const PUBLISHED_PATHS: Record<string, string> = {
   'auto-routing-benchmark|BENCHMARK_CASE_CAPABILITY_SECRET':
     '/workloads/auto-routing-benchmark/BENCHMARK_CASE_CAPABILITY_SECRET',
   'cloudflare-scim-sync|WORKOS_API_KEY': '/workloads/cloudflare-scim-sync/WORKOS_API_KEY',
-  'kiloclaw-billing|INTERNAL_API_SECRET': '/shared/INTERNAL_API_SECRET',
 };
 
 /**
@@ -181,6 +180,7 @@ describe('the secrets copier table for the Workers that read STS', () => {
         // secret; the reader keeps the name for its non-production arm.
         names: [
           'NEXTAUTH_SECRET',
+          'USER_DATA_EXPORT_DISPATCH_SECRET',
           'R2_ACCESS_KEY_ID',
           'R2_SECRET_ACCESS_KEY',
           'CLIENT_GEO_HASH_KEY',
@@ -241,16 +241,6 @@ describe('the secrets copier table for the Workers that read STS', () => {
         names: ['WORKOS_API_KEY'],
         read: (env, name) => readScimSyncSecret({ ...env, ENVIRONMENT: 'development' }, name),
       })),
-      ...(await proveWorker({
-        workload: 'kiloclaw-billing',
-        configPath: 'services/kiloclaw-billing/wrangler.jsonc',
-        names: ['INTERNAL_API_SECRET'],
-        read: async (env, name) => {
-          const value = env[name];
-          if (value === undefined) throw new Error('no matching manifest binding');
-          return readKiloclawBillingSecret({ STS: routingSts({ [name]: value }) }, name);
-        },
-      })),
     ];
 
     // No two rows name the same Worker binding, and every row is a policy entry the workload's
@@ -259,7 +249,7 @@ describe('the secrets copier table for the Workers that read STS', () => {
     expect(rows.map(row => `${row.workload}|${row.oldBinding}`)).toEqual([
       ...new Set(rows.map(row => `${row.workload}|${row.oldBinding}`)),
     ]);
-    expect(rows).toHaveLength(3 + 4 + 1 + 1 + 4 + 2 + 1 + 1);
+    expect(rows).toHaveLength(3 + 5 + 1 + 1 + 4 + 2 + 1);
     for (const row of rows) {
       expect(policies.get(row.workload)?.secrets, row.workload).toContain(row.policyEntry);
     }

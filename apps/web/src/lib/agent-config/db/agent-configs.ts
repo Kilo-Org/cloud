@@ -572,7 +572,10 @@ export async function setAgentEnabledForOwner(
   options: { deferRetirements?: boolean } = {}
 ) {
   let deferredSettlement:
-    | ((tx: DrizzleTransaction) => Promise<DeferredWorkGrantSettlement>)
+    | ((
+        tx: DrizzleTransaction,
+        settlementOptions?: { removeGitLabProjectIds?: readonly number[] }
+      ) => Promise<DeferredWorkGrantSettlement>)
     | undefined;
   const written = await db.transaction(async tx => {
     await tx.execute(
@@ -610,7 +613,7 @@ export async function setAgentEnabledForOwner(
       const heldOwner = owner;
       const heldAgentType = agentType;
       const heldPlatform = platform;
-      deferredSettlement = async heldTx => {
+      deferredSettlement = async (heldTx, settlementOptions) => {
         await heldTx.execute(
           sql`SELECT pg_advisory_xact_lock(hashtextextended(${`agent-config:${heldOwner.type}:${heldOwner.id}:${heldPlatform}:${heldAgentType}`}, 0))`
         );
@@ -627,8 +630,30 @@ export async function setAgentEnabledForOwner(
         ) {
           return { outcome: 'superseded', retirements: [] } as const;
         }
+        let rowForSettlement = heldRow;
+        if (
+          heldPlatform === 'gitlab' &&
+          heldAgentType === 'code_review' &&
+          settlementOptions?.removeGitLabProjectIds &&
+          settlementOptions.removeGitLabProjectIds.length > 0
+        ) {
+          const prunedConfig = removeGitLabProjectsFromConfig(
+            current.config,
+            settlementOptions.removeGitLabProjectIds
+          );
+          const [updated] = await heldTx
+            .update(agent_configs)
+            .set({
+              config: prunedConfig,
+              updated_at: new Date().toISOString(),
+            })
+            .where(eq(agent_configs.id, current.id))
+            .returning();
+          if (!updated) return { outcome: 'superseded', retirements: [] } as const;
+          rowForSettlement = updated;
+        }
         const freshApply = await consent?.(heldTx);
-        const retirements = await completeReviewConfigWrite(heldTx, heldRow, freshApply);
+        const retirements = await completeReviewConfigWrite(heldTx, rowForSettlement, freshApply);
         return { outcome: 'staged', retirements } as const;
       };
       return { retirements: undefined, row, predecessor };
@@ -640,15 +665,54 @@ export async function setAgentEnabledForOwner(
     ...written.row,
     predecessor: written.predecessor,
     runDeferredSettlement: async (
-      tx?: DrizzleTransaction
+      tx?: DrizzleTransaction,
+      settlementOptions?: { removeGitLabProjectIds?: readonly number[] }
     ): Promise<DeferredWorkGrantSettlement> => {
-      if (!deferredSettlement) return { outcome: 'none', retirements: [] };
-      return tx ? deferredSettlement(tx) : db.transaction(deferredSettlement);
+      const settle = deferredSettlement;
+      if (!settle) return { outcome: 'none', retirements: [] };
+      return tx
+        ? settle(tx, settlementOptions)
+        : db.transaction(activeTx => settle(activeTx, settlementOptions));
     },
     publishStagedRetirements: async (retirements: readonly WorkGrantRetirement[]) => {
       await publishWorkGrantRetirements(retirements);
     },
   };
+}
+
+function parseGitLabConfigProjectId(value: unknown): number | null {
+  const parsed =
+    typeof value === 'number'
+      ? value
+      : typeof value === 'string' && /^[1-9][0-9]*$/.test(value)
+        ? Number(value)
+        : Number.NaN;
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+function removeGitLabProjectsFromConfig(
+  config: unknown,
+  removedProjectIds: readonly number[]
+): CodeReviewAgentConfig | Record<string, unknown> {
+  if (typeof config !== 'object' || config === null || Array.isArray(config)) {
+    return {};
+  }
+  const removed = new Set(removedProjectIds);
+  const record = { ...(config as Record<string, unknown>) };
+  if (Array.isArray(record.selected_repository_ids)) {
+    record.selected_repository_ids = record.selected_repository_ids.filter(entry => {
+      const id = parseGitLabConfigProjectId(entry);
+      return id === null || !removed.has(id);
+    });
+  }
+  if (Array.isArray(record.manually_added_repositories)) {
+    record.manually_added_repositories = record.manually_added_repositories.filter(entry => {
+      if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) return true;
+      const id = parseGitLabConfigProjectId((entry as Record<string, unknown>).id);
+      return id === null || !removed.has(id);
+    });
+  }
+  return record;
 }
 
 /**

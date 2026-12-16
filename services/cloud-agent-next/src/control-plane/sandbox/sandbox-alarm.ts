@@ -578,7 +578,10 @@ async function alarmCandidates(
     },
     {
       obligations: [SANDBOX_ALARM_OBLIGATIONS.retainedWorkspaceDeletion],
-      at: owners.teardown.retained()?.retryAt ?? null,
+      at: firstAlarmAt(
+        owners.teardown.retained()?.retryAt ?? null,
+        owners.teardown.release()?.retryAt ?? null
+      ),
     },
     {
       // `expireUnboundSockets` consumes the wrapper hello deadlines.

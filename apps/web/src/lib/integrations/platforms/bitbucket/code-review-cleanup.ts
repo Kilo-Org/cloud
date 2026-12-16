@@ -29,7 +29,8 @@ async function interruptDisabledBitbucketReviews(
         codeReviewWorkerClient.cancelReview(
           review.id,
           'Bitbucket Code Reviewer disabled',
-          review.latestActiveAttemptId ?? undefined
+          review.latestActiveAttemptId ?? undefined,
+          'user_cancelled'
         )
       )
   );

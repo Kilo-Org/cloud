@@ -16,7 +16,8 @@ import { authorizeCloudAgentUpload } from './cloud-agent-upload';
 import { uploadBlob } from './blob-upload';
 import { getSessionSyncDOStub, type SessionSyncDO } from './dos/SessionSyncDO';
 import type { Env } from './env';
-import { internal, internalReceiver } from './internal';
+import { internal } from './internal';
+import { internalReceiver } from './internal-receiver';
 import { isOverloaded, overloaded } from './overload';
 import {
   ERROR_STATUS,

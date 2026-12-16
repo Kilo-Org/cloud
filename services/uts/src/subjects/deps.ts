@@ -3,6 +3,7 @@ import type { Env, UtsConfig } from '../env';
 import { identityStoreBinding } from '../grants/binding';
 import { feedPublisher } from '../revocation/publish';
 import type { SsoAuthority } from '../sso-authority/ports';
+import { brokerProofFromEnv } from '@kilocode/sts-contracts';
 import { stsSsoAuthority } from '../sso-authority/sts';
 import type { ImportContinuity } from './import-continuity';
 import type { SubjectDeps } from './operations';
@@ -62,7 +63,10 @@ export function subjectSsoAuthority(
   context: WaitUntil,
   ssoAuthority?: SsoAuthority
 ): SsoAuthority {
-  return ssoAuthority ?? stsSsoAuthority(env.STS, config, context);
+  return (
+    ssoAuthority ??
+    stsSsoAuthority(env.STS, config, context, brokerProofFromEnv(env, 'uts', config.environment))
+  );
 }
 
 function connectSubjectDeps(

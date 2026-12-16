@@ -2,7 +2,6 @@
 
 import { useCallback, type ReactNode } from 'react';
 import { useSearchParams, useRouter, usePathname } from 'next/navigation';
-import { AUTO_SMALL_TARGET_MODELS } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import AdminPage from '@/app/admin/components/AdminPage';
 import { cn } from '@/lib/utils';
 import { BreadcrumbItem, BreadcrumbPage } from '@/components/ui/breadcrumb';
@@ -96,13 +95,7 @@ const GROUPS: readonly GatewayGroup[] = [
             list="unavailable_models"
             title="Unavailable Models"
             ordered={false}
-            description={
-              <>
-                The gateway hides these models from the catalog and rejects direct requests for
-                them; <code>kilo-auto</code> can still route to them.{' '}
-                <code>{AUTO_SMALL_TARGET_MODELS.free}</code> is always treated as unavailable.
-              </>
-            }
+            description="We usually list models whose high failure rates would generate too many support requests. The gateway hides them from the catalog and blocks both direct and routed requests."
           />
         ),
       },

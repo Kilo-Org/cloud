@@ -377,9 +377,7 @@ async function withWorktreeDeletionDiagnostic<T>(
 
 export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIngestRpcMethods {
   #authorize(): void {
-    const mode = this.env.SESSION_INGEST_RPC_CALLER_ACCEPT;
-    if (mode === undefined || mode === '' || mode === 'open') return;
-    if (mode !== 'binding-only' || !cloudAgentBindingCaller.safeParse(this.ctx.props).success) {
+    if (!cloudAgentBindingCaller.safeParse(this.ctx.props).success) {
       throw new Error('Session Ingest RPC caller refused');
     }
   }
@@ -847,6 +845,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
         ['status', input.status],
         ['statusOccurredAt', input.occurredAt],
         ['statusTransitionId', input.transitionId],
+        ...(input.gitBranch === undefined ? [] : [['gitBranch', input.gitBranch] as const]),
       ]),
       this.ctx,
       input.cloudAgentSessionId,

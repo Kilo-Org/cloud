@@ -8,7 +8,13 @@ import { z } from 'zod';
  * invitation, or no such or blocked account), and `unavailable` means the live read failed so
  * the caller must refuse and retry rather than fail open.
  */
-export const UtsSignInAdmissionSchema = z.enum(['member', 'invited', 'denied', 'unavailable']);
+/** The verdicts a settled organizations answer may carry: every verdict but `unavailable`. */
+export const UTS_SIGNIN_ADMISSIONS_SETTLED = ['member', 'invited', 'denied'] as const;
+
+/** Every admission verdict: the settled subset plus `unavailable`, in wire order. */
+export const UTS_SIGNIN_ADMISSIONS = [...UTS_SIGNIN_ADMISSIONS_SETTLED, 'unavailable'] as const;
+
+export const UtsSignInAdmissionSchema = z.enum(UTS_SIGNIN_ADMISSIONS);
 export type UtsSignInAdmission = z.output<typeof UtsSignInAdmissionSchema>;
 
 /**

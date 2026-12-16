@@ -3345,6 +3345,23 @@ export const http_ip = pgTable(
   ]
 );
 
+export const anonymous_safety_identifiers = pgTable(
+  'anonymous_safety_identifiers',
+  {
+    http_ip_id: integer()
+      .primaryKey()
+      .references(() => http_ip.http_ip_id, { onDelete: 'cascade' }),
+    openrouter_upstream_safety_identifier: text().notNull(),
+    openrouter_downstream_safety_identifier: text().notNull(),
+    vercel_downstream_safety_identifier: text().notNull(),
+  },
+  table => [
+    uniqueIndex('UQ_anon_openrouter_upstream').on(table.openrouter_upstream_safety_identifier),
+    uniqueIndex('UQ_anon_openrouter_downstream').on(table.openrouter_downstream_safety_identifier),
+    uniqueIndex('UQ_anon_vercel_downstream').on(table.vercel_downstream_safety_identifier),
+  ]
+);
+
 export const vercel_ip_country = pgTable(
   'vercel_ip_country',
   {
@@ -4894,8 +4911,50 @@ export const organization_invitations = pgTable(
 
 export type OrganizationInvitation = typeof organization_invitations.$inferSelect;
 
-// potentially have more usage type limits in the future
-export type OrganizationUserLimitType = 'daily';
+export type OrganizationUserLimitType = 'daily' | 'monthly';
+
+export type OrganizationServiceAccountStatus = 'active' | 'suspended';
+
+export const organization_service_accounts = pgTable(
+  'organization_service_accounts',
+  {
+    id: uuid().primaryKey().defaultRandom(),
+    organization_id: uuid()
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    kilo_user_id: text()
+      .notNull()
+      .references(() => kilocode_users.id, { onDelete: 'restrict' }),
+    name: text().notNull(),
+    description: text(),
+    status: text().$type<OrganizationServiceAccountStatus>().notNull().default('active'),
+    created_by_user_id: text(),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+    updated_at: timestamp({ withTimezone: true, mode: 'string' })
+      .defaultNow()
+      .notNull()
+      .$onUpdateFn(() => sql`now()`),
+    deleted_at: timestamp({ withTimezone: true, mode: 'string' }),
+  },
+  table => [
+    unique('UQ_organization_service_accounts_kilo_user_id').on(table.kilo_user_id),
+    index('IDX_organization_service_accounts_org_id').on(table.organization_id),
+    index('IDX_organization_service_accounts_org_active')
+      .on(table.organization_id)
+      .where(sql`${table.deleted_at} IS NULL`),
+    check(
+      'CHK_organization_service_accounts_status',
+      sql`${table.status} IN ('active', 'suspended')`
+    ),
+    check(
+      'CHK_organization_service_accounts_name_len',
+      sql`char_length(${table.name}) BETWEEN 1 AND 100`
+    ),
+  ]
+);
+
+export type OrganizationServiceAccount = typeof organization_service_accounts.$inferSelect;
+export type NewOrganizationServiceAccount = typeof organization_service_accounts.$inferInsert;
 
 export const organization_user_limits = pgTable(
   'organization_user_limits',
@@ -7958,6 +8017,62 @@ export const cli_sessions_v2 = pgTable(
 export type CliSessionV2 = typeof cli_sessions_v2.$inferSelect;
 export type NewCliSessionV2 = typeof cli_sessions_v2.$inferInsert;
 
+export const SESSION_CLOSED_TURN_REASONS = [
+  'completed',
+  'error',
+  'interrupted',
+  'superseded',
+] as const;
+export type SessionClosedTurnReason = (typeof SESSION_CLOSED_TURN_REASONS)[number];
+
+export type SessionClosedTurnRequestedModel = {
+  providerID: string;
+  modelID: string;
+  variant?: string;
+};
+
+// One row per turn a client closed, keyed by the user message that started the
+// turn. Session ingest writes it from `session_close` items that name the turn;
+// a replayed close keeps the first row. `organization_id` is the session's
+// organization when the close was recorded, not the producer's claim.
+export const session_closed_turns = pgTable(
+  'session_closed_turns',
+  {
+    session_id: text().notNull(),
+    kilo_user_id: text().notNull(),
+    turn_message_id: text().notNull(),
+    organization_id: uuid().references(() => organizations.id, { onDelete: 'set null' }),
+    closed_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+    reason: text().$type<SessionClosedTurnReason>().notNull(),
+    // Null when the producer did not report it.
+    requested_model: jsonb().$type<SessionClosedTurnRequestedModel>(),
+    auto: boolean(),
+    // Later user message IDs the turn continued under (compaction, subtask
+    // continuations), so their usage can be matched to this turn.
+    continuation_message_ids: text()
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+  },
+  table => [
+    // Leads with the user, so account erasure deletes by key.
+    primaryKey({ columns: [table.kilo_user_id, table.session_id, table.turn_message_id] }),
+    foreignKey({
+      columns: [table.session_id, table.kilo_user_id],
+      foreignColumns: [cli_sessions_v2.session_id, cli_sessions_v2.kilo_user_id],
+      name: 'session_closed_turns_session_fk',
+    }).onDelete('cascade'),
+    index('IDX_session_closed_turns_org_closed_at').on(table.organization_id, table.closed_at),
+    check(
+      'session_closed_turns_reason_check',
+      sql`${table.reason} IN ('completed', 'error', 'interrupted', 'superseded')`
+    ),
+  ]
+);
+
+export type SessionClosedTurn = typeof session_closed_turns.$inferSelect;
+export type NewSessionClosedTurn = typeof session_closed_turns.$inferInsert;
+
 export const cli_session_retirements = pgTable(
   'cli_session_retirements',
   {
@@ -8250,6 +8365,7 @@ export type CloudAgentFailureReason =
   | 'session_import_failed'
   | 'setup_command_timeout'
   | 'container_limit_reached'
+  | 'compute_account_limit_reached'
   | 'account_blocked'
   | 'admission_capacity'
   | 'admission_not_found'
@@ -8392,6 +8508,7 @@ export type CloudAgentSessionRunFailureStage =
 export type CloudAgentSessionRunFailureCode =
   | 'sandbox_connect_failed'
   | 'container_limit_reached'
+  | 'compute_account_limit_reached'
   | 'account_blocked'
   | 'admission_billing_unavailable'
   | 'workspace_setup_failed'
@@ -10556,6 +10673,8 @@ export const cloud_agent_user_settings = pgTable(
     model_context_limits: jsonb().$type<CloudAgentModelContextLimits>().notNull().default({}),
     web_search_enabled: boolean().notNull().default(true),
     web_search_provider: text(),
+    auto_commit: boolean().notNull().default(true),
+    auto_branch: boolean().notNull().default(true),
     created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
     updated_at: timestamp({ withTimezone: true, mode: 'string' })
       .defaultNow()
@@ -13364,6 +13483,63 @@ export const analytics_event_outbox = pgTable(
 
 export type AnalyticsEventOutboxRow = typeof analytics_event_outbox.$inferSelect;
 export type NewAnalyticsEventOutboxRow = typeof analytics_event_outbox.$inferInsert;
+
+/**
+ * Durable outbox for device-session realtime socket closes (T4-4). A row is
+ * enqueued whenever a device session is revoked (single-session, user-wide
+ * block, or recovery revoke) before or alongside the best-effort immediate
+ * close; the cron drainer then retries unconfirmed closes until `delivered`
+ * or `failed` after the attempt cap. `device_session_id` is null for
+ * user-wide closes. The partial unique index dedupes active retries per
+ * `(receiver, kilo_user_id, coalesce(device_session_id, zero uuid))`, so a
+ * repeated revocation never stacks duplicate pending rows, while a fresh
+ * enqueue after a terminal row is allowed. `last_error` stores only a fixed
+ * reason enum from `device-session-realtime-outbox.ts`, never an upstream
+ * response body.
+ */
+export const device_session_realtime_closes = pgTable(
+  'device_session_realtime_closes',
+  {
+    id: uuid()
+      .default(sql`pg_catalog.gen_random_uuid()`)
+      .primaryKey()
+      .notNull(),
+    kilo_user_id: text().notNull(),
+    device_session_id: uuid(),
+    receiver: text().notNull(),
+    status: text().notNull().default('pending'),
+    attempts: integer().notNull().default(0),
+    next_attempt_at: timestamp({ withTimezone: true, mode: 'string' }),
+    claimed_at: timestamp({ withTimezone: true, mode: 'string' }),
+    last_error: text(),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+    delivered_at: timestamp({ withTimezone: true, mode: 'string' }),
+  },
+  table => [
+    uniqueIndex('UQ_device_session_realtime_closes_active_close')
+      .on(
+        table.receiver,
+        table.kilo_user_id,
+        sql`coalesce(${table.device_session_id}, '00000000-0000-0000-0000-000000000000'::uuid)`
+      )
+      .where(sql`${table.status} IN ('pending', 'sending')`),
+    index('IDX_device_session_realtime_closes_status_next_attempt_at').on(
+      table.status,
+      table.next_attempt_at
+    ),
+    check(
+      'device_session_realtime_closes_receiver_check',
+      sql`${table.receiver} IN ('session-ingest', 'event-service')`
+    ),
+    check(
+      'device_session_realtime_closes_status_check',
+      sql`${table.status} IN ('pending', 'sending', 'delivered', 'failed')`
+    ),
+  ]
+);
+
+export type DeviceSessionRealtimeCloseRow = typeof device_session_realtime_closes.$inferSelect;
+export type NewDeviceSessionRealtimeCloseRow = typeof device_session_realtime_closes.$inferInsert;
 
 /**
  * Durable outbox for live side effects that must be written atomically with

@@ -1,7 +1,9 @@
+import { stsBrokerProof, type Env, type ProxyConfig } from './env';
 import {
   INTERNAL_READ_PROXY_AUDIENCE,
   INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
   InternalReadProxyEligibilityResponseSchema,
+  InternalReadProxyTokenIdSchema,
   STS_INTERNAL_READ_PROXY_TOKENS_MANAGE,
   STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ,
   UTS_STAFF_AUTHORIZATION_HEADER,
@@ -19,7 +21,6 @@ import { withTimeoutSignal } from '@kilocode/worker-utils';
 import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import { createVerifier, httpJwksSource, type Verifier, type WaitUntil } from '@kilocode/verify';
 import { z } from 'zod';
-import type { Env, ProxyConfig } from './env';
 
 const ELIGIBILITY_TIMEOUT_MS = 5_000;
 
@@ -49,6 +50,10 @@ export type ManageAuthResult =
 export type StsWorkloadAuthResult =
   | { ok: true }
   | { ok: false; kind: 'identity_rejected' | 'unavailable'; retryAfterSeconds?: number };
+
+export type QueryWorkloadAuthResult =
+  | { ok: true; workload: string; jti: string; expiresAtMs: number }
+  | { ok: false; kind: 'unauthorized' | 'unavailable'; retryAfterSeconds?: number };
 
 export type QueryAuthorityResult =
   | { ok: true; permissionGeneration: number; feedHeadAt?: number }
@@ -144,6 +149,47 @@ export async function verifyStsWorkload(
   return { ok: true };
 }
 
+/**
+ * Verifies an STS workload JWT for an admitted read-only data-plane route (`/v1/axiom/apl` or
+ * `/v1/db/explain`). Pins issuer (`sts`), credential (`access_token`), expected scope, named
+ * service workload, and UUID `jti` (used as the audit `tokenId`).
+ */
+export async function verifyQueryWorkloadToken(
+  request: Request,
+  expected: { scope: string; workload: string },
+  verifier: Verifier<false>,
+  waitUntil: WaitUntil
+): Promise<QueryWorkloadAuthResult> {
+  const auth = request.headers.get('authorization');
+  if (auth === null) return { ok: false, kind: 'unauthorized' };
+  const result = await verifier.verify(
+    auth,
+    { issuer: 'sts', scope: expected.scope },
+    { waitUntil }
+  );
+  if (!result.ok) {
+    return result.status === 503
+      ? { ok: false, kind: 'unavailable', retryAfterSeconds: 15 }
+      : { ok: false, kind: 'unauthorized' };
+  }
+  if (
+    result.credential !== 'access_token' ||
+    result.issuerKind !== 'sts' ||
+    result.caller.kind !== 'service' ||
+    result.caller.workload !== expected.workload
+  ) {
+    return { ok: false, kind: 'unauthorized' };
+  }
+  const jti = InternalReadProxyTokenIdSchema.safeParse(result.claims.jti);
+  if (!jti.success) return { ok: false, kind: 'unauthorized' };
+  return {
+    ok: true,
+    workload: result.caller.workload,
+    jti: jti.data,
+    expiresAtMs: result.claims.exp * 1000,
+  };
+}
+
 export async function verifyManageRequest(
   request: Request,
   verifier: Verifier<false>,
@@ -203,7 +249,14 @@ export async function verifyManageRequest(
 /** Starts a cold eligibility credential mint without waiting for its result. */
 export function prefetchWebEligibilityToken(env: Env, waitUntil: WaitUntil): void {
   if (env.STS === undefined) return;
-  void readStsToken(env.STS, STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ, { waitUntil });
+  void readStsToken(
+    env.STS,
+    STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ,
+    { waitUntil },
+    {
+      brokerProof: stsBrokerProof(env),
+    }
+  );
 }
 
 export async function fetchWebEligibility(
@@ -223,7 +276,7 @@ export async function fetchWebEligibility(
     env.STS,
     STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ,
     waitUntil ? { waitUntil } : undefined,
-    signal ? { signal } : undefined
+    { signal, brokerProof: stsBrokerProof(env) }
   );
   if (signal?.aborted) return { ok: false, retryAfterSeconds: 30 };
   if (read.kind !== 'token') {

@@ -220,9 +220,8 @@ export const handleCliV2Sessions: DeletionHandler = async ({ request, step, cont
     });
     return configurationMissing();
   }
-  // Confirmed Vercel production always sends only an STS token: `resolveServiceSenderAuth` pins it.
   const leafErasureSender = resolveServiceSenderAuth({
-    auth: process.env.SESSION_INGEST_ACCOUNT_ERASURE_SENDER_AUTH,
+    localSts: true,
     url: SESSION_INGEST_WORKER_URL,
     productionOrigin: SESSION_INGEST_PRODUCTION_ORIGIN,
     runtime: process.env,
@@ -270,7 +269,7 @@ export const handleCliV2Sessions: DeletionHandler = async ({ request, step, cont
   const scoped = leafErasureSender.kind === 'sts';
   const erasureCredential = {
     sender: leafErasureSender,
-    variable: 'SESSION_INGEST_ACCOUNT_ERASURE_SENDER_AUTH',
+    variable: 'SESSION_INGEST_WORKER_URL',
     label: 'session ingest account erasure',
     request: STS_SESSION_INGEST_ACCOUNT_ERASURE,
     legacyHeaders: async () => ({

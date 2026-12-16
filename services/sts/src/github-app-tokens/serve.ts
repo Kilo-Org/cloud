@@ -11,6 +11,7 @@ import {
   GITHUB_APP_TOKEN_OBJECT_DEADLINE_MS,
   GITHUB_APP_TOKEN_RETRY_AFTER_SECONDS,
 } from '../constants';
+import { mintDoCapability } from '../dos/capability-auth';
 import { getGithubAppTokenStub } from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
 import { policyIdentityDigest, type PolicyIndex } from '../policy/load';
@@ -144,15 +145,18 @@ export async function serveGithubAppToken(
     label: 'github app token',
     workload: caller.workload,
     call: async () =>
-      await getGithubAppTokenStub(env, config).mint({
-        environment: config.environment,
-        caller: auditCaller,
-        grant: matched.grant,
-        repositories: matched.repositories,
-        permissions: matched.permissions,
-        requestedAt,
-        policyIdentityDigest: identityDigest,
-      }),
+      await getGithubAppTokenStub(env, config).mint(
+        {
+          environment: config.environment,
+          caller: auditCaller,
+          grant: matched.grant,
+          repositories: matched.repositories,
+          permissions: matched.permissions,
+          requestedAt,
+          policyIdentityDigest: identityDigest,
+        },
+        await mintDoCapability(env, 'GithubAppTokenDO', 'mint', config.environment)
+      ),
     deadlineMs: GITHUB_APP_TOKEN_OBJECT_DEADLINE_MS,
   });
   if (result === null) return UNAVAILABLE;

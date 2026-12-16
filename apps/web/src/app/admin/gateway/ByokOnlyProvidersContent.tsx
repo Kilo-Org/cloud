@@ -164,12 +164,15 @@ export function ByokOnlyProvidersContent() {
         <CardHeader>
           <CardTitle>BYOK-only providers</CardTitle>
           <CardDescription>
-            On chat routes Kilo pays for, Kilo never sends a requested model whose ID contains an{' '}
-            <code>includes</code> substring (and no <code>excludes</code> substring) to the listed{' '}
-            <code>providers</code>. A user&apos;s or organization&apos;s own key for the provider
-            still works. Set <code>includePaidEnterprise</code> to <code>false</code> to exempt paid
-            enterprise organizations. Provider IDs are OpenRouter inference provider IDs, such as{' '}
-            <code>amazon-bedrock</code>. Changes apply within about a minute.
+            We usually list providers whose anti-abuse requirements we can’t meet. To use matching
+            chat models through these providers, users and organizations need their own keys instead
+            of Kilo credits.
+          </CardDescription>
+          <CardDescription>
+            A model ID must contain a value from <code>includes</code> and none from{' '}
+            <code>excludes</code>. Use OpenRouter provider IDs like <code>amazon-bedrock</code> in{' '}
+            <code>providers</code>. Set <code>includePaidEnterprise</code> to <code>false</code> to
+            exempt paid enterprise organizations. Changes take about a minute.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">

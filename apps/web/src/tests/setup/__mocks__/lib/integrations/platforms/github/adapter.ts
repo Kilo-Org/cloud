@@ -224,6 +224,17 @@ export function toGitHubRateLimitError(error: unknown): GitHubRateLimitError | n
   return new GitHubRateLimitError(parseRateLimitResetAt(error));
 }
 
+export async function fetchOpenPullRequestByNumber(_params: {
+  installationId: string;
+  owner: string;
+  repo: string;
+  number: number;
+  appType?: GitHubAppType;
+  signal?: AbortSignal;
+}): Promise<null> {
+  return null;
+}
+
 export async function fetchPullRequestByNumber(_params: {
   installationId: number;
   owner: string;

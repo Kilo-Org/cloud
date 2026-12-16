@@ -37,7 +37,15 @@ const path = `${UTS_AUTHORITY_PATH_PREFIX}credential-removal`;
 async function post(
   route: string,
   body: unknown,
-  { scope = UTS_AUTHORITY_SCOPE, workload = 'web', url = enabled } = {}
+  {
+    scope = UTS_AUTHORITY_SCOPE,
+    workload = 'web',
+    url = enabled,
+  }: {
+    scope?: string;
+    workload?: string;
+    url?: URL;
+  } = {}
 ) {
   const result = await fetch(new URL(route, url), {
     method: 'POST',
@@ -59,7 +67,7 @@ async function post(
 async function postRevocation(
   route: string,
   body: unknown,
-  scope = UTS_AUTHORITY_SCOPE,
+  scope: string = UTS_AUTHORITY_SCOPE,
   url = enabled
 ) {
   let answer = await post(route, body, { scope, url });

@@ -1,4 +1,11 @@
-import type { UtsOAuthProvider } from '@kilocode/uts-contracts';
+import {
+  UTS_ANTHROPIC_AUTHORIZATION_ENDPOINT,
+  UTS_ANTHROPIC_ISSUER,
+  UTS_ANTHROPIC_TOKEN_ENDPOINT,
+  UTS_OPENAI_ISSUER,
+  UTS_OPENAI_TOKEN_ENDPOINT,
+  type UtsOAuthProvider,
+} from '@kilocode/uts-contracts';
 import { z } from 'zod';
 
 /**
@@ -98,9 +105,9 @@ export const PROVIDER_SPECS: Readonly<Record<UtsOAuthProvider, ProviderSpec>> = 
   }),
   openai: oidc({
     endpoints: {
-      issuers: ['https://auth.openai.com'],
+      issuers: [UTS_OPENAI_ISSUER],
       authorization: 'https://auth.openai.com/api/accounts/authorize',
-      token: 'https://auth.openai.com/api/accounts/oauth/token',
+      token: UTS_OPENAI_TOKEN_ENDPOINT,
       jwks: 'https://auth.openai.com/.well-known/jwks.json',
     },
     scope: 'openid profile email',
@@ -114,10 +121,10 @@ export const PROVIDER_SPECS: Readonly<Record<UtsOAuthProvider, ProviderSpec>> = 
   }),
   anthropic: oidc({
     endpoints: {
-      issuers: ['https://identity.anthropic.com/users'],
-      authorization: 'https://auth.claude.com/oauth/authorize',
-      token: 'https://auth.claude.com/v1/oauth/token',
-      jwks: 'https://identity.anthropic.com/users/jwks.json',
+      issuers: [UTS_ANTHROPIC_ISSUER],
+      authorization: UTS_ANTHROPIC_AUTHORIZATION_ENDPOINT,
+      token: UTS_ANTHROPIC_TOKEN_ENDPOINT,
+      jwks: `${UTS_ANTHROPIC_ISSUER}/jwks.json`,
     },
     scope: 'openid email profile',
     pkce: true,

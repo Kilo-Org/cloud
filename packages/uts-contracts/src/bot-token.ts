@@ -1,3 +1,7 @@
+import {
+  STS_UTS_BOT_TOKEN_MINT,
+  STS_UTS_CI_BOT_ACCOUNT_PROVISION,
+} from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import { GATEWAY_CI_BOT_SLUGS, isGatewayCiBotAccountId } from './ci';
 import { UtsAudienceSchema, UtsScopeSchema, type UtsAccessTokenClaims } from './token';
@@ -5,7 +9,7 @@ import { UtsAudienceSchema, UtsScopeSchema, type UtsAccessTokenClaims } from './
 /**
  * The bot-token mint (design 5.3, 6.5): a workload that runs as an internal bot account, such as
  * the bouncer watch or the auto-routing benchmark, gets one short-lived UTS access token for that
- * account. It replaces the web app's `/api/internal/bot-token` and its shared mint secret.
+ * account. It replaces the retired Web bot-token mint and its shared mint secret.
  *
  * Request: `POST <issuer>/internal/bot-tokens` with `Authorization: Bearer <STS token>` for
  * audience `uts` and the one STS scope `uts:bot-token.mint`, and a JSON body that names the bot
@@ -24,9 +28,9 @@ import { UtsAudienceSchema, UtsScopeSchema, type UtsAccessTokenClaims } from './
 export const UTS_BOT_TOKEN_PATH = '/internal/bot-tokens';
 
 /** The STS scope (audience `uts`) a caller's service token must carry. */
-export const UTS_BOT_TOKEN_MINT_SCOPE = 'uts:bot-token.mint';
+export const UTS_BOT_TOKEN_MINT_SCOPE = STS_UTS_BOT_TOKEN_MINT.scope;
 
-export const UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE = 'uts:ci-bot-account.provision';
+export const UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE = STS_UTS_CI_BOT_ACCOUNT_PROVISION.scope;
 
 /** Design 5.3: a bot token lives at most 1 hour; each policy sets its own lifetime up to it. */
 export const UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS = 3600;
@@ -46,6 +50,12 @@ export const FixedInternalBotInputSchema = z.strictObject({ bot: z.enum(fixedInt
 const INTERNAL_BOT_PAYER_ORGANIZATION_ID = '9d278969-5453-4ae3-a51f-a8d2274a7b56';
 
 export const KWF_INFERENCE_GRANTS: readonly InternalBotGrant[] = [
+  {
+    workload: 'kwf-e2e-runner',
+    organizationId: INTERNAL_BOT_PAYER_ORGANIZATION_ID,
+    subjects: ['bot-internal-kwf-scanner'],
+    maxLifetimeSeconds: 900,
+  },
   {
     workload: 'kwf-scanner',
     organizationId: INTERNAL_BOT_PAYER_ORGANIZATION_ID,

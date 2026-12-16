@@ -5,15 +5,13 @@ import { pushDataSchema, SESSION_LIVE_ACTIVITY_MAX_AGE_MS } from '@kilocode/noti
 import type { BundleBinding, SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { MintBinding } from '@kilocode/service-token-client';
 import { STS_WEB_GLANCEABLE_SNAPSHOT_READ } from '@kilocode/sts-contracts';
-import {
-  productionWebInternalAuth,
-  webInternalCredential,
-} from '@kilocode/worker-utils/web-internal-credential';
+import { withTimeoutSignal } from '@kilocode/worker-utils';
+import { webStsCredential } from '@kilocode/worker-utils/web-internal-credential';
 import { and, desc, eq, gt, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 
 import { checkWidgetGrantRevocations } from '../auth';
-import { readNotificationsSecret, secretsSource } from '../secrets';
+import { stsBrokerProof, readNotificationsSecret, secretsSource } from '../secrets';
 import { withDiagnosticStage } from './diagnostic-error';
 import { sendLiveActivityApns, type ApnsCredentials } from './apns-live-activity';
 import { sendWidgetApns } from './apns-widget';
@@ -83,7 +81,6 @@ export function selectWidgetTargets<
  */
 export function glanceableDeliveryDeps(
   env: Env & {
-    GLANCEABLE_SNAPSHOT_SENDER_AUTH?: string;
     STS?: BundleBinding & MintBinding;
   },
   ctx: SecretsExecutionContext
@@ -154,119 +151,107 @@ export function glanceableDeliveryDeps(
         console.warn('KILO_WEB_API_BASE_URL missing; skipping glanceable aggregate delivery');
         return null;
       }
-      const credential = await webInternalCredential(
-        productionWebInternalAuth(
-          {
-            WEB_INTERNAL_AUTH: env.GLANCEABLE_SNAPSHOT_SENDER_AUTH,
-            STS: env.STS,
-            STS_ISSUER: env.STS_ISSUER,
-          },
-          env.WORKER_ENV === 'production'
-        ),
+      const credential = await webStsCredential(
+        { STS: env.STS, STS_ISSUER: env.WORKER_ENV === 'production' ? undefined : env.STS_ISSUER },
         STS_WEB_GLANCEABLE_SNAPSHOT_READ,
-        {
-          header: 'x-internal-secret',
-          secret: async () => {
-            try {
-              return await readNotificationsSecret(env, 'INTERNAL_API_SECRET', ctx);
-            } catch {
-              return undefined;
-            }
-          },
-        },
         baseUrl,
-        { ctx }
+        { ctx, brokerProof: stsBrokerProof(env) }
       );
       if (credential.kind === 'unavailable') {
-        if (credential.reason === 'secret_missing') {
-          console.warn('INTERNAL_API_SECRET missing; skipping glanceable aggregate delivery');
-        } else {
-          console.warn('Glanceable snapshot credential unavailable; skipping aggregate delivery', {
-            reason: credential.reason,
-          });
-        }
+        console.warn('Glanceable snapshot credential unavailable; skipping aggregate delivery', {
+          reason: credential.reason,
+        });
         return null;
       }
 
       // One deadline covers the request and its body: a body read that outlives it
-      // is the same failed read, not an invalid snapshot.
-      const signal = AbortSignal.timeout(GLANCEABLE_SNAPSHOT_READ_TIMEOUT_MS);
-      let response: Response;
-      try {
-        response = await fetch(`${baseUrl}/api/internal/glanceable-agents-snapshot`, {
-          method: 'POST',
-          headers: {
-            accept: 'application/json',
-            'content-type': 'application/json',
-            [credential.header]: credential.value,
-          },
-          body: JSON.stringify({ userId, organizationId }),
-          // A redirect would carry the credential to wherever it points; a 3xx is a failed read
-          // below (not `ok`, not a 403), so the cards stay.
-          redirect: 'manual',
-          signal,
-        });
-      } catch (error) {
-        // An unclosed read is a failed read, like a 5xx: keep the cards and let
-        // the next status change refresh them. Without the bound the caller's
-        // post-response budget expired first and cancelled the whole refresh.
-        logSnapshotReadFailure(signal, error);
-        return null;
-      }
-      if (!response.ok) {
-        console.warn('Glanceable snapshot route failed', { status: response.status });
-        // The route rechecks organization membership: a 403 means the user
-        // lost the scope, so its session cards must end at once. A 403 with a
-        // `WWW-Authenticate` challenge refuses this Worker's credential
-        // instead and says nothing about the user, so the cards stay.
-        return response.status === 403 && !response.headers.has('www-authenticate')
-          ? 'access_denied'
-          : null;
-      }
-      if (response.headers.get('content-type')?.split(';')[0].trim() !== 'application/json') {
-        console.warn('Glanceable snapshot route returned a non-JSON response');
-        return null;
-      }
-      let raw: unknown;
-      try {
-        raw = await response.json();
-      } catch (error) {
-        logSnapshotReadFailure(signal, error);
-        return null;
-      }
-      const body = typeof raw === 'object' && raw !== null ? raw : {};
-      const parsed = pushDataSchema.safeParse({ type: 'active_agents_glanceable', ...body });
-      if (!parsed.success || parsed.data.type !== 'active_agents_glanceable') {
-        console.warn('Glanceable snapshot route returned an invalid snapshot');
-        return null;
-      }
-      // Server-only fields beside the snapshot. A web build older than session
-      // cards omits both, and the aggregate card then counts every session.
-      const extras = deliveryExtrasSchema.safeParse(body);
-      const liveActivity =
-        extras.success && extras.data.liveActivitySnapshot !== undefined
-          ? pushDataSchema.safeParse({
-              type: 'active_agents_glanceable',
-              ...extras.data.liveActivitySnapshot,
-            })
-          : undefined;
-      if (
-        !extras.success ||
-        (liveActivity !== undefined &&
-          (!liveActivity.success || liveActivity.data.type !== 'active_agents_glanceable'))
-      ) {
-        console.warn('Glanceable snapshot route returned invalid session card facts');
-        return null;
-      }
-      return {
-        ...parsed.data,
-        ...(liveActivity?.success && liveActivity.data.type === 'active_agents_glanceable'
-          ? { liveActivitySnapshot: liveActivity.data }
-          : {}),
-        ...(extras.data.sessionCards === undefined
-          ? {}
-          : { sessionCards: extras.data.sessionCards }),
-      };
+      // is the same failed read, not an invalid snapshot. The timer is cleared as
+      // soon as the read settles: `AbortSignal.timeout` cannot be cleared, and its
+      // pending timer holds this Durable Object invocation to the full deadline
+      // after the read has already finished.
+      return await withTimeoutSignal(GLANCEABLE_SNAPSHOT_READ_TIMEOUT_MS, async signal => {
+        let response: Response;
+        try {
+          response = await fetch(`${baseUrl}/api/internal/glanceable-agents-snapshot`, {
+            method: 'POST',
+            headers: {
+              accept: 'application/json',
+              'content-type': 'application/json',
+              [credential.header]: credential.value,
+            },
+            body: JSON.stringify({ userId, organizationId }),
+            // A redirect would carry the credential to wherever it points; a 3xx is a failed read
+            // below (not `ok`, not a 403), so the cards stay.
+            redirect: 'manual',
+            signal,
+          });
+        } catch (error) {
+          // An unclosed read is a failed read, like a 5xx: keep the cards and let
+          // the next status change refresh them. Without the bound the caller's
+          // post-response budget expired first and cancelled the whole refresh.
+          logSnapshotReadFailure(signal, error);
+          return null;
+        }
+        if (!response.ok) {
+          // The read discards this body; cancel it so a stalled answer cannot hold
+          // the invocation open now that the deadline timer no longer aborts it.
+          void response.body?.cancel().catch(() => undefined);
+          console.warn('Glanceable snapshot route failed', { status: response.status });
+          // The route rechecks organization membership: a 403 means the user
+          // lost the scope, so its session cards must end at once. A 403 with a
+          // `WWW-Authenticate` challenge refuses this Worker's credential
+          // instead and says nothing about the user, so the cards stay.
+          return response.status === 403 && !response.headers.has('www-authenticate')
+            ? 'access_denied'
+            : null;
+        }
+        if (response.headers.get('content-type')?.split(';')[0].trim() !== 'application/json') {
+          // Same for a body this read will not parse.
+          void response.body?.cancel().catch(() => undefined);
+          console.warn('Glanceable snapshot route returned a non-JSON response');
+          return null;
+        }
+        let raw: unknown;
+        try {
+          raw = await response.json();
+        } catch (error) {
+          logSnapshotReadFailure(signal, error);
+          return null;
+        }
+        const body = typeof raw === 'object' && raw !== null ? raw : {};
+        const parsed = pushDataSchema.safeParse({ type: 'active_agents_glanceable', ...body });
+        if (!parsed.success || parsed.data.type !== 'active_agents_glanceable') {
+          console.warn('Glanceable snapshot route returned an invalid snapshot');
+          return null;
+        }
+        // Server-only fields beside the snapshot. A web build older than session
+        // cards omits both, and the aggregate card then counts every session.
+        const extras = deliveryExtrasSchema.safeParse(body);
+        const liveActivity =
+          extras.success && extras.data.liveActivitySnapshot !== undefined
+            ? pushDataSchema.safeParse({
+                type: 'active_agents_glanceable',
+                ...extras.data.liveActivitySnapshot,
+              })
+            : undefined;
+        if (
+          !extras.success ||
+          (liveActivity !== undefined &&
+            (!liveActivity.success || liveActivity.data.type !== 'active_agents_glanceable'))
+        ) {
+          console.warn('Glanceable snapshot route returned invalid session card facts');
+          return null;
+        }
+        return {
+          ...parsed.data,
+          ...(liveActivity?.success && liveActivity.data.type === 'active_agents_glanceable'
+            ? { liveActivitySnapshot: liveActivity.data }
+            : {}),
+          ...(extras.data.sessionCards === undefined
+            ? {}
+            : { sessionCards: extras.data.sessionCards }),
+        };
+      });
     },
     listIosSessionActivityTokens: async (userId, organizationId) => {
       // ActivityKit ends a card at its maximum lifetime, often with no APNs

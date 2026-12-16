@@ -258,6 +258,18 @@ describe('foldSessionLiveSummary', () => {
     ).toBeNull();
   });
 
+  it('keeps a tool failure when a completed close follows it', () => {
+    const state = run(
+      [
+        part('bash', 'error', { command: 'false' }),
+        { type: 'session_close', data: { reason: 'completed' } },
+        { type: 'session_status', data: { status: 'idle' } },
+      ],
+      null
+    );
+    expect(applySessionLiveSummaryStatus(state, 'idle').failure).toEqual({ kind: 'tool' });
+  });
+
   it('reads an errored tool part as a tool failure', () => {
     const state = run([part('bash', 'error', { command: 'false' })], null);
     expect(state.failure).toEqual({ kind: 'tool' });

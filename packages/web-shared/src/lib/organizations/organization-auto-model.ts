@@ -4,7 +4,6 @@ import type { GatewayChatApiKind } from '@kilocode/web-shared/lib/ai-gateway/pro
 import { getEnhancedOpenRouterModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
 import {
   createAllowPredicateFromRestrictions,
-  hasActiveModelRestrictions,
   type ModelRestrictions,
 } from '@kilocode/web-shared/lib/model-allow.server';
 import {
@@ -48,6 +47,7 @@ export {
   MAX_ORGANIZATION_AUTO_ROUTES,
 } from '@kilocode/web-shared/lib/organizations/organization-auto-model-shared';
 import {
+  hasActiveOrganizationModelPolicy,
   isOrganizationAutoTargetModel,
   organizationCustomRouterTargetReference,
 } from '@kilocode/web-shared/lib/organizations/organization-auto-model-shared';
@@ -295,7 +295,10 @@ export async function validateOrganizationAutoTarget(
       };
     }
 
-    if (hasActiveModelRestrictions(restrictions)) {
+    if (
+      organization.plan === 'enterprise' &&
+      hasActiveOrganizationModelPolicy(organization.settings)
+    ) {
       return {
         kind: 'error',
         message: `Organization Auto route target '${targetModelId}' cannot use an auto tier while the organization has an active model policy. Choose a concrete allowed model instead.`,

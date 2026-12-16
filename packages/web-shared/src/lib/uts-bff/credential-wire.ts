@@ -24,7 +24,7 @@ export type CredentialScope = (typeof CREDENTIAL_SCOPE_OPTIONS)[number];
 
 export type SandboxCredentialAccess = {
   personal: boolean;
-  organizations: Array<{ id: string; name: string }>;
+  organizations: Array<{ id: string; name: string; sandboxEnabled?: boolean }>;
   organizationsUnavailable?: true;
 };
 
@@ -32,6 +32,7 @@ export const CreateCredentialSchema = z.strictObject({
   name: z.string().trim().min(1).max(100),
   expires_in_days: z.int().min(1).max(UTS_CREDENTIAL_MAX_LIFETIME_DAYS).optional(),
   scope: z.enum(CREDENTIAL_SCOPE_OPTIONS).optional(),
+  scopes: z.array(z.enum(CREDENTIAL_SCOPE_OPTIONS)).min(1).optional(),
   org: z.uuid().optional(),
 });
 
@@ -41,7 +42,9 @@ export const CredentialRowSchema = CreatedPatSchema.pick({
   id: true,
   name: true,
   scope: true,
+  scopes: true,
   org: true,
+  sso_org: true,
   last_four: true,
   expires_at: true,
 }).extend({
@@ -53,5 +56,5 @@ export const CredentialListSchema = z.strictObject({ keys: z.array(CredentialRow
 export type CredentialRow = z.infer<typeof CredentialRowSchema>;
 
 export const CredentialErrorSchema = z.strictObject({
-  error: z.enum(['uts_session_stale', 'insufficient_user_authentication']),
+  error: z.enum(['uts_session_stale', 'insufficient_user_authentication', 'org_sso_required']),
 });

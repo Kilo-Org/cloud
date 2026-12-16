@@ -4,7 +4,7 @@ import {
   type GitHubIdentityPrecondition,
 } from '@kilocode/db/github-identity';
 
-import { resourceOriginOf } from '@kilocode/uts-contracts';
+import { GITHUB_USER_DISCONNECT_SCOPE, resourceOriginOf } from '@kilocode/uts-contracts';
 import { GIT_TOKEN_SERVICE_API_URL } from '@kilocode/web-shared/lib/config.server';
 import {
   existingBrowserSessionSetup,
@@ -19,8 +19,6 @@ export type DisconnectBrowserSession = {
   webSessionId?: string;
   utsBrowserSession?: RequestSessionMintSession;
 };
-
-const scope = 'git-token-service:github-user-authorizations.disconnect';
 
 async function mintDisconnectBearer(
   userId: string,
@@ -47,7 +45,7 @@ async function mintDisconnectBearer(
     session: utsBrowserSession,
     userId,
     webSessionId,
-    target: { scope },
+    target: { scope: GITHUB_USER_DISCONNECT_SCOPE },
     setup,
   });
   if (mint.kind !== 'issued') throw new Error('GitHub disconnect token unavailable');

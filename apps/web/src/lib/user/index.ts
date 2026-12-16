@@ -91,6 +91,7 @@ import {
   organization_group_policy_settings,
   organization_guardrails,
   byoc_connections,
+  organization_service_accounts,
   organization_user_limits,
   organization_user_usage,
   organization_invitations,
@@ -180,6 +181,7 @@ import {
   coding_plan_subscriptions,
   operation_ledgers,
   analytics_event_outbox,
+  device_session_realtime_closes,
   bouncer_credit_event_outbox,
   bouncer_usage_event_outbox,
   custom_llm_data_consents,
@@ -193,6 +195,7 @@ import {
   agent_briefing_context_preferences,
   agent_briefing_preferences,
   cli_sessions_v2,
+  session_closed_turns,
   cli_session_retirements,
   web_session_revoked_sessions,
   web_session_signout_attempts,
@@ -368,8 +371,7 @@ export type CreateOrUpdateUserOptions = {
    *
    * The only caller is SCIM directory-sync provisioning
    * (`apps/web/src/lib/scim/directory-sync.ts`). Production admits only an STS
-   * `web:scim.sync` token; outside production `SCIM_SYNC_RECEIVER_AUTH` still
-   * admits the shared secret (`apps/web/src/lib/internal-api-auth.ts`). Do not
+   * `web:scim.sync` token; outside production the receiver also admits the shared secret. Do not
    * set it on any path a user can reach.
    */
   skipSignupAdmission?: boolean;
@@ -1930,6 +1932,9 @@ export async function assertUserCanBeSoftDeleted(userId: string): Promise<void> 
  *   user id, client ip, and card fingerprint)
  * - bouncer_usage_event_outbox (every row for the user; its payload carries the
  *   account id, client ip, and client-fingerprint digest)
+ * - device_session_realtime_closes (every row for the user, keyed by
+ *   kilo_user_id; terminal rows are otherwise retained only for the outbox
+ *   purge windows)
  * - custom_llm_data_consents (the user's model data consents)
  * - kiloclaw_instances.admin_size_override JSONB (contains admin actorEmail
  *   + free-form reason; cleared on the deleted user's retained destroyed
@@ -2039,6 +2044,9 @@ export async function anonymizeCloudUserData(
   // Bouncer usage-event payloads carry the account id, client ip, and JA4
   // digest. The usage-event drainer also rechecks the owner before sending.
   await tx.delete(bouncer_usage_event_outbox).where(eq(bouncer_usage_event_outbox.user_id, userId));
+  await tx
+    .delete(device_session_realtime_closes)
+    .where(eq(device_session_realtime_closes.kilo_user_id, userId));
   await tx
     .delete(custom_llm_data_consents)
     .where(eq(custom_llm_data_consents.user_numeric_id, user.user_numeric_id));
@@ -2283,6 +2291,10 @@ export async function anonymizeCloudUserData(
     .delete(organization_user_limits)
     .where(eq(organization_user_limits.kilo_user_id, userId));
   await tx.delete(organization_user_usage).where(eq(organization_user_usage.kilo_user_id, userId));
+  await tx
+    .update(organization_service_accounts)
+    .set({ created_by_user_id: null })
+    .where(eq(organization_service_accounts.created_by_user_id, userId));
 
   // User-owned resources (these would have been CASCADE-deleted if we
   // deleted the user row, but since we keep it, we delete them explicitly)
@@ -2662,6 +2674,8 @@ export async function anonymizeCloudUserData(
     .update(cli_sessions_v2)
     .set({ briefing_excerpt: null, briefing_excerpt_scope_changed_at: sql`now()` })
     .where(eq(cli_sessions_v2.kilo_user_id, userId));
+  // After the session rows, matching session deletion's parent-then-cascade lock order.
+  await tx.delete(session_closed_turns).where(eq(session_closed_turns.kilo_user_id, userId));
   await tx
     .delete(agent_briefing_snapshots)
     .where(eq(agent_briefing_snapshots.kilo_user_id, userId));
@@ -3058,11 +3072,11 @@ export async function anonymizeCloudUserData(
   return { deletedDeviceSessionIds };
 }
 
-/** Drops the device sessions an erasure deleted and closes their realtime channels. */
+/** Drops the device sessions an erasure deleted and closes their realtime channels without re-inserting outbox rows for the erased user. */
 async function releaseErasedDeviceSessions(userId: string, sessionIds: string[]): Promise<void> {
   if (sessionIds.length === 0) return;
   for (const sessionId of sessionIds) invalidateDeviceSession(sessionId);
-  await scheduleDeviceSessionRealtimeClose({ kiloUserId: userId });
+  await scheduleDeviceSessionRealtimeClose({ kiloUserId: userId }, { persist: false });
 }
 
 export async function softDeleteUser(userId: string) {

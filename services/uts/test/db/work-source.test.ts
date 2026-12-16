@@ -639,7 +639,7 @@ it('derives an exact idempotent child from an active root, never from another ch
   const entries: string[] = [];
   const revoke = (
     payload: { grant_id: string; target: string },
-    credential = UTS_WORK_GRANT_REVOKE_SCOPE,
+    credential: string = UTS_WORK_GRANT_REVOKE_SCOPE,
     mode: 'valid' | 'not_found' | 'unavailable' = 'valid'
   ) =>
     handleWorkSourceRevoke(

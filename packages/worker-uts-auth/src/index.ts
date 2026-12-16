@@ -2,18 +2,15 @@ import {
   KILO_WEB_CLIENT_ID,
   UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_ENDPOINTS,
-  UtsEnvironmentSchema,
   WidgetGrantRevocationsSchema,
   ProtectedResourceMetadataSchema,
   type WidgetGrantRevocations,
-  decodeBase64Url,
   feedReaderSources,
   resourceOriginOf,
   rpcCall,
   utsScopeEntry,
   utsVerifierScopeRegistry,
   workflowScopeEligible,
-  type FeedReaderBinding,
   type UtsEnvironment,
   type UtsScopeEntry as UtsRegistryEntry,
 } from '@kilocode/uts-contracts';
@@ -31,80 +28,24 @@ import {
   type UtsScopeRegistry,
   type UtsTokenRecord,
   type Verifier,
-  type VerifySuccess,
   type WaitUntil,
 } from '@kilocode/verify';
+import {
+  RESOURCE_METADATA_PATH,
+  userBearerFamily,
+  utsEnvironmentOf,
+  type UserBearerEnv,
+  type UtsAccessTokenClaims,
+  type UtsFeedBinding,
+} from './shared';
 
-/** The verified claims of a UTS access token. */
-export type UtsAccessTokenClaims = Extract<VerifySuccess, { credential: 'access_token' }>['claims'];
-
-/**
- * Decodes whole buffers only, which is stateless, so one decoder serves every call: a streaming
- * decode would carry state between calls and must never reuse this one.
- */
-const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
-
-function base64UrlJson(segment: string): unknown {
-  if (!/^[A-Za-z0-9_-]+$/.test(segment)) return null;
-  try {
-    return JSON.parse(UTF8_DECODER.decode(decodeBase64Url(segment)));
-  } catch {
-    return null;
-  }
-}
-
-/**
- * The family a bearer belongs to, read from its shape before any verification, so each credential
- * reaches exactly one verifier: a `kilo_pat_` PAT, a `kilo_bot_` org bot key, or a compact JWS
- * whose header names `EdDSA` and `typ: at+jwt` is UTS; every other bearer is legacy, which verifies
- * HS256 only. A failure in one family never retries in the other.
- *
- * `header` is the bearer's JWS header when the caller already inspected the bearer
- * (`inspectBearerScope`): the gate decodes a compact JWS once for both this classification and the
- * verifier's own decode. It is omitted only by a caller that has the bare token.
- */
-export function userBearerFamily(
-  token: string,
-  header?: Readonly<Record<string, unknown>> | null
-): 'legacy' | 'uts' {
-  if (token.startsWith(PAT_PREFIX) || token.startsWith(BOT_KEY_PREFIX)) return 'uts';
-  let parsed: unknown = header ?? null;
-  if (header === undefined) {
-    const parts = token.split('.');
-    parsed = parts.length === 3 ? base64UrlJson(parts[0] ?? '') : null;
-  }
-  return typeof parsed === 'object' &&
-    parsed !== null &&
-    'alg' in parsed &&
-    parsed.alg === 'EdDSA' &&
-    'typ' in parsed &&
-    parsed.typ === 'at+jwt'
-    ? 'uts'
-    : 'legacy';
-}
-
-/**
- * The UTS environment of a Worker deployment, from its own `WORKER_ENV` or `ENVIRONMENT` var, never
- * from a request. Any other value has no UTS issuer, so the Worker accepts no UTS token.
- */
-export function utsEnvironmentOf(value: string | undefined): UtsEnvironment | null {
-  const parsed = UtsEnvironmentSchema.safeParse(value);
-  return parsed.success ? parsed.data : null;
-}
-
-/**
- * The binding of the feed Worker's `FeedReader` entrypoint (`props.caller` = the Worker's own
- * deployed name). Phase 3 serves the key set beside the feed, so a key-set refresh reads only the
- * key set, and the cold-start bootstrap reads all three at once.
- */
-export type UtsFeedBinding = FeedReaderBinding;
-
-/** What one Worker deployment configures for its user routes. */
-export type UserBearerEnv = {
-  /** `WORKER_ENV` or `ENVIRONMENT`. */
-  environment: string | undefined;
-  /** `UTS_FEED`; absent in a deployment that has no feed binding. */
-  feed: UtsFeedBinding | undefined;
+export {
+  RESOURCE_METADATA_PATH,
+  userBearerFamily,
+  utsEnvironmentOf,
+  type UserBearerEnv,
+  type UtsAccessTokenClaims,
+  type UtsFeedBinding,
 };
 
 /** A deployment whose UTS configuration is complete. */
@@ -166,6 +107,14 @@ export type UtsUserGateConfig<Route extends string> = {
   resourceOriginOf?: (environment: UtsEnvironment) => string | null;
   /** The UTS scope registry; the phase 3 registry unless a test passes its own. */
   scopeRegistry?: (scope: string) => UtsRegistryEntry | null;
+  /**
+   * Whether a legacy bearer may still run the route's legacy path in an environment. Absent:
+   * every environment accepts legacy bearers, as before. When it returns false (or the deployment
+   * names no UTS environment, so it cannot return true), a present legacy bearer gets the same
+   * challenged 401 as a refused UTS bearer. A missing bearer never consults it: the route's own
+   * unauthenticated answer stands, and no secret read is forced.
+   */
+  legacyAccept?: (environment: UtsEnvironment) => boolean;
 };
 
 export type UtsUserGate<Route extends string> = {
@@ -202,9 +151,6 @@ export type UtsUserGate<Route extends string> = {
   /** `GET /.well-known/oauth-protected-resource`: RFC 9728 metadata, or 404 while UTS is off. */
   metadata(env: UserBearerEnv): Response;
 };
-
-/** RFC 9728 metadata path; the challenge of every UTS 401 names it. */
-export const RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';
 
 const ProtectedResourceMetadata = ProtectedResourceMetadataSchema.omit({ resource_name: true });
 
@@ -511,7 +457,15 @@ export function createUtsUserGate<Route extends string>(
       const family = longLivedCredential
         ? 'uts'
         : userBearerFamily(token, inspection?.header ?? undefined);
-      if (family === 'legacy') return { kind: 'legacy' };
+      if (family === 'legacy') {
+        if (config.legacyAccept !== undefined) {
+          const environment = utsEnvironmentOf(env.environment);
+          if (environment === null || !config.legacyAccept(environment)) {
+            return challenged('legacy_not_accepted', servedMetadataUrl(env));
+          }
+        }
+        return { kind: 'legacy' };
+      }
       const configured = utsConfig(env);
       if ('error' in configured) return misconfigured(configured.error);
       return await verifyUts(
@@ -603,3 +557,18 @@ export async function readWidgetGrantRevocations(
     clearTimeout(handle);
   }
 }
+
+export {
+  createUtsAuthGate,
+  type RoutesAllowOrg,
+  type UtsAuthDecision,
+  type UtsAuthGate,
+  type UtsAuthGateConfig,
+  type UtsAuthOrgAuthorizer,
+  type UtsAuthOrgDecision,
+  type UtsAuthOrgProof,
+  type UtsAuthPatConfig,
+  type UtsAuthPrincipal,
+  type UtsAuthRequest,
+  type UtsAuthRoute,
+} from './auth-gate';

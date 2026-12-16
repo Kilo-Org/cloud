@@ -1,10 +1,11 @@
+import { STS_UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import { KILO_MOBILE_CLIENT_ID } from './clients';
 import { KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE } from './scopes';
 import { SubjectSchema } from './subjects';
 
 export const UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT_SCOPE =
-  'uts:selected-organization-grants.current';
+  STS_UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT.scope;
 export const UTS_SELECTED_ORGANIZATION_MOBILE_CURRENT_PATH =
   '/internal/selected-organization-grants/mobile/current';
 

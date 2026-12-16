@@ -13,7 +13,11 @@ import { recordBrowserSignIn } from '../notices/sign-in';
 import type { OrgAuthority, SsoAuthority } from '../sso-authority/ports';
 import { proofMatches, ssoAuthorityForDomain } from '../sso-authority/ports';
 import { mailboxDomain } from '../subjects/credential-authority';
-import { subjectNotRevoked } from '../bff/session-queries';
+import {
+  browserSessionAbsoluteInterval,
+  browserSessionIdleInterval,
+  subjectNotRevoked,
+} from '../bff/session-queries';
 import type { AccountRefusal, SignedIn } from './providers/store';
 import type { AuthMethod, NetworkContext } from './store';
 import { claimAccountDeniedAudit } from './rate-store';
@@ -274,7 +278,7 @@ export async function openBrowserSession(
       ${col(b.idleExpiresAt)}, ${col(b.expiresAt)}, ${col(b.userAgent)}, ${col(b.clientIp)},
       ${col(b.asn)}, ${col(b.country)}, ${col(b.city)})
     values (${accountId}, ${tokenHash}, now(), array[${method}::uts.auth_method],
-      now() + interval '14 days', now() + interval '30 days', ${userAgent}, ${clientIp}, ${asn}, ${country}, ${city})
+      now() + ${browserSessionIdleInterval}, now() + ${browserSessionAbsoluteInterval}, ${userAgent}, ${clientIp}, ${asn}, ${country}, ${city})
     returning ${b.id}, ${b.authTime}
   `);
   await recordBrowserSignIn(tx, {
@@ -349,7 +353,7 @@ export async function addSignInMethod(
 
 export async function signInWithMethod(
   tx: UtsDb,
-  input: SessionInput,
+  input: SessionInput & { recoveryObservedAt?: string },
   identity: Identity,
   method: AuthMethod,
   expectedAccount: string | undefined,
@@ -372,6 +376,8 @@ export async function signInWithMethod(
   if (expectedAccount !== undefined && accountId !== expectedAccount)
     return { outcome: 'link_required' };
   await lockAccount(tx, accountId);
+  // A new session's timestamp cannot make an earlier OAuth recovery proof survive an account reset.
+  const recoveryObservedAt = input.recoveryObservedAt;
   const [known] = await tx
     .select({
       status: accounts.status,
@@ -382,7 +388,16 @@ export async function signInWithMethod(
     })
     .from(m)
     .innerJoin(accounts, eq(accounts.id, m.accountId))
-    .where(and(eq(m.id, located.id), eq(m.accountId, accountId), matchingMethod));
+    .where(
+      and(
+        eq(m.id, located.id),
+        eq(m.accountId, accountId),
+        matchingMethod,
+        recoveryObservedAt === undefined
+          ? undefined
+          : or(isNull(accounts.revokedBefore), lt(accounts.revokedBefore, recoveryObservedAt))
+      )
+    );
   if (
     !known ||
     (identity.provider === 'workos' && known.workosConnectionId !== identity.connectionId) ||

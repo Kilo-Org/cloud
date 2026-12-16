@@ -113,7 +113,7 @@ function runAction({ sts = [], inputs = {}, dateEpoch, dateStep = 0, oidcAdvance
         ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'request-token-value',
         INPUT_MODE: 'issue',
         INPUT_TARGET: 'app',
-        INPUT_STS_URL: 'https://sts.kiloapps.io',
+        INPUT_STS_URL: 'https://sts.kilo-sts.dev',
         INPUT_FAIL_ON_UNCONFIRMED_REVOKE: 'false',
         ...inputs,
       },

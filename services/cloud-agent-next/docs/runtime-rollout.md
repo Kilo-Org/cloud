@@ -10,72 +10,21 @@ images from the catalog. Manual mode, descriptor, cohort or image drift fails be
 |---|---|---|
 | downloaded | runtime-free | Separate `runtime-free` named image with verified immutable base digest, exact-SHA runtime descriptor |
 
-New allocations support only downloaded startup on the runtime-free image, on native Cloudflare
-Containers and BYOC Vercel. Preinstalled and all-in-one deployment selections are rejected. Missing
+New allocations support only downloaded startup on the runtime-free image. Preinstalled and all-in-one deployment selections are rejected. Missing
 runtime descriptors fail configuration preflight instead of falling back to a baked runtime.
 Persisted allocation readers still recognize historical startup modes and image identities; running
-allocations are not rewritten. Retired SDK provider pins cannot create a new allocation. Because
-every target downloads the runtime, one published release serves native and BYOC Vercel startup.
+allocations are not rewritten. Retired SDK provider pins, including Vercel, cannot create a new
+allocation. Because every target downloads the runtime, one published release serves every startup.
 
-BYOC Vercel uses its customer-owned snapshot as the base. The snapshot setup provides the fixed Node
-path and Bun version required by the bootstrap. `src/shared/runtime-toolchain.ts` pins every base tool
-(`bun`, `rg`, `gh`, `glab`, `pnpm`) to a release archive or registry tarball whose SHA-256 sits
-next to `RUNTIME_DISTRIBUTION`. The Durable Object build installs `bun` and the base tools from those pins,
-checks the downloaded bytes before unpacking or installing, and re-checks the tools it installed by exact
-version and digest before the snapshot is created or accepted. The bootstrap starts the supervisor, and so
-Kilo, with only `RUNTIME_PROCESS_PATH`, so the build links `npm`, `npx` and `pnpm` into `/usr/local/bin`.
-The same verification, including `BASE_REQUIRED_BINARIES` on that `PATH`, runs on the builder and again on
-the validator, which boots from the new snapshot.
 Downloaded startup installs the selected immutable CLI
 and control release as root. The base digest covers the ABI, Node major, Bun, base setup commands, and base verification;
 CLI and wrapper changes do not change that digest or require a new snapshot. Existing allocations keep
-their installed release until a new allocation starts. Base dependency changes still require a snapshot
-upgrade. BYOC base snapshots contain no CLI or wrapper. Native image selection does not affect Vercel
-startup.
+their installed release until a new allocation starts. Base dependency changes still require a new
+base image.
 
-### BYOC snapshot upgrade timing
-
-The pinned-toolchain installation change keeps the tool versions and base ABI unchanged; it has no
-premerge production prerequisite. Deploy the Worker code first; each enrolled BYOC owner can then
-choose **Upgrade runtime** in Vercel Compute settings
-to build the new snapshot in that owner's Vercel team/project. The authenticated procedures are
-`organizations.vercelCompute.upgradeRuntime` (organization admin, with `organizationId`) and
-`vercelCompute.upgradeRuntime` (the signed-in personal owner). They use the owner's existing encrypted
-Vercel credential and invoke the deployed `VercelSnapshotBuild`; no new global token or snapshot
-environment variable is needed.
-
-A stored runtime digest differing from the deployed identity sets `upgradeAvailable` in the settings
-status. It does not invalidate a ready connection or reject normal sessions: provider selection checks
-setup readiness, and the BYOC runtime resolver uses the stored snapshot ID. A session that needs the
-SCM CLI tools (`scmCliTools`) also needs the stored digest to equal the deployed one, because an older
-base can lack the tools. So after a base change, tool-dependent sessions use platform compute until the
-owner upgrades the runtime. The grouped start path (`startNewSession`) and the ledger path
-(`createSessionWithLedger`) resolve a saved choice, and a saved Vercel choice on an older base falls
-back to platform compute. An explicit Vercel choice fails at allocation with a reason that names
-**Upgrade runtime**. The security-remediation service uses the split prepare flow (`prepareSession`
-without `autoInitiate`, so `registerNewSession`), which does not read saved settings, so remediation
-still runs on platform compute. A build that is in flight across a base-changing deploy can record the
-new digest for a snapshot without the tools; the remedy is another runtime upgrade through the
-`upgradeRuntime` procedure, because the settings page hides **Upgrade runtime** while the digests match.
-During an upgrade, the old ready snapshot remains selected until the validated replacement is
-projected as ready. A failed upgrade retains the old ready snapshot. New allocations use the replacement after activation;
-already-running allocations are not restarted. This does not waive the fixed-Node-path requirement
-above when deliberately enabling downloaded startup on an older base.
-
-The lifecycle is implemented by the
-[settings router](../../../apps/web/src/routers/organizations/organization-vercel-compute-router.ts),
-[runtime resolver](../src/byoc/vercel-credential-resolver.ts) and
-[upgrade status projection](../../../apps/web/src/lib/cloud-agent-next/vercel-compute-status.ts).
-Check these consumers when deciding whether a future base change requires a coordinated cutover.
-
-The old `snapshot:vercel` operator harness and its baked-runtime manifest helpers are retired. Use the
-owner's authenticated in-app upgrade for base snapshot creation and validation. Before any authorized
-live qualification, verify the credential's account, team/project and billing scope. Local unit/provider
-fixtures do not prove acceptance by Vercel or activation for a real owner.
-
-All new native and BYOC Vercel allocations download the runtime, including organization and personal
-accounts and code reviews. The old `interactiveOrgIds` / `RUNTIME_INTERACTIVE_ORG_IDS` rollout gate
-is rejected, not a path back to preinstalled startup. The renderer emits only the `runtime-free` image.
+All new allocations download the runtime, including organization and personal
+accounts and code reviews. The `interactiveOrgIds` / `RUNTIME_INTERACTIVE_ORG_IDS` rollout gate is
+retired. The renderer emits only the `runtime-free` image.
 
 ### Kilo v2 harness
 
@@ -114,10 +63,8 @@ available to every organization and personal account, independently of startup s
 authorization is still required. Personal-owned Bitbucket environments cannot build snapshots because
 managed Bitbucket repository access requires an organization. Personal GitHub and GitLab environments
 are supported.
-Native builds require a downloaded runtime-free deployment and a published runtime release. Vercel
-builds use the saved allocation's customer-owned base snapshot and require a published runtime release,
-not native container enrollment. A Vercel snapshot is restored only in the same credential, team and
-project. After the base snapshot is rebuilt, a snapshot from the earlier base stays usable, is marked
+Native builds require a downloaded runtime-free deployment and a published runtime release. After the
+base image is rebuilt, a snapshot from the earlier base stays usable, is marked
 stale and admits a replacement build, as for native images. Missing or incompatible snapshots
 fail with a rebuild instruction, never a clean-base fallback. Builds always use the environment's
 saved compute. A session pinned to another provider fails at once with a provider-mismatch reason,
@@ -139,7 +86,7 @@ still running on a retired sandbox class. The new Worker cannot stop, inspect or
 reclaim an instance through a binding it no longer has.
 
 1. Provision publication through the process in [runtime-publication.md](runtime-publication.md).
-   Verify that a main CI run publishes the exact-SHA handoff used by native and Vercel startup, and
+   Verify that a main CI run publishes the exact-SHA handoff used by native startup, and
    rejects retired catalog selections. Failed CI, PR, fork and merge-group runs must not
    publish. Repeat successful publication and confirm identical retained objects.
 2. Runtime-free relies on B1 ([PR #7914](https://github.com/Kilo-Org/cloud/pull/7914)): a running
@@ -221,13 +168,47 @@ not sequence the Durable Object and queue readers that consume the new value:
    outbox or retained report can replay. An empty live queue alone is not sufficient.
 4. Restore a writer-free compatible version, never a pre-reader build.
 
+## Compute account limit failure-code rollout
+
+`CLOUD_AGENT_COMPUTE_ACCOUNT_LIMIT_CODE=1` is a Worker-owned, default-off gate. When it is set,
+a `byoc_aws_quota_exceeded` failure reports `pre_dispatch` / `compute_account_limit_reached`
+with responsibility `user` and reason `compute_account_limit_reached` in the run report,
+terminal callback, and polling projection. Absent or any value other than `1` keeps the legacy
+`pre_dispatch` / `container_limit_reached` classification and its `container_limit_reached`
+reason. This change sets no production variable.
+
+The Session DO writes reports to its durable report outbox, replays them, and sends them to the
+report queue. Enabling the gate requires compatible readers on both paths first:
+
+1. Deploy this release (or later) with the gate unset. The report queue consumer
+   (`report-consumer.ts` / `cloud-agent-queue-report.ts`) and the Session DO report outbox replay
+   (`report-outbox.ts`) accept both codes, while the Worker emits only the legacy classification.
+2. Verify the effective compatible revision on both reader paths: the report queue consumer and
+   every active Session DO that can replay a report outbox entry. Cloudflare can defer Durable
+   Object code updates while instances are active; a deployment receipt does not show which
+   revision handles outbox replay. Keep the gate unset if either reader can still run an older
+   revision.
+3. Set `CLOUD_AGENT_COMPUTE_ACCOUNT_LIMIT_CODE=1`. New settlements then emit and persist the
+   dedicated code. Public message-result polling still projects the legacy
+   `container_limit_reached` code beside the new compute-account message so pre-upgrade polling
+   clients accept the record; the terminal callback and run report carry the dedicated code.
+
+### Disable and drain the compute account limit code
+
+1. Remove the gate. Settlements after the change emit the legacy classification; reports already
+   persisted in a report outbox still carry the dedicated code until delivered.
+2. Drain queued and DLQ reports and report outboxes, or retain compatible readers for every replay.
+3. Keep this release (or any later release with the compatible readers) as the Cloud Agent
+   rollback floor while any report with `compute_account_limit_reached` can replay. Never roll
+   back to a pre-reader build: an older queue consumer acknowledges and discards the entire
+   report, and an older Session DO outbox parser drops the invalid outbox entry.
+
 ## Rollback
 
 If the failure-subtype gate was enabled, follow [Disable and drain](#disable-and-drain) when rolling back.
 While any new-format data can still replay, select only a compatible reader revision. Use a previously
 verified source SHA and its retained runtime handoff/base digest.
 Do not change the catalog to preinstalled or all-in-one; those selections are no longer accepted.
-BYOC Vercel startup also requires that release and the runtime bucket binding.
 Keep earlier descriptors, payloads, handoffs and image digests. Do not delete snapshots or publication
 objects during rollback. Existing allocations retain their mode, image and deadlines. Keep the runtime
 bucket binding available for allocations that are still bootstrapping, and do not deploy a Worker that

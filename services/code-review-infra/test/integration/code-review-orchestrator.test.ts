@@ -554,82 +554,93 @@ describe('CodeReviewOrchestrator recovery', () => {
     );
   });
 
-  it.each(['issued', 'denied'] as const)(
-    'uses STS only for its own status writes when the mint is %s',
-    async mintStatus => {
-      const stub = getReviewStub();
-      const attemptId = crypto.randomUUID();
-      const review = codeReview({ attemptId });
-      const fetchMock = mockSuccessfulCloudAgentNextRun();
-      const token = 'fixture-service-token';
-      const mintTokens = vi.fn(async (request: MintRequest): Promise<MintResult> => ({
-        status: 'ok',
-        tokens: request.tokens.map(({ audience, scope }) =>
-          mintStatus === 'issued'
-            ? {
-                status: 'issued',
-                audience,
-                scope,
-                token,
-                jti: crypto.randomUUID(),
-                expiresAt: Math.floor(Date.now() / 1000) + 300,
-              }
-            : { status: 'denied', audience, scope, reason: 'unknown_scope' }
-        ),
-      }));
+  it('sends scoped STS status writes and gives Cloud Agent Next the attempt proof', async () => {
+    const stub = getReviewStub();
+    const attemptId = crypto.randomUUID();
+    const review = codeReview({ attemptId });
+    const fetchMock = mockSuccessfulCloudAgentNextRun();
+    const token = 'fixture-service-token';
+    const mintTokens = vi.fn(async (request: MintRequest): Promise<MintResult> => ({
+      status: 'ok',
+      tokens: request.tokens.map(({ audience, scope }) => ({
+        status: 'issued',
+        audience,
+        scope,
+        token,
+        jti: crypto.randomUUID(),
+        expiresAt: Math.floor(Date.now() / 1000) + 300,
+      })),
+    }));
 
-      await runInDurableObject(stub, async (instance: CodeReviewOrchestrator, state) => {
-        const doEnv: Record<string, unknown> = Reflect.get(instance, 'env');
-        doEnv.CODE_REVIEW_STATUS_CALLBACK_AUTH = 'sts';
-        doEnv.STS = { mintTokens };
-        try {
-          await state.storage.put('state', review);
-          await instance.runReview();
-        } finally {
-          delete doEnv.CODE_REVIEW_STATUS_CALLBACK_AUTH;
-          delete doEnv.STS;
-        }
-      });
-
-      expect(mintTokens).toHaveBeenCalledWith({
-        tokens: [{ audience: 'web', scope: 'web:code-review.status-callback' }],
-      });
-      const statusCalls = fetchCalls(fetchMock, '/api/internal/code-review-status/');
-      const resourceParts = [review.reviewId, attemptId];
-      const proof = await deriveCallbackToken({
-        secret: env.CALLBACK_TOKEN_SECRET,
-        scope: 'code-review-attempt-proof',
-        resourceParts,
-      });
-      const callbackUrl = `${env.API_URL}/api/internal/code-review-status/${review.reviewId}?attemptId=${attemptId}`;
-      if (mintStatus === 'denied') {
-        expect(statusCalls).toHaveLength(0);
-      } else {
-        expect(statusCalls[0]?.[0]).toBe(callbackUrl);
-        expect(JSON.parse(String(statusCalls[0]?.[1]?.body))).toMatchObject({ status: 'running' });
-        for (const [, init] of statusCalls) {
-          const headers = new Headers(init?.headers);
-          expect(headers.get('Authorization')).toBe(`Bearer ${token}`);
-          expect(headers.get('X-Code-Review-Attempt-Proof')).toBe(proof);
-          expect(headers.has('X-Callback-Token')).toBe(false);
-        }
-      }
-
-      const prepareCall = getFetchCall(fetchMock, '/trpc/prepareSession');
-      const prepareBody = JSON.parse(String(prepareCall?.[1]?.body));
-      expect(prepareBody.callbackTarget).toEqual({
-        url: callbackUrl,
-        headers: {
-          'X-Callback-Token': await deriveCallbackToken({
-            secret: env.CALLBACK_TOKEN_SECRET,
-            scope: 'code-review-status-callback',
-            resourceParts,
-          }),
-          'X-Code-Review-Attempt-Proof': proof,
+    await runInDurableObject(stub, async (instance: CodeReviewOrchestrator, state) => {
+      const doEnv: Record<string, unknown> = Reflect.get(instance, 'env');
+      Object.defineProperty(instance, 'env', {
+        configurable: true,
+        value: {
+          ...doEnv,
+          ENVIRONMENT: 'production',
+          API_URL: 'https://app.kilo.ai',
+          CLOUD_AGENT_NEXT_URL: 'https://cloud-agent-next.kilosessions.ai',
+          STS: {
+            mintTokens,
+            getBundle: async () => ({
+              status: 'ok',
+              workload: 'kilo-code-review-worker',
+              environment: 'production',
+              etag: '"0123456789abcdef"',
+              stale: false,
+              fetchedAt: new Date().toISOString(),
+              secrets: {
+                CODE_REVIEW_CALLBACK_TOKEN_SECRET: { value: env.CALLBACK_TOKEN_SECRET, version: 1 },
+              },
+              missing: [],
+            }),
+          },
         },
       });
+      try {
+        await state.storage.put('state', review);
+        await instance.runReview();
+      } finally {
+        Object.defineProperty(instance, 'env', { configurable: true, value: doEnv });
+      }
+    });
+
+    expect(mintTokens).toHaveBeenCalledWith({
+      tokens: [{ audience: 'web', scope: 'web:code-review.status-callback' }],
+    });
+    const statusCalls = fetchCalls(fetchMock, '/api/internal/code-review-status/');
+    const resourceParts = [review.reviewId, attemptId];
+    const proof = await deriveCallbackToken({
+      secret: env.CALLBACK_TOKEN_SECRET,
+      scope: 'code-review-attempt-proof',
+      resourceParts,
+    });
+    const callbackUrl = `https://app.kilo.ai/api/internal/code-review-status/${review.reviewId}?attemptId=${attemptId}`;
+
+    expect(statusCalls[0]?.[0]).toBe(callbackUrl);
+    expect(JSON.parse(String(statusCalls[0]?.[1]?.body))).toMatchObject({ status: 'running' });
+    for (const [, init] of statusCalls) {
+      const headers = new Headers(init?.headers);
+      expect(headers.get('Authorization')).toBe(`Bearer ${token}`);
+      expect(headers.get('X-Code-Review-Attempt-Proof')).toBe(proof);
+      expect(headers.has('X-Callback-Token')).toBe(false);
     }
-  );
+
+    const prepareCall = getFetchCall(fetchMock, '/trpc/prepareSession');
+    const prepareBody = JSON.parse(String(prepareCall?.[1]?.body));
+    expect(prepareBody.callbackTarget).toEqual({
+      url: callbackUrl,
+      headers: {
+        'X-Callback-Token': await deriveCallbackToken({
+          secret: env.CALLBACK_TOKEN_SECRET,
+          scope: 'code-review-status-callback',
+          resourceParts,
+        }),
+        'X-Code-Review-Attempt-Proof': proof,
+      },
+    });
+  });
 
   it('attaches the trusted GitHub Cloud Review skill to GitHub prepareSession calls', async () => {
     const fetchMock = mockSuccessfulCloudAgentNextRun();
@@ -2188,10 +2199,15 @@ describe('CodeReviewOrchestrator recovery', () => {
       );
     });
 
-    await expect(stub.cancel('superseded')).resolves.toBe(true);
+    await expect(stub.cancel('Cancelled by user', 'user_cancelled')).resolves.toBe(true);
     await expect(stub.status()).resolves.toMatchObject({
       status: 'cancelled',
-      errorMessage: 'Review cancelled: superseded',
+      errorMessage: 'Review cancelled: Cancelled by user',
+      terminalReason: 'user_cancelled',
+    });
+    expect(lastStatusUpdateBody(fetchMock)).toMatchObject({
+      status: 'cancelled',
+      terminalReason: 'user_cancelled',
     });
     expect(fetchCalls(fetchMock, '/trpc/interruptSession')).toHaveLength(1);
   });
@@ -2247,64 +2263,40 @@ describe('CodeReviewOrchestrator recovery', () => {
     await expect(storedReview(stub)).resolves.toMatchObject({ status: 'running' });
   });
 
-  it.each(['legacy', 'sts'] as const)(
-    'refuses a redirected status callback in %s mode without requesting the redirect target',
-    async mode => {
-      const stub = getReviewStub();
-      const records: Array<{ url: string; init?: RequestInit }> = [];
-      globalThis.fetch = redirectingStatusCallbackFetch(records);
+  it('refuses a redirected status callback without requesting the redirect target', async () => {
+    const stub = getReviewStub();
+    const records: Array<{ url: string; init?: RequestInit }> = [];
+    globalThis.fetch = redirectingStatusCallbackFetch(records);
 
-      const error = await runInDurableObject(
-        stub,
-        async (instance: CodeReviewOrchestrator, state) => {
-          const doEnv: Record<string, unknown> = Reflect.get(instance, 'env');
-          doEnv.CODE_REVIEW_STATUS_CALLBACK_AUTH = mode;
-          if (mode === 'sts') {
-            doEnv.STS = {
-              mintTokens: vi.fn(
-                async (request: { tokens: Array<{ audience: string; scope: string }> }) => ({
-                  status: 'ok',
-                  tokens: request.tokens.map(token => ({
-                    ...token,
-                    status: 'issued',
-                    token: 'fixture-service-token',
-                    jti: crypto.randomUUID(),
-                    expiresAt: Math.floor(Date.now() / 1000) + 300,
-                  })),
-                })
-              ),
-            };
-          }
-          try {
-            await state.storage.put(
-              'state',
-              codeReview({
-                status: 'running',
-                sessionId: 'agent-status-redirect',
-                attemptId: 'attempt-status-redirect',
-              })
-            );
-            await instance.cancel('redirect');
-          } catch (caught) {
-            return caught instanceof Error ? caught.message : String(caught);
-          } finally {
-            delete doEnv.CODE_REVIEW_STATUS_CALLBACK_AUTH;
-            delete doEnv.STS;
-          }
-          return null;
+    const error = await runInDurableObject(
+      stub,
+      async (instance: CodeReviewOrchestrator, state) => {
+        try {
+          await state.storage.put(
+            'state',
+            codeReview({
+              status: 'running',
+              sessionId: 'agent-status-redirect',
+              attemptId: 'attempt-status-redirect',
+            })
+          );
+          await instance.cancel('redirect');
+        } catch (caught) {
+          return caught instanceof Error ? caught.message : String(caught);
         }
-      );
+        return null;
+      }
+    );
 
-      expect(error).toMatch(/Failed to update DB status: 307/);
-      const statusCall = records.find(record =>
-        record.url.includes('/api/internal/code-review-status/')
-      );
-      expect(statusCall?.init?.redirect).toBe('manual');
-      expect(records.filter(record => record.url === STATUS_CALLBACK_REDIRECT_TARGET)).toHaveLength(
-        0
-      );
-    }
-  );
+    expect(error).toMatch(/Failed to update DB status: 307/);
+    const statusCall = records.find(record =>
+      record.url.includes('/api/internal/code-review-status/')
+    );
+    expect(statusCall?.init?.redirect).toBe('manual');
+    expect(records.filter(record => record.url === STATUS_CALLBACK_REDIRECT_TARGET)).toHaveLength(
+      0
+    );
+  });
 
   it('keeps the review cancellable when the status callback fails', async () => {
     const stub = getReviewStub();
@@ -2461,7 +2453,7 @@ describe('CodeReviewOrchestrator recovery', () => {
 
         let cancellationError: string | null = null;
         try {
-          await instance.cancel('superseded');
+          await instance.cancel('Cancelled by user', 'user_cancelled');
         } catch (error) {
           cancellationError = error instanceof Error ? error.message : String(error);
         }
@@ -2483,6 +2475,7 @@ describe('CodeReviewOrchestrator recovery', () => {
     expect(outcome.storedState).toMatchObject({
       status: 'cancelled',
       errorMessage: 'Review cancelled',
+      terminalReason: 'user_cancelled',
     });
     expect(outcome.alarm).toEqual(expect.any(Number));
     if (outcome.alarm === null) {
@@ -2492,12 +2485,74 @@ describe('CodeReviewOrchestrator recovery', () => {
     expect(fetchCalls(fetchMock, '/trpc/prepareSession')).toHaveLength(0);
 
     // The fallback recorded the cancellation through the backend, not just locally.
-    const cancelledPosts = fetchMock.mock.calls.filter(
-      ([request, init]) =>
-        String(request).includes('/api/internal/code-review-status/') &&
-        String((init as RequestInit | undefined)?.body).includes('"status":"cancelled"')
+    const cancelledPosts = fetchCalls(fetchMock, '/api/internal/code-review-status/').filter(
+      ([, init]) => String((init as RequestInit | undefined)?.body).includes('"status":"cancelled"')
     );
     expect(cancelledPosts).toHaveLength(2);
+    const recoveredBody = JSON.parse(
+      String((cancelledPosts.at(-1)?.[1] as RequestInit | undefined)?.body)
+    ) as Record<string, unknown>;
+    expect(recoveredBody).toMatchObject({
+      status: 'cancelled',
+      terminalReason: 'user_cancelled',
+    });
+  });
+
+  it('keeps the first caller terminal reason when a retry cancel omits it', async () => {
+    const stub = getReviewStub();
+    let statusCallbackHealthy = false;
+    const fetchMock = vi.fn(async (request: RequestInfo | URL) => {
+      const url = String(request);
+      if (url.includes('/api/internal/code-review-status/')) {
+        if (statusCallbackHealthy) {
+          return Response.json({ success: true });
+        }
+        return new Response('status unavailable', { status: 500 });
+      }
+      if (url.includes('/trpc/interruptSession')) {
+        return trpcSuccess({ success: true });
+      }
+      return new Response('unexpected fetch', { status: 500 });
+    });
+    globalThis.fetch = fetchMock;
+
+    const outcome = await runInDurableObject(
+      stub,
+      async (instance: CodeReviewOrchestrator, state) => {
+        await state.storage.put(
+          'state',
+          codeReview({ status: 'running', sessionId: 'agent-running' })
+        );
+
+        let firstError: string | null = null;
+        try {
+          await instance.cancel('Cancelled by user', 'user_cancelled');
+        } catch (error) {
+          firstError = error instanceof Error ? error.message : String(error);
+        }
+
+        statusCallbackHealthy = true;
+        const secondResult = await instance.cancel('Retried cancel');
+
+        return {
+          firstError,
+          secondResult,
+          storedState: await state.storage.get<CodeReview>('state'),
+        };
+      }
+    );
+
+    expect(outcome.firstError).toMatch(/Failed to update DB status/);
+    expect(outcome.secondResult).toBe(true);
+    expect(outcome.storedState).toMatchObject({
+      status: 'cancelled',
+      errorMessage: 'Review cancelled: Retried cancel',
+      terminalReason: 'user_cancelled',
+    });
+    expect(lastStatusUpdateBody(fetchMock)).toMatchObject({
+      status: 'cancelled',
+      terminalReason: 'user_cancelled',
+    });
   });
 
   it('does not prepare a session when the review is cancelled during the first status update', async () => {
@@ -4114,13 +4169,59 @@ describe('native Durable Object retry policy', () => {
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ reason: 'stop' }),
+        body: JSON.stringify({ reason: 'stop', terminalReason: 'superseded' }),
       },
       namespace
     );
 
     expect(operation).toHaveBeenCalledTimes(1);
+    expect(operation).toHaveBeenCalledWith('stop', 'superseded');
     expect(response.status).toBe(500);
     await expect(response.json()).resolves.toMatchObject({ error: 'Internal server error' });
+  });
+
+  it.each(['Cancelled by user', 'billing'])(
+    'rejects a cancel whose terminal reason is outside the cancellation subset: %s',
+    async terminalReason => {
+      const { namespace, operation } = fakeOrchestrator('cancel', {});
+
+      const response = await fetchReviewWithOrchestrator(
+        'cancel',
+        `/reviews/${crypto.randomUUID()}/cancel`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ reason: 'stop', terminalReason }),
+        },
+        namespace
+      );
+
+      expect(response.status).toBe(400);
+      await expect(response.json()).resolves.toMatchObject({ error: 'Invalid terminalReason' });
+      expect(operation).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    ['null', 'null'],
+    ['an array', '[]'],
+    ['a string', '"stop"'],
+  ])('rejects a cancel body that is %s', async (_label, body) => {
+    const { namespace, operation } = fakeOrchestrator('cancel', {});
+
+    const response = await fetchReviewWithOrchestrator(
+      'cancel',
+      `/reviews/${crypto.randomUUID()}/cancel`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body,
+      },
+      namespace
+    );
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({ error: 'Invalid cancel request body' });
+    expect(operation).not.toHaveBeenCalled();
   });
 });

@@ -42,6 +42,7 @@ import { cloudAgentId } from '@kilocode/cloud-agent-sdk/test-helpers';
 
 import { AGENT_CHAT_FIXTURE_SESSION_ID } from './agent-chat-fixture-session';
 import * as fixtureStates from './agent-chat-fixture-states';
+import { agentChatFixtureNoOps } from './agent-chat-live-manager-noops';
 
 /**
  * The agent chat screen — transcript and composer — against one fixed
@@ -218,25 +219,10 @@ export function createAgentChatFixtureManager(
     : new Map<string, MessageDeliveryState>([[refused.info.id, undeliveredEntry]]);
   const idle = async (): Promise<void> => undefined;
   return {
-    switchSession: async () => undefined,
-    hydrateChildSession: async () => undefined,
-    loadOlderChildMessages: async () => undefined,
-    noteSpawnedSession: () => undefined,
-    loadOlderMessages: async () => undefined,
-    trimRetainedHistory: () => undefined,
-    updateFetchedAssociatedPr: () => undefined,
+    ...agentChatFixtureNoOps,
     send: async () => false,
-    setRemoteModelOverride: () => undefined,
-    setCloudAgentModelOverride: () => undefined,
-    retryRemoteModels: () => undefined,
-    retryRemoteCommands: () => undefined,
-    retryBackgroundActivity: () => undefined,
-    refreshBackgroundActivity: () => undefined,
     createRemoteSession: async () => AGENT_CHAT_FIXTURE_SESSION_ID,
-    exitRemoteSession: async () => undefined,
-    interrupt: async () => undefined,
     cancelQueuedMessage: async () => ({ dropped: false }),
-    clearTranscript: () => undefined,
     answerQuestion: idle,
     rejectQuestion: idle,
     respondToPermission: failOnceThenAllow
@@ -250,12 +236,6 @@ export function createAgentChatFixtureManager(
       : idle,
     acceptSuggestion: idle,
     dismissSuggestion: idle,
-    clearFailedMessage: () => undefined,
-    markMessageSuperseded: () => undefined,
-    unmarkMessageSuperseded: () => undefined,
-    createAndStart: async () => undefined,
-    clearError: () => undefined,
-    destroy: () => undefined,
     atoms: {
       isStreaming: fixed(streaming),
       isLoading: fixed(false),

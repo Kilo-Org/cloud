@@ -276,6 +276,24 @@ describe('code review worker client, responses', () => {
 
     await expect(ACTIONS.statusRead.call(client)).resolves.toBeNull();
   });
+
+  test('sends the caller terminal reason in a cancel request', async () => {
+    answer('cancel');
+    const { client } = await loadClient({});
+
+    await client.codeReviewWorkerClient.cancelReview(
+      REVIEW_ID,
+      'Cancelled by user',
+      undefined,
+      'user_cancelled'
+    );
+
+    const [, init] = mockFetch.mock.calls[0] ?? [];
+    expect(JSON.parse(String(init?.body))).toEqual({
+      reason: 'Cancelled by user',
+      terminalReason: 'user_cancelled',
+    });
+  });
 });
 
 describe('code review worker client, sts', () => {

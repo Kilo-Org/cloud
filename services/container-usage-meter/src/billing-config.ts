@@ -3,6 +3,7 @@ import {
   type BundleBinding,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
+import { containerUsageMeterBrokerProof, type ContainerUsageMeterSecretsEnv } from './secrets';
 
 export const MINIMUM_REMAINING_MICRODOLLARS = 5_000_000;
 const DEFAULT_WARN_REMAINING_MICRODOLLARS = 10_000_000;
@@ -37,11 +38,11 @@ type BillingEnvironment = {
   CONTAINER_BILLING_WARN_REMAINING_MICRODOLLARS?: string;
 };
 
-export type BillingConfigEnv = BillingEnvironment & {
-  STS?: BundleBinding;
-  WORKER_ENV?: string;
-  CONTAINER_BILLING_CLOUD_AGENT_USER_IDS?: string;
-};
+export type BillingConfigEnv = BillingEnvironment &
+  Pick<ContainerUsageMeterSecretsEnv, 'STS_BROKER_CALLER_HMAC_KEY' | 'WORKER_ENV'> & {
+    STS?: BundleBinding;
+    CONTAINER_BILLING_CLOUD_AGENT_USER_IDS?: string;
+  };
 
 export async function loadBillingConfig(
   env: BillingConfigEnv,
@@ -50,7 +51,10 @@ export async function loadBillingConfig(
   const allowlist =
     env.WORKER_ENV === 'development'
       ? env.CONTAINER_BILLING_CLOUD_AGENT_USER_IDS
-      : await workerSecretsFor(env.STS).get('CONTAINER_BILLING_CLOUD_AGENT_USER_IDS', ctx);
+      : await workerSecretsFor(env.STS, { brokerProof: containerUsageMeterBrokerProof(env) }).get(
+          'CONTAINER_BILLING_CLOUD_AGENT_USER_IDS',
+          ctx
+        );
   return billingConfigFromEnv(env, allowlist);
 }
 

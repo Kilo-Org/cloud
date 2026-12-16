@@ -13,7 +13,6 @@ describe('requiresUtsSignOutConfirmation', () => {
       VERCEL_ENV: 'preview',
       VERCEL_TARGET_ENV: 'preview',
       UTS_BROWSER_SESSIONS: 'on',
-      UTS_WEB_ACCOUNT_COPY: undefined,
       UTS_WEB_AUTHORITY_EVENTS: undefined,
     });
     expect(requiresUtsSignOutConfirmation()).toBe(false);
@@ -26,7 +25,6 @@ describe('requiresUtsSignOutConfirmation', () => {
       VERCEL_ENV: 'preview',
       VERCEL_TARGET_ENV: 'staging',
       UTS_BROWSER_SESSIONS: 'on',
-      UTS_WEB_ACCOUNT_COPY: undefined,
       UTS_WEB_AUTHORITY_EVENTS: undefined,
     });
     expect(requiresUtsSignOutConfirmation()).toBe(false);

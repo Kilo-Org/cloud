@@ -316,6 +316,12 @@ const AuditDetailSchema = z.discriminatedUnion('id', [
   z.strictObject({ id: z.literal('token.resource'), scope: z.string().optional() }),
 
   z.strictObject({ id: z.literal('organization.renamed'), previous: z.string(), next: z.string() }),
+
+  z.strictObject({
+    id: z.literal('codeIndex.deleteRequested'),
+    projectId: z.string(),
+    gitBranch: z.string().optional(),
+  }),
 ]);
 
 export type AuditDetail = z.infer<typeof AuditDetailSchema>;

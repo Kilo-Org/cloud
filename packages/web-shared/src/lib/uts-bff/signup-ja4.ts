@@ -19,8 +19,8 @@ import { utsBrowserSessionServingEnvironment } from './browser-session-config';
  *
  * This is a best-effort signal copy, never authority: the digest comes only from the admitted
  * browser request's `x-vercel-ja4-digest` header, is bound by UTS to the exact `state` and
- * `code_challenge` of the server-built authorize URL, and every failure (selector off, an
- * ineligible deployment, a malformed header or URL, an STS or UTS error, a timeout) is a silent
+ * `code_challenge` of the server-built authorize URL, and every failure (an ineligible
+ * deployment, a malformed header or URL, an STS or UTS error, a timeout) is a silent
  * no-op that leaves the browser redirect and its cookies exactly as built. The digest, the
  * transaction values and the bearer token are never logged.
  */
@@ -49,13 +49,6 @@ export type SignupJa4Dependencies = {
   /** Test seam for the shared deadline; deployed callers keep the one short default. */
   deadlineMs?: number;
 };
-
-/** `UTS_SIGNUP_JA4_FORWARDING=on` selects the forwarding; every other value keeps it off. */
-export function utsSignupJa4ForwardingEnabled(
-  runtime: Readonly<Record<string, string | undefined>> = process.env
-): boolean {
-  return runtime.UTS_SIGNUP_JA4_FORWARDING === 'on';
-}
 
 /** The one value of a query parameter; absent and repeated are both null. */
 function single(params: URLSearchParams, name: string): string | null {
@@ -139,7 +132,6 @@ export async function registerSignupJa4(
   dependencies: SignupJa4Dependencies = {}
 ): Promise<void> {
   const runtime = dependencies.runtime ?? process.env;
-  if (!utsSignupJa4ForwardingEnabled(runtime)) return;
   // Only production and local development serve `kilo-web`. The setup must match the runtime.
   if (utsBrowserSessionServingEnvironment(runtime) !== setup.environment) return;
   const ja4 = requestJa4(request);

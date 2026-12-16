@@ -21,7 +21,6 @@ import { productionStsRoute } from './production-sts-route';
 const route = productionStsRoute({
   scopeContract: STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ,
   path: AUTO_ROUTING_DENIED_MODELS_PATH,
-  acceptModeVariable: 'AUTO_ROUTING_DENIED_MODELS_CREDENTIAL_ACCEPT',
 });
 const { scope, metadataUrl } = route;
 

@@ -8,8 +8,12 @@ import { TRPCError } from '@trpc/server';
 import type { DeferredWorkGrantSettlement } from '@/lib/agent-config/db/agent-configs';
 import { settleFailedCodeReviewWrite } from '@/lib/code-reviews/settle-failed-selection';
 import { enrollSelectedGitLabProjects } from '@/lib/integrations/gitlab-service';
+import type { SkippedGitLabRepository } from '@/lib/integrations/platforms/gitlab/forge-grant';
+import { cleanupManagedGitLabWebhooksForOwner } from '@/lib/integrations/platforms/gitlab/reconcile-stored-webhooks';
 import { createDefaultCodeReviewConfig } from './core/default-config';
 import type { ReviewWorkGrantConsent } from './work-grant-consent';
+
+export type { SkippedGitLabRepository };
 
 /**
  * Enables or disables Code Reviewer for one owner and platform.
@@ -20,7 +24,8 @@ import type { ReviewWorkGrantConsent } from './work-grant-consent';
  * disabled row.
  *
  * Returns whether the stored enabled state changed, so a caller can skip an
- * audit entry for a repeat toggle.
+ * audit entry for a repeat toggle, plus any GitLab repositories turned off
+ * because per-project token setup failed while enabling.
  */
 export async function setCodeReviewEnabled(params: {
   owner: AgentConfigOwner;
@@ -28,7 +33,13 @@ export async function setCodeReviewEnabled(params: {
   isEnabled: boolean;
   createdBy: string;
   workGrantConsent?: ReviewWorkGrantConsent;
-}): Promise<{ changed: boolean }> {
+  /**
+   * Opt-in partial enrollment for callers that surface `skippedRepositories` to the user.
+   * Only applies on a disabled → enabled transition so repeat enable requests never prune
+   * repositories without advancing `config_revision` and recording an audit entry.
+   */
+  allowPartialEnable?: boolean;
+}): Promise<{ changed: boolean; skippedRepositories: SkippedGitLabRepository[] }> {
   const existingConfig = await getAgentConfigForOwner(params.owner, 'code_review', params.platform);
 
   if (existingConfig) {
@@ -42,6 +53,9 @@ export async function setCodeReviewEnabled(params: {
       // runs inline instead of being held for a publish that would never come.
       { deferRetirements: params.platform === 'gitlab' && params.isEnabled }
     );
+    const wasEnabled = written.predecessor?.is_enabled ?? existingConfig.is_enabled;
+    const allowPartialEnrollment = params.allowPartialEnable === true && !wasEnabled;
+    let skippedRepositories: SkippedGitLabRepository[] = [];
     if (params.platform === 'gitlab' && params.isEnabled) {
       // Run the reviewer work-grant settlement inside enrolment's final fenced
       // transaction, so the `runtime_state` swap and outbox retirements commit
@@ -75,15 +89,28 @@ export async function setCodeReviewEnabled(params: {
         await enrollSelectedGitLabProjects(
           params.owner,
           params.createdBy,
-          async tx => {
-            settlement = await written.runDeferredSettlement(tx);
+          async (tx, skippedProjects = []) => {
+            const removeGitLabProjectIds = skippedProjects.map(project => project.projectId);
+            settlement = await written.runDeferredSettlement(tx, {
+              removeGitLabProjectIds,
+            });
             return settlement.outcome !== 'superseded';
           },
           {
             id: written.id,
             configRevision: written.config_revision,
             updatedAt: written.updated_at,
-          }
+          },
+          undefined,
+          allowPartialEnrollment
+            ? {
+                partialEnrollment: {
+                  onSkippedProjects: skipped => {
+                    skippedRepositories = [...skipped];
+                  },
+                },
+              }
+            : undefined
         );
       } catch (error) {
         await settleAndThrow(error);
@@ -102,11 +129,36 @@ export async function setCodeReviewEnabled(params: {
         });
       }
       await written.publishStagedRetirements(settlement.retirements);
+      if (skippedRepositories.length > 0) {
+        try {
+          const cleanup = await cleanupManagedGitLabWebhooksForOwner({
+            owner: params.owner,
+            userId: params.createdBy,
+            agentConfigId: written.id,
+            expectedConfigRevision: written.config_revision,
+            projectIds: skippedRepositories.map(repo => repo.projectId),
+          });
+          if (cleanup.failedProjectIds.length > 0) {
+            const failedIds = new Set(cleanup.failedProjectIds);
+            skippedRepositories = skippedRepositories.map(repo =>
+              failedIds.has(repo.projectId) ? { ...repo, webhookCleanupFailed: true } : repo
+            );
+          }
+        } catch {
+          skippedRepositories = skippedRepositories.map(repo => ({
+            ...repo,
+            webhookCleanupFailed: true,
+          }));
+        }
+      }
     }
-    return { changed: existingConfig.is_enabled !== params.isEnabled };
+    return {
+      changed: wasEnabled !== params.isEnabled,
+      skippedRepositories,
+    };
   }
 
-  if (!params.isEnabled) return { changed: false };
+  if (!params.isEnabled) return { changed: false, skippedRepositories: [] };
 
   await createOrEnableAgentConfigForOwner({
     owner: params.owner,
@@ -116,5 +168,5 @@ export async function setCodeReviewEnabled(params: {
     config: createDefaultCodeReviewConfig(),
     workGrantConsent: params.workGrantConsent,
   });
-  return { changed: true };
+  return { changed: true, skippedRepositories: [] };
 }

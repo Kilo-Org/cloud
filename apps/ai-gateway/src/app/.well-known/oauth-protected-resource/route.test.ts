@@ -11,7 +11,7 @@ const environments = [
   {
     name: 'production',
     env: { VERCEL: '1', VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' },
-    stsUrl: 'https://sts.kiloapps.io',
+    stsUrl: 'https://sts.kilo-sts.dev',
     origin: 'https://ai-gateway.kilo.ai',
     issuer: 'https://uts.kiloapps.io',
   },
@@ -141,7 +141,7 @@ test.each([
     VERCEL: '1',
     VERCEL_ENV: 'preview',
     ...env,
-    STS_URL: stsUrl ?? 'https://sts.kiloapps.io',
+    STS_URL: stsUrl ?? 'https://sts.kilo-sts.dev',
   });
   await jest.isolateModulesAsync(async () => {
     const { GET } = await import('./route');

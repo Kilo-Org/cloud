@@ -17,7 +17,9 @@ export type PreparationRowSummary =
   | { kind: 'completed'; duration?: string }
   | { kind: 'stopped'; duration?: string }
   | { kind: 'failed'; error?: string }
-  | { kind: 'incomplete'; text: string };
+  | { kind: 'incomplete'; text: string }
+  /** A completed cold start that reports a deliberate reset; never a failure. */
+  | { kind: 'reset'; text: string };
 
 export function summarizePreparationAttempt(attempt: PreparationAttempt): PreparationRowSummary {
   // A terminal failure outranks the incomplete-restore step: a skipped diff
@@ -36,6 +38,12 @@ export function summarizePreparationAttempt(attempt: PreparationAttempt): Prepar
   const incomplete = attempt.steps.find(step => step.key === 'restore_incomplete');
   if (incomplete) {
     return { kind: 'incomplete', text: incomplete.safeError ?? incomplete.label };
+  }
+  // A confirmed release reports its fresh start on the first interactive
+  // resume. The step is informational: the attempt still completed.
+  const reset = attempt.steps.find(step => step.key === 'workspace_reset');
+  if (reset) {
+    return { kind: 'reset', text: reset.latestDetail ?? reset.label };
   }
   if (attempt.status === 'completed') {
     return { kind: 'completed', duration: formatAttemptDuration(attempt) };
@@ -73,6 +81,7 @@ export function preparationSummaryLine(attempt: PreparationAttempt): string {
 
 function preparationSummaryTitle(summary: PreparationRowSummary): string {
   if (summary.kind === 'incomplete') return summary.text;
+  if (summary.kind === 'reset') return summary.text;
   if (summary.kind === 'failed') return 'Preparation failed';
   if (summary.kind === 'stopped') return 'Preparation stopped';
   if (summary.kind === 'completed') return 'Environment prepared';

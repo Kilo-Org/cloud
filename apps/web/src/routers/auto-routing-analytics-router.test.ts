@@ -43,6 +43,9 @@ jest.mock('@/lib/auto-routing-analytics/task-labels-available-since', () => {
     jest.requireActual('@/lib/auto-routing-analytics/task-labels-available-since');
   return { getTaskLabelsAvailableSince: jest.fn(actual.getTaskLabelsAvailableSince) };
 });
+jest.mock('@/lib/auto-routing-analytics/savings-baseline-cache', () => ({
+  getCachedSavingsBaselines: async () => ({ status: 'unavailable', reason: 'benchmark' }),
+}));
 
 const createCaller = createCallerFactory(autoRoutingAnalyticsRouter);
 const createUsageCaller = createCallerFactory(usageAnalyticsRouter);
@@ -1341,6 +1344,8 @@ describe('scopes', () => {
         }),
       getTable: (input: Record<string, unknown>, as: TestUser = user) =>
         callerFor(as).getTable({ ...baseInput, groupBy: ['taskType', 'subtaskType'], ...input }),
+      getDailySavings: (input: Record<string, unknown>, as: TestUser = user) =>
+        callerFor(as).getDailySavings({ ...baseInput, ...input }),
     };
 
     beforeEach(() => {
@@ -1403,16 +1408,18 @@ describe('scopes', () => {
           signedOrganizationId: orgA.id,
         });
         const call = (input: Record<string, unknown>) =>
-          _name === 'getTable'
-            ? signed.getTable({ ...baseInput, groupBy: ['taskType'], ...input })
-            : _name === 'getBreakdown'
-              ? signed.getBreakdown({
-                  ...baseInput,
-                  dimension: 'taskType',
-                  metric: 'cost',
-                  ...input,
-                })
-              : signed.getTimeseries({ ...baseInput, metric: 'cost', ...input });
+          _name === 'getDailySavings'
+            ? signed.getDailySavings({ ...baseInput, ...input })
+            : _name === 'getTable'
+              ? signed.getTable({ ...baseInput, groupBy: ['taskType'], ...input })
+              : _name === 'getBreakdown'
+                ? signed.getBreakdown({
+                    ...baseInput,
+                    dimension: 'taskType',
+                    metric: 'cost',
+                    ...input,
+                  })
+                : signed.getTimeseries({ ...baseInput, metric: 'cost', ...input });
         await expect(call({ organizationId: orgB.id })).rejects.toMatchObject({
           code: 'FORBIDDEN',
         });
@@ -1523,6 +1530,9 @@ describe('input validation', () => {
       callerFor().getBreakdown({ ...unordered, dimension: 'taskType', metric: 'cost' })
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     await expect(callerFor().getTable({ ...unordered, groupBy: [] })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+    await expect(callerFor().getDailySavings(unordered)).rejects.toMatchObject({
       code: 'BAD_REQUEST',
     });
   });

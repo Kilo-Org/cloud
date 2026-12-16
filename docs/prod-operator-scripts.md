@@ -72,6 +72,19 @@ timeout above the request, and a timestamp whose calendar fields do not exist. E
 one fixed code (`prod-operator: refused (invalid_reason)`) and never an operator-supplied flag, value,
 or reason.
 
+The secret-rotation revoke script never sends a realtime socket close itself: the runner holds
+no service credentials, so an `apply` run writes one durable
+`device_session_realtime_closes` outbox row per receiver per revoked session under the
+`app-dml` lease (zero direct `fetch` from GitHub Actions), and the web cron drainer
+(`dispatch-device-session-realtime-closes`, every minute) delivers them with retry. Apply
+always passes `--require-realtime-close` exactly once, which fails the run when any
+secret-rotation session lacks outbox rows for a receiver or has a terminally failed close.
+On a direct script run, `--retry-realtime-closes` enqueues rows for sessions an earlier run
+revoked and reports the outbox pending/sending/failed counts; it is inert in dry-run. In
+runner `apply` it adds nothing, because the forced `--require-realtime-close` already runs
+the same authoritative enqueue pass and reports those counts. The parsed summary carries
+`realtimeClosesEnqueued` and `realtimeClosesPending` (plus sending/failed) as counts only.
+
 `--preflight` validates every input, including each script's full argument grammar and ISO
 calendar, before the workflow asks STS for a production lease, and emits the script's install
 filters to `GITHUB_OUTPUT`. The run step also passes `--job-deadline-ms`, recorded at the first

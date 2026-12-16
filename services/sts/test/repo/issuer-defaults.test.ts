@@ -1,0 +1,138 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { LOCAL_STS_ISSUER, STS_ISSUERS } from '@kilocode/sts-contracts';
+import { UTS_ENDPOINTS } from '@kilocode/uts-contracts';
+import { describe, expect, it } from 'vitest';
+import { experimental_readRawConfig } from 'wrangler';
+import { parse as parseYaml } from 'yaml';
+import { z } from 'zod';
+import { feedOrigin, managerOrigin, stsOrigin, utsOrigin } from '../../../../dev/local/auth/paths';
+import { repoRoot } from './repo';
+
+// Checked-in defaults that repeat an issuer or a development port must agree with the catalog
+// entry that owns the fact (`STS_ISSUERS`, `UTS_ENDPOINTS`, the STS manifest's local block).
+// Deliberate overrides stay free: only each surface's own default is compared.
+
+const StsManifestSchema = z.looseObject({
+  dev: z.looseObject({ port: z.number() }),
+  vars: z.looseObject({
+    STS_ISSUER: z.string(),
+    STS_ISSUER_SECONDARY: z.string().optional(),
+  }),
+  env: z.looseObject({
+    local: z.looseObject({
+      vars: z.looseObject({
+        STS_ISSUER: z.string(),
+        STS_ISSUER_SECONDARY: z.string().optional(),
+        MANAGER_BASE_URL: z.string(),
+      }),
+    }),
+  }),
+});
+
+const stsManifest = () =>
+  StsManifestSchema.parse(
+    experimental_readRawConfig({ config: join(repoRoot, 'services/sts/wrangler.jsonc') }).rawConfig
+  );
+
+const ReceiverManifestSchema = z.looseObject({
+  vars: z.looseObject({ STS_ISSUER_SECONDARY: z.string().optional() }).optional(),
+  env: z
+    .record(
+      z.string(),
+      z.looseObject({
+        vars: z.looseObject({ STS_ISSUER_SECONDARY: z.string().optional() }).optional(),
+      })
+    )
+    .optional(),
+});
+
+/**
+ * Every Worker that verifies STS service tokens: the `@kilocode/worker-utils` internal
+ * receivers and the direct `createVerifier` receivers (audit-relay, internal-read-proxy,
+ * usage-ingest's canary, uts, uts-feed).
+ */
+const STS_RECEIVER_MANIFESTS = [
+  'services/ai-attribution/wrangler.jsonc',
+  'services/audit-relay/wrangler.jsonc',
+  'services/auto-routing/wrangler.jsonc',
+  'services/auto-routing-benchmark/wrangler.jsonc',
+  'services/cloud-agent-next/wrangler.jsonc',
+  'services/code-review-infra/wrangler.jsonc',
+  'services/event-service/wrangler.jsonc',
+  'services/git-token-service/wrangler.jsonc',
+  'services/internal-read-proxy/wrangler.jsonc',
+  'services/kilo-chat/wrangler.jsonc',
+  'services/kiloclaw/wrangler.jsonc',
+  'services/model-eval-ingest/wrangler.jsonc',
+  'services/notifications/wrangler.jsonc',
+  'services/o11y/wrangler.jsonc',
+  'services/security-auto-analysis/wrangler.jsonc',
+  'services/security-sync/wrangler.jsonc',
+  'services/session-ingest/wrangler.jsonc',
+  'services/session-sync/wrangler.jsonc',
+  'services/usage-ingest/wrangler.jsonc',
+  'services/user-data-export/wrangler.jsonc',
+  'services/uts/wrangler.jsonc',
+  'services/uts-feed/wrangler.jsonc',
+  'services/webhook-agent-ingest/wrangler.jsonc',
+];
+
+const receiverManifest = (path: string) =>
+  ReceiverManifestSchema.parse(
+    experimental_readRawConfig({ config: join(repoRoot, path) }).rawConfig
+  );
+
+const ActionSchema = z.looseObject({
+  inputs: z.looseObject({
+    'sts-url': z.looseObject({ default: z.string() }),
+  }),
+});
+
+const actionDefault = (name: string) =>
+  ActionSchema.parse(
+    parseYaml(
+      readFileSync(join(repoRoot, '.github/actions', name, 'action.yml'), 'utf8')
+    ) as unknown
+  ).inputs['sts-url'].default;
+
+describe('checked-in issuer and development-port defaults', () => {
+  it.each(['sts-bundle', 'sts-db-lease', 'sts-github-app-token'])(
+    'defaults the %s action sts-url input to the production STS issuer',
+    name => {
+      expect(actionDefault(name)).toBe(STS_ISSUERS.production);
+    }
+  );
+
+  it('names each STS issuer and the local manager origin in the STS manifest', () => {
+    const manifest = stsManifest();
+    expect(manifest.vars.STS_ISSUER).toBe(STS_ISSUERS.production);
+    expect(manifest.env.local.vars.STS_ISSUER).toBe(STS_ISSUERS.development);
+    expect(manifest.env.local.vars.MANAGER_BASE_URL).toBe(managerOrigin);
+  });
+
+  it('sets no secondary issuer on STS (the dedicated-zone cutover is complete)', () => {
+    const manifest = stsManifest();
+    expect(manifest.vars.STS_ISSUER).toBe(STS_ISSUERS.production);
+    expect(manifest.vars.STS_ISSUER_SECONDARY).toBeUndefined();
+    expect(manifest.env.local.vars.STS_ISSUER_SECONDARY).toBeUndefined();
+  });
+
+  it.each(STS_RECEIVER_MANIFESTS)('sets no secondary issuer in any block of %s', path => {
+    const manifest = receiverManifest(path);
+    expect(manifest.vars?.STS_ISSUER_SECONDARY).toBeUndefined();
+    for (const block of Object.values(manifest.env ?? {})) {
+      expect(block.vars?.STS_ISSUER_SECONDARY).toBeUndefined();
+    }
+  });
+
+  it('serves the local STS issuer on the manifest dev port', () => {
+    expect(stsManifest().dev.port).toBe(Number(new URL(LOCAL_STS_ISSUER).port));
+  });
+
+  it('points the local stack paths at the development catalog entries', () => {
+    expect(stsOrigin).toBe(LOCAL_STS_ISSUER);
+    expect(utsOrigin).toBe(UTS_ENDPOINTS.development.issuer);
+    expect(feedOrigin).toBe(UTS_ENDPOINTS.development.feedOrigin);
+  });
+});

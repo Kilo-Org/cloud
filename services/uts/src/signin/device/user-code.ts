@@ -7,7 +7,7 @@ import type { UtsSecrets } from '../../secrets';
  * code is easy to read and type and spells no word. 20^8 is about 2^34.6 codes; the identity store
  * keeps only an HMAC-SHA-256 of the normalized code under a key only UTS holds (design 5.2). An
  * account may enter at most 10 wrong codes per hour over all its sessions, and a client network
- * 30 (`uts.user_code_entries_left`).
+ * 30 (`checkUserCode` in `src/signin/rate-store.ts`).
  */
 export const USER_CODE_ALPHABET = 'BCDFGHJKLMNPQRSTVWXZ';
 export const USER_CODE_LENGTH = 8;

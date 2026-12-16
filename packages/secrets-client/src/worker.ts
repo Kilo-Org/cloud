@@ -1,28 +1,63 @@
 import {
   BundleResultSchema,
   StsTransportError,
+  mintBrokerProof,
   parseRpcResult,
+  validateBrokerProofOptions,
+  type BrokerProofOptions,
   type BundleRequest,
   type BundleResult,
 } from '@kilocode/sts-contracts';
 import { createSecrets } from './client';
 import type { Secrets } from './types';
 
+export { brokerProofFromEnv } from '@kilocode/sts-contracts';
+export type { BrokerProofEnv, BrokerProofOptions } from '@kilocode/sts-contracts';
+
+/**
+ * The optional per-workload broker caller proof a deployment carries toward STS. Absent, calls
+ * run the pre-rollout path with no proof; present-but-malformed settings throw at construction.
+ */
+export type WorkerSecretsOptions = { brokerProof?: BrokerProofOptions };
+
 /**
  * The STS entrypoint as a consumer's service binding exposes it. A Worker binds the class as
  * `{ binding: "STS", service: "sts", entrypoint: "SecretsBroker", props: { caller } }`.
  */
 export type BundleBinding = {
-  getBundle(request: BundleRequest): Promise<BundleResult>;
+  getBundle(request: BundleRequest, proof?: string): Promise<BundleResult>;
 };
 
 /** One bundle client per binding, so one bundle per isolate across every request that reads it. */
 const clients = new WeakMap<BundleBinding, Secrets>();
+/** The proof settings each pooled client was built with, to refuse a mismatched second call. */
+const proofByBinding = new WeakMap<BundleBinding, BrokerProofOptions | undefined>();
+
+function sameBrokerProof(
+  held: BrokerProofOptions | undefined,
+  next: BrokerProofOptions | undefined
+): boolean {
+  if (held === undefined || next === undefined) return held === next;
+  return (
+    held.key === next.key && held.caller === next.caller && held.environment === next.environment
+  );
+}
 
 /** Reads the workload's whole bundle over the account-internal service binding. */
-export function createWorkerSecrets(binding: BundleBinding): Secrets {
+export function createWorkerSecrets(
+  binding: BundleBinding,
+  options: WorkerSecretsOptions = {}
+): Secrets {
+  const brokerProof =
+    options.brokerProof === undefined ? undefined : validateBrokerProofOptions(options.brokerProof);
   return createSecrets(async request => {
-    const raw = await binding.getBundle(request);
+    // A fresh proof per RPC call: it binds a 30-second bucket, so it is minted here, never cached.
+    // Unprovisioned, the call keeps its exact pre-rollout shape (one argument).
+    const proof = await mintBrokerProof(brokerProof, 'getBundle');
+    const raw =
+      proof === undefined
+        ? await binding.getBundle(request)
+        : await binding.getBundle(request, proof);
     // The binding answers raw data, so this boundary validates it once and disposes the RPC
     // result in the same step; the client then consumes the validated result without parsing
     // it a second time. A malformed answer (null included) is a contract breach here, never a
@@ -101,14 +136,20 @@ export async function readLegacyBinding<N extends string>(
  * The one client for `binding`, created on first use. A Worker without the binding cannot read
  * the bundle; that is a deploy error, not a retryable failure.
  */
-export function workerSecretsFor(binding: BundleBinding | undefined): Secrets {
+export function workerSecretsFor(
+  binding: BundleBinding | undefined,
+  options: WorkerSecretsOptions = {}
+): Secrets {
   if (binding === undefined) {
     throw new Error('Cannot read secrets: the STS service binding is missing');
   }
   let client = clients.get(binding);
   if (client === undefined) {
-    client = createWorkerSecrets(binding);
+    client = createWorkerSecrets(binding, options);
     clients.set(binding, client);
+    proofByBinding.set(binding, options.brokerProof);
+  } else if (!sameBrokerProof(proofByBinding.get(binding), options.brokerProof)) {
+    throw new Error('workerSecretsFor called with mismatched broker proof options for one binding');
   }
   return client;
 }

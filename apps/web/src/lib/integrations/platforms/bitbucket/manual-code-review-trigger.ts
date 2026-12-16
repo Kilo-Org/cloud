@@ -260,7 +260,8 @@ async function interruptCancelledReviews(cancelledReviews: CancelledReviewRow[])
         codeReviewWorkerClient.cancelReview(
           review.id,
           'Bitbucket pull request state superseded this review',
-          review.latestActiveAttemptId ?? undefined
+          review.latestActiveAttemptId ?? undefined,
+          'superseded'
         )
       )
   );

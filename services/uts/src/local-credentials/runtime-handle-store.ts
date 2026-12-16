@@ -15,6 +15,8 @@ import {
   type OrgAuthorityAnswer,
 } from '../sso-authority/ports';
 import {
+  assertAuthorityFence,
+  authorityAnswerFenced,
   authorityForBoundRow,
   orgAuthorityIsMember,
   selectedOrgSsoRequirement,
@@ -81,6 +83,7 @@ export async function issueRuntimeHandle(
     .where(and(eq(sandboxGrants.id, grant.id), liveSubject(tx)));
   if (!live) return null;
   authorityForBoundRow(grant.orgId, authority);
+  if (grant.orgId !== null) await assertAuthorityFence(tx, grant.accountId, authority);
   if (!orgAuthorityIsMember(authority)) return null;
   if (selectedOrgSsoRequirement(authority) === 'required') return null;
 
@@ -172,6 +175,8 @@ export async function verifyRuntimeHandle(
     .innerJoin(accounts, eq(accounts.id, sandboxGrants.accountId))
     .where(and(eq(runtimeHandles.credentialHash, hash), livePredicates));
   if (live === undefined) return null;
+  // Read-only handle verification: a fenced (stale) answer verifies nothing.
+  if (await authorityAnswerFenced(db, row.accountId, authority)) return null;
   if (selectedOrgSsoRequirement(authority) === 'required') return null;
   return orgAuthorityIsMember(authority) ? claims(live.binding, row.accountId, row.orgId) : null;
 }

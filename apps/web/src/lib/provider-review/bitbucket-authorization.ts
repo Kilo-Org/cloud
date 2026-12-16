@@ -15,6 +15,7 @@ import 'server-only';
 import { z } from 'zod';
 import { and, eq, exists, isNull } from 'drizzle-orm';
 import { organization_memberships, platform_integrations } from '@kilocode/db/schema';
+import { BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE,
@@ -230,8 +231,6 @@ export { BITBUCKET_WORKSPACE_ACCESS_TOKEN_AUDIENCE };
 const BITBUCKET_WORKSPACE_ACCESS_TOKEN_RELEASE_PATH = '/internal/bitbucket/workspace-access-token';
 const BITBUCKET_WORKSPACE_ACCESS_TOKEN_RESPONSE_MAX_BYTES = 16_384;
 const BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUEST_TIMEOUT_MS = 30_000;
-export const BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE =
-  'git-token-service:bitbucket.workspace-access-token';
 
 type BitbucketWorkspaceGrant =
   | { kind: 'bound'; grantId: string; subjectUserId: string }

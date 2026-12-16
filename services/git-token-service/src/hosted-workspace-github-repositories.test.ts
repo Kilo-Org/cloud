@@ -3,7 +3,19 @@ import { GitHubTokenGenerationError, GitHubTokenService } from './github-token-s
 import { HostedWorkspaceGitHubRepositories } from './hosted-workspace-github-repositories.js';
 import { GitTokenRPCEntrypoint } from './index.js';
 import { InstallationLookupService } from './installation-lookup-service.js';
+import type * as GitHubEgressModule from './github-egress.js';
 
+vi.mock('./github-egress.js', async importOriginal => {
+  const actual = await importOriginal<typeof GitHubEgressModule>();
+  const directRoutes = { forInstallation: async () => null };
+  return {
+    ...actual,
+    createGitHubEgressRoutes: ((env, ctx, options) => {
+      if (options === undefined && env.HYPERDRIVE === undefined) return directRoutes;
+      return actual.createGitHubEgressRoutes(env, ctx, options);
+    }) satisfies typeof actual.createGitHubEgressRoutes,
+  };
+});
 vi.mock('cloudflare:workers', () => ({
   WorkerEntrypoint: class {
     constructor(

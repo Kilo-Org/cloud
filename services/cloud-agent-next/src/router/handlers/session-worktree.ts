@@ -1,4 +1,3 @@
-import { VERCEL_BYOC_REQUIRED_MESSAGE } from '../../byoc/vercel-owner.js';
 import { TRPCError } from '@trpc/server';
 import type { WorkerDb } from '@kilocode/db/client';
 import {
@@ -366,11 +365,6 @@ async function loadSourceMetadata(
       normalizeGitUrl(ownership.gitUrl) !== canonicalRepositoryUrl(repository))
   ) {
     return null;
-  }
-
-  const binding = getSandboxProviderBinding(metadata);
-  if (binding.kind === 'vercel' && binding.source.kind === 'platform') {
-    throw new TRPCError({ code: 'BAD_REQUEST', message: VERCEL_BYOC_REQUIRED_MESSAGE });
   }
 
   return {
@@ -752,6 +746,7 @@ function allowsSubagentSessionsForWorktree(source: WorktreeSource): boolean {
 
 function sourceWorktreeBranchName(source: WorktreeSource): string {
   return (
+    source.workspace.observedBranchName ??
     source.workspace.branchName ??
     source.repository.upstreamBranch ??
     `session/${source.worktreeId}`
@@ -770,7 +765,6 @@ function buildRegistrationInput(
   if ('token' in repository) delete repository.token;
 
   const workspace = { ...source.workspace };
-  delete workspace.providerRuntime;
   workspace.branchName = sourceWorktreeBranchName(source);
 
   const baseAgent = source.metadata.agent;

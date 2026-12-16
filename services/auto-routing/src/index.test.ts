@@ -552,16 +552,24 @@ describe('auto routing worker', () => {
           },
           comparisonContext: {
             tableVersion: benchmarkRoutingTable.version,
+            tableGeneratedAt: benchmarkRoutingTable.generatedAt,
             minAccuracy: benchmarkRoutingTable.minAccuracy,
             eligibleCandidates: [
-              { model, variant: null, accuracy: 0.9, avgCostUsd: 0.002 },
+              { model, variant: null, accuracy: 0.9, avgCostUsd: 0.002, benchmarkRuns: null },
               {
                 model: 'google/gemini-2.5-flash',
                 variant: null,
                 accuracy: 0.85,
                 avgCostUsd: 0.002,
+                benchmarkRuns: null,
               },
-              { model: incumbent, variant: null, accuracy: 0.8, avgCostUsd: 0.005 },
+              {
+                model: incumbent,
+                variant: null,
+                accuracy: 0.8,
+                avgCostUsd: 0.005,
+                benchmarkRuns: null,
+              },
             ],
             currentModel: null,
           },
@@ -643,6 +651,42 @@ describe('auto routing worker', () => {
       }
     });
 
+    it("sends each pair's graded run count, including the current model's", async () => {
+      const [first, second, third] =
+        benchmarkRoutingTable.routes['implementation/feature_development'];
+      const table = {
+        ...benchmarkRoutingTable,
+        routes: {
+          'implementation/feature_development': [
+            { ...first, cases: 0 },
+            { ...second, cases: 36 },
+            third,
+          ],
+        },
+      };
+      configGet.mockImplementation(async (key: string) =>
+        key === 'routing_table_v1' ? JSON.stringify(table) : null
+      );
+
+      const response = await previewRequest({
+        ...previewPayload('efficient'),
+        currentModel: { model: second.model, variant: null },
+      });
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        comparisonContext: {
+          tableGeneratedAt: table.generatedAt,
+          eligibleCandidates: [
+            { model: first.model, benchmarkRuns: 0 },
+            { model: second.model, benchmarkRuns: 36 },
+            { model: third.model, benchmarkRuns: null },
+          ],
+          currentModel: { model: second.model, benchmarkRuns: 36 },
+        },
+      });
+    });
+
     it('sends no numbers for a pair the route measures more than once', async () => {
       const [first, ...rest] = benchmarkRoutingTable.routes['implementation/feature_development'];
       const table = {
@@ -651,7 +695,7 @@ describe('auto routing worker', () => {
           'implementation/feature_development': [
             first,
             ...rest,
-            { ...first, accuracy: 0.95, avgCostUsd: 0.5 },
+            { ...first, accuracy: 0.95, avgCostUsd: 0.5, cases: 12 },
           ],
         },
       };
@@ -669,7 +713,13 @@ describe('auto routing worker', () => {
         comparisonContext: {
           currentModel: null,
           eligibleCandidates: expect.arrayContaining([
-            { model: first.model, variant: null, accuracy: null, avgCostUsd: null },
+            {
+              model: first.model,
+              variant: null,
+              accuracy: null,
+              avgCostUsd: null,
+              benchmarkRuns: null,
+            },
           ]),
         },
       });

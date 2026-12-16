@@ -145,32 +145,32 @@ describe('SignInForm sign-in options', () => {
     expect(html).toContain('Continue with Email');
   });
 
-  it('offers server-discovered Claude on the provider-select step', () => {
+  it('hides server-discovered Claude on the provider-select step', () => {
     mockProviderSelect = true;
     mockFlowEmail = 'employee@kilocode.ai';
     const html = renderToStaticMarkup(createElement(SignInForm, { searchParams: {} }));
-    expect(html).toContain('claude');
+    expect(html).not.toContain('claude');
     expect(html).toContain('google');
   });
 
   it.each([true, false])(
-    'offers Claude on the landing view only when its provider is configured (%s)',
+    'hides Claude on the landing view regardless of provider configuration (%s)',
     configured => {
       mockClaudeConfigured = configured;
       const html = renderToStaticMarkup(createElement(SignInForm, { searchParams: {} }));
-      expect(html.includes('Continue with Claude')).toBe(configured);
+      expect(html).not.toContain('Continue with Claude');
       expect(html).toContain('Continue with Google');
     }
   );
 
   it.each([true, false])(
-    'offers a remembered Claude method only when its provider is configured (%s)',
+    'hides a remembered Claude method regardless of provider configuration (%s)',
     configured => {
       mockClaudeConfigured = configured;
       mockReturning = true;
       mockHintEmail = 'remembered@example.com';
       const html = renderToStaticMarkup(createElement(SignInForm, { searchParams: {} }));
-      expect(html.includes('Continue with Claude')).toBe(configured);
+      expect(html).not.toContain('Continue with Claude');
       expect(html).toContain('or see other sign-in methods');
     }
   );

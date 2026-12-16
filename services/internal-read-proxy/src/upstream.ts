@@ -1,3 +1,4 @@
+import { stsBrokerProof, type Env } from './env';
 import {
   SecretUnavailableError,
   workerSecretsFor,
@@ -8,7 +9,7 @@ import {
   INTERNAL_READ_PROXY_REQUEST_PREVIEW_MAX_CHARS,
   type InternalReadProxyServiceError,
 } from '@kilocode/sts-contracts';
-import type { Env } from './env';
+import { z } from 'zod';
 
 /** Read-only upstream credentials the STS policy grants this Worker. */
 export type InternalReadProxySecretName =
@@ -16,7 +17,9 @@ export type InternalReadProxySecretName =
   | 'IRP_SENTRY_READ_TOKEN'
   | 'IRP_R2_ACCESS_KEY_ID'
   | 'IRP_R2_SECRET_ACCESS_KEY'
-  | 'IRP_CF_AE_READ_TOKEN';
+  | 'IRP_CF_AE_READ_TOKEN'
+  | 'IRP_DO_RPC_HMAC_KEY'
+  | 'IRP_DO_RPC_HMAC_KEY_PREVIOUS';
 
 /**
  * Resolves one upstream credential from the STS bundle. `null` means the Worker holds no usable
@@ -30,7 +33,8 @@ async function readProxySecret(
 ): Promise<string | null> {
   if (env.STS === undefined) return null;
   try {
-    const value = await workerSecretsFor(env.STS).get(name, ctx);
+    const secrets = workerSecretsFor(env.STS, { brokerProof: stsBrokerProof(env) });
+    const value = await secrets.get(name, ctx);
     return value === '' ? null : value;
   } catch (error) {
     if (
@@ -41,6 +45,104 @@ async function readProxySecret(
     }
     throw error;
   }
+}
+
+/**
+ * Provisioned DO RPC HMAC keys; either field is absent while that key is not yet provisioned.
+ * `invalid` names keys that ARE present but malformed: callers must fail closed
+ * (`unavailable`), never treat them as simply unprovisioned.
+ */
+export type DoRpcHmacSecrets = {
+  current?: string;
+  previous?: string;
+  invalid?: readonly string[];
+};
+
+// 32+ UTF-8 bytes (matching the STS 32-char floor), counted in bytes not UTF-16 units, and
+// never all-whitespace: provisioning generates long random values.
+const DoRpcHmacKeySchema = z.string().refine(value => {
+  const bytes = utf8ByteLength(value);
+  return bytes >= 32 && bytes <= 512 && value.trim().length > 0;
+}, 'do rpc hmac key must be 32-512 utf-8 bytes');
+
+type DoRpcHmacKeyRead = { kind: 'valid'; value: string } | { kind: 'absent' } | { kind: 'invalid' };
+
+function classifyDoRpcHmacKey(name: string, value: string | null | undefined): DoRpcHmacKeyRead {
+  if (value === null || value === undefined || value === '') return { kind: 'absent' };
+  const parsed = DoRpcHmacKeySchema.safeParse(value);
+  if (parsed.success) return { kind: 'valid', value: parsed.data };
+  console.error(
+    JSON.stringify({ event: 'irp.do_rpc.key_malformed', secret: name, reason: 'schema' })
+  );
+  return { kind: 'invalid' };
+}
+
+/**
+ * Reads the optional DO RPC HMAC keys. When direct Worker secret `env.IRP_DO_RPC_HMAC_KEY` is
+ * valid (the production source synced via Infisical Secret Sync), returns synchronously from
+ * `env` and skips the STS bundle completely (so rotation must provision `_PREVIOUS` via the
+ * direct/Infisical path while a direct current is set). Otherwise falls back to the STS bundle
+ * for absent keys. Present-but-malformed values are reported in `invalid` so callers fail closed.
+ */
+export async function readDoRpcHmacSecrets(
+  env: Env,
+  ctx?: SecretsExecutionContext
+): Promise<DoRpcHmacSecrets> {
+  const directCurrent = classifyDoRpcHmacKey('IRP_DO_RPC_HMAC_KEY', env.IRP_DO_RPC_HMAC_KEY);
+  const directPrevious = classifyDoRpcHmacKey(
+    'IRP_DO_RPC_HMAC_KEY_PREVIOUS',
+    env.IRP_DO_RPC_HMAC_KEY_PREVIOUS
+  );
+  // Direct Worker secrets are the production source of truth (synced via Infisical Secret Sync):
+  // when `IRP_DO_RPC_HMAC_KEY` is present in `env`, return synchronously without calling the STS
+  // bundle for an absent optional `_PREVIOUS` key (which otherwise triggers `do_rpc_keys_read_timeout`
+  // on cold cron revocation sweeps).
+  if (directCurrent.kind === 'valid') {
+    const invalid = directPrevious.kind === 'invalid' ? ['IRP_DO_RPC_HMAC_KEY_PREVIOUS'] : [];
+    return {
+      current: directCurrent.value,
+      ...(directPrevious.kind === 'valid' ? { previous: directPrevious.value } : {}),
+      ...(invalid.length === 0 ? {} : { invalid }),
+    };
+  }
+  const needed: InternalReadProxySecretName[] = [
+    ...(directCurrent.kind === 'absent' ? (['IRP_DO_RPC_HMAC_KEY'] as const) : []),
+    ...(directPrevious.kind === 'absent' ? (['IRP_DO_RPC_HMAC_KEY_PREVIOUS'] as const) : []),
+  ];
+  let bundled: Readonly<Partial<Record<string, string>>> = {};
+  if (needed.length > 0 && env.STS !== undefined) {
+    try {
+      const secrets = workerSecretsFor(env.STS, { brokerProof: stsBrokerProof(env) });
+      bundled = (await secrets.getMany(needed, ctx)).values;
+    } catch (error) {
+      if (directPrevious.kind !== 'valid') throw error;
+      console.warn(
+        JSON.stringify({
+          event: 'irp.do_rpc.bundle_skipped',
+          reason: error instanceof Error ? error.name : 'Error',
+        })
+      );
+    }
+  }
+  const bundledCurrent =
+    directCurrent.kind === 'absent'
+      ? classifyDoRpcHmacKey('IRP_DO_RPC_HMAC_KEY', bundled.IRP_DO_RPC_HMAC_KEY)
+      : directCurrent;
+  const bundledPrevious =
+    directPrevious.kind === 'absent'
+      ? classifyDoRpcHmacKey('IRP_DO_RPC_HMAC_KEY_PREVIOUS', bundled.IRP_DO_RPC_HMAC_KEY_PREVIOUS)
+      : directPrevious;
+  const current = bundledCurrent.kind === 'valid' ? bundledCurrent.value : undefined;
+  const previous = bundledPrevious.kind === 'valid' ? bundledPrevious.value : undefined;
+  const invalid = [
+    ...(bundledCurrent.kind === 'invalid' ? ['IRP_DO_RPC_HMAC_KEY'] : []),
+    ...(bundledPrevious.kind === 'invalid' ? ['IRP_DO_RPC_HMAC_KEY_PREVIOUS'] : []),
+  ];
+  return {
+    ...(current === undefined ? {} : { current }),
+    ...(previous === undefined ? {} : { previous }),
+    ...(invalid.length === 0 ? {} : { invalid }),
+  };
 }
 
 /** The retryable refusal every upstream-backed route answers when a credential read fails. */
@@ -92,7 +194,8 @@ export async function readRequiredProxySecrets(
   }
   let values: Readonly<Partial<Record<string, string>>>;
   try {
-    values = (await workerSecretsFor(env.STS).getMany(names, ctx)).values;
+    const secrets = workerSecretsFor(env.STS, { brokerProof: stsBrokerProof(env) });
+    values = (await secrets.getMany(names, ctx)).values;
   } catch {
     return names.map((): RequiredProxySecretResult => ({
       ok: false,

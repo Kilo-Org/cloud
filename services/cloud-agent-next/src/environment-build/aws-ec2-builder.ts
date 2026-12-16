@@ -253,7 +253,10 @@ export function createAwsEc2BuilderLifecycle(
     ) {
       const { controller, captures } = bind(allocation, state);
       const workspace = await controller.read();
-      if (workspace && (await controller.destroy(workspace.generation)) === 'pending')
+      if (
+        workspace &&
+        (await controller.destroy({ generation: workspace.generation })) === 'pending'
+      )
         return 'retryable' as const;
       const capture = readAwsBuildState(await state.get(), allocation).capture;
       if (capture && !publish && (await captures.discard(capture.id)) === 'pending')

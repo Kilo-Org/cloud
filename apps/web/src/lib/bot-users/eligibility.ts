@@ -1,19 +1,18 @@
 /**
  * Eligibility rules for internal bot accounts (`bot-internal-<slug>`).
  *
- * More than one internal mint runs as such an account: `/api/internal/bot-token`
- * mints the workload token, and `/api/internal/mcp-catalog/token` mints the
- * catalog dump token for the same kind of account. Both use these helpers so the
- * rules cannot drift apart.
+ * The internal mint runs as such an account: `/api/internal/mcp-catalog/token`
+ * mints the catalog dump token for the same kind of account. It uses these
+ * helpers so the rules stay in one place.
  *
  * The helpers are pure so every mint, and its unit test, sees one rule set.
  */
 
 import type { User } from '@kilocode/db/schema';
+import { INTERNAL_BOT_ORGANIZATION_ROLES } from '@kilocode/uts-contracts';
 import { INTERNAL_BOT_USER_ID_PREFIX } from './types';
 
 /** Organization roles an internal bot may act under. */
-export const INTERNAL_BOT_ORGANIZATION_ROLES = ['owner', 'member'] as const;
 export type InternalBotOrganizationRole = (typeof INTERNAL_BOT_ORGANIZATION_ROLES)[number];
 
 /** The first eligibility rule an account row fails, or null when it passes. */
@@ -55,5 +54,5 @@ export function isEligibleInternalBotAccount(
 }
 
 export function isInternalBotOrganizationRole(role: string): role is InternalBotOrganizationRole {
-  return (INTERNAL_BOT_ORGANIZATION_ROLES as readonly string[]).includes(role);
+  return INTERNAL_BOT_ORGANIZATION_ROLES.some(allowed => allowed === role);
 }

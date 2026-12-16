@@ -110,6 +110,52 @@ type ProcessState = {
 
 const BASE_ENV = ['PATH', 'LANG', 'LC_ALL', 'TERM', 'TZ'] as const;
 
+/** The CA trust and proxy-bypass names a process needs to reach the network through egress. */
+const NETWORK_TRUST_ENV = [
+  'NODE_EXTRA_CA_CERTS',
+  'SSL_CERT_FILE',
+  'SSL_CERT_DIR',
+  'GIT_SSL_CAINFO',
+  'CURL_CA_BUNDLE',
+  'REQUESTS_CA_BUNDLE',
+  'NO_PROXY',
+  'no_proxy',
+  'NODE_USE_ENV_PROXY',
+] as const;
+const PROXY_ENV = ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'] as const;
+
+/**
+ * The inherited network environment: CA trust names and proxies. The wrapper
+ * keeps every proxy; a workload gets only a proxy without credentials.
+ */
+export function networkEnvironment(inherited: NodeJS.ProcessEnv): {
+  wrapper: Record<string, string>;
+  workload: Record<string, string>;
+} {
+  const trust: Record<string, string> = {};
+  for (const key of NETWORK_TRUST_ENV) {
+    const value = inherited[key];
+    if (value !== undefined) trust[key] = value;
+  }
+  const wrapper = { ...trust };
+  const workload = { ...trust };
+  for (const key of PROXY_ENV) {
+    const value = inherited[key];
+    if (value === undefined) continue;
+    wrapper[key] = value;
+    const url = URL.parse(value);
+    if (
+      (url?.protocol === 'http:' || url?.protocol === 'https:') &&
+      url.hostname !== '' &&
+      url.username === '' &&
+      url.password === ''
+    ) {
+      workload[key] = value;
+    }
+  }
+  return { wrapper, workload };
+}
+
 /** True when one workload name is platform-owned and must never be passed through. */
 export function isReservedWorkloadEnvVar(name: string): boolean {
   return (
@@ -121,17 +167,18 @@ export function isReservedWorkloadEnvVar(name: string): boolean {
 }
 
 /**
- * The environment one workload process inherits: a minimal base plus the
- * caller's non-reserved names. Platform control variables, inherited Git
- * credentials and Git configuration overrides never reach a workload, so a
- * command cannot read or displace the wrapper's own credential handling.
+ * The environment one workload process inherits: a minimal base, the network
+ * trust and credential-free proxies, plus the caller's non-reserved names.
+ * Platform control variables, inherited Git credentials and Git configuration
+ * overrides never reach a workload, so a command cannot read or displace the
+ * wrapper's own credential handling.
  */
 export function workloadEnvironment(
   input: Record<string, string> | undefined,
   inherited: NodeJS.ProcessEnv,
   home: string
 ): Record<string, string> {
-  const env: Record<string, string> = {};
+  const env: Record<string, string> = networkEnvironment(inherited).workload;
   for (const name of BASE_ENV) {
     const value = inherited[name];
     if (value !== undefined && value !== '') env[name] = value;

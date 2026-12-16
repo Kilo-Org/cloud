@@ -51,6 +51,41 @@ describe('PreparationRow failed command rows', () => {
   });
 });
 
+describe('PreparationRow workspace reset notice', () => {
+  it('shows the reset copy on a completed attempt without failing it', () => {
+    const text =
+      'Your workspace files were reset because the workspace was not used for 14 days. This session started on a fresh VM.';
+    const attempt: PreparationAttempt = {
+      id: 'attempt-1',
+      triggerMessageId: 'message-1',
+      status: 'completed',
+      startedAt: 1000,
+      completedAt: 2000,
+      revision: 2,
+      steps: [
+        {
+          id: 'phase:workspace_reset',
+          key: 'workspace_reset',
+          kind: 'phase',
+          label: 'workspace reset',
+          status: 'completed',
+          latestDetail: text,
+          startedAt: 1000,
+          revision: 1,
+        },
+      ],
+    };
+    const markup = renderToStaticMarkup(
+      React.createElement(PreparationRow, { attempt, onOpenDetails: jest.fn() })
+    );
+
+    expect(markup).toContain('workspace files were reset');
+    expect(markup).not.toContain('Environment prepared');
+    // Informational, not the destructive restore-incomplete row.
+    expect(markup).not.toContain('text-status-destructive');
+  });
+});
+
 describe('PreparationRow output ticker', () => {
   it('fits the indented output preview within the row instead of adding margin to full width', () => {
     const attempt: PreparationAttempt = {

@@ -9,6 +9,7 @@ import {
   UTS_DEVICE_SIGN_OUT_PATH,
   UTS_DEVICE_VERIFICATION_PATH,
   UTS_EMAIL_START_PATH,
+  UTS_OAUTH_PROVIDER_DISPLAY_NAMES,
   UTS_SIGNUP_PATH,
   UTS_SSO_START_PATH,
   isPreregisteredThirdPartyClientId,
@@ -262,15 +263,15 @@ export type ProviderTile = { provider: UtsOAuthProvider; name: string };
  * cannot be left without a place.
  */
 export const PROVIDER_TILES: Readonly<Record<UtsOAuthProvider, { name: string; place: number }>> = {
-  anaconda: { name: 'Anaconda', place: 0 },
-  google: { name: 'Google', place: 1 },
-  github: { name: 'GitHub', place: 2 },
-  openai: { name: 'ChatGPT', place: 3 },
-  anthropic: { name: 'Claude', place: 4 },
-  apple: { name: 'Apple', place: 5 },
-  gitlab: { name: 'GitLab', place: 6 },
-  discord: { name: 'Discord', place: 7 },
-  linkedin: { name: 'LinkedIn', place: 8 },
+  anaconda: { name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.anaconda, place: 0 },
+  google: { name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.google, place: 1 },
+  github: { name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.github, place: 2 },
+  openai: { name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.openai, place: 3 },
+  anthropic: { name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.anthropic, place: 4 },
+  apple: { name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.apple, place: 5 },
+  gitlab: { name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.gitlab, place: 6 },
+  discord: { name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.discord, place: 7 },
+  linkedin: { name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.linkedin, place: 8 },
 };
 
 /** A provider's display name, as its tile and the create card show it. */
@@ -407,6 +408,7 @@ function addressForm(choices: SignInChoices, returnTo: string): string {
 ${deviceCode}<div class="field">
 <label for="email-address">Email address</label>
 <input id="email-address" name="email" type="email" autocomplete="email webauthn" maxlength="320"${placeholder}${describedBy} required>${ssoNote}
+<p id="email-length-note" role="status" hidden>This address is too long for a new account. If you already use it with Kilo, you can still try to sign in.</p>
 </div>
 ${widget}<button type="submit">${marked(EMAIL_MARK, 'Continue with email', choices.lastUsed === 'email' || (choices.lastUsed === 'workos' && choices.sso))}</button>
 </form>`;
@@ -653,6 +655,9 @@ export function messagePage(
 /** The route field that sends an address to the email sign-in without the SSO-domain lookup. */
 export const EMAIL_ROUTE_FIELD = 'route';
 export const EMAIL_ROUTE = 'email';
+export const EMAIL_RECOVERY_START_PATH = '/signin/email/recovery/start';
+export const EMAIL_RECOVERY_CODE_PATH = '/signin/email/recovery/code';
+export const EMAIL_RECOVERY_FIELD = 'mailbox_recovery';
 
 /**
  * The email branch's check step (src/signin/email/routes.ts): the address form posted without a
@@ -667,6 +672,7 @@ export function emailCheckPage(view: {
   deviceCode: string | null;
   siteKey: string;
   refused: boolean;
+  mailboxRecovery?: string;
 }): Response {
   const notice = view.refused
     ? '<p class="notice notice-error" role="alert">The check that you are a person did not pass. Try again.</p>\n'
@@ -679,11 +685,11 @@ export function emailCheckPage(view: {
     'Sign in to Kilo',
     'email-check',
     `${notice}<p>Confirm that you are a person, and we send a sign-in email to <strong>${escapeHtml(view.email)}</strong>.</p>
-<form method="post" action="${UTS_EMAIL_START_PATH}" id="email-check-form" data-turnstile="required">
+<form method="post" action="${view.mailboxRecovery === undefined ? UTS_EMAIL_START_PATH : EMAIL_RECOVERY_START_PATH}" id="email-check-form" data-turnstile="required">
 <input type="hidden" name="return_to" value="${escapeHtml(view.returnTo)}">
 <input type="hidden" name="${EMAIL_ROUTE_FIELD}" value="${EMAIL_ROUTE}">
 <input type="hidden" name="email" value="${escapeHtml(view.email)}">
-${deviceCode}${turnstileWidget(view.siteKey, 'always')}<button type="submit">${marked(EMAIL_MARK, 'Send the sign-in email')}</button>
+${recoveryField(view.mailboxRecovery)}${deviceCode}${turnstileWidget(view.siteKey, 'always')}<button type="submit">${marked(EMAIL_MARK, 'Send the sign-in email')}</button>
 </form>
 <p><a href="${escapeHtml(view.returnTo)}" class="back-link">Back</a></p>`,
     view.refused ? 400 : 200,
@@ -768,10 +774,17 @@ export function ssoContinuationPage(view: { email: string; returnTo: string }): 
  * recipient rule, an org that requires SSO). The address is pre-filled only where the sign-in
  * already proved it (`email_in_use`); otherwise the address is typed.
  */
+function recoveryField(selector: string | undefined) {
+  return selector === undefined
+    ? ''
+    : `<input type="hidden" name="${EMAIL_RECOVERY_FIELD}" value="${escapeHtml(selector)}">\n`;
+}
+
 export function emailRecoveryPage(
   message: string,
   returnTo: string,
-  prefilledEmail?: string | null
+  prefilledEmail?: string | null,
+  mailboxRecovery?: string
 ): Response {
   const back = escapeHtml(returnTo);
   // Only a bare device return takes the tab's code; a named flow uses its own cookie.
@@ -784,10 +797,10 @@ export function emailRecoveryPage(
     'Sign in to Kilo',
     'email-recovery',
     `<p class="notice notice-error" role="alert">${escapeHtml(message)}</p>
-<form method="post" action="${UTS_EMAIL_START_PATH}" id="email-recovery-form">
+<form method="post" action="${mailboxRecovery === undefined ? UTS_EMAIL_START_PATH : EMAIL_RECOVERY_START_PATH}" id="email-recovery-form">
 <input type="hidden" name="return_to" value="${back}">
 <input type="hidden" name="${EMAIL_ROUTE_FIELD}" value="${EMAIL_ROUTE}">
-${deviceCode}<div class="field">
+${recoveryField(mailboxRecovery)}${deviceCode}<div class="field">
 <label for="recovery-email">Email address</label>
 <input id="recovery-email" name="email" type="email" autocomplete="email" maxlength="320" required${value}>
 </div>

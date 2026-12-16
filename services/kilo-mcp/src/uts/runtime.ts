@@ -1,4 +1,5 @@
 import {
+  brokerProofFromEnv,
   ServiceTokenError,
   workerServiceTokensFor,
   type MintBinding,
@@ -28,6 +29,7 @@ export type McpUtsEnv = {
   KILO_MCP_ORG_PENDING_INTERACTIONS?: string;
   WORKER_ENV?: string;
   UTS_FEED?: FeedReaderBinding;
+  STS_BROKER_CALLER_HMAC_KEY?: string;
   STS?: MintBinding;
 };
 
@@ -73,7 +75,9 @@ const reader = createKiloMcpUts((env: McpUtsEnv, waitUntil) => {
       environment: config.environment,
       async callerToken(signal) {
         try {
-          const token = await workerServiceTokensFor(config.sts).get(
+          const token = await workerServiceTokensFor(config.sts, {
+            brokerProof: brokerProofFromEnv(env, 'kilo-mcp', config.environment),
+          }).get(
             { audience: 'uts', scope: UTS_TOKEN_EXCHANGE_STS_SCOPE },
             waitUntil ? { waitUntil } : undefined,
             { signal }

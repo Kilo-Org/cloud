@@ -47,6 +47,10 @@ type GroupModelAccessMode = 'default' | OrganizationGroupModelAccessPolicy['data
 type NamedPolicySelections = Partial<Record<NamedPolicyKind, string | null>>;
 type PolicyDraft = NamedPolicyEditorValue & { id: string; isNew: boolean };
 
+function isIncompatiblePolicy(policy: object): policy is { compatible: false } {
+  return 'compatible' in policy && policy.compatible === false;
+}
+
 function modelPolicyForMode(
   mode: Exclude<GroupModelAccessMode, 'default'>
 ): OrganizationGroupModelAccessPolicy {
@@ -198,7 +202,11 @@ export function GroupDetailsPanel({
     const id = crypto.randomUUID();
     setPolicyDrafts(current => [
       ...current,
-      { ...newNamedPolicy(kind, policyOptions), id, isNew: true },
+      {
+        ...newNamedPolicy(kind, policyOptions, namedPoliciesQuery.data?.activeSchemaVersion ?? 1),
+        id,
+        isNew: true,
+      },
     ]);
     selectNamedPolicy(kind, id);
   }
@@ -228,7 +236,15 @@ export function GroupDetailsPanel({
           : modelPolicyForMode(modelMode);
     const organizationLocksEnabled = namedPoliciesQuery.data?.organizationLocksEnabled === true;
     const namedPolicyDrafts = policyDrafts.map(
-      ({ isNew, id, kind, name, document, restrictToOrganization }): NamedPolicyDraft => {
+      ({
+        isNew,
+        id,
+        kind,
+        name,
+        document,
+        restrictToOrganization,
+        schema_version: _schemaVersion,
+      }): NamedPolicyDraft => {
         const changes = {
           id,
           name,
@@ -420,8 +436,13 @@ export function GroupDetailsPanel({
               const draftPolicyId = draftNamedPolicies[kind];
               const policyId =
                 draftPolicyId === undefined ? savedNamedPolicyId(kind) : draftPolicyId;
-              const options = policyOptions.filter(policy => policy.kind === kind);
+              const options = policyOptions.filter(
+                policy =>
+                  policy.kind === kind && (!isIncompatiblePolicy(policy) || policy.id === policyId)
+              );
               const selected = options.find(policy => policy.id === policyId);
+              const editableSelected =
+                selected && !isIncompatiblePolicy(selected) ? selected : undefined;
               const disabled = !canEdit || isSaving || !namedPoliciesQuery.data?.writesEnabled;
               return (
                 <div key={kind} className="grid gap-1.5">
@@ -445,22 +466,28 @@ export function GroupDetailsPanel({
                         </SelectItem>
                         {options.length > 0 && <SelectSeparator />}
                         {options.map(policy => (
-                          <SelectItem key={policy.id} value={policy.id}>
+                          <SelectItem
+                            key={policy.id}
+                            value={policy.id}
+                            disabled={isIncompatiblePolicy(policy)}
+                          >
                             {policy.name}
+                            {isIncompatiblePolicy(policy) && ` (schema ${policy.schema_version})`}
                           </SelectItem>
                         ))}
                       </SelectContent>
                     </Select>
-                    {selected && (
+                    {editableSelected && (
                       <Button
                         type="button"
                         variant="outline"
                         aria-label={`Configure ${label.toLowerCase()} policy`}
                         disabled={
                           disabled ||
-                          (atDraftLimit && !policyDrafts.some(draft => draft.id === selected.id))
+                          (atDraftLimit &&
+                            !policyDrafts.some(draft => draft.id === editableSelected.id))
                         }
-                        onClick={() => openNamedPolicyEditor(selected)}
+                        onClick={() => openNamedPolicyEditor(editableSelected)}
                       >
                         Configure
                       </Button>

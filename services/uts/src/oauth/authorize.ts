@@ -766,8 +766,8 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     );
   }
   if (outcome.outcome === 'invalid_scope') {
-    // The statement stored nothing: the caller's role in the organization is not one the scope
-    // registry lists for a requested scope (`uts.scope_org_roles`).
+    // The store stored nothing: the caller's role in the organization is not one the scope
+    // registry lists for a requested scope (`orgScopeRefusal`, `src/scopes/policy.ts`).
     return fail('invalid_scope', 'a requested scope needs another role in the organization');
   }
   if (outcome.outcome === 'grant_limit') {

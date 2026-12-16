@@ -3347,6 +3347,41 @@
       "when": 1797270675155,
       "tag": "0477_web_session_revocation_and_play_budget",
       "breakpoints": true
+    },
+    {
+      "idx": 478,
+      "version": "7",
+      "when": 1797276800863,
+      "tag": "0478_device_session_realtime_closes",
+      "breakpoints": true
+    },
+    {
+      "idx": 479,
+      "version": "7",
+      "when": 1797354274511,
+      "tag": "0479_anonymous_safety_identifiers",
+      "breakpoints": true
+    },
+    {
+      "idx": 480,
+      "version": "7",
+      "when": 1797370699108,
+      "tag": "0480_session_closed_turns",
+      "breakpoints": true
+    },
+    {
+      "idx": 481,
+      "version": "7",
+      "when": 1797413970005,
+      "tag": "0481_sweet_post",
+      "breakpoints": true
+    },
+    {
+      "idx": 482,
+      "version": "7",
+      "when": 1797444245886,
+      "tag": "0482_organization_service_accounts",
+      "breakpoints": true
     }
   ]
 }

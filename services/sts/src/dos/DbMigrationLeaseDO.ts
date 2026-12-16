@@ -65,6 +65,7 @@ import {
   retryAfterSeconds,
   runKey,
 } from './common';
+import { doCapabilityRefused } from './capability-auth';
 
 type DbMigrationLeaseDatabase = DrizzleSqliteDODatabase<typeof schema>;
 type DbMigrationLeaseRow = typeof schema.dbMigrationLease.$inferSelect;
@@ -261,7 +262,21 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
    * Postgres `create_lease` call whose answer was lost may have created a login, which the alarm
    * drops after expiry.
    */
-  async issue(raw: DbMigrationLeaseIssueRequest): Promise<DbMigrationLeaseIssueResult> {
+  async issue(
+    raw: DbMigrationLeaseIssueRequest,
+    capability?: string
+  ): Promise<DbMigrationLeaseIssueResult> {
+    if (
+      await doCapabilityRefused(
+        this.env,
+        'DbMigrationLeaseDO',
+        'issue',
+        this.#config.environment,
+        capability
+      )
+    ) {
+      return UNAVAILABLE;
+    }
     const input = DbMigrationLeaseIssueRequestSchema.parse(raw);
     if (input.environment !== this.#config.environment) return UNAVAILABLE;
 
@@ -351,7 +366,21 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
    * Revokes one of the caller's own migration leases (same workload AND same GitHub run id).
    * Idempotent if the lease is already dropped.
    */
-  async revoke(raw: DbMigrationLeaseRevokeRequest): Promise<DbMigrationLeaseRevokeOutcome> {
+  async revoke(
+    raw: DbMigrationLeaseRevokeRequest,
+    capability?: string
+  ): Promise<DbMigrationLeaseRevokeOutcome> {
+    if (
+      await doCapabilityRefused(
+        this.env,
+        'DbMigrationLeaseDO',
+        'revoke',
+        this.#config.environment,
+        capability
+      )
+    ) {
+      return UNAVAILABLE;
+    }
     const input = DbMigrationLeaseRevokeRequestSchema.parse(raw);
     if (input.environment !== this.#config.environment) return UNAVAILABLE;
 

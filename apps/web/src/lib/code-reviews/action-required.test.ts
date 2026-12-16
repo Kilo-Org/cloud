@@ -75,6 +75,24 @@ describe('classifyCodeReviewActionRequiredFailure', () => {
 
     expect(
       classifyCodeReviewActionRequiredFailure(
+        'Failed to create Project Access Token for GitLab code review on owner/repo. Error: Cannot create bot token for project 123. You need Maintainer role or higher.'
+      )
+    ).toBe('gitlab_project_access_required');
+
+    expect(
+      classifyCodeReviewActionRequiredFailure(
+        'Failed to create Project Access Token for GitLab code review on owner/repo. Error: Cannot create bot token for project 123. Check that the group plan and settings allow project access tokens.'
+      )
+    ).toBe('gitlab_project_access_required');
+
+    expect(
+      classifyCodeReviewActionRequiredFailure(
+        'Failed to create Project Access Token for GitLab code review on owner/repo. Error: Project 123 not found or Project Access Tokens are disabled for this project.'
+      )
+    ).toBe('gitlab_project_access_required');
+
+    expect(
+      classifyCodeReviewActionRequiredFailure(
         'Although you appear to have the correct authorization credentials, the `acme` organization has an IP allow list enabled, and 192.0.2.1 is not permitted.'
       )
     ).toBe('github_ip_allow_list');
@@ -132,6 +150,41 @@ describe('classifyCodeReviewActionRequiredFailure', () => {
     expect(
       classifyCodeReviewActionRequiredFailure(
         'GitLab rejected the connected credential while preparing this review of owner/repo. Reconnect the GitLab integration, then retry.'
+      )
+    ).toBeNull();
+    expect(
+      classifyCodeReviewActionRequiredFailure(
+        'Failed to create Project Access Token for GitLab code review on owner/repo. Error: GitLab credentials are temporarily unavailable'
+      )
+    ).toBeNull();
+    expect(
+      classifyCodeReviewActionRequiredFailure(
+        'Failed to create Project Access Token for GitLab code review on owner/repo. Error: GitLab project authorization is temporarily unavailable.'
+      )
+    ).toBeNull();
+    expect(
+      classifyCodeReviewActionRequiredFailure(
+        'Failed to create Project Access Token for GitLab code review on owner/repo. Error: GitLab create Project Access Token failed: 500'
+      )
+    ).toBeNull();
+    expect(
+      classifyCodeReviewActionRequiredFailure(
+        'Failed to create Project Access Token for GitLab code review on owner/repo. Error: GitLab create Project Access Token failed: 503'
+      )
+    ).toBeNull();
+    expect(
+      classifyCodeReviewActionRequiredFailure(
+        'Failed to create Project Access Token for GitLab code review on owner/repo. Error: GitLab create Project Access Token failed: 429'
+      )
+    ).toBeNull();
+    expect(
+      classifyCodeReviewActionRequiredFailure(
+        'Failed to create Project Access Token for GitLab code review on owner/repo. Error: GitLab create Project Access Token failed: 400'
+      )
+    ).toBeNull();
+    expect(
+      classifyCodeReviewActionRequiredFailure(
+        'Failed to create Project Access Token for GitLab code review on owner/repo. Error: fetch failed'
       )
     ).toBeNull();
     expect(classifyCodeReviewActionRequiredFailure('Rate limit exceeded: 429')).toBeNull();

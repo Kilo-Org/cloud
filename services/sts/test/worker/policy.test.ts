@@ -9,10 +9,11 @@ import {
   STS_UTS_ACCOUNTS_READ,
   STS_UTS_PAT_LOOKUP,
   STS_UTS_BOT_KEY_LOOKUP,
-  STS_UTS_SANDBOX_PAT_LOOKUP,
   STS_UTS_GRANTS_LIVE_READ,
   STS_UTS_RECOVERY_CLEAR,
   STS_UTS_SIGNUP_JA4_WRITE,
+  STS_INTERNAL_READ_PROXY_AXIOM_READ,
+  STS_INTERNAL_READ_PROXY_DB_EXPLAIN,
   STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE,
   STS_INTERNAL_READ_PROXY_TOKENS_MANAGE,
   STS_INTERNAL_READ_PROXY_SENTRY_READ,
@@ -96,7 +97,7 @@ const WEB_PRODUCTION_DYNAMIC = [
 ];
 const WEB_PRODUCTION_SECRETS = [
   ...APP_SECRETS,
-  'CLOUD_AGENT_DISPATCH_HEALTH_SECRET',
+  'CLOUD_AGENT_STREAM_TICKET_SECRET',
   'CODE_REVIEW_HEALTH_SECRET',
   'UPTIME_PROBE_SECRET',
   'ADMIN_ACTIONS_FEED_SLACK_WEBHOOK_URL',
@@ -109,12 +110,14 @@ const WEB_PRODUCTION_SECRETS = [
   'BITBUCKET_CLIENT_SECRET',
   'BITBUCKET_CODE_REVIEW_WEBHOOK_SIGNING_KEYS',
   'BYOK_ENCRYPTION_KEY',
+  'BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID',
   'BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY',
   'CALLBACK_TOKEN_SECRET',
   'CF_ANALYTICS_ENGINE_TOKEN',
   'CHURNKEY_API_SECRET',
   'CLAUDE_FEDERATION_PRIVATE_KEY',
   'CLOUDFLARE_ANALYTICS_API_TOKEN',
+  'CONTRIBUTOR_CHAMPION_TEAM_EMAILS',
   'CREDIT_CATEGORIES_ENCRYPTION_KEY',
   'CREDIT_CATEGORIES_ENCRYPTION_KEY_V2',
   'CRON_SECRET',
@@ -142,6 +145,8 @@ const WEB_PRODUCTION_SECRETS = [
   'GOOGLE_CLIENT_SECRET',
   'GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET',
   'GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY',
+  'IMPACT_ACCOUNT_SID',
+  'IMPACT_ADVOCATE_ACCOUNT_SID',
   'IMPACT_ADVOCATE_AUTH_TOKEN',
   'IMPACT_AUTH_TOKEN',
   'ITERABLE_API_KEY',
@@ -159,7 +164,6 @@ const WEB_PRODUCTION_SECRETS = [
   'POSTHOG_QUERY_API_KEY',
   'PYLON_API_KEY',
   'PYLON_IDENTITY_SECRET',
-  'QDRANT_API_KEY',
   'R2_ACCESS_KEY_ID',
   'R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID',
   'R2_AI_PROVIDER_METADATA_SECRET_ACCESS_KEY',
@@ -181,6 +185,7 @@ const WEB_PRODUCTION_SECRETS = [
   'SUPABASE_SERVICE_ROLE_KEY',
   'TURNSTILE_SECRET_KEY',
   'UPSTASH_REDIS_REST_TOKEN',
+  'USER_DATA_EXPORT_DISPATCH_SECRET',
   'USER_DELETION_AUDIT_HMAC_KEY',
   'USER_DELETION_ENCRYPTION_KEY',
   'UTS_BROWSER_COHORT_KEY',
@@ -270,7 +275,6 @@ const WEB_PRODUCTION_SCOPES = [
   'uts:work-grant.revoke',
   'uts:grants.live.read',
   'uts:workflow-token.mint',
-  'uts:workflow-grant.migrate-git-forge',
   'uts:keys.revoke-kid',
   'uts:recovery.clear',
   'uts:browser-sessions.end',
@@ -714,6 +718,55 @@ dynamic:
       renamed.snapshot('production')[0]?.dynamic
     );
     expect(await base.hash('production')).not.toBe(await renamed.hash('production'));
+  });
+
+  it('moves the policy hash for a limit or tag change, and not for grant list order', async () => {
+    const deploy = (extra: string, maxPerHour: number) => `workload: ci-deploy-x
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/cloud
+  repositoryId: '1145038391'
+  repositoryOwnerId: '201822503'
+  environment: production
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main]
+  events: [workflow_run, schedule, workflow_dispatch]
+secrets: []
+dynamic:
+  - grant: cloudflare-deploy
+    permissionSet: x
+    permissionGroups:
+      - { id: bdbcd690c763475a985e8641dddc09f7, name: Workers Containers Write, scope: account }
+${extra}    maxActive: 2
+    maxPerHour: ${maxPerHour}
+`;
+    const tagged = (tag: string) =>
+      "    intendedScripts: [web]\n    scriptTags: { web: '" + tag + "' }\n";
+    const base = loadPolicies({ 'ci-deploy-x.yaml': deploy(tagged('a'.repeat(32)), 12) });
+    const limited = loadPolicies({ 'ci-deploy-x.yaml': deploy(tagged('a'.repeat(32)), 11) });
+    const retagged = loadPolicies({ 'ci-deploy-x.yaml': deploy(tagged('b'.repeat(32)), 12) });
+    const scripts = loadPolicies({
+      'ci-deploy-x.yaml': deploy('    intendedScripts: [web, o11y]\n', 12),
+    });
+    const reordered = loadPolicies({
+      'ci-deploy-x.yaml': deploy('    intendedScripts: [o11y, web]\n', 12),
+    });
+    // Unlike the deployed-token coverage fingerprint (deploy-token.test.ts), the policy hash
+    // counts limits: a narrower limit is a policy change even at identical coverage.
+    expect(base.snapshot('production')[0]?.dynamic).not.toEqual(
+      limited.snapshot('production')[0]?.dynamic
+    );
+    expect(await base.hash('production')).not.toBe(await limited.hash('production'));
+    expect(base.snapshot('production')[0]?.dynamic).not.toEqual(
+      retagged.snapshot('production')[0]?.dynamic
+    );
+    expect(await base.hash('production')).not.toBe(await retagged.hash('production'));
+    // The snapshot sorts each list, so declaration order alone changes nothing.
+    expect(reordered.snapshot('production')[0]?.dynamic).toEqual(
+      scripts.snapshot('production')[0]?.dynamic
+    );
+    expect(await reordered.hash('production')).toBe(await scripts.hash('production'));
   });
 
   it('accepts permissionGroupsByScript narrowing the base groups, and moves the policy hash', async () => {
@@ -1991,24 +2044,23 @@ secrets: [APP_TWO_SECRET]
     expect(scopes.map(policy => policy.workload).sort()).toEqual(['ai-gateway', 'web']);
   });
 
-  it('grants PAT and org bot key lookups only to Gateway in production', () => {
-    for (const lookup of [STS_UTS_PAT_LOOKUP, STS_UTS_BOT_KEY_LOOKUP]) {
-      const granted = policyIndex
-        .forEnvironment('production')
-        .filter(policy => policy.scopes.includes(lookup.scope));
-      expect(granted.map(policy => policy.workload)).toEqual(['ai-gateway']);
-      expect(granted[0]?.audiences).toContain(lookup.audience);
-    }
-  });
-
-  it('grants the sandbox PAT lookup only to Cloud Agent in production, never to Gateway', () => {
-    const granted = policyIndex
+  it('grants unified PAT lookup to Gateway and Cloud Agent, and bot key lookup only to Gateway in production', () => {
+    const patGranted = policyIndex
       .forEnvironment('production')
-      .filter(policy => policy.scopes.includes(STS_UTS_SANDBOX_PAT_LOOKUP.scope));
-    expect(granted.map(policy => policy.workload)).toEqual(['cloud-agent-next']);
-    expect(
-      granted.every(policy => policy.audiences.includes(STS_UTS_SANDBOX_PAT_LOOKUP.audience))
-    ).toBe(true);
+      .filter(policy => policy.scopes.includes(STS_UTS_PAT_LOOKUP.scope));
+    expect(patGranted.map(policy => policy.workload).sort()).toEqual([
+      'ai-gateway',
+      'cloud-agent-next',
+    ]);
+    expect(patGranted.every(policy => policy.audiences.includes(STS_UTS_PAT_LOOKUP.audience))).toBe(
+      true
+    );
+
+    const botGranted = policyIndex
+      .forEnvironment('production')
+      .filter(policy => policy.scopes.includes(STS_UTS_BOT_KEY_LOOKUP.scope));
+    expect(botGranted.map(policy => policy.workload)).toEqual(['ai-gateway']);
+    expect(botGranted[0]?.audiences).toContain(STS_UTS_BOT_KEY_LOOKUP.audience);
   });
 });
 
@@ -2117,7 +2169,7 @@ const UTS_LOCAL_CREDENTIAL_SCOPES: Readonly<Record<string, readonly string[]>> =
   'cloud-agent-next': [
     'uts:runtime-handle.issue',
     'uts:runtime-handle.verify',
-    'uts:sandbox-pats.lookup',
+    'uts:pats.lookup',
     'uts:preview-session.issue',
     'uts:preview-session.verify',
   ],
@@ -2156,6 +2208,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'webhook-agent-ingest:execution.callback': ['cloud-agent-next'],
     'session-sync:hosted-lifecycle.write': ['cloud-agent-next', 'session-ingest'],
     'session-sync:summaries.read': ['cloud-agent-next', 'session-ingest', 'web'],
+    'session-sync:transcript.read': ['session-ingest'],
     'web:code-review.status-callback': ['kilo-code-review-worker'],
     'cloud-agent-next:session.prepare': [
       'cloudflare-webhook-agent-ingest',
@@ -2260,7 +2313,6 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'uts-feed:widget-revocations.read': 'UTS',
     [STS_UTS_PAT_LOOKUP.scope]: 'UTS Gateway PAT lookup',
     [STS_UTS_BOT_KEY_LOOKUP.scope]: 'UTS Gateway org bot key lookup',
-    [STS_UTS_SANDBOX_PAT_LOOKUP.scope]: 'UTS sandbox PAT lookup',
     'uts:subjects.revoke': 'UTS',
     'uts:authority.sync': 'UTS',
     'uts:browser-sessions.end': 'UTS',
@@ -2318,6 +2370,10 @@ describe('phase 2 C1 grants of the shipped policies', () => {
       'internal-read-proxy token management; granted to web in production only',
     [STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE.scope]:
       'internal-read-proxy demotion revocation; granted to web in production only',
+    [STS_INTERNAL_READ_PROXY_AXIOM_READ.scope]:
+      'internal-read-proxy Axiom APL read; granted to kwf-scanner in production only',
+    [STS_INTERNAL_READ_PROXY_DB_EXPLAIN.scope]:
+      'internal-read-proxy Postgres EXPLAIN read; granted to kwf-scanner in production only',
     [STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ.scope]:
       'reverse eligibility callback; granted to internal-read-proxy in production only',
     'kiloclaw:platform.status.read': 'T3-I1 INTERNAL_API_SECRET dual-accept cutover',
@@ -2327,6 +2383,8 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'kiloclaw:platform.inbound-email.deliver': 'T3-I1 INTERNAL_API_SECRET dual-accept cutover',
     'kiloclaw:platform.lifecycle.write': 'T3-I1 INTERNAL_API_SECRET dual-accept cutover',
     'web:kiloclaw.billing-side-effects.write': 'T3-I1 INTERNAL_API_SECRET dual-accept cutover',
+    'web:kiloclaw.instance-ready.write': 'T3-I1 INTERNAL_API_SECRET dual-accept cutover',
+    'web:kiloclaw.scheduled-actions.write': 'T3-I1 INTERNAL_API_SECRET dual-accept cutover',
   };
   /** Registered scopes that no shipped policy grants, with the reason for each omission. */
   const UNGRANTED: Readonly<Record<string, string>> = {
@@ -2480,6 +2538,7 @@ describe('Bouncer Watch credentials', () => {
       'ci-kilocode-landing-review-bot',
       'ci-kilocode-publish-version',
       'ci-kilocode-v2-port-tracker',
+      'kwf-e2e-runner',
       'kwf-fixer',
       'kwf-publisher',
       'kwf-scanner',
@@ -2496,21 +2555,51 @@ describe('Bouncer Watch credentials', () => {
 });
 
 describe('the shipped KWF security workload policies', () => {
-  const kwfReadonlyGrants = (permissions: Record<string, 'read'>) =>
+  const ciRepos: Record<string, true> = {
+    'Kilo-Org/cloud': true,
+    'Kilo-Org/bouncer': true,
+  };
+  const kwfReadonlyGrants = (permissions: Record<string, 'read'>, maxPerHour: number) =>
     ['Kilo-Org/cloud', 'Kilo-Org/bouncer', 'Kilo-Org/kilocode'].map(repository => ({
       grant: 'github-app-token',
       installation: 'kwf-readonly',
       repositories: [repository],
-      permissions,
-      maxPerHour: 30,
+      permissions: ciRepos[repository] ? { actions: 'read', ...permissions } : permissions,
+      maxPerHour,
     }));
-  const scannerGrants = kwfReadonlyGrants({ contents: 'read', pull_requests: 'read' });
-  const fixerGrants = kwfReadonlyGrants({
+  const scannerGrants = kwfReadonlyGrants({ contents: 'read', pull_requests: 'read' }, 60);
+  const fixerPermissions: Record<string, 'read'> = {
     contents: 'read',
     pull_requests: 'read',
     checks: 'read',
     statuses: 'read',
-  });
+  };
+  const fixerGrants = kwfReadonlyGrants(fixerPermissions, 240);
+  const launcherGrants = kwfReadonlyGrants(fixerPermissions, 120);
+  const publisherGrants = ['Kilo-Org/cloud', 'Kilo-Org/bouncer', 'Kilo-Org/kilocode'].map(
+    repository => ({
+      grant: 'github-app-token',
+      installation: 'kwf-publisher',
+      repositories: [repository],
+      permissions: ciRepos[repository]
+        ? {
+            contents: 'write',
+            pull_requests: 'write',
+            issues: 'write',
+            checks: 'read',
+            statuses: 'read',
+            workflows: 'write',
+          }
+        : {
+            contents: 'write',
+            pull_requests: 'write',
+            issues: 'write',
+            checks: 'read',
+            statuses: 'read',
+          },
+      maxPerHour: 60,
+    })
+  );
 
   it.each([
     [
@@ -2524,26 +2613,31 @@ describe('the shipped KWF security workload policies', () => {
       'kwf-publisher',
       '105242345012212103847',
       ['uts:bot-token.mint'],
-      [],
-      ['KWF_GITHUB_PAT', 'KWF_GPG_SIGNING_KEY', 'KWF_SLACK_ALERT_WEBHOOK_URL'],
+      publisherGrants,
+      ['KWF_GPG_SIGNING_KEY', 'KWF_SLACK_ALERT_WEBHOOK_URL'],
     ],
     [
       'kwf-fixer-launcher',
       '100757197578204354553',
       [],
-      fixerGrants,
-      ['KWF_SLACK_ALERT_WEBHOOK_URL'],
+      launcherGrants,
+      ['KWF_EVGENY_REVIEW_SECRET', 'KWF_SLACK_ALERT_WEBHOOK_URL'],
     ],
     [
       'kwf-scanner',
       '106644449633204944029',
-      ['uts:bot-token.mint'],
+      [
+        'uts:bot-token.mint',
+        STS_INTERNAL_READ_PROXY_AXIOM_READ.scope,
+        STS_INTERNAL_READ_PROXY_DB_EXPLAIN.scope,
+      ],
       scannerGrants,
       ['KWF_SLACK_ALERT_WEBHOOK_URL'],
     ],
   ])(
     'limits %s to its own production identity and grants',
     (workload, subject, scopes, dynamic, secrets) => {
+      const audiences = [...new Set(scopes.map(scope => scope.split(':')[0]))];
       expect(policyIndex.get('production', workload)).toEqual({
         workload,
         environments: ['production'],
@@ -2554,7 +2648,7 @@ describe('the shipped KWF security workload policies', () => {
           subject,
         },
         secrets,
-        audiences: scopes.length === 0 ? [] : ['uts'],
+        audiences,
         scopes,
         dynamic,
         environmentGrants: {},
@@ -2673,11 +2767,7 @@ describe('the shipped kilo-mcp policy', () => {
 describe('UTS account grants of the shipped web policy (D151)', () => {
   const ACCOUNT_SCOPES = [STS_UTS_ACCOUNTS_IMPORT.scope, STS_UTS_ACCOUNTS_READ.scope];
   const CI_BOT_PROVISION_SCOPE = 'uts:ci-bot-account.provision';
-  const WEB_UTS_SCOPES = [
-    ...WEB_UTS_LIFECYCLE_SCOPES,
-    CI_BOT_PROVISION_SCOPE,
-    'uts:workflow-grant.migrate-git-forge',
-  ];
+  const WEB_UTS_SCOPES = [...WEB_UTS_LIFECYCLE_SCOPES, CI_BOT_PROVISION_SCOPE];
 
   it('registers both scopes under the uts audience', () => {
     expect(STS_UTS_ACCOUNTS_IMPORT.audience).toBe('uts');
@@ -2695,7 +2785,6 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
       'uts:work-grant.revoke',
       STS_UTS_GRANTS_LIVE_READ.scope,
       'uts:workflow-token.mint',
-      'uts:workflow-grant.migrate-git-forge',
       'uts:keys.revoke-kid',
       STS_UTS_RECOVERY_CLEAR.scope,
       'uts:browser-sessions.end',
@@ -2736,7 +2825,6 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
     'uts:runtime-handle.verify',
     'uts:preview-session.issue',
     'uts:preview-session.verify',
-    'uts:sandbox-pats.lookup',
   ])('binds %s only to Cloud Agent in production', scope => {
     for (const environment of STS_ENVIRONMENTS) {
       const callers = policyIndex
@@ -2784,6 +2872,25 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
     expect(policyIndex.get('production', 'kwf-janitor-sentry')).toBeNull();
   });
 
+  it('grants internal-read-proxy:axiom.read and db.explain ONLY to kwf-scanner in production', () => {
+    for (const entry of [STS_INTERNAL_READ_PROXY_AXIOM_READ, STS_INTERNAL_READ_PROXY_DB_EXPLAIN]) {
+      expect(STS_SCOPE_REGISTRY[entry.audience].scopes).toContain(entry.scope);
+      expect(
+        policyIndex
+          .forEnvironment('production')
+          .filter(policy => policy.scopes.includes(entry.scope))
+          .map(policy => policy.workload)
+          .sort()
+      ).toEqual(['kwf-scanner']);
+      expect(
+        policyIndex
+          .forEnvironment('development')
+          .filter(policy => policy.scopes.includes(entry.scope))
+      ).toEqual([]);
+      expect(policyIndex.get('production', 'kwf-fixer')?.scopes ?? []).not.toContain(entry.scope);
+    }
+  });
+
   it('grants internal-read-proxy only its read-only upstream credentials, in production only', () => {
     const production = policyIndex.get('production', 'internal-read-proxy');
     expect(production?.identity).toEqual({ kind: 'worker-binding' });
@@ -2794,6 +2901,8 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
     expect([...(production?.secrets ?? [])].sort()).toEqual([
       'IRP_AXIOM_QUERY_TOKEN',
       'IRP_CF_AE_READ_TOKEN',
+      'IRP_DO_RPC_HMAC_KEY',
+      'IRP_DO_RPC_HMAC_KEY_PREVIOUS',
       'IRP_R2_ACCESS_KEY_ID',
       'IRP_R2_SECRET_ACCESS_KEY',
       'IRP_SENTRY_READ_TOKEN',
@@ -3108,22 +3217,16 @@ describe('the workflow-token mint grant of the shipped policies', () => {
   });
 });
 
-describe('the audited git-forge migration grant of the shipped policies', () => {
+describe('the retired git-forge migration grant of the shipped policies', () => {
   const SCOPE = 'uts:workflow-grant.migrate-git-forge';
 
-  it.each(STS_ENVIRONMENTS)('grants it to Web in production only (%s)', environment => {
+  it.each(STS_ENVIRONMENTS)('grants it to no shipped workload (%s)', environment => {
     expect(STS_SCOPE_REGISTRY.uts.scopes).toContain(SCOPE);
     const holders = policyIndex
       .forEnvironment(environment)
       .filter(policy => policy.scopes.includes(SCOPE))
       .map(policy => policy.workload)
       .sort();
-    expect(holders).toEqual(environment === 'production' ? ['web'] : []);
-  });
-
-  it('keeps it out of every development policy', () => {
-    for (const policy of policyIndex.forEnvironment('development')) {
-      expect(policy.scopes).not.toContain(SCOPE);
-    }
+    expect(holders).toEqual([]);
   });
 });

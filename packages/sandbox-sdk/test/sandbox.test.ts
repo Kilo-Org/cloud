@@ -238,12 +238,14 @@ void test('an abort can bound a hanging resolver before any HTTP request', async
   await assert.rejects(client.me({ timeoutMs: 10 }), { code: 'deadline_exceeded' });
 });
 
-void test('a permanent workspace failure stops readiness polling', async () => {
-  const { client, calls } = mock(() => Response.json({ ...sandbox, status: 'failed' }));
+void test('a permanent workspace failure stops readiness polling and keeps its reason', async () => {
+  const failed = { ...sandbox, status: 'failed', errorCode: 'workspace_setup_failed' };
+  const { client, calls } = mock(() => Response.json(failed));
   const box = await client.sandboxes.get(sandboxId);
+  assert.equal(box.info.errorCode, 'workspace_setup_failed');
   await assert.rejects(box.waitReady(), {
     code: 'sandbox_not_ready',
-    details: { status: 'failed', deletionState: 'active' },
+    details: { status: 'failed', deletionState: 'active', errorCode: 'workspace_setup_failed' },
   });
   assert.equal(calls.length, 2);
 });
@@ -367,7 +369,7 @@ void test('default API origin is public and an environment override can include 
     if (old === undefined) delete process.env.KILO_SANDBOX_URL;
     else process.env.KILO_SANDBOX_URL = old;
   }
-  assert.deepEqual(urls, ['https://api.kilo.ai/v1/me', 'http://127.0.0.1:1234/v1/me']);
+  assert.deepEqual(urls, ['https://cloud-agent.kiloapps.ai/v1/me', 'http://127.0.0.1:1234/v1/me']);
 });
 
 void test('start sends no body and change reads send the file revision and scope', async () => {

@@ -55,16 +55,14 @@ describe('draft conversion', () => {
     expect(draft.group_id).toBe(config.group_id);
     expect(fromDraft(draft)).toEqual(config);
   });
-});
 
-describe('saved PII entities the form no longer offers', () => {
-  it('drops IP addresses and URLs so the draft can be saved', () => {
+  it('round-trips selected PII groups unchanged', () => {
     const detectors = createDefaultEnkryptInputDetectors();
-    detectors.pii = { enabled: true, action: 'block', entities: ['ip_address', 'secrets', 'url'] };
-    const draft = toDraft({ enabled: true, group_id: null, detectors });
+    detectors.pii = { enabled: true, action: 'block', groups: ['api_key', 'contact_info'] };
+    const draft = toDraftDetectors(detectors);
 
-    expect(draft.detectors.pii.entities).toEqual(['secrets']);
-    expect(getEnkryptGuardrailsIssues(draft).size).toBe(0);
+    expect(draft.pii).toEqual(detectors.pii);
+    expect(fromDraftDetectors(draft)).toEqual(detectors);
   });
 });
 
@@ -134,7 +132,7 @@ describe('hasBlockingDetector', () => {
     detectors.injection_attack = { enabled: false, action: 'block' };
     expect(hasBlockingDetector(detectors)).toBe(false);
 
-    detectors.pii = { enabled: true, action: 'block', entities: ['secrets'] };
+    detectors.pii = { enabled: true, action: 'block', groups: ['credentials'] };
     expect(hasBlockingDetector(detectors)).toBe(true);
   });
 
@@ -168,7 +166,7 @@ describe('getEnkryptGuardrailsIssues', () => {
     );
     expect(getEnkryptGuardrailsIssues({ ...draft, enabled: false }).size).toBe(0);
 
-    draft.detectors.pii = { enabled: true, action: 'log', entities: ['secrets'] };
+    draft.detectors.pii = { enabled: true, action: 'log', groups: ['credentials'] };
     expect(getEnkryptGuardrailsIssues(draft).size).toBe(0);
   });
 
@@ -180,11 +178,11 @@ describe('getEnkryptGuardrailsIssues', () => {
     );
   });
 
-  it('reports PII detection with no entity on the entities field', () => {
+  it('reports PII detection with no group on the groups field', () => {
     const draft = enabledDraft();
-    draft.detectors.pii = { enabled: true, action: 'block', entities: [] };
+    draft.detectors.pii = { enabled: true, action: 'block', groups: [] };
 
-    expect(issueAt(getEnkryptGuardrailsIssues(draft), 'pii.entities')).toBe(
+    expect(issueAt(getEnkryptGuardrailsIssues(draft), 'pii.groups')).toBe(
       'Select at least one type of data to detect.'
     );
 
@@ -192,16 +190,11 @@ describe('getEnkryptGuardrailsIssues', () => {
     expect(getEnkryptGuardrailsIssues(draft).size).toBe(0);
   });
 
-  it('accepts personal data, credentials, or both and rejects other entities', () => {
+  it('accepts each PII group on its own', () => {
     const draft = enabledDraft();
-    for (const entities of [['pii'], ['secrets'], ['pii', 'secrets']] as const) {
-      draft.detectors.pii = { enabled: true, action: 'block', entities: [...entities] };
+    for (const group of ['api_key', 'credentials', 'personal_info', 'contact_info'] as const) {
+      draft.detectors.pii = { enabled: true, action: 'block', groups: [group] };
       expect(getEnkryptGuardrailsIssues(draft).size).toBe(0);
     }
-
-    draft.detectors.pii = { enabled: true, action: 'block', entities: ['pii', 'ip_address'] };
-    const issues = getEnkryptGuardrailsIssues(draft);
-    expect(issueAt(issues, 'pii.entities')).toBe('Select personal data, credentials, or both.');
-    expect(issues.has('pii.entities.1')).toBe(true);
   });
 });

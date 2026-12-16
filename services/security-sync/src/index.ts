@@ -1,3 +1,4 @@
+import { type Env } from './secrets';
 import {
   STS_SECURITY_SYNC_DISMISS_FINDING,
   STS_SECURITY_SYNC_MANUAL_SYNC,
@@ -177,14 +178,7 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
-function isStrictTrueRolloutFlag(value: string | undefined, name: string): boolean {
-  if (value === 'true') return true;
-  if (value === 'false' || value === undefined) return false;
-  console.warn('Malformed Security Sync rollout flag; treating as disabled', { name });
-  return false;
-}
-
-function getEnvironment(env: CloudflareEnv): string | undefined {
+function getEnvironment(env: Env): string | undefined {
   if ('ENVIRONMENT' in env && typeof env.ENVIRONMENT === 'string') {
     return env.ENVIRONMENT;
   }
@@ -548,7 +542,7 @@ async function settleSecurityLedgerForTerminalCommand(
 
 async function processSecurityDismissMessage(
   message: Message<SecuritySyncQueueMessage>,
-  env: CloudflareEnv
+  env: Env
 ): Promise<boolean> {
   const parsed = SecurityDismissMessageSchema.safeParse(message.body);
   if (!parsed.success) return false;
@@ -580,7 +574,7 @@ async function processSecurityDismissMessage(
     gitTokenService: env.GIT_TOKEN_SERVICE,
     message: parsed.data,
     githubEgress: () =>
-      gitHubEgressFetchForOrganization(env, parsed.data.owner.organizationId ?? null),
+      gitHubEgressFetchForOrganization(env, db, parsed.data.owner.organizationId ?? null),
   });
   const terminal = await transitionSecurityAgentCommandWithCurrentState(db, {
     commandId: parsed.data.commandId,
@@ -608,7 +602,7 @@ async function processSecurityDismissMessage(
 
 async function processSecuritySyncMessage(
   message: Message<SecuritySyncQueueMessage>,
-  env: CloudflareEnv
+  env: Env
 ): Promise<void> {
   const parsed = SecuritySyncMessageSchema.safeParse(message.body);
   if (!parsed.success) {
@@ -681,14 +675,11 @@ async function processSecuritySyncMessage(
     actor: body.actor,
     repoFullName: body.repoFullName,
     chunkIndex: body.chunkIndex,
-    notificationMaterializationEnabled: isStrictTrueRolloutFlag(
-      env.SECURITY_NOTIFICATION_MATERIALIZATION_ENABLED,
-      'SECURITY_NOTIFICATION_MATERIALIZATION_ENABLED'
-    ),
     budgetMs: body.repoFullName ? undefined : SECURITY_SYNC_OWNER_BUDGET_MS,
     githubEgress: () =>
       gitHubEgressFetchForOrganization(
         env,
+        db,
         'organizationId' in owner ? owner.organizationId : null
       ),
   });
@@ -837,7 +828,7 @@ const receiver = createInternalServiceReceiver({
 
 function webInternalRefusal(
   request: Request,
-  env: CloudflareEnv,
+  env: Env,
   ctx: ExecutionContext | undefined,
   route: WebRoute
 ): Promise<Response | null> {
@@ -847,7 +838,7 @@ function webInternalRefusal(
 }
 
 export default {
-  async fetch(request: Request, env: CloudflareEnv, ctx?: ExecutionContext): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
 
     if (request.method === 'GET' && url.pathname === '/health') {
@@ -864,12 +855,6 @@ export default {
     }
 
     if (request.method === 'POST' && url.pathname === '/internal/manual-sync') {
-      if (env.MANUAL_SYNC_COMMAND_ROUTING_ENABLED === 'false') {
-        return jsonResponse(
-          { success: false, error: 'Manual sync Worker routing is disabled' },
-          503
-        );
-      }
       const refusal = await webInternalRefusal(request, env, ctx, WEB_ROUTES.manualSync);
       if (refusal !== null) return refusal;
 
@@ -894,12 +879,6 @@ export default {
     }
 
     if (request.method === 'POST' && url.pathname === '/internal/dismiss-finding') {
-      if (env.DISMISS_FINDING_COMMAND_ROUTING_ENABLED === 'false') {
-        return jsonResponse(
-          { success: false, error: 'Finding dismissal Worker routing is disabled' },
-          503
-        );
-      }
       const refusal = await webInternalRefusal(request, env, ctx, WEB_ROUTES.dismissFinding);
       if (refusal !== null) return refusal;
 
@@ -930,7 +909,7 @@ export default {
     return jsonResponse({ success: false, error: 'Not found' }, 404);
   },
 
-  async scheduled(controller: ScheduledController, env: CloudflareEnv) {
+  async scheduled(controller: ScheduledController, env: Env) {
     const environment = getEnvironment(env);
     if (controller.cron === '15 * * * *') {
       const run = createScheduledJobRun({
@@ -1035,7 +1014,7 @@ export default {
     }
   },
 
-  async queue(batch: MessageBatch<SecuritySyncQueueMessage>, env: CloudflareEnv): Promise<void> {
+  async queue(batch: MessageBatch<SecuritySyncQueueMessage>, env: Env): Promise<void> {
     const dismissOnly = (batch.queue ?? '').startsWith('security-dismiss-jobs');
     for (const message of batch.messages) {
       try {

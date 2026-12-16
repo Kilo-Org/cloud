@@ -45,7 +45,14 @@ import { policyIdentityDigest, type PolicyIndex } from '../policy/load';
 import {
   GITHUB_APP_TOKEN_MAX_PER_HOUR_CEILING,
   GITHUB_APP_TOKEN_READ_ONLY_MAX_PER_HOUR_CEILING,
+  isPinnedKwfReadonlyFleetIdentity,
+  KWF_READONLY_FLEET_MAX_PER_HOUR_CEILING,
   GithubAppTokenGrantSchema,
+  KILOCODE_RELEASE_COMMITTER_REPOSITORY,
+  KILOCODE_RELEASE_COMMITTER_WORKLOAD,
+  KWF_PUBLISHER_PERMISSION_CAPS,
+  KWF_PUBLISHER_WORKFLOWS_WRITE_REPOS,
+  KWF_PUBLISHER_WORKLOAD,
   githubAppTokenGrants,
   type GithubAppInstallationName,
   type GithubAppTokenGrant,
@@ -58,7 +65,8 @@ import {
   retryAfterSeconds,
   runKey,
 } from './common';
-import { getTokenSignerStub, pickTokenSignerShard } from './stubs';
+import { doCapabilityRefused, mintDoCapability } from './capability-auth';
+import { getTokenSignerStub, pickTokenSignerShard, tokenSignerObjectName } from './stubs';
 
 type GithubAppTokenDatabase = DrizzleSqliteDODatabase<typeof schema>;
 
@@ -196,7 +204,7 @@ export class GithubAppTokenDO extends DurableObject<Env> {
   /**
    * The imported App key and its public thumbprint per installation, read through the manager at
    * most once per cache period each. The thumbprint names the key for cache validation; it holds
-   * no key material. One cache per installation keeps `kilo-maintainer` and `kwf-readonly` from
+   * no key material. One cache per installation keeps `kilo-maintainer`, `kwf-readonly` and `kwf-publisher` from
    * ever cross-signing: each mint reads only its own installation's `privateKeySecret`.
    */
   readonly #privateKeys = new Map<
@@ -293,7 +301,21 @@ export class GithubAppTokenDO extends DurableObject<Env> {
    * the limits together. Never retried by STS: a GitHub call whose answer was lost may have made a
    * token, which expires within the hour.
    */
-  async mint(raw: GithubAppTokenMintRequest): Promise<GithubAppTokenMintResult> {
+  async mint(
+    raw: GithubAppTokenMintRequest,
+    capability?: string
+  ): Promise<GithubAppTokenMintResult> {
+    if (
+      await doCapabilityRefused(
+        this.env,
+        'GithubAppTokenDO',
+        'mint',
+        this.#config.environment,
+        capability
+      )
+    ) {
+      return UNAVAILABLE;
+    }
     const input = GithubAppTokenMintRequestSchema.parse(raw);
     if (input.environment !== this.#config.environment) return UNAVAILABLE;
     const { caller } = input;
@@ -347,8 +369,60 @@ export class GithubAppTokenDO extends DurableObject<Env> {
     if (caller.run === null && grant.maxPerRun !== undefined) {
       return { status: 'denied', reason: 'request_exceeds_grant' };
     }
+    const isKwfPublisherGrant =
+      caller.identity === 'gcp' &&
+      caller.workload === KWF_PUBLISHER_WORKLOAD &&
+      grant.installation === 'kwf-publisher';
+    if (grant.installation === 'kwf-publisher' && !isKwfPublisherGrant) {
+      return { status: 'denied', reason: 'request_exceeds_grant' };
+    }
+    const isKilocodeReleaseCommitterGrant =
+      caller.identity === 'github' &&
+      caller.workload === KILOCODE_RELEASE_COMMITTER_WORKLOAD &&
+      grant.installation === 'kilo-release-committer';
+    if (grant.installation === 'kilo-release-committer') {
+      const invalidRepo = [grant.repositories, input.repositories].some(repos =>
+        repos.some(repo => repo !== KILOCODE_RELEASE_COMMITTER_REPOSITORY)
+      );
+      const invalidPerm = [grant.permissions, input.permissions].some(permissions =>
+        Object.keys(permissions).some(name => name !== 'contents')
+      );
+      if (!isKilocodeReleaseCommitterGrant || invalidRepo || invalidPerm) {
+        return { status: 'denied', reason: 'request_exceeds_grant' };
+      }
+    }
+    if (grant.installation === 'kilo-env-sync') {
+      const invalidRepoCount = grant.repositories.length !== 1 || input.repositories.length !== 1;
+      const invalidPerm = [grant.permissions, input.permissions].some(permissions =>
+        Object.keys(permissions).some(name => name !== 'actions_variables')
+      );
+      if (caller.identity !== 'github' || invalidRepoCount || invalidPerm) {
+        return { status: 'denied', reason: 'request_exceeds_grant' };
+      }
+    }
     if (caller.identity === 'github') {
       if (grant.maxPerHour > GITHUB_APP_TOKEN_MAX_PER_HOUR_CEILING) {
+        return { status: 'denied', reason: 'request_exceeds_grant' };
+      }
+    } else if (isKwfPublisherGrant) {
+      const exceedsPublisherCap = [grant.permissions, input.permissions].some(permissions =>
+        Object.entries(permissions).some(([name, level]) => {
+          const cap = KWF_PUBLISHER_PERMISSION_CAPS[name];
+          return cap === undefined || (level === 'write' && cap !== 'write');
+        })
+      );
+      const workflowsWriteDisallowedRepo =
+        [grant.permissions, input.permissions].some(
+          permissions => permissions.workflows === 'write'
+        ) &&
+        [grant.repositories, input.repositories].some(repos =>
+          repos.some(repo => !KWF_PUBLISHER_WORKFLOWS_WRITE_REPOS.includes(repo))
+        );
+      if (
+        grant.maxPerHour > GITHUB_APP_TOKEN_READ_ONLY_MAX_PER_HOUR_CEILING ||
+        exceedsPublisherCap ||
+        workflowsWriteDisallowedRepo
+      ) {
         return { status: 'denied', reason: 'request_exceeds_grant' };
       }
     } else {
@@ -356,7 +430,14 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       const holdsWrite = [grant.permissions, input.permissions].some(permissions =>
         Object.values(permissions).some(level => level !== 'read')
       );
-      if (grant.maxPerHour > GITHUB_APP_TOKEN_READ_ONLY_MAX_PER_HOUR_CEILING || holdsWrite) {
+      const isKwfReadonlyFleetGrant =
+        caller.identity === 'gcp' &&
+        grant.installation === 'kwf-readonly' &&
+        isPinnedKwfReadonlyFleetIdentity(bundledPolicy);
+      const maxPerHourCeiling = isKwfReadonlyFleetGrant
+        ? KWF_READONLY_FLEET_MAX_PER_HOUR_CEILING
+        : GITHUB_APP_TOKEN_READ_ONLY_MAX_PER_HOUR_CEILING;
+      if (grant.maxPerHour > maxPerHourCeiling || holdsWrite) {
         return { status: 'denied', reason: 'request_exceeds_grant' };
       }
     }
@@ -728,22 +809,31 @@ export class GithubAppTokenDO extends DurableObject<Env> {
   }
 
   async #mintRelayToken(): Promise<string | null> {
+    const shard = pickTokenSignerShard();
     const outcome = await callWithDeadline(
       async () =>
-        await getTokenSignerStub(this.env, this.#config, pickTokenSignerShard()).mint({
-          environment: this.#config.environment,
-          workload: STS_INTERNAL_WORKLOAD,
-          identity: STS_INTERNAL_IDENTITY,
-          attestationExp: null,
-          request: {
-            tokens: [
-              {
-                audience: STS_GITHUB_APP_RELAY_STS_MINT.audience,
-                scope: STS_GITHUB_APP_RELAY_STS_MINT.scope,
-              },
-            ],
+        await getTokenSignerStub(this.env, this.#config, shard).mint(
+          {
+            environment: this.#config.environment,
+            workload: STS_INTERNAL_WORKLOAD,
+            identity: STS_INTERNAL_IDENTITY,
+            attestationExp: null,
+            request: {
+              tokens: [
+                {
+                  audience: STS_GITHUB_APP_RELAY_STS_MINT.audience,
+                  scope: STS_GITHUB_APP_RELAY_STS_MINT.scope,
+                },
+              ],
+            },
           },
-        }),
+          await mintDoCapability(
+            this.env,
+            'TokenSignerDO',
+            'mint',
+            tokenSignerObjectName(this.#config, shard)
+          )
+        ),
       TOKEN_SIGNER_DEADLINE_MS
     );
     if (outcome.status !== 'answered' || outcome.value.status !== 'signed') {

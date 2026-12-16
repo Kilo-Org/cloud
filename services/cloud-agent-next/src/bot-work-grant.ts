@@ -1,3 +1,4 @@
+import { stsBrokerProof } from './secrets.js';
 import { TRPCError } from '@trpc/server';
 import { decodeJwt } from 'jose';
 import { z } from 'zod';
@@ -262,7 +263,9 @@ async function post(
   scope: string,
   body: object
 ): Promise<Response> {
-  const auth = await readStsToken(env.STS, { audience, scope }, ctx);
+  const auth = await readStsToken(env.STS, { audience, scope }, ctx, {
+    brokerProof: stsBrokerProof(env),
+  });
   if (auth.kind !== 'token') throw botDependencyUnavailable();
   // Workerd rejects `redirect: 'error'` ("Invalid redirect value") before sending, so a
   // redirect is surfaced as a 3xx response and refused like any other non-success.
@@ -426,7 +429,11 @@ export async function revokeBotRuntime(
   const revoked = await revokeRuntimeDelegation(
     {
       environment,
-      callerToken: delegationCallerToken(env.STS, promise => ctx.waitUntil(promise)),
+      callerToken: delegationCallerToken(
+        env.STS,
+        promise => ctx.waitUntil(promise),
+        stsBrokerProof(env)
+      ),
     },
     { delegationId: botDelegationId(sessionId), fetchTimeoutMs: 4_000 }
   );
@@ -477,7 +484,8 @@ export async function requestBotRuntime(input: {
         environment,
         callerToken: delegationCallerToken(
           env.STS,
-          ctx === undefined ? undefined : promise => ctx.waitUntil(promise)
+          ctx === undefined ? undefined : promise => ctx.waitUntil(promise),
+          stsBrokerProof(env)
         ),
       },
       { delegationId: request.delegationId, fetchTimeoutMs: 4_000 }

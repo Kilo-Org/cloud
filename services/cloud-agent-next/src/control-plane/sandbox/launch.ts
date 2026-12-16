@@ -1,7 +1,7 @@
 import { withTimeout } from '@kilocode/worker-utils';
 import { providerSupports } from '@kilocode/worker-utils/sandbox-provider-capabilities';
 import type { drizzle } from 'drizzle-orm/durable-sqlite';
-import { ByocVercelProviderError } from '../../byoc/vercel-provider.js';
+import { awsRequestCode } from '../../byoc/aws-errors.js';
 import { assertContainerAccountAvailable } from '../../container-account-admission.js';
 import { getContainerCapacityFailureReason } from '../../container-concurrency.js';
 import type { NetworkSecretGrant } from '../../network-secrets/grants.js';
@@ -17,7 +17,6 @@ import { downloadedStartup } from '../../sandbox-control/downloaded-startup.js';
 import {
   ProviderCreationError,
   ProviderSnapshotCreationError,
-  SandboxNetworkPolicyError,
   snapshotStartsDuringCreate,
   type ProviderCreateIntent,
   type ProviderLaunchOptions,
@@ -25,7 +24,7 @@ import {
   type ProviderStartSource,
 } from '../../sandbox-control/provider.js';
 import { providerFailureReason } from '../../sandbox-control/provider-failure.js';
-import { RetiredSandboxProviderError } from '../../sandbox-control/retired-cloudflare-provider.js';
+import { RetiredSandboxProviderError } from '../../sandbox-control/retired-provider.js';
 import { RuntimeReleaseStorageError } from '../../sandbox-control/runtime-release-loader.js';
 import {
   newSandboxHarness,
@@ -33,7 +32,6 @@ import {
   type StartupCohortContext,
 } from '../../sandbox-control/startup-selection.js';
 import { buildControlWrapperLaunchEnv } from '../../sandbox-control/wrapper-launch-env.js';
-import { VercelScmContainmentError } from '../../scm-broker/vercel-identity.js';
 import { readCloudAgentNextSecret } from '../../secrets.js';
 import {
   CONTROL_PLANE_ALLOCATION_ID_ENV,
@@ -88,7 +86,7 @@ import {
   type SnapshotStartSelection,
 } from './snapshot-start.js';
 import { workspaceComputeAdmission, type WorkspaceLeaseState } from './workspace-lease.js';
-import { mergeWorkspaceEnsure } from './workspace-placement.js';
+import { workspacePlacementInput } from './workspace-placement.js';
 import type { WorkspacePrepareState } from './workspace-prepare.js';
 import {
   clearWorkspaceSnapshotAllocation,
@@ -106,7 +104,10 @@ import {
   workspaceMutable,
 } from './workspace-spec.js';
 import type { WorkspaceStopState } from './workspace-stop.js';
-import type { WorkspaceTeardownState } from './workspace-teardown.js';
+import {
+  cancelRetainedWorkspaceRelease,
+  type RetainedWorkspaceReleaseState,
+} from './workspace-teardown.js';
 import type { WrapperLink } from './wrapper-link.js';
 
 /**
@@ -164,6 +165,17 @@ export function createLaunchState() {
 
 type LaunchDatabase = ReturnType<typeof drizzle>;
 
+/**
+ * A started retained-disk release owns the disk, so the create cannot run yet.
+ * It is not a provider failure: the route reports the retryable pending state.
+ */
+class RetainedWorkspaceReleasePendingError extends Error {
+  constructor() {
+    super('The workspace disk is being released');
+    this.name = 'RetainedWorkspaceReleasePendingError';
+  }
+}
+
 /** The owners a create attempt and a launch reconciliation ask. Each answer is read when it is used. */
 export type LaunchOwners = SnapshotStartOwners & {
   launch: ReturnType<typeof createLaunchState>;
@@ -175,7 +187,7 @@ export type LaunchOwners = SnapshotStartOwners & {
   wrapper: Pick<WrapperLink, 'expect' | 'expected'>;
   stop: Pick<WorkspaceStopState, 'inFlight' | 'read'>;
   prepare: Pick<WorkspacePrepareState, 'authorizes' | 'authorizesClone'>;
-  teardown: Pick<WorkspaceTeardownState, 'retained'>;
+  teardown: RetainedWorkspaceReleaseState;
   routes: {
     /** Sends a preparing route its preparation, unless a launch or a snapshot restore holds it back. */
     sendPrepare(state: AllocationState, route: RouteRecord): void;
@@ -211,9 +223,7 @@ export async function ensureCompute(
       const workspaceOwned = isSandboxV1Workspace(workspace);
       const pin = pinFromInput(
         { sandboxId: platform.sandboxId, env: platform.env() },
-        workspaceOwned
-          ? mergeWorkspaceEnsure(readWorkspaceSpec(db), platform.sandboxId, input)
-          : input,
+        workspaceOwned ? workspacePlacementInput(workspace, platform.sandboxId) : input,
         workspaceOwned ? safeGitRepositoryUrl(workspace?.prepareSpecJson) : undefined,
         workspaceOwned ? (owners.workspace.networkSecretGrants() ?? []) : []
       );
@@ -327,17 +337,38 @@ export async function runCreate(
       if (retainedWorkspace && owners.teardown.retained()) {
         throw new ProviderCreationError('stopping');
       }
+      // A release that started owns the disk. Refuse before the provider
+      // lookup, which would advance the teardown outside the alarm's backoff.
+      if (retainedWorkspace && owners.teardown.releaseStarted()) {
+        throw new RetainedWorkspaceReleasePendingError();
+      }
       const verifiedDisk =
         retainedWorkspace && requiresSandboxV1(db)
           ? (await owners.stop.read()).retainedDisk
           : undefined;
-      const retainedAvailable =
-        retainedWorkspace &&
-        (await withTimeout(
-          retainedWorkspace.available(verifiedDisk?.providerRef),
-          remainingMs(createDeadline),
-          'Retained workspace lookup timed out'
-        ));
+      let retainedAvailable = false;
+      if (retainedWorkspace) {
+        try {
+          retainedAvailable = await withTimeout(
+            retainedWorkspace.available(verifiedDisk?.providerRef),
+            remainingMs(createDeadline),
+            'Retained workspace lookup timed out'
+          );
+        } catch (error) {
+          // The retry starts only after the failed attempt's teardown confirmed. While the
+          // teardown still owns the workspace record, fail with the previous failure instead of
+          // starting a create that can only report 'stopping'.
+          if (
+            state.createAttempt > 1 &&
+            error instanceof ProviderCreationError &&
+            error.code === 'stopping'
+          ) {
+            await owners.routes.failCreation(allocationId, false, 'sandbox_create_failed');
+            return;
+          }
+          throw error;
+        }
+      }
       if (verifiedDisk !== undefined && !retainedAvailable)
         throw new ProviderCreationError('stopping');
       if (retainedAvailable) {
@@ -401,6 +432,18 @@ export async function runCreate(
           ...owners.provider.setHarness(harness),
           ...owners.wrapper.expect(await hashSandboxCredential(credential)),
         });
+        // The workspace is in use again: cancel the grace timer and reuse the
+        // retained disk. A release that already started owns the disk, so this
+        // create must not reuse it.
+        if (retainedWorkspace) {
+          const cancelled = await cancelRetainedWorkspaceRelease(
+            platform,
+            owners,
+            'workspace_resumed'
+          );
+          if (!cancelled && owners.teardown.releaseStarted())
+            throw new RetainedWorkspaceReleasePendingError();
+        }
         if (providerSupports(pin.provider, 'meteredBilling')) {
           billingAdmissionDeadlineAt = await nativeBillingAdmissionDeadlineAt(
             storage,
@@ -654,6 +697,13 @@ export async function runCreate(
         await owners.routes.failCreation(allocationId, false, 'billing_blocked');
         return;
       }
+      if (error instanceof RetainedWorkspaceReleasePendingError) {
+        // The disk is being released. Fail the route with the retryable
+        // pending-disk reason instead of spending the create-attempt budget
+        // on a create that cannot run until the teardown finishes.
+        await owners.routes.failCreation(allocationId, false, 'disk_recovery_pending');
+        return;
+      }
       if (error instanceof ProviderSnapshotCreationError) {
         await failSnapshotStart(
           platform,
@@ -702,14 +752,6 @@ export async function runCreate(
         await failSnapshotStart(platform, db, owners, allocationId, error);
         return;
       }
-      if (
-        error instanceof ByocVercelProviderError ||
-        error instanceof VercelScmContainmentError ||
-        error instanceof SandboxNetworkPolicyError
-      ) {
-        await owners.routes.failCreation(allocationId, false, error.reason);
-        return;
-      }
       const launchFailure =
         error instanceof NativeStartupProbeTimeoutError
           ? error.code
@@ -723,6 +765,9 @@ export async function runCreate(
       // launch, so it keeps the ordinary create budget.
       const transientStorage =
         error instanceof RuntimeReleaseStorageError && error.transient && createdRef === null;
+      // This is the one owner of permanence for the log and the branch below, so a permanent
+      // provider failure is never logged as retryable.
+      const providerFailure = providerFailureReason(error);
       logControlDiagnostic(
         'create_failed',
         {
@@ -734,9 +779,11 @@ export async function runCreate(
           launchFailure,
           transientStorage,
           permanentReason:
-            error instanceof ProviderCreationError ? (error.permanentReason ?? 'none') : 'none',
+            providerFailure ??
+            (error instanceof ProviderCreationError ? (error.permanentReason ?? 'none') : 'none'),
           errorName: error instanceof Error ? diagnosticCause(error.name) : 'unknown',
           cause: error instanceof Error ? diagnosticCause(error.message) : 'unknown',
+          awsCode: awsRequestCode(error),
         },
         'warn'
       );
@@ -755,7 +802,6 @@ export async function runCreate(
         await owners.routes.failCreation(allocationId, false, 'billing_unavailable');
         return;
       }
-      const providerFailure = providerFailureReason(error);
       if (providerFailure) {
         await owners.routes.failCreation(
           allocationId,

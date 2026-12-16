@@ -5178,17 +5178,20 @@
         "description": "تلاش برای نادیده گرفتن دستورالعمل‌ها یا جیلبریک مدل را تشخیص می‌دهد."
       },
       "pii": {
-        "label": "داده‌های شخصی و اطلاعات محرمانه"
+        "label": "داده‌های شخصی و اطلاعات محرمانه",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "کلیدهای API",
+      "contactInformation": "اطلاعات تماس",
       "personalData": {
         "label": "داده‌های شخصی",
         "description": "نام‌ها، نشانی‌های ایمیل، شماره‌های تلفن."
       },
       "secrets": {
         "label": "اطلاعات محرمانه",
-        "description": "کلیدهای API، توکن‌ها، رمزهای عبور."
+        "description": "کلیدهای API، توکن‌ها."
       }
     }
   },

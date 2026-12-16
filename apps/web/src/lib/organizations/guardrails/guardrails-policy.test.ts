@@ -76,7 +76,7 @@ describe('resolveGuardrailsSettings', () => {
               enabled: true,
               detectors: {
                 ...createEmptyEnkryptOutputDetectors(),
-                pii: { enabled: true, action: 'log', entities: ['secrets'] },
+                pii: { enabled: true, action: 'log', groups: ['credentials'] },
               },
             },
           },

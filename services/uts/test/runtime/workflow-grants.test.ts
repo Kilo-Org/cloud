@@ -8,6 +8,7 @@ import {
   UTS_ENDPOINTS,
   UTS_GIT_FORGE_GRANT_SCOPES,
   UTS_WORKFLOW_GRANTS_PATH,
+  UTS_WORKFLOW_GRANT_MAX_SCOPES,
   UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_PATH,
   UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_REVOKE_PATH,
   UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE,
@@ -30,6 +31,7 @@ import type { FeedEntry } from '../../src/revocation/entries';
 import type { FeedPublish } from '../../src/revocation/publish';
 import {
   type WorkflowTokenPolicies,
+  WorkflowTokenPolicySchema,
   workflowTokenPolicies,
 } from '../../src/workflow-grants/policy';
 import {
@@ -294,6 +296,19 @@ describe('POST /account/workflow-grants', () => {
     );
     return response;
   }
+
+  it('accepts a full workflow scope list and refuses one more before persisting it', async () => {
+    const store = recordingGrants();
+    const deps = grantDeps({ grants: store.access, scopes: () => utsScopeEntry(SCOPE) });
+    const scopes = Array.from({ length: UTS_WORKFLOW_GRANT_MAX_SCOPES }, (_, i) => `${SCOPE}.${i}`);
+    const full = { workload: WORKLOAD, purpose: 'code-review', scopes };
+    expect(WorkflowTokenPolicySchema.safeParse(full).success).toBe(true);
+    expect((await call({ scope: scopes, org: ORG }, deps)).status).toBe(200);
+    const overflow = [...scopes, SCOPE];
+    expect(WorkflowTokenPolicySchema.safeParse({ ...full, scopes: overflow }).success).toBe(false);
+    expect((await call({ scope: overflow, org: ORG }, deps)).status).toBe(400);
+    expect(store.creates.map(grant => grant.scopes)).toEqual([scopes]);
+  });
 
   it('creates the grant for the purpose workload and answers its id', async () => {
     const store = recordingGrants();

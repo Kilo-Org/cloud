@@ -5178,17 +5178,20 @@
         "description": "هەوڵەکانی تێپەڕاندنی ڕێنماییەکان یان jailbreak کردنی مۆدێل دەدۆزێتەوە."
       },
       "pii": {
-        "label": "زانیاری کەسی و نهێنییەکان"
+        "label": "زانیاری کەسی و نهێنییەکان",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "کلیلی API",
+      "contactInformation": "زانیارییەکانی پەیوەندیکردن",
       "personalData": {
         "label": "داتای کەسی",
         "description": "ناو، ناونیشانی ئیمەیڵ، ژمارەی تەلەفۆن."
       },
       "secrets": {
         "label": "نهێنییەکان",
-        "description": "کلیلی API، تۆکن، وشەی نهێنی."
+        "description": "کلیلی API، تۆکن."
       }
     }
   },

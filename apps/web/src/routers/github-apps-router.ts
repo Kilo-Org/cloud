@@ -1,6 +1,6 @@
 import 'server-only';
 import { KILO_API_MCP_CALL_SCOPE, KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
-import { isSupportAccessEnabled } from '@kilocode/web-shared/lib/admin/support-access';
+
 import {
   GitHubIdentityConflictError,
   GitHubIdentityPreconditionSchema,
@@ -41,7 +41,6 @@ import {
   assertSignedOrganizationTarget,
   ensureMemberOrganizationAccess,
   ensureOrganizationAccess,
-  requireOrganizationStaffAuthority,
   resolveOrganizationAccess,
   type OrganizationAccessContext,
 } from '@kilocode/web-shared/routers/organizations/utils';
@@ -87,7 +86,6 @@ import { beginGitHubAppInstall } from '@/lib/integrations/github/install-start';
 import {
   canOrganizationCreateSharedGitHubConnection,
   canOrganizationUseMultipleGitHubInstallations,
-  isGitHubConnectionManagementEnabled,
 } from '@/lib/integrations/github/multiple-installations';
 import {
   createGitHubConnectionAttempt,
@@ -301,11 +299,6 @@ export const githubAppsRouter = createTRPCRouter({
   disconnectConnection: baseProcedure
     .input(z.object({ organizationId: z.string().uuid(), integrationId: z.string().uuid() }))
     .mutation(async ({ ctx, input }) => {
-      if (!isGitHubConnectionManagementEnabled())
-        throw new TRPCError({
-          code: 'FORBIDDEN',
-          message: 'GitHub connection management is not available yet',
-        });
       const owner = await resolveAuthorizedOwner(
         ctx,
         input.organizationId,
@@ -317,11 +310,6 @@ export const githubAppsRouter = createTRPCRouter({
   getConnectionAttempt: baseProcedure
     .input(z.object({ attemptId: z.string().uuid(), organizationId: z.string().uuid() }))
     .query(async ({ ctx, input }) => {
-      if (!isGitHubConnectionManagementEnabled())
-        throw new TRPCError({
-          code: 'FORBIDDEN',
-          message: 'GitHub connection management disabled',
-        });
       await resolveAuthorizedOwner(ctx, input.organizationId, ORGANIZATION_MANAGE_ROLES);
       const attempt = await getGitHubConnectionAttempt(input.attemptId, ctx.user.id);
       if (!attempt || attempt.ownerType !== 'org' || attempt.ownerId !== input.organizationId)
@@ -331,11 +319,6 @@ export const githubAppsRouter = createTRPCRouter({
   beginConnection: baseProcedure
     .input(z.object({ organizationId: z.string().uuid(), returnTo: z.string().optional() }))
     .mutation(async ({ ctx, input }) => {
-      if (!isGitHubConnectionManagementEnabled())
-        throw new TRPCError({
-          code: 'FORBIDDEN',
-          message: 'GitHub connection management is not available yet',
-        });
       // OAuth connections never take a staff or support grant, and the
       // credential's signed organization and its live SSO policy decide before
       // the attempt is created.
@@ -379,11 +362,6 @@ export const githubAppsRouter = createTRPCRouter({
   selectConnectionInstallation: baseProcedure
     .input(z.object({ attemptId: z.string().uuid(), installationId: z.string().min(1) }))
     .mutation(async ({ ctx, input }) => {
-      if (!isGitHubConnectionManagementEnabled())
-        throw new TRPCError({
-          code: 'FORBIDDEN',
-          message: 'GitHub connection management is not available yet',
-        });
       const existing = await getGitHubConnectionAttempt(input.attemptId, ctx.user.id);
       if (existing?.ownerType === 'org') {
         assertSignedOrganizationTarget(ctx, existing.ownerId);
@@ -469,8 +447,7 @@ export const githubAppsRouter = createTRPCRouter({
       ).length;
       const primaryId = integrations.find(isPlatformIntegrationHealthy)?.id ?? null;
       const canManageModel = canManageOrganizationBilling(role);
-      const canManageConnections =
-        canManageOrganization(role) && isGitHubConnectionManagementEnabled();
+      const canManageConnections = canManageOrganization(role);
       const sharingApproved = canOrganizationCreateSharedGitHubConnection(input.organizationId);
       const multipleInstallationsApproved =
         activeIntegrationCount === 0 ||
@@ -484,7 +461,7 @@ export const githubAppsRouter = createTRPCRouter({
             : { allowed: true as const, reason: null };
 
       return {
-        connectionManagementEnabled: isGitHubConnectionManagementEnabled(),
+        connectionManagementEnabled: true,
         canConnectExisting: existingConnectionAdmission.allowed,
         existingConnectionAdmission,
         canAdd: canManageOrganization(role) && multipleInstallationsApproved,
@@ -507,10 +484,10 @@ export const githubAppsRouter = createTRPCRouter({
                     : 'needs_attention';
             const canCancel =
               status === 'pending' &&
-              ((ctx.user.is_admin && !isSupportAccessEnabled()) ||
-                role === 'owner' ||
+              (role === 'owner' ||
                 role === 'admin' ||
                 integration.kilo_requester_user_id === ctx.user.id);
+
             const metadata = integration.metadata as Record<string, unknown> | null;
             const hasConnectionRole =
               integration.github_connection_role === 'workflow' ||
@@ -531,10 +508,9 @@ export const githubAppsRouter = createTRPCRouter({
               canDisconnect:
                 canManageConnections && status !== 'disconnected' && status !== 'pending',
               canUninstall:
-                ((ctx.user.is_admin && !isSupportAccessEnabled()) ||
-                  role === 'owner' ||
-                  role === 'admin') &&
+                (role === 'owner' || role === 'admin') &&
                 (await canUninstallGitHubInstallation(integration)),
+
               canCancel,
               modelSlug: (metadata?.model_slug as string) || null,
               canManageModel,
@@ -926,12 +902,9 @@ export const githubAppsRouter = createTRPCRouter({
         (access?.kind === 'member' && (access.role === 'owner' || access.role === 'admin')) ||
         integration.kilo_requester_user_id === ctx.user.id;
       if (!ordinaryCanCancel) {
-        if (!input.organizationId || !ctx.user.is_admin || isSupportAccessEnabled()) {
-          throw new TRPCError({ code: 'FORBIDDEN', message: 'Cannot cancel this request' });
-        }
-        // Staff cancelling another requester's install needs a verified grant.
-        await requireOrganizationStaffAuthority(ctx, organizationId);
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'Cannot cancel this request' });
       }
+
       // Only a caller below the ordinary owner, admin and requester rule, or a
       // staff admission that is not a real membership, writes an admin audit
       // row. Every ordinary caller runs the unchanged service call.

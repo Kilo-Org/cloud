@@ -140,6 +140,7 @@ describe('GET /admin/api/users/heuristic-analysis/grouped', () => {
     ['user agent, which is no longer grouped by', 'day,userAgent'],
     ['a repeated dimension', 'day,model,model'],
     ['a repeated feature after model', 'day,feature,model,feature'],
+    ['a repeated organization', 'total,organization,feature,organization'],
     ['no time dimension', 'model'],
     ['a time dimension after the first', 'day,week'],
     ['an unknown dimension', 'day,unknown'],

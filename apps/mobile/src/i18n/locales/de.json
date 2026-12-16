@@ -5178,17 +5178,20 @@
         "description": "Erkennt Versuche, Anweisungen zu überschreiben oder das Modell zu jailbreaken."
       },
       "pii": {
-        "label": "Personenbezogene Daten und Secrets"
+        "label": "Personenbezogene Daten und Secrets",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API-Schlüssel",
+      "contactInformation": "Kontaktdaten",
       "personalData": {
         "label": "Personenbezogene Daten",
         "description": "Namen, E-Mail-Adressen, Telefonnummern."
       },
       "secrets": {
         "label": "Secrets",
-        "description": "API-Schlüssel, Tokens, Passwörter."
+        "description": "API-Schlüssel, Tokens."
       }
     }
   },

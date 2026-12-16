@@ -149,9 +149,19 @@ function providerRepositoryCondition(id: string | null | undefined) {
       : eq(cloud_agent_code_reviews.provider_repository_id, id);
 }
 
+export type PreviousReviewLookupOptions = {
+  /**
+   * Prompt continuation is automatic-only, so the previous-review lookup
+   * excludes manual rows by default. The fixed-thread binding can also follow a
+   * manual review that published to the provider.
+   */
+  includeManualReviews?: boolean;
+};
+
 function reviewScopeConditions(
   scope: ReviewScope,
-  gitLabLegacyReview?: GitLabLegacyReviewIdentity
+  gitLabLegacyReview?: GitLabLegacyReviewIdentity,
+  options: PreviousReviewLookupOptions = {}
 ) {
   const identity = and(
     providerRepositoryCondition(scope.providerRepositoryId),
@@ -179,7 +189,7 @@ function reviewScopeConditions(
     ...(scope.platformIntegrationId
       ? [
           eq(cloud_agent_code_reviews.platform_integration_id, scope.platformIntegrationId),
-          isNull(cloud_agent_code_reviews.manual_config),
+          options.includeManualReviews ? undefined : isNull(cloud_agent_code_reviews.manual_config),
         ]
       : []),
   ];
@@ -2442,12 +2452,38 @@ const ACTIVE_PUBLISHER_UNIQUE_CONSTRAINT = 'UQ_code_reviews_active_publisher_ins
  * the caller reports the pull request as already in progress.
  */
 export async function resetCodeReviewForRetry(
-  reviewId: string
+  reviewId: string,
+  claim?: {
+    /** Latest attempt the caller checked; a newer attempt refuses the reset. */
+    expectedLatestAttemptId?: string;
+    /** The attempt count must be below this before the restart creates another. */
+    attemptLimit: number;
+  }
 ): Promise<ResetCodeReviewForRetryResult> {
   try {
     // Status CAS: only reset reviews still in a retriggable terminal state. A concurrent
     // retrigger that already flipped the row to 'pending' (or any other state) matches zero
     // rows, so the caller can reject the duplicate without dispatching twice.
+    const claimConditions = claim
+      ? [
+          sql`(
+            SELECT count(*)
+            FROM ${cloud_agent_code_review_attempts}
+            WHERE ${cloud_agent_code_review_attempts.code_review_id} = ${cloud_agent_code_reviews.id}
+          ) < ${claim.attemptLimit}`,
+          ...(claim.expectedLatestAttemptId === undefined
+            ? []
+            : [
+                sql`(
+                  SELECT ${cloud_agent_code_review_attempts.id}
+                  FROM ${cloud_agent_code_review_attempts}
+                  WHERE ${cloud_agent_code_review_attempts.code_review_id} = ${cloud_agent_code_reviews.id}
+                  ORDER BY ${cloud_agent_code_review_attempts.attempt_number} DESC
+                  LIMIT 1
+                ) = ${claim.expectedLatestAttemptId}`,
+              ]),
+        ]
+      : [];
     const reset = await db
       .update(cloud_agent_code_reviews)
       .set({
@@ -2478,7 +2514,8 @@ export async function resetCodeReviewForRetry(
           sql`NOT (${cloud_agent_code_reviews.platform} = 'gitlab' AND ${cloud_agent_code_reviews.gitlab_instance_url} IS NULL AND ${providerPublishingCondition()})`,
           // Null-safe: 'superseded' reviews stay retired even though 'cancelled' is in
           // the retriggable status list.
-          sql`${cloud_agent_code_reviews.terminal_reason} IS DISTINCT FROM 'superseded'`
+          sql`${cloud_agent_code_reviews.terminal_reason} IS DISTINCT FROM 'superseded'`,
+          ...claimConditions
         )
       )
       .returning({ id: cloud_agent_code_reviews.id });
@@ -3063,10 +3100,15 @@ export function cancelActiveReviewsForPRInTransaction(
  * Finds the most recent completed review in an exact, integration-scoped review
  * scope with a different SHA. Returns the previous HEAD SHA and session ID from
  * the same row.
+ *
+ * Prompt continuation is automatic-only (the default). The fixed-thread binding
+ * passes `includeManualReviews` because a manual review that publishes to GitHub
+ * can follow an earlier manual review.
  */
 export async function findPreviousCompletedReview(
   scope: IntegrationReviewScope & { gitLabLegacyReview?: GitLabLegacyReviewIdentity },
-  excludeSha: string
+  excludeSha: string,
+  options: PreviousReviewLookupOptions = {}
 ): Promise<{ head_sha: string; session_id: string | null } | null> {
   try {
     const [review] = await db
@@ -3077,7 +3119,7 @@ export async function findPreviousCompletedReview(
       .from(cloud_agent_code_reviews)
       .where(
         and(
-          ...reviewScopeConditions(scope, scope.gitLabLegacyReview),
+          ...reviewScopeConditions(scope, scope.gitLabLegacyReview, options),
           ne(cloud_agent_code_reviews.head_sha, excludeSha),
           eq(cloud_agent_code_reviews.status, 'completed')
         )

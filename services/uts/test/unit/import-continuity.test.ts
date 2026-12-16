@@ -202,6 +202,16 @@ describe('mirror primary mailbox admission', () => {
     expect(await continuity.admits(request)).toBe('admitted');
   });
 
+  it('admits an active web mirror copy with a verified primary mailbox', async () => {
+    const continuity = continuityAdmitting({ openai: OPENAI_PAIR });
+    const identity = {
+      ...ssoIdentity('openai', OPENAI_PAIR),
+      verified_email: 'owner@example.com',
+    };
+    const request = mirrorRequest({ identities: [identity] });
+    expect(await continuity.admits(request)).toBe('admitted');
+  });
+
   it('refuses an active web mirror copy with neither SSO nor a verified mailbox', async () => {
     const continuity = continuityAdmitting({ openai: OPENAI_PAIR });
     const request = mirrorRequest({ status: 'active' });

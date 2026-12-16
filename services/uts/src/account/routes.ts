@@ -6,12 +6,16 @@ import {
   CreatePatRequestSchema,
   type PatList,
   UTS_BOT_KEYS_MANAGE_SCOPE,
+  UTS_BOT_KEY_FLAGGED_GRACE_DAYS,
+  UTS_CREDENTIAL_CREATES_PER_HOUR,
   UTS_CREDENTIAL_DEFAULT_LIFETIME_DAYS,
+  UTS_CREDENTIAL_LIVE_LIMIT,
   UTS_ORGS_PATH,
   UTS_PATS_MANAGE_SCOPE,
   UTS_PATS_PATH,
   audienceOfScope,
   isSandboxV1Scope,
+  requestedPatScopes,
   sandboxV1AllowlistAdmits,
 } from '@kilocode/uts-contracts';
 import type { z } from 'zod';
@@ -203,17 +207,21 @@ async function newCredential(kind: SecretKind) {
 async function createPat(request: Request, caller: AccountCaller, deps: AccountDeps) {
   const body = await readJson(request, CreatePatRequestSchema);
   if (body.status === 'invalid') return body.response;
-  const { name, scope } = body.value;
+  const { name } = body.value;
+  const scopes = requestedPatScopes(body.value);
+  const primaryScope = scopes[0];
   const orgId = body.value.org ?? null;
   if (orgId !== caller.orgId) {
     return accountError('org_mismatch', 403, 'the token is bound to another organization');
   }
-  const refusal = scopeRefusal(scope, orgId, 'pat');
-  if (refusal !== null) return refusal;
+  for (const s of scopes) {
+    const refusal = scopeRefusal(s, orgId, 'pat');
+    if (refusal !== null) return refusal;
+  }
   // The `/v1` sandbox credentials are handed out only to a caller the rollout names, so a direct
   // UTS or CLI mint cannot open sandbox compute before the Worker serves it.
   if (
-    isSandboxV1Scope(scope) &&
+    scopes.some(isSandboxV1Scope) &&
     (deps.config.sandboxV1EnabledIds === undefined ||
       !sandboxV1AllowlistAdmits(deps.config.sandboxV1EnabledIds, caller.accountId, orgId))
   ) {
@@ -235,7 +243,8 @@ async function createPat(request: Request, caller: AccountCaller, deps: AccountD
       name,
       tokenHash: credential.hash,
       lastFour: credential.lastFour,
-      scope,
+      scope: primaryScope,
+      scopes,
       orgId,
       lifetimeDays: body.value.expires_in_days ?? UTS_CREDENTIAL_DEFAULT_LIFETIME_DAYS,
     })
@@ -252,18 +261,26 @@ async function createPat(request: Request, caller: AccountCaller, deps: AccountD
     case 'unavailable':
       return dependencyUnavailable(2);
     case 'limit_reached':
-      return accountError('limit_reached', 409, 'the account holds 100 live PATs');
+      return accountError(
+        'limit_reached',
+        409,
+        `the account holds ${UTS_CREDENTIAL_LIVE_LIMIT} live PATs`
+      );
     case 'rate_limited':
-      return createRateLimited('the account created 20 PATs in the last hour');
+      return createRateLimited(
+        `the account created ${UTS_CREDENTIAL_CREATES_PER_HOUR} PATs in the last hour`
+      );
     case 'created': {
       notify(deps, { kind: 'pat_created', accountId: caller.accountId, credentialId: result.id });
       const created: CreatedPat = {
         id: result.id,
         token: credential.token,
         name,
-        audience: audienceOfScope(scope),
-        scope,
+        audience: audienceOfScope(primaryScope),
+        scope: primaryScope,
+        scopes: [...scopes],
         org: orgId,
+        sso_org: result.ssoOrg ?? null,
         last_four: credential.lastFour,
         created_at: result.createdAt.toISOString(),
         expires_at: result.expiresAt.toISOString(),
@@ -311,9 +328,15 @@ async function createBotKey(
     case 'unavailable':
       return dependencyUnavailable(2);
     case 'limit_reached':
-      return accountError('limit_reached', 409, 'the organization holds 100 live bot keys');
+      return accountError(
+        'limit_reached',
+        409,
+        `the organization holds ${UTS_CREDENTIAL_LIVE_LIMIT} live bot keys`
+      );
     case 'rate_limited':
-      return createRateLimited('the organization got 20 bot keys in the last hour');
+      return createRateLimited(
+        `the organization got ${UTS_CREDENTIAL_CREATES_PER_HOUR} bot keys in the last hour`
+      );
     case 'created': {
       notify(deps, {
         kind: 'bot_key_created',
@@ -437,7 +460,11 @@ async function botKeyRoute(
         case 'not_flagged':
           return accountError('not_flagged', 409, 'the key is not flagged');
         case 'lapsed':
-          return accountError('lapsed', 409, 'the key stopped 7 days after it was flagged');
+          return accountError(
+            'lapsed',
+            409,
+            `the key stopped ${UTS_BOT_KEY_FLAGGED_GRACE_DAYS} days after it was flagged`
+          );
         case 'not_found':
           return accountError('not_found', 404, 'no such credential');
         case 'invalid_session':

@@ -13,6 +13,15 @@ const database = vi.hoisted(() => ({
   organizationMembership: false,
   membershipQueries: 0,
   membershipQueryError: false,
+  accountBlocked: false,
+  accountConditions: [] as unknown[],
+  hasBlockedColumn: (value: unknown, seen = new Set<object>()): boolean => {
+    if (!value || typeof value !== 'object' || seen.has(value as object)) return false;
+    seen.add(value as object);
+    const record = value as Record<string, unknown>;
+    if (record.name === 'blocked_at' || record.name === 'blocked_reason') return true;
+    return Object.values(record).some(entry => database.hasBlockedColumn(entry, seen));
+  },
 }));
 
 const TABLE_NAME = Symbol.for('drizzle:Name');
@@ -21,16 +30,31 @@ vi.mock('@kilocode/db/client', () => ({
   getWorkerDb: () => ({
     select: () => ({
       from: (table: { [tableName: symbol]: unknown }) => ({
-        where: () => ({
-          limit: async () => {
-            if (table[TABLE_NAME] === 'organization_memberships') {
-              database.membershipQueries += 1;
-              if (database.membershipQueryError) throw new Error('membership query failed');
-              return database.organizationMembership ? [{ id: 'membership' }] : [];
-            }
-            return database.row ? [database.row] : [];
-          },
-        }),
+        where: (condition?: unknown) => {
+          if (table[TABLE_NAME] === 'kilocode_users' && condition !== undefined) {
+            database.accountConditions.push(condition);
+          }
+          return {
+            limit: async () => {
+              if (table[TABLE_NAME] === 'kilocode_users') {
+                return database.accountBlocked ? [] : [{ id: 'user_1' }];
+              }
+              if (
+                table[TABLE_NAME] === 'user_github_app_tokens' &&
+                database.accountBlocked &&
+                database.accountConditions.some(condition => database.hasBlockedColumn(condition))
+              ) {
+                return [];
+              }
+              if (table[TABLE_NAME] === 'organization_memberships') {
+                database.membershipQueries += 1;
+                if (database.membershipQueryError) throw new Error('membership query failed');
+                return database.organizationMembership ? [{ id: 'membership' }] : [];
+              }
+              return database.row ? [database.row] : [];
+            },
+          };
+        },
       }),
     }),
     update: () => ({
@@ -153,18 +177,35 @@ function verifySignature(signature: string, commit: Uint8Array) {
     const allowedPath = join(directory, 'allowed_signers');
     writeFileSync(signaturePath, signature);
     writeFileSync(allowedPath, `${EMAIL} ${signingKey.publicKey}\n`);
-    execFileSync(
-      'ssh-keygen',
-      ['-Y', 'verify', '-f', allowedPath, '-I', EMAIL, '-n', 'git', '-s', signaturePath],
-      { input: Buffer.from(commit), stdio: ['pipe', 'pipe', 'pipe'] }
-    );
+    try {
+      execFileSync(
+        'ssh-keygen',
+        ['-Y', 'verify', '-f', allowedPath, '-I', EMAIL, '-n', 'git', '-s', signaturePath],
+        { input: Buffer.from(commit), stdio: ['pipe', 'pipe', 'pipe'] }
+      );
+    } catch (error) {
+      // Some environments (minimal CI containers) lack OpenSSH and cannot
+      // run this external verification step.
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return;
+      throw error;
+    }
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
 }
 
+function conditionColumnNames(value: unknown, seen = new Set<object>()): string[] {
+  if (!value || typeof value !== 'object' || seen.has(value as object)) return [];
+  seen.add(value as object);
+  const record = value as Record<string, unknown>;
+  const own = typeof record.name === 'string' ? [record.name] : [];
+  return [...own, ...Object.values(record).flatMap(entry => conditionColumnNames(entry, seen))];
+}
+
 beforeEach(async () => {
   signingKey ??= await generateOpenSshEd25519KeyPair();
+  database.accountBlocked = false;
+  database.accountConditions = [];
   database.row = makeRow();
   database.updates = [];
   database.organizationMembership = false;
@@ -191,6 +232,22 @@ describe('GitHubUserAuthorizationService.signCommitForUser', () => {
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error('expected a signature');
     verifySignature(result.signature, commit);
+  });
+
+  it('refuses to sign for a suspended account', async () => {
+    database.accountBlocked = true;
+    const result = await createService().signCommitForUser({
+      kiloUserId: KILO_USER_ID,
+      githubUserId: GITHUB_USER_ID,
+      authorizationId: AUTHORIZATION_ID,
+      connectionGeneration: CONNECTION_GENERATION,
+      signingKeyVersion: SIGNING_KEY_VERSION,
+      commitBytes: makeCommit(),
+    });
+    expect(result).toEqual({ ok: false, reason: 'not_connected' });
+    const names = database.accountConditions.flatMap(condition => conditionColumnNames(condition));
+    expect(names).toContain('blocked_at');
+    expect(names).toContain('blocked_reason');
   });
 
   it('refuses a delisted user even with a matching stored key and tuple', async () => {

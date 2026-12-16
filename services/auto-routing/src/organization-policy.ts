@@ -1,3 +1,4 @@
+import { type StsBrokerEnv } from './secrets';
 import {
   AUTO_ROUTING_DENIED_MODELS_PATH,
   AutoRoutingDeniedModelsResponseSchema,
@@ -18,19 +19,8 @@ const DENIED_MODELS_TOKEN_WAIT_MS = 750;
 const DENIED_MODELS_ATTEMPTS = 2;
 const DENIED_MODELS_STS_ORIGIN = 'https://ai-gateway.kilo.ai';
 
-type GatewayPolicyEnv = Pick<Env, 'KILO_AI_GATEWAY_BASE_URL'> & {
-  AUTO_ROUTING_DENIED_MODELS_SENDER_AUTH?: string;
-  STS_ENVIRONMENT?: string;
-  STS?: MintBinding & BundleBinding;
-};
-
-/**
- * The gateway arm's credential: production pins STS, so the wrangler var only governs local
- * development. The resolved value decides the redirect and origin pins too, never the raw var.
- */
-function gatewaySenderAuth(env: GatewayPolicyEnv): string | undefined {
-  return env.STS_ENVIRONMENT === 'production' ? 'sts' : env.AUTO_ROUTING_DENIED_MODELS_SENDER_AUTH;
-}
+type GatewayPolicyEnv = Pick<Env, 'KILO_AI_GATEWAY_BASE_URL'> &
+  StsBrokerEnv & { STS?: MintBinding & BundleBinding };
 
 type PolicyCacheEntry = {
   expiresAt: number;
@@ -62,13 +52,13 @@ async function fetchDeniedModelIds(
   request: AutoRoutingDeniedModelsRequest,
   ctx?: SecretsExecutionContext
 ): Promise<string[]> {
-  const senderAuth = gatewaySenderAuth(env);
+  const production = env.STS_ENVIRONMENT === 'production';
   const res = await fetch(new URL(AUTO_ROUTING_DENIED_MODELS_PATH, env.KILO_AI_GATEWAY_BASE_URL), {
     method: 'POST',
     headers: {
       authorization: await internalAuthorization(
         env,
-        senderAuth,
+        production ? 'sts' : 'legacy',
         STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ,
         'auto_routing_denied_models_sender_unavailable',
         ctx,
@@ -78,7 +68,7 @@ async function fetchDeniedModelIds(
     },
     body: JSON.stringify(request),
     signal: AbortSignal.timeout(DENIED_MODELS_ATTEMPT_TIMEOUT_MS),
-    redirect: senderAuth === 'sts' ? 'manual' : undefined,
+    redirect: production ? 'manual' : undefined,
   });
   if (!res.ok) throw new DeniedModelsResponseError(res.status);
   return AutoRoutingDeniedModelsResponseSchema.parse(await res.json()).deniedModelIds;
@@ -124,7 +114,7 @@ export async function deniedOrganizationModelIds(
 ): Promise<string[] | null> {
   if (request.modelIds.length === 0) return [];
   if (
-    gatewaySenderAuth(env) === 'sts' &&
+    env.STS_ENVIRONMENT === 'production' &&
     env.KILO_AI_GATEWAY_BASE_URL !== DENIED_MODELS_STS_ORIGIN
   ) {
     console.warn(

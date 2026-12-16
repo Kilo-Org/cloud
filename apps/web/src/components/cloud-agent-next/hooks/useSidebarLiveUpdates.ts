@@ -10,11 +10,11 @@ import {
 } from '@tanstack/react-query';
 import type { inferRouterInputs, inferRouterOutputs } from '@trpc/server';
 import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
-import type { UserWebSessionEventData } from '@kilocode/cloud-agent-sdk';
+import type { KiloSessionId, UserWebSessionEventData } from '@kilocode/cloud-agent-sdk';
 import { KNOWN_PLATFORMS } from '@kilocode/app-shared/platforms';
 import type { RootRouter } from '@/routers/root-router';
 import { useRawTRPCClient, useTRPC } from '@/lib/trpc/utils';
-import { useUserWebConnection } from '../CloudAgentProvider';
+import { useOptionalManager, useUserWebConnection } from '../CloudAgentProvider';
 import type { sidebarListInput, sidebarWorkspaceListInput } from './sidebar-queries';
 import {
   getWorkspaceSummaryRefetchInterval,
@@ -107,6 +107,7 @@ export function useSidebarLiveUpdates(options: Options): void {
   const trpcClient = useRawTRPCClient();
   const queryClient = useQueryClient();
   const connection = useUserWebConnection();
+  const manager = useOptionalManager();
   const focused = useSyncExternalStore(
     focusManager.subscribe,
     () => focusManager.isFocused(),
@@ -511,6 +512,14 @@ export function useSidebarLiveUpdates(options: Options): void {
           .getQueryData<Outputs['list']>(trpc.cliSessionsV2.list.queryKey(scope.listInput))
           ?.cliSessions.find(row => row.session_id === event.session.sessionId);
         patchRow(event.session, true);
+        // The branch the agent switched to reaches the browser only in this
+        // metadata notification, so the open chat takes it from here as well.
+        if (event.session.gitBranch) {
+          manager?.updateFetchedSessionBranch(
+            event.session.sessionId as KiloSessionId,
+            event.session.gitBranch
+          );
+        }
         const previousWorkspace = scope.workspaces.find(
           workspace =>
             workspace.worktreeId === event.session.worktreeId ||

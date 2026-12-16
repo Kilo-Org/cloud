@@ -68,7 +68,6 @@ const ENDED = {
 
 const prior = {
   UTS_BROWSER_SESSIONS: process.env.UTS_BROWSER_SESSIONS,
-  UTS_SSO_IDP_INITIATE: process.env.UTS_SSO_IDP_INITIATE,
   VERCEL: process.env.VERCEL,
   VERCEL_ENV: process.env.VERCEL_ENV,
   VERCEL_TARGET_ENV: process.env.VERCEL_TARGET_ENV,
@@ -76,7 +75,6 @@ const prior = {
 
 beforeAll(() => {
   process.env.UTS_BROWSER_SESSIONS = 'on';
-  process.env.UTS_SSO_IDP_INITIATE = 'on';
   process.env.VERCEL_ENV = 'development';
   delete process.env.VERCEL;
   delete process.env.VERCEL_TARGET_ENV;
@@ -85,8 +83,6 @@ beforeAll(() => {
 afterAll(() => {
   if (prior.UTS_BROWSER_SESSIONS === undefined) delete process.env.UTS_BROWSER_SESSIONS;
   else process.env.UTS_BROWSER_SESSIONS = prior.UTS_BROWSER_SESSIONS;
-  if (prior.UTS_SSO_IDP_INITIATE === undefined) delete process.env.UTS_SSO_IDP_INITIATE;
-  else process.env.UTS_SSO_IDP_INITIATE = prior.UTS_SSO_IDP_INITIATE;
   if (prior.VERCEL === '1') process.env.VERCEL = '1';
   else delete process.env.VERCEL;
   if (prior.VERCEL_ENV === undefined) delete process.env.VERCEL_ENV;
@@ -288,21 +284,6 @@ describe('a signed-out browser', () => {
       process.env.UTS_BROWSER_SESSIONS = 'on';
     }
   });
-
-  test('sends a deployment without the IdP initiate switch to the Enterprise SSO page', async () => {
-    delete process.env.UTS_SSO_IDP_INITIATE;
-    try {
-      const response = await GET(initiate());
-      expect(response.status).toBe(303);
-      expect(response.headers.get('location')).toBe(`${APP_URL}/users/sign_in?sso=true`);
-      expect(response.headers.get('cache-control')).toBe('no-store');
-      expect(response.headers.getSetCookie()).toEqual([]);
-      expect(state).not.toHaveBeenCalled();
-      expect(store).not.toHaveBeenCalled();
-    } finally {
-      process.env.UTS_SSO_IDP_INITIATE = 'on';
-    }
-  });
 });
 
 describe('a signed-in browser', () => {
@@ -369,23 +350,18 @@ describe('signup JA4 forwarding on /api/auth/uts/sso/initiate', () => {
   const JA4 = '  T13D1516H2_8DAAF6CAFE  ';
   const CANONICAL_JA4 = 't13d1516h2_8daaf6cafe';
   let originalFetch: typeof fetch;
-  let priorForwarding: string | undefined;
 
   beforeEach(() => {
     originalFetch = globalThis.fetch;
-    priorForwarding = process.env.UTS_SIGNUP_JA4_FORWARDING;
     jest.mocked(stsServiceTokenWithin).mockReset();
     jest.mocked(stsServiceTokenWithin).mockResolvedValue('sts-sso-ja4-token');
   });
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
-    if (priorForwarding === undefined) delete process.env.UTS_SIGNUP_JA4_FORWARDING;
-    else process.env.UTS_SIGNUP_JA4_FORWARDING = priorForwarding;
   });
 
   test('forwards canonical JA4 with the exact transaction tuple on the final UTS redirect', async () => {
-    process.env.UTS_SIGNUP_JA4_FORWARDING = 'on';
     const calls: Array<{ url: string; init?: RequestInit }> = [];
     globalThis.fetch = jest.fn(async (input, init) => {
       const url =
@@ -412,7 +388,7 @@ describe('signup JA4 forwarding on /api/auth/uts/sso/initiate', () => {
     });
   });
 
-  test('forwards on unbound start, skips on signed-in/off paths, and fails open on 404', async () => {
+  test('forwards on unbound start, skips without a JA4 digest or on signed-in paths, and fails open on 404', async () => {
     const calls: string[] = [];
     globalThis.fetch = jest.fn(async input => {
       const url =
@@ -421,11 +397,9 @@ describe('signup JA4 forwarding on /api/auth/uts/sso/initiate', () => {
       return new Response(null, { status: 404 });
     }) as typeof fetch;
 
-    delete process.env.UTS_SIGNUP_JA4_FORWARDING;
-    await GET(initiate(undefined, { headers: { 'x-vercel-ja4-digest': JA4 } }));
+    await GET(initiate(undefined));
     expect(calls).toHaveLength(0);
 
-    process.env.UTS_SIGNUP_JA4_FORWARDING = 'on';
     authorityRead.mockResolvedValueOnce({ kind: 'unbound' });
     const unboundStart = await GET(
       initiate(undefined, { headers: { 'x-vercel-ja4-digest': JA4 } })

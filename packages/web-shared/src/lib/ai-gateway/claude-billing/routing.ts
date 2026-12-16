@@ -117,6 +117,10 @@ async function connectorGone(
   return connector.kind === 'gone';
 }
 
+export function claudeBillingSupportsApiKind(kind: GatewayChatApiKind): boolean {
+  return CLAUDE_BILLING_SUPPORTED_CHAT_APIS.some(served => served === kind);
+}
+
 /**
  * Whether a request takes this route: its API kind must be one the provider serves, and the guard
  * narrows to that kind so the request transform cannot touch a request the route rejected.
@@ -124,7 +128,7 @@ async function connectorGone(
 function servesApiKind(
   request: GatewayRequest
 ): request is Extract<GatewayRequest, { kind: ClaudeBillingChatApiKind }> {
-  return CLAUDE_BILLING_SUPPORTED_CHAT_APIS.some(served => served === request.kind);
+  return claudeBillingSupportsApiKind(request.kind);
 }
 
 /**

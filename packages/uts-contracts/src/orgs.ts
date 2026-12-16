@@ -1,5 +1,6 @@
+import { STS_WEB_UTS_ORGS_LIST } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
-import type { UtsSignInAdmission } from './signin-admission';
+import { UTS_SIGNIN_ADMISSIONS_SETTLED, type UtsSignInAdmission } from './signin-admission';
 import {
   OrgRoleSchema,
   SourceVersionSchema,
@@ -13,7 +14,7 @@ import {
  * it holds no membership mirror and asks here.
  */
 
-export const UTS_ORGS_LIST_SCOPE = 'web:uts-orgs.list';
+export const UTS_ORGS_LIST_SCOPE = STS_WEB_UTS_ORGS_LIST.scope;
 export const UTS_ORGS_LIST_PATH = '/api/internal/uts/orgs/list';
 
 /**
@@ -75,7 +76,7 @@ export const UtsOrgsListResponseSchema = z.discriminatedUnion('outcome', [
     outcome: z.literal('ok'),
     organizations: z.array(UtsOrgsListItemSchema).max(UTS_ORGS_LIST_MAX),
     authority_version: SourceVersionSchema.optional(),
-    signInAdmission: z.enum(['member', 'invited', 'denied']).optional(),
+    signInAdmission: z.enum(UTS_SIGNIN_ADMISSIONS_SETTLED).optional(),
   }),
   z.strictObject({
     outcome: z.literal('not_found'),

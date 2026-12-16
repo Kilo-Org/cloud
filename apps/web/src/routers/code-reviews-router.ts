@@ -15,7 +15,7 @@ import {
 import type { CodeReviewAgentConfig, RepositoryModelOverride } from '@/lib/agent-config/core/types';
 import { agentVariantSchema } from '@/routers/cloud-agent-next-schemas';
 import {
-  CodeReviewSandboxAllocationSchema,
+  StoredCodeReviewSandboxAllocationSchema,
   ReviewGuidelineSourceRepositoriesSchema,
 } from '@kilocode/db/schema-types';
 import { fetchGitHubRepositoriesForUser } from '@/lib/cloud-agent/github-integration-helpers';
@@ -132,7 +132,7 @@ const SaveReviewConfigInputSchema = z
     // Organization-only field. Accepted so a non-null value is refused with an
     // explicit reason instead of being silently dropped; personal review
     // settings never store a compute choice.
-    sandboxAllocation: CodeReviewSandboxAllocationSchema.nullable().optional(),
+    sandboxAllocation: StoredCodeReviewSandboxAllocationSchema.nullable().optional(),
     // GitLab-specific: auto-configure webhooks
     autoConfigureWebhooks: z.boolean().optional().default(true),
   })
@@ -185,7 +185,7 @@ const PatchReviewConfigInputSchema = z
     gateThreshold: z.enum(['off', 'all', 'warning', 'critical']).optional(),
     // Organization-only field. Accepted so a non-null value is refused with an
     // explicit reason instead of being silently dropped.
-    sandboxAllocation: CodeReviewSandboxAllocationSchema.nullable().optional(),
+    sandboxAllocation: StoredCodeReviewSandboxAllocationSchema.nullable().optional(),
     // GitLab-specific: auto-configure webhooks. Only consulted when
     // `selectedRepositoryIds` or `selectedRepositoryDelta` is also present in
     // the patch (we only re-sync webhooks in that case, matching the
@@ -1013,6 +1013,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
       z.object({
         platform: PlatformSchema,
         isEnabled: z.boolean(),
+        allowPartialEnable: z.boolean().optional(),
       })
     )
     .mutation(async ({ input, ctx }) => {
@@ -1020,7 +1021,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
         const owner = { type: 'user' as const, id: ctx.user.id, userId: ctx.user.id };
         const platform = input.platform ?? 'github';
 
-        await setCodeReviewEnabled({
+        const toggle = await setCodeReviewEnabled({
           owner,
           platform,
           isEnabled: input.isEnabled,
@@ -1028,10 +1029,17 @@ export const personalReviewAgentRouter = createTRPCRouter({
           workGrantConsent: input.isEnabled
             ? reviewWorkGrantConsent(ctx, owner, platform, 'enable')
             : undefined,
+          allowPartialEnable: input.allowPartialEnable === true,
         });
         await clearCodeReviewActionRequiredState({ owner, platform });
 
-        return { success: true, isEnabled: input.isEnabled };
+        return {
+          success: true,
+          isEnabled: input.isEnabled,
+          ...(toggle.skippedRepositories.length > 0
+            ? { skippedRepositories: toggle.skippedRepositories }
+            : {}),
+        };
       } catch (error) {
         if (error instanceof TRPCError) throw error;
         console.error('Error toggling review agent:', error);

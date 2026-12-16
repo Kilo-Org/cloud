@@ -1,3 +1,4 @@
+import { STS_UTS_RECOVERY_CLEAR } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import { SourceVersionSchema, SubjectSchema } from './subjects';
 
@@ -20,7 +21,7 @@ import { SourceVersionSchema, SubjectSchema } from './subjects';
 export const UTS_RECOVERY_CLEAR_PATH = '/internal/recovery/clear';
 
 /** The one STS scope of the route; its audience is `uts` (`UTS_INTERNAL_AUDIENCE`). */
-export const UTS_RECOVERY_CLEAR_SCOPE = 'uts:recovery.clear';
+export const UTS_RECOVERY_CLEAR_SCOPE = STS_UTS_RECOVERY_CLEAR.scope;
 
 /**
  * The clear request: the account whose quarantine the operator lifts, and the app's authority

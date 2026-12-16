@@ -52,6 +52,10 @@ const statusTransitionIdSchema = z.string().regex(/^[0-7][0-9A-HJKMNP-TV-Z]{25}$
  * than the stored one counts as stale and its summary is dropped, so every summary change must
  * carry a new `transitionId`.
  *
+ * `gitBranch` is the branch the wrapper observed checked out. Ingest applies it as a normal
+ * metadata change, so it also updates the worktree row and notifies the user's browser even
+ * when the status itself did not change.
+ *
  * The schema is strict: a receiver that predates a field rejects the whole publication, status
  * included. Deploy a new field to the receiver before any sender sends it, and do not roll the
  * receiver back past a sender that sends it.
@@ -65,6 +69,7 @@ export const publishCloudAgentSessionStatusSchema = z
     occurredAt: z.iso.datetime(),
     transitionId: statusTransitionIdSchema,
     lastActivityAt: z.iso.datetime().optional(),
+    gitBranch: z.string().min(1).max(MAX_GIT_BRANCH_LENGTH).optional(),
     rename: z
       .object({ title: sessionTitleSchema, transitionId: statusTransitionIdSchema })
       .strict()

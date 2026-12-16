@@ -1,10 +1,14 @@
+import {
+  STS_UTS_RUNTIME_HANDLE_ISSUE,
+  STS_UTS_RUNTIME_HANDLE_VERIFY,
+} from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import { SandboxSessionKeySchema } from './sandbox';
 
 export const UTS_RUNTIME_HANDLE_PATH = '/internal/runtime-handles';
 export const UTS_RUNTIME_HANDLE_VERIFY_PATH = '/internal/runtime-handles/verify';
-export const UTS_RUNTIME_HANDLE_ISSUE_SCOPE = 'uts:runtime-handle.issue';
-export const UTS_RUNTIME_HANDLE_VERIFY_SCOPE = 'uts:runtime-handle.verify';
+export const UTS_RUNTIME_HANDLE_ISSUE_SCOPE = STS_UTS_RUNTIME_HANDLE_ISSUE.scope;
+export const UTS_RUNTIME_HANDLE_VERIFY_SCOPE = STS_UTS_RUNTIME_HANDLE_VERIFY.scope;
 export const UTS_RUNTIME_HANDLE_AUDIENCE = 'cloud-agent-next:runtime-credential-proxy';
 
 const Id = z.string().min(1).max(256);

@@ -1,3 +1,4 @@
+import { stsBrokerProof, type StsBrokerEnv } from './secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { STS_SESSION_SYNC_SUMMARIES_READ } from '@kilocode/sts-contracts';
 import { createSessionSyncInternalClient } from '@kilocode/worker-utils/session-sync-internal-client';
@@ -50,7 +51,7 @@ const ROOT_SESSION_ROW_CAP = 2_000;
 const MAX_TITLE_CHARACTERS = 512;
 const manifestSchema = z.array(worktreeSessionManifestEntrySchema);
 
-type RootSessionEnv = Pick<Env, 'SESSION_SYNC' | 'STS' | 'HYPERDRIVE'>;
+type RootSessionEnv = Pick<Env, 'SESSION_SYNC' | 'STS' | 'HYPERDRIVE'> & StsBrokerEnv;
 
 type RootSessionsParams = {
   userId: string;
@@ -145,7 +146,8 @@ async function readSummaries(
       audience: STS_SESSION_SYNC_SUMMARIES_READ.audience,
       scope: STS_SESSION_SYNC_SUMMARIES_READ.scope,
     },
-    ctx
+    ctx,
+    { brokerProof: stsBrokerProof(env) }
   );
   if (read.kind !== 'token') {
     logUnavailable(read.reason);

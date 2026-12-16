@@ -12,6 +12,7 @@ import {
   deviceCodeAuthorityTarget,
   deviceFamilyBinding,
   sessionAuthorityTarget,
+  type OrgBinding,
 } from '../sso-authority/prefetch';
 import {
   resolveOrgAuthorityOrNull,
@@ -21,6 +22,11 @@ import {
   type OrgsDirectory,
 } from '../sso-authority/ports';
 import { endIssuerBrowserSession } from '../bff/session-end';
+import {
+  resolvePersonalGrantSso,
+  type PersonalDomainSsoMode,
+  type PersonalGrantSso,
+} from '../grants/personal-sso';
 import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
 import type { authMethod, webauthnCeremony } from '../db/tables';
 import type { DeviceContext } from '../grants/store';
@@ -487,6 +493,7 @@ export type SignInAccess = <Result>(
 export type SignInPorts = {
   freshSso?: SsoAuthority | null;
   freshOrgs?: OrgsDirectory | null;
+  personalDomainSsoMode?: PersonalDomainSsoMode;
 };
 
 /** Each call opens one identity-store connection for its work and closes it in the background. */
@@ -510,6 +517,15 @@ export function identityStoreSignIn(
 ): SignInStore {
   const freshSso = ports.freshSso ?? sso;
   const orgs = ports.freshOrgs ?? null;
+  const personalMode = ports.personalDomainSsoMode ?? 'observe';
+  const personalSsoOf = (binding: OrgBinding | null): Promise<PersonalGrantSso> =>
+    freshSso === null
+      ? Promise.resolve({
+          mode: personalMode,
+          sessionSso: undefined,
+          domainSso: undefined,
+        } satisfies PersonalGrantSso)
+      : resolvePersonalGrantSso({ sso: freshSso }, binding, personalMode);
   /** The live membership of the session's account, read before the statement's transaction. */
   const authorityFor = async (
     accountId: string | null,
@@ -699,22 +715,29 @@ export function identityStoreSignIn(
       }
     },
     exchangeDeviceCode: async input => {
-      // The pre-read names the family of an approval that already committed. An approval that
-      // commits between it and the statement is resolved once, outside the rolled-back
-      // transaction, and never read as a personal grant.
+      // An approval that commits after the pre-read can add an organization or SSO proof.
+      // Resolve the new binding once, outside the rolled-back transaction.
       const binding = await store.drizzle(db =>
         deviceFamilyBinding(db, input.deviceCodeHash, input.clientId)
       );
-      let authority =
+      let [authority, personal] = await Promise.all([
         binding === null
-          ? null
-          : await authorityFor(binding.accountId, binding.orgId, binding.requireSsoAuthority);
+          ? Promise.resolve<OrgAuthorityAnswer | null>(null)
+          : authorityFor(binding.accountId, binding.orgId, binding.requireSsoAuthority),
+        personalSsoOf(binding),
+      ]);
       try {
-        return await store.transaction(tx => exchangeDeviceCode(tx, input, authority));
+        return await store.transaction(tx => exchangeDeviceCode(tx, input, authority, personal));
       } catch (error) {
         if (!(error instanceof DeviceAuthorityPrefetchMissing)) throw error;
-        authority = await authorityFor(error.accountId, error.orgId, error.requireSsoAuthority);
-        return await store.transaction(tx => exchangeDeviceCode(tx, input, authority));
+        const retryBinding = await store.drizzle(db =>
+          deviceFamilyBinding(db, input.deviceCodeHash, input.clientId)
+        );
+        [authority, personal] = await Promise.all([
+          authorityFor(error.accountId, error.orgId, error.requireSsoAuthority),
+          personalSsoOf(retryBinding),
+        ]);
+        return await store.transaction(tx => exchangeDeviceCode(tx, input, authority, personal));
       }
     },
   };

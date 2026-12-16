@@ -84,7 +84,11 @@ export async function handleRevokeKid(request: Request, deps: RevokeKidDeps): Pr
     logFailure('uts.keys.revoke_kid.signer_failed', { kid, signer, error: String(error) });
     return retryLater(5);
   }
-  if (removed.status === 'misconfigured') {
+  if (removed.status === 'unavailable') {
+    logFailure('uts.keys.revoke_kid.signer_unavailable', { kid, signer });
+    return retryLater(5);
+  }
+  if (removed.status === 'misconfigured' || removed.status === 'refused') {
     logFailure('uts.keys.revoke_kid.misconfigured', { kid, signer, reason: removed.reason });
     return jsonResponse({ error: 'signer_misconfigured' }, 500);
   }

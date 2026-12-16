@@ -6,7 +6,7 @@ import { type WaitUntil, withIdentityStore } from '../db/client';
 import { identityStoreBinding } from '../grants/binding';
 import { selectedOrgMcpGrantIsCurrent } from '../grants/third-party-refresh';
 import { resolveOrgAuthorityOrNull, type AuthorityPorts } from '../sso-authority/ports';
-import { subjectAuthorityHeld } from './selected-sso';
+import { authorityAnswerFenced, subjectAuthorityHeld } from './selected-sso';
 
 export function selectedOrganizationMcpCurrent(
   env: { IDENTITY_STORE?: Pick<Hyperdrive, 'connectionString'> },
@@ -29,6 +29,8 @@ export function selectedOrganizationMcpCurrent(
         );
         return store.transaction(async tx => {
           if (await subjectAuthorityHeld(tx, request.subject)) return false;
+          // Read-only current check: a fenced (stale) answer reads as not current.
+          if (await authorityAnswerFenced(tx, request.subject, authority)) return false;
           return await selectedOrgMcpGrantIsCurrent(
             tx,
             authority,

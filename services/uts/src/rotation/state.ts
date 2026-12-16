@@ -1,11 +1,11 @@
 import { z } from 'zod';
+import { RotationSecretNameSchema } from '../manager/config';
 import { LOGIN_NAMES, ROTATION_POOLS } from './config';
 import { SealedSchema } from './vault';
 
 const PoolSchema = z.enum(ROTATION_POOLS);
 const LoginSchema = z.enum(LOGIN_NAMES);
 const TimeSchema = z.number().int().nonnegative();
-const SecretNameSchema = z.string().regex(/^[a-z][a-z0-9_]{0,62}_[0-9]{8}_[0-9]{6}$/);
 
 /** The login one cycle rotates, in the pool whose config it then switches to. */
 const CycleFields = { pool: PoolSchema, login: LoginSchema, startedAt: TimeSchema };
@@ -28,7 +28,7 @@ export const JobStateSchema = z.discriminatedUnion('phase', [
   z.strictObject({
     phase: z.literal('storing'),
     ...CycleFields,
-    secretName: SecretNameSchema,
+    secretName: RotationSecretNameSchema,
     nextAttemptAt: TimeSchema,
   }),
   /**
@@ -38,7 +38,7 @@ export const JobStateSchema = z.discriminatedUnion('phase', [
   z.strictObject({
     phase: z.literal('awaiting_approval'),
     ...CycleFields,
-    secretName: SecretNameSchema,
+    secretName: RotationSecretNameSchema,
     requestedAt: TimeSchema,
     nextCheckAt: TimeSchema,
     lastAlertAt: TimeSchema.nullable(),
@@ -47,7 +47,7 @@ export const JobStateSchema = z.discriminatedUnion('phase', [
   z.strictObject({
     phase: z.literal('switching'),
     ...CycleFields,
-    secretName: SecretNameSchema,
+    secretName: RotationSecretNameSchema,
     nextAttemptAt: TimeSchema,
   }),
   /**

@@ -12,6 +12,7 @@ import {
 } from '../../sso-authority/ports';
 import { lockOrganizationAuthorityShared } from '../../subjects/authority-locks';
 import {
+  assertAuthorityFence,
   localSsoActivation,
   orgAuthorityUnavailable,
   selectedCliOrgAuthority,
@@ -264,6 +265,7 @@ async function cliOrgSsoSource(
   // revocation that committed between the first read and this lock must not let the
   // completion land afterward.
   if (!(await lockAccount(tx, initial.accountId))) return;
+  await assertAuthorityFence(tx, initial.accountId, cliAuthority);
   const live = await liveBrowserSession(tx, binding.sessionTokenHash, sessionSso, true);
   if (!live || live.id !== initial.id || live.accountId !== initial.accountId) return;
   const authority = selectedCliOrgAuthority(cliAuthority);
@@ -335,12 +337,15 @@ export async function consumeFlow(
   tx: UtsDb,
   state: Uint8Array,
   binder: Uint8Array,
-  provider: CompleteFlowInput['provider']
-): Promise<void> {
-  await tx
+  provider: CompleteFlowInput['provider'],
+  intent?: 'sign_in'
+): Promise<boolean> {
+  const consumed = await tx
     .update(f)
     .set({ status: 'consumed', consumedAt: now })
-    .where(liveFlow(state, binder, provider));
+    .where(and(liveFlow(state, binder, provider), intent && eq(f.intent, intent)))
+    .returning({ stateHash: f.stateHash });
+  return consumed.length === 1;
 }
 
 export async function completeFlow(

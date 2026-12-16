@@ -395,7 +395,7 @@ describe('OrganizationGuardrailsPage', () => {
     expect(groupSelect()).toBeUndefined();
   });
 
-  function entityCheckbox(label: string) {
+  function piiGroupCheckbox(label: string) {
     const labelElement = Array.from(container.querySelectorAll('label')).find(
       candidate => candidate.textContent === label
     );
@@ -404,8 +404,8 @@ describe('OrganizationGuardrailsPage', () => {
     return input as HTMLInputElement;
   }
 
-  function toggle(label: string) {
-    const input = entityCheckbox(label);
+  function togglePiiGroup(label: string) {
+    const input = piiGroupCheckbox(label);
     act(() => {
       if (input.checked) input.removeAttribute('checked');
       else input.setAttribute('checked', '');
@@ -413,20 +413,23 @@ describe('OrganizationGuardrailsPage', () => {
     });
   }
 
-  it('turns on PII detection with Block and both entities, and saves the choice', async () => {
+  it('shows the four PII groups and saves Block with the defaults', async () => {
     render();
 
     expect(container.textContent).not.toContain('Data to detect');
     choose('Personal data and credentials', 'Block');
     expect(checkedChoice('Personal data and credentials')).toBe('Block');
     expect(container.textContent).toContain('Data to detect');
-    expect(entityCheckbox('Personal data').checked).toBe(true);
-    expect(entityCheckbox('Credentials and secrets').checked).toBe(true);
+    expect(piiGroupCheckbox('API keys').checked).toBe(true);
+    expect(piiGroupCheckbox('Credentials').checked).toBe(true);
+    expect(piiGroupCheckbox('Personal information').checked).toBe(false);
+    expect(piiGroupCheckbox('Contact information').checked).toBe(false);
+    expect(container.textContent).toContain('Standalone passwords are excluded.');
     expect(container.textContent).toContain(
       'Detection is best effort: Enkrypt misses some personal data and credentials, and can flag identifiers in source code, so Block may reject ordinary coding requests. Try Log only first.'
     );
     expect(container.textContent).toContain(
-      'Once Enkrypt detects credentials, for example in a tool result that read a .env file, Block stops every request that still carries them until that message is reverted.'
+      'Once Enkrypt detects an API key or credential, for example in a tool result that read a .env file, Block stops every request that still carries it until that message is reverted.'
     );
     await advance();
 
@@ -435,17 +438,21 @@ describe('OrganizationGuardrailsPage', () => {
     expect(mockUpdate.mock.calls[0][0].detectors.pii).toEqual({
       enabled: true,
       action: 'block',
-      entities: ['pii', 'secrets'],
+      groups: ['api_key', 'credentials'],
     });
     expect(container.textContent).toContain('All changes saved.');
   });
 
-  it('saves PII detection as Log only for credentials alone', async () => {
+  it('saves PII detection as Log only with independently selected groups', async () => {
     render();
 
     choose('Personal data and credentials', 'Log only');
-    toggle('Personal data');
-    expect(entityCheckbox('Personal data').checked).toBe(false);
+    togglePiiGroup('API keys');
+    togglePiiGroup('Contact information');
+    expect(piiGroupCheckbox('API keys').checked).toBe(false);
+    expect(piiGroupCheckbox('Credentials').checked).toBe(true);
+    expect(piiGroupCheckbox('Personal information').checked).toBe(false);
+    expect(piiGroupCheckbox('Contact information').checked).toBe(true);
     expect(container.textContent).not.toContain('until that message is reverted');
     await advance();
 
@@ -453,32 +460,32 @@ describe('OrganizationGuardrailsPage', () => {
     expect(mockUpdate.mock.calls[0][0].detectors.pii).toEqual({
       enabled: true,
       action: 'log',
-      entities: ['secrets'],
+      groups: ['credentials', 'contact_info'],
     });
   });
 
-  it('keeps PII detection unsaved with an error on its entities until one is selected', async () => {
+  it('keeps PII detection unsaved with an error on its groups until one is selected', async () => {
     render();
 
     choose('Personal data and credentials', 'Block');
     await advance();
     expect(mockUpdate).toHaveBeenCalledTimes(1);
 
-    toggle('Personal data');
-    toggle('Credentials and secrets');
+    togglePiiGroup('API keys');
+    togglePiiGroup('Credentials');
     await advance();
 
     expect(mockUpdate).toHaveBeenCalledTimes(1);
-    const fieldset = entityCheckbox('Personal data').closest('fieldset');
+    const fieldset = piiGroupCheckbox('API keys').closest('fieldset');
     expect(fieldset?.textContent).toContain('Select at least one type of data to detect.');
     expect(container.textContent).toContain(
       'Not saved yet. Select at least one type of data to detect.'
     );
 
-    toggle('Credentials and secrets');
+    togglePiiGroup('Personal information');
     await advance();
     expect(mockUpdate).toHaveBeenCalledTimes(2);
-    expect(mockUpdate.mock.calls[1][0].detectors.pii.entities).toEqual(['secrets']);
+    expect(mockUpdate.mock.calls[1][0].detectors.pii.groups).toEqual(['personal_info']);
   });
 
   it('counts PII detection as a turned-on detector', async () => {

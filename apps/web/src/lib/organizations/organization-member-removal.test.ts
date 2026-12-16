@@ -79,7 +79,6 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-authority-hold', () => {
 const authorityEnv = {
   UTS_WEB_AUTHORITY_SCRUB: 'on',
   UTS_WEB_AUTHORITY_OUTBOX: 'on',
-  UTS_WEB_ACCOUNT_COPY: 'off',
   UTS_BROWSER_SESSIONS: 'off',
 };
 const authoritySubjects: string[] = [];
@@ -217,22 +216,26 @@ describe('removeUserFromOrganization', () => {
     expect(rows[0]?.revoked_at).not.toBeNull();
   });
 
-  test('should remove user from organization', async () => {
+  test('invalidates the entire session cache when removing a parent organization member', async () => {
     const owner = await insertTestUser();
     const member = await insertTestUser();
-    const organization = await createOrganization('Test Org', owner.id);
+    const parent = await createOrganization('Parent Org', owner.id);
+    const child = await createOrganization('Child Org', owner.id);
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parent.id })
+      .where(eq(organizations.id, child.id));
 
-    await addUserToOrganization(organization.id, member.id, 'member');
+    await addUserToOrganization(parent.id, member.id, 'member');
 
-    let memberOrgs = await getUserOrganizationsWithSeats(member.id);
-    expect(memberOrgs).toHaveLength(1);
+    await expect(removeUserFromOrganization(parent.id, member.id)).resolves.toMatchObject({
+      rowCount: 1,
+    });
 
-    const result = await removeUserFromOrganization(organization.id, member.id);
-    expect(result).toBeDefined();
-
-    memberOrgs = await getUserOrganizationsWithSeats(member.id);
-    expect(memberOrgs).toHaveLength(0);
-    expect(invalidateOrganizationSessionAccess).toHaveBeenCalledWith(member.id, organization.id);
+    await expect(getUserOrganizationsWithSeats(member.id)).resolves.toEqual([]);
+    expect(invalidateOrganizationSessionAccess).toHaveBeenCalledWith(member.id, parent.id, {
+      allSessions: true,
+    });
   });
 
   describe('membership-removed authority event', () => {
@@ -247,7 +250,9 @@ describe('removeUserFromOrganization', () => {
         withAuthority(() => removeUserFromOrganization(organization.id, member.id, owner.id))
       ).resolves.toEqual({ rowCount: 1, effects: [] });
 
-      expect(invalidateOrganizationSessionAccess).toHaveBeenCalledWith(member.id, organization.id);
+      expect(invalidateOrganizationSessionAccess).toHaveBeenCalledWith(member.id, organization.id, {
+        allSessions: true,
+      });
       await expect(authorityRows(member.id)).resolves.toEqual([
         {
           stream: 'user',
@@ -419,7 +424,9 @@ describe('removeUserFromOrganization', () => {
       ).resolves.toMatchObject({ rowCount: 1 });
 
       await expect(membershipOf(organization.id, member.id)).resolves.toEqual([]);
-      expect(invalidateOrganizationSessionAccess).toHaveBeenCalledWith(member.id, organization.id);
+      expect(invalidateOrganizationSessionAccess).toHaveBeenCalledWith(member.id, organization.id, {
+        allSessions: true,
+      });
       // The hold, not the outbox, carries an enrolled subject's effect.
       await expect(authorityRows(member.id)).resolves.toEqual([]);
       const [version] = await db
@@ -499,7 +506,9 @@ describe('removeUserFromOrganization', () => {
 
     const memberOrgs = await getUserOrganizationsWithSeats(member.id);
     expect(memberOrgs).toHaveLength(0);
-    expect(invalidateOrganizationSessionAccess).toHaveBeenCalledWith(member.id, organization.id);
+    expect(invalidateOrganizationSessionAccess).toHaveBeenCalledWith(member.id, organization.id, {
+      allSessions: true,
+    });
   });
 
   test('closes Cloud Agent org streams when a member is removed', async () => {

@@ -25,6 +25,7 @@
   "vars": {
     "STS_ENVIRONMENT": "development",
     "STS_ISSUER": "http://localhost:8827",
+    "STS_DO_CAPABILITY_KEY": "test-e2e-do-capability-key-0123456789",
     "MANAGER_BASE_URL": "https://manager.sts-test.invalid",
     "MANAGER_PROJECT_ID": "test-project-id",
     "MANAGER_ENVIRONMENT_SLUG": "development",

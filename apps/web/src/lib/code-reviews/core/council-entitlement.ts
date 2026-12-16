@@ -2,8 +2,10 @@ import 'server-only';
 
 import { TRPCError } from '@trpc/server';
 import { getOrganizationById } from '@kilocode/web-shared/lib/organizations/organizations';
-import { getMostRecentSeatPurchase } from '@kilocode/web-shared/lib/organizations/organization-seat-purchases';
-import { classifyOrganizationEntitlement } from '@kilocode/web-shared/lib/organizations/trial-utils';
+import {
+  classifyBillingOrganization,
+  getBillingOrganization,
+} from '@kilocode/web-shared/lib/organizations/trial-middleware';
 import { isLocalCodeReviewDevelopmentEnabled } from '@kilocode/web-shared/lib/config.server';
 import type { CodeReviewType } from '@kilocode/db/schema-types';
 import type { Owner } from './schemas';
@@ -34,15 +36,12 @@ export async function isCouncilEntitledForOrganization(
 ): Promise<boolean> {
   if (!organizationId) return false;
   const organization = await getOrganizationById(organizationId);
-  if (!organization || !isCouncilEntitledPlan(organization.plan)) return false;
+  if (!organization) return false;
 
-  const latestPurchase = await getMostRecentSeatPurchase(organizationId);
-  const classification = classifyOrganizationEntitlement({
-    organization,
-    latestSeatPurchaseStatus: latestPurchase?.subscription_status ?? null,
-    now: new Date(),
-  });
-  return classification.hasEntitlement;
+  const billingOrganization = await getBillingOrganization(organization);
+  if (!billingOrganization || !isCouncilEntitledPlan(billingOrganization.plan)) return false;
+
+  return (await classifyBillingOrganization(billingOrganization)).hasEntitlement;
 }
 
 export async function isCouncilEntitledForOwner(owner: Owner): Promise<boolean> {

@@ -18,6 +18,7 @@ import {
 } from './support';
 
 const STS_ISSUER = 'https://sts.test';
+const FOREIGN_AUDIENCE = 'https://sts-other.test';
 const FLY_ISSUER = 'https://oidc.fly.io/acme';
 const GITHUB_ISSUER = 'https://token.actions.githubusercontent.com';
 
@@ -100,7 +101,10 @@ type Fixture = {
   provider: (issuer: string) => TestProvider;
 };
 
-async function fixture(environment: 'production' | 'development'): Promise<Fixture> {
+async function fixture(
+  environment: 'production' | 'development',
+  audience: string = STS_ISSUER
+): Promise<Fixture> {
   const providers = [
     await createProvider(FLY_ISSUER, STS_ISSUER),
     await createProvider(GITHUB_ISSUER, STS_ISSUER),
@@ -109,7 +113,7 @@ async function fixture(environment: 'production' | 'development'): Promise<Fixtu
   const verifier = new IdentityVerifier({
     policies: policies.all(),
     environment,
-    audience: STS_ISSUER,
+    audience,
     fetch: local.fetch,
   });
   return {
@@ -180,7 +184,8 @@ const GOOGLE_CLAIMS = {
 
 async function googleFixture(
   environment: 'production' | 'development' = 'production',
-  source = GOOGLE_POLICY
+  source = GOOGLE_POLICY,
+  audience: string = STS_ISSUER
 ) {
   const provider = await createProvider(GOOGLE_ISSUER, STS_ISSUER);
   const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
@@ -189,7 +194,7 @@ async function googleFixture(
   const verifier = new IdentityVerifier({
     policies: source === '' ? [] : loadPolicies({ 'runtime-renewal.yaml': source }).all(),
     environment,
-    audience: STS_ISSUER,
+    audience,
     fetch: fetcher,
   });
   const kid = `${GOOGLE_ISSUER}-key`;
@@ -1075,4 +1080,45 @@ describe('key set caching', () => {
     // Negative cache avoids re-fetching discovery within 30s of failure.
     expect(discoveryCalls).toBe(1);
   });
+});
+
+describe('single STS audience', () => {
+  it('throws for an empty audience', () => {
+    expect(
+      () =>
+        new IdentityVerifier({
+          policies: policies.all(),
+          environment: 'production',
+          audience: '',
+          fetch: async () => new Response('unused', { status: 500 }),
+        })
+    ).toThrow(/requires an audience/);
+  });
+
+  it.each([
+    ['a foreign audience', FOREIGN_AUDIENCE],
+    ['a singleton foreign audience array', [FOREIGN_AUDIENCE]],
+  ] satisfies Array<[string, string | string[]]>)(
+    'refuses a GitHub token with %s',
+    async (_name, audience) => {
+      const { verify, provider } = await fixture('production');
+      const token = await signToken(provider(GITHUB_ISSUER), GITHUB_CLAIMS, { audience });
+      expect(await verify(token)).toEqual({ status: 'denied', reason: 'identity_rejected' });
+    }
+  );
+
+  it.each([
+    ['a foreign audience', FOREIGN_AUDIENCE],
+    ['an audience array naming both issuers', [STS_ISSUER, FOREIGN_AUDIENCE]],
+    ['a singleton foreign audience array', [FOREIGN_AUDIENCE]],
+  ] satisfies Array<[string, string | string[]]>)(
+    'refuses a GCP token with %s',
+    async (_name, aud) => {
+      const { verify, sign } = await googleFixture('production', GOOGLE_POLICY);
+      expect(await verify(await sign({ aud }))).toEqual({
+        status: 'denied',
+        reason: 'identity_rejected',
+      });
+    }
+  );
 });

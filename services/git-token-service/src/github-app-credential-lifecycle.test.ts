@@ -5,7 +5,6 @@ import {
 } from './github-app-credential-lifecycle.js';
 import { testSts } from './sts-test-fixture';
 
-const ORGANIZATION = '11111111-1111-4111-8111-11111111111a';
 const EGRESS_ORIGIN = 'https://egress.example.com';
 
 /**
@@ -31,7 +30,6 @@ function lifecycle(): TestLifecycle {
   return new TestLifecycle({
     GITHUB_APP_CLIENT_ID: 'synthetic-client',
     STS: testSts({ GITHUB_APP_CLIENT_SECRET: 'synthetic-secret' }),
-    GITHUB_EGRESS_ORG_IDS: ORGANIZATION,
     GITHUB_EGRESS_ORIGIN: EGRESS_ORIGIN,
   } as unknown as CloudflareEnv);
 }

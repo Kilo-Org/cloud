@@ -1,3 +1,4 @@
+import { stsBrokerProof, type StsBrokerEnv } from './secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { MintBinding } from '@kilocode/service-token-client';
 import {
@@ -21,7 +22,7 @@ import { readStsToken } from '@kilocode/worker-utils/sts-sender';
  * recorded parent keeps its existing token.
  */
 
-export type SessionIngestRuntimeEnv = {
+export type SessionIngestRuntimeEnv = StsBrokerEnv & {
   ENVIRONMENT?: string;
   STS?: Partial<MintBinding>;
 };
@@ -109,7 +110,8 @@ async function mintFromParent(
   const caller = await readStsToken(
     sts,
     { audience: 'uts', scope: SESSION_INGEST_RUNTIME_MINT_STS_SCOPE },
-    ctx
+    ctx,
+    { brokerProof: stsBrokerProof(env) }
   );
   if (caller.kind !== 'token') throw new Error('Session Ingest runtime token mint unavailable');
   const response = await fetch(

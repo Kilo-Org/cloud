@@ -13,6 +13,16 @@ import { orgPendingInteractionsUtsPolicy } from '@/lib/trpc/org-pending-interact
 
 export const maxDuration = 800;
 
+/**
+ * Procedures whose answers no shared cache may keep: `factory.uiAccess`, and
+ * `autoRoutingAnalytics.getDailySavings`, whose baseline model name depends on the caller's
+ * staff admission. A batch that contains one of them is marked as a whole.
+ */
+const PRIVATE_NO_STORE_PATHS: ReadonlySet<string> = new Set([
+  'factory.uiAccess',
+  'autoRoutingAnalytics.getDailySavings',
+]);
+
 /** The context creation that refused one request, and how the adapter answered it. */
 type ContextFailure = {
   error: TRPCError;
@@ -116,7 +126,7 @@ const handler = async (req: Request): Promise<Response> => {
         headers: {
           ...sessionCheckResponseHeaders(errors),
           ...sessionIngestResponseHeaders(errors),
-          ...(info?.calls.some(call => call.path === 'factory.uiAccess') && {
+          ...(info?.calls.some(call => PRIVATE_NO_STORE_PATHS.has(call.path)) && {
             'cache-control': 'private, no-store',
           }),
         },

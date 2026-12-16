@@ -1,6 +1,8 @@
 import 'server-only';
 
 import { isVirtualAutoModelId } from '@kilocode/auto-routing-contracts';
+import { withoutUnservableByokOnlyModels } from '@kilocode/web-shared/lib/ai-gateway/catalog-visibility';
+import { tagPersonalByokAvailability } from '@kilocode/web-shared/lib/ai-gateway/handlers/personal-catalog';
 import {
   getDirectByokModelsForOrganization,
   getDirectByokModelsForUser,
@@ -15,13 +17,32 @@ type EligibleModelInfo = {
 
 export type EligibleCatalog = {
   byId: ReadonlyMap<string, EligibleModelInfo>;
+  /** Bespoke model ids served by the owner's direct BYOK keys. */
   byokOnlyIds: ReadonlySet<string>;
-  /** Managed catalog ids before org filtering (for org-denied classification). */
+  /** Managed catalog ids before owner filtering (for org-denied classification). */
   managedIds: ReadonlySet<string>;
-  /** Ids present in the owner-scoped catalog after org filtering. */
+  /** Ids present in the owner-scoped catalog after filtering. */
   ownerCatalogIds: ReadonlySet<string>;
   organizationId: string | null;
 };
+
+async function personalPoolModels(
+  userId: string,
+  managedModels: OpenRouterCatalogModel[]
+): Promise<OpenRouterCatalogModel[]> {
+  // The full personal list resolves custom routers. Use its visibility rules on the base catalog.
+  const visibleModels = await withoutUnservableByokOnlyModels(managedModels);
+  if (visibleModels.length === managedModels.length) return visibleModels;
+
+  // Only check the owner's keys and connections for models that have no Kilo route.
+  const visibleIds = new Set(visibleModels.map(model => model.id));
+  const hiddenModels = managedModels.filter(model => !visibleIds.has(model.id));
+  const taggedModels = await tagPersonalByokAvailability(userId, hiddenModels);
+  for (const model of taggedModels) {
+    if (model.hasUserByokAvailable) visibleIds.add(model.id);
+  }
+  return managedModels.filter(model => visibleIds.has(model.id));
+}
 
 /**
  * Build the eligible managed catalog for pool membership.
@@ -58,7 +79,7 @@ export async function buildEligibleCatalog(params: {
     );
     ownerModels = orgCatalog.data;
   } else {
-    ownerModels = managedModels;
+    ownerModels = await personalPoolModels(userId, managedModels);
   }
 
   const ownerCatalogIds = new Set(ownerModels.map(model => model.id));

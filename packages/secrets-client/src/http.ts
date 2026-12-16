@@ -48,7 +48,7 @@ function clearableTimeout(ms: number): { signal: AbortSignal; clear: () => void 
 }
 
 export type HttpSecretsOptions = {
-  /** Base URL of the STS Worker, for example `https://sts.kiloapps.io`. */
+  /** Base URL of the STS Worker, for example `https://sts.kilo-sts.dev`. */
   stsUrl: string;
   /** Returns the caller's identity token for one attempt, for example a GitHub OIDC token. */
   getIdentityToken: IdentityTokenSource;

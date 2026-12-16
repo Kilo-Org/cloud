@@ -610,6 +610,33 @@ describe('legacy live attachment input compatibility', () => {
     expect(PrepareSessionInput.safeParse({ ...input, platform: 'gitlab' }).success).toBe(false);
   });
 
+  it('validates the GitHub expected head commit on prepareSession', () => {
+    const input = {
+      prompt: 'Review the pull request',
+      mode: 'code',
+      model: 'claude-sonnet-4-5-20250929',
+      githubRepo: 'acme/repo',
+      upstreamBranch: 'refs/pull/42/head',
+    };
+    expect(
+      PrepareSessionInput.safeParse({ ...input, githubExpectedHeadSha: 'a'.repeat(40) }).success
+    ).toBe(true);
+    expect(
+      PrepareSessionInput.safeParse({ ...input, githubExpectedHeadSha: 'abc123' }).success
+    ).toBe(false);
+    expect(
+      PrepareSessionInput.safeParse({ ...input, githubExpectedHeadSha: 'A'.repeat(40) }).success
+    ).toBe(false);
+    expect(
+      PrepareSessionInput.safeParse({
+        ...input,
+        githubRepo: undefined,
+        gitUrl: 'https://example.com/acme/repo.git',
+        githubExpectedHeadSha: 'a'.repeat(40),
+      }).success
+    ).toBe(false);
+  });
+
   it('requires complete fenced context only for Bitbucket code-review sessions', () => {
     const input = {
       prompt: 'Review the pull request',

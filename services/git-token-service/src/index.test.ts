@@ -235,7 +235,10 @@ beforeEach(() => {
 
 describe('Bitbucket repository-list HTTP authorization', () => {
   const jwtSecret = 'test-secret-that-is-at-least-32-characters';
-  const env = { STS: testSts({ NEXTAUTH_SECRET: jwtSecret }) } as CloudflareEnv;
+  const env = {
+    WORKER_ENV: 'development',
+    STS: testSts({ NEXTAUTH_SECRET: jwtSecret }),
+  } as CloudflareEnv;
 
   beforeEach(() => {
     serviceMocks.listBitbucketRepositories.mockReset().mockResolvedValue({
@@ -326,7 +329,10 @@ describe('Bitbucket workspace access-token release HTTP authorization', () => {
   const organizationId = '123e4567-e89b-12d3-a456-426614174030';
   const integrationId = '123e4567-e89b-12d3-a456-426614174012';
   const workspaceUuid = '123e4567-e89b-12d3-a456-426614174044';
-  const env = { STS: testSts({ NEXTAUTH_SECRET: jwtSecret }) } as CloudflareEnv;
+  const env = {
+    WORKER_ENV: 'development',
+    STS: testSts({ NEXTAUTH_SECRET: jwtSecret }),
+  } as CloudflareEnv;
   const RELEASE_AUDIENCE = 'git-token-service:bitbucket-workspace-access-token';
 
   type ReleaseBody = {
@@ -532,6 +538,10 @@ describe('Bitbucket workspace access-token release HTTP authorization', () => {
 describe('GitLab credential broker HTTP authorization', () => {
   const jwtSecret = 'test-secret-that-is-at-least-32-characters';
   const integrationId = '123e4567-e89b-12d3-a456-426614174012';
+  const env = {
+    WORKER_ENV: 'development',
+    STS: testSts({ NEXTAUTH_SECRET: jwtSecret }),
+  } as CloudflareEnv;
 
   beforeEach(() => {
     serviceMocks.findGitLabIntegration.mockReset().mockResolvedValue({
@@ -570,9 +580,7 @@ describe('GitLab credential broker HTTP authorization', () => {
         },
         body: JSON.stringify({ credential: 'integration', integrationId }),
       }),
-      {
-        STS: testSts({ NEXTAUTH_SECRET: jwtSecret }),
-      } as unknown as CloudflareEnv
+      env
     );
 
     expect(response.status).toBe(200);
@@ -605,9 +613,7 @@ describe('GitLab credential broker HTTP authorization', () => {
         },
         body: JSON.stringify({ credential: 'integration', integrationId }),
       }),
-      {
-        STS: testSts({ NEXTAUTH_SECRET: jwtSecret }),
-      } as unknown as CloudflareEnv
+      env
     );
 
     expect(response.status).toBe(401);
@@ -2242,7 +2248,6 @@ describe('GitTokenRPCEntrypoint GitHub session capability RPCs', () => {
   it.each([
     ['GET', 'https://api.github.com/repos/acme/repo'],
     ['POST', 'https://api.github.com/graphql'],
-    ['POST', 'https://uploads.github.com/user-attachments/assets?repository_id=101'],
     ['GET', 'https://npm.pkg.github.com/@acme%2fdesign'],
   ])(
     'retains legacy installation request authorization: %s %s',
@@ -2278,14 +2283,36 @@ describe('GitTokenRPCEntrypoint GitHub session capability RPCs', () => {
         })
       ).resolves.toMatchObject({
         success: true,
-        source: requestUrl.includes('uploads.github.com') ? 'user' : 'installation',
-        authorization: requestUrl.includes('uploads.github.com')
-          ? 'Bearer scoped-user-token'
-          : 'Bearer installation-token',
+        source: 'installation',
+        authorization: 'Bearer installation-token',
       });
+      expect(serviceMocks.selectUserAuthorization).not.toHaveBeenCalled();
       expect(serviceMocks.findManagedInstallationForRepo).toHaveBeenCalled();
     }
   );
+
+  it('denies attachment uploads for an installation-only legacy capability without selecting a user authorization', async () => {
+    const service = createService();
+    const issued = await service.issueGitHubSessionCapability({
+      githubRepo: 'acme/repo',
+      userId: 'user_1',
+      outboundContainerId,
+    });
+    if (!issued.success) throw new Error('Expected legacy issuance');
+    expect(issued).toMatchObject({ source: 'installation' });
+    expect(issued.capability).toMatch(/^kgh2\./);
+    serviceMocks.selectUserAuthorization.mockClear();
+
+    await expect(
+      service.redeemGitHubSessionCapability({
+        capability: issued.capability,
+        outboundContainerId,
+        requestMethod: 'POST',
+        requestUrl: 'https://uploads.github.com/user-attachments/assets?repository_id=101',
+      })
+    ).resolves.toEqual({ success: false, reason: 'invalid_upstream_request' });
+    expect(serviceMocks.selectUserAuthorization).not.toHaveBeenCalled();
+  });
 
   it('issues an opaque GitHub capability while preserving non-secret attribution metadata', async () => {
     const result = await createService().issueGitHubSessionCapability({

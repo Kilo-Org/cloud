@@ -1,3 +1,4 @@
+import { stsBrokerProof, type StsBrokerEnv } from './secrets.js';
 import {
   UTS_ENDPOINTS,
   UTS_RUNTIME_DELEGATION_STS_SCOPE,
@@ -22,7 +23,7 @@ import type { SessionMetadata } from './persistence/session-metadata.js';
 import type { Env } from './types.js';
 
 export async function callWorkspaceUtsGrant(
-  env: Pick<Env, 'ENVIRONMENT' | 'STS'>,
+  env: Pick<Env, 'ENVIRONMENT' | 'STS'> & StsBrokerEnv,
   executionCtx: ServiceTokensExecutionContext | undefined,
   path: typeof WORKTREE_GRANT_PATH | typeof SIDEBAR_GRANT_PATH,
   body: unknown
@@ -36,7 +37,8 @@ export async function callWorkspaceUtsGrant(
   const caller = await readStsToken(
     env.STS,
     { audience: 'uts', scope: UTS_RUNTIME_DELEGATION_STS_SCOPE },
-    executionCtx
+    executionCtx,
+    { brokerProof: stsBrokerProof(env) }
   );
   if (caller.kind !== 'token') throw new TRPCError(unavailable);
   let response: Response;
@@ -71,7 +73,7 @@ function isSidebarParentCandidate(metadata: SessionMetadata | null | undefined) 
   );
 }
 
-type SidebarEnv = Pick<Env, 'ENVIRONMENT' | 'STS'>;
+type SidebarEnv = Pick<Env, 'ENVIRONMENT' | 'STS'> & StsBrokerEnv;
 
 export async function acceptSidebarParent(
   env: SidebarEnv,

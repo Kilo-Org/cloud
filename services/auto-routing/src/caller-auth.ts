@@ -33,7 +33,7 @@ import { isInteractiveUserUtsGrant } from '@kilocode/uts-contracts';
 import type { UtsUserGate } from '@kilocode/worker-uts-auth';
 import * as z from 'zod';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-import { readAutoRoutingSecret } from './secrets';
+import { readAutoRoutingSecret, type StsBrokerEnv } from './secrets';
 import {
   autoRoutingUserGate,
   userBearerEnv,
@@ -93,7 +93,7 @@ export type Caller = {
   db: WorkerDb;
 };
 
-type CallerEnv = Pick<Env, 'HYPERDRIVE' | 'STS'> & AutoRoutingUtsEnv;
+type CallerEnv = Pick<Env, 'HYPERDRIVE' | 'STS'> & StsBrokerEnv & AutoRoutingUtsEnv;
 
 const OrganizationIdSchema = z.uuid();
 

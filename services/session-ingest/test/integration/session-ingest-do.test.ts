@@ -290,7 +290,6 @@ describe('SessionIngestDO integration', () => {
           HYPERDRIVE: { connectionString: 'postgres://postgres@127.0.0.1:5432/postgres' },
           ENVIRONMENT: 'development',
           NEXTAUTH_SECRET: { get: async () => crypto.randomUUID() },
-          SECURITY_ANALYSIS_RESULT_READ_AUTH: 'sts',
           SESSION_INGEST_WORKER_URL: origin,
           STS: { mintTokens },
         } as unknown as Parameters<typeof finalizeCompletedAnalysisCallbackFromEnv>[0]['env'];

@@ -1,0 +1,1 @@
+export const MAX_OSS_MONTHLY_CREDITS_DOLLARS = 10_000;

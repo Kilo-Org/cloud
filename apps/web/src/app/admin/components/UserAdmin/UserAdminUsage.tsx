@@ -8,12 +8,18 @@ import type { UserDetailProps } from '@/types/admin';
 import { useState, useMemo } from 'react';
 import type {
   ApiResponse,
-  GroupByDimension,
+  OtherDimension,
   GroupedData,
+  TimeDimension,
   TimeWindow,
   UsageForTableDisplay,
 } from '../../api/users/heuristic-analysis/types';
-import { DEFAULT_TIME_WINDOW, TIME_WINDOW_OPTIONS } from '../../api/users/heuristic-analysis/types';
+import {
+  DEFAULT_TIME_WINDOW,
+  OTHER_DIMENSIONS,
+  TIME_DIMENSIONS,
+  TIME_WINDOW_OPTIONS,
+} from '../../api/users/heuristic-analysis/types';
 import { CopyJsonButton } from '@/components/admin/CopyJsonButton';
 import {
   DropdownMenu,
@@ -208,32 +214,36 @@ const createMicrodollarUsageColumns = (): TableColumn<UsageForTableDisplay>[] =>
   },
 ];
 
+const dimensionLabels: Record<OtherDimension, string> = {
+  organization: 'Organization',
+  model: 'Model',
+  feature: 'Feature',
+};
+
 export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
-  const [timeGrouping, setTimeGrouping] = useState<'day' | 'week' | 'month'>('day');
+  const [timeGrouping, setTimeGrouping] = useState<TimeDimension>('day');
   const [timeWindow, setTimeWindow] = useState<TimeWindow>(DEFAULT_TIME_WINDOW);
-  const [includeFeature, setIncludeFeature] = useState(false);
-  const [includeModel, setIncludeModel] = useState(false);
+  const [selected, setSelected] = useState<Record<OtherDimension, boolean>>({
+    organization: false,
+    model: false,
+    feature: false,
+  });
   const [showRawData, setShowRawData] = useState(false);
   const [page, setPage] = useState(1);
   const [columns, setColumns] = useState(() => createMicrodollarUsageColumns());
   const [showColumnDropdown, setShowColumnDropdown] = useState(false);
 
-  const buildGroupBy = () => {
-    const dimensions: GroupByDimension[] = [timeGrouping];
-    if (includeModel) dimensions.push('model');
-    if (includeFeature) dimensions.push('feature');
-    return dimensions.join(',');
-  };
-
-  const groupBy = buildGroupBy();
+  const dimensions = OTHER_DIMENSIONS.filter(key => selected[key]);
+  const groupBy = [timeGrouping, ...dimensions].join(',');
   const { data, error, isLoading } = useQuery<ApiResponse>({
     queryKey: showRawData
       ? ['admin-user-usage', id, 'raw', timeWindow, page]
       : ['admin-user-usage', id, 'grouped', timeWindow, groupBy],
     queryFn: async ({ signal }): Promise<ApiResponse> => {
+      const params = new URLSearchParams({ userId: id, since: timeWindow });
       const endpoint = showRawData
-        ? `/admin/api/users/heuristic-analysis/raw?userId=${id}&page=${page}&limit=40&since=${timeWindow}`
-        : `/admin/api/users/heuristic-analysis/grouped?userId=${id}&groupBy=${groupBy}&since=${timeWindow}`;
+        ? `/admin/api/users/heuristic-analysis/raw?${params}&page=${page}&limit=40`
+        : `/admin/api/users/heuristic-analysis/grouped?${params}&groupBy=${groupBy}`;
 
       const response = await adminFetch(endpoint, { signal });
       if (!response.ok) {
@@ -272,19 +282,19 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
   const timeGroupingControls = (
     <fieldset>
       <legend className="float-left text-sm font-medium">Time Grouping:</legend>
-      {(['day', 'week', 'month'] as const).map(option => (
+      {TIME_DIMENSIONS.map(option => (
         <label
           key={option}
           className="ml-4 inline-flex flex-row-reverse items-baseline gap-1.5 text-sm capitalize"
         >
-          {option}
+          {option === 'total' ? 'Entire window' : option}
 
           <input
             type="radio"
             name="timeGrouping"
             value={option}
             checked={timeGrouping === option}
-            onChange={e => setTimeGrouping(e.target.value as 'day' | 'week' | 'month')}
+            onChange={() => setTimeGrouping(option)}
             className="h-4 w-4 self-center"
           />
         </label>
@@ -292,25 +302,18 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
     </fieldset>
   );
   const otherGroupingControls = (
-    <div className="flex gap-6">
-      <label className="flex items-center gap-2">
-        <input
-          type="checkbox"
-          checked={includeModel}
-          onChange={e => setIncludeModel(e.target.checked)}
-          className="h-4 w-4"
-        />
-        <span className="text-sm">Group by Model</span>
-      </label>
-      <label className="flex items-center gap-2">
-        <input
-          type="checkbox"
-          checked={includeFeature}
-          onChange={e => setIncludeFeature(e.target.checked)}
-          className="h-4 w-4"
-        />
-        <span className="text-sm">Group by Feature</span>
-      </label>
+    <div className="flex flex-wrap gap-x-6 gap-y-2">
+      {OTHER_DIMENSIONS.map(key => (
+        <label key={key} className="flex items-center gap-2">
+          <input
+            type="checkbox"
+            checked={selected[key]}
+            onChange={e => setSelected({ ...selected, [key]: e.target.checked })}
+            className="h-4 w-4"
+          />
+          <span className="text-sm">Group by {dimensionLabels[key]}</span>
+        </label>
+      ))}
     </div>
   );
   const timeWindowControls = (
@@ -336,7 +339,7 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
   return (
     <div className="flex flex-col gap-4">
       <h2 className="text-xl font-semibold">Usage</h2>
-      <div className="flex items-center gap-4">
+      <div className="flex flex-wrap items-center gap-4">
         {timeWindowControls}
         <Button
           variant={showRawData ? 'default' : 'outline'}
@@ -465,20 +468,24 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
           </>
         ) : (
           /* Grouped Data Table */
-          <div>
+          <div className="overflow-x-auto">
             {'truncated' in data && data.truncated && (
               <p className="text-muted-foreground mb-2 text-sm">
-                Showing only the {data.data.length} most recent groups.
+                Showing only the first {data.data.length} groups. Narrow the time window or select
+                fewer grouping keys.
               </p>
             )}
             <table className="w-max text-sm">
               <thead>
                 <tr className="border-b">
-                  <th className="px-1 text-left">
-                    {timeGrouping.charAt(0).toUpperCase() + timeGrouping.slice(1)}
-                  </th>
-                  {includeModel && <th className="px-1 text-left">Model</th>}
-                  {includeFeature && <th className="px-1 text-left">Feature</th>}
+                  {timeGrouping !== 'total' && (
+                    <th className="px-1 text-left capitalize">{timeGrouping}</th>
+                  )}
+                  {dimensions.map(key => (
+                    <th key={key} className="px-1 text-left">
+                      {dimensionLabels[key]}
+                    </th>
+                  ))}
                   <th className="px-1 text-right">Total Records</th>
                   <th className="px-1 text-right">Total Cost</th>
                   <th className="px-1 text-right">Input Tokens</th>
@@ -490,9 +497,12 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
                   const { groups } = item;
                   return (
                     <tr key={JSON.stringify(groups)} className="border-b">
-                      <td className="px-1">{groups[timeGrouping] || 'N/A'}</td>
-                      {includeModel && <td className="px-1">{groups.model || 'N/A'}</td>}
-                      {includeFeature && <td className="px-1">{groups.feature || 'N/A'}</td>}
+                      {timeGrouping !== 'total' && <td className="px-1">{groups[timeGrouping]}</td>}
+                      {dimensions.map(key => (
+                        <td key={key} className="max-w-sm px-1 wrap-anywhere">
+                          {groups[key] ?? (key === 'organization' ? 'Personal' : 'N/A')}
+                        </td>
+                      ))}
                       <td className="px-1 text-right">{fmt.number(item.count)}</td>
                       <td className="px-1 text-right">{fmt.currency(item.costDollars)}</td>
                       <td className="px-1 text-right">{fmt.number(item.inputTokens)}</td>

@@ -1974,8 +1974,7 @@ non-production deployments still read those variables. Confirm both catalog
 reads on a production run; a mint or admission failure does not retry through
 Web.
 
-The paid case capability still authorizes inference. Production sets
-`BENCHMARK_CASE_GATEWAY_AUTH=sts`, so the forward to the Gateway's
+The paid case capability authorizes inference. In production, the forward to the Gateway's
 `/api/v1/internal/benchmark/case-inference` carries the scoped
 `ai-gateway:benchmark-case.inference` STS token as its `Authorization` bearer.
 Both arms send the same `x-kilo-benchmark-assignment` header, which is the
@@ -1984,13 +1983,8 @@ authenticates the hop. The legacy arm sends a bearer that is an HMAC-SHA256 of
 the assignment's scope and resource keyed by `INTERNAL_API_SECRET`
 (`deriveCallbackToken`), never the raw secret; under `sts` that secret no longer
 travels to the Gateway. A case capability verifies only against
-`BENCHMARK_CASE_CAPABILITY_SECRET`; the shared secret only signs the legacy
-assignment. Production's policy no longer grants the shared name, so rolling back
-to the legacy arm must restore that grant and deploy it first. Production's
-Gateway receiver is `sts-only`, so unsetting
-the switch needs a Gateway deployment that admits the HMAC again first; off
-production that receiver returns `503 admission_unavailable` on the STS arm and
-accepts the HMAC only under `legacy-only` or `legacy-and-sts`. For `/admin/debug-cli`,
+`BENCHMARK_CASE_CAPABILITY_SECRET`; the shared secret only signs the local
+assignment. The production Gateway accepts only STS. For `/admin/debug-cli`,
 the Worker always mints separate credentials for chat
 (`kilo-gateway:inference`), model discovery
 (`kilo-api:benchmark-catalog.read` for the fixed benchmark organization and

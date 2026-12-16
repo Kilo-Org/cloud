@@ -1164,7 +1164,6 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
         ? { requireEnvironmentChoice: true as const }
         : {}),
       ...(requestedEnvironment ? { requestedEnvironment } : {}),
-      autoCommit: true,
       autoInitiate: true,
       attachments: buildCloudAgentAttachments(attachmentMessageUuid, attachmentUpload.attachments),
       ...(slashCommand

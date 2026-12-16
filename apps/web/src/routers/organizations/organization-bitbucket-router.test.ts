@@ -14,6 +14,7 @@ import {
   type User,
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import type { CancelReviewTerminalReason } from '@kilocode/app-shared/code-review';
 import { eq, isNotNull } from 'drizzle-orm';
 import type {
   BitbucketWorkspaceAccessTokenMutationResult,
@@ -115,7 +116,15 @@ function realDisconnect(input: DisconnectBitbucketWorkspaceAccessTokenInput) {
     .disconnectBitbucketWorkspaceAccessToken(input);
 }
 
-const mockCancelReview = jest.fn<(reviewId: string, reason: string, attemptId?: string) => void>();
+const mockCancelReview =
+  jest.fn<
+    (
+      reviewId: string,
+      reason: string,
+      attemptId?: string,
+      terminalReason?: CancelReviewTerminalReason
+    ) => void
+  >();
 
 jest.mock('@/lib/code-reviews/client/code-review-worker-client', () => ({
   codeReviewWorkerClient: {
@@ -571,7 +580,8 @@ describe('organization Bitbucket router', () => {
     expect(mockCancelReview).toHaveBeenCalledWith(
       reviewId,
       'Bitbucket Code Reviewer disabled',
-      attemptId
+      attemptId,
+      'user_cancelled'
     );
     expect(mockDeleteBitbucketWorkspaceWebhooksFromTokenService).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -644,49 +654,32 @@ describe('organization Bitbucket router', () => {
     ).resolves.toEqual([{ id: integration.id }]);
   });
 
-  it('lets a guarded staff caller disconnect after Code Reviewer cleanup', async () => {
+  it('refuses a staff caller without a support grant before Code Reviewer cleanup', async () => {
     const staff = await insertTestUser({ is_admin: true });
     const integration = await insertStaticIntegration(organization.id, owner.id);
-    const { reviewId, attemptId } = await insertRunningCodeReview(
-      organization.id,
-      owner.id,
-      integration.id
-    );
-    mockDisconnect.mockImplementationOnce(realDisconnect);
-    const previousSupport = process.env.SUPPORT_ACCESS_ENABLED;
-    delete process.env.SUPPORT_ACCESS_ENABLED;
-    try {
-      const caller = await createSessionCallerForUser(staff.id);
-      await expect(
-        caller.organizations.bitbucket.disconnect({
-          organizationId: organization.id,
-          integrationId: integration.id,
-        })
-      ).resolves.toEqual({ integrationId: integration.id });
-    } finally {
-      if (previousSupport === undefined) delete process.env.SUPPORT_ACCESS_ENABLED;
-      else process.env.SUPPORT_ACCESS_ENABLED = previousSupport;
-    }
+    const { reviewId } = await insertRunningCodeReview(organization.id, owner.id, integration.id);
 
-    expect(mockDisconnect).toHaveBeenCalledWith(
-      expect.objectContaining({ actorUserId: staff.id, authority: 'staff' })
-    );
+    const caller = await createSessionCallerForUser(staff.id);
+    await expect(
+      caller.organizations.bitbucket.disconnect({
+        organizationId: organization.id,
+        integrationId: integration.id,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    expect(mockDisconnect).not.toHaveBeenCalled();
     await expect(codeReviewerState(organization.id, reviewId)).resolves.toEqual({
-      isEnabled: false,
-      status: 'cancelled',
+      isEnabled: true,
+      status: 'running',
     });
-    expect(mockCancelReview).toHaveBeenCalledWith(
-      reviewId,
-      'Bitbucket Code Reviewer disabled',
-      attemptId
-    );
-    expect(mockDeleteBitbucketWorkspaceWebhooksFromTokenService).toHaveBeenCalledTimes(1);
+    expect(mockCancelReview).not.toHaveBeenCalled();
+    expect(mockDeleteBitbucketWorkspaceWebhooksFromTokenService).not.toHaveBeenCalled();
     await expect(
       db
         .select({ id: platform_integrations.id })
         .from(platform_integrations)
         .where(eq(platform_integrations.id, integration.id))
-    ).resolves.toEqual([]);
+    ).resolves.toEqual([{ id: integration.id }]);
   });
 
   it('answers a retryable failure when the forge grant cannot be retired', async () => {

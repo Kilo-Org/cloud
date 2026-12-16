@@ -30,6 +30,7 @@ function parseProviderPolicyFilter(value: string): ProviderPolicyFilter | null {
 export function ProvidersTab({
   isLoading,
   canEdit,
+  isSaving = false,
   search,
   enabledOnly,
   providerTrainsFilter,
@@ -52,6 +53,7 @@ export function ProvidersTab({
 }: {
   isLoading: boolean;
   canEdit: boolean;
+  isSaving?: boolean;
   search: string;
   enabledOnly: boolean;
   providerTrainsFilter: ProviderPolicyFilter;
@@ -179,7 +181,7 @@ export function ProvidersTab({
                       type="button"
                       variant="outline"
                       size="sm"
-                      disabled={!canEdit || providersToEnable.length === 0}
+                      disabled={!canEdit || isSaving || providersToEnable.length === 0}
                       onClick={() => onSetProvidersEnabled(providersToEnable, true)}
                     >
                       Enable all shown ({providersToEnable.length})
@@ -188,7 +190,7 @@ export function ProvidersTab({
                       type="button"
                       variant="outline"
                       size="sm"
-                      disabled={!canEdit || providersToDisable.length === 0}
+                      disabled={!canEdit || isSaving || providersToDisable.length === 0}
                       onClick={() => onSetProvidersEnabled(providersToDisable, false)}
                     >
                       Disable all shown ({providersToDisable.length})
@@ -210,7 +212,7 @@ export function ProvidersTab({
                       >
                         <Checkbox
                           checked={checked}
-                          disabled={!canEdit || (unavailable && !checked)}
+                          disabled={!canEdit || isSaving || (unavailable && !checked)}
                           onCheckedChange={nextChecked => {
                             onToggleProviderEnabled(row.providerSlug, Boolean(nextChecked));
                           }}

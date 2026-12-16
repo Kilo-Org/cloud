@@ -5178,17 +5178,20 @@
         "description": "උපදෙස් අභිබවා යාමට හෝ ආකෘතිය ජේල්බ්‍රේක් කිරීමට ගන්නා උත්සාහ හඳුනා ගනී."
       },
       "pii": {
-        "label": "PII සහ රහස්"
+        "label": "PII සහ රහස්",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API යතුරු",
+      "contactInformation": "සම්බන්ධතා තොරතුරු",
       "personalData": {
         "label": "පුද්ගලික දත්ත",
         "description": "නම්, විද්‍යුත් තැපැල් ලිපින සහ දුරකථන අංක."
       },
       "secrets": {
         "label": "රහස්",
-        "description": "API යතුරු, ටෝකන සහ මුරපද."
+        "description": "API යතුරු, ටෝකන."
       }
     }
   },

@@ -1,4 +1,4 @@
-import { type UtsOrgRole, utsScopeEntry } from '@kilocode/uts-contracts';
+import { UTS_MAX_TOKENS_PER_CALL, type UtsOrgRole, utsScopeEntry } from '@kilocode/uts-contracts';
 import { and, eq, gt, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { Buffer } from 'node:buffer';
@@ -15,9 +15,24 @@ import {
   thirdPartyRotatedTokens,
 } from '../db/schema';
 import type { DpopProof } from '../oauth/dpop';
+import { roleAllowsScope } from '../scopes/policy';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
-import { orgAuthorityIsMember, orgAuthorityRole } from '../subjects/selected-sso';
+import {
+  assertAuthorityVersionFence,
+  orgAuthorityIsMember,
+  orgAuthorityRole,
+} from '../subjects/selected-sso';
 import { allowsRefreshGrant } from '../third-party/store';
+
+/**
+ * Design 5.3 first-party refresh lifetimes by client class: the idle window a renewal slides
+ * by, and the absolute cap issuance stamps. The `refresh_grants_lifetime` check repeats these
+ * pairs as an independent storage boundary; changing a pair here must move that check too.
+ */
+export const FIRST_PARTY_REFRESH_LIFETIMES = {
+  desktop: { idleDays: 30, absoluteDays: 180 },
+  mobile: { idleDays: 60, absoluteDays: 365 },
+} as const;
 
 const refreshGrants = alias(refreshGrantsTable, 'grant_row');
 const thirdPartyGrantFamilies = alias(thirdPartyGrantFamiliesTable, 'family');
@@ -35,6 +50,12 @@ export async function grantAuthority(
   accountId: string,
   authority: OrgAuthorityAnswer | null
 ) {
+  // Version fence: a subject operation newer than the prefetched answer refuses retryable.
+  await assertAuthorityVersionFence(
+    tx,
+    accountId,
+    authority === null || authority.kind === 'unavailable' ? undefined : authority.authorityVersion
+  );
   const [account] = await tx
     .select({ status: accounts.status })
     .from(accounts)
@@ -70,7 +91,11 @@ export function selectTokenScopes(
       resources.some(resource => !audiences.includes(resource)))
   )
     return { outcome: 'invalid_target' };
-  if (chosen.length === 0 || chosen.length > 8 || new Set(chosen).size !== chosen.length) {
+  if (
+    chosen.length === 0 ||
+    chosen.length > UTS_MAX_TOKENS_PER_CALL ||
+    new Set(chosen).size !== chosen.length
+  ) {
     return { outcome: 'invalid_scope' };
   }
   if (
@@ -84,12 +109,8 @@ export function selectTokenScopes(
 
 export function roleAllowsScopes(scopes: readonly string[], role: UtsOrgRole | null): boolean {
   return scopes.every(scope => {
-    const subject = utsScopeEntry(scope)?.subjects;
-    return (
-      subject?.kind !== 'org_member' ||
-      subject.roles === 'any' ||
-      (role !== null && subject.roles.includes(role))
-    );
+    const entry = utsScopeEntry(scope);
+    return entry === null || roleAllowsScope(entry, role);
   });
 }
 

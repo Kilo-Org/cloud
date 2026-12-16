@@ -1,6 +1,7 @@
 import { creditManagerProcedure } from '@/lib/trpc/admin-procedures';
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { hasActiveOrganizationModelPolicy } from '@kilocode/web-shared/lib/organizations/organization-auto-model-shared';
 import {
   advanceOrganizationAuthorityVersion,
   withWebAuthorityWriter,
@@ -94,7 +95,6 @@ import {
 } from '@kilocode/organization-entitlement';
 import { INTEGRATION_STATUS } from '@/lib/integrations/core/constants';
 import {
-  childOrganizationSettings,
   createChildOrganization,
   getParentAnthropicUserProfileId,
   lockCurrentOrganizationHierarchy,
@@ -205,6 +205,10 @@ const UpdateKiloEncryptInputSchema = z.object({
 const UpdateAllowNonSsoSignInMethodsInputSchema = z.object({
   organizationId: z.uuid(),
   allow_non_sso_sign_in_methods: z.boolean(),
+});
+const UpdateGitHubEgressEnabledInputSchema = z.object({
+  organizationId: z.uuid(),
+  github_egress_enabled: z.boolean(),
 });
 
 const AdminOrganizationDetailsSchema = z.object({
@@ -474,7 +478,6 @@ export const organizationAdminRouter = createTRPCRouter({
                     anthropic_user_profile_id: parentAnthropicUserProfileId,
                     require_seats: false,
                     free_trial_end_at: null,
-                    settings: sql`${organizations.settings} || ${JSON.stringify(childOrganizationSettings)}::jsonb`,
                   }
                 : { parent_organization_id: null, anthropic_user_profile_id: null }
             )
@@ -837,6 +840,47 @@ export const organizationAdminRouter = createTRPCRouter({
         metadata: {
           previousSuppressTrialMessaging,
           suppressTrialMessaging: suppress_trial_messaging,
+        },
+      });
+
+      return successResult();
+    }),
+
+  updateGitHubEgressEnabled: adminProcedure
+    .meta({ adminAudit: { kind: 'handler', actions: ['organization.github_egress.set'] } })
+    .input(UpdateGitHubEgressEnabledInputSchema)
+    .mutation(async ({ input, ctx }) => {
+      setAdminAuditTarget(organizationActionTarget(input.organizationId));
+      const { organizationId, github_egress_enabled } = input;
+      const previousGitHubEgressEnabled = await db.transaction(async tx => {
+        const [organization] = await tx
+          .select({
+            previous: sql<boolean | null>`${organizations.settings}->'github_egress_enabled'`,
+          })
+          .from(organizations)
+          .where(eq(organizations.id, organizationId))
+          .for('update');
+        if (!organization) {
+          throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
+        }
+
+        await tx
+          .update(organizations)
+          .set({
+            settings: sql`${organizations.settings} || ${JSON.stringify({ github_egress_enabled })}::jsonb`,
+          })
+          .where(eq(organizations.id, organizationId));
+
+        return organization.previous;
+      });
+
+      await recordAdminAction(ctx, {
+        action: 'organization.github_egress.set',
+        target: organizationActionTarget(organizationId),
+        message: github_egress_enabled ? 'Enabled GitHub Egress' : 'Disabled GitHub Egress',
+        metadata: {
+          previousGitHubEgressEnabled,
+          githubEgressEnabled: github_egress_enabled,
         },
       });
 
@@ -1918,10 +1962,6 @@ export const organizationAdminRouter = createTRPCRouter({
           sql<boolean>`EXISTS (SELECT 1 FROM organization_sso_domains d WHERE d.organization_id = ${organizations.id})`.as(
             'has_sso_configured'
           ),
-        has_provider_controls:
-          sql<boolean>`(${organizations.settings} -> 'provider_allow_list' IS NOT NULL OR ${organizations.settings} -> 'model_deny_list' IS NOT NULL)`.as(
-            'has_provider_controls'
-          ),
         has_data_privacy:
           sql<boolean>`${organizations.settings} -> 'data_collection' IS NOT NULL`.as(
             'has_data_privacy'
@@ -2141,7 +2181,10 @@ export const organizationAdminRouter = createTRPCRouter({
       const totalPages = Math.ceil(totalOrganizationCount / limit);
 
       return {
-        organizations: organizationsWithKiloPassTiers,
+        organizations: organizationsWithKiloPassTiers.map(organization => ({
+          ...organization,
+          has_provider_controls: hasActiveOrganizationModelPolicy(organization.settings),
+        })),
         pagination: {
           page,
           limit,

@@ -2791,8 +2791,6 @@ describe('cloudAgentNextRouter.prepareSession', () => {
 
   it.each([
     ...SELECTABLE_SANDBOX_ALLOCATIONS.map(allocation => getSandboxAllocationRequest(allocation)),
-    { provider: { id: 'vercel', account: 'byoc' }, instanceType: 'small' },
-    { provider: { id: 'vercel', account: 'byoc' }, instanceType: 'large' },
   ] satisfies SelectableSandboxAllocationRequest[])(
     'forwards a structured personal sandbox destination without changing its account: %j',
     async sandboxAllocation => {

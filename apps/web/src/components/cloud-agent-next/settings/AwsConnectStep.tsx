@@ -38,11 +38,14 @@ export function AwsConnectStep({
 }: AwsConnectStepProps) {
   const hero = connectHero({ enrolled, checking, checkFailed, pollExpired });
   const announcedProgress = connectProgress({ enrolled, checkFailed, pollExpired });
+  // One row moves at a time: the stack wait between checks, the verification during a check.
   const stackRow: TimelineState = !enrolled
     ? 'todo'
     : checkFailed || pollExpired
       ? 'failed'
-      : 'running';
+      : checking
+        ? 'todo'
+        : 'running';
   const provisioningRow: TimelineState = 'todo';
   const tlsRow: TimelineState = enrolled && checking ? 'running' : 'todo';
   const stackLabel =
@@ -89,7 +92,9 @@ export function AwsConnectStep({
           <AlertDescription className="flex flex-col items-start gap-2">
             <span>
               {pollExpired
-                ? 'Kilo did not find a finished stack in 20 minutes. Make sure the stack exists in this account and shows CREATE_COMPLETE in AWS.'
+                ? errorMessage
+                  ? `The 20-minute check window ended. The last check reported: ${errorMessage}`
+                  : 'Kilo did not find a finished stack in 20 minutes. Make sure the stack exists in this account and shows CREATE_COMPLETE in AWS.'
                 : (errorMessage ?? 'The last check did not pass.')}
             </span>
             {enrolled && (

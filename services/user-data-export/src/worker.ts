@@ -33,7 +33,11 @@ import {
 import type { SourceAdapter } from './source-adapters';
 import { uploadGzipStream } from './gzip';
 import { classifyFetchFailure, logExportEvent, safeError, withSpan } from './observability';
-import { readUserDataExportSecret, type UserDataExportSecretsEnv } from './secrets';
+import {
+  readUserDataExportSecret,
+  userDataExportBrokerProof,
+  type UserDataExportSecretsEnv,
+} from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { InternalReceiverEnv } from '@kilocode/worker-utils/internal-service-receiver';
 import type { UtsFeedBinding } from '@kilocode/worker-uts-auth';
@@ -162,8 +166,6 @@ export type ExportEnv = UserDataExportSecretsEnv & {
   R2_ACCOUNT_ID: string;
   R2_BUCKET_NAME: string;
   USER_DATA_EXPORT_WEB_URL?: string;
-  /** The UTS environment of this deployment: `production` or `development`. */
-  WORKER_ENV?: string;
   /** The UTS feed Worker's `FeedReader` entrypoint; absent until that Worker is deployed. */
   UTS_FEED?: UtsFeedBinding;
   /** Keys the privacy-safe client network hash in the unauthorized log; absent omits the hash. */
@@ -1004,7 +1006,7 @@ export function redirectTargetHost(response: Response, requestUrl: URL): string 
 }
 
 export async function dispatchReadyNotifications(
-  env: Pick<ExportEnv, 'USER_DATA_EXPORT_WEB_URL' | 'STS' | 'WORKER_ENV'> & WebInternalAuthEnv,
+  env: Pick<ExportEnv, 'USER_DATA_EXPORT_WEB_URL'> & UserDataExportSecretsEnv & WebInternalAuthEnv,
   state: Pick<StateDb, 'pendingNotifications'>,
   ctx?: SecretsExecutionContext
 ): Promise<void> {
@@ -1036,7 +1038,8 @@ export async function dispatchReadyNotifications(
         authEnv,
         STS_WEB_USER_DATA_EXPORT_READY,
         legacy,
-        callbackUrl.href
+        callbackUrl.href,
+        { brokerProof: userDataExportBrokerProof(env) }
       );
     } catch (error) {
       // An unreadable shared key is a credential problem, not a failed sweep: report it the way the

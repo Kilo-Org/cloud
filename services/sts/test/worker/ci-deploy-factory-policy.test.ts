@@ -173,7 +173,12 @@ describe('shipped ci-deploy-factory policy', () => {
     vi.stubGlobal('fetch', providerFetch([github]).fetch);
     const token = await signToken(github, claims());
     const ctx = createExecutionContext();
-    const bindings: typeof env = { ...env, STS_ENVIRONMENT: ENVIRONMENT, STS_ISSUER };
+    const bindings: typeof env = {
+      ...env,
+      STS_ENVIRONMENT: ENVIRONMENT,
+      STS_ISSUER,
+      STS_DO_CAPABILITY_KEY: 'test-factory-deploy-capability-key-0123456789',
+    };
     for (const [body, status, result] of [
       [{ permissionSet: 'factory-workers-deploy' }, 400, { status: 'invalid_request' }],
       [{}, 403, { status: 'denied', reason: 'script_not_allowed' }],

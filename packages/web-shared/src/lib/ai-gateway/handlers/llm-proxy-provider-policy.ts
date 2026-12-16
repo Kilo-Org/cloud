@@ -6,7 +6,7 @@ import {
   type ProviderRoute,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/get-provider';
 import type { ProviderType } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
-import type { FailoverRoute } from '@kilocode/web-shared/lib/ai-gateway/providers/byok-failover';
+import type { FailoverRoute } from '@kilocode/web-shared/lib/ai-gateway/providers/route-failover';
 import type { AiProviderMetadataCapture } from '@kilocode/web-shared/lib/r2/kilo-routing-decision';
 import {
   getOrganizationGatewaySettings,
@@ -542,17 +542,19 @@ export async function resolveProviderAndPolicy(
         failoverRoute = await resolveRoute();
       } catch (error) {
         if (error instanceof GatewayRoutingConfigUnavailableError) throw error;
-        console.error('[byok-failover] Skipping a failover route that could not be resolved', {
+        console.error('[route-failover] Skipping a failover route that could not be resolved', {
           errorType: error instanceof Error ? error.name : 'unknown',
         });
         return null;
       }
       if (!failoverRoute) {
-        console.error('[byok-failover] Skipping a failover route whose key could not be decrypted');
+        console.error(
+          '[route-failover] Skipping a failover route whose key could not be decrypted'
+        );
         return null;
       }
       if (await routeRejection(failoverRoute)) {
-        console.warn('[byok-failover] Skipping a failover route the policy refuses', {
+        console.warn('[route-failover] Skipping a failover route the policy refuses', {
           providerIds: failoverRoute.userByok?.map(byok => byok.providerId) ?? [],
         });
         return null;

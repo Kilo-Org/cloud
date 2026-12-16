@@ -56,7 +56,7 @@ export async function registerDiscordStreamRun(
     sql`SELECT ${live.deadline}::timestamptz = to_timestamp(${input.deadline}::double precision) AS same`
   );
   if (!deadline.same) return null;
-  await lockSelectedOrgAuthority(tx, live.subject);
+  await lockSelectedOrgAuthority(tx, live.subject, authority);
   const inserted = await tx
     .insert(runs)
     .values({
@@ -118,7 +118,7 @@ export async function readDiscordStreamLink(
   if (!target) return null;
   const live = await liveRun(tx, environment, target.runId, authority);
   if (!live) return null;
-  await lockSelectedOrgAuthority(tx, live.subject);
+  await lockSelectedOrgAuthority(tx, live.subject, authority);
   return {
     grantId: live.grantId,
     subject: live.subject,
@@ -144,7 +144,7 @@ export async function issueDiscordStreamTicket(
   await lockBotRuntime(tx, environment, target.runId);
   const live = await liveRun(tx, environment, target.runId, authority);
   if (!live || live.grantId !== rootId.toLowerCase()) return false;
-  await lockSelectedOrgAuthority(tx, live.subject);
+  await lockSelectedOrgAuthority(tx, live.subject, authority);
   const inserted =
     await tx.execute(sql`INSERT INTO ${streamTickets} (ticket_hash, run_id, expires_at)
     SELECT ${hash}::bytea, ${target.runId}::uuid, least(${live.deadline}::timestamptz, clock_timestamp() + interval '60 seconds')
@@ -200,7 +200,7 @@ export async function redeemDiscordStreamTicket(
   await lockBotRuntime(tx, environment, runId);
   const live = await liveRun(tx, environment, runId, authority);
   if (!live || live.grantId !== rootId.toLowerCase()) return null;
-  await lockSelectedOrgAuthority(tx, live.subject);
+  await lockSelectedOrgAuthority(tx, live.subject, authority);
   const [stream] = await tx
     .select({ kiloSessionId: runs.kiloSessionId })
     .from(runs)

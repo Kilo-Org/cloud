@@ -2263,14 +2263,13 @@ export async function syncOwner(params: {
   trigger?: 'scheduled' | 'manual';
   actor?: { id: string; email?: string | null; name?: string | null };
   repoFullName?: string;
-  notificationMaterializationEnabled?: boolean;
   budgetMs?: number;
   chunkIndex?: number;
   /**
    * Resolves the job's installation-token GitHub route. Called only in a repository sync, at the
    * first GitHub read, so a disabled or stale no-op never needs egress configuration.
    */
-  githubEgress?: () => GitHubEgressFetch | null;
+  githubEgress?: () => Promise<GitHubEgressFetch | null>;
 }): Promise<SyncResult> {
   const { db: database, gitTokenService, owner, runId, actor, repoFullName } = params;
   const trigger = params.trigger ?? 'scheduled';
@@ -2451,10 +2450,8 @@ export async function syncOwner(params: {
   let incompleteFailures = 0;
   let exhaustedBudget = false;
   let nextRepo: string | null = null;
-  const notificationPolicy = params.notificationMaterializationEnabled
-    ? config.notificationPolicy
-    : null;
-  const notificationRecipientUserIds = notificationPolicy
+  const notificationPolicy = config.notificationPolicy;
+  const notificationRecipientUserIds = notificationPolicy?.new_finding_notifications_enabled
     ? await resolveNotificationRecipientUserIds(database, owner)
     : [];
 
@@ -2822,7 +2819,7 @@ async function syncRepo(params: {
   notificationRecipientUserIds: string[];
   autoAnalysisEnabledAt: string | null;
   /** Resolves this repository's installation-token GitHub route at the first read. */
-  githubEgress?: () => GitHubEgressFetch | null;
+  githubEgress?: () => Promise<GitHubEgressFetch | null>;
 }): Promise<SyncResult> {
   const {
     db: database,
@@ -2898,7 +2895,7 @@ async function syncRepo(params: {
   }
   const result = createEmptySyncResult();
 
-  const githubEgress = params.githubEgress?.() ?? null;
+  const githubEgress = (await params.githubEgress?.()) ?? null;
   const fetchResult = await fetchAllDependabotAlerts(
     token,
     repositoryId,

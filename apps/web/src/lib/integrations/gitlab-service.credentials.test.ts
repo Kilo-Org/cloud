@@ -29,6 +29,7 @@ import type * as GitLabAdapter from '@/lib/integrations/platforms/gitlab/adapter
 import {
   GitLabAuthenticationError,
   GitLabProjectAccessTokenPermissionError,
+  GitLabProjectAccessTokenRequestError,
   GitLabProjectAccessTokenRevocationError,
   GITLAB_ACCESS_LEVELS,
 } from '@/lib/integrations/platforms/gitlab/adapter';
@@ -5527,5 +5528,95 @@ describe('GitLab encrypted credential persistence', () => {
     expect(mockRotateProjectAccessToken).not.toHaveBeenCalled();
     expect(mockCreateProjectAccessToken).toHaveBeenCalledTimes(1);
     expect(mockRevokeProjectAccessToken).not.toHaveBeenCalled();
+  });
+
+  it('retries a transient 5xx access-level lookup once before creating a project token', async () => {
+    const user = await insertTestUser();
+    const connected = await connectWithPAT(
+      { type: 'user', id: user.id },
+      'glpat-primary-token',
+      'https://gitlab.com',
+      user.id
+    );
+    const [integration] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integration.id));
+    mockFetchGitLabProjectAccessLevel
+      .mockRejectedValueOnce(
+        new GitLabProjectAccessTokenRequestError(
+          '42',
+          503,
+          'GitLab project access level fetch failed: 503'
+        )
+      )
+      .mockResolvedValueOnce(GITLAB_ACCESS_LEVELS.MAINTAINER);
+
+    const token = await getOrCreateProjectAccessToken(integration, 42, { userId: user.id });
+
+    expect(token).toBeTruthy();
+    expect(mockFetchGitLabProjectAccessLevel).toHaveBeenCalledTimes(2);
+    expect(mockCreateProjectAccessToken).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries transient forge-bearer unavailability before failing runtime token provisioning', async () => {
+    const user = await insertTestUser();
+    const connected = await connectWithPAT(
+      { type: 'user', id: user.id },
+      'glpat-primary-token',
+      'https://gitlab.com',
+      user.id
+    );
+    const [integration] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integration.id));
+    const forgeGrantModule = jest.requireMock<typeof ForgeGrantModule>(
+      '@/lib/integrations/platforms/gitlab/forge-grant'
+    );
+    const bearerMock = jest.mocked(forgeGrantModule.gitLabForgeBearer);
+    bearerMock.mockClear();
+    bearerMock
+      .mockResolvedValueOnce({ kind: 'unavailable' })
+      .mockResolvedValueOnce({ kind: 'token', token: 'uts-recovered', actor: { userId: user.id } });
+
+    const token = await getOrCreateProjectAccessToken(integration, 42, { userId: user.id });
+
+    expect(token).toBeTruthy();
+    expect(bearerMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not resolve a forge bearer when the caller signal is already aborted', async () => {
+    const user = await insertTestUser();
+    const connected = await connectWithPAT(
+      { type: 'user', id: user.id },
+      'glpat-primary-token',
+      'https://gitlab.com',
+      user.id
+    );
+    const [integration] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integration.id));
+    const forgeGrantModule = jest.requireMock<typeof ForgeGrantModule>(
+      '@/lib/integrations/platforms/gitlab/forge-grant'
+    );
+    const bearerMock = jest.mocked(forgeGrantModule.gitLabForgeBearer);
+    bearerMock.mockClear();
+
+    const controller = new AbortController();
+    controller.abort(new DOMException('already aborted', 'AbortError'));
+
+    await expect(
+      getOrCreateProjectAccessToken(
+        integration,
+        42,
+        { userId: user.id },
+        undefined,
+        controller.signal
+      )
+    ).rejects.toThrow(/aborted/i);
+
+    expect(bearerMock).not.toHaveBeenCalled();
   });
 });

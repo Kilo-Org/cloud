@@ -2,13 +2,17 @@ import { testSts } from './sts-test-fixture';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createAppAuth } from '@octokit/auth-app';
 import { Octokit } from '@octokit/rest';
-import type { GitHubEgressInstallationDb } from '@kilocode/worker-utils/github-egress-route';
+import {
+  clearGitHubEgressRouteCacheForTest,
+  type GitHubEgressRouteDb,
+} from '@kilocode/worker-utils/github-egress-route';
 import {
   GitHubRepositoryPermissionsUnavailableError,
   GitHubTokenGenerationError,
   GitHubTokenService,
 } from './github-token-service.js';
-import { createGitHubEgressRoutes } from './github-egress.js';
+import type * as GitHubEgressModule from './github-egress.js';
+import { createGitHubEgressRoutes, type GitHubEgressRoutes } from './github-egress.js';
 
 vi.mock('@octokit/auth-app', () => ({
   createAppAuth: vi.fn(),
@@ -16,6 +20,18 @@ vi.mock('@octokit/auth-app', () => ({
 vi.mock('@octokit/rest', () => ({
   Octokit: vi.fn(),
 }));
+
+vi.mock('./github-egress.js', async importOriginal => {
+  const actual = await importOriginal<typeof GitHubEgressModule>();
+  const directRoutes: GitHubEgressRoutes = { forInstallation: async () => null };
+  return {
+    ...actual,
+    createGitHubEgressRoutes: ((env, ctx, options) => {
+      if (options === undefined && env.HYPERDRIVE === undefined) return directRoutes;
+      return actual.createGitHubEgressRoutes(env, ctx, options);
+    }) satisfies typeof actual.createGitHubEgressRoutes,
+  };
+});
 
 const mockGetInstallation = vi.fn();
 
@@ -31,16 +47,19 @@ const ENROLLED_ORGANIZATION = '11111111-1111-4111-8111-11111111111a';
 const EGRESS_ORIGIN = 'https://egress.example.com';
 
 /** One organization association per value; `null` stands for a row without an owner. */
-function installationDb(organizationIds: (string | null)[]): GitHubEgressInstallationDb {
+function installationDb(organizationIds: (string | null)[]): GitHubEgressRouteDb {
   return {
     select: () => ({
       from: () => ({
         innerJoin: () => ({
-          where: async () => organizationIds.map(organizationId => ({ organizationId })),
+          where: () => ({
+            orderBy: async () =>
+              organizationIds.map(organizationId => ({ organizationId, enabled: true })),
+          }),
         }),
       }),
     }),
-  } as unknown as GitHubEgressInstallationDb;
+  } as unknown as GitHubEgressRouteDb;
 }
 
 /** Installs real Octokit and auth-app so a test can observe the transport under them. */
@@ -132,6 +151,7 @@ function expectNoUpstreamDetail(error: unknown, values: string[]) {
 
 describe('GitHubTokenService', () => {
   beforeEach(() => {
+    clearGitHubEgressRouteCacheForTest();
     vi.restoreAllMocks();
     vi.mocked(createAppAuth).mockReset();
     vi.mocked(Octokit).mockReset();
@@ -962,11 +982,11 @@ describe('GitHubTokenService', () => {
         STS: testSts({ GITHUB_APP_PRIVATE_KEY: privateKey }),
       } as CloudflareEnv,
       undefined,
-      createGitHubEgressRoutes(
-        { GITHUB_EGRESS_ORG_IDS: ORGANIZATION, GITHUB_EGRESS_ORIGIN: EGRESS_ORIGIN },
-        undefined,
-        { db, serviceTokens: { get: async () => 'synthetic-sts-token' }, transport }
-      )
+      createGitHubEgressRoutes({ GITHUB_EGRESS_ORIGIN: EGRESS_ORIGIN }, undefined, {
+        db,
+        serviceTokens: { get: async () => 'synthetic-sts-token' },
+        transport,
+      })
     );
 
     await expect(service.getToken('4242')).rejects.toBeInstanceOf(GitHubTokenGenerationError);
@@ -994,15 +1014,11 @@ describe('GitHubTokenService', () => {
         STS: testSts({ GITHUB_APP_PRIVATE_KEY: privateKey }),
       } as CloudflareEnv,
       undefined,
-      createGitHubEgressRoutes(
-        { GITHUB_EGRESS_ORG_IDS: ENROLLED_ORGANIZATION, GITHUB_EGRESS_ORIGIN: EGRESS_ORIGIN },
-        undefined,
-        {
-          db: installationDb([ENROLLED_ORGANIZATION]),
-          serviceTokens: { get: async () => 'synthetic-sts-token' },
-          transport,
-        }
-      )
+      createGitHubEgressRoutes({ GITHUB_EGRESS_ORIGIN: EGRESS_ORIGIN }, undefined, {
+        db: installationDb([ENROLLED_ORGANIZATION]),
+        serviceTokens: { get: async () => 'synthetic-sts-token' },
+        transport,
+      })
     );
 
     await expect(
@@ -1045,15 +1061,11 @@ describe('GitHubTokenService', () => {
         STS: testSts({ GITHUB_APP_PRIVATE_KEY: privateKey }),
       } as CloudflareEnv,
       undefined,
-      createGitHubEgressRoutes(
-        { GITHUB_EGRESS_ORG_IDS: ENROLLED_ORGANIZATION, GITHUB_EGRESS_ORIGIN: EGRESS_ORIGIN },
-        undefined,
-        {
-          db: installationDb([]),
-          serviceTokens: { get: async () => 'synthetic-sts-token' },
-          transport,
-        }
-      )
+      createGitHubEgressRoutes({ GITHUB_EGRESS_ORIGIN: EGRESS_ORIGIN }, undefined, {
+        db: installationDb([]),
+        serviceTokens: { get: async () => 'synthetic-sts-token' },
+        transport,
+      })
     );
 
     await expect(
@@ -1079,15 +1091,11 @@ describe('GitHubTokenService', () => {
         STS: testSts({ GITHUB_APP_PRIVATE_KEY: privateKey }),
       } as CloudflareEnv,
       undefined,
-      createGitHubEgressRoutes(
-        { GITHUB_EGRESS_ORG_IDS: ENROLLED_ORGANIZATION, GITHUB_EGRESS_ORIGIN: EGRESS_ORIGIN },
-        undefined,
-        {
-          db: installationDb([ENROLLED_ORGANIZATION]),
-          serviceTokens: { get: async () => 'synthetic-sts-token' },
-          transport,
-        }
-      )
+      createGitHubEgressRoutes({ GITHUB_EGRESS_ORIGIN: EGRESS_ORIGIN }, undefined, {
+        db: installationDb([ENROLLED_ORGANIZATION]),
+        serviceTokens: { get: async () => 'synthetic-sts-token' },
+        transport,
+      })
     );
 
     await expect(service.refreshInstallationAccountLoginIfDue('4444')).resolves.toBe('fixture-org');
@@ -1123,15 +1131,11 @@ describe('GitHubTokenService', () => {
         STS: testSts({ GITHUB_APP_PRIVATE_KEY: privateKey }),
       } as CloudflareEnv,
       undefined,
-      createGitHubEgressRoutes(
-        { GITHUB_EGRESS_ORG_IDS: ENROLLED_ORGANIZATION, GITHUB_EGRESS_ORIGIN: EGRESS_ORIGIN },
-        undefined,
-        {
-          db: installationDb([]),
-          serviceTokens: { get: async () => 'synthetic-sts-token' },
-          transport,
-        }
-      )
+      createGitHubEgressRoutes({ GITHUB_EGRESS_ORIGIN: EGRESS_ORIGIN }, undefined, {
+        db: installationDb([]),
+        serviceTokens: { get: async () => 'synthetic-sts-token' },
+        transport,
+      })
     );
 
     await expect(service.refreshInstallationAccountLoginIfDue('4545')).resolves.toBe('fixture-org');
@@ -1160,15 +1164,11 @@ describe('GitHubTokenService', () => {
         TOKEN_CACHE: tokenCache,
       } as unknown as CloudflareEnv,
       undefined,
-      createGitHubEgressRoutes(
-        { GITHUB_EGRESS_ORG_IDS: ENROLLED_ORGANIZATION, GITHUB_EGRESS_ORIGIN: EGRESS_ORIGIN },
-        undefined,
-        {
-          db: installationDb([ENROLLED_ORGANIZATION]),
-          serviceTokens: { get: async () => 'synthetic-sts-token' },
-          transport,
-        }
-      )
+      createGitHubEgressRoutes({ GITHUB_EGRESS_ORIGIN: EGRESS_ORIGIN }, undefined, {
+        db: installationDb([ENROLLED_ORGANIZATION]),
+        serviceTokens: { get: async () => 'synthetic-sts-token' },
+        transport,
+      })
     );
 
     await expect(service.getToken('4646', 'standard', undefined, true)).resolves.toBe(

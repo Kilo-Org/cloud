@@ -216,6 +216,19 @@ describe('the caller check', () => {
     expect(reads.calls).toEqual([]);
   });
 
+  it('refuses a token naming a foreign issuer', async () => {
+    await serveStsKeySet();
+    const reads = feedReads();
+    const env = envOf({}, reads.binding);
+    const response = await get(
+      '/revocation/head',
+      env,
+      await bearer({ issuer: 'http://127.0.0.1:9410' })
+    );
+    expect(response.status).toBe(401);
+    expect(reads.calls).toEqual([]);
+  });
+
   it('refuses a valid token of a workload this environment does not admit with 403', async () => {
     await serveStsKeySet();
     const reads = feedReads();

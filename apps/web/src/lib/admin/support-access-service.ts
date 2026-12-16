@@ -18,8 +18,8 @@ import {
   SUPPORT_READ_MAX_DURATION_SECONDS,
   SUPPORT_WRITE_MAX_DURATION_SECONDS,
   SUPPORT_WRITE_REQUEST_TTL_SECONDS,
-  isSupportAccessEnabled,
 } from '@kilocode/web-shared/lib/admin/support-access';
+
 import { userIsSuperadmin } from '@/lib/admin/admin-permissions';
 import { getPostgresErrorCode } from '@/lib/db-errors';
 
@@ -770,22 +770,20 @@ export async function getActiveSupportGrantsForOrganization(
   organizationId: string
 ): Promise<SupportAccessGrant[]> {
   const organizationIds = [organizationId];
-  if (isSupportAccessEnabled()) {
-    const [target] = await db
-      .select({ parentOrganizationId: organizations.parent_organization_id })
+  const [target] = await db
+    .select({ parentOrganizationId: organizations.parent_organization_id })
+    .from(organizations)
+    .where(and(eq(organizations.id, organizationId), isNull(organizations.deleted_at)))
+    .limit(1);
+  if (target?.parentOrganizationId) {
+    const [liveParent] = await db
+      .select({ id: organizations.id })
       .from(organizations)
-      .where(and(eq(organizations.id, organizationId), isNull(organizations.deleted_at)))
+      .where(
+        and(eq(organizations.id, target.parentOrganizationId), isNull(organizations.deleted_at))
+      )
       .limit(1);
-    if (target?.parentOrganizationId) {
-      const [liveParent] = await db
-        .select({ id: organizations.id })
-        .from(organizations)
-        .where(
-          and(eq(organizations.id, target.parentOrganizationId), isNull(organizations.deleted_at))
-        )
-        .limit(1);
-      if (liveParent) organizationIds.push(target.parentOrganizationId);
-    }
+    if (liveParent) organizationIds.push(target.parentOrganizationId);
   }
 
   return db

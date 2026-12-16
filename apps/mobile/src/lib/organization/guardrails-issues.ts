@@ -1,5 +1,4 @@
 import {
-  fromDraft,
   type GuardrailsDraft,
   type GuardrailsIssue,
   INPUT_DETECTOR_IDS,
@@ -15,9 +14,9 @@ export function guardrailsIssues(draft: GuardrailsDraft): readonly GuardrailsIss
     issues.push('inputDetectorRequired');
   }
 
-  const { pii } = fromDraft(draft).detectors;
-  if (pii.enabled && pii.entities.length === 0) {
-    issues.push('piiEntityRequired');
+  const { pii } = draft.detectors;
+  if (pii.enabled && pii.groups.length === 0) {
+    issues.push('piiGroupRequired');
   }
   return issues;
 }

@@ -165,6 +165,7 @@ function writeEntries(entries: readonly WriteEntry[]): SupportAllowEntry[] {
 
 const ORGANIZATION_READS: readonly ReadEntry[] = [
   ['organizations.withMembers'],
+  ['organizations.trialStatus'],
   ['organizations.usageStats'],
   ['usageAnalytics.getCoverage'],
   ['usageAnalytics.getSummary', 'billing'],
@@ -191,7 +192,7 @@ const ORGANIZATION_READS: readonly ReadEntry[] = [
   ['organizations.mcpGuardrails.list', 'manage'],
   ['organizations.modes.list'],
   ['organizations.modes.getById'],
-  ['organizations.sso.getConfig'],
+  ['organizations.sso.getConfig', 'manage'],
   ['organizations.usageDetails.getFeatureAdoption'],
   ['organizations.usageDetails.getRecommendations'],
   ['organizations.usageDetails.getAIAdoptionTimeseries'],
@@ -310,8 +311,6 @@ export const SUPPORT_NEVER_KEYS: readonly string[] = [
   'byok.create',
   'byok.update',
   'byok.delete',
-  'organizations.vercelCompute.add',
-  'organizations.vercelCompute.remove',
   'organizations.cloudAgentNext.createWorktreeChat',
   'organizations.kiloclaw.createAgent',
   'organizations.kiloclaw.destroy',
@@ -362,22 +361,6 @@ export function supportEntrySatisfiesRoles(
   // The stand-in is one concrete role; it must itself be allowed. A manage
   // stand-in is `admin`, so it never satisfies an owner-only set.
   return roles.includes(supportStandInRole(entry));
-}
-
-/**
- * Support access is binary. Only the exact string `true` enables enforcement;
- * unset, `false`, or any other value is OFF — except in a confirmed Vercel
- * production deployment, where enforcement is pinned on so a missing or
- * misspelled value cannot restore unconditional platform-admin owner access,
- * mirroring `isAdminStepUpEnabled`. This module stays dependency-free, so it
- * reads the deployment identity from the environment directly instead of
- * importing `isConfirmedProductionRuntime` from the server-only config.
- */
-export function isSupportAccessEnabled(): boolean {
-  if (process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production') {
-    return true;
-  }
-  return process.env.SUPPORT_ACCESS_ENABLED === 'true';
 }
 
 /**

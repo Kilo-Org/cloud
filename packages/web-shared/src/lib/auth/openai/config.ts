@@ -1,4 +1,5 @@
 import 'server-only';
+import { UTS_OPENAI_ISSUER, UTS_OPENAI_TOKEN_ENDPOINT } from '@kilocode/uts-contracts';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 
@@ -14,14 +15,13 @@ import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
  * code posts to it directly instead of reading the discovery document.
  */
 
-export const OPENAI_ISSUER = 'https://auth.openai.com';
+export const OPENAI_ISSUER = UTS_OPENAI_ISSUER;
 
 export const OPENAI_DISCOVERY_URL =
-  getEnvVariable('OPENAI_DISCOVERY_URL') ||
-  'https://auth.openai.com/.well-known/openid-configuration';
+  getEnvVariable('OPENAI_DISCOVERY_URL') || `${OPENAI_ISSUER}/.well-known/openid-configuration`;
 
 export const OPENAI_TOKEN_ENDPOINT =
-  getEnvVariable('OPENAI_TOKEN_ENDPOINT') || 'https://auth.openai.com/api/accounts/oauth/token';
+  getEnvVariable('OPENAI_TOKEN_ENDPOINT') || UTS_OPENAI_TOKEN_ENDPOINT;
 
 /**
  * The callback path registered with the OpenAI OAuth client. It is a fixed

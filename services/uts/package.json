@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "node --import tsx ../../dev/local/auth/worker.ts",
-    "test": "pnpm run test:workers && pnpm run test:repo && pnpm run test:script",
+    "test": "pnpm run test:unit && pnpm run test:workers && pnpm run test:repo && pnpm run test:script",
+    "test:unit": "vitest run --config vitest.node.config.ts --project unit",
     "test:workers": "vitest run",
     "test:repo": "vitest run --config vitest.node.config.ts --project repo",
     "test:script": "vitest run --config vitest.node.config.ts --project script",

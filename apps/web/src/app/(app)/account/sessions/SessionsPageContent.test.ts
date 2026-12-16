@@ -326,12 +326,9 @@ describe('SessionsPageContent', () => {
     expect(html).toContain('App session');
     expect(html).toContain('Kilo CLI');
     expect(html).toContain('CLI session');
-    expect(html).toContain('Showing tracked Kilo app and CLI sessions, and this browser.');
-    expect(html).toContain(
-      'Kilo app sessions from the newer mobile sign-in, other browser sessions, and editor sign-ins are not listed yet.'
-    );
+    expect(html).toContain('This browser and older app sign-ins');
     expect(html).toContain('3 tracked sessions · ordered by last activity');
-    expect(html).toContain('Only sessions signed in to this Kilo account are shown.');
+    expect(html).toContain('Other browsers are not shown.');
     expect(html).toContain('aria-label="Sign out this browser"');
     expect(html).toContain('aria-label="Sign out Kilo app on iOS, last seen ');
     expect(html).toContain('aria-label="Sign out Kilo CLI, last seen ');

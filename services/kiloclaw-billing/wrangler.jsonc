@@ -27,6 +27,9 @@
   },
   "vars": {
     "KILOCODE_BACKEND_BASE_URL": "https://app.kilo.ai",
+    // Production pins STS senders (`src/sender-auth.ts`); the local dev stack overrides this
+    // with `development`, which keeps the legacy sender switches.
+    "WORKER_ENV": "production",
   },
   "hyperdrive": [
     {

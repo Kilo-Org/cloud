@@ -5089,17 +5089,20 @@
         "description": "지시를 덮어쓰거나 모델을 탈옥하려는 시도를 탐지합니다."
       },
       "pii": {
-        "label": "PII 및 비밀 정보"
+        "label": "PII 및 비밀 정보",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API 키",
+      "contactInformation": "연락처 정보",
       "personalData": {
         "label": "개인 데이터",
         "description": "이름, 이메일 주소, 전화번호."
       },
       "secrets": {
         "label": "비밀 정보",
-        "description": "API 키, 토큰, 비밀번호."
+        "description": "API 키, 토큰."
       }
     }
   },

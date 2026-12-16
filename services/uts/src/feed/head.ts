@@ -3,8 +3,10 @@ import { SignJWT } from 'jose';
 
 /**
  * A signed feed head (design 5.6): a compact JWS with header `alg: EdDSA`,
- * `typ: kilo-feed-head+jwt` and the feed key's `kid`, over `{ iat, list_hash, rev }`. `iat` is the
- * signing time in whole seconds, rounded down.
+ * `typ: kilo-feed-head+jwt` and the feed key's `kid`, over `{ iat, list_hash, rev, shards }`.
+ * `iat` is the signing time in whole seconds, rounded down. `shards` names the same list per
+ * shard beside `list_hash`; a verifier that knows only `list_hash` ignores it and fetches the
+ * whole list as before.
  */
 export async function signFeedHead(
   signingKey: CryptoKey,

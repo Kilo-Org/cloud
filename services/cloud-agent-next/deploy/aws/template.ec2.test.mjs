@@ -292,6 +292,21 @@ test('the EC2 controller role name follows the installation, so Kilo knows its A
   assert.match(template.Parameters.InstallationId.AllowedPattern, /^\[a-f0-9\]\{8\}-/);
 });
 
+test('a new customer account creates the controller role without a per-account policy edit', () => {
+  assert.deepEqual(resources.ControllerRole.Properties.AssumeRolePolicyDocument, {
+    Version: '2012-10-17',
+    Statement: [
+      {
+        Effect: 'Allow',
+        Principal: { AWS: { Ref: 'KiloRoleArn' } },
+        Action: 'sts:AssumeRole',
+        Condition: { StringEquals: { 'sts:ExternalId': { Ref: 'ExternalId' } } },
+      },
+    ],
+  });
+  assert.equal(template.Parameters.KiloRoleArn.AllowedValues, undefined);
+});
+
 test('both stack IAM roles attach an optional permissions boundary when supplied', () => {
   assert.equal(template.Parameters.PermissionsBoundaryArn.Default, '');
   assert.deepEqual(template.Conditions.HasPermissionsBoundary, {

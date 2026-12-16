@@ -20,3 +20,6 @@ secrets:
 scopes:
   - session-sync:hosted-lifecycle.write
   - session-sync:summaries.read
+  # A public hosted share reads its transcript from Session Sync. Session Ingest sends this only
+  # when TRANSCRIPT_AUTH=sts; the legacy SessionTranscript credential stays accepted beside it.
+  - session-sync:transcript.read

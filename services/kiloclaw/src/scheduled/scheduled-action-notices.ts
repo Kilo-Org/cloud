@@ -45,6 +45,12 @@ import {
 import { and, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { KiloClawEnv } from '../types';
+import { STS_WEB_KILOCLAW_SCHEDULED_ACTIONS_WRITE } from '@kilocode/sts-contracts';
+import {
+  hasWebInternalCredential,
+  webInternalHeaders,
+  type WaitUntilContext,
+} from '../web-internal-auth';
 
 // Cap how many notifications we dispatch per tick. Bounds the worst
 // case time of a single sweep (each dispatch is one HTTP round-trip)
@@ -117,10 +123,16 @@ const DueNotificationRowSchema = z.object({
 
 type DueNotificationRow = z.infer<typeof DueNotificationRowSchema>;
 
+export type DispatchResult =
+  | { ok: true }
+  | { ok: false; error: string }
+  | { ok: false; defer: true; error: string };
+
 export type SweepResult = {
   processed: number;
   sent: number;
   failed: number;
+  deferred: number;
   recovered: number;
   voidedStale: number;
 };
@@ -166,8 +178,14 @@ export type SweepIO = {
    */
   markSent(row: DueNotificationRow): Promise<void>;
   markFailed(notificationId: string, error: string): Promise<void>;
-  /** Channel-specific dispatch (HTTP/RPC). Returns ok/fail per row. */
-  dispatchOne(row: DueNotificationRow): Promise<{ ok: true } | { ok: false; error: string }>;
+  /**
+   * CAS sending → pending for a deferred dispatch (e.g. the web internal
+   * credential is temporarily or configurationally unavailable). The row
+   * stays due for the next sweep instead of being burned as 'failed'.
+   */
+  releaseClaim(notificationId: string): Promise<void>;
+  /** Channel-specific dispatch (HTTP/RPC). Returns ok/fail/defer per row. */
+  dispatchOne(row: DueNotificationRow): Promise<DispatchResult>;
 };
 
 /**
@@ -191,10 +209,12 @@ export async function runSweepWithIO(io: SweepIO): Promise<SweepResult> {
   const recovered = await io.recoverStuckClaims();
   const voidedStale = await io.voidStaleParents();
   const due = await io.selectDue();
-  if (due.length === 0) return { processed: 0, sent: 0, failed: 0, recovered, voidedStale };
+  if (due.length === 0)
+    return { processed: 0, sent: 0, failed: 0, deferred: 0, recovered, voidedStale };
 
   let sent = 0;
   let failed = 0;
+  let deferred = 0;
   for (let i = 0; i < due.length; i += DISPATCH_CONCURRENCY) {
     const batch = due.slice(i, i + DISPATCH_CONCURRENCY);
     const results = await Promise.allSettled(
@@ -215,6 +235,10 @@ export async function runSweepWithIO(io: SweepIO): Promise<SweepResult> {
             await io.markSent(row);
             return { kind: 'sent' as const };
           }
+          if ('defer' in dispatchResult) {
+            await io.releaseClaim(row.notification_id);
+            return { kind: 'deferred' as const };
+          }
           await io.markFailed(row.notification_id, dispatchResult.error);
           return { kind: 'failed' as const };
         } catch (err) {
@@ -231,6 +255,7 @@ export async function runSweepWithIO(io: SweepIO): Promise<SweepResult> {
       if (r.status === 'fulfilled') {
         if (r.value.kind === 'sent') sent += 1;
         else if (r.value.kind === 'failed') failed += 1;
+        else if (r.value.kind === 'deferred') deferred += 1;
         // 'skipped' rows neither sent nor failed; they belong to the
         // sweep that won the claim.
       } else {
@@ -246,18 +271,21 @@ export async function runSweepWithIO(io: SweepIO): Promise<SweepResult> {
     }
   }
 
-  return { processed: due.length, sent, failed, recovered, voidedStale };
+  return { processed: due.length, sent, failed, deferred, recovered, voidedStale };
 }
 
-export async function runScheduledActionNoticesSweep(env: KiloClawEnv): Promise<SweepResult> {
+export async function runScheduledActionNoticesSweep(
+  env: KiloClawEnv,
+  options?: { ctx?: WaitUntilContext }
+): Promise<SweepResult> {
   const connectionString = env.HYPERDRIVE?.connectionString;
   if (!connectionString) {
     console.warn('[notices-sweep] HYPERDRIVE not bound; skipping');
-    return { processed: 0, sent: 0, failed: 0, recovered: 0, voidedStale: 0 };
+    return { processed: 0, sent: 0, failed: 0, deferred: 0, recovered: 0, voidedStale: 0 };
   }
-  if (!env.BACKEND_API_URL || !env.INTERNAL_API_SECRET) {
-    console.warn('[notices-sweep] BACKEND_API_URL or internal secret missing; skipping');
-    return { processed: 0, sent: 0, failed: 0, recovered: 0, voidedStale: 0 };
+  if (!env.BACKEND_API_URL || !hasWebInternalCredential(env)) {
+    console.warn('[notices-sweep] BACKEND_API_URL or web internal credential missing; skipping');
+    return { processed: 0, sent: 0, failed: 0, deferred: 0, recovered: 0, voidedStale: 0 };
   }
 
   const db = getWorkerDb(connectionString);
@@ -269,7 +297,8 @@ export async function runScheduledActionNoticesSweep(env: KiloClawEnv): Promise<
     claim: row => claimNotification(db, row),
     markSent: row => markSent(db, row),
     markFailed: (id, error) => markFailed(db, id, error),
-    dispatchOne: row => dispatchOne(env, row),
+    releaseClaim: id => releaseClaim(db, id),
+    dispatchOne: row => dispatchOne(env, row, options),
   };
   return runSweepWithIO(io);
 }
@@ -382,8 +411,9 @@ async function selectDueNotifications(db: WorkerDb): Promise<DueNotificationRow[
 
 export async function dispatchOne(
   env: KiloClawEnv,
-  row: DueNotificationRow
-): Promise<{ ok: true } | { ok: false; error: string }> {
+  row: DueNotificationRow,
+  options?: { ctx?: WaitUntilContext }
+): Promise<DispatchResult> {
   // Orphaned target — kilocode_users row missing for the FK. Fail
   // every channel uniformly so the row exits the pending pool with
   // a legible error_message instead of looping forever. Webapp/agent
@@ -397,7 +427,7 @@ export async function dispatchOne(
     case 'email':
       // Email goes through the web internal endpoint because the email
       // log + send infra lives in the web app.
-      return dispatchEmail(env, row);
+      return dispatchEmail(env, row, options);
     case 'webapp':
       // No-op dispatch — the banner reads its state from
       // `kiloclaw.getStatus.scheduledAction` on each poll, so we just
@@ -425,8 +455,9 @@ export async function dispatchOne(
 
 async function dispatchEmail(
   env: KiloClawEnv,
-  row: DueNotificationRow
-): Promise<{ ok: true } | { ok: false; error: string }> {
+  row: DueNotificationRow,
+  options?: { ctx?: WaitUntilContext }
+): Promise<DispatchResult> {
   // Narrow the optional bindings explicitly. The entry-point
   // runScheduledActionNoticesSweep already returns early when either
   // is missing, so in production this guard is dead code — but
@@ -435,45 +466,63 @@ async function dispatchEmail(
   // silently send an empty 'X-Internal-Secret' header (which the
   // backend would 401, marking every row failed with an opaque
   // 'dispatcher 401' instead of skipping the sweep loudly).
-  if (!env.BACKEND_API_URL || !env.INTERNAL_API_SECRET) {
-    return { ok: false, error: 'BACKEND_API_URL or internal secret not bound' };
+  if (!env.BACKEND_API_URL || !hasWebInternalCredential(env)) {
+    return {
+      ok: false,
+      defer: true,
+      error: 'BACKEND_API_URL or web internal credential not bound',
+    };
   }
   try {
-    const res = await fetch(
-      `${env.BACKEND_API_URL}/api/internal/kiloclaw/scheduled-action-side-effects`,
-      {
-        method: 'POST',
-        signal: AbortSignal.timeout(DISPATCH_TIMEOUT_MS),
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Internal-Secret': env.INTERNAL_API_SECRET,
-        },
-        body: JSON.stringify({
-          notificationId: row.notification_id,
-          kind: row.notification_kind,
-          channel: row.notification_channel,
-          targetId: row.target_id,
-          scheduledActionId: row.scheduled_action_id,
-          actionType: row.action_type,
-          userId: row.user_id,
-          userEmail: row.user_email,
-          userName: row.user_name,
-          instanceId: row.instance_id,
-          instanceSandboxId: row.instance_sandbox_id,
-          instanceName: row.instance_name,
-          sourceImageTag: row.source_image_tag,
-          sourceOpenclawVersion: row.source_openclaw_version,
-          targetImageTag: row.target_image_tag,
-          targetOpenclawVersion: row.target_openclaw_version,
-          overridePins: row.override_pins,
-          scheduledAt: row.scheduled_at,
-          noticeLeadHours: row.notice_lead_hours,
-          noticeSubject: row.notice_subject,
-          noticeBody: row.notice_body,
-          reason: row.reason,
-        }),
-      }
-    );
+    const url = `${env.BACKEND_API_URL}/api/internal/kiloclaw/scheduled-action-side-effects`;
+    const signal = AbortSignal.timeout(DISPATCH_TIMEOUT_MS);
+    const auth = await webInternalHeaders(env, STS_WEB_KILOCLAW_SCHEDULED_ACTIONS_WRITE, url, {
+      ctx: options?.ctx,
+      signal,
+    });
+    if (auth.kind === 'unavailable') {
+      // No credential means the email was never attempted: defer so the
+      // claimed row returns to 'pending' for the next sweep instead of
+      // being permanently marked 'failed' (STS outage, denial, origin
+      // or switch misconfiguration are all fixed outside this row).
+      return {
+        ok: false,
+        defer: true,
+        error: `web internal credential unavailable: ${auth.reason}`,
+      };
+    }
+    const res = await fetch(url, {
+      method: 'POST',
+      signal,
+      headers: {
+        'Content-Type': 'application/json',
+        ...auth.headers,
+      },
+      body: JSON.stringify({
+        notificationId: row.notification_id,
+        kind: row.notification_kind,
+        channel: row.notification_channel,
+        targetId: row.target_id,
+        scheduledActionId: row.scheduled_action_id,
+        actionType: row.action_type,
+        userId: row.user_id,
+        userEmail: row.user_email,
+        userName: row.user_name,
+        instanceId: row.instance_id,
+        instanceSandboxId: row.instance_sandbox_id,
+        instanceName: row.instance_name,
+        sourceImageTag: row.source_image_tag,
+        sourceOpenclawVersion: row.source_openclaw_version,
+        targetImageTag: row.target_image_tag,
+        targetOpenclawVersion: row.target_openclaw_version,
+        overridePins: row.override_pins,
+        scheduledAt: row.scheduled_at,
+        noticeLeadHours: row.notice_lead_hours,
+        noticeSubject: row.notice_subject,
+        noticeBody: row.notice_body,
+        reason: row.reason,
+      }),
+    });
     if (!res.ok) {
       const body = await res.text().catch(() => '');
       return { ok: false, error: `dispatcher ${res.status}: ${body.slice(0, 200)}` };
@@ -636,6 +685,19 @@ async function markSent(db: WorkerDb, row: DueNotificationRow): Promise<void> {
       AND t.status NOT IN ('applied', 'running')
     ON CONFLICT (target_id, kind, channel) DO NOTHING
   `);
+}
+
+/** CAS sending → pending for a deferred dispatch: the next sweep retries the row. */
+async function releaseClaim(db: WorkerDb, notificationId: string): Promise<void> {
+  await db
+    .update(kiloclaw_scheduled_action_notifications)
+    .set({ status: 'pending', claimed_at: null })
+    .where(
+      and(
+        eq(kiloclaw_scheduled_action_notifications.id, notificationId),
+        eq(kiloclaw_scheduled_action_notifications.status, 'sending')
+      )
+    );
 }
 
 async function markFailed(

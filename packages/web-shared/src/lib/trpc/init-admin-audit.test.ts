@@ -11,6 +11,8 @@ import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { defineTestUser, insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { resetAdminNetworkConfigForTest } from '@kilocode/web-shared/lib/admin/admin-network';
+import { setAdminStepUpEnabledForTest } from '@kilocode/web-shared/lib/config.server';
+
 import {
   adminMutationsMissingAuditSpec,
   inputFieldTarget,
@@ -370,12 +372,11 @@ describe('admin audit middleware', () => {
   });
 
   describe('with step-up enforced', () => {
-    const originalSwitch = process.env.ADMIN_STEP_UP_ENABLED;
     beforeEach(() => {
-      process.env.ADMIN_STEP_UP_ENABLED = 'true';
+      setAdminStepUpEnabledForTest(true);
     });
     afterEach(() => {
-      process.env.ADMIN_STEP_UP_ENABLED = originalSwitch;
+      setAdminStepUpEnabledForTest(undefined);
     });
 
     const webSessionId = 'admin-audit-session';

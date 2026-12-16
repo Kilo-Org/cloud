@@ -260,6 +260,7 @@ export type PrepareDeps = {
   /** This wrapper's allocation; a workspace stamped by another one came from a snapshot. */
   allocationId: string;
   log?: (message: string) => void;
+  onDiagnostic?: ControlDiagnosticReporter;
   onNativeDiagnostic?: ControlDiagnosticReporter;
   onPreparedRoute?: (spec: ControlPlaneRouteSpec) => void;
   /**
@@ -492,6 +493,9 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       reviewRefFetchMs: timings.reviewRefFetchMs,
       checkoutMs: timings.checkoutMs,
       ...(timings.checkoutPhase === undefined ? {} : { checkoutPhase: timings.checkoutPhase }),
+      ...(timings.expectedHeadFallback === undefined
+        ? {}
+        : { expectedHeadFallback: timings.expectedHeadFallback }),
     };
   }
   const workspaceHistory = createWorkspaceHistoryPreloader({
@@ -672,6 +676,18 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     });
   }
 
+  function reportPreparationFailure(
+    step: ControlPlanePreparationStep,
+    subtype: string | undefined
+  ) {
+    // Keep the free-text error and git failure in the file log.
+    deps.onDiagnostic?.('wrapper.lifecycle', {
+      phase: 'prepare_failed',
+      preparationStep: step,
+      ...(subtype === undefined ? {} : { subtype }),
+    });
+  }
+
   function emitFailure(
     sessionId: string,
     step: ControlPlanePreparationStep,
@@ -687,8 +703,12 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         : error instanceof WrapperBootstrapError
           ? error.subtype
           : undefined;
-    // The protocol documents the field on failures as checkout-timeout only.
-    const checkoutDiagnostics = subtype === 'git_checkout_timeout' ? reviewCheckout : undefined;
+    // The protocol documents the field on a checkout timeout or expected head verification failure.
+    const checkoutDiagnostics =
+      subtype === 'git_checkout_timeout' ||
+      reviewCheckout?.expectedHeadFallback === 'verification_failed'
+        ? reviewCheckout
+        : undefined;
     // A missing requested branch carries the clone's own ref count; no other
     // failure inspects the clone.
     const remoteBranchRefCount =
@@ -713,12 +733,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       ...(checkoutDiagnostics === undefined ? {} : { reviewCheckout: checkoutDiagnostics }),
       ...(remoteBranchRefCount === undefined ? {} : { remoteBranchRefCount }),
     });
-    // Closed native record; the free-text error and git failure stay in the file log.
-    deps.onNativeDiagnostic?.('wrapper.lifecycle', {
-      phase: 'prepare_failed',
-      preparationStep: step,
-      ...(subtype === undefined ? {} : { subtype }),
-    });
+    reportPreparationFailure(step, subtype);
   }
 
   async function withinStep<T>(
@@ -864,10 +879,40 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         redact,
         signal
       );
+    // `default` keeps the repository's own branch. The clone's origin/HEAD
+    // names it; a restored snapshot may point elsewhere, so read the remote's
+    // head again and give that branch to the checkout below.
+    const resolveDefaultBranchName = async (): Promise<string> => {
+      const readHead = () => runBranchGit(['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD']);
+      let resolved = await readHead();
+      if (resolved.exitCode !== 0) {
+        const refreshed = await runWorkspaceNetworkGit(
+          root,
+          ['remote', 'set-head', 'origin', '--auto'],
+          { cwd: directory, env, inheritEnv: false, signal },
+          redact,
+          signal,
+          runBoundedFetch
+        );
+        if (refreshed.exitCode === 0) resolved = await readHead();
+      }
+      const prefix = 'refs/remotes/origin/';
+      const name = resolved.exitCode === 0 ? resolved.stdout.trim() : '';
+      if (!name.startsWith(prefix) || name.length === prefix.length) {
+        throw workspaceBootstrapError(
+          'git_branch_missing',
+          'The repository default branch could not be resolved',
+          formatGitResultFailure(resolved, 'git symbolic-ref failed', redact),
+          true
+        );
+      }
+      return name.slice(prefix.length);
+    };
     // Spec §7 "Checkout, branch restore" (legacy apply-attach branch logic):
     // `-B <branch> origin/<branch>` breaks a working branch or a `session/*`
     // branch that has no upstream, so resolve the refs first.
-    const branch = checkoutBranch(spec);
+    let branch = checkoutBranch(spec);
+    if (spec.branchMode === 'default') branch = await resolveDefaultBranchName();
     if (usesSyntheticReviewCheckout(spec)) {
       await checkoutSyntheticReviewRef({
         runGit: (args, options) =>
@@ -886,6 +931,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         signal,
         redact,
         route: gitRoute,
+        ...(spec.expectedHeadSha === undefined ? {} : { expectedHeadSha: spec.expectedHeadSha }),
         // A restored snapshot already has the working tree's blobs. Only a
         // fresh code-review checkout collects the timings and the probe; neither
         // is awaited before a lifecycle frame.
@@ -979,7 +1025,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
             ? await stackedCheckoutTarget()
             : startRef,
         ];
-      } else if (!spec.branch || spec.branchMode === 'working') {
+      } else if (!spec.branch || spec.branchMode === 'working' || spec.branchMode === 'observed') {
         const existingBranch = await runBranchGit([
           'show-ref',
           '--verify',
@@ -1408,8 +1454,10 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       const index = roots.findIndex(root => root.directory === stored.directory);
       const incoming = index < 0 ? undefined : roots[index];
       if (incoming === undefined) return false;
-      const requestedBranch =
-        incoming.spec.branchMode === 'working' ? undefined : incoming.spec.branch;
+      // Derive the requested branch exactly as `routeRoots` does for the stored
+      // route: an observed root keeps the branch the user asked for, and
+      // recomputing it from `branch` alone would never match.
+      const requestedBranch = routeRoots(incoming.spec)[0]?.requestedBranch;
       return reconciled.inspections[index] === 'same' && requestedBranch === stored.requestedBranch;
     });
     const preparedDirectories = new Set(preparedRoots.map(root => root.directory));
@@ -2305,6 +2353,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         ? controller.signal
         : AbortSignal.any([externalSignal, controller.signal]);
     log(`control-plane sandbox prepare received directory=${input.directory} mode=${input.mode}`);
+    let currentStep: ControlPlanePreparationStep = 'sandbox_start';
     try {
       await mkdir(input.directory);
       const result = await withWorkspaceLock(input.directory, async () => {
@@ -2332,7 +2381,9 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
           additionalHostCredentials(credentials?.gitCredentials),
           cloneEnv,
           redact,
-          () => undefined,
+          step => {
+            currentStep = step;
+          },
           signal,
           undefined,
           [],
@@ -2383,6 +2434,15 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       };
     } catch (error) {
       signal.throwIfAborted();
+      const subtype = error instanceof WrapperBootstrapError ? error.subtype : undefined;
+      log(
+        `control-plane sandbox prepare failed workspace=${input.workspaceId} step=${currentStep}${
+          subtype === undefined ? '' : ` subtype=${subtype}`
+        } error=${redact(error instanceof Error ? error.message : String(error))}${
+          error instanceof WrapperBootstrapError && error.gitFailure ? ` ${error.gitFailure}` : ''
+        }`
+      );
+      reportPreparationFailure(currentStep, subtype);
       if (error instanceof SandboxPrepareError) throw error;
       if (error instanceof WrapperBootstrapError) {
         throw new SandboxPrepareError(

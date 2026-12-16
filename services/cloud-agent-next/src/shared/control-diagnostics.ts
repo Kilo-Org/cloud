@@ -85,6 +85,9 @@ export function controlUploadFailureStartsEpisode(
 export type ControlDiagnosticFields = Record<string, string | number | boolean | undefined>;
 export type ControlDiagnosticReporter = (event: string, fields: ControlDiagnosticFields) => void;
 
+/** The four read outcomes of the quiet-drain background inventory record. */
+export const quietDrainInventoryStatuses = ['ok', 'timeout', 'error', 'unavailable'] as const;
+
 export const controlLogSandboxIdSchema = z.string().regex(/^[A-Za-z0-9._:-]{1,256}$/);
 export const controlLogAllocationIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
 export const controlLogWrapperIdSchema = z.string().uuid();
@@ -92,6 +95,8 @@ const identifier = z.string().regex(/^[A-Za-z0-9_:-]{1,128}$/);
 const count = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const milliseconds = z.number().min(0).max(Number.MAX_SAFE_INTEGER);
 const syncStatusSchema = z.enum(['idle', 'busy', 'retry', 'finalizing', 'other']);
+const sessionStatusSchema = z.enum(['completed', 'failed', 'cancelled']);
+const statusSchema = z.union([sessionStatusSchema, z.enum(quietDrainInventoryStatuses)]);
 
 const terminalFailureCodeSchema = z.enum([
   'create_failed',
@@ -186,6 +191,7 @@ export const controlDiagnosticFieldsSchema = z
       'prepare_failed',
       'session_ready',
       'session_outcome',
+      'background_inventory',
       'status',
     ]),
     stage: z
@@ -228,7 +234,9 @@ export const controlDiagnosticFieldsSchema = z
     workspaceAction: z.enum(['reuse', 'bootstrap', 'not_needed']).optional(),
     sessionResolution: z.enum(['existing', 'restored', 'created']).optional(),
     kind: z.enum(['preparation', 'execution', 'finalizing']).optional(),
-    status: z.enum(['completed', 'failed', 'cancelled']).optional(),
+    status: statusSchema.optional(),
+    errorKind: z.enum(['rejected']).optional(),
+    observation: z.enum(['best_effort']).optional(),
     boardRead: z
       .enum([
         'initial_discriminator_aborted',
@@ -338,6 +346,7 @@ export const controlDiagnosticFieldsSchema = z
       .regex(/^[A-Za-z0-9_.:-]{1,128}$/)
       .optional(),
     messageId: identifier.optional(),
+    attemptId: z.string().uuid().optional(),
     partId: identifier.optional(),
     toolStatus: z.enum(['pending', 'running', 'completed', 'error']).optional(),
     probeStatus: z.enum(['found', 'missing', 'unavailable']).optional(),
@@ -376,6 +385,11 @@ export const controlDiagnosticFieldsSchema = z
     eventsReceived: count.optional(),
     descendantProgressEvents: count.optional(),
     sessionCount: count.optional(),
+    sessionsInTree: count.optional(),
+    runningJobs: count.optional(),
+    shellJobs: count.optional(),
+    subagentJobs: count.optional(),
+    waits: count.optional(),
     questionCount: count.optional(),
     permissionCount: count.optional(),
     bufferedBytes: count.optional(),
@@ -418,6 +432,7 @@ export const controlDiagnosticFieldsSchema = z
     aborted: z.boolean().optional(),
     timedOut: z.boolean().optional(),
     ownedTask: z.boolean().optional(),
+    atLimit: z.boolean().optional(),
     statusQueryPending: z.boolean().optional(),
     questionQueryPending: z.boolean().optional(),
     permissionQueryPending: z.boolean().optional(),
@@ -636,6 +651,21 @@ export function isUnreapedOwnedProcessDiagnostic(record: ControlDiagnosticRecord
 
 export function isAgentBoardStartupDiagnostic(record: ControlDiagnosticRecord): boolean {
   return record.event === 'control.request' && record.fields.boardRead !== undefined;
+}
+
+const quietDrainInventoryStatus = new Set<string>(quietDrainInventoryStatuses);
+
+/**
+ * One best-effort background inventory taken when a quiet drain expired. The
+ * phase identifies it, and the inventory statuses bound its read outcome.
+ */
+export function isQuietDrainInventoryDiagnostic(record: ControlDiagnosticRecord): boolean {
+  return (
+    record.event === 'session.execution' &&
+    record.fields.phase === 'background_inventory' &&
+    record.fields.status !== undefined &&
+    quietDrainInventoryStatus.has(record.fields.status)
+  );
 }
 
 export function emitControlDiagnostic(

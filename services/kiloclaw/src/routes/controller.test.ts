@@ -60,6 +60,10 @@ function makeEnv(options?: {
   workerEnv?: string;
   tryMarkInstanceReady?: Mock;
   internalApiSecret?: string;
+  sts?: {
+    mintTokens: (request: { tokens: { audience: string; scope: string }[] }) => Promise<unknown>;
+  };
+  backendApiUrl?: string;
   googleWorkspaceOauthClientId?: string;
   googleWorkspaceOauthClientSecret?: string;
   googleWorkspaceRefreshTokenEncryptionKey?: string;
@@ -95,7 +99,8 @@ function makeEnv(options?: {
           writeDataPoint: options.writeDataPoint,
         }
       : undefined,
-    BACKEND_API_URL: 'https://kilo.test',
+    BACKEND_API_URL: options?.backendApiUrl ?? 'http://localhost:3000',
+    STS: options?.sts,
     NEXT_PUBLIC_POSTHOG_KEY: options?.posthogKey,
     HYPERDRIVE: options?.hyperdriveConnectionString
       ? { connectionString: options.hyperdriveConnectionString }
@@ -582,7 +587,11 @@ describe('POST /checkin', () => {
 
   it('includes instanceId when dispatching instance-ready notifications for instance-keyed sandboxes', async () => {
     const tryMarkInstanceReady = vi.fn().mockResolvedValue({ shouldNotify: true, userId: null });
-    const env = makeEnv({ tryMarkInstanceReady, internalApiSecret: 'internal-secret' });
+    const env = makeEnv({
+      tryMarkInstanceReady,
+      internalApiSecret: 'internal-secret',
+      workerEnv: 'development',
+    });
     const instanceId = '11111111-1111-4111-8111-111111111111';
     const instanceSandboxId = 'ki_11111111111141118111111111111111';
     const headers = await makeAuthHeaders(instanceSandboxId);
@@ -601,8 +610,11 @@ describe('POST /checkin', () => {
     );
 
     expect(response.status).toBe(204);
+    await vi.waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalled();
+    });
     expect(fetchSpy).toHaveBeenCalledWith(
-      'https://kilo.test/api/internal/kiloclaw/instance-ready',
+      'http://localhost:3000/api/internal/kiloclaw/instance-ready',
       {
         method: 'POST',
         headers: {
@@ -621,7 +633,11 @@ describe('POST /checkin', () => {
 
   it('still dispatches instance-ready notification when the one-time email gate is closed', async () => {
     const tryMarkInstanceReady = vi.fn().mockResolvedValue({ shouldNotify: false, userId: null });
-    const env = makeEnv({ tryMarkInstanceReady, internalApiSecret: 'internal-secret' });
+    const env = makeEnv({
+      tryMarkInstanceReady,
+      internalApiSecret: 'internal-secret',
+      workerEnv: 'development',
+    });
     const headers = await makeAuthHeaders();
     const fetchSpy = vi
       .spyOn(globalThis, 'fetch')
@@ -638,8 +654,11 @@ describe('POST /checkin', () => {
     );
 
     expect(response.status).toBe(204);
+    await vi.waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalled();
+    });
     expect(fetchSpy).toHaveBeenCalledWith(
-      'https://kilo.test/api/internal/kiloclaw/instance-ready',
+      'http://localhost:3000/api/internal/kiloclaw/instance-ready',
       {
         method: 'POST',
         headers: {
@@ -652,6 +671,73 @@ describe('POST /checkin', () => {
           shouldNotify: false,
         }),
       }
+    );
+  });
+});
+
+describe('instance-ready web internal auth', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('sends an STS bearer and no internal secret to production web', async () => {
+    const tryMarkInstanceReady = vi.fn().mockResolvedValue({ shouldNotify: true, userId: null });
+    const mintTokens = vi.fn(
+      async (request: { tokens: { audience: string; scope: string }[] }) => ({
+        status: 'ok' as const,
+        tokens: request.tokens.map(({ audience, scope }) => ({
+          status: 'issued' as const,
+          audience,
+          scope,
+          token: 'fixture-sts-token',
+          jti: 'fixture-jti',
+          expiresAt: Math.floor(Date.now() / 1000) + 300,
+        })),
+      })
+    );
+    const env = makeEnv({
+      tryMarkInstanceReady,
+      sts: { mintTokens },
+      backendApiUrl: 'https://app.kilo.ai',
+    });
+    const headers = await makeAuthHeaders();
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(null, { status: 200 }));
+
+    const response = await controller.request(
+      '/checkin',
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(makeBody({ loadAvg5m: 0.05 })),
+      },
+      env
+    );
+
+    expect(response.status).toBe(204);
+    await vi.waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalled();
+    });
+    expect(fetchSpy).toHaveBeenCalledWith(
+      'https://app.kilo.ai/api/internal/kiloclaw/instance-ready',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          authorization: 'Bearer fixture-sts-token',
+        },
+        body: JSON.stringify({
+          userId: 'user-1',
+          sandboxId,
+          shouldNotify: true,
+        }),
+      }
+    );
+    expect(mintTokens).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tokens: [{ audience: 'web', scope: 'web:kiloclaw.instance-ready.write' }],
+      })
     );
   });
 });

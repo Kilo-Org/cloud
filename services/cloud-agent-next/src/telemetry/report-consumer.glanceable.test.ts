@@ -23,7 +23,6 @@ vi.mock('../db/pg.js', () => ({ getPgDb: () => database.current }));
 vi.mock('../../../../apps/web/node_modules/server-only/index.js', () => ({}));
 vi.mock('@kilocode/web-shared/lib/config.server', () => ({
   SESSION_INGEST_WORKER_URL: undefined,
-  SESSION_INGEST_WEB_ROUTES_SENDER_AUTH: undefined,
 }));
 
 vi.mock('@/lib/bounded-service-fetch', () => ({ fetchWithinBudget: vi.fn() }));

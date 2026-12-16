@@ -37,16 +37,17 @@ import {
   webInternalCredential,
   type WebInternalAuthEnv,
 } from '@kilocode/worker-utils/web-internal-credential';
-import { readAutoRoutingBenchmarkSecret } from './secrets';
+import { stsBrokerProof, readAutoRoutingBenchmarkSecret, type StsBrokerEnv } from './secrets';
 
 const DELIVERY_TIMEOUT_MS = 10_000;
 
-export type PaidBillingEnv = Omit<WebInternalAuthEnv, 'STS'> & {
-  STS?: Parameters<typeof readAutoRoutingBenchmarkSecret>[0]['STS'];
-  BENCH_DB: D1Database;
-  KILO_WEB_API_BASE_URL: string;
-  STS_ENVIRONMENT?: string;
-};
+export type PaidBillingEnv = Omit<WebInternalAuthEnv, 'STS'> &
+  StsBrokerEnv & {
+    STS?: Parameters<typeof readAutoRoutingBenchmarkSecret>[0]['STS'];
+    BENCH_DB: D1Database;
+    KILO_WEB_API_BASE_URL: string;
+    STS_ENVIRONMENT?: string;
+  };
 
 async function deliverPaidPoolPins(
   env: PaidBillingEnv,
@@ -64,7 +65,8 @@ async function deliverPaidPoolPins(
       header: 'x-internal-api-key',
       secret: () => readAutoRoutingBenchmarkSecret(env, 'INTERNAL_API_SECRET', ctx),
     },
-    url
+    url,
+    { brokerProof: stsBrokerProof(env) }
   );
   if (credential.kind === 'unavailable') {
     return { ok: false, error: `pool pins credential ${credential.reason}` };

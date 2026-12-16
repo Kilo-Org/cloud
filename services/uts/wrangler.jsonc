@@ -32,13 +32,7 @@
   // stays explicitly off on the mint Worker; redacted Observability logs export to Axiom via
   // `axiom-uts-logs` (`cloudflare-workers-uts`), and audit events go through `kilo-audit`.
   "logpush": false,
-  "routes": [
-    {
-      "pattern": "uts.kiloapps.io",
-      "zone_name": "kiloapps.io",
-      "custom_domain": true,
-    },
-  ],
+  "routes": [{ "pattern": "uts.kiloapps.io", "zone_name": "kiloapps.io", "custom_domain": true }],
   "vars": {
     "UTS_ENVIRONMENT": "production",
     "SANDBOX_V1_ENABLED_IDS": "9d278969-5453-4ae3-a51f-a8d2274a7b56",
@@ -65,10 +59,6 @@
     // to the direct host, a real Hyperdrive PATCH under load, the switch-token check) are not
     // verified either.
     "LOGIN_ROTATION": "off",
-    // The app's email sign-in. A start sends mail with no Turnstile, so it is admitted only with a
-    // verified device attestation over a single-use `email` challenge and the identity store's
-    // durable 30-starts-an-hour cap per client network (src/signin/native/routes.ts).
-    "UTS_NATIVE_EMAIL_SIGNIN": "on",
     // The bot-token mint (src/bot-token/policy.ts) admits each caller only for its pinned bot
     // account and organization. The benchmark Worker gets the four destination scopes its split
     // debug CLI and catalog reads need. Bouncer Watch gets Gateway inference and its own
@@ -117,6 +107,10 @@
     "ATTEST_APPLE_BUNDLE_ID": "com.kilocode.kiloapp",
     "ATTEST_PLAY_INTEGRITY_PACKAGE_NAME": "com.kilocode.kiloapp",
     "ATTEST_PLAY_INTEGRITY_CERT_DIGESTS": "89:8E:D2:CA:DA:01:0D:76:D1:CE:B4:98:A1:40:0D:E4:51:42:D3:E0:47:07:0C:CE:B6:0E:CB:E7:73:38:9D:6B",
+    // Pinned Ed25519 public key and single synthetic E2E account allowlist for continuous mobile
+    // E2E runs on Android emulators (private half lives in Infisical /workloads/kwf-e2e-runner).
+    "ATTEST_E2E_ED25519_PUBLIC_KEY": "MCowBQYDK2VwAyEA52AasUNaEATOTjhgHRBMZzdbxT5D4LgnNskNky0NtHY=",
+    "ATTEST_E2E_ALLOWED_ACCOUNT_IDS": "84575568-6741-41e2-9132-c7761f7d2c7e",
     // The public half of the `kilo-web` client key (src/bff/client-auth.ts): the web app signs its
     // private-key JWTs with the private half, UTS_KILO_WEB_CLIENT_KEY in the web workload's STS
     // bundle. Each environment has its own key pair; test/repo refuses one key in two environments
@@ -125,9 +119,10 @@
     "UTS_MAILGUN_DOMAIN": "app.kilocode.ai",
     "UTS_MAIL_FROM": "Kilo Code <hi@app.kilocode.ai>",
     "UTS_TURNSTILE_SITE_KEY": "0x4AAAAAAGf6ms6rusQO-TwK",
-    // Third-party OAuth device-code sign-in and consent organization picker (migration 0045).
-    "UTS_THIRD_PARTY_DEVICE_GRANTS": "on",
-    "UTS_THIRD_PARTY_CONSENT_ORG_PICKER": "on",
+    // Personal grants whose primary-email domain requires SSO they do not prove are only
+    // logged (`uts.grant.personal_domain_sso_mismatch`) until the cohort is reviewed; a
+    // reviewed deploy flips this to `enforce` to refuse them (src/grants/personal-sso.ts).
+    "UTS_PERSONAL_DOMAIN_SSO_MODE": "observe",
   },
   "durable_objects": {
     "bindings": [

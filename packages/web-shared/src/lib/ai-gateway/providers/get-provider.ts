@@ -289,9 +289,7 @@ async function directByokRoute(
     stream: request.body.stream === true,
   });
   return {
-    provider: createDirectByokGatewayProvider(directByok, directByokModel, upstream, {
-      servesCatalogId,
-    }),
+    provider: createDirectByokGatewayProvider(directByok, directByokModel, upstream),
     userByok: [{ decryptedAPIKey: credential.decryptedAPIKey, providerId: credential.providerId }],
     // The key's owner pays its upstream, never Kilo, whatever the id looks like: a bespoke id is
     // named by its provider or organization, and catalog-mode keys never serve free models.

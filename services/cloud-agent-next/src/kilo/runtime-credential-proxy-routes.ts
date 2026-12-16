@@ -91,7 +91,10 @@ function isAllowedBackendRoute(
     ) {
       return true;
     }
-    const match = /^\/api\/organizations\/([A-Za-z0-9._-]+)\/(models|defaults|modes)$/.exec(path);
+    const match =
+      /^\/api\/organizations\/([A-Za-z0-9._-]+)\/(models|defaults|modes|browser-policy)$/.exec(
+        path
+      );
     return match !== null && match[1] === organizationId;
   }
   return (

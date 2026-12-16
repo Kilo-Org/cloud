@@ -24,8 +24,25 @@ export const MAX_AUDIENCES_PER_MINT = 8;
 /** Path of the public key set under an issuer URL. */
 export const JWKS_PATH = '/.well-known/jwks.json';
 
+/** Path under an issuer origin that publishes its manager (Infisical JWT Auth) login key set. */
+export const MANAGER_AUTH_PATH = '/manager-auth';
+export const MANAGER_JWKS_PATH = `${MANAGER_AUTH_PATH}/.well-known/jwks.json`;
+
+/** Infisical JWT Auth login endpoint, under a manager base URL. */
+export const MANAGER_LOGIN_PATH = '/api/v1/auth/jwt-auth/login';
+
+/** The fields of a manager JWT Auth login answer STS and UTS both read. */
+export const ManagerLoginResponseSchema = z.object({
+  accessToken: z.string().min(1),
+  expiresIn: z.number().int().positive(),
+});
+export type ManagerLoginResponse = z.infer<typeof ManagerLoginResponseSchema>;
+
 /** The STS mint route for callers outside the Cloudflare account (`services/sts` README). */
 export const STS_TOKEN_HTTP_PATH = '/v1/token';
+
+/** Issuer prefix of a Vercel team token: `https://oidc.vercel.com/<team slug>`. */
+export const VERCEL_ISSUER_PREFIX = 'https://oidc.vercel.com/';
 
 /**
  * The issuer `sts-local` serves: the local block of `services/sts/wrangler.jsonc` runs the
@@ -37,7 +54,7 @@ export const LOCAL_STS_ISSUER = 'http://localhost:8825';
 /** The `iss` of STS-issued tokens, per environment; equals `STS_ISSUER` in `services/sts/wrangler.jsonc`. */
 export const STS_ISSUERS: Readonly<Record<StsEnvironment, string>> = {
   development: LOCAL_STS_ISSUER,
-  production: 'https://sts.kiloapps.io',
+  production: 'https://sts.kilo-sts.dev',
 };
 
 /**

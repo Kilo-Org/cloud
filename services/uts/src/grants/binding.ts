@@ -1,6 +1,6 @@
 import { type WaitUntil, withIdentityStore } from '../db/client';
 import type { AuthorityPorts } from '../sso-authority/ports';
-import { type GrantsAccess, identityStoreGrants } from './store';
+import { type GrantStoreOptions, type GrantsAccess, identityStoreGrants } from './store';
 
 /**
  * The identity store as the mint Worker sees it. An environment binds `IDENTITY_STORE` (the primary
@@ -38,8 +38,11 @@ export function operatorStoreBinding(env: {
 export function grantsAccess(
   connectionString: string,
   context: WaitUntil,
-  ports: AuthorityPorts
+  ports: AuthorityPorts,
+  options: GrantStoreOptions = {}
 ): GrantsAccess {
   return work =>
-    withIdentityStore(connectionString, context, store => work(identityStoreGrants(store, ports)));
+    withIdentityStore(connectionString, context, store =>
+      work(identityStoreGrants(store, ports, options))
+    );
 }

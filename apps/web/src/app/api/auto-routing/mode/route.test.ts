@@ -414,27 +414,25 @@ describe('/api/auto-routing/mode', () => {
       expect(await db.select().from(admin_action_audit_logs)).toEqual([]);
     });
 
-    test('an admitted staff member reads and writes the organization mode, and the write is recorded', async () => {
-      mockedStaffAuthority.mockImplementation(async auth => ({ ...auth, user: staff }));
-
-      expect((await GET(request(query))).status).toBe(200);
-      expect((await PUT(request(query, { mode: 'best_accuracy' }))).status).toBe(200);
-      expect(mockedUpdateMode).toHaveBeenCalledWith({
-        ownerType: 'org',
-        ownerId: organizationId,
-        mode: 'best_accuracy',
+    test('a staff member without an approved support grant is denied and writes nothing', async () => {
+      mockedStaffAuthority.mockImplementation(async (auth, params) => {
+        await params.authorize?.(auth.user);
+        return { ...auth, user: staff };
       });
+
+      for (const response of [
+        await GET(request(query)),
+        await PUT(request(query, { mode: 'best_accuracy' })),
+      ]) {
+        expect(response.status).toBe(403);
+        await expect(response.json()).resolves.toEqual({
+          error: 'Explicit support access is required for this organization',
+        });
+      }
+      expect(mockedUpdateMode).not.toHaveBeenCalled();
+      expect(mockedRequireActiveSubscription).not.toHaveBeenCalled();
       expect(mockedStaffAuthority).toHaveBeenCalledTimes(2);
-      expect(await db.select().from(admin_action_audit_logs)).toEqual([
-        expect.objectContaining({
-          actor_id: staff.id,
-          action: 'organization.auto_routing_mode.set',
-          outcome: 'success',
-          target_type: 'organization',
-          target_id: organizationId,
-          metadata: { mode: 'best_accuracy', heldRoles: [] },
-        }),
-      ]);
+      expect(await db.select().from(admin_action_audit_logs)).toEqual([]);
     });
 
     test('staff who hold a real billing role never reach the staff guard', async () => {

@@ -160,17 +160,15 @@ async function verdictsForCaller(
   const pairs = await Promise.all(
     modelIds.map(async id => ({ id, target: await resolveOpenRouterModelAlias(id) }))
   );
-  const deniedInScope = organizationId
-    ? new Set(
-        await deniedAutoRoutingModelIdsForMember({
-          userId,
-          organizationId,
-          organizationBot,
-          apiKind: 'chat_completions',
-          modelIds: [...new Set(pairs.flatMap(({ id, target }) => [id, target]))],
-        })
-      )
-    : await getConfiguredUnavailableModelIdSet();
+  const deniedInScope = new Set(
+    await deniedAutoRoutingModelIdsForMember({
+      userId,
+      organizationId: organizationId ?? null,
+      organizationBot,
+      apiKind: 'chat_completions',
+      modelIds: [...new Set(pairs.flatMap(({ id, target }) => [id, target]))],
+    })
+  );
   return new Map(
     pairs.map(({ id, target }) => [
       id,
@@ -273,7 +271,7 @@ export async function prepareAutoRoutingPreview(request: Request) {
     }
     const policy = previewPolicy(principalKiloUserId, organizationId, organizationBot);
     const { deniedModels } = policy;
-    const table = organizationId ? await getCachedRoutingTable(profile) : null;
+    const table = await getCachedRoutingTable(profile);
     if (organizationId && !table) {
       return { kind: 'error', response: previewError(503, 'preview_unavailable') } as const;
     }

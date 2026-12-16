@@ -3,6 +3,7 @@ import {
   STS_SESSION_SYNC_HOSTED_LIFECYCLE_WRITE,
   STS_SESSION_SYNC_INTERNAL_CALL,
   STS_SESSION_SYNC_SUMMARIES_READ,
+  STS_SESSION_SYNC_TRANSCRIPT_READ,
 } from '@kilocode/sts-contracts';
 import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
 import { describe, expect, it } from 'vitest';
@@ -76,6 +77,7 @@ describe('protected-resource metadata', () => {
         STS_SESSION_SYNC_INTERNAL_CALL.scope,
         STS_SESSION_SYNC_HOSTED_LIFECYCLE_WRITE.scope,
         STS_SESSION_SYNC_SUMMARIES_READ.scope,
+        STS_SESSION_SYNC_TRANSCRIPT_READ.scope,
       ],
     });
   });

@@ -5178,17 +5178,20 @@
         "description": "सूचना अधिक्रमित करण्याचे किंवा मॉडेल जेलब्रेक करण्याचे प्रयत्न शोधतो."
       },
       "pii": {
-        "label": "PII आणि गुप्त माहिती"
+        "label": "PII आणि गुप्त माहिती",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API की",
+      "contactInformation": "संपर्काची माहिती",
       "personalData": {
         "label": "वैयक्तिक माहिती",
         "description": "नावे, ईमेल पत्ते, दूरध्वनी क्रमांक."
       },
       "secrets": {
         "label": "गुप्त माहिती",
-        "description": "API की, टोकन, पासवर्ड."
+        "description": "API की, टोकन."
       }
     }
   },

@@ -1,5 +1,6 @@
 import {
   gatewayCiBotAccountId,
+  INTERNAL_BOT_ORGANIZATION_ROLES,
   isGatewayCiBotAccountId,
   KILO_CI_BOT_PAYER_ORGANIZATION_ID,
   type UtsEnvironment,
@@ -16,7 +17,11 @@ import { accounts, authorityHolds } from '../db/schema';
 import { roleAllowsScopes } from '../grants/refresh-queries';
 import { orgMembershipOf, type OrgsDirectory } from '../sso-authority/ports';
 import { lockSubject } from '../subjects/authority-locks';
-import { lockSelectedOrgAuthority, orgAuthorityUnavailable } from '../subjects/selected-sso';
+import {
+  assertAuthorityVersionFence,
+  lockSelectedOrgAuthority,
+  orgAuthorityUnavailable,
+} from '../subjects/selected-sso';
 import { botAccountRevoked } from './revocation';
 
 export type BotTokenInput = {
@@ -95,6 +100,13 @@ export function identityStoreBotTokens(store: IdentityStore, orgs: OrgsDirectory
             LEFT JOIN ${accounts} AS a ON a.id = ${input.accountId}`);
           const row = rows[0];
           if (row?.held === true) orgAuthorityUnavailable();
+          await assertAuthorityVersionFence(
+            tx,
+            input.accountId,
+            membership === null || membership.kind === 'unavailable'
+              ? undefined
+              : membership.authorityVersion
+          );
           accountStatus = row?.account_status;
           revoked = row?.revoked ?? false;
         } else {
@@ -111,7 +123,8 @@ export function identityStoreBotTokens(store: IdentityStore, orgs: OrgsDirectory
         const role = active ? (ciMember ? 'member' : membershipRole) : null;
         const denial = !active
           ? 'account_inactive'
-          : (role !== 'owner' && role !== 'member') || !roleAllowsScopes([input.scope], role)
+          : !INTERNAL_BOT_ORGANIZATION_ROLES.some(allowed => allowed === role) ||
+              !roleAllowsScopes([input.scope], role)
             ? 'membership_denied'
             : null;
         const result: BotTokenResult =

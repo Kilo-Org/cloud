@@ -287,6 +287,16 @@ const EXCEPTIONS = {
     signals: { 'helper-call': 1, primitive: 1 },
     pins: ['export async function verifyAutoDecision('],
   },
+  'packages/sts-contracts/src/broker-auth.ts': {
+    reason:
+      'Definition of the SecretsBroker per-workload caller HMAC proof (T6-C2): STS verifies a proof its own caller workloads mint under per-workload keys STS holds; it admits no inbound Kilo API credential, so it is not a phase 4 verifier',
+    signals: { primitive: 1 },
+    pins: [
+      'export async function verifyBrokerCallerProof(',
+      'constantTimeEqual(expected, presentedBytes)',
+      'subtle.timingSafeEqual(a, b)',
+    ],
+  },
   'packages/encryption/src/timing-safe-equal.ts': {
     reason: 'Definition of timingSafeEqual',
     signals: { primitive: 1 },
@@ -476,15 +486,11 @@ const EXCEPTIONS = {
     signals: { 'verify-library': 1 },
     pins: ["'@kilocode/verify'", 'issuer: UTS_ENDPOINTS[configured.environment].issuer'],
   },
-  'services/audit-relay/src/credential-issuance-ingress.ts': {
-    reason: 'C4 receipt ingress: STS service tokens only, for the Web workload; no user verifier',
+  'packages/worker-uts-auth/src/auth-gate.ts': {
+    reason:
+      'Shared Worker unified auth gate over @kilocode/verify for UTS user access tokens and UTS PATs with compile-time-enforced organization + SSO authorization; each adopting Worker is a listed surface',
     signals: { 'verify-library': 1 },
-    pins: [
-      "'@kilocode/verify'",
-      'const { audience, scope } = STS_CREDENTIAL_ISSUANCE_PUBLISH;',
-      "{ issuer: 'sts', scope }",
-      "result.caller.kind !== 'service' || result.caller.workload !== 'web'",
-    ],
+    pins: ["'@kilocode/verify'", 'issuer: UTS_ENDPOINTS[environment].issuer'],
   },
   'services/code-review-infra/src/backend-auth.ts': {
     reason:
@@ -501,6 +507,12 @@ const EXCEPTIONS = {
     reason: 'Third party: Cloudflare Access JWT of the team domain',
     signals: { primitive: 1, 'auth-library-import': 1 },
     pins: ['.cloudflareaccess.com', '/cdn-cgi/access/certs'],
+  },
+  'services/sts/src/dos/capability-auth.ts': {
+    reason:
+      'STS internal Durable Object RPC capability: STS verifies an HMAC token it mints itself for its own same-Worker object calls, keyed by its own Worker secret; not an inbound Kilo API credential accepted by a phase 4 verifier',
+    signals: { primitive: 1 },
+    pins: ['crypto.subtle.timingSafeEqual(expected, presentedBytes)'],
   },
   'services/sts/src/dos/TokenKeySetDO.ts': {
     reason:
@@ -551,6 +563,12 @@ const EXCEPTIONS = {
     signals: { 'verify-library': 1 },
     pins: ["feed: 'refresh'", "client_id: z.literal('kilo-web')"],
   },
+  'services/uts/src/dos/rpc-auth.ts': {
+    reason:
+      "UTS, the issuer (design section 5): the internal HMAC-SHA256 caller proof on UTS's own privileged Durable Objects (UtsSignerDO, UtsFeedDO, UtsManagerAuthDO), keyed from the STS bundle and bound to environment, jurisdiction, class, method and object; it admits no inbound Kilo API credential, so it is not a phase 4 verifier",
+    signals: { primitive: 1 },
+    pins: ['export async function verifyDoRpcAuth(', 'timingSafeEqual(presentedBytes, expected)'],
+  },
   'services/uts/src/dev.ts': {
     reason: 'Local UTS entrypoint checks a fixture handoff against a synthetic account',
     signals: { primitive: 1 },
@@ -569,9 +587,10 @@ const EXCEPTIONS = {
   },
   'services/uts/src/account/bearer.ts': {
     reason:
-      'UTS, the issuer (design section 5): its account API and the broker exchange check the access tokens UTS itself signs, under its own signer keys; not a phase 4 verifier',
-    signals: { primitive: 1, 'auth-library-import': 1 },
+      'UTS checks its own access tokens and imports only the shared PAT prefix to distinguish token formats. It is not a phase 4 verifier.',
+    signals: { primitive: 1, 'auth-library-import': 1, 'verify-library': 1 },
     pins: [
+      "import { PAT_PREFIX } from '@kilocode/verify/pat-format';",
       'typ: UTS_ACCESS_TOKEN_TYPE',
       'issuer: config.endpoints.issuer',
       'claims.data.aud !== audience',
@@ -589,6 +608,12 @@ const EXCEPTIONS = {
       'Third party: UTS provider sign-in checks the ID token of an upstream OIDC provider under that provider key set and issuers (src/signin/providers/specs.ts)',
     signals: { primitive: 1, 'auth-library-import': 1 },
     pins: ['keySet(spec.endpoints.jwks)', 'issuer: [...spec.endpoints.issuers]'],
+  },
+  'services/uts/src/oidc-exchange/verify-jwt.ts': {
+    reason:
+      'Third party: UTS workload OIDC token exchange verifies an external IdP OIDC JWT under that issuer JWKS before minting a Kilo bot token',
+    signals: { primitive: 1, 'auth-library-import': 1 },
+    pins: ['createLocalJWKSet(jwks as unknown as JSONWebKeySet)', 'algorithms: SUPPORTED_ALGS'],
   },
   'services/uts/src/signin/cli-org-continuation.ts': {
     reason:
@@ -624,6 +649,14 @@ const EXCEPTIONS = {
     pins: [
       "{ name: 'ECDSA', hash }, key, signature, subject.signed",
       "{ name: 'ECDSA', hash: 'SHA-256' }, key, raw, nonce",
+    ],
+  },
+  'services/uts/src/attest/gate.ts': {
+    reason:
+      'UTS mobile E2E attestation (design section 5.5): verifies an Ed25519 signature pinned to ATTEST_E2E_ED25519_PUBLIC_KEY over the single-use kilo-mobile code challenge for allowlisted synthetic E2E accounts only; not a Kilo API credential',
+    signals: { primitive: 1 },
+    pins: [
+      "crypto.subtle.verify(\n      'Ed25519',\n      key,\n      signature,\n      new TextEncoder().encode(challenge)\n    )",
     ],
   },
   'services/uts/src/signin/device/continuation.ts': {

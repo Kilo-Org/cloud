@@ -14,7 +14,12 @@ import {
   fakeTransports,
 } from '../../src/notices/fake-transports';
 import type { NoticeKind } from '../../src/notices/kinds';
-import { type NoticeStore, identityStoreNotices, noticesAccess } from '../../src/notices/store';
+import {
+  type NoticeStore,
+  credentialCreatedKey,
+  identityStoreNotices,
+  noticesAccess,
+} from '../../src/notices/store';
 import { readSecurityView } from '../../src/notices/security-view';
 import { recordBrowserSignIn, recordDeviceSignIn } from '../../src/notices/sign-in';
 import {
@@ -618,7 +623,9 @@ describe('notice delivery statements', () => {
       `UPDATE uts.notices SET created_at = now() - interval '61 minutes' WHERE id = $1`,
       [noticeId]
     );
-    expect(await notices.claimCredentialNotice(accountId, 'pat', patId)).toBeNull();
+    expect(
+      await notices.claimCredentialNotice(accountId, credentialCreatedKey('pat', patId))
+    ).toBeNull();
   });
 
   it('sweeps due notices, reclaims a stopped claim, and gives up after 24 hours', async () => {

@@ -1,4 +1,13 @@
 import { z } from 'zod';
+import {
+  SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH,
+  SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH,
+  SECRET_CRUD_DECISIONS,
+  STS_SECRET_CRUD,
+  STS_SECRET_CRUD_APPROVE,
+} from './service-names';
+
+export { STS_SECRET_CRUD, STS_SECRET_CRUD_APPROVE };
 
 /**
  * Self-serve secret CRUD (Step 14 / IMP-18). Split custody:
@@ -16,19 +25,6 @@ import { z } from 'zod';
  * Production has NO value-read route by design: metadata, blind write and delete only. Value
  * reads exist only for the isolated `dev` Infisical environment.
  */
-
-export const STS_SECRET_CRUD = { audience: 'sts', scope: 'sts:secret-crud' } as const;
-
-/**
- * The UTS-issued staff scope for approval decisions: registered in `@kilocode/uts-contracts`
- * with `stepUp: true`, so UTS itself refuses the mint without a fresh passkey ceremony on
- * the staff browser session. STS requires this scope (not the base scope) on
- * challenge/approve/reject, on top of its own nonce + spent-`jti` binding.
- */
-export const STS_SECRET_CRUD_APPROVE = {
-  audience: 'sts',
-  scope: 'sts:secret-crud.approve',
-} as const;
 
 /** Header carrying the staff member's UTS access token (`Bearer <token>`). */
 export const UTS_STAFF_AUTHORIZATION_HEADER = 'x-uts-staff-authorization';
@@ -207,15 +203,21 @@ export const SecretCrudListRequestsRequestSchema = z.strictObject({
 export const SecretCrudApprovalChallengeRequestSchema = z.strictObject({
   requestId: z.uuid(),
   /** The decision the approver is about to confirm on the UTS origin; STS records it with the challenge. */
-  decision: z.enum(['approve', 'reject']),
+  decision: z.enum(SECRET_CRUD_DECISIONS),
 });
 export const SecretCrudApproveRequestSchema = z.strictObject({
   requestId: z.uuid(),
-  approvalNonce: z.string().min(32).max(128),
+  approvalNonce: z
+    .string()
+    .min(SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH)
+    .max(SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH),
 });
 export const SecretCrudRejectRequestSchema = z.strictObject({
   requestId: z.uuid(),
-  approvalNonce: z.string().min(32).max(128),
+  approvalNonce: z
+    .string()
+    .min(SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH)
+    .max(SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH),
 });
 export const SecretCrudOpenSlotRequestSchema = z.strictObject({ requestId: z.uuid() });
 export const SecretCrudExecuteWriteRequestSchema = z.strictObject({
@@ -356,7 +358,7 @@ export type SecretCrudChallengeLookupRequest = z.infer<
 >;
 export const SecretCrudChallengeLookupResultSchema = z.nullable(
   z.strictObject({
-    decision: z.enum(['approve', 'reject']),
+    decision: z.enum(SECRET_CRUD_DECISIONS),
     operation: SecretChangeOperationSchema,
     environment: z.literal('production'),
     folder: SecretFolderSchema,

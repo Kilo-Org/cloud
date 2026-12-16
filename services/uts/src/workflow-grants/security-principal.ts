@@ -1,4 +1,4 @@
-import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
+import type { BrokerProofOptions, MintRequest, MintResult } from '@kilocode/sts-contracts';
 import {
   BotRuntimeLinkResultSchema,
   UTS_AUTOMATION_RUNTIME_ADMISSION_PATH,
@@ -29,13 +29,15 @@ async function requestWorkGrantWeb(
   context: ExecutionContext,
   path: string,
   scope: string,
-  input: unknown
+  input: unknown,
+  brokerProof?: BrokerProofOptions
 ): Promise<Response | null> {
   const posted = await postWeb(binding, config, context, {
     scope,
     path,
     body: input,
     timeoutMs: 5_000,
+    ...(brokerProof === undefined ? {} : { brokerProof }),
   });
   return posted.status === 'sent' ? posted.response : null;
 }
@@ -43,7 +45,8 @@ async function requestWorkGrantWeb(
 export function securityPrincipalResolver(
   binding: Partial<PrincipalMintBinding> | undefined,
   config: UtsConfig,
-  ctx: ExecutionContext
+  ctx: ExecutionContext,
+  brokerProof?: BrokerProofOptions
 ): SecurityPrincipalResolver {
   return async input => {
     try {
@@ -53,7 +56,8 @@ export function securityPrincipalResolver(
         ctx,
         UTS_SECURITY_PRINCIPAL_PATH,
         UTS_SECURITY_PRINCIPAL_SCOPE,
-        input
+        input,
+        brokerProof
       );
       if (response === null) return { status: 'unavailable' };
       if (!response.ok) {
@@ -73,7 +77,8 @@ export function securityPrincipalResolver(
 export function workGrantLinkValidator(
   binding: Partial<PrincipalMintBinding> | undefined,
   config: UtsConfig,
-  ctx: ExecutionContext
+  ctx: ExecutionContext,
+  brokerProof?: BrokerProofOptions
 ): WorkGrantLinkValidator & WebWorkGrantRevokeValidator {
   return async (input: Parameters<WorkGrantLinkValidator | WebWorkGrantRevokeValidator>[0]) => {
     try {
@@ -83,7 +88,8 @@ export function workGrantLinkValidator(
         ctx,
         UTS_WORK_GRANT_LINK_PATH,
         UTS_WORK_GRANT_LINK_SCOPE,
-        input
+        input,
+        brokerProof
       );
       if (response === null) return 'unavailable';
       await response.body?.cancel();
@@ -98,7 +104,8 @@ export function workGrantLinkValidator(
 export function botRuntimeLinkValidator(
   binding: Partial<PrincipalMintBinding> | undefined,
   config: UtsConfig,
-  ctx: ExecutionContext
+  ctx: ExecutionContext,
+  brokerProof?: BrokerProofOptions
 ): ValidateBotRuntimeLink {
   return async input => {
     try {
@@ -108,7 +115,8 @@ export function botRuntimeLinkValidator(
         ctx,
         UTS_BOT_LINK_PATH,
         UTS_BOT_LINK_SCOPE,
-        input
+        input,
+        brokerProof
       );
       if (response === null) return 'unavailable';
       if (response.status !== 200) {
@@ -128,7 +136,8 @@ export function automationRuntimeLinkValidator(
   binding: Partial<PrincipalMintBinding> | undefined,
   config: UtsConfig,
   ctx: ExecutionContext,
-  webhook: WebhookRuntimeAdmissionBinding | undefined
+  webhook: WebhookRuntimeAdmissionBinding | undefined,
+  brokerProof?: BrokerProofOptions
 ): NonNullable<BotRuntime['validateAutomation']> {
   return async (source, cloudAgentSessionId, phase) => {
     try {
@@ -147,7 +156,8 @@ export function automationRuntimeLinkValidator(
         ctx,
         UTS_AUTOMATION_RUNTIME_ADMISSION_PATH,
         UTS_WORK_GRANT_LINK_SCOPE,
-        { source, cloudAgentSessionId, phase }
+        { source, cloudAgentSessionId, phase },
+        brokerProof
       );
       await response?.body?.cancel();
       if (response?.status === 204) return 'valid';

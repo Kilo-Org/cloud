@@ -148,6 +148,11 @@ const nextConfig = {
         destination: '/organizations/:id/subscriptions',
         permanent: true,
       },
+      {
+        source: '/admin/:tool(safety-identifiers|bulk-block|blacklisted-domains)',
+        destination: '/admin/abuse?tool=:tool',
+        permanent: false,
+      },
     ];
   },
 

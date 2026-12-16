@@ -121,35 +121,27 @@ export async function getOrganizationSeatUsage(
 }
 
 /**
- * Serializes everything one organization's invitations do: the duplicate
- * lookup, the seat check and the insert. A caller takes it first, so two
- * concurrent invites for the same address cannot both pass the duplicate
- * lookup (there is no unique constraint on `(organization_id, email)`), and
- * neither can take the last free seat twice.
- *
- * `pg_advisory_xact_lock` blocks the second transaction until the first
- * commits, and the lock releases at commit or rollback. It is advisory rather
- * than a row lock on `organizations`, so it orders only invitations and leaves
- * unrelated writes to that row alone.
+ * Serializes invitations and role changes that take a seat. Take it before
+ * organization row locks so concurrent requests cannot take the last seat
+ * twice or deadlock. Invites also use it to prevent duplicate addresses.
  */
 export async function lockOrganizationInvites(
   tx: DrizzleTransaction,
   organizationId: Organization['id']
 ): Promise<void> {
   await tx.execute(
-    sql`SELECT pg_advisory_xact_lock(hashtextextended(${organizationId} || ':invite', 0))`
+    sql`SELECT pg_advisory_xact_lock(hashtextextended(${organizationId.toLowerCase()} || ':invite', 0))`
   );
 }
 
 /**
- * Refuses an invitation that would take a seat the organization does not have,
- * using the same rule the invite dialogs show (`hasInviteSeatCapacity`). A
- * billing manager takes no seat, so that role is never gated.
+ * Refuses an invitation or role change that would take a seat the organization
+ * does not have, using the same rule the invite dialogs show. A billing manager
+ * takes no seat, so that role is never gated.
  *
- * The caller must already hold {@link lockOrganizationInvites}, which is what
- * makes the read-then-insert safe against a concurrent invite.
+ * The caller must hold {@link lockOrganizationInvites} until the write commits.
  *
- * This gates invitations only. Adding a membership directly — SCIM directory
+ * Adding a membership directly — SCIM directory
  * sync (`directory-sync.ts`), SSO sign-in (`user/sso.ts`), the admin add-member
  * route, a sales-demo seed, or the subscription's owner grant — has never
  * enforced a seat limit and still does not, so those paths can take the last

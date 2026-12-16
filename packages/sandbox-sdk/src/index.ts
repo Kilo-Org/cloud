@@ -18,6 +18,14 @@ export type { Sandbox } from './sandbox.js';
 export type { Chat } from './chat.js';
 export type { Process } from './process.js';
 export type { FileContent, Files } from './files.js';
+export type {
+  ConnectOptions,
+  Terminal,
+  TerminalClosed,
+  TerminalConnection,
+  TerminalExit,
+  TerminalInput,
+} from './terminal.js';
 export { SandboxError } from './transport.js';
 export { sandboxScopes } from './types.js';
 export type * from './types.js';

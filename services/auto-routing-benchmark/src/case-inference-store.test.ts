@@ -1518,11 +1518,8 @@ describe('outstanding receipt: one payer chains two logical calls', () => {
 describe('case inference capability configuration', () => {
   const SPLIT_SECRET = 'split-secret';
 
-  it('pins the production gateway arm to STS even with a legacy selector', async () => {
-    const resolved = await createCaseInferenceDeps({
-      ...bindings,
-      BENCHMARK_CASE_GATEWAY_AUTH: 'legacy',
-    });
+  it('uses the scoped STS token for the production Gateway', async () => {
+    const resolved = await createCaseInferenceDeps(bindings);
     expect(resolved.resolvePayer).toBeDefined();
     const token = resolved.gatewayToken
       ? await resolved.gatewayToken(new AbortController().signal)
@@ -1553,7 +1550,6 @@ describe('case inference capability configuration', () => {
     const resolved = await createCaseInferenceDeps({
       ...bindings,
       STS_ENVIRONMENT: 'development',
-      BENCHMARK_CASE_GATEWAY_AUTH: 'legacy',
       STS: stsBinding({
         INTERNAL_API_SECRET: '   ',
         BENCHMARK_CASE_CAPABILITY_SECRET: SPLIT_SECRET,

@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { CloudAgentRunFailureClassifications } from '@kilocode/worker-utils/cloud-agent-queue-report';
 import { CONTROL_PLANE_FAILURE_REASON_VALUES } from '../shared/control-plane-protocol.js';
 import {
+  CLOUD_AGENT_COMPUTE_ACCOUNT_LIMIT_CODE_ENV,
   classifyControlPlaneFailure,
   classifyControlPlaneRunFailure,
+  computeAccountLimitCodeEnabled,
   type ControlPlaneDispatchState,
 } from './control-plane-failure.js';
 
@@ -128,10 +130,26 @@ const cases: ReadonlyArray<
   ],
   ['github_ip_allow_list', 'pre_dispatch', 'failed', 'pre_dispatch', 'workspace_setup_failed'],
   ['github_ip_allow_list', 'accepted', 'failed', 'pre_dispatch', 'workspace_setup_failed'],
+  [
+    'github_repository_access_denied',
+    'pre_dispatch',
+    'failed',
+    'pre_dispatch',
+    'workspace_setup_failed',
+  ],
+  [
+    'github_repository_access_denied',
+    'accepted',
+    'failed',
+    'pre_dispatch',
+    'workspace_setup_failed',
+  ],
   ['billing_blocked', 'pre_dispatch', 'failed', 'pre_dispatch', 'payment_required'],
   ['billing_blocked', 'accepted', 'failed', 'pre_dispatch', 'payment_required'],
   ['container_limit_reached', 'pre_dispatch', 'failed', 'pre_dispatch', 'container_limit_reached'],
   ['container_limit_reached', 'accepted', 'failed', 'pre_dispatch', 'container_limit_reached'],
+  ['byoc_aws_quota_exceeded', 'pre_dispatch', 'failed', 'pre_dispatch', 'container_limit_reached'],
+  ['byoc_aws_quota_exceeded', 'accepted', 'failed', 'pre_dispatch', 'container_limit_reached'],
   ['account_blocked', 'pre_dispatch', 'failed', 'pre_dispatch', 'account_blocked'],
   ['account_blocked', 'accepted', 'failed', 'pre_dispatch', 'account_blocked'],
   ['invalid_configuration', 'pre_dispatch', 'failed', 'pre_dispatch', 'sandbox_connect_failed'],
@@ -187,6 +205,19 @@ const cases: ReadonlyArray<
   ['execution_limit', 'accepted', 'interrupted', 'interruption', 'system_interrupt'],
 ];
 
+describe('computeAccountLimitCodeEnabled', () => {
+  it('enables the dedicated code only for the exact value 1', () => {
+    expect(
+      computeAccountLimitCodeEnabled({ [CLOUD_AGENT_COMPUTE_ACCOUNT_LIMIT_CODE_ENV]: '1' })
+    ).toBe(true);
+    expect(
+      computeAccountLimitCodeEnabled({ [CLOUD_AGENT_COMPUTE_ACCOUNT_LIMIT_CODE_ENV]: 'true' })
+    ).toBe(false);
+    expect(computeAccountLimitCodeEnabled({})).toBe(false);
+    expect(computeAccountLimitCodeEnabled(undefined)).toBe(false);
+  });
+});
+
 describe('classifyControlPlaneFailure', () => {
   it('classifies a quiet drain expiry as a platform failure without wrapper output', () => {
     expect(
@@ -215,6 +246,39 @@ describe('classifyControlPlaneFailure', () => {
       reportStatus: 'failed',
       responsibility: 'user',
       failureReason: 'container_limit_reached',
+    });
+  });
+
+  it('keeps the legacy quota classification until the compute account limit code is enabled', () => {
+    expect(
+      classifyControlPlaneRunFailure({
+        reason: 'byoc_aws_quota_exceeded',
+        dispatchState: 'pre_dispatch',
+        status: 'failed',
+      })
+    ).toEqual({
+      stage: 'pre_dispatch',
+      code: 'container_limit_reached',
+      reportStatus: 'failed',
+      responsibility: 'user',
+      failureReason: 'container_limit_reached',
+    });
+  });
+
+  it('counts an enabled BYOC AWS account quota as the user compute account limit, not a container or connectivity fault', () => {
+    expect(
+      classifyControlPlaneRunFailure({
+        reason: 'byoc_aws_quota_exceeded',
+        dispatchState: 'pre_dispatch',
+        status: 'failed',
+        computeAccountLimitCode: true,
+      })
+    ).toEqual({
+      stage: 'pre_dispatch',
+      code: 'compute_account_limit_reached',
+      reportStatus: 'failed',
+      responsibility: 'user',
+      failureReason: 'compute_account_limit_reached',
     });
   });
   it('attributes a blocked account to the user with its own reason', () => {
@@ -258,6 +322,55 @@ describe('classifyControlPlaneFailure', () => {
       failureReason: 'admission_billing_unavailable',
     });
   });
+
+  it('attributes an organization IP allow-list grant denial to the user', () => {
+    expect(
+      classifyControlPlaneRunFailure({
+        reason: 'github_ip_allow_list',
+        dispatchState: 'pre_dispatch',
+        status: 'failed',
+      })
+    ).toEqual({
+      stage: 'pre_dispatch',
+      code: 'workspace_setup_failed',
+      reportStatus: 'failed',
+      responsibility: 'user',
+      failureReason: 'source_control_configuration',
+    });
+  });
+
+  it('keeps an unconfirmed GitHub credential rejection unknown', () => {
+    expect(
+      classifyControlPlaneRunFailure({
+        reason: 'github_installation_token_rejected',
+        dispatchState: 'pre_dispatch',
+        status: 'failed',
+      })
+    ).toEqual({
+      stage: 'pre_dispatch',
+      code: 'workspace_setup_failed',
+      reportStatus: 'failed',
+      responsibility: 'unknown',
+      failureReason: 'workspace_unknown',
+    });
+  });
+
+  it('attributes a GitHub repository-access grant denial to the user', () => {
+    expect(
+      classifyControlPlaneRunFailure({
+        reason: 'github_repository_access_denied',
+        dispatchState: 'pre_dispatch',
+        status: 'failed',
+      })
+    ).toEqual({
+      stage: 'pre_dispatch',
+      code: 'workspace_setup_failed',
+      reportStatus: 'failed',
+      responsibility: 'user',
+      failureReason: 'source_control_authentication',
+    });
+  });
+
   it.each(cases)(
     'maps %s at %s for %s to %s/%s',
     (reason, dispatchState, status, failureStage, failureCode) => {

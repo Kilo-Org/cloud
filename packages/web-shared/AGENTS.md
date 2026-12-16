@@ -77,14 +77,14 @@ work, work after the upstream request starts, and exceptional paths may use it.
   also remains for non-production deployments.
 - Selected queue usage falls back to a direct write only in the pre-publication
   cases where nothing was sent: missing or unparseable publisher configuration
-  (including an invalid `USAGE_PUBLISHER_AUTH` or STS destination), failed
-  lifetime registration, and, under `USAGE_PUBLISHER_AUTH=sts`, `not_sent` (STS
+  (including an invalid STS destination), failed
+  lifetime registration, and, in confirmed production, `not_sent` (STS
   denied the token or gave none in time: within 1 second for a single attempt or
   2 seconds with retries, always leaving the first request at least 1 second,
   before any request). It does not fall back after any publication attempt,
   including a timeout or an ambiguous failure, because the event may already be
   queued. In STS mode the publisher never sends `USAGE_INGEST_PUBLISH_SECRET`
-  and never falls back to it; see `USAGE_PUBLISHER_AUTH` in `ENVIRONMENT.md`.
+  and never falls back to it.
 - For other writes, defer with `after()` or forward them to `fra1` like
   `recordUsageInPrimaryRegion` does.
 - Redis (`lib/redis`) has its primary in `fra1` and a read replica in `sfo1`:
@@ -154,8 +154,23 @@ the cached `getByokOnlyProviders` / `getByokOnlyProvidersConfig`.
 
 Consumers: `getProvider` and `applyPreferredProvider` (`provider.ignore`),
 `routeRejection`, `gateway-settings-candidates.ts`,
-`kiloRoutesExhaustedFor` (auto routing and organization model lists), and the
-Providers & Models page via `organizations.settings.getKiloByokOnlyProviderRules`.
+`kiloRoutesExhaustedFor` and `catalog-visibility.ts` (model lists, validation and Auto), and
+the Providers & Models page via `organizations.settings.getKiloByokOnlyProviderRules`.
+
+Built-in Auto checks matching candidates against the provider snapshot in `byok-only-candidates.ts`.
+Missing or virtual-only provider metadata is not evidence that a route is blocked. A usable key
+or billing connection can keep a candidate available; Auto Free never uses caller credentials.
+
+Deliberate limitations:
+
+- Custom routers validate new pool entries on save. A later BYOK-only rule change or lost key
+  can leave a saved entry unusable. We do not revalidate the saved pool against the catalog on
+  every decision. The owner can remove or replace the entry. Existing policy, unavailable-model
+  and inference checks still apply.
+- Model lists, validation and built-in Auto count only providers in the catalog or policy. If
+  every listed provider is BYOK-only, an unlisted partner alone does not keep a model visible,
+  even if a direct request could use that partner. Keep a listed provider eligible for Kilo
+  credits when configuring such models.
 
 ## Client-facing error statuses
 

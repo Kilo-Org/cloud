@@ -1,10 +1,10 @@
 import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
 import type { Env } from '../env';
+import { auditVerifierNs } from '../env';
 import { pageArchiveHole } from '../page';
 import { archiveObjectKey, archiveSequenceOf, archiveStreamPrefix } from '../relay/archive';
 import { recheckPageCandidate, scanHoles, type HoleScanState } from '../relay/holes';
-import { legacyFloorOverride } from './legacy-floor';
 import { getRegistryDOStub } from './RegistryDO';
 import { getStreamDOStub } from './StreamDO';
 
@@ -17,8 +17,8 @@ const COORDINATOR_NAME = 'verifier';
 const DAY_MS = 24 * 60 * 60_000;
 
 /**
- * Keeps post-cutover holes (and their ages) when a configured floor rises. Only ranges at or
- * below the new floor are dropped; cursor state is restarted above the floor.
+ * Keeps post-cutover holes (and their ages) when the persisted floor exceeds the scan state's
+ * floor. Only ranges at or below the persisted floor are dropped; the scan restarts above it.
  */
 function trimHolesToFloor(state: HoleScanState, floor: number): HoleScanState | undefined {
   const holes = state.holes
@@ -41,13 +41,14 @@ export class VerifierDO extends DurableObject<Env> {
   static {
     /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
     retryable(this.prototype.readSweepCursor);
+    retryable(this.prototype.legacyFloor);
     /* oxlint-enable typescript/unbound-method */
   }
 
   private checking: Promise<void> | undefined;
 
   async check(stream: string): Promise<void> {
-    if (!this.ctx.id.equals(this.env.AUDIT_VERIFIER.idFromName(verifierName(stream)))) {
+    if (!this.ctx.id.equals(auditVerifierNs(this.env).idFromName(verifierName(stream)))) {
       throw new Error('wrong stream object');
     }
     this.checking ??= this.checkOnce(stream).finally(() => {
@@ -62,11 +63,7 @@ export class VerifierDO extends DurableObject<Env> {
       this.ctx.storage.get<HoleScanState>(STATE),
       this.ctx.storage.get<number>(LEGACY_FLOOR),
     ]);
-    const floor = Math.max(
-      savedFloor ?? 0,
-      stored?.legacyFloor ?? 0,
-      legacyFloorOverride(this.env, stream)
-    );
+    const floor = Math.max(savedFloor ?? 0, stored?.legacyFloor ?? 0);
     const state =
       stored === undefined || stored.legacyFloor === floor
         ? stored
@@ -80,7 +77,8 @@ export class VerifierDO extends DurableObject<Env> {
       // Existing counters are the migration inventory. A new archive writes no custody rows.
       await getStreamDOStub(this.env, stream).resumeLegacyDrain(stream);
       if (savedFloor === undefined) {
-        legacyFloor = Math.max(legacyFloor, await getRegistryDOStub(this.env).legacyFloor(stream));
+        const legacyHead = await getRegistryDOStub(this.env).legacyHead(stream);
+        legacyFloor = Math.max(legacyFloor, legacyHead ?? 0);
       }
       const seed = await this.completeLegacyFloor(stream, legacyFloor);
       // The registry floor was read before this listing. A truncated listing keeps its progress
@@ -167,6 +165,14 @@ export class VerifierDO extends DurableObject<Env> {
     return null;
   }
 
+  async legacyFloor(): Promise<number> {
+    const [stored, savedFloor] = await Promise.all([
+      this.ctx.storage.get<HoleScanState>(STATE),
+      this.ctx.storage.get<number>(LEGACY_FLOOR),
+    ]);
+    return Math.max(savedFloor ?? 0, stored?.legacyFloor ?? 0);
+  }
+
   /**
    * This stream's hole custody for the delete gate: `complete` is true only when a check
    * has stored state AND its last scan finished without truncation — no legacy-floor
@@ -211,15 +217,15 @@ export class VerifierDO extends DurableObject<Env> {
 
 /** The one hole-check object of `stream`; the name is the identity `check` guards on. */
 export function getVerifierDOStub(
-  env: Pick<Env, 'AUDIT_VERIFIER'>,
+  env: Pick<Env, 'AUDIT_VERIFIER' | 'AUDIT_DO_JURISDICTION'>,
   stream: string
 ): DurableObjectStub<VerifierDO> {
-  return env.AUDIT_VERIFIER.getByName(verifierName(stream));
+  return auditVerifierNs(env).getByName(verifierName(stream));
 }
 
 /** The one coordinator object holding the hourly sweep cursor; it never runs `check`. */
 export function getVerifierCoordinatorStub(
-  env: Pick<Env, 'AUDIT_VERIFIER'>
+  env: Pick<Env, 'AUDIT_VERIFIER' | 'AUDIT_DO_JURISDICTION'>
 ): DurableObjectStub<VerifierDO> {
-  return env.AUDIT_VERIFIER.getByName(COORDINATOR_NAME);
+  return auditVerifierNs(env).getByName(COORDINATOR_NAME);
 }

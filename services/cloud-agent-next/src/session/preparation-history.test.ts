@@ -9,6 +9,7 @@ import {
   readPreparationAttempt,
   reconcileStalePreparationAttempts,
 } from './preparation-history.js';
+import { readPreparationSteps } from './preparation-history.js';
 import {
   createMemoryEventQueries,
   readAttempt,
@@ -18,6 +19,58 @@ import {
 } from './preparation-test-helpers.js';
 
 const MINUTE_MS = 60 * 1000;
+
+describe('workspace reset notice', () => {
+  it('keeps the reset step and its copy after the attempt completes', () => {
+    const eventQueries = createMemoryEventQueries();
+    const { attemptId } = seedRunningAttempt(eventQueries, { startedAt: 1000 });
+    const detail =
+      'Your workspace files were reset because the workspace was not used for 14 days. This session started on a fresh VM.';
+    const stepId = 'phase:workspace_reset';
+    materializePreparationEvent(eventQueries, storedEvent(2000), {
+      version: 2,
+      attemptId,
+      triggerMessageId: 'msg-1',
+      revision: 3,
+      timestamp: 2000,
+      step: 'workspace_reset',
+      message: detail,
+      action: 'step_started',
+      stepId,
+      kind: 'phase',
+      label: 'workspace reset',
+    });
+    materializePreparationEvent(eventQueries, storedEvent(2100), {
+      version: 2,
+      attemptId,
+      triggerMessageId: 'msg-1',
+      revision: 4,
+      timestamp: 2100,
+      step: 'workspace_reset',
+      message: detail,
+      action: 'step_progress',
+      stepId,
+      detail,
+    });
+    materializePreparationEvent(eventQueries, storedEvent(3000), {
+      version: 2,
+      attemptId,
+      triggerMessageId: 'msg-1',
+      revision: 5,
+      timestamp: 3000,
+      step: 'workspace_setup',
+      message: 'Preparing environment',
+      action: 'attempt_completed',
+    });
+
+    const steps = readPreparationSteps(eventQueries, attemptId);
+    expect(steps.find(step => step.key === 'workspace_reset')).toMatchObject({
+      status: 'completed',
+      latestDetail: detail,
+    });
+    expect(readAttempt(eventQueries, attemptId).status).toBe('completed');
+  });
+});
 
 describe('materializePreparationEvent', () => {
   it('rejects a preparing event whose attemptId exceeds the id length bound', () => {

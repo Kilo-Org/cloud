@@ -5366,17 +5366,20 @@
         "description": "Выяўляе спробы перавызначыць інструкцыі або зрабіць джэйлбрэйк мадэлі."
       },
       "pii": {
-        "label": "Асабістыя даныя і сакрэты"
+        "label": "Асабістыя даныя і сакрэты",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API-ключы",
+      "contactInformation": "Кантактныя звесткі",
       "personalData": {
         "label": "Асабістыя даныя",
         "description": "Імёны, адрасы электроннай пошты, нумары тэлефонаў."
       },
       "secrets": {
         "label": "Сакрэты",
-        "description": "API-ключы, токены, паролі."
+        "description": "API-ключы, токены."
       }
     }
   },

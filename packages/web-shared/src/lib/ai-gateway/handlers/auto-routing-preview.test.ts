@@ -93,10 +93,23 @@ const responseFixture = {
   },
   comparisonContext: {
     tableVersion: 'bench-v1',
+    tableGeneratedAt: '2026-12-01T00:00:00Z',
     minAccuracy: 0.8,
     eligibleCandidates: [
-      { model: 'fixture/prediction', variant: 'high', accuracy: 0.8, avgCostUsd: 0.02 },
-      { model: 'fixture/alternative', variant: null, accuracy: 0.7, avgCostUsd: 0 },
+      {
+        model: 'fixture/prediction',
+        variant: 'high',
+        accuracy: 0.8,
+        avgCostUsd: 0.02,
+        benchmarkRuns: 30,
+      },
+      {
+        model: 'fixture/alternative',
+        variant: null,
+        accuracy: 0.7,
+        avgCostUsd: 0,
+        benchmarkRuns: null,
+      },
     ],
     currentModel: null,
   },
@@ -107,6 +120,7 @@ const measuredCurrent = {
   variant: null,
   accuracy: 0.9,
   avgCostUsd: 0.04,
+  benchmarkRuns: 12,
 } as const;
 
 /** A worker that returns its numbers for the current model the gateway sent, when it has them. */
@@ -279,12 +293,14 @@ test('sends only the normalized draft and projects the public response', async (
     comparisons: {
       status: 'available',
       tableVersion: 'bench-v1',
+      tableGeneratedAt: '2026-12-01T00:00:00Z',
       candidates: [
         {
           model: 'fixture/prediction',
           variant: 'high',
           avgCostUsdPerBenchmarkCase: 0.02,
           taskFit: 'meets_threshold',
+          benchmarkRuns: 30,
           predicted: true,
           current: false,
         },
@@ -293,6 +309,7 @@ test('sends only the normalized draft and projects the public response', async (
           variant: null,
           avgCostUsdPerBenchmarkCase: 0,
           taskFit: 'below_threshold',
+          benchmarkRuns: null,
           predicted: false,
           current: false,
         },
@@ -327,12 +344,14 @@ test('returns worker benchmark numbers only for allowed pairs and a verified cur
   expect(body.comparisons).toEqual({
     status: 'available',
     tableVersion: 'bench-v1',
+    tableGeneratedAt: '2026-12-01T00:00:00Z',
     candidates: [
       {
         model: 'fixture/prediction',
         variant: 'high',
         avgCostUsdPerBenchmarkCase: 0.02,
         taskFit: 'meets_threshold',
+        benchmarkRuns: 30,
         predicted: true,
         current: false,
       },
@@ -341,6 +360,7 @@ test('returns worker benchmark numbers only for allowed pairs and a verified cur
         variant: null,
         avgCostUsdPerBenchmarkCase: 0.04,
         taskFit: 'meets_threshold',
+        benchmarkRuns: 12,
         predicted: false,
         current: true,
       },
@@ -649,6 +669,7 @@ test('keeps classification without a pick and returns unavailable for a missing 
 
 test('excludes operator-configured unavailable models from personal previews', async () => {
   getUnavailable.mockResolvedValue(new Set(['fixture/prediction']));
+  deniedForMember.mockResolvedValue(['fixture/prediction']);
 
   const result = await prepareAutoRoutingPreview(request());
 
@@ -667,28 +688,36 @@ test('excludes operator-configured unavailable models from personal previews', a
   });
 });
 
-test('memoizes personal unavailable-model verdicts per request and retries a failed check', async () => {
-  getUnavailable.mockResolvedValue(new Set(['fixture/current']));
+test('filters a personal preview table and retries failed eligibility checks', async () => {
+  getTable.mockResolvedValue(policyTable);
+  deniedForMember.mockImplementation(async ({ modelIds }) =>
+    modelIds.filter(id => ['fixture/blocked', 'fixture/current'].includes(id))
+  );
 
   const result = await prepareAutoRoutingPreview(request());
   if (result.kind !== 'ok') throw new Error('expected a preview');
-  const calls = getUnavailable.mock.calls.length;
+  expect(deniedForMember).toHaveBeenCalledWith(
+    expect.objectContaining({ organizationId: null, modelIds: ['fixture/blocked'] })
+  );
+  expect(fetchPreview).toHaveBeenCalledWith(
+    expect.objectContaining({ routingPolicy: { deniedModelIds: ['fixture/blocked'] } })
+  );
+  const calls = deniedForMember.mock.calls.length;
 
   await expect(result.deniedModels(['fixture/prediction'])).resolves.toEqual(new Set());
-  expect(getUnavailable).toHaveBeenCalledTimes(calls);
+  expect(deniedForMember).toHaveBeenCalledTimes(calls);
   await expect(result.deniedModels(['fixture/current', 'fixture/prediction'])).resolves.toEqual(
     new Set(['fixture/current'])
   );
   await expect(result.deniedModels(['fixture/current'])).resolves.toEqual(
     new Set(['fixture/current'])
   );
-  expect(getUnavailable).toHaveBeenCalledTimes(calls + 1);
+  expect(deniedForMember).toHaveBeenCalledTimes(calls + 1);
 
-  getUnavailable.mockRejectedValueOnce(new Error('unavailable list down'));
+  deniedForMember.mockRejectedValueOnce(new Error('unavailable list down'));
   await expect(result.deniedModels(['fixture/other'])).rejects.toThrow('unavailable list down');
   await expect(result.deniedModels(['fixture/other'])).resolves.toEqual(new Set());
-  expect(getUnavailable).toHaveBeenCalledTimes(calls + 3);
-  expect(deniedForMember).not.toHaveBeenCalled();
+  expect(deniedForMember).toHaveBeenCalledTimes(calls + 3);
 });
 
 test('passes chat_completions apiKind to org policy checks during preview', async () => {

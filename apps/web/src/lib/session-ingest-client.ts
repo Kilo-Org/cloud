@@ -936,7 +936,8 @@ export async function fetchSharedSession(shareToken: string): Promise<SharedSess
 
 export async function invalidateOrganizationSessionAccess(
   kiloUserId: string,
-  organizationId: string
+  organizationId: string,
+  options?: { allSessions?: true }
 ): Promise<void> {
   if (!SESSION_INGEST_WORKER_URL) {
     throw new Error('SESSION_INGEST_WORKER_URL is not configured');
@@ -966,7 +967,8 @@ export async function invalidateOrganizationSessionAccess(
       'content-type': 'application/json',
       ...credential,
     },
-    body: JSON.stringify({ kiloUserId, organizationId }),
+    // Older workers ignore allSessions and still invalidate the named organization.
+    body: JSON.stringify({ kiloUserId, organizationId, allSessions: options?.allSessions }),
     signal,
   };
   // An STS token is for this origin only; a redirect never carries it on.

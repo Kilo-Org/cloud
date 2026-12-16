@@ -14,6 +14,8 @@ import {
   SCOPE,
   SESSION_SCOPE,
   STS_ISSUER,
+  STS_REGISTRY,
+  STS_FOREIGN_ISSUER,
   UTS_ISSUER,
   UTS_REGISTRY,
   bearer,
@@ -255,6 +257,27 @@ describe('row 3: issuer is an exact match and the key comes from that issuer set
       h.ctx
     );
     check(result, invalid('not_token_key'));
+    expect(h.utsJwks.calls).toBe(0);
+  });
+});
+
+describe('row 3 with a foreign STS issuer', () => {
+  it('refuses a token naming any STS iss other than the configured primary', async () => {
+    const result = await h.verifier.verify(
+      bearer(await sign(h.sts, stsClaims({ iss: STS_FOREIGN_ISSUER }))),
+      { issuer: 'sts', scope: SCOPE },
+      h.ctx
+    );
+    check(result, invalid('issuer'));
+  });
+
+  it('refuses a foreign STS iss on a UTS route before loading UTS keys', async () => {
+    const result = await h.verifier.verify(
+      bearer(await sign(h.sts, stsClaims({ iss: STS_FOREIGN_ISSUER }))),
+      { issuer: 'uts', scope: SCOPE },
+      h.ctx
+    );
+    check(result, invalid('issuer'));
     expect(h.utsJwks.calls).toBe(0);
   });
 });

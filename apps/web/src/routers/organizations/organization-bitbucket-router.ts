@@ -1,6 +1,9 @@
 import 'server-only';
 
-import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
+import {
+  BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE,
+  KILO_API_UTS_SCOPES,
+} from '@kilocode/uts-contracts';
 import { TRPCError } from '@trpc/server';
 import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
@@ -189,7 +192,7 @@ function bitbucketWorkspaceGrantHooks(ctx: { user: { id: string }; headersList?:
     createWorkflowGrant: async (targetOrganizationId: string) => {
       if (!ctx.headersList) throw new TRPCError({ code: 'FORBIDDEN' });
       const grant = await createGitForgeGrant(ctx.headersList, ctx.user.id, {
-        scopes: ['git-token-service:bitbucket.workspace-access-token'],
+        scopes: [BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE],
         org: targetOrganizationId,
       });
       if (grant.kind === 'created') return grant.grantId;

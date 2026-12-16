@@ -29,6 +29,10 @@ const organizationReads = [
     `${targets.backendBaseUrl}/api/organizations/${organizationId}/modes`,
   ],
   [
+    `/api/organizations/${organizationId}/browser-policy`,
+    `${targets.backendBaseUrl}/api/organizations/${organizationId}/browser-policy`,
+  ],
+  [
     `/api/openrouter/organizations/${organizationId}/models`,
     `${targets.providerBaseUrl}/organizations/${organizationId}/models`,
   ],

@@ -10,7 +10,18 @@ not wait for blocks to load lazily. AWS bills this per GiB of the image snapshot
 The customer owns the VPC, the VMs, their disks, the images, the stack proxy, and the artifact bucket.
 The Cloud Agent Worker controls admission and lifecycle.
 
-The image has cloud-init off. At boot, `kilo-role` chooses the VM's role. A sandbox has IMDS
+An EC2 account quota can refuse a create (`VolumeLimitExceeded`, `VcpuLimitExceeded`,
+`InstanceLimitExceeded`, `AddressLimitExceeded` or `MaxSpotInstanceCountExceeded`). The turn then
+fails at once with `byoc_aws_quota_exceeded` instead of spending its create retry: the customer
+frees resources or raises the quota in their AWS account. With the default-off
+`CLOUD_AGENT_COMPUTE_ACCOUNT_LIMIT_CODE=1` rollout gate enabled, the run report, terminal
+callback, and polling projection classify it as the user compute account limit
+(`compute_account_limit_reached`); before activation they keep the legacy `container_limit_reached`
+classification. See [runtime-rollout.md](runtime-rollout.md#compute-account-limit-failure-code-rollout).
+A capacity error such as `InsufficientInstanceCapacity` keeps the retry.
+
+The image has cloud-init off, no SSH server, and no SSH host keys; the stack exposes no SSH port.
+At boot, `kilo-role` chooses the VM's role. A sandbox has IMDS
 off, so the token request fails with 403 at once. The proxy reads its settings from its user data,
 a `#kilo-proxy-env v1` or `#kilo-proxy-env v2` file. Any other answer fails the boot, so a proxy
 never starts as a sandbox.
@@ -26,6 +37,56 @@ snapshot a disk on idle stop. A prepared environment is an image of a stopped bu
 New workspaces of that environment boot from the image. Start fresh and permanent deletion retire
 the exact workspace generation. Images can contain private files, so keep them in the enrolled
 AWS account.
+
+A retained disk is the fast resume point, not a permanent allocation. The Worker releases a stopped
+workspace's disk after one of two grace periods:
+
+- `BYOC_RETAINED_DISK_IDLE_MS` (default 10 minutes) for a workspace with no interactive session.
+  Webhook, code-review and scheduled work rarely resumes its disk, and every retained disk is a paid
+  EBS volume. A production account filled its gp3 quota with one-off workspaces that were held for a
+  full day.
+- `BYOC_RETAINED_INTERACTIVE_DISK_IDLE_MS` (default 14 days) for a workspace that ever had an
+  interactive session (`cloud-agent-web`, `desktop`, `agent-manager`). The user may return, so the
+  disk is worth keeping longer.
+
+The workspace records the interactive classification when such a route attaches and keeps it until
+the workspace is deleted. The stop path retires routes before the release is scheduled, so the
+persisted mark, not a live route, selects the grace period. Deleting the last session of a stopped
+workspace starts the same grace period for that workspace, and an interactive origin no longer
+blocks the release.
+
+The release waits while any of these is true:
+
+- the workspace is a `sandbox_v1` workspace, whose preserved disk is part of its resume contract;
+- a route or the workspace is preparing, so a create, prepare, restore or wake is in flight;
+- a restore from the retained disk has not reported success, or its failure still offers recovery;
+- the workspace has an explicit `idle_timeout_ms`, whose owner asked for that lifetime;
+- the stop was never confirmed, so the VM may still run.
+
+The Worker calls `retainedWorkspace.destroy({ generation, allocationId })` for a release, and
+`destroy({ generation })` for Start fresh and permanent deletion. The provider checks the
+generation and allocation id, and the retained-or-destroying phase, inside its workspace lock, so
+a newer allocation that reserved the same generation keeps its disk. A resumed workspace
+cancels a pending release and keeps its disk; a workspace that resumes after the release cold-starts
+on a new disk. Deleting the whole workspace keeps its immediate path and destroys the disk at
+once.
+
+A release of an interactive workspace leaves one notice for its first interactive resume, written
+only after the provider confirms the disk is gone. That resume starts a fresh VM and its preparation
+row reports that the workspace files were reset and the period the workspace was unused. The notice
+is recorded once per workspace, dropped after that resume, and cleared with the workspace. A warm
+resume, a refused teardown or an unattended release leaves no notice.
+
+Each release is logged as `retained_workspace_release_scheduled`, `_cancelled`, `_succeeded` or
+`_failed`, and a scheduling failure is logged as `retained_workspace_release_schedule_failed`:
+
+- `_scheduled` carries `graceKind` (`unattended` or `interactive`), `graceMs` and `diskSizeGiB`.
+- `_cancelled` carries `reason`, `idleMs` and `diskSizeGiB`.
+- `_succeeded` carries `outcome` (`destroyed` or `refused`), `graceKind`, `idleMs`, `attempts` and
+  `diskSizeGiB`.
+- `_failed` from a teardown attempt carries `idleMs`, `diskSizeGiB` and either
+  `reason: 'retryable'` or `errorName`. The alarm catch logs only `errorName`.
+- `retained_workspace_release_schedule_failed` logs only `errorName`.
 
 ## Stack proxy
 
@@ -92,34 +153,108 @@ for 60 seconds.
 
 ## Publish a release and enroll a connection
 
-1. Bake the base image: `deploy/aws/ec2-image/bake.sh base <debian-13-amd64-ami>`.
-2. Build the release bundle:
-   `node deploy/aws/ec2-image/build-bundle.mjs --out <file> --runtime <dir> --release <sha256> --release-keys <file>`.
-   Give `--release` once for each `RUNTIME_RELEASE_DESCRIPTOR*` value of the Worker. `<dir>` holds
-   those releases with the runtime bucket layout (`runtime-artifacts/v1/releases/` and
-   `runtime-artifacts/v1/objects/`). The image keeps their archives, so a VM skips the download
-   while the Worker's release matches. `--release-keys` installs the Ed25519 trust store at
-   `/opt/kilo/proxy/release-keys.json`; without it the image has an empty store and
-   `kilo-proxy-updater.timer` rejects every signed release. Use the same key set that signs the
-   manifests with `deploy/aws/ec2-image/sign-proxy-release.mjs`.
-3. Bake the release image: `deploy/aws/ec2-image/bake.sh release <base-ami> <bundle>`.
-   The builder powers off only after every step and check passed.
-4. Share the approved AMI and its encrypted root snapshot with the authorized customer accounts.
-5. Publish `deploy/aws/template.ec2.json` in the release bucket, and set the EC2 release manifest
-   and AMI allowlist. CloudFormation reads the template with the customer's console session, so
-   allow public `s3:GetObject` on the template prefix only. Keep all other release objects private.
-   The proxy artifact objects that the manifest URL points to are the exception: the updater
-   downloads them without AWS credentials, so they must also be publicly readable.
-   Setup reads the template without credentials and checks its SHA-256 before it offers the link.
-6. Enable the owner in `BYOC_AWS_IDS`. In Cloud Agent Compute settings, launch and verify the
-   customer CloudFormation stack.
-Set `AWS_EC2_BYOC_RELEASE` to JSON with `format`, `templateVersion`, `template`, `imageId`,
-`proxyImageId`, and `customerAccounts`. The `template` field contains `bucket`, `key`, and
-`sha256`. `proxyImageId` is required when `templateVersion` is 2; the legacy Template v1 manifest
-has no proxy fields. Populate `Mappings.KiloRelease` in `deploy/aws/template.ec2.json` with the
-published `HostAmiId` and `ProxyAmiId` before uploading the template, and add the `HostAmiId` to
-`AWS_EC2_HOST_AMI_IDS`. The controller resolves live `HostAmiId` and numbered
-`LaunchTemplateVersion` from settled `DescribeStacks` outputs on every launch.
+The `BYOC Image Release` workflow bakes and publishes each release in the BYOC release account.
+Do not bake images on a workstation. The release account holds only the release roles, the bake
+network, the release bucket and the public images; it holds no Kilo role that can reach customer
+accounts.
+
+### Set up the release account once
+
+1. Deploy `deploy/aws/template.release-account.json` in `us-east-1` with `CAPABILITY_IAM`. The
+   defaults name this repository. An account holds one GitHub OIDC provider, so the account must
+   not have one already. The stack creates:
+   - a bake role for the `byoc-image-bake` environment, which launches tagged builders in the bake
+     subnet and creates private images;
+   - a publish role for the `byoc-image-publication` environment, which makes a tagged image public
+     and uploads templates;
+   - the release bucket, with public `s3:GetObject` on `templates/*` only;
+   - a bake subnet with a security group that has no inbound rules.
+
+   Neither role can change IAM, and the bake role cannot publish an image.
+2. Disable image block public access for `us-east-1` and confirm that it stays `unblocked`. An
+   organization declarative policy can turn it on again:
+
+   ```sh
+   aws ec2 disable-image-block-public-access --region us-east-1
+   aws ec2 get-image-block-public-access-state --region us-east-1
+   ```
+
+   Keep EBS encryption by default off in `us-east-1`: AWS cannot make an AMI with encrypted
+   snapshots public, and `bake.sh` stops when encryption by default is on. Account-level S3 Block
+   Public Access must allow the public template policy of the release bucket.
+3. A repository admin creates the `byoc-image-bake` and `byoc-image-publication` environments.
+   Limit both to the `main` branch. For `byoc-image-publication`, require a reviewer and disable
+   self-review and administrator bypass. Verify these rules before setting each role ARN in its
+   environment. The approval gate comes from the environment rules. Keep the role ARNs scoped to
+   their environments. Declare the other stack outputs in `config/env/github.yaml` for env sync.
+
+### Publish a release
+
+1. Run `BYOC Image Release` from `main` with `publish` selected to queue this candidate for approval.
+   Clear `publish` for a private rehearsal. A new dispatch bakes a new candidate.
+   - `bundle` tests the image tooling and builds the release bundle. The bundle has no runtime
+     archives, so each VM downloads its runtime from the Worker on first use. It includes the
+     Ed25519 public keys that [verify signed proxy updates](#stack-and-proxy-updates).
+   - `bake` bakes a base layer from the latest Debian 13 AMI, or reuses `base_ami` when it has the
+     current toolset digest. It then bakes the release layer. Hosts and the stack proxy boot the same image. Each
+     builder carries the tag `kilo:bake-run=<run>-<attempt>`, and the last step of the job
+     terminates every builder of the run that is still there, also after a failure or a cancel.
+2. Review the candidate in the bake summary. It identifies the commit, AMIs, and bundle, proxy,
+   trust store, and template digests. Approve `byoc-image-publication` for that run. The publish job
+   checks the image tags against the bake, compares the rendered template digest with the candidate,
+   and verifies the image is available and unencrypted. Image block public access must be `unblocked`.
+   It uploads `template.ec2.json` with the image in both `HostAmiId` and `ProxyAmiId` to
+   `templates/<sha256>/template.ec2.json`, checks the SHA-256 of the public copy, and then makes
+   the image public. The publish role can make a tagged release layer public and can create new
+   template keys. Retry the publish job to use the same candidate. It accepts a key that already
+   holds the same bytes. The job summary reports image visibility and template state on failure.
+   Any AWS account can copy the image while it is public.
+3. Test the published candidate in `BYOC Test` before updating the production release manifest.
+   Use an isolated Worker with both images in `AWS_EC2_HOST_AMI_IDS`. Use the previous manifest to
+   create a test stack, then set the candidate manifest and try the update in Compute settings.
+   Verify a new install, upgrade, rollback, retained workspace resume, and a signed Git commit.
+   Check that the stack keeps its public egress IP during an upgrade.
+4. Add the image to `AWS_EC2_HOST_AMI_IDS` first. Setup refuses a release image that is not in
+   this list. Keep the existing IDs, because retained workspaces resume on the image they were
+   created from. Then merge the JSON in the publish job summary into `AWS_EC2_BYOC_RELEASE`.
+   Keep the existing `customerAccounts` list through the Worker rollout. The previous Worker rejects a manifest without it, so removing the field before
+   the new Worker is live and rollback to the previous Worker is no longer possible disables setup
+   for existing organizations.
+5. Deploy the Worker and Web build that parse setup intents with `customerAccounts` optional and
+   ignored. While Vercel promotion finishes, the previous Web build still parses the prepare
+   response with the old schema, so the Worker sets `customerAccounts` to `[accountId]` in that
+   response; the compatible Web build accepts a missing field and a new account.
+6. Enroll more owners in `BYOC_AWS_IDS` after the release manifest is live and the Kilo role can
+   assume new customer controller roles. An owner
+   enrolled earlier can start setup, and its CloudFormation stack fails on a private image.
+   `org:*` enrolls every organization while keeping personal accounts gated; list a user ID to
+   enable that personal account. Verify that a new organization can create a draft through Web with
+   no `customerAccounts` field, then launch and verify its CloudFormation stack from Cloud Agent
+   Compute settings.
+
+### Image checks
+
+The images must be unencrypted to be public. The customer disks stay encrypted because the
+template sets `Encrypted: true` on both root volumes, so EC2 encrypts each new volume with the
+customer's EBS key. `bake.sh` prevents cloud-init from generating SSH host keys on the builder.
+Before any package update, the base toolset disables and purges `openssh-server` and
+`openssh-sftp-server`, removes `/etc/ssh/ssh_host_*` immediately after, and asserts the server is
+absent at the end, so no server upgrade can generate host keys. The release builder reads the
+private bundle with its instance role, so no download credential is written to the image volume.
+`bake.sh` fails when EBS encryption by default is on, when the new image has an encrypted EBS
+mapping, when signed-URL data remains in cloud-init metadata or logs, or when SSH host keys, the
+SSH server, or private key material remains on the image volume. The builder powers off only after
+every step and check passed.
+
+### Release manifest
+
+Set `AWS_EC2_BYOC_RELEASE` to JSON with `format`, `templateVersion`, `template`, `imageId`, and
+`proxyImageId`. The `template` field contains `bucket`, `key`, and `sha256`. `proxyImageId` is
+required when `templateVersion` is 2; the legacy Template v1 manifest has no proxy fields.
+`customerAccounts` is optional and ignored by this Worker, and existing manifests that include it
+still parse. Setup reads the template without credentials and checks its SHA-256 before it offers
+the link. The controller resolves live `HostAmiId` and numbered `LaunchTemplateVersion` from
+settled `DescribeStacks` outputs on every launch.
 
 The stack creates its Elastic IP with `DeletionPolicy: RetainExceptOnCreate` and
 `UpdateReplacePolicy: Retain`, so a newly allocated Elastic IP is deleted if initial stack creation
@@ -131,12 +266,14 @@ deletion during updates.
 
 ## Stack and proxy updates
 
-- **Routine proxy code updates (~2s, zero VM reboot, zero EIP touch):** Update SSM parameter
-  `/kilo/<installation>/proxy-release` (or the stack `ProxyRelease` parameter) with a JSON manifest
-  signed via `deploy/aws/ec2-image/sign-proxy-release.mjs` using an Ed25519 key whose public key is
-  baked into `/opt/kilo/proxy/release-keys.json`. `kilo-proxy-updater.timer` verifies the signature,
-  SHA-256, and `node --check`, atomically swaps `/var/lib/kilo-proxy/current`, restarts only
-  `kilo-proxy.service`, and rolls back automatically on readiness failure.
+- **Signed proxy code updates.** `kilo-proxy-updater.timer` can apply a JSON manifest from
+  SSM parameter `/kilo/<installation>/proxy-release` (or the stack `ProxyRelease` parameter),
+  signed with `deploy/aws/ec2-image/sign-proxy-release.mjs`. It accepts a manifest only when its
+  Ed25519 key is in `/opt/kilo/proxy/release-keys.json`, then verifies the SHA-256 and
+  `node --check`, swaps `/var/lib/kilo-proxy/current`, restarts only `kilo-proxy.service`, and
+  rolls back on readiness failure. The image includes the public verification keys in
+  `ec2-image/release-keys.json`. Keep the private signing keys outside CI. To rotate a key, ship
+  its public key in an image before offering releases signed with the new key.
 - **OS / AMI / instance-type / IAM stack updates on v2 stacks (single Change Set with automatic rollback):**
   Template v2 uses Option B (`ProxyAddressReservation` for `10.84.0.10/32`, `CreationPolicy` on
   `ProxyInstance`, decoupled `ProxyAmiId`, and active 2s IMDS ownership fencing + 15s reclaim timer).
@@ -189,6 +326,7 @@ deletion during updates.
   the controller verifies the launch template's exact 32 GiB root volume size.
 - A new host AMI invalidates the environment images of the old one.
 - A runtime release that is not in the image is downloaded on the first start of each VM.
+- Signed proxy updates are off, so a proxy change ships in a new image and a stack update.
 - EC2 environment builds refuse network secrets.
 - A workspace captures its secrets, their hosts and their versions once, when it is created.
   Restarts, resumes and sibling chats keep them.

@@ -11,6 +11,12 @@ import {
 } from './dev-issuance-receipts';
 import { handleDevNoticeRequest } from './dev-notices';
 import type { DevUtsFeedDO } from './dev-feed';
+import {
+  UTS_SIGNER_DO_CLASS,
+  doRpcAuthParam,
+  mintDoRpcAuth,
+  signerRpcIdentity,
+} from './dos/rpc-auth';
 import { getFeedStub, getLoginRotationStub, getSignerStub } from './dos/stubs';
 import { readConfig, type Env, type UtsConfig } from './env';
 import { rotationSecretName } from './manager/client';
@@ -142,11 +148,16 @@ export const DEV_ACCOUNT_ID = 'dev:uts-local';
  */
 export const DEV_MANAGER_WRITE_PATH = '/__dev/manager/write';
 
-async function devManagerWrite(request: Request, env: Env, config: UtsConfig): Promise<Response> {
+async function devManagerWrite(
+  request: Request,
+  env: Env,
+  ctx: ExecutionContext,
+  config: UtsConfig
+): Promise<Response> {
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }
-  const manager = rotationManager(env, config);
+  const manager = rotationManager(env, config, ctx);
   if (manager === null) return jsonResponse({ error: 'no_manager' }, 400);
   const name = rotationSecretName('uts_app_a', new Date());
   const value = encodeBase64Url(crypto.getRandomValues(new Uint8Array(32)));
@@ -357,7 +368,7 @@ export async function handleDevRequest(
     return await handleDevTicketRedeem(request, env, ctx, config);
   }
   if (pathname === DEV_MANAGER_WRITE_PATH) {
-    return await devManagerWrite(request, env, config);
+    return await devManagerWrite(request, env, ctx, config);
   }
   if (pathname === DEV_ROTATION_PATH) {
     const phase = await getLoginRotationStub(env, config).phase();
@@ -404,7 +415,15 @@ export async function handleDevRequest(
   const body = DevSignRequestSchema.safeParse(await request.json().catch(() => undefined));
   if (!body.success) return jsonResponse({ error: 'invalid_request' }, 400);
   const signer = signerForGrant(body.data.grantId);
-  const result = await getSignerStub(env, config, signer).sign(body.data.claims);
+  const auth = doRpcAuthParam(
+    await mintDoRpcAuth(env, config, ctx, {
+      class: UTS_SIGNER_DO_CLASS,
+      method: 'sign',
+      object: signerRpcIdentity(config, signer),
+    })
+  );
+  if (auth === 'unavailable') return jsonResponse({ error: 'temporarily_unavailable' }, 503);
+  const result = await getSignerStub(env, config, signer).sign(body.data.claims, auth);
   if (result.status === 'refused') return jsonResponse({ error: result.reason }, 400);
   if (result.status === 'unavailable')
     return jsonResponse({ error: 'temporarily_unavailable' }, 503);

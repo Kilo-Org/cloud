@@ -1,5 +1,6 @@
 import { and, eq, exists, gt, inArray, sql } from 'drizzle-orm';
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
+import { recentSignInInterval } from '../bff/session-queries';
 import type { UtsDb } from '../db/client';
 import {
   browserSessions,
@@ -16,7 +17,7 @@ import { auditSessionGateRefusal, liveBrowserSession } from './passkey/store';
 import { writeSignInAudit } from './store-effects';
 
 const now = sql<string>`now()`;
-const recent = sql<string>`now() - interval '10 minutes'`;
+const recent = sql<string>`now() - ${recentSignInInterval}`;
 const yesterday = sql<string>`now() - interval '24 hours'`;
 const g = gatePasses;
 

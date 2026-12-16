@@ -658,28 +658,6 @@ export async function suspendIntegration(
 }
 
 /**
- * Unsuspends a platform integration.
- *
- * Pass `githubAppType` when the caller knows it so an unsuspend touches only
- * the matching standard or lite row. Pass `installationId` when the caller
- * already matched a specific installation so the unsuspend touches only that
- * row.
- */
-export async function unsuspendIntegration(
-  organizationId: string,
-  platform: string,
-  githubAppType?: GitHubAppType,
-  installationId?: string
-) {
-  await unsuspendIntegrationForOwner(
-    { type: 'org', id: organizationId },
-    platform,
-    githubAppType,
-    installationId
-  );
-}
-
-/**
  * Deletes a platform integration.
  *
  * Pass `githubAppType` when the caller knows it so a delete removes only the
@@ -1302,33 +1280,6 @@ export async function suspendIntegrationForOwner(
     }
     await retireInstallationBotGrants(tx, ids);
   });
-}
-
-/**
- * Unsuspends a platform integration for an owner (user or organization).
- *
- * Pass `githubAppType` when the caller knows it so an unsuspend touches only
- * the matching standard or lite row. Pass `installationId` when the caller
- * already matched a specific installation so the unsuspend touches only that
- * row.
- */
-export async function unsuspendIntegrationForOwner(
-  owner: Owner,
-  platform: string,
-  githubAppType?: GitHubAppType,
-  installationId?: string
-) {
-  const conditions = ownerIntegrationScope(owner, platform, githubAppType, installationId);
-
-  await db
-    .update(platform_integrations)
-    .set({
-      integration_status: INTEGRATION_STATUS.ACTIVE,
-      suspended_at: null,
-      suspended_by: null,
-      updated_at: new Date().toISOString(),
-    })
-    .where(and(...conditions));
 }
 
 /**

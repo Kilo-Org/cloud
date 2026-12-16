@@ -281,7 +281,10 @@ describe('callback fallbacks', () => {
         expect.objectContaining({
           method: 'POST',
           body: JSON.stringify(job.payload),
-          headers: { 'Content-Type': 'application/json', 'X-Callback': 'fixture' },
+          headers: expect.objectContaining({
+            'Content-Type': 'application/json',
+            'X-Callback': 'fixture',
+          }),
         })
       );
     } finally {

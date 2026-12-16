@@ -85,7 +85,6 @@ const context: MicrodollarUsageContext = {
 beforeEach(() => {
   jest.replaceProperty(process, 'env', {
     ...process.env,
-    USAGE_PUBLISHER_AUTH: 'legacy',
     USAGE_INGEST_PUBLISH_SECRET: publishSecret,
   });
   send.mockClear();

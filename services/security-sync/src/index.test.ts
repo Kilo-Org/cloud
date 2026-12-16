@@ -453,7 +453,6 @@ describe('manual sync dispatch', () => {
         trigger: 'manual',
         actor: { id: 'user-123', email: 'owner@example.com', name: 'Owner Example' },
         repoFullName: 'kilo/repo',
-        notificationMaterializationEnabled: false,
       })
     );
     expect(transitionSecurityAgentCommandWithCurrentState).toHaveBeenNthCalledWith(
@@ -473,7 +472,7 @@ describe('manual sync dispatch', () => {
     expect(retry).not.toHaveBeenCalled();
   });
 
-  it('enables sync-time notification staging only for exact true rollout flag', async () => {
+  it('acknowledges a scheduled sync and redacts completion logs', async () => {
     const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
     vi.mocked(getWorkerDb).mockReturnValue(workerDbStub());
     vi.mocked(syncOwner).mockResolvedValue({
@@ -507,13 +506,9 @@ describe('manual sync dispatch', () => {
       {
         HYPERDRIVE: { connectionString: 'postgres://worker' },
         GIT_TOKEN_SERVICE: {},
-        SECURITY_NOTIFICATION_MATERIALIZATION_ENABLED: 'true',
       } as CloudflareEnv
     );
 
-    expect(syncOwner).toHaveBeenCalledWith(
-      expect.objectContaining({ notificationMaterializationEnabled: true })
-    );
     expect(ack).toHaveBeenCalledTimes(1);
     expect(retry).not.toHaveBeenCalled();
 
@@ -691,19 +686,6 @@ describe('manual sync dispatch', () => {
     expect(syncOwner).not.toHaveBeenCalled();
     expect(ack).toHaveBeenCalledTimes(1);
     expect(retry).not.toHaveBeenCalled();
-  });
-
-  it('rejects migrated sync traffic when Worker command routing is paused', async () => {
-    const response = await worker.fetch(
-      new Request('https://security-sync.test/internal/manual-sync', { method: 'POST' }),
-      { MANUAL_SYNC_COMMAND_ROUTING_ENABLED: 'false' } as CloudflareEnv
-    );
-
-    expect(response.status).toBe(503);
-    await expect(response.json()).resolves.toMatchObject({
-      success: false,
-      error: 'Manual sync Worker routing is disabled',
-    });
   });
 });
 
@@ -1188,19 +1170,6 @@ describe('manual dismissal dispatch', () => {
       kind: 'dismiss',
       owner: { userId: legacyUserId },
       actor: { id: legacyUserId },
-    });
-  });
-
-  it('rejects migrated dismissal traffic when Worker command routing is paused', async () => {
-    const response = await worker.fetch(
-      new Request('https://security-sync.test/internal/dismiss-finding', { method: 'POST' }),
-      { DISMISS_FINDING_COMMAND_ROUTING_ENABLED: 'false' } as CloudflareEnv
-    );
-
-    expect(response.status).toBe(503);
-    await expect(response.json()).resolves.toMatchObject({
-      success: false,
-      error: 'Finding dismissal Worker routing is disabled',
     });
   });
 
@@ -1815,12 +1784,7 @@ describe('security operation ledger settlement', () => {
 const LEGACY_KEY = 'legacy-internal-fixture';
 
 /** The vars a route test sets; every other binding comes from `routeEnv`. */
-type RouteVars = {
-  MANUAL_SYNC_COMMAND_ROUTING_ENABLED?: string;
-  DISMISS_FINDING_COMMAND_ROUTING_ENABLED?: string;
-};
-
-function routeEnv(vars: RouteVars | Record<string, unknown>) {
+function routeEnv(vars: Record<string, unknown>) {
   const getBundle = vi.fn<BundleBinding['getBundle']>();
   const storeGet = vi.fn();
   const env = {
@@ -1906,17 +1870,6 @@ describe('production command receiver configuration', () => {
 });
 
 describe('routes that do not need an internal credential read', () => {
-  it.each<[string, RouteVars]>([
-    ['/internal/manual-sync', { MANUAL_SYNC_COMMAND_ROUTING_ENABLED: 'false' }],
-    ['/internal/dismiss-finding', { DISMISS_FINDING_COMMAND_ROUTING_ENABLED: 'false' }],
-  ])('answers 503 for %s with routing disabled before any read', async (path, disabled) => {
-    const { env, getBundle, storeGet } = routeEnv({ SECRETS_SOURCE: 'sts', ...disabled });
-
-    expect((await worker.fetch(routeRequest(path, LEGACY_KEY), env)).status).toBe(503);
-    expect(getBundle).not.toHaveBeenCalled();
-    expect(storeGet).not.toHaveBeenCalled();
-  });
-
   it('reads no secret for health, the queue consumer or the six-hour dispatch under sts', async () => {
     const { env, getBundle, storeGet } = routeEnv({ SECRETS_SOURCE: 'sts' });
     vi.mocked(getWorkerDb).mockReturnValue({

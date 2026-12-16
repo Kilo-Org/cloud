@@ -1,5 +1,10 @@
-import { ServiceTokenError, workerServiceTokensFor } from '@kilocode/service-token-client';
-import type { MintBinding } from '@kilocode/service-token-client';
+import { stsBrokerProof, type StsBrokerEnv } from '../secrets.js';
+import {
+  ServiceTokenError,
+  workerServiceTokensFor,
+  type BrokerProofOptions,
+  type MintBinding,
+} from '@kilocode/service-token-client';
 import { z } from 'zod';
 import {
   KILO_GATEWAY_INFERENCE_SCOPE,
@@ -77,7 +82,9 @@ export function runtimeDelegationCall(
   return {
     environment,
     callerToken:
-      action === 'exchange' ? exchangeCallerToken(env.STS) : delegationCallerToken(env.STS),
+      action === 'exchange'
+        ? exchangeCallerToken(env.STS, undefined, stsBrokerProof(env))
+        : delegationCallerToken(env.STS, undefined, stsBrokerProof(env)),
   };
 }
 
@@ -89,7 +96,7 @@ export function runtimeDelegationSignal(): AbortSignal {
 const DELEGATION_RESPONSE_MAX_BYTES = 16_384;
 const DEFAULT_RETRY_AFTER_SECONDS = 5;
 
-export type RuntimeDelegationEnv = {
+export type RuntimeDelegationEnv = StsBrokerEnv & {
   ENVIRONMENT?: string;
   STS?: MintBinding;
 };
@@ -144,12 +151,13 @@ export function runtimeDelegationDeadlineSeconds(
 function workerCallerToken(
   binding: MintBinding | undefined,
   scope: typeof UTS_TOKEN_EXCHANGE_STS_SCOPE | typeof UTS_RUNTIME_DELEGATION_STS_SCOPE,
-  waitUntil?: (promise: Promise<unknown>) => void
+  waitUntil?: (promise: Promise<unknown>) => void,
+  brokerProof?: BrokerProofOptions
 ): DelegationCallerToken {
   return async signal => {
     if (binding === undefined) return { status: 'denied' };
     try {
-      const token = await workerServiceTokensFor(binding).get(
+      const token = await workerServiceTokensFor(binding, { brokerProof }).get(
         { audience: 'uts', scope },
         waitUntil === undefined ? undefined : { waitUntil },
         { signal }
@@ -171,17 +179,19 @@ function workerCallerToken(
 /** The STS caller token the broker exchange admits (`uts:token-exchange`). */
 export function exchangeCallerToken(
   binding: MintBinding | undefined,
-  waitUntil?: (promise: Promise<unknown>) => void
+  waitUntil?: (promise: Promise<unknown>) => void,
+  brokerProof?: BrokerProofOptions
 ): DelegationCallerToken {
-  return workerCallerToken(binding, UTS_TOKEN_EXCHANGE_STS_SCOPE, waitUntil);
+  return workerCallerToken(binding, UTS_TOKEN_EXCHANGE_STS_SCOPE, waitUntil, brokerProof);
 }
 
 /** The STS caller token both delegation routes admit (`uts:delegation-renew`). */
 export function delegationCallerToken(
   binding: MintBinding | undefined,
-  waitUntil?: (promise: Promise<unknown>) => void
+  waitUntil?: (promise: Promise<unknown>) => void,
+  brokerProof?: BrokerProofOptions
 ): DelegationCallerToken {
-  return workerCallerToken(binding, UTS_RUNTIME_DELEGATION_STS_SCOPE, waitUntil);
+  return workerCallerToken(binding, UTS_RUNTIME_DELEGATION_STS_SCOPE, waitUntil, brokerProof);
 }
 
 function parseJson(text: string): unknown {

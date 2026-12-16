@@ -866,10 +866,13 @@ export async function finishWrapperHello(
       ...(frame.transferGrants ? { transferGrants: true } : {}),
       ...(frame.previewTunnel ? { previewTunnel: true } : {}),
       ...(frame.supportsGitSigning ? { supportsGitSigning: true } : {}),
+      ...(frame.autoGit ? { autoGit: true } : {}),
+      ...(frame.sandboxTerminals ? { sandboxTerminals: true } : {}),
       ...(attachment?.workspaceConfiguration ? { workspaceConfiguration: true } : {}),
       ...(attachment?.runtimeInstructions ? { runtimeInstructions: true } : {}),
       ...(attachment?.runtimeWebSearch ? { runtimeWebSearch: true } : {}),
       ...(attachment?.reviewPublication ? { reviewPublication: true } : {}),
+      ...(attachment?.reviewExpectedHead ? { reviewExpectedHead: true } : {}),
       ...(attachment?.cloudWakeups ? { cloudWakeups: true } : {}),
       ...runtimeHarnessField(attachment?.runtimeHarness),
     },
@@ -897,6 +900,7 @@ export async function finishWrapperHello(
     ...(frame.sandboxV1 ? { sandboxV1: true } : {}),
     ...(frame.assistantOutcomeSubtype ? { assistantOutcomeSubtype: true } : {}),
     ...(frame.gitFailureEvidence ? { gitFailureEvidence: true } : {}),
+    ...(frame.autoGit ? { autoGit: true } : {}),
   });
   if (frame.processes !== undefined) {
     const reconciliation = reconcileSandboxProcesses(

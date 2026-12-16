@@ -1,6 +1,10 @@
 import type { UtsOrgsListItem, UtsSsoResolveResponse } from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
-import { stsSignInOrgAdmission } from '../../src/sso-authority/sts';
+import {
+  stsOrgsDirectory,
+  stsSignInOrgAdmission,
+  stsSsoAuthority,
+} from '../../src/sso-authority/sts';
 import {
   type AuthorityPorts,
   type OrgAuthorityAnswer,
@@ -100,6 +104,87 @@ describe('resolveOrgAuthority', () => {
       { requireSsoAuthority: true }
     );
     expect(missing).toMatchObject({ kind: 'member', sso: { kind: 'absent' } });
+  });
+});
+
+describe('authority version propagation', () => {
+  it('carries authority_version from the orgs answer onto member and not_member answers', async () => {
+    const at = (member: boolean): AuthorityPorts => ({
+      orgs: async () => ({
+        outcome: 'ok',
+        organizations: member ? [listed('off')] : [],
+        authority_version: 4242,
+      }),
+      sso: async () => authority('off'),
+    });
+    await expect(resolveOrgAuthority(at(true), 'dev:subject', ORG)).resolves.toMatchObject({
+      kind: 'member',
+      authorityVersion: 4242,
+    });
+    await expect(resolveOrgAuthority(at(false), 'dev:subject', ORG)).resolves.toEqual({
+      kind: 'not_member',
+      authorityVersion: 4242,
+    });
+    // An old Web omits the field: the answer carries no version and dual-accepts downstream.
+    await expect(resolveOrgAuthority(ports(true, 'off'), 'dev:subject', ORG)).resolves.toEqual({
+      kind: 'member',
+      organization: listed('off'),
+      sso: { kind: 'not_checked' },
+    });
+  });
+
+  it('sends x-uts-authority-version: 1 on orgs-list and sso-resolve and parses the version', async () => {
+    const binding = {
+      mintTokens: async (request: { tokens: { audience: string; scope: string }[] }) => ({
+        status: 'ok' as const,
+        tokens: request.tokens.map(({ audience, scope }) => ({
+          status: 'issued' as const,
+          audience,
+          scope,
+          token: 'sts-test-token',
+          jti: `jti-${scope}`,
+          expiresAt: Math.floor(Date.now() / 1000) + 300,
+        })),
+      }),
+    };
+    const config = { environment: 'production' } as Parameters<typeof stsOrgsDirectory>[1];
+    const ctx = { waitUntil: () => undefined };
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      const orgs = stsOrgsDirectory(
+        binding as unknown as Parameters<typeof stsOrgsDirectory>[0],
+        config,
+        ctx
+      );
+      fetchSpy.mockResolvedValueOnce(
+        Response.json({ outcome: 'ok', organizations: [], authority_version: 77 })
+      );
+      await expect(orgs({ appUserId: 'user-1' })).resolves.toMatchObject({
+        outcome: 'ok',
+        authority_version: 77,
+      });
+      expect(new Headers(fetchSpy.mock.calls[0]?.[1]?.headers).get('x-uts-authority-version')).toBe(
+        '1'
+      );
+
+      const sso = stsSsoAuthority(
+        binding as unknown as Parameters<typeof stsSsoAuthority>[0],
+        config,
+        ctx
+      );
+      fetchSpy.mockResolvedValueOnce(
+        Response.json({ ...authority('required'), organization_authority_version: 9 })
+      );
+      await expect(sso({ kind: 'organization', appOrganizationId: ORG })).resolves.toMatchObject({
+        outcome: 'ok',
+        organization_authority_version: 9,
+      });
+      expect(new Headers(fetchSpy.mock.calls[1]?.[1]?.headers).get('x-uts-authority-version')).toBe(
+        '1'
+      );
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });
 

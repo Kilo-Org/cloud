@@ -102,6 +102,24 @@ async function signInAs(page: Page, email: string, callbackPath: string) {
   await page.waitForURL(url => url.pathname === callbackPath, { timeout: 60_000 });
 }
 
+async function signInWithSessionCookie(
+  page: Page,
+  baseURL: string | undefined,
+  sessionCookie: string,
+  callbackPath: string
+) {
+  if (!baseURL) throw new Error('Playwright baseURL is required');
+  const separator = sessionCookie.indexOf('=');
+  await page.context().addCookies([
+    {
+      name: sessionCookie.slice(0, separator),
+      value: sessionCookie.slice(separator + 1),
+      url: baseURL,
+    },
+  ]);
+  await page.goto(callbackPath);
+}
+
 async function closeDrawer(page: Page) {
   await activeDrawer(page).getByRole('button', { name: 'Close drawer' }).click();
   await expect(page.getByRole('dialog', { name: 'Drawer panel' })).toHaveCount(0);
@@ -127,6 +145,7 @@ async function openPolicyCreator(page: Page, kind: NamedPolicyKind) {
   await button(page, 'Create policy').click();
   await expect(activeDrawer(page)).toHaveCount(0);
   await page
+    .getByRole('dialog')
     .getByRole('button', {
       name: kind === 'agent_permissions' ? /^Agent permissions / : /^Client configuration /,
     })
@@ -138,7 +157,8 @@ async function openPolicyCreator(page: Page, kind: NamedPolicyKind) {
 }
 
 async function openPolicyJson(drawer: Locator) {
-  await drawer.getByRole('tab', { name: 'Raw JSON', exact: true }).click();
+  const tab = drawer.getByRole('tab', { name: 'Raw JSON', exact: true });
+  if (await tab.count()) await tab.click();
   return drawer.getByLabel('Policy JSON', { exact: true });
 }
 
@@ -496,24 +516,189 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
     'Requires the isolated Enterprise permission policy E2E invocation.'
   );
 
+  permissionPolicyTest(
+    'authors schema v2 policies and recovers from stale attachments',
+    { tag: '@permission-policy-write' },
+    async ({ baseURL, browser, page, permissionFixture }) => {
+      permissionPolicyTest.skip(
+        process.env.ORG_PERMISSION_POLICY_V2 !== 'on',
+        'Requires ORG_PERMISSION_POLICY_V2=on.'
+      );
+      permissionPolicyTest.setTimeout(180_000);
+      const { admin, member, managed, group } = permissionFixture;
+      const attachedLegacyName = 'Attached schema v1 policy';
+      const unattachedLegacyName = 'Unattached schema v1 policy';
+      await permissionFixture.seedLegacyAgentPolicy(attachedLegacyName, true);
+      await permissionFixture.seedLegacyAgentPolicy(unattachedLegacyName);
+      await signInWithSessionCookie(
+        page,
+        baseURL,
+        await permissionFixture.browserSessionCookie(admin.id),
+        groupsPath(managed)
+      );
+
+      for (const name of [attachedLegacyName, unattachedLegacyName]) {
+        const row = policyRow(page, name);
+        await expect(row).toContainText('Inactive schema 1');
+        await expect(button(row, `Edit ${name}`)).toBeDisabled();
+      }
+
+      const currentName = 'Schema v2 browser policy';
+      const currentDocument = {
+        tools: { browser_open: 'ask' },
+        shell: {
+          allowed_shells: ['bash', 'zsh'],
+          fallback: 'deny',
+          rules: [{ pattern: 'git status*', action: 'allow' }],
+        },
+        mcp_tools: {
+          fallback: 'ask',
+          rules: [{ pattern: 'search*', action: 'allow', server: { url: 'https://mcp.test/*' } }],
+        },
+        custom_tools: {
+          fallback: 'deny',
+          rules: [{ pattern: 'deploy*', action: 'ask', source: 'project' }],
+        },
+        by_os: { windows: { tools: { browser_open: 'deny' } } },
+      };
+      await createNamedPolicy(page, currentName, 'agent_permissions', currentDocument);
+      const current = (await permissionFixture.readNamedPolicies()).find(
+        policy => policy.name === currentName
+      );
+      expect(current).toMatchObject({ schema_version: 2, document: currentDocument });
+
+      const stagedName = 'Staged schema v2 policy';
+      const stagedDocument = {
+        tools: { edit: 'ask' },
+        by_os: { windows: { tools: { edit: 'deny' } } },
+      };
+      const beforeDraft = await permissionFixture.readNamedPolicies();
+      await button(page, `Edit ${group.name}`).click();
+      await selectGroupPolicy(page, 'Agent permissions', 'Create agent permissions policy');
+      await button(activeDrawer(page), 'Configure agent permissions policy').click();
+      let editor = activeDrawer(page);
+      await editor.getByLabel('Name', { exact: true }).fill(stagedName);
+      await (await openPolicyJson(editor)).fill(JSON.stringify(stagedDocument));
+      await button(editor, 'Apply').click();
+      expect(await permissionFixture.readNamedPolicies()).toEqual(beforeDraft);
+      await closeDrawer(page);
+      expect(await permissionFixture.readNamedPolicies()).toEqual(beforeDraft);
+
+      await button(page, `Edit ${group.name}`).click();
+      await selectGroupPolicy(page, 'Agent permissions', 'Create agent permissions policy');
+      await button(activeDrawer(page), 'Configure agent permissions policy').click();
+      editor = activeDrawer(page);
+      await editor.getByLabel('Name', { exact: true }).fill(stagedName);
+      await (await openPolicyJson(editor)).fill(JSON.stringify(stagedDocument));
+      await button(editor, 'Apply').click();
+      await saveGroup(page);
+      const staged = (await permissionFixture.readNamedPolicies()).find(
+        policy => policy.name === stagedName
+      );
+      expect(staged).toMatchObject({
+        schema_version: 2,
+        document: stagedDocument,
+        attachments: [{ type: 'group', groupId: group.id }],
+      });
+
+      const client = await createMemberPolicyClient({
+        browser,
+        baseURL,
+        email: member.email,
+        pagePath: groupsPath(managed),
+        organization: managed,
+      });
+      try {
+        const unavailable = await client.getPolicy('windows');
+        expect(unavailable.status).toBe(500);
+        expect(unavailable.headers.get('etag')).toBeNull();
+
+        const defaults = page.getByRole('list', { name: 'Default policies' });
+        await button(defaults, `Agent permissions ${attachedLegacyName}`).click();
+        await selectGroupPolicy(page, 'Agent permissions', currentName);
+        await saveGroup(page);
+        await expectPolicyAttachments(permissionFixture, attachedLegacyName, []);
+        await expectPolicyAttachments(permissionFixture, currentName, [{ type: 'default' }]);
+
+        const expectedGeneric = [
+          {
+            schema_version: 2,
+            tools: currentDocument.tools,
+            shell: currentDocument.shell,
+            mcp_tools: currentDocument.mcp_tools,
+            custom_tools: currentDocument.custom_tools,
+          },
+          { schema_version: 2, tools: stagedDocument.tools },
+        ];
+        const expectedWindows = [
+          ...expectedGeneric,
+          { schema_version: 2, tools: currentDocument.by_os.windows.tools },
+          { schema_version: 2, tools: stagedDocument.by_os.windows.tools },
+        ];
+        const expectV2Response = async (response: Response, layers: unknown[]) => {
+          const etag = expectPolicyResponseHeaders(response);
+          const body = await response.json();
+          expect(body).toMatchObject({
+            schema_version: 2,
+            organization_id: managed.id,
+            managed: true,
+          });
+          expect(body.policy.agent_permissions.layers).toHaveLength(layers.length);
+          expect(body.policy.agent_permissions.layers).toEqual(expect.arrayContaining(layers));
+          return etag;
+        };
+        const linuxEtag = await expectV2Response(
+          await client.getPolicy('linux', { encoding: 'br' }),
+          expectedGeneric
+        );
+        await expectV2Response(await client.getPolicy('windows'), expectedWindows);
+        await expectPolicyRevalidation(client, linuxEtag);
+
+        await button(page, 'Inspect member policy').click();
+        const diagnostics = activeDrawer(page);
+        await diagnostics.getByLabel('Member', { exact: true }).selectOption(member.id);
+        await diagnostics.getByLabel('Execution OS', { exact: true }).selectOption('windows');
+        const rendered = JSON.parse(
+          (await diagnostics
+            .getByRole('region', { name: 'Agent permissions' })
+            .locator('pre')
+            .textContent()) ?? ''
+        );
+        expect(rendered.layers).toHaveLength(expectedWindows.length);
+        expect(rendered.layers).toEqual(expect.arrayContaining(expectedWindows));
+        await closeDrawer(page);
+      } finally {
+        await client.context.close();
+      }
+    }
+  );
+
   permissionPolicyTest.describe('touch permission rules', () => {
     permissionPolicyTest(
       'reorders paths by touch and restores the order when the gesture is canceled',
       { tag: '@permission-policy-write' },
-      async ({ browser, page: desktopPage, baseURL, permissionFixture }) => {
+      async ({ browser, baseURL, permissionFixture }) => {
         permissionPolicyTest.setTimeout(90_000);
         const { admin, managed } = permissionFixture;
-        await signInAs(desktopPage, admin.email, groupsPath(managed));
         const context = await browser.newContext({
           baseURL,
-          storageState: await desktopPage.context().storageState(),
           viewport: { width: 375, height: 900 },
           hasTouch: true,
           isMobile: true,
         });
         try {
           const page = await context.newPage();
-          await page.goto(groupsPath(managed));
+          const csrf = await context.request.get('/api/auth/csrf');
+          expect(csrf.status()).toBe(200);
+          const { csrfToken } = z.object({ csrfToken: z.string().min(1) }).parse(await csrf.json());
+          const callbackPath = groupsPath(managed);
+          const signIn = await context.request.post('/api/auth/callback/fake-login', {
+            form: { csrfToken, email: admin.email, callbackUrl: callbackPath },
+            maxRedirects: 0,
+          });
+          expect(signIn.status()).toBe(302);
+          await page.goto(callbackPath);
+          await expect(page).toHaveURL(url => url.pathname === callbackPath);
           const editor = await openPolicyCreator(page, 'agent_permissions');
           const markdown = { pattern: '*.md', action: 'deny' };
           const wildcard = { pattern: '*', action: 'ask' };
@@ -579,10 +764,15 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
   permissionPolicyTest(
     'pastes a Kilo configuration through the permissions import review',
     { tag: '@permission-policy-write' },
-    async ({ page, permissionFixture }) => {
+    async ({ baseURL, page, permissionFixture }) => {
       permissionPolicyTest.setTimeout(90_000);
       const { owner, managed } = permissionFixture;
-      await signInAs(page, owner.email, groupsPath(managed));
+      await signInWithSessionCookie(
+        page,
+        baseURL,
+        await permissionFixture.browserSessionCookie(owner.id),
+        groupsPath(managed)
+      );
       const editor = await openPolicyCreator(page, 'agent_permissions');
       const json = await openPolicyJson(editor);
       const original = await json.inputValue();
@@ -735,7 +925,8 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
       await expect(
         tool('external_directory').getByText('Access files outside the current workspace.')
       ).toBeVisible();
-      await expectDefaultUnset('bash');
+      await expectDefaultUnset('Bash');
+      await expect(defaultAction('Bash', 'Allow')).toBeDisabled();
       await expect(addCommand).toBeVisible();
       await expect(
         toolRules.getByRole('rowheader', { name: /^Todoread \/ Todowrite/ })
@@ -960,9 +1151,9 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
         })
       );
       await rulesTab.click();
-      const allowBashDefault = defaultAction('bash', 'Allow');
-      await allowBashDefault.click();
-      await expect(allowBashDefault).toHaveAttribute('aria-pressed', 'true');
+      const denyBashDefault = defaultAction('Bash', 'Deny');
+      await denyBashDefault.click();
+      await expect(denyBashDefault).toHaveAttribute('aria-pressed', 'true');
       await addCommand.click();
       const firstCommand = page.getByRole('textbox', { name: 'Pattern 1 for bash', exact: true });
       const secondCommand = page.getByRole('textbox', { name: 'Pattern 2 for bash', exact: true });
@@ -1014,18 +1205,17 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
         .toBe(true);
       expect(JSON.parse(await json.inputValue())).toEqual({
         tools: {
-          bash: 'allow',
           edit: { fallback: 'ask', rules: [{ pattern: '*.md', action: 'deny' }] },
         },
         shell: {
-          bash: { fallback: 'ask', rules: [{ pattern: 'git status*', action: 'ask' }] },
+          bash: { fallback: 'deny', rules: [{ pattern: 'git status*', action: 'ask' }] },
         },
         by_os: {
           ...defaultAgentPermissions.by_os,
           linux: {
             tools: {},
             shell: {
-              bash: { fallback: 'ask', rules: [{ pattern: 'git diff*', action: 'allow' }] },
+              bash: { fallback: 'deny', rules: [{ pattern: 'git diff*', action: 'allow' }] },
             },
           },
           macos: { tools: { edit: { rules: [{ pattern: '*.tmp', action: 'ask' }] } } },

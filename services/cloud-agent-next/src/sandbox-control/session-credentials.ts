@@ -10,7 +10,6 @@ import {
   type NetworkSecretGrant,
 } from '../network-secrets/grants.js';
 import { z } from 'zod';
-import type { VercelSandboxNetworkPolicy } from '../agent-sandbox/vercel/vercel-sandbox-rest-client.js';
 import { deriveKiloSandboxTargets, type KiloTargetEnv } from '../kilo/kilo-targets.js';
 import { readCloudAgentNextSecret } from '../secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
@@ -27,7 +26,6 @@ import {
   PROVIDER_DESCRIPTORS,
   providerUsesOutboundCredentialProxy,
 } from '../shared/sandbox-provider.js';
-import { addVercelScmForwarding } from '../scm-broker/vercel-policy.js';
 import { isValidSandboxId } from '../sandbox-id.js';
 import { buildSessionAttachPayload } from '../sandbox-session/attach-payload.js';
 import {
@@ -80,11 +78,6 @@ import {
   withEntryScm,
   type CredentialEnvironment,
 } from './session-credential-members.js';
-import {
-  buildVercelCredentialNetworkPolicy,
-  buildVercelTransformNetworkPolicy,
-  openVercelEgress,
-} from './vercel-network-policy.js';
 import {
   CAPABILITY_FAMILY_PATTERN_SOURCE,
   CURRENT_CAPABILITY_PREFIX,
@@ -1080,7 +1073,11 @@ export async function refreshScmCapability(
           rejectionProvenance
         )
       );
-      throw new ScmCapabilityIssueError('github', issued.success ? 'unknown' : issued.error.reason);
+      throw new ScmCapabilityIssueError(
+        'github',
+        issued.success ? 'unknown' : issued.error.reason,
+        rejectionProvenance
+      );
     }
     const issuedSigning = personalSigningGrant(issued.value, grant.provider);
     // A renewal must not replace or add signing authority. The refreshed grant
@@ -1504,7 +1501,7 @@ export async function prepareCredentialGrant(
   if (secretError) throw new Error(secretError);
   if (!input.containmentEnabled) throw new SessionCredentialUpgradeRequiredError();
   // Upstream requests run in the control plane. The runtime uses the separately
-  // validated runtime-proxy facade, including for Vercel.
+  // validated runtime-proxy facade.
   const targets = deriveKiloSandboxTargets(env, token.data ?? '');
   if (!targets.success) {
     diagnostic?.record({ grantPhase: 'configuration', grantFailureReason: 'invalid_target' });
@@ -1728,8 +1725,6 @@ export async function prepareCredentialGrant(
     }
   }
   grant = validateGrant(grant, diagnostic);
-  if (PROVIDER_DESCRIPTORS[provider].credentialTransport === 'network-policy')
-    buildControlNetworkPolicy([grant], undefined, env);
   return {
     grant,
     payload: preparedPayload({
@@ -1982,57 +1977,6 @@ export function removeSessionCredentialMembership(
       },
     ];
   });
-}
-
-export function buildControlNetworkPolicy(
-  grants: readonly SessionCredentialGrant[],
-  acceptedHandlesByScopeId?: ReadonlyMap<string, readonly string[]>,
-  env: { WORKER_URL?: string } = {},
-  originProof?: string
-): VercelSandboxNetworkPolicy {
-  return addVercelScmForwarding(
-    openVercelEgress(buildControlCredentialPolicy(grants, acceptedHandlesByScopeId, originProof)),
-    grants,
-    env
-  );
-}
-
-/** The credential rules of the contained grants, with no egress default and no forwarding. */
-export function buildControlCredentialPolicy(
-  grants: readonly SessionCredentialGrant[],
-  acceptedHandlesByScopeId?: ReadonlyMap<string, readonly string[]>,
-  originProof?: string
-): VercelSandboxNetworkPolicy {
-  const policies = grants.map(value => {
-    const grant = validateGrant(value);
-    if (
-      !isContainedSessionCredentialGrant(grant) ||
-      grant.provider !== 'vercel' ||
-      grant.sandboxId !== grants[0]?.sandboxId
-    ) {
-      invalidCredentials();
-    }
-    if (!grant.kilo.runtimeProxy) invalidCredentials();
-    return buildVercelCredentialNetworkPolicy({
-      rootSessionIds: grant.members.map(member => member.kiloSessionId),
-      organizationId: grant.orgId,
-      originProof,
-      gitSigning: grantGitSigning(grant) !== null,
-      runtimeProxy: {
-        ...grant.kilo.runtimeProxy,
-        handles: acceptedHandlesByScopeId?.get(grant.scopeId) ?? [],
-      },
-    });
-  });
-  const aliases = grants.flatMap(grant => [
-    grant.kilo.alias,
-    ...(grant.scm ? [grant.scm.alias] : []),
-  ]);
-  if (new Set(aliases).size !== aliases.length) invalidCredentials();
-  return buildVercelTransformNetworkPolicy(
-    [...new Set(policies.flatMap(policy => policy.allowedDomains))],
-    policies.flatMap(policy => policy.injectionRules)
-  );
 }
 
 export async function resolveSessionCredential(input: {

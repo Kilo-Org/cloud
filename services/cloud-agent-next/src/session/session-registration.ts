@@ -1,4 +1,4 @@
-import { byocVercelOwnerFields } from '../byoc/vercel-owner.js';
+import { byocOwnerFields } from '../byoc/owner.js';
 /**
  * Session creation helpers for the grouped `start` path and retained split
  * `prepareSession` path.
@@ -32,18 +32,15 @@ import { readCloudAgentNextSecret, secretReadFailure, type SecretReadFailure } f
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   getSandboxAllocation,
-  getSandboxAllocationProvider,
   isSelectableSandboxAllocation,
   sandboxAllocationSchema,
   type SandboxAllocation,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import {
   assertSandboxAllocationAvailable,
-  assertVercelRuntimeSupports,
   getSandboxSelectionCapabilities,
   isRetiredSandboxAllocation,
   isSandboxAllocationAvailable,
-  resolveVercelSelectionReadiness,
   RETIRED_SANDBOX_ALLOCATION_MESSAGE,
 } from '../sandbox-selection.js';
 import { assertOrganizationMembership } from '../router/handlers/organization-membership.js';
@@ -97,11 +94,6 @@ import {
   SandboxProviderBindingSchema,
   type SandboxProviderBinding,
 } from '../sandbox-provider-binding.js';
-import {
-  fetchByocVercelEnrollment,
-  fetchByocVercelEnrollmentForUser,
-  ByocCredentialMissingError,
-} from '../byoc/vercel-credential-resolver.js';
 import { logger } from '../logger.js';
 import { withCallScope } from '@kilocode/worker-utils';
 import { readSessionMetadata as readSessionStubMetadata } from '../sandbox-session/session-rpc.js';
@@ -776,6 +768,13 @@ function ownershipRequestForCreate(
   }
 ): CreateSessionForCloudAgentParams {
   const worktreeId = allocation.worktreeId;
+  // With automatic branch creation off and no explicit branch, the wrapper
+  // chooses the repository default branch. The row records no branch until the
+  // outcome reports the one it checked out.
+  const usesGeneratedBranch =
+    input.finalization?.autoBranch !== false ||
+    input.repository.baseBranch !== undefined ||
+    input.hostedGitHubRepositories !== undefined;
   return {
     sessionId: allocation.kiloSessionId,
     kiloUserId: ctx.userId,
@@ -784,7 +783,8 @@ function ownershipRequestForCreate(
     createdOnPlatform: input.options?.createdOnPlatform ?? 'cloud-agent',
     title: input.ownershipTitle ?? `New session - ${new Date().toISOString()}`,
     gitUrl: deriveCanonicalRepositoryUrl(input.repository),
-    gitBranch: input.repository.branch ?? allocation.generatedBranch,
+    gitBranch:
+      input.repository.branch ?? (usesGeneratedBranch ? allocation.generatedBranch : undefined),
     ...stackedOwnershipFields(input),
     profileId: input.profile?.resolvedProfileId,
     // Always present (undefined when there is no clone), matching the previous
@@ -1444,30 +1444,7 @@ async function allocateNewSession(
     sandboxKind = decision.sandboxKind;
     sandboxProvider = decision.provider;
     if (sandboxProvider === 'vercel') {
-      let enrollment: Awaited<ReturnType<typeof fetchByocVercelEnrollment>>;
-      try {
-        enrollment =
-          orgId !== undefined
-            ? await fetchByocVercelEnrollment(ctx.env, orgId, ctx.executionCtx)
-            : await fetchByocVercelEnrollmentForUser(ctx.env, ctx.userId, ctx.executionCtx);
-      } catch (error) {
-        if (error instanceof ByocCredentialMissingError) {
-          throw new TRPCError({ code: 'BAD_REQUEST', message: 'byoc_vercel_not_ready' });
-        }
-        throw error;
-      }
-      if (enrollment.setupStatus !== 'ready') {
-        throw new TRPCError({ code: 'BAD_REQUEST', message: 'byoc_vercel_not_ready' });
-      }
-      await assertVercelRuntimeSupports(enrollment, capability);
-      sandboxProviderBinding = {
-        kind: 'vercel',
-        source: {
-          kind: 'byoc',
-          ...byocVercelOwnerFields(enrollment),
-          credentialId: enrollment.credentialId,
-        },
-      };
+      throw new TRPCError({ code: 'BAD_REQUEST', message: RETIRED_SANDBOX_ALLOCATION_MESSAGE });
     } else if (sandboxProvider === 'aws-ec2') {
       let connection: Awaited<ReturnType<typeof fetchAwsByocConnection>>;
       try {
@@ -1489,7 +1466,7 @@ async function allocateNewSession(
         kind: sandboxProvider,
         source: {
           kind: 'byoc',
-          ...byocVercelOwnerFields(connection),
+          ...byocOwnerFields(connection),
           credentialId: connection.credentialId,
         },
       };
@@ -1949,6 +1926,7 @@ function buildSessionRegistrationCommand(
 const SPLIT_REGISTRATION_RETRY_BUDGET_MS = 500;
 type RegisterSessionRpc = (stub: SessionStub) => Promise<ControlPlaneSessionRegisterResult>;
 
+/** Platform failures a repeated register can clear; the register is idempotent per stored intent. */
 function canReplaySplitRegistration(error: unknown): boolean {
   if (!(error instanceof Error) || ('overloaded' in error && error.overloaded === true)) {
     return false;
@@ -1956,6 +1934,9 @@ function canReplaySplitRegistration(error: unknown): boolean {
   const message = error.message.replace(/^remote exception: /, '');
   return (
     /^Durable Object reset because its code was updated\.?$/.test(message) ||
+    /^Internal error in Durable Object storage caused object to be reset(?:; reference = \S+)?$/.test(
+      message
+    ) ||
     ('retryable' in error &&
       error.retryable === true &&
       /^internal error; reference = \S+$/.test(message))
@@ -1982,23 +1963,32 @@ async function registerSplitSessionWithReplay(
       throw unconfirmedSplitRegistration(firstError);
     }
     const deadlineAt = Date.now() + SPLIT_REGISTRATION_RETRY_BUDGET_MS;
-    try {
-      const replay = await withCallScope(
-        { deadlineAt, ...(signal === undefined ? {} : { signal }) },
-        async scopeSignal => {
-          const waited = Promise.withResolvers<void>();
-          setTimeout(waited.resolve, 25 + Math.random() * 75);
-          await waited.promise;
-          scopeSignal.throwIfAborted();
-          return register(getStub());
+    for (;;) {
+      let replay: ControlPlaneSessionRegisterResult;
+      try {
+        replay = await withCallScope(
+          { deadlineAt, ...(signal === undefined ? {} : { signal }) },
+          async scopeSignal => {
+            const waited = Promise.withResolvers<void>();
+            setTimeout(waited.resolve, 25 + Math.random() * 75);
+            await waited.promise;
+            scopeSignal.throwIfAborted();
+            return register(getStub());
+          }
+        );
+      } catch (replayError) {
+        // A code rollout resets the object again while it propagates, so a repeated
+        // reset is replayed again inside the same budget; every other failure ends
+        // the attempt as unconfirmed.
+        if (!canReplaySplitRegistration(replayError) || Date.now() >= deadlineAt) {
+          throw unconfirmedSplitRegistration(replayError);
         }
-      );
+        continue;
+      }
       if (replay.success) return replay;
-    } catch (replayError) {
-      throw unconfirmedSplitRegistration(replayError);
+      // A replay rejection cannot prove that the first call did not commit.
+      throw unconfirmedSplitRegistration(firstError);
     }
-    // A replay rejection cannot prove that the first call did not commit.
-    throw unconfirmedSplitRegistration(firstError);
   }
 }
 
@@ -2543,6 +2533,7 @@ function repositoryCreateIntent(repository: SessionRepositoryRequest): Record<st
         githubAccessPurpose: repository.githubAccessPurpose === 'agent' ? 'agent' : undefined,
         allowUserAuthorization: repository.allowUserAuthorization === true ? true : undefined,
         pullRequestNumber: repository.pullRequestNumber,
+        expectedHeadSha: repository.expectedHeadSha,
         branch: repository.branch,
       };
     case 'gitlab':
@@ -2863,17 +2854,12 @@ export async function createSessionWithLedger(
   if (allocation !== undefined) {
     const owner = { userId: ctx.userId, orgId: input.options?.kilocodeOrganizationId };
     const capability = allocationCapabilityFor(input, options.billingOrigin);
-    // Admission must judge a review allocation exactly as the settings picker
-    // does: a Vercel runtime that lacks the publishing tools is unavailable, so
-    // the trusted review drops it here instead of failing after admission.
-    const readiness =
-      capability === 'review' && getSandboxAllocationProvider(allocation) === 'vercel'
-        ? await resolveVercelSelectionReadiness(ctx.env, owner, capability, ctx.executionCtx)
-        : {};
+    // Admission judges a review allocation exactly as the settings picker does,
+    // so the trusted review drops an unavailable one here instead of failing
+    // after admission.
     const capabilities = await getSandboxSelectionCapabilities(ctx.env, owner, {
       repositoryType: input.repository.type,
       ...(capability ? { capability } : {}),
-      ...readiness,
       ...(ctx.executionCtx === undefined ? {} : { ctx: ctx.executionCtx }),
     });
     const available = isSandboxAllocationAvailable(capabilities, allocation);

@@ -46,6 +46,7 @@ export const attestationType = uts.enum('attestation_type', [
   'app_attest_key',
   'app_attest_assertion',
   'play_integrity',
+  'e2e_ed25519',
 ]);
 export const authMethod = uts.enum('auth_method', [
   'oauth',
@@ -72,7 +73,12 @@ export const deviceCodeStatus = uts.enum('device_code_status', [
 ]);
 export const emailCodeAddress = uts.enum('email_code_address', ['current', 'new']);
 export const emailCodeLimitStatus = uts.enum('email_code_limit_status', ['open', 'stopped']);
-export const emailCodePurpose = uts.enum('email_code_purpose', ['sign_in', 'tier_a']);
+export const EMAIL_SIGN_IN_PURPOSES = ['sign_in', 'mailbox_recovery'] as const;
+export const emailCodePurpose = uts.enum('email_code_purpose', [
+  'sign_in',
+  'tier_a',
+  'mailbox_recovery',
+]);
 export const emailCodeStatus = uts.enum('email_code_status', ['pending', 'consumed', 'exhausted']);
 export const gateCheck = uts.enum('gate_check', [
   'recent_sign_in',
@@ -818,7 +824,7 @@ END)))`
     ),
     check(
       'refresh_grants_selected_sso_shape',
-      sql`((num_nulls(selected_sso_connection, selected_sso_organization, selected_sso_activation) = 3) OR ((org_id IS NOT NULL) AND (num_nulls(selected_sso_connection, selected_sso_organization, selected_sso_activation) = 0)))`
+      sql`(num_nulls(selected_sso_connection, selected_sso_organization, selected_sso_activation) = ANY (ARRAY[0, 3]))`
     ),
   ]
 );
@@ -887,7 +893,7 @@ export const thirdPartyGrantFamilies = uts.table(
     ),
     check(
       'third_party_selected_sso_shape',
-      sql`((num_nulls(selected_sso_browser_session_id, selected_sso_connection, selected_sso_organization) = 3) OR ((org_id IS NOT NULL) AND (num_nulls(selected_sso_browser_session_id, selected_sso_connection, selected_sso_organization) = 0)))`
+      sql`(num_nulls(selected_sso_browser_session_id, selected_sso_connection, selected_sso_organization) = ANY (ARRAY[0, 3]))`
     ),
   ]
 );
@@ -920,6 +926,9 @@ export const personalAccessTokens = uts.table(
       .default(sql`'active'::uts.credential_status`),
     revokedAt: timestamp('revoked_at', { withTimezone: true, mode: 'string' }),
     revokeReason: revokeReason('revoke_reason'),
+    scopes: text('scopes').array(),
+    ssoOrganizationId: text('sso_organization_id'),
+    ssoConnectionId: text('sso_connection_id'),
   },
   table => [
     index('personal_access_tokens_account_created_idx').using(
@@ -953,6 +962,18 @@ export const personalAccessTokens = uts.table(
       'personal_access_tokens_status_shape',
       sql`(((status = 'active'::uts.credential_status) AND (revoked_at IS NULL) AND (revoke_reason IS NULL)) OR ((status = 'revoked'::uts.credential_status) AND (revoked_at IS NOT NULL) AND (revoke_reason IS NOT NULL)))`
     ),
+    check(
+      'personal_access_tokens_scopes_valid',
+      sql`((scopes IS NULL) OR uts.is_scope_set(scopes))`
+    ),
+    check(
+      'personal_access_tokens_scope_in_scopes',
+      sql`((scopes IS NULL) OR ((scope)::text = ANY (scopes)))`
+    ),
+    check(
+      'personal_access_tokens_sso_shape',
+      sql`(((sso_organization_id IS NULL) AND (sso_connection_id IS NULL)) OR ((org_id IS NOT NULL) AND (sso_organization_id IS NOT NULL) AND (sso_connection_id IS NOT NULL)))`
+    ),
   ]
 );
 
@@ -981,6 +1002,7 @@ export const emailCodes = uts.table(
     returnTo: text('return_to'),
     binderHash: sha256('binder_hash'),
     turnstilePassed: boolean('turnstile_passed').notNull().default(false),
+    mailboxRecovery: text('mailbox_recovery'),
   },
   table => [
     index('email_codes_expires_idx').using('btree', table.expiresAt),
@@ -1000,7 +1022,7 @@ export const emailCodes = uts.table(
     ),
     check(
       'email_codes_account_shape',
-      sql`((purpose = 'sign_in'::uts.email_code_purpose) OR (account_id IS NOT NULL))`
+      sql`((purpose <> 'tier_a'::uts.email_code_purpose) OR (account_id IS NOT NULL))`
     ),
     check(
       'email_codes_status_shape',
@@ -1023,9 +1045,13 @@ END`
       'email_codes_purpose_shape',
       sql`
 CASE purpose
-    WHEN 'sign_in'::uts.email_code_purpose THEN ((email IS NOT NULL) AND (link_hash IS NOT NULL) AND (return_to IS NOT NULL) AND (binder_hash IS NOT NULL))
-    ELSE ((email IS NULL) AND (link_hash IS NULL) AND (return_to IS NULL) AND (binder_hash IS NULL) AND (code_hash IS NOT NULL))
+    WHEN 'tier_a'::uts.email_code_purpose THEN ((email IS NULL) AND (link_hash IS NULL) AND (return_to IS NULL) AND (binder_hash IS NULL) AND (code_hash IS NOT NULL))
+    ELSE ((email IS NOT NULL) AND (link_hash IS NOT NULL) AND (return_to IS NOT NULL) AND (binder_hash IS NOT NULL))
 END`
+    ),
+    check(
+      'email_codes_mailbox_recovery_shape',
+      sql`((purpose = 'mailbox_recovery'::uts.email_code_purpose) = (mailbox_recovery IS NOT NULL))`
     ),
   ]
 );
@@ -1415,7 +1441,7 @@ END`
     ),
     check(
       'authorization_codes_selected_sso_shape',
-      sql`((num_nulls(selected_sso_connection, selected_sso_organization, selected_sso_activation) = 3) OR ((org_id IS NOT NULL) AND (num_nulls(selected_sso_connection, selected_sso_organization, selected_sso_activation) = 0)))`
+      sql`(num_nulls(selected_sso_connection, selected_sso_organization, selected_sso_activation) = ANY (ARRAY[0, 3]))`
     ),
   ]
 );
@@ -1597,7 +1623,7 @@ export const deviceCodes = uts.table(
     check('device_codes_city_check', sql`(length(city) <= 128)`),
     check(
       'device_codes_selected_sso_shape',
-      sql`(((num_nulls(selected_sso_connection, selected_sso_organization, selected_sso_activation) = 3) OR ((org_id IS NOT NULL) AND (status = ANY (ARRAY['approved'::uts.device_code_status, 'consumed'::uts.device_code_status])) AND (num_nulls(selected_sso_connection, selected_sso_organization, selected_sso_activation) = 0))) AND (((client_id)::text !~~ 'https://%'::text) OR (org_id IS NULL)))`
+      sql`(((num_nulls(selected_sso_connection, selected_sso_organization, selected_sso_activation) = 3) OR (((client_id)::text !~~ 'https://%'::text) AND (status = ANY (ARRAY['approved'::uts.device_code_status, 'consumed'::uts.device_code_status])) AND (num_nulls(selected_sso_connection, selected_sso_organization, selected_sso_activation) = 0))) AND (((client_id)::text !~~ 'https://%'::text) OR (org_id IS NULL)))`
     ),
     check(
       'device_codes_lifetime',
@@ -2215,6 +2241,11 @@ export const subjectOperations = uts.table(
       .default(sql`false`),
   },
   table => [
+    index('subject_operations_target_source_version_idx').using(
+      'btree',
+      table.target,
+      table.sourceVersion
+    ),
     index('subject_operations_expires_idx').using('btree', table.expiresAt),
     check(
       'subject_operations_target_check',
@@ -2266,7 +2297,7 @@ export const codeAttestations = uts.table(
       sql`
 CASE
     WHEN (attestation_type IS NULL) THEN (key_id IS NULL)
-    ELSE ((attestation_type = 'play_integrity'::uts.attestation_type) = (key_id IS NULL))
+    ELSE ((attestation_type = ANY (ARRAY['play_integrity'::uts.attestation_type, 'e2e_ed25519'::uts.attestation_type])) = (key_id IS NULL))
 END`
     ),
   ]

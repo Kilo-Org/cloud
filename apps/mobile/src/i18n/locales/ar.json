@@ -5554,17 +5554,20 @@
         "description": "يكتشف محاولات تجاوز التعليمات أو كسر حماية النموذج."
       },
       "pii": {
-        "label": "البيانات الشخصية والأسرار"
+        "label": "البيانات الشخصية والأسرار",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "مفاتيح API",
+      "contactInformation": "معلومات الاتصال",
       "personalData": {
         "label": "البيانات الشخصية",
         "description": "الأسماء وعناوين البريد الإلكتروني وأرقام الهواتف."
       },
       "secrets": {
         "label": "الأسرار",
-        "description": "مفاتيح API والرموز المميّزة وكلمات المرور."
+        "description": "مفاتيح API والرموز المميّزة."
       }
     }
   },

@@ -44,7 +44,7 @@ import {
 import { createPreparationManager, runtimeKey, type PreparationManager } from './prepare.js';
 import { createTurnManager, type TurnManager, type TurnManagerDeps } from './turn.js';
 import { createControlPlaneTerminals, type ControlPlaneTerminalRuntime } from './terminals.js';
-import { createNativeStatusReporter } from './native-status.js';
+import { createNativeStatusReporter, nativeStatusIntervalMs } from './native-status.js';
 import { createControlPlaneWorktreeChanges } from './worktree-changes.js';
 import { createControlPlaneWorktreeDeletion } from './worktree-deletion.js';
 import { createControlPlaneWorktreeGit, type PreparedGitContext } from './worktree-git.js';
@@ -663,7 +663,7 @@ async function main(
       const heartbeat = host.getHeartbeat();
       return {
         ...heartbeat,
-        active: heartbeat.active || sandboxRef.current?.busy() === true,
+        active: heartbeat.active || sandboxRef.current?.active() === true,
         ...(connection.supportsSandboxV1()
           ? { processes: sandboxRef.current?.inventory() ?? [] }
           : {}),
@@ -748,6 +748,7 @@ async function main(
   preparationRef.current = createPreparationManager({
     ...(sandboxWorkload === null ? {} : { sandboxWorkload }),
     timers,
+    onDiagnostic: diagnostics.onDiagnostic,
     onNativeDiagnostic: projector,
     allocationId,
     onPreparedRoute: spec => {
@@ -788,6 +789,9 @@ async function main(
     workload: sandboxWorkload,
     send: frame => connection.send(frame),
     log: logToFile,
+    controlUrl: url,
+    credential,
+    ...(proxyUrl === undefined ? {} : { proxyUrl }),
   });
   // The runtime holds the exact prepared environment: per-worktree HOME, the
   // pinned credential helper and the profile values. Never the raw wrapper env.
@@ -864,6 +868,7 @@ async function main(
   const nativeStatus = createNativeStatusReporter({
     enabled: projector.enabled,
     project: projector,
+    intervalMs: nativeStatusIntervalMs(env),
     snapshot: () => {
       const connectionState = connection.snapshot();
       const runtimeSummary = runtimes.summary();

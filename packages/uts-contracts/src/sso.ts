@@ -1,3 +1,4 @@
+import { STS_WEB_UTS_SSO_RESOLVE } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import { WorkosConnectionIdSchema } from './signin';
 import {
@@ -13,7 +14,7 @@ import {
  * UTS holds no SSO mirror, so it asks here on a cold login, a grant binding or a consent pick.
  */
 
-export const UTS_SSO_RESOLVE_SCOPE = 'web:uts-sso.resolve';
+export const UTS_SSO_RESOLVE_SCOPE = STS_WEB_UTS_SSO_RESOLVE.scope;
 export const UTS_SSO_RESOLVE_PATH = '/api/internal/uts/sso/resolve';
 
 /** Shared with the orgs-list read: the opt-in header gating both authority-version fields. */
@@ -28,7 +29,8 @@ export const UTS_SSO_MAX_VERIFIED_DOMAINS = 100;
  * (`SsoPolicyMisconfigurationReason` and `SsoDomainAuthority`); the last four are the provider
  * side of the same answer. Every one is a fixed label: no address, domain or organization id.
  */
-export const UtsSsoMisconfiguredReasonSchema = z.enum([
+/** The app policy verdicts the wire repeats, in wire order; Web guards this list against the app's own union. */
+export const UTS_SSO_APP_POLICY_MISCONFIGURED_REASONS = [
   'organization_not_found',
   'deleted_parent',
   'conflicting_child_policy',
@@ -36,10 +38,19 @@ export const UtsSsoMisconfiguredReasonSchema = z.enum([
   'invalid_domain',
   'domain_unclaimed',
   'ambiguous_domain',
+] as const;
+
+/** The provider-side reasons the wire adds after the app policy verdicts, in wire order. */
+export const UTS_SSO_PROVIDER_MISCONFIGURED_REASONS = [
   'multiple_connections',
   'domain_not_workos_verified',
   'workos_organization_missing',
   'connection_organization_mismatch',
+] as const;
+
+export const UtsSsoMisconfiguredReasonSchema = z.enum([
+  ...UTS_SSO_APP_POLICY_MISCONFIGURED_REASONS,
+  ...UTS_SSO_PROVIDER_MISCONFIGURED_REASONS,
 ]);
 export type UtsSsoMisconfiguredReason = z.output<typeof UtsSsoMisconfiguredReasonSchema>;
 

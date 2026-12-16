@@ -1,5 +1,6 @@
 import {
   workerServiceTokensFor,
+  type BrokerProofOptions,
   type MintBinding,
   type ServiceTokens,
 } from '@kilocode/service-token-client';
@@ -25,6 +26,7 @@ export type GitHubEgressWorkerExecutionContext = { waitUntil(promise: Promise<un
 export type GitHubEgressWorkerOptions = {
   /** Keeps an STS renewal alive after the request ends. */
   ctx?: GitHubEgressWorkerExecutionContext;
+  brokerProof?: BrokerProofOptions;
   /** Mints the STS service token; defaults to the `STS` binding. Tests pass a fake. */
   serviceTokens?: ServiceTokens;
   /** The network transport under the client; tests pass a fake. */
@@ -41,7 +43,7 @@ function serviceTokensFor(
 ): ServiceTokens {
   if (options.serviceTokens !== undefined) return options.serviceTokens;
   if (!canMint(env.STS)) throw new Error('The STS service binding is missing');
-  return workerServiceTokensFor(env.STS);
+  return workerServiceTokensFor(env.STS, { brokerProof: options.brokerProof });
 }
 
 /**

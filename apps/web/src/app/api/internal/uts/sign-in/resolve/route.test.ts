@@ -100,7 +100,6 @@ jest.mock('@kilocode/web-shared/lib/bouncer/client', () => ({
 const users: string[] = [];
 const organizationIds: string[] = [];
 const initialBrowserSessions = process.env.UTS_BROWSER_SESSIONS;
-const initialRoleFree = process.env.UTS_WEB_MIRROR_ROLE_FREE;
 const admission = jest.mocked(verifyInternalServiceCall);
 const deployment = {
   environment: 'development',
@@ -129,7 +128,6 @@ const call = (
 
 beforeEach(() => {
   process.env.UTS_BROWSER_SESSIONS = 'on';
-  delete process.env.UTS_WEB_MIRROR_ROLE_FREE;
   admission.mockReset().mockResolvedValue({ ok: true, deployment });
   const actual = jest.requireActual<typeof AccountSnapshotModule>(
     '@kilocode/web-shared/lib/uts-bff/account-snapshot'
@@ -161,8 +159,6 @@ beforeEach(() => {
 afterEach(async () => {
   if (initialBrowserSessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
   else process.env.UTS_BROWSER_SESSIONS = initialBrowserSessions;
-  if (initialRoleFree === undefined) delete process.env.UTS_WEB_MIRROR_ROLE_FREE;
-  else process.env.UTS_WEB_MIRROR_ROLE_FREE = initialRoleFree;
   if (organizationIds.length > 0) {
     await db
       .delete(organization_invitations)
@@ -550,7 +546,6 @@ it('provisions an exact first-time WorkOS user and membership before importing, 
       primary_email: input.email,
       sso_authority: {
         app_organization_id: id,
-        role: 'member',
         workos_connection_id: input.connection,
         workos_organization_id: input.organization,
       },
@@ -676,7 +671,6 @@ it('copies an SSO member with no recorded WorkOS proof from the identity UTS aut
       app_user_id: id,
       sso_authority: {
         app_organization_id: input.appOrganizationId,
-        role: 'member',
         workos_connection_id: input.connection,
         workos_organization_id: input.organization,
       },
@@ -796,60 +790,49 @@ async function seedPendingWorkosRestoration() {
   return { id, input, token };
 }
 
-it.each(['legacy', 'role-free'])(
-  'copies a newer WorkOS restoration invite on the %s wire without granting membership early',
-  async wire => {
-    if (wire === 'role-free') process.env.UTS_WEB_MIRROR_ROLE_FREE = 'on';
-    const { id, input, token } = await seedPendingWorkosRestoration();
-    const removal = and(
-      eq(organization_membership_removals.organization_id, input.appOrganizationId),
-      eq(organization_membership_removals.kilo_user_id, id)
-    );
-    const authority = {
-      app_organization_id: input.appOrganizationId,
-      workos_connection_id: input.connection,
-      workos_organization_id: input.organization,
-    };
+it('copies a newer WorkOS restoration invite without granting membership early or mirroring roles', async () => {
+  const { id, input, token } = await seedPendingWorkosRestoration();
+  const removal = and(
+    eq(organization_membership_removals.organization_id, input.appOrganizationId),
+    eq(organization_membership_removals.kilo_user_id, id)
+  );
+  const authority = {
+    app_organization_id: input.appOrganizationId,
+    workos_connection_id: input.connection,
+    workos_organization_id: input.organization,
+  };
 
-    expect(await (await call(input)).json()).toEqual({ outcome: 'ready', accountId: id });
-    expect(await membershipOf(input.appOrganizationId, id)).toBeUndefined();
-    expect(
-      await db.query.organization_membership_removals.findFirst({ where: removal })
-    ).toBeDefined();
-    expect(await workosProofOf(id)).toMatchObject({ provider: 'workos', subject: input.subject });
-    expect(mockSend).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        app_user_id: id,
-        sso_authority: wire === 'legacy' ? { ...authority, role: 'member' } : authority,
-      })
-    );
-    expect(await mockMirror(id)).toEqual({
-      outcome: 'unsupported_snapshot',
-      reason: 'workos_authority_unsynced',
-    });
+  expect(await (await call(input)).json()).toEqual({ outcome: 'ready', accountId: id });
+  expect(await membershipOf(input.appOrganizationId, id)).toBeUndefined();
+  expect(
+    await db.query.organization_membership_removals.findFirst({ where: removal })
+  ).toBeDefined();
+  expect(await workosProofOf(id)).toMatchObject({ provider: 'workos', subject: input.subject });
+  expect(mockSend).toHaveBeenLastCalledWith(
+    expect.objectContaining({ app_user_id: id, sso_authority: authority })
+  );
+  expect(await mockMirror(id)).toEqual({
+    outcome: 'unsupported_snapshot',
+    reason: 'workos_authority_unsynced',
+  });
 
-    expect(
-      await acceptOrganizationInvite(id, token, {
-        provider: 'workos',
-        ssoSourceOrganizationId: input.appOrganizationId,
-      })
-    ).toMatchObject({ success: true });
-    expect(await membershipOf(input.appOrganizationId, id)).toEqual({ role: 'admin' });
-    expect(
-      await db.query.organization_membership_removals.findFirst({ where: removal })
-    ).toBeUndefined();
-    expect(await (await call(input)).json()).toEqual({ outcome: 'ready', accountId: id });
-    expect(mockSend).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        app_user_id: id,
-        sso_authority: wire === 'legacy' ? { ...authority, role: 'admin' } : authority,
-      })
-    );
-  }
-);
+  expect(
+    await acceptOrganizationInvite(id, token, {
+      provider: 'workos',
+      ssoSourceOrganizationId: input.appOrganizationId,
+    })
+  ).toMatchObject({ success: true });
+  expect(await membershipOf(input.appOrganizationId, id)).toEqual({ role: 'admin' });
+  expect(
+    await db.query.organization_membership_removals.findFirst({ where: removal })
+  ).toBeUndefined();
+  expect(await (await call(input)).json()).toEqual({ outcome: 'ready', accountId: id });
+  expect(mockSend).toHaveBeenLastCalledWith(
+    expect.objectContaining({ app_user_id: id, sso_authority: authority })
+  );
+});
 
 it('does not finish WorkOS sign-in when the restoration invitation expires during import', async () => {
-  process.env.UTS_WEB_MIRROR_ROLE_FREE = 'on';
   const { id, input, token } = await seedPendingWorkosRestoration();
   mockSend.mockImplementationOnce(async snapshot => {
     await db
@@ -1139,7 +1122,6 @@ it('links the live WorkOS identity onto the pre-SSO account that holds the prove
       primary_email: input.email,
       sso_authority: {
         app_organization_id: input.appOrganizationId,
-        role: 'member',
         workos_connection_id: input.connection,
         workos_organization_id: input.organization,
       },

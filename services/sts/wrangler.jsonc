@@ -54,7 +54,7 @@
     "STS_ISSUER": "https://sts.kilo-sts.dev",
     // Per-workload broker caller-proof soak (src/broker-auth.ts): named workloads must present
     // a verified caller HMAC; unlisted workloads keep the dual-accept legacy path.
-    "STS_BROKER_CALLER_ENFORCE_WORKLOADS": "audit-relay,auto-routing,auto-routing-benchmark,cloudflare-gmail-push,cloudflare-scim-sync,cloudflare-security-sync,cloudflare-webhook-agent-ingest,container-usage-meter,event-service,git-token-service,internal-read-proxy,kilo-ai-attribution,kilo-chat,kilo-code-review-worker,kilo-mcp,kilo-ops,kiloclaw,kiloclaw-billing,kiloclaw-inbound-email,latency-ingest,models-health-check,notifications,o11y,security-auto-analysis,session-ingest,session-sync,usage-ingest,user-data-export,uts,web-health-check",
+    "STS_BROKER_CALLER_ENFORCE_WORKLOADS": "audit-relay,auto-routing,auto-routing-benchmark,cloudflare-gmail-push,cloudflare-scim-sync,cloudflare-security-sync,cloudflare-webhook-agent-ingest,container-usage-meter,event-service,git-token-service,internal-read-proxy,kilo-ai-attribution,kilo-chat,kilo-code-review-worker,kilo-mcp,kilo-ops,kiloclaw,kiloclaw-billing,kiloclaw-inbound-email,latency-ingest,models-health-check,notifications,o11y,security-auto-analysis,session-ingest,session-sync,usage-ingest,uts,web-health-check",
     "JWKS_SNAPSHOT_KEY_VERSION": "d133-20261201-v1",
     // The public half of the snapshot key: the key-set object pins its bootstrap secret to it,
     // and the verifier pins the same key (README "Signed JWKS snapshot").

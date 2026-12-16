@@ -68,10 +68,9 @@ jobs:
     needs: [verify-main, vercel-cli, sync-vercel-env]
     # Guard: privileged workflow. Only the canonical repo may run it.
     if: >-
-      always() &&
-      !cancelled() &&
       github.repository == 'Kilo-Org/cloud' &&
       github.ref == 'refs/heads/main' &&
+      !cancelled() &&
       needs.verify-main.result == 'success' &&
       needs.vercel-cli.result == 'success' &&
       (needs.sync-vercel-env.result == 'success' || needs.sync-vercel-env.result == 'skipped')

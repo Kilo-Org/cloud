@@ -1213,6 +1213,8 @@ test('production Vercel stage calls accept only the canonical main ref', () => {
     'check-changes': { outputs: { should_deploy: 'true' } },
     'decide-apps': { outputs: { app: 'true', ai_gateway: 'true' } },
     'sync-vercel-env': { result: 'success' },
+    'verify-main': { result: 'success' },
+    'vercel-cli': { result: 'success' },
   };
   const stageJobs = [production, redeploy, secureProxy].flatMap(document =>
     Object.entries(document.jobs).filter(([, job]) =>

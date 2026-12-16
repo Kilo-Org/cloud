@@ -351,7 +351,6 @@ describe('GitHubTokenService', () => {
       });
       const service = new GitHubTokenService({
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         GITHUB_LITE_APP_ID: 'lite-app-id',
         STS: testSts({ GITHUB_LITE_APP_PRIVATE_KEY: 'synthetic-lite-key' }),
       } as CloudflareEnv);
@@ -432,7 +431,6 @@ describe('GitHubTokenService', () => {
       mockGetInstallation.mockResolvedValue({ data: { permissions } });
       const service = new GitHubTokenService({
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         GITHUB_APP_ID: 'app-id',
         STS: testSts({ GITHUB_APP_PRIVATE_KEY: 'synthetic-key' }),
       } as CloudflareEnv);
@@ -447,7 +445,6 @@ describe('GitHubTokenService', () => {
     'fails closed without valid repository permission metadata: %j',
     async permissions => {
       const service = new GitHubTokenService({
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       } as CloudflareEnv);
       await expect(
@@ -675,7 +672,6 @@ describe('GitHubTokenService', () => {
       const tokenCache = createTokenCache();
       const service = new GitHubTokenService({
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         GITHUB_APP_ID: 'app-id',
         STS: testSts({ GITHUB_APP_PRIVATE_KEY: 'private-key' }),
         TOKEN_CACHE: tokenCache,
@@ -762,7 +758,6 @@ describe('GitHubTokenService', () => {
       const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
       const service = new GitHubTokenService({
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         GITHUB_APP_ID: 'app-id',
         STS: testSts({ GITHUB_APP_PRIVATE_KEY: 'private-key' }),
       } as CloudflareEnv);
@@ -840,7 +835,6 @@ describe('GitHubTokenService', () => {
       );
       const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
       const service = new GitHubTokenService({
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         GITHUB_APP_ID: 'app-id',
         STS: testSts({ GITHUB_APP_PRIVATE_KEY: 'private-key' }),

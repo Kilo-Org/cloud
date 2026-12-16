@@ -582,7 +582,6 @@ describe('dispatchOne email web internal auth', () => {
       const mintTokens = mintStub();
       const env = {
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         WORKER_ENV: 'development',
         BACKEND_API_URL: backend,
         INTERNAL_API_SECRET: 'internal-secret',

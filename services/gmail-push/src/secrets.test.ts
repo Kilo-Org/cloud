@@ -59,7 +59,6 @@ describe('readGmailPushSecret', () => {
       const sts = stsBinding(okBundle({ [name]: 'bundle-value' }));
       const env = {
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         INTERNAL_API_SECRET: store.secret,
         STS: sts.binding,
       };
@@ -106,7 +105,6 @@ describe('readGmailPushSecret', () => {
     const sts = stsBinding(okBundle({}, ['INTERNAL_API_SECRET']));
     const env = {
       STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       INTERNAL_API_SECRET: store.secret,
       STS: sts.binding,
       WORKER_ENV: 'production',
@@ -139,7 +137,6 @@ describe('readGmailPushSecret', () => {
       const sts = stsBinding();
       const env = {
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         INTERNAL_API_SECRET: store.secret,
         STS: sts.binding,
         WORKER_ENV: environment,
@@ -162,7 +159,6 @@ describe('readGmailPushSecret', () => {
   it('serves every production read in an isolate from one bundle call', async () => {
     const sts = stsBinding(okBundle({ INTERNAL_API_SECRET: 'bundle-internal' }));
     const env = {
-      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       STS: sts.binding,
       WORKER_ENV: 'production',
@@ -202,7 +198,6 @@ describe('the production STS read marker', () => {
 
     const env = {
       STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       STS: served.binding,
       WORKER_ENV: 'production',
     };
@@ -218,7 +213,6 @@ describe('the production STS read marker', () => {
     const store = storeSecret('legacy-value');
     const sts = stsBinding(okBundle({}, ['INTERNAL_API_SECRET']));
     const env = {
-      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       INTERNAL_API_SECRET: store.secret,
       STS: sts.binding,

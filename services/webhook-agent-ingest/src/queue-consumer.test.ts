@@ -996,7 +996,6 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
       };
       const env = {
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         ENVIRONMENT: 'development',
         WEBHOOK_AGENT_URL: 'https://hooks.test',
         WEBHOOK_TOKEN_CACHE: {
@@ -1089,7 +1088,6 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
         claimDispatch: vi.fn(async (): Promise<DispatchClaimResult> => ({ outcome: 'claimed' })),
       };
       const env = {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         ENVIRONMENT: 'development',
         WEBHOOK_AGENT_URL: 'https://hooks.test',

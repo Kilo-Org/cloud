@@ -416,7 +416,6 @@ describe('classifier usage delivery', () => {
       writeClassifierUsage(
         {
           STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           KILO_WEB_API_BASE_URL: 'https://app.kilo.ai' as Env['KILO_WEB_API_BASE_URL'],
           STS: stsBinding({}),
         },

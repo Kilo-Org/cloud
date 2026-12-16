@@ -1027,9 +1027,10 @@ describe('dispatchReadyNotifications', () => {
       pending
     );
 
-    expect(mintTokens).toHaveBeenCalledWith({
-      tokens: [{ audience: 'web', scope: 'web:user-data-exports.ready' }],
-    });
+    expect(mintTokens).toHaveBeenCalledWith(
+      { tokens: [{ audience: 'web', scope: 'web:user-data-exports.ready' }] },
+      expect.any(String)
+    );
     expect(fetchMock).not.toHaveBeenCalled();
     expect(getBundle).not.toHaveBeenCalled();
   });

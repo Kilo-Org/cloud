@@ -110,7 +110,6 @@ describe('Cloud Agent session scope internal authentication', () => {
         },
         {
           STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           WORKER_ENV: mode,
           STS: testSts({ INTERNAL_API_SECRET: get }),
         },
@@ -175,7 +174,6 @@ describe('Cloud Agent session scope internal authentication', () => {
         headers: { 'X-Internal-Secret': 'valid-internal-secret' },
       },
       {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         STS: testSts({ INTERNAL_API_SECRET: get }),
       }

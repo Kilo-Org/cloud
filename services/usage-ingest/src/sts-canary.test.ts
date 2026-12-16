@@ -297,7 +297,6 @@ describe('scheduled STS canary', () => {
       CONTROLLER,
       {
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         STS: sts,
         STS_CANARY_ENABLED: 'false',
         WEB_STS_CANARY_URL: WEB_URL,

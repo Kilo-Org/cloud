@@ -482,7 +482,6 @@ describe('GitHubUserAuthorizationService envelope selection', () => {
     await expect(
       makeService({
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         STS: testSts({}),
       }).selectUserAuthorization({
         userId: 'user_1',

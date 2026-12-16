@@ -189,10 +189,8 @@ describe('GitTokenRPCEntrypoint.getCloudAgentAuthForRepo', () => {
     const service = new GitTokenRPCEntrypoint(
       {
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       } as ExecutionContext,
       {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         GITHUB_APP_SLUG: 'kiloconnect',
         GITHUB_APP_BOT_USER_ID: '240665456',
@@ -252,10 +250,8 @@ describe('GitTokenRPCEntrypoint.getCloudAgentAuthForRepo', () => {
     const service = new GitTokenRPCEntrypoint(
       {
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       } as ExecutionContext,
       {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         GITHUB_APP_SLUG: 'kiloconnect',
         GITHUB_APP_BOT_USER_ID: '240665456',
@@ -315,10 +311,8 @@ describe('GitTokenRPCEntrypoint.getCloudAgentAuthForRepo', () => {
     const service = new GitTokenRPCEntrypoint(
       {
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       } as ExecutionContext,
       {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         GITHUB_APP_SLUG: 'kiloconnect',
         GITHUB_APP_BOT_USER_ID: '240665456',
@@ -363,10 +357,8 @@ describe('GitTokenRPCEntrypoint.getCloudAgentAuthForRepo', () => {
     const service = new GitTokenRPCEntrypoint(
       {
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       } as ExecutionContext,
       {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         GITHUB_APP_SLUG: 'kiloconnect',
         GITHUB_APP_BOT_USER_ID: '240665456',
@@ -396,10 +388,8 @@ describe('GitTokenRPCEntrypoint.getCloudAgentAuthForRepo', () => {
     const service = new GitTokenRPCEntrypoint(
       {
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       } as ExecutionContext,
       {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         GITHUB_APP_SLUG: 'kiloconnect',
         GITHUB_APP_BOT_USER_ID: '240665456',
@@ -505,7 +495,6 @@ describe('GitTokenRPCEntrypoint.getCloudAgentAuthForRepo', () => {
       success: true,
       candidates: [
         {
-          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           integrationId: params.expectedIntegrationId,
           installationId: '123',
@@ -682,7 +671,6 @@ describe('Cloud Agent create authorization after an installation lookup miss', (
       let now = 0;
       const env = {
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         GITHUB_APP_ID: '1',
         STS: testSts({
           GITHUB_APP_PRIVATE_KEY: privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
@@ -705,7 +693,6 @@ describe('Cloud Agent create authorization after an installation lookup miss', (
         success: true,
         candidates: [
           {
-            STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
             STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
             integrationId: 'integration-1',
             installationId: '123',
@@ -758,10 +745,8 @@ describe('Cloud Agent create authorization parity with capability issuance', () 
     new GitTokenRPCEntrypoint(
       {
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       } as ExecutionContext,
       {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         GITHUB_APP_SLUG: 'example-app',
         GITHUB_APP_BOT_USER_ID: '123',
@@ -899,7 +884,6 @@ describe('fetch disconnect endpoint', () => {
         'https://git-token-service.kilosessions.ai/internal/github-user-authorizations/disconnect',
         {
           STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           method: 'POST',
           body: JSON.stringify(disconnectExpected),
           headers: { 'Content-Type': 'application/json', Authorization: authorization },
@@ -921,7 +905,6 @@ describe('fetch disconnect endpoint', () => {
           'https://git-token-service.kilosessions.ai/internal/github-user-authorizations/disconnect',
           {
             STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-            STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
             method: 'POST',
             body: JSON.stringify(disconnectExpected),
             headers,
@@ -940,7 +923,6 @@ describe('fetch disconnect endpoint', () => {
       new Request(
         'https://git-token-service.kilosessions.ai/internal/github-user-authorizations/disconnect',
         {
-          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           method: 'POST',
           body: JSON.stringify(disconnectExpected),
@@ -1000,7 +982,6 @@ describe('fetch disconnect endpoint', () => {
       undefined,
       {
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         tokenPurpose: 'delegated-workload',
       },
     ],
@@ -1010,7 +991,6 @@ describe('fetch disconnect endpoint', () => {
       GITHUB_USER_AUTHORIZATION_DISCONNECT_AUDIENCE,
       {
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         exp: 0,
       },
     ],
@@ -1018,7 +998,6 @@ describe('fetch disconnect endpoint', () => {
       'a claimless human-api token with the disconnect audience',
       GITHUB_USER_AUTHORIZATION_DISCONNECT_AUDIENCE,
       {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         tokenPurpose: 'human-api',
       },
@@ -1041,7 +1020,6 @@ describe('fetch disconnect endpoint', () => {
       new Request(
         'https://git-token-service.kilosessions.ai/internal/github-user-authorizations/disconnect',
         {
-          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           method: 'POST',
           body: JSON.stringify(disconnectExpected),
@@ -1069,7 +1047,6 @@ describe('fetch disconnect endpoint', () => {
       new Request(
         'https://git-token-service.kilosessions.ai/internal/github-user-authorizations/disconnect',
         {
-          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           method: 'POST',
           body: JSON.stringify(disconnectExpected),
@@ -1110,7 +1087,6 @@ describe('fetch disconnect endpoint', () => {
         'https://git-token-service.kilosessions.ai/internal/github-user-authorizations/disconnect',
         {
           STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           method: 'POST',
           body: JSON.stringify(disconnectExpected),
           headers: {
@@ -1139,7 +1115,6 @@ describe('fetch disconnect endpoint', () => {
         'https://git-token-service.kilosessions.ai/internal/github-user-authorizations/disconnect',
         {
           STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           method: 'POST',
           body: JSON.stringify(disconnectExpected),
           headers: { 'Content-Type': 'application/json', Authorization: authorization },
@@ -1163,7 +1138,6 @@ describe('fetch disconnect endpoint', () => {
         'https://git-token-service.kilosessions.ai/internal/github-user-authorizations/disconnect',
         {
           STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           method: 'POST',
           body: JSON.stringify(disconnectExpected),
           headers: {
@@ -1185,7 +1159,6 @@ describe('fetch disconnect endpoint', () => {
       new Request(
         'https://git-token-service.kilosessions.ai/internal/github-user-authorizations/disconnect',
         {
-          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           method: 'POST',
           body: JSON.stringify(disconnectExpected),
@@ -1226,7 +1199,6 @@ describe('fetch disconnect endpoint', () => {
         'https://git-token-service.kilosessions.ai/internal/github-user-authorizations/disconnect',
         {
           STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -1248,7 +1220,6 @@ describe('fetch disconnect endpoint', () => {
       new Request(
         'https://git-token-service.kilosessions.ai/internal/github-user-authorizations/disconnect',
         {
-          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           method: 'POST',
           body: JSON.stringify(disconnectExpected),
@@ -1273,7 +1244,6 @@ describe('fetch disconnect endpoint', () => {
       new Request(
         'https://git-token-service.kilosessions.ai/internal/github-user-authorizations/disconnect',
         {
-          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           method: 'POST',
           body: JSON.stringify(disconnectExpected),
@@ -1342,7 +1312,6 @@ describe('fetch user-access-token endpoint', () => {
         }),
         {
           STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           ...env,
           GITHUB_USER_TOKEN_SOURCE_METADATA_ENABLED: String(enabled),
         }
@@ -1360,7 +1329,6 @@ describe('fetch user-access-token endpoint', () => {
         new Request(
           'https://git-token-service.kilosessions.ai/internal/github-user-authorizations/token',
           {
-            STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
             STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
             method: 'POST',
             headers,
@@ -1380,7 +1348,6 @@ describe('fetch user-access-token endpoint', () => {
         'https://git-token-service.kilosessions.ai/internal/github-user-authorizations/token',
         {
           STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           method: 'POST',
           headers: { Authorization: await tokenFor('user_1') },
           body: JSON.stringify({ op: 'fetch' }),
@@ -1398,7 +1365,6 @@ describe('fetch user-access-token endpoint', () => {
       new Request(
         'https://git-token-service.kilosessions.ai/internal/github-user-authorizations/token',
         {
-          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           method: 'POST',
           headers: {
@@ -1419,7 +1385,6 @@ describe('fetch user-access-token endpoint', () => {
       new Request(
         'https://git-token-service.kilosessions.ai/internal/github-user-authorizations/token',
         {
-          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           method: 'POST',
           headers: {
@@ -1451,7 +1416,6 @@ describe('fetch user-access-token endpoint', () => {
         'https://git-token-service.kilosessions.ai/internal/github-user-authorizations/token',
         {
           STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           method: 'POST',
           headers: {
             Authorization: await tokenFor('user_1', GITHUB_USER_ACCESS_TOKEN_AUDIENCE),
@@ -1482,7 +1446,6 @@ describe('fetch user-access-token endpoint', () => {
         'https://git-token-service.kilosessions.ai/internal/github-user-authorizations/token',
         {
           STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           method: 'POST',
           headers: {
             Authorization: await tokenFor('user_1', GITHUB_USER_ACCESS_TOKEN_AUDIENCE),
@@ -1504,7 +1467,6 @@ describe('fetch user-access-token endpoint', () => {
         'https://git-token-service.kilosessions.ai/internal/github-user-authorizations/token',
         {
           STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           method: 'POST',
           headers: {
             Authorization: await tokenFor('user_1', GITHUB_USER_ACCESS_TOKEN_AUDIENCE),
@@ -1525,7 +1487,6 @@ describe('fetch user-access-token endpoint', () => {
       new Request(
         'https://git-token-service.kilosessions.ai/internal/github-user-authorizations/token',
         {
-          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           method: 'GET',
           headers: {
@@ -1566,7 +1527,6 @@ describe('fetch user-access-token endpoint', () => {
         'https://git-token-service.kilosessions.ai/internal/github-user-authorizations/token',
         {
           STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           method: 'POST',
           headers: {
             Authorization: await tokenFor('user_1', GITHUB_USER_ACCESS_TOKEN_AUDIENCE),
@@ -1602,7 +1562,6 @@ describe('fetch user-access-token endpoint', () => {
         'https://git-token-service.kilosessions.ai/internal/github-user-authorizations/token',
         {
           STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           method: 'POST',
           headers: {
             Authorization: await tokenFor('user_1', GITHUB_USER_ACCESS_TOKEN_AUDIENCE),
@@ -1636,7 +1595,6 @@ describe('fetch user-access-token endpoint', () => {
       new Request(
         'https://git-token-service.kilosessions.ai/internal/github-user-authorizations/token',
         {
-          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           method: 'POST',
           headers: {

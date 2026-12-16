@@ -112,7 +112,6 @@ describe('readO11ySecret', () => {
     );
     const env = {
       STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       STS: binding,
     };
 

@@ -183,7 +183,6 @@ describe('readKiloOpsSecret', () => {
       const sts = stsBinding(okBundle({ [name]: 'bundle-value' }));
       const env = {
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         CF_ANALYTICS_API_KEY: store.secret,
         GF_SECRET_KEY: store.secret,
         STS: sts.binding,
@@ -231,7 +230,6 @@ describe('readKiloOpsSecret', () => {
     const sts = stsBinding(okBundle({}, ['GF_SECRET_KEY']));
     const env = {
       STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       GF_SECRET_KEY: store.secret,
       STS: sts.binding,
       SECRETS_SOURCE: 'sts',
@@ -271,7 +269,6 @@ describe('readKiloOpsSecret', () => {
       okBundle({ O11Y_CF_AE_API_TOKEN: 'bundle-token', GF_SECRET_KEY: 'bundle-grafana' })
     );
     const env = {
-      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       STS: sts.binding,
       SECRETS_SOURCE: 'sts',

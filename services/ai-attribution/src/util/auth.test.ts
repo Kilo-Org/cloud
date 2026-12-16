@@ -196,7 +196,6 @@ describe('authMiddleware', () => {
     };
     const env = {
       STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       STS: binding,
     } as Env;
 
@@ -216,7 +215,6 @@ describe('authMiddleware', () => {
     const { app, downstreamCalls } = buildApp();
     const token = await organizationToken({ audience: 'another-service' });
     const env = {
-      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       STS: stsBinding({ NEXTAUTH_SECRET: TEST_SECRET }),
     } as Env;
@@ -250,7 +248,6 @@ describe('authMiddleware', () => {
     });
     const env = {
       STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       STS: stsBinding({ NEXTAUTH_SECRET: TEST_SECRET }),
     } as Env;
 
@@ -282,7 +279,6 @@ describe('authMiddleware', () => {
     const { app, downstreamCalls } = buildApp(checkIdentity);
     const token = await organizationToken({ audience: AI_ATTRIBUTION_AUDIENCE });
     const env = {
-      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       STS: stsBinding({ NEXTAUTH_SECRET: TEST_SECRET }),
     } as Env;
@@ -321,7 +317,6 @@ describe('authMiddleware', () => {
     });
     const env = {
       STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       STS: stsBinding({ NEXTAUTH_SECRET: TEST_SECRET }),
     } as Env;
 
@@ -348,7 +343,6 @@ describe('authMiddleware', () => {
     const { app, downstreamCalls } = buildApp(checkIdentity);
     const token = await organizationToken({ audience: AI_ATTRIBUTION_AUDIENCE });
     const env = {
-      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       STS: stsBinding({ NEXTAUTH_SECRET: TEST_SECRET }),
     } as Env;

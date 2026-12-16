@@ -467,7 +467,6 @@ it.each(['legacy', 'sts'] as const)(
 
     const deliveries = observeCallbackQueue({
       STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       STS: sts,
     });
     await abortAllDurableObjects();

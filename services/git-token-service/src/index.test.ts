@@ -277,7 +277,6 @@ describe('Bitbucket repository-list HTTP authorization', () => {
       expect.anything(),
       {
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         userId: 'member-1',
         orgId: '123e4567-e89b-12d3-a456-426614174030',
       },
@@ -373,7 +372,6 @@ describe('Bitbucket workspace access-token release HTTP authorization', () => {
           options.path ?? '/internal/bitbucket/workspace-access-token'
         }`,
         {
-          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           method: 'POST',
           headers: {
@@ -600,7 +598,6 @@ describe('GitLab credential broker HTTP authorization', () => {
     });
     expect(serviceMocks.findGitLabIntegration).toHaveBeenCalledWith(
       {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         userId: 'user-1',
       },
@@ -903,7 +900,6 @@ describe('GitTokenRPCEntrypoint Bitbucket session capability', () => {
       expect.anything(),
       {
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         userId: issueParams.userId,
         orgId: issueParams.orgId,
         expectedIntegrationId: oauthSubject.integrationId,
@@ -920,7 +916,6 @@ describe('GitTokenRPCEntrypoint Bitbucket session capability', () => {
     [
       'a replaced OAuth credential',
       {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         ...oauthSubject,
         oauthCredentialId: '123e4567-e89b-12d3-a456-426614174024',
@@ -1467,7 +1462,6 @@ describe('GitTokenRPCEntrypoint.getTokenForRepo', () => {
       candidates: [
         {
           STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           integrationId: 'integration-1',
           installationId: '123',
           accountLogin: 'old-owner',
@@ -1511,7 +1505,6 @@ describe('GitTokenRPCEntrypoint.getTokenForRepo', () => {
       candidates: [
         {
           STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           integrationId: 'integration-1',
           installationId: '123',
           accountLogin: 'old-owner',
@@ -1552,7 +1545,6 @@ describe('GitTokenRPCEntrypoint.getTokenForRepo', () => {
       success: true,
       candidates: [
         {
-          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           integrationId: 'integration-1',
           installationId: '123',
@@ -1643,7 +1635,6 @@ describe('GitTokenRPCEntrypoint.getTokenForRepo', () => {
       success: true,
       candidates: [
         {
-          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           integrationId: params.expectedIntegrationId,
           installationId: '123',
@@ -2107,7 +2098,6 @@ describe('GitTokenRPCEntrypoint GitHub session capability RPCs', () => {
       'standard',
       {
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         contents: 'write',
         pull_requests: 'write',
       }
@@ -2223,7 +2213,6 @@ describe('GitTokenRPCEntrypoint GitHub session capability RPCs', () => {
       'POST',
       'https://api.github.com/graphql',
       {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         query: '{repository(owner:"personal-user",name:"private"){name}}',
       },
@@ -2505,7 +2494,6 @@ describe('GitTokenRPCEntrypoint GitHub session capability RPCs', () => {
     expect(serviceMocks.findRefreshCandidates).toHaveBeenCalledWith(
       {
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         userId: 'user_1',
         accessPurpose: 'workflow',
         orgId: '00000000-0000-4000-8000-000000000001',
@@ -2521,10 +2509,8 @@ describe('GitTokenRPCEntrypoint GitHub session capability RPCs', () => {
     const service = new GitTokenRPCEntrypoint(
       {
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       } as ExecutionContext,
       {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         GITHUB_APP_SLUG: 'kiloconnect',
         GITHUB_APP_BOT_USER_ID: '240665456',
@@ -3679,7 +3665,6 @@ describe('GitTokenRPCEntrypoint GitLab session capability RPCs', () => {
       integrations: [
         {
           STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           integrationId: 'ef2eb5c7-27ce-4f43-b6d3-8f282abc145c',
           metadata: {
             access_token: 'gitlab-oauth-token',
@@ -3731,7 +3716,6 @@ describe('GitTokenRPCEntrypoint GitLab session capability RPCs', () => {
       'https://gitlab.com/api/v4/projects/42/merge_requests/42/changes',
       {
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         'PRIVATE-TOKEN': 'project-access-token',
       },
       null,
@@ -3740,7 +3724,6 @@ describe('GitTokenRPCEntrypoint GitLab session capability RPCs', () => {
       'GET',
       'https://gitlab.com/api/v4/projects/acme%2Fwidgets/approval_rules',
       {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         'PRIVATE-TOKEN': 'project-access-token',
       },
@@ -3751,7 +3734,6 @@ describe('GitTokenRPCEntrypoint GitLab session capability RPCs', () => {
       'https://gitlab.com/api/v4/projects/acme%2Fwidgets/merge_requests',
       {
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         'PRIVATE-TOKEN': 'project-access-token',
       },
       null,
@@ -3760,7 +3742,6 @@ describe('GitTokenRPCEntrypoint GitLab session capability RPCs', () => {
       'POST',
       'https://gitlab.com/api/v4/projects/acme%2Fwidgets/merge_requests/7/discussions',
       {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         'PRIVATE-TOKEN': 'project-access-token',
       },
@@ -3771,7 +3752,6 @@ describe('GitTokenRPCEntrypoint GitLab session capability RPCs', () => {
       'https://gitlab.com/api/v4/projects/acme%2Fwidgets/repository/branches/feature',
       {
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         'PRIVATE-TOKEN': 'project-access-token',
       },
       null,
@@ -3780,7 +3760,6 @@ describe('GitTokenRPCEntrypoint GitLab session capability RPCs', () => {
       'GET',
       'https://gitlab.com/acme/widgets.git/info/refs?service=git-upload-pack',
       {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         authorization: `Basic ${Buffer.from('oauth2:project-access-token').toString('base64')}`,
       },
@@ -3924,7 +3903,6 @@ describe('GitTokenRPCEntrypoint GitLab session capability RPCs', () => {
       'https://gitlab.com/acme/widgets.git/info/refs?service=git-upload-pack',
       {
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         authorization: `Basic ${Buffer.from('oauth2:refreshed-gitlab-pat').toString('base64')}`,
       },
     ],
@@ -3932,7 +3910,6 @@ describe('GitTokenRPCEntrypoint GitLab session capability RPCs', () => {
       'GET',
       'https://gitlab.com/api/v4/projects/acme%2Fwidgets/merge_requests/42/changes',
       {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         authorization: 'Bearer refreshed-gitlab-pat',
       },
@@ -3983,7 +3960,6 @@ describe('GitTokenRPCEntrypoint GitLab session capability RPCs', () => {
       'https://gitlab.example.com:8443/gitlab/acme/platform/widgets.git/info/refs?service=git-upload-pack',
       {
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         authorization: `Basic ${Buffer.from('oauth2:refreshed-self-managed-token').toString('base64')}`,
       },
     ],
@@ -3991,7 +3967,6 @@ describe('GitTokenRPCEntrypoint GitLab session capability RPCs', () => {
       'GET',
       'https://gitlab.example.com:8443/gitlab/api/v4/projects/acme%2Fplatform%2Fwidgets/merge_requests/42/changes',
       {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         authorization: 'Bearer refreshed-self-managed-token',
       },
@@ -4130,10 +4105,8 @@ describe('GitTokenRPCEntrypoint GitLab session capability RPCs', () => {
     const service = new GitTokenRPCEntrypoint(
       {
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       } as ExecutionContext,
       {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         STS: testSts({ SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: 'not-a-valid-key' }),
       } as unknown as CloudflareEnv
@@ -4245,7 +4218,6 @@ describe('GitTokenRPCEntrypoint GitLab session capability RPCs', () => {
     expect(result).toEqual({ success: true, headers: { authorization } });
     expect(serviceMocks.findGitLabIntegration).toHaveBeenCalledWith(
       {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         userId: 'user_1',
       },

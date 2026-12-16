@@ -79,7 +79,6 @@ describe('readScimSyncSecret', () => {
       const sts = stsBinding(okBundle({ WORKOS_API_KEY: 'bundle-workos' }));
       const env = {
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         ENVIRONMENT: 'development',
         [name]: 'development-value',
         STS: sts.binding,
@@ -105,7 +104,6 @@ describe('readScimSyncSecret', () => {
   it('serves every read in an isolate from one bundle call', async () => {
     const sts = stsBinding(okBundle({ WORKOS_API_KEY: 'bundle-internal' }));
     const env = {
-      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       STS: sts.binding,
     };

@@ -128,7 +128,6 @@ describe('classifier config', () => {
     });
     const env: ClassifierEnvStub = {
       STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       AUTO_ROUTING_CONFIG: {
         get: configGet,
         put: vi.fn(async () => {}),

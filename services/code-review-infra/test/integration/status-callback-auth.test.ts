@@ -77,7 +77,6 @@ describe('status callback credentials', () => {
     const credential = await statusCallbackCredential(
       {
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         CALLBACK_TOKEN_SECRET: SECRET,
         STS: sts,
       },
@@ -94,7 +93,6 @@ describe('status callback credentials', () => {
     const sts = binding(issued);
     const credential = await statusCallbackCredential(
       {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         CALLBACK_TOKEN_SECRET: SECRET,
         ENVIRONMENT: 'production',
@@ -130,7 +128,6 @@ describe('status callback credentials', () => {
     await expect(
       statusCallbackCredential(
         {
-          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           CALLBACK_TOKEN_SECRET: SECRET,
           ENVIRONMENT: 'production',

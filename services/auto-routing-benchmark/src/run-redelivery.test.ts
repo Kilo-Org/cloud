@@ -621,7 +621,6 @@ describe('a paid case whose queue invocation is canceled (production migrations 
       sqlite.prepare('DELETE FROM scheduler_chunks WHERE id <> ?').run(claim.id);
       env = {
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         ...env,
         STS: mintingStsBinding({
           BENCHMARK_CASE_CAPABILITY_SECRET: capabilitySecret,
@@ -657,7 +656,6 @@ describe('a paid case whose queue invocation is canceled (production migrations 
       // Restoring the key lets the deferred chunk re-admit cleanly: it launches instead of
       // failing the lane as an ambiguous execution of our own orphaned write.
       env = {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         ...env,
         STS: mintingStsBinding({

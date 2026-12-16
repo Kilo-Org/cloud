@@ -8,6 +8,7 @@ import type {
 import type { OrganizationSettings } from '@kilocode/db/schema-types';
 import {
   kilocode_users,
+  organization_user_limits,
   organization_user_usage,
   organizations,
   organization_memberships,
@@ -131,6 +132,13 @@ export async function mutateOrganizationUsage(
             FROM ${kilocode_users}
             WHERE ${kilocode_users.id} = ${kilo_user_id}
               AND ${kilocode_users.is_bot} = true
+          )
+          OR EXISTS (
+            SELECT 1
+            FROM ${organization_user_limits}
+            WHERE ${organization_user_limits.organization_id} = ${organization_id}
+              AND ${organization_user_limits.kilo_user_id} = ${kilo_user_id}
+              AND ${organization_user_limits.limit_type} = ${monthlyLimitType}
           )
         )
       ORDER BY period.limit_type, period.usage_date

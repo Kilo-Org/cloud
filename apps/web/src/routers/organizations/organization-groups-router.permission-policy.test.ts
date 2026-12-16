@@ -462,6 +462,7 @@ describe('organization groups named-permission administration', () => {
       kind: 'agent_permissions',
       policyId: null,
     });
+    const modelAccessBefore = (await groups.getPolicySettings({ organizationId })).defaultPolicies;
     const draftId = crypto.randomUUID();
     const document = {
       tools: { browser_open: 'ask' as const },
@@ -469,6 +470,24 @@ describe('organization groups named-permission administration', () => {
         allowed_shells: ['bash', 'zsh'] as const,
         fallback: 'deny' as const,
         rules: [{ pattern: 'git status*', action: 'allow' as const }],
+      },
+      mcp_tools: {
+        fallback: 'deny' as const,
+        rules: [
+          {
+            pattern: 'catalog_*',
+            action: 'ask' as const,
+            server: { url: 'https://mcp.test/catalog/*' },
+          },
+          { pattern: 'local_*', action: 'allow' as const },
+        ],
+      },
+      custom_tools: {
+        fallback: 'ask' as const,
+        rules: [
+          { pattern: 'deploy_*', action: 'deny' as const, source: 'project' as const },
+          { pattern: 'lint_*', action: 'allow' as const, source: 'plugin' as const },
+        ],
       },
       by_os: { windows: { tools: { browser_open: 'deny' as const } } },
     };
@@ -485,6 +504,9 @@ describe('organization groups named-permission administration', () => {
       ],
       namedPolicyAssignments: { agent_permissions: draftId },
     });
+    expect((await groups.getPolicySettings({ organizationId })).defaultPolicies).toEqual(
+      modelAccessBefore
+    );
 
     const listed = await admin.list({ organizationId });
     expect(listed.activeSchemaVersion).toBe(2);
@@ -511,7 +533,13 @@ describe('organization groups named-permission administration', () => {
       policy: {
         agent_permissions: {
           layers: [
-            { schema_version: 2, tools: { browser_open: 'ask' }, shell: document.shell },
+            {
+              schema_version: 2,
+              tools: { browser_open: 'ask' },
+              shell: document.shell,
+              mcp_tools: document.mcp_tools,
+              custom_tools: document.custom_tools,
+            },
             { schema_version: 2, tools: { browser_open: 'deny' } },
           ],
         },
@@ -520,6 +548,65 @@ describe('organization groups named-permission administration', () => {
     await expect(admin.delete({ organizationId, policyId: old.result.id })).resolves.toMatchObject({
       result: old.result.id,
     });
+  });
+
+  it('rejects invalid v2 category constraints without changing group or Model Access state', async () => {
+    const { caller, organizationId, firstGroupId, admin } = await fixture();
+    const groups = caller.organizations.groups;
+    process.env.ORG_PERMISSION_POLICY_V2 = 'on';
+    const beforeGroup = await groups.get({ organizationId, groupId: firstGroupId });
+    const beforePolicies = await admin.list({ organizationId });
+    const beforeRevision = await revision(organizationId);
+    const beforeAudit = await auditCount(organizationId);
+    const invalidDocuments = [
+      {
+        mcp_tools: {
+          fallback: 'ask',
+          rules: [
+            {
+              pattern: 'remote_*',
+              action: 'deny',
+              server: { url: 'https://mcp.test/tools?target=remote' },
+            },
+          ],
+        },
+      },
+      {
+        custom_tools: {
+          fallback: 'deny',
+          rules: [{ pattern: 'custom_*', action: 'allow', source: 'extension' }],
+        },
+      },
+    ];
+
+    for (const [index, document] of invalidDocuments.entries()) {
+      const draftId = crypto.randomUUID();
+      await expect(
+        groups.updateDetails({
+          organizationId,
+          groupId: firstGroupId,
+          name: `Rejected category ${index}`,
+          userIds: [member.id],
+          modelPolicy: null,
+          namedPolicyDrafts: [
+            {
+              type: 'create',
+              id: draftId,
+              kind: 'agent_permissions',
+              name: `Invalid category ${index}`,
+              document,
+            },
+          ],
+          namedPolicyAssignments: { agent_permissions: draftId },
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      await expect(groups.get({ organizationId, groupId: firstGroupId })).resolves.toEqual(
+        beforeGroup
+      );
+      await expect(admin.list({ organizationId })).resolves.toEqual(beforePolicies);
+      expect(await revision(organizationId)).toBe(beforeRevision);
+      expect(await auditCount(organizationId)).toBe(beforeAudit);
+    }
   });
 
   it.each(['ON', 'true', '1', 'on '])('keeps schema v1 when the switch is %p', async value => {
@@ -533,6 +620,14 @@ describe('organization groups named-permission administration', () => {
         document: agentDoc,
       })
     ).resolves.toMatchObject({ result: { schema_version: 1 } });
+    await expect(
+      admin.create({
+        organizationId,
+        kind: 'agent_permissions',
+        name: `V2 fields for ${value}`,
+        document: { mcp_tools: { fallback: 'ask', rules: [] } },
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
   });
 
   it('rolls back membership additions that would apply a stale policy and allows replacement or removal', async () => {

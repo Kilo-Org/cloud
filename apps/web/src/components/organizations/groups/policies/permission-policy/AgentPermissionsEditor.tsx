@@ -21,6 +21,7 @@ import {
 } from '@/components/ui/select';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
+import { McpCustomToolsEditor } from './McpCustomToolsEditor';
 import { PermissionRulesEditor } from './PermissionRulesEditor';
 import {
   applyKiloPermissions,
@@ -40,12 +41,14 @@ import {
 type V1PermissionDraft =
   | { schemaVersion: 1; view: 'rules'; document: AgentPermissionsDocument }
   | { schemaVersion: 1; view: 'json'; text: string; document: AgentPermissionsDocument };
-type V2PermissionDraft = {
-  schemaVersion: 2;
-  view: 'json';
-  text: string;
-  document: AgentPermissionsV2Document;
-};
+type V2PermissionDraft =
+  | { schemaVersion: 2; view: 'rules'; document: AgentPermissionsV2Document }
+  | {
+      schemaVersion: 2;
+      view: 'json';
+      text: string;
+      document: AgentPermissionsV2Document;
+    };
 export type PermissionDraft = V1PermissionDraft | V2PermissionDraft;
 
 export function validatePermissionDraft(
@@ -55,7 +58,11 @@ export function validatePermissionDraft(
   draft: V2PermissionDraft
 ): ReturnType<typeof parseAgentPermissionsV2>;
 export function validatePermissionDraft(draft: PermissionDraft) {
-  if (draft.schemaVersion === 2) return parseAgentPermissionsV2(draft.text);
+  if (draft.schemaVersion === 2) {
+    return parseAgentPermissionsV2(
+      draft.view === 'json' ? draft.text : JSON.stringify(draft.document)
+    );
+  }
   return draft.view === 'json'
     ? parseAgentPermissions(draft.text)
     : validateAgentPermissions(draft.document);
@@ -87,23 +94,83 @@ function AgentPermissionsV2Editor({
   onChange: (draft: V2PermissionDraft) => void;
 }) {
   const id = useId();
+  const [jsonError, setJsonError] = useState<string | null>(null);
+
+  function changeView(view: string) {
+    if (view === 'json' && draft.view === 'rules') {
+      onChange({
+        schemaVersion: 2,
+        view: 'json',
+        text: JSON.stringify(draft.document, null, 2),
+        document: draft.document,
+      });
+    } else if (view === 'rules' && draft.view === 'json') {
+      const parsed = parseAgentPermissionsV2(draft.text);
+      if (!parsed.ok) {
+        setJsonError(parsed.error);
+        return;
+      }
+      setJsonError(null);
+      onChange({ schemaVersion: 2, view: 'rules', document: parsed.value });
+    }
+  }
+
   return (
-    <div className="grid min-h-0 flex-1 gap-1.5">
-      <Label htmlFor={`${id}-json`}>Policy JSON</Label>
-      <Textarea
-        id={`${id}-json`}
-        spellCheck={false}
-        rows={12}
-        className="min-h-64 resize-none overflow-auto overscroll-contain font-mono"
-        value={draft.text}
-        disabled={busy}
-        onChange={event => onChange({ ...draft, text: event.target.value })}
-      />
-      <p className="type-label text-muted-foreground">
-        Use strict schema v2 JSON. Top-level rules apply to every OS. Use <code>by_os</code> for
-        OS-specific rules. Do not include the policy name, kind, or schema version.
-      </p>
-    </div>
+    <Tabs value={draft.view} onValueChange={changeView} className="flex min-w-0 flex-1 flex-col">
+      <div className="-mx-5 border-b px-5 pb-2">
+        <TabsList aria-label="Permissions editor view">
+          <TabsTrigger value="rules" disabled={busy}>
+            Rules
+          </TabsTrigger>
+          <TabsTrigger value="json" disabled={busy}>
+            Raw JSON
+          </TabsTrigger>
+        </TabsList>
+      </div>
+      <TabsContent value="rules" className="mt-4">
+        {draft.view === 'rules' && (
+          <McpCustomToolsEditor
+            document={draft.document}
+            disabled={busy}
+            onChange={document => onChange({ schemaVersion: 2, view: 'rules', document })}
+          />
+        )}
+      </TabsContent>
+      <TabsContent value="json" className="mt-4 flex-1 flex-col gap-1.5 data-[state=active]:flex">
+        {draft.view === 'json' && (
+          <>
+            <Label htmlFor={`${id}-json`}>Policy JSON</Label>
+            <Textarea
+              id={`${id}-json`}
+              spellCheck={false}
+              rows={12}
+              className="min-h-64 flex-1 resize-none overflow-auto overscroll-contain font-mono"
+              value={draft.text}
+              disabled={busy}
+              aria-invalid={!!jsonError}
+              aria-describedby={jsonError ? `${id}-json-help ${id}-json-error` : `${id}-json-help`}
+              onChange={event => {
+                setJsonError(null);
+                onChange({ ...draft, text: event.target.value });
+              }}
+            />
+            <p id={`${id}-json-help`} className="type-label text-muted-foreground">
+              Use strict schema v2 JSON. Top-level rules apply to every OS. Use <code>by_os</code>{' '}
+              for OS-specific rules. Do not include the policy name, kind, or schema version.
+            </p>
+            {jsonError && (
+              <p
+                id={`${id}-json-error`}
+                role="alert"
+                className="type-label text-status-destructive"
+              >
+                {jsonError}
+              </p>
+            )}
+          </>
+        )}
+      </TabsContent>
+    </Tabs>
   );
 }
 

@@ -158,7 +158,10 @@ async function openPolicyCreator(page: Page, kind: NamedPolicyKind) {
 
 async function openPolicyJson(drawer: Locator) {
   const tab = drawer.getByRole('tab', { name: 'Raw JSON', exact: true });
-  if (await tab.count()) await tab.click();
+  if (await tab.count()) {
+    await tab.click();
+    await expect(tab).toHaveAttribute('aria-selected', 'true');
+  }
   return drawer.getByLabel('Policy JSON', { exact: true });
 }
 
@@ -201,6 +204,11 @@ async function createNamedPolicy(
 async function selectGroupPolicy(page: Page, label: string, name: string) {
   await activeDrawer(page).getByRole('combobox', { name: label, exact: true }).click();
   await page.getByRole('option', { name, exact: true }).click();
+}
+
+async function selectEditorOption(page: Page, scope: Locator, label: string, option: string) {
+  await scope.getByRole('combobox', { name: label, exact: true }).click();
+  await page.getByRole('option', { name: option, exact: true }).click();
 }
 
 async function saveGroup(page: Page, label = 'Save changes') {
@@ -557,11 +565,44 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
         },
         custom_tools: {
           fallback: 'deny',
-          rules: [{ pattern: 'deploy*', action: 'ask', source: 'project' }],
+          rules: [{ pattern: 'deploy*', action: 'deny', source: 'project' }],
         },
         by_os: { windows: { tools: { browser_open: 'deny' } } },
       };
-      await createNamedPolicy(page, currentName, 'agent_permissions', currentDocument);
+      const initialCurrentDocument = {
+        ...currentDocument,
+        custom_tools: {
+          ...currentDocument.custom_tools,
+          rules: [{ ...currentDocument.custom_tools.rules[0], action: 'ask' }],
+        },
+      };
+      const currentEditor = await openPolicyCreator(page, 'agent_permissions');
+      await currentEditor.getByLabel('Name', { exact: true }).fill(currentName);
+      const currentJson = await openPolicyJson(currentEditor);
+      await currentJson.fill(JSON.stringify(initialCurrentDocument, null, 2));
+      await currentEditor.getByRole('tab', { name: 'Rules', exact: true }).click();
+      const currentMcp = currentEditor.getByRole('region', { name: 'MCP tools' });
+      await expect(currentMcp).toContainText('not verified server identity');
+      await expect(currentMcp).toContainText('local MCP allows are name-only');
+      await expect(currentMcp.getByRole('combobox', { name: 'Fallback' })).toHaveText('Ask');
+      await expect(currentMcp.getByLabel('Name or glob')).toHaveValue('search*');
+      await expect(currentMcp.getByLabel('Remote MCP URL constraint')).toHaveValue(
+        'https://mcp.test/*'
+      );
+      const currentCustom = currentEditor.getByRole('region', { name: 'Custom tools' });
+      await expect(currentCustom.getByRole('combobox', { name: 'Fallback' })).toHaveText('Deny');
+      await expect(currentCustom.getByRole('combobox', { name: 'Source constraint' })).toHaveText(
+        'Tool file'
+      );
+      await selectEditorOption(page, currentCustom.getByRole('listitem'), 'Action', 'Deny');
+      await expect(currentCustom).toContainText('This source constraint narrows the deny');
+      await currentEditor.getByRole('tab', { name: 'Raw JSON', exact: true }).click();
+      expect(JSON.parse(await currentEditor.getByLabel('Policy JSON').inputValue())).toEqual(
+        currentDocument
+      );
+      await button(currentEditor, 'Create policy').click();
+      await expect(currentEditor).toHaveCount(0);
+      await expect(policyRow(page, currentName)).toBeVisible();
       const current = (await permissionFixture.readNamedPolicies()).find(
         policy => policy.name === currentName
       );
@@ -569,16 +610,98 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
 
       const stagedName = 'Staged schema v2 policy';
       const stagedDocument = {
-        tools: { edit: 'ask' },
-        by_os: { windows: { tools: { edit: 'deny' } } },
+        tools: {},
+        mcp_tools: {
+          fallback: 'deny',
+          rules: [
+            {
+              pattern: 'catalog_*',
+              action: 'deny',
+              server: { url: 'https://mcp.test/catalog/*' },
+            },
+            { pattern: 'local_*', action: 'allow' },
+          ],
+        },
+        custom_tools: {
+          fallback: 'allow',
+          rules: [
+            { pattern: 'deploy_*', action: 'deny', source: 'project' },
+            { pattern: 'lint_*', action: 'ask', source: 'plugin' },
+          ],
+        },
+        by_os: {
+          linux: { tools: {} },
+          macos: { tools: {} },
+          windows: {
+            tools: {},
+            mcp_tools: {
+              fallback: 'ask',
+              rules: [{ pattern: 'windows_*', action: 'deny' }],
+            },
+          },
+        },
       };
+
+      async function authorStagedPolicy(editor: Locator) {
+        await editor.getByLabel('Name', { exact: true }).fill(stagedName);
+        const mcp = editor.getByRole('region', { name: 'MCP tools' });
+        await button(mcp, 'Add for All OS').click();
+        await selectEditorOption(page, mcp, 'Fallback', 'Deny');
+        await button(mcp, 'Add rule').click();
+        let mcpRules = mcp.getByRole('listitem');
+        await mcpRules.nth(0).getByLabel('Name or glob').fill('local_*');
+        await selectEditorOption(page, mcpRules.nth(0), 'Action', 'Allow');
+        await button(mcp, 'Add rule').click();
+        mcpRules = mcp.getByRole('listitem');
+        await mcpRules.nth(1).getByLabel('Name or glob').fill('catalog_*');
+        await selectEditorOption(page, mcpRules.nth(1), 'Action', 'Deny');
+        await mcpRules
+          .nth(1)
+          .getByLabel('Remote MCP URL constraint')
+          .fill('https://mcp.test/catalog/*');
+        await expect(mcpRules.nth(1)).toContainText('This URL constraint narrows the deny');
+        await button(mcp, 'Move MCP tools rule 2 up').click();
+        await expect(mcpRules.nth(0).getByLabel('Name or glob')).toHaveValue('catalog_*');
+        await expect(mcpRules.nth(1).getByLabel('Name or glob')).toHaveValue('local_*');
+
+        const custom = editor.getByRole('region', { name: 'Custom tools' });
+        await button(custom, 'Add for All OS').click();
+        await selectEditorOption(page, custom, 'Fallback', 'Allow');
+        await button(custom, 'Add rule').click();
+        let customRules = custom.getByRole('listitem');
+        await customRules.nth(0).getByLabel('Name or glob').fill('deploy_*');
+        await selectEditorOption(page, customRules.nth(0), 'Action', 'Deny');
+        await selectEditorOption(page, customRules.nth(0), 'Source constraint', 'Tool file');
+        await expect(customRules.nth(0)).toContainText('This source constraint narrows the deny');
+        await button(custom, 'Add rule').click();
+        customRules = custom.getByRole('listitem');
+        await customRules.nth(1).getByLabel('Name or glob').fill('lint_*');
+        await selectEditorOption(page, customRules.nth(1), 'Action', 'Ask');
+        await selectEditorOption(page, customRules.nth(1), 'Source constraint', 'Plugin');
+
+        await selectEditorOption(page, editor, 'Operating system', 'Windows');
+        await button(mcp, 'Add for Windows').click();
+        await button(mcp, 'Add rule').click();
+        await mcp.getByRole('listitem').getByLabel('Name or glob').fill('windows_*');
+        await selectEditorOption(page, mcp.getByRole('listitem'), 'Action', 'Deny');
+        await selectEditorOption(page, editor, 'Operating system', 'All OS');
+        await expect(
+          editor
+            .getByRole('region', { name: 'MCP tools' })
+            .getByRole('listitem')
+            .nth(0)
+            .getByLabel('Name or glob')
+        ).toHaveValue('catalog_*');
+      }
+
+      const groupBefore = await permissionFixture.readGroup(group.name);
+      if (!groupBefore) throw new Error('Expected seeded group');
       const beforeDraft = await permissionFixture.readNamedPolicies();
       await button(page, `Edit ${group.name}`).click();
       await selectGroupPolicy(page, 'Agent permissions', 'Create agent permissions policy');
       await button(activeDrawer(page), 'Configure agent permissions policy').click();
       let editor = activeDrawer(page);
-      await editor.getByLabel('Name', { exact: true }).fill(stagedName);
-      await (await openPolicyJson(editor)).fill(JSON.stringify(stagedDocument));
+      await authorStagedPolicy(editor);
       await button(editor, 'Apply').click();
       expect(await permissionFixture.readNamedPolicies()).toEqual(beforeDraft);
       await closeDrawer(page);
@@ -588,10 +711,12 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
       await selectGroupPolicy(page, 'Agent permissions', 'Create agent permissions policy');
       await button(activeDrawer(page), 'Configure agent permissions policy').click();
       editor = activeDrawer(page);
-      await editor.getByLabel('Name', { exact: true }).fill(stagedName);
-      await (await openPolicyJson(editor)).fill(JSON.stringify(stagedDocument));
+      await authorStagedPolicy(editor);
       await button(editor, 'Apply').click();
       await saveGroup(page);
+      expect((await permissionFixture.readGroup(group.name))?.policies).toEqual(
+        groupBefore.policies
+      );
       const staged = (await permissionFixture.readNamedPolicies()).find(
         policy => policy.name === stagedName
       );
@@ -620,7 +745,7 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
         await expectPolicyAttachments(permissionFixture, attachedLegacyName, []);
         await expectPolicyAttachments(permissionFixture, currentName, [{ type: 'default' }]);
 
-        const expectedGeneric = [
+        const expectedBase = [
           {
             schema_version: 2,
             tools: currentDocument.tools,
@@ -628,12 +753,25 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
             mcp_tools: currentDocument.mcp_tools,
             custom_tools: currentDocument.custom_tools,
           },
-          { schema_version: 2, tools: stagedDocument.tools },
+          {
+            schema_version: 2,
+            tools: stagedDocument.tools,
+            mcp_tools: stagedDocument.mcp_tools,
+            custom_tools: stagedDocument.custom_tools,
+          },
+        ];
+        const expectedLinux = [
+          ...expectedBase,
+          { schema_version: 2, tools: stagedDocument.by_os.linux.tools },
         ];
         const expectedWindows = [
-          ...expectedGeneric,
+          ...expectedBase,
           { schema_version: 2, tools: currentDocument.by_os.windows.tools },
-          { schema_version: 2, tools: stagedDocument.by_os.windows.tools },
+          {
+            schema_version: 2,
+            tools: stagedDocument.by_os.windows.tools,
+            mcp_tools: stagedDocument.by_os.windows.mcp_tools,
+          },
         ];
         const expectV2Response = async (response: Response, layers: unknown[]) => {
           const etag = expectPolicyResponseHeaders(response);
@@ -649,7 +787,7 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
         };
         const linuxEtag = await expectV2Response(
           await client.getPolicy('linux', { encoding: 'br' }),
-          expectedGeneric
+          expectedLinux
         );
         await expectV2Response(await client.getPolicy('windows'), expectedWindows);
         await expectPolicyRevalidation(client, linuxEtag);
@@ -670,6 +808,51 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
       } finally {
         await client.context.close();
       }
+    }
+  );
+
+  permissionPolicyTest(
+    'keeps schema v1 editor and Model Access unchanged with the v2 switch off',
+    { tag: '@permission-policy-write' },
+    async ({ baseURL, page, permissionFixture }) => {
+      permissionPolicyTest.skip(
+        process.env.ORG_PERMISSION_POLICY_V2 === 'on',
+        'Requires ORG_PERMISSION_POLICY_V2 to be off.'
+      );
+      permissionPolicyTest.setTimeout(90_000);
+      const { admin, managed, group } = permissionFixture;
+      await signInWithSessionCookie(
+        page,
+        baseURL,
+        await permissionFixture.browserSessionCookie(admin.id),
+        groupsPath(managed)
+      );
+      const groupBefore = await permissionFixture.readGroup(group.name);
+      if (!groupBefore) throw new Error('Expected seeded group');
+
+      await expect(button(page, 'Create policy')).toBeVisible();
+      await button(page, `Edit ${group.name}`).click();
+      await selectGroupPolicy(page, 'Agent permissions', 'Create agent permissions policy');
+      await button(activeDrawer(page), 'Configure agent permissions policy').click();
+      const editor = activeDrawer(page);
+      await editor.getByLabel('Name', { exact: true }).fill('Schema v1 staged policy');
+      await expect(editor.getByRole('searchbox', { name: 'Search rules' })).toBeVisible();
+      await expect(editor.getByRole('region', { name: 'MCP tools' })).toHaveCount(0);
+      await expect(editor.getByRole('region', { name: 'Custom tools' })).toHaveCount(0);
+      await button(editor, 'Apply').click();
+      await saveGroup(page);
+
+      expect((await permissionFixture.readGroup(group.name))?.policies).toEqual(
+        groupBefore.policies
+      );
+      const saved = (await permissionFixture.readNamedPolicies()).find(
+        policy => policy.name === 'Schema v1 staged policy'
+      );
+      expect(saved).toMatchObject({
+        schema_version: 1,
+        document: defaultAgentPermissions,
+        attachments: [{ type: 'group', groupId: group.id }],
+      });
     }
   );
 

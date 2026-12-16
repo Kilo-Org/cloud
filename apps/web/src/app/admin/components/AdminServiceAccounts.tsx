@@ -45,7 +45,10 @@ export function AdminServiceAccounts() {
   const [description, setDescription] = useState('');
   const [dailyLimit, setDailyLimit] = useState('');
   const [monthlyLimit, setMonthlyLimit] = useState('');
-  const [formError, setFormError] = useState<string | null>(null);
+  const [formError, setFormError] = useState<{
+    source: 'create' | 'status' | 'delete';
+    message: string;
+  } | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const listQueryOptions = trpc.admin.serviceAccounts.list.queryOptions(
@@ -69,13 +72,13 @@ export function AdminServiceAccounts() {
           setDescription('');
           setDailyLimit('');
           setMonthlyLimit('');
-          setFormError(null);
+          setFormError(prev => (prev?.source === 'create' ? null : prev));
           setShowCreate(false);
         }
       },
       onError: (err, variables) => {
         if (variables.organizationId === selectedOrgIdRef.current) {
-          setFormError(err.message);
+          setFormError({ source: 'create', message: err.message });
         }
       },
     })
@@ -83,16 +86,16 @@ export function AdminServiceAccounts() {
 
   const setStatusMutation = useMutation(
     trpc.admin.serviceAccounts.setStatus.mutationOptions({
-      onMutate: () => setFormError(null),
+      onMutate: () => setFormError(prev => (prev?.source === 'status' ? null : prev)),
       onSuccess: (_data, variables) => {
         invalidateOrg(variables.organizationId);
         if (variables.organizationId === selectedOrgIdRef.current) {
-          setFormError(null);
+          setFormError(prev => (prev?.source === 'status' ? null : prev));
         }
       },
       onError: (err, variables) => {
         if (variables.organizationId === selectedOrgIdRef.current) {
-          setFormError(err.message);
+          setFormError({ source: 'status', message: err.message });
         }
       },
     })
@@ -100,17 +103,17 @@ export function AdminServiceAccounts() {
 
   const deleteMutation = useMutation(
     trpc.admin.serviceAccounts.delete.mutationOptions({
-      onMutate: () => setFormError(null),
+      onMutate: () => setFormError(prev => (prev?.source === 'delete' ? null : prev)),
       onSuccess: (_data, variables) => {
         invalidateOrg(variables.organizationId);
         if (variables.organizationId === selectedOrgIdRef.current) {
           setConfirmDeleteId(null);
-          setFormError(null);
+          setFormError(prev => (prev?.source === 'delete' ? null : prev));
         }
       },
       onError: (err, variables) => {
         if (variables.organizationId === selectedOrgIdRef.current) {
-          setFormError(err.message);
+          setFormError({ source: 'delete', message: err.message });
         }
       },
     })
@@ -140,20 +143,20 @@ export function AdminServiceAccounts() {
     e.preventDefault();
     if (!selectedOrgId) return;
     if (!name.trim()) {
-      setFormError('Name is required.');
+      setFormError({ source: 'create', message: 'Name is required.' });
       return;
     }
     const daily = parseOptionalLimit(dailyLimit, 2000, 'Daily limit');
     if (!daily.ok) {
-      setFormError(daily.error);
+      setFormError({ source: 'create', message: daily.error });
       return;
     }
     const monthly = parseOptionalLimit(monthlyLimit, 100_000, 'Monthly limit');
     if (!monthly.ok) {
-      setFormError(monthly.error);
+      setFormError({ source: 'create', message: monthly.error });
       return;
     }
-    setFormError(null);
+    setFormError(prev => (prev?.source === 'create' ? null : prev));
     createMutation.mutate({
       organizationId: selectedOrgId,
       name: name.trim(),
@@ -213,7 +216,7 @@ export function AdminServiceAccounts() {
 
           {formError && (
             <div className="rounded-md border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
-              {formError}
+              {formError.message}
             </div>
           )}
 

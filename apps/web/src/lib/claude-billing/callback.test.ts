@@ -62,8 +62,12 @@ beforeEach(() => {
 type Scope = 'personal' | 'organization';
 
 /** A session the standard authorized path accepts. */
-function signedIn(user: User) {
-  jest.mocked(getUserFromAuth).mockResolvedValue({ user, authFailedResponse: null });
+function signedIn(user: User, signedOrganizationId?: string) {
+  jest.mocked(getUserFromAuth).mockResolvedValue({
+    user,
+    authFailedResponse: null,
+    ...(signedOrganizationId === undefined ? {} : { signedOrganizationId }),
+  });
 }
 
 /** A request with no usable session: signed out, or a revoked web session. */
@@ -494,6 +498,106 @@ describe('Claude billing callback', () => {
         owner: { kind: 'organization', organizationId: org.id },
       })
     );
+  });
+
+  it.each(['personal', undefined])(
+    'refuses an org-scoped connect for owner %s without touching billing',
+    async owner => {
+      const user = await insertTestUser();
+      const org = await createTestOrganization('Claude org-scoped personal', user.id, 0);
+      signedIn(user, org.id);
+
+      const query = owner === 'personal' ? '?owner=personal' : '';
+      const response = await connect(new NextRequest(`${APP_URL}/claude/billing/connect${query}`));
+
+      expect(response.headers.get('location')).toContain('claude_billing=forbidden');
+      expect(saveClaudeBillingPending).not.toHaveBeenCalled();
+      expect(pushClaudeAuthorizationRequest).not.toHaveBeenCalled();
+      expect(canManageClaudeBillingOrganization).not.toHaveBeenCalled();
+      const rows = await db
+        .select()
+        .from(claude_billing_connections)
+        .where(eq(claude_billing_connections.kilo_user_id, user.id));
+      expect(rows).toEqual([]);
+    }
+  );
+
+  it('refuses an org-scoped connect for another org before checking membership', async () => {
+    const user = await insertTestUser();
+    const signedOrg = await createTestOrganization('Claude signed org', user.id, 0);
+    const otherOrg = await createTestOrganization('Claude other org', user.id, 0);
+    signedIn(user, signedOrg.id.toUpperCase());
+
+    const response = await connect(
+      new NextRequest(`${APP_URL}/claude/billing/connect?owner=${otherOrg.id}`)
+    );
+
+    expect(response.headers.get('location')).toContain('claude_billing_organization=forbidden');
+    expect(canManageClaudeBillingOrganization).not.toHaveBeenCalled();
+    expect(saveClaudeBillingPending).not.toHaveBeenCalled();
+    expect(pushClaudeAuthorizationRequest).not.toHaveBeenCalled();
+  });
+
+  it('starts an org-scoped connect for its signed organization case-insensitively', async () => {
+    const user = await insertTestUser();
+    const org = await createTestOrganization('Claude matching org', user.id, 0);
+    signedIn(user, org.id.toLowerCase());
+
+    await connect(
+      new NextRequest(`${APP_URL}/claude/billing/connect?owner=${org.id.toUpperCase()}`)
+    );
+
+    expect(canManageClaudeBillingOrganization).toHaveBeenCalledWith(user.id, org.id.toUpperCase());
+    expect(saveClaudeBillingPending).toHaveBeenCalledWith(
+      expect.objectContaining({
+        owner: { kind: 'organization', organizationId: org.id.toUpperCase() },
+      })
+    );
+  });
+
+  it('refuses an org-scoped callback for a pending personal link', async () => {
+    const { user, row, org } = await seed();
+    signedIn(user, org?.id ?? '00000000-0000-4000-8000-000000000001');
+
+    const response = await callback();
+
+    expect(response.headers.get('location')).toContain('claude_billing=forbidden');
+    expect(canManageClaudeBillingOrganization).not.toHaveBeenCalled();
+    expect(exchangeClaudeBillingCode).not.toHaveBeenCalled();
+    expect(await state(row.id)).toMatchObject({ status: 'pending', connection_id: null });
+    expect((await anthropicKeys(user.id)).map(key => key.provider_id)).toEqual(['anthropic']);
+  });
+
+  it('refuses an org-scoped callback for another org before checking membership', async () => {
+    const { user, row, org } = await seed('organization');
+    const otherOrg = await createTestOrganization('Claude other callback org', user.id, 0);
+    signedIn(user, otherOrg.id);
+
+    const response = await callback();
+
+    expect(response.headers.get('location')).toContain('claude_billing_organization=forbidden');
+    expect(canManageClaudeBillingOrganization).not.toHaveBeenCalled();
+    expect(exchangeClaudeBillingCode).not.toHaveBeenCalled();
+    expect(await state(row.id)).toMatchObject({ status: 'pending', connection_id: null });
+    expect(row.organization_id).toBe(org?.id);
+  });
+
+  it('completes an org-scoped callback for its signed org case-insensitively', async () => {
+    const { user, row, org, owner } = await seed('organization');
+    const pending = await consumeClaudeBillingPending();
+    if (!pending || org === null) throw new Error('Missing pending fixture');
+    signedIn(user, org.id.toLowerCase());
+    jest.mocked(consumeClaudeBillingPending).mockResolvedValue({
+      ...pending,
+      owner: { kind: 'organization', organizationId: org.id.toUpperCase() },
+    });
+
+    const response = await callback();
+
+    expect(response.headers.get('location')).toContain('claude_billing_organization=connected');
+    expect(owner).toEqual({ kind: 'organization', organizationId: org.id });
+    expect(canManageClaudeBillingOrganization).toHaveBeenCalledWith(user.id, org.id.toUpperCase());
+    expect(await state(row.id)).toMatchObject({ status: 'connected', connection_id: 'ocon_new' });
   });
 
   it('refuses an organization link from a person who does not manage the organization', async () => {

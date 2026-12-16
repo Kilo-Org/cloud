@@ -2318,11 +2318,9 @@ delivery fails with `credential_upgrade_required` and asks the user to start a n
 Messages and callbacks receive the same failure guidance. There is no production data migration
 or automatic termination of an existing sandbox.
 
-New session producers must issue modern control tokens. Web and workflow issuance requires
-both `SHARED_RESOURCE_TOKENS_ENABLED=true` and `CLOUD_AGENT_RESOURCE_TOKENS_ENABLED=true`.
-Worker-local producers use their existing modern issuance settings. Local development must
-also enable modern issuance and configure a reachable Worker runtime proxy endpoint; enabling
-containment alone does not enable legacy Kilo execution.
+Web request and workflow issuers mint modern control tokens for new sessions. Worker-local
+producers use their existing modern issuance settings. Local development must configure a reachable
+Worker runtime proxy endpoint; enabling containment alone does not enable legacy Kilo execution.
 
 Handles are per worktree scope, including in a shared checkout: one handle serves every member of
 the scope. A handle is bound to the user, organization, authorization, worktree scope, current

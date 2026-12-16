@@ -868,9 +868,7 @@ control tokens and stream tickets only when they are signed with
 `NEXTAUTH_SECRET_DEV`, so a token for `https://api.kilo.ai` cannot drive a
 passing run.
 Session/control tokens, organization tokens, and delegated/runtime tokens are
-refused as the **source** with a diagnostic. Neither token is printed. A
-`503 Service Unavailable` from the exchange means Cloud Agent token issuance is
-disabled on the backend (`CLOUD_AGENT_RESOURCE_TOKENS_ENABLED`).
+refused as the **source** with a diagnostic. Neither token is printed.
 
 Exact run command, from `services/cloud-agent-next`:
 
@@ -997,9 +995,7 @@ pnpm --filter cloud-agent-next exec tsx test/e2e/matrix.ts --profile local --onl
 
 The local Docker profile mints a modern control token with a runtime admission.
 The `local-http` and `deployed` profiles exchange their source token for a
-short-lived control token; `local-http` therefore needs
-`SHARED_RESOURCE_TOKENS_ENABLED=true` and
-`CLOUD_AGENT_RESOURCE_TOKENS_ENABLED=true` on the local web app.
+short-lived control token on the configured Web backend.
 
 `matrix.ts` runs every entry in `SHARED_SCENARIOS` under one concurrency pool,
 one scenario per child process (`run.ts`), passing each scenario's

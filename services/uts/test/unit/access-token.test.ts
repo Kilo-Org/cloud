@@ -136,20 +136,9 @@ describe('access-token claims', () => {
 describe('the sso_org claim', () => {
   const organization = 'org_01JA3F8W2X9YV6T5S4R3Q2P1N0';
 
-  it('is left out while the switch is off or unset, whatever the sign-in proved', () => {
+  it('carries the organization of an SSO sign-in', () => {
     const [claimSet] = accessTokenClaims(
       config,
-      'kilo-cli',
-      grantId,
-      minted({ ssoOrganizationId: organization }),
-      NOW
-    );
-    expect(claimSet).not.toHaveProperty('sso_org');
-  });
-
-  it('carries the organization of an SSO sign-in once the switch is on', () => {
-    const [claimSet] = accessTokenClaims(
-      { ...config, emitSsoOrgClaim: true },
       'kilo-cli',
       grantId,
       minted({ ssoOrganizationId: organization }),
@@ -159,9 +148,9 @@ describe('the sso_org claim', () => {
     expect(SignableClaimsSchema.safeParse(claimSet).success).toBe(true);
   });
 
-  it('stays absent when the switch is on but the grant has no SSO sign-in', () => {
+  it('stays absent when the grant has no SSO sign-in', () => {
     const [claimSet] = accessTokenClaims(
-      { ...config, emitSsoOrgClaim: true },
+      config,
       'kilo-cli',
       grantId,
       minted({ ssoOrganizationId: null }),

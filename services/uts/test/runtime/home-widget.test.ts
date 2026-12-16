@@ -254,35 +254,29 @@ describe('home-widget exchange: issue', () => {
     expect(verified).toMatchObject({ ok: true, caller: { kind: 'user', org: ORG } });
   });
 
-  it('B3-32: signs the organization the statement carries as sso_org only while the switch is on', async () => {
+  it('B3-32: signs the organization the statement carries as sso_org', async () => {
     const ssoOrganization = 'org_01WIDGETSSO';
-    const tokenOf = async (emitSsoOrgClaim: boolean) => {
-      const grants = fakeGrants({
-        exchangeHomeWidget: async input => ({
-          ...issued(input),
-          ssoOrganizationId: ssoOrganization,
-        }),
-      });
-      const response = await call(
-        await exchangeRequest(await dpopKey(), appRefreshToken(), { org: ORG }),
-        widgetDeps(grants, {
-          config: emitSsoOrgClaim ? { ...config, emitSsoOrgClaim: true } : config,
-        })
-      );
-      expect(response.status).toBe(200);
-      const body = HomeWidgetGrantResponseSchema.parse(await response.json());
-      const verified = await verifyAt(
-        body.access_token,
-        KILO_API_AUDIENCE,
-        KILO_API_HOME_WIDGET_SCOPE
-      );
-      if (!verified.ok || verified.credential !== 'access_token') {
-        throw new Error(`refused: ${verified.ok ? verified.credential : verified.reason}`);
-      }
-      return verified.claims;
-    };
-    expect(await tokenOf(true)).toMatchObject({ org: ORG, sso_org: ssoOrganization });
-    expect(await tokenOf(false)).not.toHaveProperty('sso_org');
+    const grants = fakeGrants({
+      exchangeHomeWidget: async input => ({
+        ...issued(input),
+        ssoOrganizationId: ssoOrganization,
+      }),
+    });
+    const response = await call(
+      await exchangeRequest(await dpopKey(), appRefreshToken(), { org: ORG }),
+      widgetDeps(grants)
+    );
+    expect(response.status).toBe(200);
+    const body = HomeWidgetGrantResponseSchema.parse(await response.json());
+    const verified = await verifyAt(
+      body.access_token,
+      KILO_API_AUDIENCE,
+      KILO_API_HOME_WIDGET_SCOPE
+    );
+    if (!verified.ok || verified.credential !== 'access_token') {
+      throw new Error(`refused: ${verified.ok ? verified.credential : verified.reason}`);
+    }
+    expect(verified.claims).toMatchObject({ org: ORG, sso_org: ssoOrganization });
   });
 });
 

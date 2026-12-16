@@ -255,10 +255,7 @@ test('runHttpOperatorLoop fails closed with checkpoint before exceeding cursor h
 });
 
 test('HTTP operator workflow and default STS URL match services/sts canonical production issuer', () => {
-  const wrangler = readFileSync(
-    new URL('../services/sts/wrangler.jsonc', import.meta.url),
-    'utf8'
-  );
+  const wrangler = readFileSync(new URL('../services/sts/wrangler.jsonc', import.meta.url), 'utf8');
   const issuerMatch = wrangler.match(/"STS_ISSUER":\s*"([^"]+)"/);
   assert.ok(issuerMatch, 'STS_ISSUER must exist in services/sts/wrangler.jsonc');
   const canonicalIssuer = issuerMatch[1];

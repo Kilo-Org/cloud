@@ -2850,21 +2850,41 @@ describe('organizationCloudAgentNextRouter.getSandboxSelectionOptions', () => {
     ).rejects.toThrow('Worker unavailable');
   });
 
-  it.each([
-    { provider: { id: 'aws-ec2', account: 'byoc' }, instanceType: 'medium' },
-    // Retired Vercel compute is never offered.
-    { provider: { id: 'vercel', account: 'byoc' }, instanceType: 'small' },
-  ])('rejects a malformed Worker capability response: %j', async allocation => {
+  it('drops a retired Vercel offer from a Worker deployed before the retirement', async () => {
+    const awsSmall = getSandboxAllocationRequest('aws-ec2-4g');
     mockGetSandboxSelectionOptions.mockResolvedValueOnce({
       enabled: true,
-      options: [{ allocation: allocation as SelectableSandboxAllocationRequest }],
+      options: [
+        {
+          allocation: {
+            provider: { id: 'vercel', account: 'byoc' },
+            instanceType: 'small',
+          } as unknown as SelectableSandboxAllocationRequest,
+        },
+        { allocation: awsSmall },
+      ],
     });
     const caller = createCaller({ user: { id: 'member', is_admin: false } as User });
 
     await expect(
       caller.getSandboxSelectionOptions({ organizationId: ORGANIZATION_ID })
-    ).rejects.toThrow('Output validation failed');
+    ).resolves.toEqual({ enabled: true, options: [{ allocation: awsSmall }] });
   });
+
+  it.each([{ provider: { id: 'aws-ec2', account: 'byoc' }, instanceType: 'medium' }])(
+    'rejects a malformed Worker capability response: %j',
+    async allocation => {
+      mockGetSandboxSelectionOptions.mockResolvedValueOnce({
+        enabled: true,
+        options: [{ allocation: allocation as SelectableSandboxAllocationRequest }],
+      });
+      const caller = createCaller({ user: { id: 'member', is_admin: false } as User });
+
+      await expect(
+        caller.getSandboxSelectionOptions({ organizationId: ORGANIZATION_ID })
+      ).rejects.toThrow('Output validation failed');
+    }
+  );
 });
 
 describe('organizationCloudAgentNextRouter.prepareSession', () => {

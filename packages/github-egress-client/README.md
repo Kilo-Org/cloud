@@ -7,8 +7,8 @@ option. `createAppAuth` takes an Octokit request function instead, so wrap the c
 below).
 
 The web app, git-token-service, cloud-agent-next, Cloudflare Security Sync and Security Auto
-Analysis use it for an organization with the GitHub egress admin setting enabled or listed in the
-deprecated `GITHUB_EGRESS_ORG_IDS` fallback; every other caller stays on the direct path.
+Analysis use it for an organization with the GitHub egress admin setting enabled; every other
+caller stays on the direct path.
 
 ## Worker helper
 

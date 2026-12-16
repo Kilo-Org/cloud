@@ -498,9 +498,8 @@ const RECEIVER_EDGES = {
     grants: [{ scope: STS_WEB_DISPATCH_HEALTH_READ.scope, ...WEB_HEALTH_CHECK }],
   },
   kiloclaw_billing_side_effects: {
-    nonProductionSwitch: 'KILOCLAW_BILLING_SIDE_EFFECTS_RECEIVER_AUTH',
+    nonProductionLegacyOnly: true,
     legacyHeaders: SECRET_HEADERS,
-    dualPhase: true,
     grants: [
       {
         scope: STS_WEB_KILOCLAW_BILLING_SIDE_EFFECTS_WRITE.scope,
@@ -510,9 +509,8 @@ const RECEIVER_EDGES = {
     ],
   },
   kiloclaw_instance_ready: {
-    nonProductionSwitch: 'KILOCLAW_INSTANCE_READY_RECEIVER_AUTH',
+    nonProductionLegacyOnly: true,
     legacyHeaders: SECRET_HEADERS,
-    dualPhase: true,
     grants: [
       {
         scope: STS_WEB_KILOCLAW_INSTANCE_READY_WRITE.scope,
@@ -522,9 +520,8 @@ const RECEIVER_EDGES = {
     ],
   },
   kiloclaw_scheduled_action_side_effects: {
-    nonProductionSwitch: 'KILOCLAW_SCHEDULED_ACTIONS_RECEIVER_AUTH',
+    nonProductionLegacyOnly: true,
     legacyHeaders: SECRET_HEADERS,
-    dualPhase: true,
     grants: [
       {
         scope: STS_WEB_KILOCLAW_SCHEDULED_ACTIONS_WRITE.scope,

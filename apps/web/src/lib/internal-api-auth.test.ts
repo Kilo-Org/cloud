@@ -2,7 +2,11 @@ import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret'
 import { createStsSecretRead } from '@kilocode/web-shared/lib/sts-secret-reader';
 import type { StsSecretSnapshot } from '@kilocode/web-shared/lib/sts-secret-transport';
 import { resetInternalAuthObservation } from '@kilocode/worker-utils/internal-auth-observation';
-import { authorizeInternalApiRequest, authorizeInternalServiceRequest } from './internal-api-auth';
+import {
+  authorizeInternalApiRequest,
+  authorizeInternalRouteRequest,
+  authorizeInternalServiceRequest,
+} from './internal-api-auth';
 
 const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
 
@@ -117,6 +121,28 @@ describe('authorizeInternalApiRequest observation (design 9.4 item 9)', () => {
 
     expect(await statusOf({ 'x-internal-api-key': DELIVERED })).toBeNull();
     expect(observed).not.toHaveBeenCalled();
+  });
+});
+
+describe('KiloClaw receivers outside production', () => {
+  it.each([
+    'kiloclaw_billing_side_effects',
+    'kiloclaw_instance_ready',
+    'kiloclaw_scheduled_action_side_effects',
+  ] as const)('%s keeps the internal API secret in previews', async edge => {
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      VERCEL_ENV: 'preview',
+      VERCEL_TARGET_ENV: 'preview',
+    });
+    try {
+      const req = request({ 'x-internal-secret': DELIVERED });
+      await expect(authorizeInternalRouteRequest(req, edge, edge)).resolves.toEqual({
+        credential: 'legacy',
+      });
+    } finally {
+      env.restore();
+    }
   });
 });
 

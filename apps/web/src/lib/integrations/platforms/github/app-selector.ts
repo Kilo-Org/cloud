@@ -1,12 +1,5 @@
 import { getOrganizationById } from '@kilocode/web-shared/lib/organizations/organizations';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
-import { Octokit } from '@octokit/rest';
-import {
-  checkGitHubPaginationBounds,
-  GITHUB_INSTALLATION_ADMINISTRATION_LISTING,
-  GitHubListingBudget,
-  withListingDeadline,
-} from './listing-budget';
 
 /**
  * Type of GitHub App to use
@@ -88,63 +81,4 @@ export function getGitHubAppName(appType: GitHubAppType): string {
     return process.env.NEXT_PUBLIC_GITHUB_LITE_APP_NAME || 'KiloConnect-Lite';
   }
   return process.env.NEXT_PUBLIC_GITHUB_APP_NAME || 'KiloConnect';
-}
-
-/**
- * Asserts that the GitHub user administers the given installation.
- *
- * Calls GET /user/installations with the user access token through Octokit.
- * Paginates through all results. Returns true when installationId appears.
- *
- * @param params.accessToken - A user-scoped OAuth access token.
- * @param params.installationId - The GitHub App installation ID to check.
- * @returns true when the user administers the installation.
- * @throws Error for network or API failures — never returns false for those.
- */
-export async function assertUserAdministersInstallation(params: {
-  accessToken: string;
-  installationId: number | string;
-}): Promise<boolean> {
-  const { accessToken, installationId } = params;
-  const targetId =
-    typeof installationId === 'string' ? parseInt(installationId, 10) : installationId;
-
-  const octokit = new Octokit({ auth: accessToken });
-
-  const perPage = 100;
-  const context = GITHUB_INSTALLATION_ADMINISTRATION_LISTING;
-  const budget = new GitHubListingBudget(context);
-
-  try {
-    let page = 1;
-    let itemCount = 0;
-
-    while (true) {
-      const { data } = await withListingDeadline(budget, () =>
-        octokit.rest.apps.listInstallationsForAuthenticatedUser({
-          per_page: perPage,
-          page,
-          request: { signal: budget.signal },
-        })
-      );
-      budget.retain(Buffer.byteLength(JSON.stringify(data)));
-
-      for (const installation of data.installations) {
-        if (installation.id === targetId) {
-          return true;
-        }
-      }
-
-      itemCount += data.installations.length;
-      if (data.installations.length === 0) break;
-      const isLastPage = data.installations.length < perPage;
-      checkGitHubPaginationBounds(page, itemCount, context);
-      if (isLastPage) break;
-      page++;
-    }
-
-    return false;
-  } finally {
-    budget.dispose();
-  }
 }

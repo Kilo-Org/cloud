@@ -714,7 +714,6 @@ describe('githubAppsRouter review repository assignments', () => {
 describe('githubAppsRouter organization install capability', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    process.env.GITHUB_CONNECTION_MANAGEMENT_ENABLED = 'true';
     process.env.GITHUB_MULTIPLE_INSTALLATION_ORGANIZATION_IDS =
       '9d278969-5453-4ae3-a51f-a8d2274a7b56,30f1620a-4aad-4456-bf4d-550f335e6f55';
     process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = '';
@@ -1039,8 +1038,7 @@ describe('githubAppsRouter organization install capability', () => {
     );
   });
 
-  it('preserves upstream uninstall behavior while connection management is disabled', async () => {
-    delete process.env.GITHUB_CONNECTION_MANAGEMENT_ENABLED;
+  it('uninstalls the GitHub App upstream', async () => {
     mockEnsureOrganizationAccess.mockResolvedValue('owner');
     const caller = createCaller({
       user: {
@@ -1053,32 +1051,6 @@ describe('githubAppsRouter organization install capability', () => {
       success: true,
     });
     expect(mockUninstallApp).toHaveBeenCalledTimes(1);
-  });
-
-  it.each([
-    [
-      'begin',
-      (caller: ReturnType<typeof createCaller>) => caller.beginConnection({ organizationId }),
-    ],
-    [
-      'read',
-      (caller: ReturnType<typeof createCaller>) =>
-        caller.getConnectionAttempt({ organizationId, attemptId: integrationId }),
-    ],
-    [
-      'select',
-      (caller: ReturnType<typeof createCaller>) =>
-        caller.selectConnectionInstallation({ attemptId: integrationId, installationId: '98765' }),
-    ],
-    [
-      'disconnect',
-      (caller: ReturnType<typeof createCaller>) =>
-        caller.disconnectConnection({ organizationId, integrationId }),
-    ],
-  ])('forbids %s connection management while the flag is off', async (_name, invoke) => {
-    delete process.env.GITHUB_CONNECTION_MANAGEMENT_ENABLED;
-    const caller = createCaller({ user: { id: 'user-1', is_admin: false } as User });
-    await expect(invoke(caller)).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 });
 

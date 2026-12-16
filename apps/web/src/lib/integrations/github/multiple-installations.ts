@@ -44,7 +44,3 @@ function parseGitHubOrganizationIds(value: string, variableName: string): Set<st
 
   return new Set(result.data);
 }
-
-export function isGitHubConnectionManagementEnabled(): boolean {
-  return getEnvVariable('GITHUB_CONNECTION_MANAGEMENT_ENABLED') === 'true';
-}

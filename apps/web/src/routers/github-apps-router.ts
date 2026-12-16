@@ -86,7 +86,6 @@ import { beginGitHubAppInstall } from '@/lib/integrations/github/install-start';
 import {
   canOrganizationCreateSharedGitHubConnection,
   canOrganizationUseMultipleGitHubInstallations,
-  isGitHubConnectionManagementEnabled,
 } from '@/lib/integrations/github/multiple-installations';
 import {
   createGitHubConnectionAttempt,
@@ -300,11 +299,6 @@ export const githubAppsRouter = createTRPCRouter({
   disconnectConnection: baseProcedure
     .input(z.object({ organizationId: z.string().uuid(), integrationId: z.string().uuid() }))
     .mutation(async ({ ctx, input }) => {
-      if (!isGitHubConnectionManagementEnabled())
-        throw new TRPCError({
-          code: 'FORBIDDEN',
-          message: 'GitHub connection management is not available yet',
-        });
       const owner = await resolveAuthorizedOwner(
         ctx,
         input.organizationId,
@@ -316,11 +310,6 @@ export const githubAppsRouter = createTRPCRouter({
   getConnectionAttempt: baseProcedure
     .input(z.object({ attemptId: z.string().uuid(), organizationId: z.string().uuid() }))
     .query(async ({ ctx, input }) => {
-      if (!isGitHubConnectionManagementEnabled())
-        throw new TRPCError({
-          code: 'FORBIDDEN',
-          message: 'GitHub connection management disabled',
-        });
       await resolveAuthorizedOwner(ctx, input.organizationId, ORGANIZATION_MANAGE_ROLES);
       const attempt = await getGitHubConnectionAttempt(input.attemptId, ctx.user.id);
       if (!attempt || attempt.ownerType !== 'org' || attempt.ownerId !== input.organizationId)
@@ -330,11 +319,6 @@ export const githubAppsRouter = createTRPCRouter({
   beginConnection: baseProcedure
     .input(z.object({ organizationId: z.string().uuid(), returnTo: z.string().optional() }))
     .mutation(async ({ ctx, input }) => {
-      if (!isGitHubConnectionManagementEnabled())
-        throw new TRPCError({
-          code: 'FORBIDDEN',
-          message: 'GitHub connection management is not available yet',
-        });
       // OAuth connections never take a staff or support grant, and the
       // credential's signed organization and its live SSO policy decide before
       // the attempt is created.
@@ -378,11 +362,6 @@ export const githubAppsRouter = createTRPCRouter({
   selectConnectionInstallation: baseProcedure
     .input(z.object({ attemptId: z.string().uuid(), installationId: z.string().min(1) }))
     .mutation(async ({ ctx, input }) => {
-      if (!isGitHubConnectionManagementEnabled())
-        throw new TRPCError({
-          code: 'FORBIDDEN',
-          message: 'GitHub connection management is not available yet',
-        });
       const existing = await getGitHubConnectionAttempt(input.attemptId, ctx.user.id);
       if (existing?.ownerType === 'org') {
         assertSignedOrganizationTarget(ctx, existing.ownerId);
@@ -468,8 +447,7 @@ export const githubAppsRouter = createTRPCRouter({
       ).length;
       const primaryId = integrations.find(isPlatformIntegrationHealthy)?.id ?? null;
       const canManageModel = canManageOrganizationBilling(role);
-      const canManageConnections =
-        canManageOrganization(role) && isGitHubConnectionManagementEnabled();
+      const canManageConnections = canManageOrganization(role);
       const sharingApproved = canOrganizationCreateSharedGitHubConnection(input.organizationId);
       const multipleInstallationsApproved =
         activeIntegrationCount === 0 ||
@@ -483,7 +461,7 @@ export const githubAppsRouter = createTRPCRouter({
             : { allowed: true as const, reason: null };
 
       return {
-        connectionManagementEnabled: isGitHubConnectionManagementEnabled(),
+        connectionManagementEnabled: true,
         canConnectExisting: existingConnectionAdmission.allowed,
         existingConnectionAdmission,
         canAdd: canManageOrganization(role) && multipleInstallationsApproved,

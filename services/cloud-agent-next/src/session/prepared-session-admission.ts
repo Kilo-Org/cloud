@@ -3,7 +3,6 @@ import type { Env } from '../types.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { SessionId } from '../types/ids.js';
 import type { DOReplayBudget } from '../utils/do-replay-budget.js';
-import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
 import {
   buildControlPlaneMessagePayload,
   ControlPlaneMessageInputError,
@@ -13,6 +12,7 @@ import { classifyStoredInitialTurn, initialTurnTerminalFailure } from './initial
 import type {} from '../control-plane/session/session-do.js';
 import type { MessageResultRPCResponse } from './message-result.js';
 import { readSessionDO } from './session-read-rpc.js';
+import { sendSessionDO } from './session-send-rpc.js';
 import {
   pendingQueueFullAdmissionFailure,
   projectAdmissionToPublicAck,
@@ -113,7 +113,7 @@ export async function admitPreparedInitialMessage(
       error: error instanceof ControlPlaneMessageInputError ? error.detail : 'No prompt provided',
     });
   }
-  const sendResult = await getSandboxSessionStub(ctx.env, ctx.userId, sessionId).send(payload);
+  const sendResult = await sendSessionDO(ctx.env, ctx.userId, sessionId, payload, ctx.replayBudget);
   if (sendResult.type === 'session-not-found') {
     throwAdmissionError({ success: false, code: 'NOT_FOUND', error: 'Session not found' });
   }

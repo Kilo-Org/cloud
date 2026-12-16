@@ -193,6 +193,7 @@ async function verifiedAttestation(store: AttestationAccess, decode: PlayDecode)
       endpoints: { tokenUri: 'http://127.0.0.1:9/token', apiBase: 'http://127.0.0.1:9/v1' },
       expectation: { packageName: PACKAGE, certificateDigests: [DIGEST] },
     },
+    e2e: null,
   };
   const gate: AttestationGateDeps = {
     environment: config.environment,

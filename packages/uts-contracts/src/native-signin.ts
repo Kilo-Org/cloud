@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { UTS_MAX_ATTESTATION_CHARS, UtsAttestationTypeSchema } from './attestation';
+import { UTS_MAX_ATTESTATION_CHARS, UtsEmailStartAttestationTypeSchema } from './attestation';
 import { KILO_MOBILE_CLIENT_ID } from './clients';
 import { UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES } from './oauth';
 import { UtsScopeSchema } from './token';
@@ -98,7 +98,7 @@ export type UtsNativeChallengeResponse = z.infer<typeof UtsNativeChallengeRespon
  */
 export const UtsNativeEmailStartAttestationSchema = z
   .strictObject({
-    type: UtsAttestationTypeSchema,
+    type: UtsEmailStartAttestationTypeSchema,
     proof: z.string().min(1).max(UTS_MAX_ATTESTATION_CHARS),
     key_id: z.string().min(1).max(256).optional(),
   })

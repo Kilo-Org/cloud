@@ -44,8 +44,9 @@ export async function claimCodeAttestation(tx: UtsDb, input: ClaimInput): Promis
     input.claimId
   );
   const { proof } = input;
-  if (proof && (proof.type === 'play_integrity') !== (proof.keyId === null))
-    throw dbInputError('22004');
+  const keylessProof =
+    proof !== null && (proof.type === 'play_integrity' || proof.type === 'e2e_ed25519');
+  if (proof && keylessProof !== (proof.keyId === null)) throw dbInputError('22004');
   const hash = bytes(input.codeHash);
   const [storedCode] = await tx
     .select({

@@ -243,9 +243,26 @@ describe('claim_code_attestation', () => {
     expect(
       await storeStateOf(() => claim(fixture, { type: 'play_integrity', keyId: randomBytes(32) }))
     ).toBe('22004');
+    expect(
+      await storeStateOf(() => claim(fixture, { type: 'e2e_ed25519', keyId: randomBytes(32) }))
+    ).toBe('22004');
     expect(await storeStateOf(() => claim(fixture, { type: 'app_attest_key', keyId: null }))).toBe(
       '22004'
     );
+  });
+
+  it('claims and settles keyless e2e_ed25519 attestations cleanly against code_attestations_key_shape', async () => {
+    const fixture = await mobileCode();
+    const { claimId, result } = await claimAs(fixture, { type: 'e2e_ed25519', keyId: null });
+    expect(result.outcome).toBe('claimed');
+    expect(
+      await attestations.settle({
+        environment,
+        codeHash: fixture.codeHash,
+        claimId,
+        result: { kind: 'attested', publicKey: null, signCount: null },
+      })
+    ).toBe('attested');
   });
 });
 

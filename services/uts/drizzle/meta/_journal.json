@@ -638,6 +638,27 @@
       "when": 1797428266324,
       "tag": "0090_validate_mailbox_recovery_shape",
       "breakpoints": true
+    },
+    {
+      "idx": 91,
+      "version": "7",
+      "when": 1797449853543,
+      "tag": "0091_e2e_ed25519_attestation_type",
+      "breakpoints": true
+    },
+    {
+      "idx": 92,
+      "version": "7",
+      "when": 1797449882831,
+      "tag": "0092_code_attestations_e2e_key_shape",
+      "breakpoints": true
+    },
+    {
+      "idx": 93,
+      "version": "7",
+      "when": 1797449884344,
+      "tag": "0093_validate_code_attestations_key_shape",
+      "breakpoints": true
     }
   ]
 }

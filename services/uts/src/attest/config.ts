@@ -37,18 +37,33 @@ const REQUIRED_VAR_NAMES = [
   'ATTEST_PLAY_INTEGRITY_PACKAGE_NAME',
 ] as const;
 const DEV_ENDPOINTS_VAR = 'ATTEST_DEV_ENDPOINTS';
+const E2E_PUBLIC_KEY_VAR = 'ATTEST_E2E_ED25519_PUBLIC_KEY';
+const E2E_ALLOWED_ACCOUNTS_VAR = 'ATTEST_E2E_ALLOWED_ACCOUNT_IDS';
 const KEY_SECRET = 'ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY';
 
-export type AttestVarName = (typeof REQUIRED_VAR_NAMES)[number] | typeof DEV_ENDPOINTS_VAR;
+export type AttestVarName =
+  | (typeof REQUIRED_VAR_NAMES)[number]
+  | typeof DEV_ENDPOINTS_VAR
+  | typeof E2E_PUBLIC_KEY_VAR
+  | typeof E2E_ALLOWED_ACCOUNTS_VAR;
 export type AttestEnv = Partial<Record<AttestVarName, string>>;
 /** A value a misconfigured attestation names: a var or the secret. */
 export type AttestProblem = AttestVarName | typeof KEY_SECRET;
 
-/** Every attestation var, the development stand-in included. */
+/** Every attestation var, the development stand-in and E2E verifier included. */
 export const ATTEST_VAR_NAMES: readonly AttestVarName[] = [
   ...REQUIRED_VAR_NAMES,
   DEV_ENDPOINTS_VAR,
+  E2E_PUBLIC_KEY_VAR,
+  E2E_ALLOWED_ACCOUNTS_VAR,
 ];
+
+export type E2eAttestationSettings = {
+  /** SPKI-encoded Ed25519 public key (44-byte DER). */
+  publicKeySpki: Uint8Array;
+  /** Canonical lowercase UUIDs of synthetic E2E accounts allowed to use `e2e_ed25519`. */
+  allowedAccountIds: ReadonlySet<string>;
+};
 
 export type AttestationSettings = {
   appAttest: AppAttestSettings;
@@ -57,6 +72,8 @@ export type AttestationSettings = {
     endpoints: PlayIntegrityEndpoints;
     expectation: PlayExpectation;
   };
+  /** Optional synthetic mobile E2E Ed25519 attestation; null keeps `e2e_ed25519` refused. */
+  e2e: E2eAttestationSettings | null;
 };
 
 /**
@@ -126,6 +143,32 @@ const LoopbackOriginSchema = z.url().refine(value => {
   );
 }, 'a loopback origin');
 
+const ED25519_SPKI_PREFIX = Uint8Array.from([
+  0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+]);
+const ED25519_SPKI_BYTES = 44;
+
+const E2eEd25519PublicKeySchema = z
+  .base64()
+  .transform(value => new Uint8Array(Buffer.from(value, 'base64')))
+  .refine(
+    bytes =>
+      bytes.length === ED25519_SPKI_BYTES &&
+      ED25519_SPKI_PREFIX.every((byte, idx) => bytes[idx] === byte),
+    'an SPKI-encoded Ed25519 public key'
+  );
+
+const E2eAllowedAccountsSchema = z
+  .string()
+  .transform(value =>
+    value
+      .split(',')
+      .map(item => item.trim().toLowerCase())
+      .filter(item => item.length > 0)
+  )
+  .pipe(z.array(z.uuid()).min(1).max(16))
+  .transform(values => new Set(values));
+
 const DevEndpointsSchema = z.strictObject({
   /** A stand-in App Attest root certificate, DER in standard base64. */
   appleRootCertificate: z.base64().transform(value => new Uint8Array(Buffer.from(value, 'base64'))),
@@ -157,7 +200,11 @@ export function readAttestationConfig(
   environment: UtsEnvironment
 ): AttestationConfig {
   const present = (name: AttestVarName) => (env[name] ?? '').trim() !== '';
-  const varSet = REQUIRED_VAR_NAMES.some(present) || present(DEV_ENDPOINTS_VAR);
+  const varSet =
+    REQUIRED_VAR_NAMES.some(present) ||
+    present(DEV_ENDPOINTS_VAR) ||
+    present(E2E_PUBLIC_KEY_VAR) ||
+    present(E2E_ALLOWED_ACCOUNTS_VAR);
   // The key as the read holds it; null when STS gave no usable bundle.
   const rawKey = secrets.status === 'read' ? (secrets.values[KEY_SECRET] ?? '').trim() : null;
   // The vars are the switch: with none of them set attestation is off, whatever the secret holds,
@@ -187,6 +234,18 @@ export function readAttestationConfig(
     if (endpoints === null) problems.push(DEV_ENDPOINTS_VAR);
   }
 
+  // Optional synthetic E2E Ed25519 verifier: both vars must be set and valid together, or neither.
+  let e2e: E2eAttestationSettings | null = null;
+  const hasE2eKey = present(E2E_PUBLIC_KEY_VAR);
+  const hasE2eAccounts = present(E2E_ALLOWED_ACCOUNTS_VAR);
+  if (hasE2eKey || hasE2eAccounts) {
+    const e2eKey = check(E2E_PUBLIC_KEY_VAR, E2eEd25519PublicKeySchema);
+    const e2eAccounts = check(E2E_ALLOWED_ACCOUNTS_VAR, E2eAllowedAccountsSchema);
+    if (e2eKey !== undefined && e2eAccounts !== undefined) {
+      e2e = { publicKeySpki: e2eKey, allowedAccountIds: e2eAccounts };
+    }
+  }
+
   if (
     problems.length > 0 ||
     teamId === undefined ||
@@ -211,6 +270,7 @@ export function readAttestationConfig(
         endpoints: endpoints?.play ?? GOOGLE_PLAY_INTEGRITY_ENDPOINTS,
         expectation: { packageName, certificateDigests: digests },
       },
+      e2e,
     },
   };
 }

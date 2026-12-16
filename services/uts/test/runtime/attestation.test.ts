@@ -110,7 +110,8 @@ async function service(
   store: AttestationAccess,
   decode: PlayDecode = async () => {
     throw new Error('unexpected decode');
-  }
+  },
+  e2e: AttestationSettings['e2e'] = null
 ) {
   const ca = await standInAppAttestCa();
   const settings: AttestationSettings = {
@@ -120,6 +121,7 @@ async function service(
       endpoints: { tokenUri: 'http://127.0.0.1:9/token', apiBase: 'http://127.0.0.1:9/v1' },
       expectation: { packageName: PACKAGE, certificateDigests: [DIGEST] },
     },
+    e2e,
   };
   const gate: AttestationGateDeps = {
     environment: config.environment,
@@ -824,5 +826,106 @@ describe('token endpoint: kilo-mobile code exchange', () => {
     held.resolve();
     expect((await first).status).toBe(400);
     expect(store.claims).toHaveLength(1);
+  });
+
+  it('accepts e2e_ed25519 for allowlisted kilo-mobile account without spending Play Integrity budget', async () => {
+    const allowedAccount = '11111111-2222-4333-8444-555555555555';
+    const keyPair = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
+    if (!('publicKey' in keyPair)) throw new Error('expected CryptoKeyPair');
+    const spkiBuf = await crypto.subtle.exportKey('spki', keyPair.publicKey);
+    if (!(spkiBuf instanceof ArrayBuffer)) throw new Error('expected ArrayBuffer');
+    const publicKeySpki = new Uint8Array(spkiBuf);
+    const store = recordingStore(() => ({
+      outcome: 'claimed',
+      accountId: allowedAccount,
+      storedKey: null,
+    }));
+    const { attestation } = await service(
+      store.access,
+      async () => {
+        throw new Error('Play Integrity decode must not run for e2e_ed25519');
+      },
+      { publicKeySpki, allowedAccountIds: new Set([allowedAccount]) }
+    );
+    const code = randomCredential();
+    const challenge = await playRequestHashOf(code);
+    const signature = Buffer.from(
+      await crypto.subtle.sign('Ed25519', keyPair.privateKey, new TextEncoder().encode(challenge))
+    ).toString('base64url');
+    const response = await call(
+      await exchangeRequest(code, { attestation_type: 'e2e_ed25519', attestation: signature }),
+      oauthDeps(issuingGrants().access, { attestation })
+    );
+    expect(response.status).toBe(200);
+    expect(store.reservations).toHaveLength(0);
+    expect(store.settles).toHaveLength(1);
+    expect(store.settles[0].result).toEqual({ kind: 'attested', publicKey: null, signCount: null });
+  });
+
+  it('refuses e2e_ed25519 for non-allowlisted accounts, bad signatures, or disabled config', async () => {
+    const allowedAccount = '11111111-2222-4333-8444-555555555555';
+    const otherAccount = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+    const keyPair = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
+    if (!('publicKey' in keyPair)) throw new Error('expected CryptoKeyPair');
+    const spkiBuf = await crypto.subtle.exportKey('spki', keyPair.publicKey);
+    if (!(spkiBuf instanceof ArrayBuffer)) throw new Error('expected ArrayBuffer');
+    const publicKeySpki = new Uint8Array(spkiBuf);
+    const code = randomCredential();
+    const challenge = await playRequestHashOf(code);
+    const signature = Buffer.from(
+      await crypto.subtle.sign('Ed25519', keyPair.privateKey, new TextEncoder().encode(challenge))
+    ).toString('base64url');
+
+    // Non-allowlisted account refused
+    const wrongAccountStore = recordingStore(
+      () => ({ outcome: 'claimed', accountId: otherAccount, storedKey: null }),
+      'refused'
+    );
+    const svc1 = await service(wrongAccountStore.access, undefined, {
+      publicKeySpki,
+      allowedAccountIds: new Set([allowedAccount]),
+    });
+    const r1 = await call(
+      await exchangeRequest(code, { attestation_type: 'e2e_ed25519', attestation: signature }),
+      oauthDeps(issuingGrants().access, { attestation: svc1.attestation })
+    );
+    expect(r1.status).toBe(400);
+    expect(wrongAccountStore.settles[0].result).toEqual({
+      kind: 'refused',
+      reason: 'e2e_account_not_allowed',
+    });
+
+    // Disabled config refused
+    const disabledStore = recordingStore(
+      () => ({ outcome: 'claimed', accountId: allowedAccount, storedKey: null }),
+      'refused'
+    );
+    const svc2 = await service(disabledStore.access, undefined, null);
+    const r2 = await call(
+      await exchangeRequest(code, { attestation_type: 'e2e_ed25519', attestation: signature }),
+      oauthDeps(issuingGrants().access, { attestation: svc2.attestation })
+    );
+    expect(r2.status).toBe(400);
+    expect(disabledStore.settles[0].result).toEqual({ kind: 'refused', reason: 'e2e_disabled' });
+
+    // Invalid signature refused
+    const badSig = Buffer.alloc(64, 0x42).toString('base64url');
+    const badSigStore = recordingStore(
+      () => ({ outcome: 'claimed', accountId: allowedAccount, storedKey: null }),
+      'refused'
+    );
+    const svc3 = await service(badSigStore.access, undefined, {
+      publicKeySpki,
+      allowedAccountIds: new Set([allowedAccount]),
+    });
+    const r3 = await call(
+      await exchangeRequest(code, { attestation_type: 'e2e_ed25519', attestation: badSig }),
+      oauthDeps(issuingGrants().access, { attestation: svc3.attestation })
+    );
+    expect(r3.status).toBe(400);
+    expect(badSigStore.settles[0].result).toEqual({
+      kind: 'refused',
+      reason: 'e2e_signature_invalid',
+    });
   });
 });

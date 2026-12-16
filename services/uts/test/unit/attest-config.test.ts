@@ -175,4 +175,42 @@ describe('attestation policy', () => {
       attestationPolicy(readAttestationConfig(onlyInVars, secretsOf(), 'production'), 'production')
     ).toEqual({ kind: 'refused', problems: ['ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY'] });
   });
+
+  it('accepts optional e2e_ed25519 config only when both SPKI public key and UUID allowlist are valid', () => {
+    const validPubKey = 'MCowBQYDK2VwAyEA52AasUNaEATOTjhgHRBMZzdbxT5D4LgnNskNky0NtHY=';
+    const accountId = '11111111-2222-4333-8444-555555555555';
+    const enabled = policy(
+      {
+        ...complete,
+        ATTEST_E2E_ED25519_PUBLIC_KEY: validPubKey,
+        ATTEST_E2E_ALLOWED_ACCOUNT_IDS: accountId.toUpperCase(),
+      },
+      'production'
+    );
+    expect(enabled.kind).toBe('verified');
+    if (enabled.kind === 'verified') {
+      expect(enabled.settings.e2e).not.toBeNull();
+      expect(enabled.settings.e2e?.publicKeySpki).toHaveLength(44);
+      expect(enabled.settings.e2e?.allowedAccountIds.has(accountId)).toBe(true);
+    }
+    expect(
+      policy({ ...complete, ATTEST_E2E_ED25519_PUBLIC_KEY: validPubKey }, 'production')
+    ).toEqual({ kind: 'refused', problems: ['ATTEST_E2E_ALLOWED_ACCOUNT_IDS'] });
+    expect(
+      policy({ ...complete, ATTEST_E2E_ALLOWED_ACCOUNT_IDS: accountId }, 'production')
+    ).toEqual({ kind: 'refused', problems: ['ATTEST_E2E_ED25519_PUBLIC_KEY'] });
+    expect(
+      policy(
+        {
+          ...complete,
+          ATTEST_E2E_ED25519_PUBLIC_KEY: Buffer.alloc(44, 1).toString('base64'),
+          ATTEST_E2E_ALLOWED_ACCOUNT_IDS: 'not-a-uuid',
+        },
+        'production'
+      )
+    ).toEqual({
+      kind: 'refused',
+      problems: ['ATTEST_E2E_ED25519_PUBLIC_KEY', 'ATTEST_E2E_ALLOWED_ACCOUNT_IDS'],
+    });
+  });
 });

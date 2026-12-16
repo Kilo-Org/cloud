@@ -42,8 +42,8 @@
     "STS_ENVIRONMENT": "production",
     "STS_RESOURCE_ORIGIN": "https://security-auto-analysis.kilosessions.ai",
     "KILOCODE_BACKEND_BASE_URL": "https://api.kilo.ai",
-    // Production pins the lifecycle push to STS; WEB_INTERNAL_AUTH governs the development
-    // environment below only.
+    // Production pins the lifecycle push to STS; the development environment below binds no STS
+    // and sends the internal secret (`webInternalSender`).
     "SESSION_INGEST_WORKER_URL": "https://ingest.kilosessions.ai",
     "SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL": "https://app.kilo.ai",
     "SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL": "https://security-auto-analysis.kilosessions.ai",
@@ -167,8 +167,6 @@
       "vars": {
         "ENVIRONMENT": "development",
         "KILOCODE_BACKEND_BASE_URL": "http://localhost:3000",
-        // Standalone `wrangler dev --env dev` runs without STS; the local stack overrides this to `sts`.
-        "WEB_INTERNAL_AUTH": "legacy",
         "SESSION_INGEST_WORKER_URL": "http://localhost:8821",
         "SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL": "http://localhost:3000",
         "SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL": "http://localhost:8797",

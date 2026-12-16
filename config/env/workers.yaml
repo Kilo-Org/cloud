@@ -1455,12 +1455,6 @@ vars:
     production: 'true'
     targets:
       - worker:web-health-check
-  WEB_INTERNAL_AUTH:
-    description: Cloudflare Worker Wrangler non-secret variable `WEB_INTERNAL_AUTH`.
-    production: legacy
-    targets:
-      - worker:security-auto-analysis-dev
-      - worker:security-sync-dev
   WEB_ORIGIN:
     description: Cloudflare Worker Wrangler non-secret variable `WEB_ORIGIN`.
     production: https://app.kilo.ai

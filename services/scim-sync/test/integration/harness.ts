@@ -19,7 +19,7 @@ export type RecordedCall = {
   path: string;
   body: unknown;
   apiKey: string | null;
-  /** `authorization`: the STS service token under `WEB_INTERNAL_AUTH=sts`. */
+  /** `authorization`: the STS service token. */
   authorization: string | null;
   /**
    * `x-vercel-protection-bypass`, or null when the call omitted it. Staging's

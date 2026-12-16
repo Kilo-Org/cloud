@@ -33,7 +33,7 @@ import type { Hono } from 'hono';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   STS_WEB_USAGE_RECEIPTS_READ,
-  productionWebInternalAuth,
+  webInternalSender,
   webInternalCredential,
   type WebInternalAuthEnv,
 } from '@kilocode/worker-utils/web-internal-credential';
@@ -1301,10 +1301,10 @@ async function readUsageReceipts(
   const timeout = AbortSignal.timeout(Math.max(1, Math.min(10_000, remaining)));
   const signal = limits.signal ? AbortSignal.any([limits.signal, timeout]) : timeout;
   const url = new URL(BENCHMARK_USAGE_RECEIPTS_PATH, env.KILO_WEB_API_BASE_URL).href;
-  // Production pins `sts`; elsewhere `WEB_INTERNAL_AUTH` selects the internal secret or a
-  // `web:usage.receipts.read` STS token; without one the receipts are unreachable for now.
+  // Production and the local stack send a `web:usage.receipts.read` STS token; any other
+  // development deployment sends the internal secret. Without one the receipts are unreachable.
   const credential = await webInternalCredential(
-    productionWebInternalAuth(env, env.STS_ENVIRONMENT === 'production'),
+    webInternalSender(env, env.STS_ENVIRONMENT === 'production'),
     STS_WEB_USAGE_RECEIPTS_READ,
     {
       header: 'x-internal-api-key',

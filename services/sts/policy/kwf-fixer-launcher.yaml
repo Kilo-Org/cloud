@@ -16,6 +16,7 @@ dynamic:
     repositories:
       - Kilo-Org/cloud
     permissions:
+      actions: read
       contents: read
       pull_requests: read
       checks: read
@@ -26,6 +27,7 @@ dynamic:
     repositories:
       - Kilo-Org/bouncer
     permissions:
+      actions: read
       contents: read
       pull_requests: read
       checks: read

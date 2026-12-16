@@ -23,6 +23,7 @@ dynamic:
     repositories:
       - Kilo-Org/cloud
     permissions:
+      actions: read
       contents: read
       pull_requests: read
     maxPerHour: 30
@@ -31,6 +32,7 @@ dynamic:
     repositories:
       - Kilo-Org/bouncer
     permissions:
+      actions: read
       contents: read
       pull_requests: read
     maxPerHour: 30

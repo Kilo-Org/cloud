@@ -739,6 +739,7 @@ ${permissions}
     const publisherPermissions = `      contents: write
       pull_requests: write
       issues: write
+      workflows: write
       checks: read
       statuses: read`;
     expect(
@@ -776,7 +777,7 @@ ${permissions}
       );
     }
     for (const [name, cap] of [
-      ['workflows', 'no access'],
+      ['actions', 'no access'],
       ['administration', 'no access'],
       ['checks', 'read'],
       ['statuses', 'read'],

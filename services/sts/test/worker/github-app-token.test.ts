@@ -2091,14 +2091,15 @@ dynamic:
         requestedAt: Date.now(),
       });
 
-    // A bypassed grant carrying workflows: write is denied at the runtime cap, both when the
-    // request asks for it and when a narrower request would hide it in the grant alone.
+    // A bypassed grant carrying actions: write (outside KWF_PUBLISHER_PERMISSION_CAPS) is denied
+    // at the runtime cap, both when the request asks for it and when a narrower request would hide
+    // it in the grant alone.
     const overCapGrant: GithubAppTokenGrant = {
       ...pubGrant,
-      permissions: { ...pubGrant.permissions, workflows: 'write' },
+      permissions: { ...pubGrant.permissions, actions: 'write' },
     };
     GithubAppTokenDO.policyIndexOverride = syntheticOverride('kwf-publisher', overCapGrant);
-    expect(await mintAs('kwf-publisher', overCapGrant, { workflows: 'write' })).toEqual({
+    expect(await mintAs('kwf-publisher', overCapGrant, { actions: 'write' })).toEqual({
       status: 'denied',
       reason: 'request_exceeds_grant',
     });

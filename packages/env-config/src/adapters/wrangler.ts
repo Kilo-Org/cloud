@@ -458,7 +458,7 @@ export function updateWranglerVars(
       const currentRaw = source.slice(prop.valueStart, prop.valueEnd);
       const currentVal = parseJsonc(currentRaw);
       if (jsonKeys.has(prop.key)) {
-        const desiredVal = JSON.parse(nextValue);
+        const desiredVal: unknown = JSON.parse(nextValue);
         if (!isDeepStrictEqual(currentVal, desiredVal)) {
           edits.push({
             start: prop.valueStart,

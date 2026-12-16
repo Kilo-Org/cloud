@@ -3196,7 +3196,9 @@ export const oidcTrustPolicies = uts.table(
     revokedAt: timestamp('revoked_at', { withTimezone: true, mode: 'string' }),
     revokedBy: text('revoked_by'),
     lastUsedAt: timestamp('last_used_at', { withTimezone: true, mode: 'string' }),
-    status: text().notNull().default('active'),
+    status: text()
+      .notNull()
+      .default(sql`'active'::text`),
   },
   table => [
     index('oidc_trust_policies_org_bot_active_idx')

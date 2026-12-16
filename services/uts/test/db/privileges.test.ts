@@ -978,6 +978,7 @@ describe('relation privileges', () => {
           'scope',
           'gate_pass_id',
           'expires_at',
+          'bot_user_id',
         ],
       }).flatMap(([table, columns]) =>
         columns.map(column => app(`uts.${table}(${column})`, 'INSERT'))
@@ -1202,9 +1203,12 @@ describe('relation privileges', () => {
       ...AUTHORITY_CREDENTIAL_DELETES.map(table => app(`uts.${table}`, 'DELETE')),
       app('uts.sign_in_methods(legacy_credential_ref)', 'SELECT'),
       app('uts.passkey_credentials(imported_at)', 'SELECT'),
+      app('uts.oidc_trust_policies', 'INSERT'),
+      app('uts.oidc_trust_policies', 'SELECT'),
       ...Object.entries({
         personal_access_tokens: ['last_used_at', 'status', 'revoked_at', 'revoke_reason'],
         org_bot_keys: ['last_used_at', 'status', 'revoked_at', 'revoked_by', 'kept_at', 'kept_by'],
+        oidc_trust_policies: ['last_used_at', 'status', 'revoked_at', 'revoked_by'],
       }).flatMap(([table, columns]) =>
         columns.map(column => app(`uts.${table}(${column})`, 'UPDATE'))
       ),

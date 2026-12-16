@@ -1,117 +1,136 @@
-SET LOCAL ROLE uts_owner;
---> statement-breakpoint
+-- Add service-account binding (bot_user_id) to uts.org_bot_keys, add
+-- uts.lookup_bot_key_v2(bytea) returning bot_user_id for zero-downtime
+-- rollout, and create uts.oidc_trust_policies for Workload OIDC token exchange.
 
--- Acquire ACCESS EXCLUSIVE on org_bot_keys with bounded NOWAIT retries so live bot-key lookups
--- never queue behind DDL. Plain `text` avoids a PG 17 domain-coercion heap rewrite.
+SET LOCAL ROLE uts_owner;
+SET LOCAL lock_timeout = '5s';
+
 DO $$
 DECLARE
-  attempt integer := 0;
+  v_attempt integer := 0;
 BEGIN
   LOOP
-    attempt := attempt + 1;
     BEGIN
       LOCK TABLE uts.org_bot_keys IN ACCESS EXCLUSIVE MODE NOWAIT;
       EXIT;
-    EXCEPTION WHEN lock_not_available THEN
-      IF attempt >= 60 THEN
-        RAISE;
-      END IF;
-      PERFORM pg_sleep(0.05);
+    EXCEPTION
+      WHEN lock_not_available THEN
+        v_attempt := v_attempt + 1;
+        IF v_attempt >= 10 THEN
+          RAISE;
+        END IF;
+        PERFORM pg_sleep(0.2);
     END;
   END LOOP;
 END
 $$;
---> statement-breakpoint
-SET LOCAL lock_timeout = '5s';
---> statement-breakpoint
 
--- Add nullable bot_user_id to uts.org_bot_keys for zero-downtime expand-and-contract binding to
--- organization service accounts (`bot-sa-<uuid>`).
-ALTER TABLE uts.org_bot_keys ADD COLUMN bot_user_id text;
---> statement-breakpoint
+ALTER TABLE uts.org_bot_keys
+  ADD COLUMN IF NOT EXISTS bot_user_id text;
 
-GRANT SELECT (bot_user_id) ON uts.org_bot_keys TO uts_app, uts_import;
---> statement-breakpoint
+ALTER TABLE uts.org_bot_keys
+  DROP CONSTRAINT IF EXISTS org_bot_keys_bot_user_id_len_check;
+
+ALTER TABLE uts.org_bot_keys
+  ADD CONSTRAINT org_bot_keys_bot_user_id_len_check
+  CHECK (bot_user_id IS NULL OR (length(bot_user_id) >= 1 AND length(bot_user_id) <= 128)) NOT VALID;
+
+ALTER TABLE uts.org_bot_keys
+  VALIDATE CONSTRAINT org_bot_keys_bot_user_id_len_check;
+
 GRANT INSERT (bot_user_id) ON uts.org_bot_keys TO uts_app;
---> statement-breakpoint
 
--- Expanded bot-key lookup returning `bot_user_id` alongside existing fields.
--- `uts.lookup_bot_key(bytea)` stays live unchanged during rollout.
-CREATE FUNCTION uts.lookup_bot_key_v2(p_token_hash bytea)
-RETURNS TABLE (
+CREATE OR REPLACE FUNCTION uts.lookup_bot_key_v2(p_token_hash bytea)
+RETURNS TABLE(
   bot_key_id uuid,
   org_id uuid,
   bot_user_id text,
   audience text,
   scope text,
-  status uts.bot_key_status,
+  status text,
   valid_until timestamptz
 )
 LANGUAGE sql
 STABLE
 SECURITY DEFINER
-SET search_path = pg_catalog, pg_temp
+SET search_path = pg_catalog, uts
 AS $$
   SELECT
-    key.id,
-    key.org_id,
-    key.bot_user_id,
-    key.audience,
-    key.scope,
-    key.status,
+    k.id AS bot_key_id,
+    k.org_id,
+    k.bot_user_id,
+    k.audience,
+    k.scope,
+    k.status,
     CASE
-      WHEN key.status = 'flagged'
-        THEN LEAST(key.expires_at, key.flagged_at + interval '168 hours')
-      ELSE key.expires_at
+      WHEN k.status = 'flagged' AND k.flagged_at IS NOT NULL THEN
+        LEAST(k.expires_at, k.flagged_at + interval '7 days')
+      ELSE k.expires_at
     END AS valid_until
-  FROM uts.org_bot_keys AS key
-  WHERE key.token_hash = $1
+  FROM uts.org_bot_keys k
+  WHERE k.token_hash = p_token_hash
+    AND k.status IN ('active', 'flagged')
+    AND k.expires_at > now()
     AND (
-      (key.status IN ('active', 'kept') AND key.expires_at > statement_timestamp())
-      OR (
-        key.status = 'flagged'
-        AND key.expires_at > statement_timestamp()
-        AND key.flagged_at > statement_timestamp() - interval '168 hours'
-      )
-    )
+      k.status = 'active'
+      OR (k.flagged_at IS NOT NULL AND k.flagged_at + interval '7 days' > now())
+    );
 $$;
---> statement-breakpoint
 
-GRANT EXECUTE ON FUNCTION uts.lookup_bot_key_v2(bytea) TO uts_pat;
---> statement-breakpoint
 REVOKE ALL ON FUNCTION uts.lookup_bot_key_v2(bytea) FROM PUBLIC;
---> statement-breakpoint
+GRANT EXECUTE ON FUNCTION uts.lookup_bot_key_v2(bytea) TO uts_pat;
 
--- Workload OIDC trust policies bound to organization service accounts.
-CREATE TABLE uts.oidc_trust_policies (
-  id uuid PRIMARY KEY NOT NULL DEFAULT gen_random_uuid(),
+CREATE TABLE IF NOT EXISTS uts.oidc_trust_policies (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   org_id uuid NOT NULL,
-  bot_user_id text NOT NULL,
+  bot_user_id text NOT NULL CHECK (length(bot_user_id) >= 1 AND length(bot_user_id) <= 128),
   name text NOT NULL CHECK (length(name) >= 1 AND length(name) <= 100),
   issuer text NOT NULL CHECK (length(issuer) >= 8 AND length(issuer) <= 512),
   audience text CHECK (audience IS NULL OR (length(audience) >= 1 AND length(audience) <= 512)),
   subject_pattern text NOT NULL CHECK (length(subject_pattern) >= 1 AND length(subject_pattern) <= 255),
   extra_claims jsonb NOT NULL DEFAULT '{}'::jsonb,
   max_ttl_seconds integer NOT NULL DEFAULT 600 CHECK (max_ttl_seconds >= 60 AND max_ttl_seconds <= 3600),
-  created_by text NOT NULL,
+  created_by text NOT NULL CHECK (length(created_by) >= 1 AND length(created_by) <= 128),
   created_at timestamptz NOT NULL DEFAULT now(),
   revoked_at timestamptz,
-  revoked_by text,
+  revoked_by text CHECK (revoked_by IS NULL OR (length(revoked_by) >= 1 AND length(revoked_by) <= 128)),
   last_used_at timestamptz,
-  status text NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'revoked'))
+  status text NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'revoked')),
+  CONSTRAINT oidc_trust_policies_revocation_shape_check CHECK (
+    (status = 'active' AND revoked_at IS NULL AND revoked_by IS NULL)
+    OR (status = 'revoked' AND revoked_at IS NOT NULL AND revoked_by IS NOT NULL)
+  )
 );
---> statement-breakpoint
 
-CREATE INDEX oidc_trust_policies_org_bot_active_idx
+CREATE OR REPLACE FUNCTION uts.guard_oidc_trust_policy_revocation()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, uts
+AS $$
+BEGIN
+  IF OLD.status = 'revoked' AND NEW.status <> 'revoked' THEN
+    RAISE EXCEPTION 'revoked oidc_trust_policies row cannot be reopened'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS oidc_trust_policies_monotonic_revocation ON uts.oidc_trust_policies;
+CREATE TRIGGER oidc_trust_policies_monotonic_revocation
+  BEFORE UPDATE OF status ON uts.oidc_trust_policies
+  FOR EACH ROW
+  EXECUTE FUNCTION uts.guard_oidc_trust_policy_revocation();
+
+CREATE INDEX IF NOT EXISTS oidc_trust_policies_org_bot_active_idx
   ON uts.oidc_trust_policies (org_id, bot_user_id)
   WHERE status = 'active';
---> statement-breakpoint
 
-CREATE INDEX oidc_trust_policies_bot_issuer_active_idx
+CREATE INDEX IF NOT EXISTS oidc_trust_policies_bot_issuer_active_idx
   ON uts.oidc_trust_policies (bot_user_id, issuer)
   WHERE status = 'active';
---> statement-breakpoint
 
 GRANT SELECT, INSERT ON uts.oidc_trust_policies TO uts_app;
---> statement-breakpoint
 GRANT UPDATE (status, revoked_at, revoked_by, last_used_at) ON uts.oidc_trust_policies TO uts_app;
+
+RESET ROLE;

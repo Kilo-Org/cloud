@@ -47,6 +47,8 @@ import {
 } from '../../src/control-plane/sandbox/workspace-snapshot.js';
 import { awsEgressFixture } from '../fixtures/aws-egress.js';
 import { awsEc2Ref } from '../../src/sandbox-control/aws-ec2-lifecycle.js';
+import { parseControlPlaneCredential } from '../../src/sandbox-control/managed-credential.js';
+import { readWorkspaceScmGrant } from '../../src/control-plane/sandbox/workspace-scm-grant.js';
 import { writeRoute, type RouteRecord } from '../../src/control-plane/sandbox/routes.js';
 import {
   reconcileRetainedWorkspaceRelease,
@@ -1649,14 +1651,14 @@ describe('sandbox v1 workspace spec', () => {
     });
   });
 
-  it('answers an expired preparation credential as a coded refusal, not an RPC failure', async () => {
+  it('answers an expired network-secret credential as a coded refusal, not an RPC failure', async () => {
     const { stub } = await adoptedStub();
     await expect(
       stub.prepareV1WorkspaceSandbox({
         spec: prepareSpec,
         credentials: {
           sessionId: prepareSpec.sessionId,
-          git: { token: 'expired-token', platform: 'github' },
+          networkSecrets: {},
           expiresAt: Date.now() - 1000,
         },
       })
@@ -3478,16 +3480,8 @@ describe('sandbox v1 lifecycle and eviction', () => {
             capturedAt: Date.now(),
           });
         });
-        await expect(stub.wakeWorkspaceSandbox({})).resolves.toMatchObject({
-          preparing: false,
-          error: { code: 'credential_expired', retryable: true },
-        });
-        expect(provider.launchEnvs).toHaveLength(1);
-        await expect(
-          stub.wakeWorkspaceSandbox({
-            credentials: { sessionId: prepareSpec.sessionId, git: { token: 'fresh-git-fixture' } },
-          })
-        ).resolves.toMatchObject({ preparing: true });
+        // The sandbox issues the clone credential itself, so the wake needs none from the caller.
+        await expect(stub.wakeWorkspaceSandbox({})).resolves.toMatchObject({ preparing: true });
         const resumed = await connect(provider, 1);
         await resumed.wrapper.hello({
           wrapperId: 'wr_wake_failed',
@@ -3504,7 +3498,11 @@ describe('sandbox v1 lifecycle and eviction', () => {
           directory: DIRECTORY,
         });
         expect(retry.spec).not.toHaveProperty('workspaceSnapshot');
-        expect(retry.credentials).toMatchObject({ git: { token: 'fresh-git-fixture' } });
+        expect(JSON.stringify(retry)).not.toContain('initial-git-fixture');
+        expect(parseControlPlaneCredential(retry.credentials?.git?.token ?? '')).toMatchObject({
+          sandboxId: SANDBOX_ID,
+          purpose: 'github',
+        });
         expect(provider.launchOptions[1]).not.toHaveProperty('snapshot');
         expect((await stub.getAllocationState()).providerRef).toBe(retainedRef);
         resumed.wrapper.close();
@@ -3877,6 +3875,72 @@ describe('sandbox v1 process and prepare fencing', () => {
 });
 
 describe('sandbox v1 workspace credential grant', () => {
+  /** A two-repository environment on `placement`, adopted with no chat. */
+  async function environmentStub(placement: Partial<WorkspaceSpecPayload> = {}) {
+    return adoptedStub({
+      mode: 'environment',
+      directory: '/workspace',
+      repositories: [
+        { fullName: 'acme/web', branch: 'trunk' },
+        { fullName: 'acme/api', branch: 'trunk' },
+      ],
+      environment: multiRepositoryEnvironment,
+      environmentId: multiRepositoryEnvironment.environmentId,
+      ...placement,
+    });
+  }
+
+  /** Every Git token a preparation frame carries, with the frame's serialized form. */
+  function frameGitTokens(frame: unknown) {
+    if (
+      typeof frame !== 'object' ||
+      frame === null ||
+      Reflect.get(frame, 'type') !== 'sandbox.prepare'
+    )
+      throw new Error('Expected sandbox preparation');
+    const credentials = Reflect.get(frame, 'credentials') as SandboxPrepareCredentials | undefined;
+    return {
+      serialized: JSON.stringify(frame),
+      tokens: [
+        ...(credentials?.git === undefined ? [] : [credentials.git.token]),
+        ...(credentials?.gitCredentials ?? []).map(entry => entry.token),
+      ],
+      hosts: (credentials?.gitCredentials ?? []).map(entry => entry.url),
+    };
+  }
+
+  it.each([
+    ['kilo-managed', {}],
+    ['aws-ec2', ec2Placement],
+  ] as const)(
+    'sends only aliases bound to this sandbox in the %s preparation frame',
+    async (_provider, placement) => {
+      const { stub, provider } = await environmentStub(placement);
+      // The Worker still resolves and sends provider tokens; none may reach the sandbox.
+      await stub.prepareWorkspaceSandbox({
+        spec: environmentPreparation(),
+        credentials: {
+          ...environmentCredentials(),
+          git: { token: 'launch-token', platform: 'github' },
+        },
+      });
+      const { wrapper, allocationId } = await connect(provider);
+      await wrapper.hello({ wrapperId: 'wr_alias', allocationId, sandboxV1: true });
+      const frame = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
+      const { serialized, tokens, hosts } = frameGitTokens(frame);
+      for (const raw of ['launch-token', 'web-token', 'api-token'])
+        expect(serialized).not.toContain(raw);
+      expect(tokens).toHaveLength(2);
+      for (const token of tokens)
+        expect(parseControlPlaneCredential(token)).toMatchObject({
+          sandboxId: SANDBOX_ID,
+          purpose: 'github',
+        });
+      expect(hosts).toEqual(['https://github.com/acme/api.git']);
+      wrapper.close();
+    }
+  );
+
   it('renews, replaces, expires and revokes a managed workspace alias without minting a chat grant', async () => {
     const { publicKey, privateKey } = generateKeyPairSync('rsa', {
       modulusLength: 2048,
@@ -4071,7 +4135,33 @@ describe('sandbox v1 workspace credential grant', () => {
     await expect(resolve(live)).resolves.toEqual({ kind: 'unknown' });
   });
 
-  it('refuses a private clone without fresh credentials and rejects credential-bearing URLs', async () => {
+  it('refuses a self-hosted GitLab repository on AWS before compute starts', async () => {
+    const cloneUrl = 'https://gitlab.example.com/group/project.git';
+    const { stub, provider } = await adoptedStub({
+      ...ec2Placement,
+      mode: 'repository',
+      repositories: [{ fullName: 'group/project' }],
+    });
+    await expect(
+      stub.prepareV1WorkspaceSandbox({
+        spec: { ...prepareSpec, mode: 'repository', git: { url: cloneUrl, platform: 'gitlab' } },
+        // The Worker still sends its own token; the sandbox never forwards it.
+        credentials: {
+          sessionId: prepareSpec.sessionId,
+          git: { token: 'gitlab-token', platform: 'gitlab' },
+        },
+      })
+    ).resolves.toEqual({
+      error: {
+        code: 'repository_access_denied',
+        message: 'The sandbox cannot be given access to this repository',
+        retryable: false,
+      },
+    });
+    expect(provider.launchEnvs).toHaveLength(0);
+  });
+
+  it('clones with an alias it issues, revokes it on stop and issues a new one on wake', async () => {
     const { stub, provider } = await adoptedStub({
       mode: 'repository',
       repositories: [{ fullName: 'o/r' }],
@@ -4081,41 +4171,54 @@ describe('sandbox v1 workspace credential grant', () => {
       mode: 'repository' as const,
       git: { url: 'https://github.com/o/r' },
     };
-    await runInDurableObject(stub, async instance => {
-      await expect(instance.prepareWorkspaceSandbox({ spec: repository })).rejects.toThrow(
-        'fresh Git credential'
-      );
-      await expect(
-        instance.prepareWorkspaceSandbox({
-          spec: { ...repository, git: { url: 'https://github.com/o/r?token=fixture' } },
-        })
-      ).rejects.toThrow('credential-free HTTP URL');
-    });
+    await expect(
+      stub.prepareWorkspaceSandbox({
+        spec: { ...repository, git: { url: 'https://github.com/o/r?token=fixture' } },
+      })
+    ).rejects.toThrow('credential-free HTTP URL');
     expect(provider.launchEnvs).toHaveLength(0);
-    await stub.prepareWorkspaceSandbox({
-      spec: repository,
-      credentials: { sessionId: prepareSpec.sessionId, git: { token: 'git-fixture' } },
+    // No caller credential: the sandbox issues its own.
+    await stub.prepareWorkspaceSandbox({ spec: repository });
+    const first = await connect(provider);
+    await first.wrapper.hello({
+      wrapperId: 'wr_repo',
+      allocationId: first.allocationId,
+      sandboxV1: true,
     });
-    const { wrapper, allocationId } = await connect(provider);
-    await wrapper.hello({ wrapperId: 'wr_repo', allocationId, sandboxV1: true });
-    const frame = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
-    expect(frame).toMatchObject({
-      type: 'sandbox.prepare',
-      credentials: { git: { token: 'git-fixture' } },
+    const initial = frameGitTokens(
+      await first.wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit'])
+    );
+    expect(initial.tokens).toHaveLength(1);
+    expect(parseControlPlaneCredential(initial.tokens[0]!)).toMatchObject({
+      sandboxId: SANDBOX_ID,
+      purpose: 'github',
     });
     await expect(stub.stopWorkspaceSandbox()).resolves.toMatchObject({ stopRequested: true });
     await waitFor(async () => expect((await stub.getAllocationState()).kind).toBe('stopped'));
-    await expect(stub.wakeWorkspaceSandbox({})).resolves.toMatchObject({
-      preparing: false,
-      error: { code: 'credential_expired' },
+    await runInDurableObject(stub, async (_instance, state) => {
+      expect(readWorkspaceScmGrant(drizzle(state.storage, { logger: false }))).toBeNull();
     });
-    expect(provider.launchEnvs).toHaveLength(1);
-    await expect(
-      stub.wakeWorkspaceSandbox({
-        credentials: { sessionId: prepareSpec.sessionId, git: { token: 'fresh-git-fixture' } },
-      })
-    ).resolves.toMatchObject({ preparing: true });
-    await waitFor(() => expect(provider.launchEnvs).toHaveLength(2));
+    await expect(stub.wakeWorkspaceSandbox({})).resolves.toMatchObject({ preparing: true });
+    const second = await connect(provider, 1);
+    await second.wrapper.hello({
+      wrapperId: 'wr_repo_wake',
+      allocationId: second.allocationId,
+      sandboxV1: true,
+    });
+    const woken = frameGitTokens(
+      await second.wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit'])
+    );
+    expect(woken.tokens).toHaveLength(1);
+    expect(woken.tokens[0]).not.toBe(initial.tokens[0]);
+    expect(parseControlPlaneCredential(woken.tokens[0]!)).toMatchObject({
+      sandboxId: SANDBOX_ID,
+      purpose: 'github',
+    });
+    await runInDurableObject(stub, async (_instance, state) => {
+      expect(readWorkspaceScmGrant(drizzle(state.storage, { logger: false }))).toMatchObject({
+        allocationId: second.allocationId,
+      });
+    });
   });
 
   it('stores the least-privilege grant and revokes it with the workspace', async () => {
@@ -4289,9 +4392,10 @@ const repositoryPreparation: SandboxPrepareSpec = {
   mode: 'repository',
   git: { url: 'https://github.com/o/r' },
 };
-const gitCredentials: SandboxPrepareCredentials = {
+/** Network-secret credentials: the only part of a caller's credentials that keeps a grant. */
+const secretCredentials: SandboxPrepareCredentials = {
   sessionId: preparationSession,
-  git: { token: 'git-fixture' },
+  networkSecrets: {},
 };
 
 /** A network secret stored in the EC2 stack, which only an EC2 workspace accepts. */
@@ -4644,7 +4748,7 @@ describe('sandbox v1 refusal order', () => {
     },
     {
       first: 'workspace_stopping',
-      second: 'credential_expired for a clone without credentials',
+      second: 'a placement read that throws on a retired provider binding',
       answer: 'workspace_stopping (retryable): The workspace is stopping',
       run: async () => {
         const { stub } = await adoptedStub(repositoryWorkspace);
@@ -4653,38 +4757,16 @@ describe('sandbox v1 refusal order', () => {
       },
     },
     {
-      first: 'credential_expired for a clone without credentials',
+      // A repository needs no caller credential: the sandbox issues its own when the wrapper binds.
+      first: 'a placement read that throws on a retired provider binding',
       second: 'invalid_network_secrets',
-      answer: 'credential_expired (retryable): The workspace needs a fresh Git credential to start',
-      run: async () => {
-        const { stub } = await adoptedStub(repositoryWorkspace);
-        return prepareAnswer(stub, repositoryPreparation, {
-          sessionId: preparationSession,
-          networkSecrets: awsSecret('api.example.com'),
-        });
-      },
-    },
-    {
-      first: 'credential_expired for a clone without credentials',
-      second: 'a placement read that throws on a retired provider binding',
-      answer: 'credential_expired (retryable): The workspace needs a fresh Git credential to start',
+      answer: 'fault: The workspace provider binding is retired',
       run: async () => {
         const { stub } = await adoptedStub(repositoryWorkspace);
         await runInDurableObject(stub, (_instance, state) => retireProviderBinding(state));
-        return prepareAnswer(stub, repositoryPreparation);
-      },
-    },
-    {
-      first: 'that credential check’s retained-disk probe answering stopping',
-      second: 'invalid_network_secrets',
-      // Today: a fault, a 500 at the route (bug: wake answers the same probe as
-      // disk_recovery_pending; a create, or a wake whose own probe passed, does not).
-      answer: 'fault: Sandbox is stopping',
-      run: async () => {
-        const { stub } = await stoppedEc2Workspace(repositoryWorkspace, repositoryPreparation);
         return prepareAnswer(stub, repositoryPreparation, {
           sessionId: preparationSession,
-          networkSecrets: { SERVICE_TOKEN: { envelope: {}, allowedHosts: ['api.example.com'] } },
+          networkSecrets: awsSecret('api.example.com'),
         });
       },
     },
@@ -4708,6 +4790,7 @@ describe('sandbox v1 refusal order', () => {
         const { stub } = await adoptedStub();
         return prepareAnswer(stub, preparation, {
           sessionId: OTHER_SESSION,
+          networkSecrets: {},
           expiresAt: Date.now() - 1_000,
         });
       },
@@ -4725,7 +4808,11 @@ describe('sandbox v1 refusal order', () => {
             return await answerOf(
               instance.prepareV1WorkspaceSandbox({
                 spec: preparation,
-                credentials: { sessionId: preparationSession, expiresAt: Date.now() - 1_000 },
+                credentials: {
+                  sessionId: preparationSession,
+                  networkSecrets: {},
+                  expiresAt: Date.now() - 1_000,
+                },
               })
             );
           } finally {
@@ -4786,7 +4873,7 @@ describe('sandbox v1 refusal order', () => {
             answerOf(
               instance.prepareV1WorkspaceSandbox({
                 spec: preparation,
-                credentials: gitCredentials,
+                credentials: secretCredentials,
               })
             ),
           (_instance, state) => bumpSpecRevision(state)
@@ -4801,7 +4888,7 @@ describe('sandbox v1 refusal order', () => {
         const { stub } = await stoppedWorkspace();
         await runInDurableObject(stub, instance => setTimers(instance, { credentialGrantMs: 0 }));
         await denyComputeOnce(stub);
-        return prepareAnswer(stub, preparation, gitCredentials);
+        return prepareAnswer(stub, preparation, secretCredentials);
       },
     },
     {
@@ -4991,30 +5078,15 @@ describe('sandbox v1 refusal order', () => {
     // retained-disk check as retryable for a layered fresh-disk wake'.
     {
       first: 'layers_required',
-      second: 'credential_expired',
+      second: 'the refusals of the preparation it starts',
       answer:
         'layers_required (retryable): The workspace needs its environment and profile layers to prepare a fresh disk',
       run: async () => {
         const { stub } = await stoppedWorkspace(
           { ...repositoryWorkspace, profileId: '22222222-2222-4222-8222-222222222222' },
-          repositoryPreparation,
-          gitCredentials
+          repositoryPreparation
         );
         return wakeAnswer(stub);
-      },
-    },
-    {
-      first: 'credential_expired',
-      second: 'the refusals of the preparation it starts',
-      answer: 'credential_expired (retryable): The workspace needs a fresh Git credential to start',
-      run: async () => {
-        const { stub } = await stoppedWorkspace(
-          repositoryWorkspace,
-          repositoryPreparation,
-          gitCredentials
-        );
-        // The preparation alone would refuse this revision as a fault.
-        return wakeAnswer(stub, { spec: { ...repositoryPreparation, specRevision: 99 } });
       },
     },
     {
@@ -5026,27 +5098,6 @@ describe('sandbox v1 refusal order', () => {
         const { stub } = await stoppedWorkspace();
         await seedUnconfirmedStop(stub);
         return wakeAnswer(stub);
-      },
-    },
-    {
-      first: 'the preparation’s second retained-disk probe answering stopping',
-      second: 'nothing',
-      // Today: a fault, a 500 at the route (bug: the same probe answers disk_recovery_pending
-      // when it is wake's own; wake also asks the provider twice).
-      answer: 'fault: Sandbox is stopping',
-      run: async () => {
-        const { stub, disk } = await stoppedEc2Workspace(
-          repositoryWorkspace,
-          repositoryPreparation
-        );
-        const before = disk.availableCalls;
-        disk.available = async () => {
-          if (disk.availableCalls === before + 1) return true;
-          throw new ProviderCreationError('stopping');
-        };
-        const answer = await wakeAnswer(stub);
-        expect(disk.availableCalls).toBe(before + 2);
-        return answer;
       },
     },
   ];

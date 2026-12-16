@@ -163,6 +163,37 @@ export function workspaceScmTargets(
   return targets;
 }
 
+/**
+ * Throws the refusal issuance meets for these repositories on `provider` before any broker call:
+ * an AWS stack proxy forwards only the standard SCM hosts.
+ */
+function assertWorkspaceScmSupported(
+  targets: readonly WorkspaceScmTarget[],
+  provider: string
+): void {
+  if (!WORKSPACE_SCM_PROVIDERS.some(supported => supported === provider))
+    throw new WorkspaceScmRefusal('unsupported_repository_host');
+  if (provider === 'aws-ec2') assertAwsScmRepositories(targets.map(target => target.repository));
+}
+
+/**
+ * The refusal a preparation's repositories meet on `provider`, known before compute starts, or
+ * null. Only a final refusal is answered early; anything else is left to issuance.
+ */
+export function workspaceScmPreflight(
+  spec: Pick<SandboxPrepareSpec, 'git' | 'roots'>,
+  provider: string
+): WorkspaceScmIssueFailure | null {
+  try {
+    const targets = workspaceScmTargets(spec);
+    if (targets.length > 0) assertWorkspaceScmSupported(targets, provider);
+    return null;
+  } catch (error) {
+    const failure = workspaceScmIssueFailure(error);
+    return failure.retryable ? null : failure;
+  }
+}
+
 /** The grant holds a capability for exactly these repositories, in this order. */
 function coversTargets(grant: WorkspaceScmGrant, targets: readonly WorkspaceScmTarget[]): boolean {
   const entries = grantScmEntries(grant);
@@ -242,8 +273,7 @@ export async function issueWorkspaceScmGrant(input: {
   const [launch, ...additional] = input.targets;
   if (launch === undefined || input.targets.length > 100)
     throw new Error('Invalid workspace repositories');
-  const repositories = input.targets.map(target => target.repository);
-  if (input.owner.provider === 'aws-ec2') assertAwsScmRepositories(repositories);
+  assertWorkspaceScmSupported(input.targets, input.owner.provider);
   const existing =
     input.existing !== null &&
     sameOwner(input.existing, input.owner) &&

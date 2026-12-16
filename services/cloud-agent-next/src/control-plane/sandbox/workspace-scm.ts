@@ -1,0 +1,279 @@
+import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
+import { isValidSandboxId } from '../../sandbox-id.js';
+import type { SandboxPrepareSpec } from '../../shared/control-plane-protocol.js';
+import type { AgentSandboxProvider, Env } from '../../types.js';
+import type { AllocationState } from './allocation.js';
+import {
+  OrganizationAccessRevokedError,
+  OrganizationMembershipUnavailableError,
+} from './organization-membership.js';
+import type { Platform } from './platform.js';
+import { parsePersistedPrepareSpec } from './prepare-spec.js';
+import { readWorkspaceSpec, type WorkspaceSpecRecord } from './workspace-spec.js';
+import {
+  issueWorkspaceScmGrant,
+  readWorkspaceScmGrant,
+  revokeWorkspaceScmGrant,
+  WORKSPACE_SCM_PROVIDERS,
+  withoutCachedCapabilities,
+  workspaceScmGrantCurrent,
+  workspaceScmIssueFailure,
+  workspaceScmTargets,
+  WorkspaceScmRefusal,
+  writeWorkspaceScmGrant,
+  type WorkspaceScmDatabase,
+  type WorkspaceScmGrant,
+  type WorkspaceScmIssueFailure,
+  type WorkspaceScmOwner,
+  type WorkspaceScmProvider,
+  type WorkspaceScmTarget,
+} from './workspace-scm-grant.js';
+
+/**
+ * The Sandbox DO's side of the workspace SCM grant: when it is issued, which grant admission may
+ * use, and when it is renewed or revoked. Storage and capability rules live in
+ * `workspace-scm-grant.ts`.
+ */
+
+/** The allocation still serves a grant issued for `allocationId`. */
+function serves(state: Pick<AllocationState, 'kind' | 'allocationId'>, allocationId: string) {
+  return (
+    state.kind !== 'stopped' && state.kind !== 'stopping' && state.allocationId === allocationId
+  );
+}
+
+function logRevoked(platform: Platform, workspaceId: string | null, reason: string): void {
+  logControlDiagnostic('workspace_scm_grant_revoked', {
+    sandboxId: platform.sandboxId,
+    ...(workspaceId === null ? {} : { workspaceId }),
+    reason,
+  });
+}
+
+/** Revokes the grant, if any, and records why. Synchronous, so it may run inside a transaction. */
+export function dropWorkspaceScmGrant(
+  platform: Platform,
+  db: WorkspaceScmDatabase,
+  reason: string
+): void {
+  const workspaceId = readWorkspaceScmGrant(db)?.workspaceId ?? null;
+  if (revokeWorkspaceScmGrant(db)) logRevoked(platform, workspaceId, reason);
+}
+
+/** Revokes a grant its allocation no longer serves: every stop, and a replacement allocation. */
+export function revokeStaleWorkspaceScmGrant(
+  platform: Platform,
+  db: WorkspaceScmDatabase,
+  state: Pick<AllocationState, 'kind' | 'allocationId'>
+): void {
+  const grant = readWorkspaceScmGrant(db);
+  if (grant === null || serves(state, grant.allocationId)) return;
+  dropWorkspaceScmGrant(
+    platform,
+    db,
+    state.kind === 'stopped' || state.kind === 'stopping'
+      ? 'allocation_stopped'
+      : 'allocation_replaced'
+  );
+}
+
+type ScmEnv = Partial<Pick<Env, 'GIT_TOKEN_SERVICE'>>;
+
+/** Issuance attempts for one preparation; a refusal is never retried. */
+const ISSUE_ATTEMPTS = 3;
+const ISSUE_RETRY_DELAYS_MS = [500, 1500] as const;
+
+export function createWorkspaceScm(
+  db: WorkspaceScmDatabase,
+  deps: {
+    platform(): Platform;
+    env(): ScmEnv;
+    provider(): AgentSandboxProvider;
+    outboundContainerId(): string | null;
+    membership(userId: string, organizationId: string): Promise<boolean>;
+    allocation(): Promise<Pick<AllocationState, 'kind' | 'allocationId'>>;
+  }
+) {
+  /** The owner a grant for `workspace` on `allocationId` is issued to. */
+  async function ownerFor(
+    workspace: WorkspaceSpecRecord,
+    allocationId: string
+  ): Promise<WorkspaceScmOwner> {
+    const provider = deps.provider();
+    if (!WORKSPACE_SCM_PROVIDERS.includes(provider as WorkspaceScmProvider))
+      throw new WorkspaceScmRefusal('unsupported_repository_host');
+    const outboundContainerId = deps.outboundContainerId();
+    if (outboundContainerId === null) throw new Error('Credential containment is unavailable');
+    const sandboxId = deps.platform().sandboxId;
+    if (!isValidSandboxId(sandboxId)) throw new Error('Invalid sandbox id');
+    const { userId, orgId } = workspace.spec.owner;
+    if (orgId !== null) {
+      let member: boolean;
+      try {
+        member = await deps.membership(userId, orgId);
+      } catch {
+        throw new OrganizationMembershipUnavailableError();
+      }
+      if (!member) throw new OrganizationAccessRevokedError();
+    }
+    return {
+      workspaceId: workspace.workspaceId,
+      allocationId,
+      sandboxId,
+      userId,
+      ...(orgId === null ? {} : { orgId }),
+      provider: provider as WorkspaceScmProvider,
+      outboundContainerId,
+    };
+  }
+
+  async function issue(
+    workspace: WorkspaceSpecRecord,
+    allocationId: string,
+    targets: readonly WorkspaceScmTarget[],
+    existing: WorkspaceScmGrant | null
+  ): Promise<WorkspaceScmGrant> {
+    const timers = deps.platform().timers();
+    const owner = await ownerFor(workspace, allocationId);
+    const now = Date.now();
+    if (
+      workspaceScmGrantCurrent(existing, owner, targets, now + timers.credentialGrantReissueBelowMs)
+    )
+      return existing;
+    return issueWorkspaceScmGrant({
+      env: deps.env(),
+      owner,
+      targets,
+      existing,
+      now,
+      expiresAt: now + timers.credentialGrantMs,
+    });
+  }
+
+  /**
+   * The grant SCM admission may use now, on either provider, or null. It must belong to the
+   * live workspace and its exact owner, and to the allocation that is running.
+   */
+  function authority(state: Pick<AllocationState, 'kind' | 'allocationId'>) {
+    const workspace = readWorkspaceSpec(db);
+    if (
+      workspace === null ||
+      (workspace.desiredState !== 'preparing' && workspace.desiredState !== 'ready')
+    )
+      return null;
+    const grant = readWorkspaceScmGrant(db);
+    if (
+      grant === null ||
+      grant.workspaceId !== workspace.workspaceId ||
+      grant.expiresAt <= Date.now() ||
+      !serves(state, grant.allocationId) ||
+      grant.userId !== workspace.spec.owner.userId ||
+      (grant.orgId ?? null) !== workspace.spec.owner.orgId
+    )
+      return null;
+    return grant;
+  }
+
+  /**
+   * The grant a preparation on `allocationId` clones with, or null when it clones nothing.
+   * Runs outside the serial queue; the caller persists it at its handoff fence. A transient
+   * failure is retried within the preparation deadline; a refusal fails at once.
+   */
+  async function issueForPrepare(input: {
+    spec: SandboxPrepareSpec;
+    workspaceId: string;
+    allocationId: string;
+    deadlineAt: number;
+  }): Promise<{ grant: WorkspaceScmGrant | null } | { failure: WorkspaceScmIssueFailure }> {
+    let failure: WorkspaceScmIssueFailure | undefined;
+    for (let attempt = 0; attempt < ISSUE_ATTEMPTS; attempt++) {
+      try {
+        const targets = workspaceScmTargets(input.spec);
+        if (targets.length === 0) return { grant: null };
+        const workspace = readWorkspaceSpec(db);
+        if (workspace === null || workspace.workspaceId !== input.workspaceId)
+          throw new Error('The workspace changed during preparation');
+        return {
+          grant: await issue(workspace, input.allocationId, targets, readWorkspaceScmGrant(db)),
+        };
+      } catch (error) {
+        failure = workspaceScmIssueFailure(error);
+        const delay = ISSUE_RETRY_DELAYS_MS[attempt];
+        if (!failure.retryable || delay === undefined || Date.now() + delay >= input.deadlineAt)
+          break;
+        await new Promise(resolve => setTimeout(resolve, delay));
+      }
+    }
+    return { failure: failure ?? workspaceScmIssueFailure(undefined) };
+  }
+
+  /**
+   * Renews a grant that is due, asking the broker again and keeping every alias. A refusal
+   * revokes the grant; a transient failure throws, so the alarm retries with backoff.
+   */
+  async function renewDue(state: Pick<AllocationState, 'kind' | 'allocationId'>): Promise<void> {
+    const platform = deps.platform();
+    const grant = readWorkspaceScmGrant(db);
+    if (grant === null) return;
+    if (grant.expiresAt - Date.now() >= platform.timers().credentialGrantReissueBelowMs) return;
+    const workspace = readWorkspaceSpec(db);
+    const persisted =
+      workspace?.prepareSpecJson == null
+        ? null
+        : parsePersistedPrepareSpec(workspace.prepareSpecJson);
+    if (workspace === null || persisted === null || authority(state) === null) {
+      dropWorkspaceScmGrant(platform, db, 'renewal_not_live');
+      return;
+    }
+    let renewed: WorkspaceScmGrant;
+    try {
+      renewed = await issue(
+        workspace,
+        grant.allocationId,
+        workspaceScmTargets(persisted),
+        withoutCachedCapabilities(grant)
+      );
+    } catch (error) {
+      const failure = workspaceScmIssueFailure(error);
+      if (failure.retryable) throw error;
+      await platform.enqueue(async () => {
+        if (sameGrant(readWorkspaceScmGrant(db), grant))
+          dropWorkspaceScmGrant(platform, db, failure.reason);
+      });
+      return;
+    }
+    await platform.enqueue(async () => {
+      // Only the grant this renewal read may be replaced: a stop, a deletion or a new
+      // allocation in between keeps its own outcome.
+      if (sameGrant(readWorkspaceScmGrant(db), grant) && authority(await deps.allocation()))
+        writeWorkspaceScmGrant(db, renewed);
+    });
+  }
+
+  return {
+    issueForPrepare,
+    authority,
+    /** Stores a capability that admission renewed for the grant it read. */
+    persist(grant: WorkspaceScmGrant): void {
+      if (sameGrant(readWorkspaceScmGrant(db), grant)) writeWorkspaceScmGrant(db, grant);
+    },
+    /** When the alarm renews the grant, or null when there is none. */
+    renewalAt(): number | null {
+      const grant = readWorkspaceScmGrant(db);
+      if (grant === null) return null;
+      return grant.expiresAt - deps.platform().timers().credentialGrantReissueBelowMs;
+    },
+    renewDue,
+  };
+}
+
+/** Both grants belong to the same workspace and allocation. */
+function sameGrant(current: WorkspaceScmGrant | null, read: WorkspaceScmGrant): boolean {
+  return (
+    current !== null &&
+    current.workspaceId === read.workspaceId &&
+    current.allocationId === read.allocationId
+  );
+}
+
+export type WorkspaceScm = ReturnType<typeof createWorkspaceScm>;

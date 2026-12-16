@@ -183,6 +183,7 @@ import { workspaceDirectory } from './workspace-placement.js';
 
 import { WorkspaceProcesses } from './workspace-processes.js';
 import type { Platform } from './platform.js';
+import { createWorkspaceScm } from './workspace-scm.js';
 import {
   createLaunchState,
   ensureCompute,
@@ -553,6 +554,15 @@ export class SandboxControlV2 extends DurableObject<Env> {
       idleTimeoutMs: (state: AllocationState) => this.sandboxIdleTimeoutMs(state),
       networkSecretGrants: () => this.workspaceNetworkSecretAuthority()?.grants,
     },
+    workspaceScm: createWorkspaceScm(this.db, {
+      platform: (): Platform => this.platform,
+      env: (): Env => this.env,
+      provider: (): AgentSandboxProvider => this.owners.provider.kind(),
+      outboundContainerId: (): string | null => this.owners.credentials.outboundContainerId(),
+      membership: (userId, organizationId) =>
+        this.organizationMembershipFor(userId, organizationId),
+      allocation: (): Promise<AllocationState> => this.owners.allocation.read(),
+    }),
     wakeup: {
       earlyCapture: () => this.wakeupPolicy().read(Date.now()).earlyCapture,
       snapshotIdleMs: () => this.snapshotIdleForWakeup(),

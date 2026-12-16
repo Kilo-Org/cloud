@@ -267,6 +267,7 @@ export const SANDBOX_ERROR_CODES = [
   'workspace_setup_failed',
   'connection_changed',
   'invalid_prepare_result',
+  'repository_access_denied',
   'prepare_failed',
 ] as const;
 export type SandboxErrorCode = (typeof SANDBOX_ERROR_CODES)[number];

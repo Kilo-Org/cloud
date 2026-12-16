@@ -243,9 +243,20 @@ describe('prepareCredentialRefusal', () => {
       'fault: The preparation credential names another workspace identity',
     ],
     [
-      'refuses expired credentials',
-      { credentials: { sessionId: SESSION_ID, expiresAt: NOW } },
+      'refuses expired network-secret credentials',
+      { credentials: { sessionId: SESSION_ID, networkSecrets: {}, expiresAt: NOW } },
       'credential_expired',
+    ],
+    [
+      'ignores the bound of credentials that carry only Git tokens',
+      {
+        credentials: {
+          sessionId: SESSION_ID,
+          git: { token: 'caller-token', platform: 'github' },
+          expiresAt: NOW,
+        },
+      },
+      null,
     ],
   ])('%s', (_name, overrides, expected) => {
     expect(answer(prepareCredentialRefusal(credentialFacts(overrides)))).toBe(expected);
@@ -300,25 +311,16 @@ type DiskFacts = Parameters<typeof wakeDiskRefusal>[0];
 describe('wakeDiskRefusal', () => {
   it.each<[string, DiskFacts, string | null]>([
     [
-      'refuses a fresh disk for layers not rebuilt before missing clone credentials',
-      { freshDisk: true, needsRebuiltLayers: true, cloneCredentialsAvailable: false },
+      'refuses a fresh disk for layers not rebuilt',
+      { freshDisk: true, needsRebuiltLayers: true },
       'layers_required',
     ],
     [
-      'refuses a fresh disk without clone credentials',
-      { freshDisk: true, needsRebuiltLayers: false, cloneCredentialsAvailable: false },
-      'credential_expired',
-    ],
-    [
-      'accepts a fresh disk with rebuilt layers and clone credentials',
-      { freshDisk: true, needsRebuiltLayers: false, cloneCredentialsAvailable: true },
+      'accepts a fresh disk with rebuilt layers, since the sandbox issues its clone credential',
+      { freshDisk: true, needsRebuiltLayers: false },
       null,
     ],
-    [
-      'accepts a restored disk',
-      { freshDisk: false, needsRebuiltLayers: true, cloneCredentialsAvailable: false },
-      null,
-    ],
+    ['accepts a restored disk', { freshDisk: false, needsRebuiltLayers: true }, null],
   ])('%s', (_name, facts, expected) => {
     expect(answer(wakeDiskRefusal(facts))).toBe(expected);
   });

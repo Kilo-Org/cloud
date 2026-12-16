@@ -1,0 +1,632 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const deployDir = fileURLToPath(new URL('.', import.meta.url));
+const bakeScript = join(deployDir, 'bake-ami.sh');
+const deployScript = join(deployDir, 'deploy.sh');
+const verifyMainAncestorScript = join(deployDir, 'verify-main-ancestor.sh');
+const stackPolicy = readFileSync(join(deployDir, 'stack-policy.json'), 'utf8');
+
+function sha256(text) {
+  return createHash('sha256').update(text).digest('hex');
+}
+
+function makeFakeBin(dir, awsHandlerJs, curlHandlerSh = "#!/bin/sh\nprintf 'ok\\n'\n") {
+  const binDir = join(dir, 'bin');
+  const logFile = join(dir, 'aws-calls.jsonl');
+  const stateFile = join(dir, 'state.json');
+  writeFileSync(logFile, '');
+  writeFileSync(stateFile, '{}');
+
+  const awsShim = join(binDir, 'aws');
+  const curlShim = join(binDir, 'curl');
+  const mkdirResult = spawnSync('mkdir', ['-p', binDir]);
+  assert.equal(mkdirResult.status, 0);
+
+  writeFileSync(
+    awsShim,
+    `#!/usr/bin/env node
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+const args = process.argv.slice(2);
+const logFile = ${JSON.stringify(logFile)};
+const stateFile = ${JSON.stringify(stateFile)};
+appendFileSync(logFile, JSON.stringify(args) + '\\n');
+const state = JSON.parse(readFileSync(stateFile, 'utf8'));
+const save = () => writeFileSync(stateFile, JSON.stringify(state));
+const getArg = flag => {
+  const i = args.indexOf(flag);
+  return i === -1 ? undefined : args[i + 1];
+};
+${awsHandlerJs}
+`
+  );
+  chmodSync(awsShim, 0o755);
+
+  writeFileSync(curlShim, curlHandlerSh);
+  chmodSync(curlShim, 0o755);
+
+  return {
+    binDir,
+    readCalls: () =>
+      readFileSync(logFile, 'utf8')
+        .trim()
+        .split('\n')
+        .filter(Boolean)
+        .map(line => JSON.parse(line)),
+  };
+}
+
+test('bake-ami.sh fails closed on bundle SHA-256 mismatch', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'egress-bake-sha-'));
+  try {
+    const bundle = join(dir, 'server.mjs');
+    writeFileSync(bundle, 'console.log("egress");\n');
+    const result = spawnSync('bash', [bakeScript], {
+      env: {
+        ...process.env,
+        BUNDLE_PATH: bundle,
+        EXPECTED_BUNDLE_SHA256: '0'.repeat(64),
+        BAKE_BUCKET: 'test-bucket',
+        BAKE_SUBNET_ID: 'subnet-111',
+        BAKE_SG_ID: 'sg-111',
+        BUILDER_INSTANCE_PROFILE_ARN: 'arn:aws:iam::111122223333:instance-profile/builder',
+        GIT_SHA: 'abc123def456',
+      },
+      encoding: 'utf8',
+    });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /SHA-256 mismatch/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('bake-ami.sh reuses matching BuildKey AMI without launching a builder', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'egress-bake-reuse-'));
+  try {
+    const bundle = join(dir, 'server.mjs');
+    const body = 'console.log("reuse");\n';
+    writeFileSync(bundle, body);
+    const { binDir, readCalls } = makeFakeBin(
+      dir,
+      `
+if (args[0] === 'ssm' && args[1] === 'get-parameter') {
+  console.log('ami-0ba5e1234567890');
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'describe-images') {
+  console.log('ami-0ee151111111111');
+  process.exit(0);
+}
+process.exit(1);
+`
+    );
+    const result = spawnSync('bash', [bakeScript], {
+      env: {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH}`,
+        BUNDLE_PATH: bundle,
+        EXPECTED_BUNDLE_SHA256: sha256(body),
+        BAKE_BUCKET: 'test-bucket',
+        BAKE_SUBNET_ID: 'subnet-111',
+        BAKE_SG_ID: 'sg-111',
+        BUILDER_INSTANCE_PROFILE_ARN: 'arn:aws:iam::111122223333:instance-profile/builder',
+        GIT_SHA: 'abc123def456',
+      },
+      encoding: 'utf8',
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), 'ami-0ee151111111111');
+    const commands = readCalls().map(c => `${c[0]} ${c[1]}`);
+    assert.deepEqual(commands, ['ssm get-parameter', 'ec2 describe-images']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('bake-ami.sh refuses to snapshot when console marker is KILO-BAKE-FAILED and cleans up builder + S3', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'egress-bake-fail-'));
+  try {
+    const bundle = join(dir, 'server.mjs');
+    const body = 'console.log("bad");\n';
+    writeFileSync(bundle, body);
+    const { binDir, readCalls } = makeFakeBin(
+      dir,
+      `
+if (args[0] === 'ssm' && args[1] === 'get-parameter') {
+  console.log('ami-0ba5e1234567890');
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'describe-images') {
+  console.log('None');
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'describe-instances') {
+  if (args.includes('--instance-ids')) {
+    console.log(JSON.stringify({ State: 'running', ReasonCode: '' }));
+  } else {
+    console.log('[]');
+  }
+  process.exit(0);
+}
+if (args[0] === 's3' && (args[1] === 'cp' || args[1] === 'rm')) {
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'run-instances') {
+  const tagIdx = args.indexOf('--tag-specifications');
+  const tagArg = args[tagIdx + 1];
+  const m = /BuildKey,Value=([0-9a-f]+)/.exec(tagArg);
+  state.buildKey = m ? m[1] : '';
+  save();
+  console.log('i-0bad000000000001');
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'get-console-output') {
+  console.log('KILO-BAKE-FAILED:' + state.buildKey);
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'terminate-instances') {
+  process.exit(0);
+}
+process.exit(1);
+`
+    );
+    const result = spawnSync('bash', [bakeScript], {
+      env: {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH}`,
+        BUNDLE_PATH: bundle,
+        EXPECTED_BUNDLE_SHA256: sha256(body),
+        BAKE_BUCKET: 'test-bucket',
+        BAKE_SUBNET_ID: 'subnet-111',
+        BAKE_SG_ID: 'sg-111',
+        BUILDER_INSTANCE_PROFILE_ARN: 'arn:aws:iam::111122223333:instance-profile/builder',
+        GIT_SHA: 'abc123def456',
+        POLL_INTERVAL_SECONDS: '1',
+        CONSOLE_POLL_SECONDS: '5',
+      },
+      encoding: 'utf8',
+    });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /KILO-BAKE-FAILED/);
+    const calls = readCalls();
+    const commands = calls.map(c => `${c[0]} ${c[1]}`);
+    assert.equal(commands.includes('ec2 create-image'), false);
+    assert.equal(commands.includes('ec2 terminate-instances'), true);
+    assert.equal(commands.includes('s3 rm'), true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('bake-ami.sh happy path creates tagged AMI after verifying KILO-BAKE-OK and cleans up', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'egress-bake-ok-'));
+  try {
+    const bundle = join(dir, 'server.mjs');
+    const body = 'console.log("ok");\n';
+    writeFileSync(bundle, body);
+    const { binDir, readCalls } = makeFakeBin(
+      dir,
+      `
+if (args[0] === 'ssm' && args[1] === 'get-parameter') {
+  console.log('ami-0ba5e1234567890');
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'describe-images') {
+  console.log('None');
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'describe-instances') {
+  if (args.includes('--instance-ids')) {
+    console.log(JSON.stringify({ State: 'stopped', ReasonCode: 'Client.InstanceInitiatedShutdown' }));
+  } else {
+    console.log('[]');
+  }
+  process.exit(0);
+}
+if (args[0] === 's3' && (args[1] === 'cp' || args[1] === 'rm')) {
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'run-instances') {
+  const tagIdx = args.indexOf('--tag-specifications');
+  const m = /BuildKey,Value=([0-9a-f]+)/.exec(args[tagIdx + 1]);
+  state.buildKey = m ? m[1] : '';
+  save();
+  console.log('i-0cafe00000000001');
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'get-console-output') {
+  console.log('booting...\\nKILO-BAKE-OK:' + state.buildKey);
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'create-image') {
+  console.log('ami-0de0ba5ed123456');
+  process.exit(0);
+}
+if (args[0] === 'ec2' && (args[1] === 'wait' || args[1] === 'terminate-instances')) {
+  process.exit(0);
+}
+process.exit(1);
+`
+    );
+    const result = spawnSync('bash', [bakeScript], {
+      env: {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH}`,
+        BUNDLE_PATH: bundle,
+        EXPECTED_BUNDLE_SHA256: sha256(body),
+        BAKE_BUCKET: 'test-bucket',
+        BAKE_SUBNET_ID: 'subnet-111',
+        BAKE_SG_ID: 'sg-111',
+        BUILDER_INSTANCE_PROFILE_ARN: 'arn:aws:iam::111122223333:instance-profile/builder',
+        GIT_SHA: 'abc123def456',
+        POLL_INTERVAL_SECONDS: '1',
+      },
+      encoding: 'utf8',
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), 'ami-0de0ba5ed123456');
+    const calls = readCalls();
+    const commands = calls.map(c => `${c[0]} ${c[1]}`);
+    assert.equal(commands.includes('ec2 create-image'), true);
+    assert.equal(commands.includes('ec2 wait'), true);
+    assert.equal(commands.includes('ec2 terminate-instances'), true);
+    assert.equal(commands.includes('s3 rm'), true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function deployAwsHandler(overridesJs = '') {
+  return `
+const policy = ${JSON.stringify(stackPolicy)};
+${overridesJs}
+if (args[0] === 'cloudformation' && args[1] === 'get-stack-policy') {
+  console.log(policy);
+  process.exit(0);
+}
+if (args[0] === 'cloudformation' && args[1] === 'describe-stacks') {
+  if (args.includes('Stacks[0].Outputs')) {
+    console.log(JSON.stringify([
+      { OutputKey: 'EgressAddressA', OutputValue: '203.0.113.10' },
+      { OutputKey: 'EgressAddressB', OutputValue: '203.0.113.11' },
+      { OutputKey: 'LogGroupName', OutputValue: '/kilo/github-egress' },
+    ]));
+  } else {
+    console.log(JSON.stringify({
+      Parameters: [
+        { ParameterKey: 'AmiId', ParameterValue: 'ami-0b0000000000001' },
+        { ParameterKey: 'PublicUrl', ParameterValue: 'https://egress.example.invalid' },
+        { ParameterKey: 'CertificateArn', ParameterValue: 'arn:aws:acm:us-east-1:111122223333:certificate/abc' },
+      ],
+      Outputs: [
+        { OutputKey: 'EgressAddressA', OutputValue: '203.0.113.10' },
+        { OutputKey: 'EgressAddressB', OutputValue: '203.0.113.11' },
+        { OutputKey: 'LogGroupName', OutputValue: '/kilo/github-egress' },
+      ],
+    }));
+  }
+  process.exit(0);
+}
+if (args[0] === 'cloudformation' && args[1] === 'describe-stack-resources') {
+  console.log(JSON.stringify([
+    { LogicalResourceId: 'TargetGroup', PhysicalResourceId: 'arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/egress/123' },
+    { LogicalResourceId: 'LaunchTemplate', PhysicalResourceId: 'lt-0123456789abcdef0' },
+  ]));
+  process.exit(0);
+}
+if (args[0] === 'cloudformation' && args[1] === 'get-template') {
+  console.log(JSON.stringify({ AWSTemplateFormatVersion: '2010-09-09', Resources: {} }));
+  process.exit(0);
+}
+if (args[0] === 'cloudformation' && (args[1] === 'create-change-set' || args[1] === 'delete-change-set' || args[1] === 'execute-change-set' || args[1] === 'wait')) {
+  process.exit(0);
+}
+if (args[0] === 'cloudformation' && args[1] === 'describe-change-set') {
+  console.log(JSON.stringify({
+    Status: 'CREATE_COMPLETE',
+    Changes: [
+      { ResourceChange: { Action: 'Modify', LogicalResourceId: 'LaunchTemplate', Replacement: 'False' } },
+      {
+        ResourceChange: {
+          Action: 'Modify',
+          LogicalResourceId: 'EgressGroupA',
+          Replacement: 'Conditional',
+          Details: [
+            {
+              Target: { Attribute: 'Properties', Name: 'LaunchTemplate', RequiresRecreation: 'Conditionally' },
+              CausingEntity: 'LaunchTemplate.LatestVersionNumber',
+            },
+          ],
+        },
+      },
+      {
+        ResourceChange: {
+          Action: 'Modify',
+          LogicalResourceId: 'EgressGroupB',
+          Replacement: 'Conditional',
+          Details: [
+            {
+              Target: { Attribute: 'Properties', Name: 'LaunchTemplate', RequiresRecreation: 'Conditionally' },
+              CausingEntity: 'LaunchTemplate.LatestVersionNumber',
+            },
+          ],
+        },
+      },
+    ],
+  }));
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'describe-launch-templates') {
+  console.log('5');
+  process.exit(0);
+}
+if (args[0] === 'autoscaling' && args[1] === 'describe-auto-scaling-groups') {
+  console.log(JSON.stringify([
+    { AutoScalingGroupName: 'github-egress-egress-a', Instances: [{ InstanceId: 'i-0a0000000000001', LifecycleState: 'InService', LaunchTemplate: { Version: '5' } }] },
+    { AutoScalingGroupName: 'github-egress-egress-b', Instances: [{ InstanceId: 'i-0b0000000000002', LifecycleState: 'InService', LaunchTemplate: { Version: '5' } }] },
+  ]));
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'describe-instances') {
+  if (args.includes('--instance-ids')) {
+    console.log(JSON.stringify([
+      { Id: 'i-0a0000000000001', ImageId: 'ami-0a0000000000002', State: 'running' },
+      { Id: 'i-0b0000000000002', ImageId: 'ami-0a0000000000002', State: 'running' },
+    ]));
+  } else {
+    console.log(JSON.stringify(['ami-0a0000000000002']));
+  }
+  process.exit(0);
+}
+if (args[0] === 'elbv2' && args[1] === 'describe-target-health') {
+  console.log(JSON.stringify([
+    { Target: { Id: 'i-0a0000000000001' }, TargetHealth: { State: 'healthy' } },
+    { Target: { Id: 'i-0b0000000000002' }, TargetHealth: { State: 'healthy' } },
+    { Target: { Id: 'i-0old00000000001' }, TargetHealth: { State: 'draining' } },
+  ]));
+  process.exit(0);
+}
+if (args[0] === 'logs' && args[1] === 'filter-log-events') {
+  console.log('1');
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'describe-images') {
+  console.log(JSON.stringify([
+    { ImageId: 'ami-0c0000000000003', CreationDate: '2026-12-01T00:00:00.000Z', BlockDeviceMappings: [{ Ebs: { SnapshotId: 'snap-3' } }] },
+    { ImageId: 'ami-0a0000000000002', CreationDate: '2026-12-15T00:00:00.000Z', BlockDeviceMappings: [{ Ebs: { SnapshotId: 'snap-2' } }] },
+    { ImageId: 'ami-0b0000000000001', CreationDate: '2026-12-10T00:00:00.000Z', BlockDeviceMappings: [{ Ebs: { SnapshotId: 'snap-1' } }] },
+  ]));
+  process.exit(0);
+}
+if (args[0] === 'ec2' && (args[1] === 'deregister-image' || args[1] === 'delete-snapshot')) {
+  process.exit(0);
+}
+process.exit(1);
+`;
+}
+
+test('deploy.sh fails closed when stack policy is missing or drifted', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'egress-deploy-policy-'));
+  try {
+    const { binDir, readCalls } = makeFakeBin(
+      dir,
+      deployAwsHandler(`
+if (args[0] === 'cloudformation' && args[1] === 'get-stack-policy') {
+  console.log('None');
+  process.exit(0);
+}
+`)
+    );
+    const result = spawnSync('bash', [deployScript], {
+      env: {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH}`,
+        AMI_ID: 'ami-0a0000000000002',
+      },
+      encoding: 'utf8',
+    });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /no stack policy/);
+    assert.deepEqual(
+      readCalls().map(c => `${c[0]} ${c[1]}`),
+      ['cloudformation get-stack-policy']
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('deploy.sh rejects and deletes any change set that touches disallowed resources or replaces a resource', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'egress-deploy-guard-'));
+  try {
+    const { binDir, readCalls } = makeFakeBin(
+      dir,
+      deployAwsHandler(`
+if (args[0] === 'cloudformation' && args[1] === 'describe-change-set') {
+  console.log(JSON.stringify({
+    Status: 'CREATE_COMPLETE',
+    Changes: [
+      { ResourceChange: { Action: 'Modify', LogicalResourceId: 'AlbSecurityGroup', Replacement: 'True' } },
+    ],
+  }));
+  process.exit(0);
+}
+`)
+    );
+    const result = spawnSync('bash', [deployScript], {
+      env: {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH}`,
+        AMI_ID: 'ami-0a0000000000002',
+      },
+      encoding: 'utf8',
+    });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /disallowed infrastructure changes/);
+    const commands = readCalls().map(c => `${c[0]} ${c[1]}`);
+    assert.equal(commands.includes('cloudformation delete-change-set'), true);
+    assert.equal(commands.includes('cloudformation execute-change-set'), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('deploy.sh executes approved change set, verifies live stack, and prunes only excess old AMIs', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'egress-deploy-ok-'));
+  try {
+    const { binDir, readCalls } = makeFakeBin(dir, deployAwsHandler());
+    const result = spawnSync('bash', [deployScript], {
+      env: {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH}`,
+        AMI_ID: 'ami-0a0000000000002',
+        KEEP_AMIS: '2',
+        POLL_INTERVAL_SECONDS: '1',
+      },
+      encoding: 'utf8',
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const calls = readCalls();
+    const deregistered = calls
+      .filter(c => c[0] === 'ec2' && c[1] === 'deregister-image')
+      .map(c => c[c.indexOf('--image-id') + 1]);
+    const deletedSnaps = calls
+      .filter(c => c[0] === 'ec2' && c[1] === 'delete-snapshot')
+      .map(c => c[c.indexOf('--snapshot-id') + 1]);
+    assert.deepEqual(deregistered, ['ami-0c0000000000003']);
+    assert.deepEqual(deletedSnaps, ['snap-3']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('deploy.sh rolls back to previous AMI and template when post-deploy verification fails', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'egress-deploy-rollback-'));
+  try {
+    const { binDir, readCalls } = makeFakeBin(
+      dir,
+      deployAwsHandler(),
+      "#!/bin/sh\nprintf 'unhealthy\\n'\n"
+    );
+    const result = spawnSync('bash', [deployScript], {
+      env: {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH}`,
+        AMI_ID: 'ami-0a0000000000002',
+        POLL_INTERVAL_SECONDS: '1',
+        HEALTH_POLL_SECONDS: '2',
+        LOG_POLL_SECONDS: '2',
+      },
+      encoding: 'utf8',
+    });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /rolling back github-egress to previous AMI ami-0b0000000000001/);
+    const executeCalls = readCalls().filter(
+      c => c[0] === 'cloudformation' && c[1] === 'execute-change-set'
+    );
+    assert.equal(executeCalls.length, 2);
+    assert.match(executeCalls[1].join(' '), /github-egress-rollback-/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('verify-main-ancestor.sh accepts main HEAD and main ancestors, and rejects off-main, orphan, non-SHA, and missing origin/main inputs', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'egress-ancestry-'));
+  const remoteDir = join(dir, 'origin.git');
+  const cloneDir = join(dir, 'work');
+  const gitEnv = {
+    ...process.env,
+    GIT_AUTHOR_NAME: 'test',
+    GIT_AUTHOR_EMAIL: 'test@example.com',
+    GIT_COMMITTER_NAME: 'test',
+    GIT_COMMITTER_EMAIL: 'test@example.com',
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_CONFIG_SYSTEM: '/dev/null',
+  };
+  const runGit = (cwd, args) => {
+    const res = spawnSync('git', args, { cwd, env: gitEnv, encoding: 'utf8' });
+    assert.equal(res.status, 0, `git ${args.join(' ')} failed: ${res.stderr}`);
+    return res.stdout.trim();
+  };
+  try {
+    runGit(dir, ['init', '--bare', '--initial-branch=main', remoteDir]);
+    runGit(dir, ['clone', remoteDir, cloneDir]);
+
+    writeFileSync(join(cloneDir, 'file.txt'), 'v1\n');
+    runGit(cloneDir, ['add', 'file.txt']);
+    runGit(cloneDir, ['commit', '-m', 'main-1']);
+    const mainAncestorSha = runGit(cloneDir, ['rev-parse', 'HEAD']);
+
+    writeFileSync(join(cloneDir, 'file.txt'), 'v2\n');
+    runGit(cloneDir, ['add', 'file.txt']);
+    runGit(cloneDir, ['commit', '-m', 'main-2']);
+    const mainHeadSha = runGit(cloneDir, ['rev-parse', 'HEAD']);
+    runGit(cloneDir, ['push', '-u', 'origin', 'main']);
+
+    // Off-main feature branch commit pushed to origin (reachable in repo, not on main).
+    runGit(cloneDir, ['checkout', '-b', 'feature/unmerged', mainAncestorSha]);
+    writeFileSync(join(cloneDir, 'file.txt'), 'evil\n');
+    runGit(cloneDir, ['add', 'file.txt']);
+    runGit(cloneDir, ['commit', '-m', 'off-main-feature']);
+    const offMainSha = runGit(cloneDir, ['rev-parse', 'HEAD']);
+    runGit(cloneDir, ['push', 'origin', 'feature/unmerged']);
+
+    // Orphan commit completely unrelated to main.
+    runGit(cloneDir, ['checkout', '--orphan', 'orphan-branch']);
+    writeFileSync(join(cloneDir, 'file.txt'), 'orphan\n');
+    runGit(cloneDir, ['add', 'file.txt']);
+    runGit(cloneDir, ['commit', '-m', 'orphan']);
+    const orphanSha = runGit(cloneDir, ['rev-parse', 'HEAD']);
+
+    // Refresh refs/remotes/origin/main explicitly.
+    runGit(cloneDir, ['fetch', 'origin']);
+
+    const check = (checkoutRef, sourceSha = '') => {
+      runGit(cloneDir, ['checkout', '--detach', checkoutRef]);
+      return spawnSync('bash', [verifyMainAncestorScript], {
+        env: { ...gitEnv, REPO_DIR: cloneDir, SOURCE_SHA: sourceSha },
+        encoding: 'utf8',
+      });
+    };
+
+    // 1. main HEAD accepted with empty SOURCE_SHA and explicit SOURCE_SHA.
+    const okHeadDefault = check(mainHeadSha, '');
+    assert.equal(okHeadDefault.status, 0, okHeadDefault.stderr);
+    assert.equal(okHeadDefault.stdout.trim(), mainHeadSha);
+
+    const okAncestor = check(mainAncestorSha, mainAncestorSha);
+    assert.equal(okAncestor.status, 0, okAncestor.stderr);
+    assert.equal(okAncestor.stdout.trim(), mainAncestorSha);
+
+    // 2. Off-main feature commit rejected even when checked out directly by SHA.
+    const rejectOffMain = check(offMainSha, offMainSha);
+    assert.notEqual(rejectOffMain.status, 0);
+    assert.match(rejectOffMain.stderr, /is not an ancestor of refs\/remotes\/origin\/main/);
+
+    // 3. Off-main orphan commit rejected.
+    const rejectOrphan = check(orphanSha, orphanSha);
+    assert.notEqual(rejectOrphan.status, 0);
+    assert.match(rejectOrphan.stderr, /is not an ancestor of refs\/remotes\/origin\/main/);
+
+    // 4. Non-SHA input (branch name / ref) rejected.
+    const rejectBranchName = check(mainHeadSha, 'feature/unmerged');
+    assert.notEqual(rejectBranchName.status, 0);
+    assert.match(rejectBranchName.stderr, /40-character lowercase hex commit SHA/);
+
+    // 5. Missing origin/main ref fails closed.
+    runGit(cloneDir, ['update-ref', '-d', 'refs/remotes/origin/main']);
+    const rejectNoOriginMain = check(mainHeadSha, mainHeadSha);
+    assert.notEqual(rejectNoOriginMain.status, 0);
+    assert.match(rejectNoOriginMain.stderr, /unable to resolve main ref/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

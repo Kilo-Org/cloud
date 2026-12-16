@@ -454,11 +454,109 @@
         },
         "SecurityGroupIngress": [
           {
-            "Description": "Public HTTPS only.",
+            "Description": "Cloudflare proxied HTTPS",
             "IpProtocol": "tcp",
             "FromPort": 443,
             "ToPort": 443,
-            "CidrIp": "0.0.0.0/0"
+            "CidrIp": "173.245.48.0/20"
+          },
+          {
+            "Description": "Cloudflare proxied HTTPS",
+            "IpProtocol": "tcp",
+            "FromPort": 443,
+            "ToPort": 443,
+            "CidrIp": "103.21.244.0/22"
+          },
+          {
+            "Description": "Cloudflare proxied HTTPS",
+            "IpProtocol": "tcp",
+            "FromPort": 443,
+            "ToPort": 443,
+            "CidrIp": "103.22.200.0/22"
+          },
+          {
+            "Description": "Cloudflare proxied HTTPS",
+            "IpProtocol": "tcp",
+            "FromPort": 443,
+            "ToPort": 443,
+            "CidrIp": "103.31.4.0/22"
+          },
+          {
+            "Description": "Cloudflare proxied HTTPS",
+            "IpProtocol": "tcp",
+            "FromPort": 443,
+            "ToPort": 443,
+            "CidrIp": "141.101.64.0/18"
+          },
+          {
+            "Description": "Cloudflare proxied HTTPS",
+            "IpProtocol": "tcp",
+            "FromPort": 443,
+            "ToPort": 443,
+            "CidrIp": "108.162.192.0/18"
+          },
+          {
+            "Description": "Cloudflare proxied HTTPS",
+            "IpProtocol": "tcp",
+            "FromPort": 443,
+            "ToPort": 443,
+            "CidrIp": "190.93.240.0/20"
+          },
+          {
+            "Description": "Cloudflare proxied HTTPS",
+            "IpProtocol": "tcp",
+            "FromPort": 443,
+            "ToPort": 443,
+            "CidrIp": "188.114.96.0/20"
+          },
+          {
+            "Description": "Cloudflare proxied HTTPS",
+            "IpProtocol": "tcp",
+            "FromPort": 443,
+            "ToPort": 443,
+            "CidrIp": "197.234.240.0/22"
+          },
+          {
+            "Description": "Cloudflare proxied HTTPS",
+            "IpProtocol": "tcp",
+            "FromPort": 443,
+            "ToPort": 443,
+            "CidrIp": "198.41.128.0/17"
+          },
+          {
+            "Description": "Cloudflare proxied HTTPS",
+            "IpProtocol": "tcp",
+            "FromPort": 443,
+            "ToPort": 443,
+            "CidrIp": "162.158.0.0/15"
+          },
+          {
+            "Description": "Cloudflare proxied HTTPS",
+            "IpProtocol": "tcp",
+            "FromPort": 443,
+            "ToPort": 443,
+            "CidrIp": "104.16.0.0/13"
+          },
+          {
+            "Description": "Cloudflare proxied HTTPS",
+            "IpProtocol": "tcp",
+            "FromPort": 443,
+            "ToPort": 443,
+            "CidrIp": "104.24.0.0/14"
+          },
+          {
+            "Description": "Cloudflare proxied HTTPS",
+            "IpProtocol": "tcp",
+            "FromPort": 443,
+            "ToPort": 443,
+            "CidrIp": "172.64.0.0/13"
+          },
+          {
+            "Description": "Cloudflare proxied HTTPS",
+            "IpProtocol": "tcp",
+            "FromPort": 443,
+            "ToPort": 443,
+            "CidrIp": "131.0.72.0/22"
           }
         ],
         "SecurityGroupEgress": [
@@ -707,7 +805,7 @@
           ],
           "UserData": {
             "Fn::Base64": {
-              "Fn::Sub": "#!/bin/sh\nset -eu\ninstall -d -m 0750 -o root -g kilo-egress /etc/kilo\ncat >/etc/kilo/github-egress.env <<'EOF'\nGITHUB_EGRESS_PUBLIC_URL=${PublicUrl}\nGITHUB_EGRESS_PORT=8080\nEOF\nchown root:kilo-egress /etc/kilo/github-egress.env\nchmod 0640 /etc/kilo/github-egress.env\nsystemctl enable --now github-egress.service\n"
+              "Fn::Sub": "#!/bin/sh\nset -eu\ntoken=$(curl -fsS --max-time 5 -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' http://169.254.169.254/latest/api/token)\naz=$(curl -fsS --max-time 5 -H \"X-aws-ec2-metadata-token: $token\" http://169.254.169.254/latest/meta-data/placement/availability-zone)\ncase \"$az\" in\n  \"${AvailabilityZoneA}\") resource=EgressGroupA ;;\n  \"${AvailabilityZoneB}\") resource=EgressGroupB ;;\n  *) echo \"unexpected AZ: $az\" >&2; exit 1 ;;\nesac\nsignaled=0\nsignal() {\n  rc=$?\n  if [ \"$signaled\" -eq 0 ]; then\n    signaled=1\n    /opt/aws/bin/cfn-signal -e \"$rc\" --stack \"${AWS::StackName}\" --resource \"$resource\" --region \"${AWS::Region}\" || true\n  fi\n}\ntrap signal EXIT\ninstall -d -m 0750 -o root -g kilo-egress /etc/kilo\ncat >/etc/kilo/github-egress.env <<'EOF'\nGITHUB_EGRESS_PUBLIC_URL=${PublicUrl}\nGITHUB_EGRESS_PORT=8080\nEOF\nchown root:kilo-egress /etc/kilo/github-egress.env\nchmod 0640 /etc/kilo/github-egress.env\nsystemctl start amazon-cloudwatch-agent.service\nsleep 3\nsystemctl enable --now github-egress.service\nok=0\nfor i in $(seq 1 30); do\n  if systemctl is-active --quiet github-egress.service && [ \"$(curl -fsS --max-time 2 http://127.0.0.1:8080/healthz 2>/dev/null || true)\" = \"ok\" ]; then\n    ok=1\n    break\n  fi\n  sleep 1\ndone\ntest \"$ok\" -eq 1\n"
             }
           }
         }
@@ -715,11 +813,18 @@
     },
     "EgressGroupA": {
       "Type": "AWS::AutoScaling::AutoScalingGroup",
+      "CreationPolicy": {
+        "ResourceSignal": {
+          "Count": 1,
+          "Timeout": "PT5M"
+        }
+      },
       "UpdatePolicy": {
         "AutoScalingRollingUpdate": {
           "MinInstancesInService": 1,
           "MaxBatchSize": 1,
-          "PauseTime": "PT5M"
+          "PauseTime": "PT5M",
+          "WaitOnResourceSignals": true
         }
       },
       "Properties": {
@@ -762,11 +867,19 @@
     },
     "EgressGroupB": {
       "Type": "AWS::AutoScaling::AutoScalingGroup",
+      "DependsOn": "EgressGroupA",
+      "CreationPolicy": {
+        "ResourceSignal": {
+          "Count": 1,
+          "Timeout": "PT5M"
+        }
+      },
       "UpdatePolicy": {
         "AutoScalingRollingUpdate": {
           "MinInstancesInService": 1,
           "MaxBatchSize": 1,
-          "PauseTime": "PT5M"
+          "PauseTime": "PT5M",
+          "WaitOnResourceSignals": true
         }
       },
       "Properties": {

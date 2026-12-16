@@ -914,6 +914,7 @@ test('deploy jobs use the pinned Blacksmith checkout and keep its required optio
     workflow('deploy-audit-relay'),
     workflow('deploy-internal-read-proxy'),
     workflow('deploy-cloud-agent-next'),
+    workflow('deploy-github-egress'),
     mobile,
     workflow('sts-deployment-watch'),
   ]) {
@@ -1285,7 +1286,13 @@ test('ai-gateway deploys with each scheduled release and its promotion waits for
     [
       'production',
       production,
-      ['check-changes', 'db-gate', 'deploy-github-app-relay', 'detect-workers'],
+      [
+        'check-changes',
+        'db-gate',
+        'deploy-github-app-relay',
+        'deploy-github-egress',
+        'detect-workers',
+      ],
     ],
   ]) {
     assert.deepEqual(
@@ -1786,6 +1793,7 @@ test('a failed sync-vercel-env blocks both Vercel stage jobs and record-deployme
     'promote-app': { result: 'skipped' },
     'promote-ai-gateway': { result: 'skipped' },
     'deploy-github-app-relay': { result: 'skipped' },
+    'deploy-github-egress': { result: 'skipped' },
     'deploy-workers': { result: 'success' },
   };
   assert.equal(
@@ -1841,6 +1849,7 @@ test('a skipped Vercel leg still records the release and a failed one does not',
       'promote-ai-gateway': 'skipped',
     },
     { 'deploy-github-app-relay': 'skipped' },
+    { 'deploy-github-egress': 'skipped' },
   ]) {
     assert.equal(
       run(productionRecord, skipped),
@@ -1859,6 +1868,7 @@ test('a skipped Vercel leg still records the release and a failed one does not',
     { 'stage-ai-gateway': 'skipped', 'promote-ai-gateway': 'success' },
     { 'deploy-workers': 'failure' },
     { 'deploy-github-app-relay': 'failure' },
+    { 'deploy-github-egress': 'failure' },
     { 'db-gate': 'failure' },
     { should_deploy: 'false' },
   ]) {
@@ -2257,6 +2267,11 @@ test('Worker detection and deploy run beside the Vercel chain', () => {
     true,
     'an unchanged GitHub relay must not block the Worker deploy'
   );
+  assert.equal(
+    deployRuns({ 'deploy-github-egress': 'skipped' }),
+    true,
+    'an unchanged GitHub egress must not block the Worker deploy'
+  );
   // A failed lookup skips detection, and a skipped detection skips the deploy.
   assert.equal(deployRuns({ 'check-changes': 'failure', 'detect-workers': 'skipped' }), false);
   assert.equal(deployRuns({ should_deploy: 'false' }), false);
@@ -2493,6 +2508,7 @@ test('deployment gate only deploys changes since the last complete run', () => {
       should_deploy: 'true',
       github_app_relay_changed: 'false',
       has_env_manifest: 'false',
+      github_egress_changed: 'false',
     });
     assert.match(
       readFileSync(join(directory, '.git', 'test-summary'), 'utf8'),
@@ -4283,6 +4299,7 @@ test('only Vercel stage, promotion, decision, db-gate, Worker deploy and MCP rel
         ...(name === 'production'
           ? [
               ['deploy-github-app-relay', 'write'],
+              ['deploy-github-egress', 'write'],
               ['kilo-mcp-release', 'write'],
               ['sync-vercel-env', 'write'],
             ]
@@ -6705,6 +6722,295 @@ test('check-deployment-changes sets github_app_relay_changed only for relay sour
     commit('patch only');
     assert.equal(runGate(catalogOnly).should_deploy, 'true');
     assert.equal(runGate(catalogOnly).github_app_relay_changed, 'true');
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('deploy-github-egress uses split build/deploy, keyless AWS OIDC, no pnpm in deploy, and runs before STS', () => {
+  assert.equal(
+    gate.on.workflow_call.outputs.github_egress_changed.value,
+    '${{ jobs.check.outputs.github_egress_changed }}'
+  );
+  assert.equal(
+    gate.jobs.check.outputs.github_egress_changed,
+    '${{ steps.changes.outputs.github_egress_changed }}'
+  );
+
+  const callerJob = production.jobs['deploy-github-egress'];
+  assert.ok(callerJob, 'production workflow defines deploy-github-egress');
+  assert.equal(callerJob.uses, './.github/workflows/deploy-github-egress.yml');
+  assert.deepEqual(callerJob.permissions, { contents: 'read', 'id-token': 'write' });
+  assert.match(callerJob.if, /github\.repository == 'Kilo-Org\/cloud'/);
+  assert.match(callerJob.if, /github\.ref == 'refs\/heads\/main'/);
+  assert.match(callerJob.if, /needs\.check-changes\.outputs\.should_deploy == 'true'/);
+  assert.match(callerJob.if, /needs\.check-changes\.outputs\.github_egress_changed == 'true'/);
+  assert.equal(callerJob.with.source_sha, '${{ needs.check-changes.outputs.target_sha }}');
+
+  assert.ok(
+    production.jobs['deploy-workers'].needs.includes('deploy-github-egress'),
+    'deploy-workers (including STS) waits for deploy-github-egress'
+  );
+  assert.ok(
+    production.jobs['record-deployment'].needs.includes('deploy-github-egress'),
+    'record-deployment waits for deploy-github-egress'
+  );
+
+  const egressWorkflow = workflow('deploy-github-egress');
+  assert.ok(egressWorkflow.on.workflow_call, 'deploy-github-egress supports workflow_call');
+  assert.ok(egressWorkflow.on.workflow_dispatch, 'deploy-github-egress supports workflow_dispatch');
+  assert.equal(egressWorkflow.permissions['id-token'], undefined);
+
+  const { build, deploy } = egressWorkflow.jobs;
+  assert.deepEqual(build.permissions, { contents: 'read' });
+  assert.equal(build.environment, undefined);
+
+  // Enforce source_sha format and origin/main ancestry before any candidate code runs.
+  const validateShaIndex = build.steps.findIndex(
+    step => step.name === 'Validate source_sha input format'
+  );
+  const buildCheckoutIndex = build.steps.findIndex(step => step.name === 'Checkout code');
+  const helperCheckoutIndex = build.steps.findIndex(step => step.with?.path === '.ci-helpers');
+  const resolveIndex = build.steps.findIndex(step => step.id === 'resolve');
+  const setupPnpmIndex = build.steps.findIndex(step => step.uses?.startsWith('pnpm/action-setup@'));
+  const setupNodeIndex = build.steps.findIndex(step =>
+    step.uses?.startsWith('actions/setup-node@')
+  );
+  const installIndex = build.steps.findIndex(step => step.name === 'Install dependencies');
+  const bundleIndex = build.steps.findIndex(step => step.id === 'bundle');
+  assert.ok(validateShaIndex >= 0 && validateShaIndex < buildCheckoutIndex);
+  assert.equal(build.steps[buildCheckoutIndex].with['fetch-depth'], 0);
+  assert.ok(helperCheckoutIndex > buildCheckoutIndex);
+  assert.equal(
+    build.steps[helperCheckoutIndex].with.ref,
+    '${{ github.workflow_sha || github.sha }}'
+  );
+  assert.match(
+    build.steps[helperCheckoutIndex].with['sparse-checkout'],
+    /verify-main-ancestor\.sh/
+  );
+  assert.ok(resolveIndex > helperCheckoutIndex);
+  assert.match(
+    build.steps[resolveIndex].run,
+    /\.ci-helpers\/services\/github-egress\/deploy\/aws\/verify-main-ancestor\.sh/
+  );
+  assert.ok(resolveIndex < setupPnpmIndex && resolveIndex < setupNodeIndex);
+  assert.ok(resolveIndex < installIndex && resolveIndex < bundleIndex);
+
+  const uploadStep = build.steps.find(step => step.uses?.startsWith('actions/upload-artifact@'));
+  assert.ok(uploadStep, 'build uploads verified bundle artifact');
+  assert.equal(uploadStep.with.archive, false);
+  assert.equal(uploadStep.with['retention-days'], 7);
+
+  assert.equal(deploy.environment, 'production-github-egress');
+  assert.deepEqual(deploy.permissions, { contents: 'read', 'id-token': 'write' });
+  assert.deepEqual(deploy.concurrency, {
+    group: 'deploy-github-egress-production',
+    'cancel-in-progress': false,
+  });
+  assert.equal(deploy['timeout-minutes'], 60);
+  // Privileged deploy job must never run pnpm install or hold static AWS secrets.
+  assert.doesNotMatch(
+    JSON.stringify(deploy.steps),
+    /pnpm install|AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|secrets\./
+  );
+
+  const downloadStep = deploy.steps.find(step =>
+    step.uses?.startsWith('actions/download-artifact@')
+  );
+  assert.ok(downloadStep);
+  assert.equal(downloadStep.with.name, uploadStep.with.name);
+  assert.equal(downloadStep.with['skip-decompress'], true);
+
+  const deployCheckout = deploy.steps.find(
+    step => step.name === 'Checkout CloudFormation template from candidate revision'
+  );
+  assert.equal(deployCheckout.with['fetch-depth'], 0);
+  assert.equal(deployCheckout.with.filter, 'blob:none');
+  const deployHelperCheckout = deploy.steps.find(step => step.with?.path === '.ci-helpers');
+  assert.equal(deployHelperCheckout.with.ref, '${{ github.workflow_sha || github.sha }}');
+  assert.match(deployHelperCheckout.with['sparse-checkout'], /verify-main-ancestor\.sh/);
+  const deployAncestryIndex = deploy.steps.findIndex(step => step.id === 'verify-ancestry');
+  assert.ok(deployAncestryIndex >= 0);
+  assert.match(
+    deploy.steps[deployAncestryIndex].run,
+    /\.ci-helpers\/services\/github-egress\/deploy\/aws\/verify-main-ancestor\.sh/
+  );
+
+  const verifyIndex = deploy.steps.findIndex(step => step.id === 'verify-bundle');
+  const authIndex = deploy.steps.findIndex(step =>
+    step.uses?.startsWith('aws-actions/configure-aws-credentials@')
+  );
+  assert.ok(
+    deployAncestryIndex < authIndex,
+    'verify candidate ancestry before assuming AWS OIDC role'
+  );
+  assert.ok(verifyIndex > deploy.steps.indexOf(downloadStep));
+  assert.ok(authIndex > verifyIndex, 'verify bundle SHA-256 before assuming AWS OIDC role');
+  const authStep = deploy.steps[authIndex];
+  assert.match(authStep.uses, /^aws-actions\/configure-aws-credentials@[0-9a-f]{40}$/);
+  assert.equal(authStep.with['aws-region'], 'us-east-1');
+  assert.equal(authStep.with['role-to-assume'], '${{ vars.AWS_GITHUB_EGRESS_DEPLOY_ROLE_ARN }}');
+  // GitHub rejects Actions variable names prefixed with GITHUB_.
+  assert.doesNotMatch(JSON.stringify(egressWorkflow), /vars\.GITHUB_/);
+});
+
+test('check-deployment-changes sets github_egress_changed only for egress sources, deploy files, or its workspace deps', () => {
+  const script = gate.jobs.check.steps.find(step => step.id === 'changes').run;
+  const directory = mkdtempSync(join(tmpdir(), 'egress-gate-'));
+  const gitEnv = {
+    ...process.env,
+    GIT_AUTHOR_NAME: 'test',
+    GIT_AUTHOR_EMAIL: 'test@example.com',
+    GIT_COMMITTER_NAME: 'test',
+    GIT_COMMITTER_EMAIL: 'test@example.com',
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_CONFIG_SYSTEM: '/dev/null',
+  };
+  const git = (...args) =>
+    execFileSync('git', args, { cwd: directory, encoding: 'utf8', env: gitEnv }).trim();
+  const commit = message => {
+    git('add', '-A');
+    git('commit', '-q', '-m', message);
+    return git('rev-parse', 'HEAD');
+  };
+  const runGate = baseSha => {
+    const outputPath = join(directory, '.git', 'test-output');
+    const summaryPath = join(directory, '.git', 'test-summary');
+    writeFileSync(outputPath, '');
+    writeFileSync(summaryPath, '');
+    const head = git('rev-parse', 'HEAD');
+    const ciRuns = JSON.stringify({
+      workflow_runs: [
+        {
+          head_sha: head,
+          head_branch: 'main',
+          event: 'push',
+          status: 'completed',
+          conclusion: 'success',
+          created_at: '2026-12-15T00:00:00Z',
+        },
+      ],
+    });
+    const result = spawnSync(
+      'bash',
+      [
+        '-euo',
+        'pipefail',
+        '-c',
+        `gh() {
+          if [[ "$2" == *workflows/ci.yml/runs* ]]; then
+            printf '%s\\n' "$CI_RUNS"
+          elif [[ "$2" == */statuses* ]]; then
+            echo success
+          else
+            printf '123\\t%s\\n' "$BASE_SHA"
+          fi
+        }\n${script}`,
+      ],
+      {
+        cwd: directory,
+        encoding: 'utf8',
+        env: {
+          ...gitEnv,
+          GITHUB_OUTPUT: outputPath,
+          GITHUB_STEP_SUMMARY: summaryPath,
+          GITHUB_REPOSITORY: 'example/repo',
+          WORKFLOW_FILE: 'deploy-production.yml',
+          BASE_SHA: baseSha,
+          CI_RUNS: ciRuns,
+        },
+      }
+    );
+    assert.equal(result.status, 0, result.stderr);
+    return Object.fromEntries(
+      readFileSync(outputPath, 'utf8')
+        .trim()
+        .split('\n')
+        .map(line => line.split('='))
+    );
+  };
+
+  try {
+    git('init', '-q', '-b', 'main');
+    for (const rel of [
+      'apps/web',
+      '.github/workflows',
+      'services/github-egress/src',
+      'services/github-egress/deploy/aws',
+      'services/github-egress/test',
+      'packages/github-egress-client/src',
+      'packages/sts-contracts/src',
+      'packages/verify/src',
+    ]) {
+      mkdirSync(join(directory, rel), { recursive: true });
+    }
+    writeFileSync(join(directory, 'apps/web/index.ts'), 'export const a = 1;\n');
+    writeFileSync(join(directory, 'services/github-egress/src/main.ts'), 'console.log(1);\n');
+    writeFileSync(
+      join(directory, 'services/github-egress/deploy/aws/template.egress.json'),
+      '{}\n'
+    );
+    writeFileSync(
+      join(directory, 'services/github-egress/deploy/aws/template.egress.test.mjs'),
+      'test\n'
+    );
+    writeFileSync(join(directory, 'services/github-egress/README.md'), '# Egress\n');
+    writeFileSync(join(directory, 'services/github-egress/test/egress.test.ts'), 'test\n');
+    writeFileSync(
+      join(directory, 'packages/github-egress-client/src/contract.ts'),
+      'export const c = 1;\n'
+    );
+    writeFileSync(join(directory, 'packages/sts-contracts/src/index.ts'), 'export const x = 1;\n');
+    writeFileSync(join(directory, 'packages/verify/src/index.ts'), 'export const y = 1;\n');
+    writeFileSync(join(directory, '.github/workflows/deploy-github-egress.yml'), 'name: Deploy\n');
+    const base = commit('base');
+
+    writeFileSync(join(directory, 'apps/web/index.ts'), 'export const a = 2;\n');
+    const webOnly = commit('web only');
+    assert.equal(runGate(base).github_egress_changed, 'false');
+
+    writeFileSync(join(directory, 'services/github-egress/README.md'), '# Egress v2\n');
+    const docsOnly = commit('egress docs');
+    assert.equal(runGate(webOnly).github_egress_changed, 'false');
+
+    writeFileSync(join(directory, 'services/github-egress/test/egress.test.ts'), 'test v2\n');
+    writeFileSync(
+      join(directory, 'services/github-egress/deploy/aws/template.egress.test.mjs'),
+      'test v2\n'
+    );
+    const testsOnly = commit('egress tests');
+    assert.equal(runGate(docsOnly).github_egress_changed, 'false');
+
+    writeFileSync(join(directory, 'services/github-egress/src/main.ts'), 'console.log(2);\n');
+    const egressSrc = commit('egress src');
+    assert.equal(runGate(testsOnly).github_egress_changed, 'true');
+
+    writeFileSync(
+      join(directory, 'services/github-egress/deploy/aws/template.egress.json'),
+      '{"v":2}\n'
+    );
+    const egressDeploy = commit('egress template');
+    assert.equal(runGate(egressSrc).github_egress_changed, 'true');
+
+    writeFileSync(
+      join(directory, 'packages/github-egress-client/src/contract.ts'),
+      'export const c = 2;\n'
+    );
+    const clientChange = commit('egress client');
+    assert.equal(runGate(egressDeploy).github_egress_changed, 'true');
+
+    writeFileSync(join(directory, 'packages/sts-contracts/src/index.ts'), 'export const x = 2;\n');
+    const stsContracts = commit('sts contracts');
+    assert.equal(runGate(clientChange).github_egress_changed, 'true');
+
+    writeFileSync(
+      join(directory, '.github/workflows/deploy-github-egress.yml'),
+      'name: Deploy v2\n'
+    );
+    commit('egress workflow');
+    assert.equal(runGate(stsContracts).should_deploy, 'true');
+    assert.equal(runGate(stsContracts).github_egress_changed, 'true');
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

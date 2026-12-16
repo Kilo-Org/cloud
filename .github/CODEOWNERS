@@ -6,7 +6,9 @@
 /services/uts-feed/                         @Kilo-Org/cloud-codeowners
 /services/audit-relay/                      @Kilo-Org/cloud-codeowners
 /services/internal-read-proxy/              @Kilo-Org/cloud-codeowners
+/services/github-egress/                    @Kilo-Org/cloud-codeowners
 /services/cloud-agent-next/                 @Kilo-Org/cloud-codeowners
+/packages/github-egress-client/             @Kilo-Org/cloud-codeowners
 /packages/sts-contracts/                    @Kilo-Org/cloud-codeowners
 /packages/uts-contracts/                    @Kilo-Org/cloud-codeowners
 /packages/verify/                           @Kilo-Org/cloud-codeowners

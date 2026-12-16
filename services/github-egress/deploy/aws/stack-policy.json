@@ -1,0 +1,20 @@
+{
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": "Update:Modify",
+      "Principal": "*",
+      "Resource": [
+        "LogicalResourceId/LaunchTemplate",
+        "LogicalResourceId/EgressGroupA",
+        "LogicalResourceId/EgressGroupB"
+      ]
+    },
+    {
+      "Effect": "Deny",
+      "Action": ["Update:Replace", "Update:Delete"],
+      "Principal": "*",
+      "Resource": "*"
+    }
+  ]
+}

@@ -1,0 +1,166 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+
+const bootstrap = JSON.parse(
+  readFileSync(new URL('template.ci-bootstrap.json', import.meta.url), 'utf8')
+);
+const stackPolicy = JSON.parse(readFileSync(new URL('stack-policy.json', import.meta.url), 'utf8'));
+const resources = bootstrap.Resources;
+
+test('CI bootstrap stack is pinned to us-east-1 and isolates the AMI builder outside the egress VPC', () => {
+  assert.deepEqual(bootstrap.Rules.Region.Assertions[0].Assert, {
+    'Fn::Equals': [{ Ref: 'AWS::Region' }, 'us-east-1'],
+  });
+  // Production github-egress uses 10.60.0.0/16; the builder must never share its VPC or NAT EIPs.
+  assert.equal(resources.BakeVpc.Properties.CidrBlock, '10.61.0.0/24');
+  assert.equal(resources.BakePublicSubnet.Properties.MapPublicIpOnLaunch, true);
+  assert.equal(resources.BakeSecurityGroup.Properties.SecurityGroupIngress, undefined);
+  assert.deepEqual(
+    resources.BakeSecurityGroup.Properties.SecurityGroupEgress.map(rule => [
+      rule.IpProtocol,
+      rule.FromPort,
+      rule.ToPort,
+      rule.CidrIp,
+    ]),
+    [
+      ['tcp', 443, 443, '0.0.0.0/0'],
+      ['udp', 53, 53, '10.61.0.2/32'],
+      ['tcp', 53, 53, '10.61.0.2/32'],
+    ]
+  );
+});
+
+test('staging bucket is private, encrypted, TLS-only, and auto-expires staged bundles in 1 day', () => {
+  const bucket = resources.StagingBucket.Properties;
+  assert.deepEqual(bucket.PublicAccessBlockConfiguration, {
+    BlockPublicAcls: true,
+    BlockPublicPolicy: true,
+    IgnorePublicAcls: true,
+    RestrictPublicBuckets: true,
+  });
+  assert.equal(
+    bucket.BucketEncryption.ServerSideEncryptionConfiguration[0].ServerSideEncryptionByDefault
+      .SSEAlgorithm,
+    'AES256'
+  );
+  assert.equal(bucket.LifecycleConfiguration.Rules[0].ExpirationInDays, 1);
+
+  const policyStatements = resources.StagingBucketPolicy.Properties.PolicyDocument.Statement;
+  assert.equal(policyStatements.length, 1);
+  assert.equal(policyStatements[0].Effect, 'Deny');
+  assert.equal(policyStatements[0].Condition.Bool['aws:SecureTransport'], 'false');
+});
+
+test('builder instance role only reads from the staging prefix', () => {
+  const statements = resources.BuilderInstanceRole.Properties.Policies[0].PolicyDocument.Statement;
+  assert.deepEqual(statements, [
+    {
+      Effect: 'Allow',
+      Action: 's3:GetObject',
+      Resource: { 'Fn::Sub': '${StagingBucket.Arn}/github-egress/*' },
+    },
+  ]);
+});
+
+test('CI deploy role trust policy pins immutable Kilo-Org/cloud sub, environment, ref, and job_workflow_ref', () => {
+  assert.equal(
+    resources.GitHubOidcProvider.Properties.Url,
+    'https://token.actions.githubusercontent.com'
+  );
+  assert.deepEqual(resources.GitHubOidcProvider.Properties.ClientIdList, ['sts.amazonaws.com']);
+
+  const trust = resources.CiDeployRole.Properties.AssumeRolePolicyDocument.Statement;
+  assert.equal(trust.length, 1);
+  assert.equal(trust[0].Action, 'sts:AssumeRoleWithWebIdentity');
+  assert.deepEqual(trust[0].Condition, {
+    StringEquals: {
+      'token.actions.githubusercontent.com:aud': 'sts.amazonaws.com',
+      'token.actions.githubusercontent.com:sub': {
+        'Fn::Sub':
+          'repo:${GitHubOrg}@${GitHubOwnerId}/${GitHubRepo}@${GitHubRepoId}:environment:${GitHubEnvironment}',
+      },
+      'token.actions.githubusercontent.com:repository_owner_id': { Ref: 'GitHubOwnerId' },
+      'token.actions.githubusercontent.com:repository_id': { Ref: 'GitHubRepoId' },
+      'token.actions.githubusercontent.com:ref': 'refs/heads/main',
+      'token.actions.githubusercontent.com:environment': { Ref: 'GitHubEnvironment' },
+      'token.actions.githubusercontent.com:job_workflow_ref': {
+        'Fn::Sub':
+          '${GitHubOrg}/${GitHubRepo}/.github/workflows/deploy-github-egress.yml@refs/heads/main',
+      },
+    },
+  });
+  assert.equal(bootstrap.Parameters.GitHubOwnerId.Default, '201822503');
+  assert.equal(bootstrap.Parameters.GitHubRepoId.Default, '1145038391');
+  assert.equal(bootstrap.Parameters.GitHubEnvironment.Default, 'production-github-egress');
+});
+
+test('CI deploy role restricts writes to tagged builders, change sets, and explicitly denies destructive actions', () => {
+  const statements = resources.CiDeployRole.Properties.Policies[0].PolicyDocument.Statement;
+  const bySid = Object.fromEntries(statements.map(statement => [statement.Sid, statement]));
+
+  // Builder launch must be pinned to the isolated bake subnet + SG and tagged.
+  assert.deepEqual(bySid.LaunchBuilderInstanceAndVolume.Condition, {
+    StringEquals: { 'aws:RequestTag/Purpose': 'github-egress-builder' },
+  });
+  assert.deepEqual(bySid.ManageTaggedBuilders.Condition, {
+    StringEquals: { 'ec2:ResourceTag/Purpose': 'github-egress-builder' },
+  });
+  assert.deepEqual(bySid.PruneOldEgressAmis.Condition, {
+    StringEquals: { 'ec2:ResourceTag/Purpose': 'github-egress' },
+  });
+
+  // EC2 image and snapshot ARNs omit the account segment (arn:aws:ec2:region::snapshot/*).
+  for (const sid of ['TagOnCreation', 'CreateImageOutputs', 'PruneOldEgressAmis']) {
+    const serialized = JSON.stringify(bySid[sid].Resource);
+    assert.match(serialized, /ec2:us-east-1::snapshot\/\*/);
+    assert.doesNotMatch(serialized, /ec2:us-east-1:\$\{AWS::AccountId\}:snapshot\/\*/);
+  }
+
+  // PassRole is pinned to the builder role and the production egress instance role only.
+  assert.deepEqual(bySid.PassScopedInstanceRoles.Resource, [
+    { 'Fn::GetAtt': ['BuilderInstanceRole', 'Arn'] },
+    { Ref: 'EgressInstanceRoleArn' },
+  ]);
+
+  // Explicit Deny protects EIPs, NAT gateways, VPC, security groups, IAM, and stack deletion/policy.
+  const deny = bySid.DenyDestructiveNetworkStackAndIamChanges;
+  assert.equal(deny.Effect, 'Deny');
+  for (const action of [
+    'cloudformation:DeleteStack',
+    'cloudformation:SetStackPolicy',
+    'ec2:ReleaseAddress',
+    'ec2:DisassociateAddress',
+    'ec2:DeleteNatGateway',
+    'ec2:DeleteVpc',
+    'ec2:AuthorizeSecurityGroupIngress',
+    'ec2:RevokeSecurityGroupIngress',
+    'iam:Create*',
+    'iam:Delete*',
+  ]) {
+    assert.ok(deny.Action.includes(action), `missing explicit Deny for ${action}`);
+  }
+});
+
+test('checked-in stack policy only allows in-place Modify on LaunchTemplate and the two ASGs', () => {
+  assert.deepEqual(stackPolicy, {
+    Statement: [
+      {
+        Effect: 'Allow',
+        Action: 'Update:Modify',
+        Principal: '*',
+        Resource: [
+          'LogicalResourceId/LaunchTemplate',
+          'LogicalResourceId/EgressGroupA',
+          'LogicalResourceId/EgressGroupB',
+        ],
+      },
+      {
+        Effect: 'Deny',
+        Action: ['Update:Replace', 'Update:Delete'],
+        Principal: '*',
+        Resource: '*',
+      },
+    ],
+  });
+});

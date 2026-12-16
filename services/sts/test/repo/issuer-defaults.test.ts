@@ -130,6 +130,33 @@ describe('checked-in issuer and development-port defaults', () => {
     expect(stsManifest().dev.port).toBe(Number(new URL(LOCAL_STS_ISSUER).port));
   });
 
+  it('keeps github-egress AWS template and bundle verifier aligned with the production STS issuer', () => {
+    const egressTemplate = JSON.parse(
+      readFileSync(join(repoRoot, 'services/github-egress/deploy/aws/template.egress.json'), 'utf8')
+    ) as {
+      Resources: {
+        LaunchTemplate: {
+          Properties: {
+            LaunchTemplateData: {
+              UserData: { 'Fn::Base64': { 'Fn::Sub': string } };
+            };
+          };
+        };
+      };
+    };
+    const userData =
+      egressTemplate.Resources.LaunchTemplate.Properties.LaunchTemplateData.UserData['Fn::Base64'][
+        'Fn::Sub'
+      ];
+    expect(userData).not.toContain('STS_ISSUER_SECONDARY');
+
+    const verifierSource = readFileSync(
+      join(repoRoot, 'services/github-egress/deploy/aws/verify-bundle.mjs'),
+      'utf8'
+    );
+    expect(verifierSource).toContain(`'${STS_ISSUERS.production}'`);
+  });
+
   it('points the local stack paths at the development catalog entries', () => {
     expect(stsOrigin).toBe(LOCAL_STS_ISSUER);
     expect(utsOrigin).toBe(UTS_ENDPOINTS.development.issuer);

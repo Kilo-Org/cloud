@@ -53,11 +53,14 @@ the port at boot.
 
    The output is `services/github-egress/dist/server.mjs`.
 
-2. Start an Amazon Linux 2023 arm64 builder in a subnet with internet access. Install Node 24 for
-   arm64 and the CloudWatch agent, then copy the bundle and the two files below to the builder.
+2. Start an Amazon Linux 2023 arm64 builder in an isolated build subnet (outside the production
+   `github-egress` VPC so build traffic never egresses through the allow-listed NAT Elastic IPs).
+   Install Node 24 for arm64 (verifying its SHA-256 checksum), the CloudWatch agent, and
+   `aws-cfn-bootstrap` (for `/opt/aws/bin/cfn-signal`), then install the bundle and the two files
+   below. The automated script `bake-ami.sh` runs these steps through cloud-init without SSH.
 
    ```sh
-   sudo dnf install -y amazon-cloudwatch-agent
+   sudo dnf install -y amazon-cloudwatch-agent aws-cfn-bootstrap
    curl -fsSL https://nodejs.org/dist/v24.24.0/node-v24.24.0-linux-arm64.tar.xz \
      | tar -xJ -C /usr/local --strip-components=1
    useradd --system --user-group --no-create-home --shell /usr/sbin/nologin kilo-egress
@@ -342,7 +345,18 @@ aws ec2 release-address --region us-east-1 --allocation-id eipalloc-0123456789ab
   after the apply. The metric filter and alarm read the same group and work without that step.
 - **Alarm action:** when `AlarmTopicArn` is empty, attach the topic that your operations team uses
   to the `DenialAlarm` action. The alarm records its state without an action.
-- **Service changes:** an `AmiId` change rolls one instance at a time in each group. The stack
+- **Automated CI deployment:** `.github/workflows/deploy-github-egress.yml` builds
+  `dist/server.mjs` in an unprivileged job, runs local behavioral issuer tests, then assumes the
+  GitHub OIDC `CiDeployRole` provisioned by `template.ci-bootstrap.json` to run `bake-ami.sh` and
+  `deploy.sh`. `stack-policy.json` protects all resources in `github-egress` except in-place
+  modifications to `LaunchTemplate`, `EgressGroupA`, and `EgressGroupB`.
+- **Load balancer ingress:** `AlbSecurityGroup` restricts port 443 to the 15 published Cloudflare
+  IPv4 ranges (`https://www.cloudflare.com/ips-v4/`). Any Cloudflare customer can still reach the
+  load balancer through those ranges; the STS bearer token is the caller security boundary, and the
+  security group only reduces direct internet noise. Keep `GroupDescription` unchanged so
+  CloudFormation never replaces `AlbSecurityGroup`.
+- **Service changes:** an `AmiId` change rolls `EgressGroupA` first and waits for a credential-free
+  `/opt/aws/bin/cfn-signal` after local `/healthz` passes before rolling `EgressGroupB`. The stack
   writes only `GITHUB_EGRESS_PUBLIC_URL` and `GITHUB_EGRESS_PORT`; every other service setting is
   the image default, so a different limit needs a new AMI.
 - **No shell:** the instance role grants only log writes, the security group accepts only the load

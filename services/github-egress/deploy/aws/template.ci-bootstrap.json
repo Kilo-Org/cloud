@@ -1,0 +1,727 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Bootstrap resources for GitHub Actions CI deployment of Kilo GitHub egress: GitHub OIDC provider, isolated AMI bake VPC, private S3 staging bucket, read-only builder role, and scoped CI deploy role.",
+  "Metadata": {
+    "KiloService": "github-egress-ci-bootstrap",
+    "KiloTemplateVersion": 1
+  },
+  "Rules": {
+    "Region": {
+      "Assertions": [
+        {
+          "Assert": {
+            "Fn::Equals": [
+              {
+                "Ref": "AWS::Region"
+              },
+              "us-east-1"
+            ]
+          },
+          "AssertDescription": "The GitHub egress CI bootstrap stack must be deployed in us-east-1."
+        }
+      ]
+    }
+  },
+  "Parameters": {
+    "GitHubOrg": {
+      "Type": "String",
+      "Default": "Kilo-Org",
+      "Description": "GitHub organization name that owns the repository."
+    },
+    "GitHubOwnerId": {
+      "Type": "String",
+      "Default": "201822503",
+      "AllowedPattern": "^[0-9]+$",
+      "Description": "Immutable numeric GitHub repository_owner_id claim."
+    },
+    "GitHubRepo": {
+      "Type": "String",
+      "Default": "cloud",
+      "Description": "GitHub repository name."
+    },
+    "GitHubRepoId": {
+      "Type": "String",
+      "Default": "1145038391",
+      "AllowedPattern": "^[0-9]+$",
+      "Description": "Immutable numeric GitHub repository_id claim."
+    },
+    "GitHubEnvironment": {
+      "Type": "String",
+      "Default": "production-github-egress",
+      "Description": "Protected GitHub Actions environment name required for AWS role assumption."
+    },
+    "EgressStackName": {
+      "Type": "String",
+      "Default": "github-egress",
+      "Description": "CloudFormation stack name of the production GitHub egress service."
+    },
+    "EgressInstanceRoleArn": {
+      "Type": "String",
+      "AllowedPattern": "^arn:aws:iam::[0-9]{12}:role/.+$",
+      "Description": "ARN of the InstanceRole created by the github-egress stack, used for scoped iam:PassRole during LaunchTemplate updates."
+    },
+    "EgressLaunchTemplateId": {
+      "Type": "String",
+      "AllowedPattern": "^lt-[0-9a-f]+$",
+      "Description": "ID of the LaunchTemplate created by the github-egress stack."
+    },
+    "BakeAvailabilityZone": {
+      "Type": "AWS::EC2::AvailabilityZone::Name",
+      "Default": "us-east-1a",
+      "Description": "Availability Zone for the isolated AMI bake subnet."
+    }
+  },
+  "Resources": {
+    "GitHubOidcProvider": {
+      "Type": "AWS::IAM::OIDCProvider",
+      "Properties": {
+        "Url": "https://token.actions.githubusercontent.com",
+        "ClientIdList": ["sts.amazonaws.com"],
+        "Tags": [
+          {
+            "Key": "Purpose",
+            "Value": "github-egress-ci"
+          }
+        ]
+      }
+    },
+    "StagingBucket": {
+      "Type": "AWS::S3::Bucket",
+      "Properties": {
+        "BucketEncryption": {
+          "ServerSideEncryptionConfiguration": [
+            {
+              "ServerSideEncryptionByDefault": {
+                "SSEAlgorithm": "AES256"
+              }
+            }
+          ]
+        },
+        "OwnershipControls": {
+          "Rules": [
+            {
+              "ObjectOwnership": "BucketOwnerEnforced"
+            }
+          ]
+        },
+        "PublicAccessBlockConfiguration": {
+          "BlockPublicAcls": true,
+          "BlockPublicPolicy": true,
+          "IgnorePublicAcls": true,
+          "RestrictPublicBuckets": true
+        },
+        "LifecycleConfiguration": {
+          "Rules": [
+            {
+              "Id": "expire-staged-bundles",
+              "Status": "Enabled",
+              "ExpirationInDays": 1,
+              "AbortIncompleteMultipartUpload": {
+                "DaysAfterInitiation": 1
+              }
+            }
+          ]
+        },
+        "Tags": [
+          {
+            "Key": "Purpose",
+            "Value": "github-egress-ci"
+          }
+        ]
+      }
+    },
+    "StagingBucketPolicy": {
+      "Type": "AWS::S3::BucketPolicy",
+      "Properties": {
+        "Bucket": {
+          "Ref": "StagingBucket"
+        },
+        "PolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Sid": "DenyInsecureTransport",
+              "Effect": "Deny",
+              "Principal": "*",
+              "Action": "s3:*",
+              "Resource": [
+                {
+                  "Fn::GetAtt": ["StagingBucket", "Arn"]
+                },
+                {
+                  "Fn::Sub": "${StagingBucket.Arn}/*"
+                }
+              ],
+              "Condition": {
+                "Bool": {
+                  "aws:SecureTransport": "false"
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "BakeVpc": {
+      "Type": "AWS::EC2::VPC",
+      "Properties": {
+        "CidrBlock": "10.61.0.0/24",
+        "EnableDnsSupport": true,
+        "EnableDnsHostnames": false,
+        "Tags": [
+          {
+            "Key": "Name",
+            "Value": {
+              "Fn::Sub": "${AWS::StackName}-bake-vpc"
+            }
+          },
+          {
+            "Key": "Purpose",
+            "Value": "github-egress-builder"
+          }
+        ]
+      }
+    },
+    "BakeInternetGateway": {
+      "Type": "AWS::EC2::InternetGateway",
+      "Properties": {
+        "Tags": [
+          {
+            "Key": "Name",
+            "Value": {
+              "Fn::Sub": "${AWS::StackName}-bake-igw"
+            }
+          }
+        ]
+      }
+    },
+    "BakeGatewayAttachment": {
+      "Type": "AWS::EC2::VPCGatewayAttachment",
+      "Properties": {
+        "VpcId": {
+          "Ref": "BakeVpc"
+        },
+        "InternetGatewayId": {
+          "Ref": "BakeInternetGateway"
+        }
+      }
+    },
+    "BakePublicSubnet": {
+      "Type": "AWS::EC2::Subnet",
+      "Properties": {
+        "VpcId": {
+          "Ref": "BakeVpc"
+        },
+        "CidrBlock": "10.61.0.0/24",
+        "AvailabilityZone": {
+          "Ref": "BakeAvailabilityZone"
+        },
+        "MapPublicIpOnLaunch": true,
+        "Tags": [
+          {
+            "Key": "Name",
+            "Value": {
+              "Fn::Sub": "${AWS::StackName}-bake-public"
+            }
+          },
+          {
+            "Key": "Purpose",
+            "Value": "github-egress-builder"
+          }
+        ]
+      }
+    },
+    "BakeRouteTable": {
+      "Type": "AWS::EC2::RouteTable",
+      "Properties": {
+        "VpcId": {
+          "Ref": "BakeVpc"
+        },
+        "Tags": [
+          {
+            "Key": "Name",
+            "Value": {
+              "Fn::Sub": "${AWS::StackName}-bake-rt"
+            }
+          }
+        ]
+      }
+    },
+    "BakePublicRoute": {
+      "Type": "AWS::EC2::Route",
+      "DependsOn": "BakeGatewayAttachment",
+      "Properties": {
+        "RouteTableId": {
+          "Ref": "BakeRouteTable"
+        },
+        "DestinationCidrBlock": "0.0.0.0/0",
+        "GatewayId": {
+          "Ref": "BakeInternetGateway"
+        }
+      }
+    },
+    "BakeSubnetRouteAssociation": {
+      "Type": "AWS::EC2::SubnetRouteTableAssociation",
+      "Properties": {
+        "SubnetId": {
+          "Ref": "BakePublicSubnet"
+        },
+        "RouteTableId": {
+          "Ref": "BakeRouteTable"
+        }
+      }
+    },
+    "BakeSecurityGroup": {
+      "Type": "AWS::EC2::SecurityGroup",
+      "Properties": {
+        "GroupDescription": "Zero-inbound isolated AMI builder security group for GitHub egress.",
+        "VpcId": {
+          "Ref": "BakeVpc"
+        },
+        "SecurityGroupEgress": [
+          {
+            "Description": "HTTPS for AL2023 repositories, Node.js distribution, and S3 staging bucket.",
+            "IpProtocol": "tcp",
+            "FromPort": 443,
+            "ToPort": 443,
+            "CidrIp": "0.0.0.0/0"
+          },
+          {
+            "Description": "DNS UDP to the bake VPC resolver.",
+            "IpProtocol": "udp",
+            "FromPort": 53,
+            "ToPort": 53,
+            "CidrIp": "10.61.0.2/32"
+          },
+          {
+            "Description": "DNS TCP to the bake VPC resolver.",
+            "IpProtocol": "tcp",
+            "FromPort": 53,
+            "ToPort": 53,
+            "CidrIp": "10.61.0.2/32"
+          }
+        ],
+        "Tags": [
+          {
+            "Key": "Name",
+            "Value": {
+              "Fn::Sub": "${AWS::StackName}-bake-sg"
+            }
+          },
+          {
+            "Key": "Purpose",
+            "Value": "github-egress-builder"
+          }
+        ]
+      }
+    },
+    "BuilderInstanceRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "ec2.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole"
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "ReadStagedArtifact",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": "s3:GetObject",
+                  "Resource": {
+                    "Fn::Sub": "${StagingBucket.Arn}/github-egress/*"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "Tags": [
+          {
+            "Key": "Purpose",
+            "Value": "github-egress-builder"
+          }
+        ]
+      }
+    },
+    "BuilderInstanceProfile": {
+      "Type": "AWS::IAM::InstanceProfile",
+      "Properties": {
+        "Roles": [
+          {
+            "Ref": "BuilderInstanceRole"
+          }
+        ]
+      }
+    },
+    "CiDeployRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "MaxSessionDuration": 3600,
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Federated": {
+                  "Ref": "GitHubOidcProvider"
+                }
+              },
+              "Action": "sts:AssumeRoleWithWebIdentity",
+              "Condition": {
+                "StringEquals": {
+                  "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+                  "token.actions.githubusercontent.com:sub": {
+                    "Fn::Sub": "repo:${GitHubOrg}@${GitHubOwnerId}/${GitHubRepo}@${GitHubRepoId}:environment:${GitHubEnvironment}"
+                  },
+                  "token.actions.githubusercontent.com:repository_owner_id": {
+                    "Ref": "GitHubOwnerId"
+                  },
+                  "token.actions.githubusercontent.com:repository_id": {
+                    "Ref": "GitHubRepoId"
+                  },
+                  "token.actions.githubusercontent.com:ref": "refs/heads/main",
+                  "token.actions.githubusercontent.com:environment": {
+                    "Ref": "GitHubEnvironment"
+                  },
+                  "token.actions.githubusercontent.com:job_workflow_ref": {
+                    "Fn::Sub": "${GitHubOrg}/${GitHubRepo}/.github/workflows/deploy-github-egress.yml@refs/heads/main"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "GitHubEgressCiDeploy",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Sid": "StageArtifacts",
+                  "Effect": "Allow",
+                  "Action": ["s3:PutObject", "s3:GetObject", "s3:DeleteObject"],
+                  "Resource": {
+                    "Fn::Sub": "${StagingBucket.Arn}/github-egress/*"
+                  }
+                },
+                {
+                  "Sid": "ListStagedArtifacts",
+                  "Effect": "Allow",
+                  "Action": "s3:ListBucket",
+                  "Resource": {
+                    "Fn::GetAtt": ["StagingBucket", "Arn"]
+                  },
+                  "Condition": {
+                    "StringLike": {
+                      "s3:prefix": "github-egress/*"
+                    }
+                  }
+                },
+                {
+                  "Sid": "ReadBaseAmiParameter",
+                  "Effect": "Allow",
+                  "Action": "ssm:GetParameter",
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:ssm:us-east-1::parameter/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64"
+                  }
+                },
+                {
+                  "Sid": "ReadOnlyInspect",
+                  "Effect": "Allow",
+                  "Action": [
+                    "ec2:DescribeImages",
+                    "ec2:DescribeInstances",
+                    "ec2:DescribeInstanceStatus",
+                    "ec2:DescribeSnapshots",
+                    "ec2:DescribeAddresses",
+                    "ec2:DescribeNatGateways",
+                    "ec2:DescribeLaunchTemplates",
+                    "ec2:DescribeLaunchTemplateVersions",
+                    "ec2:DescribeSubnets",
+                    "ec2:DescribeSecurityGroups",
+                    "ec2:DescribeVpcs",
+                    "ec2:DescribeTags",
+                    "ec2:GetConsoleOutput",
+                    "autoscaling:DescribeAutoScalingGroups",
+                    "autoscaling:DescribeScalingActivities",
+                    "autoscaling:DescribeTags",
+                    "elasticloadbalancing:DescribeTargetHealth",
+                    "elasticloadbalancing:DescribeTargetGroups",
+                    "cloudformation:ValidateTemplate",
+                    "sts:GetCallerIdentity"
+                  ],
+                  "Resource": "*"
+                },
+                {
+                  "Sid": "LaunchBuilderNetworkAndBaseImage",
+                  "Effect": "Allow",
+                  "Action": "ec2:RunInstances",
+                  "Resource": [
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:ec2:us-east-1::image/*"
+                    },
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:ec2:us-east-1:${AWS::AccountId}:subnet/${BakePublicSubnet}"
+                    },
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:ec2:us-east-1:${AWS::AccountId}:security-group/${BakeSecurityGroup}"
+                    },
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:ec2:us-east-1:${AWS::AccountId}:network-interface/*"
+                    }
+                  ]
+                },
+                {
+                  "Sid": "LaunchBuilderInstanceAndVolume",
+                  "Effect": "Allow",
+                  "Action": "ec2:RunInstances",
+                  "Resource": [
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:ec2:us-east-1:${AWS::AccountId}:instance/*"
+                    },
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:ec2:us-east-1:${AWS::AccountId}:volume/*"
+                    }
+                  ],
+                  "Condition": {
+                    "StringEquals": {
+                      "aws:RequestTag/Purpose": "github-egress-builder"
+                    }
+                  }
+                },
+                {
+                  "Sid": "TagOnCreation",
+                  "Effect": "Allow",
+                  "Action": "ec2:CreateTags",
+                  "Resource": [
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:ec2:us-east-1:${AWS::AccountId}:instance/*"
+                    },
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:ec2:us-east-1:${AWS::AccountId}:volume/*"
+                    },
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:ec2:us-east-1::image/*"
+                    },
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:ec2:us-east-1::snapshot/*"
+                    }
+                  ],
+                  "Condition": {
+                    "StringEquals": {
+                      "ec2:CreateAction": ["RunInstances", "CreateImage"]
+                    }
+                  }
+                },
+                {
+                  "Sid": "ManageTaggedBuilders",
+                  "Effect": "Allow",
+                  "Action": ["ec2:StopInstances", "ec2:TerminateInstances", "ec2:CreateImage"],
+                  "Resource": [
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:ec2:us-east-1:${AWS::AccountId}:instance/*"
+                    },
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:ec2:us-east-1:${AWS::AccountId}:volume/*"
+                    }
+                  ],
+                  "Condition": {
+                    "StringEquals": {
+                      "ec2:ResourceTag/Purpose": "github-egress-builder"
+                    }
+                  }
+                },
+                {
+                  "Sid": "CreateImageOutputs",
+                  "Effect": "Allow",
+                  "Action": "ec2:CreateImage",
+                  "Resource": [
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:ec2:us-east-1::image/*"
+                    },
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:ec2:us-east-1::snapshot/*"
+                    }
+                  ]
+                },
+                {
+                  "Sid": "PruneOldEgressAmis",
+                  "Effect": "Allow",
+                  "Action": ["ec2:DeregisterImage", "ec2:DeleteSnapshot"],
+                  "Resource": [
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:ec2:us-east-1::image/*"
+                    },
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:ec2:us-east-1::snapshot/*"
+                    }
+                  ],
+                  "Condition": {
+                    "StringEquals": {
+                      "ec2:ResourceTag/Purpose": "github-egress"
+                    }
+                  }
+                },
+                {
+                  "Sid": "PassScopedInstanceRoles",
+                  "Effect": "Allow",
+                  "Action": "iam:PassRole",
+                  "Resource": [
+                    {
+                      "Fn::GetAtt": ["BuilderInstanceRole", "Arn"]
+                    },
+                    {
+                      "Ref": "EgressInstanceRoleArn"
+                    }
+                  ],
+                  "Condition": {
+                    "StringEquals": {
+                      "iam:PassedToService": "ec2.amazonaws.com"
+                    }
+                  }
+                },
+                {
+                  "Sid": "UpdateEgressStackViaChangeSet",
+                  "Effect": "Allow",
+                  "Action": [
+                    "cloudformation:DescribeStacks",
+                    "cloudformation:DescribeStackResources",
+                    "cloudformation:DescribeStackEvents",
+                    "cloudformation:GetTemplate",
+                    "cloudformation:GetStackPolicy",
+                    "cloudformation:CreateChangeSet",
+                    "cloudformation:DescribeChangeSet",
+                    "cloudformation:ExecuteChangeSet",
+                    "cloudformation:DeleteChangeSet",
+                    "cloudformation:ContinueUpdateRollback"
+                  ],
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:cloudformation:us-east-1:${AWS::AccountId}:stack/${EgressStackName}/*"
+                  }
+                },
+                {
+                  "Sid": "UpdateEgressLaunchTemplate",
+                  "Effect": "Allow",
+                  "Action": [
+                    "ec2:CreateLaunchTemplateVersion",
+                    "ec2:ModifyLaunchTemplate",
+                    "ec2:DeleteLaunchTemplateVersions"
+                  ],
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:ec2:us-east-1:${AWS::AccountId}:launch-template/${EgressLaunchTemplateId}"
+                  }
+                },
+                {
+                  "Sid": "UpdateEgressAutoScalingGroups",
+                  "Effect": "Allow",
+                  "Action": [
+                    "autoscaling:UpdateAutoScalingGroup",
+                    "autoscaling:SuspendProcesses",
+                    "autoscaling:ResumeProcesses"
+                  ],
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:autoscaling:us-east-1:${AWS::AccountId}:autoScalingGroup:*:autoScalingGroupName/${EgressStackName}-egress-*"
+                  }
+                },
+                {
+                  "Sid": "ReadEgressLogs",
+                  "Effect": "Allow",
+                  "Action": [
+                    "logs:DescribeLogStreams",
+                    "logs:GetLogEvents",
+                    "logs:FilterLogEvents"
+                  ],
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:logs:us-east-1:${AWS::AccountId}:log-group:/kilo/github-egress:*"
+                  }
+                },
+                {
+                  "Sid": "DenyDestructiveNetworkStackAndIamChanges",
+                  "Effect": "Deny",
+                  "Action": [
+                    "cloudformation:DeleteStack",
+                    "cloudformation:SetStackPolicy",
+                    "ec2:ReleaseAddress",
+                    "ec2:DisassociateAddress",
+                    "ec2:AllocateAddress",
+                    "ec2:DeleteNatGateway",
+                    "ec2:DeleteVpc",
+                    "ec2:AuthorizeSecurityGroupIngress",
+                    "ec2:RevokeSecurityGroupIngress",
+                    "ec2:CreateSecurityGroup",
+                    "ec2:DeleteSecurityGroup",
+                    "iam:Create*",
+                    "iam:Delete*",
+                    "iam:Put*",
+                    "iam:Attach*",
+                    "iam:Detach*",
+                    "iam:Update*"
+                  ],
+                  "Resource": "*"
+                }
+              ]
+            }
+          }
+        ],
+        "Tags": [
+          {
+            "Key": "Purpose",
+            "Value": "github-egress-ci"
+          }
+        ]
+      }
+    }
+  },
+  "Outputs": {
+    "GitHubOidcProviderArn": {
+      "Description": "ARN of the GitHub Actions IAM OIDC provider.",
+      "Value": {
+        "Ref": "GitHubOidcProvider"
+      }
+    },
+    "CiDeployRoleArn": {
+      "Description": "ARN of the scoped GitHub Actions deploy role (set as AWS_GITHUB_EGRESS_DEPLOY_ROLE_ARN repo variable).",
+      "Value": {
+        "Fn::GetAtt": ["CiDeployRole", "Arn"]
+      }
+    },
+    "StagingBucketName": {
+      "Description": "Private S3 bucket used to pass server.mjs to the isolated AMI builder (set as AWS_GITHUB_EGRESS_BAKE_BUCKET repo variable).",
+      "Value": {
+        "Ref": "StagingBucket"
+      }
+    },
+    "BakeSubnetId": {
+      "Description": "Public subnet inside the isolated AMI bake VPC (set as AWS_GITHUB_EGRESS_BAKE_SUBNET_ID repo variable).",
+      "Value": {
+        "Ref": "BakePublicSubnet"
+      }
+    },
+    "BakeSecurityGroupId": {
+      "Description": "Zero-inbound security group for the isolated AMI builder (set as AWS_GITHUB_EGRESS_BAKE_SG_ID repo variable).",
+      "Value": {
+        "Ref": "BakeSecurityGroup"
+      }
+    },
+    "BuilderInstanceProfileArn": {
+      "Description": "Read-only instance profile ARN attached to the AMI builder (set as AWS_GITHUB_EGRESS_BUILDER_INSTANCE_PROFILE_ARN repo variable).",
+      "Value": {
+        "Fn::GetAtt": ["BuilderInstanceProfile", "Arn"]
+      }
+    }
+  }
+}

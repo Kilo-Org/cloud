@@ -136,7 +136,7 @@ test('one Auto Scaling group runs in each private subnet and both roll on an AMI
     ['EgressGroupA', 'EgressGroupB']
   );
   const subnets = [];
-  for (const [name, { Properties, UpdatePolicy }] of groups) {
+  for (const [name, { Properties, CreationPolicy, UpdatePolicy }] of groups) {
     assert.equal(Properties.MinSize, '1', name);
     assert.equal(Properties.MaxSize, '2', name);
     assert.equal(Properties.DesiredCapacity, '1', name);
@@ -149,15 +149,24 @@ test('one Auto Scaling group runs in each private subnet and both roll on an AMI
     });
     assert.equal(Properties.VPCZoneIdentifier.length, 1, name);
     subnets.push(Properties.VPCZoneIdentifier[0]);
-    // An AmiId change must replace the running instance, not only the template.
+    assert.deepEqual(CreationPolicy, {
+      ResourceSignal: {
+        Count: 1,
+        Timeout: 'PT5M',
+      },
+    });
+    // Rolling updates wait for cfn-signal from the new instance before terminating the old one.
     assert.deepEqual(UpdatePolicy, {
       AutoScalingRollingUpdate: {
         MinInstancesInService: 1,
         MaxBatchSize: 1,
         PauseTime: 'PT5M',
+        WaitOnResourceSignals: true,
       },
     });
   }
+  // EgressGroupB rolls only after EgressGroupA proves healthy so a bad AMI cannot drain both zones.
+  assert.equal(resources.EgressGroupB.DependsOn, 'EgressGroupA');
   assert.deepEqual(subnets, [ref('PrivateSubnetA'), ref('PrivateSubnetB')]);
   assert.deepEqual(
     subnets.map(subnet => resources[subnet.Ref].Properties.AvailabilityZone),
@@ -206,6 +215,22 @@ test('the launch template takes the approved AMI, has no public address and requ
   assert.match(userData, /GITHUB_EGRESS_PUBLIC_URL=\$\{PublicUrl\}/);
   assert.match(userData, /GITHUB_EGRESS_PORT=8080/);
   assert.match(userData, /systemctl enable --now github-egress\.service/);
+  assert.match(userData, /169\.254\.169\.254\/latest\/api\/token/);
+  assert.match(userData, /placement\/availability-zone/);
+  assert.match(userData, /127\.0\.0\.1:8080\/healthz/);
+  assert.match(
+    userData,
+    /\/opt\/aws\/bin\/cfn-signal -e "\$rc" --stack "\$\{AWS::StackName\}" --resource "\$resource" --region "\$\{AWS::Region\}"/
+  );
+  // Every Fn::Sub placeholder in UserData must be a known parameter or pseudo-parameter.
+  const subPlaceholders = [...userData.matchAll(/\$\{([^}]+)\}/g)].map(match => match[1]);
+  assert.deepEqual([...new Set(subPlaceholders)].sort(), [
+    'AWS::Region',
+    'AWS::StackName',
+    'AvailabilityZoneA',
+    'AvailabilityZoneB',
+    'PublicUrl',
+  ]);
   assert.doesNotMatch(userData, /s3:\/\/|aws s3|ssm:/);
 });
 
@@ -242,15 +267,42 @@ test('no SSH, and the load balancer is the only ingress source for the instances
     assert.notEqual(rule.ToPort, 22, name);
   }
 
-  assert.deepEqual(inlineIngress('AlbSecurityGroup'), [
-    {
-      Description: 'Public HTTPS only.',
+  // Keep GroupDescription stable: changing it replaces AlbSecurityGroup in CloudFormation.
+  assert.equal(
+    resources.AlbSecurityGroup.Properties.GroupDescription,
+    'Public HTTPS load balancer for the GitHub egress.'
+  );
+  const expectedCloudflareIpv4Cidrs = [
+    '173.245.48.0/20',
+    '103.21.244.0/22',
+    '103.22.200.0/22',
+    '103.31.4.0/22',
+    '141.101.64.0/18',
+    '108.162.192.0/18',
+    '190.93.240.0/20',
+    '188.114.96.0/20',
+    '197.234.240.0/22',
+    '198.41.128.0/17',
+    '162.158.0.0/15',
+    '104.16.0.0/13',
+    '104.24.0.0/14',
+    '172.64.0.0/13',
+    '131.0.72.0/22',
+  ];
+  assert.deepEqual(
+    inlineIngress('AlbSecurityGroup'),
+    expectedCloudflareIpv4Cidrs.map(cidr => ({
+      Description: 'Cloudflare proxied HTTPS',
       IpProtocol: 'tcp',
       FromPort: 443,
       ToPort: 443,
-      CidrIp: '0.0.0.0/0',
-    },
-  ]);
+      CidrIp: cidr,
+    }))
+  );
+  for (const { name, rule } of allIngress) {
+    assert.notEqual(rule.CidrIp, '0.0.0.0/0', name);
+    assert.notEqual(rule.CidrIpv6, '::/0', name);
+  }
 
   // The instance holds no inline ingress, so it does not reference the load balancer group.
   assert.equal(resources.InstanceSecurityGroup.Properties.SecurityGroupIngress, undefined);

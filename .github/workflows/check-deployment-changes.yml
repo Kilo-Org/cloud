@@ -17,6 +17,8 @@ on:
         value: ${{ jobs.check.outputs.github_app_relay_changed }}
       has_env_manifest:
         value: ${{ jobs.check.outputs.has_env_manifest }}
+      github_egress_changed:
+        value: ${{ jobs.check.outputs.github_egress_changed }}
 
 permissions:
   contents: read
@@ -35,6 +37,7 @@ jobs:
       should_deploy: ${{ steps.changes.outputs.should_deploy }}
       github_app_relay_changed: ${{ steps.changes.outputs.github_app_relay_changed }}
       has_env_manifest: ${{ steps.changes.outputs.has_env_manifest }}
+      github_egress_changed: ${{ steps.changes.outputs.github_egress_changed }}
     steps:
       # The caller admits the trigger. The `github` context belongs to the
       # caller workflow, so the trigger is available here for the run summary.
@@ -115,6 +118,7 @@ jobs:
             echo "should_deploy=false" >> "$GITHUB_OUTPUT"
             echo "github_app_relay_changed=false" >> "$GITHUB_OUTPUT"
             echo "has_env_manifest=false" >> "$GITHUB_OUTPUT"
+            echo "github_egress_changed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -150,6 +154,7 @@ jobs:
               echo "should_deploy=false" >> "$GITHUB_OUTPUT"
               echo "github_app_relay_changed=false" >> "$GITHUB_OUTPUT"
               echo "has_env_manifest=false" >> "$GITHUB_OUTPUT"
+              echo "github_egress_changed=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
             echo "::error::Last deployed SHA and tested candidate have diverged"
@@ -211,6 +216,7 @@ jobs:
             .github/workflows/stage-vercel-deployment.yml \
             .github/workflows/install-vercel-cli.yml \
             .github/workflows/decide-vercel-apps.yml \
+            .github/workflows/deploy-github-egress.yml \
             scripts/vercel-live-commit.mjs \
             scripts/vercel-app-decision.mjs \
             scripts/affected-workspaces.mjs; then
@@ -218,6 +224,7 @@ jobs:
             echo "should_deploy=false" >> "$GITHUB_OUTPUT"
             echo "github_app_relay_changed=false" >> "$GITHUB_OUTPUT"
             echo "has_env_manifest=false" >> "$GITHUB_OUTPUT"
+            echo "github_egress_changed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -258,3 +265,25 @@ jobs:
             process.stdout.write(found ? "true" : "false");
           ' "$target_sha")
           echo "has_env_manifest=$has_env_manifest" >> "$GITHUB_OUTPUT"
+          if git diff --no-renames --quiet "$base_sha" "$target_sha" -- \
+            services/github-egress \
+            packages/github-egress-client \
+            packages/sts-contracts \
+            packages/verify \
+            .github/workflows/deploy-github-egress.yml \
+            pnpm-workspace.yaml \
+            pnpm-lock.yaml \
+            patches \
+            ':(exclude,glob)**/*.md' \
+            ':(exclude)services/github-egress/test' \
+            ':(exclude)packages/github-egress-client/test' \
+            ':(exclude)packages/verify/test' \
+            ':(exclude,glob)services/github-egress/deploy/aws/*.test.mjs' \
+            ':(exclude,glob)services/github-egress/deploy/aws/*.fixture.json' \
+            ':(exclude,glob)packages/github-egress-client/**/*.test.ts' \
+            ':(exclude,glob)packages/sts-contracts/**/*.test.ts' \
+            ':(exclude,glob)packages/verify/**/*.test.ts'; then
+            echo "github_egress_changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "github_egress_changed=true" >> "$GITHUB_OUTPUT"
+          fi

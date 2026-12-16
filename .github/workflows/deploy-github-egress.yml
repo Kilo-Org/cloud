@@ -1,0 +1,250 @@
+name: Deploy GitHub Egress
+
+# Builds @kilocode/github-egress in an unprivileged job, runs local behavioral checks against
+# dist/server.mjs, then assumes the scoped AWS GitHub OIDC role in a separate deploy job (with
+# zero pnpm install) to bake or reuse a content-addressed arm64 AL2023 AMI and roll the
+# github-egress CloudFormation stack via an inspected change set.
+
+on:
+  workflow_call:
+    inputs:
+      source_sha:
+        description: 'Exact tested commit to deploy (defaults to the caller SHA)'
+        required: false
+        default: ''
+        type: string
+      force_rebake:
+        description: 'Force baking a fresh AMI even when a matching BuildKey AMI already exists'
+        required: false
+        default: false
+        type: boolean
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: 'Exact commit on main to deploy (defaults to main HEAD)'
+        required: false
+        default: ''
+        type: string
+      force_rebake:
+        description: 'Force baking a fresh AMI even when a matching BuildKey AMI already exists'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+env:
+  BUNDLE_ARTIFACT: github-egress-server.mjs
+
+jobs:
+  build:
+    # Guard: privileged pipeline — only the canonical repo on main may run it.
+    if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      bundle_sha256: ${{ steps.bundle.outputs.sha256 }}
+      resolved_sha: ${{ steps.resolve.outputs.sha }}
+    steps:
+      - name: Validate source_sha input format
+        if: inputs.source_sha != ''
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::source_sha must be a 40-character lowercase hex commit SHA" >&2
+            exit 1
+          fi
+
+      - name: Checkout code
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Checkout ancestry helper from workflow revision
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ github.workflow_sha || github.sha }}
+          path: .ci-helpers
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: /services/github-egress/deploy/aws/verify-main-ancestor.sh
+
+      - name: Verify commit ancestry on origin/main
+        id: resolve
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          set -euo pipefail
+          sha="$(bash "$GITHUB_WORKSPACE/.ci-helpers/services/github-egress/deploy/aws/verify-main-ancestor.sh")"
+          rm -rf "$GITHUB_WORKSPACE/.ci-helpers"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: |
+          for attempt in 1 2 3; do
+            pnpm install --frozen-lockfile --filter '@kilocode/github-egress...' --filter kilocode-monorepo && exit 0
+            echo "::warning::pnpm install failed (attempt $attempt of 3)"
+            [ "$attempt" -lt 3 ] && sleep $((attempt * 20))
+          done
+          exit 1
+
+      - name: Build and verify GitHub egress bundle
+        id: bundle
+        run: |
+          set -euo pipefail
+          pnpm --filter @kilocode/github-egress build
+          pnpm --filter @kilocode/github-egress test
+          pnpm --filter @kilocode/github-egress test:aws-templates
+          node services/github-egress/deploy/aws/verify-bundle.mjs services/github-egress/dist/server.mjs
+          cp services/github-egress/dist/server.mjs "$RUNNER_TEMP/$BUNDLE_ARTIFACT"
+          sha256="$(sha256sum "$RUNNER_TEMP/$BUNDLE_ARTIFACT" | awk '{print $1}')"
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
+
+      - name: Upload verified bundle
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ env.BUNDLE_ARTIFACT }}
+          path: ${{ runner.temp }}/${{ env.BUNDLE_ARTIFACT }}
+          archive: false
+          overwrite: true
+          retention-days: 7
+          if-no-files-found: error
+
+  deploy:
+    needs: build
+    # Guard: privileged deploy — only the canonical repo on main may run it.
+    if: >-
+      github.repository == 'Kilo-Org/cloud' &&
+      github.ref == 'refs/heads/main' &&
+      needs.build.result == 'success'
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 60
+    environment: production-github-egress
+    concurrency:
+      group: deploy-github-egress-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout CloudFormation template from candidate revision
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ needs.build.outputs.resolved_sha }}
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: /services/github-egress/deploy/aws/template.egress.json
+
+      - name: Checkout deploy scripts and stack policy from workflow revision
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ github.workflow_sha || github.sha }}
+          path: .ci-helpers
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /services/github-egress/deploy/aws/verify-main-ancestor.sh
+            /services/github-egress/deploy/aws/bake-ami.sh
+            /services/github-egress/deploy/aws/deploy.sh
+            /services/github-egress/deploy/aws/stack-policy.json
+
+      - name: Verify candidate ancestry on origin/main
+        id: verify-ancestry
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ needs.build.outputs.resolved_sha }}
+        run: |
+          set -euo pipefail
+          bash "$GITHUB_WORKSPACE/.ci-helpers/services/github-egress/deploy/aws/verify-main-ancestor.sh" >/dev/null
+
+      - name: Download verified bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ${{ env.BUNDLE_ARTIFACT }}
+          path: ${{ runner.temp }}/github-egress-artifact
+          skip-decompress: true
+
+      - name: Verify bundle SHA-256
+        id: verify-bundle
+        shell: bash
+        env:
+          BUNDLE_SHA256: ${{ needs.build.outputs.bundle_sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$BUNDLE_SHA256" =~ ^[a-f0-9]{64}$ ]]
+          bundle="$RUNNER_TEMP/github-egress-artifact/$BUNDLE_ARTIFACT"
+          printf '%s  %s\n' "$BUNDLE_SHA256" "$bundle" | sha256sum --check --strict
+          echo "bundle_path=$bundle" >> "$GITHUB_OUTPUT"
+
+      - name: Configure AWS credentials via GitHub OIDC
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          aws-region: us-east-1
+          role-to-assume: ${{ vars.AWS_GITHUB_EGRESS_DEPLOY_ROLE_ARN }}
+          role-session-name: github-egress-${{ github.run_id }}-${{ github.run_attempt }}
+          role-duration-seconds: 3600
+
+      - name: Bake or reuse content-addressed arm64 AMI
+        id: bake
+        shell: bash
+        env:
+          AWS_REGION: us-east-1
+          BUNDLE_PATH: ${{ steps.verify-bundle.outputs.bundle_path }}
+          EXPECTED_BUNDLE_SHA256: ${{ needs.build.outputs.bundle_sha256 }}
+          BAKE_BUCKET: ${{ vars.AWS_GITHUB_EGRESS_BAKE_BUCKET }}
+          BAKE_SUBNET_ID: ${{ vars.AWS_GITHUB_EGRESS_BAKE_SUBNET_ID }}
+          BAKE_SG_ID: ${{ vars.AWS_GITHUB_EGRESS_BAKE_SG_ID }}
+          BUILDER_INSTANCE_PROFILE_ARN: ${{ vars.AWS_GITHUB_EGRESS_BUILDER_INSTANCE_PROFILE_ARN }}
+          GIT_SHA: ${{ needs.build.outputs.resolved_sha }}
+          FORCE_REBAKE: ${{ inputs.force_rebake }}
+        run: |
+          set -euo pipefail
+          ami_id="$(bash "$GITHUB_WORKSPACE/.ci-helpers/services/github-egress/deploy/aws/bake-ami.sh")"
+          [[ "$ami_id" =~ ^ami-[0-9a-f]+$ ]]
+          echo "ami_id=$ami_id" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy CloudFormation change set and verify live egress
+        shell: bash
+        env:
+          AWS_REGION: us-east-1
+          STACK_NAME: github-egress
+          AMI_ID: ${{ steps.bake.outputs.ami_id }}
+          TEMPLATE_PATH: services/github-egress/deploy/aws/template.egress.json
+          STACK_POLICY_PATH: .ci-helpers/services/github-egress/deploy/aws/stack-policy.json
+        run: |
+          set -euo pipefail
+          bash "$GITHUB_WORKSPACE/.ci-helpers/services/github-egress/deploy/aws/deploy.sh"
+          {
+            echo "Deployed \`@kilocode/github-egress\`"
+            echo "- Commit: \`${{ needs.build.outputs.resolved_sha }}\`"
+            echo "- Bundle SHA-256: \`${{ needs.build.outputs.bundle_sha256 }}\`"
+            echo "- AMI: \`${{ steps.bake.outputs.ami_id }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"

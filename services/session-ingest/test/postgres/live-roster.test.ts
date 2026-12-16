@@ -17,9 +17,11 @@ const owner = `oauth/live-roster-${nonce}`;
 const peer = `oauth/live-roster-peer-${nonce}`;
 const organizationA = crypto.randomUUID();
 const organizationB = crypto.randomUUID();
+const childOrganization = crypto.randomUUID();
 const personalSession = `ses_personal_${nonce}`;
 const orgASession = `ses_org_a_${nonce}`;
 const orgBSession = `ses_org_b_${nonce}`;
+const childSession = `ses_child_org_${nonce}`;
 const peerSession = `ses_peer_${nonce}`;
 
 let connectionString: string;
@@ -73,9 +75,10 @@ beforeAll(async () => {
            (${peer}, ${`live-roster-peer-${nonce}@example.invalid`}, 'Live Roster Peer', '', ${`cus_peer_${nonce}`}, 'live-roster-peer-pepper')
   `);
   await client.db.execute(sql`
-    INSERT INTO organizations (id, name, created_by_kilo_user_id)
-    VALUES (${organizationA}, 'Live Roster A', ${owner}),
-           (${organizationB}, 'Live Roster B', ${owner})
+    INSERT INTO organizations (id, name, created_by_kilo_user_id, parent_organization_id)
+    VALUES (${organizationA}, 'Live Roster A', ${owner}, NULL),
+           (${organizationB}, 'Live Roster B', ${owner}, NULL),
+           (${childOrganization}, 'Live Roster Child of A', ${owner}, ${organizationA})
   `);
   await client.db.execute(sql`
     INSERT INTO organization_memberships (organization_id, kilo_user_id, role)
@@ -87,6 +90,7 @@ beforeAll(async () => {
     VALUES (${personalSession}, ${owner}, NULL, 'Personal'),
            (${orgASession}, ${owner}, ${organizationA}, 'Org A'),
            (${orgBSession}, ${owner}, ${organizationB}, 'Org B'),
+           (${childSession}, ${owner}, ${childOrganization}, 'Child of Org A'),
            (${peerSession}, ${peer}, NULL, 'Peer')
   `);
 });
@@ -96,7 +100,7 @@ afterAll(async () => {
   await client.db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.kilo_user_id, owner));
   await client.db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.kilo_user_id, peer));
   await client.db.execute(
-    sql`DELETE FROM organizations WHERE id IN (${organizationA}, ${organizationB})`
+    sql`DELETE FROM organizations WHERE id IN (${organizationA}, ${organizationB}, ${childOrganization})`
   );
   await client.db.execute(sql`DELETE FROM kilocode_users WHERE id IN (${owner}, ${peer})`);
   await client.pool.end();
@@ -330,15 +334,18 @@ describe('live roster correctness invariants', () => {
     expect(row && new Date(row.updatedAt).toISOString()).toBe(updatedAt);
   });
 
-  it('clears live claims across organizations without clearing personal claims', async () => {
+  it('fences parent and child claims while unrelated claims stay visible and renew', async () => {
+    const incarnation = 'conn-parent-removal';
     await expireLease(orgASession);
     await expireLease(orgBSession);
     await expireLease(personalSession);
-    await claim([orgASession], organizationA, 'conn-clear-all');
-    await claim([orgBSession], organizationB, 'conn-clear-all');
-    await claim([personalSession], null, 'conn-clear-all');
+    await claim([orgASession], organizationA, incarnation);
+    await claim([childSession], childOrganization, incarnation);
+    const unrelated = await claim([orgBSession], organizationB, incarnation);
+    await claim([personalSession], null, incarnation);
     expect((await read(organizationA)).map(row => row.sessionId)).toContain(orgASession);
-    expect((await read(organizationB)).map(row => row.sessionId)).toContain(orgBSession);
+    expect((await read(childOrganization)).map(row => row.sessionId)).toContain(childSession);
+    expect(unrelated.claimed).toEqual([{ sessionId: orgBSession, fence: expect.any(String) }]);
 
     await clearLiveRosterOrganizationClaims(workerDb(), {
       kiloUserId: owner,
@@ -347,8 +354,12 @@ describe('live roster correctness invariants', () => {
     });
 
     await expect(read(organizationA)).resolves.toEqual([]);
-    await expect(read(organizationB)).resolves.toEqual([]);
+    await expect(read(childOrganization)).resolves.toEqual([]);
     expect((await read(null)).map(row => row.sessionId)).toContain(personalSession);
+    expect((await read(organizationB)).map(({ sessionId, fence }) => ({ sessionId, fence }))).toEqual(
+      unrelated.claimed
+    );
+    await expect(claim([orgBSession], organizationB, incarnation)).resolves.toEqual(unrelated);
   });
 
   it('never returns a claim whose recorded fence is NULL', async () => {

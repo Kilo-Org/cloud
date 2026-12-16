@@ -291,7 +291,9 @@ describe('session access invalidation route', () => {
         const condition = where.mock.calls[0]?.[0];
         if (!condition) throw new Error('Expected a roster cleanup predicate');
         expect(new PgDialect().sqlToQuery(condition).params).toEqual(
-          allSessions ? ['usr_removed'] : ['usr_removed', organizationId]
+          allSessions
+            ? ['usr_removed', organizationId, organizationId]
+            : ['usr_removed', organizationId]
         );
       }
       if (allSessions) {

@@ -1,5 +1,5 @@
 import type { WorkerDb } from '@kilocode/db/client';
-import { cli_sessions_v2 } from '@kilocode/db/schema';
+import { cli_sessions_v2, organizations } from '@kilocode/db/schema';
 import { activeOrganizationAccessSql } from '@kilocode/worker-utils';
 import { and, eq, gt, inArray, isNull, lte, or, sql } from 'drizzle-orm';
 import type { InterruptTarget } from '../types/tenant-roster';
@@ -202,9 +202,16 @@ export async function clearLiveRosterOrganizationClaims(
     .where(
       and(
         eq(cli_sessions_v2.kilo_user_id, params.kiloUserId),
-        params.allSessions
-          ? sql`${cli_sessions_v2.organization_id} is not null`
-          : eq(cli_sessions_v2.organization_id, params.organizationId),
+        or(
+          eq(cli_sessions_v2.organization_id, params.organizationId),
+          params.allSessions
+            ? sql`${cli_sessions_v2.organization_id} IN (
+                SELECT ${organizations.id}
+                FROM ${organizations}
+                WHERE ${eq(organizations.parent_organization_id, params.organizationId)}
+              )`
+            : undefined
+        ),
         sql`${cli_sessions_v2.live_roster_claim_incarnation} is not null`
       )
     )

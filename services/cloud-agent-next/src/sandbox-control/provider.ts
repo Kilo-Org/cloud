@@ -113,6 +113,8 @@ export type StopResult = 'terminal' | 'retryable';
 export type RetainedWorkspaceTarget = {
   generation: string;
   allocationId: string;
+  /** The allocation that created the generation; AWS keeps it across resumes. */
+  createdForAllocation: string;
   /** True only while the provider holds the disk for a resume. */
   retained: boolean;
   /** The provider installation that owns the disk, when the provider pins one. */
@@ -135,10 +137,12 @@ export type RetainedWorkspaceInstallationCheck = 'verified' | 'mismatch' | 'unav
 
 /**
  * One retained-disk teardown. `refused` means the provider no longer holds the
- * named disk: a newer allocation reserved it, or it is already gone. A caller
- * that reports a completed release must require `destroyed`.
+ * named disk: a newer allocation reserved it, or it is already gone. `accepted`
+ * means the provider accepted an asynchronous destructive request, such as an
+ * EC2 termination, and the teardown is still pending. A caller that reports a
+ * completed release must require `destroyed`.
  */
-export type RetainedWorkspaceDestroyResult = 'destroyed' | 'refused' | 'retryable';
+export type RetainedWorkspaceDestroyResult = 'destroyed' | 'refused' | 'retryable' | 'accepted';
 
 export class ProviderStoppedError extends Error {
   constructor() {

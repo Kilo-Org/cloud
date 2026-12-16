@@ -63,6 +63,9 @@ function fixture(
   let now = 1000;
   /** Revokes stay pending while the proxy still holds the grant. */
   let proxyHolds = false;
+  let liveConfig = config;
+  let liveConfigError: Error | undefined;
+  let attachmentInstanceId = instanceId;
   const describeVolume = vi.fn<AwsEc2Client['describeVolume']>(async id => {
     if (!vm || !volumesRemain) return null;
     return {
@@ -70,7 +73,7 @@ function fixture(
       encrypted,
       state: 'in-use',
       tags: vm.tags,
-      attachments: [{ ...root, instanceId, state: 'attached' }],
+      attachments: [{ ...root, instanceId: attachmentInstanceId, state: 'attached' }],
     };
   });
   const ec2 = {
@@ -176,7 +179,15 @@ function fixture(
       if (configurationError) throw configurationError;
       return currentConfig;
     },
-    runtime: async () => ({ ec2, objects, assertTierSupport }),
+    runtime: async () => ({
+      ec2,
+      objects,
+      assertTierSupport,
+      resolveStack: async () => {
+        if (liveConfigError) throw liveConfigError;
+        return liveConfig;
+      },
+    }),
     ...(options.instanceType === undefined ? {} : { instanceType: options.instanceType }),
     ...(options.serialize === undefined ? {} : { serialize: options.serialize }),
     egress,
@@ -215,6 +226,15 @@ function fixture(
     },
     setConfig(next: typeof config) {
       currentConfig = next;
+    },
+    setLiveConfig(next: typeof config) {
+      liveConfig = next;
+    },
+    failLiveStack(error: Error | undefined) {
+      liveConfigError = error;
+    },
+    changeAttachment(nextInstanceId: string) {
+      attachmentInstanceId = nextInstanceId;
     },
     failConfiguration(error: Error | undefined) {
       configurationError = error;
@@ -627,6 +647,7 @@ describe('EC2 retained workspace lifecycle', () => {
     await expect(f.controller.retainedDisk()).resolves.toEqual({
       generation: workspace.generation,
       allocationId: workspace.allocation.id,
+      createdForAllocation: firstAllocation,
       retained: true,
       installation: config.installation,
     });
@@ -694,8 +715,112 @@ describe('EC2 retained workspace lifecycle', () => {
     f.failConfiguration(undefined);
     f.setConfig(config);
     await expect(f.controller.verifyInstallation(disk)).resolves.toBe('verified');
-    expect(await f.controller.destroy(disk)).toBe('pending');
+    expect(await f.controller.destroy(disk)).toBe('accepted');
     expect(f.ec2.terminate).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses an explicit teardown when the live stack identity drifted with an unchanged saved connection', async () => {
+    const f = fixture();
+    const ref = await f.controller.reserve(firstAllocation);
+    await f.controller.launch(ref, startup, 5000);
+    await f.controller.confirmAdmission(ref);
+    f.state('stopped');
+    expect(await f.controller.stopVerified(ref)).toBe('ready');
+    const workspace = f.workspace();
+    const disk = {
+      generation: workspace.generation,
+      allocationId: workspace.allocation.id,
+      installation: config.installation,
+    };
+    f.setLiveConfig(
+      awsEc2ByocConfigurationSchema.parse({
+        ...config,
+        externalId: '00000000000000000000000000000002',
+      })
+    );
+    await expect(f.controller.verifyInstallation(disk)).resolves.toBe('mismatch');
+    expect(await f.controller.destroy(disk)).toBe('refused');
+    expect(f.ec2.terminate).not.toHaveBeenCalled();
+
+    f.failLiveStack(new Error('stack read unavailable'));
+    await expect(f.controller.verifyInstallation(disk)).resolves.toBe('unavailable');
+    expect(await f.controller.destroy(disk)).toBe('pending');
+    expect(f.ec2.terminate).not.toHaveBeenCalled();
+  });
+
+  it('refuses an explicit teardown when the live instance is running', async () => {
+    const f = fixture();
+    const ref = await f.controller.reserve(firstAllocation);
+    await f.controller.launch(ref, startup, 5000);
+    await f.controller.confirmAdmission(ref);
+    f.state('stopped');
+    expect(await f.controller.stopVerified(ref)).toBe('ready');
+    const workspace = f.workspace();
+    const disk = {
+      generation: workspace.generation,
+      allocationId: workspace.allocation.id,
+      installation: config.installation,
+    };
+    f.state('running');
+    await expect(f.controller.verifyInstallation(disk)).resolves.toBe('mismatch');
+    expect(await f.controller.destroy(disk)).toBe('refused');
+    expect(f.ec2.terminate).not.toHaveBeenCalled();
+    expect(f.workspace().phase).toBe('retained');
+  });
+
+  it('refuses an explicit teardown when the live root attachment changed', async () => {
+    const f = fixture();
+    const ref = await f.controller.reserve(firstAllocation);
+    await f.controller.launch(ref, startup, 5000);
+    await f.controller.confirmAdmission(ref);
+    f.state('stopped');
+    expect(await f.controller.stopVerified(ref)).toBe('ready');
+    const workspace = f.workspace();
+    const disk = {
+      generation: workspace.generation,
+      allocationId: workspace.allocation.id,
+      installation: config.installation,
+    };
+    f.changeAttachment('i-0fedcba9876543210');
+    await expect(f.controller.verifyInstallation(disk)).resolves.toBe('mismatch');
+    expect(await f.controller.destroy(disk)).toBe('refused');
+    expect(f.ec2.terminate).not.toHaveBeenCalled();
+    expect(f.workspace().phase).toBe('retained');
+  });
+
+  it('refuses an explicit teardown after a generation was resumed by a newer allocation', async () => {
+    const f = fixture();
+    const firstRef = await f.controller.reserve(firstAllocation);
+    await f.controller.launch(firstRef, startup, 5000);
+    await f.controller.confirmAdmission(firstRef);
+    f.state('stopped');
+    expect(await f.controller.stopVerified(firstRef)).toBe('ready');
+    const generation = f.workspace().generation;
+
+    const secondRef = await f.controller.reserve(nextAllocation);
+    await f.controller.launch(secondRef, startup, 5000);
+    f.state('running');
+    await f.controller.confirmAdmission(secondRef);
+    expect(await f.controller.stopVerified(secondRef)).toBe('pending');
+    f.state('stopped');
+    expect(await f.controller.stopVerified(secondRef)).toBe('ready');
+    await expect(f.controller.retainedDisk()).resolves.toEqual({
+      generation,
+      allocationId: nextAllocation,
+      createdForAllocation: firstAllocation,
+      retained: true,
+      installation: config.installation,
+    });
+
+    const disk = {
+      generation,
+      allocationId: nextAllocation,
+      installation: config.installation,
+    };
+    await expect(f.controller.verifyInstallation(disk)).resolves.toBe('mismatch');
+    expect(await f.controller.destroy(disk)).toBe('refused');
+    expect(f.ec2.terminate).not.toHaveBeenCalled();
+    expect(f.workspace().phase).toBe('retained');
   });
 
   it('does not tear down a live allocation that holds the retained disk', async () => {

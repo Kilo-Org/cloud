@@ -2,9 +2,10 @@
 # for finished code-review workspaces. The dry-run job gets the read-only
 # `production-operator-scripts-read` environment and the read-scoped STS token;
 # the apply job gets the peer-reviewed `production-operator-scripts-write`
-# environment and the apply-scoped STS token. Both jobs run only on a manual
-# workflow_dispatch from main, and merge or deployment alone has no cleanup side
-# effect. See docs/retained-disk-backfill.md.
+# environment and the apply-scoped STS token. Candidates arrive only as an
+# encrypted envelope and are decrypted with the protected environment secret.
+# Both jobs run only on a manual workflow_dispatch from main, and merge or
+# deployment alone has no cleanup side effect. See docs/retained-disk-backfill.md.
 name: Backfill retained BYOC disks
 
 on:
@@ -16,10 +17,15 @@ on:
         required: true
         default: dry-run
         options: [dry-run, apply]
-      candidates_json:
-        description: 'JSON array of explicit candidates: sandboxId, sessionId, generation, allocationId and optional installation'
+      encrypted_candidates:
+        description: 'Base64 encrypted candidate envelope produced by scripts/ci/retained-disk-backfill.mjs --encrypt'
         type: string
         required: true
+      allow_expansion:
+        description: 'Allow an apply batch above the approved five-volume pilot limit after a successful pilot'
+        type: boolean
+        required: false
+        default: false
 
 permissions: {}
 
@@ -56,7 +62,8 @@ jobs:
 
       - name: Run retained disk backfill dry run
         env:
-          CANDIDATES_JSON: ${{ inputs.candidates_json }}
+          BACKFILL_ENCRYPTED_CANDIDATES: ${{ inputs.encrypted_candidates }}
+          BACKFILL_CANDIDATES_PRIVATE_KEY: ${{ secrets.RETAINED_DISK_BACKFILL_CANDIDATES_PRIVATE_KEY }}
         run: node scripts/ci/retained-disk-backfill.mjs --mode dry-run
 
       - name: Upload backfill summary
@@ -96,8 +103,15 @@ jobs:
 
       - name: Run retained disk backfill apply
         env:
-          CANDIDATES_JSON: ${{ inputs.candidates_json }}
-        run: node scripts/ci/retained-disk-backfill.mjs --mode apply
+          BACKFILL_ENCRYPTED_CANDIDATES: ${{ inputs.encrypted_candidates }}
+          BACKFILL_CANDIDATES_PRIVATE_KEY: ${{ secrets.RETAINED_DISK_BACKFILL_CANDIDATES_PRIVATE_KEY }}
+          BACKFILL_ALLOW_EXPANSION: ${{ inputs.allow_expansion }}
+        run: |
+          args=(--mode apply)
+          if [[ "$BACKFILL_ALLOW_EXPANSION" == "true" ]]; then
+            args+=(--allow-expansion)
+          fi
+          node scripts/ci/retained-disk-backfill.mjs "${args[@]}"
 
       - name: Upload backfill summary
         if: always()

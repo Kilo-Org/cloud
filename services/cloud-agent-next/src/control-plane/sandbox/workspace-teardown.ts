@@ -875,10 +875,24 @@ export async function reconcileRetainedWorkspaceRelease(
       allocationId: claimed.allocationId,
       ...(claimed.installation === undefined ? {} : { installation: claimed.installation }),
     });
-    if (destroyed !== 'retryable') {
+    if (destroyed === 'destroyed' || destroyed === 'refused') {
       await platform.enqueue(async () =>
         finishRetainedWorkspaceRelease(platform, owners, claimed, destroyed)
       );
+      return;
+    }
+    if (destroyed === 'accepted') {
+      if (claimed.attempts === 1) {
+        logControlDiagnostic(
+          'retained_workspace_release_accepted',
+          {
+            sandboxId: platform.sandboxId,
+            idleMs: Math.max(0, Date.now() - claimed.scheduledAt),
+            diskSizeGiB: provider.diskSizeGiB,
+          },
+          'info'
+        );
+      }
       return;
     }
   } catch (error) {

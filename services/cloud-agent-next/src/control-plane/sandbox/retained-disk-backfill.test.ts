@@ -95,6 +95,7 @@ function input(
     target: {
       generation: CANDIDATE.generation,
       allocationId: CANDIDATE.allocationId,
+      createdForAllocation: CANDIDATE.allocationId,
       retained: true,
       installation: INSTALLATION,
     },
@@ -327,6 +328,7 @@ describe('retained disk backfill policy', () => {
         retained: true,
         generationMatches: true,
         allocationMatches: true,
+        createdForAllocationMatches: true,
         installationCheck: 'verified',
       },
     });
@@ -387,6 +389,7 @@ describe('retained disk backfill policy', () => {
         target: {
           generation: '55555555-5555-4555-8555-555555555555',
           allocationId: CANDIDATE.allocationId,
+          createdForAllocation: CANDIDATE.allocationId,
           retained: true,
           installation: INSTALLATION,
         },
@@ -399,6 +402,20 @@ describe('retained disk backfill policy', () => {
         target: {
           generation: CANDIDATE.generation,
           allocationId: '55555555-5555-4555-8555-555555555555',
+          createdForAllocation: CANDIDATE.allocationId,
+          retained: true,
+          installation: INSTALLATION,
+        },
+      },
+      'resumed_workspace',
+    ],
+    [
+      'resumed generation named by its latest allocation',
+      {
+        target: {
+          generation: CANDIDATE.generation,
+          allocationId: CANDIDATE.allocationId,
+          createdForAllocation: '55555555-5555-4555-8555-555555555555',
           retained: true,
           installation: INSTALLATION,
         },
@@ -411,6 +428,7 @@ describe('retained disk backfill policy', () => {
         target: {
           generation: CANDIDATE.generation,
           allocationId: CANDIDATE.allocationId,
+          createdForAllocation: CANDIDATE.allocationId,
           retained: false,
           installation: INSTALLATION,
         },
@@ -423,6 +441,7 @@ describe('retained disk backfill policy', () => {
         target: {
           generation: CANDIDATE.generation,
           allocationId: CANDIDATE.allocationId,
+          createdForAllocation: CANDIDATE.allocationId,
           retained: true,
         },
       },
@@ -484,9 +503,18 @@ describe('retained disk backfill counts', () => {
         { index: 0, decision: 'eligible' },
         { index: 1, decision: 'skipped', blocker: 'interactive_workspace' },
         { index: 2, decision: 'destroyed' },
-        { index: 3, decision: 'refused' },
-        { index: 4, decision: 'retryable' },
+        { index: 3, decision: 'accepted' },
+        { index: 4, decision: 'refused' },
+        { index: 5, decision: 'retryable' },
       ])
-    ).toEqual({ total: 5, eligible: 1, skipped: 1, destroyed: 1, refused: 1, retryable: 1 });
+    ).toEqual({
+      total: 6,
+      eligible: 1,
+      skipped: 1,
+      destroyed: 1,
+      accepted: 1,
+      refused: 1,
+      retryable: 1,
+    });
   });
 });

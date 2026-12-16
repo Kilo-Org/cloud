@@ -22,8 +22,10 @@ import type {
   RetainedWorkspaceTarget,
   RetainedWorkspaceTeardown,
 } from '../../src/sandbox-control/provider.js';
+import { logger } from '../../src/logger.js';
 import { createFakeCredentialBroker, installFakeSandboxEnv } from './helpers/fake-credentials.js';
-import { alarmAt, seedAllocation } from './helpers/sandbox-control.js';
+import { alarmAt, restart, seedAllocation } from './helpers/sandbox-control.js';
+import { installFakeProvider } from './helpers/sandbox-seams.js';
 import { waitFor } from './wait-for.js';
 
 const SESSION_ID = 'workspace_11111111-1111-4111-8111-111111111111';
@@ -49,7 +51,8 @@ type ProviderOptions = {
   target?: RetainedWorkspaceTarget | undefined;
   targetError?: boolean;
   installationChecks?: RetainedWorkspaceInstallationCheck[];
-  destroyResults?: Array<'destroyed' | 'refused' | 'retryable'>;
+  installationError?: boolean;
+  destroyResults?: Array<'destroyed' | 'accepted' | 'refused' | 'retryable'>;
   gateDestroy?: Promise<void>;
   onDestroyStarted?: () => void;
 };
@@ -61,11 +64,13 @@ function fakeProvider(options: ProviderOptions = {}) {
       : {
           generation: GENERATION,
           allocationId: ALLOCATION,
+          createdForAllocation: ALLOCATION,
           retained: true,
           installation: INSTALLATION,
         };
   const destroyCalls: RetainedWorkspaceTeardown[] = [];
   const verifyCalls: Array<RetainedWorkspaceTeardown & { installation: string }> = [];
+  let targetCalls = 0;
   const checks = [...(options.installationChecks ?? [])];
   const results = [...(options.destroyResults ?? [])];
   const provider: ProviderAdapter = {
@@ -89,11 +94,13 @@ function fakeProvider(options: ProviderOptions = {}) {
     retainedWorkspace: {
       available: async () => target?.retained === true,
       target: async () => {
+        targetCalls += 1;
         if (options.targetError) throw new Error('target read failed');
         return target === undefined ? undefined : { ...target };
       },
       verifyInstallation: async disk => {
         verifyCalls.push(disk);
+        if (options.installationError) throw new Error('installation read failed');
         return checks.shift() ?? 'verified';
       },
       verifyCurrentDisk: async () => true,
@@ -105,7 +112,7 @@ function fakeProvider(options: ProviderOptions = {}) {
       },
     },
   };
-  return { provider, destroyCalls, verifyCalls, target };
+  return { provider, destroyCalls, verifyCalls, targetCalls: () => targetCalls, target };
 }
 
 function awsPin(): StoredProviderPin {
@@ -256,6 +263,7 @@ describe('operator retained-disk backfill through the Sandbox DO', () => {
         retained: true,
         generationMatches: true,
         allocationMatches: true,
+        createdForAllocationMatches: true,
         installationCheck: 'verified',
       },
     });
@@ -373,6 +381,7 @@ describe('operator retained-disk backfill through the Sandbox DO', () => {
         target: {
           generation: '77777777-7777-4777-8777-777777777777',
           allocationId: ALLOCATION,
+          createdForAllocation: ALLOCATION,
           retained: true,
           installation: INSTALLATION,
         },
@@ -385,6 +394,20 @@ describe('operator retained-disk backfill through the Sandbox DO', () => {
         target: {
           generation: GENERATION,
           allocationId: '77777777-7777-4777-8777-777777777777',
+          createdForAllocation: ALLOCATION,
+          retained: true,
+          installation: INSTALLATION,
+        },
+      },
+      blocker: 'resumed_workspace',
+    },
+    {
+      name: 'previously resumed generation named by latest allocation',
+      options: {
+        target: {
+          generation: GENERATION,
+          allocationId: ALLOCATION,
+          createdForAllocation: '77777777-7777-4777-8777-777777777777',
           retained: true,
           installation: INSTALLATION,
         },
@@ -397,6 +420,7 @@ describe('operator retained-disk backfill through the Sandbox DO', () => {
         target: {
           generation: GENERATION,
           allocationId: ALLOCATION,
+          createdForAllocation: ALLOCATION,
           retained: false,
           installation: INSTALLATION,
         },
@@ -577,5 +601,121 @@ describe('operator retained-disk backfill through the Sandbox DO', () => {
       installation: INSTALLATION,
     });
     await waitFor(async () => expect(await releaseRecord(stub)).toBeUndefined());
+  });
+  it('reports an accepted asynchronous teardown and keeps the existing alarm retry', async () => {
+    const { stub, destroyCalls } = await setup({ destroyResults: ['accepted', 'destroyed'] });
+    await expect(
+      stub.backfillRetainedWorkspace({ mode: 'apply', candidate: CANDIDATE })
+    ).resolves.toMatchObject({ decision: 'accepted' });
+    expect(destroyCalls).toEqual([
+      { generation: GENERATION, allocationId: ALLOCATION, installation: INSTALLATION },
+    ]);
+    expect(await releaseRecord(stub)).toMatchObject({
+      generation: GENERATION,
+      allocationId: ALLOCATION,
+      installation: INSTALLATION,
+      startedAt: expect.any(Number),
+      attempts: 1,
+    });
+
+    await runInDurableObject(stub, (_instance, state) => {
+      const record = state.storage.kv.get<Record<string, unknown>>('retained_workspace_release');
+      if (!record) throw new Error('expected the started release');
+      state.storage.kv.put('retained_workspace_release', {
+        ...record,
+        retryAt: Date.now() - 1,
+        dueAt: Date.now() - 1,
+      });
+    });
+    await alarmAt(stub);
+    expect(destroyCalls).toHaveLength(2);
+    await waitFor(async () => expect(await releaseRecord(stub)).toBeUndefined());
+  });
+
+  it('dry-runs a cold known object without backfill state or a provider call', async () => {
+    const { stub, destroyCalls, verifyCalls, targetCalls } = await setup({
+      evidenceValue: { kind: 'blocked', blocker: 'review_evidence_unknown' },
+    });
+    await runInDurableObject(stub, async (instance, state) => {
+      const fresh = await restart(instance, state, next => {
+        installFakeSandboxEnv(next, createFakeCredentialBroker());
+        installFakeProvider(next, instance['owners'].provider.adapter());
+        next.retainedDiskBackfillEvidence = evidence({
+          kind: 'blocked',
+          blocker: 'review_evidence_unknown',
+        });
+      });
+      const alarmBefore = await state.storage.getAlarm();
+      const result = await fresh.backfillRetainedWorkspace({
+        mode: 'dry-run',
+        candidate: CANDIDATE,
+      });
+      expect(result).toMatchObject({ decision: 'skipped', blocker: 'review_evidence_unknown' });
+      expect(await state.storage.kv.get('retained_workspace_release')).toBeUndefined();
+      expect(await state.storage.kv.get('retained_workspace_deletion')).toBeUndefined();
+      expect(await state.storage.getAlarm()).toBe(alarmBefore);
+    });
+    expect(targetCalls()).toBe(0);
+    expect(verifyCalls).toEqual([]);
+    expect(destroyCalls).toEqual([]);
+  });
+
+  it('creates no backfill state and makes no provider call on first access to a cold object', async () => {
+    const stub = sandboxNamespace.getByName(SANDBOX_ID);
+    const result = await stub.backfillRetainedWorkspace({
+      mode: 'dry-run',
+      candidate: CANDIDATE,
+    });
+    expect(result).toMatchObject({ decision: 'skipped', blocker: 'provider_not_aws_byoc' });
+    await runInDurableObject(stub, async (_instance, state) => {
+      expect(await state.storage.kv.get('retained_workspace_release')).toBeUndefined();
+      expect(await state.storage.kv.get('retained_workspace_deletion')).toBeUndefined();
+      expect(await state.storage.getAlarm()).toBeNull();
+    });
+  });
+
+  it('emits stable privacy-safe events for evidence and provider-read failures', async () => {
+    const fields = vi.spyOn(logger, 'withFields');
+    const evidenceFailure = await setup({ evidenceValue: 'throw' });
+    await expect(
+      evidenceFailure.stub.backfillRetainedWorkspace({ mode: 'dry-run', candidate: CANDIDATE })
+    ).resolves.toMatchObject({ decision: 'skipped', blocker: 'evidence_unavailable' });
+    expect(fields.mock.calls.map(([entry]) => entry)).toContainEqual(
+      expect.objectContaining({
+        diagnosticEvent: 'retained_disk_backfill_evidence_read_failed',
+        errorCode: 'evidence_unavailable',
+        errorClass: 'Error',
+      })
+    );
+
+    const targetFailure = await setup({ targetError: true });
+    await expect(
+      targetFailure.stub.backfillRetainedWorkspace({ mode: 'dry-run', candidate: CANDIDATE })
+    ).resolves.toMatchObject({ decision: 'skipped', blocker: 'provider_unavailable' });
+    expect(fields.mock.calls.map(([entry]) => entry)).toContainEqual(
+      expect.objectContaining({
+        diagnosticEvent: 'retained_disk_backfill_provider_target_read_failed',
+        errorCode: 'provider_unavailable',
+        errorClass: 'Error',
+      })
+    );
+
+    const installationFailure = await setup({ installationError: true });
+    await expect(
+      installationFailure.stub.backfillRetainedWorkspace({ mode: 'dry-run', candidate: CANDIDATE })
+    ).resolves.toMatchObject({ decision: 'skipped', blocker: 'aws_installation_unavailable' });
+    expect(fields.mock.calls.map(([entry]) => entry)).toContainEqual(
+      expect.objectContaining({
+        diagnosticEvent: 'retained_disk_backfill_installation_check_failed',
+        errorCode: 'aws_installation_unavailable',
+        errorClass: 'Error',
+      })
+    );
+    const serialized = JSON.stringify(fields.mock.calls.map(([entry]) => entry));
+    expect(serialized).not.toContain(SANDBOX_ID);
+    expect(serialized).not.toContain(SESSION_ID);
+    expect(serialized).not.toContain(ALLOCATION);
+    expect(serialized).not.toContain('database unavailable');
+    expect(serialized).not.toContain('target read failed');
   });
 });

@@ -1,8 +1,12 @@
 import type { Hono } from 'hono';
+import { getPgDb } from '../db/pg.js';
 import type { HonoContext } from '../hono-context.js';
 import { requireInternalApi } from '../internal-route-auth.js';
+import { logger } from '../logger.js';
 import {
   countRetainedDiskBackfillResults,
+  preflightRetainedDiskBackfillCandidate,
+  privacySafeErrorFields,
   RETAINED_DISK_BACKFILL_MAX_BODY_BYTES,
   retainedDiskBackfillRequestSchema,
   type RetainedDiskBackfillCandidateResult,
@@ -22,6 +26,17 @@ const LANES: readonly Lane[] = [
   { mode: 'apply', route: 'retainedDiskBackfillApply' },
 ];
 
+function logRouteFailure(
+  event: string,
+  errorCode: string,
+  fields: Record<string, string | number | boolean | undefined>,
+  error: unknown
+): void {
+  logger
+    .withFields({ event, errorCode, ...fields, ...privacySafeErrorFields(error) })
+    .error('Retained disk backfill request failed');
+}
+
 function registerLane(app: Hono<HonoContext>, lane: Lane): void {
   app.post(`/internal/operator/retained-disk-backfill/${lane.mode}`, async c => {
     const unauthorized = await requireInternalApi(c, lane.route);
@@ -38,15 +53,52 @@ function registerLane(app: Hono<HonoContext>, lane: Lane): void {
     const parsed = retainedDiskBackfillRequestSchema.safeParse(decoded);
     if (!parsed.success) return c.json({ error: 'invalid_request' }, 400);
 
+    let db: ReturnType<typeof getPgDb>;
+    try {
+      db = getPgDb(c.env);
+    } catch (error) {
+      logRouteFailure(
+        'retained_disk_backfill_candidate_lookup_failed',
+        'evidence_unavailable',
+        { mode: lane.mode },
+        error
+      );
+      return c.json({ error: 'evidence_unavailable' }, 503);
+    }
+
     const results: RetainedDiskBackfillCandidateResult[] = [];
+    let doCallFailed = false;
     for (const [index, candidate] of parsed.data.candidates.entries()) {
+      let presence: Awaited<ReturnType<typeof preflightRetainedDiskBackfillCandidate>>;
+      try {
+        presence = await preflightRetainedDiskBackfillCandidate(db, candidate);
+      } catch (error) {
+        logRouteFailure(
+          'retained_disk_backfill_candidate_lookup_failed',
+          'evidence_unavailable',
+          { mode: lane.mode },
+          error
+        );
+        return c.json({ error: 'evidence_unavailable' }, 503);
+      }
+      if (presence.kind === 'blocked') {
+        results.push({ index, decision: 'skipped', blocker: presence.blocker });
+        continue;
+      }
       try {
         const result = await getSandboxControlStub(
           c.env,
           candidate.sandboxId
         ).backfillRetainedWorkspace({ mode: lane.mode, candidate });
         results.push({ index, ...result });
-      } catch {
+      } catch (error) {
+        doCallFailed = true;
+        logRouteFailure(
+          'retained_disk_backfill_do_call_failed',
+          'sandbox_call_failed',
+          { mode: lane.mode },
+          error
+        );
         results.push({
           index,
           decision: lane.mode === 'apply' ? 'retryable' : 'skipped',
@@ -59,7 +111,7 @@ function registerLane(app: Hono<HonoContext>, lane: Lane): void {
       results,
       counts: countRetainedDiskBackfillResults(results),
     };
-    return c.json(response, 200);
+    return c.json(response, doCallFailed ? 502 : 200);
   });
 }
 

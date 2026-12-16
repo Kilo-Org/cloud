@@ -316,10 +316,12 @@ import {
   type RetainedWorkspaceRelease,
 } from './workspace-teardown.js';
 import {
+  privacySafeErrorFields,
   readRetainedDiskBackfillEvidence,
   readRetainedWorkspaceTarget,
   retainedDiskBackfillInputSchema,
   retainedDiskBackfillPolicy,
+  retainedDiskBackfillPreProviderBlocker,
   sessionMatchesSandbox,
   type RetainedDiskBackfillCandidate,
   type RetainedDiskBackfillEvidence,
@@ -2664,7 +2666,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     const { claimed, disk } = phase1;
 
     const provider = this.owners.provider.adapter().retainedWorkspace;
-    let outcome: 'destroyed' | 'refused' | 'retryable' = 'retryable';
+    let outcome: 'destroyed' | 'accepted' | 'refused' | 'retryable' = 'retryable';
     let loggedFailure = false;
     if (provider === undefined) {
       logControlDiagnostic(
@@ -2695,7 +2697,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
             sandboxId: this.sandboxId,
             idleMs: Math.max(0, Date.now() - claimed.scheduledAt),
             diskSizeGiB: provider.diskSizeGiB,
-            errorName: error instanceof Error ? error.name : 'unknown',
+            ...privacySafeErrorFields(error),
           },
           'error'
         );
@@ -2704,6 +2706,18 @@ export class SandboxControlV2 extends DurableObject<Env> {
       }
     }
 
+    if (outcome === 'accepted') {
+      logControlDiagnostic(
+        'retained_workspace_release_accepted',
+        {
+          sandboxId: this.sandboxId,
+          idleMs: Math.max(0, Date.now() - claimed.scheduledAt),
+          diskSizeGiB: provider?.diskSizeGiB,
+        },
+        'info'
+      );
+      return { decision: 'accepted', ...(disk === undefined ? {} : { disk }) };
+    }
     if (outcome === 'retryable') {
       if (!loggedFailure) {
         logControlDiagnostic(
@@ -2727,7 +2741,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
           'retained_workspace_release_schedule_failed',
           {
             sandboxId: this.sandboxId,
-            errorName: error instanceof Error ? error.name : 'unknown',
+            ...privacySafeErrorFields(error),
           },
           'warn'
         );
@@ -2747,7 +2761,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     const existingBlocker = await retainedWorkspaceReleaseBlockerFor(this.db, state);
     const deletionPending = this.owners.teardown.retained() !== undefined;
     const release = this.owners.teardown.release();
-    const managedRelease =
+    const managedRelease: 'none' | 'scheduled' | 'in_progress' =
       release === undefined
         ? 'none'
         : release.startedAt === undefined
@@ -2755,8 +2769,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
           : 'in_progress';
     const pin = this.owners.provider.pin();
     const providerKind = this.owners.provider.kind();
-    const adapter = this.owners.provider.adapter();
-    const retainedWorkspace = adapter.retainedWorkspace;
+    const adapter = providerKind === 'aws-ec2' ? this.owners.provider.adapter() : undefined;
+    const retainedWorkspace = adapter?.retainedWorkspace;
     const byoc =
       pin?.provider === 'aws-ec2' && pin.byoc !== undefined
         ? pin.byoc.organizationId !== undefined
@@ -2771,36 +2785,17 @@ export class SandboxControlV2 extends DurableObject<Env> {
     let evidence: RetainedDiskBackfillEvidence | { kind: 'unavailable' };
     try {
       evidence = await this.retainedDiskBackfillEvidence({ candidate });
-    } catch {
+    } catch (error) {
+      logControlDiagnostic(
+        'retained_disk_backfill_evidence_read_failed',
+        { errorCode: 'evidence_unavailable', ...privacySafeErrorFields(error) },
+        'error'
+      );
       evidence = { kind: 'unavailable' };
     }
 
-    const targetRead: { target?: RetainedWorkspaceTarget; error: boolean } =
-      providerKind === 'aws-ec2' && retainedWorkspace !== undefined
-        ? await readRetainedWorkspaceTarget(adapter)
-        : { error: false };
-    let installationCheck: 'verified' | 'mismatch' | 'unavailable' | 'not_checked' = 'not_checked';
-    if (
-      hasRetainedCapability &&
-      targetRead.target !== undefined &&
-      retainedWorkspace?.verifyInstallation !== undefined &&
-      targetRead.target.generation === candidate.generation &&
-      targetRead.target.allocationId === candidate.allocationId &&
-      targetRead.target.retained &&
-      targetRead.target.installation !== undefined
-    ) {
-      try {
-        installationCheck = await retainedWorkspace.verifyInstallation({
-          generation: targetRead.target.generation,
-          allocationId: targetRead.target.allocationId,
-          installation: targetRead.target.installation,
-        });
-      } catch {
-        installationCheck = 'unavailable';
-      }
-    }
     const sessionBound = await sessionMatchesSandbox(candidate.sessionId, candidate.sandboxId);
-    const decision = retainedDiskBackfillPolicy({
+    const baseInput = {
       candidate,
       managedRelease,
       deletionPending,
@@ -2822,8 +2817,54 @@ export class SandboxControlV2 extends DurableObject<Env> {
       byoc,
       sessionBound,
       evidence,
-      target: targetRead.target,
-      targetError: targetRead.error,
+    };
+    const preBlocker = retainedDiskBackfillPreProviderBlocker(baseInput);
+    if (preBlocker !== undefined) {
+      return { result: { decision: 'skipped', blocker: preBlocker } };
+    }
+
+    const targetRead =
+      providerKind === 'aws-ec2' && adapter !== undefined && adapter.retainedWorkspace !== undefined
+        ? await readRetainedWorkspaceTarget(adapter)
+        : ({ kind: 'missing' } as const);
+    if (targetRead.kind === 'error') {
+      logControlDiagnostic(
+        'retained_disk_backfill_provider_target_read_failed',
+        { errorCode: 'provider_unavailable', ...privacySafeErrorFields(targetRead.error) },
+        'error'
+      );
+    }
+    const target = targetRead.kind === 'found' ? targetRead.target : undefined;
+    let installationCheck: 'verified' | 'mismatch' | 'unavailable' | 'not_checked' = 'not_checked';
+    if (
+      hasRetainedCapability &&
+      target !== undefined &&
+      retainedWorkspace?.verifyInstallation !== undefined &&
+      target.generation === candidate.generation &&
+      target.allocationId === candidate.allocationId &&
+      target.createdForAllocation === candidate.allocationId &&
+      target.retained &&
+      target.installation !== undefined
+    ) {
+      try {
+        installationCheck = await retainedWorkspace.verifyInstallation({
+          generation: target.generation,
+          allocationId: target.allocationId,
+          installation: target.installation,
+        });
+      } catch (error) {
+        logControlDiagnostic(
+          'retained_disk_backfill_installation_check_failed',
+          { errorCode: 'aws_installation_unavailable', ...privacySafeErrorFields(error) },
+          'error'
+        );
+        installationCheck = 'unavailable';
+      }
+    }
+    const decision = retainedDiskBackfillPolicy({
+      ...baseInput,
+      target,
+      targetError: targetRead.kind === 'error',
       installationCheck,
     });
     const result: RetainedDiskBackfillResult =
@@ -2836,7 +2877,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
           };
     return {
       result,
-      ...(targetRead.target === undefined ? {} : { target: targetRead.target }),
+      ...(target === undefined ? {} : { target }),
     };
   }
 

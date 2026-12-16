@@ -1,4 +1,4 @@
-import { eq, or } from 'drizzle-orm';
+import { and, eq, or } from 'drizzle-orm';
 import { z } from 'zod';
 import type { WorkerDb } from '@kilocode/db/client';
 import {
@@ -105,6 +105,7 @@ export type RetainedDiskBackfillDisk = {
   retained: boolean;
   generationMatches: boolean;
   allocationMatches: boolean;
+  createdForAllocationMatches: boolean;
   installationCheck: 'verified' | 'mismatch' | 'unavailable' | 'not_checked';
 };
 
@@ -112,6 +113,7 @@ export type RetainedDiskBackfillDecision =
   | 'eligible'
   | 'skipped'
   | 'destroyed'
+  | 'accepted'
   | 'refused'
   | 'retryable';
 
@@ -131,6 +133,7 @@ export type RetainedDiskBackfillResponse = {
     eligible: number;
     skipped: number;
     destroyed: number;
+    accepted: number;
     refused: number;
     retryable: number;
   };
@@ -363,6 +366,66 @@ export async function sessionMatchesSandbox(
   return sandboxId === legacy || sandboxId === codeReview || sandboxId === placed;
 }
 
+export type RetainedDiskBackfillPresence =
+  | { kind: 'ok' }
+  | { kind: 'blocked'; blocker: 'review_evidence_unknown' | 'session_mismatch' };
+
+/**
+ * Refuses a candidate whose session or sandbox/session pair is absent from
+ * Postgres before a Worker route addresses the sandbox Durable Object. A typo
+ * must never create an empty object through a named DO lookup.
+ */
+export async function preflightRetainedDiskBackfillCandidate(
+  db: WorkerDb,
+  candidate: RetainedDiskBackfillCandidate
+): Promise<RetainedDiskBackfillPresence> {
+  const sessions = await db
+    .select({ cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id })
+    .from(cli_sessions_v2)
+    .where(eq(cli_sessions_v2.cloud_agent_session_id, candidate.sessionId))
+    .limit(2);
+  if (sessions.length !== 1 || sessions[0]?.cloudAgentSessionId !== candidate.sessionId) {
+    return { kind: 'blocked', blocker: 'review_evidence_unknown' };
+  }
+  const sandboxSessions = await db
+    .select({ cloudAgentSessionId: cloud_agent_sessions.cloud_agent_session_id })
+    .from(cloud_agent_sessions)
+    .where(
+      and(
+        eq(cloud_agent_sessions.sandbox_id, candidate.sandboxId),
+        eq(cloud_agent_sessions.cloud_agent_session_id, candidate.sessionId)
+      )
+    )
+    .limit(1);
+  if (sandboxSessions.length !== 1) {
+    return { kind: 'blocked', blocker: 'session_mismatch' };
+  }
+  if (!(await sessionMatchesSandbox(candidate.sessionId, candidate.sandboxId))) {
+    return { kind: 'blocked', blocker: 'session_mismatch' };
+  }
+  return { kind: 'ok' };
+}
+
+const SAFE_ERROR_CLASS = /^[A-Za-z][A-Za-z0-9_.:-]{0,63}$/;
+
+function privacySafeErrorClass(value: unknown): string {
+  if (!(value instanceof Error)) return 'UnknownError';
+  const name = value.name === 'Error' ? value.constructor.name : value.name;
+  return SAFE_ERROR_CLASS.test(name) ? name : 'UnknownError';
+}
+
+/** Bounded error class and cause class fields. Never forwards a raw error message. */
+export function privacySafeErrorFields(error: unknown): {
+  errorClass: string;
+  causeClass?: string;
+} {
+  const cause = error instanceof Error ? error.cause : undefined;
+  return {
+    errorClass: privacySafeErrorClass(error),
+    ...(cause instanceof Error ? { causeClass: privacySafeErrorClass(cause) } : {}),
+  };
+}
+
 export type RetainedDiskBackfillRoute = {
   sessionId: string;
   createdOnPlatform?: string;
@@ -410,6 +473,8 @@ export function retainedDiskBackfillPolicy(input: RetainedDiskBackfillPolicyInpu
           retained: input.target.retained,
           generationMatches: input.target.generation === input.candidate.generation,
           allocationMatches: input.target.allocationId === input.candidate.allocationId,
+          createdForAllocationMatches:
+            input.target.createdForAllocation === input.candidate.allocationId,
           installationCheck: input.installationCheck,
         };
   const blocked = (blocker: RetainedDiskBackfillBlocker) => ({
@@ -417,54 +482,14 @@ export function retainedDiskBackfillPolicy(input: RetainedDiskBackfillPolicyInpu
     ...(disk === undefined ? {} : { disk }),
   });
 
-  if (input.deletionPending) return blocked('deletion_pending');
-  if (input.managedRelease === 'in_progress') return blocked('release_in_progress');
-  if (input.managedRelease === 'scheduled') return blocked('release_scheduled');
-  if (input.existingBlocker !== undefined) return blocked(input.existingBlocker);
-  if (input.providerKind !== 'aws-ec2' || !input.hasRetainedCapability) {
-    return blocked('provider_not_aws_byoc');
-  }
-  if (!input.sessionBound) return blocked('session_mismatch');
-  if (
-    input.interactive ||
-    input.routes.some(route => isInteractiveSessionOrigin(route.createdOnPlatform))
-  ) {
-    return blocked('interactive_workspace');
-  }
-  if (input.routes.some(route => route.sessionId !== input.candidate.sessionId)) {
-    return blocked('session_mismatch');
-  }
-  if (input.evidence.kind === 'unavailable') return blocked('evidence_unavailable');
-  if (input.evidence.kind === 'blocked') return blocked(input.evidence.blocker);
-  const session = input.evidence.session;
-  if (input.storedOwner === null || input.storedOwner !== session.userId) {
-    return blocked('owner_mismatch');
-  }
-  if (input.byoc === null) return blocked('provider_not_aws_byoc');
-  const ownerMatches =
-    input.byoc.organizationId !== undefined
-      ? session.orgId === input.byoc.organizationId
-      : session.orgId === null && session.userId === input.byoc.userId;
-  if (!ownerMatches) return blocked('owner_mismatch');
-  if (
-    input.workspaceOwner !== null &&
-    (input.workspaceOwner.userId !== session.userId || input.workspaceOwner.orgId !== session.orgId)
-  ) {
-    return blocked('owner_mismatch');
-  }
-  if (
-    input.routes.some(
-      route =>
-        (route.userId !== undefined && route.userId !== session.userId) ||
-        (route.orgId !== undefined && (route.orgId ?? null) !== session.orgId)
-    )
-  ) {
-    return blocked('owner_mismatch');
-  }
+  const preProvider = retainedDiskBackfillPreProviderBlocker(input);
+  if (preProvider !== undefined) return blocked(preProvider);
   if (input.targetError) return blocked('provider_unavailable');
   if (input.target === undefined || disk === undefined) return blocked('disk_missing');
   if (!disk.generationMatches) return blocked('generation_mismatch');
-  if (!disk.allocationMatches) return blocked('resumed_workspace');
+  if (!disk.allocationMatches || !disk.createdForAllocationMatches) {
+    return blocked('resumed_workspace');
+  }
   if (!disk.retained) return blocked('disk_not_retained');
   if (input.target.installation === undefined) return blocked('aws_installation_mismatch');
   if (
@@ -478,6 +503,57 @@ export function retainedDiskBackfillPolicy(input: RetainedDiskBackfillPolicyInpu
   return { disk };
 }
 
+/** The policy blockers that need no provider read, so inspection can skip a provider call. */
+export function retainedDiskBackfillPreProviderBlocker(
+  input: Omit<RetainedDiskBackfillPolicyInput, 'target' | 'targetError' | 'installationCheck'>
+): RetainedDiskBackfillBlocker | undefined {
+  if (input.deletionPending) return 'deletion_pending';
+  if (input.managedRelease === 'in_progress') return 'release_in_progress';
+  if (input.managedRelease === 'scheduled') return 'release_scheduled';
+  if (input.existingBlocker !== undefined) return input.existingBlocker;
+  if (input.providerKind !== 'aws-ec2' || !input.hasRetainedCapability) {
+    return 'provider_not_aws_byoc';
+  }
+  if (!input.sessionBound) return 'session_mismatch';
+  if (
+    input.interactive ||
+    input.routes.some(route => isInteractiveSessionOrigin(route.createdOnPlatform))
+  ) {
+    return 'interactive_workspace';
+  }
+  if (input.routes.some(route => route.sessionId !== input.candidate.sessionId)) {
+    return 'session_mismatch';
+  }
+  if (input.evidence.kind === 'unavailable') return 'evidence_unavailable';
+  if (input.evidence.kind === 'blocked') return input.evidence.blocker;
+  const session = input.evidence.session;
+  if (input.storedOwner === null || input.storedOwner !== session.userId) {
+    return 'owner_mismatch';
+  }
+  if (input.byoc === null) return 'provider_not_aws_byoc';
+  const ownerMatches =
+    input.byoc.organizationId !== undefined
+      ? session.orgId === input.byoc.organizationId
+      : session.orgId === null && session.userId === input.byoc.userId;
+  if (!ownerMatches) return 'owner_mismatch';
+  if (
+    input.workspaceOwner !== null &&
+    (input.workspaceOwner.userId !== session.userId || input.workspaceOwner.orgId !== session.orgId)
+  ) {
+    return 'owner_mismatch';
+  }
+  if (
+    input.routes.some(
+      route =>
+        (route.userId !== undefined && route.userId !== session.userId) ||
+        (route.orgId !== undefined && (route.orgId ?? null) !== session.orgId)
+    )
+  ) {
+    return 'owner_mismatch';
+  }
+  return undefined;
+}
+
 export function countRetainedDiskBackfillResults(
   results: readonly RetainedDiskBackfillCandidateResult[]
 ): RetainedDiskBackfillResponse['counts'] {
@@ -486,6 +562,7 @@ export function countRetainedDiskBackfillResults(
     eligible: 0,
     skipped: 0,
     destroyed: 0,
+    accepted: 0,
     refused: 0,
     retryable: 0,
   };
@@ -502,6 +579,10 @@ export function countRetainedDiskBackfillResults(
       counts.destroyed += 1;
       continue;
     }
+    if (result.decision === 'accepted') {
+      counts.accepted += 1;
+      continue;
+    }
     if (result.decision === 'refused') {
       counts.refused += 1;
       continue;
@@ -511,14 +592,20 @@ export function countRetainedDiskBackfillResults(
   return counts;
 }
 
+export type RetainedWorkspaceTargetRead =
+  | { kind: 'missing' }
+  | { kind: 'found'; target: RetainedWorkspaceTarget }
+  | { kind: 'error'; error: unknown };
+
 /** The one runtime check that asks the provider for its stored target. */
 export async function readRetainedWorkspaceTarget(
   adapter: Pick<ProviderAdapter, 'retainedWorkspace'>
-): Promise<{ target?: RetainedWorkspaceTarget; error: boolean }> {
-  if (adapter.retainedWorkspace === undefined) return { error: false };
+): Promise<RetainedWorkspaceTargetRead> {
+  if (adapter.retainedWorkspace === undefined) return { kind: 'missing' };
   try {
-    return { target: await adapter.retainedWorkspace.target(), error: false };
-  } catch {
-    return { error: true };
+    const target = await adapter.retainedWorkspace.target();
+    return target === undefined ? { kind: 'missing' } : { kind: 'found', target };
+  } catch (error) {
+    return { kind: 'error', error };
   }
 }

@@ -137,6 +137,36 @@ test('parseHttpLoopCli validates op, mode/lane, args, urls, flags, and reason', 
     'resume',
   ]);
   assert.equal(withDashCursor.cursor, '--opaque-cursor');
+
+  const backfillApply = parseHttpLoopCli([
+    '--op',
+    'backfill-workos-display-names',
+    '--mode',
+    'apply',
+    '--lane',
+    'write',
+    '--args-json',
+    '{"organizationId":"30f1620a-4aad-4456-bf4d-550f335e6f55"}',
+    '--reason',
+    'Backfill Anaconda display names',
+  ]);
+  assert.deepEqual(backfillApply.args, {
+    organizationId: '30f1620a-4aad-4456-bf4d-550f335e6f55',
+  });
+  assert.throws(
+    () =>
+      parseHttpLoopCli([
+        '--op',
+        'backfill-workos-display-names',
+        '--mode',
+        'apply',
+        '--lane',
+        'read',
+        '--reason',
+        'wrong lane',
+      ]),
+    err => err instanceof HttpOperatorError && err.code === 'mode_lane_mismatch'
+  );
 });
 
 test('runHttpOperatorLoop rejects programmatic apply on read-only op', async () => {

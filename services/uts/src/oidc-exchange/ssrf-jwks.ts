@@ -12,6 +12,8 @@
 const JWKS_FETCH_TIMEOUT_MS = 5_000;
 const JWKS_MAX_BODY_BYTES = 256 * 1024;
 const JWKS_CACHE_TTL_MS = 5 * 60 * 1000;
+const JWKS_NEGATIVE_CACHE_TTL_MS = 30 * 1000;
+const JWKS_FORCE_REFRESH_COOLDOWN_MS = 30 * 1000;
 const JWKS_CACHE_MAX_ENTRIES = 256;
 
 const BLOCKED_HOST_SUFFIXES = ['.localhost', '.local', '.internal', '.arpa'] as const;
@@ -59,12 +61,15 @@ type CacheEntry = {
   expiresAt: number;
 };
 
+// Plain data only in module-level state (never Promises, which wedge in workerd if a request cancels).
 const jwksCache = new Map<string, CacheEntry>();
-const inFlightJwks = new Map<string, Promise<JwksDocument>>();
+const negativeCache = new Map<string, number>();
+const lastForceRefreshAt = new Map<string, number>();
 
 export function clearOidcJwksCache(): void {
   jwksCache.clear();
-  inFlightJwks.clear();
+  negativeCache.clear();
+  lastForceRefreshAt.clear();
 }
 
 async function fetchBoundedJson(
@@ -137,16 +142,26 @@ export async function fetchIssuerJwks(
   const now = options.now ?? Date.now;
   const fetcher = options.fetcher ?? fetch;
 
-  if (!options.forceRefresh) {
-    const cached = jwksCache.get(normalizedIssuer);
-    if (cached && cached.expiresAt > now()) {
+  const currentNow = now();
+  const cached = jwksCache.get(normalizedIssuer);
+  const canForceRefresh =
+    options.forceRefresh === true &&
+    currentNow - (lastForceRefreshAt.get(normalizedIssuer) ?? -Infinity) >=
+      JWKS_FORCE_REFRESH_COOLDOWN_MS;
+
+  if (!canForceRefresh) {
+    if (cached && cached.expiresAt > currentNow) {
       return cached.jwks;
     }
-    const existing = inFlightJwks.get(normalizedIssuer);
-    if (existing) return existing;
+    const negativeUntil = negativeCache.get(normalizedIssuer);
+    if (negativeUntil !== undefined && negativeUntil > currentNow) {
+      throw new Error('OIDC issuer temporarily unavailable (cached failure)');
+    }
+  } else {
+    lastForceRefreshAt.set(normalizedIssuer, currentNow);
   }
 
-  const load = (async (): Promise<JwksDocument> => {
+  try {
     const discoveryUrl = `${normalizedIssuer}/.well-known/openid-configuration`;
     const discovery = (await fetchBoundedJson(discoveryUrl, fetcher)) as Record<string, unknown>;
     if (typeof discovery?.jwks_uri !== 'string') {
@@ -175,16 +190,15 @@ export async function fetchIssuerJwks(
       const oldestKey = jwksCache.keys().next().value;
       if (oldestKey !== undefined) jwksCache.delete(oldestKey);
     }
-    jwksCache.set(normalizedIssuer, { jwks, expiresAt: now() + JWKS_CACHE_TTL_MS });
+    negativeCache.delete(normalizedIssuer);
+    jwksCache.set(normalizedIssuer, { jwks, expiresAt: currentNow + JWKS_CACHE_TTL_MS });
     return jwks;
-  })();
-
-  inFlightJwks.set(normalizedIssuer, load);
-  try {
-    return await load;
-  } finally {
-    if (inFlightJwks.get(normalizedIssuer) === load) {
-      inFlightJwks.delete(normalizedIssuer);
+  } catch (err) {
+    if (negativeCache.size >= JWKS_CACHE_MAX_ENTRIES) {
+      const oldestKey = negativeCache.keys().next().value;
+      if (oldestKey !== undefined) negativeCache.delete(oldestKey);
     }
+    negativeCache.set(normalizedIssuer, currentNow + JWKS_NEGATIVE_CACHE_TTL_MS);
+    throw err;
   }
 }

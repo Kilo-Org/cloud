@@ -10,6 +10,8 @@ export const MAX_OIDC_SUBJECT_LENGTH = 1024;
 
 export function isValidOidcSubjectPattern(pattern: string): boolean {
   if (pattern.length < 1 || pattern.length > MAX_OIDC_SUBJECT_PATTERN_LENGTH) return false;
+  // Reject bare `*` and leading wildcards so patterns always pin a literal prefix.
+  if (pattern.startsWith('*')) return false;
   let wildcards = 0;
   for (let i = 0; i < pattern.length; i++) {
     const code = pattern.charCodeAt(i);
@@ -35,13 +37,13 @@ export function matchOidcSubject(pattern: string, subject: string): boolean {
   let matchIdx = 0;
 
   while (si < subject.length) {
-    if (pi < pattern.length && pattern[pi] === subject[si]) {
-      pi += 1;
-      si += 1;
-    } else if (pi < pattern.length && pattern[pi] === '*') {
+    if (pi < pattern.length && pattern[pi] === '*') {
       starIdx = pi;
       matchIdx = si;
       pi += 1;
+    } else if (pi < pattern.length && pattern[pi] === subject[si]) {
+      pi += 1;
+      si += 1;
     } else if (starIdx !== -1) {
       pi = starIdx + 1;
       matchIdx += 1;

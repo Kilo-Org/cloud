@@ -1098,6 +1098,10 @@ export const orgBotKeys = uts.table(
     unique('org_bot_keys_token_hash_key').on(table.tokenHash),
     unique('org_bot_keys_gate_pass_key').on(table.gatePassId),
     check('org_bot_keys_name_check', sql`((length(name) >= 1) AND (length(name) <= 100))`),
+    check(
+      'org_bot_keys_bot_user_id_len_check',
+      sql`((bot_user_id IS NULL) OR ((length(bot_user_id) >= 1) AND (length(bot_user_id) <= 128)))`
+    ),
     check('org_bot_keys_last_four_check', sql`(last_four ~ '^[A-Za-z0-9_-]{4}$'::text)`),
     check(
       'org_bot_keys_gate_pass_action_check',

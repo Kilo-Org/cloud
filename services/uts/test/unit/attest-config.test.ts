@@ -178,7 +178,7 @@ describe('attestation policy', () => {
 
   it('accepts optional e2e_ed25519 config only when both SPKI public key and UUID allowlist are valid', () => {
     const validPubKey = 'MCowBQYDK2VwAyEA52AasUNaEATOTjhgHRBMZzdbxT5D4LgnNskNky0NtHY=';
-    const accountId = '11111111-2222-4333-8444-555555555555';
+    const accountId = '11111111-2222-4333-8444-555555abcdef';
     const enabled = policy(
       {
         ...complete,

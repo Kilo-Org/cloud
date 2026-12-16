@@ -161,10 +161,11 @@ export async function createOidcTrustPolicy(
     UTS_OIDC_MAX_TTL_SECONDS,
     Math.max(UTS_OIDC_MIN_TTL_SECONDS, input.maxTtlSeconds ?? UTS_OIDC_DEFAULT_TTL_SECONDS)
   );
-  const inserted = await store.drizzle(async db => {
-    await db.execute(
-      sql`SELECT pg_advisory_xact_lock(hashtext('oidc_policy:' || ${input.botUserId}))`
-    );
+  const inserted = await store.transaction(tx =>
+    tx.drizzle(async db => {
+      await db.execute(
+        sql`SELECT pg_advisory_xact_lock(hashtext('oidc_policy:' || ${input.botUserId}))`
+      );
     const existing = await db
       .select({ id: oidcTrustPolicies.id })
       .from(oidcTrustPolicies)
@@ -191,8 +192,9 @@ export async function createOidcTrustPolicy(
         createdBy: input.createdBy,
       })
       .returning();
-    return row;
-  });
+      return row;
+    })
+  );
   if (!inserted) {
     throw new Error('Failed to create OIDC trust policy');
   }

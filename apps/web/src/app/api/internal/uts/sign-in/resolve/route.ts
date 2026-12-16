@@ -1094,10 +1094,10 @@ async function resolve(
     return 'reason' in settled ? refuse(settled.reason) : settled;
   }
   if (settled.outcome === 'mailbox_unverified') {
-    const outcome = 'reason' in settled ? refuse(settled.reason, mailboxUnverified) : settled;
+    if ('reason' in settled) refuse(settled.reason, mailboxUnverified);
     return capabilities.has(UTS_SIGN_IN_RESOLVE_CAPABILITY_BOUND_MAILBOX_RECOVERY)
-      ? { ...outcome, accountId: subject }
-      : outcome;
+      ? { outcome: 'mailbox_unverified', accountId: subject }
+      : mailboxUnverified;
   }
   // A pre-copy SSO answer is a refusal too, so it reports like every other one.
   if (settled.outcome === 'sso_required') return refuse('sso_required', ssoRequired);

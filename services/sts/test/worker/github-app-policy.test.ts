@@ -746,9 +746,25 @@ ${permissions}
       problems(publisherPolicy('kwf-publisher', 'kwf-publisher', publisherPermissions, '[]'))
     ).toEqual([]);
     // The same write grant on kwf-readonly, or kwf-publisher for another workload, is refused.
-    expect(
-      problems(publisherPolicy('kwf-publisher', 'kwf-readonly', publisherPermissions, '[]'))
-    ).toContain(`dynamic ${GITHUB_APP_TOKEN_GRANT}: a gcp-oidc policy holds contents at read only`);
+    const readonlyProblems = problems(
+      publisherPolicy('kwf-publisher', 'kwf-readonly', publisherPermissions, '[]')
+    );
+    expect(readonlyProblems).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: a gcp-oidc policy holds contents at read only`
+    );
+    expect(readonlyProblems).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: a gcp-oidc policy holds workflows at read only`
+    );
+    // workflows: write is refused for kwf-publisher outside cloud and bouncer (e.g. kilocode).
+    const kilocodeWorkflowsPolicy = publisherPolicy(
+      'kwf-publisher',
+      'kwf-publisher',
+      publisherPermissions,
+      '[]'
+    ).replace('repositories: [Kilo-Org/cloud]', 'repositories: [Kilo-Org/kilocode]');
+    expect(problems(kilocodeWorkflowsPolicy)).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: kwf-publisher holds workflows at write only on Kilo-Org/cloud, Kilo-Org/bouncer`
+    );
     expect(
       problems(publisherPolicy('kwf-fixer', 'kwf-publisher', publisherPermissions, '[]'))
     ).toContain(
@@ -825,12 +841,13 @@ dynamic:
 ${permissions}
     maxPerHour: 30
 `;
-    const readAll = `      contents: read
+    const readAll = `      actions: read
+      contents: read
       pull_requests: read
       checks: read
       statuses: read`;
     expect(problems(kwfPolicy('kwf-readonly', readAll, '[]'))).toEqual([]);
-    for (const name of ['contents', 'pull_requests', 'checks', 'statuses']) {
+    for (const name of ['actions', 'contents', 'pull_requests', 'checks', 'statuses', 'workflows']) {
       expect(problems(kwfPolicy('kwf-readonly', `      ${name}: write`, '[]')), name).toContain(
         `dynamic ${GITHUB_APP_TOKEN_GRANT}: a gcp-oidc policy holds ${name} at read only`
       );

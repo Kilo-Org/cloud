@@ -662,6 +662,10 @@ export const KWF_PUBLISHER_WRITE_PERMISSIONS: readonly string[] = [
   'issues',
   'workflows',
 ];
+export const KWF_PUBLISHER_WORKFLOWS_WRITE_REPOS: readonly string[] = [
+  'Kilo-Org/cloud',
+  'Kilo-Org/bouncer',
+];
 
 /**
  * The sole GitHub Actions workload that may mint tokens for `kilo-release-committer`: the
@@ -1142,6 +1146,15 @@ function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): str
         problems.push(
           `dynamic ${GITHUB_APP_TOKEN_GRANT}: kwf-publisher holds ${name} at ${cap ?? 'no access'} only`
         );
+      }
+    }
+    if (entry.permissions.workflows === 'write') {
+      for (const repository of entry.repositories) {
+        if (!KWF_PUBLISHER_WORKFLOWS_WRITE_REPOS.includes(repository)) {
+          problems.push(
+            `dynamic ${GITHUB_APP_TOKEN_GRANT}: kwf-publisher holds workflows at write only on ${KWF_PUBLISHER_WORKFLOWS_WRITE_REPOS.join(', ')}`
+          );
+        }
       }
     }
   }

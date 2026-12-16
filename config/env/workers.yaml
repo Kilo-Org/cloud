@@ -58,11 +58,6 @@ vars:
     targets:
       - target: worker:audit-relay
         as: AUDIT_ENVIRONMENT
-  AUDIT_LEGACY_FLOOR_OVERRIDES:
-    description: Cloudflare Worker Wrangler non-secret variable `AUDIT_LEGACY_FLOOR_OVERRIDES`.
-    production: '{"sts:production:bundle:event-service":50913,"sts:production:bundle:notifications":56447}'
-    targets:
-      - worker:audit-relay
   AXIOM_AUDIT_DATASET:
     description: Cloudflare Worker Wrangler non-secret variable `AXIOM_AUDIT_DATASET`.
     production: kilo-audit-local
@@ -257,12 +252,6 @@ vars:
     production: '10000000'
     targets:
       - worker:container-usage-meter
-  CREDENTIAL_ISSUANCE_RECEIPTS:
-    description: Cloudflare Worker Wrangler non-secret variable `CREDENTIAL_ISSUANCE_RECEIPTS`.
-    production: 'false'
-    targets:
-      - worker:audit-relay
-      - worker:audit-relay-local
   CRUD_MANAGER_IDENTITY_ID:
     description: Cloudflare Worker Wrangler non-secret variable `CRUD_MANAGER_IDENTITY_ID`.
     production: ''

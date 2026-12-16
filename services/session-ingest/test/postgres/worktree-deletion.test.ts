@@ -208,7 +208,10 @@ describe('worktree deletion PostgreSQL membership boundary', () => {
           cloud_agent_session_scope_id = CASE WHEN session_id = ${registeredChildId} THEN 'agent_legacy_session' END
     `);
     const before = await readState();
-    const rpc = new SessionIngestRPC({} as ExecutionContext, env);
+    const rpc = new SessionIngestRPC(
+      { props: { caller: 'cloud-agent-next' } } as ExecutionContext,
+      env
+    );
     await expect(rpc.beginCloudAgentWorktreeDeletion(params)).rejects.toThrow(
       WORKTREE_RUNTIME_HISTORY_UNAVAILABLE
     );
@@ -225,7 +228,10 @@ describe('worktree deletion PostgreSQL membership boundary', () => {
       ) VALUES (${omittedChildId}, ${userId}, 'agent_legacy_session', ${worktreeId})
     `);
     const before = await readState();
-    const rpc = new SessionIngestRPC({} as ExecutionContext, env);
+    const rpc = new SessionIngestRPC(
+      { props: { caller: 'cloud-agent-next' } } as ExecutionContext,
+      env
+    );
     const location = { sandboxId: 'mixed-sandbox', provider: 'cloudflare' as const };
     await expect(rpc.beginCloudAgentWorktreeDeletion(params)).rejects.toThrow(
       WORKTREE_RUNTIME_HISTORY_UNAVAILABLE

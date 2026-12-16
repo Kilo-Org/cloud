@@ -47,7 +47,10 @@ const cloudAgentSessionId = 'workspace_11111111-1111-4111-8111-111111111111';
 const env = { HYPERDRIVE: { connectionString: 'unused' } };
 const firstTransitionId = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
 const laterTransitionId = '01ARZ3NDEKTSV4RRFFQ69G5FAW';
-const ctx = { waitUntil: vi.fn() } as unknown as ExecutionContext;
+const ctx = {
+  waitUntil: vi.fn(),
+  props: { caller: 'cloud-agent-next' },
+} as unknown as ExecutionContext;
 let client: DrizzleClient;
 
 beforeAll(async () => {

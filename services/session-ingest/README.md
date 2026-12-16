@@ -75,8 +75,8 @@ for it. The scoped arm is advertised only when the receiver can verify the route
 
 Production requires the Cloud Agent Next service binding with `props: { caller: 'cloud-agent-next' }` on `/internal/cloud-agent/v1/*` and `/internal/session/:sessionId/export`. The scoped session routes also require the user JWT. Local development can use the shared key.
 
-`SESSION_INGEST_RPC_CALLER_ACCEPT` is separate: unset, empty or `open` preserves tokenless RPC;
-`binding-only` requires the same caller props on every RPC method. Restore `open` to roll it back.
+Every `SessionIngestRPC` method requires the same service binding caller props, including in
+local development.
 
 ## Session export (authenticated)
 

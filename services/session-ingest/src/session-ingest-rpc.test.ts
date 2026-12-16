@@ -145,39 +145,36 @@ describe('publishCloudAgentSessionStatus', () => {
     occurredAt: '2026-11-09T12:00:00.000Z',
     transitionId: '01ARZ3NDEKTSV4RRFFQ69G5FAW',
   } as const;
-  const ctx = { waitUntil: vi.fn() } as unknown as ExecutionContext;
+  const ctx = {
+    waitUntil: vi.fn(),
+    props: { caller: 'cloud-agent-next' },
+  } as unknown as ExecutionContext;
   const env = { HYPERDRIVE: { connectionString: 'postgres://unused' } };
 
-  it.each([undefined, 'open', 'binding-only'])(
-    'forwards the validated status projection with the runtime-owner fence under %j',
-    async mode => {
-      const runtimeCtx =
-        mode === 'binding-only' ? { ...ctx, props: { caller: 'cloud-agent-next' } } : ctx;
-      const runtimeEnv = { ...env, SESSION_INGEST_RPC_CALLER_ACCEPT: mode };
-      const rpc = new SessionIngestRPC(runtimeCtx, runtimeEnv as never);
-      const rename = { title: 'Renamed by the agent', transitionId: input.transitionId };
-      const liveSummary = {
-        step: { verb: 'editing', target: 'index.ts' },
-        plan: null,
-        changes: null,
-        failure: null,
-      } as const;
-      await rpc.publishCloudAgentSessionStatus({ ...input, rename, liveSummary });
-      expect(applyMetadataChanges).toHaveBeenCalledWith(
-        runtimeEnv,
-        input.kiloUserId,
-        input.sessionId,
-        new Map([
-          ['status', 'busy'],
-          ['statusOccurredAt', input.occurredAt],
-          ['statusTransitionId', input.transitionId],
-        ]),
-        runtimeCtx,
-        input.cloudAgentSessionId,
-        { rename, liveSummary }
-      );
-    }
-  );
+  it('forwards the validated status projection with the runtime-owner fence', async () => {
+    const rpc = new SessionIngestRPC(ctx, env as never);
+    const rename = { title: 'Renamed by the agent', transitionId: input.transitionId };
+    const liveSummary = {
+      step: { verb: 'editing', target: 'index.ts' },
+      plan: null,
+      changes: null,
+      failure: null,
+    } as const;
+    await rpc.publishCloudAgentSessionStatus({ ...input, rename, liveSummary });
+    expect(applyMetadataChanges).toHaveBeenCalledWith(
+      env,
+      input.kiloUserId,
+      input.sessionId,
+      new Map([
+        ['status', 'busy'],
+        ['statusOccurredAt', input.occurredAt],
+        ['statusTransitionId', input.transitionId],
+      ]),
+      ctx,
+      input.cloudAgentSessionId,
+      { rename, liveSummary }
+    );
+  });
 
   it.each([
     { status: 'invented' },
@@ -205,7 +202,10 @@ describe('publishCloudAgentSessionStatus', () => {
 describe('publishCloudAgentSessionLiveState', () => {
   const kiloUserId = 'user-1';
   const cloudAgentSessionId = 'workspace_11111111-1111-4111-8111-111111111111';
-  const ctx = { waitUntil: vi.fn() } as unknown as ExecutionContext;
+  const ctx = {
+    waitUntil: vi.fn(),
+    props: { caller: 'cloud-agent-next' },
+  } as unknown as ExecutionContext;
   const env = { HYPERDRIVE: { connectionString: 'postgres://unused' } };
   const notifySessionEvent = vi.fn(async (_event: unknown) => ({ delivered: 2 }));
   const access = vi.mocked(queryAccessibleCloudAgentSession);
@@ -405,10 +405,7 @@ describe('SessionIngestRPC caller authorization', () => {
   it.each([undefined, {}, { caller: 'web' }, { caller: 'cloud-agent-next', extra: true }])(
     'refuses %j on every RPC method before processing input',
     async props => {
-      const rpc = new SessionIngestRPC(
-        { props } as ExecutionContext,
-        { SESSION_INGEST_RPC_CALLER_ACCEPT: 'binding-only' } as never
-      );
+      const rpc = new SessionIngestRPC({ props } as ExecutionContext, {} as never);
       expect(methods).toHaveLength(32);
       for (const method of methods) {
         await expect(Reflect.apply(rpc[method], rpc, [{}])).rejects.toThrow(
@@ -434,7 +431,7 @@ describe('worktree deletion RPC diagnostics', () => {
     const transaction = vi.fn().mockRejectedValueOnce(failure);
     vi.mocked(getWorkerDb).mockReturnValueOnce({ transaction } as never);
     const rpc = new SessionIngestRPC(
-      {} as ExecutionContext,
+      { props: { caller: 'cloud-agent-next' } } as ExecutionContext,
       {
         HYPERDRIVE: { connectionString: 'postgres://unused' },
       } as never
@@ -716,6 +713,7 @@ function makeRpc(db: ReturnType<typeof makeDbFakes>['db']) {
   const ctx = {
     waitUntil: () => undefined,
     passThroughOnException: () => undefined,
+    props: { caller: 'cloud-agent-next' },
   } as unknown as ConstructorParameters<typeof SessionIngestRPC>[0];
   const env = {
     HYPERDRIVE: { connectionString: 'postgres://test' },
@@ -2083,6 +2081,7 @@ describe('createSessionForCloudAgent clone path', () => {
     const ctx = {
       waitUntil: () => undefined,
       passThroughOnException: () => undefined,
+      props: { caller: 'cloud-agent-next' },
     } as unknown as ConstructorParameters<typeof SessionIngestRPC>[0];
     const env = {
       HYPERDRIVE: { connectionString: 'postgres://test' },
@@ -3226,6 +3225,7 @@ describe('deleteSessionForCloudAgent clone rollback', () => {
     const ctx = {
       waitUntil: () => undefined,
       passThroughOnException: () => undefined,
+      props: { caller: 'cloud-agent-next' },
     } as unknown as ConstructorParameters<typeof SessionIngestRPC>[0];
     const env = {
       HYPERDRIVE: { connectionString: 'postgres://test' },
@@ -3330,6 +3330,7 @@ describe('deleteHostedWorkspaceSession pending hosted tombstone', () => {
     const ctx = {
       waitUntil: () => undefined,
       passThroughOnException: () => undefined,
+      props: { caller: 'cloud-agent-next' },
     } as unknown as ConstructorParameters<typeof SessionIngestRPC>[0];
     const env = {
       HYPERDRIVE: { connectionString: 'postgres://test' },
@@ -3371,6 +3372,7 @@ describe('session delete transaction failures', () => {
   const ctx = {
     waitUntil: () => undefined,
     passThroughOnException: () => undefined,
+    props: { caller: 'cloud-agent-next' },
   } as unknown as ConstructorParameters<typeof SessionIngestRPC>[0];
   const env = {
     HYPERDRIVE: { connectionString: 'postgres://test' },

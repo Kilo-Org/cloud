@@ -116,7 +116,11 @@ import {
   resolveBenchmarkCaller,
   type GatewayCaller,
 } from '@kilocode/web-shared/lib/ai-gateway/gateway-admission';
-import { createAiProviderMetadataCapture } from '@kilocode/web-shared/lib/r2/kilo-routing-decision';
+import {
+  createAiProviderMetadataCapture,
+  type AiProviderMetadataCapture,
+} from '@kilocode/web-shared/lib/r2/kilo-routing-decision';
+import type { ProviderRoutingDecision } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-decision';
 import {
   benchmarkRefusalResponse,
   requestBenchmarkAdmission,
@@ -734,6 +738,15 @@ export async function handleLlmProxyRequest(
     if (!fallbackIsPubliclyFree || (caller.kind === 'anonymous' && !fallbackAllowsAnonymous)) {
       return null;
     }
+    let fallbackRoutingDecision: ProviderRoutingDecision | undefined;
+    const fallbackMetadataCapture: AiProviderMetadataCapture | undefined = providerMetadataCapture
+      ? {
+          ...providerMetadataCapture,
+          captureRoutingDecision: decision => {
+            fallbackRoutingDecision = decision;
+          },
+        }
+      : undefined;
     const fallbackProviderPolicy = await resolveProviderAndPolicy({
       request: fallbackRequest,
       model: fallbackModel,
@@ -746,7 +759,7 @@ export async function handleLlmProxyRequest(
       countryCode,
       taskId: headers.taskId,
       boundedSpending: requestCostLimit !== null,
-      providerMetadataCapture,
+      providerMetadataCapture: fallbackMetadataCapture,
       effectivePrivacy,
       balanceAndSettingsPromise,
       organizationGroupPolicyPromise,
@@ -771,6 +784,7 @@ export async function handleLlmProxyRequest(
       request: fallbackRequest,
       customLlm: fallbackCustomLlm,
       providerPolicy: fallbackProviderPolicy,
+      routingDecision: fallbackRoutingDecision,
     };
   };
 
@@ -818,6 +832,7 @@ export async function handleLlmProxyRequest(
     request: sentRequest,
     failoverAttempts,
   } = await sendAttempt(route, requestBodyParsed, UPSTREAM_DURATION_BUDGET_MS);
+  const firstFailoverAttempts = failoverAttempts;
   const autoFreeFallback =
     admittedModelResolution.kind === 'routed'
       ? admittedModelResolution.autoFreeFallback
@@ -839,7 +854,12 @@ export async function handleLlmProxyRequest(
           return null;
         }
       );
-      const fallback = fallbackResolved ? await prepareAutoFreeFallback(fallbackResolved) : null;
+      const fallback = fallbackResolved
+        ? await prepareAutoFreeFallback(fallbackResolved).catch((error: unknown) => {
+            console.error('[auto-free-fallback] Failed to prepare the fallback candidate', error);
+            return null;
+          })
+        : null;
       const retryBudgetMs = Math.floor(
         UPSTREAM_DURATION_BUDGET_MS - (performance.now() - upstreamStartedAt)
       );
@@ -879,12 +899,24 @@ export async function handleLlmProxyRequest(
         if (autoFreeStickiness) {
           autoFreeStickiness = { ...autoFreeStickiness, model: fallback.resolved.model };
         }
+        if (fallback.routingDecision) {
+          providerMetadataCapture?.captureRoutingDecision(fallback.routingDecision, {
+            replace: true,
+          });
+        }
         ({
           attempt,
           providerContext,
           request: sentRequest,
           failoverAttempts,
         } = await sendAttempt(route, fallback.request, retryBudgetMs));
+        failoverAttempts =
+          firstFailoverAttempts && failoverAttempts
+            ? Promise.all([firstFailoverAttempts, failoverAttempts]).then(([first, retry]) => [
+                ...first,
+                ...retry,
+              ])
+            : (failoverAttempts ?? firstFailoverAttempts);
       }
     }
   }

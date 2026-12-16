@@ -5822,6 +5822,36 @@ describe('kilo-auto/efficient classifier billing', () => {
       };
     }
 
+    function routingDecision(requestedModel: string): ProviderRoutingDecision {
+      return {
+        requested_model: requestedModel,
+        api_kind: 'chat_completions',
+        owner_type: 'user',
+        steps: [
+          {
+            step: 'kilo',
+            outcome: 'selected',
+            gateway: 'openrouter',
+            bounded_spending: false,
+            kilo_ignored_providers: [],
+          },
+        ],
+        byok_candidates: [],
+        result: {
+          kind: 'provider',
+          route: 'kilo',
+          provider_type: 'openrouter',
+          byok_provider_ids: [],
+          payer: 'kilo',
+          is_free: true,
+        },
+      };
+    }
+
+    function freeRoute(): ProviderRoute {
+      return { provider, userByok: null, isFree: true, bypassAccessCheck: false };
+    }
+
     async function readStreamBody(response: Response): Promise<string> {
       const reader = response.body?.getReader();
       if (!reader) return '';
@@ -6134,6 +6164,125 @@ describe('kilo-auto/efficient classifier billing', () => {
       expect(fallbackResolver).toHaveBeenCalledTimes(1);
       expect(mockedGetProvider).toHaveBeenCalledTimes(2);
       expect(mockedUpstreamRequest).toHaveBeenCalledTimes(1);
+    });
+
+    it('archives the original routing decision when the prepared fallback is not sent', async () => {
+      const restoreEnv = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        R2_ACCOUNT_ID: 'test-metadata-account',
+        R2_AI_PROVIDER_METADATA_BUCKET_NAME: 'test-provider-metadata',
+        R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID: 'test-metadata-access-key',
+        R2_AI_PROVIDER_METADATA_SECRET_ACCESS_KEY: 'test-metadata-secret-key',
+      }).restore;
+      const { fakeR2 } = jest.requireMock<FakeR2ClientModule>(
+        '@kilocode/web-shared/lib/r2/create-client'
+      );
+      fakeR2.objects.clear();
+      let now = 0;
+      const nowSpy = jest.spyOn(performance, 'now').mockImplementation(() => now);
+      try {
+        mockedGetProvider
+          .mockReset()
+          .mockImplementationOnce(async ({ requestedModel, onDecision }) => {
+            onDecision?.(routingDecision(requestedModel));
+            return providerResult(freeRoute());
+          })
+          .mockImplementationOnce(async ({ requestedModel, onDecision }) => {
+            onDecision?.(routingDecision(requestedModel));
+            now = UPSTREAM_DURATION_BUDGET_MS + 1;
+            return providerResult(freeRoute());
+          });
+        mockedUpstreamRequest.mockResolvedValueOnce(upstreamError(503));
+
+        const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/free')));
+        await response.text();
+        await runAfterTasks();
+
+        expect(response.status).toBe(503);
+        expect(mockedUpstreamRequest).toHaveBeenCalledTimes(1);
+        const usageId = mockedAccountForMicrodollarUsage.mock.calls[0]?.[1].usageId;
+        const archived = JSON.parse(
+          fakeR2.objects.get(`test-provider-metadata/${String(usageId)}.json`) ?? ''
+        );
+        expect(archived.requested_model).toBe(firstModel);
+      } finally {
+        nowSpy.mockRestore();
+        restoreEnv();
+      }
+    });
+
+    it('returns the original upstream failure when preparing the fallback rejects', async () => {
+      mockedGetProvider
+        .mockReset()
+        .mockResolvedValueOnce(providerResult(freeRoute()))
+        .mockRejectedValueOnce(new Error('provider policy lookup failed'));
+      mockedUpstreamRequest.mockResolvedValueOnce(upstreamError(503));
+
+      const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/free')));
+
+      expect(response.status).toBe(503);
+      expect(mockedUpstreamRequest).toHaveBeenCalledTimes(1);
+      expect(fallbackResolver).toHaveBeenCalledTimes(1);
+      expect(mockedCaptureProxyError).toHaveBeenCalledWith(
+        expect.objectContaining({
+          errorMessage: 'openrouter returned error 503',
+          model: firstModel,
+        })
+      );
+    });
+
+    it('archives route-failover telemetry from both attempts in order on a retry', async () => {
+      const restoreEnv = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        R2_ACCOUNT_ID: 'test-metadata-account',
+        R2_AI_PROVIDER_METADATA_BUCKET_NAME: 'test-provider-metadata',
+        R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID: 'test-metadata-access-key',
+        R2_AI_PROVIDER_METADATA_SECRET_ACCESS_KEY: 'test-metadata-secret-key',
+      }).restore;
+      const { fakeR2 } = jest.requireMock<FakeR2ClientModule>(
+        '@kilocode/web-shared/lib/r2/create-client'
+      );
+      fakeR2.objects.clear();
+      try {
+        mockedGetProvider.mockReset().mockImplementation(async ({ requestedModel, onDecision }) => {
+          onDecision?.(routingDecision(requestedModel));
+          const result: GetProviderProviderResult = {
+            kind: 'provider',
+            routes: [async () => freeRoute(), async () => freeRoute()],
+          };
+          return result;
+        });
+        mockedUpstreamRequest
+          .mockResolvedValueOnce(upstreamError(503))
+          .mockResolvedValueOnce(upstreamError(503))
+          .mockResolvedValueOnce(upstreamError(503))
+          .mockResolvedValueOnce({
+            type: 'success',
+            response: upstreamJsonResponse({
+              id: 'chatcmpl-2',
+              model: secondModel,
+              choices: [],
+            }),
+          });
+
+        const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/free')));
+        await response.text();
+        await runAfterTasks();
+
+        expect(response.status).toBe(200);
+        const usageId = mockedAccountForMicrodollarUsage.mock.calls[0]?.[1].usageId;
+        const archived = JSON.parse(
+          fakeR2.objects.get(`test-provider-metadata/${String(usageId)}.json`) ?? ''
+        );
+        expect(archived.byok_failover_attempts).toEqual([
+          expect.objectContaining({ status: 503, outcome: 'failed-over' }),
+          expect.objectContaining({ status: 503, outcome: 'failed', stop_reason: 'no-keys-left' }),
+          expect.objectContaining({ status: 503, outcome: 'failed-over' }),
+          expect.objectContaining({ status: 200, outcome: 'served' }),
+        ]);
+      } finally {
+        restoreEnv();
+      }
     });
   });
 

@@ -250,8 +250,7 @@ export async function resolveProviderAndPolicy(
       kiloIgnoredProviders,
       openRouterDisabled: organizationGatewaySettings.openRouterDisabled,
       managedRoutesOnly: input.managedRoutesOnly,
-      onDecision: decision =>
-        input.providerMetadataCapture?.captureRoutingDecision(decision, { replace: true }),
+      onDecision: decision => input.providerMetadataCapture?.captureRoutingDecision(decision),
       loadStoredByokKeys: input.loadStoredByokKeys,
       byokKiloCreditsFallback,
       // An auto model always may fall back; see `GetProviderInput.autoModel`.

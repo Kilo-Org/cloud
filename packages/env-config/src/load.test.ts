@@ -139,6 +139,10 @@ vars:
     expect(manifest.targets.get('eas:mobile')?.production.get('POSTHOG_API_KEY')?.value).toBe(
       'phc_prod_key'
     );
+    expect(manifest.targets.get('eas:mobile')?.definition).toMatchObject({
+      scope: 'project',
+      environments: ['production'],
+    });
     expect(
       manifest.targets.get('local:web')?.dev.get('CLOUD_AGENT_NEXT_API_URL')?.localDerivation
     ).toEqual({
@@ -294,6 +298,121 @@ vars:
 `,
     });
     expect(() => loadManifest(path.join(manualDir, 'env.yaml'))).toThrow(ManifestLoadError);
+  });
+
+  it.each([
+    ['scope: shared', /shared scope requires accountName/],
+    ['environments: []', /environments/],
+    ['environments: [staging]', /environments\.0/],
+    ['environments: [production, production]', /environments must be unique/],
+  ] as const)('rejects invalid EAS target metadata: %s', (metadata, error) => {
+    const dir = createTempDir({
+      'env.yaml': `
+targets:
+  eas:test:
+    kind: eas
+    projectId: 2cf05e39-90b5-48a5-a8a5-e0b3423cf3f4
+    ${metadata}
+`,
+    });
+    expect(() => loadManifest(path.join(dir, 'env.yaml'))).toThrow(error);
+  });
+
+  it('identifies EAS shared destinations by owner and unordered environment set, not project', () => {
+    const dir = createTempDir({
+      'env.yaml': `
+targets:
+  eas:shared:
+    kind: eas
+    projectId: 2cf05e39-90b5-48a5-a8a5-e0b3423cf3f4
+    accountName: kilocode
+    scope: shared
+    environments: [production, preview]
+  eas:duplicate:
+    kind: eas
+    projectId: 6aec83f4-4f82-45bb-9468-907356d2d65f
+    accountName: kilocode
+    scope: shared
+    environments: [preview, production]
+`,
+    });
+    expect(() => loadManifest(path.join(dir, 'env.yaml'))).toThrow(/shares physical destination/);
+  });
+
+  it.each([
+    { environments: '[development, production, preview]', scope: 'project', overlaps: true },
+    { environments: '[preview, development]', scope: 'project', overlaps: false },
+    { environments: '[development, production, preview]', scope: 'shared', overlaps: false },
+  ])('checks EAS aliases: $scope $environments', ({ environments, scope, overlaps }) => {
+    const projectId = '2cf05e39-90b5-48a5-a8a5-e0b3423cf3f4';
+    const dir = createTempDir({
+      'env.yaml': `
+targets:
+  eas:mobile:
+    kind: eas
+    projectId: ${projectId}
+  eas:other:
+    kind: eas
+    projectId: ${projectId}
+    scope: ${scope}
+    accountName: kilocode
+    environments: ${environments}
+vars:
+  CI:
+    description: Enables CI behavior.
+    production: '1'
+    targets: [eas:mobile]
+  OTHER_CI:
+    description: Sets CI behavior for another target.
+    production: '0'
+    targets:
+      - target: eas:other
+        as: CI
+`,
+    });
+    const manifestPath = path.join(dir, 'env.yaml');
+    if (overlaps) {
+      expect(() => loadManifest(manifestPath)).toThrow(
+        /EAS key 'CI' on 'eas:other' overlaps 'eas:mobile' in 'production'/
+      );
+    } else {
+      const manifest = loadManifest(manifestPath);
+      expect(manifest.targets.get('eas:mobile')?.production.get('CI')?.value).toBe('1');
+      expect(manifest.targets.get('eas:other')?.production.get('CI')?.value).toBe('0');
+    }
+  });
+
+  it('loads the checked-in EAS manifest with all 15 plaintext bindings split across their owners', () => {
+    const manifest = loadManifest(path.join(import.meta.dirname, '../../../config/env'));
+    const easTargets = [...manifest.targets.values()].filter(
+      target => target.definition.kind === 'eas'
+    );
+    expect(
+      Object.fromEntries(
+        easTargets.map(target => [target.id, [...target.production.keys()].sort()])
+      )
+    ).toEqual({
+      'eas:mobile': ['GOOGLE_PLAY_INTEGRITY_PROJECT_NUMBER'],
+      'eas:mobile-all': ['CI', 'GOOGLE_IOS_CLIENT_ID', 'GOOGLE_WEB_CLIENT_ID'],
+      'eas:shared': [
+        'API_BASE_URL',
+        'APPSFLYER_APP_ID',
+        'APPSFLYER_DEV_KEY',
+        'CLOUD_AGENT_WS_URL',
+        'EVENT_SERVICE_URL',
+        'KILO_CHAT_URL',
+        'NOTIFICATIONS_URL',
+        'POSTHOG_API_KEY',
+        'SESSION_INGEST_WS_URL',
+        'WEB_BASE_URL',
+      ],
+      'eas:shared-prod': ['EXPO_PUBLIC_SENTRY_ENVIRONMENT'],
+    });
+    const easAppsFlyer = manifest.targets.get('eas:shared')?.production.get('APPSFLYER_DEV_KEY');
+    const localAppsFlyer = manifest.targets.get('local:mobile')?.dev.get('APPSFLYER_DEV_KEY');
+    expect(easAppsFlyer?.canonicalKey).toBe('APPSFLYER_DEV_KEY');
+    expect(localAppsFlyer?.canonicalKey).toBe(easAppsFlyer?.canonicalKey);
+    expect(localAppsFlyer?.value).toBe(easAppsFlyer?.value);
   });
 
   it('loads json: true worker vars and rejects non-worker targets or invalid JSON values', () => {

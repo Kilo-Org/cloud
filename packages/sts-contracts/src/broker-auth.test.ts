@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   BROKER_CALLER_BUCKET_MS,
   BrokerCallerKeySchema,
@@ -149,6 +149,39 @@ describe('broker caller proof', () => {
     await expect(
       mintBrokerCallerProof('too-short', 'getBundle', 'production', 'o11y', NOW)
     ).rejects.toThrow();
+  });
+
+  it('caches imported HMAC keys across all active workloads and rotation slots without thrashing', async () => {
+    const keys = Array.from(
+      { length: 70 },
+      (_, index) => `broker-cache-workload-key-${String(index).padStart(3, '0')}-0123456789`
+    );
+    const proofs = await Promise.all(
+      keys.map((key, index) =>
+        mintBrokerCallerProof(key, 'getBundle', 'production', `workload-${index}`, NOW)
+      )
+    );
+    const importSpy = vi.spyOn(crypto.subtle, 'importKey');
+    try {
+      for (let index = 0; index < keys.length; index += 1) {
+        const key = keys[index];
+        const proof = proofs[index];
+        expect(key).toBeDefined();
+        await expect(
+          verifyBrokerCallerProof(
+            key ?? '',
+            'getBundle',
+            'production',
+            `workload-${index}`,
+            proof,
+            NOW
+          )
+        ).resolves.toBe(true);
+      }
+      expect(importSpy).not.toHaveBeenCalled();
+    } finally {
+      importSpy.mockRestore();
+    }
   });
 });
 

@@ -75,11 +75,11 @@ function brokerCallerMessage(
 
 /**
  * Imported HMAC keys, keyed by the SHA-256 digest of the secret text — never by the raw
- * plaintext secret. At most four entries (current and previous keys of the workloads in
- * flight); the oldest entry is evicted past the cap, and a rejected import evicts itself so a
- * later call retries instead of reusing the failure.
+ * plaintext secret. Sized for all active production workloads across both current and previous
+ * rotation slots; the least-recently-used entry is evicted past the cap, and a rejected import
+ * evicts itself so a later call retries instead of reusing the failure.
  */
-const MAX_IMPORTED_KEYS = 4;
+const MAX_IMPORTED_KEYS = 128;
 const importedKeys = new Map<string, Promise<CryptoKey>>();
 
 async function importBrokerKey(key: string): Promise<CryptoKey> {
@@ -87,20 +87,23 @@ async function importBrokerKey(key: string): Promise<CryptoKey> {
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', keyBytes));
   const cacheKey = bytesToBase64url(digest);
   let imported = importedKeys.get(cacheKey);
-  if (imported === undefined) {
-    while (importedKeys.size >= MAX_IMPORTED_KEYS) {
-      const oldest = importedKeys.keys().next().value;
-      if (oldest === undefined) break;
-      importedKeys.delete(oldest);
-    }
-    imported = crypto.subtle.importKey('raw', keyBytes, { name: 'HMAC', hash: 'SHA-256' }, false, [
-      'sign',
-    ]);
+  if (imported !== undefined) {
+    importedKeys.delete(cacheKey);
     importedKeys.set(cacheKey, imported);
-    void imported.catch(() => {
-      if (importedKeys.get(cacheKey) === imported) importedKeys.delete(cacheKey);
-    });
+    return imported;
   }
+  while (importedKeys.size >= MAX_IMPORTED_KEYS) {
+    const oldest = importedKeys.keys().next().value;
+    if (oldest === undefined) break;
+    importedKeys.delete(oldest);
+  }
+  imported = crypto.subtle.importKey('raw', keyBytes, { name: 'HMAC', hash: 'SHA-256' }, false, [
+    'sign',
+  ]);
+  importedKeys.set(cacheKey, imported);
+  void imported.catch(() => {
+    if (importedKeys.get(cacheKey) === imported) importedKeys.delete(cacheKey);
+  });
   return imported;
 }
 

@@ -25,6 +25,8 @@ const CallerKeysSchema = z.union([
 
 let warnedInvalidConfig = false;
 const warnedMalformedWorkloads = new Set<string>();
+let cachedRawKeys: string | undefined;
+let cachedConfig: BrokerCallerConfig | undefined;
 
 function logInvalidConfig(): void {
   if (!warnedInvalidConfig) {
@@ -51,7 +53,7 @@ function logMalformedWorkload(
   }
 }
 
-function brokerCallerConfig(rawKeys: string): BrokerCallerConfig {
+function parseBrokerCallerConfig(rawKeys: string): BrokerCallerConfig {
   let parsed: unknown;
   try {
     parsed = JSON.parse(rawKeys);
@@ -73,6 +75,18 @@ function brokerCallerConfig(rawKeys: string): BrokerCallerConfig {
     keys.set(workload, entry.data);
   }
   return { kind: 'configured', keys, malformedWorkloads };
+}
+
+function brokerCallerConfig(rawKeys: string): BrokerCallerConfig {
+  if (cachedRawKeys === rawKeys && cachedConfig !== undefined) {
+    return cachedConfig;
+  }
+  const config = parseBrokerCallerConfig(rawKeys);
+  cachedRawKeys = rawKeys;
+  cachedConfig = config;
+  warnedInvalidConfig = false;
+  warnedMalformedWorkloads.clear();
+  return config;
 }
 
 /** Verifies the proof before any caller policy, signer, bundle or ledger hop. */
@@ -121,11 +135,18 @@ export async function verifyBrokerCaller(
     });
     return { mode: 'verified' };
   }
+  const reason =
+    keys === undefined
+      ? 'caller_unconfigured'
+      : presented === undefined
+        ? 'missing_proof'
+        : 'invalid_proof';
   console.warn('sts: broker caller proof refused', {
     event: 'sts.broker.caller_refused',
     caller,
     method,
     environment,
+    reason,
   });
   return { mode: 'refused' };
 }

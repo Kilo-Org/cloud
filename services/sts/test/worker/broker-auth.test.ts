@@ -154,4 +154,78 @@ describe('verifyBrokerCaller', () => {
       verifyBrokerCaller(env, PROD, 'secretCrudChallenge', 'uts', utsProof, NOW)
     ).resolves.toEqual({ mode: 'verified' });
   });
+
+  it('caches the parsed caller key map per raw secret value and invalidates on rotation', async () => {
+    const initialKey = 'rotation-initial-key-that-is-long-enough-0123456';
+    const rotatedKey = 'rotation-next-key-that-is-long-enough-9876543210';
+    const initialEnv = keysEnv({ o11y: initialKey, uts: UTS_KEY });
+    const rotatedEnv = keysEnv({ o11y: rotatedKey, uts: UTS_KEY });
+    const initialProof = await mintBrokerCallerProof(
+      initialKey,
+      'getBundle',
+      'production',
+      'o11y',
+      NOW
+    );
+    const rotatedProof = await mintBrokerCallerProof(
+      rotatedKey,
+      'getBundle',
+      'production',
+      'o11y',
+      NOW
+    );
+
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    await expect(
+      verifyBrokerCaller(initialEnv, PROD, 'getBundle', 'o11y', initialProof, NOW)
+    ).resolves.toEqual({ mode: 'verified' });
+    await expect(
+      verifyBrokerCaller(initialEnv, PROD, 'getBundle', 'o11y', initialProof, NOW)
+    ).resolves.toEqual({ mode: 'verified' });
+    expect(parseSpy).toHaveBeenCalledTimes(1);
+
+    await expect(
+      verifyBrokerCaller(rotatedEnv, PROD, 'getBundle', 'o11y', initialProof, NOW)
+    ).resolves.toEqual({ mode: 'refused' });
+    await expect(
+      verifyBrokerCaller(rotatedEnv, PROD, 'getBundle', 'o11y', rotatedProof, NOW)
+    ).resolves.toEqual({ mode: 'verified' });
+    expect(parseSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('logs distinct refusal reasons for unconfigured callers, missing proofs, and invalid proofs', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const env = keysEnv({ o11y: O11Y_KEY });
+
+    await verifyBrokerCaller(env, PROD, 'getBundle', 'uts', undefined, NOW);
+    expect(warnSpy).toHaveBeenLastCalledWith(
+      'sts: broker caller proof refused',
+      expect.objectContaining({
+        event: 'sts.broker.caller_refused',
+        caller: 'uts',
+        reason: 'caller_unconfigured',
+      })
+    );
+
+    await verifyBrokerCaller(env, PROD, 'getBundle', 'o11y', undefined, NOW);
+    expect(warnSpy).toHaveBeenLastCalledWith(
+      'sts: broker caller proof refused',
+      expect.objectContaining({
+        event: 'sts.broker.caller_refused',
+        caller: 'o11y',
+        reason: 'missing_proof',
+      })
+    );
+
+    const wrongProof = await mintBrokerCallerProof(UTS_KEY, 'getBundle', 'production', 'o11y', NOW);
+    await verifyBrokerCaller(env, PROD, 'getBundle', 'o11y', wrongProof, NOW);
+    expect(warnSpy).toHaveBeenLastCalledWith(
+      'sts: broker caller proof refused',
+      expect.objectContaining({
+        event: 'sts.broker.caller_refused',
+        caller: 'o11y',
+        reason: 'invalid_proof',
+      })
+    );
+  });
 });

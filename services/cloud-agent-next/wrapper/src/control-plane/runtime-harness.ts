@@ -80,6 +80,15 @@ export function kilo2RuntimeEnvironment(env: Record<string, string>): Record<str
       'cloud-wakeup': 'allow',
     };
   }
+  // Hosted sessions must not start unowned Flow sessions. Remove the built-in Flow plugin
+  // after configured plugins so repository enablement cannot restore it.
+  config.plugins = [
+    ...z
+      .array(z.unknown())
+      .parse(config.plugins ?? [])
+      .filter(plugin => plugin !== '-kilocode.flow'),
+    '-kilocode.flow',
+  ];
   if (env[CLOUD_WEB_SEARCH_DISABLED_ENV] === '1') config.websearch = false;
   else if (env[CLOUD_WEB_SEARCH_PROVIDER_ENV]) {
     config.websearch = {

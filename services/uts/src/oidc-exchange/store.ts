@@ -166,32 +166,32 @@ export async function createOidcTrustPolicy(
       await db.execute(
         sql`SELECT pg_advisory_xact_lock(hashtext('oidc_policy:' || ${input.botUserId}))`
       );
-    const existing = await db
-      .select({ id: oidcTrustPolicies.id })
-      .from(oidcTrustPolicies)
-      .where(
-        and(
-          eq(oidcTrustPolicies.botUserId, input.botUserId),
-          eq(oidcTrustPolicies.status, 'active')
-        )
-      );
-    if (existing.length >= 10) {
-      throw new Error('Maximum of 10 active OIDC trust policies per service account reached');
-    }
-    const [row] = await db
-      .insert(oidcTrustPolicies)
-      .values({
-        orgId: input.orgId,
-        botUserId: input.botUserId,
-        name: input.name.trim(),
-        issuer: normalizedIssuer,
-        audience: input.audience?.trim() || null,
-        subjectPattern: input.subjectPattern,
-        extraClaims: input.extraClaims ?? {},
-        maxTtlSeconds,
-        createdBy: input.createdBy,
-      })
-      .returning();
+      const existing = await db
+        .select({ id: oidcTrustPolicies.id })
+        .from(oidcTrustPolicies)
+        .where(
+          and(
+            eq(oidcTrustPolicies.botUserId, input.botUserId),
+            eq(oidcTrustPolicies.status, 'active')
+          )
+        );
+      if (existing.length >= 10) {
+        throw new Error('Maximum of 10 active OIDC trust policies per service account reached');
+      }
+      const [row] = await db
+        .insert(oidcTrustPolicies)
+        .values({
+          orgId: input.orgId,
+          botUserId: input.botUserId,
+          name: input.name.trim(),
+          issuer: normalizedIssuer,
+          audience: input.audience?.trim() || null,
+          subjectPattern: input.subjectPattern,
+          extraClaims: input.extraClaims ?? {},
+          maxTtlSeconds,
+          createdBy: input.createdBy,
+        })
+        .returning();
       return row;
     })
   );

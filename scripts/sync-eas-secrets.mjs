@@ -108,11 +108,12 @@ export async function syncEasSecrets({
   if (mode !== 'plan' && mode !== 'apply') {
     throw new SyncError('Expected plan or apply mode');
   }
-  for (const name of ['EXPO_TOKEN', NAME]) {
-    if (!env[name]?.trim()) throw new SyncError(`${name} is required`);
-  }
+  const expoToken = env.EXPO_TOKEN;
+  if (!expoToken?.trim()) throw new SyncError('EXPO_TOKEN is required');
+  const value = mode === 'apply' ? env[NAME] : undefined;
+  if (mode === 'apply' && !value?.trim()) throw new SyncError(`${NAME} is required`);
 
-  const data = await request(fetchImpl, env.EXPO_TOKEN, 'list', LIST, { appId: APP_ID }, listData);
+  const data = await request(fetchImpl, expoToken, 'list', LIST, { appId: APP_ID }, listData);
   const overlapping = data.app.byId.environmentVariables.filter(
     item =>
       item.name === NAME &&
@@ -129,10 +130,9 @@ export async function syncEasSecrets({
     return !existing && failOnDiff ? 2 : 0;
   }
 
-  const value = env[NAME];
   const written = await request(
     fetchImpl,
-    env.EXPO_TOKEN,
+    expoToken,
     `${existing ? 'update' : 'create'} ${NAME}`,
     existing ? UPDATE : CREATE,
     existing

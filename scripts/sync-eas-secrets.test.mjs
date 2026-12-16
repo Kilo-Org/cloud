@@ -63,9 +63,17 @@ function standIn({ project = [sentry], accountName = 'kilocode' } = {}) {
   };
 }
 
-test('plan verifies unreadable record bindings without writing or revealing values', async () => {
+test('plan verifies unreadable record bindings without the Sentry token or any writes', async () => {
   const { options, writes, messages } = standIn();
-  assert.equal(await syncEasSecrets({ ...options, mode: 'plan', failOnDiff: true }), 0);
+  assert.equal(
+    await syncEasSecrets({
+      ...options,
+      env: { EXPO_TOKEN: env.EXPO_TOKEN },
+      mode: 'plan',
+      failOnDiff: true,
+    }),
+    0
+  );
   assert.deepEqual(writes, []);
   assert.deepEqual(messages, ['SENTRY_AUTH_TOKEN: present (value unreadable)']);
 });
@@ -139,17 +147,23 @@ test('apply rejects a mutation acknowledgment for the wrong record', async () =>
   assert.deepEqual(messages, []);
 });
 
-test('missing inputs prevent even reads and upstream failures cannot echo secrets', async () => {
-  for (const key of Object.keys(env)) {
+test('missing mode-specific credentials prevent even reads', async () => {
+  for (const [mode, provided, missingKey] of [
+    ['plan', {}, 'EXPO_TOKEN'],
+    ['apply', { EXPO_TOKEN: env.EXPO_TOKEN }, 'SENTRY_AUTH_TOKEN'],
+  ]) {
     await assert.rejects(
       syncEasSecrets({
-        mode: 'plan',
-        env: { ...env, [key]: '' },
+        mode,
+        env: provided,
         fetchImpl: () => assert.fail('Unexpected Expo request'),
       }),
-      { message: `${key} is required` }
+      { message: `${missingKey} is required` }
     );
   }
+});
+
+test('upstream failures cannot echo secrets', async () => {
   const { options } = standIn({ project: [] });
   const echo = Object.values(env).join(' ');
   for (const [failure, expectedMessage] of [

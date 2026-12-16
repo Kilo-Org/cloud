@@ -1833,12 +1833,29 @@ test('sync-env-vars manages GitHub repo variables from manifest with no protecte
     reconcileWf.env.SYNC_EAS_BUILD_SECRETS,
     /inputs.kind == 'eas' && github.repository == 'Kilo-Org\/cloud' && inputs.sts_workload == 'ci-eas-env-sync'/
   );
-  assert.match(bundleStep.with.secrets, /SENTRY_AUTH_TOKEN/);
   assert.equal(runStep.env.SENTRY_AUTH_TOKEN, undefined);
-  assert.equal(
-    secretStep.env.SENTRY_AUTH_TOKEN,
-    '${{ steps.eas-bundle.outputs.SENTRY_AUTH_TOKEN }}'
-  );
+  for (const [mode, expectedKeys, expectedSentry] of [
+    ['plan', ['EXPO_TOKEN'], ''],
+    ['apply', ['EXPO_TOKEN', 'SENTRY_AUTH_TOKEN'], 'test-sentry'],
+  ]) {
+    const context = {
+      inputs: { mode, sts_bundle_key: 'EXPO_TOKEN' },
+      env: { SYNC_EAS_BUILD_SECRETS: 'true' },
+      steps: { 'eas-bundle': { outputs: { SENTRY_AUTH_TOKEN: 'test-sentry' } } },
+    };
+    const evaluate = expression =>
+      runInNewContext(
+        expression
+          .replace(/^\$\{\{\s*|\s*\}\}$/g, '')
+          .replace('steps.eas-bundle.', 'steps["eas-bundle"].'),
+        context
+      );
+    assert.deepEqual(
+      bundleStep.with.secrets.trim().split('\n').map(evaluate).filter(Boolean),
+      expectedKeys
+    );
+    assert.equal(evaluate(secretStep.env.SENTRY_AUTH_TOKEN), expectedSentry);
+  }
   assert.equal(secretStep.env.EXPO_TOKEN, '${{ steps.eas-bundle.outputs[inputs.sts_bundle_key] }}');
   assert.match(secretStep.run, /unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL/);
   assert.match(secretStep.run, /node "\$RUNNER_TEMP\/engine\/scripts\/sync-eas-secrets\.mjs"/);

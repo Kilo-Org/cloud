@@ -393,7 +393,7 @@ jobs:
           workload: ${{ inputs.sts_workload }}
           secrets: |
             ${{ inputs.sts_bundle_key }}
-            ${{ env.SYNC_EAS_BUILD_SECRETS == 'true' && 'SENTRY_AUTH_TOKEN' || '' }}
+            ${{ env.SYNC_EAS_BUILD_SECRETS == 'true' && inputs.mode == 'apply' && 'SENTRY_AUTH_TOKEN' || '' }}
           sts-url: ${{ inputs.sts_url }}
 
       - name: Run remote env reconciliation
@@ -450,7 +450,7 @@ jobs:
           FAIL_ON_DIFF: ${{ inputs.fail_on_diff }}
           PLAINTEXT_DRIFT: ${{ steps.plaintext.outputs.drift }}
           EXPO_TOKEN: ${{ steps.eas-bundle.outputs[inputs.sts_bundle_key] }}
-          SENTRY_AUTH_TOKEN: ${{ steps.eas-bundle.outputs.SENTRY_AUTH_TOKEN }}
+          SENTRY_AUTH_TOKEN: ${{ inputs.mode == 'apply' && steps.eas-bundle.outputs.SENTRY_AUTH_TOKEN || '' }}
         run: |
           set -euo pipefail
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL

@@ -249,7 +249,10 @@ export async function findOrganizationMemberBalanceRow(
     .innerJoin(kilocode_users, eq(kilocode_users.id, organization_memberships.kilo_user_id))
     .leftJoin(
       organization_service_accounts,
-      eq(organization_service_accounts.kilo_user_id, organization_memberships.kilo_user_id)
+      and(
+        eq(organization_service_accounts.kilo_user_id, organization_memberships.kilo_user_id),
+        eq(organization_service_accounts.organization_id, organization_memberships.organization_id)
+      )
     )
     .leftJoin(
       organization_user_limits,

@@ -1,7 +1,11 @@
+import { hasVisibleText } from '@kilocode/app-shared/text';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
-import { inputFieldTarget } from '@kilocode/web-shared/lib/admin/admin-action-audit';
+import {
+  addAdminAuditMetadata,
+  inputFieldTarget,
+} from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import {
   createOrganizationServiceAccount,
   deleteOrganizationServiceAccount,
@@ -12,7 +16,14 @@ import {
   updateOrganizationServiceAccount,
 } from '@/lib/service-accounts/service-account-service';
 
-const ServiceAccountNameSchema = z.string().trim().min(1).max(100);
+const ServiceAccountNameSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(100)
+  // eslint-disable-next-line no-control-regex -- reject control characters in names
+  .regex(/^[^\u0000-\u001f\u007f]+$/, 'Name must not contain control characters')
+  .refine(hasVisibleText, 'Name is required');
 const ServiceAccountDescriptionSchema = z.string().trim().max(500).nullable().optional();
 const DailyLimitUsdSchema = z.number().min(0).max(2000).nullable().optional();
 const MonthlyLimitUsdSchema = z.number().min(0).max(100_000).nullable().optional();
@@ -58,7 +69,7 @@ export const adminServiceAccountsRouter = createTRPCRouter({
     )
     .mutation(async ({ ctx, input }) => {
       try {
-        return await createOrganizationServiceAccount({
+        const created = await createOrganizationServiceAccount({
           organizationId: input.organizationId,
           name: input.name,
           description: input.description,
@@ -67,6 +78,8 @@ export const adminServiceAccountsRouter = createTRPCRouter({
           monthlyLimitUsd: input.monthlyLimitUsd,
           maxAccountsPerOrg: input.maxAccountsPerOrg,
         });
+        addAdminAuditMetadata({ serviceAccountId: created.id });
+        return created;
       } catch (err) {
         mapServiceAccountError(err);
       }
@@ -92,6 +105,7 @@ export const adminServiceAccountsRouter = createTRPCRouter({
     )
     .mutation(async ({ input }) => {
       try {
+        addAdminAuditMetadata({ serviceAccountId: input.serviceAccountId });
         return await updateOrganizationServiceAccount({
           organizationId: input.organizationId,
           serviceAccountId: input.serviceAccountId,
@@ -122,6 +136,10 @@ export const adminServiceAccountsRouter = createTRPCRouter({
     )
     .mutation(async ({ input }) => {
       try {
+        addAdminAuditMetadata({
+          serviceAccountId: input.serviceAccountId,
+          status: input.status,
+        });
         return await setOrganizationServiceAccountStatus({
           organizationId: input.organizationId,
           serviceAccountId: input.serviceAccountId,
@@ -148,6 +166,7 @@ export const adminServiceAccountsRouter = createTRPCRouter({
     )
     .mutation(async ({ input }) => {
       try {
+        addAdminAuditMetadata({ serviceAccountId: input.serviceAccountId });
         return await deleteOrganizationServiceAccount({
           organizationId: input.organizationId,
           serviceAccountId: input.serviceAccountId,

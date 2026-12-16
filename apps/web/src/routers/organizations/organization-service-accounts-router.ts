@@ -1,3 +1,4 @@
+import { hasVisibleText } from '@kilocode/app-shared/text';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
@@ -17,7 +18,14 @@ import {
   updateOrganizationServiceAccount,
 } from '@/lib/service-accounts/service-account-service';
 
-const ServiceAccountNameSchema = z.string().trim().min(1).max(100);
+const ServiceAccountNameSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(100)
+  // eslint-disable-next-line no-control-regex -- reject control characters in names
+  .regex(/^[^\u0000-\u001f\u007f]+$/, 'Name must not contain control characters')
+  .refine(hasVisibleText, 'Name is required');
 const ServiceAccountDescriptionSchema = z.string().trim().max(500).nullable().optional();
 const DailyLimitUsdSchema = z.number().min(0).max(2000).nullable().optional();
 const MonthlyLimitUsdSchema = z.number().min(0).max(100_000).nullable().optional();

@@ -263,25 +263,32 @@ async function getGatewayUtsAccount(
       ) {
         return refuse({ status: 403, error: 'org_mismatch', reason: 'organization_membership' });
       }
-      if (user.is_bot && subject.startsWith('bot-sa-')) {
-        const [sa] = await readDb
-          .select({ status: organization_service_accounts.status })
-          .from(organization_service_accounts)
-          .where(
-            and(
-              eq(organization_service_accounts.kilo_user_id, subject),
-              eq(organization_service_accounts.organization_id, organizationId),
-              isNull(organization_service_accounts.deleted_at)
-            )
+    }
+    if (user.is_bot && subject.startsWith('bot-sa-')) {
+      if (organizationId === undefined) {
+        return refuse({
+          status: 403,
+          error: 'org_mismatch',
+          reason: 'service_account_org_required',
+        });
+      }
+      const [sa] = await readDb
+        .select({ status: organization_service_accounts.status })
+        .from(organization_service_accounts)
+        .where(
+          and(
+            eq(organization_service_accounts.kilo_user_id, subject),
+            eq(organization_service_accounts.organization_id, organizationId),
+            isNull(organization_service_accounts.deleted_at)
           )
-          .limit(1);
-        if (!sa || sa.status !== 'active') {
-          return refuse({
-            status: 403,
-            error: 'access_denied',
-            reason: 'service_account_suspended',
-          });
-        }
+        )
+        .limit(1);
+      if (!sa || sa.status !== 'active') {
+        return refuse({
+          status: 403,
+          error: 'access_denied',
+          reason: 'service_account_suspended',
+        });
       }
     }
     return {

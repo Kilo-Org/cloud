@@ -765,6 +765,20 @@ describe('session creation preflight', () => {
     expect(assertKiloModelAvailableMock).toHaveBeenCalledOnce();
   });
 
+  it('preserves inline envVars for a Security Agent session without a profile', async () => {
+    const resolved = await preflightSessionCreation(
+      request({
+        options: { createdOnPlatform: 'security-agent' },
+        profile: { overrides: { envVars: { GIT_LFS_SKIP_SMUDGE: '1' } } },
+      }),
+      context,
+      'prepareSession'
+    );
+
+    expect(mergeProfileConfigurationMock).not.toHaveBeenCalled();
+    expect(resolved.profile?.resolved?.envVars).toEqual({ GIT_LFS_SKIP_SMUDGE: '1' });
+  });
+
   describe('repository environment resolution', () => {
     const environmentId = '123e4567-e89b-12d3-a456-426614174099';
     const githubRepository = { type: 'github' as const, repo: 'acme/repo' };

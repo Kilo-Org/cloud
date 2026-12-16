@@ -214,7 +214,7 @@ export function ServiceAccountsManager({ organizationId }: { organizationId: str
                     type="number"
                     min="0"
                     max="2000"
-                    step="0.01"
+                    step="any"
                     value={dailyLimit}
                     onChange={e => setDailyLimit(e.target.value)}
                     placeholder="Unlimited"
@@ -227,7 +227,7 @@ export function ServiceAccountsManager({ organizationId }: { organizationId: str
                     type="number"
                     min="0"
                     max="100000"
-                    step="0.01"
+                    step="any"
                     value={monthlyLimit}
                     onChange={e => setMonthlyLimit(e.target.value)}
                     placeholder="Unlimited"
@@ -419,7 +419,7 @@ export function ServiceAccountsManager({ organizationId }: { organizationId: str
                           type="number"
                           min="0"
                           max="2000"
-                          step="0.01"
+                          step="any"
                           value={editDailyLimit}
                           onChange={e => setEditDailyLimit(e.target.value)}
                         />
@@ -433,7 +433,7 @@ export function ServiceAccountsManager({ organizationId }: { organizationId: str
                           type="number"
                           min="0"
                           max="100000"
-                          step="0.01"
+                          step="any"
                           value={editMonthlyLimit}
                           onChange={e => setEditMonthlyLimit(e.target.value)}
                         />

@@ -1515,8 +1515,8 @@ export function processOpenRouterUsage(
       usage?.prompt_tokens_details?.cache_write_tokens ??
       usage?.prompt_tokens_details?.cache_creation_input_tokens ??
       0,
-    outputTokens: usage?.completion_tokens ?? 0,
     reasoningTokens: usage?.completion_tokens_details?.reasoning_tokens ?? undefined,
+    outputTokens: usage?.completion_tokens ?? 0,
     ...costs,
     is_byok: costs.is_byok ?? extractVercelIsByok(vercelProviderMetadata?.gateway),
   };
@@ -2047,11 +2047,11 @@ export const mapToUsageStats = (
         : (data.native_tokens_prompt ?? 0),
     cacheHitTokens: data.native_tokens_cached ?? 0,
     cacheWriteTokens: data.native_tokens_cache_creation ?? 0,
+    reasoningTokens: data.native_tokens_reasoning || undefined,
     outputTokens:
       provider === 'vercel'
         ? (data.native_tokens_completion ?? 0) + (data.native_tokens_reasoning ?? 0)
         : (data.native_tokens_completion ?? 0),
-    reasoningTokens: data.native_tokens_reasoning || undefined,
     cost_mUsd: toMicrodollars(llmCostUsd) + (nonInferenceCost_mUsd ?? 0),
     nonInferenceCost_mUsd,
     is_byok: data.is_byok ?? null,

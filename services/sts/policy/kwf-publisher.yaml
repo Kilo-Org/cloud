@@ -23,6 +23,7 @@ dynamic:
       issues: write
       checks: read
       statuses: read
+      workflows: write
     maxPerHour: 30
   - grant: github-app-token
     installation: kwf-publisher
@@ -34,6 +35,7 @@ dynamic:
       issues: write
       checks: read
       statuses: read
+      workflows: write
     maxPerHour: 30
   - grant: github-app-token
     installation: kwf-publisher

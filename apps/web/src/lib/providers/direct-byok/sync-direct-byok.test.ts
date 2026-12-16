@@ -104,21 +104,16 @@ describe('parseModelsDevProviderModels', () => {
     expect(model.pricing).toEqual([
       {
         start_context_length: 0,
-        pricing: {
-          prompt_per_million: 1,
-          completion_per_million: 3,
-          input_cache_read_per_million: 0,
-          input_cache_write_per_million: null,
-        },
+        input: 1,
+        output: 3,
+        cache_read: 0,
       },
       {
         start_context_length: 256_000,
-        pricing: {
-          prompt_per_million: 2,
-          completion_per_million: 6,
-          input_cache_read_per_million: 0.2,
-          input_cache_write_per_million: 2.5,
-        },
+        input: 2,
+        output: 6,
+        cache_read: 0.2,
+        cache_write: 2.5,
       },
     ]);
   });
@@ -391,12 +386,8 @@ describe('syncDirectByokModels database snapshots', () => {
       pricing: [
         {
           start_context_length: 0,
-          pricing: {
-            prompt_per_million: 0.25,
-            completion_per_million: 1,
-            input_cache_read_per_million: null,
-            input_cache_write_per_million: null,
-          },
+          input: 0.25,
+          output: 1,
         },
       ],
       flags: ['reasoning', 'vision'],
@@ -509,10 +500,7 @@ describe('syncDirectByokModels database snapshots', () => {
       .select()
       .from(direct_byok_model_lists)
       .where(eq(direct_byok_model_lists.provider_id, 'chutes-byok'));
-    expect(row.models.map(model => model.pricing?.[0].pricing.prompt_per_million)).toEqual([
-      2,
-      undefined,
-    ]);
+    expect(row.models.map(model => model.pricing?.[0].input)).toEqual([2, undefined]);
   });
 
   test('persists the OpenRouter catalog model ID that models.dev identifies', async () => {

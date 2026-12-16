@@ -159,6 +159,42 @@ describe('preflightAndQueuePromptMessage', () => {
     }
   );
 
+  it('returns the queued acknowledgment when a reset interrupts the send after admission', async () => {
+    // The first send stands for an admission that committed and then lost the
+    // reply to a deploy reset; the replay must repeat the same message id.
+    const reset = new Error('Durable Object reset because its code was updated.');
+    const sent: string[] = [];
+    const send = vi.fn(async (payload: { messageId: string }) => {
+      sent.push(payload.messageId);
+      if (sent.length === 1) throw reset;
+      return { type: 'ok' };
+    });
+    const replayBudget = {
+      async replay<T>(operation: () => Promise<T>) {
+        try {
+          return { outcome: 'recovered' as const, addedWaitMs: 1, value: await operation() };
+        } catch (cause) {
+          return { outcome: 'failed' as const, addedWaitMs: 1, cause };
+        }
+      },
+    };
+
+    const ack = await preflightAndQueuePromptMessage(
+      promptInput,
+      { env: makeEnv({ send }) as Env, userId: 'user_abc', replayBudget },
+      'send'
+    );
+
+    expect(ack).toMatchObject({
+      cloudAgentSessionId: 'workspace_existing',
+      status: 'started',
+      delivery: 'queued',
+      messageId: sent[0],
+    });
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toBe(sent[0]);
+  });
+
   it('forwards the composed canonical message payload to the Durable Object', async () => {
     const send = makeSend({ type: 'ok' });
 

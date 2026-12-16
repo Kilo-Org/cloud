@@ -53,6 +53,8 @@ const wrapperSocketAttachmentSchema = z.object({
   transferGrants: z.literal(true).optional(),
   previewTunnel: z.literal(true).optional(),
   supportsGitSigning: z.literal(true).optional(),
+  /** The wrapper advertised the automatic-git fields and the outcome branch. */
+  autoGit: z.literal(true).optional(),
   workspaceConfiguration: z.literal(true).optional(),
   runtimeInstructions: z.literal(true).optional(),
   runtimeWebSearch: z.literal(true).optional(),

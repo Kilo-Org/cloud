@@ -106,6 +106,7 @@ import {
   readCloudAgentErrorFields,
   UNCONFIRMED_SESSION_REGISTRATION_MESSAGE,
   isUnconfirmedInitialAdmission,
+  isUnconfirmedMessageSend,
   isRetryableSessionAuthorizationUnavailable,
   SESSION_AUTHORIZATION_UNAVAILABLE_MESSAGE,
   WORKER_SESSION_NOT_FOUND_MESSAGE,
@@ -229,6 +230,7 @@ type PrepareSessionSharedFields = {
   /** The parent worktree when this session starts from another worktree. */
   parentWorktreeId?: string;
   autoCommit?: boolean;
+  autoBranch?: boolean;
   condenseOnComplete?: boolean;
   /** Custom text to append to the system prompt (required when mode is 'custom') */
   appendSystemPrompt?: string;
@@ -647,7 +649,8 @@ export function rethrowCloudAgentError(error: unknown): never {
       const workerError = new TRPCError({ code, message: error.message, cause: error });
       if (
         getHTTPStatusCodeFromError(workerError) < 500 ||
-        isUnconfirmedInitialAdmission(code, error.message)
+        isUnconfirmedInitialAdmission(code, error.message) ||
+        isUnconfirmedMessageSend(code, error.message)
       ) {
         throw workerError;
       }

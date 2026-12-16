@@ -4,7 +4,7 @@ import type {
   ByokPrivateProviderType,
   ByokPrivateVertexEndpoint,
   CustomLlmApiKind,
-  CustomPricingTiers,
+  ModelPricing,
   DirectByokModelFlag,
   ReasoningEffort,
   ReasoningOption,
@@ -24,7 +24,7 @@ export type PrivateModelRow = {
   id: string;
   internal_id: string;
   /** Keep imported rates tied to the upstream model, even if its public id is edited. */
-  pricing: { internalId: string; tiers: CustomPricingTiers } | null;
+  pricing: { internalId: string; tiers: ModelPricing } | null;
   name: string;
   context_length: string;
   max_completion_tokens: string;

@@ -4,7 +4,8 @@ import type {
   DirectByokModelFlag,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/types';
 import {
-  CustomPricingTiersSchema,
+  ModelPricingSchema,
+  ModelTokenRatesSchema,
   ReasoningOptionSchema,
   type DirectByokModelEndpoint,
   type ReasoningOption,
@@ -23,50 +24,28 @@ export const ModalitySchema = z
   .enum(['text', 'image', 'video', 'pdf', 'audio', 'unknown'])
   .catch('unknown');
 
-const tokenRates = z.object({
-  input: z.number().nonnegative(),
-  output: z.number().nonnegative(),
-  reasoning: z.number().nonnegative().optional(),
-  cache_read: z.number().nonnegative().optional(),
-  cache_write: z.number().nonnegative().optional(),
-});
-
-function pricingTier(rates: z.infer<typeof tokenRates>, start_context_length: number) {
-  return {
-    start_context_length,
-    pricing: {
-      prompt_per_million: rates.input,
-      completion_per_million: rates.output,
-      ...(rates.reasoning !== undefined && { reasoning_per_million: rates.reasoning }),
-      input_cache_read_per_million: rates.cache_read ?? null,
-      input_cache_write_per_million: rates.cache_write ?? null,
-    },
-  };
-}
-
-const modelsDevPricing = tokenRates
-  .extend({
-    tiers: z
-      .array(
-        tokenRates.extend({
-          tier: z.object({ type: z.literal('context'), size: z.number().int().positive() }),
-        })
-      )
-      .optional(),
-    context_over_200k: tokenRates.optional().catch(undefined),
-  })
-  .transform(cost => {
+const modelsDevPricing = ModelTokenRatesSchema.extend({
+  tiers: z
+    .array(
+      ModelTokenRatesSchema.extend({
+        tier: z.object({ type: z.literal('context'), size: z.number().int().positive() }),
+      })
+    )
+    .optional(),
+  context_over_200k: ModelTokenRatesSchema.optional().catch(undefined),
+})
+  .transform(({ tiers, context_over_200k, ...base }) => {
     // The legacy field can mirror a tier whose actual threshold isn't 200k.
-    const tiers = cost.tiers?.length
-      ? cost.tiers
-          .map(rate => pricingTier({ ...cost, ...rate }, rate.tier.size))
+    const longer = tiers?.length
+      ? tiers
+          .map(({ tier, ...rates }) => ({ start_context_length: tier.size, ...base, ...rates }))
           .sort((a, b) => a.start_context_length - b.start_context_length)
-      : cost.context_over_200k
-        ? [pricingTier({ ...cost, ...cost.context_over_200k }, 200_001)]
+      : context_over_200k
+        ? [{ start_context_length: 200_001, ...base, ...context_over_200k }]
         : [];
-    return [pricingTier(cost, 0), ...tiers];
+    return [{ start_context_length: 0, ...base }, ...longer];
   })
-  .pipe(CustomPricingTiersSchema);
+  .pipe(ModelPricingSchema);
 
 export const ModelsDevModelSchema = z.object({
   id: z.string(),

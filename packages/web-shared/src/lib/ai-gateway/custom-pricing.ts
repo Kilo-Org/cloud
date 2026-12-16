@@ -1,24 +1,17 @@
 import { captureMessage } from '@sentry/nextjs';
 import chineseDays from 'chinese-days/dist/chinese-days.json';
-import type { CustomPricingTiers } from '@kilocode/db/schema-types';
+import type { ModelPricing } from '@kilocode/db/schema-types';
 import type { JustTheCostsUsageStats } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import { claimReportWindow } from '@kilocode/web-shared/lib/ai-gateway/report-window';
 
 /** Freeze the active UTC rates before the response and accounting streams diverge. */
-export function resolveRequestPricing(
-  tiers: CustomPricingTiers,
-  requestStart: Date
-): CustomPricingTiers {
+export function resolveRequestPricing(tiers: ModelPricing, requestStart: Date): ModelPricing {
   if (!tiers.some(tier => tier.time_adjustments?.length)) return tiers;
 
   const day = requestStart.getUTCDay();
   const iso = requestStart.toISOString();
   const time = iso.slice(11, 16);
-  function resolveTier({
-    start_context_length,
-    pricing,
-    time_adjustments,
-  }: CustomPricingTiers[number]) {
+  function resolveTier({ start_context_length, time_adjustments, ...rates }: ModelPricing[number]) {
     const adjustment = time_adjustments?.find(
       ({ days, start, end, exclude_holidays }) =>
         days.includes(day) &&
@@ -28,26 +21,15 @@ export function resolveRequestPricing(
     );
     const multiplier = adjustment?.multiplier;
     if (multiplier === undefined) {
-      return { start_context_length, pricing: adjustment?.pricing ?? pricing };
+      return { start_context_length, ...(adjustment?.pricing ?? rates) };
     }
     return {
       start_context_length,
-      pricing: {
-        prompt_per_million: pricing.prompt_per_million * multiplier,
-        completion_per_million: pricing.completion_per_million * multiplier,
-        reasoning_per_million:
-          pricing.reasoning_per_million === undefined
-            ? undefined
-            : pricing.reasoning_per_million * multiplier,
-        input_cache_read_per_million:
-          pricing.input_cache_read_per_million === null
-            ? null
-            : pricing.input_cache_read_per_million * multiplier,
-        input_cache_write_per_million:
-          pricing.input_cache_write_per_million === null
-            ? null
-            : pricing.input_cache_write_per_million * multiplier,
-      },
+      input: rates.input * multiplier,
+      output: rates.output * multiplier,
+      reasoning: rates.reasoning === undefined ? undefined : rates.reasoning * multiplier,
+      cache_read: rates.cache_read === undefined ? undefined : rates.cache_read * multiplier,
+      cache_write: rates.cache_write === undefined ? undefined : rates.cache_write * multiplier,
     };
   }
 
@@ -62,7 +44,7 @@ type Usage = {
   cacheHitTokens: number;
 };
 
-function calculateCost_mUsd(usage: Usage, pricingTiers: CustomPricingTiers): number {
+function calculateCost_mUsd(usage: Usage, pricingTiers: ModelPricing): number {
   if (pricingTiers[0].start_context_length !== 0) {
     throw new Error('The first pricing tier must start at context length 0');
   }
@@ -81,23 +63,29 @@ function calculateCost_mUsd(usage: Usage, pricingTiers: CustomPricingTiers): num
     previousTier = tier;
   }
 
-  const pricing = selectedTier.pricing;
+  const {
+    input,
+    output,
+    cache_read = input,
+    cache_write = input,
+    reasoning = output,
+  } = selectedTier;
   // Reasoning is a subset of output, even if a provider reports an inconsistent breakdown.
   const reasoningTokens =
-    pricing.reasoning_per_million !== undefined && Number.isSafeInteger(usage.reasoningTokens)
+    reasoning !== output && Number.isSafeInteger(usage.reasoningTokens)
       ? Math.max(0, Math.min(usage.reasoningTokens, usage.totalOutputTokens))
       : 0;
   return (
-    usage.uncachedInputTokens * pricing.prompt_per_million +
-    usage.cacheWriteTokens * (pricing.input_cache_write_per_million ?? pricing.prompt_per_million) +
-    usage.cacheHitTokens * (pricing.input_cache_read_per_million ?? pricing.prompt_per_million) +
-    (usage.totalOutputTokens - reasoningTokens) * pricing.completion_per_million +
-    reasoningTokens * (pricing.reasoning_per_million ?? pricing.completion_per_million)
+    usage.uncachedInputTokens * input +
+    usage.cacheWriteTokens * cache_write +
+    usage.cacheHitTokens * cache_read +
+    (usage.totalOutputTokens - reasoningTokens) * output +
+    reasoningTokens * reasoning
   );
 }
 
 export function calculateTieredCost_mUsd(
-  pricingTiers: CustomPricingTiers,
+  pricingTiers: ModelPricing,
   modelId: string,
   usage: JustTheCostsUsageStats
 ): number {

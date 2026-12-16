@@ -1284,16 +1284,13 @@ it('answers a mixed batch exactly as reading each account alone, across one cont
         passkeys: [expect.objectContaining({ name: 'Parity passkey' })],
       },
     });
-    expect(byId.get(ids.sso)).toMatchObject({
-      outcome: 'snapshot',
-      snapshot: {
-        sso_authority: {
-          app_organization_id: organization.id,
-          role: 'owner',
-          workos_connection_id: `connection-${suffix}`,
-          workos_organization_id: `organization-${suffix}`,
-        },
-      },
+    const sso = byId.get(ids.sso);
+    if (sso?.outcome !== 'snapshot' || sso.snapshot.status === 'deleted')
+      throw new Error('Expected a live SSO mirror snapshot');
+    expect(sso.snapshot.sso_authority).toEqual({
+      app_organization_id: organization.id,
+      workos_connection_id: `connection-${suffix}`,
+      workos_organization_id: `organization-${suffix}`,
     });
     expect(byId.get(ids.registration)).toMatchObject({
       outcome: 'snapshot',

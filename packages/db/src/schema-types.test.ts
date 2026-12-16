@@ -6,6 +6,7 @@ import {
   CodeReviewCouncilConfigSchema,
   CustomLlmApiConfigSchema,
   CustomLlmDefinitionSchema,
+  ModelPricingSchema,
   EnkryptInputGuardrailSettingsSchema,
   ModelsSchema,
   VercelModelsSchema,
@@ -1277,6 +1278,27 @@ describe('OrganizationSettingsSchema browser control', () => {
   });
 });
 
+describe('ModelPricingSchema', () => {
+  const tier = { start_context_length: 0, input: 1, output: 4 };
+  const window = { days: [1], start: '01:00', end: '04:00' };
+
+  test('allows omitted rates and preserves explicit zeroes', () => {
+    const tiers = [tier, { ...tier, start_context_length: 100, cache_read: 0, reasoning: 0 }];
+    expect(ModelPricingSchema.parse(tiers)).toEqual(tiers);
+  });
+
+  test.each([
+    { cache_write: -1 },
+    { input: null },
+    { output: undefined },
+    { time_adjustments: [window] },
+    { time_adjustments: [{ ...window, multiplier: 2, pricing: { input: 2, output: 8 } }] },
+    { time_adjustments: [{ ...window, start: '05:00', multiplier: 2 }] },
+  ])('rejects invalid pricing %j', override => {
+    expect(ModelPricingSchema.safeParse([{ ...tier, ...override }]).success).toBe(false);
+  });
+});
+
 describe('CustomLlmDefinitionSchema partner', () => {
   const baseDefinition = {
     internal_id: 'upstream-model',
@@ -1288,12 +1310,8 @@ describe('CustomLlmDefinitionSchema partner', () => {
   const pricing = [
     {
       start_context_length: 0,
-      pricing: {
-        prompt_per_million: 1,
-        completion_per_million: 2,
-        input_cache_read_per_million: null,
-        input_cache_write_per_million: null,
-      },
+      input: 1,
+      output: 2,
     },
   ];
   const partner = { inference_provider: 'acme-ai' };

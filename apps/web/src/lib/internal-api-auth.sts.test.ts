@@ -23,6 +23,7 @@ import { POST as recordUsage } from '@/app/api/internal/usage/record/route';
 import { POST as recordEnkryptUsage } from '@/app/api/internal/enkrypt-usage/record/route';
 import { POST as recordExaUsage } from '@/app/api/internal/exa-usage/record/route';
 import { POST as securityNotification } from '@/app/api/internal/security-agent/notifications/route';
+import { POST as instanceReady } from '@/app/api/internal/kiloclaw/instance-ready/route';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import type * as ServerSecret from '@kilocode/web-shared/lib/server-secret';
 import { POST as reviewStatus } from '@/app/api/internal/code-review-status/[reviewId]/route';
@@ -157,14 +158,7 @@ const JWKS_URLS = [LOCAL_STS_ISSUER, STS_ISSUERS.production].map(issuer => `${is
 const mockStsConfig = jest.requireMock<{ STS_URL: string }>(
   '@kilocode/web-shared/lib/config.server'
 );
-const SWITCHES = [
-  'KILOCLAW_BILLING_SIDE_EFFECTS_RECEIVER_AUTH',
-  'KILOCLAW_INSTANCE_READY_RECEIVER_AUTH',
-  'KILOCLAW_SCHEDULED_ACTIONS_RECEIVER_AUTH',
-  'KILO_API_BEARER_ACCEPT',
-  'VERCEL_ENV',
-  'VERCEL_TARGET_ENV',
-] as const;
+const SWITCHES = ['KILO_API_BEARER_ACCEPT', 'VERCEL_ENV', 'VERCEL_TARGET_ENV'] as const;
 const savedEnv = Object.fromEntries(SWITCHES.map(name => [name, process.env[name]]));
 const nativeFetch = globalThis.fetch;
 
@@ -945,7 +939,7 @@ describe('an unreachable STS key set', () => {
   });
 });
 
-describe('kiloclaw billing side effects dual-accept (expand phase)', () => {
+describe('production KiloClaw billing side effects admission', () => {
   const grant = {
     workload: 'kiloclaw-billing',
     scope: 'web:kiloclaw.billing-side-effects.write',
@@ -954,7 +948,6 @@ describe('kiloclaw billing side effects dual-accept (expand phase)', () => {
   };
 
   beforeEach(() => {
-    // Production reads this dual-phase edge as `dual`, whatever the switch says.
     process.env.VERCEL_ENV = 'production';
     process.env.VERCEL_TARGET_ENV = 'production';
     mockStsConfig.STS_URL = STS_ISSUERS.production;
@@ -979,19 +972,10 @@ describe('kiloclaw billing side effects dual-accept (expand phase)', () => {
     ]);
   });
 
-  it('still admits the legacy shared secret alone', async () => {
-    const outcome = await authorize(
-      'kiloclaw_billing_side_effects',
-      secret,
-      'kiloclaw_billing_side_effects'
-    );
-    expect(outcome).toEqual({ result: { credential: 'legacy' }, legacyCalls: 1 });
-    expect(observations()).toEqual([
-      expect.objectContaining({
-        route: 'kiloclaw_billing_side_effects',
-        auth: 'legacy_shared_secret',
-      }),
-    ]);
+  it('refuses the legacy shared secret without checking it', async () => {
+    const outcome = await authorize('kiloclaw_billing_side_effects', secret);
+    await expectRefused(outcome, 401);
+    expect(outcome.legacyCalls).toBe(0);
   });
 
   it('refuses a scoped token from the wrong workload with 403', async () => {
@@ -1039,7 +1023,7 @@ describe('kiloclaw billing side effects dual-accept (expand phase)', () => {
   });
 });
 
-describe('kiloclaw web routes dual-accept (expand phase)', () => {
+describe('production KiloClaw web route admission', () => {
   const edges = [
     {
       edge: 'kiloclaw_instance_ready',
@@ -1054,10 +1038,27 @@ describe('kiloclaw web routes dual-accept (expand phase)', () => {
   ] as const;
 
   beforeEach(() => {
-    // Production reads these dual-phase edges as `dual`, whatever the switch says.
     process.env.VERCEL_ENV = 'production';
     process.env.VERCEL_TARGET_ENV = 'production';
     mockStsConfig.STS_URL = STS_ISSUERS.production;
+  });
+
+  it('lets only the scoped STS token reach instance-ready body validation', async () => {
+    const target = `${ORIGIN}/api/internal/kiloclaw/instance-ready`;
+    const request = (headers: Record<string, string>) =>
+      new NextRequest(target, { method: 'POST', headers, body: '{}' });
+
+    expect((await instanceReady(request(secret))).status).toBe(401);
+
+    const headers = await bearer({
+      workload: 'kiloclaw',
+      scope: 'web:kiloclaw.instance-ready.write',
+      env: 'production',
+      issuer: STS_ISSUERS.production,
+    });
+    const admitted = await instanceReady(request(headers));
+    expect(admitted.status).toBe(400);
+    await expect(admitted.json()).resolves.toEqual({ error: 'Invalid body' });
   });
 
   for (const { edge, scope, otherScope } of edges) {
@@ -1079,12 +1080,10 @@ describe('kiloclaw web routes dual-accept (expand phase)', () => {
       ]);
     });
 
-    it(`${edge}: still admits the legacy shared secret alone`, async () => {
-      const outcome = await authorize(edge, secret, edge);
-      expect(outcome).toEqual({ result: { credential: 'legacy' }, legacyCalls: 1 });
-      expect(observations()).toEqual([
-        expect.objectContaining({ route: edge, auth: 'legacy_shared_secret' }),
-      ]);
+    it(`${edge}: refuses the legacy shared secret without checking it`, async () => {
+      const outcome = await authorize(edge, secret);
+      await expectRefused(outcome, 401);
+      expect(outcome.legacyCalls).toBe(0);
     });
 
     it(`${edge}: refuses a scoped token from the wrong workload with 403`, async () => {
@@ -1340,6 +1339,9 @@ describe('the /api/internal protected-resource metadata', () => {
         'web:security-notifications.lifecycle',
         'web:code-review.status-callback',
         'web:models-health.read',
+        'web:kiloclaw.billing-side-effects.write',
+        'web:kiloclaw.instance-ready.write',
+        'web:kiloclaw.scheduled-actions.write',
         // Standalone `/api/internal/*` routes that verify their own STS token.
         'web:bot-link.validate',
         'web:cloud-agent-bot.authorize',

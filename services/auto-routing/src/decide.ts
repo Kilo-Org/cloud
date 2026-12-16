@@ -1067,12 +1067,19 @@ function previewMeasurements(
   table: RoutingTable,
   classification: ClassifierOutput
 ): (pair: BenchmarkPair) => PreviewMeasurement {
-  const measured = new Map<string, Pick<PreviewMeasurement, 'accuracy' | 'avgCostUsd'> | null>();
+  type Numbers = Pick<PreviewMeasurement, 'accuracy' | 'avgCostUsd' | 'benchmarkRuns'>;
+  const measured = new Map<string, Numbers | null>();
   for (const candidate of table.routes[taxonomyRouteKey(classification)] ?? []) {
     const key = benchmarkPairKey(pairOf(candidate));
     measured.set(
       key,
-      measured.has(key) ? null : { accuracy: candidate.accuracy, avgCostUsd: candidate.avgCostUsd }
+      measured.has(key)
+        ? null
+        : {
+            accuracy: candidate.accuracy,
+            avgCostUsd: candidate.avgCostUsd,
+            benchmarkRuns: candidate.cases ?? null,
+          }
     );
   }
   return ({ model, variant }) => ({
@@ -1081,6 +1088,7 @@ function previewMeasurements(
     ...(measured.get(benchmarkPairKey({ model, variant })) ?? {
       accuracy: null,
       avgCostUsd: null,
+      benchmarkRuns: null,
     }),
   });
 }
@@ -1166,6 +1174,7 @@ export const draftPreviewHandler: Handler<HonoEnv> = async c => {
         : null;
     const comparisonContext: AutoRoutingPreviewComparisonContext = {
       tableVersion: routing.routingTable.version,
+      tableGeneratedAt: routing.routingTable.generatedAt,
       minAccuracy: routing.routingTable.minAccuracy,
       eligibleCandidates: eligibleCandidates.map(measure),
       currentModel: current?.accuracy != null ? current : null,

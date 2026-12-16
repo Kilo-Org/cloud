@@ -279,6 +279,7 @@ export function prepareInputToSessionCreateRequest(input: PrepareInput): Session
     },
     finalization: {
       autoCommit: input.autoCommit,
+      autoBranch: input.autoBranch,
       condenseOnComplete: input.condenseOnComplete,
       gateThreshold: input.gateThreshold,
     },

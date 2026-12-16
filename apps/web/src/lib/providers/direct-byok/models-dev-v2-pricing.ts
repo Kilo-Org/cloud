@@ -1,7 +1,11 @@
-import { CustomPricingTiersSchema, type CustomPricingTiers } from '@kilocode/db/schema-types';
+import {
+  ModelPricingSchema,
+  type ModelPricing,
+  type ModelTokenRates,
+} from '@kilocode/db/schema-types';
 import * as z from 'zod';
 
-type Tier = CustomPricingTiers[number];
+type Tier = ModelPricing[number];
 type Window = NonNullable<Tier['time_adjustments']>[number];
 type Adjustment = Pick<Window, 'multiplier' | 'pricing' | 'exclude_holidays'>;
 type Time = { day: number; hour: string };
@@ -100,7 +104,7 @@ function ratesAt(
   { input, output }: z.infer<typeof costSchema>['text'],
   start: number,
   time?: Time
-): Tier['pricing'] {
+): ModelTokenRates {
   const matches = (when: number | Predicate | undefined) =>
     typeof when === 'number' ? start >= when : time && when?.(time);
   let prompt = input.price;
@@ -122,11 +126,11 @@ function ratesAt(
     reasoning = override.reasoning ?? reasoning;
   }
   return {
-    prompt_per_million: prompt,
-    completion_per_million: completion,
-    input_cache_read_per_million: read ?? null,
-    input_cache_write_per_million: write ?? explicitWrite ?? null,
-    ...(reasoning !== undefined && { reasoning_per_million: reasoning }),
+    input: prompt,
+    output: completion,
+    cache_read: read,
+    cache_write: write ?? explicitWrite,
+    reasoning,
   };
 }
 
@@ -157,7 +161,7 @@ function schedule(adjustmentsAt: (time: Time) => Adjustment[]) {
   return [...windows.values()];
 }
 
-export function modelsDevV2Pricing(cost: unknown): CustomPricingTiers | undefined {
+export function modelsDevV2Pricing(cost: unknown): ModelPricing | undefined {
   const parsed = costSchema.safeParse(cost);
   if (!parsed.success) return undefined;
   const { text, multipliers } = parsed.data;
@@ -172,7 +176,7 @@ export function modelsDevV2Pricing(cost: unknown): CustomPricingTiers | undefine
     .sort((a, b) => a - b)
     .map(start_context_length => {
       const pricing = ratesAt(text, start_context_length);
-      const tier: Tier = { start_context_length, pricing };
+      const tier: Tier = { start_context_length, ...pricing };
       if (!timed) return tier;
       const base = JSON.stringify(pricing);
       const windows = schedule(time => {
@@ -207,5 +211,5 @@ export function modelsDevV2Pricing(cost: unknown): CustomPricingTiers | undefine
       if (windows.length) tier.time_adjustments = windows;
       return tier;
     });
-  return CustomPricingTiersSchema.safeParse(tiers).data;
+  return ModelPricingSchema.safeParse(tiers).data;
 }

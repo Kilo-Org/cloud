@@ -130,6 +130,7 @@ describe('BuiltinAgentsSection background model availability', () => {
       contextAllocation: null,
       builtinAgents,
       modelContextLimits: {},
+      autoGit: { autoCommit: true, autoBranch: true },
       repositories: [],
       capabilities: null,
       capabilitiesByPlatform: { github: null, gitlab: null },

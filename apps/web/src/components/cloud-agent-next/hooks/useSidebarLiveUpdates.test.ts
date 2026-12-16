@@ -63,6 +63,7 @@ const mockTrpc = {
   },
 };
 const mockSummaryRequest = jest.fn();
+const mockManager = { updateFetchedSessionBranch: jest.fn() };
 const mockRawTrpc = {
   cliSessionsV2: { workspaceSummaries: { query: mockSummaryRequest } },
 };
@@ -89,7 +90,10 @@ jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => mockTrpc,
   useRawTRPCClient: () => mockRawTrpc,
 }));
-jest.mock('../CloudAgentProvider', () => ({ useUserWebConnection: () => mockConnection }));
+jest.mock('../CloudAgentProvider', () => ({
+  useUserWebConnection: () => mockConnection,
+  useOptionalManager: () => mockManager,
+}));
 
 function scope(organizationId: string | null = ORGANIZATION, gitUrl = REPOSITORY): Options {
   const filters = {
@@ -326,6 +330,7 @@ describe('useSidebarLiveUpdates', () => {
     jest.useFakeTimers();
     jest.setSystemTime(Date.parse(TIME));
     for (const request of Object.values(mockNetwork)) request.mockReset();
+    mockManager.updateFetchedSessionBranch.mockReset();
     mockSummaryRequest
       .mockReset()
       .mockImplementation(input => mockNetwork.workspaceSummaries(input));
@@ -560,6 +565,35 @@ describe('useSidebarLiveUpdates', () => {
       emit('session.updated', { source: 'v2', session: session(), changedAt: TIME })
     );
     expect(queryClient.getQueryData(listKey)).toEqual({ cliSessions: [cached] });
+  });
+
+  it("passes a branch the agent switched to on to the open chat's session data", async () => {
+    const options = scope();
+    await render(options);
+    await act(async () =>
+      emit('session.updated', {
+        source: 'v2',
+        session: session({ gitBranch: 'feature/switched' }),
+        changedAt: NEWER,
+      })
+    );
+    expect(mockManager.updateFetchedSessionBranch).toHaveBeenCalledWith(
+      'ses_root',
+      'feature/switched'
+    );
+  });
+
+  it('does not report a branch when the metadata notification has none', async () => {
+    const options = scope();
+    await render(options);
+    await act(async () =>
+      emit('session.updated', {
+        source: 'v2',
+        session: session({ gitBranch: null }),
+        changedAt: NEWER,
+      })
+    );
+    expect(mockManager.updateFetchedSessionBranch).not.toHaveBeenCalled();
   });
 
   it('refreshes selected workspace tabs when sidebar filters exclude the workspace', async () => {

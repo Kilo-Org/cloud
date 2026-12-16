@@ -10,7 +10,9 @@ import type { SandboxSessionV2 } from '../../src/control-plane/session/session-d
 import { controlPlaneMessages } from '../../src/control-plane/session/sqlite-schema.js';
 import { logger } from '../../src/logger.js';
 import { parseSessionMetadata } from '../../src/persistence/session-metadata.js';
+import { parsePendingRunReport } from '../../src/sandbox-session/report-outbox.js';
 import { createMessageId } from '../../src/session/message-id.js';
+import { CLOUD_AGENT_COMPUTE_ACCOUNT_LIMIT_CODE_ENV } from '../../src/telemetry/control-plane-failure.js';
 import type {
   ControlPlaneEvent,
   ControlPlanePromptPayload,
@@ -784,7 +786,7 @@ describe('SandboxSessionV2 reports and callbacks', () => {
       result: {
         status: 'completed',
         assistant: { messageId: 'msg_assistant', text: 'Answer for m2' },
-        branch: 'main',
+        branch: 'kilo/test-branch',
       },
     });
   });
@@ -962,6 +964,129 @@ describe('SandboxSessionV2 reports and callbacks', () => {
     expect(captured.callbacks[0]?.payload.clientError).toMatchObject({
       code: 'USER_INTERRUPT',
       retryable: false,
+    });
+  });
+
+  it('keeps the legacy quota classification until the compute account limit code gate is enabled', async () => {
+    const { stub, peer } = await setup();
+    const captured = await installCapturedQueues(stub);
+    peer.prepareView = {
+      state: 'failed',
+      attemptId: peer.attemptId,
+      reason: 'byoc_aws_quota_exceeded',
+    };
+
+    await stub.send(promptPayload('m1'));
+    await stub.onRoute(peer.prepareView);
+    await flush(stub);
+
+    const report = captured.reports.find(candidate => candidate.run.messageId === 'm1');
+    expect(report?.run).toMatchObject({
+      status: 'failed',
+      failureStage: 'pre_dispatch',
+      failureCode: 'container_limit_reached',
+      failureResponsibility: 'user',
+      failureReason: 'container_limit_reached',
+      diagnostic: {
+        errorMessageRedacted:
+          'Concurrent container limit reached. Stop an existing container before starting another.',
+      },
+    });
+    expect(captured.callbacks[0]?.payload).toMatchObject({
+      status: 'failed',
+      errorMessage: expect.stringContaining('AWS account reached an EC2 quota limit'),
+      failure: {
+        stage: 'pre_dispatch',
+        code: 'container_limit_reached',
+      },
+    });
+  });
+
+  it('persists and replays the enabled compute account limit code through the report outbox', async () => {
+    const { stub, peer } = await setup();
+    const reports: CloudAgentQueueReport[] = [];
+    const callbacks: CallbackJob[] = [];
+    let attempts = 0;
+    await runInDurableObject(stub, instance => {
+      instance.env[CLOUD_AGENT_COMPUTE_ACCOUNT_LIMIT_CODE_ENV] = '1';
+    });
+    await installQueues(
+      stub,
+      async report => {
+        attempts += 1;
+        if (attempts === 1) throw new Error('report queue down');
+        reports.push(report);
+      },
+      async job => {
+        callbacks.push(job);
+      }
+    );
+    peer.prepareView = {
+      state: 'failed',
+      attemptId: peer.attemptId,
+      reason: 'byoc_aws_quota_exceeded',
+    };
+
+    await stub.send(promptPayload('m1'));
+    await stub.onRoute(peer.prepareView);
+    await flush(stub);
+
+    expect(reports).toHaveLength(0);
+    const entries = await runInDurableObject(stub, (_instance, state) =>
+      Array.from(state.storage.kv.list({ prefix: 'report_outbox:' }))
+    );
+    expect(entries).toHaveLength(1);
+    const pending = parsePendingRunReport(entries[0]?.[1]);
+    expect(pending?.report.run).toMatchObject({
+      messageId: 'm1',
+      failureCode: 'compute_account_limit_reached',
+      failureResponsibility: 'user',
+      failureReason: 'compute_account_limit_reached',
+      diagnostic: { errorMessageRedacted: 'Compute account limit reached' },
+    });
+    expect(CloudAgentQueueReportSchema.safeParse(pending?.report).success).toBe(true);
+
+    const callback = callbacks[0]?.payload;
+    expect(callback).toMatchObject({
+      status: 'failed',
+      errorMessage: expect.stringContaining('AWS account reached an EC2 quota limit'),
+      failure: {
+        stage: 'pre_dispatch',
+        code: 'compute_account_limit_reached',
+        message: expect.stringContaining('compute account reached its quota limit'),
+      },
+      clientError: {
+        code: 'COMPUTE_ACCOUNT_LIMIT_REACHED',
+        retryable: false,
+      },
+    });
+    const result = await stub.getMessageResult('m1');
+    expect(result).toMatchObject({
+      type: 'found',
+      result: {
+        status: 'failed',
+        failure: {
+          stage: 'pre_dispatch',
+          code: 'container_limit_reached',
+          message: expect.stringContaining('compute account reached its quota limit'),
+          retryable: false,
+        },
+      },
+    });
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      for (const [key, value] of state.storage.kv.list({ prefix: 'report_outbox:' })) {
+        const entry = value as { report: CloudAgentQueueReport; attempts: number; dueAt: number };
+        state.storage.kv.put(key, { ...entry, dueAt: Date.now() - 1 });
+      }
+    });
+    await flush(stub);
+
+    expect(reports).toHaveLength(1);
+    expect(reports[0]?.run).toMatchObject({
+      messageId: 'm1',
+      failureCode: 'compute_account_limit_reached',
+      failureReason: 'compute_account_limit_reached',
     });
   });
 
@@ -1172,7 +1297,7 @@ describe('SandboxSessionV2 reports and callbacks', () => {
       messageId: promptId,
       status: 'completed',
       lastAssistantMessageText: 'Final answer',
-      lastSeenBranch: 'main',
+      lastSeenBranch: 'kilo/test-branch',
       gateResult: 'pass',
     });
     const firstResult = await stub.getMessageResult(promptId);
@@ -1213,7 +1338,7 @@ describe('SandboxSessionV2 reports and callbacks', () => {
       messageId: followUpId,
       status: 'completed',
       lastAssistantMessageText: 'Follow-up answer',
-      lastSeenBranch: 'main',
+      lastSeenBranch: 'kilo/test-branch',
     });
     const followUpResult = await stub.getMessageResult(followUpId);
     expect(followUpResult).toMatchObject({

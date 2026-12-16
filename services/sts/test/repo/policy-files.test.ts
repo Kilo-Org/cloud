@@ -216,13 +216,23 @@ describe('policy files', () => {
       'KWF_SLACK_ALERT_WEBHOOK_URL',
     ]);
     expect(secretsOf('kwf-publisher')).not.toContain('KWF_GITHUB_PAT');
-    for (const workload of [
-      'kwf-scanner',
-      'kwf-fixer',
-      'kwf-fixer-launcher',
-      'ci-kwf-infra-drift',
-    ]) {
+    expect(secretsOf('kwf-fixer-launcher')).toEqual([
+      'KWF_EVGENY_REVIEW_SECRET',
+      'KWF_SLACK_ALERT_WEBHOOK_URL',
+    ]);
+    for (const workload of ['kwf-scanner', 'kwf-fixer', 'ci-kwf-infra-drift']) {
       expect(secretsOf(workload)).toEqual(slackOnly);
+      for (const forbidden of [
+        'KWF_GITHUB_PAT',
+        'KWF_GPG_SIGNING_KEY',
+        'KWF_GITHUB_WEBHOOK_SECRET',
+      ]) {
+        expect(secretsOf(workload), `${workload} must not hold ${forbidden}`).not.toContain(
+          forbidden
+        );
+      }
+    }
+    for (const workload of ['kwf-fixer-launcher']) {
       for (const forbidden of [
         'KWF_GITHUB_PAT',
         'KWF_GPG_SIGNING_KEY',
@@ -238,6 +248,10 @@ describe('policy files', () => {
   it('grants kwf-readonly read-only tokens to the KWF workloads on the three installed repositories', () => {
     const policies = loadPolicies(shippedPolicySources());
     const repositories = ['Kilo-Org/cloud', 'Kilo-Org/bouncer', 'Kilo-Org/kilocode'];
+    const ciRepos: Record<string, true> = {
+      'Kilo-Org/cloud': true,
+      'Kilo-Org/bouncer': true,
+    };
     const readPermissions: Record<string, string> = {
       contents: 'read',
       pull_requests: 'read',
@@ -260,7 +274,7 @@ describe('policy files', () => {
           grant: 'github-app-token',
           installation: 'kwf-readonly',
           repositories: [repository],
-          permissions,
+          permissions: ciRepos[repository] ? { actions: 'read', ...permissions } : permissions,
           maxPerHour: 30,
         }))
       );
@@ -274,19 +288,25 @@ describe('policy files', () => {
     expect(policy.secrets).toEqual(['KWF_GPG_SIGNING_KEY', 'KWF_SLACK_ALERT_WEBHOOK_URL']);
     expect(policy.secrets).not.toContain('KWF_GITHUB_PAT');
     expect(policy.secrets).not.toContain('KWF_PUBLISHER_APP_PRIVATE_KEY');
-    const permissions: Record<string, string> = {
+    const basePermissions: Record<string, string> = {
       contents: 'write',
       pull_requests: 'write',
       issues: 'write',
       checks: 'read',
       statuses: 'read',
     };
+    const ciRepos: Record<string, true> = {
+      'Kilo-Org/cloud': true,
+      'Kilo-Org/bouncer': true,
+    };
     expect(githubAppTokenGrants(policy)).toEqual(
       ['Kilo-Org/cloud', 'Kilo-Org/bouncer', 'Kilo-Org/kilocode'].map(repository => ({
         grant: 'github-app-token',
         installation: 'kwf-publisher',
         repositories: [repository],
-        permissions,
+        permissions: ciRepos[repository]
+          ? { ...basePermissions, workflows: 'write' }
+          : basePermissions,
         maxPerHour: 30,
       }))
     );

@@ -77,6 +77,7 @@ const FAILURE_CODE_REASONS = {
   payment_required: 'billing',
   admission_billing_unavailable: 'sandbox_connection',
   container_limit_reached: 'delivery_failed',
+  compute_account_limit_reached: 'compute_account_limit_reached',
   account_blocked: 'account_blocked',
   user_interrupt: 'user_cancelled',
   container_shutdown: 'container_shutdown',
@@ -205,6 +206,7 @@ export function terminalReasonFromCloudAgentFailure(
     return (message ? ASSISTANT_MESSAGE_REASONS.get(message) : undefined) ?? 'assistant_failed';
   }
 
+  if (!Object.hasOwn(FAILURE_CODE_REASONS, failure.code)) return undefined;
   const reason = FAILURE_CODE_REASONS[failure.code];
   return reason === 'unknown' ? undefined : reason;
 }

@@ -8,6 +8,10 @@ describe('readableSessionError', () => {
     ['workspace_snapshot_start_failed', 'Workspace snapshot could not be restored'],
     ['environment_snapshot_required', 'Sandbox could not start from the environment snapshot'],
     [' git_authentication_failed ', 'Repository authentication failed'],
+    [
+      'compute_account_limit_reached',
+      'The compute account reached its quota limit. Free unused resources or request a quota increase in the compute account, then try again.',
+    ],
   ])('maps the bare code %j to its sentence', (code, sentence) => {
     expect(readableSessionError(code)).toBe(sentence);
   });

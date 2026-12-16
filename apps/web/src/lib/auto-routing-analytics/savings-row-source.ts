@@ -105,6 +105,28 @@ export function toSavingsAnswerRows(rows: readonly Record<string, unknown>[]): S
   }));
 }
 
+/** The covered hours of `window` per UTC day, as `day` and `hours` columns. */
+function coveredHoursSql(window: HourWindow, savingsStart: string | null): SQL | null {
+  const hours = savingsHoursSql(window, savingsStart);
+  if (!hours) return null;
+  return sql`
+    SELECT to_char(h.hour AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day, COUNT(*)::integer AS hours
+    FROM (${hours}) h
+    GROUP BY 1`;
+}
+
+/** One coverage entry per UTC day of `window`, from the covered hours per day. */
+function dayCoverage(window: HourWindow, covered: ReadonlyMap<string, number>) {
+  const days: SavingsDayCoverage[] = [];
+  for (let hour = Date.parse(window.start); hour < Date.parse(window.end); hour += HOUR_MS) {
+    const day = new Date(hour).toISOString().slice(0, 10);
+    const last = days.at(-1);
+    if (last?.day === day) last.expectedHours += 1;
+    else days.push({ day, coveredHours: covered.get(day) ?? 0, expectedHours: 1 });
+  }
+  return days;
+}
+
 /**
  * Hour coverage per UTC day of `window`: `expectedHours` counts the window's
  * hours in the day and `coveredHours` those a `savingsRowSource` reads. Hours
@@ -117,20 +139,56 @@ export async function readSavingsCoverage(
   savingsStart: string | null
 ): Promise<SavingsDayCoverage[]> {
   const covered = new Map<string, number>();
-  const hours = savingsHoursSql(window, savingsStart);
-  if (hours) {
-    const result = await database.execute<{ day: string; hours: number }>(sql`
-      SELECT to_char(h.hour AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day, COUNT(*)::integer AS hours
-      FROM (${hours}) h
-      GROUP BY 1`);
+  const statement = coveredHoursSql(window, savingsStart);
+  if (statement) {
+    const result = await database.execute<{ day: string; hours: number }>(statement);
     for (const row of result.rows) covered.set(row.day, row.hours);
   }
-  const days: SavingsDayCoverage[] = [];
-  for (let hour = Date.parse(window.start); hour < Date.parse(window.end); hour += HOUR_MS) {
-    const day = new Date(hour).toISOString().slice(0, 10);
-    const last = days.at(-1);
-    if (last?.day === day) last.expectedHours += 1;
-    else days.push({ day, coveredHours: covered.get(day) ?? 0, expectedHours: 1 });
-  }
-  return days;
+  return dayCoverage(window, covered);
+}
+
+/**
+ * One statement that reads the confirmed answers of a `savingsRowSource`, as
+ * `savingsAnswersSql`, and the hour coverage of `window`, as
+ * `readSavingsCoverage`. A statement reads one snapshot, so an hour that
+ * enters or leaves `verifiedRoutingHoursSql` while it runs is counted in the
+ * coverage exactly when its answers are read.
+ *
+ * `statement` is passed to `queryUsage`. `result` splits its rows, and returns
+ * null when the statement never ran, which is how `queryUsage` reads a scope
+ * that matches nothing.
+ */
+export function savingsRead(window: HourWindow, savingsStart: string | null) {
+  let ran = false;
+  return {
+    statement(source: UsageSource): SQL {
+      ran = true;
+      const coverage = coveredHoursSql(window, savingsStart);
+      return sql`
+        SELECT 'answer' AS kind, a.day, a.subtask_type, a.auto_model,
+          a.answer_count, a.answer_cost_microdollars, NULL::integer AS covered_hours
+        FROM (${savingsAnswersSql(source)}) a
+        ${
+          coverage
+            ? sql`UNION ALL
+        SELECT 'coverage', c.day, NULL, NULL, NULL, NULL, c.hours
+        FROM (${coverage}) c`
+            : sql``
+        }
+        ORDER BY 1, 2, 3, 4`;
+    },
+    result(
+      rows: readonly Record<string, unknown>[]
+    ): { answers: SavingsAnswerRow[]; coverage: SavingsDayCoverage[] } | null {
+      if (!ran) return null;
+      const covered = new Map<string, number>();
+      for (const row of rows) {
+        if (row.kind === 'coverage') covered.set(String(row.day), toSafeNumber(row.covered_hours));
+      }
+      return {
+        answers: toSavingsAnswerRows(rows.filter(row => row.kind === 'answer')),
+        coverage: dayCoverage(window, covered),
+      };
+    },
+  };
 }

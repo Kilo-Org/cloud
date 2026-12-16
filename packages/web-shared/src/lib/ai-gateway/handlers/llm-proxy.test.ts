@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from '@jest/globals';
-import type { CustomPricingTiers, OrganizationSettings } from '@kilocode/db/schema-types';
+import type { ModelPricing, OrganizationSettings } from '@kilocode/db/schema-types';
 import type { OrganizationPlan } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { simHash64 } from '@kilocode/web-shared/lib/bouncer/simhash';
 import { randomUUID } from 'crypto';
@@ -9410,15 +9410,11 @@ describe('custom LLM requests', () => {
     expect(mockedUpstreamRequest).not.toHaveBeenCalled();
   });
 
-  const pricing: CustomPricingTiers = [
+  const pricing: ModelPricing = [
     {
       start_context_length: 0,
-      pricing: {
-        prompt_per_million: 1,
-        completion_per_million: 2,
-        input_cache_read_per_million: null,
-        input_cache_write_per_million: null,
-      },
+      input: 1,
+      output: 2,
     },
   ];
 
@@ -12188,12 +12184,8 @@ describe('BYOK failover', () => {
     direct.directByokPricing = [
       {
         start_context_length: 0,
-        pricing: {
-          prompt_per_million: 1,
-          completion_per_million: 2,
-          input_cache_read_per_million: null,
-          input_cache_write_per_million: null,
-        },
+        input: 1,
+        output: 2,
         time_adjustments: [{ days: [0], start: '00:00', end: '12:00', multiplier: 2 }],
       },
     ];
@@ -12211,9 +12203,7 @@ describe('BYOK failover', () => {
       const response = await handleLlmProxyRequest(makeRequest(makeBody()));
       expect(response.status).toBe(200);
       const rates = mockedAccountForMicrodollarUsage.mock.calls[0]?.[1].direct_byok_pricing;
-      expect(rates).toMatchObject([
-        { pricing: { prompt_per_million: 2, completion_per_million: 4 } },
-      ]);
+      expect(rates).toMatchObject([{ input: 2, output: 4 }]);
       expect(mockedRewriteModelResponse.mock.calls[0]?.[0].directByokPricing).toBe(rates);
     } finally {
       clock.mockRestore();
@@ -12236,12 +12226,8 @@ describe('BYOK failover', () => {
       failoverRoute.directByokPricing = [
         {
           start_context_length: 0,
-          pricing: {
-            prompt_per_million: 1,
-            completion_per_million: 2,
-            input_cache_read_per_million: null,
-            input_cache_write_per_million: null,
-          },
+          input: 1,
+          output: 2,
         },
       ];
       const { result, failovers } = withFailover(
@@ -12457,15 +12443,11 @@ describe('BYOK failover', () => {
   );
 
   describe('with a partner route', () => {
-    const partnerPricing: CustomPricingTiers = [
+    const partnerPricing: ModelPricing = [
       {
         start_context_length: 0,
-        pricing: {
-          prompt_per_million: 0.5,
-          completion_per_million: 1.5,
-          input_cache_read_per_million: null,
-          input_cache_write_per_million: null,
-        },
+        input: 0.5,
+        output: 1.5,
       },
     ];
 

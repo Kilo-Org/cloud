@@ -544,8 +544,21 @@ export type Env = {
    * production with the top-level config and development with `env.dev`.
    */
   ENVIRONMENT?: string;
+  /**
+   * Development-only fault seam for the Session DO send
+   * (`session/session-send-rpc.ts`): `once` raises the confirmed platform reset
+   * after the first real send, `twice` after the replay too. Ignored unless
+   * `ENVIRONMENT` is `development`.
+   */
+  DEV_FAULT_SESSION_SEND_RESET?: 'once' | 'twice';
   CLOUD_WAKEUP_ORG_IDS?: string;
   LOCAL_CLOUD_WAKEUPS?: string;
+  /**
+   * Default-off rollout gate for the dedicated `compute_account_limit_reached`
+   * failure classification on a BYOC AWS account quota. Set to exact `1` only
+   * after compatible report-queue and report-outbox readers are deployed.
+   */
+  CLOUD_AGENT_COMPUTE_ACCOUNT_LIMIT_CODE?: string;
   /** Unset is legacy-only; UTS session reads need the matching environment's feed. */
   USER_BEARER_ACCEPT?: string;
   /** `uts` mints UTS runtime handles; unset or `legacy` keeps Worker-signed handles. */

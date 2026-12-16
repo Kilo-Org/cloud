@@ -272,7 +272,6 @@ const WEB_PRODUCTION_SCOPES = [
   'uts:work-grant.revoke',
   'uts:grants.live.read',
   'uts:workflow-token.mint',
-  'uts:workflow-grant.migrate-git-forge',
   'uts:keys.revoke-kid',
   'uts:recovery.clear',
   'uts:browser-sessions.end',
@@ -2550,12 +2549,16 @@ describe('Bouncer Watch credentials', () => {
 });
 
 describe('the shipped KWF security workload policies', () => {
+  const ciRepos: Record<string, true> = {
+    'Kilo-Org/cloud': true,
+    'Kilo-Org/bouncer': true,
+  };
   const kwfReadonlyGrants = (permissions: Record<string, 'read'>) =>
     ['Kilo-Org/cloud', 'Kilo-Org/bouncer', 'Kilo-Org/kilocode'].map(repository => ({
       grant: 'github-app-token',
       installation: 'kwf-readonly',
       repositories: [repository],
-      permissions,
+      permissions: ciRepos[repository] ? { actions: 'read', ...permissions } : permissions,
       maxPerHour: 30,
     }));
   const scannerGrants = kwfReadonlyGrants({ contents: 'read', pull_requests: 'read' });
@@ -2570,13 +2573,22 @@ describe('the shipped KWF security workload policies', () => {
       grant: 'github-app-token',
       installation: 'kwf-publisher',
       repositories: [repository],
-      permissions: {
-        contents: 'write',
-        pull_requests: 'write',
-        issues: 'write',
-        checks: 'read',
-        statuses: 'read',
-      },
+      permissions: ciRepos[repository]
+        ? {
+            contents: 'write',
+            pull_requests: 'write',
+            issues: 'write',
+            checks: 'read',
+            statuses: 'read',
+            workflows: 'write',
+          }
+        : {
+            contents: 'write',
+            pull_requests: 'write',
+            issues: 'write',
+            checks: 'read',
+            statuses: 'read',
+          },
       maxPerHour: 30,
     })
   );
@@ -2601,7 +2613,7 @@ describe('the shipped KWF security workload policies', () => {
       '100757197578204354553',
       [],
       fixerGrants,
-      ['KWF_SLACK_ALERT_WEBHOOK_URL'],
+      ['KWF_EVGENY_REVIEW_SECRET', 'KWF_SLACK_ALERT_WEBHOOK_URL'],
     ],
     [
       'kwf-scanner',
@@ -2747,11 +2759,7 @@ describe('the shipped kilo-mcp policy', () => {
 describe('UTS account grants of the shipped web policy (D151)', () => {
   const ACCOUNT_SCOPES = [STS_UTS_ACCOUNTS_IMPORT.scope, STS_UTS_ACCOUNTS_READ.scope];
   const CI_BOT_PROVISION_SCOPE = 'uts:ci-bot-account.provision';
-  const WEB_UTS_SCOPES = [
-    ...WEB_UTS_LIFECYCLE_SCOPES,
-    CI_BOT_PROVISION_SCOPE,
-    'uts:workflow-grant.migrate-git-forge',
-  ];
+  const WEB_UTS_SCOPES = [...WEB_UTS_LIFECYCLE_SCOPES, CI_BOT_PROVISION_SCOPE];
 
   it('registers both scopes under the uts audience', () => {
     expect(STS_UTS_ACCOUNTS_IMPORT.audience).toBe('uts');
@@ -2769,7 +2777,6 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
       'uts:work-grant.revoke',
       STS_UTS_GRANTS_LIVE_READ.scope,
       'uts:workflow-token.mint',
-      'uts:workflow-grant.migrate-git-forge',
       'uts:keys.revoke-kid',
       STS_UTS_RECOVERY_CLEAR.scope,
       'uts:browser-sessions.end',
@@ -3202,22 +3209,16 @@ describe('the workflow-token mint grant of the shipped policies', () => {
   });
 });
 
-describe('the audited git-forge migration grant of the shipped policies', () => {
+describe('the retired git-forge migration grant of the shipped policies', () => {
   const SCOPE = 'uts:workflow-grant.migrate-git-forge';
 
-  it.each(STS_ENVIRONMENTS)('grants it to Web in production only (%s)', environment => {
+  it.each(STS_ENVIRONMENTS)('grants it to no shipped workload (%s)', environment => {
     expect(STS_SCOPE_REGISTRY.uts.scopes).toContain(SCOPE);
     const holders = policyIndex
       .forEnvironment(environment)
       .filter(policy => policy.scopes.includes(SCOPE))
       .map(policy => policy.workload)
       .sort();
-    expect(holders).toEqual(environment === 'production' ? ['web'] : []);
-  });
-
-  it('keeps it out of every development policy', () => {
-    for (const policy of policyIndex.forEnvironment('development')) {
-      expect(policy.scopes).not.toContain(SCOPE);
-    }
+    expect(holders).toEqual([]);
   });
 });

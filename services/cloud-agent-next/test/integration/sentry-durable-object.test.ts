@@ -5,7 +5,7 @@ import {
   runDurableObjectAlarm,
   runInDurableObject,
 } from 'cloudflare:test';
-import type { ErrorEvent } from '@sentry/core';
+import { getAsyncContextStrategy, getMainCarrier, type ErrorEvent } from '@sentry/core';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { setBillingContext } from '@kilocode/container-usage';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -77,6 +77,14 @@ afterEach(async () => {
 async function captured(count: number): Promise<void> {
   await waitFor(() => expect(events).toHaveLength(count));
   expect(envelopeTypes).toEqual(Array.from({ length: count }, () => 'event'));
+}
+
+/**
+ * The storage the SDK's async context strategy reads scopes from. A cold Durable
+ * Object start that creates another one drops the scopes of every call in flight.
+ */
+function asyncContextStorage(): unknown {
+  return getAsyncContextStrategy(getMainCarrier()).getTracingChannelBinding?.()?.asyncLocalStorage;
 }
 
 const telemetryEnv = {
@@ -493,6 +501,59 @@ describe('Cloud Agent Durable Object real SDK boundaries', () => {
     socket.close();
   });
 
+  it('does not label a helper failure inside a fetch handler as an RPC failure', async () => {
+    const stub = probes.SENTRY_SESSION_PROBE.getByName('private-owner:workspace_fetch_helper');
+    await expect(async () => await stub.fetch('https://probe.test/helper-failure')).rejects.toThrow(
+      'private-fetch-helper-failure'
+    );
+    await captured(1);
+    expect(events[0]?.contexts?.cloud_agent).toEqual({
+      component: 'session',
+      sessionId: 'workspace_fetch_helper',
+      errorClass: 'Error',
+    });
+    // The base capture of a built-in handler keeps its fingerprint.
+    expect(events[0]?.fingerprint).toEqual(['{{ default }}', 'Error']);
+    expect(events[0]?.tags).not.toHaveProperty('rpcMethod');
+    expect(JSON.stringify(events)).not.toContain('private-');
+  });
+
+  it('does not carry a value-less RPC method into a later built-in handler error', async () => {
+    const stub = probes.SENTRY_SESSION_PROBE.getByName('private-owner:workspace_tag_sequence');
+    await expect(async () => await stub.rpcRejectsUndefined()).rejects.toThrow('undefined');
+    await captured(1);
+    expect(events[0]?.tags?.rpcMethod).toBe('rpcRejectsUndefined');
+
+    // The same instance keeps no method tag after that invocation ends.
+    await expect(async () => await stub.fetch('https://probe.test/helper-failure')).rejects.toThrow(
+      'private-fetch-helper-failure'
+    );
+    await captured(2);
+    expect(events[1]?.contexts?.cloud_agent).toEqual({
+      component: 'session',
+      sessionId: 'workspace_tag_sequence',
+      errorClass: 'Error',
+    });
+    expect(events[1]?.tags).not.toHaveProperty('rpcMethod');
+    expect(events[1]?.fingerprint).toEqual(['{{ default }}', 'Error']);
+  });
+
+  it('reports the first method when two calls await one shared rejection', async () => {
+    const stub = probes.SENTRY_SESSION_PROBE.getByName('private-owner:workspace_shared_rejection');
+    const first = expect(async () => await stub.sharedFirst()).rejects.toThrow(
+      'private-shared-rejection'
+    );
+    const second = expect(async () => await stub.sharedSecond()).rejects.toThrow(
+      'private-shared-rejection'
+    );
+    await Promise.all([first, second]);
+    // The SDK sends the first capture of one error object; the later call must
+    // not relabel it.
+    await captured(1);
+    expect(events[0]?.tags?.rpcMethod).toBe('sharedFirst');
+    expect(events[0]?.fingerprint).toEqual(['{{ default }}', 'TypeError', 'rpc:sharedFirst']);
+  });
+
   it('leaves constructors, synchronous returns, errors, and transport untouched without a DSN', async () => {
     const stub = probes.SENTRY_DISABLED_PROBE.getByName('private-owner:workspace_disabled');
     expect(await stub.snapshot()).toMatchObject({
@@ -591,5 +652,29 @@ describe('Cloud Agent Durable Object real SDK boundaries', () => {
     );
 
     expect(marked).toBe(true);
+  });
+
+  it('keeps the async context storage and the scope of an in-flight call across a cold DO start', async () => {
+    const session = probes.SENTRY_SESSION_PROBE.getByName('private-owner:workspace_cold_start');
+    const failure = expect(async () => await session.heldFailure('type')).rejects.toThrow(
+      'private-concurrent-session-failure'
+    );
+    await waitFor(async () => expect(await session.hasHeldFailure()).toBe(true));
+    const storage = asyncContextStorage();
+    expect(storage).toBeDefined();
+    // A second Durable Object class starts while the first call holds its scope.
+    expect(
+      await probes.SENTRY_SANDBOX_CONTROL_PROBE.getByName('sandbox_cold_start').snapshot()
+    ).toMatchObject({ constructed: true, hasSentryClient: true });
+    expect(asyncContextStorage()).toBe(storage);
+    await session.releaseFailure();
+    await failure;
+    await captured(1);
+    expect(events[0]?.contexts?.cloud_agent).toEqual({
+      component: 'session',
+      sessionId: 'workspace_cold_start',
+      errorClass: 'TypeError',
+      rpcMethod: 'heldFailure',
+    });
   });
 });

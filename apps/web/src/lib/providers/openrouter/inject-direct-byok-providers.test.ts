@@ -17,12 +17,9 @@ const mockListCatalogModels = jest.fn(async (providerId: string) => {
             pricing: [
               {
                 start_context_length: 0,
-                pricing: {
-                  prompt_per_million: 0.5,
-                  completion_per_million: 2.5,
-                  input_cache_read_per_million: 0.1,
-                  input_cache_write_per_million: null,
-                },
+                input: 0.5,
+                output: 2.5,
+                cache_read: 0.1,
               },
             ],
           },

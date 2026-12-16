@@ -86,7 +86,7 @@ export async function injectDirectByokProviders(
     for (const { catalogModelId, model: byokModel } of catalogModels) {
       const model = findSnapshotModel(providers, catalogModelId);
       if (!model) continue;
-      const shortRequestPricing = byokModel.pricing?.[0].pricing;
+      const shortRequestPricing = byokModel.pricing?.[0];
       models.push({
         ...model,
         // These rates estimate what the key owner pays the provider directly.
@@ -96,8 +96,8 @@ export async function injectDirectByokProviders(
           is_free: false,
           pricing: shortRequestPricing
             ? {
-                prompt: formatPricePerToken(shortRequestPricing.prompt_per_million),
-                completion: formatPricePerToken(shortRequestPricing.completion_per_million),
+                prompt: formatPricePerToken(shortRequestPricing.input),
+                completion: formatPricePerToken(shortRequestPricing.output),
               }
             : { prompt: '0', completion: '0' },
           data_policy: null,

@@ -8323,6 +8323,7 @@ export type CloudAgentFailureReason =
   | 'session_import_failed'
   | 'setup_command_timeout'
   | 'container_limit_reached'
+  | 'compute_account_limit_reached'
   | 'account_blocked'
   | 'admission_capacity'
   | 'admission_not_found'
@@ -8465,6 +8466,7 @@ export type CloudAgentSessionRunFailureStage =
 export type CloudAgentSessionRunFailureCode =
   | 'sandbox_connect_failed'
   | 'container_limit_reached'
+  | 'compute_account_limit_reached'
   | 'account_blocked'
   | 'admission_billing_unavailable'
   | 'workspace_setup_failed'
@@ -10629,6 +10631,8 @@ export const cloud_agent_user_settings = pgTable(
     model_context_limits: jsonb().$type<CloudAgentModelContextLimits>().notNull().default({}),
     web_search_enabled: boolean().notNull().default(true),
     web_search_provider: text(),
+    auto_commit: boolean().notNull().default(true),
+    auto_branch: boolean().notNull().default(true),
     created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
     updated_at: timestamp({ withTimezone: true, mode: 'string' })
       .defaultNow()

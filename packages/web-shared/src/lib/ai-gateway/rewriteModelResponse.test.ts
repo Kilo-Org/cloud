@@ -1,6 +1,6 @@
 import { describe, test, expect, beforeEach } from '@jest/globals';
 import { after } from 'next/server';
-import type { CustomPricingTiers } from '@kilocode/db/schema-types';
+import type { ModelPricing } from '@kilocode/db/schema-types';
 import {
   rewriteModelResponse,
   logUnrewrittenResponse,
@@ -2398,17 +2398,44 @@ describe('Vercel provider metadata rewriting', () => {
   });
 });
 
-const CUSTOM_LLM_TIERS: CustomPricingTiers = [
+const CUSTOM_LLM_TIERS: ModelPricing = [
   {
     start_context_length: 0,
-    pricing: {
-      prompt_per_million: 0.75,
-      completion_per_million: 3.75,
-      input_cache_read_per_million: 0.075,
-      input_cache_write_per_million: 0.0416666666667,
-    },
+    input: 0.75,
+    output: 3.75,
+    cache_read: 0.075,
+    cache_write: 0.0416666666667,
   },
 ];
+
+describe.each(usageShapes)('$kind custom model reasoning prices', shape => {
+  test.each([false, true])('bills reasoning as part of output, stream=%s', async stream => {
+    const details =
+      shape.kind === 'chat_completions'
+        ? { completion_tokens_details: { reasoning_tokens: 100_000 } }
+        : {
+            output_tokens_details:
+              shape.kind === 'messages'
+                ? { thinking_tokens: 100_000 }
+                : { reasoning_tokens: 100_000 },
+          };
+    const { payload } = await rewriteUsageFixture(
+      shape,
+      stream,
+      {
+        requested_model: 'acme/custom',
+        provider: 'custom',
+        api_kind: shape.kind,
+        user_byok: false,
+        is_free: false,
+        custom_llm_pricing: [{ start_context_length: 0, input: 1, output: 2, reasoning: 5 }],
+      },
+      { ...shape.tokens, ...details }
+    );
+    // One million input tokens, 400k visible output tokens and 100k reasoning tokens.
+    expect(payload.usage.cost).toBe(2.3);
+  });
+});
 
 describe.each(usageShapes)('$kind billed usage normalization', shape => {
   describe.each([false, true])('stream=%s', stream => {
@@ -2424,12 +2451,7 @@ describe.each(usageShapes)('$kind billed usage normalization', shape => {
           user_byok: true,
           api_kind: shape.kind,
           custom_llm_pricing: null,
-          direct_byok_pricing: [
-            {
-              start_context_length: 0,
-              pricing: { ...CUSTOM_LLM_TIERS[0].pricing, reasoning_per_million: 4.75 },
-            },
-          ],
+          direct_byok_pricing: [{ ...CUSTOM_LLM_TIERS[0], reasoning: 4.75 }],
         },
         {
           ...shape.tokens,

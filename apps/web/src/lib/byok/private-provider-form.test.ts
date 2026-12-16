@@ -3,7 +3,7 @@ import {
   BYOK_PRIVATE_PROVIDER_MAX_MODELS,
   ByokPrivateProviderTypeSchema,
   type ByokPrivateProviderDefinition,
-  type CustomPricingTiers,
+  type ModelPricing,
 } from '@kilocode/db/schema-types';
 import {
   EMPTY_PRIVATE_PROVIDER_CREDENTIALS_FORM,
@@ -804,15 +804,11 @@ describe('mergeImportedModels', () => {
 });
 
 describe('updating models with an import', () => {
-  const pricing: CustomPricingTiers = [
+  const pricing: ModelPricing = [
     {
       start_context_length: 0,
-      pricing: {
-        prompt_per_million: 2,
-        completion_per_million: 8,
-        input_cache_read_per_million: null,
-        input_cache_write_per_million: null,
-      },
+      input: 2,
+      output: 8,
     },
   ];
 

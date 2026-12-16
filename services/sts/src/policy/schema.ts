@@ -638,10 +638,11 @@ export const GITHUB_APP_INSTALLATION_NAMES = Object.keys(GITHUB_APP_INSTALLATION
 
 /**
  * The one GCP workload that may hold a write `github-app-token` grant, and the only installation
- * it may write through. The live `kilo-kwf-publisher` App holds no `workflows` permission; this
- * cap mirrors its installed permissions, so a policy cannot widen the grant past the App (any
- * other name, `checks`/`statuses` at write, or `workflows`/`administration` at any level, is
- * refused). `metadata: read` is implicit on every GitHub installation token and never listed.
+ * it may write through. This cap mirrors the live `kilo-kwf-publisher` App's installed permissions
+ * (including `workflows: write` for guarded CI-domain workflow PRs on cloud and bouncer), so a
+ * policy cannot widen the grant past the App (any other name, `checks`/`statuses` at write, or
+ * `administration` at any level, is refused). `metadata: read` is implicit on every GitHub
+ * installation token and never listed.
  */
 export const KWF_PUBLISHER_WORKLOAD = 'kwf-publisher';
 /** The exact GCP identity the one write grant is pinned to: a workload merely named `kwf-publisher` never qualifies. */
@@ -651,6 +652,7 @@ export const KWF_PUBLISHER_PERMISSION_CAPS: Readonly<Record<string, 'read' | 'wr
   contents: 'write',
   pull_requests: 'write',
   issues: 'write',
+  workflows: 'write',
   checks: 'read',
   statuses: 'read',
 };
@@ -658,6 +660,11 @@ export const KWF_PUBLISHER_WRITE_PERMISSIONS: readonly string[] = [
   'contents',
   'pull_requests',
   'issues',
+  'workflows',
+];
+export const KWF_PUBLISHER_WORKFLOWS_WRITE_REPOS: readonly string[] = [
+  'Kilo-Org/cloud',
+  'Kilo-Org/bouncer',
 ];
 
 /**
@@ -672,6 +679,22 @@ export const KILOCODE_RELEASE_COMMITTER_OWNER_ID = '201822503';
 export const KILOCODE_RELEASE_COMMITTER_ENVIRONMENT = 'release-commit-push';
 export const KILOCODE_RELEASE_COMMITTER_WORKFLOW_REF =
   'Kilo-Org/kilocode/.github/workflows/publish.yml@refs/heads/main';
+
+/**
+ * Hard pin for `kilo-env-sync`: only reusable `reconcile-env-vars.yml` runs in a repo's protected
+ * `production-env-sync` environment under `Kilo-Org` (`ownerId: 201822503`), with explicit
+ * `callerWorkflowRefs` and `events` limited to `push`, `schedule`, and `workflow_dispatch`.
+ * Each policy may mint ONLY `actions_variables` for its own repository.
+ */
+export const KILO_ENV_SYNC_OWNER_ID = '201822503';
+export const KILO_ENV_SYNC_ENVIRONMENT = 'production-env-sync';
+export const KILO_ENV_SYNC_WORKFLOW_REF =
+  'Kilo-Org/cloud/.github/workflows/reconcile-env-vars.yml@refs/heads/main';
+export const KILO_ENV_SYNC_ALLOWED_EVENTS: readonly string[] = [
+  'push',
+  'schedule',
+  'workflow_dispatch',
+];
 
 /**
  * A permission whose `write` level lets its holder create a credential or grant that outlives the
@@ -1132,6 +1155,46 @@ function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): str
       }
     }
   }
+  if (entry.installation === 'kilo-env-sync') {
+    const validEnvSyncIdentity =
+      policy.environments.length === 1 &&
+      policy.environments[0] === 'production' &&
+      identity.kind === 'github-oidc' &&
+      identity.repositoryOwnerId === KILO_ENV_SYNC_OWNER_ID &&
+      identity.environment === KILO_ENV_SYNC_ENVIRONMENT &&
+      identity.jobWorkflowRefs?.length === 1 &&
+      identity.jobWorkflowRefs[0] === KILO_ENV_SYNC_WORKFLOW_REF &&
+      identity.callerWorkflowRefs !== undefined &&
+      identity.callerWorkflowRefs.length >= 1 &&
+      identity.events.length >= 1 &&
+      identity.events.every(event => KILO_ENV_SYNC_ALLOWED_EVENTS.includes(event)) &&
+      identity.jobWorkflowEvents === undefined &&
+      identity.directWorkflow !== true;
+    if (!validEnvSyncIdentity) {
+      problems.push(
+        `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-env-sync is only for production github-oidc policies running ${KILO_ENV_SYNC_WORKFLOW_REF} in ${KILO_ENV_SYNC_ENVIRONMENT} with callerWorkflowRefs`
+      );
+    }
+    if (
+      identity.kind === 'github-oidc' &&
+      (entry.repositories.length !== 1 || entry.repositories[0] !== identity.repository)
+    ) {
+      problems.push(
+        `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-env-sync is limited to the policy's own repository (${identity.repository})`
+      );
+    }
+    for (const [name, level] of Object.entries(entry.permissions)) {
+      if (name !== 'actions_variables') {
+        problems.push(
+          `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-env-sync holds ${name} at no access only`
+        );
+      } else if (level !== 'write' && level !== 'read') {
+        problems.push(
+          `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-env-sync holds actions_variables at read or write only`
+        );
+      }
+    }
+  }
   if (entry.installation === 'kwf-publisher') {
     for (const [name, level] of Object.entries(entry.permissions)) {
       const cap = KWF_PUBLISHER_PERMISSION_CAPS[name];
@@ -1139,6 +1202,15 @@ function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): str
         problems.push(
           `dynamic ${GITHUB_APP_TOKEN_GRANT}: kwf-publisher holds ${name} at ${cap ?? 'no access'} only`
         );
+      }
+    }
+    if (entry.permissions.workflows === 'write') {
+      for (const repository of entry.repositories) {
+        if (!KWF_PUBLISHER_WORKFLOWS_WRITE_REPOS.includes(repository)) {
+          problems.push(
+            `dynamic ${GITHUB_APP_TOKEN_GRANT}: kwf-publisher holds workflows at write only on ${KWF_PUBLISHER_WORKFLOWS_WRITE_REPOS.join(', ')}`
+          );
+        }
       }
     }
   }

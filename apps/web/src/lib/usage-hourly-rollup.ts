@@ -4,7 +4,7 @@ import { usage_hourly, usage_hourly_hours } from '@kilocode/db/schema';
 import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
 import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { isSalesDemoSettings } from '@/lib/organizations/sales-demo-settings';
-import { resolveLookupIds } from '@/lib/usage-analytics/lookup-ids';
+import { resolveLookupIds } from '@kilocode/db/lookup-ids';
 import { usageHourlyRequestSource } from '@/lib/usage-analytics/request-source';
 
 /**

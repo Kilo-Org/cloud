@@ -15,7 +15,7 @@ import { eq } from 'drizzle-orm';
 import type {
   CustomLlmCredentialsEnvelope,
   CustomLlmDefinition,
-  CustomPricingTiers,
+  ModelPricing,
 } from '@kilocode/db/schema-types';
 import type { GatewayModelWithEndpoints } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import { getOpenRouterModelsMetadataFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
@@ -323,24 +323,17 @@ describe('adminCustomLlmRouter', () => {
 
   describe('pricing', () => {
     const credentials = { type: 'api_key', api_key: 'sk-pricing-secret' } as const;
-    const pricingTiers: CustomPricingTiers = [
+    const pricingTiers: ModelPricing = [
       {
         start_context_length: 0,
-        pricing: {
-          prompt_per_million: 2,
-          completion_per_million: 8,
-          input_cache_read_per_million: 0.5,
-          input_cache_write_per_million: null,
-        },
+        input: 2,
+        output: 8,
+        cache_read: 0.5,
       },
       {
         start_context_length: 128_000,
-        pricing: {
-          prompt_per_million: 4,
-          completion_per_million: 16,
-          input_cache_read_per_million: null,
-          input_cache_write_per_million: null,
-        },
+        input: 4,
+        output: 16,
       },
     ];
 
@@ -820,12 +813,8 @@ describe('adminCustomLlmRouter', () => {
             pricing: [
               {
                 start_context_length: 0,
-                pricing: {
-                  prompt_per_million: 1,
-                  completion_per_million: 2,
-                  input_cache_read_per_million: null,
-                  input_cache_write_per_million: null,
-                },
+                input: 1,
+                output: 2,
               },
             ],
           },
@@ -993,15 +982,11 @@ describe('adminCustomLlmRouter', () => {
   describe('partner definitions', () => {
     const credentials = { type: 'api_key', api_key: 'sk-partner-secret' } as const;
     const catalogPublicId = 'openai/gpt-4o';
-    const pricing: CustomPricingTiers = [
+    const pricing: ModelPricing = [
       {
         start_context_length: 0,
-        pricing: {
-          prompt_per_million: 1,
-          completion_per_million: 2,
-          input_cache_read_per_million: null,
-          input_cache_write_per_million: null,
-        },
+        input: 1,
+        output: 2,
       },
     ];
     const partnerDefinition: CustomLlmDefinition = {

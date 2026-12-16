@@ -167,6 +167,24 @@ describe('session-list status outbox', () => {
     expect(publish).toHaveBeenCalledTimes(1);
   });
 
+  it('publishes a forced snapshot even when the status is unchanged', async () => {
+    const { outbox, publish } = fixture();
+    outbox.record(identity, 'idle', 1000);
+    await outbox.repair(1000);
+    expect(publish).toHaveBeenCalledTimes(1);
+
+    outbox.record(identity, 'idle', 2000, { force: true, gitBranch: 'feature/switched' });
+    await outbox.repair(2000);
+
+    expect(publish).toHaveBeenCalledTimes(2);
+    const transitions = publish.mock.calls.map(([update]) => update.transitionId);
+    expect(new Set(transitions).size).toBe(2);
+    expect(publish.mock.calls[1]?.[0]).toMatchObject({
+      status: 'idle',
+      gitBranch: 'feature/switched',
+    });
+  });
+
   it('coalesces unobserved transitions into one bounded snapshot', async () => {
     const { outbox, values, publish } = fixture();
     for (let i = 0; i < 100; i++) outbox.record(identity, i % 2 === 0 ? 'busy' : 'idle', 1000);
@@ -366,6 +384,28 @@ describe('session-list status outbox', () => {
     expect(outbox.nextDueAt()).toBe(1001);
     await outbox.repair(1001);
     expect(publish.mock.calls[1]?.[0]).toMatchObject({ status: 'idle' });
+  });
+
+  it('carries an undelivered branch into a newer status snapshot', async () => {
+    const { outbox, publish } = fixture();
+    let resolve: (() => void) | undefined;
+    publish.mockImplementationOnce(
+      () =>
+        new Promise<void>(done => {
+          resolve = done;
+        })
+    );
+    outbox.record(identity, 'idle', 1000, { force: true, gitBranch: 'feature/switched' });
+    const first = outbox.repair(1000);
+    outbox.record(identity, 'busy', 1001);
+    resolve?.();
+    await first;
+    await outbox.repair(1001);
+
+    expect(publish.mock.calls[1]?.[0]).toMatchObject({
+      status: 'busy',
+      gitBranch: 'feature/switched',
+    });
   });
 
   it('orders transitions across same-millisecond updates, clock rollback, and eviction', async () => {

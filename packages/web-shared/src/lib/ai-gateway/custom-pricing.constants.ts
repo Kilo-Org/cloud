@@ -1,4 +1,4 @@
-import type { CustomPricingConfig, CustomPricingTiers } from '@kilocode/db/schema-types';
+import type { CustomPricingConfig, ModelPricing } from '@kilocode/db/schema-types';
 import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 
 // Keep this file free of server-only dependencies: the admin Gateway page imports it.
@@ -15,23 +15,19 @@ export function formatPricePerToken(pricePerMillion: number): string {
 /** Model lists show the base rates for a short request. */
 export function applyPricingTiers(
   pricing: OpenRouterCatalogModel['pricing'],
-  pricingTiers: CustomPricingTiers
+  pricingTiers: ModelPricing
 ): OpenRouterCatalogModel['pricing'] {
-  const rates = pricingTiers[0].pricing;
+  const rates = pricingTiers[0];
   return {
     ...pricing,
-    prompt: formatPricePerToken(rates.prompt_per_million),
-    completion: formatPricePerToken(rates.completion_per_million),
-    ...(rates.reasoning_per_million !== undefined && {
-      internal_reasoning: formatPricePerToken(rates.reasoning_per_million),
+    prompt: formatPricePerToken(rates.input),
+    completion: formatPricePerToken(rates.output),
+    ...(rates.reasoning !== undefined && {
+      internal_reasoning: formatPricePerToken(rates.reasoning),
     }),
     input_cache_read:
-      rates.input_cache_read_per_million === null
-        ? undefined
-        : formatPricePerToken(rates.input_cache_read_per_million),
+      rates.cache_read === undefined ? undefined : formatPricePerToken(rates.cache_read),
     input_cache_write:
-      rates.input_cache_write_per_million === null
-        ? undefined
-        : formatPricePerToken(rates.input_cache_write_per_million),
+      rates.cache_write === undefined ? undefined : formatPricePerToken(rates.cache_write),
   };
 }

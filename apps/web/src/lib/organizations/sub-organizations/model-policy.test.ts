@@ -256,6 +256,7 @@ describe('sub-organization model policy summary', () => {
       'shared/model',
     ];
     expect(result.parent.organizationRestrictions.configured.modelAllowList).toBeNull();
+    expect(result.children[0]?.organizationRestrictions.pendingAutoEnableCount).toBe(0);
     expect(result.parent.organizationRestrictions.effective.modelAllowList).toEqual({
       count: 5,
       preview: models,

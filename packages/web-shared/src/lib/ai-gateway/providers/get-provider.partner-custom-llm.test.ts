@@ -1,10 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import { byok_api_keys, type User } from '@kilocode/db/schema';
-import type {
-  CustomLlmDefinition,
-  CustomPricingTiers,
-  ReasoningEffort,
-} from '@kilocode/db/schema-types';
+import type { CustomLlmDefinition, ModelPricing, ReasoningEffort } from '@kilocode/db/schema-types';
 import {
   getProvider,
   type GetProviderProviderResult,
@@ -95,15 +91,11 @@ const MODEL = 'moonshotai/kimi-k2.6';
 const LATEST_ALIAS = '~moonshotai/kimi-latest';
 const PARTNER_PROVIDER = 'acme-ai';
 const PARTNER_URL = 'https://partner.example.com/v1';
-const pricing: CustomPricingTiers = [
+const pricing: ModelPricing = [
   {
     start_context_length: 0,
-    pricing: {
-      prompt_per_million: 0.5,
-      completion_per_million: 1.5,
-      input_cache_read_per_million: null,
-      input_cache_write_per_million: null,
-    },
+    input: 0.5,
+    output: 1.5,
   },
 ];
 const apiKeyCredentials = JSON.stringify({ type: 'api_key', api_key: 'partner-upstream-key' });

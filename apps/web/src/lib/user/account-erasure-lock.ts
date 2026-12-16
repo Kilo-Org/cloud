@@ -1,8 +1,6 @@
 import { sql } from 'drizzle-orm';
+import { ACCOUNT_ERASURE_LOCK_KEY } from '@kilocode/db/account-erasure-lock';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-
-// Keep the key unchanged so instances on different versions share the lock during a deploy.
-const ACCOUNT_ERASURE_LOCK = 'auto_routing_usage_hourly_erasure';
 
 /**
  * Serializes account erasures with each other. Every erasure path takes it
@@ -11,5 +9,5 @@ const ACCOUNT_ERASURE_LOCK = 'auto_routing_usage_hourly_erasure';
  * each other's rows.
  */
 export async function lockAccountErasure(tx: DrizzleTransaction) {
-  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${ACCOUNT_ERASURE_LOCK}))`);
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${ACCOUNT_ERASURE_LOCK_KEY}))`);
 }

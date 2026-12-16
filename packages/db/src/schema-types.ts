@@ -1923,8 +1923,8 @@ const OrganizationSettingsSchema = z.object({
 
   // The sorted, normalized ids of the current models catalog an enterprise organization may use,
   // independent of `provider_allow_list`. It is authoritative: model access is enforced from it,
-  // whatever `disable_new_models` says. An empty list admits no catalog models. Only a missing
-  // list is uninitialized and falls back to `model_deny_list`. See
+  // whatever `disable_new_models` says. An empty list admits no catalog models. Unrestricted
+  // organizations omit the list; a legacy `model_deny_list` still applies when it is absent. See
   // `packages/web-shared/src/lib/organizations/organization-model-allow-list.ts` and
   // `apps/web/src/lib/organizations/model-allow-list.ts`.
   model_allow_list: z.array(z.string()).optional(),
@@ -1988,8 +1988,8 @@ const OrganizationSettingsSchema = z.object({
   allow_non_sso_sign_in_methods: z.boolean().optional(),
   // Set by Kilo admins: routes the organization's GitHub App installation calls through Kilo's shared GitHub egress.
   github_egress_enabled: z.boolean().optional(),
-  // Enterprise-only advanced policy. Models new to the catalog
-  // are added to `model_allow_list` unless this is true; then they are put on `model_deny_list`
+  // Enterprise-only advanced policy. Models new to the catalog are allowed by default
+  // unless this is true; then they are put on `model_deny_list`
   // instead, and the ones that become available to the organization are recorded in the audit log.
   // See `apps/web/src/lib/organizations/auto-model-change-log.ts`.
   disable_new_models: z.boolean().optional(),
@@ -3397,25 +3397,28 @@ export const DirectByokModelEndpointSchema = z.enum([
 
 export type DirectByokModelEndpoint = z.infer<typeof DirectByokModelEndpointSchema>;
 
-const PricePerMillionSchema = z.number().finite().nonnegative();
+const PricePerMillionSchema = z.number().nonnegative();
 
-const TokenPricingSchema = z.object({
-  prompt_per_million: PricePerMillionSchema,
-  completion_per_million: PricePerMillionSchema,
-  input_cache_read_per_million: PricePerMillionSchema.nullable(),
-  input_cache_write_per_million: PricePerMillionSchema.nullable(),
-  reasoning_per_million: PricePerMillionSchema.optional(),
+/** USD per million tokens, using models.dev field names. Omitted cache rates use input;
+ * omitted reasoning uses output. Zero is an explicit rate. */
+export const ModelTokenRatesSchema = z.object({
+  input: PricePerMillionSchema,
+  output: PricePerMillionSchema,
+  cache_read: PricePerMillionSchema.optional(),
+  cache_write: PricePerMillionSchema.optional(),
+  reasoning: PricePerMillionSchema.optional(),
 });
+export type ModelTokenRates = z.infer<typeof ModelTokenRatesSchema>;
 
-/** Half-open UTC windows. Sunday is 0, matching Date.getUTCDay(). */
+/** Half-open UTC windows. Sunday is 0, matching Date.getUTCDay(). First match wins. */
 const PricingWindowSchema = z
   .object({
     days: z.array(z.number().int().min(0).max(6)).min(1).max(7),
     start: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/),
     end: z.string().regex(/^(?:(?:[01]\d|2[0-3]):[0-5]\d|24:00)$/),
     exclude_holidays: z.literal('CN').optional(),
-    multiplier: PricePerMillionSchema.optional(),
-    pricing: TokenPricingSchema.optional(),
+    multiplier: z.number().nonnegative().optional(),
+    pricing: ModelTokenRatesSchema.optional(),
   })
   .refine(window => window.start < window.end, 'End time must be after start time')
   .refine(
@@ -3423,9 +3426,8 @@ const PricingWindowSchema = z
     'Specify either a multiplier or replacement rates'
   );
 
-const CustomPricingTierSchema = z.object({
+const ModelPricingTierSchema = ModelTokenRatesSchema.extend({
   start_context_length: z.number().int().nonnegative(),
-  pricing: TokenPricingSchema,
   // Each UTC hour of the week can have an ordinary rate followed by a holiday fallback.
   time_adjustments: z
     .array(PricingWindowSchema)
@@ -3433,8 +3435,8 @@ const CustomPricingTierSchema = z.object({
     .optional(),
 });
 
-export const CustomPricingTiersSchema = z
-  .tuple([CustomPricingTierSchema], CustomPricingTierSchema)
+export const ModelPricingSchema = z
+  .tuple([ModelPricingTierSchema], ModelPricingTierSchema)
   .superRefine((tiers, ctx) => {
     if (tiers[0].start_context_length !== 0) {
       ctx.addIssue({
@@ -3456,7 +3458,7 @@ export const CustomPricingTiersSchema = z
     }
   });
 
-export type CustomPricingTiers = z.infer<typeof CustomPricingTiersSchema>;
+export type ModelPricing = z.infer<typeof ModelPricingSchema>;
 
 export const DirectByokModelSchema = z.object({
   id: z.string(),
@@ -3469,7 +3471,7 @@ export const DirectByokModelSchema = z.object({
   /** The OpenRouter catalog model ID that models.dev identifies as the same model. */
   catalog_model_id: z.string().optional(),
   /** Estimated upstream rates, never charged to Kilo credits. */
-  pricing: CustomPricingTiersSchema.optional(),
+  pricing: ModelPricingSchema.optional(),
   /**
    * Provider-specific upstream endpoint for providers whose models are served
    * by different endpoints, such as Amazon Bedrock runtime versus mantle.
@@ -4350,7 +4352,7 @@ export const CustomLlmDefinitionSchema = z
     country_deny_list: z.array(VercelCountryCodeSchema).optional(),
     /** What Kilo bills users, in the custom pricing tier format. Must be unset when the
      * public id matches the free model id rules, and should be set otherwise. */
-    pricing: CustomPricingTiersSchema.optional(),
+    pricing: ModelPricingSchema.optional(),
     /** Whether the upstream may train on prompts. Only allowed with pricing; without it,
      * or when unset, the model is assumed to train on prompts. Set it to false only for
      * an upstream that does not train on prompts. It never makes a custom LLM eligible
@@ -4866,6 +4868,9 @@ export const CODE_REVIEW_TERMINAL_REASONS = [
   'billing',
   // The billed or acting user is blocked (abuse, ToS, deletion), not short on credit.
   'account_blocked',
+  // The customer's compute account reached a quota (for example an EC2 account
+  // limit). It is a confirmed account limit, separate from the Kilo container limit.
+  'compute_account_limit_reached',
   'model_not_found',
   // The runtime does not support the requested variant (thinking effort) for the model.
   'model_variant_unsupported',
@@ -4968,6 +4973,9 @@ export type CodeReviewTerminalReason = (typeof CODE_REVIEW_TERMINAL_REASONS)[num
 export const CODE_REVIEW_BENIGN_TERMINAL_REASONS = [
   'billing',
   'account_blocked',
+  // The customer's compute account reached a quota. Nothing on our side can
+  // restore it, so it counts as an account limit rather than a system failure.
+  'compute_account_limit_reached',
   'model_not_found',
   'github_installation_required',
   'github_ip_allow_list',

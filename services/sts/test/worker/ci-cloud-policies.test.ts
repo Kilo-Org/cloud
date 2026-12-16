@@ -536,11 +536,43 @@ const EXPECTED: Expected[] = [
     ],
     carveOut: false,
   },
+  {
+    workload: 'ci-env-sync-github',
+    stsEnvironment: 'production',
+    environment: 'production-env-sync',
+    workflow: 'reconcile-env-vars.yml',
+    events: ['push', 'schedule', 'workflow_dispatch'],
+    callers: ['sync-env-vars.yml'],
+    secrets: [],
+    dynamic: [
+      {
+        grant: 'github-app-token',
+        installation: 'kilo-env-sync',
+        repositories: ['Kilo-Org/cloud'],
+        permissions: { actions_variables: 'write' },
+        maxPerHour: 12,
+        maxPerRun: 2,
+      },
+    ],
+    carveOut: false,
+  },
+  {
+    workload: 'ci-eas-env-sync',
+    stsEnvironment: 'production',
+    environment: 'production-eas-env-sync',
+    workflow: 'reconcile-env-vars.yml',
+    events: ['push', 'schedule', 'workflow_dispatch'],
+    callers: ['sync-env-vars.yml'],
+    secrets: ['EXPO_TOKEN'],
+    carveOut: false,
+  },
 ];
 
 /** Every GitHub environment a cloud job can name, plus none. */
 const GITHUB_ENVIRONMENTS = [
   'production',
+  'production-env-sync',
+  'production-eas-env-sync',
   'production-vercel-decision',
   'production-vercel-promote-secure-proxy',
   'production-vercel-app',

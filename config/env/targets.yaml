@@ -21,6 +21,9 @@ targets:
     projectName: kilocode-ai-gateway-secure-proxy
     projectId: prj_7DqM6zcZkUdAwNXLciEtmQBBYjVd
     teamId: team_ItxRShuUkJaEd9GmXMEEgunb
+  eas:mobile:
+    kind: eas
+    projectId: 2cf05e39-90b5-48a5-a8a5-e0b3423cf3f4
   local:web:
     kind: local
     file: apps/web/.env.development.local

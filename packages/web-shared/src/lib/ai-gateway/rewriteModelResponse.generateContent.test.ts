@@ -186,13 +186,10 @@ describe('rewriteModelResponse_GenerateContent JSON', () => {
             ? [
                 {
                   start_context_length: 0,
-                  pricing: {
-                    prompt_per_million: 1,
-                    completion_per_million: 2,
-                    reasoning_per_million: 4,
-                    input_cache_read_per_million: 0.5,
-                    input_cache_write_per_million: null,
-                  },
+                  input: 1,
+                  output: 2,
+                  reasoning: 4,
+                  cache_read: 0.5,
                 },
               ]
             : undefined,

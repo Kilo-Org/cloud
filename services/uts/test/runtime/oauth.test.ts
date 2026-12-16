@@ -2657,8 +2657,10 @@ describe('token endpoint: refused grants', () => {
 
 describe('kilo-cli silent org refresh (/token org parameter)', () => {
   const orgId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const { cloudAgentSessionsRead, cloudAgentSessionsWrite } = KILO_API_UTS_SCOPES;
 
-  it('forwards canonical lowercase org UUID to refreshFirstParty and mints org-scoped token', async () => {
+  it('forwards the Cloud Agent read request and mints a token with the exact org claim', async () => {
+    const scope = cloudAgentSessionsRead;
     const key = await dpopKey();
     const grantId = crypto.randomUUID();
     const refreshToken = firstPartyRefreshToken(grantId, randomCredential());
@@ -2671,7 +2673,7 @@ describe('kilo-cli silent org refresh (/token org parameter)', () => {
           ...minted({
             orgId: input.requestedOrgId ?? null,
             orgRole: 'member',
-            scopes: [KILO_API_UTS_SCOPES.permissionPolicyRead],
+            scopes: [scope],
           }),
         };
       },
@@ -2685,7 +2687,7 @@ describe('kilo-cli silent org refresh (/token org parameter)', () => {
           client_id: 'kilo-cli',
           refresh_token: refreshToken,
           org: orgId.toUpperCase(),
-          scope: KILO_API_UTS_SCOPES.permissionPolicyRead,
+          scope,
           resource: 'urn:kilo:service:kilo-api',
         },
         { DPoP: await dpopProof(key) }
@@ -2693,19 +2695,24 @@ describe('kilo-cli silent org refresh (/token org parameter)', () => {
       deps
     );
     expect(response.status).toBe(200);
-    expect(seen?.requestedOrgId).toBe(orgId);
+    expect(seen).toMatchObject({ requestedOrgId: orgId, scopes: [scope] });
     const body = TokenResponseSchema.parse(await response.json());
     const { claims } = await verifiedClaims(body.issued_tokens[0].access_token, KILO_API_AUDIENCE);
     expect(claims.org).toBe(orgId);
-    expect(claims.scope).toBe(KILO_API_UTS_SCOPES.permissionPolicyRead);
+    expect(claims.scope).toBe(scope);
   });
 
-  it('returns interaction_required when silent org mint hits SSO-enforced org', async () => {
+  it.each([
+    ['old grant', cloudAgentSessionsRead, 'invalid_scope', 'invalid_scope'],
+    ['non-member', cloudAgentSessionsRead, 'org_denied', 'access_denied'],
+    ['enforced SSO', cloudAgentSessionsRead, 'interaction_required', 'interaction_required'],
+    ['unsupported write', cloudAgentSessionsWrite, 'invalid_scope', 'invalid_scope'],
+  ] as const)('returns the OAuth refusal for %s', async (_label, scope, outcome, error) => {
     const key = await dpopKey();
     const grantId = crypto.randomUUID();
     const refreshToken = firstPartyRefreshToken(grantId, randomCredential());
     const store = fakeGrants({
-      refreshFirstParty: async () => ({ outcome: 'interaction_required' }),
+      refreshFirstParty: async () => ({ outcome }),
     });
     const deps = oauthDeps(store.access);
     const response = await call(
@@ -2716,7 +2723,7 @@ describe('kilo-cli silent org refresh (/token org parameter)', () => {
           client_id: 'kilo-cli',
           refresh_token: refreshToken,
           org: orgId,
-          scope: KILO_API_UTS_SCOPES.permissionPolicyRead,
+          scope,
           resource: 'urn:kilo:service:kilo-api',
         },
         { DPoP: await dpopProof(key) }
@@ -2724,10 +2731,14 @@ describe('kilo-cli silent org refresh (/token org parameter)', () => {
       deps
     );
     expect(response.status).toBe(400);
-    expect(await response.json()).toEqual({
-      error: 'interaction_required',
-      error_description: 'organization_sso_required',
-    });
+    if (error === 'interaction_required') {
+      expect(await response.json()).toEqual({
+        error,
+        error_description: 'organization_sso_required',
+      });
+    } else {
+      expect(await errorOf(response)).toBe(error);
+    }
   });
 
   it('rejects malformed org or non-kilo-cli client before touching the store', async () => {

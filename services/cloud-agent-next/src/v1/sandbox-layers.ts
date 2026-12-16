@@ -558,7 +558,10 @@ export async function resolveSandboxLayers(
     deps.principal.userId,
     input.worktreeId
   );
-  let roots: ControlPlaneWorkspaceRoot[] | null = null;
+  // A workspace root of a V2 environment always carries the branch to clone.
+  // A member without an explicit branch uses the branch resolved for its
+  // repository, so the sandbox layer never receives a root without one.
+  let roots: Array<ControlPlaneWorkspaceRoot & { branch: string }> | null = null;
   let environmentSetupCommandCount = 0;
   if (environment !== undefined) {
     const [first] = resolved;
@@ -596,7 +599,7 @@ export async function resolveSandboxLayers(
             directory: root.directory,
             repoFullName: member.repoFullName,
             git: { url: repository.cloneUrl, platform: repository.platform },
-            branch: member.branch,
+            branch: member.branch ?? repository.branch,
           },
         ];
       });

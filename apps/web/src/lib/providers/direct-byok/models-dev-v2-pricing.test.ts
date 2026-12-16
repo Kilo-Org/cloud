@@ -11,10 +11,9 @@ const peak = {
 };
 const text = { input: { price: 0.66, cache: { read: 0.022 } }, output: { price: 1.98 } };
 const base = {
-  prompt_per_million: 0.66,
-  completion_per_million: 1.98,
-  input_cache_read_per_million: 0.022,
-  input_cache_write_per_million: null,
+  input: 0.66,
+  output: 1.98,
+  cache_read: 0.022,
 };
 
 describe('modelsDevV2Pricing', () => {
@@ -25,14 +24,14 @@ describe('modelsDevV2Pricing', () => {
     const tiers = modelsDevV2Pricing({
       text: { ...text, input: { price: 1, cache: { write } } },
     });
-    expect(tiers?.[0].pricing.input_cache_write_per_million).toBe(expected);
+    expect(tiers?.[0].cache_write).toBe(expected);
   });
 
   test('imports opencode-go/deepseek-v4-pro weekday surcharges', () => {
     expect(modelsDevV2Pricing({ text, multipliers: [{ when: peak, factor: 2 }] })).toEqual([
       {
         start_context_length: 0,
-        pricing: base,
+        ...base,
         time_adjustments: [
           { days: [1, 2, 3, 4, 5], start: '01:00', end: '04:00', multiplier: 2 },
           { days: [1, 2, 3, 4, 5], start: '06:00', end: '10:00', multiplier: 2 },
@@ -64,21 +63,23 @@ describe('modelsDevV2Pricing', () => {
       },
     });
     const rates = {
-      prompt_per_million: 1,
-      completion_per_million: 5,
-      reasoning_per_million: 10,
-      input_cache_read_per_million: 0.1,
-      input_cache_write_per_million: 1.25,
+      input: 1,
+      output: 5,
+      reasoning: 10,
+      cache_read: 0.1,
+      cache_write: 1.25,
     };
-    const longer = { ...rates, prompt_per_million: 2 };
-    const longest = { ...longer, completion_per_million: 7 };
+    const longer = { ...rates, input: 2 };
+    const longest = { ...longer, output: 7 };
     expect(pricing).toEqual([
-      { start_context_length: 0, pricing: rates },
-      { start_context_length: 128_000, pricing: longer },
-      { start_context_length: 200_000, pricing: longest },
+      { start_context_length: 0, ...rates },
+      { start_context_length: 128_000, ...longer },
+      { start_context_length: 200_000, ...longest },
       {
         start_context_length: 200_001,
-        pricing: { ...longest, reasoning_per_million: 0, input_cache_read_per_million: 0 },
+        ...longest,
+        reasoning: 0,
+        cache_read: 0,
       },
     ]);
   });
@@ -109,11 +110,11 @@ describe('modelsDevV2Pricing', () => {
         start: '00:00',
         end: '14:00',
         pricing: {
-          prompt_per_million: 1,
-          completion_per_million: 3,
-          reasoning_per_million: 6,
-          input_cache_read_per_million: 0.5,
-          input_cache_write_per_million: 3,
+          input: 1,
+          output: 3,
+          reasoning: 6,
+          cache_read: 0.5,
+          cache_write: 3,
         },
       },
       {
@@ -121,11 +122,11 @@ describe('modelsDevV2Pricing', () => {
         start: '14:00',
         end: '24:00',
         pricing: {
-          prompt_per_million: 1.5,
-          completion_per_million: 4.5,
-          reasoning_per_million: 9,
-          input_cache_read_per_million: 0.75,
-          input_cache_write_per_million: 4.5,
+          input: 1.5,
+          output: 4.5,
+          reasoning: 9,
+          cache_read: 0.75,
+          cache_write: 4.5,
         },
       },
       { days: [1, 2, 3, 4, 5], start: '14:00', end: '24:00', multiplier: 0.5 },
@@ -186,14 +187,14 @@ describe('modelsDevV2Pricing', () => {
       multipliers: [{ when: { ...peak, not: { holiday: { equals: 'CN' } } }, factor: 2 }],
     });
     if (!tiers) throw new Error('Expected imported pricing');
-    const rates = (date: string) => resolveRequestPricing(tiers, new Date(date))[0].pricing;
+    const rates = (date: string) => resolveRequestPricing(tiers, new Date(date))[0];
     expect(rates('2027-01-08T02:00:00Z')).toMatchObject({
-      prompt_per_million: 6,
-      completion_per_million: 8,
+      input: 6,
+      output: 8,
     });
     expect(rates('2027-01-01T02:00:00Z')).toMatchObject({
-      prompt_per_million: 3,
-      completion_per_million: 4,
+      input: 3,
+      output: 4,
     });
   });
 
@@ -206,8 +207,7 @@ describe('modelsDevV2Pricing', () => {
       ],
     });
     if (!tiers) throw new Error('Expected imported pricing');
-    const prompt = (date: string) =>
-      resolveRequestPricing(tiers, new Date(date))[0].pricing.prompt_per_million;
+    const prompt = (date: string) => resolveRequestPricing(tiers, new Date(date))[0].input;
     expect(prompt('2027-01-08T02:00:00Z')).toBe(0.66);
     expect(prompt('2027-01-01T02:00:00Z')).toBe(0.33);
     expect(prompt('2027-01-08T04:00:00Z')).toBe(0.33);
@@ -228,7 +228,7 @@ describe('modelsDevV2Pricing', () => {
     });
     if (!tiers) throw new Error('Expected imported pricing');
     const lastHour = new Date('2027-01-09T23:59:00Z');
-    expect(resolveRequestPricing(tiers, lastHour)[0].pricing.prompt_per_million).toBe(25 * 8);
+    expect(resolveRequestPricing(tiers, lastHour)[0].input).toBe(25 * 8);
   });
 
   test('skips entire unsupported conditions, including nested and mixed predicates', () => {
@@ -248,7 +248,7 @@ describe('modelsDevV2Pricing', () => {
         { when: weekdays, factor: { audio: 2 } },
       ],
     });
-    expect(pricing).toEqual([{ start_context_length: 0, pricing: base }]);
+    expect(pricing).toEqual([{ start_context_length: 0, ...base }]);
   });
 
   test.each([

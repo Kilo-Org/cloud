@@ -62,18 +62,16 @@ function mockModel(id: string, catalog_model_id?: string): DirectByokTypes.Direc
 
 function mockTier(
   start_context_length: number,
-  prompt_per_million: number,
-  completion_per_million: number,
+  input: number,
+  output: number,
   cache: { read?: number; write?: number }
 ) {
   return {
     start_context_length,
-    pricing: {
-      prompt_per_million,
-      completion_per_million,
-      input_cache_read_per_million: cache.read ?? null,
-      input_cache_write_per_million: cache.write ?? null,
-    },
+    input,
+    output,
+    cache_read: cache.read,
+    cache_write: cache.write,
   };
 }
 

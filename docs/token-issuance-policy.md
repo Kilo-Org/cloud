@@ -437,28 +437,21 @@ Before wiring a real credential-issuance route, use an application-owned authent
 
 ## Phase 5.1: bounded internal assertion issuance
 
-`signModernKiloToken` signs the validated modern payload with explicit audience, purpose, exchange permission, and positive lifetime. It does not change `signKiloToken` or the web's existing human/organization/shared signers. Web's synchronous `generateBoundedInternalServiceToken` uses the same payload builder, fixes `internal-service` / `credentialExchange: false`, and permits only the enumerated bounded service audiences. It requires a positive explicit lifetime, capped at 3600 seconds for generic Session Ingest and 300 seconds for the other bounded operations, in both rollout modes.
-
-Activation is **default-off**. `BOUNDED_INTERNAL_SERVICE_TOKENS_ENABLED=true` enables modern payloads at 17 selected web mint sites. Unset, `false`, or any other value retains their existing legacy shape, TTL, and audience behavior. The flag is server configuration, not a request option. No tracked dotenv values or external deployments are changed by this implementation.
+`signModernKiloToken` signs the validated modern payload with explicit audience, purpose, exchange permission, and positive lifetime. It does not change `signKiloToken` or the web's existing human/organization/shared signers. Web's `generateBoundedInternalServiceToken` uses the same payload builder, fixes `internal-service` / `credentialExchange: false`, and permits only the enumerated bounded service audiences. It requires a positive explicit lifetime, capped at 3600 seconds for generic Session Ingest and 300 seconds for the other bounded operations.
 
 | Producer group | Raw mint sites | Lifetime | Audience behavior |
 |---|---:|---|---|
-| Bitbucket repositories and code-review broker helper | 2 | 300 seconds | Existing exact operation audience in both modes |
-| GitLab credential broker and GitHub user access-token broker | 2 | 300 seconds | Existing exact operation audience in both modes |
-| GitHub user-authorization disconnect | 1 | 300 seconds | Legacy absent audience; enabled mode uses `git-token-service:github-user-authorizations:disconnect` |
-| User export client and deletion-queue leaf-session cleanup | 2 | 300 seconds | Existing `user-data-export` and `session-ingest:user-deletion` audiences in both modes |
-| Session Ingest client, active-session/ticket router, active-session list, rename notification | 10 | 3600 seconds | Legacy absent audience; enabled mode uses `session-ingest` |
+| Bitbucket repositories and code-review broker helper | 2 | 300 seconds | Exact operation audience |
+| GitLab credential broker and GitHub user access-token broker | 2 | 300 seconds | Exact operation audience |
+| GitHub user-authorization disconnect | 1 | 300 seconds | `git-token-service:github-user-authorizations:disconnect` |
+| User export client and deletion-queue leaf-session cleanup | 2 | 300 seconds | `user-data-export` and `session-ingest:user-deletion` |
+| Session Ingest client, active-session/ticket router, active-session list, rename notification | 10 | 3600 seconds | `session-ingest` |
 
 These assertions continue to omit pepper and environment, preserving the exact receiver contracts. Organization identity is preserved where already supplied. This is trusted backend assertion issuance for existing authorized operations, not a user-returned token-exchange endpoint or a new general delegation grant. Generic Session Ingest assertions are resource-scoped, not single-session or single-route capabilities; incoming-request authorization and receiver ownership checks still matter. Returned Git provider credentials, opaque web/share tickets, and export responses remain separate credential families.
 
-The disconnect reader accepts its dedicated operation audience or legacy audience-less assertions only on its existing POST route. Other Git broker endpoints retain mandatory operation audiences. Token identity, not a user ID supplied in the body, controls disconnect. Deploy this compatible reader before enabling the new producer; do not use a broad API/gateway/Git-service audience as a substitute.
+The disconnect reader accepts its dedicated operation audience or legacy audience-less assertions only on its existing POST route. Other Git broker endpoints retain mandatory operation audiences. Token identity, not a user ID supplied in the body, controls disconnect. Do not use a broad API/gateway/Git-service audience as a substitute.
 
-### Activation and rollback
-
-1. Confirm Phase 4 readers (including the web wrap-up) and the dedicated Git-disconnect reader are merged and deployed to every receiving environment. Building the shared workspace package does not deploy a Worker.
-2. Run issuer/reader and rollback tests with the flag off and on. Verify unchanged TTLs and omissions, exact audiences, internal/non-exchangeable claims, receiver acceptance, and cross-operation/exchange rejection.
-3. An operator can set the non-secret flag `BOUNDED_INTERNAL_SERVICE_TOKENS_ENABLED` to `true` on the `kilocode-app` production Vercel environment only after deployment readiness is confirmed. Agents must not change deployment environment variables.
-4. Observe request success and sanitized audience-rejection metrics. Roll back the flag to `false` if required, retaining the defensive readers. Already-issued modern assertions expire after their existing 5-minute/1-hour lifetime and remain accepted by those readers; rollback does not revoke them.
+Modern bounded issuance is unconditional. Session Ingest and the GitHub disconnect route continue to accept in-flight legacy assertions within their existing lifetime and audience limits.
 
 ### Explicit PR 5.2 allocation
 
@@ -485,7 +478,7 @@ A pepper rotation revokes every user credential in the web and in every Worker. 
 - A present `apiTokenPepper` claim, a string or `null`, must equal the account's current pepper. A claim that is `null` stops working when the pepper changes from `null` to a value.
 - `isKiloUserCredentialPepperCurrent` also refuses an absent claim. The web gateway, `auto-routing`, `ai-attribution`, KiloClaw and `verifyKiloBearerAgainstCurrentPepper` (cloud-agent-next, event-service, kilo-chat, notifications) use it. No claimless token is addressed to these receivers.
 - `isKiloTokenPepperCurrent` also accepts an absent claim on a short-lived internal assertion (`isKiloClaimlessInternalAssertion`, one hour). Only Session Ingest uses it, through `verifyKiloBearerOrInternalAssertionAgainstCurrentPepper`. The assertion needs `exp - iat` of at most 3600 seconds, `iat` at most 60 seconds ahead, at most 3600 seconds of remaining validity, and either `tokenPurpose: 'internal-service'` with an audience or no `tokenPurpose` (the legacy shape, with or without an audience).
-- The legacy shape is temporary. `BOUNDED_INTERNAL_SERVICE_TOKENS_ENABLED` is off in production, so the 17 `generateBoundedInternalServiceToken` sites emit it. Remove the branch one hour after the flag is on in production. The one direct `generateInternalServiceToken` caller (Bitbucket workspace access-token release, 300 seconds) does not depend on it: git-token-service verifies that token with its exact operation audience, and the token reaches neither Session Ingest nor the disconnect route.
+- The direct `generateInternalServiceToken` caller (Bitbucket workspace access-token release, 300 seconds) is unchanged: git-token-service verifies that token with its exact operation audience, and the token reaches neither Session Ingest nor the disconnect route.
 - `internal-service` does not mean claimless. Workflow control tokens and the security-auto-analysis control and triage assertions carry the pepper claim. The triage assertion goes to the gateway.
 
 The git-token-service GitHub disconnect route accepts only the web's claimless assertion, through the same `isKiloClaimlessInternalAssertion` with a 300-second lifetime and the disconnect audience. A token with a pepper claim is refused. The assertion's `iat` must be at most 60 seconds ahead, and it must be `tokenPurpose: 'internal-service'` with the disconnect audience or, temporarily, have no `tokenPurpose` and either no audience or the disconnect audience. The other git-token-service routes require an exact operation audience, which no user credential carries.

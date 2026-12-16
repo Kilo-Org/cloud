@@ -221,6 +221,41 @@ not sequence the Durable Object and queue readers that consume the new value:
    outbox or retained report can replay. An empty live queue alone is not sufficient.
 4. Restore a writer-free compatible version, never a pre-reader build.
 
+## Compute account limit failure-code rollout
+
+`CLOUD_AGENT_COMPUTE_ACCOUNT_LIMIT_CODE=1` is a Worker-owned, default-off gate. When it is set,
+a `byoc_aws_quota_exceeded` failure reports `pre_dispatch` / `compute_account_limit_reached`
+with responsibility `user` and reason `compute_account_limit_reached` in the run report,
+terminal callback, and polling projection. Absent or any value other than `1` keeps the legacy
+`pre_dispatch` / `container_limit_reached` classification and its `container_limit_reached`
+reason. This change sets no production variable.
+
+The Session DO writes reports to its durable report outbox, replays them, and sends them to the
+report queue. Enabling the gate requires compatible readers on both paths first:
+
+1. Deploy this release (or later) with the gate unset. The report queue consumer
+   (`report-consumer.ts` / `cloud-agent-queue-report.ts`) and the Session DO report outbox replay
+   (`report-outbox.ts`) accept both codes, while the Worker emits only the legacy classification.
+2. Verify the effective compatible revision on both reader paths: the report queue consumer and
+   every active Session DO that can replay a report outbox entry. Cloudflare can defer Durable
+   Object code updates while instances are active; a deployment receipt does not show which
+   revision handles outbox replay. Keep the gate unset if either reader can still run an older
+   revision.
+3. Set `CLOUD_AGENT_COMPUTE_ACCOUNT_LIMIT_CODE=1`. New settlements then emit and persist the
+   dedicated code. Public message-result polling still projects the legacy
+   `container_limit_reached` code beside the new compute-account message so pre-upgrade polling
+   clients accept the record; the terminal callback and run report carry the dedicated code.
+
+### Disable and drain the compute account limit code
+
+1. Remove the gate. Settlements after the change emit the legacy classification; reports already
+   persisted in a report outbox still carry the dedicated code until delivered.
+2. Drain queued and DLQ reports and report outboxes, or retain compatible readers for every replay.
+3. Keep this release (or any later release with the compatible readers) as the Cloud Agent
+   rollback floor while any report with `compute_account_limit_reached` can replay. Never roll
+   back to a pre-reader build: an older queue consumer acknowledges and discards the entire
+   report, and an older Session DO outbox parser drops the invalid outbox entry.
+
 ## Rollback
 
 If the failure-subtype gate was enabled, follow [Disable and drain](#disable-and-drain) when rolling back.

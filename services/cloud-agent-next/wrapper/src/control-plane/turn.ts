@@ -19,6 +19,7 @@ import {
   type ControlPlaneWrapperOutcome,
   type GitLabReviewRecoveryWarning,
   type ReviewPublicationRecoveryProvider,
+  type ReviewPublicationSummaryWrite,
 } from '../../../src/shared/control-plane-protocol.js';
 import type { ControlDiagnosticReporter } from '../../../src/shared/control-diagnostics.js';
 import type { ControlPlaneTimers } from '../../../src/shared/control-plane-timers.js';
@@ -29,6 +30,7 @@ import {
 } from '../../../src/shared/bitbucket-review-target.js';
 import { slashCommandCatalogStatus } from '../../../src/shared/slash-commands.js';
 import { runAutoCommit } from '../auto-commit.js';
+import { getCurrentBranch } from '../utils.js';
 import { autoCommitFailure, autoCommitRoots } from './auto-commit-roots.js';
 import { isEnvironmentRoot, routeRoots, sameRoots, type RouteRoot } from './workspace-roots.js';
 import { DEFAULT_CONDENSE_TIMEOUT_MS, type CondenseResult } from '../condense-on-complete.js';
@@ -143,6 +145,8 @@ export type TurnManagerDeps = {
   scheduler?: TurnScheduler;
   materializeAttachments?: typeof materializeMessageAttachments;
   runAutoCommit?: typeof runAutoCommit;
+  /** The branch read reported with a completed turn; tests replace it. */
+  readCurrentBranch?: (directory: string) => Promise<string>;
   runCondense?: (input: {
     kiloClient: Harness;
     kiloSessionId: string;
@@ -195,12 +199,16 @@ export type Turn = {
   submitting: Promise<void>;
   publication?: ReturnType<typeof createReviewPublication>;
   gateResult?: 'pass' | 'fail';
+  /** The branch observed when this turn settled, with its repository identity. */
+  observedBranch?: { branch: string; repoFullName?: string };
 };
 
 type TurnRoute = {
   sessionId: string;
   kiloSessionId: string;
   directory: string;
+  /** The launch repository's clone URL, to identify its root among several. */
+  launchGitUrl?: string;
   /** The git roots: one at the directory, or one for each repository of a V2 environment. */
   roots: RouteRoot[];
   runtimeKey: string;
@@ -426,7 +434,8 @@ export function createTurnManager(deps: TurnManagerDeps) {
     sessionId: string,
     message: string,
     reviewRecoveryWarning?: GitLabReviewRecoveryWarning,
-    reviewPublicationRecoveryProvider?: ReviewPublicationRecoveryProvider
+    reviewPublicationRecoveryProvider?: ReviewPublicationRecoveryProvider,
+    reviewPublicationSummaryWrite?: ReviewPublicationSummaryWrite
   ): void {
     log(`turn: warning - ${message}`);
     emitEvents(sessionId, [
@@ -442,6 +451,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
           ...(reviewPublicationRecoveryProvider === undefined
             ? {}
             : { reviewPublicationRecoveryProvider }),
+          ...(reviewPublicationSummaryWrite === undefined ? {} : { reviewPublicationSummaryWrite }),
         },
       },
     ]);
@@ -553,9 +563,39 @@ export function createTurnManager(deps: TurnManagerDeps) {
       turn.route.sessionId,
       'Review publication recovery failed',
       'recovery_failed',
-      'bitbucket'
+      'bitbucket',
+      turn.publication.summaryWriteSignal()
     );
     return true;
+  }
+
+  /**
+   * Reads the branch the agent is on for the route's first root. It runs on
+   * every completed turn, independent of auto-commit, so a plain `git switch`
+   * reaches display and restore.
+   */
+  async function observeBranch(
+    turn: Turn
+  ): Promise<{ branch: string; repoFullName?: string } | undefined> {
+    const runtime = deps.runtimes.get(turn.route.runtimeKey);
+    // An environment may list any repository first. The launch repository is
+    // the one whose clone URL matches the route's git source.
+    const root =
+      turn.route.roots.find(root => root.gitUrl === turn.route.launchGitUrl) ?? turn.route.roots[0];
+    const directory = root?.directory ?? turn.route.directory;
+    try {
+      const branch = deps.readCurrentBranch
+        ? await deps.readCurrentBranch(directory)
+        : await getCurrentBranch(directory, 5_000, undefined, runtime?.env);
+      return branch.length === 0
+        ? undefined
+        : {
+            branch,
+            ...(root?.repoFullName === undefined ? {} : { repoFullName: root.repoFullName }),
+          };
+    } catch {
+      return undefined;
+    }
   }
 
   function sendOutcome(
@@ -599,6 +639,14 @@ export function createTurnManager(deps: TurnManagerDeps) {
         ? {}
         : { assistantUnknownSubtype: facts.assistantUnknownSubtype }),
       lastMessageId,
+      ...(turn.observedBranch === undefined
+        ? {}
+        : {
+            branch: turn.observedBranch.branch,
+            ...(turn.observedBranch.repoFullName === undefined
+              ? {}
+              : { branchRepoFullName: turn.observedBranch.repoFullName }),
+          }),
       ...(status === 'completed' && turn.gateResult !== undefined
         ? { gateResult: turn.gateResult }
         : {}),
@@ -728,6 +776,10 @@ export function createTurnManager(deps: TurnManagerDeps) {
         },
         autoCommit: (client, signal) => runAutoCommitStep(turn, client, signal),
         condense: (client, signal) => runCondenseStep(turn, client, signal),
+        observeBranch: () => observeBranch(turn),
+        observedBranch: branch => {
+          turn.observedBranch = branch;
+        },
         finalizing: () =>
           emitEvents(route.sessionId, [
             { type: CONTROL_PLANE_WRAPPER_FINALIZING_EVENT, properties: {} },
@@ -773,13 +825,14 @@ export function createTurnManager(deps: TurnManagerDeps) {
             void finalize(turn);
           });
         },
-        warn: (message, reason) =>
+        warn: (message, reason, summaryWrite) =>
           emitWarning(
             route.sessionId,
             message,
             reason,
             route.reviewPublicationTarget?.platform ??
-              (route.bitbucketReviewTarget === undefined ? undefined : 'bitbucket')
+              (route.bitbucketReviewTarget === undefined ? undefined : 'bitbucket'),
+            summaryWrite
           ),
         report: result => emitReviewPublicationResult(route.sessionId, result),
       });
@@ -1145,6 +1198,25 @@ export function createTurnManager(deps: TurnManagerDeps) {
         turn.phase = 'busy';
         return;
       }
+      const observed = await observeBranch(turn);
+      // The branch read yields. A follow-up accepted in that window starts a
+      // newer turn state, so a settlement now would reset it and abort its
+      // prompts. Recheck ownership and pending work before sending the outcome.
+      if (turns.get(sessionId) !== turn) return;
+      if (hasUndispatchedPrompt(turn)) {
+        // The read belongs to a turn that no longer owns the settlement: never
+        // attach it to a later failed or cancelled outcome.
+        turn.observedBranch = undefined;
+        turn.phase = 'busy';
+        return;
+      }
+      if (turn.submittedSinceIdle) {
+        turn.observedBranch = undefined;
+        if (turn.idleWhileFinalizing) continue;
+        turn.phase = 'busy';
+        return;
+      }
+      turn.observedBranch = observed;
       sendOutcome(turn, 'completed');
       return;
     }
@@ -1904,6 +1976,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
         sessionId: spec.sessionId,
         kiloSessionId: spec.kiloSessionId,
         directory: spec.directory,
+        ...(spec.git === undefined ? {} : { launchGitUrl: spec.git.url }),
         roots: routeRoots(spec),
         runtimeKey: runtimeKey(spec),
         createdOnPlatform: spec.createdOnPlatform,

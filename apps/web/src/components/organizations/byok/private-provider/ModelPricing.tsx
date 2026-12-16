@@ -8,11 +8,11 @@ import { editTier, type PriceDraft } from '@/lib/byok/private-model-pricing';
 import { FieldHint } from './fields';
 
 const fields = [
-  ['input', 'Input', 'prompt_per_million'],
-  ['output', 'Output', 'completion_per_million'],
-  ['cacheRead', 'Cache read', 'input_cache_read_per_million'],
-  ['cacheWrite', 'Cache write', 'input_cache_write_per_million'],
-  ['reasoning', 'Reasoning', 'reasoning_per_million'],
+  ['input', 'Input'],
+  ['output', 'Output'],
+  ['cache_read', 'Cache read'],
+  ['cache_write', 'Cache write'],
+  ['reasoning', 'Reasoning'],
 ] as const;
 
 const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -86,7 +86,7 @@ export function ModelPricing({
               </Button>
             </div>
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
-              {fields.map(([key, label, field]) => (
+              {fields.map(([key, label]) => (
                 <div className="min-w-0 space-y-1.5" key={key}>
                   <Label className="text-xs" htmlFor={`${prefix}-${key}`}>
                     {label}
@@ -96,8 +96,8 @@ export function ModelPricing({
                     inputMode="decimal"
                     className="h-9 tabular-nums"
                     value={tier[key]}
-                    aria-invalid={invalid(field)}
-                    aria-describedby={invalid(field) ? errorId : undefined}
+                    aria-invalid={invalid(key)}
+                    aria-describedby={invalid(key) ? errorId : undefined}
                     placeholder={
                       key === 'input' || key === 'output'
                         ? 'Required'
@@ -124,7 +124,7 @@ export function ModelPricing({
                     ? `${window.multiplier}× rates`
                     : window.pricing &&
                       fields
-                        .map(([, label, field]) =>
+                        .map(([field, label]) =>
                           window.pricing?.[field] != null
                             ? `${label} $${window.pricing[field]}`
                             : null

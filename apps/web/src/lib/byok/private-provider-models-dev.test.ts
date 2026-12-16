@@ -325,12 +325,10 @@ describe('proposeByokPrivateProviderFromModelsDev', () => {
       expect(model.pricing).toEqual([
         {
           start_context_length: 0,
-          pricing: {
-            prompt_per_million: 2,
-            completion_per_million: 8,
-            input_cache_read_per_million: 0.5,
-            input_cache_write_per_million: 3,
-          },
+          input: 2,
+          output: 8,
+          cache_read: 0.5,
+          cache_write: 3,
         },
       ]);
     }

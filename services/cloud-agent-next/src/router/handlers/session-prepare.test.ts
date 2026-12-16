@@ -115,6 +115,7 @@ vi.mock('@kilocode/cloud-agent-profile', async importActual => {
     ...actual,
     mergeProfileConfiguration: mergeProfileConfigurationMock,
     getBuiltinAgentSettings: getBuiltinAgentSettingsMock,
+    getAutoGitSettings: async () => ({ autoCommit: true, autoBranch: true }),
     getWebSearchPreference: async () => 'default',
     loadEnvironmentForSession: loadEnvironmentForSessionMock,
   };
@@ -1270,6 +1271,11 @@ describe('prepareSession operation-ledger admission gate', () => {
     const unresolved = prepareInputToSessionCreateRequest(PrepareSessionInput.parse(input));
     expect(registerNewSessionMock.mock.calls[0]?.[0]).toEqual({
       ...unresolved,
+      finalization: {
+        ...unresolved.finalization,
+        autoCommit: true,
+        autoBranch: true,
+      },
       profile: {
         ...unresolved.profile,
         resolved: {

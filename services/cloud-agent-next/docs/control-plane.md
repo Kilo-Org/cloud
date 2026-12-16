@@ -1564,7 +1564,15 @@ the legacy profile restrictions.
   because its own turn already completed. The wrapper applies that at the one place it settles an
   outcome and completes the review, which the callback then classifies as missing or published. The
   wrapper emits the warning event; the Sandbox DO logs it as
-  `code_review_bitbucket_publication_recovery_warning` with reason `recovery_failed`. A newer
+  `code_review_bitbucket_publication_recovery_warning` with reason `recovery_failed`. The Bitbucket
+  warnings (reason `unverified` at turn close, and `recovery_failed` when the recovery turn fails
+  after the review completed) also carry `reviewPublicationSummaryWrite`, one fixed value:
+  `not_attempted` when no `bb comments create` or `bb comments update` command named the trusted pull
+  request, otherwise the last matching attempt's exit class (`attempted_exit_zero`,
+  `attempted_exit_nonzero`, or `attempted_no_exit` when the tool reported no exit status). The Sandbox
+  DO logs it as `summaryWrite` with the cloud session id on the Bitbucket row and strips it before
+  forwarding, so it never becomes session content. It never carries command text, a path, a comment
+  body or provider output, and it changes no recovery decision or review status. A newer
   accepted prompt on the same session ends the recovery prompt's ownership, so a failure after it
   fails the review normally. Failures of the review's own turn are unchanged.
 - Every GitHub code review reports each publication recovery decision from the wrapper as
@@ -3038,7 +3046,7 @@ runtime. Rows created before this record stay `0` until a new delivery records i
 | `billing_unavailable` (existing Vercel admission failure) | `pre_dispatch` / `admission_billing_unavailable` |
 | `invalid_configuration` (proven provider configuration failure) | `pre_dispatch` / `sandbox_connect_failed` |
 | `sandbox_create_failed` (create attempt budget spent, or a retained-workspace teardown still owns the record) | `pre_dispatch` / `sandbox_connect_failed` |
-| `byoc_aws_quota_exceeded` (the customer's EC2 account quota rejected the create) | `pre_dispatch` / `container_limit_reached` |
+| `byoc_aws_quota_exceeded` (the customer's EC2 account quota rejected the create) | `pre_dispatch` / `compute_account_limit_reached` with `CLOUD_AGENT_COMPUTE_ACCOUNT_LIMIT_CODE=1`; before activation `pre_dispatch` / `container_limit_reached` |
 | `sandbox_unreachable` (queued transport recovery found no answer from the Sandbox DO within its window) | `pre_dispatch` / `sandbox_connect_failed` |
 | `agent_unavailable` | queued: `pre_dispatch` / `kilo_server_failed`; accepted: `post_dispatch_no_activity` / `wrapper_disconnected` |
 | `connection_lost`, `sandbox_lost`, `agent_restarted`, `agent_unresponsive`, `sandbox_out_of_memory` | `post_dispatch_no_activity` / `wrapper_disconnected` |

@@ -3330,6 +3330,43 @@ describe('createSessionManager', () => {
     });
   });
 
+  describe('updateFetchedSessionBranch', () => {
+    it('shows the branch a live metadata notification reports for the open chat', async () => {
+      const config = createMockConfig();
+      const mgr = createSessionManager(config);
+
+      await mgr.switchSession(kiloId('ses-1'));
+      mgr.updateFetchedSessionBranch(kiloId('ses-1'), 'feature/switched');
+
+      const data = atomValue<FetchedSessionData>(config.store, mgr.atoms.fetchedSessionData);
+      expect(data.gitBranch).toBe('feature/switched');
+      expect(data.kiloSessionId).toBe(kiloId('ses-1'));
+      expect(data.title).toBe('Test Session');
+    });
+
+    it('ignores a branch notification for another chat', async () => {
+      const config = createMockConfig();
+      const mgr = createSessionManager(config);
+
+      await mgr.switchSession(kiloId('ses-1'));
+      mgr.updateFetchedSessionBranch(kiloId('ses-2'), 'feature/other');
+
+      const data = atomValue<FetchedSessionData>(config.store, mgr.atoms.fetchedSessionData);
+      expect(data.gitBranch).toBe('main');
+    });
+
+    it('is a no-op when there is no current fetched session', () => {
+      const config = createMockConfig();
+      const mgr = createSessionManager(config);
+
+      mgr.updateFetchedSessionBranch(kiloId('ses-1'), 'feature/switched');
+
+      expect(
+        atomValue<FetchedSessionData | null>(config.store, mgr.atoms.fetchedSessionData)
+      ).toBeNull();
+    });
+  });
+
   describe('overlapping switchSession', () => {
     it('connects one transport for concurrent switches to the same session', async () => {
       const config = createMockConfig();

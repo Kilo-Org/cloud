@@ -1091,7 +1091,11 @@ describe('privileged inventory covers discovered tRPC procedures', () => {
   });
 
   test('known non-admin elevation procedures are classified', () => {
-    const routes = ['codeIndexing.search', 'organizations.securityAgent.getAuditReport'];
+    const routes = [
+      'autoRoutingAnalytics.getDailySavings',
+      'codeIndexing.search',
+      'organizations.securityAgent.getAuditReport',
+    ];
 
     for (const route of routes) {
       expect(

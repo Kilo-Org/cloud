@@ -1052,6 +1052,14 @@ describe('projectSafeFailure', () => {
     });
   });
 
+  it('explains a compute account quota limit with the account action', () => {
+    expect(projectSafeFailure({ failureCode: 'compute_account_limit_reached' })).toEqual({
+      code: 'compute_account_limit_reached',
+      message:
+        'The compute account reached its quota limit. Free unused resources or request a quota increase in the compute account, then try again.',
+    });
+  });
+
   it('describes no-output failures as a lack of execution progress during the watchdog window', () => {
     expect(projectSafeFailure({ failureCode: 'wrapper_no_output' })?.message).toBe(
       'Agent wrapper made no execution progress during the watchdog window'

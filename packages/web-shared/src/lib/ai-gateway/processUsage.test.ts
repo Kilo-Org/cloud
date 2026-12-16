@@ -33,7 +33,7 @@ import {
   reportUsageEvent,
 } from '@kilocode/web-shared/lib/bouncer/client';
 import type { OpenRouterGeneration } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
-import type { CustomPricingTiers } from '@kilocode/db/schema-types';
+import type { ModelPricing } from '@kilocode/db/schema-types';
 import { calculateTieredCost_mUsd } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing';
 import { verifyApproval } from '@kilocode/web-shared/tests/helpers/approval.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -1530,13 +1530,9 @@ describe('logMicrodollarUsage', () => {
           custom_llm_pricing: [
             {
               start_context_length: 0,
-              pricing: {
-                prompt_per_million: 0,
-                completion_per_million: 2,
-                reasoning_per_million: 4,
-                input_cache_read_per_million: null,
-                input_cache_write_per_million: null,
-              },
+              input: 0,
+              output: 2,
+              reasoning: 4,
             },
           ],
         }
@@ -3143,12 +3139,10 @@ describe('logMicrodollarUsage', () => {
         custom_llm_pricing: [
           {
             start_context_length: 0,
-            pricing: {
-              prompt_per_million: 2,
-              completion_per_million: 10,
-              input_cache_read_per_million: 1,
-              input_cache_write_per_million: 3,
-            },
+            input: 2,
+            output: 10,
+            cache_read: 1,
+            cache_write: 3,
           },
         ],
       }
@@ -3210,12 +3204,10 @@ describe('logMicrodollarUsage', () => {
           custom_llm_pricing: [
             {
               start_context_length: 0,
-              pricing: {
-                prompt_per_million: 2,
-                completion_per_million: 10,
-                input_cache_read_per_million: 1,
-                input_cache_write_per_million: 3,
-              },
+              input: 2,
+              output: 10,
+              cache_read: 1,
+              cache_write: 3,
             },
           ],
         }
@@ -3438,13 +3430,9 @@ describe('logMicrodollarUsage', () => {
             direct_byok_pricing: [
               {
                 start_context_length: 0,
-                pricing: {
-                  prompt_per_million: 0.75,
-                  completion_per_million: 3,
-                  reasoning_per_million: 9,
-                  input_cache_read_per_million: null,
-                  input_cache_write_per_million: null,
-                },
+                input: 0.75,
+                output: 3,
+                reasoning: 9,
               },
             ],
           },
@@ -3684,15 +3672,12 @@ describe('logMicrodollarUsage', () => {
       google_user_email: 'byok-non-inference-custom-pricing@example.com',
     });
     const usageStats = { ...BASE_USAGE_STATS, messageId: null, cost_mUsd: 12_316 };
-    const customLlmPricing: CustomPricingTiers = [
+    const customLlmPricing: ModelPricing = [
       {
         start_context_length: 0,
-        pricing: {
-          prompt_per_million: 2,
-          completion_per_million: 8,
-          input_cache_read_per_million: 0.5,
-          input_cache_write_per_million: null,
-        },
+        input: 2,
+        output: 8,
+        cache_read: 0.5,
       },
     ];
     const customInferenceCost_mUsd = calculateTieredCost_mUsd(

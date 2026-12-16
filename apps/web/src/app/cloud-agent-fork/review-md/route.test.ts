@@ -173,47 +173,97 @@ describe('GET /cloud-agent-fork/review-md', () => {
     mockOrganizationPrepareSession.mockResolvedValue({ kiloSessionId: ORG_KILO_SESSION_ID });
   });
 
-  it('forces a provider read for the personal GitHub allowlist', async () => {
+  it('reads the cached snapshot for the personal GitHub allowlist', async () => {
     const response = await getRoute(makeRequest({ platform: 'github', repo: 'owner/repo' }));
 
-    // The allowlist must not answer from a synced (possibly empty) snapshot.
-    expect(mockPersonalListGitHubRepositories).toHaveBeenCalledWith({ forceRefresh: true });
+    expect(mockPersonalListGitHubRepositories).toHaveBeenCalledTimes(1);
+    expect(mockPersonalListGitHubRepositories).toHaveBeenCalledWith({ forceRefresh: false });
     expect(mockPersonalPrepareSession).toHaveBeenCalledTimes(1);
     expect(response.status).toBe(303);
   });
 
-  it('forces a provider read for the personal GitLab allowlist', async () => {
+  it('reads the cached snapshot for the personal GitLab allowlist', async () => {
     const response = await getRoute(makeRequest({ platform: 'gitlab', repo: 'owner/repo' }));
 
-    expect(mockPersonalListGitLabRepositories).toHaveBeenCalledWith({ forceRefresh: true });
+    expect(mockPersonalListGitLabRepositories).toHaveBeenCalledTimes(1);
+    expect(mockPersonalListGitLabRepositories).toHaveBeenCalledWith({ forceRefresh: false });
     expect(mockPersonalPrepareSession).toHaveBeenCalledTimes(1);
     expect(response.status).toBe(303);
   });
 
-  it('forces a provider read for the organization GitHub allowlist', async () => {
+  it('reads the cached snapshot for the organization GitHub allowlist', async () => {
     const response = await getRoute(
       makeRequest({ platform: 'github', repo: 'owner/repo', organizationId: ORG_ID })
     );
 
+    expect(mockOrganizationListGitHubRepositories).toHaveBeenCalledTimes(1);
     expect(mockOrganizationListGitHubRepositories).toHaveBeenCalledWith({
       organizationId: ORG_ID,
-      forceRefresh: true,
+      forceRefresh: false,
     });
     expect(mockOrganizationPrepareSession).toHaveBeenCalledTimes(1);
     expect(response.status).toBe(303);
   });
 
-  it('forces a provider read for the organization GitLab allowlist', async () => {
+  it('reads the cached snapshot for the organization GitLab allowlist', async () => {
     const response = await getRoute(
       makeRequest({ platform: 'gitlab', repo: 'owner/repo', organizationId: ORG_ID })
     );
 
+    expect(mockOrganizationListGitLabRepositories).toHaveBeenCalledTimes(1);
     expect(mockOrganizationListGitLabRepositories).toHaveBeenCalledWith({
       organizationId: ORG_ID,
-      forceRefresh: true,
+      forceRefresh: false,
     });
     expect(mockOrganizationPrepareSession).toHaveBeenCalledTimes(1);
     expect(response.status).toBe(303);
+  });
+
+  it('refreshes once and recovers when the cached snapshot misses the repository', async () => {
+    mockPersonalListGitHubRepositories
+      .mockResolvedValueOnce(syncedEmptyRepositories)
+      .mockResolvedValueOnce(repositories);
+
+    const response = await getRoute(makeRequest({ platform: 'github', repo: 'owner/repo' }));
+
+    expect(mockPersonalListGitHubRepositories).toHaveBeenCalledTimes(2);
+    expect(mockPersonalListGitHubRepositories.mock.calls).toEqual([
+      [{ forceRefresh: false }],
+      [{ forceRefresh: true }],
+    ]);
+    expect(mockPersonalPrepareSession).toHaveBeenCalledTimes(1);
+    expect(response.status).toBe(303);
+  });
+
+  it('refreshes once and rejects when the refreshed snapshot still misses the repository', async () => {
+    mockPersonalListGitHubRepositories
+      .mockResolvedValueOnce(syncedEmptyRepositories)
+      .mockResolvedValueOnce(syncedEmptyRepositories);
+
+    const response = await getRoute(makeRequest({ platform: 'github', repo: 'owner/repo' }));
+
+    expect(mockPersonalListGitHubRepositories.mock.calls).toEqual([
+      [{ forceRefresh: false }],
+      [{ forceRefresh: true }],
+    ]);
+    expectErrorRedirect(response, 'repository_not_allowed');
+    expect(mockPersonalPrepareSession).not.toHaveBeenCalled();
+  });
+
+  it('rejects immediately without refreshing when no integration is installed', async () => {
+    const notInstalled: RepositoriesFixture = {
+      integrationInstalled: false,
+      repositories: [],
+      syncedAt: null,
+    };
+    mockPersonalListGitHubRepositories.mockResolvedValue(notInstalled);
+
+    const response = await getRoute(makeRequest({ platform: 'github', repo: 'owner/repo' }));
+
+    expect(mockPersonalListGitHubRepositories).toHaveBeenCalledTimes(1);
+    expect(mockPersonalListGitHubRepositories).toHaveBeenCalledWith({ forceRefresh: false });
+    expectErrorRedirect(response, 'repository_not_allowed');
+    expect(mockPersonalPrepareSession).not.toHaveBeenCalled();
   });
 
   it('does not ask the environment picker for a choice, because this page has no picker', async () => {

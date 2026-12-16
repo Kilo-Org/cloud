@@ -873,6 +873,8 @@ no token, lease or deploy token; their bundles are `/ci/<workload>`, read with
 | `ci-meta-janitor-approve` | production | `meta-janitor-approve` | `meta-janitor-approve.yml` | `issue_comment` | none (`github-app-token` grant only) |
 | `ci-kilo-app-changelog-pr` | production | `kilo-app-changelog-pr` | `kilo-app-changelog-history.yml` | `workflow_dispatch` | none (`github-app-token` grant only) |
 | `ci-uts-migrate` | production | `uts-production-migrations` | `uts-production-migrations.yml` | `push`, `workflow_dispatch` | none (lease only) |
+| `ci-env-sync-github` | production | `production-env-sync` | `reconcile-env-vars.yml` (called by `sync-env-vars.yml`) | `push`, `schedule`, `workflow_dispatch` | none (`kilo-env-sync` `actions_variables: write` grant only) |
+| `ci-eas-env-sync` | production | `production-eas-env-sync` | `reconcile-env-vars.yml` (called by `sync-env-vars.yml`) | `push`, `schedule`, `workflow_dispatch` | `EXPO_TOKEN` |
 
 The Vercel stage and decision jobs read no STS bundle: they exchange their GitHub OIDC token for a
 short-lived Vercel token through `.github/actions/vercel-oidc-token`, with one Vercel OIDC policy
@@ -1343,8 +1345,9 @@ Setup and deploy order (automated in `.github/workflows/deploy-production.yml`):
    `/ci/minting/KILOCODE_MAINTAINER_APP_PRIVATE_KEY`, readable by the `minting` identity. It is
    the same value as `/shared/KILOCODE_MAINTAINER_APP_KEY`, which stays until step 6. Likewise
    store the read-only KWF App's PEM key at `/ci/minting/KWF_READONLY_APP_PRIVATE_KEY`, the
-   KWF publisher App's PEM key at `/ci/minting/KWF_PUBLISHER_APP_PRIVATE_KEY`, and the kilocode
-   release-committer App's PEM key at `/ci/minting/KILOCODE_RELEASE_COMMITTER_APP_PRIVATE_KEY`,
+   KWF publisher App's PEM key at `/ci/minting/KWF_PUBLISHER_APP_PRIVATE_KEY`, the kilocode
+   release-committer App's PEM key at `/ci/minting/KILOCODE_RELEASE_COMMITTER_APP_PRIVATE_KEY`, and
+   the dedicated `kilo-env-sync` App's PEM key at `/ci/minting/KILO_ENV_SYNC_APP_PRIVATE_KEY`,
    readable by the
    `minting` identity alone; rotating any App key is replacing its `/ci/minting` value, and no
    policy may name any of them as a bundle secret.

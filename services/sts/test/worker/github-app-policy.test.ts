@@ -854,4 +854,96 @@ ${permissions}
       `dynamic ${GITHUB_APP_TOKEN_GRANT}: permission workflows at write can outlive the token without directWorkflow, callerWorkflowRefs, or a pinned policy`
     );
   });
+
+  it('pins kilo-env-sync to its own client id, installation, slug and minting-only key', () => {
+    expect(GITHUB_APP_INSTALLATIONS['kilo-env-sync']).toEqual({
+      clientId: 'Iv23liK0dGlXXpZVIpAB',
+      owner: 'Kilo-Org',
+      slug: 'kilo-env-sync',
+      privateKeySecret: 'KILO_ENV_SYNC_APP_PRIVATE_KEY',
+    });
+    expect(STS_GITHUB_APP_RELAY_INSTALLATIONS['kilo-env-sync']).toEqual({
+      owner: 'Kilo-Org',
+      appSlug: 'kilo-env-sync',
+      clientId: 'Iv23liK0dGlXXpZVIpAB',
+      installationId: 193648583,
+    });
+    expect(MINTING_SECRET_NAMES).toContain('KILO_ENV_SYNC_APP_PRIVATE_KEY');
+  });
+
+  it('admits kilo-env-sync only for production-env-sync reconcile-env-vars.yml policies with actions_variables on their own repository', () => {
+    const envSyncPolicy = (
+      environment: string,
+      repositories: string,
+      permissions: string,
+      secrets = '[]',
+      extraIdentity = ''
+    ) => `
+workload: ci-env-sync-github
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/cloud
+  repositoryId: '1145038391'
+  repositoryOwnerId: '201822503'
+  environment: ${environment}
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/reconcile-env-vars.yml@refs/heads/main]
+  callerWorkflowRefs: [Kilo-Org/cloud/.github/workflows/sync-env-vars.yml@refs/heads/main]
+  events: [push, schedule, workflow_dispatch]
+${extraIdentity}secrets: ${secrets}
+dynamic:
+  - grant: github-app-token
+    installation: kilo-env-sync
+    repositories: ${repositories}
+    permissions:
+${permissions}
+    maxPerHour: 12
+    maxPerRun: 2
+`;
+    expect(
+      problems(
+        envSyncPolicy('production-env-sync', '[Kilo-Org/cloud]', '      actions_variables: write')
+      )
+    ).toEqual([]);
+    expect(
+      problems(envSyncPolicy('production', '[Kilo-Org/cloud]', '      actions_variables: write'))
+    ).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-env-sync is only for production github-oidc policies running Kilo-Org/cloud/.github/workflows/reconcile-env-vars.yml@refs/heads/main in production-env-sync with callerWorkflowRefs`
+    );
+    expect(
+      problems(
+        envSyncPolicy(
+          'production-env-sync',
+          '[Kilo-Org/cloud, Kilo-Org/bouncer]',
+          '      actions_variables: write'
+        )
+      )
+    ).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-env-sync is limited to the policy's own repository (Kilo-Org/cloud)`
+    );
+    expect(
+      problems(
+        envSyncPolicy(
+          'production-env-sync',
+          '[Kilo-Org/cloud]',
+          '      actions_variables: write\n      contents: write'
+        )
+      )
+    ).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-env-sync holds contents at no access only`
+    );
+    expect(
+      problems(
+        envSyncPolicy(
+          'production-env-sync',
+          '[Kilo-Org/cloud]',
+          '      actions_variables: write',
+          '[KILO_ENV_SYNC_APP_PRIVATE_KEY]'
+        )
+      )
+    ).toContain(
+      'secret KILO_ENV_SYNC_APP_PRIVATE_KEY is a minting credential (/ci/minting); no policy may be granted it'
+    );
+  });
 });

@@ -17,26 +17,21 @@ import {
 } from '@/lib/integrations/platforms/github/adapter';
 import {
   getGitHubAppCredentials,
-  assertUserAdministersInstallation,
   type GitHubAppType,
 } from '@/lib/integrations/platforms/github/app-selector';
 import { verifyGitHubInstallationAuthorization } from '@/lib/integrations/github/installation-authorization';
 import { isInstallationAdministrationListingOverflow } from '@/lib/integrations/platforms/github/listing-budget';
-import { isGitHubConnectionManagementEnabled } from '@/lib/integrations/github/multiple-installations';
 import { connectVerifiedGitHubInstallation } from '@/lib/integrations/db/github-installations';
 import {
   bindGitHubIntegrationToCanonicalInstallation,
-  lockGitHubInstallationIdentity,
   observeGitHubInstallationLifecycle,
   updateGitHubInstallationRepositories,
 } from '@/lib/integrations/db/github-installations';
-import { effectiveAppTypeCondition } from '@/lib/integrations/db/predicates';
 import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import {
   createPendingIntegration,
   findGitHubBotLinkIntegrations,
   findIntegrationByInstallationIdForOwner,
-  upsertPlatformIntegrationForOwner,
 } from '@/lib/integrations/db/platform-integrations';
 import type {
   PlatformRepository,
@@ -44,13 +39,13 @@ import type {
   Owner,
 } from '@/lib/integrations/core/types';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import { consumeGitHubBotConsent, verifyGitHubBotLinkState } from '@/lib/bot/github-link-state';
 import { linkKiloUser } from '@/lib/bot-identity';
 import { getBot } from '@/lib/bot';
 import { isOrganizationMember } from '@kilocode/worker-utils/account-access';
-import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
+import { PLATFORM } from '@/lib/integrations/core/constants';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import {
   consumeInstallState,
@@ -58,7 +53,6 @@ import {
 } from '@/lib/integrations/github/install-state';
 import { verifyAppShellFlowToken } from '@/lib/integrations/oauth/app-shell-flow';
 import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
-import { isGitHubSharedInstallationAdmissionEnabled } from '@/lib/integrations/github/multiple-installations';
 
 const appendQueryParam = (path: string, queryParam: string): string =>
   `${path}${path.includes('?') ? '&' : '?'}${queryParam}`;
@@ -120,13 +114,7 @@ async function handleGitHubBotLinkCallback(request: NextRequest, user: { id: str
     appType: stateAppType,
     platformIntegrationId: state.platformIntegrationId,
   });
-  const legacyAllowed =
-    !isGitHubConnectionManagementEnabled() && !isGitHubSharedInstallationAdmissionEnabled();
-  const integration = state.platformIntegrationId
-    ? usableCandidates[0]
-    : legacyAllowed && usableCandidates.length === 1
-      ? usableCandidates[0]
-      : undefined;
+  const integration = state.platformIntegrationId ? usableCandidates[0] : undefined;
 
   if (!integration) {
     return htmlPage('Link Failed', 'No matching GitHub integration was found.', 404);
@@ -558,14 +546,10 @@ async function handleCoreInstallFlow(params: {
 
   // Require proof that the OAuth-authorized GitHub user administers the
   // installation before using app credentials to fetch or persist it.
-  let verifiedGitHubUserId: string | null = null;
-  let verifiedAccountType: 'Organization' | 'User' | null = null;
-  // The authenticated GitHub identity resolved by the OAuth exchange below,
-  // captured regardless of which authorization check ran. Used to record
-  // authorization provenance even on the legacy access-list admin check
-  // path, which only proves membership (not org ownership) but still
-  // authenticates a real GitHub user via the same code exchange.
-  let exchangedGitHubUserId: string | null = null;
+  let verifiedIdentity: {
+    githubUserId: string;
+    accountType: 'Organization' | 'User';
+  } | null = null;
   if (setupAction === 'install' || setupAction === 'update') {
     const code = searchParams.get('code');
     const rejectWithReason = (reason: string) =>
@@ -588,18 +572,12 @@ async function handleCoreInstallFlow(params: {
 
     try {
       const exchangeResult = await exchangeGitHubOAuthCode(code, githubAppType);
-      exchangedGitHubUserId = exchangeResult.id;
-      const authorization = isGitHubConnectionManagementEnabled()
-        ? await verifyGitHubInstallationAuthorization({
-            accessToken: exchangeResult.accessToken,
-            expectedAppId: credentials.appId,
-            installationId,
-            githubAppType,
-          })
-        : await assertUserAdministersInstallation({
-            accessToken: exchangeResult.accessToken,
-            installationId,
-          });
+      const authorization = await verifyGitHubInstallationAuthorization({
+        accessToken: exchangeResult.accessToken,
+        expectedAppId: credentials.appId,
+        installationId,
+        githubAppType,
+      });
 
       if (!authorization) {
         console.log('[github_admin_proof:fail_non_admin]', {
@@ -609,10 +587,10 @@ async function handleCoreInstallFlow(params: {
         });
         return rejectWithReason('not_installation_admin');
       }
-      if (typeof authorization !== 'boolean') {
-        verifiedGitHubUserId = authorization.identity.id;
-        verifiedAccountType = authorization.candidate.accountType;
-      }
+      verifiedIdentity = {
+        githubUserId: authorization.identity.id,
+        accountType: authorization.candidate.accountType,
+      };
 
       console.log('[github_admin_proof:pass]', {
         github_user_id: exchangeResult.id,
@@ -758,12 +736,9 @@ async function handleCoreInstallFlow(params: {
     const installedAt = installation.created_at
       ? new Date(installation.created_at).toISOString()
       : new Date().toISOString();
-    // Capture the verified identity once, narrowing both values here, so the
-    // verified writer and the later bind gating agree on which path ran.
-    const verifiedIdentity =
-      isGitHubConnectionManagementEnabled() && verifiedGitHubUserId && verifiedAccountType
-        ? { githubUserId: verifiedGitHubUserId, accountType: verifiedAccountType }
-        : null;
+    if (!verifiedIdentity) {
+      throw new Error('Verified GitHub installation authorization is missing');
+    }
     const redirectWithError = (error: string) => {
       if (isAppInitiated) {
         return NextResponse.redirect(new URL(appFallbackPath(`error=${error}`), APP_URL));
@@ -772,7 +747,7 @@ async function handleCoreInstallFlow(params: {
         new URL(appendQueryParam(redirectPath, `error=${error}`), APP_URL)
       );
     };
-    const describeUpsertFailure = (reason: string) =>
+    const describeConnectionFailure = (reason: string) =>
       reason === 'multiple_installations_disabled'
         ? 'multiple_installations_disabled'
         : reason === 'shared_installation_disabled'
@@ -785,147 +760,50 @@ async function handleCoreInstallFlow(params: {
                 ? 'installation_unavailable'
                 : 'installation_already_claimed';
 
-    if (verifiedIdentity) {
-      // The verified writer admits and commits this association itself
-      // (including sharing admission for a shared installation), so nothing
-      // here needs the legacy competing-tenant guard.
-      const verifiedResult = await connectVerifiedGitHubInstallation(owner, {
-        platformInstallationId: installationId,
-        platformAccountId: accountId,
-        platformAccountLogin: accountLogin,
-        permissions: installation.permissions as IntegrationPermissions,
-        scopes: installation.events || [],
-        repositoryAccess: installation.repository_selection,
-        repositories: repositories && repositories.length > 0 ? repositories : null,
-        installedAt,
-        githubAppType,
-        kiloUserId: user.id,
-        githubUserId: verifiedIdentity.githubUserId,
-        accountType: verifiedIdentity.accountType,
-      });
-      if (!verifiedResult.ok) {
-        return redirectWithError(describeUpsertFailure(verifiedResult.reason));
-      }
-      await observeGitHubInstallationLifecycle({
-        installationId,
-        appType: githubAppType,
-        state: 'active',
-        accountId,
-        accountLogin,
-        accountType:
-          verifiedIdentity.accountType ??
-          (installation.target_type === 'Organization' ? 'Organization' : 'User'),
-        permissions: installation.permissions as IntegrationPermissions,
-        scopes: installation.events || [],
-        repositoryAccess: installation.repository_selection,
-      });
-      const writtenIntegration = await findIntegrationByInstallationIdForOwner(
-        owner,
-        PLATFORM.GITHUB,
-        installationId,
-        githubAppType
-      );
-      if (!writtenIntegration) {
-        throw new Error('GitHub integration writer did not resolve to the verified destination');
-      }
-      await bindGitHubIntegrationToCanonicalInstallation({
-        integrationId: writtenIntegration.id,
-        installationId,
-        appType: githubAppType,
-      });
-    } else {
-      // Legacy (management-disabled) path: the write, the competing-tenant
-      // guard, and the canonical bind are ONE transaction holding the
-      // installation lock. Two transactions would leave a committed active
-      // but unbound association behind whenever the bind fails or the
-      // request is interrupted, and a concurrent pending-install completion
-      // could then attach a second tenant.
-      const legacyResult = await db.transaction(async tx => {
-        await lockGitHubInstallationIdentity(tx, githubAppType, installationId);
-        const [competingAssociation] = await tx
-          .select({ id: platform_integrations.id })
-          .from(platform_integrations)
-          .where(
-            and(
-              eq(platform_integrations.platform, PLATFORM.GITHUB),
-              effectiveAppTypeCondition(githubAppType),
-              eq(platform_integrations.platform_installation_id, installationId),
-              isNull(platform_integrations.github_disconnected_at),
-              inArray(platform_integrations.integration_status, [
-                INTEGRATION_STATUS.PENDING,
-                INTEGRATION_STATUS.ACTIVE,
-              ]),
-              // IS DISTINCT FROM is NULL-safe (a competitor owned by the
-              // other owner type has NULL in this column, and `<>` would
-              // yield NULL rather than true), and comparing as text keeps a
-              // non-uuid owner value from failing the query outright.
-              owner.type === 'org'
-                ? sql`${platform_integrations.owned_by_organization_id}::text is distinct from ${owner.id}`
-                : sql`${platform_integrations.owned_by_user_id}::text is distinct from ${owner.id}`
-            )
-          );
-        if (competingAssociation) {
-          return { ok: false as const, reason: 'claimed_by_other_owner' as const };
-        }
-        const written = await upsertPlatformIntegrationForOwner(
-          owner,
-          {
-            platform: 'github',
-            integrationType: 'app',
-            platformInstallationId: installationId,
-            platformAccountId: accountId,
-            platformAccountLogin: accountLogin,
-            permissions: installation.permissions as IntegrationPermissions,
-            scopes: installation.events || [],
-            repositoryAccess: installation.repository_selection,
-            repositories: repositories && repositories.length > 0 ? repositories : null,
-            installedAt,
-            githubAppType,
-            // `exchangeGitHubOAuthCode` always resolves a real authenticated
-            // GitHub identity on this path, even when connection management
-            // is disabled and only the weaker access-list admin check ran.
-            // Record it so authorization provenance stays consistent with
-            // the verified writer above.
-            kiloUserId: user.id,
-            githubUserId: exchangedGitHubUserId ?? undefined,
-          },
-          tx
-        );
-        if (!written.ok) return written;
-        await observeGitHubInstallationLifecycle(
-          {
-            installationId,
-            appType: githubAppType,
-            state: 'active',
-            accountId,
-            accountLogin,
-            accountType: installation.target_type === 'Organization' ? 'Organization' : 'User',
-            permissions: installation.permissions as IntegrationPermissions,
-            scopes: installation.events || [],
-            repositoryAccess: installation.repository_selection,
-          },
-          tx
-        );
-        const row = await findIntegrationByInstallationIdForOwner(
-          owner,
-          PLATFORM.GITHUB,
-          installationId,
-          githubAppType,
-          tx
-        );
-        if (!row) {
-          throw new Error('GitHub integration writer did not resolve to the verified destination');
-        }
-        await bindGitHubIntegrationToCanonicalInstallation(
-          { integrationId: row.id, installationId, appType: githubAppType },
-          tx
-        );
-        return { ok: true as const };
-      });
-      if (!legacyResult.ok) {
-        return redirectWithError(describeUpsertFailure(legacyResult.reason));
-      }
+    // The verified writer admits and commits this association itself,
+    // including sharing admission for a shared installation.
+    const verifiedResult = await connectVerifiedGitHubInstallation(owner, {
+      platformInstallationId: installationId,
+      platformAccountId: accountId,
+      platformAccountLogin: accountLogin,
+      permissions: installation.permissions as IntegrationPermissions,
+      scopes: installation.events || [],
+      repositoryAccess: installation.repository_selection,
+      repositories: repositories && repositories.length > 0 ? repositories : null,
+      installedAt,
+      githubAppType,
+      kiloUserId: user.id,
+      githubUserId: verifiedIdentity.githubUserId,
+      accountType: verifiedIdentity.accountType,
+    });
+    if (!verifiedResult.ok) {
+      return redirectWithError(describeConnectionFailure(verifiedResult.reason));
     }
+    await observeGitHubInstallationLifecycle({
+      installationId,
+      appType: githubAppType,
+      state: 'active',
+      accountId,
+      accountLogin,
+      accountType: verifiedIdentity.accountType,
+      permissions: installation.permissions as IntegrationPermissions,
+      scopes: installation.events || [],
+      repositoryAccess: installation.repository_selection,
+    });
+    const writtenIntegration = await findIntegrationByInstallationIdForOwner(
+      owner,
+      PLATFORM.GITHUB,
+      installationId,
+      githubAppType
+    );
+    if (!writtenIntegration) {
+      throw new Error('GitHub integration writer did not resolve to the verified destination');
+    }
+    await bindGitHubIntegrationToCanonicalInstallation({
+      integrationId: writtenIntegration.id,
+      installationId,
+      appType: githubAppType,
+    });
 
     if (repositories?.length) {
       await updateGitHubInstallationRepositories({

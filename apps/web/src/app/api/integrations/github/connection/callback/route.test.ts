@@ -22,9 +22,6 @@ jest.mock('@/lib/integrations/github/connection-service');
 jest.mock('@/lib/integrations/platforms/github/adapter');
 jest.mock('@/lib/integrations/github/installation-authorization');
 jest.mock('@kilocode/web-shared/routers/organizations/utils');
-jest.mock('@/lib/integrations/github/multiple-installations', () => ({
-  isGitHubConnectionManagementEnabled: () => true,
-}));
 jest.mock('@/lib/integrations/platforms/github/app-selector', () => ({
   getGitHubAppCredentials: () => ({ appId: '7' }),
 }));

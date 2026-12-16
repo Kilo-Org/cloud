@@ -3187,7 +3187,9 @@ export const oidcTrustPolicies = uts.table(
     issuer: text().notNull(),
     audience: text(),
     subjectPattern: text('subject_pattern').notNull(),
-    extraClaims: jsonb('extra_claims').notNull().default(sql`'{}'::jsonb`),
+    extraClaims: jsonb('extra_claims')
+      .notNull()
+      .default(sql`'{}'::jsonb`),
     maxTtlSeconds: integer('max_ttl_seconds').notNull().default(600),
     createdBy: text('created_by').notNull(),
     createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' })
@@ -3224,6 +3226,9 @@ export const oidcTrustPolicies = uts.table(
       'oidc_trust_policies_max_ttl_seconds_check',
       sql`((max_ttl_seconds >= 60) AND (max_ttl_seconds <= 3600))`
     ),
-    check('oidc_trust_policies_status_check', sql`(status = ANY (ARRAY['active'::text, 'revoked'::text]))`),
+    check(
+      'oidc_trust_policies_status_check',
+      sql`(status = ANY (ARRAY['active'::text, 'revoked'::text]))`
+    ),
   ]
 );

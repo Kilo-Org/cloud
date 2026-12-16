@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useTRPC } from '@/lib/trpc/client';
+import { useTRPC } from '@/lib/trpc/utils';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -44,6 +44,7 @@ export function ServiceAccountsManager({ organizationId }: { organizationId: str
   const [formError, setFormError] = useState<string | null>(null);
 
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
   const [editDescription, setEditDescription] = useState('');
   const [editDailyLimit, setEditDailyLimit] = useState('');
@@ -95,7 +96,8 @@ export function ServiceAccountsManager({ organizationId }: { organizationId: str
 
   const deleteMutation = useMutation(
     trpc.organizations.serviceAccounts.delete.mutationOptions({
-      onSuccess: () => {
+      onSuccess: (_data, variables) => {
+        setConfirmDeleteId(current => (current === variables.serviceAccountId ? null : current));
         setFormError(null);
         void invalidate();
       },
@@ -321,19 +323,40 @@ export function ServiceAccountsManager({ organizationId }: { organizationId: str
                     >
                       {account.status === 'active' ? 'Suspend' : 'Reactivate'}
                     </Button>
-                    <Button
-                      variant="destructive"
-                      size="sm"
-                      disabled={deleteMutation.isPending}
-                      onClick={() =>
-                        deleteMutation.mutate({
-                          organizationId,
-                          serviceAccountId: account.id,
-                        })
-                      }
-                    >
-                      Delete
-                    </Button>
+                    {confirmDeleteId === account.id ? (
+                      <>
+                        <Button
+                          variant="destructive"
+                          size="sm"
+                          disabled={deleteMutation.isPending}
+                          onClick={() =>
+                            deleteMutation.mutate({
+                              organizationId,
+                              serviceAccountId: account.id,
+                            })
+                          }
+                        >
+                          {deleteMutation.isPending ? 'Deleting…' : 'Confirm Delete'}
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={deleteMutation.isPending}
+                          onClick={() => setConfirmDeleteId(null)}
+                        >
+                          Cancel
+                        </Button>
+                      </>
+                    ) : (
+                      <Button
+                        variant="destructive"
+                        size="sm"
+                        disabled={deleteMutation.isPending}
+                        onClick={() => setConfirmDeleteId(account.id)}
+                      >
+                        Delete
+                      </Button>
+                    )}
                   </div>
                 </CardHeader>
                 <CardContent className="space-y-4">
@@ -361,24 +384,29 @@ export function ServiceAccountsManager({ organizationId }: { organizationId: str
                   {isEditing && (
                     <div className="grid gap-4 border-t pt-4 sm:grid-cols-2">
                       <div className="space-y-2">
-                        <Label>Name</Label>
+                        <Label htmlFor={`sa-edit-name-${account.id}`}>Name</Label>
                         <Input
+                          id={`sa-edit-name-${account.id}`}
                           value={editName}
                           onChange={e => setEditName(e.target.value)}
                           maxLength={100}
                         />
                       </div>
                       <div className="space-y-2">
-                        <Label>Description</Label>
+                        <Label htmlFor={`sa-edit-description-${account.id}`}>Description</Label>
                         <Input
+                          id={`sa-edit-description-${account.id}`}
                           value={editDescription}
                           onChange={e => setEditDescription(e.target.value)}
                           maxLength={500}
                         />
                       </div>
                       <div className="space-y-2">
-                        <Label>Daily USD limit (blank = unlimited)</Label>
+                        <Label htmlFor={`sa-edit-daily-${account.id}`}>
+                          Daily USD limit (blank = unlimited)
+                        </Label>
                         <Input
+                          id={`sa-edit-daily-${account.id}`}
                           type="number"
                           min="0"
                           max="2000"
@@ -388,8 +416,11 @@ export function ServiceAccountsManager({ organizationId }: { organizationId: str
                         />
                       </div>
                       <div className="space-y-2">
-                        <Label>Monthly USD limit (blank = unlimited)</Label>
+                        <Label htmlFor={`sa-edit-monthly-${account.id}`}>
+                          Monthly USD limit (blank = unlimited)
+                        </Label>
                         <Input
+                          id={`sa-edit-monthly-${account.id}`}
                           type="number"
                           min="0"
                           max="100000"

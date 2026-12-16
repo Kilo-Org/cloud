@@ -791,7 +791,11 @@ export async function handleToken(request: Request, deps: TokenDeps): Promise<Re
             (subjectType.value === UTS_ID_TOKEN_TYPE_URN ||
               subjectType.value === UTS_JWT_TOKEN_TYPE_URN)
           ) {
-            response = oauthError('invalid_request', 400, 'service_account_id must not be repeated');
+            response = oauthError(
+              'invalid_request',
+              400,
+              'service_account_id must not be repeated'
+            );
           } else if (
             deps.workloadOidcGrant &&
             serviceAccountId.status === 'present' &&

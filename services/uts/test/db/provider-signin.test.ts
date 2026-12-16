@@ -231,7 +231,7 @@ async function sessionSso(tokenValue: string) {
 it('transfers one OAuth flow and returns proof only to the email-start browser', async () => {
   const { flow } = await startFlow('linkedin');
   const email = address();
-  const link = token();
+  const links = [token(), token()];
   const binderHash = sha256(token());
   const codeHash = keyed('kilo-uts-email-code', `${email}:123456`);
   const emailHash = keyed('kilo-uts-email', email);
@@ -248,20 +248,22 @@ it('transfers one OAuth flow and returns proof only to the email-start browser',
   const start = {
     environment, email, emailHash, sendLimitHash, codeHash, binderHash, returnTo,
     clientIp: network.clientIp, turnstilePassed: true, recovery,
-  };
-  const results = await Promise.all([
-    store.startEmail({ ...start, linkHash: sha256(link) }),
-    store.startEmail({ ...start, linkHash: sha256(link) }),
-  ]);
+  } as const;
+  const results = await Promise.all(links.map(link => store.startEmail({ ...start, linkHash: sha256(link) })));
   expect(results.map(x => x.outcome).sort()).toEqual(['invalid_recovery', 'stored']);
-  expect(results.find(x => x.outcome === 'stored')).toMatchObject({ expiresAt });
+  const winner = results.findIndex(x => x.outcome === 'stored');
+  expect(results[winner]).toMatchObject({ expiresAt });
+  const link = links[winner];
   const challenge = {
     environment, network, sessionTokenHash: sha256(token()), redeemOnly: true,
-  };
+  } as const;
   const code = {
     ...challenge, emailHash, sendLimitHash, codeHash, unboundReturnTo: '/signin/done',
   };
   const follow = { ...challenge, linkHash: sha256(link), otherBrowser: true };
+  expect(await store.verifyEmailCode({
+    ...code, binderHashes: [binderHash], codeHash: keyed('kilo-uts-email-code', `${email}:987654`),
+  })).toMatchObject({ outcome: 'invalid_code', entriesLeft: 4, bound: true });
   expect(await store.verifyEmailCode({ ...code, binderHashes: [] })).toEqual({
     outcome: 'invalid_code', entriesLeft: 0, returnTo: null, bound: false,
   });
@@ -276,6 +278,13 @@ it('transfers one OAuth flow and returns proof only to the email-start browser',
     outcome: 'redeemed_email', email, returnTo, turnstilePassed: true,
     mailboxRecovery: recovery.sealed,
   }]);
+  const { flow: secondFlow } = await startFlow('linkedin');
+  const second = {
+    ...start,
+    recovery: { ...recovery, stateHash: sha256(secondFlow.state), binderHash: sha256(secondFlow.binder) },
+  };
+  await expect(store.startEmail({ ...second, linkHash: sha256(link) })).rejects.toThrow();
+  expect(await store.startEmail({ ...second, linkHash: sha256(token()) })).toMatchObject({ outcome: 'stored' });
 });
 
 describe('provider sign-in', () => {

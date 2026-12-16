@@ -864,7 +864,7 @@ describe('provider routes', () => {
       else
         expect(resolve).toHaveBeenCalledExactlyOnceWith(
           { provider, subject: 'unknown-subject', emailHint: email },
-          { providerClientId: undefined, observedAt: expect.any(String) }
+          { providerClientId: undefined, observedAt: expect.any(String), mailboxRecovery: 'offer' }
         );
     }
   );
@@ -3869,7 +3869,14 @@ describe('email routes', () => {
     );
   });
 
-  it.each(['', 'GHJK-BCDF'])('keeps device flow across tabs (%j)', async code => {
+  it.each([
+    { code: '', answer: 'acknowledged', status: 303 },
+    { code: 'GHJK-BCDF', answer: 'acknowledged', status: 303 },
+    { code: '', answer: 'old_web', status: 503 },
+    { code: '', answer: 'wrong_owner', status: 409 },
+    { code: '', answer: 'outage', status: 503 },
+    { code: '', answer: 'missing', status: 409 },
+  ])('binds device recovery across tabs ($answer, $code)', async ({ code, answer, status }) => {
     const deviceFlow = newContinuation('CCCCDDDD');
     const otherFlow = newContinuation('GHJKBCDF');
     const deviceCookies = `${cookiePair(otherFlow.cookie)}; ${cookiePair(deviceFlow.cookie)}`;
@@ -3912,8 +3919,17 @@ describe('email routes', () => {
 
     const resolve = vi.fn<NonNullable<SignInMethods['resolve']>>()
       .mockResolvedValueOnce({ outcome: 'mailbox_unverified', accountId: session.accountId })
-      .mockResolvedValueOnce({ outcome: 'ready', accountId: session.accountId, mailboxRecovery: true });
-    const methods = { ...harness.methods, resolve };
+      .mockResolvedValueOnce(
+        answer === 'outage' ? { outcome: 'retry' }
+        : answer === 'missing' ? { outcome: 'missing' }
+        : {
+          outcome: 'ready',
+          accountId: answer === 'wrong_owner' ? 'different-account' : session.accountId,
+          ...(answer === 'old_web' ? {} : { mailboxRecovery: true }),
+        }
+      );
+    const create = vi.fn<NonNullable<SignInMethods['create']>>();
+    const methods = { ...harness.methods, resolve, create };
     const state = 'S'.repeat(43);
     const binderName = flowCookieName(await sha256(state));
     const callback = await finishFlow(
@@ -3983,11 +3999,18 @@ describe('email routes', () => {
     const confirmation = post(linkPath, new URLSearchParams({ step: 'confirm', token }).toString());
     confirmation.headers.set('Cookie', cookiePair(emailBinder ?? ''));
     const confirmed = await handleEmailRequest(confirmation, linkPath, methods);
-    expect(confirmed?.status).toBe(303);
+    expect(confirmed?.status).toBe(status);
+    expect(create).not.toHaveBeenCalled();
     expect(resolve).toHaveBeenLastCalledWith(
       { provider: 'google', subject: 'g-1' },
       { observedAt: expect.any(String), mailboxRecovery: { accountId: session.accountId, email } }
     );
+    if (status !== 303) {
+      expect(confirmed?.headers.get('Location')).toBeNull();
+      if (status === 503) expect(confirmed?.headers.has('Retry-After')).toBe(true);
+      else expect(await confirmed?.text()).toContain('Start again with your original sign-in provider');
+      return;
+    }
     const location = confirmed?.headers.get('Location') ?? '';
     expect(location).toMatch(/^\/device\?flow=[0-9a-f]{32}$/);
     expect(location).not.toBe(deviceFlow.location);

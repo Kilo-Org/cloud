@@ -344,7 +344,7 @@ export async function consumeFlow(
     .update(f)
     .set({ status: 'consumed', consumedAt: now })
     .where(and(liveFlow(state, binder, provider), intent && eq(f.intent, intent)))
-    .returning({ id: f.id });
+    .returning({ stateHash: f.stateHash });
   return consumed.length === 1;
 }
 

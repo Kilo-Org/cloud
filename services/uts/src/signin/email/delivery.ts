@@ -69,8 +69,8 @@ export async function sendSignInEmail(
       id: stored.id,
       delivered: sent === 'sent',
     })
-  ).catch((error: unknown) =>
-    console.error(JSON.stringify({ event: 'uts.signin.mail_settle_failed', error: String(error) }))
+  ).catch(() =>
+    console.error(JSON.stringify({ event: 'uts.signin.mail_settle_failed' }))
   );
   return sent;
 }

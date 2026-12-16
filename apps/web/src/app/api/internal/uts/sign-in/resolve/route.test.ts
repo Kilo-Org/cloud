@@ -23,6 +23,7 @@ import {
 } from '@kilocode/db/schema-types';
 import type { AccountImportDelivery, WebMirrorImportRequest } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { CLAUDE_OIDC_ISSUER } from '@kilocode/web-shared/lib/auth/claude/config';
 import {
   defineTestUserInsert,
   deleteTransactionalEmailLogForUsers,
@@ -319,6 +320,63 @@ it('enrolls a mailbox only with its original exact OAuth identity and publishes 
   expect(await (await call(oauth, headers)).json()).toEqual({ outcome: 'refused' });
 });
 
+it.each([
+  ['gitlab', 'gitlab-subject', 'gitlab-subject'],
+  ['apple', 'apple-subject', 'apple-subject'],
+  ['google', 'google-subject', 'google-subject'],
+  ['openai', 'openai-subject', 'https://auth.openai.com#openai-subject'],
+  ['anthropic', 'claude-subject', `${CLAUDE_OIDC_ISSUER}#claude-subject`],
+] as const)('recovers %s through its exact Web key without an email hint', async (provider, subject, stored) => {
+  const fixture = await seed(null);
+  await db.insert(user_auth_provider).values({
+    provider: provider === 'anthropic' ? 'claude' : provider,
+    provider_account_id: stored,
+    kilo_user_id: fixture.id,
+    email: `${randomUUID()}@example.com`,
+    avatar_url: '',
+  });
+  expect(await (await call({ provider, subject }, recoveryHeaders(fixture))).json()).toEqual({
+    outcome: 'ready', accountId: fixture.id, mailboxRecovery: true,
+  });
+});
+
+it('refuses recovery against another owner, changed primary, alias, or existing email method', async () => {
+  const fixture = await seed('linkedin');
+  const other = await seed('linkedin');
+  expect(await (await call({ provider: 'linkedin', subject: other.subject }, recoveryHeaders(fixture))).json())
+    .toEqual({ outcome: 'refused' });
+  await db.update(user_auth_provider).set({ kilo_user_id: other.id })
+    .where(eq(user_auth_provider.provider_account_id, fixture.subject));
+  expect(await (await call({ provider: 'linkedin', subject: fixture.subject }, recoveryHeaders(fixture))).json())
+    .toEqual({ outcome: 'refused' });
+  await db.update(user_auth_provider).set({ kilo_user_id: fixture.id })
+    .where(eq(user_auth_provider.provider_account_id, fixture.subject));
+  const alias = fixture.email.replace('@gmail.com', '+alias@gmail.com');
+  expect(await (await call({ provider: 'linkedin', subject: fixture.subject }, recoveryHeaders({ ...fixture, email: alias }))).json())
+    .toEqual({ outcome: 'refused' });
+  await db.insert(user_auth_provider).values({
+    provider: 'email', provider_account_id: fixture.email, kilo_user_id: other.id, email: fixture.email, avatar_url: '',
+  });
+  expect(await (await call({ provider: 'linkedin', subject: fixture.subject }, recoveryHeaders(fixture))).json())
+    .toEqual({ outcome: 'refused' });
+  await db.delete(user_auth_provider).where(and(eq(user_auth_provider.provider, 'email'), eq(user_auth_provider.provider_account_id, fixture.email)));
+  await db.update(kilocode_users).set({ google_user_email: `${randomUUID()}@gmail.com` }).where(eq(kilocode_users.id, fixture.id));
+  expect(await (await call({ provider: 'linkedin', subject: fixture.subject }, recoveryHeaders(fixture))).json())
+    .toEqual({ outcome: 'refused' });
+  expect(mockSend).not.toHaveBeenCalled();
+});
+
+it.each(['mailbox_unconfirmed', 'hold_required', 'reserved'] as const)('keeps the %s enrollment fence for valid recovery', async fence => {
+  const fixture = await seed('linkedin');
+  if (fence === 'reserved') mockEmailReserved.mockResolvedValue(true);
+  else await db.insert(uts_web_authority_versions).values({ stream: 'user', subject: fixture.id, source_version: 50, [fence]: true });
+  expect(await (await call({ provider: 'linkedin', subject: fixture.subject }, recoveryHeaders(fixture))).json())
+    .toEqual({ outcome: 'refused' });
+  expect(await db.select({ provider: user_auth_provider.provider }).from(user_auth_provider)
+    .where(eq(user_auth_provider.kilo_user_id, fixture.id))).toEqual([{ provider: 'linkedin' }]);
+  expect(mockSend).not.toHaveBeenCalled();
+});
+
 it('refuses invalid recovery headers without using them as ordinary sign-in', async () => {
   const fixture = await seed('linkedin');
   const headers = recoveryHeaders(fixture);
@@ -333,6 +391,19 @@ it('refuses invalid recovery headers without using them as ordinary sign-in', as
     expect((await call({ provider: 'linkedin', subject: fixture.subject }, { ...headers, ...change })).status).toBe(400);
   }
   expect(mockSend).not.toHaveBeenCalled();
+});
+
+it('retries recovery during an import handoff hold without inserting the email method', async () => {
+  const fixture = await seed('linkedin');
+  await db.insert(uts_auth_import_handoffs).values({
+    id: randomUUID(), user_id: fixture.id, expires_at: new Date(Date.now() + 60_000).toISOString(), cancelled: false,
+    receipt_provider: 'linkedin', receipt_method: fixture.subject, receipt_at: new Date().toISOString(),
+    hold_until: new Date(Date.now() + 60_000).toISOString(),
+  });
+  expect(await (await call({ provider: 'linkedin', subject: fixture.subject }, recoveryHeaders(fixture))).json())
+    .toEqual({ outcome: 'retry' });
+  expect(await db.select({ provider: user_auth_provider.provider }).from(user_auth_provider)
+    .where(eq(user_auth_provider.kilo_user_id, fixture.id))).toEqual([{ provider: 'linkedin' }]);
 });
 
 it('logs one category without mailbox or identity data when ordinary email enrollment refuses', async () => {

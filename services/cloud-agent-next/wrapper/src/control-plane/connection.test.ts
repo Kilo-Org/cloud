@@ -100,9 +100,17 @@ const mergeBaseWorkerHelloSchema = preOutcomeSubtypeWorkerHelloSchema
   })
   .strict();
 
-const preTerminalWorkerHelloSchema = mergeBaseWorkerHelloSchema
+/** A Worker built before `autoGit`; it accepts `gitFailureEvidence` but rejects `autoGit`. */
+const preAutoGitWorkerHelloSchema = mergeBaseWorkerHelloSchema
   .extend({
     gitFailureEvidence: z.literal(true).optional(),
+  })
+  .strict();
+
+/** The merge-base Worker; it accepts everything except `sandboxTerminals`. */
+const preTerminalWorkerHelloSchema = preAutoGitWorkerHelloSchema
+  .extend({
+    autoGit: z.literal(true).optional(),
   })
   .strict();
 
@@ -555,64 +563,76 @@ describe('acknowledged heartbeat', () => {
       async (connection, socket, disconnected) => {
         expect(socket.frames[0]).toMatchObject({
           assistantOutcomeSubtype: true,
+          autoGit: true,
           sandboxV1: true,
           processes,
         });
         expect(socket.frames[0]).toMatchObject({ sandboxTerminals: true });
         expect(mergeBaseWorkerHelloSchema.safeParse(socket.frames[0]).success).toBe(false);
         expect(preTerminalWorkerHelloSchema.safeParse(socket.frames[0]).success).toBe(false);
-        // The first retry is exactly the release before this one: every
-        // capability and the process inventory stay, only the new field goes.
+        // The first retry is exactly the merge-base release: every capability
+        // and the process inventory stay, only `sandboxTerminals` goes.
         await waitFor(() => socket.frames.length === 2);
         expect(preTerminalWorkerHelloSchema.safeParse(socket.frames[1]).success).toBe(true);
         expect(socket.frames[1]).toMatchObject({
+          autoGit: true,
           gitFailureEvidence: true,
           sandboxV1: true,
           processes,
         });
         expect(socket.frames[1]).not.toHaveProperty('sandboxTerminals');
-        // The next rung is the release before `gitFailureEvidence`.
+        // The next rung drops `autoGit` for a Worker built before it.
         await waitFor(() => socket.frames.length === 3);
-        expect(mergeBaseWorkerHelloSchema.safeParse(socket.frames[2]).success).toBe(true);
+        expect(preAutoGitWorkerHelloSchema.safeParse(socket.frames[2]).success).toBe(true);
         expect(socket.frames[2]).toMatchObject({
+          gitFailureEvidence: true,
+          sandboxV1: true,
+          processes,
+        });
+        expect(socket.frames[2]).not.toHaveProperty('autoGit');
+        expect(socket.frames[2]).not.toHaveProperty('sandboxTerminals');
+        // The next rung is the release before `gitFailureEvidence`.
+        await waitFor(() => socket.frames.length === 4);
+        expect(mergeBaseWorkerHelloSchema.safeParse(socket.frames[3]).success).toBe(true);
+        expect(socket.frames[3]).toMatchObject({
           assistantOutcomeSubtype: true,
           sandboxV1: true,
           supportsGitSigning: true,
           processes,
         });
-        expect(socket.frames[2]).not.toHaveProperty('gitFailureEvidence');
+        expect(socket.frames[3]).not.toHaveProperty('gitFailureEvidence');
         // A Worker older than the outcome subtype rejects that rung; the next
         // keeps `sandboxV1` and the process inventory, which that Worker has.
-        expect(preOutcomeSubtypeWorkerHelloSchema.safeParse(socket.frames[2]).success).toBe(false);
-        await waitFor(() => socket.frames.length === 4);
-        expect(preOutcomeSubtypeWorkerHelloSchema.safeParse(socket.frames[3]).success).toBe(true);
-        expect(socket.frames[3]).toMatchObject({
+        expect(preOutcomeSubtypeWorkerHelloSchema.safeParse(socket.frames[3]).success).toBe(false);
+        await waitFor(() => socket.frames.length === 5);
+        expect(preOutcomeSubtypeWorkerHelloSchema.safeParse(socket.frames[4]).success).toBe(true);
+        expect(socket.frames[4]).toMatchObject({
           sandboxV1: true,
           supportsGitSigning: true,
           processes,
         });
-        expect(socket.frames[3]).not.toHaveProperty('assistantOutcomeSubtype');
+        expect(socket.frames[4]).not.toHaveProperty('assistantOutcomeSubtype');
         // Older Workers drop sandboxV1 and its process inventory together.
-        await waitFor(() => socket.frames.length === 5);
-        expect(socket.frames[4]).toMatchObject({ supportsGitSigning: true });
-        expect(socket.frames[4]).not.toHaveProperty('sandboxV1');
-        expect(socket.frames[4]).not.toHaveProperty('processes');
         await waitFor(() => socket.frames.length === 6);
-        expect(preSigningWorkerHelloSchema.safeParse(socket.frames[5]).success).toBe(true);
+        expect(socket.frames[5]).toMatchObject({ supportsGitSigning: true });
+        expect(socket.frames[5]).not.toHaveProperty('sandboxV1');
+        expect(socket.frames[5]).not.toHaveProperty('processes');
         await waitFor(() => socket.frames.length === 7);
-        expect(startCommandsPredatingWorkerHelloSchema.safeParse(socket.frames[6]).success).toBe(
+        expect(preSigningWorkerHelloSchema.safeParse(socket.frames[6]).success).toBe(true);
+        await waitFor(() => socket.frames.length === 8);
+        expect(startCommandsPredatingWorkerHelloSchema.safeParse(socket.frames[7]).success).toBe(
           true
         );
-        await waitFor(() => socket.frames.length === 8);
-        expect(previousWorkerHelloSchema.safeParse(socket.frames[7]).success).toBe(true);
         await waitFor(() => socket.frames.length === 9);
-        expect(socket.frames[8]).toEqual({
+        expect(previousWorkerHelloSchema.safeParse(socket.frames[8]).success).toBe(true);
+        await waitFor(() => socket.frames.length === 10);
+        expect(socket.frames[9]).toEqual({
           type: 'hello',
           wrapperId: socket.frames[0].type === 'hello' ? socket.frames[0].wrapperId : '',
           allocationId: 'alloc-1',
           protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION,
         });
-        expect(legacyWorkerHelloSchema.safeParse(socket.frames[8]).success).toBe(true);
+        expect(legacyWorkerHelloSchema.safeParse(socket.frames[9]).success).toBe(true);
         socket.receive({ type: 'welcome', protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION });
         await Bun.sleep(120);
         expect(connection.snapshot().phase).toBe('connected');
@@ -623,6 +643,47 @@ describe('acknowledged heartbeat', () => {
       },
       { getProcesses: () => processes }
     );
+  });
+
+  it('keeps autoGit on the first retry when the Worker rejects only sandboxTerminals', async () => {
+    await withTestSocket(async (connection, socket) => {
+      expect(socket.frames[0]).toMatchObject({ autoGit: true, sandboxTerminals: true });
+      expect(preTerminalWorkerHelloSchema.safeParse(socket.frames[0]).success).toBe(false);
+      await waitFor(() => socket.frames.length === 2);
+      expect(preTerminalWorkerHelloSchema.safeParse(socket.frames[1]).success).toBe(true);
+      expect(socket.frames[1]).toMatchObject({
+        autoGit: true,
+        gitFailureEvidence: true,
+        sandboxV1: true,
+      });
+      expect(socket.frames[1]).not.toHaveProperty('sandboxTerminals');
+      socket.receive({
+        type: 'welcome',
+        protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION,
+        autoGit: true,
+      });
+      await waitFor(() => connection.snapshot().phase === 'connected');
+      expect(connection.supportsAutoGit()).toBe(true);
+    });
+  });
+
+  it('drops autoGit on the next retry when an older Worker rejects it', async () => {
+    await withTestSocket(async (connection, socket) => {
+      await waitFor(() => socket.frames.length === 2);
+      expect(socket.frames[1]).toMatchObject({ autoGit: true });
+      expect(preAutoGitWorkerHelloSchema.safeParse(socket.frames[1]).success).toBe(false);
+      await waitFor(() => socket.frames.length === 3);
+      expect(preAutoGitWorkerHelloSchema.safeParse(socket.frames[2]).success).toBe(true);
+      expect(socket.frames[2]).toMatchObject({
+        gitFailureEvidence: true,
+        sandboxV1: true,
+      });
+      expect(socket.frames[2]).not.toHaveProperty('autoGit');
+      expect(socket.frames[2]).not.toHaveProperty('sandboxTerminals');
+      socket.receive({ type: 'welcome', protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION });
+      await waitFor(() => connection.snapshot().phase === 'connected');
+      expect(connection.supportsAutoGit()).toBe(false);
+    });
   });
 
   it.each([false, true])(
@@ -770,18 +831,18 @@ describe('acknowledged heartbeat', () => {
 
   it('keeps prior capabilities when the peer only predates workspaceSnapshots', async () => {
     await withTestSocket(async (connection, socket, disconnected) => {
-      await waitFor(() => socket.frames.length === 8);
-      expect(previousWorkerHelloSchema.safeParse(socket.frames[7]).success).toBe(true);
-      expect(socket.frames[7]).toMatchObject({
+      await waitFor(() => socket.frames.length === 9);
+      expect(previousWorkerHelloSchema.safeParse(socket.frames[8]).success).toBe(true);
+      expect(socket.frames[8]).toMatchObject({
         heartbeatAck: true,
         redactsNamedSecrets: true,
         installsSkillsSh: true,
       });
-      expect(socket.frames[7]).not.toHaveProperty('workspaceSnapshots');
+      expect(socket.frames[8]).not.toHaveProperty('workspaceSnapshots');
       socket.receive({ type: 'welcome', protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION });
       await Bun.sleep(120);
       expect(connection.snapshot().phase).toBe('connected');
-      expect(socket.frames.filter(frame => frame.type === 'hello')).toHaveLength(8);
+      expect(socket.frames.filter(frame => frame.type === 'hello')).toHaveLength(9);
       expect(disconnected).toEqual([]);
       expect(TestSocket.instances).toHaveLength(1);
     });

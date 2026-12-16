@@ -56,11 +56,10 @@ scopes:
 # own WORKFLOW_TOKEN_POLICIES names exactly those six scopes for the Web workload; other git-forge
 # scopes stay closed until named there.
 # Production also grants uts:workflow-grant.migrate-git-forge
-# (POST /internal/workflow-grants/migrate-git-forge): the flag-gated, checkpointed Web backfill
-# gives every pre-existing forge connection the same `git-forge` grant a fresh connect gets from
+# (POST /internal/workflow-grants/migrate-git-forge): the checkpointed migration client
+# gives a forge connection the same `git-forge` grant a fresh connect gets from
 # the browser, with no user action. UTS admits the `web` workload alone in production, mints only
 # the six `git-forge` scopes, and writes the grant's creation audit event in the same transaction.
-# The Web route stays inert until UTS_FORGE_GRANT_BACKFILL is `on`.
 # The AI attribution debug page (`apps/web/src/lib/ai-attribution-service.ts`) reads one
 # attribution and deletes one at the AI Attribution Worker, which admits only the `web` workload on
 # those two scopes (`services/ai-attribution/src/util/admin-credential.ts`). Production pins its

@@ -68,7 +68,7 @@ describe('GitHub signing key cleanup outbox (simulated KMS manager)', () => {
       new GitHubSigningKeyKmsError('ThrottlingException', true)
     );
 
-    const first = new Date();
+    const first = new Date(Date.now() + 60_000);
     await processGitHubSigningKeyCleanups({ now: first });
     let [row] = await db.select().from(github_signing_key_cleanups);
     expect(row.attempts).toBe(1);
@@ -99,7 +99,9 @@ describe('GitHub signing key cleanup outbox (simulated KMS manager)', () => {
       throw new GitHubSigningKeyKmsError('NotFoundException', false);
     });
 
-    const summary = await processGitHubSigningKeyCleanups({ now: new Date() });
+    const summary = await processGitHubSigningKeyCleanups({
+      now: new Date(Date.now() + 60_000),
+    });
     expect(summary).toEqual({
       processed: 2,
       scheduled: 0,

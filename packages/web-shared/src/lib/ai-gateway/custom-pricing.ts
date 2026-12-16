@@ -9,15 +9,19 @@ export function resolveRequestPricing(tiers: ModelPricing, requestStart: Date): 
   if (!tiers.some(tier => tier.time_adjustments?.length)) return tiers;
 
   const day = requestStart.getUTCDay();
-  const iso = requestStart.toISOString();
-  const time = iso.slice(11, 16);
+  const time = requestStart.toISOString().slice(11, 16);
+  // Windows use UTC, but holiday dates start at midnight in China (UTC+8).
+  const chinaDate = new Date(requestStart.getTime() + 8 * 60 * 60 * 1000)
+    .toISOString()
+    .slice(0, 10);
+  const chinaHoliday = Object.hasOwn(chineseDays.holidays, chinaDate);
   function resolveTier({ start_context_length, time_adjustments, ...rates }: ModelPricing[number]) {
     const adjustment = time_adjustments?.find(
       ({ days, start, end, exclude_holidays }) =>
         days.includes(day) &&
         start <= time &&
         time < end &&
-        !(exclude_holidays === 'CN' && Object.hasOwn(chineseDays.holidays, iso.slice(0, 10)))
+        !(exclude_holidays === 'CN' && chinaHoliday)
     );
     const multiplier = adjustment?.multiplier;
     if (multiplier === undefined) {

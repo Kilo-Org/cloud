@@ -146,6 +146,26 @@ describe('tiered pricing', () => {
     );
   });
 
+  test.each([
+    ['2026-12-31T15:59:59Z', 2],
+    ['2026-12-31T16:00:00Z', 1],
+    ['2027-01-03T15:59:59Z', 1],
+    ['2027-01-03T16:00:00Z', 2],
+  ] as const)(
+    'uses China midnight for holiday exclusions within UTC windows at %s',
+    (iso, input) => {
+      const tiers: ModelPricing = [
+        {
+          ...windowTiers[0],
+          time_adjustments: [
+            { days: [4, 0], start: '15:00', end: '17:00', multiplier: 2, exclude_holidays: 'CN' },
+          ],
+        },
+      ];
+      expect(resolveRequestPricing(tiers, new Date(iso))[0].input).toBe(input);
+    }
+  );
+
   test('uses the request UTC day and half-open time window of the reached context tier', () => {
     const tiers: ModelPricing = [
       contextTiers[0],

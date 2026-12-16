@@ -55,7 +55,6 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/tool-calling';
 import { fixOpenCodeDuplicateReasoning } from '@kilocode/web-shared/lib/ai-gateway/providers/fixOpenCodeDuplicateReasoning';
 import {
-  addCacheBreakpoints,
   enableReasoningSummaries,
   fixResponsesRequest,
   mapReasoningDetailsToReasoning,
@@ -63,7 +62,6 @@ import {
   scrubOpenCodeSpecificProperties,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/request-helpers';
 import { replaceReasoningObjectWithReasoningEffort } from '@kilocode/web-shared/lib/ai-gateway/providers/request-helpers';
-import { isQwenExplicitCacheModel } from '@kilocode/web-shared/lib/ai-gateway/providers/qwen';
 import { isGeminiModel } from '@kilocode/web-shared/lib/ai-gateway/providers/google';
 import {
   applyGeminiReasoningRequestTransform,
@@ -400,10 +398,6 @@ export async function applyProviderSpecificLogic({
 
   if (isMistralModel(requestedModel)) {
     applyMistralModelSettings(requestToMutate);
-  }
-
-  if (isQwenExplicitCacheModel(requestedModel)) {
-    addCacheBreakpoints(requestToMutate);
   }
 
   if (isReflectionModel(requestedModel)) {

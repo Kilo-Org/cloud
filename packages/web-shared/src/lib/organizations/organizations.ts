@@ -1467,6 +1467,21 @@ export async function acceptOrganizationInvite(
       if (!organization) {
         return failureResult('Organization not found');
       }
+
+      // The invitation can expire while acceptance waits for the organization lock.
+      const [liveInvitation] = await tx
+        .select({ id: organization_invitations.id })
+        .from(organization_invitations)
+        .where(
+          and(
+            eq(organization_invitations.id, invitation.id),
+            gt(organization_invitations.expires_at, sql`clock_timestamp()`)
+          )
+        );
+      if (!liveInvitation) {
+        return failureResult('Invitation has expired');
+      }
+
       // Joining a child org still requires a live parent membership, including
       // invitations created before the invitee left the parent.
       const membershipRule = await decideChildOrganizationMembership(tx, organization.id, {

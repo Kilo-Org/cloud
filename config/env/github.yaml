@@ -1,6 +1,11 @@
 # Non-secret GitHub Actions repository variables for Kilo-Org/cloud.
 
 vars:
+  AWS_BYOC_RELEASE_BAKE_ROLE_ARN:
+    description: IAM role ARN assumed by the byoc-image-bake environment when baking BYOC release images.
+    production: arn:aws:iam::481448018896:role/byoc-release-bootstrap-BakeRole-FzE2Crs17tH7
+    targets:
+      - github:repo
   AWS_BYOC_RELEASE_BAKE_SECURITY_GROUP_ID:
     description: Security group ID used when baking BYOC release images.
     production: sg-08982d88be617ec6f
@@ -19,6 +24,11 @@ vars:
   AWS_BYOC_RELEASE_BUILDER_INSTANCE_PROFILE:
     description: IAM instance profile name for the BYOC release image builder.
     production: byoc-release-bootstrap-BuilderInstanceProfile-3iavA7JAXbWK
+    targets:
+      - github:repo
+  AWS_BYOC_RELEASE_PUBLISH_ROLE_ARN:
+    description: IAM role ARN assumed by the byoc-image-publication environment when publishing BYOC release images.
+    production: arn:aws:iam::481448018896:role/byoc-release-bootstrap-PublishRole-BVjm3rrqzBYt
     targets:
       - github:repo
   AWS_GITHUB_EGRESS_BAKE_BUCKET:

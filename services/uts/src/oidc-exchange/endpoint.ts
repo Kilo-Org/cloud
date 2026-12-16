@@ -51,9 +51,11 @@ export async function exchangeWorkloadOidcToken(params: {
   utsIssuer: string;
   request: WorkloadOidcExchangeRequest;
   signInferenceToken: SignWorkloadInferenceToken;
+  isServiceAccountActive?: (orgId: string, botUserId: string) => Promise<boolean>;
   fetchImpl?: typeof fetch;
 }): Promise<WorkloadOidcMintResult | WorkloadOidcMintError> {
-  const { store, utsIssuer, request, signInferenceToken, fetchImpl } = params;
+  const { store, utsIssuer, request, signInferenceToken, isServiceAccountActive, fetchImpl } =
+    params;
 
   if (
     request.subjectTokenType !== UTS_ID_TOKEN_TYPE_URN &&
@@ -101,7 +103,7 @@ export async function exchangeWorkloadOidcToken(params: {
     const padded = parts[1].replace(/-/g, '+').replace(/_/g, '/');
     const decoded = JSON.parse(atob(padded)) as { iss?: unknown };
     if (typeof decoded.iss === 'string' && decoded.iss.length > 0) {
-      unverifiedIssuer = decoded.iss.replace(/\/+$/, '');
+      unverifiedIssuer = new URL(decoded.iss).toString().replace(/\/+$/, '');
     }
   } catch {
     return {
@@ -204,6 +206,21 @@ export async function exchangeWorkloadOidcToken(params: {
     matchedPolicy.maxTtlSeconds,
     Math.max(UTS_OIDC_MIN_TTL_SECONDS, requestedTtl)
   );
+
+  if (isServiceAccountActive) {
+    const accountActive = await isServiceAccountActive(
+      matchedPolicy.orgId,
+      matchedPolicy.botUserId
+    );
+    if (!accountActive) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'invalid_grant',
+        description: 'Service account is suspended or deleted',
+      };
+    }
+  }
 
   const stillActive = await touchOidcPolicyLastUsed(store, matchedPolicy.id);
   if (!stillActive) {

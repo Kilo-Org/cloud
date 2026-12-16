@@ -157,6 +157,10 @@ export async function createOidcTrustPolicy(
       'Multi-tenant OIDC issuer requires a tenant-pinned subject pattern and immutable repository/project owner ID claims'
     );
   }
+  const existing = await listActiveOidcPoliciesForBot(store, input.botUserId);
+  if (existing.length >= 10) {
+    throw new Error('Maximum of 10 active OIDC trust policies per service account reached');
+  }
   const maxTtlSeconds = Math.min(
     UTS_OIDC_MAX_TTL_SECONDS,
     Math.max(UTS_OIDC_MIN_TTL_SECONDS, input.maxTtlSeconds ?? UTS_OIDC_DEFAULT_TTL_SECONDS)

@@ -183,6 +183,7 @@ export async function getBalanceForOrganizationUser(
   const withinDailyAllowance =
     microdollar_limit == null || microdollar_limit > (microdollar_usage || 0);
   const withinMonthlyAllowance =
+    !row.is_bot ||
     row.monthly_microdollar_limit == null ||
     row.monthly_microdollar_limit > (row.monthly_microdollar_usage || 0);
   if (

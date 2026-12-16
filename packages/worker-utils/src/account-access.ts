@@ -323,7 +323,7 @@ export function organizationMemberBalance(
   if (row.microdollar_limit != null) {
     activeAllowances.push(row.microdollar_limit - (row.microdollar_usage ?? 0));
   }
-  if (row.monthly_microdollar_limit != null) {
+  if (row.is_bot && row.monthly_microdollar_limit != null) {
     activeAllowances.push(row.monthly_microdollar_limit - (row.monthly_microdollar_usage ?? 0));
   }
   if (activeAllowances.length === 0) {

@@ -1123,6 +1123,31 @@ describe('prepareReviewPayload', () => {
     expect(payload.sessionInput).not.toHaveProperty('githubAccessPurpose');
   });
 
+  it('omits a retired Vercel compute choice so follow-ups can reuse the session', async () => {
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(
+        defineReview(testUser.id, organizationIntegration.id, {
+          owned_by_user_id: null,
+          owned_by_organization_id: testOrganizationId,
+        })
+      )
+      .returning();
+
+    const payload = await prepareReviewPayload({
+      reviewId: review.id,
+      owner: { type: 'org', id: testOrganizationId, userId: testUser.id },
+      agentConfig: {
+        config: { ...baseAgentConfig, sandbox_allocation: 'vercel-small' },
+      },
+      platform: 'github',
+    });
+
+    expect(payload.sessionInput).not.toHaveProperty('sandboxAllocation');
+    expect(payload.sessionInput).not.toHaveProperty('githubIntegrationId');
+    expect(payload.sessionInput).not.toHaveProperty('githubAccessPurpose');
+  });
+
   it('pins a delegated GitHub review to its agent-only organization link', async () => {
     const installationId = `${Date.now()}${Math.floor(Math.random() * 1000)}`;
     const [installation] = await db

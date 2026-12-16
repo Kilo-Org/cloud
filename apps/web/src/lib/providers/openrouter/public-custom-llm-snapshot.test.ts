@@ -1,5 +1,5 @@
 import { describe, expect, test } from '@jest/globals';
-import type { CustomPricingTiers } from '@kilocode/db/schema-types';
+import type { ModelPricing } from '@kilocode/db/schema-types';
 import type { CustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import { buildPublicCustomLlmSnapshotModels } from './public-custom-llm-snapshot';
 
@@ -27,24 +27,16 @@ const publicCustomLlm: CustomLlm = {
   },
 };
 
-const pricing: CustomPricingTiers = [
+const pricing: ModelPricing = [
   {
     start_context_length: 0,
-    pricing: {
-      prompt_per_million: 2,
-      completion_per_million: 8,
-      input_cache_read_per_million: null,
-      input_cache_write_per_million: null,
-    },
+    input: 2,
+    output: 8,
   },
   {
     start_context_length: 128_000,
-    pricing: {
-      prompt_per_million: 4,
-      completion_per_million: 16,
-      input_cache_read_per_million: null,
-      input_cache_write_per_million: null,
-    },
+    input: 4,
+    output: 16,
   },
 ];
 

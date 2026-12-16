@@ -16,6 +16,7 @@ import {
   contentPartSchema,
   drainSseStream,
   nonEmptyStringSchema,
+  reasoningTokenDetailsSchema,
   reportUpstreamStreamError,
   selectUsageCostFields,
   upstreamStreamErrorSchema,
@@ -29,6 +30,7 @@ import { classifySystemPrompt } from '@kilocode/web-shared/lib/ai-gateway/system
 const responsesUsageSchema = usageCostSchema.extend({
   input_tokens: z.number().nullish(),
   output_tokens: z.number().nullish(),
+  output_tokens_details: reasoningTokenDetailsSchema,
   input_tokens_details: z
     .object({ cached_tokens: z.number().nullish(), cache_write_tokens: z.number().nullish() })
     .nullish(),
@@ -95,6 +97,7 @@ export function processResponsesApiUsage(
   // OpenAI-style input_tokens already includes cached and cache-write tokens.
   const inputTokens = usage?.input_tokens ?? 0;
   const outputTokens = usage?.output_tokens ?? 0;
+  const reasoningTokens = usage?.output_tokens_details?.reasoning_tokens ?? undefined;
   const cacheHitTokens = usage?.input_tokens_details?.cached_tokens ?? 0;
   const cacheWriteTokens = usage?.input_tokens_details?.cache_write_tokens ?? 0;
 
@@ -105,7 +108,7 @@ export function processResponsesApiUsage(
     'responses_sse_processing',
     provider
   );
-  return { inputTokens, outputTokens, cacheHitTokens, cacheWriteTokens, ...costs };
+  return { inputTokens, outputTokens, reasoningTokens, cacheHitTokens, cacheWriteTokens, ...costs };
 }
 
 function extractResponseContent(output: z.infer<typeof responseOutputItemSchema>[]): string {

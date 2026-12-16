@@ -82,9 +82,16 @@ export const upstreamStreamErrorSchema = z.object({
 
 export type UpstreamStreamError = z.infer<typeof upstreamStreamErrorSchema>;
 
+// An unusable optional breakdown must not discard an otherwise billable response.
+export const reasoningTokenDetailsSchema = z
+  .object({ reasoning_tokens: z.number().nullish() })
+  .nullish()
+  .catch(undefined);
+
 export const openRouterUsageSchema = usageCostSchema.extend({
   prompt_tokens: z.number().nullish(),
   completion_tokens: z.number().nullish(),
+  completion_tokens_details: reasoningTokenDetailsSchema,
   prompt_tokens_details: z
     .object({
       cached_tokens: z.number().nullish(),

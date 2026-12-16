@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from '@jest/globals';
-import type { CustomPricingTiers, OrganizationSettings } from '@kilocode/db/schema-types';
+import type { ModelPricing, OrganizationSettings } from '@kilocode/db/schema-types';
 import type { OrganizationPlan } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { simHash64 } from '@kilocode/web-shared/lib/bouncer/simhash';
 import { randomUUID } from 'crypto';
@@ -9410,15 +9410,11 @@ describe('custom LLM requests', () => {
     expect(mockedUpstreamRequest).not.toHaveBeenCalled();
   });
 
-  const pricing: CustomPricingTiers = [
+  const pricing: ModelPricing = [
     {
       start_context_length: 0,
-      pricing: {
-        prompt_per_million: 1,
-        completion_per_million: 2,
-        input_cache_read_per_million: null,
-        input_cache_write_per_million: null,
-      },
+      input: 1,
+      output: 2,
     },
   ];
 
@@ -12398,15 +12394,11 @@ describe('BYOK failover', () => {
   );
 
   describe('with a partner route', () => {
-    const partnerPricing: CustomPricingTiers = [
+    const partnerPricing: ModelPricing = [
       {
         start_context_length: 0,
-        pricing: {
-          prompt_per_million: 0.5,
-          completion_per_million: 1.5,
-          input_cache_read_per_million: null,
-          input_cache_write_per_million: null,
-        },
+        input: 0.5,
+        output: 1.5,
       },
     ];
 

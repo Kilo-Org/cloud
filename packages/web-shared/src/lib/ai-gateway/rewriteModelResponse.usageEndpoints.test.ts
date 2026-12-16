@@ -347,12 +347,8 @@ describe('rewriteUsageEndpointBody', () => {
         custom_llm_pricing: [
           {
             start_context_length: 0,
-            pricing: {
-              prompt_per_million: 2,
-              completion_per_million: 3,
-              input_cache_read_per_million: null,
-              input_cache_write_per_million: null,
-            },
+            input: 2,
+            output: 3,
           },
         ],
       },
@@ -390,12 +386,8 @@ describe('rewriteUsageEndpointBody', () => {
         custom_llm_pricing: [
           {
             start_context_length: 0,
-            pricing: {
-              prompt_per_million: 2,
-              completion_per_million: 3,
-              input_cache_read_per_million: null,
-              input_cache_write_per_million: null,
-            },
+            input: 2,
+            output: 3,
           },
         ],
       },

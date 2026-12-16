@@ -6,6 +6,7 @@ import {
   resolveGatewayAnthropicUserProfile,
 } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/gateway';
 import { extractPromptInfo } from '@kilocode/web-shared/lib/ai-gateway/extractPromptInfo';
+import { resolveRequestPricing } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing';
 import { rememberAutoFreeStickyModel } from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness';
 import { determineFallbackFeature } from '@kilocode/web-shared/lib/ai-gateway/determineFallbackFeature';
 import { validateFeatureHeader, FEATURE_HEADER } from '@kilocode/web-shared/lib/feature-detection';
@@ -156,8 +157,7 @@ export async function handleLlmProxyRequest(
   options?: { benchmark?: BenchmarkCaseContext }
 ): Promise<NextResponseType<unknown>> {
   const requestStartedAt = performance.now();
-  // Wall-clock start for bouncer's `occurredAt`; the monotonic clock above
-  // cannot date the event.
+  // Bouncer and UTC pricing windows need wall time, not the monotonic latency clock above.
   const requestStartedAtMs = Date.now();
   const benchmark = options?.benchmark;
 
@@ -585,8 +585,9 @@ export async function handleLlmProxyRequest(
   });
 
   const promptInfo = extractPromptInfo(requestBodyParsed);
+  const requestStartDate = new Date(requestStartedAtMs);
   const bouncerUsageFields = {
-    occurredAt: new Date(requestStartedAtMs),
+    occurredAt: requestStartDate,
     clientAttributed: usageBase.clientAttributed,
     requestedLogprobs: requestedLogprobs(requestBodyParsed.body),
     samples: requestedSamples(requestBodyParsed.body),
@@ -753,8 +754,10 @@ export async function handleLlmProxyRequest(
   // free class matches the BYOK route's, since catalog-mode keys never serve free models.
   usageContext.user_byok = !!providerContext.userByok;
   // A partner route bills its own pricing; the gateway route it fails over to bills the model's.
-  usageContext.custom_llm_pricing =
-    providerContext.customLlmPricing ?? customLlm?.definition.pricing ?? null;
+  const customPricing = providerContext.customLlmPricing ?? customLlm?.definition.pricing;
+  usageContext.custom_llm_pricing = customPricing
+    ? resolveRequestPricing(customPricing, requestStartDate)
+    : null;
 
   return await respondToUpstream({
     upstream: attempt,

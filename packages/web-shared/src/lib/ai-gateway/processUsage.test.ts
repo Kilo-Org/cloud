@@ -33,7 +33,7 @@ import {
   reportUsageEvent,
 } from '@kilocode/web-shared/lib/bouncer/client';
 import type { OpenRouterGeneration } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
-import type { CustomPricingTiers } from '@kilocode/db/schema-types';
+import type { ModelPricing } from '@kilocode/db/schema-types';
 import { calculateTieredCost_mUsd } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing';
 import { verifyApproval } from '@kilocode/web-shared/tests/helpers/approval.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -1484,6 +1484,64 @@ describe('logMicrodollarUsage', () => {
 
   describe('served model recovery', () => {
     const generationModel = 'anthropic/claude-3-7-sonnet-20250219';
+    test.each([
+      { reasoningTokens: undefined, expectedCost: 120 },
+      { reasoningTokens: 0, expectedCost: 100 },
+      { reasoningTokens: 5, expectedCost: 110 },
+    ])(
+      'prices Vercel generation usage with response reasoning count $reasoningTokens',
+      async ({ reasoningTokens, expectedCost }) => {
+        const user = await insertTestUser({ microdollars_used: 0 });
+        const context = createBaseUsageContext(user);
+        const messageId = `gen-${crypto.randomUUID()}`;
+        jest.mocked(fetchGeneration).mockResolvedValueOnce({
+          data: {
+            id: messageId,
+            model: context.requested_model,
+            provider_name: 'Provider',
+            is_byok: false,
+            total_cost: 0.0005,
+            created_at: new Date().toISOString(),
+            origin: '',
+            usage: 0.0005,
+            native_tokens_prompt: 100,
+            native_tokens_completion: 40,
+            native_tokens_reasoning: 10,
+          },
+        });
+
+        const response = { ...BASE_USAGE_STATS, messageId, inference_provider: null };
+        const usage = processOpenRouterUsage(
+          {
+            prompt_tokens: 100,
+            completion_tokens: 50,
+            completion_tokens_details: { reasoning_tokens: reasoningTokens },
+            is_byok: false,
+            cost: 0.0005,
+          },
+          response,
+          'vercel'
+        );
+        await processTokenData(
+          { ...response, ...usage },
+          {
+            ...context,
+            provider: 'vercel',
+            custom_llm_pricing: [
+              {
+                start_context_length: 0,
+                input: 0,
+                output: 2,
+                reasoning: 4,
+              },
+            ],
+          }
+        );
+
+        expect((await findUserById(user.id))?.microdollars_used).toBe(expectedCost);
+      }
+    );
+
     const responseAlias = 'anthropic/claude-3.7-sonnet';
     const requestedModel = 'openrouter/free';
 
@@ -3079,12 +3137,10 @@ describe('logMicrodollarUsage', () => {
         custom_llm_pricing: [
           {
             start_context_length: 0,
-            pricing: {
-              prompt_per_million: 2,
-              completion_per_million: 10,
-              input_cache_read_per_million: 1,
-              input_cache_write_per_million: 3,
-            },
+            input: 2,
+            output: 10,
+            cache_read: 1,
+            cache_write: 3,
           },
         ],
       }
@@ -3132,12 +3188,10 @@ describe('logMicrodollarUsage', () => {
         custom_llm_pricing: [
           {
             start_context_length: 0,
-            pricing: {
-              prompt_per_million: 2,
-              completion_per_million: 10,
-              input_cache_read_per_million: 1,
-              input_cache_write_per_million: 3,
-            },
+            input: 2,
+            output: 10,
+            cache_read: 1,
+            cache_write: 3,
           },
         ],
       }
@@ -3557,15 +3611,12 @@ describe('logMicrodollarUsage', () => {
       google_user_email: 'byok-non-inference-custom-pricing@example.com',
     });
     const usageStats = { ...BASE_USAGE_STATS, messageId: null, cost_mUsd: 12_316 };
-    const customLlmPricing: CustomPricingTiers = [
+    const customLlmPricing: ModelPricing = [
       {
         start_context_length: 0,
-        pricing: {
-          prompt_per_million: 2,
-          completion_per_million: 8,
-          input_cache_read_per_million: 0.5,
-          input_cache_write_per_million: null,
-        },
+        input: 2,
+        output: 8,
+        cache_read: 0.5,
       },
     ];
     const customInferenceCost_mUsd = calculateTieredCost_mUsd(

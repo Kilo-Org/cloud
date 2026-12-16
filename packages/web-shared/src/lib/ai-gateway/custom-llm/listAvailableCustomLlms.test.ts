@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from '@jest/globals';
-import type { CustomPricingTiers } from '@kilocode/db/schema-types';
+import type { ModelPricing } from '@kilocode/db/schema-types';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { resetCustomLlmCacheForTest } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import {
@@ -50,24 +50,18 @@ describe('convertCustomLlmToCatalogModel pricing', () => {
   });
 
   test('prices a custom LLM from its first pricing tier', async () => {
-    const pricing: CustomPricingTiers = [
+    const pricing: ModelPricing = [
       {
         start_context_length: 0,
-        pricing: {
-          prompt_per_million: 2,
-          completion_per_million: 8,
-          input_cache_read_per_million: 0.5,
-          input_cache_write_per_million: 2.5,
-        },
+        input: 2,
+        output: 8,
+        cache_read: 0.5,
+        cache_write: 2.5,
       },
       {
         start_context_length: 128_000,
-        pricing: {
-          prompt_per_million: 4,
-          completion_per_million: 16,
-          input_cache_read_per_million: null,
-          input_cache_write_per_million: null,
-        },
+        input: 4,
+        output: 16,
       },
     ];
 
@@ -87,15 +81,11 @@ describe('convertCustomLlmToCatalogModel pricing', () => {
   });
 
   test('leaves cache prices undefined when the first pricing tier has none', async () => {
-    const pricing: CustomPricingTiers = [
+    const pricing: ModelPricing = [
       {
         start_context_length: 0,
-        pricing: {
-          prompt_per_million: 1,
-          completion_per_million: 3,
-          input_cache_read_per_million: null,
-          input_cache_write_per_million: null,
-        },
+        input: 1,
+        output: 3,
       },
     ];
 
@@ -113,15 +103,11 @@ describe('convertCustomLlmToCatalogModel pricing', () => {
 });
 
 describe('convertCustomLlmToCatalogModel training', () => {
-  const pricing: CustomPricingTiers = [
+  const pricing: ModelPricing = [
     {
       start_context_length: 0,
-      pricing: {
-        prompt_per_million: 1,
-        completion_per_million: 3,
-        input_cache_read_per_million: null,
-        input_cache_write_per_million: null,
-      },
+      input: 1,
+      output: 3,
     },
   ];
 

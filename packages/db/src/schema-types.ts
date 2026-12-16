@@ -4268,20 +4268,46 @@ export const VercelCountryCodeSchema = z
   .string()
   .regex(/^[A-Z]{2}$/, 'must be an uppercase two-letter country code such as "US"');
 
-const PricePerMillionSchema = z.number().finite().nonnegative();
+const PricePerMillionSchema = z.number().nonnegative();
 
-const CustomPricingTierSchema = z.object({
+/** USD per million tokens, using models.dev field names. Omitted cache rates use input;
+ * omitted reasoning uses output. Zero is an explicit rate. */
+export const ModelTokenRatesSchema = z.object({
+  input: PricePerMillionSchema,
+  output: PricePerMillionSchema,
+  cache_read: PricePerMillionSchema.optional(),
+  cache_write: PricePerMillionSchema.optional(),
+  reasoning: PricePerMillionSchema.optional(),
+});
+export type ModelTokenRates = z.infer<typeof ModelTokenRatesSchema>;
+
+/** Half-open UTC windows. Sunday is 0, matching Date.getUTCDay(). First match wins. */
+const PricingWindowSchema = z
+  .object({
+    days: z.array(z.number().int().min(0).max(6)).min(1).max(7),
+    start: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/),
+    end: z.string().regex(/^(?:(?:[01]\d|2[0-3]):[0-5]\d|24:00)$/),
+    exclude_holidays: z.literal('CN').optional(),
+    multiplier: z.number().nonnegative().optional(),
+    pricing: ModelTokenRatesSchema.optional(),
+  })
+  .refine(window => window.start < window.end, 'End time must be after start time')
+  .refine(
+    window => (window.multiplier === undefined) !== (window.pricing === undefined),
+    'Specify either a multiplier or replacement rates'
+  );
+
+const ModelPricingTierSchema = ModelTokenRatesSchema.extend({
   start_context_length: z.number().int().nonnegative(),
-  pricing: z.object({
-    prompt_per_million: PricePerMillionSchema,
-    completion_per_million: PricePerMillionSchema,
-    input_cache_read_per_million: PricePerMillionSchema.nullable(),
-    input_cache_write_per_million: PricePerMillionSchema.nullable(),
-  }),
+  // Each UTC hour of the week can have an ordinary rate followed by a holiday fallback.
+  time_adjustments: z
+    .array(PricingWindowSchema)
+    .max(7 * 24 * 2)
+    .optional(),
 });
 
-export const CustomPricingTiersSchema = z
-  .tuple([CustomPricingTierSchema], CustomPricingTierSchema)
+export const ModelPricingSchema = z
+  .tuple([ModelPricingTierSchema], ModelPricingTierSchema)
   .superRefine((tiers, ctx) => {
     if (tiers[0].start_context_length !== 0) {
       ctx.addIssue({
@@ -4303,7 +4329,7 @@ export const CustomPricingTiersSchema = z
     }
   });
 
-export type CustomPricingTiers = z.infer<typeof CustomPricingTiersSchema>;
+export type ModelPricing = z.infer<typeof ModelPricingSchema>;
 
 export const CustomLlmDefinitionSchema = z
   .object({
@@ -4321,7 +4347,7 @@ export const CustomLlmDefinitionSchema = z
     country_deny_list: z.array(VercelCountryCodeSchema).optional(),
     /** What Kilo bills users, in the custom pricing tier format. Must be unset when the
      * public id matches the free model id rules, and should be set otherwise. */
-    pricing: CustomPricingTiersSchema.optional(),
+    pricing: ModelPricingSchema.optional(),
     /** Whether the upstream may train on prompts. Only allowed with pricing; without it,
      * or when unset, the model is assumed to train on prompts. Set it to false only for
      * an upstream that does not train on prompts. It never makes a custom LLM eligible

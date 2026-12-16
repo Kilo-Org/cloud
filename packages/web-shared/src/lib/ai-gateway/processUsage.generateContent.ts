@@ -105,12 +105,13 @@ export function getGenerateContentTokens(
   usage: GenerateContentTokenCounts | null | undefined
 ): Pick<
   JustTheCostsUsageStats,
-  'inputTokens' | 'outputTokens' | 'cacheHitTokens' | 'cacheWriteTokens'
+  'inputTokens' | 'outputTokens' | 'reasoningTokens' | 'cacheHitTokens' | 'cacheWriteTokens'
 > {
   // promptTokenCount already includes the cached content; thoughts are billed as output.
   return {
     inputTokens: (usage?.promptTokenCount ?? 0) + (usage?.toolUsePromptTokenCount ?? 0),
     outputTokens: (usage?.candidatesTokenCount ?? 0) + (usage?.thoughtsTokenCount ?? 0),
+    reasoningTokens: usage?.thoughtsTokenCount ?? undefined,
     cacheHitTokens: usage?.cachedContentTokenCount ?? 0,
     cacheWriteTokens: 0,
   };

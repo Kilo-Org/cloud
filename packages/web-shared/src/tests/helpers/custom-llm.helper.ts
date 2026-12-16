@@ -3,7 +3,7 @@ import type {
   CustomLlmCredentials,
   CustomLlmCredentialsEnvelope,
   CustomLlmDefinition,
-  CustomPricingTiers,
+  ModelPricing,
 } from '@kilocode/db/schema-types';
 import { testByokEnvelope } from './byok-kms.helper';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -41,15 +41,11 @@ export function publicCustomLlmDefinition(
   };
 }
 
-const partnerPricing: CustomPricingTiers = [
+const partnerPricing: ModelPricing = [
   {
     start_context_length: 0,
-    pricing: {
-      prompt_per_million: 1,
-      completion_per_million: 2,
-      input_cache_read_per_million: null,
-      input_cache_write_per_million: null,
-    },
+    input: 1,
+    output: 2,
   },
 ];
 

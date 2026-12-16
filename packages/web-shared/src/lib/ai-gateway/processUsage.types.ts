@@ -2,7 +2,7 @@ import type { FeatureValue } from '@kilocode/web-shared/lib/feature-detection';
 import type { ProviderType } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import type { FraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
 import type { MicrodollarUsage, Organization } from '@kilocode/db';
-import type { CustomPricingTiers } from '@kilocode/db/schema-types';
+import type { ModelPricing } from '@kilocode/db/schema-types';
 import type { AnswerRoutingUsage, RoutingUsageMetadata } from '@kilocode/usage-contracts';
 import type { GatewayApiKind } from '@kilocode/usage-contracts';
 import type { SystemPromptKind } from '@kilocode/web-shared/lib/ai-gateway/system-prompt-kind';
@@ -106,6 +106,8 @@ export type JustTheCostsUsageStats = {
   nonInferenceCost_mUsd?: number;
   inputTokens: number;
   outputTokens: number;
+  /** Subset of outputTokens used for pricing only. */
+  reasoningTokens?: number;
   cacheWriteTokens: number;
   cacheHitTokens: number;
   is_byok: boolean | null;
@@ -150,7 +152,7 @@ export type MicrodollarUsageContext = SharedUsageRecordFields & {
   /** Context is immutable and always known; the row column is nullable. */
   readonly is_free: boolean;
   /** The requested custom LLM's pricing, which takes precedence over custom pricing. */
-  custom_llm_pricing: CustomPricingTiers | null;
+  custom_llm_pricing: ModelPricing | null;
   promptInfo: PromptInfo;
   /** The row stores the same fact as `streamed`. */
   isStreaming: boolean;

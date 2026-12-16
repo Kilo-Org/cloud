@@ -10,10 +10,12 @@ import {
 } from './providers/gateway-endpoint-pricing';
 import { getRawOpenRouterModels, pickerModelPricing } from './providers/openrouter';
 import { getPreferredProviderOrderConfig } from './providers/preferred-provider-order-config';
+import { applyPricingTiers } from './custom-pricing.constants';
 import {
   enforceRequestCostLimit as enforceRequestCostLimitDecision,
   SYSTEM_ONE_MAX_OUTPUT_TOKENS,
   systemOneRequestCostBound,
+  textPricingRates,
 } from './request-cost-limit';
 import { SYSTEM_ONE_MAX_QUESTIONS, SYSTEM_ONE_MAX_STATE_BYTES } from './typesafe/schemas';
 import { addCacheBreakpoints } from './providers/openrouter/request-helpers';
@@ -119,6 +121,17 @@ function mockFreeCatalogModel() {
     data: [catalogModel(FREE_MODEL_ID, { prompt: '0', completion: '0' })],
   });
 }
+test('a tier without a separate reasoning price counts the output rate only once', () => {
+  const pricing = applyPricingTiers({ prompt: '0', completion: '0', internal_reasoning: '0' }, [
+    {
+      start_context_length: 0,
+      input: 1,
+      output: 2,
+    },
+  ]);
+  expect(textPricingRates(pricing).outputRate).toBe(0.000002);
+});
+
 describe('request cost admission', () => {
   it('fails closed for unknown or incompletely priced routes', async () => {
     await expect(

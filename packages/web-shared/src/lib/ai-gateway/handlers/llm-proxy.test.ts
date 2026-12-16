@@ -6211,24 +6211,42 @@ describe('kilo-auto/efficient classifier billing', () => {
       }
     });
 
-    it('returns the original upstream failure when preparing the fallback rejects', async () => {
-      mockedGetProvider
-        .mockReset()
-        .mockResolvedValueOnce(providerResult(freeRoute()))
-        .mockRejectedValueOnce(new Error('provider policy lookup failed'));
-      mockedUpstreamRequest.mockResolvedValueOnce(upstreamError(503));
+    it('returns the original upstream failure and logs no sensitive error data when preparing the fallback rejects', async () => {
+      const sensitiveValue = 'synthetic-user-424242';
+      const errorLog = jest.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        mockedGetProvider
+          .mockReset()
+          .mockResolvedValueOnce(providerResult(freeRoute()))
+          .mockRejectedValueOnce(
+            new Error(`query failed for ${sensitiveValue}`, {
+              cause: { parameters: [sensitiveValue] },
+            })
+          );
+        mockedUpstreamRequest.mockResolvedValueOnce(upstreamError(503));
 
-      const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/free')));
+        const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/free')));
 
-      expect(response.status).toBe(503);
-      expect(mockedUpstreamRequest).toHaveBeenCalledTimes(1);
-      expect(fallbackResolver).toHaveBeenCalledTimes(1);
-      expect(mockedCaptureProxyError).toHaveBeenCalledWith(
-        expect.objectContaining({
-          errorMessage: 'openrouter returned error 503',
-          model: firstModel,
-        })
-      );
+        expect(response.status).toBe(503);
+        expect(mockedUpstreamRequest).toHaveBeenCalledTimes(1);
+        expect(fallbackResolver).toHaveBeenCalledTimes(1);
+        expect(mockedCaptureProxyError).toHaveBeenCalledWith(
+          expect.objectContaining({
+            errorMessage: 'openrouter returned error 503',
+            model: firstModel,
+          })
+        );
+        expect(errorLog).toHaveBeenCalledWith(
+          '[auto-free-fallback] Failed to prepare the fallback candidate',
+          { errorType: 'Error' }
+        );
+        const logged = JSON.stringify(errorLog.mock.calls);
+        expect(logged).not.toContain(sensitiveValue);
+        expect(logged).not.toContain('query failed');
+        expect(logged).not.toContain('parameters');
+      } finally {
+        errorLog.mockRestore();
+      }
     });
 
     it('archives route-failover telemetry from both attempts in order on a retry', async () => {

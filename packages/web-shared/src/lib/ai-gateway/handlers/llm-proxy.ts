@@ -850,13 +850,17 @@ export async function handleLlmProxyRequest(
     if (initialRetryBudgetMs >= MIN_RETRY_BUDGET_MS) {
       const fallbackResolved = await autoFreeFallback([effectiveModelIdLowerCased]).catch(
         (error: unknown) => {
-          console.error('[auto-free-fallback] Failed to resolve another free model', error);
+          console.error('[auto-free-fallback] Failed to resolve another free model', {
+            errorType: error instanceof Error ? error.name : 'unknown',
+          });
           return null;
         }
       );
       const fallback = fallbackResolved
         ? await prepareAutoFreeFallback(fallbackResolved).catch((error: unknown) => {
-            console.error('[auto-free-fallback] Failed to prepare the fallback candidate', error);
+            console.error('[auto-free-fallback] Failed to prepare the fallback candidate', {
+              errorType: error instanceof Error ? error.name : 'unknown',
+            });
             return null;
           })
         : null;

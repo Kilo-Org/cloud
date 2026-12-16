@@ -279,13 +279,23 @@ export function createWorkspaceScm(
   };
 }
 
-/** Both grants belong to the same workspace and allocation. */
+/**
+ * Both are the same issued grant: the same workspace, allocation, issuance and aliases. A grant a
+ * later preparation or renewal stored is another grant, so a stale write or revocation skips it.
+ */
 function sameGrant(current: WorkspaceScmGrant | null, read: WorkspaceScmGrant): boolean {
   return (
     current !== null &&
     current.workspaceId === read.workspaceId &&
-    current.allocationId === read.allocationId
+    current.allocationId === read.allocationId &&
+    current.preparedAt === read.preparedAt &&
+    JSON.stringify(grantAliases(current)) === JSON.stringify(grantAliases(read))
   );
+}
+
+/** The aliases a grant issued, in grant order; they leave the DO only in preparation frames. */
+function grantAliases(grant: WorkspaceScmGrant): Array<string | undefined> {
+  return [grant.scm.alias, ...(grant.additionalRepositories ?? []).map(entry => entry.scm.alias)];
 }
 
 export type WorkspaceScm = ReturnType<typeof createWorkspaceScm>;

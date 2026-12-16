@@ -4060,6 +4060,42 @@ describe('sandbox v1 workspace SCM admission', () => {
       });
     });
 
+    it.each(['renewed', 'refused'] as const)(
+      'keeps a newer grant that replaced the one a renewal read (%s)',
+      async outcome => {
+        let issued = 0;
+        let answer: (value: unknown) => void = () => {};
+        const held = new Promise(resolve => {
+          answer = resolve;
+        });
+        const broker = createFakeCredentialBroker();
+        const { stub } = await readySandbox('kilo-managed', {
+          GIT_TOKEN_SERVICE: {
+            issueGitHubSessionCapability: async (params: { githubRepo?: string }) =>
+              (issued += 1) === 1
+                ? broker.issueGitHubSessionCapability(params)
+                : (await held, outcome === 'renewed')
+                  ? broker.issueGitHubSessionCapability(params)
+                  : { success: false, reason: 'repository_not_installed' },
+          },
+        });
+        await changeGrant(stub, dueForRenewal);
+        const alarm = runDurableObjectAlarm(stub);
+        await waitFor(() => expect(issued).toBe(2));
+        // A new preparation on the same allocation stores its own grant meanwhile.
+        await changeGrant(stub, grant => ({
+          ...grant,
+          preparedAt: grant.preparedAt + 1,
+          expiresAt: Date.now() + 4 * 60 * 60_000,
+          scm: { ...grant.scm, alias: createControlPlaneCredential(SANDBOX_ID, 'github') },
+        }));
+        const newer = await readGrant(stub);
+        answer(undefined);
+        await alarm;
+        await expect(readGrant(stub)).resolves.toEqual(newer);
+      }
+    );
+
     it('keeps the grant when its renewal fails for a while, so the alarm retries', async () => {
       let issued = 0;
       const broker = createFakeCredentialBroker();

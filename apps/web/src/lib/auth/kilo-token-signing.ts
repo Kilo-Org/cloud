@@ -21,7 +21,6 @@ import { buildModernKiloTokenPayload } from '@kilocode/worker-utils/kilo-token-p
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { readNextAuthSecret, type JWTTokenExtraPayload } from '@kilocode/web-shared/lib/tokens';
 import jwt from 'jsonwebtoken';
-import { isBoundedInternalServiceTokenIssuanceEnabled } from '@kilocode/web-shared/lib/config.server';
 
 export { BITBUCKET_REPOSITORY_LIST_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 
@@ -123,6 +122,9 @@ export async function generateBoundedInternalServiceToken(
 
   const issuedAt = Math.floor(Date.now() / 1000);
   const relay = options.relayGrant;
+  if (relay && options.audience !== SESSION_INGEST_AUDIENCE) {
+    throw new Error('Only Session Ingest receives a relay grant');
+  }
   // Keep the nested claim unchanged so an older Session Ingest deployment still accepts it.
   const relayClaims = relay && {
     relayGrant: { sid: relay.sid, issuedAt: relay.issuedAt, expiresAt: relay.expiresAt },
@@ -142,29 +144,11 @@ export async function generateBoundedInternalServiceToken(
     },
   });
 
-  // The legacy shape cannot carry the relay grant, so a grant-bearing mint is always bounded.
-  if (isBoundedInternalServiceTokenIssuanceEnabled() || options.relayGrant) {
-    if (options.relayGrant && options.audience !== SESSION_INGEST_AUDIENCE) {
-      throw new Error('Only Session Ingest receives a relay grant');
-    }
-    return jwt.sign(payload, await readNextAuthSecret(), { algorithm: jwtSigningAlgorithm });
-  }
-
-  return await generateInternalServiceToken(userId, {
-    expiresIn: options.expiresIn,
-    audience:
-      options.audience === SESSION_INGEST_AUDIENCE ||
-      options.audience === GITHUB_USER_AUTHORIZATION_DISCONNECT_AUDIENCE
-        ? undefined
-        : options.audience,
-    organizationId: options.organizationId,
-    deviceSessionId: options.deviceSessionId,
-  });
+  return jwt.sign(payload, await readNextAuthSecret(), { algorithm: jwtSigningAlgorithm });
 }
 
 /**
- * A purpose-labelled internal assertion even while bounded issuance is globally off. The
- * grandfathered rename relay must name its workload provenance: the receiver admits a personal
+ * The grandfathered rename relay must name its workload provenance: the receiver admits a personal
  * legacy rename only for an assertion whose verified purpose is `internal-service`.
  */
 export async function generatePurposeLabelledInternalServiceToken(

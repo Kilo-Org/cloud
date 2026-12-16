@@ -3,17 +3,43 @@ import { POLICY_SETTING_VALUE_SCHEMAS } from './policy-settings';
 import { MAX_ROUTING_RECORD_CANDIDATES } from './routing-record';
 import { BenchmarkPairSchema } from './routing-table';
 
+// One schema per field for the private context and the public view, so every count or time the
+// context accepts also passes the public parse.
+const BenchmarkRunsSchema = z
+  .number()
+  .int()
+  .nonnegative()
+  .nullable()
+  .describe(
+    'Graded benchmark runs behind this pair on the draft route, counting every repetition and ' +
+      'errored run; not a count of distinct cases. For Efficient and Frontier the task fit is a ' +
+      "pooled estimate, so the route's own count understates the evidence behind it. Null means " +
+      'unavailable, including a pair measured more than once on the route and a table without ' +
+      'per-pair counts.'
+  );
+const TableGeneratedAtSchema = z
+  .string()
+  .min(1)
+  .nullable()
+  .describe(
+    'Time the published routing table was built, as the table records it. It is not when any ' +
+      'candidate was measured: routes held from older tables keep older measurements. Null when ' +
+      'the routing worker did not send it.'
+  );
+
 const PreviewBenchmarkMeasurementSchema = BenchmarkPairSchema.extend({
   accuracy: z.number().min(0).max(1).nullable(),
   avgCostUsd: z.number().nonnegative().nullable(),
+  benchmarkRuns: BenchmarkRunsSchema.default(null),
 }).describe(
   'Published numbers for one pair on the draft route of the table the preview decided from. ' +
-    'Both are null when the route has no single measurement for the pair.'
+    'All are null when the route has no single measurement for the pair.'
 );
 
 /** The private numbers a preview worker decided from. Never returned to gateway callers. */
 export const AutoRoutingPreviewComparisonContextSchema = z.object({
   tableVersion: z.string().min(1),
+  tableGeneratedAt: TableGeneratedAtSchema.default(null),
   minAccuracy: POLICY_SETTING_VALUE_SCHEMAS.minAccuracy,
   eligibleCandidates: z.array(PreviewBenchmarkMeasurementSchema).max(MAX_ROUTING_RECORD_CANDIDATES),
   currentModel: PreviewBenchmarkMeasurementSchema.nullable(),
@@ -35,6 +61,7 @@ export const AutoRoutingPreviewComparisonContextReadSchema = z.union([
     })
     .transform(({ tableVersion }) => ({
       tableVersion,
+      tableGeneratedAt: null,
       minAccuracy: null,
       eligibleCandidates: [],
       currentModel: null,
@@ -74,6 +101,7 @@ const PreviewCandidateComparisonSchema = BenchmarkPairSchema.extend({
         'may still carry unpooled values. Null means unavailable, including a pair measured more ' +
         'than once on the route.'
     ),
+  benchmarkRuns: BenchmarkRunsSchema,
   predicted: z
     .boolean()
     .describe(
@@ -95,6 +123,7 @@ export const AutoRoutingPreviewComparisonsSchema = z
         .string()
         .min(1)
         .describe('Version of the published routing table the preview decided from.'),
+      tableGeneratedAt: TableGeneratedAtSchema,
       candidates: z
         .array(PreviewCandidateComparisonSchema)
         .max(MAX_ROUTING_RECORD_CANDIDATES + 1)

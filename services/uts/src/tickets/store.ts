@@ -122,30 +122,33 @@ export function identityStoreTickets(
   ports: AuthorityPorts,
   mode: PersonalDomainSsoMode = 'observe'
 ): TicketStore {
+  async function issueAuthority(input: IssueTicketInput, requestedOrgId: string | null) {
+    const presented = await store.drizzle(db => presentedGrant(db, input));
+    if (presented === null) return null;
+    if (!presented.keyMatches) return { authority: null, personal: noPersonalGrantSso };
+    const [authority, personal] = await Promise.all([
+      resolveOrgAuthorityOrNull(ports, presented.accountId, presented.orgId ?? requestedOrgId),
+      presented.orgId === null
+        ? resolvePersonalGrantSso(ports, presented, mode)
+        : noPersonalGrantSso,
+    ]);
+    return { authority, personal };
+  }
+
   return {
     async issue(input) {
-      const presented = await store.drizzle(db => presentedGrant(db, input));
-      if (presented === null) return { outcome: 'invalid_grant' };
-      const authority = presented.keyMatches
-        ? await resolveOrgAuthorityOrNull(ports, presented.accountId, presented.orgId)
-        : null;
-      const personal =
-        presented.keyMatches && presented.orgId === null
-          ? await resolvePersonalGrantSso(ports, presented, mode)
-          : noPersonalGrantSso;
-      return store.transaction(tx => issueGrantTicket(tx, input, authority, personal));
+      const prefetched = await issueAuthority(input, null);
+      if (prefetched === null) return { outcome: 'invalid_grant' };
+      return store.transaction(tx =>
+        issueGrantTicket(tx, input, prefetched.authority, prefetched.personal)
+      );
     },
     async issueForScope(input) {
-      const presented = await store.drizzle(db => presentedGrant(db, input));
-      if (presented === null) return { outcome: 'invalid_grant' };
-      const authority = presented.keyMatches
-        ? await resolveOrgAuthorityOrNull(
-            ports,
-            presented.accountId,
-            presented.orgId ?? input.orgId
-          )
-        : null;
-      return store.transaction(tx => issueScopedGrantTicket(tx, input, authority));
+      const prefetched = await issueAuthority(input, input.orgId);
+      if (prefetched === null) return { outcome: 'invalid_grant' };
+      return store.transaction(tx =>
+        issueScopedGrantTicket(tx, input, prefetched.authority, prefetched.personal)
+      );
     },
 
     async redeem(environment, ticketHash, audience, purpose, resource) {

@@ -5,11 +5,7 @@ import { writeSessionAudit } from '../bff/session-audit';
 import { byteaParameter } from '../bff/session-queries';
 import type { UtsDb } from '../db/client';
 import { accounts, deviceSessions, refreshGrants, tickets } from '../db/schema';
-import {
-  noPersonalGrantSso,
-  personalGrantSsoDecision,
-  type PersonalGrantSso,
-} from '../grants/personal-sso';
+import { personalGrantSsoDecision, type PersonalGrantSso } from '../grants/personal-sso';
 import { consumeProof, roleAllowsScopes } from '../grants/refresh-queries';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 import {
@@ -42,9 +38,10 @@ export function issueGrantTicket(
 export function issueScopedGrantTicket(
   tx: UtsDb,
   input: IssueScopeTicketInput,
-  authority: OrgAuthorityAnswer | null
+  authority: OrgAuthorityAnswer | null,
+  personal: PersonalGrantSso
 ): Promise<IssueScopeTicketResult> {
-  return issue(tx, input, input, authority, noPersonalGrantSso);
+  return issue(tx, input, input, authority, personal);
 }
 
 async function issue(
@@ -168,13 +165,16 @@ async function issue(
     }
     if (!grant.allowedScopes.some(scope => scope.startsWith(`${input.audience}:`)))
       return { outcome: 'invalid_target' };
-    if (grant.orgId === null) {
-      const decision = personalGrantSsoDecision(personal, proof, {
-        flow: 'ticket',
-        clientKind: 'first_party',
-      });
-      if (!decision.ok) return { outcome: 'invalid_grant' };
-    }
+  }
+  if (grant.orgId === null) {
+    const decision = personalGrantSsoDecision(personal, proof, {
+      flow: 'ticket',
+      clientKind: 'first_party',
+    });
+    if (!decision.ok)
+      return {
+        outcome: orgId !== null && decision.reason === 'domain_sso' ? 'org_denied' : 'invalid_grant',
+      };
   }
   const hash = byteaParameter(input.ticketHash);
   const maxLifetime = sql`now() + ${ticketLifetimeInterval}`;

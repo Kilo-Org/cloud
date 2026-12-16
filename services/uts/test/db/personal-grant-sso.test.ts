@@ -11,7 +11,11 @@ import {
 } from '../../src/grants/store';
 import { type SignInStore, identityStoreSignIn } from '../../src/signin/store';
 import { identityStoreThirdParty } from '../../src/third-party/store';
-import { identityStoreTickets } from '../../src/tickets/store';
+import {
+  identityStoreTickets,
+  type IssueTicketInput,
+  type TicketStore,
+} from '../../src/tickets/store';
 import { TestDatabase, insertDeviceSession, proofOf } from './harness';
 import { AuthorityFixture, unavailableSsoAuthority } from './sso-stub';
 
@@ -106,19 +110,24 @@ async function issuePersonalCode(
   grants: GrantStore,
   accountId: string,
   session: BrowserFixture | null = null,
-  scopes: readonly string[] = ['gateway:models.read']
+  scopes: readonly string[] = ['gateway:models.read'],
+  clientId: 'kilo-cli' | 'kilo-mobile' = 'kilo-cli'
 ): Promise<CodeFixture> {
   const code = token();
   const verifier = token();
   const challenge = sha256(verifier).toString('base64url');
   const jkt = randomBytes(32);
+  const redirectUri =
+    clientId === 'kilo-mobile'
+      ? 'com.kilocode.kiloapp:/oauth/callback'
+      : 'http://127.0.0.1:4100/callback';
   const outcome = await grants.issueCode({
     environment,
     codeHash: sha256(code),
-    client: { kind: 'first_party', clientId: 'kilo-cli', dpopJkt: jkt },
+    client: { kind: 'first_party', clientId, dpopJkt: jkt },
     accountId,
     browserSessionId: session?.id ?? null,
-    redirectUri: 'http://127.0.0.1:4100/callback',
+    redirectUri,
     audiences: [...new Set(scopes.map(scope => scope.split(':')[0]))],
     scopes: [...scopes],
     orgId: null,
@@ -133,10 +142,15 @@ async function issuePersonalCode(
     exchange: {
       environment,
       codeHash: sha256(code),
-      clientId: 'kilo-cli',
-      redirectUri: 'http://127.0.0.1:4100/callback',
+      clientId,
+      redirectUri,
       codeChallenge: challenge,
-      binding: { kind: 'first_party', proof: proofOf(jkt), clientClass: 'desktop', device },
+      binding: {
+        kind: 'first_party',
+        proof: proofOf(jkt),
+        clientClass: clientId === 'kilo-mobile' ? 'mobile' : 'desktop',
+        device,
+      },
       grantId: randomUUID(),
       refreshTokenHash: sha256(refreshToken),
       scopes: null,
@@ -229,7 +243,7 @@ function refreshInput(fixture: CodeFixture) {
   } as const;
 }
 
-describe('personal unscoped ticket issuance', () => {
+describe.each(['scoped', 'unscoped'] as const)('personal %s ticket issuance', form => {
   it.each(['matching', 'missing', 'foreign'] as const)(
     'checks %s proof against the primary-email domain',
     async kind => {
@@ -240,45 +254,67 @@ describe('personal unscoped ticket issuance', () => {
         kind === 'missing'
           ? null
           : await browserSession(accountId, kind === 'matching' ? proof : ssoDomain().proof);
-      const fixture = await issuePersonalCode(observeGrants, accountId, session, [
-        'event-service:events.subscribe',
-      ]);
+      const scoped = form === 'scoped';
+      const scope = scoped ? 'kilo-api:cloud-agent.sessions.read' : 'event-service:events.subscribe';
+      const fixture = await issuePersonalCode(
+        observeGrants,
+        accountId,
+        session,
+        [scope],
+        scoped ? 'kilo-mobile' : 'kilo-cli'
+      );
       expect(await observeGrants.exchangeCode(fixture.exchange)).toMatchObject({
         outcome: 'issued',
         orgId: null,
       });
       const identity = new IdentityStore(app);
       const enforce = identityStoreTickets(identity, authorityFixture.ports, 'enforce');
-      const issue = () => ({
+      const ticketInput = (): IssueTicketInput => ({
         environment,
         grantId: fixture.exchange.grantId,
         tokenHash: fixture.exchange.refreshTokenHash,
         clientId: fixture.exchange.clientId,
         proof: proofOf(fixture.jkt),
         ticketHash: sha256(token()),
-        purpose: 'stream' as const,
-        audience: 'event-service',
-        resource: null,
+        purpose: 'stream',
+        audience: scoped ? 'cloud-agent-stream' : 'event-service',
+        resource: scoped ? 'stream:session-1' : null,
       });
-      const request = issue();
+      const issue = (tickets: TicketStore, request: IssueTicketInput) =>
+        scoped ? tickets.issueForScope({ ...request, scope, orgId: null }) : tickets.issue(request);
+      const request = ticketInput();
       if (kind === 'matching') {
-        expect(await enforce.issue(request)).toMatchObject({ outcome: 'issued' });
+        expect(await issue(enforce, request)).toMatchObject({ outcome: 'issued' });
         expect(
-          await enforce.redeem(environment, request.ticketHash, request.audience, 'stream', null)
+          await enforce.redeem(
+            environment,
+            request.ticketHash,
+            request.audience,
+            request.purpose,
+            request.resource
+          )
         ).toMatchObject({ outcome: 'redeemed', accountId, grantId: request.grantId, orgId: null });
         return;
       }
 
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       try {
-        expect(await enforce.issue(request)).toEqual({ outcome: 'invalid_grant' });
+        expect(await issue(enforce, request)).toEqual({ outcome: 'invalid_grant' });
         const persisted = await owner.query('SELECT 1 FROM uts.tickets WHERE ticket_hash = $1', [
           request.ticketHash,
         ]);
         expect(persisted.rows).toEqual([]);
 
+        if (scoped) {
+          const orgId = randomUUID();
+          authorityFixture.member(accountId, orgId, 'member');
+          expect(await enforce.issueForScope({ ...ticketInput(), scope, orgId })).toEqual({
+            outcome: 'org_denied',
+          });
+        }
+
         const observe = identityStoreTickets(identity, authorityFixture.ports, 'observe');
-        expect(await observe.issue(issue())).toMatchObject({ outcome: 'issued' });
+        expect(await issue(observe, ticketInput())).toMatchObject({ outcome: 'issued' });
         expect(warn).toHaveBeenCalledWith(
           JSON.stringify({
             event: 'uts.grant.personal_domain_sso_mismatch',

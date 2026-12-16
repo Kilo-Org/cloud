@@ -1,0 +1,192 @@
+# Centralized non-secret environment variable targets for Kilo-Org/cloud.
+# Validated and reconciled by @kilocode/env-config.
+
+visibility: public
+targets:
+  github:repo:
+    kind: github-repo
+    repository: Kilo-Org/cloud
+  vercel:kilocode-app:
+    kind: vercel
+    projectName: kilocode-app
+    projectId: prj_AAnAlIuYPrpU0aDbT1kdm0ymL7hR
+    teamId: team_ItxRShuUkJaEd9GmXMEEgunb
+  vercel:kilocode-ai-gateway:
+    kind: vercel
+    projectName: kilocode-ai-gateway
+    projectId: prj_cFtsRYRBCm4qa8D35LC2j183FohC
+    teamId: team_ItxRShuUkJaEd9GmXMEEgunb
+  vercel:kilocode-ai-gateway-secure-proxy:
+    kind: vercel
+    projectName: kilocode-ai-gateway-secure-proxy
+    projectId: prj_7DqM6zcZkUdAwNXLciEtmQBBYjVd
+    teamId: team_ItxRShuUkJaEd9GmXMEEgunb
+  worker:ai-attribution:
+    kind: worker
+    wranglerPath: services/ai-attribution/wrangler.jsonc
+  worker:ai-attribution-dev:
+    kind: worker
+    wranglerPath: services/ai-attribution/wrangler.jsonc
+    wranglerEnv: dev
+  worker:audit-relay:
+    kind: worker
+    wranglerPath: services/audit-relay/wrangler.jsonc
+  worker:audit-relay-local:
+    kind: worker
+    wranglerPath: services/audit-relay/wrangler.jsonc
+    wranglerEnv: local
+  worker:auto-routing:
+    kind: worker
+    wranglerPath: services/auto-routing/wrangler.jsonc
+  worker:auto-routing-benchmark:
+    kind: worker
+    wranglerPath: services/auto-routing-benchmark/wrangler.jsonc
+  worker:cloud-agent-next:
+    kind: worker
+    wranglerPath: services/cloud-agent-next/wrangler.jsonc
+  worker:cloud-agent-next-dev:
+    kind: worker
+    wranglerPath: services/cloud-agent-next/wrangler.jsonc
+    wranglerEnv: dev
+  worker:code-review-infra:
+    kind: worker
+    wranglerPath: services/code-review-infra/wrangler.jsonc
+  worker:container-usage-meter:
+    kind: worker
+    wranglerPath: services/container-usage-meter/wrangler.jsonc
+  worker:event-service:
+    kind: worker
+    wranglerPath: services/event-service/wrangler.jsonc
+  worker:git-token-service:
+    kind: worker
+    wranglerPath: services/git-token-service/wrangler.jsonc
+  worker:git-token-service-dev:
+    kind: worker
+    wranglerPath: services/git-token-service/wrangler.jsonc
+    wranglerEnv: dev
+  worker:gmail-push:
+    kind: worker
+    wranglerPath: services/gmail-push/wrangler.jsonc
+  worker:internal-read-proxy:
+    kind: worker
+    wranglerPath: services/internal-read-proxy/wrangler.jsonc
+  worker:kilo-chat:
+    kind: worker
+    wranglerPath: services/kilo-chat/wrangler.jsonc
+  worker:kilo-chat-local:
+    kind: worker
+    wranglerPath: services/kilo-chat/wrangler.jsonc
+    wranglerEnv: local
+  worker:kilo-mcp:
+    kind: worker
+    wranglerPath: services/kilo-mcp/wrangler.jsonc
+  worker:kilo-mcp-dev:
+    kind: worker
+    wranglerPath: services/kilo-mcp/wrangler.jsonc
+    wranglerEnv: dev
+  worker:kilo-ops:
+    kind: worker
+    wranglerPath: services/kilo-ops/wrangler.jsonc
+  worker:kilo-ops-dev:
+    kind: worker
+    wranglerPath: services/kilo-ops/wrangler.jsonc
+    wranglerEnv: dev
+  worker:kiloclaw:
+    kind: worker
+    wranglerPath: services/kiloclaw/wrangler.jsonc
+  worker:kiloclaw-billing:
+    kind: worker
+    wranglerPath: services/kiloclaw-billing/wrangler.jsonc
+  worker:kiloclaw-inbound-email:
+    kind: worker
+    wranglerPath: services/kiloclaw-inbound-email/wrangler.jsonc
+  worker:latency-ingest:
+    kind: worker
+    wranglerPath: services/latency-ingest/wrangler.jsonc
+  worker:latency-ingest-local:
+    kind: worker
+    wranglerPath: services/latency-ingest/wrangler.jsonc
+    wranglerEnv: local
+  worker:model-eval-ingest:
+    kind: worker
+    wranglerPath: services/model-eval-ingest/wrangler.jsonc
+  worker:model-eval-ingest-dev:
+    kind: worker
+    wranglerPath: services/model-eval-ingest/wrangler.jsonc
+    wranglerEnv: dev
+  worker:models-health-check:
+    kind: worker
+    wranglerPath: services/models-health-check/wrangler.jsonc
+  worker:notifications:
+    kind: worker
+    wranglerPath: services/notifications/wrangler.jsonc
+  worker:o11y:
+    kind: worker
+    wranglerPath: services/o11y/wrangler.jsonc
+  worker:o11y-local:
+    kind: worker
+    wranglerPath: services/o11y/wrangler.jsonc
+    wranglerEnv: local
+  worker:pages:
+    kind: worker
+    wranglerPath: services/pages/wrangler.jsonc
+  worker:scim-sync:
+    kind: worker
+    wranglerPath: services/scim-sync/wrangler.jsonc
+  worker:security-auto-analysis:
+    kind: worker
+    wranglerPath: services/security-auto-analysis/wrangler.jsonc
+  worker:security-auto-analysis-dev:
+    kind: worker
+    wranglerPath: services/security-auto-analysis/wrangler.jsonc
+    wranglerEnv: dev
+  worker:security-sync:
+    kind: worker
+    wranglerPath: services/security-sync/wrangler.jsonc
+  worker:security-sync-dev:
+    kind: worker
+    wranglerPath: services/security-sync/wrangler.jsonc
+    wranglerEnv: dev
+  worker:session-ingest:
+    kind: worker
+    wranglerPath: services/session-ingest/wrangler.jsonc
+  worker:session-sync:
+    kind: worker
+    wranglerPath: services/session-sync/wrangler.jsonc
+  worker:session-sync-local:
+    kind: worker
+    wranglerPath: services/session-sync/wrangler.jsonc
+    wranglerEnv: local
+  worker:sts:
+    kind: worker
+    wranglerPath: services/sts/wrangler.jsonc
+  worker:sts-local:
+    kind: worker
+    wranglerPath: services/sts/wrangler.jsonc
+    wranglerEnv: local
+  worker:usage-ingest:
+    kind: worker
+    wranglerPath: services/usage-ingest/wrangler.jsonc
+  worker:user-data-export:
+    kind: worker
+    wranglerPath: services/user-data-export/wrangler.jsonc
+  worker:uts:
+    kind: worker
+    wranglerPath: services/uts/wrangler.jsonc
+  worker:uts-feed:
+    kind: worker
+    wranglerPath: services/uts-feed/wrangler.jsonc
+  worker:uts-feed-local:
+    kind: worker
+    wranglerPath: services/uts-feed/wrangler.jsonc
+    wranglerEnv: local
+  worker:web-health-check:
+    kind: worker
+    wranglerPath: services/web-health-check/wrangler.jsonc
+  worker:webhook-agent-ingest:
+    kind: worker
+    wranglerPath: services/webhook-agent-ingest/wrangler.jsonc
+  worker:webhook-agent-ingest-dev:
+    kind: worker
+    wranglerPath: services/webhook-agent-ingest/wrangler.jsonc
+    wranglerEnv: dev

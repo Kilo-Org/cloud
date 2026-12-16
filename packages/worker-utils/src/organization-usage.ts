@@ -7,6 +7,7 @@ import type {
 } from '@kilocode/db/schema';
 import type { OrganizationSettings } from '@kilocode/db/schema-types';
 import {
+  kilocode_users,
   organization_user_usage,
   organizations,
   organization_memberships,
@@ -102,12 +103,13 @@ export async function mutateOrganizationUsage(
         NOW()
       FROM (
         VALUES
-          (${dailyLimitType}, (${created_at}::timestamptz AT TIME ZONE 'UTC')::date),
+          (${dailyLimitType}, (${created_at}::timestamptz AT TIME ZONE 'UTC')::date, false),
           (
             ${monthlyLimitType},
-            date_trunc('month', ${created_at}::timestamptz AT TIME ZONE 'UTC')::date
+            date_trunc('month', ${created_at}::timestamptz AT TIME ZONE 'UTC')::date,
+            true
           )
-      ) AS period(limit_type, usage_date)
+      ) AS period(limit_type, usage_date, bot_only)
       WHERE EXISTS (
         SELECT 1
         FROM ${organization_memberships}
@@ -121,6 +123,15 @@ export async function mutateOrganizationUsage(
           FROM ${organizations}
           WHERE ${organizations.id} = ${organization_id}
             AND ${liveOrganizationCondition(organizations)}
+        )
+        AND (
+          NOT period.bot_only
+          OR EXISTS (
+            SELECT 1
+            FROM ${kilocode_users}
+            WHERE ${kilocode_users.id} = ${kilo_user_id}
+              AND ${kilocode_users.is_bot} = true
+          )
         )
       ORDER BY period.limit_type, period.usage_date
       ON CONFLICT (organization_id, kilo_user_id, limit_type, usage_date)

@@ -220,7 +220,7 @@ export async function findOrganizationMemberBalanceRow(
   db: AccountDb,
   organizationId: string,
   userId: string,
-  limitType: OrganizationUserLimitType = 'daily'
+  _limitType: OrganizationUserLimitType = 'daily'
 ): Promise<OrganizationMemberBalanceRow | null> {
   const [row] = await db
     .select({
@@ -251,7 +251,7 @@ export async function findOrganizationMemberBalanceRow(
       and(
         eq(organization_user_limits.organization_id, organizations.id),
         eq(organization_user_limits.kilo_user_id, userId),
-        eq(organization_user_limits.limit_type, limitType)
+        eq(organization_user_limits.limit_type, 'daily')
       )
     )
     .leftJoin(
@@ -259,11 +259,8 @@ export async function findOrganizationMemberBalanceRow(
       and(
         eq(organization_user_usage.organization_id, organizations.id),
         eq(organization_user_usage.kilo_user_id, userId),
-        eq(organization_user_usage.limit_type, limitType),
-        eq(
-          organization_user_usage.usage_date,
-          limitType === 'monthly' ? sql`date_trunc('month', CURRENT_DATE)::date` : sql`CURRENT_DATE`
-        )
+        eq(organization_user_usage.limit_type, 'daily'),
+        eq(organization_user_usage.usage_date, sql`(now() AT TIME ZONE 'UTC')::date`)
       )
     )
     .leftJoin(
@@ -280,7 +277,10 @@ export async function findOrganizationMemberBalanceRow(
         eq(monthlyUserUsage.organization_id, organizations.id),
         eq(monthlyUserUsage.kilo_user_id, userId),
         eq(monthlyUserUsage.limit_type, 'monthly'),
-        eq(monthlyUserUsage.usage_date, sql`date_trunc('month', CURRENT_DATE)::date`)
+        eq(
+          monthlyUserUsage.usage_date,
+          sql`date_trunc('month', now() AT TIME ZONE 'UTC')::date`
+        )
       )
     )
     .where(

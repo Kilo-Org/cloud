@@ -1457,7 +1457,7 @@ describe('Organizations', () => {
           ...previousEnv,
           UTS_WEB_AUTHORITY_SCRUB: 'on',
           UTS_WEB_AUTHORITY_OUTBOX: 'on',
-          VERCEL_ENV: 'preview',
+          UTS_BROWSER_SESSIONS: 'off',
         };
       });
 

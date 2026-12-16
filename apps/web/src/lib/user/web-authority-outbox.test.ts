@@ -29,7 +29,7 @@ import { blockUser } from './block';
 
 const flag = process.env.UTS_WEB_AUTHORITY_OUTBOX;
 const scrub = process.env.UTS_WEB_AUTHORITY_SCRUB;
-const vercelEnvironment = process.env.VERCEL_ENV;
+const browserSessions = process.env.UTS_BROWSER_SESSIONS;
 const actor = 'system:proof';
 const fixtureIds: string[] = [];
 const legacyAuthority = () => (process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on');
@@ -42,7 +42,7 @@ async function insertTestUser() {
 
 beforeEach(() => {
   process.env.UTS_WEB_AUTHORITY_SCRUB = 'on';
-  process.env.VERCEL_ENV = 'preview';
+  process.env.UTS_BROWSER_SESSIONS = 'off';
 });
 
 afterEach(async () => {
@@ -50,8 +50,8 @@ afterEach(async () => {
   else process.env.UTS_WEB_AUTHORITY_OUTBOX = flag;
   if (scrub === undefined) delete process.env.UTS_WEB_AUTHORITY_SCRUB;
   else process.env.UTS_WEB_AUTHORITY_SCRUB = scrub;
-  if (vercelEnvironment === undefined) delete process.env.VERCEL_ENV;
-  else process.env.VERCEL_ENV = vercelEnvironment;
+  if (browserSessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
+  else process.env.UTS_BROWSER_SESSIONS = browserSessions;
   const ids = fixtureIds.splice(0);
   if (ids.length === 0) return;
   await db.delete(uts_account_import_outbox).where(inArray(uts_account_import_outbox.user_id, ids));
@@ -566,7 +566,7 @@ describe('Web lifecycle authority outbox', () => {
 
   it('requires the writer fence for copy-mode writers while holds may prepare', async () => {
     delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
-    process.env.VERCEL_ENV = 'development';
+    process.env.UTS_BROWSER_SESSIONS = 'on';
     process.env.UTS_WEB_AUTHORITY_HOLD = 'on';
     try {
       const user = await insertTestUser();

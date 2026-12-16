@@ -1302,11 +1302,10 @@ describe('User', () => {
       }
     );
 
-    it('does not ask UTS about signup in previews', async () => {
+    it('does not ask UTS about signup when local Web browser sessions are off', async () => {
       jest.replaceProperty(process, 'env', {
         ...process.env,
-        VERCEL_ENV: 'preview',
-        VERCEL_TARGET_ENV: 'preview',
+        UTS_BROWSER_SESSIONS: 'off',
       });
       mockUtsEmailExists.mockResolvedValue(null);
       const email = 'copy-lookup-off@example.test';
@@ -6882,17 +6881,17 @@ describe('User', () => {
 
     describe('UTS import erasure', () => {
       const originalScrub = process.env.UTS_ACCOUNT_IMPORT_SCRUB;
-      const originalVercelEnvironment = process.env.VERCEL_ENV;
+      const originalBrowserSessions = process.env.UTS_BROWSER_SESSIONS;
 
       beforeEach(() => {
         process.env.UTS_ACCOUNT_IMPORT_SCRUB = 'on';
-        process.env.VERCEL_ENV = 'preview';
+        process.env.UTS_BROWSER_SESSIONS = 'off';
       });
       afterEach(() => {
         if (originalScrub === undefined) delete process.env.UTS_ACCOUNT_IMPORT_SCRUB;
         else process.env.UTS_ACCOUNT_IMPORT_SCRUB = originalScrub;
-        if (originalVercelEnvironment === undefined) delete process.env.VERCEL_ENV;
-        else process.env.VERCEL_ENV = originalVercelEnvironment;
+        if (originalBrowserSessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
+        else process.env.UTS_BROWSER_SESSIONS = originalBrowserSessions;
       });
 
       it('scrubs the import relation even when the issuer flag is unset', async () => {

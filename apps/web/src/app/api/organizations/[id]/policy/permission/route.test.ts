@@ -426,7 +426,7 @@ localConsentE2e(
         KILO_API_BEARER_ACCEPT: 'legacy-and-uts-additive',
         UTS_WEB_AUTHORITY_OUTBOX: 'on',
         UTS_WEB_AUTHORITY_SCRUB: 'on',
-        VERCEL_ENV: 'preview',
+        UTS_BROWSER_SESSIONS: 'off',
       });
       mockAuthorityTransport.mockReturnValue({
         issuer: origin,

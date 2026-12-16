@@ -1475,7 +1475,8 @@ describe('sign-in audit rows', () => {
   }
 
   it('keeps a newer Workspace withdrawal when an older receipt reserves last at the same clock tick', async () => {
-    process.env.UTS_BROWSER_SESSIONS = 'on';
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
     process.env.UTS_ACCOUNT_IMPORT_LAZY = 'off';
     const user = await insertTestUser({ google_user_email: 'google-recorder@example.test' });
     const subject = randomUUID();
@@ -1525,7 +1526,12 @@ describe('sign-in audit rows', () => {
     setValidTurnstileCookie();
     const olderResult = signIn(older);
     try {
-      await stalled.promise;
+      await Promise.race([
+        stalled.promise,
+        olderResult.then(result => {
+          throw new Error(`Expected legacy account settlement, got ${result}`);
+        }),
+      ]);
       expect(holdReservation).toHaveBeenCalledTimes(1);
       holdReservation.mockRestore();
       setValidTurnstileCookie();

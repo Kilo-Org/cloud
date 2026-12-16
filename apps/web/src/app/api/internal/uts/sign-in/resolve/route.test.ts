@@ -99,6 +99,7 @@ jest.mock('@kilocode/web-shared/lib/bouncer/client', () => ({
 
 const users: string[] = [];
 const organizationIds: string[] = [];
+const initialBrowserSessions = process.env.UTS_BROWSER_SESSIONS;
 const initialRoleFree = process.env.UTS_WEB_MIRROR_ROLE_FREE;
 const admission = jest.mocked(verifyInternalServiceCall);
 const deployment = {
@@ -127,6 +128,7 @@ const call = (
   );
 
 beforeEach(() => {
+  process.env.UTS_BROWSER_SESSIONS = 'on';
   delete process.env.UTS_WEB_MIRROR_ROLE_FREE;
   admission.mockReset().mockResolvedValue({ ok: true, deployment });
   const actual = jest.requireActual<typeof AccountSnapshotModule>(
@@ -157,6 +159,8 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  if (initialBrowserSessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
+  else process.env.UTS_BROWSER_SESSIONS = initialBrowserSessions;
   if (initialRoleFree === undefined) delete process.env.UTS_WEB_MIRROR_ROLE_FREE;
   else process.env.UTS_WEB_MIRROR_ROLE_FREE = initialRoleFree;
   if (organizationIds.length > 0) {

@@ -50,6 +50,7 @@ beforeEach(() => {
     VERCEL_ENV: 'development',
     VERCEL_TARGET_ENV: 'development',
     VERCEL: undefined,
+    UTS_BROWSER_SESSIONS: 'on',
     UTS_ACCOUNT_IMPORT_LAZY: undefined,
     UTS_ACCOUNT_IMPORT_SCRUB: 'on',
   });
@@ -235,6 +236,29 @@ it('persists only on the exact owner and method, clears stale mailbox proof and 
   } finally {
     await clearUtsCopyFixtures([user.id]);
     await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+  }
+});
+
+it('enqueues without reading OAuth proof only when the scrub gate is on', async () => {
+  delete process.env.UTS_BROWSER_SESSIONS;
+  process.env.UTS_ACCOUNT_IMPORT_LAZY = 'on';
+  const user = await insertTestUser();
+  const observation = jest.fn(async () => ({ observedAt: new Date().toISOString() }));
+  const readQueue = () =>
+    db.query.uts_account_import_outbox.findFirst({
+      where: eq(uts_account_import_outbox.user_id, user.id),
+    });
+  try {
+    delete process.env.UTS_ACCOUNT_IMPORT_SCRUB;
+    await recordAcceptedUtsAccountImport(user.id, github, observation);
+    expect(await readQueue()).toBeUndefined();
+    process.env.UTS_ACCOUNT_IMPORT_SCRUB = 'on';
+    await recordAcceptedUtsAccountImport(user.id, github, observation);
+    expect(observation).not.toHaveBeenCalled();
+    expect(await readQueue()).toMatchObject({ status: 'pending' });
+  } finally {
+    await clearUtsCopyFixtures([user.id]);
     await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
   }
 });

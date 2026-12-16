@@ -146,18 +146,18 @@ describe('the membership-removed sender', () => {
 proof('Web primary to local UTS receiver', () => {
   const flag = process.env.UTS_WEB_AUTHORITY_OUTBOX;
   const scrub = process.env.UTS_WEB_AUTHORITY_SCRUB;
-  const vercelEnvironment = process.env.VERCEL_ENV;
+  const browser = process.env.UTS_BROWSER_SESSIONS;
   beforeEach(() => {
     process.env.UTS_WEB_AUTHORITY_SCRUB = 'on';
-    process.env.VERCEL_ENV = 'preview';
+    process.env.UTS_BROWSER_SESSIONS = 'off';
   });
   afterEach(async () => {
     if (flag === undefined) delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
     else process.env.UTS_WEB_AUTHORITY_OUTBOX = flag;
     if (scrub === undefined) delete process.env.UTS_WEB_AUTHORITY_SCRUB;
     else process.env.UTS_WEB_AUTHORITY_SCRUB = scrub;
-    if (vercelEnvironment === undefined) delete process.env.VERCEL_ENV;
-    else process.env.VERCEL_ENV = vercelEnvironment;
+    if (browser === undefined) delete process.env.UTS_BROWSER_SESSIONS;
+    else process.env.UTS_BROWSER_SESSIONS = browser;
     const ids = fixtureIds.splice(0);
     if (ids.length === 0) return;
     await db.delete(uts_web_authority_outbox).where(inArray(uts_web_authority_outbox.subject, ids));

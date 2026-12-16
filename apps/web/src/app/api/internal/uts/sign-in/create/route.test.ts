@@ -99,6 +99,7 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/account-operator', () => ({
 
 const users: string[] = [];
 const organizationIds: string[] = [];
+const initialBrowserSessions = process.env.UTS_BROWSER_SESSIONS;
 const initialEmailSignups = process.env.EMAIL_SIGNUPS_ENABLED;
 const development = {
   environment: 'development',
@@ -148,6 +149,7 @@ const continuityReader = jest.mocked(createUtsImportContinuityReader);
 const admission = jest.mocked(verifyInternalServiceCall);
 
 beforeEach(() => {
+  process.env.UTS_BROWSER_SESSIONS = 'on';
   process.env.EMAIL_SIGNUPS_ENABLED = 'true';
   admission.mockReset().mockResolvedValue({ ok: true, deployment: development });
   const actual = jest.requireActual<typeof AccountSnapshotModule>(
@@ -179,6 +181,8 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  if (initialBrowserSessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
+  else process.env.UTS_BROWSER_SESSIONS = initialBrowserSessions;
   if (initialEmailSignups === undefined) delete process.env.EMAIL_SIGNUPS_ENABLED;
   else process.env.EMAIL_SIGNUPS_ENABLED = initialEmailSignups;
   if (organizationIds.length > 0) {

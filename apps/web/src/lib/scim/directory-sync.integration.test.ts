@@ -157,7 +157,7 @@ function trackOrganization(id: string): string {
 }
 
 beforeEach(() => {
-  jest.replaceProperty(process, 'env', { ...process.env, VERCEL_ENV: 'preview' });
+  jest.replaceProperty(process, 'env', { ...process.env, UTS_BROWSER_SESSIONS: 'off' });
   suffix = randomUUID();
   directoryId = `directory_${suffix}`;
   directoryGroupId = `directory_group_${suffix}`;
@@ -2402,7 +2402,7 @@ describe('revokeAllDirectoryMemberships', () => {
     const authorityEnv = {
       UTS_WEB_AUTHORITY_SCRUB: 'on',
       UTS_WEB_AUTHORITY_OUTBOX: 'on',
-      VERCEL_ENV: 'preview',
+      UTS_BROWSER_SESSIONS: 'off',
     };
 
     async function offboardTwoSiblings() {

@@ -7,6 +7,7 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { getPostgresErrorCode } from '@/lib/db-errors';
 import {
+  MODEL_ALLOW_LIST_RECONCILE_WRITE_CHUNK_SIZE,
   classifyModelAccessLists,
   computeModelAllowList,
   lockSnapshotPublication,
@@ -569,6 +570,48 @@ describe('reconcileModelAllowLists', () => {
     expect((await settingsOf(other.id)).model_allow_list).toBeUndefined();
 
     expect(await reconcile(snapshotId)).toEqual({ updatedCount: 2, status: 'complete' });
+  }, 30_000);
+
+  test('commits each write chunk separately so a locked row does not hold the whole batch', async () => {
+    const snapshotId = await storeSnapshot();
+    const orgIds = Array.from(
+      { length: MODEL_ALLOW_LIST_RECONCILE_WRITE_CHUNK_SIZE + 1 },
+      (_, index) => `00000000-0000-4000-8000-${(index + 1).toString(16).padStart(12, '0')}`
+    );
+    await db.insert(organizations).values(
+      orgIds.map(id => ({
+        id,
+        name: `Reconcile Chunk ${id}`,
+        plan: 'enterprise' as const,
+        settings: { disable_new_models: true },
+      }))
+    );
+    const lockedId = orgIds[orgIds.length - 1];
+
+    const { promise: locked, resolve: signalLocked } = Promise.withResolvers<void>();
+    const { promise: release, resolve: allowRelease } = Promise.withResolvers<void>();
+    const writer = db.transaction(async tx => {
+      await tx.execute(sql`SELECT 1 FROM organizations WHERE id = ${lockedId} FOR UPDATE`);
+      signalLocked();
+      await release;
+    });
+    await locked;
+    try {
+      expect(await reconcile(snapshotId)).toEqual({
+        updatedCount: MODEL_ALLOW_LIST_RECONCILE_WRITE_CHUNK_SIZE,
+        status: 'lock_timeout',
+      });
+      for (const id of orgIds.slice(0, MODEL_ALLOW_LIST_RECONCILE_WRITE_CHUNK_SIZE)) {
+        expect((await settingsOf(id)).model_allow_list).toEqual(fullList);
+      }
+      expect((await settingsOf(lockedId)).model_allow_list).toBeUndefined();
+    } finally {
+      allowRelease();
+    }
+    await writer;
+
+    expect(await reconcile(snapshotId)).toEqual({ updatedCount: 1, status: 'complete' });
+    expect((await settingsOf(lockedId)).model_allow_list).toEqual(fullList);
   }, 30_000);
 
   test('preserves a disable_new_models list initialized while the batch waited for the row lock', async () => {

@@ -1825,6 +1825,26 @@ test('sync-env-vars manages GitHub repo variables from manifest with no protecte
   assert.match(runStep.run, /unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL/);
   assert.match(runStep.run, /--manifest "\$MANIFEST_PATH"/);
   assert.doesNotMatch(runStep.run, /--manifest "target-repo\//);
+  const bundleStep = reconcileSteps.find(s => s.id === 'eas-bundle');
+  const secretStep = reconcileSteps[reconcileSteps.indexOf(runStep) + 1];
+  assert.equal(secretStep.name, 'Reconcile EAS build secrets');
+  assert.match(secretStep.if, /env\.SYNC_EAS_BUILD_SECRETS == 'true'/);
+  assert.match(
+    reconcileWf.env.SYNC_EAS_BUILD_SECRETS,
+    /inputs.kind == 'eas' && github.repository == 'Kilo-Org\/cloud' && inputs.sts_workload == 'ci-eas-env-sync'/
+  );
+  for (const key of ['APPSFLYER_DEV_KEY', 'SENTRY_AUTH_TOKEN']) {
+    assert.match(bundleStep.with.secrets, new RegExp(key));
+    assert.equal(runStep.env[key], undefined);
+    assert.equal(secretStep.env[key], `\${{ steps.eas-bundle.outputs.${key} }}`);
+  }
+  assert.equal(secretStep.env.EXPO_TOKEN, '${{ steps.eas-bundle.outputs[inputs.sts_bundle_key] }}');
+  assert.match(secretStep.run, /unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL/);
+  assert.match(secretStep.run, /node "\$RUNNER_TEMP\/engine\/scripts\/sync-eas-secrets\.mjs"/);
+  assert.match(
+    reconcileWf.jobs['prepare-engine'].steps.find(s => s.id === 'pack').run,
+    /scripts\/sync-eas-secrets\.mjs/
+  );
 });
 
 test('a failed sync-vercel-env blocks both Vercel stage jobs and record-deployment', () => {

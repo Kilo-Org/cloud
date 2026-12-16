@@ -97,6 +97,9 @@ on:
 
 permissions: {}
 
+env:
+  SYNC_EAS_BUILD_SECRETS: ${{ inputs.kind == 'eas' && github.repository == 'Kilo-Org/cloud' && inputs.sts_workload == 'ci-eas-env-sync' && !inputs.target }}
+
 concurrency:
   # Separate `plan` from `apply` so routine scheduled drift checks can never displace a pending
   # apply in GitHub Actions' single pending-job slot.
@@ -203,7 +206,11 @@ jobs:
           set -euo pipefail
           nonce=$(openssl rand -hex 6)
           artifact_name="env-config-engine-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${nonce}"
-          tar -czf "$RUNNER_TEMP/env-config-engine.tgz" -C engine packages/env-config node_modules package.json
+          files=(packages/env-config node_modules package.json)
+          if [[ "$SYNC_EAS_BUILD_SECRETS" == "true" ]]; then
+            files+=(scripts/sync-eas-secrets.mjs)
+          fi
+          tar -czf "$RUNNER_TEMP/env-config-engine.tgz" -C engine "${files[@]}"
           echo "artifact_name=$artifact_name" >> "$GITHUB_OUTPUT"
           echo "sha256=$(sha256sum "$RUNNER_TEMP/env-config-engine.tgz" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
@@ -287,8 +294,12 @@ jobs:
             echo "::error::Refusing automatic apply for non-ancestor SHA $TARGET_SHA (live main is $live_main)" >&2
             exit 1
           fi
-          if ! git -C target-repo diff --no-renames --quiet "$TARGET_SHA" "$live_main" -- "${MANIFEST_PATH%/}" packages/env-config; then
-            echo "::error::Refusing stale automatic apply for $TARGET_SHA: a newer commit on main ($live_main) modified $MANIFEST_PATH or packages/env-config. Use manual workflow_dispatch for explicit rollback." >&2
+          paths=("${MANIFEST_PATH%/}" packages/env-config)
+          if [[ "$SYNC_EAS_BUILD_SECRETS" == "true" ]]; then
+            paths+=(scripts/sync-eas-secrets.mjs)
+          fi
+          if ! git -C target-repo diff --no-renames --quiet "$TARGET_SHA" "$live_main" -- "${paths[@]}"; then
+            echo "::error::Refusing stale automatic apply for $TARGET_SHA: a newer commit on main ($live_main) modified the env manifest or reconciliation code. Use manual workflow_dispatch for explicit rollback." >&2
             exit 1
           fi
 
@@ -380,10 +391,14 @@ jobs:
         uses: ./engine-actions/.github/actions/sts-bundle
         with:
           workload: ${{ inputs.sts_workload }}
-          secrets: ${{ inputs.sts_bundle_key }}
+          secrets: |
+            ${{ inputs.sts_bundle_key }}
+            ${{ env.SYNC_EAS_BUILD_SECRETS == 'true' && 'APPSFLYER_DEV_KEY' || '' }}
+            ${{ env.SYNC_EAS_BUILD_SECRETS == 'true' && 'SENTRY_AUTH_TOKEN' || '' }}
           sts-url: ${{ inputs.sts_url }}
 
       - name: Run remote env reconciliation
+        id: plaintext
         if: steps.targets.outputs.has_targets == 'true'
         env:
           MODE: ${{ inputs.mode }}
@@ -421,4 +436,31 @@ jobs:
             args+=(--allow-eas-prune)
           fi
 
-          "$RUNNER_TEMP/engine/node_modules/.bin/tsx" "$RUNNER_TEMP/engine/packages/env-config/src/cli.ts" "$MODE" "${args[@]}"
+          status=0
+          "$RUNNER_TEMP/engine/node_modules/.bin/tsx" "$RUNNER_TEMP/engine/packages/env-config/src/cli.ts" "$MODE" "${args[@]}" || status=$?
+          if [[ "$status" == 2 && "$SYNC_EAS_BUILD_SECRETS" == "true" && "$MODE" == "plan" && "$FAIL_ON_DIFF" == "true" ]]; then
+            echo "drift=true" >> "$GITHUB_OUTPUT"
+          else
+            exit "$status"
+          fi
+
+      - name: Reconcile EAS build secrets
+        if: steps.targets.outputs.has_targets == 'true' && env.SYNC_EAS_BUILD_SECRETS == 'true'
+        env:
+          MODE: ${{ inputs.mode }}
+          FAIL_ON_DIFF: ${{ inputs.fail_on_diff }}
+          PLAINTEXT_DRIFT: ${{ steps.plaintext.outputs.drift }}
+          EXPO_TOKEN: ${{ steps.eas-bundle.outputs[inputs.sts_bundle_key] }}
+          APPSFLYER_DEV_KEY: ${{ steps.eas-bundle.outputs.APPSFLYER_DEV_KEY }}
+          SENTRY_AUTH_TOKEN: ${{ steps.eas-bundle.outputs.SENTRY_AUTH_TOKEN }}
+        run: |
+          set -euo pipefail
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+          args=("$MODE")
+          if [[ "$MODE" == "plan" && "$FAIL_ON_DIFF" == "true" ]]; then
+            args+=(--fail-on-diff)
+          fi
+          node "$RUNNER_TEMP/engine/scripts/sync-eas-secrets.mjs" "${args[@]}"
+          if [[ "$PLAINTEXT_DRIFT" == "true" ]]; then
+            exit 2
+          fi

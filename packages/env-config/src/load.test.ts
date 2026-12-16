@@ -139,6 +139,10 @@ vars:
     expect(manifest.targets.get('eas:mobile')?.production.get('POSTHOG_API_KEY')?.value).toBe(
       'phc_prod_key'
     );
+    expect(manifest.targets.get('eas:mobile')?.definition).toMatchObject({
+      scope: 'project',
+      environments: ['production'],
+    });
     expect(
       manifest.targets.get('local:web')?.dev.get('CLOUD_AGENT_NEXT_API_URL')?.localDerivation
     ).toEqual({
@@ -294,6 +298,70 @@ vars:
 `,
     });
     expect(() => loadManifest(path.join(manualDir, 'env.yaml'))).toThrow(ManifestLoadError);
+  });
+
+  it.each([
+    ['scope: shared', /shared scope requires accountName/],
+    ['environments: []', /environments/],
+    ['environments: [staging]', /environments\.0/],
+    ['environments: [production, production]', /environments must be unique/],
+  ] as const)('rejects invalid EAS target metadata: %s', (metadata, error) => {
+    const dir = createTempDir({
+      'env.yaml': `
+targets:
+  eas:test:
+    kind: eas
+    projectId: 2cf05e39-90b5-48a5-a8a5-e0b3423cf3f4
+    ${metadata}
+`,
+    });
+    expect(() => loadManifest(path.join(dir, 'env.yaml'))).toThrow(error);
+  });
+
+  it('identifies EAS shared destinations by owner and unordered environment set, not project', () => {
+    const dir = createTempDir({
+      'env.yaml': `
+targets:
+  eas:shared:
+    kind: eas
+    projectId: 2cf05e39-90b5-48a5-a8a5-e0b3423cf3f4
+    accountName: kilocode
+    scope: shared
+    environments: [production, preview]
+  eas:duplicate:
+    kind: eas
+    projectId: 6aec83f4-4f82-45bb-9468-907356d2d65f
+    accountName: kilocode
+    scope: shared
+    environments: [preview, production]
+`,
+    });
+    expect(() => loadManifest(path.join(dir, 'env.yaml'))).toThrow(/shares physical destination/);
+  });
+
+  it('loads the checked-in EAS manifest with all 14 plaintext bindings split across their owners', () => {
+    const manifest = loadManifest(path.join(import.meta.dirname, '../../../config/env'));
+    const easTargets = [...manifest.targets.values()].filter(
+      target => target.definition.kind === 'eas'
+    );
+    expect(
+      Object.fromEntries(easTargets.map(target => [target.id, [...target.production.keys()].sort()]))
+    ).toEqual({
+      'eas:mobile': ['GOOGLE_PLAY_INTEGRITY_PROJECT_NUMBER'],
+      'eas:mobile-all': ['CI', 'GOOGLE_IOS_CLIENT_ID', 'GOOGLE_WEB_CLIENT_ID'],
+      'eas:shared': [
+        'API_BASE_URL',
+        'APPSFLYER_APP_ID',
+        'CLOUD_AGENT_WS_URL',
+        'EVENT_SERVICE_URL',
+        'KILO_CHAT_URL',
+        'NOTIFICATIONS_URL',
+        'POSTHOG_API_KEY',
+        'SESSION_INGEST_WS_URL',
+        'WEB_BASE_URL',
+      ],
+      'eas:shared-prod': ['EXPO_PUBLIC_SENTRY_ENVIRONMENT'],
+    });
   });
 
   it('loads json: true worker vars and rejects non-worker targets or invalid JSON values', () => {

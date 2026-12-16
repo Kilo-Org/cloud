@@ -109,8 +109,10 @@ function physicalDestinationKey(def: TargetDefinition): string {
       return `github-repo:${def.repository.toLowerCase()}`;
     case 'github-env':
       return `github-env:${def.repository.toLowerCase()}::${def.environment.toLowerCase()}`;
-    case 'eas':
-      return `eas:${def.projectId.toLowerCase()}`;
+    case 'eas': {
+      const owner = def.scope === 'shared' ? def.accountName : def.projectId;
+      return `eas:${def.scope}:${owner?.toLowerCase()}::${[...def.environments].sort().join(',')}`;
+    }
     case 'worker':
       return `worker:${normalizePosixPath(def.wranglerPath)}::${def.wranglerEnv ?? '<root>'}`;
     case 'local':

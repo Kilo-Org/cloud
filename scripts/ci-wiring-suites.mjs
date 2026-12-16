@@ -15,6 +15,7 @@ export const wiringSuites = [
   'scripts/deploy-bundle.test.mjs',
   'scripts/deploy-prebuilt-worker.test.mjs',
   'scripts/deployment-workflows.test.mjs',
+  'scripts/sync-eas-secrets.test.mjs',
   'scripts/preserve-kiloclaw-image.test.mjs',
   'scripts/vercel-live-commit.test.mjs',
   'scripts/vercel-app-decision.test.mjs',

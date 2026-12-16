@@ -1496,11 +1496,13 @@ vars:
       - target: worker:webhook-agent-ingest
         as: WEBHOOK_AGENT_URL
   WEB_APP_ORIGIN:
-    description: Cloudflare Worker Wrangler non-secret variable `WEB_APP_ORIGIN`.
+    description: Public origin of the Kilo web app.
     production: https://app.kilo.ai
     targets:
       - worker:models-health-check
       - worker:web-health-check
+      - target: eas:shared
+        as: WEB_BASE_URL
   WEB_BASE_URL:
     description: Cloudflare Worker Wrangler non-secret variable `WEB_BASE_URL`.
     production: http://localhost:3000

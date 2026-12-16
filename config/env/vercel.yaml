@@ -389,17 +389,20 @@ vars:
       - vercel:kilocode-app
     allowPublicName: Public non-secret Vercel configuration (GIT_TOKEN_SERVICE_API_URL); verified not a secret.
   GOOGLE_CLIENT_ID:
-    description: Production non-secret Vercel config for GOOGLE_CLIENT_ID.
+    description: Public Google OAuth web client ID.
     production: 1000529458754-rg853b6veuhcgfqqoqbh2gktpltljn5l.apps.googleusercontent.com
     targets:
       - vercel:kilocode-ai-gateway
       - vercel:kilocode-app
+      - target: eas:mobile-all
+        as: GOOGLE_WEB_CLIENT_ID
   GOOGLE_IOS_CLIENT_ID:
-    description: Production non-secret Vercel config for GOOGLE_IOS_CLIENT_ID.
+    description: Public Google OAuth iOS client ID.
     production: 1000529458754-ofunjsefso5g50pp7kifn8kif9mjrqq4.apps.googleusercontent.com
     targets:
       - vercel:kilocode-ai-gateway
       - vercel:kilocode-app
+      - eas:mobile-all
   GOOGLE_PLAY_INTEGRITY_CERT_DIGESTS:
     description: Production non-secret Vercel config for GOOGLE_PLAY_INTEGRITY_CERT_DIGESTS.
     production: iY7SytoBDXbRzrSYoUAN5FFC0-BHBwzOtg7L53M4nWs,OYcNOQ5FiE-4sC2lDOSXm-xnss9fadmohHleZf24hec

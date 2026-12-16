@@ -24,6 +24,25 @@ targets:
   eas:mobile:
     kind: eas
     projectId: 2cf05e39-90b5-48a5-a8a5-e0b3423cf3f4
+    scope: project
+    environments: [production]
+  eas:mobile-all:
+    kind: eas
+    projectId: 2cf05e39-90b5-48a5-a8a5-e0b3423cf3f4
+    scope: project
+    environments: [production, preview, development]
+  eas:shared:
+    kind: eas
+    projectId: 2cf05e39-90b5-48a5-a8a5-e0b3423cf3f4
+    accountName: kilocode
+    scope: shared
+    environments: [production, preview, development]
+  eas:shared-prod:
+    kind: eas
+    projectId: 2cf05e39-90b5-48a5-a8a5-e0b3423cf3f4
+    accountName: kilocode
+    scope: shared
+    environments: [production]
   local:web:
     kind: local
     file: apps/web/.env.development.local

@@ -17,12 +17,14 @@ on:
       - '.github/workflows/validate-env-vars.yml'
       - '.github/workflows/reconcile-env-vars.yml'
       - '.github/workflows/sync-env-vars.yml'
+      - 'scripts/sync-eas-secrets.mjs'
   push:
     branches: [main]
     paths:
       - 'config/env/**'
       - 'packages/env-config/**'
       - '.github/workflows/sync-env-vars.yml'
+      - 'scripts/sync-eas-secrets.mjs'
   schedule:
     # Twice-daily drift check (06:15 and 18:15 UTC) — plan mode with --fail-on-diff.
     - cron: '15 6,18 * * *'

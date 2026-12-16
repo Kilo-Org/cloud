@@ -108,6 +108,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+function validDiagnosticId(value: string): boolean {
+  return /^[A-Za-z0-9_:-]{1,128}$/.test(value);
+}
+
 export type TurnTimers = ControlPlaneTimers['wrapper'];
 export type TurnPhase = 'busy' | 'finalizing';
 
@@ -416,7 +420,12 @@ export function createTurnManager(deps: TurnManagerDeps) {
     { route: TurnRoute; abort: AbortController; done: Promise<void> }
   >();
   const turnByKiloSession = new Map<string, string>();
-  const childRoots = new Map<string, string>();
+  /**
+   * Non-root native sessions attributed to a route: native children and verified
+   * Flow runs. `flowRun` keeps Flow interactions out of the source chat's pending
+   * interactions while its lineage and transcript still reach the route.
+   */
+  const childAttributions = new Map<string, { root: string; flowRun: boolean }>();
   /** Runtime keys whose Kilo is held under memory pressure (`onRuntimeMemoryHold`). */
   const memoryHeldRuntimes = new Set<string>();
   const tickMs = 1_000;
@@ -1364,15 +1373,19 @@ export function createTurnManager(deps: TurnManagerDeps) {
   function resolveRootKiloSession(kiloSessionId: string | undefined): string | undefined {
     if (kiloSessionId === undefined) return undefined;
     if (turnByKiloSession.has(kiloSessionId)) return kiloSessionId;
-    return childRoots.get(kiloSessionId);
+    return childAttributions.get(kiloSessionId)?.root;
   }
 
   /** Whether a native session belongs to a route this wrapper serves. */
   function isAttributedKiloSession(kiloSessionId: string | undefined): boolean {
     return (
       kiloSessionId !== undefined &&
-      (turnByKiloSession.has(kiloSessionId) || childRoots.has(kiloSessionId))
+      (turnByKiloSession.has(kiloSessionId) || childAttributions.has(kiloSessionId))
     );
+  }
+
+  function isFlowRunSession(kiloSessionId: string | undefined): boolean {
+    return kiloSessionId !== undefined && childAttributions.get(kiloSessionId)?.flowRun === true;
   }
 
   /**
@@ -1630,6 +1643,13 @@ export function createTurnManager(deps: TurnManagerDeps) {
     eventSessionId: string | undefined,
     event: KiloFeedEvent
   ): boolean {
+    // A Flow run is not a native subagent of the source chat: its interactions
+    // must not enter the source chat's pending questions or permissions.
+    if (
+      isFlowRunSession(eventSessionId) &&
+      (event.type.startsWith('question.') || event.type.startsWith('permission.'))
+    )
+      return false;
     if (route.createdOnPlatform === 'code-review') {
       if (event.type === 'question.asked' && typeof event.properties.id === 'string') {
         if (!route.automaticQuestions.has(event.properties.id)) {
@@ -1679,7 +1699,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
     }
     emitEvents(sessionId, [{ type: event.type, properties: event.properties }]);
     if (event.type === 'session.deleted' && eventSessionId !== root) {
-      if (eventSessionId !== undefined) childRoots.delete(eventSessionId);
+      if (eventSessionId !== undefined) childAttributions.delete(eventSessionId);
     }
     return true;
   }
@@ -1721,7 +1741,10 @@ export function createTurnManager(deps: TurnManagerDeps) {
         return;
       }
       const owner = emittingRoute(event.runtimeKey, child.parentId);
-      childRoots.set(child.childId, owner?.kiloSessionId ?? parentRoot);
+      childAttributions.set(child.childId, {
+        root: owner?.kiloSessionId ?? parentRoot,
+        flowRun: false,
+      });
       return;
     }
     // A Flow run announces itself parentless with the source chat's root as its
@@ -1731,6 +1754,16 @@ export function createTurnManager(deps: TurnManagerDeps) {
     if (owned === undefined) return;
     const owner = flowRunOwner(event.runtimeKey, owned.sourceSessionID);
     if (owner === undefined) {
+      deps.onDiagnostic?.('control.event', {
+        category: 'session_event',
+        eventType: 'session.created',
+        errorKind: 'rejected',
+        reason: 'flow_run_owner_unverified',
+        ...(validDiagnosticId(owned.childId) ? { kiloSessionId: owned.childId } : {}),
+        ...(validDiagnosticId(owned.sourceSessionID)
+          ? { rootKiloSessionId: owned.sourceSessionID }
+          : {}),
+      });
       log(
         `turn: ignoring session.created for an unverified Flow-run owner session=${owned.childId} source=${owned.sourceSessionID} runtimeKey=${
           event.runtimeKey ?? 'unknown'
@@ -1738,7 +1771,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
       );
       return;
     }
-    childRoots.set(owned.childId, owner.kiloSessionId);
+    childAttributions.set(owned.childId, { root: owner.kiloSessionId, flowRun: true });
   }
 
   function flowRunOwner(key: string | undefined, sourceSessionID: string): TurnRoute | undefined {
@@ -2002,8 +2035,8 @@ export function createTurnManager(deps: TurnManagerDeps) {
       const existing = routes.get(spec.sessionId);
       if (existing !== undefined && existing.kiloSessionId !== spec.kiloSessionId) {
         turnByKiloSession.delete(existing.kiloSessionId);
-        for (const [child, root] of childRoots) {
-          if (root === existing.kiloSessionId) childRoots.delete(child);
+        for (const [child, attribution] of childAttributions) {
+          if (attribution.root === existing.kiloSessionId) childAttributions.delete(child);
         }
       }
       const bitbucketReviewTarget = bitbucketReviewTargetOf(spec);
@@ -2033,8 +2066,8 @@ export function createTurnManager(deps: TurnManagerDeps) {
       const route = routes.get(sessionId);
       if (route !== undefined) {
         turnByKiloSession.delete(route.kiloSessionId);
-        for (const [child, root] of childRoots) {
-          if (root === route.kiloSessionId) childRoots.delete(child);
+        for (const [child, attribution] of childAttributions) {
+          if (attribution.root === route.kiloSessionId) childAttributions.delete(child);
         }
       }
       routes.delete(sessionId);

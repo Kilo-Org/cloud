@@ -2069,6 +2069,87 @@ describe('turn resubmission', () => {
     h.manager.observeKiloEvent(created(childId));
     expect(h.frames.filter(frame => frame.type === 'session.events')).toHaveLength(0);
     expect(h.logs.some(line => line.includes('unverified Flow-run owner'))).toBe(true);
+    const rejected = h.diagnostics.filter(
+      entry =>
+        entry.event === 'control.event' &&
+        entry.fields.reason === 'flow_run_owner_unverified' &&
+        entry.fields.kiloSessionId === flowRunId
+    );
+    expect(rejected).toHaveLength(3);
+    expect(rejected[0]?.fields).toEqual(
+      expect.objectContaining({
+        category: 'session_event',
+        eventType: 'session.created',
+        errorKind: 'rejected',
+      })
+    );
+  });
+
+  it('keeps Flow-run questions and permissions out of the source chat', async () => {
+    const flowRunId = 'ses_flowrun';
+    const childId = 'ses_child';
+    const h = createHarness();
+    h.registerRoute(routeSpec({ createdOnPlatform: 'cloud-agent-web' }));
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(
+      kiloEvent(
+        'session.created',
+        {
+          info: {
+            id: flowRunId,
+            ownership: { type: 'flow-run', sourceSessionID: KILO_SESSION },
+          },
+        },
+        DIRECTORY
+      )
+    );
+    h.frames.length = 0;
+    h.manager.observeKiloEvent(
+      kiloEvent(
+        'question.asked',
+        { sessionID: flowRunId, id: 'question_flow', questions: [] },
+        DIRECTORY
+      )
+    );
+    h.manager.observeKiloEvent(
+      kiloEvent(
+        'permission.asked',
+        {
+          sessionID: flowRunId,
+          id: 'permission_flow',
+          permission: 'bash',
+          metadata: { skillShell: true },
+        },
+        DIRECTORY
+      )
+    );
+    expect(h.frames.filter(frame => frame.type === 'session.events')).toHaveLength(0);
+    // A native child interaction still reaches the source route's pending interactions.
+    h.manager.observeKiloEvent(
+      kiloEvent('session.created', { info: { id: childId, parentID: KILO_SESSION } }, DIRECTORY)
+    );
+    h.frames.length = 0;
+    h.manager.observeKiloEvent(
+      kiloEvent(
+        'question.asked',
+        { sessionID: childId, id: 'question_child', questions: [] },
+        DIRECTORY
+      )
+    );
+    h.manager.observeKiloEvent(
+      kiloEvent(
+        'permission.asked',
+        {
+          sessionID: childId,
+          id: 'permission_child',
+          permission: 'bash',
+          metadata: { skillShell: true },
+        },
+        DIRECTORY
+      )
+    );
+    expect(h.frames.filter(frame => frame.type === 'session.events')).toHaveLength(2);
   });
 
   it('drops a descendant whose parent no route knows', async () => {

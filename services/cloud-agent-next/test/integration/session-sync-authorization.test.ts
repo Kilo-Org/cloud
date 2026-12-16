@@ -364,7 +364,7 @@ describe('Session Sync descendant authorization', () => {
     return calls;
   }
 
-  it('authorizes a Flow-run ownership upload when its link arrives, and rejects a sibling chat', async () => {
+  it('authorizes a delayed Flow-run ownership link and rejects an out-of-scope credential', async () => {
     const source = await fixture();
     const sibling = await fixture();
     for (const f of [source, sibling]) {

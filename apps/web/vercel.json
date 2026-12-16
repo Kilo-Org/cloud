@@ -77,6 +77,11 @@
       "path": "/api/cron/uts-account-import",
       "requestMethod": "GET"
     },
+    "git-forge-grants-backfill": {
+      "schedule": "*/5 * * * *",
+      "path": "/api/cron/git-forge-grants-backfill",
+      "requestMethod": "GET"
+    },
     "cleanup-stale-analyses": {
       "schedule": "*/15 * * * *",
       "path": "/api/cron/cleanup-stale-analyses",

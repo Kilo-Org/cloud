@@ -5,10 +5,10 @@
  *
  * Holds zero database or third-party secrets and requires no `pnpm install`. Before each batch,
  * it exchanges a fresh GitHub OIDC JWT at STS for one short-lived `web:operator.read` (dry-run)
- * or `web:operator.write` (apply) token, invokes one bounded batch on `apps/web`, prints the
- * opaque cursor and counts, and loops until `nextCursor === null`.
+ * or `web:operator.write` (apply) token, invokes one bounded batch on `apps/web`, persists the
+ * acknowledged cursor and counts to the summary file, and loops until `nextCursor === null`.
  */
-import { appendFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, renameSync, writeFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
@@ -20,6 +20,7 @@ const DEFAULT_SUMMARY_FILE = 'operator-run-summary.json';
 const MAX_RETRY_AFTER_MS = 300_000;
 const REQUEST_TIMEOUT_MS = 600_000;
 const OIDC_TIMEOUT_MS = 30_000;
+const MAX_COUNT_KEYS = 64;
 const COUNT_KEY_RE = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 
 export class HttpOperatorError extends Error {
@@ -39,6 +40,30 @@ function sanitize(value) {
   return out.replace(/::/g, ':').replace(/##\[/g, '#[').replace(/\s+/g, ' ').trim().slice(0, 300);
 }
 
+export function escapeMarkdown(value) {
+  let out = '';
+  for (const ch of String(value)) {
+    const code = ch.codePointAt(0) ?? 0;
+    out += code <= 0x1f || code === 0x7f ? ' ' : ch;
+  }
+  return out
+    .replace(/::/g, ':')
+    .replace(/##\[/g, '#[')
+    .replace(/([\\`*_{}[\]()#+\-.!|>~])/g, '\\$1');
+}
+
+function validateOpAndMode(op, mode, lane) {
+  if (!op || !Object.hasOwn(HTTP_OPS, op)) throw new HttpOperatorError('unknown_op');
+  const spec = HTTP_OPS[op];
+  if (mode !== 'dry-run' && mode !== 'apply') throw new HttpOperatorError('invalid_mode');
+  if ((mode === 'dry-run' && lane !== 'read') || (mode === 'apply' && lane !== 'write')) {
+    throw new HttpOperatorError('mode_lane_mismatch');
+  }
+  if (mode === 'apply' && !spec.allowApply) {
+    throw new HttpOperatorError('apply_not_allowed');
+  }
+}
+
 export function parseHttpLoopCli(argv) {
   const flags = {};
   const allowed = new Set([
@@ -51,6 +76,7 @@ export function parseHttpLoopCli(argv) {
     '--sts-url',
     '--app-url',
     '--summary-file',
+    '--job-deadline-ms',
   ]);
   for (let i = 0; i < argv.length; i += 1) {
     const raw = argv[i];
@@ -69,19 +95,9 @@ export function parseHttpLoopCli(argv) {
   }
 
   const op = flags['--op'];
-  if (!op || !Object.hasOwn(HTTP_OPS, op)) throw new HttpOperatorError('unknown_op');
-  const spec = HTTP_OPS[op];
-
   const mode = flags['--mode'];
-  if (mode !== 'dry-run' && mode !== 'apply') throw new HttpOperatorError('invalid_mode');
-
   const lane = flags['--lane'];
-  if ((mode === 'dry-run' && lane !== 'read') || (mode === 'apply' && lane !== 'write')) {
-    throw new HttpOperatorError('mode_lane_mismatch');
-  }
-  if (mode === 'apply' && !spec.allowApply) {
-    throw new HttpOperatorError('apply_not_allowed');
-  }
+  validateOpAndMode(op, mode, lane);
 
   const reason = flags['--reason'] ?? '';
   if (reason.length === 0 || reason.length > 500 || !/^[\x20-\x7e]+$/.test(reason)) {
@@ -107,6 +123,15 @@ export function parseHttpLoopCli(argv) {
   const rawCursor = flags['--cursor'] ?? '';
   const cursor = rawCursor.length > 0 ? rawCursor : null;
   if (cursor !== null && cursor.length > 2048) throw new HttpOperatorError('invalid_cursor');
+
+  let jobDeadlineMs = null;
+  if (flags['--job-deadline-ms'] !== undefined) {
+    const parsedDeadline = Number(flags['--job-deadline-ms']);
+    if (!Number.isSafeInteger(parsedDeadline) || parsedDeadline <= 0) {
+      throw new HttpOperatorError('invalid_job_deadline_ms');
+    }
+    jobDeadlineMs = parsedDeadline;
+  }
 
   const parseOrigin = (rawUrl, code) => {
     let parsed;
@@ -138,13 +163,33 @@ export function parseHttpLoopCli(argv) {
     args,
     cursor,
     reason,
+    jobDeadlineMs,
     stsUrl: parseOrigin(flags['--sts-url'] ?? DEFAULT_STS_URL, 'invalid_sts_url'),
     appUrl: parseOrigin(flags['--app-url'] ?? DEFAULT_APP_URL, 'invalid_app_url'),
     summaryFile: flags['--summary-file'] ?? DEFAULT_SUMMARY_FILE,
   };
 }
 
-async function fetchGitHubOidcToken(stsUrl, env = process.env) {
+async function fetchJson(url, init, fetchErrorCode, parseErrorCode, context) {
+  let res;
+  try {
+    res = await fetch(url, init);
+  } catch (error) {
+    const name = error instanceof Error ? error.name : 'fetch_error';
+    throw new HttpOperatorError(fetchErrorCode, `${name} (${context})`);
+  }
+  if (!res.ok) {
+    await res.body?.cancel().catch(() => {});
+    throw new HttpOperatorError(fetchErrorCode, `HTTP ${res.status} (${context})`);
+  }
+  try {
+    return await res.json();
+  } catch {
+    throw new HttpOperatorError(parseErrorCode, context);
+  }
+}
+
+async function fetchGitHubOidcToken(stsUrl, env = process.env, batchNumber = 1) {
   const reqUrl = env.ACTIONS_ID_TOKEN_REQUEST_URL;
   const reqToken = env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
   if (!reqUrl || !reqToken) {
@@ -152,40 +197,44 @@ async function fetchGitHubOidcToken(stsUrl, env = process.env) {
   }
   const url = new URL(reqUrl);
   url.searchParams.set('audience', stsUrl);
-  const res = await fetch(url, {
-    headers: {
-      Authorization: `Bearer ${reqToken}`,
-      Accept: 'application/json',
+  const body = await fetchJson(
+    url,
+    {
+      headers: {
+        Authorization: `Bearer ${reqToken}`,
+        Accept: 'application/json',
+      },
+      signal: AbortSignal.timeout(OIDC_TIMEOUT_MS),
     },
-    signal: AbortSignal.timeout(OIDC_TIMEOUT_MS),
-  });
-  if (!res.ok) {
-    throw new HttpOperatorError('oidc_fetch_failed', `HTTP ${res.status}`);
-  }
-  const body = await res.json();
+    'oidc_fetch_failed',
+    'oidc_invalid_response',
+    `batch ${batchNumber}`
+  );
   if (!body || typeof body.value !== 'string' || body.value.length === 0) {
     throw new HttpOperatorError('oidc_invalid_response');
   }
   return body.value;
 }
 
-async function mintStsToken(stsUrl, oidcJwt, scope) {
-  const res = await fetch(`${stsUrl}/v1/token`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${oidcJwt}`,
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
+async function mintStsToken(stsUrl, oidcJwt, scope, batchNumber = 1) {
+  const body = await fetchJson(
+    `${stsUrl}/v1/token`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${oidcJwt}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({
+        tokens: [{ audience: 'web', scope }],
+      }),
+      signal: AbortSignal.timeout(OIDC_TIMEOUT_MS),
     },
-    body: JSON.stringify({
-      tokens: [{ audience: 'web', scope }],
-    }),
-    signal: AbortSignal.timeout(OIDC_TIMEOUT_MS),
-  });
-  if (!res.ok) {
-    throw new HttpOperatorError('sts_mint_failed', `HTTP ${res.status}`);
-  }
-  const body = await res.json();
+    'sts_mint_failed',
+    'sts_invalid_response',
+    `batch ${batchNumber}`
+  );
   const entry = Array.isArray(body?.tokens) ? body.tokens[0] : null;
   if (
     !entry ||
@@ -215,7 +264,7 @@ function validateBatchResponse(body) {
     throw new HttpOperatorError('invalid_counts');
   }
   const entries = Object.entries(counts);
-  if (entries.length > 64) {
+  if (entries.length > MAX_COUNT_KEYS) {
     throw new HttpOperatorError('invalid_counts');
   }
   const safeCounts = Object.create(null);
@@ -241,27 +290,47 @@ function validateBatchResponse(body) {
 
 export async function runHttpOperatorLoop(
   config,
-  { env = process.env, sleep = delay, progress } = {}
+  { env = process.env, sleep = delay, now = Date.now, progress, onProgress } = {}
 ) {
+  validateOpAndMode(config.op, config.mode, config.lane);
+
   const scope = config.mode === 'apply' ? 'web:operator.write' : 'web:operator.read';
   const totals = Object.create(null);
+  let totalKeyCount = 0;
   let cursor = config.cursor;
   let batches = 0;
   let lastCursor = cursor;
+  const visitedCursors = new Set(cursor !== null ? [cursor] : []);
+  const deadlineMs = config.jobDeadlineMs ?? null;
 
   const syncProgress = () => {
-    if (!progress) return;
-    progress.batches = batches;
-    progress.lastCursor = lastCursor;
-    progress.counts = { ...totals };
+    const snapshot = { batches, lastCursor, counts: { ...totals } };
+    if (progress) {
+      progress.batches = snapshot.batches;
+      progress.lastCursor = snapshot.lastCursor;
+      progress.counts = snapshot.counts;
+    }
+    onProgress?.(snapshot);
   };
   syncProgress();
 
   for (;;) {
-    const oidcJwt = await fetchGitHubOidcToken(config.stsUrl, env);
-    const stsToken = await mintStsToken(config.stsUrl, oidcJwt, scope);
+    if (deadlineMs !== null && now() >= deadlineMs) {
+      throw new HttpOperatorError('job_deadline_reached', `stopped after batch ${batches}`);
+    }
 
-    const res = await fetch(
+    const batchNumber = batches + 1;
+    const oidcJwt = await fetchGitHubOidcToken(config.stsUrl, env, batchNumber);
+    const stsToken = await mintStsToken(config.stsUrl, oidcJwt, scope, batchNumber);
+
+    const remainingMs = deadlineMs !== null ? deadlineMs - now() : null;
+    if (remainingMs !== null && remainingMs <= 0) {
+      throw new HttpOperatorError('job_deadline_reached', `stopped before batch ${batchNumber}`);
+    }
+    const timeoutMs =
+      remainingMs !== null ? Math.min(REQUEST_TIMEOUT_MS, remainingMs) : REQUEST_TIMEOUT_MS;
+
+    const rawBody = await fetchJson(
       `${config.appUrl}/api/internal/operator/${encodeURIComponent(config.op)}`,
       {
         method: 'POST',
@@ -275,27 +344,43 @@ export async function runHttpOperatorLoop(
           args: config.args,
           cursor,
         }),
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-      }
+        signal: AbortSignal.timeout(timeoutMs),
+      },
+      'operator_http_error',
+      'invalid_batch_response',
+      `batch ${batchNumber}`
     );
 
-    if (!res.ok) {
-      await res.body?.cancel().catch(() => {});
-      throw new HttpOperatorError(
-        'operator_http_error',
-        `HTTP ${res.status} at batch ${batches + 1}`
-      );
-    }
-
-    const parsed = validateBatchResponse(await res.json());
-    if (parsed.nextCursor !== null && parsed.nextCursor === cursor) {
+    const parsed = validateBatchResponse(rawBody);
+    if (parsed.nextCursor !== null && visitedCursors.has(parsed.nextCursor)) {
       throw new HttpOperatorError('stalled_cursor');
     }
-    batches += 1;
+
+    const nextTotals = Object.create(null);
+    for (const [k, v] of Object.entries(totals)) nextTotals[k] = v;
+    let nextKeyCount = totalKeyCount;
     for (const [k, v] of Object.entries(parsed.counts)) {
-      totals[k] = (totals[k] ?? 0) + v;
+      const hasKey = Object.hasOwn(nextTotals, k);
+      if (!hasKey) {
+        nextKeyCount += 1;
+        if (nextKeyCount > MAX_COUNT_KEYS) {
+          throw new HttpOperatorError('invalid_counts');
+        }
+      }
+      const prev = hasKey ? nextTotals[k] : 0;
+      if (v > Number.MAX_SAFE_INTEGER - prev) {
+        throw new HttpOperatorError('count_overflow');
+      }
+      nextTotals[k] = prev + v;
     }
+
+    for (const [k, v] of Object.entries(nextTotals)) totals[k] = v;
+    totalKeyCount = nextKeyCount;
+    batches += 1;
     lastCursor = parsed.nextCursor;
+    if (parsed.nextCursor !== null) {
+      visitedCursors.add(parsed.nextCursor);
+    }
     syncProgress();
     process.stdout.write(
       `prod-operator-http: batch=${batches} done=${parsed.nextCursor === null} counts=${JSON.stringify(parsed.counts)}\n`
@@ -304,6 +389,9 @@ export async function runHttpOperatorLoop(
     if (parsed.nextCursor === null) break;
     cursor = parsed.nextCursor;
     if (parsed.retryAfterMs > 0) {
+      if (deadlineMs !== null && now() + parsed.retryAfterMs >= deadlineMs) {
+        throw new HttpOperatorError('job_deadline_reached', `stopped after batch ${batches}`);
+      }
       await sleep(parsed.retryAfterMs);
     }
   }
@@ -314,21 +402,27 @@ export async function runHttpOperatorLoop(
     mode: config.mode,
     lane: config.lane,
     scope,
-    reason: sanitize(config.reason),
+    reason: config.reason,
     batches,
     lastCursor,
     counts: { ...totals },
   };
 }
 
-function writeSummary(summaryFile, summary, env = process.env) {
-  writeFileSync(summaryFile, `${JSON.stringify(summary, null, 2)}\n`, 'utf8');
+export function writeSummaryJson(summaryFile, summary) {
+  const tmpFile = `${summaryFile}.tmp`;
+  writeFileSync(tmpFile, `${JSON.stringify(summary, null, 2)}\n`, 'utf8');
+  renameSync(tmpFile, summaryFile);
+}
+
+export function writeSummary(summaryFile, summary, env = process.env) {
+  writeSummaryJson(summaryFile, summary);
   if (env.GITHUB_STEP_SUMMARY) {
     const md = [
-      `### Production Operator Run (${sanitize(summary.op)})`,
-      `- **Status:** ${sanitize(summary.status)}`,
-      `- **Mode / Lane:** ${sanitize(summary.mode)} / ${sanitize(summary.lane)}`,
-      `- **Reason:** ${sanitize(summary.reason ?? '')}`,
+      `### Production Operator Run (${escapeMarkdown(summary.op)})`,
+      `- **Status:** ${escapeMarkdown(summary.status)}`,
+      `- **Mode / Lane:** ${escapeMarkdown(summary.mode)} / ${escapeMarkdown(summary.lane)}`,
+      `- **Reason:** ${escapeMarkdown(summary.reason ?? '')}`,
       `- **Batches:** ${summary.batches}`,
       `- **Counts:** \`${JSON.stringify(summary.counts)}\``,
       '',
@@ -348,8 +442,39 @@ async function main() {
   }
 
   const progress = { batches: 0, lastCursor: config.cursor, counts: {} };
+  const persistCheckpoint = (status, extra = {}) => {
+    writeSummaryJson(config.summaryFile, {
+      status,
+      op: config.op,
+      mode: config.mode,
+      lane: config.lane,
+      reason: config.reason,
+      ...extra,
+      batches: progress.batches,
+      lastCursor: progress.lastCursor,
+      counts: progress.counts,
+    });
+  };
+
+  let terminated = false;
+  const handleSignal = signal => {
+    if (terminated) return;
+    terminated = true;
+    try {
+      persistCheckpoint('interrupted', { errorCode: `signal_${signal.toLowerCase()}` });
+    } catch {
+      // Best-effort checkpoint flush on signal.
+    }
+    process.exit(signal === 'SIGINT' ? 130 : 143);
+  };
+  process.on('SIGTERM', () => handleSignal('SIGTERM'));
+  process.on('SIGINT', () => handleSignal('SIGINT'));
+
   try {
-    const summary = await runHttpOperatorLoop(config, { progress });
+    const summary = await runHttpOperatorLoop(config, {
+      progress,
+      onProgress: () => persistCheckpoint('in_progress'),
+    });
     writeSummary(config.summaryFile, summary);
   } catch (error) {
     const code = error instanceof HttpOperatorError ? error.code : 'unexpected_error';
@@ -358,7 +483,7 @@ async function main() {
       op: config.op,
       mode: config.mode,
       lane: config.lane,
-      reason: sanitize(config.reason),
+      reason: config.reason,
       errorCode: code,
       batches: progress.batches,
       lastCursor: progress.lastCursor,

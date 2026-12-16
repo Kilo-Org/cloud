@@ -1,14 +1,18 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 
-import { authorizeInternalRouteRequest } from '@/lib/internal-api-auth';
+import { authorizeInternalStsOnlyRequest, OPERATOR_SCOPES } from '@/lib/internal-api-auth';
 import { createOperatorRouteHandler } from './operator-route';
 
 jest.mock('@/lib/internal-api-auth', () => ({
-  authorizeInternalRouteRequest: jest.fn(),
+  authorizeInternalStsOnlyRequest: jest.fn(),
+  OPERATOR_SCOPES: {
+    read: 'web:operator.read',
+    write: 'web:operator.write',
+  },
 }));
 
-const mockAuthorize = jest.mocked(authorizeInternalRouteRequest);
+const mockAuthorize = jest.mocked(authorizeInternalStsOnlyRequest);
 
 function makeRequest(body: unknown, authHeader: string | null = 'Bearer sts-token'): NextRequest {
   const headers: Record<string, string> = { 'content-type': 'application/json' };
@@ -25,24 +29,33 @@ describe('createOperatorRouteHandler', () => {
     mockAuthorize.mockReset();
   });
 
-  it('rejects requests without a Bearer token before parsing body', async () => {
+  it('authorizes via STS before parsing request body', async () => {
+    mockAuthorize.mockResolvedValueOnce(
+      NextResponse.json(
+        { error: 'Unauthorized' },
+        { status: 401, headers: { 'Cache-Control': 'no-store' } }
+      )
+    );
     const run = jest.fn();
     const handler = createOperatorRouteHandler({
       op: 'sample',
-      allowApply: true,
+      allowApply: false,
       argsSchema: z.strictObject({}),
       run,
     });
 
-    const response = await handler(makeRequest({ mode: 'dry-run' }, null));
+    const request = makeRequest({ mode: 'dry-run' }, null);
+    const jsonSpy = jest.spyOn(request, 'json');
+    const response = await handler(request);
     expect(response.status).toBe(401);
     expect(response.headers.get('cache-control')).toBe('no-store');
-    expect(mockAuthorize).not.toHaveBeenCalled();
+    expect(mockAuthorize).toHaveBeenCalledWith(request, 'operator', 'operator_sample');
+    expect(jsonSpy).not.toHaveBeenCalled();
     expect(run).not.toHaveBeenCalled();
   });
 
-  it('authorizes dry-run with operator_read and returns validated counts + cursor', async () => {
-    mockAuthorize.mockResolvedValueOnce({ credential: 'sts', scope: 'web:operator.read' });
+  it('authorizes dry-run with web:operator.read and returns validated counts + cursor', async () => {
+    mockAuthorize.mockResolvedValueOnce({ credential: 'sts', scope: OPERATOR_SCOPES.read });
     const run = jest.fn(async () => ({
       nextCursor: 'cursor-2',
       counts: { scanned: 100, planned: 12 },
@@ -60,11 +73,7 @@ describe('createOperatorRouteHandler', () => {
     );
     expect(response.status).toBe(200);
     expect(response.headers.get('cache-control')).toBe('no-store');
-    expect(mockAuthorize).toHaveBeenCalledWith(
-      expect.anything(),
-      'operator_read',
-      'operator_sample'
-    );
+    expect(mockAuthorize).toHaveBeenCalledWith(expect.anything(), 'operator', 'operator_sample');
     expect(run).toHaveBeenCalledWith({
       mode: 'dry-run',
       args: { limit: 100 },
@@ -77,8 +86,24 @@ describe('createOperatorRouteHandler', () => {
     });
   });
 
-  it('authorizes apply with operator_write and rejects apply when allowApply is false', async () => {
-    mockAuthorize.mockResolvedValueOnce({ credential: 'sts', scope: 'web:operator.write' });
+  it('rejects apply mode when caller holds only web:operator.read scope', async () => {
+    mockAuthorize.mockResolvedValueOnce({ credential: 'sts', scope: OPERATOR_SCOPES.read });
+    const run = jest.fn();
+    const handler = createOperatorRouteHandler({
+      op: 'sample',
+      allowApply: true,
+      argsSchema: z.strictObject({}),
+      run,
+    });
+
+    const response = await handler(makeRequest({ mode: 'apply', args: {} }));
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({ error: 'insufficient_scope' });
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('authorizes apply with web:operator.write and rejects apply when allowApply is false', async () => {
+    mockAuthorize.mockResolvedValueOnce({ credential: 'sts', scope: OPERATOR_SCOPES.write });
     const run = jest.fn();
     const handler = createOperatorRouteHandler({
       op: 'read-only-op',
@@ -91,7 +116,7 @@ describe('createOperatorRouteHandler', () => {
     expect(response.status).toBe(400);
     expect(mockAuthorize).toHaveBeenCalledWith(
       expect.anything(),
-      'operator_write',
+      'operator',
       'operator_read-only-op'
     );
     expect(run).not.toHaveBeenCalled();
@@ -113,7 +138,7 @@ describe('createOperatorRouteHandler', () => {
   });
 
   it('rejects non-integer count values from handler so PII cannot leak to CI', async () => {
-    mockAuthorize.mockResolvedValueOnce({ credential: 'sts', scope: 'web:operator.read' });
+    mockAuthorize.mockResolvedValueOnce({ credential: 'sts', scope: OPERATOR_SCOPES.read });
     const handler = createOperatorRouteHandler({
       op: 'sample',
       allowApply: false,

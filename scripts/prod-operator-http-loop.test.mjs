@@ -1,11 +1,17 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 
 import {
+  escapeMarkdown,
   HttpOperatorError,
   parseHttpLoopCli,
   runHttpOperatorLoop,
+  writeSummary,
+  writeSummaryJson,
 } from './prod-operator/http-loop.mjs';
 
 function startJsonServer(handler) {
@@ -18,7 +24,7 @@ function startJsonServer(handler) {
         const out = await handler(req, body);
         res.statusCode = out.status ?? 200;
         res.setHeader('content-type', 'application/json');
-        res.end(JSON.stringify(out.body));
+        res.end(out.raw ?? JSON.stringify(out.body));
       } catch (err) {
         res.statusCode = 500;
         res.end(JSON.stringify({ error: String(err) }));
@@ -35,7 +41,7 @@ function startJsonServer(handler) {
   });
 }
 
-test('parseHttpLoopCli rejects apply on read-only op and mode/lane mismatches', () => {
+test('parseHttpLoopCli validates op, mode/lane, args, urls, flags, and reason', () => {
   assert.throws(
     () =>
       parseHttpLoopCli([
@@ -64,6 +70,21 @@ test('parseHttpLoopCli rejects apply on read-only op and mode/lane mismatches', 
       ]),
     err => err instanceof HttpOperatorError && err.code === 'mode_lane_mismatch'
   );
+  assert.throws(
+    () =>
+      parseHttpLoopCli([
+        '--op',
+        'health-check',
+        '--mode',
+        'dry-run',
+        '--lane',
+        'read',
+        '--reason',
+        '--summary-file',
+        'x.json',
+      ]),
+    err => err instanceof HttpOperatorError && err.code === 'missing_flag_value'
+  );
   const parsed = parseHttpLoopCli([
     '--op',
     'health-check',
@@ -75,24 +96,34 @@ test('parseHttpLoopCli rejects apply on read-only op and mode/lane mismatches', 
     '[]',
     '--reason',
     'default args check',
+    '--job-deadline-ms',
+    '1900000000000',
   ]);
   assert.deepEqual(parsed.args, {});
-  assert.throws(
-    () =>
-      parseHttpLoopCli([
-        '--op',
-        'health-check',
-        '--mode',
-        'dry-run',
-        '--lane',
-        'read',
-        '--sts-url',
-        'https://sts.kiloapps.io/extra',
-        '--reason',
-        'bad url',
-      ]),
-    err => err instanceof HttpOperatorError && err.code === 'invalid_sts_url'
-  );
+  assert.equal(parsed.jobDeadlineMs, 1900000000000);
+  for (const badUrl of [
+    'https://sts.kiloapps.io/extra',
+    'https://user:pass@sts.kiloapps.io',
+    'http://sts.kiloapps.io',
+    'https://sts.kiloapps.io?a=1',
+  ]) {
+    assert.throws(
+      () =>
+        parseHttpLoopCli([
+          '--op',
+          'health-check',
+          '--mode',
+          'dry-run',
+          '--lane',
+          'read',
+          '--sts-url',
+          badUrl,
+          '--reason',
+          'bad url',
+        ]),
+      err => err instanceof HttpOperatorError && err.code === 'invalid_sts_url'
+    );
+  }
   const withDashCursor = parseHttpLoopCli([
     '--op',
     'health-check',
@@ -108,7 +139,25 @@ test('parseHttpLoopCli rejects apply on read-only op and mode/lane mismatches', 
   assert.equal(withDashCursor.cursor, '--opaque-cursor');
 });
 
-test('runHttpOperatorLoop rejects stalled cursors and preserves progress on failure', async () => {
+test('runHttpOperatorLoop rejects programmatic apply on read-only op', async () => {
+  await assert.rejects(
+    () =>
+      runHttpOperatorLoop({
+        op: 'health-check',
+        mode: 'apply',
+        lane: 'write',
+        args: {},
+        cursor: null,
+        reason: 'direct call',
+        stsUrl: 'http://127.0.0.1:1',
+        appUrl: 'http://127.0.0.1:1',
+        summaryFile: 'unused.json',
+      }),
+    err => err instanceof HttpOperatorError && err.code === 'apply_not_allowed'
+  );
+});
+
+test('runHttpOperatorLoop rejects cursor cycles (A->B->A) and preserves progress on failure', async () => {
   const oidcServer = await startJsonServer(() => ({ body: { value: 'oidc-jwt' } }));
   const stsServer = await startJsonServer(() => ({
     body: {
@@ -118,8 +167,9 @@ test('runHttpOperatorLoop rejects stalled cursors and preserves progress on fail
   let call = 0;
   const webServer = await startJsonServer(() => {
     call += 1;
-    if (call === 1) return { body: { nextCursor: 'cur-1', counts: { ok: 2 } } };
-    return { body: { nextCursor: 'cur-1', counts: { ok: 1 } } };
+    if (call === 1) return { body: { nextCursor: 'cur-a', counts: { ok: 2 } } };
+    if (call === 2) return { body: { nextCursor: 'cur-b', counts: { ok: 3 } } };
+    return { body: { nextCursor: 'cur-a', counts: { ok: 1 } } };
   });
 
   try {
@@ -133,7 +183,7 @@ test('runHttpOperatorLoop rejects stalled cursors and preserves progress on fail
             lane: 'read',
             args: {},
             cursor: null,
-            reason: 'stalled cursor test',
+            reason: 'cycle test',
             stsUrl: stsServer.url,
             appUrl: webServer.url,
             summaryFile: 'unused.json',
@@ -148,11 +198,180 @@ test('runHttpOperatorLoop rejects stalled cursors and preserves progress on fail
         ),
       err => err instanceof HttpOperatorError && err.code === 'stalled_cursor'
     );
-    assert.equal(progress.batches, 1);
-    assert.equal(progress.lastCursor, 'cur-1');
-    assert.deepEqual(progress.counts, { ok: 2 });
+    assert.equal(progress.batches, 2);
+    assert.equal(progress.lastCursor, 'cur-b');
+    assert.deepEqual(progress.counts, { ok: 5 });
   } finally {
     await Promise.all([oidcServer.close(), stsServer.close(), webServer.close()]);
+  }
+});
+
+test('runHttpOperatorLoop persists checkpoints per batch and stops before job deadline', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'http-loop-checkpoint-'));
+  const summaryFile = join(dir, 'summary.json');
+  const oidcServer = await startJsonServer(() => ({ body: { value: 'oidc-jwt' } }));
+  const stsServer = await startJsonServer(() => ({
+    body: {
+      tokens: [{ status: 'issued', audience: 'web', scope: 'web:operator.read', token: 'sts-jwt' }],
+    },
+  }));
+  let clock = 1_000;
+  let call = 0;
+  const webServer = await startJsonServer(() => {
+    call += 1;
+    clock += 600;
+    return { body: { nextCursor: `cur-${call}`, counts: { scanned: 10 } } };
+  });
+
+  try {
+    const progress = { batches: 0, lastCursor: null, counts: {} };
+    const config = {
+      op: 'health-check',
+      mode: 'dry-run',
+      lane: 'read',
+      args: {},
+      cursor: null,
+      reason: 'checkpoint test',
+      jobDeadlineMs: 1_500,
+      stsUrl: stsServer.url,
+      appUrl: webServer.url,
+      summaryFile,
+    };
+
+    await assert.rejects(
+      () =>
+        runHttpOperatorLoop(config, {
+          env: {
+            ACTIONS_ID_TOKEN_REQUEST_URL: `${oidcServer.url}/oidc`,
+            ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'gh-oidc-req-token',
+          },
+          now: () => clock,
+          progress,
+          onProgress: snap =>
+            writeSummaryJson(summaryFile, {
+              status: 'in_progress',
+              op: config.op,
+              mode: config.mode,
+              lane: config.lane,
+              reason: config.reason,
+              ...snap,
+            }),
+        }),
+      err => err instanceof HttpOperatorError && err.code === 'job_deadline_reached'
+    );
+
+    const persisted = JSON.parse(readFileSync(summaryFile, 'utf8'));
+    assert.equal(persisted.status, 'in_progress');
+    assert.equal(persisted.batches, 1);
+    assert.equal(persisted.lastCursor, 'cur-1');
+    assert.deepEqual(persisted.counts, { scanned: 10 });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    await Promise.all([oidcServer.close(), stsServer.close(), webServer.close()]);
+  }
+});
+
+test('runHttpOperatorLoop handles null-prototype count keys, count cap, overflow, and invalid JSON', async () => {
+  const oidcServer = await startJsonServer(() => ({ body: { value: 'oidc-jwt' } }));
+  const stsServer = await startJsonServer(() => ({
+    body: {
+      tokens: [{ status: 'issued', audience: 'web', scope: 'web:operator.read', token: 'sts-jwt' }],
+    },
+  }));
+  let mode = 'proto';
+  const webServer = await startJsonServer(() => {
+    if (mode === 'proto') {
+      return { body: { nextCursor: null, counts: { toString: 2, constructor: 3 } } };
+    }
+    if (mode === 'cap') {
+      const counts = {};
+      for (let i = 0; i < 65; i += 1) counts[`k_${i}`] = 1;
+      return { body: { nextCursor: null, counts } };
+    }
+    if (mode === 'overflow') {
+      return {
+        body: {
+          nextCursor: `c-${Math.random()}`,
+          counts: { ok: Number.MAX_SAFE_INTEGER },
+        },
+      };
+    }
+    return { raw: 'not-json' };
+  });
+
+  const env = {
+    ACTIONS_ID_TOKEN_REQUEST_URL: `${oidcServer.url}/oidc`,
+    ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'gh-oidc-req-token',
+  };
+  const baseConfig = {
+    op: 'health-check',
+    mode: 'dry-run',
+    lane: 'read',
+    args: {},
+    cursor: null,
+    reason: 'guards test',
+    stsUrl: stsServer.url,
+    appUrl: webServer.url,
+    summaryFile: 'unused.json',
+  };
+
+  try {
+    const protoResult = await runHttpOperatorLoop(baseConfig, { env });
+    assert.deepEqual(protoResult.counts, { toString: 2, constructor: 3 });
+
+    mode = 'cap';
+    await assert.rejects(
+      () => runHttpOperatorLoop(baseConfig, { env }),
+      err => err instanceof HttpOperatorError && err.code === 'invalid_counts'
+    );
+
+    mode = 'overflow';
+    await assert.rejects(
+      () => runHttpOperatorLoop(baseConfig, { env }),
+      err => err instanceof HttpOperatorError && err.code === 'count_overflow'
+    );
+    mode = 'bad_json';
+    await assert.rejects(
+      () => runHttpOperatorLoop(baseConfig, { env }),
+      err => err instanceof HttpOperatorError && err.code === 'invalid_batch_response'
+    );
+  } finally {
+    await Promise.all([oidcServer.close(), stsServer.close(), webServer.close()]);
+  }
+});
+
+test('writeSummary preserves full 500-char reason in JSON and escapes Markdown in step summary', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'http-loop-reason-'));
+  const summaryFile = join(dir, 'summary.json');
+  const stepSummaryFile = join(dir, 'step-summary.md');
+  const longReason = `${'a'.repeat(460)} dry-run=12345 *bold* [link](x)`;
+  assert.equal(longReason.length <= 500, true);
+  assert.equal(longReason.length > 300, true);
+
+  try {
+    writeSummary(
+      summaryFile,
+      {
+        status: 'completed',
+        op: 'health-check',
+        mode: 'dry-run',
+        lane: 'read',
+        reason: longReason,
+        batches: 1,
+        lastCursor: null,
+        counts: { ok: 1 },
+      },
+      { GITHUB_STEP_SUMMARY: stepSummaryFile }
+    );
+
+    const json = JSON.parse(readFileSync(summaryFile, 'utf8'));
+    assert.equal(json.reason, longReason);
+
+    const md = readFileSync(stepSummaryFile, 'utf8');
+    assert.ok(md.includes(escapeMarkdown(longReason)));
+    assert.ok(md.includes('\\*bold\\*'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 

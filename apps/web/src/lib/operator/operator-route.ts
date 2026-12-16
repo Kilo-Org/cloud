@@ -4,7 +4,7 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 
-import { authorizeInternalRouteRequest } from '@/lib/internal-api-auth';
+import { authorizeInternalStsOnlyRequest, OPERATOR_SCOPES } from '@/lib/internal-api-auth';
 
 const NO_STORE_HEADERS = { 'Cache-Control': 'no-store' };
 
@@ -55,8 +55,15 @@ export function createOperatorRouteHandler<TArgsSchema extends z.ZodTypeAny>(
   options: CreateOperatorRouteOptions<TArgsSchema>
 ): (request: NextRequest) => Promise<NextResponse> {
   return async (request: NextRequest): Promise<NextResponse> => {
-    const authHeader = request.headers.get('authorization');
-    if (!authHeader || !/^Bearer\s+\S/i.test(authHeader)) {
+    const auth = await authorizeInternalStsOnlyRequest(
+      request,
+      'operator',
+      `operator_${options.op}`
+    );
+    if (auth instanceof Response) {
+      return auth;
+    }
+    if (auth.credential !== 'sts') {
       return NextResponse.json(
         { error: 'Unauthorized' },
         { status: 401, headers: NO_STORE_HEADERS }
@@ -73,10 +80,12 @@ export function createOperatorRouteHandler<TArgsSchema extends z.ZodTypeAny>(
     }
 
     const { mode, cursor } = envelope.data;
-    const authKey = mode === 'apply' ? 'operator_write' : 'operator_read';
-    const auth = await authorizeInternalRouteRequest(request, authKey, `operator_${options.op}`);
-    if (auth instanceof Response) {
-      return auth;
+    const requiredScope = mode === 'apply' ? OPERATOR_SCOPES.write : OPERATOR_SCOPES.read;
+    if (auth.scope !== requiredScope) {
+      return NextResponse.json(
+        { error: 'insufficient_scope' },
+        { status: 403, headers: NO_STORE_HEADERS }
+      );
     }
 
     if (mode === 'apply' && !options.allowApply) {
@@ -115,6 +124,10 @@ export function createOperatorRouteHandler<TArgsSchema extends z.ZodTypeAny>(
 
     const validated = OperatorBatchResultSchema.safeParse(result);
     if (!validated.success) {
+      console.error('operator_invalid_result', {
+        op: options.op,
+        mode,
+      });
       return NextResponse.json(
         { error: 'invalid_operator_result' },
         { status: 500, headers: NO_STORE_HEADERS }

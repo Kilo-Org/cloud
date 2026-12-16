@@ -468,17 +468,13 @@ const RECEIVER_EDGES = {
       },
     ],
   },
-  operator_read: {
+  operator: {
     grants: [
       {
         scope: STS_WEB_OPERATOR_READ.scope,
         workload: 'ci-prod-operator-read',
         caller: 'ci-prod-operator-read',
       },
-    ],
-  },
-  operator_write: {
-    grants: [
       {
         scope: STS_WEB_OPERATOR_WRITE.scope,
         workload: 'ci-prod-operator-write',
@@ -555,6 +551,12 @@ export type InternalServiceEdge = keyof typeof RECEIVER_EDGES;
 export const SECURITY_NOTIFICATIONS_SCOPES = {
   dispatch: STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH.scope,
   lifecycle: STS_WEB_SECURITY_NOTIFICATIONS_LIFECYCLE.scope,
+} as const;
+
+/** The two scopes of internal operator routes; each route binds mode to its scope. */
+export const OPERATOR_SCOPES = {
+  read: STS_WEB_OPERATOR_READ.scope,
+  write: STS_WEB_OPERATOR_WRITE.scope,
 } as const;
 
 /** How an admitted request authenticated: the route's legacy check, or an STS token's scope. */

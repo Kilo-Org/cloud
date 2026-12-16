@@ -36657,6 +36657,255 @@
     ],
     "searchBlob": "organizations.securityAuditLog.list List an organization's security audit log entries with filtering by action, actor, resource, and time range. organizations securityauditlog list organizationid before after action actoremail resourcetype resourceid fuzzysearch starttime endtime organizationId before after action actorEmail resourceType resourceId fuzzySearch startTime endTime"
   },
+  "organizations.serviceAccounts.create": {
+    "path": "organizations.serviceAccounts.create",
+    "kind": "mutation",
+    "summary": "Create a new inference-only service account for an organization with optional daily and monthly USD limits.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 500
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "dailyLimitUsd": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 2000
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "monthlyLimitUsd": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 100000
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "organizationId",
+        "name"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "serviceaccounts",
+      "create",
+      "organizationid",
+      "name",
+      "description",
+      "dailylimitusd",
+      "monthlylimitusd"
+    ],
+    "searchBlob": "organizations.serviceAccounts.create Create a new inference-only service account for an organization with optional daily and monthly USD limits. organizations serviceaccounts create organizationid name description dailylimitusd monthlylimitusd organizationId name description dailyLimitUsd monthlyLimitUsd"
+  },
+  "organizations.serviceAccounts.delete": {
+    "path": "organizations.serviceAccounts.delete",
+    "kind": "mutation",
+    "summary": "Soft-delete an organization service account, blocking its backing bot user while preserving billing history.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "serviceAccountId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "organizationId",
+        "serviceAccountId"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "serviceaccounts",
+      "delete",
+      "organizationid",
+      "serviceaccountid"
+    ],
+    "searchBlob": "organizations.serviceAccounts.delete Soft-delete an organization service account, blocking its backing bot user while preserving billing history. organizations serviceaccounts delete organizationid serviceaccountid organizationId serviceAccountId"
+  },
+  "organizations.serviceAccounts.list": {
+    "path": "organizations.serviceAccounts.list",
+    "kind": "query",
+    "summary": "List active service accounts for an organization with daily and monthly spend limits and usage.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "serviceaccounts",
+      "list",
+      "organizationid"
+    ],
+    "searchBlob": "organizations.serviceAccounts.list List active service accounts for an organization with daily and monthly spend limits and usage. organizations serviceaccounts list organizationid organizationId"
+  },
+  "organizations.serviceAccounts.setStatus": {
+    "path": "organizations.serviceAccounts.setStatus",
+    "kind": "mutation",
+    "summary": "Suspend or reactivate an organization service account.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "serviceAccountId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "active",
+            "suspended"
+          ]
+        }
+      },
+      "required": [
+        "organizationId",
+        "serviceAccountId",
+        "status"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "serviceaccounts",
+      "setstatus",
+      "organizationid",
+      "serviceaccountid",
+      "status"
+    ],
+    "searchBlob": "organizations.serviceAccounts.setStatus Suspend or reactivate an organization service account. organizations serviceaccounts setstatus organizationid serviceaccountid status organizationId serviceAccountId status"
+  },
+  "organizations.serviceAccounts.update": {
+    "path": "organizations.serviceAccounts.update",
+    "kind": "mutation",
+    "summary": "Update a service account name, description, or daily and monthly USD limits.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "serviceAccountId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 500
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "dailyLimitUsd": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 2000
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "monthlyLimitUsd": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 100000
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "organizationId",
+        "serviceAccountId"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "serviceaccounts",
+      "update",
+      "organizationid",
+      "serviceaccountid",
+      "name",
+      "description",
+      "dailylimitusd",
+      "monthlylimitusd"
+    ],
+    "searchBlob": "organizations.serviceAccounts.update Update a service account name, description, or daily and monthly USD limits. organizations serviceaccounts update organizationid serviceaccountid name description dailylimitusd monthlylimitusd organizationId serviceAccountId name description dailyLimitUsd monthlyLimitUsd"
+  },
   "organizations.settings.clearOrganizationAutoRoute": {
     "path": "organizations.settings.clearOrganizationAutoRoute",
     "kind": "mutation",

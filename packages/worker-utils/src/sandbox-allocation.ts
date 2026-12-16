@@ -30,14 +30,13 @@ export type CloudflareContainersInstance = (typeof CLOUDFLARE_CONTAINERS_INSTANC
 /**
  * Allocations a new session may choose. The legacy Cloudflare Sandbox SDK
  * allocations (`cloudflare-single`, `cloudflare-shared`, `isolated-standard`)
- * stay in {@link sandboxAllocationSchema} so persisted sessions, settings and
- * triggers still decode, but they are retired for new compute.
+ * and the Vercel BYOC allocations (`vercel-small`, `vercel-large`) stay in
+ * {@link sandboxAllocationSchema} so persisted sessions, settings and triggers
+ * still decode, but they are retired for new compute.
  */
 export const SELECTABLE_SANDBOX_ALLOCATIONS = [
   'cloudflare-containers-standard-3',
   'cloudflare-containers-standard-4',
-  'vercel-small',
-  'vercel-large',
   'aws-ec2-4g',
   'aws-ec2-8g',
   'aws-ec2-8g-4vcpu',
@@ -63,6 +62,7 @@ const cloudflareAllocationRequestSchema = z
   })
   .strict();
 
+/** Legacy decode only: Vercel BYOC compute is retired. */
 const vercelAllocationRequestSchema = z
   .object({
     provider: z.object({ id: z.literal('vercel'), account: z.literal('byoc') }).strict(),
@@ -113,7 +113,6 @@ function isAwsEc2AllocationRequest(
 
 const selectableSandboxAllocationRequestSchema = z.union([
   awsEc2AllocationRequestSchema,
-  vercelAllocationRequestSchema,
   containersAllocationRequestSchema,
 ]);
 
@@ -243,13 +242,6 @@ export function isSelectableSandboxAllocation(
   );
 }
 
-export const vercelSandboxResourcesSchema = z.union([
-  z.object({ vcpus: z.literal(2), memory: z.literal(4096) }).strict(),
-  z.object({ vcpus: z.literal(4), memory: z.literal(8192) }).strict(),
-]);
-
-export type VercelSandboxResources = z.infer<typeof vercelSandboxResourcesSchema>;
-
 export function getSandboxAllocationProvider(allocation: SandboxAllocation): SandboxProviderId {
   return allocationRequests[allocation].provider.id;
 }
@@ -265,27 +257,14 @@ export function allocationSupportsMultiRepository(allocation: SandboxAllocation)
 }
 
 /**
- * Vercel and DO-managed Cloudflare containers exist only on the control plane, so
- * their allocations force a control-plane session. Cloudflare allocations pick the
+ * Every provider except the legacy Cloudflare Sandbox exists only on the control
+ * plane, so its allocations force a control-plane session. Cloudflare allocations pick the
  * sandbox shape only and leave the plane decision to the session origin.
  */
 export function sandboxAllocationRequiresControlPlane(
   allocation: SandboxAllocation | undefined
 ): boolean {
   return allocation !== undefined && getSandboxAllocationProvider(allocation) !== 'cloudflare';
-}
-
-export function getSandboxAllocationResources(
-  allocation: SandboxAllocation | undefined
-): VercelSandboxResources | undefined {
-  switch (allocation) {
-    case 'vercel-small':
-      return { vcpus: 2, memory: 4096 };
-    case 'vercel-large':
-      return { vcpus: 4, memory: 8192 };
-    default:
-      return undefined;
-  }
 }
 
 export const sandboxSelectionCapabilitiesSchema = z

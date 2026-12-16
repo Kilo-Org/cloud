@@ -50,7 +50,9 @@ export type DigestQuery = { max?: number };
 export type ChatListQuery = Pick<PageQuery, 'limit'>;
 export type BuildLogQuery = { cursor?: number; limit?: number };
 
-const provider = z.enum(['aws-ec2', 'vercel', 'kilo-managed']);
+const requestProvider = z.enum(['aws-ec2', 'kilo-managed']);
+/** Responses still name the retired `vercel` provider for sandboxes created before it retired. */
+const provider = z.enum([...requestProvider.options, 'vercel']);
 const size = z.enum(['small', 'medium', 'large']);
 const persistence = z.enum(['durable', 'ephemeral']);
 const repository = z.object({
@@ -71,7 +73,7 @@ const repository = z.object({
 });
 const sandboxInput = z
   .strictObject({
-    provider: provider.optional(),
+    provider: requestProvider.optional(),
     size: size.optional(),
     /**
      * One repository without an environment. With an environment, up to one

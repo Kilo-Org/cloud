@@ -4518,11 +4518,14 @@ describe('sandbox v1 workspace credential grant', () => {
       mode: 'repository' as const,
       git: { url: 'https://github.com/o/r' },
     };
-    await expect(
-      stub.prepareWorkspaceSandbox({
-        spec: { ...repository, git: { url: 'https://github.com/o/r?token=fixture' } },
-      })
-    ).rejects.toThrow('credential-free HTTP URL');
+    // Called inside the DO: a refusal thrown across RPC is also reported as unhandled.
+    await runInDurableObject(stub, async instance => {
+      await expect(
+        instance.prepareWorkspaceSandbox({
+          spec: { ...repository, git: { url: 'https://github.com/o/r?token=fixture' } },
+        })
+      ).rejects.toThrow('credential-free HTTP URL');
+    });
     expect(provider.launchEnvs).toHaveLength(0);
     // No caller credential: the sandbox issues its own.
     await stub.prepareWorkspaceSandbox({ spec: repository });

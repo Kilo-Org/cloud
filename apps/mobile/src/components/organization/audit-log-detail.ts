@@ -576,6 +576,10 @@ function renderAuditDetail(detail: AuditDetail, tools: Tools): Render | undefine
       key: 'organization.auditLog.detail.organizationRenamed',
       values: { previous: isolated(d.previous), next: isolated(d.next) },
     }),
+
+    // The row shows its event name alone; this build carries no catalog
+    // sentence for an index delete.
+    'codeIndex.deleted': () => undefined,
   };
 
   // One lookup per event. The cast is the join the union cannot express on its

@@ -215,6 +215,7 @@ describe('code index delete authorization', () => {
         .select({
           actorId: organization_audit_logs.actor_id,
           message: organization_audit_logs.message,
+          details: organization_audit_logs.details,
         })
         .from(organization_audit_logs)
         .where(
@@ -224,7 +225,11 @@ describe('code index delete authorization', () => {
           )
         )
     ).resolves.toEqual([
-      { actorId: owner.id, message: 'Deleted 2 indexed files from project acme/app' },
+      {
+        actorId: owner.id,
+        message: 'Deleted 2 indexed files from project acme/app',
+        details: { id: 'codeIndex.deleted', projectId: 'acme/app', deletedFiles: 2 },
+      },
     ]);
   });
 
@@ -484,6 +489,7 @@ describe('code index delete authorization', () => {
       caller.codeIndexing.delete({
         organizationId: organization.id,
         projectId: 'acme/app',
+        gitBranch: 'main',
         filePaths: ['src/old.ts'],
       })
     ).resolves.toEqual({ success: true, deletedFiles: 1 });

@@ -86,16 +86,24 @@ describe('trigger sandbox allocation validation', () => {
     ).toBe(false);
   });
 
-  it.each([
-    'cloudflare-containers-standard-3',
-    'cloudflare-containers-standard-4',
-    'vercel-small',
-    'vercel-large',
-  ] as const)('accepts the %s allocation on create', sandboxAllocation => {
-    expect(
-      TriggerConfigInput.parse({ ...cloudAgentInput, sandboxAllocation }).sandboxAllocation
-    ).toBe(sandboxAllocation);
-  });
+  it.each(['vercel-small', 'vercel-large'] as const)(
+    'rejects the retired %s allocation on create and update',
+    sandboxAllocation => {
+      expect(TriggerConfigInput.safeParse({ ...cloudAgentInput, sandboxAllocation }).success).toBe(
+        false
+      );
+      expect(TriggerConfigUpdateInput.safeParse({ sandboxAllocation }).success).toBe(false);
+    }
+  );
+
+  it.each(['cloudflare-containers-standard-3', 'cloudflare-containers-standard-4'] as const)(
+    'accepts the %s allocation on create',
+    sandboxAllocation => {
+      expect(
+        TriggerConfigInput.parse({ ...cloudAgentInput, sandboxAllocation }).sandboxAllocation
+      ).toBe(sandboxAllocation);
+    }
+  );
 
   it.each([
     { activationMode: 'webhook' as const },
@@ -120,15 +128,14 @@ describe('trigger sandbox allocation validation', () => {
     );
   });
 
-  it.each([
-    'cloudflare-containers-standard-3',
-    'cloudflare-containers-standard-4',
-    'vercel-small',
-  ] as const)('accepts the %s allocation on update', sandboxAllocation => {
-    expect(TriggerConfigUpdateInput.parse({ sandboxAllocation }).sandboxAllocation).toBe(
-      sandboxAllocation
-    );
-  });
+  it.each(['cloudflare-containers-standard-3', 'cloudflare-containers-standard-4'] as const)(
+    'accepts the %s allocation on update',
+    sandboxAllocation => {
+      expect(TriggerConfigUpdateInput.parse({ sandboxAllocation }).sandboxAllocation).toBe(
+        sandboxAllocation
+      );
+    }
+  );
 });
 
 const issuer = STS_ISSUERS.production;
@@ -447,7 +454,6 @@ describe('trigger sandbox allocation routes', () => {
   it.each([
     { activationMode: 'webhook', sandboxAllocation: 'isolated-standard' as const },
     { activationMode: 'webhook', sandboxAllocation: 'cloudflare-containers-standard-3' as const },
-    { activationMode: 'webhook', sandboxAllocation: 'vercel-small' as const },
     { activationMode: 'webhook', sandboxAllocation: null },
     { activationMode: 'scheduled', sandboxAllocation: 'isolated-standard' as const },
     { activationMode: 'scheduled', sandboxAllocation: 'cloudflare-containers-standard-4' as const },

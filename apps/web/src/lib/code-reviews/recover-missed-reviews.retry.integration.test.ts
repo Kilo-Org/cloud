@@ -60,7 +60,10 @@ jest.mock('@sentry/nextjs', () => ({
 }));
 
 import { and, eq, inArray } from 'drizzle-orm';
+import type { CodeReviewTerminalReason } from '@kilocode/db/schema-types';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { classifyAssistantFailure } from '@cloud-agent-shared/assistant-failure';
+import { terminalReasonFromCloudAgentFailure } from './terminal-reason-from-failure';
 import {
   cloud_agent_code_review_attempts,
   cloud_agent_code_reviews,
@@ -91,6 +94,27 @@ const HEAD_SHA = `head-${RUN_SLUG}`;
 const INSTALLATION_ID = 771234567;
 const SLICE_INTERVAL_MS = 15 * 60 * 1000;
 const FILLER_REPOSITORY_COUNT = RECOVER_MISSED_REVIEWS_REPO_LIMIT + 6;
+
+/**
+ * The terminal reason the callback stores for the runtime's malformed-stream
+ * sentence. The sentence goes through the same Cloud Agent classifier the
+ * wrapper uses, then the callback mapper the status route uses, so the retry
+ * policy is exercised against the real mapping instead of a pasted constant.
+ */
+function malformedStreamTerminalReason(): CodeReviewTerminalReason {
+  const failure = classifyAssistantFailure('Invalid kilo/openai-responses stream event', 'managed');
+  const reason = terminalReasonFromCloudAgentFailure({
+    stage: 'agent_activity',
+    code: 'assistant_error',
+    assistantReason: failure.reason,
+    providerOwnership: failure.providerOwnership,
+    message: failure.safeMessage,
+  });
+  if (reason === undefined) {
+    throw new Error('Expected the malformed provider stream to map to a terminal reason');
+  }
+  return reason;
+}
 
 /**
  * A time at an even slice interval, so the 40-repository slice starts at offset
@@ -426,14 +450,8 @@ describe('recoverMissedReviews restart against the database', () => {
     headSha?: string;
     ownedByOrganizationId?: string;
     platformIntegrationId?: string;
-    terminalReason?:
-      | 'assistant_timeout'
-      | 'assistant_unavailable'
-      | 'assistant_rate_limited_managed';
-    retryTerminalReason?:
-      | 'assistant_timeout'
-      | 'assistant_unavailable'
-      | 'assistant_rate_limited_managed';
+    terminalReason?: CodeReviewTerminalReason;
+    retryTerminalReason?: CodeReviewTerminalReason;
     attempts?: 2 | 3;
     usage?: { cost: number; inputTokens: number; outputTokens: number } | 'unknown';
   }): Promise<{ reviewId: string; cliSessionId: string }> {
@@ -807,6 +825,50 @@ describe('recoverMissedReviews restart against the database', () => {
         call => (call[0] as { repo: string }).repo === 'widgets'
       )
     ).toHaveLength(0);
+  });
+
+  it('gives a review outside the slice one third attempt after its retry fails as a malformed provider stream', async () => {
+    await installFillerRepositories();
+    const now = sliceZeroNow();
+    const { reviewId } = await insertFailedRetryReview({
+      completedAt: new Date(now.getTime() - 90 * 60 * 1000),
+      terminalReason: 'assistant_timeout',
+      retryTerminalReason: malformedStreamTerminalReason(),
+    });
+
+    const summary = await recoverMissedReviews({ now });
+
+    expect(summary.reviewsRetried).toBe(1);
+    expect(summary.reviewsStarted).toBe(0);
+    expect(summary.providerFailures).toBe(0);
+    expect(summary.retriesExhausted).toBe(0);
+    expect(await storedReview(reviewId)).toEqual(
+      expect.objectContaining({
+        status: 'queued',
+        terminalReason: null,
+        dispatchReservationId: expect.any(String),
+      })
+    );
+    // The failed infra retry is the second attempt; the malformed-stream
+    // mapping admits it to the targeted pass, which spends the one remaining
+    // attempt under the cap.
+    expect(await storedAttempts(reviewId)).toEqual([
+      expect.objectContaining({ attemptNumber: 1, retryReason: null, status: 'failed' }),
+      expect.objectContaining({
+        attemptNumber: 2,
+        retryReason: 'infra_failure',
+        status: 'failed',
+      }),
+      expect.objectContaining({
+        attemptNumber: 3,
+        retryReason: 'automatic_recovery',
+        status: 'queued',
+      }),
+    ]);
+    expect(mockDispatchReview).toHaveBeenCalledTimes(1);
+    expect(mockDispatchReview).toHaveBeenCalledWith(
+      expect.objectContaining({ reviewId, skipBalanceCheck: true })
+    );
   });
 
   it('waits until the automatic retry is sixty minutes old before restarting', async () => {

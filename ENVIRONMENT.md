@@ -843,7 +843,6 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `CONTAINER_BILLING_SERVICES` | `worker:container-usage-meter` | — | `cloud-agent-next` | Cloudflare Worker Wrangler non-secret variable `CONTAINER_BILLING_SERVICES`. |
 | `CONTAINER_BILLING_USER_IDS` | `worker:container-usage-meter` | — | _empty_ | Cloudflare Worker Wrangler non-secret variable `CONTAINER_BILLING_USER_IDS`. |
 | `CONTAINER_BILLING_WARN_REMAINING_MICRODOLLARS` | `worker:container-usage-meter` | — | `10000000` | Cloudflare Worker Wrangler non-secret variable `CONTAINER_BILLING_WARN_REMAINING_MICRODOLLARS`. |
-| `CREDENTIAL_ISSUANCE_RECEIPTS` | `worker:audit-relay`, `worker:audit-relay-local` | — | `false` | Cloudflare Worker Wrangler non-secret variable `CREDENTIAL_ISSUANCE_RECEIPTS`. |
 | `CRUD_MANAGER_IDENTITY_ID` | `worker:sts-local` | — | _empty_ | Cloudflare Worker Wrangler non-secret variable `CRUD_MANAGER_IDENTITY_ID`. |
 | `CRUD_MANAGER_IDENTITY_ID_STS` | `worker:sts` (`CRUD_MANAGER_IDENTITY_ID`) | — | `f9b0b8c4-63ea-4ccc-90db-399108df97d5` | Cloudflare Worker Wrangler non-secret variable `CRUD_MANAGER_IDENTITY_ID`. |
 | `DB_MIGRATION_LEASE_TARGETS` | `worker:sts-local` | — | _empty_ | Cloudflare Worker Wrangler non-secret variable `DB_MIGRATION_LEASE_TARGETS`. |

@@ -252,12 +252,6 @@ vars:
     production: '10000000'
     targets:
       - worker:container-usage-meter
-  CREDENTIAL_ISSUANCE_RECEIPTS:
-    description: Cloudflare Worker Wrangler non-secret variable `CREDENTIAL_ISSUANCE_RECEIPTS`.
-    production: 'false'
-    targets:
-      - worker:audit-relay
-      - worker:audit-relay-local
   CRUD_MANAGER_IDENTITY_ID:
     description: Cloudflare Worker Wrangler non-secret variable `CRUD_MANAGER_IDENTITY_ID`.
     production: ''

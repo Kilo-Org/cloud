@@ -63,11 +63,6 @@ vars:
     production: '{"sts:production:bundle:event-service":50913,"sts:production:bundle:notifications":56447}'
     targets:
       - worker:audit-relay
-  AUTO_ROUTING_DENIED_MODELS_SENDER_AUTH:
-    description: Cloudflare Worker Wrangler non-secret variable `AUTO_ROUTING_DENIED_MODELS_SENDER_AUTH`.
-    production: sts
-    targets:
-      - worker:auto-routing
   AXIOM_AUDIT_DATASET:
     description: Cloudflare Worker Wrangler non-secret variable `AXIOM_AUDIT_DATASET`.
     production: kilo-audit-local
@@ -113,11 +108,6 @@ vars:
     targets:
       - target: worker:security-sync-dev
         as: BACKEND_API_URL
-  BENCHMARK_CASE_GATEWAY_AUTH:
-    description: Cloudflare Worker Wrangler non-secret variable `BENCHMARK_CASE_GATEWAY_AUTH`.
-    production: sts
-    targets:
-      - worker:auto-routing-benchmark
   BENCHMARK_SCHEDULER_CONFIG:
     description: Cloudflare Worker Wrangler non-secret variable `BENCHMARK_SCHEDULER_CONFIG`.
     production: '{}'
@@ -170,26 +160,6 @@ vars:
     targets:
       - target: worker:cloud-agent-next
         as: BYOC_VERCEL_IDS
-  CALLBACK_SENDER_AUTH_CODE_REVIEW:
-    description: Cloudflare Worker Wrangler non-secret variable `CALLBACK_SENDER_AUTH_CODE_REVIEW`.
-    production: sts
-    targets:
-      - worker:cloud-agent-next
-  CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS:
-    description: Cloudflare Worker Wrangler non-secret variable `CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS`.
-    production: binding
-    targets:
-      - worker:cloud-agent-next
-  CALLBACK_SENDER_AUTH_WEB:
-    description: Cloudflare Worker Wrangler non-secret variable `CALLBACK_SENDER_AUTH_WEB`.
-    production: sts
-    targets:
-      - worker:cloud-agent-next
-  CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST:
-    description: Cloudflare Worker Wrangler non-secret variable `CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST`.
-    production: sts
-    targets:
-      - worker:cloud-agent-next
   CF_ACCESS_AUD:
     description: Cloudflare Worker Wrangler non-secret variable `CF_ACCESS_AUD`.
     production: 7f6eda4c0714f6ea2afb74a3f055db65659b67571a913eab42468636a9b8c8be
@@ -236,11 +206,6 @@ vars:
     targets:
       - worker:cloud-agent-next
       - worker:cloud-agent-next-dev
-  CLOUD_AGENT_NEXT_CALLER_AUTH:
-    description: Cloudflare Worker Wrangler non-secret variable `CLOUD_AGENT_NEXT_CALLER_AUTH`.
-    production: sts
-    targets:
-      - worker:code-review-infra
   CLOUD_AGENT_NEXT_URL:
     description: Cloudflare Worker Wrangler non-secret variable `CLOUD_AGENT_NEXT_URL`.
     production: https://cloud-agent-next.kilosessions.ai
@@ -256,11 +221,6 @@ vars:
     production: ''
     targets:
       - worker:cloud-agent-next-dev
-  CODE_REVIEW_STATUS_CALLBACK_AUTH:
-    description: Cloudflare Worker Wrangler non-secret variable `CODE_REVIEW_STATUS_CALLBACK_AUTH`.
-    production: sts
-    targets:
-      - worker:code-review-infra
   CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS:
     description: Cloudflare Worker Wrangler non-secret variable `CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS`.
     production: 9d278969-5453-4ae3-a51f-a8d2274a7b56
@@ -400,11 +360,6 @@ vars:
         as: ENVIRONMENT
       - target: worker:webhook-agent-ingest-dev
         as: ENVIRONMENT
-  EXECUTION_CALLBACK_CREDENTIAL_ACCEPT:
-    description: Cloudflare Worker Wrangler non-secret variable `EXECUTION_CALLBACK_CREDENTIAL_ACCEPT`.
-    production: sts-only
-    targets:
-      - worker:webhook-agent-ingest
   FLY_APP_NAME:
     description: Cloudflare Worker Wrangler non-secret variable `FLY_APP_NAME`.
     production: kiloclaw-machines
@@ -577,24 +532,9 @@ vars:
       - worker:audit-relay-local
   INTERNAL_CREDENTIAL_ACCEPT:
     description: Cloudflare Worker Wrangler non-secret variable `INTERNAL_CREDENTIAL_ACCEPT`.
-    production: sts-only
-    targets:
-      - worker:cloud-agent-next
-      - worker:git-token-service
-      - worker:notifications
-  INTERNAL_CREDENTIAL_ACCEPT_GROUP_2:
-    description: Cloudflare Worker Wrangler non-secret variable `INTERNAL_CREDENTIAL_ACCEPT`.
     production: legacy-and-sts
     targets:
-      - target: worker:cloud-agent-next-dev
-        as: INTERNAL_CREDENTIAL_ACCEPT
-      - target: worker:kiloclaw
-        as: INTERNAL_CREDENTIAL_ACCEPT
-  IRP_DO_RPC_AUTH_MODE:
-    description: Cloudflare Worker Wrangler non-secret variable `IRP_DO_RPC_AUTH_MODE`.
-    production: enforce
-    targets:
-      - worker:internal-read-proxy
+      - worker:kiloclaw
   JWKS_SNAPSHOT_KEY_VERSION:
     description: Cloudflare Worker Wrangler non-secret variable `JWKS_SNAPSHOT_KEY_VERSION`.
     production: d133-20261201-v1
@@ -697,11 +637,6 @@ vars:
     targets:
       - target: worker:cloud-agent-next
         as: KILO_SESSION_INGEST_URL
-  KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED:
-    description: Cloudflare Worker Wrangler non-secret variable `KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED`.
-    production: 'true'
-    targets:
-      - worker:cloud-agent-next
   KILO_WEB_API_BASE_URL:
     description: Cloudflare Worker Wrangler non-secret variable `KILO_WEB_API_BASE_URL`.
     production: https://app.kilo.ai
@@ -1027,10 +962,10 @@ vars:
       - worker:cloud-agent-next-dev
   REQUIRE_PROXY_TOKEN:
     description: Boolean flag enabling proxy token enforcement on the Worker (not a secret token value).
-    allowPublicName: Boolean enforcement toggle (`true`/`false`), not a credential or secret token value.
     production: 'true'
     targets:
       - worker:kiloclaw
+    allowPublicName: Boolean enforcement toggle (`true`/`false`), not a credential or secret token value.
   RUNTIME_HANDLE_ISSUER:
     description: Cloudflare Worker Wrangler non-secret variable `RUNTIME_HANDLE_ISSUER`.
     production: legacy
@@ -1119,12 +1054,6 @@ vars:
     targets:
       - worker:security-auto-analysis
       - worker:security-auto-analysis-dev
-  SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE:
-    description: Cloudflare Worker Wrangler non-secret variable `SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE`.
-    production: worker
-    targets:
-      - worker:security-auto-analysis
-      - worker:security-auto-analysis-dev
   SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL:
     description: Cloudflare Worker Wrangler non-secret variable `SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL`.
     production: http://localhost:3000
@@ -1153,16 +1082,6 @@ vars:
     targets:
       - worker:security-auto-analysis
       - worker:security-auto-analysis-dev
-  SECURITY_CALLBACK_CREDENTIAL_ACCEPT:
-    description: Cloudflare Worker Wrangler non-secret variable `SECURITY_CALLBACK_CREDENTIAL_ACCEPT`.
-    production: binding-only
-    targets:
-      - worker:security-auto-analysis
-  SECURITY_CALLBACK_TARGET_AUTH:
-    description: Cloudflare Worker Wrangler non-secret variable `SECURITY_CALLBACK_TARGET_AUTH`.
-    production: binding
-    targets:
-      - worker:security-auto-analysis
   SECURITY_NOTIFICATION_DISPATCH_ENABLED:
     description: Cloudflare Worker Wrangler non-secret variable `SECURITY_NOTIFICATION_DISPATCH_ENABLED`.
     production: 'true'
@@ -1175,24 +1094,9 @@ vars:
     targets:
       - worker:security-sync
       - worker:security-sync-dev
-  SESSION_INGEST_ACCOUNT_ERASURE_ACCEPT:
-    description: Cloudflare Worker Wrangler non-secret variable `SESSION_INGEST_ACCOUNT_ERASURE_ACCEPT`.
-    production: sts-only
-    targets:
-      - worker:session-ingest
-  SESSION_INGEST_CALLER_ACCEPT:
-    description: Cloudflare Worker Wrangler non-secret variable `SESSION_INGEST_CALLER_ACCEPT`.
-    production: binding-only
-    targets:
-      - worker:session-ingest
   SESSION_INGEST_LIVE_ROSTER:
     description: Cloudflare Worker Wrangler non-secret variable `SESSION_INGEST_LIVE_ROSTER`.
     production: 'on'
-    targets:
-      - worker:session-ingest
-  SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT:
-    description: Cloudflare Worker Wrangler non-secret variable `SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT`.
-    production: sts-only
     targets:
       - worker:session-ingest
   SESSION_INGEST_WORKER_URL:
@@ -1216,14 +1120,6 @@ vars:
     production: 'true'
     targets:
       - worker:session-sync-local
-  SHARED_RESOURCE_TOKENS_ENABLED:
-    description: Cloudflare Worker Wrangler non-secret variable `SHARED_RESOURCE_TOKENS_ENABLED`.
-    production: 'true'
-    targets:
-      - worker:security-auto-analysis
-      - worker:security-auto-analysis-dev
-      - worker:webhook-agent-ingest
-      - worker:webhook-agent-ingest-dev
   SIGNIN_ANACONDA_CLIENT_ID:
     description: Cloudflare Worker Wrangler non-secret variable `SIGNIN_ANACONDA_CLIENT_ID`.
     production: e71c4d81-129a-483b-aacc-706bfa923035
@@ -1472,11 +1368,6 @@ vars:
     production: '75'
     targets:
       - worker:cloud-agent-next
-  TRANSCRIPT_AUTH:
-    description: Cloudflare Worker Wrangler non-secret variable `TRANSCRIPT_AUTH`.
-    production: sts
-    targets:
-      - worker:session-ingest
   USAGE_INGEST_HEDGE_DELAY_MS:
     description: Cloudflare Worker Wrangler non-secret variable `USAGE_INGEST_HEDGE_DELAY_MS`.
     production: '1000'
@@ -1544,11 +1435,6 @@ vars:
     production: '{"apple":"sha256:2ad932c7c220f3d6c0a8b0a743f2f0cb0ae2c74fb70f70cd52426f8084038280","anthropic":"sha256:fda4abadd1d6101eb0f7c0b48fbbccefb9f1d063e7b2f08176c2d5c7e9af49b9","openai":"sha256:1a6bdbff1d72ea0ef7f44f46b70b1ec0ddeded3c6acaa8f2ae9323318896af24","anaconda":"sha256:746b836a3e13a545d51f4127463fd3c4764119c31289f21e51501644b181e701","linkedin":"sha256:3ee7f70b22a0d1034143f08c9bc5e7aa55673e7ce4c0a1df893ea824e35df20d"}'
     targets:
       - worker:uts
-  UTS_DO_RPC_AUTH_MODE:
-    description: Cloudflare Worker Wrangler non-secret variable `UTS_DO_RPC_AUTH_MODE`.
-    production: enforce
-    targets:
-      - worker:uts
   UTS_ENVIRONMENT:
     description: Cloudflare Worker Wrangler non-secret variable `UTS_ENVIRONMENT`.
     production: production
@@ -1571,11 +1457,6 @@ vars:
     production: Kilo Code <hi@app.kilocode.ai>
     targets:
       - worker:uts
-  UTS_NATIVE_EMAIL_SIGNIN:
-    description: Cloudflare Worker Wrangler non-secret variable `UTS_NATIVE_EMAIL_SIGNIN`.
-    production: 'on'
-    targets:
-      - worker:uts
   UTS_PERSONAL_DOMAIN_SSO_MODE:
     description: Cloudflare Worker Wrangler non-secret variable `UTS_PERSONAL_DOMAIN_SSO_MODE`.
     production: observe
@@ -1584,16 +1465,6 @@ vars:
   UTS_STAFF_ACCOUNT_IDS:
     description: Cloudflare Worker Wrangler non-secret variable `UTS_STAFF_ACCOUNT_IDS`.
     production: bdec2a94-2beb-4486-906e-cae1e1c15bec,ce12ef3d-ae95-4d77-b4f0-23735f0a0591,60451e07-3108-4946-9194-a77a601d0048
-    targets:
-      - worker:uts
-  UTS_THIRD_PARTY_CONSENT_ORG_PICKER:
-    description: Cloudflare Worker Wrangler non-secret variable `UTS_THIRD_PARTY_CONSENT_ORG_PICKER`.
-    production: 'on'
-    targets:
-      - worker:uts
-  UTS_THIRD_PARTY_DEVICE_GRANTS:
-    description: Cloudflare Worker Wrangler non-secret variable `UTS_THIRD_PARTY_DEVICE_GRANTS`.
-    production: 'on'
     targets:
       - worker:uts
   UTS_TURNSTILE_SITE_KEY:
@@ -1673,12 +1544,6 @@ vars:
     targets:
       - worker:security-auto-analysis-dev
       - worker:security-sync-dev
-  WEB_INTERNAL_AUTH_KILOCLAW:
-    description: Cloudflare Worker Wrangler non-secret variable `WEB_INTERNAL_AUTH`.
-    production: sts
-    targets:
-      - target: worker:kiloclaw
-        as: WEB_INTERNAL_AUTH
   WEB_ORIGIN:
     description: Cloudflare Worker Wrangler non-secret variable `WEB_ORIGIN`.
     production: https://app.kilo.ai

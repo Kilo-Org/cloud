@@ -666,6 +666,9 @@ export class UserConnectionDO extends DurableObject<Env> {
   // Prevents the rehydration path from delivering a duplicate response while the
   // durable write to 'done' is still in-flight.
   private completedCorrelationIds = new Set<string>();
+  // Correlations whose COMMAND_EXPIRED response was already delivered. A failed
+  // terminal write retries from the durable sweep without sending it again.
+  private pendingCommandTimeoutDelivered = new Set<string>();
 
   private stateReconstructed = false;
   private readonly latestPersonalHeartbeat = new WeakMap<WebSocket, object>();
@@ -983,7 +986,9 @@ export class UserConnectionDO extends DurableObject<Env> {
         const failure = await this.rebuildQueueMirrors();
         if (failure !== undefined) throw failure;
       });
-      await this.runAlarmPhase('expire_pending_commands', () => this.expirePendingCommands(now));
+      await this.runAlarmPhase('expire_pending_commands', () =>
+        this.expirePendingCommandsForAlarm(now)
+      );
       await this.runAlarmPhase('close_expired_relay_grants', () => this.closeExpiredRelayGrants());
       // One failing grant check must not skip the sockets after it.
       await this.runAlarmPhase('recheck_web_grants', () => this.recheckWebGrants(now));
@@ -3332,7 +3337,9 @@ export class UserConnectionDO extends DurableObject<Env> {
         const parsed = pendingSessionSchema.safeParse(value);
         if (parsed.success && parsed.data.sessionId === sessionId) {
           this.ctx.storage.kv.delete(key);
-          this.durablePendingCommandExpiresAt.delete(key.slice(PENDING_COMMAND_KEY_PREFIX.length));
+          const correlationId = key.slice(PENDING_COMMAND_KEY_PREFIX.length);
+          this.durablePendingCommandExpiresAt.delete(correlationId);
+          this.pendingCommandTimeoutDelivered.delete(correlationId);
         } else {
           pendingCommandRemaining = true;
         }
@@ -4768,6 +4775,16 @@ export class UserConnectionDO extends DurableObject<Env> {
   }
 
   private expirePendingCommands(now: number): void {
+    const deliveredInMemory = this.expireInMemoryPendingCommands(now);
+    this.ctx.waitUntil(this.sweepDurablePendingCommands(now, deliveredInMemory));
+  }
+
+  private async expirePendingCommandsForAlarm(now: number): Promise<void> {
+    const deliveredInMemory = this.expireInMemoryPendingCommands(now);
+    await this.sweepDurablePendingCommands(now, deliveredInMemory);
+  }
+
+  private expireInMemoryPendingCommands(now: number): Set<string> {
     // Track correlationIds already delivered in-memory so the durable
     // sweep does not double-deliver to the same web socket.
     const deliveredInMemory = new Set<string>();
@@ -4784,52 +4801,51 @@ export class UserConnectionDO extends DurableObject<Env> {
       }
       deliveredInMemory.add(id);
       this.completedCorrelationIds.add(id);
+      this.pendingCommandTimeoutDelivered.add(id);
       this.sendToWeb(entry.ws, {
         type: 'response',
         id: entry.originalId,
         error: COMMAND_EXPIRED_ERROR,
       });
     }
+    return deliveredInMemory;
+  }
 
-    // Step 26: sweep durable entries. Pending entries past their TTL are
-    // marked done with COMMAND_EXPIRED_ERROR; already-done entries are
-    // cleaned up via deletion. Each storage read is one bounded page.
-    this.ctx.waitUntil(
-      (async () => {
-        let cursor: string | undefined;
-        while (true) {
-          const entries = await this.listPendingCommandPage<PendingCommandEntry>(cursor);
-          if (entries.size === 0) break;
-          for (const [key, durable] of entries) {
-            if (!durable || typeof durable.expiresAt !== 'number') continue;
-            const correlationId = key.slice(PENDING_COMMAND_KEY_PREFIX.length);
+  // Step 26: sweep durable entries. Pending entries past their TTL are
+  // marked done with COMMAND_EXPIRED_ERROR; already-done entries are
+  // cleaned up via deletion. Each storage read is one bounded page.
+  private async sweepDurablePendingCommands(
+    now: number,
+    deliveredInMemory: ReadonlySet<string>
+  ): Promise<void> {
+    try {
+      let cursor: string | undefined;
+      while (true) {
+        const entries = await this.listPendingCommandPage<PendingCommandEntry>(cursor);
+        if (entries.size === 0) break;
+        for (const [key, durable] of entries) {
+          if (!durable || typeof durable.expiresAt !== 'number') continue;
+          const correlationId = key.slice(PENDING_COMMAND_KEY_PREFIX.length);
+          if (correlationId) {
+            this.durablePendingCommandExpiresAt.set(correlationId, durable.expiresAt);
+          }
+          if (durable.sessionId && this.isSessionDeleted(durable.sessionId)) {
+            this.ctx.storage.kv.delete(key);
             if (correlationId) {
-              this.durablePendingCommandExpiresAt.set(correlationId, durable.expiresAt);
+              this.durablePendingCommandExpiresAt.delete(correlationId);
+              this.pendingCommandTimeoutDelivered.delete(correlationId);
             }
-            if (durable.sessionId && this.isSessionDeleted(durable.sessionId)) {
-              this.ctx.storage.kv.delete(key);
-              if (correlationId) this.durablePendingCommandExpiresAt.delete(correlationId);
-              continue;
-            }
-            if (durable.expiresAt > now) continue;
+            continue;
+          }
+          if (durable.expiresAt > now) continue;
 
-            if (durable.state === 'pending') {
-              // Entries already delivered in the in-memory sweep above still need
-              // the durable 'done' mark, but should not claim or send again.
-              if (deliveredInMemory.has(correlationId)) {
-                await this.ctx.storage.put(key, {
-                  ...durable,
-                  state: 'done',
-                  error: COMMAND_EXPIRED_ERROR,
-                });
-                continue;
-              }
-              // Claim the correlation BEFORE the durable put so a concurrent
-              // sweep with a stale list snapshot cannot pass through its
-              // awaited put and send after we already delivered.
-              if (this.completedCorrelationIds.has(correlationId)) continue;
-              this.completedCorrelationIds.add(correlationId);
-
+          if (durable.state === 'pending') {
+            // Entries already delivered in-memory or on an earlier tick still
+            // need the durable 'done' mark, but must not send the timeout twice.
+            if (
+              deliveredInMemory.has(correlationId) ||
+              this.pendingCommandTimeoutDelivered.has(correlationId)
+            ) {
               try {
                 await this.ctx.storage.put(key, {
                   ...durable,
@@ -4837,46 +4853,66 @@ export class UserConnectionDO extends DurableObject<Env> {
                   error: COMMAND_EXPIRED_ERROR,
                 });
               } catch (error: unknown) {
-                // On storage failure: release the claim so a retry or another
-                // concurrent path can deliver.
-                this.completedCorrelationIds.delete(correlationId);
+                this.pendingCommandTimeoutDelivered.add(correlationId);
                 console.error('Failed to persist expirePendingCommands terminal outcome', {
                   errorClass: errorClass(error),
                 });
-                continue;
               }
-
-              // Deliver the terminal response to a live matching web socket
-              // that reconnected after the original socket disconnected (D8 case 3).
-              const webWs = this.findWebByConnectionId(durable.webConnectionId);
-              if (webWs) {
-                this.sendToWeb(webWs, {
-                  type: 'response',
-                  id: durable.originalId,
-                  error: COMMAND_EXPIRED_ERROR,
-                });
-              }
-            } else {
-              // Already done and past TTL: clean up. Release the completion
-              // marker so cross-sweep dedupe state does not accumulate through
-              // repeated TTL cleanup.
-              await this.ctx.storage.delete(key);
-              this.completedCorrelationIds.delete(correlationId);
-              if (correlationId) this.durablePendingCommandExpiresAt.delete(correlationId);
+              continue;
             }
+            // Claim the correlation BEFORE the durable put so a concurrent
+            // sweep with a stale list snapshot cannot pass through its
+            // awaited put and send after we already delivered.
+            if (this.completedCorrelationIds.has(correlationId)) continue;
+            this.completedCorrelationIds.add(correlationId);
+
+            try {
+              await this.ctx.storage.put(key, {
+                ...durable,
+                state: 'done',
+                error: COMMAND_EXPIRED_ERROR,
+              });
+            } catch (error: unknown) {
+              // On storage failure: release the claim so a retry or another
+              // concurrent path can deliver.
+              this.completedCorrelationIds.delete(correlationId);
+              console.error('Failed to persist expirePendingCommands terminal outcome', {
+                errorClass: errorClass(error),
+              });
+              continue;
+            }
+
+            // Deliver the terminal response to a live matching web socket
+            // that reconnected after the original socket disconnected (D8 case 3).
+            const webWs = this.findWebByConnectionId(durable.webConnectionId);
+            if (webWs) {
+              this.sendToWeb(webWs, {
+                type: 'response',
+                id: durable.originalId,
+                error: COMMAND_EXPIRED_ERROR,
+              });
+            }
+          } else {
+            // Already done and past TTL: clean up. Release the completion
+            // marker so cross-sweep dedupe state does not accumulate through
+            // repeated TTL cleanup.
+            await this.ctx.storage.delete(key);
+            this.completedCorrelationIds.delete(correlationId);
+            this.pendingCommandTimeoutDelivered.delete(correlationId);
+            if (correlationId) this.durablePendingCommandExpiresAt.delete(correlationId);
           }
-          if (entries.size < PENDING_COMMAND_PAGE_SIZE) break;
-          let lastKey: string | undefined;
-          for (const key of entries.keys()) lastKey = key;
-          if (lastKey === undefined) break;
-          cursor = lastKey;
         }
-      })().catch((error: unknown) => {
-        console.error('Failed to sweep durable pending commands', {
-          errorClass: errorClass(error),
-        });
-      })
-    );
+        if (entries.size < PENDING_COMMAND_PAGE_SIZE) break;
+        let lastKey: string | undefined;
+        for (const key of entries.keys()) lastKey = key;
+        if (lastKey === undefined) break;
+        cursor = lastKey;
+      }
+    } catch (error: unknown) {
+      console.error('Failed to sweep durable pending commands', {
+        errorClass: errorClass(error),
+      });
+    }
   }
 
   private scheduleNextAlarm(now: number): void {
@@ -4955,6 +4991,7 @@ export class UserConnectionDO extends DurableObject<Env> {
         this.durablePendingCommandsRebuilt = true;
       } catch (error: unknown) {
         console.error('Failed to rebuild durable pending command mirror', {
+          event: 'durable_pending_command_mirror_rebuild_failed',
           errorClass: errorClass(error),
         });
         if (failure === undefined) failure = error;

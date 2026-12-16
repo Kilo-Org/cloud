@@ -10385,6 +10385,138 @@ describe('UserConnectionDO', () => {
       }
     });
 
+    it('awaits durable cleanup in the alarm before choosing the next deadline across pages', async () => {
+      const now = 1_700_000_000_000;
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+      const { doInstance, ctx } = setup();
+      const expiredDeadline = now + 10_000;
+      const nextDeadline = now + 60_000;
+      for (let i = 0; i < PENDING_COMMAND_PAGE_SIZE; i++) {
+        await ctx.storage.put(`pendingCommand/a-${String(i).padStart(2, '0')}`, {
+          sessionId: 'ses-sweep',
+          originalId: `a-original-${i}`,
+          command: 'send_message',
+          targetConnectionId: 'cli-sweep',
+          expiresAt: nextDeadline,
+          webConnectionId: 'web-sweep',
+          state: 'done' as const,
+        });
+      }
+      await ctx.storage.put('pendingCommand/z-expired', {
+        sessionId: 'ses-sweep',
+        originalId: 'z-original',
+        command: 'send_message',
+        targetConnectionId: 'cli-sweep',
+        expiresAt: expiredDeadline,
+        webConnectionId: 'web-sweep',
+        state: 'done' as const,
+        result: { padding: 'x'.repeat(1_024) },
+      });
+
+      // Warm the object so the mirrors are built before the delayed cleanup.
+      await doInstance.alarm();
+      await expect(ctx.storage.getAlarm()).resolves.toBe(expiredDeadline);
+
+      clock.mockReturnValue(expiredDeadline);
+      ctx.storage.setAlarm.mockClear();
+
+      const secondPageGate = Promise.withResolvers<void>();
+      let delayedPage = false;
+      const originalList = ctx.storage.list;
+      ctx.storage.list = vi.fn(async (opts?: FakeListOptions) => {
+        const page = await originalList(opts);
+        if (opts?.prefix === 'pendingCommand/' && opts.startAfter !== undefined && !delayedPage) {
+          delayedPage = true;
+          await secondPageGate.promise;
+        }
+        return page;
+      }) as typeof ctx.storage.list;
+
+      let alarmSettled = false;
+      const alarmPromise = doInstance.alarm().then(() => {
+        alarmSettled = true;
+      });
+      await flushAsync();
+      expect(alarmSettled).toBe(false);
+      expect(ctx.storage.store.has('pendingCommand/z-expired')).toBe(true);
+
+      secondPageGate.resolve();
+      await alarmPromise;
+
+      expect(ctx.storage.store.has('pendingCommand/z-expired')).toBe(false);
+      expect(ctx.storage.setAlarm).toHaveBeenLastCalledWith(nextDeadline);
+    });
+
+    it('retries a failed timeout terminal write without sending the timeout twice', async () => {
+      const now = 1_000_000;
+      vi.spyOn(Date, 'now').mockReturnValue(now);
+      const { doInstance, mockCtx, ctx } = setup();
+      const cliWs = addCliSocket(mockCtx, 'cli-timeout');
+      const webWs = addWebSocket(mockCtx, 'web-timeout');
+      sendHeartbeat(doInstance, cliWs, [makeSession('s1')]);
+      cliWs.send.mockClear();
+      await sendCommand(doInstance, webWs, {
+        id: 'timeout-cmd',
+        command: 'send_message',
+        sessionId: 's1',
+      });
+      const correlationId = getCorrelationId(cliWs);
+      webWs.send.mockClear();
+
+      const originalPut = ctx.storage.put;
+      let failNextPut = true;
+      ctx.storage.put = vi.fn(async (...args: unknown[]) => {
+        if (failNextPut) {
+          failNextPut = false;
+          throw new Error('storage write failed');
+        }
+        return (originalPut as any)(...args);
+      });
+
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      vi.mocked(Date.now).mockReturnValue(now + 35_001);
+      await doInstance.alarm();
+      await flushAsync();
+
+      const timeoutResponses = () =>
+        allSent(webWs).filter(m => m.type === 'response' && m.id === 'timeout-cmd');
+      expect(timeoutResponses()).toHaveLength(1);
+      const pendingEntry = await ctx.storage.get(`pendingCommand/${correlationId}`);
+      expect((pendingEntry as Record<string, unknown>).state).toBe('pending');
+
+      await doInstance.alarm();
+      await flushAsync();
+      const doneEntry = await ctx.storage.get(`pendingCommand/${correlationId}`);
+      expect((doneEntry as Record<string, unknown>).state).toBe('done');
+      expect(timeoutResponses()).toHaveLength(1);
+
+      await doInstance.alarm();
+      await flushAsync();
+      expect(ctx.storage.store.has(`pendingCommand/${correlationId}`)).toBe(false);
+      error.mockRestore();
+    });
+
+    it('logs a stable event when the durable pending mirror rebuild fails', async () => {
+      const now = 1_700_000_000_000;
+      vi.spyOn(Date, 'now').mockReturnValue(now);
+      const { doInstance, ctx } = setup();
+      ctx.storage.list.mockImplementation(async (opts?: FakeListOptions) => {
+        if (opts?.prefix === 'pendingCommand/') throw new Error('pending read failed');
+        return new Map();
+      });
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const internal = doInstance as unknown as {
+        scheduleNextAlarmNow(at: number): Promise<void>;
+      };
+
+      await expect(internal.scheduleNextAlarmNow(now)).rejects.toThrow('pending read failed');
+      expect(error).toHaveBeenCalledWith('Failed to rebuild durable pending command mirror', {
+        event: 'durable_pending_command_mirror_rebuild_failed',
+        errorClass: 'Error',
+      });
+      error.mockRestore();
+    });
+
     it('persists the exact CLI string error in the durable entry, not CLI_COMMAND_ERROR', async () => {
       const { doInstance, mockCtx, ctx } = setup();
       const cliWs = addCliSocket(mockCtx, 'cli-1');

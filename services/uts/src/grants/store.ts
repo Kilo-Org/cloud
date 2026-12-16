@@ -9,6 +9,7 @@ import type { clientKind } from '../db/tables';
 import type { DpopProof } from '../oauth/dpop';
 import type { FeedEntry } from '../revocation/entries';
 import {
+  browserSessionConnectionById,
   codeBinding,
   grantBinding,
   grantBindingByToken,
@@ -321,12 +322,23 @@ export function identityStoreGrants(
 
   return {
     async issueCode(input) {
+      const { accountId, orgId, browserSessionId, scopes } = input;
+      if (orgId === null && browserSessionId !== null) {
+        const session = await store.drizzle(db =>
+          browserSessionConnectionById(db, browserSessionId)
+        );
+        const sessionSso =
+          session?.connection == null || session.organization === null
+            ? null
+            : await ssoAuthorityForConnection(ports.sso, session.connection);
+        return store.transaction(tx => issueCode(tx, input, null, sessionSso));
+      }
       // A scope that carries the selected organization's proof asks Web for that authority even
       // where the policy is optional, so the code stores a proof the exchange re-checks.
-      const authority = await resolveOrgAuthorityOrNull(ports, input.accountId, input.orgId, {
-        requireSsoAuthority: requiresSelectedOrgProof(input.scopes),
+      const authority = await resolveOrgAuthorityOrNull(ports, accountId, orgId, {
+        requireSsoAuthority: requiresSelectedOrgProof(scopes),
       });
-      return store.transaction(tx => issueCode(tx, input, authority));
+      return store.transaction(tx => issueCode(tx, input, authority, null));
     },
     async exchangeCode(input) {
       const binding = await store.drizzle(db => codeBinding(db, input.codeHash));

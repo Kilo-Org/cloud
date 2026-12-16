@@ -43,6 +43,23 @@ describe('runtimeProxyOriginAdmitted', () => {
     }
   );
 
+  it.each(['vercel', 'cloudflare'] as const)(
+    'refuses retired %s outside the enforcement cohort',
+    async provider => {
+      expect(
+        await runtimeProxyOriginAdmitted({
+          storage: memoryStorage(),
+          env: { ...env, RUNTIME_PROXY_ORIGIN_ENFORCE_IDS: undefined },
+          owner,
+          provider,
+          allocationId: 'alloc-1',
+          outboundId: 'egress-1',
+          presented: undefined,
+        })
+      ).toBe(false);
+    }
+  );
+
   it('requires this egress proof for an allocation that started with origin proofs', async () => {
     const storage = memoryStorage();
     markRuntimeProxyOriginAllocation(storage, 'alloc-1');

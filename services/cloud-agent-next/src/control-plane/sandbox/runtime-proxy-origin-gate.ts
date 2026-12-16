@@ -78,6 +78,8 @@ export async function runtimeProxyOriginStatus(input: RuntimeProxyOriginInput) {
 }
 
 export async function runtimeProxyOriginAdmitted(input: RuntimeProxyOriginInput): Promise<boolean> {
+  // A retired runtime has no live compute, whatever the enforcement cohort.
+  if (isRetiredSandboxProvider(input.provider)) return false;
   const enforceIds = input.env.RUNTIME_PROXY_ORIGIN_ENFORCE_IDS;
   const enforced =
     isOrgInList(enforceIds, input.owner.userId) || isOrgInList(enforceIds, input.owner.orgId);

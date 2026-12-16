@@ -84,16 +84,26 @@ const ROUTING_COLUMNS = sql.raw(
  * The hours, from `start` and before `end` when given, whose routing build's
  * comparison passed against the current general build of the hour. A missing
  * marker, a failed comparison, or a general rebuild since the comparison
- * leaves an hour out until the routing hour is checked again.
+ * leaves an hour out until the routing hour is checked again. With
+ * `minBuildVersion`, only hours built at that version or later count.
  */
-export function verifiedRoutingHoursSql(start: string, end: string | null): SQL {
+export function verifiedRoutingHoursSql(
+  start: string,
+  end: string | null,
+  minBuildVersion?: number
+): SQL {
+  const minVersion =
+    minBuildVersion === undefined
+      ? sql``
+      : sql`
+      AND rh.build_version >= ${minBuildVersion}::integer`;
   return sql`SELECT rh.hour
     FROM ${auto_routing_usage_hourly_hours} rh
     JOIN ${usage_hourly_hours} gh ON gh.hour = rh.hour
     WHERE rh.hour >= ${start}::timestamptz
       ${end === null ? sql`` : sql`AND rh.hour < ${end}::timestamptz`}
       AND rh.general_usage_matches
-      AND rh.general_usage_built_at = gh.built_at`;
+      AND rh.general_usage_built_at = gh.built_at${minVersion}`;
 }
 
 /**

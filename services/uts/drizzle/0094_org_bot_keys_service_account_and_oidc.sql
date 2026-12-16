@@ -3,8 +3,9 @@
 -- rollout, and create uts.oidc_trust_policies for Workload OIDC token exchange.
 
 SET LOCAL ROLE uts_owner;
+--> statement-breakpoint
 SET LOCAL lock_timeout = '5s';
-
+--> statement-breakpoint
 DO $$
 DECLARE
   v_attempt integer := 0;
@@ -24,22 +25,22 @@ BEGIN
   END LOOP;
 END
 $$;
-
+--> statement-breakpoint
 ALTER TABLE uts.org_bot_keys
   ADD COLUMN IF NOT EXISTS bot_user_id text;
-
+--> statement-breakpoint
 ALTER TABLE uts.org_bot_keys
   DROP CONSTRAINT IF EXISTS org_bot_keys_bot_user_id_len_check;
-
+--> statement-breakpoint
 ALTER TABLE uts.org_bot_keys
   ADD CONSTRAINT org_bot_keys_bot_user_id_len_check
   CHECK (bot_user_id IS NULL OR (length(bot_user_id) >= 1 AND length(bot_user_id) <= 128)) NOT VALID;
-
+--> statement-breakpoint
 ALTER TABLE uts.org_bot_keys
   VALIDATE CONSTRAINT org_bot_keys_bot_user_id_len_check;
-
+--> statement-breakpoint
 GRANT INSERT (bot_user_id) ON uts.org_bot_keys TO uts_app;
-
+--> statement-breakpoint
 CREATE OR REPLACE FUNCTION uts.lookup_bot_key_v2(p_token_hash bytea)
 RETURNS TABLE(
   bot_key_id uuid,
@@ -76,10 +77,11 @@ AS $$
       OR (k.flagged_at IS NOT NULL AND k.flagged_at + interval '7 days' > now())
     );
 $$;
-
+--> statement-breakpoint
 REVOKE ALL ON FUNCTION uts.lookup_bot_key_v2(bytea) FROM PUBLIC;
+--> statement-breakpoint
 GRANT EXECUTE ON FUNCTION uts.lookup_bot_key_v2(bytea) TO uts_pat;
-
+--> statement-breakpoint
 CREATE TABLE IF NOT EXISTS uts.oidc_trust_policies (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   org_id uuid NOT NULL,
@@ -101,7 +103,7 @@ CREATE TABLE IF NOT EXISTS uts.oidc_trust_policies (
     OR (status = 'revoked' AND revoked_at IS NOT NULL AND revoked_by IS NOT NULL)
   )
 );
-
+--> statement-breakpoint
 CREATE OR REPLACE FUNCTION uts.guard_oidc_trust_policy_revocation()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -115,22 +117,24 @@ BEGIN
   RETURN NEW;
 END;
 $$;
-
+--> statement-breakpoint
 DROP TRIGGER IF EXISTS oidc_trust_policies_monotonic_revocation ON uts.oidc_trust_policies;
+--> statement-breakpoint
 CREATE TRIGGER oidc_trust_policies_monotonic_revocation
   BEFORE UPDATE OF status ON uts.oidc_trust_policies
   FOR EACH ROW
   EXECUTE FUNCTION uts.guard_oidc_trust_policy_revocation();
-
+--> statement-breakpoint
 CREATE INDEX IF NOT EXISTS oidc_trust_policies_org_bot_active_idx
   ON uts.oidc_trust_policies (org_id, bot_user_id)
   WHERE status = 'active';
-
+--> statement-breakpoint
 CREATE INDEX IF NOT EXISTS oidc_trust_policies_bot_issuer_active_idx
   ON uts.oidc_trust_policies (bot_user_id, issuer)
   WHERE status = 'active';
-
+--> statement-breakpoint
 GRANT SELECT, INSERT ON uts.oidc_trust_policies TO uts_app;
+--> statement-breakpoint
 GRANT UPDATE (status, revoked_at, revoked_by, last_used_at) ON uts.oidc_trust_policies TO uts_app;
-
+--> statement-breakpoint
 RESET ROLE;

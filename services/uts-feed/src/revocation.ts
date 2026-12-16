@@ -92,11 +92,8 @@ type FeedFailures = {
 };
 
 let failures: FeedFailures | null = null;
-/** Test seam: the start feed for new isolate state; `null` chooses one at random. */
-let startFeedOverride: number | null = null;
 
 function chooseStartFeed(): number {
-  if (startFeedOverride !== null) return startFeedOverride;
   const byte = new Uint8Array(1);
   crypto.getRandomValues(byte);
   return byte[0] % UTS_FEED_COUNT;
@@ -833,13 +830,9 @@ async function listFromObjects(
   return misconfigured === order.length ? { status: 'misconfigured' } : { status: 'unavailable' };
 }
 
-/**
- * Test seam: clears the state that a new isolate would not have, L1 copies included, and selects
- * the start feed that new state uses.
- */
-export function resetFeedFailures(startFeed = 0): void {
+/** Test seam: clears the state that a new isolate would not have, L1 copies included. */
+export function resetFeedFailures(): void {
   failures = null;
-  startFeedOverride = startFeed;
   httpsState = undefined;
   rpcState = undefined;
   headL1 = null;

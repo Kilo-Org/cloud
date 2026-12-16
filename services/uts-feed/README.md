@@ -80,9 +80,9 @@ this Worker's deployed name as `props.caller`) and serves (`src/revocation.ts`):
   the reads. An object gets 1 second to answer, then the other object is read. An object that
   failed, answered `unavailable`, or answered a head over 20 seconds old is skipped for 30 seconds,
   unless both failed. A head's `iat` is the start of its object's last good backfill. The head
-  stays in each data center's cache for 5 seconds, under a key that carries this deployment's
-  version id, and its `iat` and hash are read from the head itself; a cached head past 20 seconds
-  is not served. Both failing answers `unavailable`; both refusing to load answers `misconfigured`.
+  stays only in each isolate for 5 seconds, keyed by environment and cache segment, and its `iat`
+  and hash are read from the head itself; a cached head past 20 seconds is not served. Both
+  failing answers `unavailable`; both refusing to load answers `misconfigured`.
 - **List** by its hash: from the data center's cache (10 minutes) when its bytes still hash to the
   name, otherwise from the objects in the isolate's order; bytes that do not match the hash are
   refused and the other object is read; objects skipped after a failure are read last. `not_found`

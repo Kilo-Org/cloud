@@ -6,7 +6,7 @@ import { promisify } from 'node:util';
 import {
   exportLocalTargetVars,
   loadManifest,
-  type LocalVarExport,
+  type LocalEnvEntry,
 } from '../../../packages/env-config/src/index';
 import { localWorkers } from '../auth/worker';
 import { detectLanIp } from '../lan-ip';
@@ -169,21 +169,18 @@ function getWranglerEnvConfig(
   return isJsonObject(envConfig) ? envConfig : undefined;
 }
 
-function toEnvSyncAnnotation(entry: LocalVarExport): Annotation {
+function toEnvSyncAnnotation(entry: LocalEnvEntry): Annotation {
   const derivation = entry.localDerivation;
   if (!derivation) return { type: 'passthrough' };
   switch (derivation.kind) {
     case 'url':
+    case 'lan-url':
       return {
         type: 'url',
-        services: [{ name: derivation.service, path: derivation.path }],
+        services: [{ name: derivation.service }],
       };
     case 'override':
       return { type: 'override' };
-    case 'from':
-      return { type: 'from', envLocalKey: derivation.sourceKey };
-    case 'exec':
-      return { type: 'exec', command: derivation.command, args: [...derivation.args] };
   }
 }
 

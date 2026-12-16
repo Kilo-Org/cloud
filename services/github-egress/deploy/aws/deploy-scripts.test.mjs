@@ -522,6 +522,7 @@ test('deploy.sh rolls back to previous AMI and template when post-deploy verific
         AMI_ID: 'ami-0a0000000000002',
         POLL_INTERVAL_SECONDS: '1',
         HEALTH_POLL_SECONDS: '2',
+        PUBLIC_HEALTH_POLL_SECONDS: '2',
         LOG_POLL_SECONDS: '2',
       },
       encoding: 'utf8',
@@ -533,6 +534,112 @@ test('deploy.sh rolls back to previous AMI and template when post-deploy verific
     );
     assert.equal(executeCalls.length, 2);
     assert.match(executeCalls[1].join(' '), /github-egress-rollback-/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('deploy.sh fails immediately when create-change-set fails without polling describe-change-set', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'egress-deploy-cs-fail-'));
+  try {
+    const { binDir, readCalls } = makeFakeBin(
+      dir,
+      deployAwsHandler(`
+if (args[0] === 'cloudformation' && args[1] === 'create-change-set') {
+  console.error('AccessDeniedException');
+  process.exit(254);
+}
+`)
+    );
+    const result = spawnSync('bash', [deployScript], {
+      env: {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH}`,
+        AMI_ID: 'ami-0a0000000000002',
+        POLL_INTERVAL_SECONDS: '1',
+        CHANGESET_POLL_SECONDS: '2',
+      },
+      encoding: 'utf8',
+      timeout: 10000,
+    });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /create-change-set failed/);
+    const calls = readCalls().map(c => `${c[0]} ${c[1]}`);
+    assert.ok(!calls.includes('cloudformation describe-change-set'));
+    assert.ok(!calls.includes('cloudformation execute-change-set'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('deploy.sh fails closed when describe-change-set returns malformed JSON', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'egress-deploy-cs-badjson-'));
+  try {
+    const { binDir, readCalls } = makeFakeBin(
+      dir,
+      deployAwsHandler(`
+if (args[0] === 'cloudformation' && args[1] === 'describe-change-set') {
+  console.log('not-json');
+  process.exit(0);
+}
+`)
+    );
+    const result = spawnSync('bash', [deployScript], {
+      env: {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH}`,
+        AMI_ID: 'ami-0a0000000000002',
+        POLL_INTERVAL_SECONDS: '1',
+        CHANGESET_POLL_SECONDS: '2',
+      },
+      encoding: 'utf8',
+      timeout: 10000,
+    });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /failed to parse change set status/);
+    const calls = readCalls().map(c => `${c[0]} ${c[1]}`);
+    assert.ok(!calls.includes('cloudformation execute-change-set'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('deploy.sh retries transient public /healthz errors before succeeding without rollback', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'egress-deploy-health-retry-'));
+  const counterFile = join(dir, 'curl-attempts.txt');
+  try {
+    const flakyCurl = `#!/bin/sh
+count=0
+if [ -f "${counterFile}" ]; then
+  count=$(cat "${counterFile}")
+fi
+count=$((count + 1))
+printf '%s' "$count" >"${counterFile}"
+if [ "$count" -lt 3 ]; then
+  exit 22
+fi
+printf 'ok\\n'
+`;
+    const { binDir, readCalls } = makeFakeBin(dir, deployAwsHandler(), flakyCurl);
+    const result = spawnSync('bash', [deployScript], {
+      env: {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH}`,
+        AMI_ID: 'ami-0a0000000000002',
+        KEEP_AMIS: '2',
+        POLL_INTERVAL_SECONDS: '0',
+        HEALTH_POLL_SECONDS: '5',
+        PUBLIC_HEALTH_POLL_SECONDS: '5',
+        LOG_POLL_SECONDS: '5',
+      },
+      encoding: 'utf8',
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(readFileSync(counterFile, 'utf8'), '3');
+    const executeCalls = readCalls().filter(
+      c => c[0] === 'cloudformation' && c[1] === 'execute-change-set'
+    );
+    assert.equal(executeCalls.length, 1);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

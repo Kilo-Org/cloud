@@ -65,6 +65,21 @@
       "AllowedPattern": "^lt-[0-9a-f]+$",
       "Description": "ID of the LaunchTemplate created by the github-egress stack."
     },
+    "EgressPrivateSubnetAId": {
+      "Type": "String",
+      "AllowedPattern": "^subnet-[0-9a-f]+$",
+      "Description": "ID of PrivateSubnetA created by the github-egress stack, used for Auto Scaling launch-template dry-run validation."
+    },
+    "EgressPrivateSubnetBId": {
+      "Type": "String",
+      "AllowedPattern": "^subnet-[0-9a-f]+$",
+      "Description": "ID of PrivateSubnetB created by the github-egress stack, used for Auto Scaling launch-template dry-run validation."
+    },
+    "EgressInstanceSecurityGroupId": {
+      "Type": "String",
+      "AllowedPattern": "^sg-[0-9a-f]+$",
+      "Description": "ID of InstanceSecurityGroup created by the github-egress stack, used for Auto Scaling launch-template dry-run validation."
+    },
     "BakeAvailabilityZone": {
       "Type": "AWS::EC2::AvailabilityZone::Name",
       "Default": "us-east-1a",
@@ -500,6 +515,43 @@
                   "Condition": {
                     "StringEquals": {
                       "aws:RequestTag/Purpose": "github-egress-builder"
+                    }
+                  }
+                },
+                {
+                  "Sid": "AllowEgressLaunchTemplateResource",
+                  "Effect": "Allow",
+                  "Action": "ec2:RunInstances",
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:ec2:us-east-1:${AWS::AccountId}:launch-template/${EgressLaunchTemplateId}"
+                  }
+                },
+                {
+                  "Sid": "ValidateEgressAutoScalingLaunch",
+                  "Effect": "Allow",
+                  "Action": "ec2:RunInstances",
+                  "Resource": [
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:ec2:us-east-1:${AWS::AccountId}:subnet/${EgressPrivateSubnetAId}"
+                    },
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:ec2:us-east-1:${AWS::AccountId}:subnet/${EgressPrivateSubnetBId}"
+                    },
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:ec2:us-east-1:${AWS::AccountId}:security-group/${EgressInstanceSecurityGroupId}"
+                    },
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:ec2:us-east-1:${AWS::AccountId}:instance/*"
+                    },
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:ec2:us-east-1:${AWS::AccountId}:volume/*"
+                    }
+                  ],
+                  "Condition": {
+                    "ArnEquals": {
+                      "ec2:LaunchTemplate": {
+                        "Fn::Sub": "arn:${AWS::Partition}:ec2:us-east-1:${AWS::AccountId}:launch-template/${EgressLaunchTemplateId}"
+                      }
                     }
                   }
                 },

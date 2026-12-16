@@ -165,8 +165,17 @@ test('one Auto Scaling group runs in each private subnet and both roll on an AMI
       },
     });
   }
-  // EgressGroupB rolls only after EgressGroupA proves healthy so a bad AMI cannot drain both zones.
-  assert.equal(resources.EgressGroupB.DependsOn, 'EgressGroupA');
+  // Fresh stacks must create each AZ's NAT route and subnet association before instances boot and
+  // call cfn-signal, and EgressGroupB rolls only after EgressGroupA proves healthy.
+  assert.deepEqual(resources.EgressGroupA.DependsOn, [
+    'PrivateRouteA',
+    'PrivateSubnetARouteAssociation',
+  ]);
+  assert.deepEqual(resources.EgressGroupB.DependsOn, [
+    'EgressGroupA',
+    'PrivateRouteB',
+    'PrivateSubnetBRouteAssociation',
+  ]);
   assert.deepEqual(subnets, [ref('PrivateSubnetA'), ref('PrivateSubnetB')]);
   assert.deepEqual(
     subnets.map(subnet => resources[subnet.Ref].Properties.AvailabilityZone),

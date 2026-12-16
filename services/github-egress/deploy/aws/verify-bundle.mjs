@@ -26,9 +26,21 @@ function freePort() {
   });
 }
 
-function unsignedJwt(payload) {
+function eddsaProbeJwt(payload) {
   const b64 = obj => Buffer.from(JSON.stringify(obj)).toString('base64url');
-  return `${b64({ alg: 'RS256', typ: 'JWT' })}.${b64(payload)}.signature`;
+  // Valid EdDSA/at+jwt/kid header passes pre-issuer checks in inspectSignedToken; a 32-byte
+  // signature fails offline at the 64-byte signature length check (never touching JWKS) ONLY when
+  // the issuer itself is accepted.
+  const shortSig = Buffer.alloc(32, 1).toString('base64url');
+  return `${b64({ alg: 'EdDSA', typ: 'at+jwt', kid: 'kilo-sts-verify' })}.${b64(payload)}.${shortSig}`;
+}
+
+function parseJsonLines(chunks) {
+  return chunks
+    .join('')
+    .split('\n')
+    .filter(Boolean)
+    .map(line => JSON.parse(line));
 }
 
 const bundleSource = readFileSync(bundlePath, 'utf8');
@@ -96,23 +108,62 @@ try {
     new RegExp(`resource_metadata="${publicUrl}/\\.well-known/oauth-protected-resource"`)
   );
 
-  // 3. Retired/wrong STS issuer is rejected locally with 401 (no network call).
+  // 3. Retired STS issuer reaches inspectSignedToken's issuer check and is denied with code=issuer.
   const wrongIssuer = await fetch(
     `http://127.0.0.1:${port}/verify-caller/api.github.com/repos/o/r`,
     {
       method: 'POST',
       headers: {
         'x-kilo-org': orgId,
-        'kilo-egress-authorization': `Bearer ${unsignedJwt({ iss: 'https://sts.kiloapps.io', sub: 'test' })}`,
+        'kilo-egress-authorization': `Bearer ${eddsaProbeJwt({ iss: 'https://sts.kiloapps.io', sub: 'test' })}`,
       },
     }
   );
   assert.equal(wrongIssuer.status, 401);
   assert.equal(wrongIssuer.headers.get('kilo-egress-refusal'), 'egress_auth_rejected');
+  const wrongIssuerReqId = wrongIssuer.headers.get('kilo-egress-request-id');
+  assert.ok(wrongIssuerReqId, 'wrong issuer refusal must emit kilo-egress-request-id');
 
-  const combinedStdout = stdoutLines.join('');
-  assert.match(combinedStdout, /"event":"github_egress_started"/);
-  assert.match(combinedStdout, /"environments":\["production"\]/);
+  // 4. Canonical production STS issuer passes the issuer check and fails offline on signature size
+  // (code=signature), proving expectedProductionIssuer is actively accepted without any network call.
+  const primaryIssuer = await fetch(
+    `http://127.0.0.1:${port}/verify-caller/api.github.com/repos/o/r`,
+    {
+      method: 'POST',
+      headers: {
+        'x-kilo-org': orgId,
+        'kilo-egress-authorization': `Bearer ${eddsaProbeJwt({ iss: expectedProductionIssuer, sub: 'test' })}`,
+      },
+    }
+  );
+  assert.equal(primaryIssuer.status, 401);
+  assert.equal(primaryIssuer.headers.get('kilo-egress-refusal'), 'egress_auth_rejected');
+  const primaryIssuerReqId = primaryIssuer.headers.get('kilo-egress-request-id');
+  assert.ok(primaryIssuerReqId, 'primary issuer refusal must emit kilo-egress-request-id');
+
+  const events = parseJsonLines(stdoutLines);
+  const started = events.find(event => event.event === 'github_egress_started');
+  assert.ok(started, 'bundle must log github_egress_started');
+  assert.deepEqual(started.environments, ['production']);
+
+  const wrongIssuerDenied = events.find(
+    event => event.event === 'github_egress_denied' && event.egress_request_id === wrongIssuerReqId
+  );
+  assert.equal(
+    wrongIssuerDenied?.code,
+    'issuer',
+    `retired issuer must be rejected at the issuer check (got ${JSON.stringify(wrongIssuerDenied)})`
+  );
+
+  const primaryIssuerDenied = events.find(
+    event =>
+      event.event === 'github_egress_denied' && event.egress_request_id === primaryIssuerReqId
+  );
+  assert.equal(
+    primaryIssuerDenied?.code,
+    'signature',
+    `canonical issuer ${expectedProductionIssuer} must pass issuer check and fail offline on signature size (got ${JSON.stringify(primaryIssuerDenied)})`
+  );
   console.log(
     JSON.stringify({ verified: true, bundlePath, sha256, issuer: expectedProductionIssuer })
   );

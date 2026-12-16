@@ -103,6 +103,37 @@ test('CI deploy role restricts writes to tagged builders, change sets, and expli
   assert.deepEqual(bySid.LaunchBuilderInstanceAndVolume.Condition, {
     StringEquals: { 'aws:RequestTag/Purpose': 'github-egress-builder' },
   });
+
+  // Auto Scaling UpdateAutoScalingGroup validates the caller via an internal ec2:RunInstances
+  // dry-run against the production launch template, private subnets, and instance security group.
+  assert.deepEqual(bySid.AllowEgressLaunchTemplateResource.Resource, {
+    'Fn::Sub':
+      'arn:${AWS::Partition}:ec2:us-east-1:${AWS::AccountId}:launch-template/${EgressLaunchTemplateId}',
+  });
+  assert.deepEqual(bySid.ValidateEgressAutoScalingLaunch.Condition, {
+    ArnEquals: {
+      'ec2:LaunchTemplate': {
+        'Fn::Sub':
+          'arn:${AWS::Partition}:ec2:us-east-1:${AWS::AccountId}:launch-template/${EgressLaunchTemplateId}',
+      },
+    },
+  });
+  assert.deepEqual(bySid.ValidateEgressAutoScalingLaunch.Resource, [
+    {
+      'Fn::Sub':
+        'arn:${AWS::Partition}:ec2:us-east-1:${AWS::AccountId}:subnet/${EgressPrivateSubnetAId}',
+    },
+    {
+      'Fn::Sub':
+        'arn:${AWS::Partition}:ec2:us-east-1:${AWS::AccountId}:subnet/${EgressPrivateSubnetBId}',
+    },
+    {
+      'Fn::Sub':
+        'arn:${AWS::Partition}:ec2:us-east-1:${AWS::AccountId}:security-group/${EgressInstanceSecurityGroupId}',
+    },
+    { 'Fn::Sub': 'arn:${AWS::Partition}:ec2:us-east-1:${AWS::AccountId}:instance/*' },
+    { 'Fn::Sub': 'arn:${AWS::Partition}:ec2:us-east-1:${AWS::AccountId}:volume/*' },
+  ]);
   assert.deepEqual(bySid.ManageTaggedBuilders.Condition, {
     StringEquals: { 'ec2:ResourceTag/Purpose': 'github-egress-builder' },
   });

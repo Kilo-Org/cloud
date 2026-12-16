@@ -161,7 +161,9 @@ the port at boot.
      --query 'Stacks[0].Outputs[].{Key:OutputKey,Value:OutputValue}' --output table
    ```
 
-   Create a CNAME (or Route 53 alias) from the host name in `PublicUrl` to `LoadBalancerDnsName`.
+   Create a Cloudflare-proxied (`orange-cloud`) CNAME from the host name in `PublicUrl` to
+   `LoadBalancerDnsName`. `AlbSecurityGroup` restricts HTTPS port 443 to Cloudflare's IPv4 ranges,
+   so direct (unproxied) CNAMEs or Route 53 aliases will not reach the load balancer or `/healthz`.
 4. Add `EgressAddressA` and `EgressAddressB` to the IP allow list of both GitHub Apps,
    `kiloconnect` and `kiloconnect-lite`. Each organization that uses the shared egress must enable
    "IP allow list configuration for installed GitHub Apps". The customer steps, including the

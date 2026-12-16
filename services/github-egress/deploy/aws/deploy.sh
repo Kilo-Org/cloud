@@ -13,8 +13,10 @@ STACK_POLICY_PATH="${STACK_POLICY_PATH:-${SCRIPT_DIR}/stack-policy.json}"
 AMI_ID="${AMI_ID:?AMI_ID is required}"
 KEEP_AMIS="${KEEP_AMIS:-5}"
 POLL_INTERVAL_SECONDS="${POLL_INTERVAL_SECONDS:-5}"
+CHANGESET_POLL_SECONDS="${CHANGESET_POLL_SECONDS:-180}"
 LOG_POLL_SECONDS="${LOG_POLL_SECONDS:-60}"
 HEALTH_POLL_SECONDS="${HEALTH_POLL_SECONDS:-60}"
+PUBLIC_HEALTH_POLL_SECONDS="${PUBLIC_HEALTH_POLL_SECONDS:-45}"
 
 log() {
   echo "[deploy-egress] $*" >&2
@@ -119,12 +121,18 @@ BUILD_PARAMS_JSON() {
   '
 }
 
+CHANGESET_RESULT=""
+
+# Runs with set -e active (never wrap callers in set +e or `if !`). Sets CHANGESET_RESULT to
+# "approved" or "no_changes" on success, and dies immediately on any AWS/jq/policy/timeout error.
 create_and_inspect_changeset() {
   local cs_name="$1"
   local template_file="$2"
   local target_ami="$3"
+  CHANGESET_RESULT=""
+
   local params_json
-  params_json="$(BUILD_PARAMS_JSON "$target_ami")"
+  params_json="$(BUILD_PARAMS_JSON "$target_ami")" || die "failed to build CloudFormation parameters for ${target_ami}"
 
   aws cloudformation create-change-set \
     --region "$AWS_REGION" \
@@ -133,9 +141,11 @@ create_and_inspect_changeset() {
     --change-set-type UPDATE \
     --template-body "file://${template_file}" \
     --capabilities CAPABILITY_IAM \
-    --parameters "$params_json" >/dev/null
+    --parameters "$params_json" >/dev/null \
+    || die "create-change-set failed for ${cs_name}"
 
   local cs_json status reason
+  local cs_deadline=$(( $(date +%s) + CHANGESET_POLL_SECONDS ))
   while true; do
     cs_json="$(
       aws cloudformation describe-change-set \
@@ -143,9 +153,11 @@ create_and_inspect_changeset() {
         --stack-name "$STACK_NAME" \
         --change-set-name "$cs_name" \
         --output json
-    )"
-    status="$(printf '%s' "$cs_json" | jq -r '.Status')"
-    reason="$(printf '%s' "$cs_json" | jq -r '.StatusReason // ""')"
+    )" || die "describe-change-set failed for ${cs_name}"
+    status="$(printf '%s' "$cs_json" | jq -r '.Status // empty')" \
+      || die "failed to parse change set status for ${cs_name}"
+    reason="$(printf '%s' "$cs_json" | jq -r '.StatusReason // ""')" \
+      || die "failed to parse change set status reason for ${cs_name}"
     case "$status" in
       CREATE_COMPLETE)
         break
@@ -156,15 +168,34 @@ create_and_inspect_changeset() {
           --stack-name "$STACK_NAME" \
           --change-set-name "$cs_name" >/dev/null 2>&1 || true
         if [[ "$reason" == *"didn't contain changes"* || "$reason" == *"No updates are to be performed"* ]]; then
-          return 10
+          CHANGESET_RESULT="no_changes"
+          return 0
         fi
         die "change set ${cs_name} failed: ${reason}"
         ;;
       *)
+        if (( $(date +%s) >= cs_deadline )); then
+          aws cloudformation delete-change-set \
+            --region "$AWS_REGION" \
+            --stack-name "$STACK_NAME" \
+            --change-set-name "$cs_name" >/dev/null 2>&1 || true
+          die "timed out waiting for change set ${cs_name} (last status=${status})"
+        fi
         sleep "$POLL_INTERVAL_SECONDS"
         ;;
     esac
   done
+
+  local change_count
+  change_count="$(printf '%s' "$cs_json" | jq -r '(.Changes // []) | length')" \
+    || die "failed to parse change set Changes for ${cs_name}"
+  if [[ ! "$change_count" =~ ^[1-9][0-9]*$ ]]; then
+    aws cloudformation delete-change-set \
+      --region "$AWS_REGION" \
+      --stack-name "$STACK_NAME" \
+      --change-set-name "$cs_name" >/dev/null 2>&1 || true
+    die "change set ${cs_name} completed with unexpected change count (${change_count})"
+  fi
 
   # Fail closed on any disallowed resource, action, or replacement.
   # CloudFormation marks EgressGroupA/EgressGroupB Replacement=Conditional when LaunchTemplate.LatestVersionNumber
@@ -190,7 +221,7 @@ create_and_inspect_changeset() {
         )
       | "\(.Action) \(.LogicalResourceId) (Replacement=\(.Replacement // "None"))"
     '
-  )"
+  )" || die "failed to inspect change set ${cs_name}"
   if [[ -n "$violations" ]]; then
     aws cloudformation delete-change-set \
       --region "$AWS_REGION" \
@@ -202,8 +233,9 @@ create_and_inspect_changeset() {
   local summary
   summary="$(
     printf '%s' "$cs_json" | jq -r '.Changes[]?.ResourceChange | "\(.Action) \(.LogicalResourceId) (Replacement=\(.Replacement // "False"))"'
-  )"
+  )" || die "failed to summarize change set ${cs_name}"
   log "approved change set ${cs_name}: ${summary//$'\n'/, }"
+  CHANGESET_RESULT="approved"
   return 0
 }
 
@@ -322,13 +354,21 @@ verify_live_stack() {
     return 1
   fi
 
-  # Positive-only live HTTPS health check (zero negative probes, preserving DenialAlarm).
-  local health_body
-  health_body="$(curl -fsS --max-time 10 "${PUBLIC_URL%/}/healthz" || true)"
-  if [[ "$health_body" != "ok" ]]; then
-    log "verification failed: GET ${PUBLIC_URL%/}/healthz returned '${health_body}' (expected 'ok')"
-    return 1
-  fi
+  # Positive-only live HTTPS health check with bounded retry (zero negative probes, preserving
+  # DenialAlarm, and avoiding false rollbacks on transient edge/DNS errors).
+  local public_health_deadline=$(( $(date +%s) + PUBLIC_HEALTH_POLL_SECONDS ))
+  local health_body=""
+  while true; do
+    health_body="$(curl -fsS --max-time 10 "${PUBLIC_URL%/}/healthz" 2>/dev/null || true)"
+    if [[ "$health_body" == "ok" ]]; then
+      break
+    fi
+    if (( $(date +%s) >= public_health_deadline )); then
+      log "verification failed: GET ${PUBLIC_URL%/}/healthz returned '${health_body}' (expected 'ok')"
+      return 1
+    fi
+    sleep "$POLL_INTERVAL_SECONDS"
+  done
 
   # When a rollout occurred, confirm CloudWatch Logs received github_egress_* journald events
   # from both new instances using the same JSON envelope filter syntax as DenialMetricFilter.
@@ -433,18 +473,13 @@ DEPLOY_START_MS=$(( $(date +%s) * 1000 ))
 CS_NAME="github-egress-ci-${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}-$(date -u +%Y%m%d%H%M%S)"
 APPLIED_CHANGE=0
 
-set +e
 create_and_inspect_changeset "$CS_NAME" "$TEMPLATE_PATH" "$AMI_ID"
-CS_RC=$?
-set -e
 
-if [[ "$CS_RC" -eq 10 ]]; then
+if [[ "$CHANGESET_RESULT" == "no_changes" ]]; then
   log "no stack changes required for AMI ${AMI_ID}; verifying current live stack"
   verify_live_stack "$AMI_ID" "$DEPLOY_START_MS" "false" || die "live stack verification failed on no-op deploy"
   prune_old_amis "$KEEP_AMIS" "$AMI_ID" "$PREV_AMI_ID"
   exit 0
-elif [[ "$CS_RC" -ne 0 ]]; then
-  exit "$CS_RC"
 fi
 
 log "executing change set ${CS_NAME} (prev AMI=${PREV_AMI_ID} -> new AMI=${AMI_ID})"
@@ -463,11 +498,8 @@ if ! verify_live_stack "$AMI_ID" "$DEPLOY_START_MS" "true"; then
   if [[ "$APPLIED_CHANGE" -eq 1 ]]; then
     log "post-deploy verification failed; rolling back ${STACK_NAME} to previous AMI ${PREV_AMI_ID}"
     RB_CS_NAME="github-egress-rollback-${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}-$(date -u +%Y%m%d%H%M%S)"
-    set +e
     create_and_inspect_changeset "$RB_CS_NAME" "$PREV_TEMPLATE_FILE" "$PREV_AMI_ID"
-    RB_RC=$?
-    set -e
-    if [[ "$RB_RC" -eq 0 ]]; then
+    if [[ "$CHANGESET_RESULT" == "approved" ]]; then
       aws cloudformation execute-change-set \
         --region "$AWS_REGION" \
         --stack-name "$STACK_NAME" \
@@ -477,7 +509,7 @@ if ! verify_live_stack "$AMI_ID" "$DEPLOY_START_MS" "true"; then
         --stack-name "$STACK_NAME"
       log "rollback to ${PREV_AMI_ID} completed"
     else
-      log "rollback change set returned rc=${RB_RC}"
+      log "rollback change set reported no changes"
     fi
   fi
   die "post-deploy verification failed for AMI ${AMI_ID}"

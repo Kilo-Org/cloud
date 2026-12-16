@@ -2897,7 +2897,7 @@ describe('CodeReviewOrchestrator recovery', () => {
     expect(stored?.sandboxRetryAttempted).toBeUndefined();
   });
 
-  it('does not retry unclassified prepareSession 500 failures', async () => {
+  it('maps an unclassified prepareSession 500 failure to upstream_error', async () => {
     const stub = getReviewStub();
     const fetchMock = vi.fn(async (request: RequestInfo | URL) => {
       const url = String(request);
@@ -2919,13 +2919,125 @@ describe('CodeReviewOrchestrator recovery', () => {
     const ran = await runDurableObjectAlarm(stub);
 
     expect(ran).toBe(true);
-    await expect(stub.status()).resolves.toMatchObject({ status: 'failed' });
+    await expect(stub.status()).resolves.toMatchObject({
+      status: 'failed',
+      terminalReason: 'upstream_error',
+    });
     expect(fetchCalls(fetchMock, '/trpc/prepareSession')).toHaveLength(1);
     expect(fetchCalls(fetchMock, '/trpc/initiateFromKilocodeSessionV2')).toHaveLength(0);
+    expect(lastStatusUpdateBody(fetchMock)).toMatchObject({
+      status: 'failed',
+      terminalReason: 'upstream_error',
+    });
     const stored = await storedReview(stub);
-    expect(stored).toMatchObject({ status: 'failed' });
+    expect(stored).toMatchObject({ status: 'failed', terminalReason: 'upstream_error' });
     expect(stored?.sandboxRetryAttempted).toBeUndefined();
   });
+
+  it('maps prepareSession 500 Authentication unavailable failures to upstream_error', async () => {
+    const stub = getReviewStub();
+    const fetchMock = vi.fn(async (request: RequestInfo | URL) => {
+      const url = String(request);
+      if (url.includes('/api/internal/code-review-status/')) {
+        return Response.json({ success: true });
+      }
+      if (url.includes('/trpc/prepareSession')) {
+        return trpcError(500, 'Authentication unavailable', 'INTERNAL_SERVER_ERROR');
+      }
+      return new Response('unexpected fetch', { status: 500 });
+    });
+    globalThis.fetch = fetchMock;
+
+    await runInDurableObject(stub, async (_instance: CodeReviewOrchestrator, state) => {
+      await state.storage.put('state', codeReview());
+      await state.storage.setAlarm(Date.now() + 30_000);
+    });
+
+    const ran = await runDurableObjectAlarm(stub);
+
+    expect(ran).toBe(true);
+    await expect(stub.status()).resolves.toMatchObject({
+      status: 'failed',
+      terminalReason: 'upstream_error',
+    });
+    expect(fetchCalls(fetchMock, '/trpc/prepareSession')).toHaveLength(1);
+    expect(fetchCalls(fetchMock, '/trpc/initiateFromKilocodeSessionV2')).toHaveLength(0);
+    expect(lastStatusUpdateBody(fetchMock)).toMatchObject({
+      status: 'failed',
+      terminalReason: 'upstream_error',
+    });
+    const stored = await storedReview(stub);
+    expect(stored).toMatchObject({ status: 'failed', terminalReason: 'upstream_error' });
+    expect(stored?.sandboxRetryAttempted).toBeUndefined();
+  });
+
+  it.each(['Service token refused', 'Internal API secret not configured'])(
+    'does not map prepareSession 500 configuration refusal %s to upstream_error',
+    async message => {
+      const stub = getReviewStub();
+      const fetchMock = vi.fn(async (request: RequestInfo | URL) => {
+        const url = String(request);
+        if (url.includes('/api/internal/code-review-status/')) {
+          return Response.json({ success: true });
+        }
+        if (url.includes('/trpc/prepareSession')) {
+          return trpcError(500, message, 'INTERNAL_SERVER_ERROR');
+        }
+        return new Response('unexpected fetch', { status: 500 });
+      });
+      globalThis.fetch = fetchMock;
+
+      await runInDurableObject(stub, async (_instance: CodeReviewOrchestrator, state) => {
+        await state.storage.put('state', codeReview());
+        await state.storage.setAlarm(Date.now() + 30_000);
+      });
+
+      const ran = await runDurableObjectAlarm(stub);
+
+      expect(ran).toBe(true);
+      await expect(stub.status()).resolves.toMatchObject({ status: 'failed' });
+      expect(lastStatusUpdateBody(fetchMock)).not.toHaveProperty('terminalReason');
+      const stored = await storedReview(stub);
+      expect(stored).toMatchObject({ status: 'failed' });
+      expect(stored?.terminalReason).toBeUndefined();
+      expect(stored?.sandboxRetryAttempted).toBeUndefined();
+    }
+  );
+
+  it.each([
+    { status: 401, code: 'UNAUTHORIZED', message: 'Invalid or expired token' },
+    { status: 403, code: 'FORBIDDEN', message: 'Organization trial has expired.' },
+  ])(
+    'does not map customer-side prepareSession $status failures to upstream_error',
+    async ({ status, code, message }) => {
+      const stub = getReviewStub();
+      const fetchMock = vi.fn(async (request: RequestInfo | URL) => {
+        const url = String(request);
+        if (url.includes('/api/internal/code-review-status/')) {
+          return Response.json({ success: true });
+        }
+        if (url.includes('/trpc/prepareSession')) {
+          return trpcError(status, message, code);
+        }
+        return new Response('unexpected fetch', { status: 500 });
+      });
+      globalThis.fetch = fetchMock;
+
+      await runInDurableObject(stub, async (_instance: CodeReviewOrchestrator, state) => {
+        await state.storage.put('state', codeReview());
+        await state.storage.setAlarm(Date.now() + 30_000);
+      });
+
+      const ran = await runDurableObjectAlarm(stub);
+
+      expect(ran).toBe(true);
+      await expect(stub.status()).resolves.toMatchObject({ status: 'failed' });
+      expect(lastStatusUpdateBody(fetchMock)).not.toHaveProperty('terminalReason');
+      const stored = await storedReview(stub);
+      expect(stored).toMatchObject({ status: 'failed' });
+      expect(stored?.terminalReason).toBeUndefined();
+    }
+  );
 
   it('maps selected-model prepareSession 400 failures to action-required terminal reason', async () => {
     const stub = getReviewStub();

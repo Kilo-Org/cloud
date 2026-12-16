@@ -53,7 +53,6 @@ describe('GitLabCredentialCrypto', () => {
 
     await expect(
       new GitLabCredentialCrypto({
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         ...keys.env,
         STS: differentKeys.env.STS,
       }).auditKeyIdentity()

@@ -176,9 +176,7 @@ describe('callbackAuth', () => {
     );
     expect(pinned).toBe('sts');
 
-    expect(
-      await callbackAuth({ ...PRODUCTION, STS }, target, undefined, pinned)
-    ).toEqual({
+    expect(await callbackAuth({ ...PRODUCTION, STS }, target, undefined, pinned)).toEqual({
       kind: 'headers',
       headers: {
         'Content-Type': 'application/json',

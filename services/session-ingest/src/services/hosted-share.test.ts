@@ -54,7 +54,6 @@ function issuingMint(token = 'sts-token') {
 
 function state(revision: number, position: number) {
   return {
-    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     version: 1,
     sessionID: SESSION_ID,
     deleted: false,
@@ -65,7 +64,6 @@ function state(revision: number, position: number) {
 
 function entity(kind: string, id: string, revision: number, value: unknown) {
   return {
-    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     kind,
     id,
     revision,
@@ -75,7 +73,6 @@ function entity(kind: string, id: string, revision: number, value: unknown) {
 
 function page(entities: unknown[], revision: number, position: number) {
   return {
-    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     version: 1,
     sessionID: SESSION_ID,
     revision,
@@ -171,7 +168,6 @@ function sessionSyncBinding(options: {
     },
   } as unknown as Fetcher;
   return {
-    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     binding,
     paths,
     signals,

@@ -237,7 +237,6 @@ describe('scheduled sync dispatch', () => {
   it('runs notification sweep on hourly notification cron without sync dispatch', async () => {
     const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
     const env = {
-      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       HYPERDRIVE: { connectionString: 'postgres://worker' },
       SYNC_QUEUE: { sendBatch: vi.fn() },
       ENVIRONMENT: 'development',

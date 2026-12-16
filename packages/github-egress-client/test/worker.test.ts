@@ -75,9 +75,14 @@ describe('createWorkerGitHubEgressFetch', () => {
 
   it('logs a stable failure and fails closed when the STS binding is missing', () => {
     expect(() =>
-      createWorkerGitHubEgressFetch({ GITHUB_EGRESS_ORIGIN: EGRESS_ORIGIN }, CALLER, ORGANIZATION_ID, {
-        brokerProof: BROKER_PROOF,
-      })
+      createWorkerGitHubEgressFetch(
+        { GITHUB_EGRESS_ORIGIN: EGRESS_ORIGIN },
+        CALLER,
+        ORGANIZATION_ID,
+        {
+          brokerProof: BROKER_PROOF,
+        }
+      )
     ).toThrow('STS');
     expect(logSpy).toHaveBeenCalledWith(
       JSON.stringify({

@@ -642,7 +642,6 @@ beforeEach(async () => {
           caseStartedAt.set(caseSlotKey({ ...claim.key, runId: claim.executor.runId }), claim.now);
         }
         return {
-          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           results: [],
           success: true,
           meta: { changes: 1 },
@@ -654,7 +653,6 @@ beforeEach(async () => {
         const [restartedAt, runId, model, variant, rep, caseId] = statement.params;
         if (!fixtureRetryRestart) {
           return {
-            STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
             results: [],
             success: true,
             meta: { changes: 0 },
@@ -673,7 +671,6 @@ beforeEach(async () => {
           );
         }
         return {
-          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           results: [],
           success: true,
           meta: { changes: 1 },
@@ -681,7 +678,6 @@ beforeEach(async () => {
       }
       if (sql.startsWith(CASE_RUN_RESTART_SQL)) {
         return {
-          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           results: [],
           success: true,
           meta: { changes: 1 },
@@ -695,7 +691,6 @@ beforeEach(async () => {
         // pending-output deletes are gated on that post-state, so they match too. Only the
         // release's own result decides `released` vs `quarantined`, and the fixture grants it.
         return {
-          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           results: [],
           success: true,
           meta: { changes: 1 },
@@ -716,7 +711,6 @@ beforeEach(async () => {
           })
         );
         return {
-          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           results: [],
           success: true,
           meta: { changes: 1 },
@@ -724,7 +718,6 @@ beforeEach(async () => {
       }
       if (sql.startsWith('SELECT * FROM benchmark_case_runs')) {
         return {
-          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           results: [paidCaseRunRow()],
           success: true,
           meta: { changes: 0 },
@@ -732,14 +725,12 @@ beforeEach(async () => {
       }
       if (sql.startsWith('INSERT INTO benchmark_case_runs')) {
         return {
-          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           results: [],
           success: true,
           meta: { changes: 1 },
         };
       }
       return {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         results: [],
         success: true,
         meta: { changes: 0 },
@@ -1288,7 +1279,6 @@ describe('processJob — scheduler-owned execution', () => {
      */
     function refusalResult(reason: 'no_payer' = 'no_payer') {
       return {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         ...successfulCliResult,
         text: '',
         exitCode: 1,
@@ -4089,7 +4079,6 @@ describe('publishPlatformRoutingTable — a live pair that lost its measurement'
     const events = log.mock.calls.map(([message]) => JSON.parse(String(message)));
     log.mockRestore();
     return {
-      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       published,
       events,
     };
@@ -4373,7 +4362,6 @@ describe('processJob — R17 funding decisions on the production path (real D1)'
     vi.doMock('./cli-runner', async importOriginal => {
       const actual = await importOriginal<typeof CliRunnerModule>();
       return {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         ...actual,
         runDeciderCaseViaCli: vi.fn(async () => ({
           ...successfulCliResult,

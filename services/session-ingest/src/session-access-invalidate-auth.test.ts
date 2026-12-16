@@ -482,7 +482,6 @@ describe('invalidation while the UTS user receiver is active', () => {
     });
     const fixture = await createUtsFixture('production');
     const env = {
-      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ...vars,
       UTS_FEED: fixture.feed,
     };

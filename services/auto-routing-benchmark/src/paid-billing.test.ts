@@ -390,7 +390,6 @@ describe('paid billing outbox', () => {
             async mintTokens(request) {
               minted.push(request);
               return {
-                STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
                 status: 'ok',
                 tokens: request.tokens.map(({ audience, scope }) => ({
                   status: 'issued',
@@ -432,7 +431,6 @@ describe('paid billing outbox', () => {
             async mintTokens(request) {
               minted.push(request);
               return {
-                STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
                 status: 'ok',
                 tokens: request.tokens.map(({ audience, scope }) => ({
                   status: 'issued',

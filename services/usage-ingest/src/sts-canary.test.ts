@@ -129,19 +129,14 @@ describe('POST /sts-canary/verify', () => {
   it('answers 405 for another method and 503 without STS_URL or a valid STS_ENVIRONMENT', async () => {
     expect((await verifyWith(null, 'GET')).status).toBe(405);
     for (const env of [
+      {},
       {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-      },
-      {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         STS_ENVIRONMENT: 'production',
       },
       {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         STS_URL,
       },
       {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         STS_URL,
         STS_ENVIRONMENT: 'prod',
       },
@@ -160,18 +155,15 @@ describe('POST /sts-canary/verify', () => {
     for (const env of [
       // A listed issuer under another environment, even with a token of that environment.
       {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         STS_URL,
         STS_ENVIRONMENT: 'development',
       },
       // An unlisted non-loopback issuer, whatever the environment.
       {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         STS_URL: 'https://sts.example.test',
         STS_ENVIRONMENT: 'development',
       },
       {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         STS_URL: 'https://sts.example.test',
         STS_ENVIRONMENT: 'production',
       },
@@ -196,7 +188,6 @@ describe('POST /sts-canary/verify', () => {
       const response = await handleStsCanaryVerify(
         new Request(VERIFY_URL, { method: 'POST', headers: { authorization: `Bearer ${token}` } }),
         {
-          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           STS_URL: loopback,
           STS_ENVIRONMENT: environment,
         }
@@ -213,7 +204,6 @@ describe('POST /sts-canary/verify', () => {
         headers: { authorization: `Bearer ${productionToken}` },
       }),
       {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         STS_URL: loopback,
         STS_ENVIRONMENT: 'production',
       }

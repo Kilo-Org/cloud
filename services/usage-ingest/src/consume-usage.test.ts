@@ -385,7 +385,6 @@ describe('usage consumer', () => {
       const { fetch, logs, processingLogs } = setup();
       const msg = message(failure === 'invalid' ? { core: { id: 'sensitive-invalid-id' } } : usage);
       await worker.queue(batch([msg]), {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         ...env,
         ...(failure === 'missing_url' ? { USAGE_WRITER_URL: undefined } : {}),
         ...(failure === 'missing_sts' ? { STS: undefined } : {}),
@@ -1249,7 +1248,6 @@ describe('tagged Enkrypt usage messages', () => {
     const { fetch, processingLogs } = setup();
     const msg = message(enkryptMessage);
     await worker.queue(batch([msg]), {
-      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ...env,
       USAGE_WRITER_URL: url,
     });
@@ -1481,7 +1479,6 @@ describe('tagged Exa usage messages', () => {
     const { fetch, processingLogs } = setup();
     const msg = message(exaMessage);
     await worker.queue(batch([msg]), {
-      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ...env,
       USAGE_WRITER_URL: url,
     });

@@ -53,7 +53,6 @@ describe('Cloud Agent session scope internal authentication', () => {
     const response = await app.request(
       '/internal/cloud-agent/v1/session',
       {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         method: 'POST',
         headers: { 'X-Internal-Secret': 'valid-internal-secret' },
       },
@@ -67,7 +66,6 @@ describe('Cloud Agent session scope internal authentication', () => {
     const response = await app.request(
       '/internal/cloud-agent/v1/session',
       {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         method: 'POST',
         headers: {
           Authorization: 'Bearer valid-user-token',
@@ -84,7 +82,6 @@ describe('Cloud Agent session scope internal authentication', () => {
     const response = await app.request(
       '/internal/cloud-agent/v1/session',
       {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         method: 'POST',
         headers: {
           Authorization: 'Bearer valid-user-token',
@@ -104,7 +101,6 @@ describe('Cloud Agent session scope internal authentication', () => {
       const response = await app.request(
         '/internal/cloud-agent/v1/session',
         {
-          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           method: 'POST',
           headers: { Authorization: 'Bearer valid-user-token' },
         },
@@ -114,7 +110,6 @@ describe('Cloud Agent session scope internal authentication', () => {
           STS: testSts({ INTERNAL_API_SECRET: get }),
         },
         {
-          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           props: { caller: 'cloud-agent-next' },
         } as never
       );
@@ -127,15 +122,12 @@ describe('Cloud Agent session scope internal authentication', () => {
     const response = await app.request(
       '/internal/cloud-agent/v1/session',
       {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         method: 'POST',
       },
       {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         WORKER_ENV: 'production',
       } as never,
       {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         props: { caller: 'cloud-agent-next' },
       } as never
     );
@@ -146,7 +138,6 @@ describe('Cloud Agent session scope internal authentication', () => {
     const response = await app.request(
       '/internal/cloud-agent/v1/session',
       {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         method: 'POST',
         headers: { Authorization: 'Bearer valid-user-token' },
       },
@@ -156,7 +147,6 @@ describe('Cloud Agent session scope internal authentication', () => {
         STS: testSts({ INTERNAL_API_SECRET: 'valid-internal-secret' }),
       } as never,
       {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         props: { caller: 'web' },
       } as never
     );
@@ -169,7 +159,6 @@ describe('Cloud Agent session scope internal authentication', () => {
     const response = await app.request(
       '/internal/cloud-agent/v1/session',
       {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         method: 'POST',
         headers: { 'X-Internal-Secret': 'valid-internal-secret' },
       },
@@ -189,15 +178,12 @@ describe('Cloud Agent session scope internal authentication', () => {
       const response = await app.request(
         '/internal/session/ses_12345678901234567890123456/export',
         {
-          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           headers: { 'X-Internal-Secret': 'valid-internal-secret' },
         },
         {
-          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           WORKER_ENV: 'production',
         } as never,
         {
-          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           props,
         } as never
       );
@@ -208,15 +194,11 @@ describe('Cloud Agent session scope internal authentication', () => {
   it('checks the export user header after admitting the binding', async () => {
     const response = await app.request(
       '/internal/session/ses_12345678901234567890123456/export',
+      {},
       {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-      },
-      {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         WORKER_ENV: 'production',
       } as never,
       {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         props: { caller: 'cloud-agent-next' },
       } as never
     );

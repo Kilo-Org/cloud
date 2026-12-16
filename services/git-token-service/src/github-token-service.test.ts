@@ -368,7 +368,6 @@ describe('GitHubTokenService', () => {
         [{ type: 'app' }],
         [
           {
-            STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
             type: 'installation',
             repositoryNames: ['repo'],
             permissions: { contents: 'read', pull_requests: 'read' },
@@ -444,9 +443,7 @@ describe('GitHubTokenService', () => {
   it.each([{ members: 'write' }, { contents: 'admin' }])(
     'fails closed without valid repository permission metadata: %j',
     async permissions => {
-      const service = new GitHubTokenService({
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-      } as CloudflareEnv);
+      const service = new GitHubTokenService({} as CloudflareEnv);
       await expect(
         service.getRepositoryOnlyToken('123', 'repo', 'standard', permissions)
       ).rejects.toThrow();
@@ -509,7 +506,6 @@ describe('GitHubTokenService', () => {
         '123',
         'standard',
         {
-          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           repositoryNames: ['repo'],
         },
         signal
@@ -546,7 +542,6 @@ describe('GitHubTokenService', () => {
       'gh-installation-login-refresh:v1:standard:123',
       expect.any(String),
       {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         expirationTtl: 15 * 60,
       }
     );
@@ -860,7 +855,6 @@ describe('GitHubTokenService', () => {
     const tokenCache = createTokenCache();
     tokenCache.get.mockRejectedValueOnce(cacheError);
     const service = new GitHubTokenService({
-      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       TOKEN_CACHE: tokenCache,
     } as unknown as CloudflareEnv);
 
@@ -1082,7 +1076,6 @@ describe('GitHubTokenService', () => {
           expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
         }),
         {
-          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           hook: vi.fn(),
         }
       )
@@ -1157,7 +1150,6 @@ describe('GitHubTokenService', () => {
           expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
         }),
         {
-          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           hook: vi.fn(),
         }
       )
@@ -1244,7 +1236,6 @@ describe('GitHubTokenService', () => {
       } as CloudflareEnv,
       undefined,
       {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         forInstallation,
       }
     );

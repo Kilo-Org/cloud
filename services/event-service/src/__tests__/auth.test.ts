@@ -23,7 +23,6 @@ const currentPepperByUserId = new Map<string, KiloUserPepperResult>();
 /** A fresh STS binding whose bundle serves `value` as NEXTAUTH_SECRET. */
 function stsServing(value: string): BundleBinding {
   return {
-    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     getBundle: async () => ({
       status: 'ok',
       workload: 'event-service',
@@ -472,7 +471,6 @@ describe('authenticateToken signer-read labels', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     return {
-      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       unavailable: () =>
         error.mock.calls.filter(call => call[0] === SECRET_UNAVAILABLE_EVENT).map(call => call[1]),
       markers: () => log.mock.calls.filter(call => call[0] === STS_SOURCE_READ_EVENT),

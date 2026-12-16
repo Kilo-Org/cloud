@@ -98,7 +98,6 @@ describe('classifier usage identity', () => {
     const other = await buildClassifierUsage(
       payload,
       {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         ...identity,
         ...change,
       },
@@ -113,7 +112,6 @@ describe('classifier usage identity', () => {
     const frontierUsage = await buildClassifierUsage(
       payload,
       {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         ...identity,
         scope: 'frontier',
       },
@@ -123,7 +121,6 @@ describe('classifier usage identity', () => {
     const customUsage = await buildClassifierUsage(
       payload,
       {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         ...identity,
         scope: 'custom:router-1',
       },
@@ -140,7 +137,6 @@ describe('classifier usage identity', () => {
     const usage = await buildClassifierUsage(
       payload,
       {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         ...identity,
         scope: 'custom:router-1',
         requestedModel: 'kilo-auto/custom/org/team',
@@ -195,7 +191,6 @@ describe('classifier usage identity', () => {
     const organizationId = '00000000-0000-4000-8000-000000000001';
     const usage = await buildClassifierUsage(
       {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         ...payload,
         organizationId,
         sessionId: 'session\u00001',
@@ -285,7 +280,6 @@ describe('classifier usage delivery', () => {
       const expected = await buildClassifierUsage(
         payload,
         {
-          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           ...identity,
           kind,
         },
@@ -310,7 +304,6 @@ describe('classifier usage delivery', () => {
       env,
       payload,
       {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         ...identity,
         scope: 'custom:router-1',
       },
@@ -336,7 +329,6 @@ describe('classifier usage delivery', () => {
       recordClassifierUsage(
         env,
         {
-          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           ...payload,
           organizationId: 'private-invalid-org-id',
         },
@@ -469,7 +461,6 @@ describe('classifier usage delivery', () => {
     expect(readBundle).not.toHaveBeenCalled();
     expect(minted).toEqual([
       {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         tokens: [{ audience: 'web', scope: 'web:usage.classifier.record' }],
       },
     ]);
@@ -519,7 +510,6 @@ describe('classifier usage delivery', () => {
     expect(readBundle).not.toHaveBeenCalled();
     expect(minted).toEqual([
       {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         tokens: [{ audience: 'web', scope: 'web:usage.classifier.record' }],
       },
     ]);

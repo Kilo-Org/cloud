@@ -138,7 +138,7 @@ describe('web credential broker proofs', () => {
       if (!(await verifyBrokerCallerProof(key, 'mintTokens', environment, caller, proof))) {
         return { status: 'identity_rejected' };
       }
-      return issuer.mintTokens(request);
+      return issuer.mintTokens(request, proof);
     };
 
     await expect(resolve({ mintTokens }, { key, caller, environment })).resolves.toEqual({

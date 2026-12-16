@@ -43,7 +43,6 @@ const R2_SECRET_KEY = 'SECRET-TEST';
 function makeEnv(source: 'sts' | 'local'): Env {
   if (source === 'local') {
     return {
-      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ...env,
       KILO_CHAT_LOCAL_SECRET_BINDINGS: 'true',
       GATEWAY_TOKEN_SECRET: { get: async () => GATEWAY_SECRET },
@@ -110,7 +109,6 @@ async function setupConversation(suffix: string, source: 'sts' | 'local' = 'sts'
   expect(res.status).toBe(201);
   const { conversationId } = await res.json<{ conversationId: string }>();
   return {
-    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     userId,
     sandboxId,
     conversationId,
@@ -151,7 +149,6 @@ async function seedLinkedAttachment(
   });
   expect(result.ok).toBe(true);
   return {
-    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     attachmentId: init.attachmentId,
   };
 }
@@ -170,7 +167,6 @@ async function seedPendingAttachment(
     })
   );
   return {
-    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     attachmentId: init.attachmentId,
   };
 }

@@ -44,11 +44,9 @@ const SAMPLE_TABLE: RoutingTable = {
 /** A bundle reader that also mints the benchmark token the always-STS origin reads ask for. */
 function mintingSts(secrets: Record<string, string | undefined>) {
   return {
-    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     ...stsBinding(secrets),
     async mintTokens(request: { tokens: { audience: string; scope: string }[] }) {
       return {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         status: 'ok' as const,
         tokens: request.tokens.map(({ audience, scope }) => ({
           status: 'issued' as const,
@@ -91,7 +89,6 @@ function makeEnv(
       fetch: async () => {
         if (opts.originThrow) throw new Error('benchmark unavailable');
         return {
-          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           ok: opts.originStatus === undefined ? true : opts.originStatus < 400,
           status: opts.originStatus ?? 200,
           json: async () =>

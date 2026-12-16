@@ -244,7 +244,6 @@ describe('readKiloOpsSecret', () => {
   it('refuses every read without the STS binding or on an unknown source', async () => {
     const store = storeSecret('legacy-value');
     const env = {
-      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       GF_SECRET_KEY: store.secret,
       SECRETS_SOURCE: 'sts',
     };

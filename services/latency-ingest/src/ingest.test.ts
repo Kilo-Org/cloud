@@ -77,7 +77,6 @@ function makeDeps(overrides: Partial<LatencyIngestDeps> = {}) {
       limit: async ({ key }) => {
         keys.push(key);
         return {
-          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           success: true,
         };
       },

@@ -5,7 +5,6 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 vi.mock('@kilocode/db/client', async importOriginal => {
   const actual = await importOriginal<typeof DbClient>();
   return {
-    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     ...actual,
     getWorkerDb: vi.fn(),
   };

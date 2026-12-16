@@ -107,7 +107,6 @@ describe('writeGraderUsage', () => {
     expect(readBundle).not.toHaveBeenCalled();
     expect(minted).toEqual([
       {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         tokens: [{ audience: 'web', scope: 'web:usage.benchmark-grader.record' }],
       },
     ]);
@@ -150,7 +149,6 @@ describe('writeGraderUsage', () => {
     expect(readBundle).not.toHaveBeenCalled();
     expect(minted).toEqual([
       {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         tokens: [{ audience: 'web', scope: 'web:usage.benchmark-grader.record' }],
       },
     ]);

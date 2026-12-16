@@ -157,7 +157,6 @@ describe('existing Cloud Agent chat delivery', () => {
         : new Response(null, { status });
     });
     const env = {
-      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ...makeEnv(),
       TRIGGER_DO: { idFromName: (name: string) => name, get: () => stub },
       CLOUD_AGENT: { fetch },
@@ -1162,7 +1161,6 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
       };
       const cloudAgentFetch = vi.fn();
       const env = {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         ...makeEnv(),
         TRIGGER_DO: {
           idFromName: vi.fn((name: string) => name),

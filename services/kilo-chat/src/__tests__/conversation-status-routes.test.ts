@@ -90,7 +90,6 @@ async function setupConversation(suffix: string) {
   const { conversationId } = await convRes.json<{ conversationId: string }>();
 
   return {
-    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     userId,
     sandboxId,
     conversationId,

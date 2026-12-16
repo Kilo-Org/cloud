@@ -252,7 +252,6 @@ describe('deployment preparation', () => {
     expect(order).toEqual(['verified']);
     expect(result?.containers?.[0].images?.app).toBeUndefined();
     expect(result?.containers?.[0].images?.['runtime-free']).toEqual({ image: f.base.image });
-    expect(result?.vars?.RUNTIME_INTERACTIVE_ORG_IDS).toBeUndefined();
     expect(result?.vars?.RUNTIME_RELEASE_DESCRIPTOR).toBe(f.published.descriptor.sha256);
   });
   it('configuration drift prevents base verification and deployment', async () => {

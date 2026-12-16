@@ -4911,8 +4911,50 @@ export const organization_invitations = pgTable(
 
 export type OrganizationInvitation = typeof organization_invitations.$inferSelect;
 
-// potentially have more usage type limits in the future
-export type OrganizationUserLimitType = 'daily';
+export type OrganizationUserLimitType = 'daily' | 'monthly';
+
+export type OrganizationServiceAccountStatus = 'active' | 'suspended';
+
+export const organization_service_accounts = pgTable(
+  'organization_service_accounts',
+  {
+    id: uuid().primaryKey().defaultRandom(),
+    organization_id: uuid()
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    kilo_user_id: text()
+      .notNull()
+      .references(() => kilocode_users.id, { onDelete: 'restrict' }),
+    name: text().notNull(),
+    description: text(),
+    status: text().$type<OrganizationServiceAccountStatus>().notNull().default('active'),
+    created_by_user_id: text(),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+    updated_at: timestamp({ withTimezone: true, mode: 'string' })
+      .defaultNow()
+      .notNull()
+      .$onUpdateFn(() => sql`now()`),
+    deleted_at: timestamp({ withTimezone: true, mode: 'string' }),
+  },
+  table => [
+    unique('UQ_organization_service_accounts_kilo_user_id').on(table.kilo_user_id),
+    index('IDX_organization_service_accounts_org_id').on(table.organization_id),
+    index('IDX_organization_service_accounts_org_active')
+      .on(table.organization_id)
+      .where(sql`${table.deleted_at} IS NULL`),
+    check(
+      'CHK_organization_service_accounts_status',
+      sql`${table.status} IN ('active', 'suspended')`
+    ),
+    check(
+      'CHK_organization_service_accounts_name_len',
+      sql`char_length(${table.name}) BETWEEN 1 AND 100`
+    ),
+  ]
+);
+
+export type OrganizationServiceAccount = typeof organization_service_accounts.$inferSelect;
+export type NewOrganizationServiceAccount = typeof organization_service_accounts.$inferInsert;
 
 export const organization_user_limits = pgTable(
   'organization_user_limits',

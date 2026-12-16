@@ -559,8 +559,6 @@ export type Env = {
    * after compatible report-queue and report-outbox readers are deployed.
    */
   CLOUD_AGENT_COMPUTE_ACCOUNT_LIMIT_CODE?: string;
-  /** Unset is legacy-only; UTS session reads need the matching environment's feed. */
-  USER_BEARER_ACCEPT?: string;
   /** `uts` mints UTS runtime handles; unset or `legacy` keeps Worker-signed handles. */
   RUNTIME_HANDLE_ISSUER?: string;
   /** `uts` dispatches the C5 sandbox grant; unset or `legacy` keeps the backing token. */
@@ -629,8 +627,6 @@ export type Env = {
   RUNTIME_RELEASE_BUCKET?: R2Bucket;
   RUNTIME_STARTUP_MODE?: string;
   NATIVE_RUNTIME_IMAGE?: string;
-  /** Retired rollout setting, retained only to reject stale deployment configuration. */
-  RUNTIME_INTERACTIVE_ORG_IDS?: string;
   /** SHA-256 of the private R2 descriptor; existing allocations can retain inline JSON. */
   RUNTIME_RELEASE_DESCRIPTOR?: string;
   /** Comma-separated org UUIDs, or `*` for all accounts' new cloud-agent-web sandboxes. */

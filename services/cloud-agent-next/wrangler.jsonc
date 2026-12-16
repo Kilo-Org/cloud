@@ -90,7 +90,6 @@
     "VERCEL_SANDBOX_RUNTIME": "node24",
     "VERCEL_SANDBOX_INITIAL_TIMEOUT_MS": "300000",
     "VERCEL_SANDBOX_EXTEND_DURATION_MS": "600000",
-    "USER_BEARER_ACCEPT": "legacy-and-uts",
     // Stay on Worker-signed handles until STS grants the sandbox scopes and UTS serves the grant
     // routes; flipping either here without those deployed breaks every user runtime prepare.
     "RUNTIME_HANDLE_ISSUER": "legacy",

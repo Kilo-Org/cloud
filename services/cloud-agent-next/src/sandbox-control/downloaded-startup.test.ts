@@ -270,45 +270,7 @@ describe('startup selection and preflight', () => {
     expect(
       selectStartup(scopedEnv, 'vercel', { preparingRoutes: [{ ...orgRoute, orgId: otherOrgId }] })
     ).toEqual(scopedDownloaded);
-    expect(
-      selectStartup({ ...scopedEnv, RUNTIME_INTERACTIVE_ORG_IDS: '*' }, 'vercel', isolatedCohort)
-    ).toEqual(scopedDownloaded);
   });
-  it('rejects obsolete interactive startup scope without fallback', () => {
-    for (const [env, provider] of [
-      [
-        {
-          ...scopedEnv,
-          RUNTIME_INTERACTIVE_ORG_IDS: '*',
-          RUNTIME_STARTUP_MODE: 'preinstalled',
-          NATIVE_RUNTIME_IMAGE: 'all-in-one',
-        },
-        'cloudflare-containers',
-      ],
-    ] as const)
-      expect(() => selectStartup(env, provider, isolatedCohort)).toThrow('configuration');
-  });
-  it('rejects an empty obsolete startup scope', () => {
-    expect(() =>
-      selectStartup(
-        { ...scopedEnv, RUNTIME_INTERACTIVE_ORG_IDS: '' },
-        'cloudflare-containers',
-        isolatedCohort
-      )
-    ).toThrow('configuration');
-  });
-  it.each(['*', 'not-a-uuid', `${interactiveOrgId},*`])(
-    'rejects a non-UUID or wildcard interactive scope: %s',
-    ids => {
-      expect(() =>
-        selectStartup(
-          { ...scopedEnv, RUNTIME_INTERACTIVE_ORG_IDS: ids },
-          'cloudflare-containers',
-          isolatedCohort
-        )
-      ).toThrow('configuration');
-    }
-  );
   it('checks both payload objects and leaves storage failures transient', async () => {
     const keys: string[] = [];
     await expect(
@@ -440,7 +402,6 @@ describe('runtime harness selection', () => {
   const webCohort = { ...isolatedCohort, preparingRoutes: [webRoute] };
   const kilo2Env = {
     ...scopedEnv,
-    RUNTIME_INTERACTIVE_ORG_IDS: undefined,
     RUNTIME_KILO2_ORG_IDS: interactiveOrgId,
     RUNTIME_RELEASE_DESCRIPTOR_KILO2: kilo2Text,
   };
@@ -636,13 +597,6 @@ describe('runtime harness selection', () => {
     expect(() => newSandboxHarness(kilo2Env, 'cloudflare', webCohort)).toThrow(
       RetiredSandboxProviderError
     );
-    expect(() =>
-      newSandboxHarness(
-        { ...kilo2Env, RUNTIME_INTERACTIVE_ORG_IDS: otherOrgId },
-        'cloudflare-containers',
-        webCohort
-      )
-    ).toThrow('configuration');
     expect(() =>
       newSandboxHarness(
         { ...kilo2Env, RUNTIME_KILO2_ORG_IDS: `*,${interactiveOrgId}` },

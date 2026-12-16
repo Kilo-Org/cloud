@@ -1332,11 +1332,6 @@ vars:
     production: https://app.kilo.ai/api/internal/usage/record
     targets:
       - worker:usage-ingest
-  USER_BEARER_ACCEPT:
-    description: Cloudflare Worker Wrangler non-secret variable `USER_BEARER_ACCEPT`.
-    production: legacy-and-uts
-    targets:
-      - worker:cloud-agent-next
   USER_DATA_EXPORT_WEB_URL:
     description: Cloudflare Worker Wrangler non-secret variable `USER_DATA_EXPORT_WEB_URL`.
     production: https://api.kilo.ai

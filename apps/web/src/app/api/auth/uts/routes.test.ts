@@ -2326,23 +2326,18 @@ describe('signup JA4 forwarding on /api/auth/uts/start', () => {
   const JA4 = '  T13D1516H2_8DAAF6CAFE  ';
   const CANONICAL_JA4 = 't13d1516h2_8daaf6cafe';
   let originalFetch: typeof fetch;
-  let priorForwarding: string | undefined;
 
   beforeEach(() => {
     originalFetch = globalThis.fetch;
-    priorForwarding = process.env.UTS_SIGNUP_JA4_FORWARDING;
     jest.mocked(stsServiceTokenWithin).mockReset();
     jest.mocked(stsServiceTokenWithin).mockResolvedValue('sts-ja4-token');
   });
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
-    if (priorForwarding === undefined) delete process.env.UTS_SIGNUP_JA4_FORWARDING;
-    else process.env.UTS_SIGNUP_JA4_FORWARDING = priorForwarding;
   });
 
   test('forwards canonical JA4 with the exact transaction tuple on the final admitted redirect', async () => {
-    process.env.UTS_SIGNUP_JA4_FORWARDING = 'on';
     const calls: Array<{ url: string; init?: RequestInit }> = [];
     globalThis.fetch = jest.fn(async (input, init) => {
       const url =
@@ -2371,7 +2366,7 @@ describe('signup JA4 forwarding on /api/auth/uts/start', () => {
     });
   });
 
-  test('skips forwarding when selector is off or request is speculative, and fails open on 503', async () => {
+  test('skips forwarding without a JA4 digest or on a speculative request, and fails open on 503', async () => {
     const calls: string[] = [];
     globalThis.fetch = jest.fn(async (input, init) => {
       const url =
@@ -2384,18 +2379,16 @@ describe('signup JA4 forwarding on /api/auth/uts/start', () => {
     }) as typeof fetch;
 
     const url = `${APP}/api/auth/uts/start?callbackPath=/profile`;
-    delete process.env.UTS_SIGNUP_JA4_FORWARDING;
-    const offResponse = await start(navigation(url, { 'x-vercel-ja4-digest': JA4 }));
-    expect(offResponse.status).toBe(303);
+    const noDigest = await start(navigation(url));
+    expect(noDigest.status).toBe(303);
     expect(calls).toHaveLength(0);
     const binding =
-      offResponse.headers
+      noDigest.headers
         .getSetCookie()
         .map(firstPair)
         .find(pair => pair.startsWith('kilo-web-binding-')) ?? '';
     expect(binding).not.toBe('');
 
-    process.env.UTS_SIGNUP_JA4_FORWARDING = 'on';
     const speculative = await start(
       navigation(url, { cookie: binding, 'x-vercel-ja4-digest': JA4, purpose: 'prefetch' })
     );

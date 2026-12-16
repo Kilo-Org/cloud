@@ -99,8 +99,8 @@ and archive intact to drain accepted receipts.
 ## Production paging rollback
 
 Use the [pinned Worker deployment workflow](../../.github/workflows/worker-version-deploy.yml)
-with `audit-relay` version `20965d66-3279-4c01-82a0-4883ead86290`. It uses `SECRETS_SOURCE=sts`
-and reads the canonical paging name. Current releases do not use a selector. Do not deploy an
+with `audit-relay` version `20965d66-3279-4c01-82a0-4883ead86290`. It reads the canonical paging
+name. Current releases do not use a selector. Do not deploy an
 older version that reads the non-production paging name. This does not replace the archive and
 custody constraints above.
 

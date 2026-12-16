@@ -9,7 +9,7 @@ import { UtsAudienceSchema, UtsScopeSchema, type UtsAccessTokenClaims } from './
 /**
  * The bot-token mint (design 5.3, 6.5): a workload that runs as an internal bot account, such as
  * the bouncer watch or the auto-routing benchmark, gets one short-lived UTS access token for that
- * account. It replaces the web app's `/api/internal/bot-token` and its shared mint secret.
+ * account. It replaces the retired Web bot-token mint and its shared mint secret.
  *
  * Request: `POST <issuer>/internal/bot-tokens` with `Authorization: Bearer <STS token>` for
  * audience `uts` and the one STS scope `uts:bot-token.mint`, and a JSON body that names the bot

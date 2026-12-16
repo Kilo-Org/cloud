@@ -217,7 +217,19 @@ function analysisEnv(): CloudflareEnv {
       }),
     },
     NEXTAUTH_SECRET: { get: async () => 'next-auth-secret' },
-    STS: { mintTokens },
+    STS: {
+      mintTokens,
+      getBundle: async () => ({
+        status: 'ok',
+        workload: 'security-auto-analysis',
+        environment: 'production',
+        etag: '"analysis-fixture"',
+        stale: false,
+        fetchedAt: new Date().toISOString(),
+        secrets: { NEXTAUTH_SECRET: { value: 'next-auth-secret', version: 1 } },
+        missing: [],
+      }),
+    },
     CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
     CLOUD_AGENT_NEXT: { fetch: cloudAgentFetch },
     KILOCODE_BACKEND_BASE_URL: backendUrl,
@@ -281,10 +293,13 @@ function queueMessage(command: ManualAnalysisStartCommand, attempts: number) {
   return { body: command, attempts, ack: vi.fn(), retry: vi.fn() };
 }
 
-async function deliver(command: ManualAnalysisStartCommand, attempts: number, selector?: string) {
+async function deliver(
+  command: ManualAnalysisStartCommand,
+  attempts: number,
+  environment = 'development'
+) {
   const message = queueMessage(command, attempts);
-  const env = analysisEnv();
-  env.SECURITY_ANALYSIS_RESULT_READ_AUTH = selector;
+  const env = { ...analysisEnv(), ENVIRONMENT: environment };
   await consumeManualAnalysisBatch({ messages: [message] } as never, env);
   return message;
 }
@@ -595,7 +610,7 @@ describe('manual analysis command replay', () => {
       };
       if (phase === 'prepare') beforePrepare = pause;
       else beforeTriage = pause;
-      const first = deliver(command, 1, 'sts');
+      const first = deliver(command, 1, 'production');
       try {
         await Promise.race([
           entered.promise,
@@ -604,7 +619,7 @@ describe('manual analysis command replay', () => {
           }),
         ]);
         const before = await readQueueRow(findingId);
-        await deliver(command, 2, phase === 'prepare' ? 'legacy' : 'typo');
+        await deliver(command, 2);
         expect(await readQueueRow(findingId)).toMatchObject({
           status: 'running',
           claimToken: before?.claimToken,
@@ -691,22 +706,6 @@ describe('manual analysis command replay', () => {
       );
     }
   );
-
-  it('refuses an unknown credential selector on a new claim before starting paid work', async () => {
-    const findingId = await insertFinding({ analysisStatus: null });
-    const command = await insertCommand({ findingId, forceSandbox: true });
-    admissionOutcome = 'admitted';
-    const delivery = await deliver(command, 1, 'typo');
-    expect(delivery.ack).toHaveBeenCalledOnce();
-    expect(triageRequests).toHaveLength(0);
-    expect(cloudAgentRequests.map(request => request.path)).toEqual([
-      '/trpc/getAnalysisCreditAdmission',
-    ]);
-    expect(await readCommand(command.commandId)).toEqual({
-      status: 'failed',
-      resultCode: 'PERMISSION_DENIED_PERMANENT',
-    });
-  });
 });
 
 describe('manual analysis queue claim', () => {

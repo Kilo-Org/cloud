@@ -563,7 +563,7 @@ const EXPECTED: Expected[] = [
     workflow: 'reconcile-env-vars.yml',
     events: ['push', 'schedule', 'workflow_dispatch'],
     callers: ['sync-env-vars.yml'],
-    secrets: ['EXPO_TOKEN'],
+    secrets: ['EXPO_TOKEN', 'SENTRY_AUTH_TOKEN'],
     carveOut: false,
   },
 ];

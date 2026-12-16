@@ -26,10 +26,21 @@ describe('validateMagicLinkSignupEmail', () => {
     expect(result).toEqual({ valid: true, error: null });
   });
 
-  it('should reject email with + character for lookalike domains ending in kilocode.ai', () => {
-    // @henkkilocode.ai ends with "kilocode.ai" but is not the @kilocode.ai domain
-    const result = validateMagicLinkSignupEmail('mark+klaas@henkkilocode.ai');
-    expect(result).toEqual({ valid: false, error: MAGIC_LINK_EMAIL_ERRORS.NO_PLUS });
+  it('should allow email with + character for @kilo.ai domain', () => {
+    const result = validateMagicLinkSignupEmail('user+tag@kilo.ai');
+    expect(result).toEqual({ valid: true, error: null });
+  });
+
+  it('should reject email with + character for lookalike domains ending in kilocode.ai or kilo.ai', () => {
+    // @henkkilocode.ai / @fakekilo.ai end with internal domains but are not exact matches
+    expect(validateMagicLinkSignupEmail('mark+klaas@henkkilocode.ai')).toEqual({
+      valid: false,
+      error: MAGIC_LINK_EMAIL_ERRORS.NO_PLUS,
+    });
+    expect(validateMagicLinkSignupEmail('user+tag@fakekilo.ai')).toEqual({
+      valid: false,
+      error: MAGIC_LINK_EMAIL_ERRORS.NO_PLUS,
+    });
   });
 
   it('should reject email with both uppercase and +', () => {
@@ -69,6 +80,8 @@ describe('magic link signup email rule set', () => {
   it.each([
     'user@example.com',
     'user+tag@kilocode.ai',
+    'user+tag@kilo.ai',
+    'user+tag@fakekilo.ai',
     'a+b@example.com',
     'A@b.com',
     'not-an-email',
@@ -114,6 +127,19 @@ describe('magicLinkSignupEmailSchema', () => {
   it('should allow email with + character for @kilocode.ai domain', () => {
     const result = magicLinkSignupEmailSchema.safeParse('user+tag@kilocode.ai');
     expect(result.success).toBe(true);
+  });
+
+  it('should allow email with + character for @kilo.ai domain', () => {
+    const result = magicLinkSignupEmailSchema.safeParse('user+tag@kilo.ai');
+    expect(result.success).toBe(true);
+  });
+
+  it('should reject email with + character for lookalike domains ending in kilo.ai', () => {
+    const result = magicLinkSignupEmailSchema.safeParse('user+tag@fakekilo.ai');
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error.issues[0].message).toBe('Email address cannot contain a + character');
+    }
   });
 
   it('should reject email with + character for lookalike domains ending in kilocode.ai', () => {

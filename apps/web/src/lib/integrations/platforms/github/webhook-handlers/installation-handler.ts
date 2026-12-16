@@ -11,6 +11,9 @@ import { platform_integrations } from '@kilocode/db/schema';
 import { and, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import {
   autoCompleteInstallation,
+  findConnectedIntegrationByInstallationId,
+  unsuspendIntegration,
+  unsuspendIntegrationForOwner,
   updateRepositoriesForIntegration,
 } from '@/lib/integrations/db/platform-integrations';
 import { fetchGitHubRepositories } from '../adapter';
@@ -317,11 +320,42 @@ export async function handleInstallationUnsuspend(
   appType: GitHubAppType
 ) {
   const installationIdStr = payload.installation.id.toString();
+  const integration = await findConnectedIntegrationByInstallationId(
+    PLATFORM.GITHUB,
+    installationIdStr,
+    appType
+  );
   await observeGitHubInstallationLifecycle({
     installationId: installationIdStr,
     appType,
     state: 'active',
   });
+  // Recover associations suspended by GitHub under legacy suspension markers
+  // (for example `github_suspend` or a sender login recorded before canonical
+  // lifecycle tracking). Locally disconnected associations are excluded by the
+  // connected lookup and the unsuspend writer's disconnect guard.
+  if (
+    integration &&
+    integration.integration_status === INTEGRATION_STATUS.SUSPENDED &&
+    integration.suspended_by !== 'local_disconnect' &&
+    integration.suspended_by !== 'github_deleted'
+  ) {
+    if (integration.owned_by_organization_id) {
+      await unsuspendIntegration(
+        integration.owned_by_organization_id,
+        PLATFORM.GITHUB,
+        appType,
+        installationIdStr
+      );
+    } else if (integration.owned_by_user_id) {
+      await unsuspendIntegrationForOwner(
+        { type: 'user', id: integration.owned_by_user_id },
+        PLATFORM.GITHUB,
+        appType,
+        installationIdStr
+      );
+    }
+  }
 
   return NextResponse.json({ message: 'Installation unsuspended' }, { status: 200 });
 }

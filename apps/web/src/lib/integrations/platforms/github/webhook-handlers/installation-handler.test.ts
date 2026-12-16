@@ -76,6 +76,9 @@ jest.mock('@/lib/integrations/db/platform-integrations', () => ({
     appType: GitHubAppType
   ) => mockFindIntegrationByInstallationId(platform, installationId, appType),
   autoCompleteInstallation: (...args: unknown[]) => mockAutoCompleteInstallation(...args),
+  findConnectedIntegrationByInstallationId: jest.fn(async () => null),
+  unsuspendIntegration: jest.fn(async () => undefined),
+  unsuspendIntegrationForOwner: jest.fn(async () => undefined),
   updateRepositoriesForIntegration: jest.fn(),
 }));
 

@@ -247,6 +247,24 @@ describe('prepareRefusal', () => {
       'fault: The preparation repository does not match the workspace spec',
     ],
     [
+      'accepts a self-hosted GitLab root under a sub-path that the environment admitted',
+      {
+        spec: (() => {
+          const spec = rootsSpec('o/r', 'o/s');
+          spec.roots![0]!.git = {
+            url: 'https://git.example.com/gitlab/o/r.git',
+            platform: 'gitlab',
+          };
+          return spec;
+        })(),
+        workspace: environmentWorkspace(
+          ['o/r', { platform: 'gitlab', cloneUrl: 'https://git.example.com/gitlab/o/r.git' }],
+          ['o/s', { platform: 'github', repoFullName: 'o/s' }]
+        ),
+      },
+      null,
+    ],
+    [
       'faults a launch repository whose platform contradicts its host',
       {
         spec: { ...repositorySpec, git: { url: 'https://github.com/o/r', platform: 'gitlab' } },

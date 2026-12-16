@@ -257,13 +257,8 @@ export function prepareRefusal(facts: {
       (spec.git === undefined ? [] : [repositoryPath(spec.git.url)]);
     // The Sandbox DO issues credentials for every URL a preparation clones, so each must name a
     // repository the workspace admitted, and a root must clone the repository it names.
-    const admittedPaths = new Set(admitted.map(name => name.toLowerCase()));
     if (
       JSON.stringify(names) !== JSON.stringify(admitted) ||
-      workspaceGitUrls(spec).some(url => !admittedPaths.has(repositoryPath(url).toLowerCase())) ||
-      spec.roots?.some(
-        root => repositoryPath(root.git.url).toLowerCase() !== root.repoFullName.toLowerCase()
-      ) ||
       !cloneSourcesAdmitted(spec, workspace.spec)
     )
       return { fault: 'The preparation repository does not match the workspace spec' };
@@ -278,8 +273,9 @@ export function prepareRefusal(facts: {
 /**
  * Whether every URL the preparation clones names its repository on the platform and host the
  * workspace admitted, so a repository on one platform cannot stand in for the same path on
- * another. An environment records each repository's clone identity; without one the workspace
- * records only the path, and the platform must agree with the host.
+ * another. An environment records each repository's clone identity, whose path may differ from
+ * the display name (GitLab under a sub-path). Without one the workspace records only the clone
+ * path, and the platform must agree with the host.
  */
 function cloneSourcesAdmitted(
   spec: SandboxPrepareSpec,
@@ -302,10 +298,16 @@ function cloneSourcesAdmitted(
     ...(spec.git === undefined ? [] : [{ git: spec.git, name: undefined }]),
     ...(spec.roots ?? []).map(root => ({ git: root.git, name: root.repoFullName.toLowerCase() })),
   ];
+  const paths = new Set(
+    workspace.repositories.map(repository => repository.fullName.toLowerCase())
+  );
   return sources.every(source => {
     const key = workspaceScmRepositoryKey(source.git.url, source.git.platform);
     if (key === null) return false;
-    if (admitted === null) return true;
+    if (admitted === null) {
+      const path = repositoryPath(source.git.url).toLowerCase();
+      return paths.has(path) && (source.name === undefined || source.name === path);
+    }
     return admitted.some(
       member => member.key === key && (source.name === undefined || member.name === source.name)
     );

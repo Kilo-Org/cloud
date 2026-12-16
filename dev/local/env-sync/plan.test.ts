@@ -171,7 +171,10 @@ function realWebEnvFiles(): Record<string, string> {
       new URL('../../../config/env/local.yaml', import.meta.url),
       'utf-8'
     ),
-    ...realWebEnvFiles(),
+    'apps/web/.env.development.local.example': fs.readFileSync(
+      new URL('../../../apps/web/.env.development.local.example', import.meta.url),
+      'utf-8'
+    ),
   };
 }
 

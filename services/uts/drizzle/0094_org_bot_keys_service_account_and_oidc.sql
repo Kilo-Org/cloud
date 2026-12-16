@@ -89,7 +89,7 @@ CREATE TABLE uts.oidc_trust_policies (
   bot_user_id text NOT NULL,
   name text NOT NULL CHECK (length(name) >= 1 AND length(name) <= 100),
   issuer text NOT NULL CHECK (length(issuer) >= 8 AND length(issuer) <= 512),
-  audience text CHECK (audience IS NULL OR (length(audience) >= 1 AND length(audience) <= 255)),
+  audience text CHECK (audience IS NULL OR (length(audience) >= 1 AND length(audience) <= 512)),
   subject_pattern text NOT NULL CHECK (length(subject_pattern) >= 1 AND length(subject_pattern) <= 255),
   extra_claims jsonb NOT NULL DEFAULT '{}'::jsonb,
   max_ttl_seconds integer NOT NULL DEFAULT 600 CHECK (max_ttl_seconds >= 60 AND max_ttl_seconds <= 3600),
@@ -112,4 +112,6 @@ CREATE INDEX oidc_trust_policies_bot_issuer_active_idx
   WHERE status = 'active';
 --> statement-breakpoint
 
-GRANT SELECT, INSERT, UPDATE ON uts.oidc_trust_policies TO uts_app;
+GRANT SELECT, INSERT ON uts.oidc_trust_policies TO uts_app;
+--> statement-breakpoint
+GRANT UPDATE (status, revoked_at, revoked_by, last_used_at) ON uts.oidc_trust_policies TO uts_app;

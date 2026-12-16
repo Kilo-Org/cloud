@@ -18,7 +18,6 @@ import type { UserKiloFacade } from './kilo-facade/user-kilo-facade.js';
 import type { SandboxControlV2 as SandboxControl } from './control-plane/sandbox/sandbox-do.js';
 import type { SandboxSessionV2 as SandboxSession } from './control-plane/session/session-do.js';
 import type { CloudAgentWorkspaceDO } from './control-plane/workspace/workspace-do.js';
-import type { VercelSnapshotBuild } from './persistence/VercelSnapshotBuild.js';
 import type { SandboxContainers } from './sandbox-containers/SandboxContainers.js';
 import type { StreamTicketNonceDO } from './persistence/StreamTicketNonceDO.js';
 // Type-only exception to "no reverse import from production code": erased at
@@ -590,8 +589,6 @@ export type Env = {
   CONTAINER_BILLING_HEARTBEAT_SECONDS?: string;
   /** Durable Object namespace for sandbox-scoped wrapper call-home control */
   SANDBOX_CONTROL: DurableObjectNamespace<SandboxControl>;
-  /** Durable Object namespace for organization-scoped BYOC runtime snapshot builds. */
-  VERCEL_SNAPSHOT_BUILD?: DurableObjectNamespace<VercelSnapshotBuild>;
   /** Durable Object namespace for control-plane sessions */
   SANDBOX_SESSION: DurableObjectNamespace<SandboxSession>;
   /** One Cloud Agent authority and child registry per workspace (`ownerId:workspace_<uuid>`). */
@@ -701,8 +698,6 @@ export type Env = {
   GITHUB_EGRESS_ORIGIN?: string;
   /** 'true' skips blocked-account admission and the meter's concurrent-container cap marker. Disposable e2e Workers only. */
   CLOUD_AGENT_CONTAINER_CONCURRENCY_DISABLED?: string;
-  /** User or organization IDs enrolled in customer-paid Vercel compute. */
-  BYOC_VERCEL_IDS?: string;
   /** User or organization IDs enrolled in the AWS BYOC MVP. `org:*` enrolls every organization. */
   BYOC_AWS_IDS?: string;
   /**
@@ -743,10 +738,6 @@ export type Env = {
   TOOL_CGROUP_OOM_GROUP?: string;
   TOOL_CGROUP_CPU_WEIGHT?: string;
   TOOL_CGROUP_SERVER_CPU_WEIGHT?: string;
-  VERCEL_SANDBOX_RUNTIME?: string;
-  VERCEL_SANDBOX_INITIAL_TIMEOUT_MS?: string;
-  VERCEL_SANDBOX_EXTEND_DURATION_MS?: string;
-
   /**
    * Comma-separated user or paying organization IDs whose sandboxes require the runtime proxy
    * origin proof. `*` includes all owners on providers whose egress adds the proof.

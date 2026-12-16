@@ -8,7 +8,7 @@ import { classifyControlPlaneFailure } from '../telemetry/control-plane-failure.
 import { loadRuntimeRelease } from './runtime-release-loader.js';
 import { downloadedStartup } from './downloaded-startup.js';
 import { newSandboxHarness, selectStartup } from './startup-selection.js';
-import { RetiredSandboxProviderError } from './retired-cloudflare-provider.js';
+import { RetiredSandboxProviderError } from './retired-provider.js';
 import {
   mintRuntimeArtifactGrant,
   validateRuntimeArtifactGrant,
@@ -83,7 +83,7 @@ const scopedDownloaded = { mode: 'downloaded', image: 'runtime-free', descriptor
 
 describe('startup selection and preflight', () => {
   it('requires a release descriptor instead of falling back to an image runtime', () => {
-    for (const provider of ['cloudflare-containers', 'vercel'] as const)
+    for (const provider of ['cloudflare-containers', 'aws-ec2'] as const)
       expect(() => selectStartup({}, provider)).toThrow('configuration');
   });
   it.each([
@@ -93,26 +93,29 @@ describe('startup selection and preflight', () => {
   ] as const)('rejects unsupported configuration before provider work: %s', (env, provider) => {
     expect(() => selectStartup(env, provider)).toThrow('configuration');
   });
-  it('rejects the retired SDK provider for a new allocation', () => {
-    expect(() => selectStartup({}, 'cloudflare')).toThrow(RetiredSandboxProviderError);
-    expect(() =>
-      selectStartup(
-        { RUNTIME_STARTUP_MODE: 'downloaded', RUNTIME_RELEASE_DESCRIPTOR: text },
-        'cloudflare'
-      )
-    ).toThrow(RetiredSandboxProviderError);
-  });
-  it('always selects the downloaded runtime-free image for Vercel', () => {
+  it.each(['cloudflare', 'vercel'] as const)(
+    'rejects the retired %s provider for a new allocation',
+    provider => {
+      expect(() => selectStartup({}, provider)).toThrow(RetiredSandboxProviderError);
+      expect(() =>
+        selectStartup(
+          { RUNTIME_STARTUP_MODE: 'downloaded', RUNTIME_RELEASE_DESCRIPTOR: text },
+          provider
+        )
+      ).toThrow(RetiredSandboxProviderError);
+    }
+  );
+  it('always selects the downloaded runtime-free image for customer compute', () => {
     for (const env of [
       {},
       { RUNTIME_STARTUP_MODE: 'preinstalled' },
       { RUNTIME_STARTUP_MODE: 'invalid', NATIVE_RUNTIME_IMAGE: 'all-in-one' },
       { RUNTIME_STARTUP_MODE: 'downloaded', NATIVE_RUNTIME_IMAGE: 'all-in-one' },
     ] as const)
-      expect(selectStartup({ ...env, RUNTIME_RELEASE_DESCRIPTOR: text }, 'vercel')).toEqual(
+      expect(selectStartup({ ...env, RUNTIME_RELEASE_DESCRIPTOR: text }, 'aws-ec2')).toEqual(
         scopedDownloaded
       );
-    expect(() => selectStartup({ RUNTIME_STARTUP_MODE: 'downloaded' }, 'vercel')).toThrow(
+    expect(() => selectStartup({ RUNTIME_STARTUP_MODE: 'downloaded' }, 'aws-ec2')).toThrow(
       'configuration'
     );
   });
@@ -262,13 +265,13 @@ describe('startup selection and preflight', () => {
       RetiredSandboxProviderError
     );
   });
-  it('ignores the native cohort and configured scope for Vercel', () => {
-    expect(selectStartup(scopedEnv, 'vercel', { preparingRoutes: [orgRoute] })).toEqual(
+  it('ignores the native cohort and configured scope for customer compute', () => {
+    expect(selectStartup(scopedEnv, 'aws-ec2', { preparingRoutes: [orgRoute] })).toEqual(
       scopedDownloaded
     );
-    expect(selectStartup(scopedEnv, 'vercel', {})).toEqual(scopedDownloaded);
+    expect(selectStartup(scopedEnv, 'aws-ec2', {})).toEqual(scopedDownloaded);
     expect(
-      selectStartup(scopedEnv, 'vercel', { preparingRoutes: [{ ...orgRoute, orgId: otherOrgId }] })
+      selectStartup(scopedEnv, 'aws-ec2', { preparingRoutes: [{ ...orgRoute, orgId: otherOrgId }] })
     ).toEqual(scopedDownloaded);
   });
   it('checks both payload objects and leaves storage failures transient', async () => {
@@ -449,7 +452,7 @@ describe('runtime harness selection', () => {
   });
   it('selects v2 only for web routes that all belong to one listed organization', () => {
     expect(newSandboxHarness(kilo2Env, 'cloudflare-containers', webCohort)).toBe('kilo2');
-    expect(newSandboxHarness(kilo2Env, 'vercel', { preparingRoutes: [webRoute] })).toBe('kilo2');
+    expect(newSandboxHarness(kilo2Env, 'aws-ec2', { preparingRoutes: [webRoute] })).toBe('kilo2');
     for (const preparingRoutes of [
       [{ ...webRoute, orgId: otherOrgId }],
       [{}],
@@ -470,7 +473,7 @@ describe('runtime harness selection', () => {
     'selects v2 for web accounts with organization %s when the scope is all accounts',
     orgId => {
       const env = { ...kilo2Env, RUNTIME_KILO2_ORG_IDS: '*' };
-      for (const provider of ['cloudflare-containers', 'vercel'] as const) {
+      for (const provider of ['cloudflare-containers', 'aws-ec2'] as const) {
         expect(
           newSandboxHarness(env, provider, {
             ...webCohort,
@@ -482,7 +485,7 @@ describe('runtime harness selection', () => {
   );
   it('keeps v1 for missing routes and non-isolated native sandboxes with all accounts enabled', () => {
     const env = { ...kilo2Env, RUNTIME_KILO2_ORG_IDS: '*' };
-    for (const provider of ['cloudflare-containers', 'vercel'] as const) {
+    for (const provider of ['cloudflare-containers', 'aws-ec2'] as const) {
       expect(newSandboxHarness(env, provider)).toBe('kilo');
       expect(newSandboxHarness(env, provider, { ...webCohort, preparingRoutes: [] })).toBe('kilo');
     }
@@ -494,7 +497,7 @@ describe('runtime harness selection', () => {
     'keeps v1 regardless of account scope when the origin is %s',
     billingOrigin => {
       const route = { ...webRoute, billingOrigin, createdOnPlatform: 'cloud-agent-web' };
-      for (const provider of ['cloudflare-containers', 'vercel'] as const) {
+      for (const provider of ['cloudflare-containers', 'aws-ec2'] as const) {
         for (const preparingRoutes of [[route], [webRoute, route], [route, webRoute]]) {
           for (const ids of [interactiveOrgId, '*'])
             expect(
@@ -517,7 +520,7 @@ describe('runtime harness selection', () => {
     undefined,
   ])('selects v2 from origin %s for an all-session organization', billingOrigin => {
     const env = { ...kilo2Env, RUNTIME_KILO2_ALL_SESSION_ORG_IDS: interactiveOrgId };
-    for (const provider of ['cloudflare-containers', 'vercel'] as const)
+    for (const provider of ['cloudflare-containers', 'aws-ec2'] as const)
       expect(
         newSandboxHarness(env, provider, {
           ...webCohort,
@@ -541,7 +544,7 @@ describe('runtime harness selection', () => {
     expect(
       newSandboxHarness(
         { ...env, RUNTIME_KILO2_ALL_SESSION_ORG_IDS: '*', RUNTIME_KILO2_ORG_IDS: '*' },
-        'vercel',
+        'aws-ec2',
         { ...webCohort, preparingRoutes: [{ billingOrigin: 'code-review' }] }
       )
     ).toBe('kilo2');
@@ -574,13 +577,13 @@ describe('runtime harness selection', () => {
         sandboxKind: 'shared',
       })
     ).toBe('kilo');
-    expect(newSandboxHarness(env, 'vercel', { preparingRoutes })).toBe('kilo');
+    expect(newSandboxHarness(env, 'aws-ec2', { preparingRoutes })).toBe('kilo');
   });
   it('rejects an invalid all-session organization list', () => {
     expect(() =>
       newSandboxHarness(
         { ...kilo2Env, RUNTIME_KILO2_ALL_SESSION_ORG_IDS: 'not-an-organization' },
-        'vercel',
+        'aws-ec2',
         { ...webCohort, preparingRoutes: [{ ...orgRoute, billingOrigin: 'code-review' }] }
       )
     ).toThrow('configuration');

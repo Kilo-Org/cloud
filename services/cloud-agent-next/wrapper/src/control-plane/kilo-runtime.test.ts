@@ -406,7 +406,7 @@ describe('prepareKiloFilesystem', () => {
       feed: createFeedFactory(),
       scheduler: createScheduler(),
       probe: createProbe(true),
-      sandboxProvider: 'vercel',
+      sandboxProvider: 'aws-ec2',
       artifacts: true,
       prepareFilesystem: async (_env, _directory, sandboxProvider, enabled) => {
         providers.push(sandboxProvider);
@@ -414,7 +414,7 @@ describe('prepareKiloFilesystem', () => {
       },
     });
     await runtime.ensure();
-    expect(providers).toEqual(['vercel']);
+    expect(providers).toEqual(['aws-ec2']);
     expect(artifacts).toEqual([true]);
     await runtime.shutdown();
   });

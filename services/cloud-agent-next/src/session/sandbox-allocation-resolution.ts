@@ -17,10 +17,8 @@ import {
   assertSandboxAllocationAvailable,
   getSandboxSelectionCapabilities,
   isSandboxAllocationAvailable,
-  resolveVercelSelectionReadiness,
   type SandboxAllocationCapability,
   type SessionRepositoryType,
-  type VercelSelectionReadiness,
 } from '../sandbox-selection.js';
 import { requiredProviderCapability } from '../session-identity.js';
 import type { Env } from '../types.js';
@@ -116,15 +114,11 @@ export async function resolveSavedSandboxAllocation(args: {
   capability?: SandboxAllocationCapability;
   environmentAllocation?: string;
   runtime?: SessionRuntimeIntent;
-  readiness?: VercelSelectionReadiness;
 }): Promise<SandboxAllocation | undefined> {
   const { db, env, owner, repositoryType, target, capability, environmentAllocation } = args;
   const selectionOptions = {
     repositoryType,
     ...(capability ? { capability } : {}),
-    ...(args.readiness?.vercelUnavailableReason
-      ? { vercelUnavailableReason: args.readiness.vercelUnavailableReason }
-      : {}),
     ...(args.ctx === undefined ? {} : { ctx: args.ctx }),
   };
   const candidates = await getSandboxAllocationCandidates(db, profileOwner(owner), target);
@@ -135,20 +129,10 @@ export async function resolveSavedSandboxAllocation(args: {
   const allocations = [...selectableAllocations([environmentAllocation]), ...ownerDefaults];
   if (allocations.length === 0) return undefined;
 
-  let capabilities = await getSandboxSelectionCapabilities(env, owner, selectionOptions);
+  const capabilities = await getSandboxSelectionCapabilities(env, owner, selectionOptions);
   if (!capabilities.enabled) return undefined;
 
-  let readiness = args.readiness;
   for (const allocation of allocations) {
-    if (getSandboxAllocationProvider(allocation) === 'vercel' && readiness === undefined) {
-      readiness = await resolveVercelSelectionReadiness(env, owner, capability, args.ctx);
-      capabilities = await getSandboxSelectionCapabilities(env, owner, {
-        ...selectionOptions,
-        ...(readiness.vercelUnavailableReason
-          ? { vercelUnavailableReason: readiness.vercelUnavailableReason }
-          : {}),
-      });
-    }
     // The same check as the picker, so a saved choice that the picker offered is
     // never skipped here.
     if (isSandboxAllocationAvailable(capabilities, allocation)) return allocation;

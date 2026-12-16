@@ -1141,7 +1141,7 @@ describe('idle workspace disk checkpoint', () => {
     const original = await test.start();
     const sibling = await test.attachSibling(original);
     const directory = test.registration.spec.directory;
-    const originProof = await fakeRuntimeProxyOrigin(test.sandboxId, 'cloudflare-containers');
+    const originProof = await fakeRuntimeProxyOrigin(test.sandboxId);
     const deletedMember = {
       ownerId: USER,
       sessionId: sibling.id,

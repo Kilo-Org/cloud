@@ -20,7 +20,6 @@ import {
   STS_WEB_AUTO_ROUTING_POOL_PINS_WRITE,
   STS_WEB_AUTO_ROUTING_PRODUCTION_PROFILE_READ,
   STS_WEB_BYOC_CREDENTIALS_READ,
-  STS_WEB_BYOC_CREDENTIALS_WRITE,
   STS_WEB_COMPUTE_BALANCE_ALERT,
   STS_WEB_GLANCEABLE_SNAPSHOT_READ,
   STS_WEB_HOSTED_WORKSPACE_PULL_REQUESTS_REFRESH,
@@ -416,10 +415,6 @@ const RECEIVER_EDGES = {
   byoc_credentials_read: {
     legacyHeaders: ['x-internal-api-key'],
     grants: [{ scope: STS_WEB_BYOC_CREDENTIALS_READ.scope, ...CLOUD_AGENT_NEXT }],
-  },
-  byoc_credentials_write: {
-    legacyHeaders: ['x-internal-api-key'],
-    grants: [{ scope: STS_WEB_BYOC_CREDENTIALS_WRITE.scope, ...CLOUD_AGENT_NEXT }],
   },
   hosted_workspace_refresh: {
     legacyHeaders: SECRET_HEADERS,

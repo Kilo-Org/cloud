@@ -39,7 +39,6 @@ import { logger } from '../../logger.js';
 import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
 import { getWorktreeCredentialContainment } from '../../sandbox-control/credential-containment.js';
 import { retireAcceptedHandlesSync } from './accepted-handles.js';
-import { sharedCanonicalHandleSurvivesRelease } from './scope-handle-rotation.js';
 import { clearRuntimeProxyMembers, isWorkspaceProxyScope } from './scope-handle-adoption.js';
 import { MCPServerConfigSchema } from '../../persistence/schemas.js';
 import {
@@ -221,12 +220,6 @@ type RouteCredentials = {
   ): Promise<RouteGrantIssue>;
   /** One bound for a grant issuance and for the Session DO calls around it. */
   issueTimeoutMs(): number;
-  /** Applies the live grants plus `grant` to the provider policy; false when it was refused. */
-  applyCandidate(grant: SessionCredentialGrant): Promise<boolean>;
-  /** Rebuilds the provider policy from the live grants; false when it was refused. */
-  refreshPolicy(): Promise<boolean>;
-  /** Rebuilds the provider policy, and stops the sandbox when it is refused. */
-  applyPolicyOrStop(): Promise<void>;
   publish(route: RouteRecord): void;
   /** Mints the attempt's runtime-proxy handle and sends `session.prepare`; runs off the queue. */
   sendPrepare(sessionId: string, attemptId: string): Promise<void>;
@@ -460,10 +453,6 @@ function routeContext(
         'Credential grant issuance timed out',
         diagnostic?.markTimeout
       ),
-    applyPolicy: candidate =>
-      candidate === undefined
-        ? owners.credentials.refreshPolicy()
-        : owners.credentials.applyCandidate(candidate),
     publishGrant: route => owners.credentials.publish(route),
     announceRestart: (route, lostAttemptId) => {
       // The stop epoch as of publishing the attempt: the read starts before any later Stop.
@@ -985,8 +974,6 @@ async function applyRouteEffects(
           owners.credentials.issueTimeoutMs(),
           'Credential binding timed out'
         );
-        if (!(await owners.credentials.applyCandidate(issued.grant)))
-          throw new Error('Credential policy unavailable');
         owners.credentials.publish({ ...route, ...issued });
       } catch (error) {
         const failure = grantIssueFailure(error, 'runtime_proxy_bind_failed');
@@ -1044,8 +1031,6 @@ async function applyRouteEffects(
         stopReason,
         event.type === 'stop-requested' ? event.billingFailure : undefined
       );
-      // The sandbox is already stopping; refresh best-effort.
-      await owners.credentials.refreshPolicy();
     }
     return;
   }
@@ -1512,30 +1497,16 @@ export async function retireRoute(
   const released = await readRoute(db, sessionId);
   if (released === null) {
     // The session holds no route here (never registered, or already
-    // released), so it owns no alias, no path rules and no wrapper path on
-    // this sandbox. A policy rebuild would re-apply the live rules that other
-    // sessions' routes share, and a transient provider failure there would
-    // stop the sandbox over a release this session does not own.
+    // released), so it owns no alias and no wrapper path on this sandbox.
     await platform.reschedule();
     return false;
   }
-  // A shared canonical handle survives on the other members, so removing
-  // this route's path rules is not worth a policy rebuild: a transient
-  // provider failure there would stop the sandbox and kill the survivor. The
-  // facade already denies the released root. Last-member release, a real
-  // alias retirement and wrapper replacement still rebuild fail-closed.
   rememberInteractiveOrigin([released], () => owners.teardown.markInteractive());
-  const sharedHandleSurvives = sharedCanonicalHandleSurvivesRelease(released.grant, sessionId);
   await deleteRoute(db, storage.kv, sessionId);
   if (released.state === 'preparing') {
     await notifyWorkspacePreparationSettled(
       routeContext(platform, storage, db, owners, await owners.allocation.read())
     );
-  }
-  if (!sharedHandleSurvives) {
-    // Rebuild the policy inside the queue; if it cannot apply, stop the
-    // sandbox as a platform failure so the alias is not left injected.
-    await owners.credentials.applyPolicyOrStop();
   }
   const state = await owners.allocation.read();
   await platform.reschedule(state);

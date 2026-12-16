@@ -247,7 +247,7 @@ import {
   UserDeletionCloudSubjectResolution,
   UserDeletionRequestStatus,
   type AuthProviderId,
-  type VercelComputeCredentialEnvelope,
+  type ByocCredentialEnvelope,
 } from '@kilocode/db/schema-types';
 
 import type * as StripeClient from '@kilocode/web-shared/lib/stripe-client';
@@ -4257,7 +4257,7 @@ describe('User', () => {
           algorithm: 'rsa-aes-256-gcm',
           version: 1,
         },
-      } satisfies VercelComputeCredentialEnvelope;
+      } satisfies ByocCredentialEnvelope;
       const personalCredentialId = randomUUID();
       const organizationCredentialId = randomUUID();
       const otherPersonalId = randomUUID();

@@ -7,6 +7,7 @@ import { runtimeProxyOriginProof } from '../../runtime-credential-proxy-origin.j
 import { isOrgInList } from '../../sandbox-id.js';
 import type { CloudAgentNextSecretsEnv } from '../../secrets.js';
 import {
+  isRetiredSandboxProvider,
   providerAddsRuntimeProxyOriginProof,
   type AgentSandboxProvider,
 } from '../../shared/sandbox-provider.js';
@@ -64,6 +65,8 @@ type RuntimeProxyOriginInput = {
 };
 
 export async function runtimeProxyOriginStatus(input: RuntimeProxyOriginInput) {
+  // A retired runtime starts no compute, so no caller can prove its origin.
+  if (isRetiredSandboxProvider(input.provider)) return 'provider_retired';
   if (!providerAddsRuntimeProxyOriginProof(input.provider)) return 'unsupported_provider';
   if (input.outboundId === null) return 'outbound_unavailable';
   if (input.storage.get(RUNTIME_PROXY_ORIGIN_ALLOCATION_KEY) !== input.allocationId)
@@ -75,6 +78,8 @@ export async function runtimeProxyOriginStatus(input: RuntimeProxyOriginInput) {
 }
 
 export async function runtimeProxyOriginAdmitted(input: RuntimeProxyOriginInput): Promise<boolean> {
+  // A retired runtime has no live compute, whatever the enforcement cohort.
+  if (isRetiredSandboxProvider(input.provider)) return false;
   const enforceIds = input.env.RUNTIME_PROXY_ORIGIN_ENFORCE_IDS;
   const enforced =
     isOrgInList(enforceIds, input.owner.userId) || isOrgInList(enforceIds, input.owner.orgId);

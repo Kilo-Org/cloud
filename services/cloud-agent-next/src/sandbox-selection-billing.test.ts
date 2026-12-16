@@ -8,6 +8,7 @@ import {
 import {
   assertSandboxAllocationAvailable,
   getSandboxSelectionCapabilities,
+  RETIRED_SANDBOX_ALLOCATION_MESSAGE,
 } from './sandbox-selection.js';
 import { ALL_ORGANIZATIONS } from './byoc/owner.js';
 import { ByocAwsProviderError } from './byoc/aws-credential-resolver.js';
@@ -64,7 +65,7 @@ describe('billing enrollment sandbox selection', () => {
         ).resolves.toBeUndefined();
       }
       await expect(assertSandboxAllocationAvailable(env, owner, 'vercel-large')).rejects.toThrow(
-        'Configure Vercel BYOC'
+        RETIRED_SANDBOX_ALLOCATION_MESSAGE
       );
     }
   );
@@ -186,21 +187,18 @@ describe('billing enrollment sandbox selection', () => {
     }
   });
 
-  it.each([{ SANDBOX_SELECTION_IDS: '*' }, { BYOC_VERCEL_IDS: '*' }])(
-    'keeps existing selection independent of the meter: %j',
-    async enrollment => {
-      const getBillingMode = vi.fn().mockRejectedValue(new Error('unavailable'));
-      const env = {
-        ...enrollment,
-        CONTAINER_USAGE_METER: { getBillingMode },
-      } as unknown as Env;
+  it('keeps existing selection independent of the meter', async () => {
+    const getBillingMode = vi.fn().mockRejectedValue(new Error('unavailable'));
+    const env = {
+      SANDBOX_SELECTION_IDS: '*',
+      CONTAINER_USAGE_METER: { getBillingMode },
+    } as unknown as Env;
 
-      await expect(
-        getSandboxSelectionCapabilities(env, { userId: 'oauth/enrolled-user' })
-      ).resolves.toMatchObject({ enabled: true });
-      expect(getBillingMode).not.toHaveBeenCalled();
-    }
-  );
+    await expect(
+      getSandboxSelectionCapabilities(env, { userId: 'oauth/enrolled-user' })
+    ).resolves.toMatchObject({ enabled: true });
+    expect(getBillingMode).not.toHaveBeenCalled();
+  });
 });
 
 /**

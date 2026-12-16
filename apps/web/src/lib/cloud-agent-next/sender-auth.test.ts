@@ -670,7 +670,6 @@ describe.each(billingReads)('%s billing deadline', (_label, read, data, value) =
 type RestCall = (internal: typeof Internal) => Promise<unknown>;
 const organizationId = 'org-fixture';
 const userId = 'user-fixture';
-const build = { organizationId, credentialId: 'fixture', buildGeneration: 'fixture' };
 
 describe('Cloud Agent Next internal HTTP sender', () => {
   it.each([
@@ -693,41 +692,6 @@ describe('Cloud Agent Next internal HTTP sender', () => {
           .requireActual<typeof ContainerBilling>('@/lib/cloud-agent/compute-billing-mode')
           .readPersonalContainersBillingMode(userId, 'standard-3'),
       { billingMode: 'shadow' },
-    ],
-    [
-      'GET',
-      '/internal/byoc/vercel-enrollment/org-fixture',
-      'byoc-enrollment.read',
-      internal => internal.getVercelComputeEnrollment(organizationId),
-      { enrolled: true },
-    ],
-    [
-      'GET',
-      '/internal/byoc/vercel-enrollment/user/user-fixture',
-      'byoc-enrollment.read',
-      internal => internal.getVercelComputeEnrollmentForUser(userId),
-      { enrolled: true },
-    ],
-    [
-      'GET',
-      '/internal/byoc/vercel-runtime-identity',
-      'byoc-runtime-identity.read',
-      internal => internal.getVercelRuntimeIdentity(),
-      { wrapperVersion: 'v1', releasedAt: '2026-12-01', digest: 'fixture' },
-    ],
-    [
-      'POST',
-      '/internal/byoc/vercel-snapshot-build/start',
-      'byoc-snapshot-build.start',
-      internal => internal.startVercelSnapshotBuild(build),
-      {},
-    ],
-    [
-      'POST',
-      '/internal/byoc/vercel-snapshot-build/cleanup',
-      'byoc-snapshot-build.cleanup',
-      internal => internal.cleanupVercelSnapshotBuild(build),
-      {},
     ],
     [
       'POST',

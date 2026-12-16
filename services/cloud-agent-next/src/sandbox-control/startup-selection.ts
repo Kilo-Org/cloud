@@ -7,10 +7,10 @@ import {
   type SandboxKind,
 } from '../sandbox-placement.js';
 import type { RuntimeHarness } from '../shared/control-plane-runtime-contract.js';
-import { PROVIDER_DESCRIPTORS } from '../shared/sandbox-provider.js';
+import { isRetiredSandboxProvider, PROVIDER_DESCRIPTORS } from '../shared/sandbox-provider.js';
 import type { AgentSandboxProvider, Env } from '../types.js';
 import { ProviderCreationError } from './provider.js';
-import { RetiredSandboxProviderError } from './retired-cloudflare-provider.js';
+import { RetiredSandboxProviderError } from './retired-provider.js';
 
 export type StartupMode = 'preinstalled' | 'downloaded';
 export type NativeRuntimeImage = 'all-in-one' | 'runtime-free';
@@ -100,7 +100,7 @@ function startupTarget(
   env: StartupEnv,
   provider: AgentSandboxProvider
 ): { mode: 'downloaded'; image: 'runtime-free' } {
-  if (PROVIDER_DESCRIPTORS[provider].retired) throw new RetiredSandboxProviderError('create');
+  if (isRetiredSandboxProvider(provider)) throw new RetiredSandboxProviderError(provider, 'create');
   if (PROVIDER_DESCRIPTORS[provider].requiresCustomerCredential)
     return { mode: 'downloaded', image: 'runtime-free' };
   const selected = runtimeStartupConfigSchema.safeParse({

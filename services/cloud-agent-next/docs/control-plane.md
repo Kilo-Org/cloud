@@ -99,7 +99,7 @@ The shared resolver routes
 their `environment-build:<id>` scope to that coordinator, and uses the same admission helper.
 The proxy still authenticates the platform container identity. Only an active `preparing` build
 can resolve its aliases. Capture, cancellation, expiry, and terminal cleanup revoke them.
-Vercel builders refuse network secrets. Build aliases expire with the build; saved tool configuration
+Build aliases expire with the build; saved tool configuration
 should reference the variable name rather than persist an expanded build alias.
 
 `ContainersOutbound` checks egress policy, then routes network aliases before SCM forwarding.
@@ -367,7 +367,7 @@ New allocations download their runtime (Kilo and the supervisor) onto a runtime-
 
 - **Contract.** `launch(ref, { command, env }, options)` takes the command as an argv; a script is
   `['/bin/sh', '-c', script]`. Native uses it as the start entrypoint, and as the exec on a
-  `sleep infinity` main process. Vercel runs it without a login shell.
+  `sleep infinity` main process.
   A provider never chooses a Kilo version, reads a release descriptor or owns
   a deadline other than `deadlineAt`.
 - **`downloaded`.** `downloaded-startup.ts` reads the release descriptor, confirms both payload
@@ -378,8 +378,7 @@ New allocations download their runtime (Kilo and the supervisor) onto a runtime-
 - **Selection.** `startup-selection.ts` reads the mode and the native image from Worker
   configuration once per create attempt. Only `downloaded` and `runtime-free` are accepted;
   omitted mode/image values select those defaults, but a release descriptor is required.
-  Retired SDK pins cannot create compute. Vercel executes the trusted installer as root
-  against the customer snapshot. Its base digest excludes the downloaded CLI and wrapper release.
+  Retired SDK pins cannot create compute.
   Any invalid pair, a `downloaded` pin without a descriptor, or a missing descriptor or payload object fails
   `invalid_configuration` before provider work. An R2 internal-error read (`10001`) is a transient
   create error and retries inside the bounded storage window below; a permission denial or an
@@ -511,12 +510,12 @@ credential hash and the current allocation. The DO applies `startup-failed` only
   deadline and stays on the existing creation retry path. Only `meter_unavailable` results
   (network/5xx, throttling and recoverable conflicts) and admission timeouts retain the admission deadline. Error text or an HTTP 4xx
   alone never proves permanence. Proven local invalid/unsupported configuration fails as
-  `invalid_configuration`; Vercel's local REST validation kinds, not remote status codes, establish it.
+  `invalid_configuration`.
 - A permanent error applies only while its allocation is still current and `creating`. It fails
   preparing routes through the normal fenced route notification/message settlement path, without
   waiting for physical cleanup. An owned physical ref enters the allocation owner's existing stop
   ladder, retaining unconfirmed evidence; no ref follows the existing failed-create transition.
-  Late-create/hello fences and Vercel billing admission remain unchanged. A new message starts a fresh
+  Late-create/hello fences remain unchanged. A new message starts a fresh
   attempt when the condition clears; failed routes never automatically retry permanent errors.
 - `stopped` is a routing state. When the stop ladder ends without provider confirmation, the stop is
   logged as unconfirmed and a later `prepare` may create again. Billing and worktree deletion do not
@@ -716,7 +715,7 @@ These keep their current owners and evidence; the rewrite ports them, it does no
   join and refresh credentials during deployment. Only a new allocation can enable sharing.
   A shared allocation admits at most 32 member roots per worktree; an extra joiner fails `workspace_setup_failed`
   without touching incumbents. It serves contained outbound credential lookups (`resolveCredential`),
-  runtime proxy authorization and Vercel network policy as today. Grants last 4 hours. When less than
+  and runtime proxy authorization as today. Grants last 4 hours. When less than
   1 hour remains, `deliver` re-issues the grant with freshly selected Git and legacy Kilo material and
   sends them in a `session.credentials` frame before the prompts; the wrapper installs them into the
   running route and Kilo runtime. The Sandbox DO alarm renews a ready route's grant in the same
@@ -725,13 +724,13 @@ These keep their current owners and evidence; the rewrite ports them, it does no
   renewal keeps the route while its grant is valid and retries after 5 minutes, once for all members
   of a shared worktree scope; at expiry the routes fail `workspace_setup_failed`. Modern
   runtime-authorized sessions use one runtime proxy handle per worktree scope, shared by every
-  member of the scope, on Cloudflare Sandbox, Cloudflare Containers and Vercel instead of a Kilo
+  member of the scope, on Cloudflare Sandbox and Cloudflare Containers instead of a Kilo
   capability wrapping the registration token. The Session DO owns the
   current delegated token and its renewal; registration credentials are route configuration, not
   authority to reuse a create-time delegated token. Grant renewal does not renew delegation.
 - Repeated preparation, new preparation attempts and warm renewal reuse the canonical grant's
   aliases. Renewal refreshes backing material and expiry without revoking credentials installed in
-  a busy runtime. The contained resolver and Vercel policy use this same canonical grant set.
+  a busy runtime. The contained resolver uses this same canonical grant set.
   Prepare, renewal and runtime-handle binding apply the candidate provider policy before publishing
   the candidate grant; policy failure leaves the previous owner unchanged and sends no new
   credentials. A valid previous grant remains usable; an expired grant fails the affected route.
@@ -745,15 +744,14 @@ These keep their current owners and evidence; the rewrite ports them, it does no
   fails, queued work can reprepare. Preparing sessions receive `failed(agent_restarted)` and their
   pending work fails explicitly. Credential sources remain available for a fresh user send/prepare,
   which starts a new attempt on the replacement allocation. Old aliases/modern handles are denied
-  immediately by DO resolution and the modern facade. A legacy backing credential already injected
-  by Vercel's existing network policy can remain usable until the physical stop removes that
-  allocation; constructor retirement is not proof of policy revocation or physical stop and makes
-  no synchronous provider calls. The existing stop ladder owns that physical cleanup,
+  immediately by DO resolution and the modern facade. Constructor retirement is not proof of a
+  physical stop and makes no synchronous provider calls. The existing stop ladder owns the physical
+  cleanup,
   and new scopes retain normal shared legacy membership and worktree-scoped modern authorization.
   Already canonical storage reconstructs without this retirement.
 - Release removes only that route's membership, native ingestion/export permissions and modern
   handle. The shared aliases and runtime survive while another member remains; the last member
-  retires the grant. A Vercel revocation-policy failure still stops the physical sandbox fail closed.
+  retires the grant.
   Route failure is not release: it retains shared scope material, while a failed modern route cannot
   obtain a runtime authorization fence. Physical replacement retires scope material through the
   allocation hooks and rebinds preparing routes before sending credentials to the new wrapper,
@@ -824,8 +822,8 @@ snapshot (`src/environment-build/`); see `.specs/cloud-agent-session.md` "Enviro
   environment's build command count from the route spec. An environment without build commands
   starts from the image without a lookup. An environment with build commands starts only from its
   snapshot; routes on different revisions fail as `environment_snapshot_required`. When no
-  environment snapshot can serve the start at all (a provider without snapshot support, such as
-  Vercel, or a route on a retired shared sandbox that is not at `/workspace/app`), rebuilding would
+  environment snapshot can serve the start at all (a provider without snapshot support, or a
+  route on a retired shared sandbox that is not at `/workspace/app`), rebuilding would
   not help: the start fails at once as `environment_snapshot_required` with that reason on the
   `sandbox_provision` step, not the `environment_snapshot` step, so clients offer no build link.
   Build commands never run in a session.
@@ -1764,8 +1762,8 @@ On the native Cloudflare Containers runtime the container main process is the st
 after install. PID 1 identity (`/proc/1/cmdline`) is the issuance confirmation when it is either
 argv, bounded by the wrapper readiness deadline. PID 1 identity is not wrapper readiness: the
 wrapper socket and the Sandbox DO `starting` timer stay the readiness owner, and no provider poll or
-wrapper-child probe is added for that path. Vercel runs the bootstrap against a living PID 1; downloaded startup
-installs verified artifacts before it executes the supervisor.
+wrapper-child probe is added for that path. Downloaded startup installs verified artifacts before it
+executes the supervisor.
 
 A native attempt that already issued the main process does not start another supervisor when that
 process is gone; the persisted `exec_pending` fence is not reset, and the next allocation may start a
@@ -1836,7 +1834,7 @@ The Kilo v2 wrapper replaces the native timers only for eligible workspace chats
 | AWS EC2 account quota rejected the create (`VolumeLimitExceeded` and the same quota family) | Provider adapter | Free resources or raise the quota in the customer's AWS account, then send a new message | Queued fail promptly (`byoc_aws_quota_exceeded`) |
 | Transient runtime-release storage read (`10001`) | `runtime-release-loader.ts` through Sandbox DO | Retry at 10, 30, 90 and 210 s inside a 4 min window, never past the route attempt deadline | A scheduled retry that runs after the burst ends completes the same queued turn; a spent ladder or an earlier window close fails it (`sandbox_create_failed`) |
 | Native billing meter or database unavailable | Sandbox DO | Retry within one minute; new message after service recovery | Queued fail (`billing_unavailable`) |
-| Actual compute credit denial | Provider adapter / existing Vercel billing admission | New message after adding credits | Queued fail promptly (`billing_blocked`) |
+| Actual compute credit denial | Provider adapter | New message after adding credits | Queued fail promptly (`billing_blocked`) |
 | Native compute budget exhausted | Native container through Sandbox DO | Add credits, then send a new message in the same session | Accepted fail promptly (`billing_blocked`) with payer and available balance |
 | Native meter verdict unreadable | Heartbeat contract validation through Sandbox DO | Try a new message after billing service recovery | Accepted fail (`billing_unavailable`); retain the safety stop |
 | Proven invalid/unsupported provider configuration | Provider adapter | New message after correcting configuration | Queued fail promptly (`invalid_configuration`) |
@@ -2063,8 +2061,7 @@ and emits bounded diagnostics. `git-token-service` still owns authorization and 
 `admission.ts` owns active grant selection, target admission, alias matching, renewal, and
 post-await checks for every provider. SandboxControl supplies current allocation, owner, routes,
 and scope grants. It serializes admission and persists renewed grants. It stores no second cache.
-Vercel verifies BYOC ownership and OIDC identity outside that queue. Its adapter supplies a bound
-identity and rechecks expiry inside admission. Cloudflare supplies trusted platform container
+Cloudflare supplies trusted platform container
 identity through its outbound handler. Logical sandbox IDs and forwarded headers are never authority.
 The native wrapper keeps Kilo handling and credential-free or caller-owned credential forwarding. `forwardResolvedScmCapability` accepts a resolved capability, a token-service
 binding, and trusted container identity. It cannot route an alias through a Sandbox DO.
@@ -2107,23 +2104,16 @@ stays on the proxy's upstream path. See [AWS network access](aws-network-access.
 | GitLab | Identity, GraphQL, unrelated projects, origin/base-path escape, traversal, and non-enumerated web/Git paths cannot redeem managed credentials. |
 | Bitbucket | Other repositories, origin changes, traversal, and encoded path slashes cannot redeem managed credentials. |
 | Retry exclusions | Push/discovery for receive-pack, LFS, API requests, 403 responses, and responses without an observable reset never enter the GitHub retry loop. |
-| Current Vercel limits | Contained Vercel uses the same capability path as native providers. Live GitHub clone, fetch, push dry-run, and credential-denial checks passed. GitLab and Bitbucket parity checks remain synthetic. Explicit repository tokens are rejected, as on native providers. Restricted egress uses the shared [sandbox egress proxy](#sandbox-egress-proxy). |
 
 **Changed**
 
-Vercel forwarding uses the verified `https://oidc.vercel.com/<team-id>` issuer and
-physical session ID. Creation persists the resolved team/project/runtime locator
-before contacting the provider. Admission rejects absent or mismatched identity.
-BYOC credential lookup and JWKS verification run outside the lifecycle queue. Current-allocation
-admission, alias resolution, bounded capability renewal, and persistence remain one serial operation.
+Current-allocation admission, alias resolution, bounded capability renewal, and persistence remain one serial operation.
 Already admitted requests may finish after retirement. Later requests must pass admission again.
 
 Cloudflare retains direct encrypted capability compatibility with the current container-bound form.
-Vercel accepts aliases only and always requires verified provider identity. Both use the same
-carrier classifier and forwarding pipeline. Cloudflare resolves aliases once and forwards the
-resolved capability without re-entering admission. Native restricted-egress rules still apply
-before SCM handling, including their non-default-port restriction. Vercel reconstructs the exact
-configured GitLab origin and port before shared target admission.
+Cloudflare resolves aliases once and forwards the resolved capability without re-entering admission.
+Native restricted-egress rules still apply before SCM handling, including their non-default-port
+restriction.
 
 The prepared forwarder preserves caller-owned authorization on unmanaged requests. Managed requests
 use only the admitted capability, without another alias lookup. Both paths remove forwarding metadata,
@@ -2131,23 +2121,16 @@ canonicalize Host, stream bodies, and return redirects without following them. T
 2,097,169-byte upload-pack request above the 1 MiB replay cap; it forwards once.
 
 Contained SCM grants have one shape on every provider: a bound GitHub, GitLab, or Bitbucket
-capability behind a control-plane alias. Vercel no longer has native-token rows, header-injection
-rules for SCM, or legacy Kilo token injection; Kilo always uses the runtime-credential facade.
+capability behind a control-plane alias. Kilo always uses the runtime-credential facade.
 Issuance and renewal use the existing Cloudflare policy for every compute provider.
 GitHub uses the stored user-authorization fallback setting. No compute provider overrides the
 permission scope. Integration pins, configured denials, and source authorization remain unchanged.
-With a verified contract, new managed Vercel scopes prepare bound
-capabilities and compose forwarding through the normal create/update policy paths. Without it,
-preparation fails specifically with `provider_identity_mismatch` and never falls back to credential
-injection.
 GitLab retains its integration, account identity, instance, and project metadata. Bitbucket retains
 organization and repository UUIDs; encrypted capabilities pin integration and credential identity.
-Vercel domain rules use the GitLab hostname; admission and redemption retain the configured HTTPS port.
-Native restricted egress still denies non-default ports. Live Vercel interception on those ports remains unverified.
+Admission and redemption retain the configured GitLab HTTPS port.
+Native restricted egress still denies non-default ports.
 Mixed token/capability rows and wrong allocation bindings are invalid. Tokenless generic Git remains
 available. Compute selection preserves BYOC ownership/readiness and review/remediation tool exclusions.
-Without a verified contract, selection reports Vercel unavailable for non-Git repositories.
-Selection availability does not establish that managed forwarding is ready.
 
 The token service still supports optional `permissionScope: repository` for other callers.
 That policy narrows installation App permissions with an explicit repository-permission allowlist.
@@ -2156,14 +2139,8 @@ Cloud Agent uses the same existing default policy for every compute provider, in
 GitHub selected-user fallback. It does not select the optional repository-permission override.
 Upstream token permissions remain authoritative. Synthetic upstream tests do not prove live GitHub
 permissions or remote operation success. The shared refactor has local test evidence only.
-The registered route accepts both the exact configured locator and appended original paths. Only
-validated forwarding metadata reconstructs the upstream path/query; the URL suffix cannot select
-another locator or change the configured OIDC audience. This matches the official SDK's
-[`normalizeForwardUrl` handling](https://github.com/vercel/sandbox/blob/main/packages/vercel-sandbox/src/proxy.ts),
-but does not establish live provider path behavior.
-
-Local Workers tests exercise both adapters through alias resolution and real token-service redemption,
-with synthetic credential stores and upstream responses. They verify registered Vercel routes, GitLab project REST/Git/LFS,
+Local Workers tests exercise alias resolution and real token-service redemption,
+with synthetic credential stores and upstream responses. They verify GitLab project REST/Git/LFS,
 Bitbucket Git/API, traversal and identity denials, manual redirects, and a 2,097,169-byte GitLab push.
 GitLab cases cover configured HTTPS port 8443 and wrong-port denial without widening other SCM origins.
 Native cases run with and without optional egress restrictions.
@@ -2183,50 +2160,13 @@ credentials; it does not deny all direct upstream access or constrain caller-own
 Policy sources: [token-service validators and redemption](../../git-token-service/src/index.ts),
 [GitLab paths](../../git-token-service/src/gitlab-session-capability.ts),
 [installation token generation](../../git-token-service/src/github-token-service.ts),
-[native wrapper](../src/sandbox-outbound.ts),
-[Vercel transforms](../src/sandbox-control/vercel-network-policy.ts),
-[Vercel firewall](https://vercel.com/docs/sandbox/concepts/firewall#requests-proxying), and
+[native wrapper](../src/sandbox-outbound.ts), and
 [Cloudflare outbound handling](https://developers.cloudflare.com/containers/configuration/outbound-traffic/).
-Vercel forwarding matchers do not deny unmatched traffic; a catch-all permits domain-less bypass.
 Cloudflare outbound handlers cover HTTP(S), not arbitrary protocols or ports.
-
-Before activation, use a disposable non-persistent development sandbox and an operator-owned HTTPS
-capture endpoint. The account needs Sandbox create, exec, network-policy update, and stop access
-for one selected Vercel team/project. Production access is not required. Capture only sanitized
-`iss`, `aud`, `team_id`, `project_id`, `sandbox_id`, optional `sandbox_name`, physical REST IDs,
-and original path/query. Never retain the JWT or authorization headers. Compare a GET probe and
-a POST with 2,097,169 synthetic bytes against the provider session ID; stop the sandbox afterward.
-Verify path/query propagation, request byte count, forwarding duration, and replacement rejection.
-Do not infer immutable identity from the physical name.
-
-Use the existing `VercelSandboxRestClient` with a development account token supplied only through
-the environment. Create a runtime-source sandbox with `timeoutMs: 120000` (the client sends
-`persistent: false`) and this policy, replacing the capture origin with the operator's endpoint:
-
-```json
-{"allow":{"github.com":[{"forwardURL":"https://capture.example/scm/vercel/ses-probe01"}],"api.github.com":[{"forwardURL":"https://capture.example/scm/vercel/ses-probe01"}],"*":[]}}
-```
-
-Execute these synthetic requests inside that allocation. The capture endpoint must drain bodies,
-return a fixed response, verify signatures, and retain only the sanitized fields listed above.
-Never proxy these probe requests upstream or log incoming headers. Compare observed `aud` against
-the configured URL, not the appended path. Repeat after replacement with the same physical name.
-
-```sh
-curl --max-time 30 'https://github.com/acme/probe.git/info/refs?service=git-upload-pack'
-curl --max-time 30 'https://api.github.com/repos/acme/probe/issues?state=open'
-head -c 2097169 /dev/zero | curl --max-time 90 --data-binary @- 'https://github.com/acme/probe.git/git-receive-pack?probe=1'
-```
-
-Stop the exact returned session in a `finally` block. Record failures and elapsed times without
-tokens. The development probe and GitHub session checks passed on 2026-11-02.
-See [local verification evidence](../scripts/setup-local-vercel.md). No deployment was performed.
 
 Cloudflare's public Worker ingress limit depends on the account plan: 100 MB, 200 MB, or up to
 5 GB. An edge 413 can occur before this handler runs. Streaming cannot remove that restriction.
-Workers HTTP duration has no fixed limit while connected, but Vercel forwarding duration remains
-unverified beyond the tested 8 MiB transfers and Git operations. Before production rollout,
-confirm ingress and duration compatibility and resolve any confirmed reduction. See [Workers limits](https://developers.cloudflare.com/workers/platform/limits/).
+Workers HTTP duration has no fixed limit while connected. See [Workers limits](https://developers.cloudflare.com/workers/platform/limits/).
 
 The container outbound handler has a separate cap: Cloudflare limits one outbound HTTP request body
 to 100 MiB (104,857,600 bytes) by default, and streaming or chunked encoding does not raise it. A
@@ -2245,10 +2185,12 @@ An egress allowlist and an egress audit are product logic in one shared core,
 `proxySandboxEgress` (`src/egress/sandbox-egress.ts`). A provider supplies two primitives in the
 capability table (`packages/worker-utils/src/sandbox-provider-capabilities.ts`):
 
-| Feature | Meaning | Containers | Vercel | Cloudflare (retired) |
-|---|---|---|---|---|
-| `egressProxy` | Sandbox egress reaches the Worker proxy with a verified sandbox identity. | yes | yes | no |
-| `egressProxySeesAll` | The proxy sees all HTTP(S) egress, not only the listed hosts. | yes | no | no |
+| Feature | Meaning | Containers | AWS EC2 | Cloudflare (retired) | Vercel (retired) |
+|---|---|---|---|---|---|
+| `egressProxy` | Sandbox egress reaches the Worker proxy with a verified sandbox identity. | yes | yes | no | yes |
+| `egressProxySeesAll` | The proxy sees all HTTP(S) egress, not only the listed hosts. | yes | yes | no | no |
+
+A retired provider starts no compute, so its row only keeps stored pins readable.
 
 One rule, `egressRequestSupported`, reads them: an allowlist needs `egressProxy`; an audit without
 an allowlist needs `egressProxySeesAll`; a session without an egress request is always supported.
@@ -2262,81 +2204,11 @@ default port, no userinfo, an exact host); then one audit row when the policy ha
 A failed audit write gives 502 `Egress audit unavailable` and sends nothing. Containers runs the
 core from its outbound handler. The audit store is one `EgressAuditStore` for each logical sandbox,
 reached only through `egressAuditStore` (`SANDBOX_CONTAINERS` by the logical sandbox id). Its use
-is provider-neutral: for a Vercel sandbox the object starts no container, sets no alarm and writes
-no billing record. Retention is the same on both providers: at most 256 chunks of 64 rows. When
+is provider-neutral: for a sandbox on another provider the object starts no container, sets no
+alarm and writes no billing record. Retention is the same on every provider: at most 256 chunks of
+64 rows. When
 the store is full, a write deletes the oldest chunk if its last write is at least 60 seconds old;
 otherwise the write fails, and the request gets 502. Rows have no time-based expiry.
-
-**Vercel request path.** A restricted Vercel policy (`restrictVercelEgress`) has the effective
-allowlist as its keys and never `'*'`. The Worker host keeps its credential rules and a Host-pin
-transform; every other listed host keeps its credential rules and ends with a forward to
-`/scm/vercel/<sandboxId>`. An unlisted name does not resolve in the sandbox. A policy that cannot
-be built creates no sandbox and sends no update. The route then:
-
-1. reads the target from the `vercel-forwarded-*` headers;
-2. admits the request: the pin policy, then the live allocation (owner, allocation id, provider
-   ref, not stopping or stopped), then the Vercel OIDC token (issuer, audience, team, project,
-   sandbox name, `exp`). An unavailable allocation gives 403 `allocation_unavailable` before the
-   token check. A bad or expired token, or a token of another sandbox, gives 401;
-3. strips every `vercel-*`, `x-vercel-*` and `x-forwarded-*` header, the token and hop-by-hop
-   headers. It keeps `upgrade` only on a WebSocket upgrade;
-4. runs the core with the pin allowlist minus the Worker host, so the Worker host, another port,
-   userinfo, `http` and an IP literal give 403. The core writes a `denied` row only when the pin
-   has audit;
-5. sends an unmanaged request with `fetch`, and a managed SCM credential through the SCM admission.
-
-A Vercel sandbox without an allowlist keeps the SCM forward path unchanged. The route never
-proxies to a host outside the allowlist or the managed SCM targets.
-
-The runtime proxy facade middleware leaves `/scm/vercel/` paths alone, so a forwarded request with
-a runtime proxy handle in `Authorization` also reaches the route.
-
-**Admission caches.** The Sandbox DO caches a verified identity for each token hash and allocation
-(at most 64 entries, until the token `exp`); the live allocation check runs on every request. Each
-Worker isolate caches an admitted result by sandbox id and token hash: at most 256 entries, for at
-most 30 seconds and never past the token `exp`. A denial is not cached. So an isolate can admit a
-request for up to 30 seconds after the allocation stops or changes. In that window the request
-still passes the URL check against the admitted allowlist, and its audit row is still written.
-
-**Differences on Vercel.**
-
-| # | Case | Containers | Vercel |
-|---|---|---|---|
-| D1 | `http://` to a listed host | allowed | fails (connection reset); use `https://` |
-| D3 | unlisted host | 403, audited `denied` | does not resolve; not audited |
-| D13 | audit | any network mode | allowlist mode only |
-| D15 | Worker host; a request that a credential rule matches | through the proxy, audited | direct, not audited |
-| D16 | upload size | no edge limit | the request body limit of the Cloudflare plan |
-| D17 | HTTP/2-only client, gRPC | not checked | fails on forwarded hosts |
-
-**Failure.** Egress stays restricted in each case: a refused update leaves the old policy in
-force, and that policy has no `'*'`.
-
-| Path | Result of a policy that cannot be built or applied |
-|---|---|
-| Create | No sandbox. The routes fail with `network_policy_failed`. |
-| Release (`applyVercelNetworkPolicyOrStop`), workspace Stop (`cancelWorkspace`) | The sandbox stops: `network_policy_failed` on a restricted sandbox, `sandbox_lost` on an unrestricted one (`refusedPolicyStopReason`). |
-| Route grant at prepare (2 attempts) | That route fails with `workspace_setup_failed`, stage `credential_policy_unavailable`. The sandbox keeps running. |
-| A preparing route when the wrapper connects (`onWrapperConnected`) | That route fails with `workspace_setup_failed`. The sandbox keeps running. |
-| `bindRuntimeCredentialProxyHandle`, `updateNetworkPolicy` | The call fails. The sandbox keeps running. |
-
-**Rollback.**
-
-- No migration and no new Durable Object class.
-- Deploy the Worker before the web app: the web guidance reads the same capability table.
-- Revert of the Vercel `egressProxy = true` commit fails closed. Registration refuses a restricted
-  Vercel request, and a live restricted pin makes `readProviderPin` throw. The stored metadata and
-  registration of a restricted Vercel session fail validation, so the Session DO loads that session
-  as absent until the commit is deployed again. Audit rows stay in the store, but the audit read
-  refuses them. Nothing is deleted.
-- After that revert, a live restricted Vercel sandbox runs until the Vercel sandbox timeout.
-  `readProviderPin` runs in `initializeStorage`, so the Sandbox DO fails to initialize and cannot
-  stop the BYOC sandbox in the customer account. Egress stays closed: the Vercel policy stays in
-  force, and each forward gets 503 `forwarding_unavailable` because the admission cannot load the
-  pin. To prevent this, stop live restricted Vercel sandboxes before the rollback.
-- Revert the two `network_policy_failed` commits together (the reason, and the workspace Stop that
-  uses it), and only when no stored route row holds that reason: the failure reason schema is
-  strict, and a stored row with an unknown reason fails to parse.
 
 ### Compatibility and rollout
 
@@ -2360,15 +2232,13 @@ organization membership bindings and never extends the delegation lifetime.
 A contained handle can also be bound to the sandbox egress that sends it. The platform adds
 `x-kilo-runtime-proxy-origin`, an HMAC of the sandbox egress ID, outside the sandbox. The
 Containers outbound handler sets it on facade API requests and Session Sync `/v1/` requests,
-and replaces any value from the sandbox. On Vercel, each runtime-proxy injection rule injects
-it with the handle, including Session Sync. Session Sync forwards the proof through its
+and replaces any value from the sandbox. Session Sync forwards the proof through its
 authorization binding to the same Sandbox DO check. The Sandbox
 DO denies a handle without its own proof, so a copied handle fails from another host or through
 another sandbox. The check applies only to providers whose platform egress adds the proof.
 AWS BYOC retains its existing authorization checks until its egress adds the proof.
 `RUNTIME_PROXY_ORIGIN_ENFORCE_IDS` lists the sandbox owner's user ID or the paying organization ID
-(the Containers billing payer or the Vercel BYOC organization). `*` covers every owner on
-Cloudflare Containers and Vercel. Empty or unset enforces nothing. The Sandbox DO reads
+(the Containers billing payer). `*` covers every owner on Cloudflare Containers. Empty or unset enforces nothing. The Sandbox DO reads
 the list on each request, so removing an ID stops enforcement at once, also for running
 allocations. Allocations that started before this check are exempt until they stop. A local
 HTTP development facade (`http://host.docker.internal:<port>`) is also exempt: local workerd
@@ -2452,9 +2322,9 @@ build instead; no fleet shutdown is part of this rollout.
 The stored admission containment selection determines the proxy grant's `direct` or `contained`
 mode. The environment default is captured at registration when admission omitted a selection;
 callers cannot choose proxy mode independently. Runtime authorization does not require SCM
-containment: Cloudflare Sandbox and Cloudflare Containers support both modes, while Vercel still
-requires containment. Unsupported modes and invalid modern facade configuration are rejected
-before queuing work. Contained SCM resolution and Vercel policy remain enforced.
+containment: Cloudflare Sandbox and Cloudflare Containers support both modes. Unsupported modes
+and invalid modern facade configuration are rejected before queuing work. Contained SCM resolution
+remains enforced.
 Every `session.attach` carries the route's workspace configuration. The wrapper's preparation
 manager owns the decision: while another route holds the runtime key, the attachment uses the
 retained configuration and the offered one is ignored. When no route holds the key, the offered
@@ -2698,7 +2568,7 @@ per-port hostname. It handles ordinary HTTP and WebSocket upgrades.
   at the top of its default `fetch`, so no route can forward one into a sandbox DO.
   The `transport` in the coordinates selects the upstream (`src/preview/upstreams.ts`):
   `durable-object` for `cloudflare-containers`, and `wrapper-tunnel` for every other provider that
-  supports preview (Vercel and AWS EC2).
+  supports preview (AWS EC2).
   See [Preview tunnel](#preview-tunnel-wrapper-tunnel).
 - **No start, no wake.** Preview never starts, resumes or wakes an allocation. A request for a
   session whose sandbox is stopped or asleep fails without creating a generation; the user starts
@@ -2709,7 +2579,7 @@ per-port hostname. It handles ordinary HTTP and WebSocket upgrades.
 - **Reserved ports.** The physical DO refuses the provider's own control port with 403 before it
   opens the container port: 3000 for `cloudflare`; `cloudflare-containers` reserves none. The
   physical DO owns this check because it is the one check a leaked marker cannot bypass. On the
-  tunnel, the wrapper refuses the provider's port (`vercel` 23456) and the port of each of its own
+  tunnel, the wrapper refuses any port that the provider reserves and the port of each of its own
   `kilo serve` processes on loopback, so the answer is the same 403. Only 1024-65535 are eligible.
   The table (`src/shared/reserved-ports.ts`) also feeds the Cloud Agent rules file, which tells the agent not
   to start servers on the reserved port, to use the port that its server prints, and to report the
@@ -2789,7 +2659,7 @@ Request and response bodies stream; there is no body-size cap.
 
 #### Preview tunnel (`wrapper-tunnel`)
 
-A provider without a private network path to its sandbox (today Vercel and AWS EC2)
+A provider without a private network path to its sandbox (today AWS EC2)
 reaches the dev server through the wrapper. `resolvePreviewTarget` gives such a provider
 `wrapper-tunnel` coordinates with the allocation id as `allocationRef`. The allocation id fences
 the preview cookie: a cookie for a replaced allocation gets 401. All the checks above (host,
@@ -3067,7 +2937,7 @@ runtime. Rows created before this record stay `0` until a new delivery records i
 | `workspace_setup_failed` with the failed step's subtype | `pre_dispatch` / `workspace_setup_failed` |
 | `repository_access_failed` (a repository of a multi-repository environment cannot be issued a credential; the route diagnostic stage `member_credential_failed:<repository>` names it) | `pre_dispatch` / `workspace_setup_failed` |
 | `billing_blocked` (actual compute credit denial) | `pre_dispatch` / `payment_required` |
-| `billing_unavailable` (existing Vercel admission failure) | `pre_dispatch` / `admission_billing_unavailable` |
+| `billing_unavailable` (billing meter or capacity check unavailable) | `pre_dispatch` / `admission_billing_unavailable` |
 | `invalid_configuration` (proven provider configuration failure) | `pre_dispatch` / `sandbox_connect_failed` |
 | `sandbox_create_failed` (create attempt budget spent, or a retained-workspace teardown still owns the record) | `pre_dispatch` / `sandbox_connect_failed` |
 | `byoc_aws_quota_exceeded` (the customer's EC2 account quota rejected the create) | `pre_dispatch` / `compute_account_limit_reached` with `CLOUD_AGENT_COMPUTE_ACCOUNT_LIMIT_CODE=1`; before activation `pre_dispatch` / `container_limit_reached` |
@@ -3140,8 +3010,7 @@ counts.
 14. **Container killed.** Not a separate detector. The wrapper connection closes, or the heartbeat
     deadline (45 s) closes it. That is scenario 11: after the reconnect window, accepted messages
     fail (`connection_lost`) and the next message creates a new sandbox. `sandbox_lost` is not this
-    reason: it is a confirmed provider stop during worktree deletion, or a Vercel network-policy
-    failure on session release. The plane does not poll the provider for a dead container.
+    reason: it is a confirmed provider stop during worktree deletion. The plane does not poll the provider for a dead container.
 15. **Idle stop with a pending question.** After 10 idle minutes the sandbox stops and the turn
     fails (`sandbox_stopped`); the answer or a new message continues the chat on a new sandbox.
 16. **No progress.** Every native execution, including autonomous work without a Cloud turn,
@@ -3260,8 +3129,7 @@ Provider adapters own interception and identity verification. Shared brokers own
 Direct grants remain readable for cleanup but cannot execute or renew.
 On activation, saved non-contained allocations stop and their grants retire before replacement.
 A new preparation after stop creates a contained allocation. Sessions retain their logical identities.
-Earlier branch work recorded live Vercel identity and GitHub checks.
-The shared admission refactor has local tests only; those earlier checks do not verify this change.
+The shared admission refactor has local tests only.
 Maximum payload and duration compatibility still require verification before production rollout.
 
 ## Customer billing schema maintenance
@@ -3282,8 +3150,7 @@ The mirror test requires exact source equality. Verify the standalone Docker wra
 Origin proof support ships in two releases. Deploy the compatibility release fully
 before merging the enforcement release. A PR merge alone is not the deployment gate.
 
-1. **Compatibility:** Containers outbound and Vercel network policies add
-   `x-kilo-runtime-proxy-origin`. The facade, Session DO, Sandbox DO RPC inputs and
+1. **Compatibility:** Containers outbound adds `x-kilo-runtime-proxy-origin`. The facade, Session DO, Sandbox DO RPC inputs and
    Session Sync authorization binding accept and forward the optional proof.
    Allocations do not require proof yet. Session Sync still omits the proof when
    it calls the authorization binding, so its deployment order does not matter.
@@ -3300,8 +3167,6 @@ the compatibility readers and outbound proof injection. Search Worker logs for
 The line carries `secretReason` (`unavailable`, `denied`, `not_granted`, `missing`,
 `not_configured`, `empty`, or `unclassified`) and `retryable`, so a paused bundle
 object (`unavailable`, retryable) reads differently from a denied caller.
-Also run one live Vercel sandbox request that sets its own
-`x-kilo-runtime-proxy-origin`. The facade must receive only the injected proof.
 Readers treat a value that is not exactly one proof, such as a joined duplicate,
 as absent. Keep the releases separate;
 deploying both PRs together removes the compatibility boundary. For a rollback after

@@ -1136,8 +1136,8 @@ describe('webhook trigger variant inputs', () => {
       enabled: true,
       options: [
         {
-          allocation: getSandboxAllocationRequest('vercel-small'),
-          unavailableReason: 'Vercel sandboxes are not configured',
+          allocation: getSandboxAllocationRequest('aws-ec2-4g'),
+          unavailableReason: 'AWS compute is not connected',
         },
       ],
     };
@@ -1317,13 +1317,13 @@ describe('webhook trigger variant inputs', () => {
     const organizationId = '00000000-0000-4000-8000-000000000003';
     mockGetSandboxSelectionOptions.mockResolvedValueOnce({
       enabled: true,
-      options: [{ allocation: getSandboxAllocationRequest('vercel-small') }],
+      options: [{ allocation: getSandboxAllocationRequest('aws-ec2-4g') }],
     });
 
     await createCaller({ user }).create({
       ...createInput,
       organizationId,
-      sandboxAllocation: 'vercel-small',
+      sandboxAllocation: 'aws-ec2-4g',
     });
 
     expect(mockGetSandboxSelectionOptions).toHaveBeenCalledWith({
@@ -1335,7 +1335,7 @@ describe('webhook trigger variant inputs', () => {
       undefined,
       organizationId,
       'trigger-id',
-      expect.objectContaining({ sandboxAllocation: 'vercel-small' })
+      expect.objectContaining({ sandboxAllocation: 'aws-ec2-4g' })
     );
   });
 
@@ -1351,13 +1351,13 @@ describe('webhook trigger variant inputs', () => {
     ]);
     mockGetSandboxSelectionOptions.mockResolvedValueOnce({
       enabled: true,
-      options: [{ allocation: getSandboxAllocationRequest('vercel-large') }],
+      options: [{ allocation: getSandboxAllocationRequest('aws-ec2-8g') }],
     });
 
     await createCaller({ user }).update({
       triggerId: 'trigger-id',
       organizationId,
-      sandboxAllocation: 'vercel-large',
+      sandboxAllocation: 'aws-ec2-8g',
     });
 
     expect(mockGetSandboxSelectionOptions).toHaveBeenCalledWith({
@@ -1369,25 +1369,25 @@ describe('webhook trigger variant inputs', () => {
       undefined,
       organizationId,
       'trigger-id',
-      expect.objectContaining({ sandboxAllocation: 'vercel-large' })
+      expect.objectContaining({ sandboxAllocation: 'aws-ec2-8g' })
     );
   });
 
   it.each([
-    { unavailableReason: 'Vercel sandboxes are not configured' },
+    { unavailableReason: 'AWS compute is not connected' },
     { repositoryUnavailableReason: 'This allocation does not support the repository' },
   ])('rejects an unavailable allocation option %j before writes', async reasons => {
     const organizationId = '00000000-0000-4000-8000-000000000003';
     mockGetSandboxSelectionOptions.mockResolvedValueOnce({
       enabled: true,
-      options: [{ allocation: getSandboxAllocationRequest('vercel-small'), ...reasons }],
+      options: [{ allocation: getSandboxAllocationRequest('aws-ec2-4g'), ...reasons }],
     });
 
     await expect(
       createCaller({ user }).create({
         ...createInput,
         organizationId,
-        sandboxAllocation: 'vercel-small',
+        sandboxAllocation: 'aws-ec2-4g',
       })
     ).rejects.toMatchObject({
       code: 'BAD_REQUEST',
@@ -1397,20 +1397,23 @@ describe('webhook trigger variant inputs', () => {
     expect(mockCreateWorkerTrigger).not.toHaveBeenCalled();
   });
 
-  it('rejects an allocation the Worker does not offer before writes', async () => {
-    const organizationId = '00000000-0000-4000-8000-000000000003';
-    mockGetSandboxSelectionOptions.mockResolvedValueOnce({ enabled: true, options: [] });
+  it.each(['cloudflare-shared', 'vercel-small'] as const)(
+    'rejects an allocation the Worker does not offer before writes: %s',
+    async sandboxAllocation => {
+      const organizationId = '00000000-0000-4000-8000-000000000003';
+      mockGetSandboxSelectionOptions.mockResolvedValueOnce({ enabled: true, options: [] });
 
-    await expect(
-      createCaller({ user }).create({
-        ...createInput,
-        organizationId,
-        sandboxAllocation: 'cloudflare-shared',
-      })
-    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
-    expect(mockDbInsert).not.toHaveBeenCalled();
-    expect(mockCreateWorkerTrigger).not.toHaveBeenCalled();
-  });
+      await expect(
+        createCaller({ user }).create({
+          ...createInput,
+          organizationId,
+          sandboxAllocation,
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      expect(mockDbInsert).not.toHaveBeenCalled();
+      expect(mockCreateWorkerTrigger).not.toHaveBeenCalled();
+    }
+  );
 
   it('rejects an explicit allocation when the organization does not exist', async () => {
     const organizationId = '00000000-0000-4000-8000-000000000003';

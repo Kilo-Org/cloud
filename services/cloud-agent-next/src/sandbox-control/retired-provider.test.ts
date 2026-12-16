@@ -1,37 +1,27 @@
 import { describe, expect, it } from 'vitest';
 import { supervisorStartup } from '../../test/fixtures/supervisor-startup.js';
-import {
-  createRetiredCloudflareProviderAdapter,
-  RetiredSandboxProviderError,
-} from './retired-cloudflare-provider.js';
+import { createRetiredProviderAdapter, RetiredSandboxProviderError } from './retired-provider.js';
 
 const intent = { intentId: 'attempt-1', createdAt: 0, allocationName: 'ses-abcdef' };
 
-describe('retired Cloudflare provider adapter', () => {
+type Adapter = ReturnType<typeof createRetiredProviderAdapter>;
+
+describe.each(['cloudflare', 'vercel'] as const)('retired %s provider adapter', provider => {
   it.each([
-    [
-      'create',
-      (adapter: ReturnType<typeof createRetiredCloudflareProviderAdapter>) =>
-        adapter.create(intent),
-    ],
+    ['create', (adapter: Adapter) => adapter.create(intent)],
     [
       'launch',
-      (adapter: ReturnType<typeof createRetiredCloudflareProviderAdapter>) =>
-        adapter.launch('ses-abcdef', { command: supervisorStartup(), env: {} }),
+      (adapter: Adapter) => adapter.launch('ses-abcdef', { command: supervisorStartup(), env: {} }),
     ],
-    [
-      'admission',
-      (adapter: ReturnType<typeof createRetiredCloudflareProviderAdapter>) =>
-        adapter.ensureBillingAdmission('ses-abcdef'),
-    ],
+    ['admission', (adapter: Adapter) => adapter.ensureBillingAdmission('ses-abcdef')],
   ] as const)('refuses %s compute with a specific retirement error', async (_name, run) => {
-    await expect(run(createRetiredCloudflareProviderAdapter())).rejects.toBeInstanceOf(
+    await expect(run(createRetiredProviderAdapter(provider))).rejects.toBeInstanceOf(
       RetiredSandboxProviderError
     );
   });
 
   it('reports a persisted pin terminal for observe/stop and never leases compute', async () => {
-    const adapter = createRetiredCloudflareProviderAdapter();
+    const adapter = createRetiredProviderAdapter(provider);
 
     await expect(adapter.observe('persisted-ref')).resolves.toEqual({
       status: 'terminal',

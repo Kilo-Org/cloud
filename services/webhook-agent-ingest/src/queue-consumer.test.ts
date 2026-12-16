@@ -1043,7 +1043,10 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
       if (
         sandboxAllocation === undefined ||
         sandboxAllocation === 'cloudflare-shared' ||
-        sandboxAllocation === 'isolated-standard'
+        sandboxAllocation === 'isolated-standard' ||
+        // A saved retired Vercel allocation falls back to the default sandbox.
+        sandboxAllocation === 'vercel-small' ||
+        sandboxAllocation === 'vercel-large'
       ) {
         expect(prepareBody).not.toHaveProperty('sandboxAllocation');
       } else if (sandboxAllocation === 'cloudflare-single') {

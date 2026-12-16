@@ -36,7 +36,10 @@ import {
 } from '@kilocode/worker-utils/sandbox-allocation';
 import type { GateThreshold } from '@kilocode/app-shared/code-review';
 import { enabledSpecialists, isCouncilActive } from '@kilocode/worker-utils/code-review-council';
-import { DEFAULT_COUNCIL_AGGREGATION_STRATEGY } from '@kilocode/db/schema-types';
+import {
+  CODE_REVIEW_SANDBOX_ALLOCATIONS,
+  DEFAULT_COUNCIL_AGGREGATION_STRATEGY,
+} from '@kilocode/db/schema-types';
 import {
   buildCouncilOrchestratorPrompt,
   buildCouncilRuntimeAgents,
@@ -182,7 +185,9 @@ export type SessionInput = {
 
 /**
  * The organization setting this review dispatches with. Personal owners never
- * carry one, even if a stored row somehow names a value.
+ * carry one, even if a stored row somehow names a value. A retired stored value
+ * (Vercel) is omitted, so the review and its follow-ups use the default compute
+ * and a follow-up can reuse the session.
  */
 function savedReviewSandboxAllocation(
   owner: Owner,
@@ -192,7 +197,10 @@ function savedReviewSandboxAllocation(
   const parsed = sandboxAllocationSchema.safeParse(
     (config as { sandbox_allocation?: unknown }).sandbox_allocation
   );
-  return parsed.success ? parsed.data : undefined;
+  return parsed.success &&
+    (CODE_REVIEW_SANDBOX_ALLOCATIONS as readonly string[]).includes(parsed.data)
+    ? parsed.data
+    : undefined;
 }
 
 /**

@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { CURRENT_CAPABILITY_PREFIX } from '@kilocode/worker-utils/scm-capability-contract';
 import { BITBUCKET_REVIEW_TARGET_ENV } from '../shared/bitbucket-review-target.js';
 import {
-  buildControlNetworkPolicy,
   grantGitSigning,
   prepareCredentialGrant,
   refreshScmCapability,
@@ -38,7 +37,7 @@ function localPreparation(): CredentialGrantPreparation {
     },
     sessionId,
     sandboxId: 'ses-abcdef',
-    provider: 'vercel',
+    provider: 'cloudflare-containers',
     outboundContainerId: 'allocation-binding',
     containmentEnabled: true,
     directory: '/workspace/test',
@@ -49,7 +48,7 @@ function localPreparation(): CredentialGrantPreparation {
 }
 
 describe('contained runtime organization projection', () => {
-  it.each(['cloudflare', 'cloudflare-containers', 'vercel'] as const)(
+  it.each(['cloudflare', 'cloudflare-containers'] as const)(
     'projects the session org only through kilo for %s grants',
     async provider => {
       const input = localPreparation();
@@ -128,7 +127,7 @@ describe('Bitbucket review target projection', () => {
   );
 });
 
-describe('Vercel credentials with private control-plane upstreams', () => {
+describe('credentials with private control-plane upstreams', () => {
   it('keeps loopback upstreams behind the HTTPS runtime facade', async () => {
     const input = localPreparation();
     const { grant } = await prepareCredentialGrant(input);
@@ -144,14 +143,6 @@ describe('Vercel credentials with private control-plane upstreams', () => {
     });
     expect(JSON.stringify(payload)).not.toContain('localhost');
     expect(JSON.stringify(payload)).not.toContain(input.source.kiloToken);
-    const policy = buildControlNetworkPolicy([grant]);
-    expect(policy.allow['worker.example.com'].length).toBeGreaterThan(0);
-    expect(Object.keys(policy.allow)).toEqual([
-      'session-sync.kiloapps.io',
-      'worker.example.com',
-      '*',
-    ]);
-    expect(JSON.stringify(policy)).not.toContain('localhost');
   });
 
   it('rejects a public HTTP upstream', async () => {
@@ -167,7 +158,7 @@ describe('Vercel credentials with private control-plane upstreams', () => {
   });
 });
 
-async function boundVercelGrant() {
+async function boundGrant() {
   const { grant } = await prepareCredentialGrant(localPreparation());
   grant.repository = {
     type: 'github',
@@ -191,9 +182,9 @@ async function boundVercelGrant() {
   return grant;
 }
 
-describe('prepared Vercel capability grants', () => {
+describe('prepared capability grants', () => {
   it('accepts bound capabilities and rejects native-token rows', async () => {
-    const grant = await boundVercelGrant();
+    const grant = await boundGrant();
     expect(sessionCredentialGrantSchema.safeParse(grant).success).toBe(true);
     const native = structuredClone(grant);
     delete native.scm!.capability;
@@ -209,7 +200,7 @@ describe('prepared Vercel capability grants', () => {
     'invalid-alias',
     'explicit-capability',
   ])('rejects invalid persisted grants: %s', async kind => {
-    const grant = await boundVercelGrant();
+    const grant = await boundGrant();
     if (kind === 'mixed') grant.scm!.nativeToken = 'synthetic-native-token';
     if (kind === 'wrong-prefix') grant.scm!.capability!.credential = 'kgl2.synthetic';
     if (kind === 'absent-binding') delete grant.outboundContainerId;
@@ -222,13 +213,13 @@ describe('prepared Vercel capability grants', () => {
   });
 
   it('keeps cleanup-only rows readable but rejects their live use', async () => {
-    const grant = await boundVercelGrant();
+    const grant = await boundGrant();
     delete grant.kilo.runtimeProxy;
     expect(persistedSessionCredentialGrantSchema.safeParse(grant).success).toBe(true);
     expect(sessionCredentialGrantSchema.safeParse(grant).success).toBe(false);
   });
 
-  it.each(['cloudflare', 'cloudflare-containers', 'vercel'] as const)(
+  it.each(['cloudflare', 'cloudflare-containers'] as const)(
     'uses configured GitHub fallback for %s issuance and renewal',
     async provider => {
       for (const allowUserAuthorization of [true, false]) {
@@ -285,18 +276,6 @@ describe('prepared Vercel capability grants', () => {
       }
     }
   );
-
-  it('composes SCM forwarding without exposing the bound capability', async () => {
-    const grant = await boundVercelGrant();
-    grant.preparedAt = Date.now();
-    grant.expiresAt = grant.preparedAt + 60_000;
-    const policy = buildControlNetworkPolicy([grant], undefined, localPreparation().env);
-    expect(policy.allow['github.com']).toEqual([
-      { forwardURL: `${facade}/scm/vercel/${grant.sandboxId}` },
-    ]);
-    expect(JSON.stringify(policy)).not.toContain(grant.scm!.capability!.credential);
-    expect(JSON.stringify(policy)).not.toContain(grant.scm!.alias!);
-  });
 });
 
 describe('Security Agent repository-ID grants', () => {
@@ -742,11 +721,11 @@ describe('personal commit signing grants', () => {
   }
 
   async function signedGrant(options: {
-    provider?: 'vercel' | 'aws-ec2' | 'cloudflare';
+    provider?: 'aws-ec2' | 'cloudflare';
     signing?: typeof identity | null;
     additional?: Array<{ signing?: typeof identity | null }>;
   }): Promise<SessionCredentialGrant> {
-    const grant = await boundVercelGrant();
+    const grant = await boundGrant();
     if (options.provider) grant.provider = options.provider;
     const signing = options.signing === undefined ? identity : options.signing;
     grant.scm = { ...grant.scm!, ...(signing === null ? {} : { signing }) };
@@ -839,7 +818,7 @@ describe('personal commit signing grants', () => {
     });
     const scm = await refreshScmCapability(
       { GIT_TOKEN_SERVICE: { issueGitHubSessionCapability: issue } as never },
-      { userId: 'user-1', sandboxId, provider: 'vercel' },
+      { userId: 'user-1', sandboxId, provider: 'cloudflare-containers' },
       githubRepository,
       'allocation-binding',
       1_000
@@ -847,7 +826,7 @@ describe('personal commit signing grants', () => {
     expect(scm.signing).toEqual(identity);
   });
 
-  it.each(['vercel', 'cloudflare-containers', 'aws-ec2'] as const)(
+  it.each(['cloudflare-containers', 'aws-ec2'] as const)(
     'validates a prepared %s grant when the broker signing grant includes githubUserId',
     async provider => {
       const input = localPreparation();
@@ -888,7 +867,7 @@ describe('personal commit signing grants', () => {
     });
     const renewed = await refreshScmCapability(
       { GIT_TOKEN_SERVICE: { issueGitHubSessionCapability: issue } as never },
-      { userId: 'user-1', sandboxId, provider: 'vercel' },
+      { userId: 'user-1', sandboxId, provider: 'cloudflare-containers' },
       githubRepository,
       'allocation-binding',
       5_000,
@@ -916,7 +895,7 @@ describe('personal commit signing grants', () => {
     });
     const renewed = await refreshScmCapability(
       { GIT_TOKEN_SERVICE: { issueGitHubSessionCapability: issue } as never },
-      { userId: 'user-1', sandboxId, provider: 'vercel' },
+      { userId: 'user-1', sandboxId, provider: 'cloudflare-containers' },
       githubRepository,
       'allocation-binding',
       5_000,
@@ -939,7 +918,7 @@ describe('personal commit signing grants', () => {
     });
     const renewed = await refreshScmCapability(
       { GIT_TOKEN_SERVICE: { issueGitHubSessionCapability: issue } as never },
-      { userId: 'user-1', sandboxId, provider: 'vercel' },
+      { userId: 'user-1', sandboxId, provider: 'cloudflare-containers' },
       githubRepository,
       'allocation-binding',
       5_000,
@@ -962,7 +941,7 @@ describe('personal commit signing grants', () => {
     const env = { GIT_TOKEN_SERVICE: { issueGitHubSessionCapability: issue } as never };
     const installation = await refreshScmCapability(
       env,
-      { userId: 'user-1', sandboxId, provider: 'vercel' },
+      { userId: 'user-1', sandboxId, provider: 'cloudflare-containers' },
       githubRepository,
       'allocation-binding',
       1_000

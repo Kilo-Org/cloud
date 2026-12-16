@@ -37,7 +37,7 @@ async function routeTunnel(): Promise<RouteTunnel> {
   const peer = await connectTunnelPeer(previewTunnelStub(sandboxId, allocationId), allocationId);
   const coordinates: PreviewProviderCoordinates = {
     transport: 'wrapper-tunnel',
-    provider: 'vercel',
+    provider: 'aws-ec2',
     logicalSandboxId: sandboxId,
     allocationRef: allocationId,
   };

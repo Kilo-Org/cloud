@@ -2,19 +2,18 @@ import {
   getAwsEc2AllocationInstanceType,
   getSandboxAllocationInstance,
   getSandboxAllocationProvider,
-  getSandboxAllocationResources,
   normalizeSandboxAllocation,
   sandboxAllocationSchema,
 } from '@kilocode/worker-utils/sandbox-allocation';
-import type { ByocVercelSource } from '../../byoc/vercel-provider.js';
+import type { ByocSource } from '../../byoc/owner.js';
 import {
   buildWorkspaceSandboxBillingInput,
   type SandboxBillingInput,
 } from '../../container-usage-context.js';
 import type { SessionEnvironmentReference } from '../../environment-build/reference.js';
 import { sandboxProviderConfigurationSchema } from '../../sandbox-control/provider.js';
-import type { VercelProviderLocator } from '../../sandbox-control/vercel-provider.js';
 import { SandboxProviderBindingSchema } from '../../sandbox-provider-binding.js';
+import { isRetiredSandboxProvider } from '../../shared/sandbox-provider.js';
 import {
   environmentWorkspaceDirectory,
   ISOLATED_CONTAINER_WORKSPACE_PATH,
@@ -98,8 +97,10 @@ export function workspacePlacementInput(
     throw new Error('The workspace provider binding is invalid');
   const bound = binding?.success === true ? binding.data : null;
   const requiredProvider = internalWorkspaceProvider(workspace.spec.provider);
-  if (bound?.kind === 'cloudflare') throw new Error('The workspace provider binding is retired');
-  if (bound?.kind === 'vercel' && bound.source.kind !== 'byoc')
+  if (
+    isRetiredSandboxProvider(requiredProvider) ||
+    (bound !== null && isRetiredSandboxProvider(bound.kind))
+  )
     throw new Error('The workspace provider binding is retired');
   if (bound !== null && bound.kind !== requiredProvider)
     throw new Error('The workspace provider binding conflicts with its provider');
@@ -120,9 +121,7 @@ export function workspacePlacementInput(
   const derivedConfiguration = sandboxProviderConfigurationSchema.parse(
     provider === 'cloudflare-containers'
       ? { provider, instance: getSandboxAllocationInstance(normalized) }
-      : provider === 'aws-ec2'
-        ? { provider, instanceType: getAwsEc2AllocationInstanceType(normalized) }
-        : { provider, resources: getSandboxAllocationResources(normalized) }
+      : { provider, instanceType: getAwsEc2AllocationInstanceType(normalized) }
   );
   if (
     placement.configuration !== undefined &&
@@ -131,14 +130,12 @@ export function workspacePlacementInput(
   )
     throw new Error('The workspace placement configuration conflicts with its allocation');
   const byoc = source ?? placement.byoc;
-  const locator = placement.locator;
   return {
     provider,
     ...(allocationName === undefined ? {} : { allocationName }),
     ...(sandboxKind === undefined ? {} : { sandboxKind }),
-    ...(byoc === undefined ? {} : { byoc: byoc as ByocVercelSource }),
+    ...(byoc === undefined ? {} : { byoc: byoc as ByocSource }),
     configuration: derivedConfiguration,
-    ...(locator === undefined ? {} : { locator: locator as VercelProviderLocator }),
     ...(placement.egressMode === undefined ? {} : { egressMode: placement.egressMode }),
     ...(placement.egressAllowlist === undefined
       ? {}

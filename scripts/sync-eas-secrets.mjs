@@ -108,10 +108,10 @@ export async function syncEasSecrets({
   if (mode !== 'plan' && mode !== 'apply') {
     throw new SyncError('Expected plan or apply mode');
   }
-  const expoToken = env.EXPO_TOKEN;
-  if (!expoToken?.trim()) throw new SyncError('EXPO_TOKEN is required');
-  const value = mode === 'apply' ? env[NAME] : undefined;
-  if (mode === 'apply' && !value?.trim()) throw new SyncError(`${NAME} is required`);
+  const expoToken = env.EXPO_TOKEN?.trim();
+  if (!expoToken) throw new SyncError('EXPO_TOKEN is required');
+  const value = mode === 'apply' ? env[NAME]?.trim() : undefined;
+  if (mode === 'apply' && !value) throw new SyncError(`${NAME} is required`);
 
   const data = await request(fetchImpl, expoToken, 'list', LIST, { appId: APP_ID }, listData);
   const overlapping = data.app.byId.environmentVariables.filter(
@@ -136,8 +136,8 @@ export async function syncEasSecrets({
     `${existing ? 'update' : 'create'} ${NAME}`,
     existing ? UPDATE : CREATE,
     existing
-      ? // Pin the visibility so a concurrent reclassification cannot expose the value.
-        { input: { id: existing.id, value, visibility: VISIBILITY } }
+      ? // Pin visibility and environments so a concurrent edit cannot expose the token or widen it to non-production builds.
+        { input: { id: existing.id, value, visibility: VISIBILITY, environments: ENVIRONMENTS } }
       : {
           appId: APP_ID,
           input: {

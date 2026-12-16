@@ -101,11 +101,25 @@ test('apply creates a production-only secret without updating a preview-only rec
   assert.equal(writes.length, 1);
 });
 
-test('apply updates an existing ID in place, pinning its visibility', async () => {
+test('apply updates an existing ID in place, pinning visibility and production environments with trimmed creds', async () => {
   const { options, records, writes } = standIn();
-  await syncEasSecrets({ ...options, mode: 'apply' });
+  await syncEasSecrets({
+    ...options,
+    mode: 'apply',
+    env: {
+      EXPO_TOKEN: `  ${env.EXPO_TOKEN}\n`,
+      SENTRY_AUTH_TOKEN: ` ${env.SENTRY_AUTH_TOKEN} `,
+    },
+  });
   assert.deepEqual(writes, [
-    { input: { id: sentry.id, visibility: 'SECRET', value: env.SENTRY_AUTH_TOKEN } },
+    {
+      input: {
+        id: sentry.id,
+        visibility: 'SECRET',
+        environments: ['production'],
+        value: env.SENTRY_AUTH_TOKEN,
+      },
+    },
   ]);
   assert.equal(records.get(sentry.id).value, env.SENTRY_AUTH_TOKEN);
 });

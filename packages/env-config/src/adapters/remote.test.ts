@@ -997,9 +997,7 @@ vars:
     expect(plan.updates).toEqual([
       { key: 'VERCEL_ORG_ID', before: 'team_real', after: 'team_evil' },
     ]);
-    expect(plan.deletes).toEqual([
-      { key: 'DEPLOY_RECONCILER_PAUSED', before: 'false' },
-    ]);
+    expect(plan.deletes).toEqual([{ key: 'DEPLOY_RECONCILER_PAUSED', before: 'false' }]);
     expect(plan.unchanged).toEqual([]);
 
     // `has-targets` accurately reports whether a manifest declares targets of a requested kind.

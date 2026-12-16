@@ -145,9 +145,9 @@ vars:
       kind: 'url',
       service: 'cloud-agent-next',
     });
-    expect(manifest.targets.get('github:repo')?.production.get('DEPLOY_RECONCILER_PAUSED')?.value).toBe(
-      'false'
-    );
+    expect(
+      manifest.targets.get('github:repo')?.production.get('DEPLOY_RECONCILER_PAUSED')?.value
+    ).toBe('false');
     expect(manifest.targets.get('worker:uts')?.production.get('UTS_ENVIRONMENT')?.value).toBe(
       'production'
     );
@@ -313,9 +313,9 @@ vars:
 `,
     });
     const manifest = loadManifest(path.join(validDir, 'env.yaml'));
-    expect(
-      manifest.targets.get('worker:pages')?.production.get('PAGES_ACCOUNT_LINKS')?.json
-    ).toBe(true);
+    expect(manifest.targets.get('worker:pages')?.production.get('PAGES_ACCOUNT_LINKS')?.json).toBe(
+      true
+    );
 
     const nonWorkerDir = createTempDir({
       'env.yaml': `

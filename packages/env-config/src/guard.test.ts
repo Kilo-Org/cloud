@@ -435,7 +435,7 @@ targets:
     kind: worker
     wranglerPath: services/demo/wrangler.jsonc
 vars:
-  JSON_NESTED_SECRET:
+  JSON_NESTED_CONFIG:
     description: Encoded token inside nested JSON must be caught.
     production: '{"nested":["\\u0067hp_AAAAAAAAAAAAAAAAAAAA"]}'
     json: true
@@ -446,7 +446,7 @@ vars:
     const manifest = loadManifest(path.join(dir, 'env.yaml'));
     const violations = runSecretGuard(manifest);
     expect(violations.map(v => `${v.key}:${v.kind}`)).toEqual([
-      'JSON_NESTED_SECRET:secret_value_pattern',
+      'JSON_NESTED_CONFIG:secret_value_pattern',
     ]);
     expect(violations[0]?.message).toContain('GitHub token');
   });

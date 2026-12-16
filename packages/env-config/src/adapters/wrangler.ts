@@ -349,11 +349,7 @@ function applyTextEdits(source: string, edits: TextEdit[]): string {
 }
 
 /** Formats a desired variable value as its exact JSONC literal. */
-function formatWranglerVarValue(
-  key: string,
-  value: string,
-  jsonKeys: ReadonlySet<string>
-): string {
+function formatWranglerVarValue(key: string, value: string, jsonKeys: ReadonlySet<string>): string {
   if (!jsonKeys.has(key)) return JSON.stringify(value);
   return JSON.stringify(JSON.parse(value));
 }
@@ -426,8 +422,7 @@ export function updateWranglerVars(
       // so `lastProp.valueEnd === container.closeToken.start` cannot invert their order.
       const inlineEntries = sortedEntries
         .map(
-          ([key, value]) =>
-            `${JSON.stringify(key)}:${formatWranglerVarValue(key, value, jsonKeys)}`
+          ([key, value]) => `${JSON.stringify(key)}:${formatWranglerVarValue(key, value, jsonKeys)}`
         )
         .join(',');
       edits.push({

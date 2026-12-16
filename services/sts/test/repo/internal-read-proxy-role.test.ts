@@ -81,7 +81,7 @@ describe('setup-internal-read-proxy.sql schema-sync guard', () => {
     );
 
     const suspectColumn =
-      /(password|pepper|secret|private_key|encrypted|access_token|refresh_token|auth_token|account_token|api_key|webhook_url|client_secret|signing_key|purchase_token|share_id|public_id|bearer|stripe_payment_method_id|user_profile_id|safety_identifier|signup_ip)/i;
+      /(password|pepper|secret|private_key|encrypted|access_token|refresh_token|auth_token|account_token|api_key|webhook_url|client_secret|signing_key|purchase_token|share_id|public_id|bearer|stripe_payment_method_id|stripe_customer_id|session_id_hash|contact_email|opaque_cookie_value|user_profile_id|safety_identifier|signup_ip)/i;
     // Parse each `pgTable('name', { ... })` block with real brace depth so columns declared after
     // nested option objects (e.g. `timestamp({ withTimezone: true })`) are never skipped.
     const tableHeader = /pgTable\(\s*'([^']+)'\s*,\s*\{/g;
@@ -148,6 +148,21 @@ describe('setup-internal-read-proxy.sql schema-sync guard', () => {
       'kilocode_users.signup_ip',
       'organizations.settings',
       'organizations.anthropic_user_profile_id',
+      'organizations.stripe_customer_id',
+      'stripe_early_fraud_warning_cases.stripe_customer_id',
+      'stripe_dispute_cases.stripe_customer_id',
+      'stripe_service_fee_assessments.stripe_customer_id',
+      'impact_advocate_participants.contact_email',
+      'impact_advocate_registration_attempts.opaque_cookie_value',
+      'impact_advocate_registration_attempts.request_payload',
+      'impact_advocate_registration_attempts.response_payload',
+      'impact_attribution_touches.opaque_tracking_value',
+      'user_affiliate_events.payload_json',
+      'impact_advocate_reward_redemptions.request_payload',
+      'impact_advocate_reward_redemptions.lookup_response_payload',
+      'impact_advocate_reward_redemptions.redeem_response_payload',
+      'impact_conversion_reports.request_payload',
+      'impact_conversion_reports.response_payload',
       'auto_top_up_configs.stripe_payment_method_id',
       'cli_sessions_v2.public_id',
       'anthropic_user_profile_deletions.user_profile_id',
@@ -166,6 +181,7 @@ describe('setup-internal-read-proxy.sql schema-sync guard', () => {
     // Pin customer-content, deletion-intake, and revocation-operation tables so removing any
     // from `kilo_irp_excluded_tables` fails CI (grant-by-default would expose them).
     for (const pinnedTable of [
+      'web_session_revoked_sessions',
       'cloud_agent_environment_setup_runs',
       'work_grant_root_retirements',
       'kiloclaw_cli_runs',
@@ -184,6 +200,20 @@ describe('setup-internal-read-proxy.sql schema-sync guard', () => {
       );
       expect(excludedTables.has(pinnedTable)).toBe(true);
     }
+  });
+
+  it('documents every column-excluded table in the security-model header', () => {
+    const sqlText = readFileSync(join(serviceRoot, 'sql/setup-internal-read-proxy.sql'), 'utf8');
+    const header = /the column-excluded tables \(([\s\S]*?)\), which receive explicit/.exec(
+      sqlText
+    );
+    expect(header, 'security-model header must enumerate column-excluded tables').not.toBeNull();
+    const documentedTables = new Set([...header![1].matchAll(/`([a-z0-9_]+)`/g)].map(m => m[1]));
+    const insert =
+      /INSERT INTO kilo_irp_excluded_columns \(relname, attname\) VALUES([\s\S]*?);/.exec(sqlText);
+    expect(insert, 'kilo_irp_excluded_columns seed must exist').not.toBeNull();
+    const actualTables = new Set([...insert![1].matchAll(/\('([a-z0-9_]+)',/g)].map(m => m[1]));
+    expect(documentedTables).toEqual(actualTables);
   });
 });
 
@@ -261,7 +291,63 @@ function suiteFor(label: string, superUrl: string | undefined) {
               name text NOT NULL,
               plan text,
               anthropic_user_profile_id text,
-              settings jsonb NOT NULL DEFAULT '{}'::jsonb
+              settings jsonb NOT NULL DEFAULT '{}'::jsonb,
+              stripe_customer_id text
+            );
+            CREATE TABLE public.web_session_revoked_sessions (
+              session_id_hash text PRIMARY KEY,
+              kilo_user_id text NOT NULL,
+              expires_at timestamptz NOT NULL DEFAULT now()
+            );
+            CREATE TABLE public.stripe_early_fraud_warning_cases (
+              id uuid PRIMARY KEY,
+              amount_minor_units int,
+              stripe_customer_id text
+            );
+            CREATE TABLE public.stripe_dispute_cases (
+              id uuid PRIMARY KEY,
+              amount_minor_units int,
+              stripe_customer_id text
+            );
+            CREATE TABLE public.stripe_service_fee_assessments (
+              assessment_key text PRIMARY KEY,
+              currency text,
+              stripe_customer_id text
+            );
+            CREATE TABLE public.impact_advocate_participants (
+              id uuid PRIMARY KEY,
+              advocate_id text,
+              contact_email text
+            );
+            CREATE TABLE public.impact_advocate_registration_attempts (
+              id uuid PRIMARY KEY,
+              delivery_state text,
+              opaque_cookie_value text,
+              request_payload jsonb,
+              response_payload jsonb
+            );
+            CREATE TABLE public.impact_attribution_touches (
+              id uuid PRIMARY KEY,
+              touch_type text,
+              opaque_tracking_value text
+            );
+            CREATE TABLE public.user_affiliate_events (
+              id uuid PRIMARY KEY,
+              event_type text,
+              payload_json jsonb
+            );
+            CREATE TABLE public.impact_advocate_reward_redemptions (
+              id uuid PRIMARY KEY,
+              state text,
+              request_payload jsonb,
+              lookup_response_payload jsonb,
+              redeem_response_payload jsonb
+            );
+            CREATE TABLE public.impact_conversion_reports (
+              id uuid PRIMARY KEY,
+              state text,
+              request_payload jsonb,
+              response_payload jsonb
             );
             CREATE TABLE public.auto_top_up_configs (
               id uuid PRIMARY KEY,
@@ -332,7 +418,53 @@ function suiteFor(label: string, superUrl: string | undefined) {
               'Acme',
               'teams',
               'uprof_org_secret',
-              '{"sso_secret":"hidden"}'::jsonb
+              '{"sso_secret":"hidden"}'::jsonb,
+              'cus_org_secret'
+            );
+            INSERT INTO public.web_session_revoked_sessions VALUES (
+              'revoked-session-hash-secret',
+              '11111111-1111-4111-8111-111111111111',
+              now()
+            );
+            INSERT INTO public.stripe_early_fraud_warning_cases VALUES (
+              '33333333-3333-4333-8333-333333333333', 100, 'cus_early_secret'
+            );
+            INSERT INTO public.stripe_dispute_cases VALUES (
+              '33333333-3333-4333-8333-333333333334', 200, 'cus_dispute_secret'
+            );
+            INSERT INTO public.stripe_service_fee_assessments VALUES (
+              'assessment-1', 'usd', 'cus_fee_secret'
+            );
+            INSERT INTO public.impact_advocate_participants VALUES (
+              '44444444-4444-4444-8444-444444444441', 'advocate-1', 'contact@example.com'
+            );
+            INSERT INTO public.impact_advocate_registration_attempts VALUES (
+              '44444444-4444-4444-8444-444444444442',
+              'queued',
+              'cookie-secret',
+              '{"req":"secret"}'::jsonb,
+              '{"res":"secret"}'::jsonb
+            );
+            INSERT INTO public.impact_attribution_touches VALUES (
+              '44444444-4444-4444-8444-444444444443', 'click', 'tracking-secret'
+            );
+            INSERT INTO public.user_affiliate_events VALUES (
+              '44444444-4444-4444-8444-444444444444',
+              'conversion',
+              '{"secret":"payload"}'::jsonb
+            );
+            INSERT INTO public.impact_advocate_reward_redemptions VALUES (
+              '44444444-4444-4444-8444-444444444445',
+              'queued',
+              '{"req":"secret"}'::jsonb,
+              '{"lookup":"secret"}'::jsonb,
+              '{"redeem":"secret"}'::jsonb
+            );
+            INSERT INTO public.impact_conversion_reports VALUES (
+              '44444444-4444-4444-8444-444444444446',
+              'queued',
+              '{"req":"secret"}'::jsonb,
+              '{"res":"secret"}'::jsonb
             );
             INSERT INTO public.auto_top_up_configs VALUES (
               '44444444-4444-4444-8444-444444444444',
@@ -398,6 +530,21 @@ function suiteFor(label: string, superUrl: string | undefined) {
           const cli = await proxy.query('SELECT id, title FROM public.cli_sessions_v2');
           expect(cli.rows[0]?.title).toBe('debug session');
 
+          // Non-sensitive columns of the newly column-excluded tables remain readable.
+          for (const q of [
+            'SELECT amount_minor_units FROM public.stripe_early_fraud_warning_cases',
+            'SELECT amount_minor_units FROM public.stripe_dispute_cases',
+            'SELECT currency FROM public.stripe_service_fee_assessments',
+            'SELECT advocate_id FROM public.impact_advocate_participants',
+            'SELECT delivery_state FROM public.impact_advocate_registration_attempts',
+            'SELECT touch_type FROM public.impact_attribution_touches',
+            'SELECT event_type FROM public.user_affiliate_events',
+            'SELECT state FROM public.impact_advocate_reward_redemptions',
+            'SELECT state FROM public.impact_conversion_reports',
+          ]) {
+            await proxy.query(q);
+          }
+
           // Excluded columns are denied.
           for (const q of [
             'SELECT api_token_pepper FROM public.kilocode_users',
@@ -410,12 +557,28 @@ function suiteFor(label: string, superUrl: string | undefined) {
             'SELECT anthropic_user_profile_id FROM public.organizations',
             'SELECT stripe_payment_method_id FROM public.auto_top_up_configs',
             'SELECT public_id FROM public.cli_sessions_v2',
+            'SELECT stripe_customer_id FROM public.organizations',
+            'SELECT stripe_customer_id FROM public.stripe_early_fraud_warning_cases',
+            'SELECT stripe_customer_id FROM public.stripe_dispute_cases',
+            'SELECT stripe_customer_id FROM public.stripe_service_fee_assessments',
+            'SELECT contact_email FROM public.impact_advocate_participants',
+            'SELECT opaque_cookie_value FROM public.impact_advocate_registration_attempts',
+            'SELECT request_payload FROM public.impact_advocate_registration_attempts',
+            'SELECT response_payload FROM public.impact_advocate_registration_attempts',
+            'SELECT opaque_tracking_value FROM public.impact_attribution_touches',
+            'SELECT payload_json FROM public.user_affiliate_events',
+            'SELECT request_payload FROM public.impact_advocate_reward_redemptions',
+            'SELECT lookup_response_payload FROM public.impact_advocate_reward_redemptions',
+            'SELECT redeem_response_payload FROM public.impact_advocate_reward_redemptions',
+            'SELECT request_payload FROM public.impact_conversion_reports',
+            'SELECT response_payload FROM public.impact_conversion_reports',
           ]) {
             await expect(proxy.query(q)).rejects.toThrow(/permission denied/);
           }
 
           // Excluded tables AND child partitions of excluded partitioned tables are denied.
           for (const tbl of [
+            'web_session_revoked_sessions',
             'web_browser_authorities',
             'cloud_agent_code_reviews',
             'shared_cloud_agent_sessions',

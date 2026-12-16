@@ -65,16 +65,16 @@ AS $$
     k.status,
     CASE
       WHEN k.status = 'flagged' AND k.flagged_at IS NOT NULL THEN
-        LEAST(k.expires_at, k.flagged_at + interval '7 days')
+        LEAST(k.expires_at, k.flagged_at + interval '168 hours')
       ELSE k.expires_at
     END AS valid_until
   FROM uts.org_bot_keys k
   WHERE k.token_hash = p_token_hash
-    AND k.status IN ('active', 'flagged')
-    AND k.expires_at > now()
+    AND k.status IN ('active', 'kept', 'flagged')
+    AND k.expires_at > statement_timestamp()
     AND (
-      k.status = 'active'
-      OR (k.flagged_at IS NOT NULL AND k.flagged_at + interval '7 days' > now())
+      k.status IN ('active', 'kept')
+      OR (k.flagged_at IS NOT NULL AND k.flagged_at + interval '168 hours' > statement_timestamp())
     );
 $$;
 --> statement-breakpoint
@@ -110,9 +110,14 @@ LANGUAGE plpgsql
 SET search_path = pg_catalog, uts
 AS $$
 BEGIN
-  IF OLD.status = 'revoked' AND NEW.status <> 'revoked' THEN
-    RAISE EXCEPTION 'revoked oidc_trust_policies row cannot be reopened'
-      USING ERRCODE = 'check_violation';
+  IF OLD.status = 'revoked' THEN
+    IF NEW.status <> 'revoked'
+      OR NEW.revoked_at IS DISTINCT FROM OLD.revoked_at
+      OR NEW.revoked_by IS DISTINCT FROM OLD.revoked_by
+    THEN
+      RAISE EXCEPTION 'revoked oidc_trust_policies row cannot be reopened or altered'
+        USING ERRCODE = 'check_violation';
+    END IF;
   END IF;
   RETURN NEW;
 END;
@@ -121,7 +126,7 @@ $$;
 DROP TRIGGER IF EXISTS oidc_trust_policies_monotonic_revocation ON uts.oidc_trust_policies;
 --> statement-breakpoint
 CREATE TRIGGER oidc_trust_policies_monotonic_revocation
-  BEFORE UPDATE OF status ON uts.oidc_trust_policies
+  BEFORE UPDATE OF status, revoked_at, revoked_by ON uts.oidc_trust_policies
   FOR EACH ROW
   EXECUTE FUNCTION uts.guard_oidc_trust_policy_revocation();
 --> statement-breakpoint
@@ -133,7 +138,19 @@ CREATE INDEX IF NOT EXISTS oidc_trust_policies_bot_issuer_active_idx
   ON uts.oidc_trust_policies (bot_user_id, issuer)
   WHERE status = 'active';
 --> statement-breakpoint
-GRANT SELECT, INSERT ON uts.oidc_trust_policies TO uts_app;
+GRANT SELECT ON uts.oidc_trust_policies TO uts_app;
+--> statement-breakpoint
+GRANT INSERT (
+  org_id,
+  bot_user_id,
+  name,
+  issuer,
+  audience,
+  subject_pattern,
+  extra_claims,
+  max_ttl_seconds,
+  created_by
+) ON uts.oidc_trust_policies TO uts_app;
 --> statement-breakpoint
 GRANT UPDATE (status, revoked_at, revoked_by, last_used_at) ON uts.oidc_trust_policies TO uts_app;
 --> statement-breakpoint

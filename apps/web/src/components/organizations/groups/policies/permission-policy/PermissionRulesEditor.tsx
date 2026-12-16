@@ -126,18 +126,17 @@ export function PermissionRulesEditor({
   const [moveError, setMoveError] = useState<string | null>(null);
   const query = search.trim().toLowerCase();
   const common = getV2PermissionScope(document, 'all');
-  const scopes = permissionScopes.map(scope => ({ scope, value: getV2PermissionScope(document, scope) }));
+  const scopes = permissionScopes.map(scope => ({
+    scope,
+    value: getV2PermissionScope(document, scope),
+  }));
   const visibleScopes = scopes.filter(
     ({ scope }) => filter === 'all' || scope === 'all' || scope === filter
   );
   const matches = (...values: (string | undefined)[]) =>
     !query || values.some(value => value?.toLowerCase().includes(query));
 
-  function updateToolDefault(
-    scope: PermissionScope,
-    keys: string[],
-    fallback: Action | undefined
-  ) {
+  function updateToolDefault(scope: PermissionScope, keys: string[], fallback: Action | undefined) {
     let next = document;
     for (const key of keys) {
       const entry = getV2PermissionScope(next, scope).tools?.[key];
@@ -221,13 +220,9 @@ export function PermissionRulesEditor({
           addScope={filter}
           matchesRule={matchesRule}
           disabled={disabled}
-          onOrderChange={order =>
-            setPatternOrder(current => ({ ...current, [tool.key]: order }))
-          }
+          onOrderChange={order => setPatternOrder(current => ({ ...current, [tool.key]: order }))}
           onChange={(scope, rules) => updateToolRules(scope, tool.key, rules)}
-          onMoveScope={(row, destination, index) =>
-            moveToolRule(tool.key, row, destination, index)
-          }
+          onMoveScope={(row, destination, index) => moveToolRule(tool.key, row, destination, index)}
         >
           {visibleScopes.map(({ scope, value }) => {
             const entry = value.tools?.[tool.key];
@@ -273,7 +268,9 @@ export function PermissionRulesEditor({
     visibleScopes.map(({ scope, value }) => {
       const fallback = toolDefault(value.tools?.[row.keys[0]]);
       if (scope !== 'all' && fallback === undefined) return null;
-      if (!matches(...row.keys, row.label, row.description, fallback, permissionScopeLabels[scope])) {
+      if (
+        !matches(...row.keys, row.label, row.description, fallback, permissionScopeLabels[scope])
+      ) {
         return null;
       }
       return (
@@ -407,11 +404,15 @@ export function PermissionRulesEditor({
         </section>
       )}
 
-      {query && !patternSections.some(Boolean) && !showShell && !toolDefaults.some(Boolean) && !showUnrestricted && (
-        <p role="status" className="type-label text-muted-foreground py-4">
-          No rules match your search in {permissionScopeLabels[filter]}.
-        </p>
-      )}
+      {query &&
+        !patternSections.some(Boolean) &&
+        !showShell &&
+        !toolDefaults.some(Boolean) &&
+        !showUnrestricted && (
+          <p role="status" className="type-label text-muted-foreground py-4">
+            No rules match your search in {permissionScopeLabels[filter]}.
+          </p>
+        )}
     </div>
   );
 }

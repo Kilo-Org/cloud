@@ -951,7 +951,10 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
     return 'updated';
   }
 
-  private getTerminalReason(error: unknown): CloudAgentTerminalReason | undefined {
+  private getTerminalReason(
+    error: unknown,
+    retryClassification: CloudAgentNextFreshRetryClassification
+  ): CloudAgentTerminalReason | undefined {
     if (error instanceof CloudAgentNextBillingError) {
       return 'billing';
     }
@@ -973,6 +976,19 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
     ) {
       return 'timeout';
     }
+
+    // Only failures without a known deterministic non-retryable signal become
+    // upstream_error, so the recovery sweep does not retry them.
+    if (
+      retryClassification.failureCategory === 'unclassified_5xx' &&
+      error instanceof CloudAgentNextError &&
+      error.procedure === 'prepareSession' &&
+      error.status >= 500 &&
+      error.status < 600
+    ) {
+      return 'upstream_error';
+    }
+
     if (
       message.includes('upstream') ||
       message.includes('internal server') ||
@@ -1624,7 +1640,7 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
         retryClassification
       );
 
-      const terminalReason = this.getTerminalReason(error);
+      const terminalReason = this.getTerminalReason(error, retryClassification);
 
       await this.updateStatus('failed', { errorMessage, terminalReason });
 

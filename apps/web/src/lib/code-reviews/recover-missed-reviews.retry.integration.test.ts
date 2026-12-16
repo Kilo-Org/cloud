@@ -1003,6 +1003,25 @@ describe('recoverMissedReviews restart against the database', () => {
     expect(await storedAttempts(reviewId)).toHaveLength(3);
   });
 
+  it('does not restart when the repository id does not match the installed repository', async () => {
+    await installFillerRepositories();
+    const now = sliceZeroNow();
+    mockFetchOpenPullRequestByNumber.mockResolvedValue(openPullRequest({ baseRepoId: 502 }));
+    const { reviewId } = await insertFailedRetryReview({
+      completedAt: new Date(now.getTime() - 90 * 60 * 1000),
+    });
+
+    const summary = await recoverMissedReviews({ now });
+
+    expect(summary.reviewsRetried).toBe(0);
+    expect(summary.skippedStale).toBe(1);
+    expect(await storedReview(reviewId)).toEqual(
+      expect.objectContaining({ status: 'failed', terminalReason: 'assistant_timeout' })
+    );
+    expect(await storedAttempts(reviewId)).toHaveLength(2);
+    expect(mockDispatchReview).not.toHaveBeenCalled();
+  });
+
   it('starts from the workflow holder and restarts an eligible delegated review', async () => {
     await installFillerRepositories();
     const delegated = await installDelegatedRepository();

@@ -1125,6 +1125,10 @@ async function recoverFailedReviewCandidate(params: {
     });
     return;
   }
+  if (pull.baseRepoId !== entry.repositoryId) {
+    summary.skippedStale += 1;
+    return;
+  }
   if (pull.headSha !== candidate.headSha) {
     summary.skippedStale += 1;
     return;

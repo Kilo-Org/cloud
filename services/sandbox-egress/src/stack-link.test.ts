@@ -689,9 +689,7 @@ describe('stack proxy link', () => {
     });
     await expect(held[0].then(response => response.text())).resolves.toBe('git-response');
     const retried = call(new AbortController().signal);
-    await vi.waitFor(() =>
-      expect(sent).toHaveLength(MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX + 1)
-    );
+    await vi.waitFor(() => expect(sent).toHaveLength(MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX + 1));
     socket.receive({
       type: 'scm_result',
       id: sent[MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX].id,
@@ -996,9 +994,7 @@ describe('stack proxy link', () => {
     });
     expect((await held[0]).status).toBe(403);
     const retried = f.stack.gitSign(grant, 'handle-token', commit, new AbortController().signal);
-    await vi.waitFor(() =>
-      expect(sent).toHaveLength(MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX + 1)
-    );
+    await vi.waitFor(() => expect(sent).toHaveLength(MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX + 1));
     socket.receive({
       type: 'git_sign_result',
       id: sent[MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX].id,

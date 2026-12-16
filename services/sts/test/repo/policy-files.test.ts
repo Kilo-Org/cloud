@@ -312,12 +312,12 @@ describe('policy files', () => {
       checks: 'read',
       statuses: 'read',
     };
-    const expected: Record<string, Record<string, string>> = {
-      'kwf-scanner': readPermissions,
-      'kwf-fixer-launcher': fixerPermissions,
-      'kwf-fixer': fixerPermissions,
+    const expected: Record<string, { maxPerHour: number; permissions: Record<string, string> }> = {
+      'kwf-scanner': { maxPerHour: 60, permissions: readPermissions },
+      'kwf-fixer-launcher': { maxPerHour: 120, permissions: fixerPermissions },
+      'kwf-fixer': { maxPerHour: 240, permissions: fixerPermissions },
     };
-    for (const [workload, permissions] of Object.entries(expected)) {
+    for (const [workload, { maxPerHour, permissions }] of Object.entries(expected)) {
       const policy = policies.get('production', workload);
       if (policy === null) throw new Error(`${workload}: missing production policy`);
       expect(githubAppTokenGrants(policy), workload).toEqual(
@@ -326,7 +326,7 @@ describe('policy files', () => {
           installation: 'kwf-readonly',
           repositories: [repository],
           permissions: ciRepos[repository] ? { actions: 'read', ...permissions } : permissions,
-          maxPerHour: 30,
+          maxPerHour,
         }))
       );
     }
@@ -358,7 +358,7 @@ describe('policy files', () => {
         permissions: ciRepos[repository]
           ? { ...basePermissions, workflows: 'write' }
           : basePermissions,
-        maxPerHour: 30,
+        maxPerHour: 60,
       }))
     );
   });

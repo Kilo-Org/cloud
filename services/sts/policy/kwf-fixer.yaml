@@ -22,7 +22,7 @@ dynamic:
       pull_requests: read
       checks: read
       statuses: read
-    maxPerHour: 30
+    maxPerHour: 240
   - grant: github-app-token
     installation: kwf-readonly
     repositories:
@@ -33,7 +33,7 @@ dynamic:
       pull_requests: read
       checks: read
       statuses: read
-    maxPerHour: 30
+    maxPerHour: 240
   - grant: github-app-token
     installation: kwf-readonly
     repositories:
@@ -43,4 +43,4 @@ dynamic:
       pull_requests: read
       checks: read
       statuses: read
-    maxPerHour: 30
+    maxPerHour: 240

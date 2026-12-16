@@ -156,7 +156,8 @@ export async function fetchIssuerJwks(
   }
   const jwks: JwksDocument = {
     keys: rawJwks.keys.filter(
-      (k): k is JwkKey => typeof k === 'object' && k !== null && typeof (k as JwkKey).kty === 'string'
+      (k): k is JwkKey =>
+        typeof k === 'object' && k !== null && typeof (k as JwkKey).kty === 'string'
     ),
   };
 

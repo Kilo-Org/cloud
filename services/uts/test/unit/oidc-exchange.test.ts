@@ -24,9 +24,15 @@ function jsonToBase64Url(value: unknown): string {
 
 describe('OIDC subject glob and extra claims matching', () => {
   it('matches exact subjects and bounded wildcards without backtracking', () => {
-    expect(matchOidcSubject('repo:acme/app:ref:refs/heads/main', 'repo:acme/app:ref:refs/heads/main')).toBe(true);
-    expect(matchOidcSubject('repo:acme/*:ref:refs/heads/main', 'repo:acme/evals:ref:refs/heads/main')).toBe(true);
-    expect(matchOidcSubject('repo:acme/*:ref:refs/heads/main', 'repo:other/evals:ref:refs/heads/main')).toBe(false);
+    expect(
+      matchOidcSubject('repo:acme/app:ref:refs/heads/main', 'repo:acme/app:ref:refs/heads/main')
+    ).toBe(true);
+    expect(
+      matchOidcSubject('repo:acme/*:ref:refs/heads/main', 'repo:acme/evals:ref:refs/heads/main')
+    ).toBe(true);
+    expect(
+      matchOidcSubject('repo:acme/*:ref:refs/heads/main', 'repo:other/evals:ref:refs/heads/main')
+    ).toBe(false);
     expect(matchOidcSubject('a*b*c*d*e', 'a111b222c333d444e')).toBe(true);
   });
 
@@ -38,8 +44,15 @@ describe('OIDC subject glob and extra claims matching', () => {
   });
 
   it('matches exact string extra claims without type coercion', () => {
-    expect(matchOidcExtraClaims({ environment: 'prod', repository_owner_id: '123' }, { environment: 'prod', repository_owner_id: '123' })).toBe(true);
-    expect(matchOidcExtraClaims({ repository_owner_id: '123' }, { repository_owner_id: 123 })).toBe(false);
+    expect(
+      matchOidcExtraClaims(
+        { environment: 'prod', repository_owner_id: '123' },
+        { environment: 'prod', repository_owner_id: '123' }
+      )
+    ).toBe(true);
+    expect(matchOidcExtraClaims({ repository_owner_id: '123' }, { repository_owner_id: 123 })).toBe(
+      false
+    );
     expect(matchOidcExtraClaims(null, { anything: 'ok' })).toBe(true);
   });
 });
@@ -99,11 +112,10 @@ describe('SSRF-safe OIDC URL validation and JWKS fetching', () => {
 
 describe('External OIDC JWT verification (ES256)', () => {
   it('verifies a valid ES256 JWT and rejects wrong audience, expired token, or tampered payload', async () => {
-    const keyPair = (await crypto.subtle.generateKey(
-      { name: 'ECDSA', namedCurve: 'P-256' },
-      true,
-      ['sign', 'verify']
-    )) as CryptoKeyPair;
+    const keyPair = (await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
+      'sign',
+      'verify',
+    ])) as CryptoKeyPair;
     const publicJwk = (await crypto.subtle.exportKey('jwk', keyPair.publicKey)) as JwkKey;
     publicJwk.kid = 'test-es256';
     publicJwk.use = 'sig';

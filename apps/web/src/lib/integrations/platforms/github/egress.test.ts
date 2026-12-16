@@ -85,6 +85,19 @@ describe('createGitHubEgressWeb', () => {
     await expect(egress.forInstallation('201')).resolves.toBeNull();
   });
 
+  it('ignores a stale legacy allowlist value when the organization setting is off', async () => {
+    const transport = jest.fn();
+    const egress = createGitHubEgressWeb({
+      env: env({ GITHUB_EGRESS_ORG_IDS: ` ${ORGANIZATION} ` }),
+      db: fakeDb(() => [{ organizationId: ORGANIZATION, enabled: false }]),
+      serviceTokens: fakeTokens(),
+      transport,
+    });
+
+    await expect(egress.forInstallation('209')).resolves.toBeNull();
+    expect(transport).not.toHaveBeenCalled();
+  });
+
   it('sends an enabled installation through the egress with its organization and web scope', async () => {
     const transport = jest.fn(async () => Response.json({ id: 101 }));
     const egress = createGitHubEgressWeb({

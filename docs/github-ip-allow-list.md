@@ -110,6 +110,12 @@ that need an allow-listed sandbox address.
    organization. Do this only after its GitHub organization has the inheritance setting
    on, and, for AWS compute, after the stack **Egress IP** is on the allow list.
 
+After every listed organization uses the admin setting, remove `GITHUB_EGRESS_ORG_IDS`
+from the Vercel project environment. If you roll back to a build that predates the
+organization admin setting, restore the old comma-separated value in each affected
+workload before or with the rollback; that build reads only `GITHUB_EGRESS_ORG_IDS`,
+so a missing value sends organizations direct to GitHub.
+
 `GITHUB_EGRESS_ORIGIN` is the egress origin, for example:
 
 ```sh

@@ -535,6 +535,7 @@ jobs:
     outputs:
       ios_build: ${{ steps.identity.outputs.ios_build }}
       android_build: ${{ steps.identity.outputs.android_build }}
+      e2e_aab_artifact: ${{ steps.kwf-e2e-aab.outputs.artifact-id != '' && format('mobile-android-aab-{0}', github.run_attempt) || '' }}
     steps:
       - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
         env:
@@ -745,6 +746,7 @@ jobs:
       # publisher job so conversion and GCS upload never share build-and-submit's
       # 60-minute job timeout budget.
       - name: Upload Android AAB for KWF E2E
+        id: kwf-e2e-aab
         continue-on-error: true
         timeout-minutes: 2
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -1096,7 +1098,7 @@ jobs:
   # delay or time out store submission, tagging, SBOM, or changelog jobs.
   publish-kwf-e2e-apk:
     needs: [build-and-submit]
-    if: ${{ !cancelled() && needs.build-and-submit.result == 'success' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud' }}
+    if: ${{ !cancelled() && needs.build-and-submit.result == 'success' && needs.build-and-submit.outputs.e2e_aab_artifact != '' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud' }}
     continue-on-error: true
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 15
@@ -1107,7 +1109,7 @@ jobs:
       - name: Download submitted Android AAB
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: mobile-android-aab-${{ github.run_attempt }}
+          name: ${{ needs.build-and-submit.outputs.e2e_aab_artifact }}
           path: kwf-e2e-input
 
       - name: Setup Java

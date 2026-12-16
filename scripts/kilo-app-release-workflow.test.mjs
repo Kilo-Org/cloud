@@ -613,6 +613,17 @@ function validate(workflow) {
   assert.equal(apkJob['continue-on-error'], true, 'publish-kwf-e2e-apk must be best-effort');
   assert.equal(apkJob['timeout-minutes'], 15);
   assert.deepEqual(apkJob.permissions, { contents: 'read', 'id-token': 'write' });
+  assert.match(
+    buildJob.outputs.e2e_aab_artifact ?? '',
+    /steps\.kwf-e2e-aab\.outputs\.artifact-id/,
+    'build-and-submit must publish the retained AAB artifact name for retries'
+  );
+  const apkDownload = apkJob.steps.find(item => item.name === 'Download submitted Android AAB');
+  assert.equal(
+    apkDownload?.with?.name,
+    '${{ needs.build-and-submit.outputs.e2e_aab_artifact }}',
+    'publish-kwf-e2e-apk must download the artifact name published by build-and-submit'
+  );
   const apkAuth = step(workflow, 'publish-kwf-e2e-apk', 'kwf-e2e-apk-auth');
   const apkPublish = apkJob.steps.find(
     item => item.name === 'Publish universal Android APK for KWF E2E'

@@ -254,10 +254,16 @@ async function handleTerminalWebSocket(request: Request, env: Env): Promise<Resp
   }
 }
 
+// A retired Vercel sandbox appended its request path, which can hold a secret,
+// to `/scm/vercel/:sandboxId`. Log only that route until stored Vercel sessions are gone.
+function loggableRequestPath(pathname: string): string {
+  return pathname.startsWith('/scm/vercel/') ? '/scm/vercel/:sandboxId' : pathname;
+}
+
 app.use('*', async (c: Context<HonoContext>, next: Next) => {
   await withLogTags({ source: 'worker-entry' }, async () => {
     const url = new URL(c.req.url);
-    logger.setTags({ method: c.req.method, path: url.pathname });
+    logger.setTags({ method: c.req.method, path: loggableRequestPath(url.pathname) });
     await next();
   });
 });

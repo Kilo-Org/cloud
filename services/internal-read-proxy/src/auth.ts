@@ -249,9 +249,14 @@ export async function verifyManageRequest(
 /** Starts a cold eligibility credential mint without waiting for its result. */
 export function prefetchWebEligibilityToken(env: Env, waitUntil: WaitUntil): void {
   if (env.STS === undefined) return;
-  void readStsToken(env.STS, STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ, { waitUntil }, {
-    brokerProof: stsBrokerProof(env),
-  });
+  void readStsToken(
+    env.STS,
+    STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ,
+    { waitUntil },
+    {
+      brokerProof: stsBrokerProof(env),
+    }
+  );
 }
 
 export async function fetchWebEligibility(

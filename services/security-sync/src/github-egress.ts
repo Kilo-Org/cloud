@@ -29,7 +29,8 @@ export function gitHubEgressFetchForOrganization(
     organizationIds: env.GITHUB_EGRESS_ORG_IDS,
   });
   if (route === 'direct') return null;
-  return createWorkerGitHubEgressFetch(env, GITHUB_EGRESS_CALLER, organizationId, {
-    brokerProof: stsBrokerProof(env),
-  });
+  const brokerProof = stsBrokerProof(env);
+  return brokerProof === undefined
+    ? createWorkerGitHubEgressFetch(env, GITHUB_EGRESS_CALLER, organizationId)
+    : createWorkerGitHubEgressFetch(env, GITHUB_EGRESS_CALLER, organizationId, { brokerProof });
 }

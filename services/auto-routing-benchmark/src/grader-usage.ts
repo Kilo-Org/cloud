@@ -86,7 +86,8 @@ export async function buildGraderUsage(
 
 export async function writeGraderUsage(
   env: Pick<Env, 'KILO_WEB_API_BASE_URL'> &
-    Omit<WebInternalAuthEnv, 'STS'> & StsBrokerEnv & {
+    Omit<WebInternalAuthEnv, 'STS'> &
+    StsBrokerEnv & {
       STS?: Parameters<typeof readAutoRoutingBenchmarkSecret>[0]['STS'];
       STS_ENVIRONMENT?: string;
     },

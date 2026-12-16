@@ -35,10 +35,11 @@ import { internalAuthorization } from './internal-authorization';
  * service tokens on those routes in every environment, so each edge sends its scoped token over
  * the `STS` binding; no shared-secret arm exists.
  */
-export type BenchmarkEnv = Pick<Env, 'BENCHMARK_SERVICE'> & StsBrokerEnv & {
-  /** `{ binding: "STS", service: "sts", entrypoint: "SecretsBroker", props: { caller } }`. */
-  STS?: MintBinding & BundleBinding;
-};
+export type BenchmarkEnv = Pick<Env, 'BENCHMARK_SERVICE'> &
+  StsBrokerEnv & {
+    /** `{ binding: "STS", service: "sts", entrypoint: "SecretsBroker", props: { caller } }`. */
+    STS?: MintBinding & BundleBinding;
+  };
 
 function fetchBenchmark(
   env: BenchmarkEnv,

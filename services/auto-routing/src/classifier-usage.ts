@@ -133,7 +133,8 @@ export async function buildClassifierUsage(
 }
 
 export async function writeClassifierUsage(
-  env: Pick<ClassifierUsageEnv, 'KILO_WEB_API_BASE_URL' | 'STS_ENVIRONMENT'> & StsBrokerEnv &
+  env: Pick<ClassifierUsageEnv, 'KILO_WEB_API_BASE_URL' | 'STS_ENVIRONMENT'> &
+    StsBrokerEnv &
     Omit<WebInternalAuthEnv, 'STS'> & { STS?: Parameters<typeof readAutoRoutingSecret>[0]['STS'] },
   usage: UsageRecordRequest,
   ctx?: SecretsExecutionContext

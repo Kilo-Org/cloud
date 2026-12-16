@@ -45,13 +45,12 @@ export type GitTokenServiceSecretName = keyof typeof BINDINGS;
 
 type DevSecretBinding = string | { get(): Promise<string> };
 
-export type GitTokenServiceSecretsEnv = StsBrokerEnv & Partial<
-  Record<GitTokenServiceSecretName, DevSecretBinding>
-> & {
-  GIT_TOKEN_DEV_SECRET_BINDINGS?: string;
-  WORKER_ENV?: string;
-  STS?: BundleBinding;
-};
+export type GitTokenServiceSecretsEnv = StsBrokerEnv &
+  Partial<Record<GitTokenServiceSecretName, DevSecretBinding>> & {
+    GIT_TOKEN_DEV_SECRET_BINDINGS?: string;
+    WORKER_ENV?: string;
+    STS?: BundleBinding;
+  };
 
 /**
  * The raw dev profile reads its existing bindings. Production and the isolated dev renderer

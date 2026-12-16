@@ -118,11 +118,7 @@ function webInternalRefusal(
   });
 }
 
-async function handleFetch(
-  request: Request,
-  env: Env,
-  ctx?: ExecutionContext
-): Promise<Response> {
+async function handleFetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
   const url = new URL(request.url);
 
   if (request.method === 'POST' && url.pathname === SECURITY_CALLBACK_BINDING_PATH) {
@@ -433,11 +429,7 @@ export default {
     }
   },
 
-  async queue(
-    batch: MessageBatch<unknown>,
-    env: Env,
-    ctx?: ExecutionContext
-  ): Promise<void> {
+  async queue(batch: MessageBatch<unknown>, env: Env, ctx?: ExecutionContext): Promise<void> {
     if (batch.queue.startsWith('security-remediation-attempt-queue')) {
       await consumeRemediationAttemptBatch(batch, env, ctx);
       return;

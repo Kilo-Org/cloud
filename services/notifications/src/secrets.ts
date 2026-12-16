@@ -55,11 +55,12 @@ type SecretsStoreBindings = Partial<Record<SecretsStoreBindingName, SecretsStore
  * fails the read. `development` (local `wrangler dev`, which `.dev.vars` sets) reads
  * the Secrets Store bindings. Any other value, an absent one included, reads neither and refuses.
  */
-export type NotificationsSecretsEnv = StsBrokerEnv & SecretsStoreBindings & {
-  WORKER_ENV?: string;
-  SECRETS_SOURCE?: string;
-  STS?: BundleBinding;
-};
+export type NotificationsSecretsEnv = StsBrokerEnv &
+  SecretsStoreBindings & {
+    WORKER_ENV?: string;
+    SECRETS_SOURCE?: string;
+    STS?: BundleBinding;
+  };
 
 export type NotificationsSecretsSource = 'secrets-store' | 'sts';
 

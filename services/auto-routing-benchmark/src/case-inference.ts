@@ -903,7 +903,8 @@ export type CaseInferenceBindings = {
   KILO_WEB_API_BASE_URL: string;
   STS?: NonNullable<Env['STS']>;
   STS_ENVIRONMENT?: string;
-} & WebInternalAuthEnv & StsBrokerEnv;
+} & WebInternalAuthEnv &
+  StsBrokerEnv;
 
 function selectedModelRequest(
   results: D1Result<unknown>[] | undefined

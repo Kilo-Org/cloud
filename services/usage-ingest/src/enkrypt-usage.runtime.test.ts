@@ -4,7 +4,11 @@ import { createTestHarness } from 'wrangler';
 import { expect, it, vi } from 'vitest';
 import { enkryptMessage, enkryptRecord } from './enkrypt-usage.test-fixture';
 import { MAX_ENKRYPT_USAGE_BYTES } from './publish-enkrypt-usage';
-import { stsStandIn, stsStandInToken } from './sts-stand-in.test-fixture';
+import {
+  STS_STAND_IN_BROKER_KEY,
+  stsStandIn,
+  stsStandInToken,
+} from './sts-stand-in.test-fixture';
 import { usage } from './usage.test-fixture';
 
 const publishSecret = 'local-enkrypt-publisher';
@@ -45,6 +49,7 @@ it('carries an Enkrypt record from /enkrypt-usage through the queue and consumer
           vars: {
             USAGE_WRITER_URL: `http://127.0.0.1:${address.port}/api/internal/usage/record`,
             STS_ENVIRONMENT: 'development',
+            STS_BROKER_CALLER_HMAC_KEY: STS_STAND_IN_BROKER_KEY,
           },
           secrets: { USAGE_INGEST_PUBLISH_SECRET: publishSecret },
         },

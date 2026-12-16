@@ -11,6 +11,7 @@ import {
 } from '../../src/grants/store';
 import { type SignInStore, identityStoreSignIn } from '../../src/signin/store';
 import { identityStoreThirdParty } from '../../src/third-party/store';
+import { identityStoreTickets } from '../../src/tickets/store';
 import { TestDatabase, insertDeviceSession, proofOf } from './harness';
 import { AuthorityFixture, unavailableSsoAuthority } from './sso-stub';
 
@@ -229,6 +230,42 @@ function refreshInput(fixture: CodeFixture) {
 }
 
 describe('personal grants from a verified SSO browser session', () => {
+  it('issues and redeems an unscoped event-service ticket from an SSO-backed personal grant', async () => {
+    const { domain, proof } = ssoDomain();
+    const accountId = await insertAccountWithEmail(`employee@${domain}`);
+    const session = await browserSession(accountId, proof);
+    const fixture = await issuePersonalCode(enforceGrants, accountId, session, [
+      'event-service:events.subscribe',
+    ]);
+    expect(await enforceGrants.exchangeCode(fixture.exchange)).toMatchObject({
+      outcome: 'issued',
+      orgId: null,
+    });
+    const tickets = identityStoreTickets(new IdentityStore(app), authorityFixture.ports);
+    const ticketHash = sha256(token());
+    const audience = 'event-service';
+    const { grantId, refreshTokenHash: tokenHash, clientId } = fixture.exchange;
+    expect(
+      await tickets.issue({
+        environment,
+        grantId,
+        tokenHash,
+        clientId,
+        proof: proofOf(fixture.jkt),
+        ticketHash,
+        purpose: 'stream',
+        audience,
+        resource: null,
+      })
+    ).toMatchObject({ outcome: 'issued' });
+    expect(await tickets.redeem(environment, ticketHash, audience, 'stream', null)).toMatchObject({
+      outcome: 'redeemed',
+      accountId,
+      grantId,
+      orgId: null,
+    });
+  });
+
   it.each(['authorization_code', 'device_code'] as const)(
     'persists and admits matching SSO proof from a first-party %s under enforce',
     async flow => {

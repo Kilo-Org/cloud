@@ -97,7 +97,7 @@ async function issue(
   };
   if (
     !scoped &&
-    (grant.selectedSsoActivation !== null ||
+    ((grant.orgId !== null && grant.selectedSsoActivation !== null) ||
       grant.allowedScopes.includes('kilo-api:cloud-agent.pending-interactions.read'))
   ) {
     return { outcome: 'invalid_grant' };

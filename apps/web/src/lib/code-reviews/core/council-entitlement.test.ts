@@ -78,9 +78,14 @@ describe('isCouncilEntitledForOrganization', () => {
 });
 
 describe('child organization entitlement', () => {
-  function setBillingParent(overrides: Record<string, unknown>, subscriptionStatus?: string) {
+  function setBillingParent(
+    overrides: Record<string, unknown>,
+    subscriptionStatus?: string,
+    childPlan = 'enterprise'
+  ) {
     const child = enterpriseOrg({
       id: 'child',
+      plan: childPlan,
       parent_organization_id: 'parent',
       require_seats: false,
       settings: { suppress_trial_messaging: true },
@@ -93,6 +98,18 @@ describe('child organization entitlement', () => {
       id === parent.id && subscriptionStatus ? { subscription_status: subscriptionStatus } : null
     );
   }
+
+  it.each([
+    { childPlan: 'enterprise', parentPlan: 'teams', entitled: false },
+    { childPlan: 'teams', parentPlan: 'enterprise', entitled: true },
+  ])(
+    'uses the parent $parentPlan plan for a child labeled $childPlan',
+    async ({ childPlan, parentPlan, entitled }) => {
+      setBillingParent({ plan: parentPlan }, 'active', childPlan);
+
+      await expect(isCouncilEntitledForOrganization('child')).resolves.toBe(entitled);
+    }
+  );
 
   it('blocks a child when its unpaid parent is hard-expired despite legacy child bypasses', async () => {
     setBillingParent({});

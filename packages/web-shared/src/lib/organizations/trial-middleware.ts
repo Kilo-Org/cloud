@@ -3,29 +3,52 @@ import type { Organization } from '@kilocode/db/schema';
 import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import { getMostRecentSeatPurchase } from './organization-seat-purchases';
 import { getOrganizationById } from './organizations';
-import { classifyOrganizationEntitlement } from './trial-utils';
+import {
+  classifyOrganizationEntitlement,
+  type OrganizationEntitlementClassification,
+} from './trial-utils';
 
-/** The current classification, or null when the organization or its billing parent is missing. */
+type EffectiveOrganizationEntitlement =
+  | (OrganizationEntitlementClassification & { billingOrganization: Organization })
+  | {
+      billingOrganization: null;
+      hasEntitlement: false;
+      isTrialExpiredForEnforcement: true;
+    };
+
+/** The current classification, or null when the organization itself is missing. */
 export async function readOrganizationEntitlementClassification(organizationId: string) {
   const organization = await getOrganizationById(organizationId);
   return organization ? classifyOrganizationWithBillingParent(organization) : null;
 }
 
-export async function classifyOrganizationWithBillingParent(organization: Organization) {
-  const billingOrganization = organization.parent_organization_id
-    ? await getOrganizationById(organization.parent_organization_id)
+export async function getBillingOrganization(organization: Organization) {
+  return organization.parent_organization_id
+    ? getOrganizationById(organization.parent_organization_id)
     : organization;
-  if (!billingOrganization) return null;
+}
 
+export async function classifyBillingOrganization(billingOrganization: Organization) {
   const latestPurchase = await getMostRecentSeatPurchase(billingOrganization.id);
-  return {
-    ...classifyOrganizationEntitlement({
-      organization: billingOrganization,
-      latestSeatPurchaseStatus: latestPurchase?.subscription_status ?? null,
-      now: new Date(),
-    }),
-    billingOrganization,
-  };
+  return classifyOrganizationEntitlement({
+    organization: billingOrganization,
+    latestSeatPurchaseStatus: latestPurchase?.subscription_status ?? null,
+    now: new Date(),
+  });
+}
+
+export async function classifyOrganizationWithBillingParent(
+  organization: Organization
+): Promise<EffectiveOrganizationEntitlement> {
+  const billingOrganization = await getBillingOrganization(organization);
+  if (!billingOrganization) {
+    return {
+      billingOrganization: null,
+      hasEntitlement: false,
+      isTrialExpiredForEnforcement: true,
+    };
+  }
+  return { ...(await classifyBillingOrganization(billingOrganization)), billingOrganization };
 }
 
 async function getOrganizationEntitlementClassification(organizationId: string) {
@@ -48,10 +71,8 @@ async function getOrganizationEntitlementClassification(organizationId: string) 
  * own that refusal, and this verdict reports only the trial gate.
  */
 export async function isOrganizationAccessBlocked(organizationId: string): Promise<boolean> {
-  const organization = await getOrganizationById(organizationId);
-  if (!organization) return false;
-  const classification = await classifyOrganizationWithBillingParent(organization);
-  return classification?.isTrialExpiredForEnforcement ?? true;
+  const classification = await readOrganizationEntitlementClassification(organizationId);
+  return classification?.isTrialExpiredForEnforcement ?? false;
 }
 
 /**
@@ -66,7 +87,7 @@ export async function requireActiveSubscriptionOrTrial(
 ): Promise<{ isReadOnly: boolean; daysRemaining: number }> {
   const classification = await getOrganizationEntitlementClassification(organizationId);
 
-  if (classification.isTrialExpiredForEnforcement) {
+  if (!classification.billingOrganization || classification.isTrialExpiredForEnforcement) {
     throw new TRPCError({ code: 'FORBIDDEN', message: ORGANIZATION_TRIAL_EXPIRED_MESSAGE });
   }
 

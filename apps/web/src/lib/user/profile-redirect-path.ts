@@ -42,7 +42,7 @@ export async function getProfileRedirectPath(user: User) {
   const singleOrg = await getSingleUserOrganization(user.id);
   if (singleOrg) {
     const classification = await classifyOrganizationWithBillingParent(singleOrg);
-    if (!classification?.hasEntitlement) {
+    if (!classification.hasEntitlement) {
       return '/profile';
     }
     return `/organizations/${singleOrg.id}`;

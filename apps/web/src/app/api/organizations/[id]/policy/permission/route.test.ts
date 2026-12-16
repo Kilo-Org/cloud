@@ -952,7 +952,7 @@ test('keeps a direct membership lock when the organization is omitted from the p
   const blocked = await requestProfile({ token });
   expect(blocked.status).toBe(200);
   expect(await blocked.json()).toMatchObject({
-    organizations: [{ id: child }],
+    organizations: [],
     clientContext: {
       status: 'available',
       lockedOrganizationId: organizationId,

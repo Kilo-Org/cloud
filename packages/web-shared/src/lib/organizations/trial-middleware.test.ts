@@ -19,6 +19,7 @@ import {
   isOrganizationAccessBlocked,
   readOrganizationEntitlementClassification,
   requireActiveSubscriptionOrTrial,
+  requireOrganizationKiloClawComputeEntitlement,
 } from './trial-middleware';
 
 const HARD_EXPIRED_TRIAL_END = '2020-01-01T00:00:00.000Z';
@@ -83,8 +84,14 @@ describe('isOrganizationAccessBlocked', () => {
   test('a child follows its parent through trial expiry and paid renewal', async () => {
     const parentOwner = await insertTestUser();
     const childOwner = await insertTestUser();
-    const parent = await createOrganization('Billing Parent', parentOwner.id);
-    const child = await createOrganization('Child', childOwner.id);
+    const parent = await createOrganization(
+      'Billing Parent',
+      parentOwner.id,
+      true,
+      undefined,
+      'enterprise'
+    );
+    const child = await createOrganization('Child', childOwner.id, true, undefined, 'teams');
     await db
       .update(organizations)
       .set({
@@ -116,7 +123,12 @@ describe('isOrganizationAccessBlocked', () => {
       getProfileOrganizations(childOwner.id, { excludeAccessBlocked: true })
     ).resolves.toEqual([]);
     await expect(getUserOrganizationsWithSeats(childOwner.id)).resolves.toMatchObject([
-      { organizationId: child.id, isTrialExpiredForEnforcement: true },
+      {
+        organizationId: child.id,
+        plan: 'enterprise',
+        requireSeats: true,
+        isTrialExpiredForEnforcement: true,
+      },
     ]);
 
     await db.insert(organization_seats_purchases).values({
@@ -136,6 +148,32 @@ describe('isOrganizationAccessBlocked', () => {
     await expect(
       getProfileOrganizations(childOwner.id, { excludeAccessBlocked: true })
     ).resolves.toMatchObject([{ id: child.id }]);
+  });
+
+  test('a live child is blocked when its billing parent is soft-deleted', async () => {
+    const childOwner = await insertTestUser();
+    const parent = await createOrganization('Deleted Billing Parent');
+    const child = await createOrganization('Live Child', childOwner.id);
+    await db
+      .update(organizations)
+      .set({ require_seats: false, parent_organization_id: parent.id })
+      .where(eq(organizations.id, child.id));
+    await db
+      .update(organizations)
+      .set({ deleted_at: new Date().toISOString() })
+      .where(eq(organizations.id, parent.id));
+
+    await expect(readOrganizationEntitlementClassification(child.id)).resolves.toMatchObject({
+      hasEntitlement: false,
+      isTrialExpiredForEnforcement: true,
+    });
+    await expect(isOrganizationAccessBlocked(child.id)).resolves.toBe(true);
+    await expect(requireActiveSubscriptionOrTrial(child.id)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    await expect(requireOrganizationKiloClawComputeEntitlement(child.id)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
   });
 
   test('a missing organization is not reported as access-blocked', async () => {

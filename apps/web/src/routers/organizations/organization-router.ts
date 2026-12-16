@@ -173,6 +173,9 @@ function organizationTrialStatusProcedure({
     }
 
     const { billingOrganization } = entitlement;
+    if (!billingOrganization) {
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'Billing organization unavailable' });
+    }
     const isParentManaged = billingOrganization.id !== input.organizationId.toLowerCase();
     let canCheckout = false;
     if (includeCheckoutTarget && ctx.organizationAccess.kind === 'member') {

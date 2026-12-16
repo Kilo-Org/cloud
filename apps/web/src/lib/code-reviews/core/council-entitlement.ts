@@ -2,7 +2,10 @@ import 'server-only';
 
 import { TRPCError } from '@trpc/server';
 import { getOrganizationById } from '@kilocode/web-shared/lib/organizations/organizations';
-import { classifyOrganizationWithBillingParent } from '@kilocode/web-shared/lib/organizations/trial-middleware';
+import {
+  classifyBillingOrganization,
+  getBillingOrganization,
+} from '@kilocode/web-shared/lib/organizations/trial-middleware';
 import { isLocalCodeReviewDevelopmentEnabled } from '@kilocode/web-shared/lib/config.server';
 import type { CodeReviewType } from '@kilocode/db/schema-types';
 import type { Owner } from './schemas';
@@ -33,10 +36,12 @@ export async function isCouncilEntitledForOrganization(
 ): Promise<boolean> {
   if (!organizationId) return false;
   const organization = await getOrganizationById(organizationId);
-  if (!organization || !isCouncilEntitledPlan(organization.plan)) return false;
+  if (!organization) return false;
 
-  const classification = await classifyOrganizationWithBillingParent(organization);
-  return classification?.hasEntitlement ?? false;
+  const billingOrganization = await getBillingOrganization(organization);
+  if (!billingOrganization || !isCouncilEntitledPlan(billingOrganization.plan)) return false;
+
+  return (await classifyBillingOrganization(billingOrganization)).hasEntitlement;
 }
 
 export async function isCouncilEntitledForOwner(owner: Owner): Promise<boolean> {

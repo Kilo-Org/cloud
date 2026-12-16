@@ -165,6 +165,7 @@ function writeEntries(entries: readonly WriteEntry[]): SupportAllowEntry[] {
 
 const ORGANIZATION_READS: readonly ReadEntry[] = [
   ['organizations.withMembers'],
+  ['organizations.trialStatus'],
   ['organizations.usageStats'],
   ['usageAnalytics.getCoverage'],
   ['usageAnalytics.getSummary', 'billing'],

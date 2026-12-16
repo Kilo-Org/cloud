@@ -186,6 +186,24 @@ describe('isNonTrialEnterpriseOrganization', () => {
     expect(await check(organizationId)).toBe(true);
   });
 
+  it.each([
+    { childPlan: 'enterprise', parentPlan: 'teams', entitled: false },
+    { childPlan: 'teams', parentPlan: 'enterprise', entitled: true },
+  ] as const)(
+    'uses the paid parent $parentPlan plan for a child labeled $childPlan',
+    async ({ childPlan, parentPlan, entitled }) => {
+      const parentId = await createOrganization({ plan: parentPlan });
+      const childId = await createOrganization({
+        plan: childPlan,
+        parent_organization_id: parentId,
+        require_seats: false,
+      });
+      await insertSeatPurchase(parentId, 'active');
+
+      expect(await check(childId)).toBe(entitled);
+    }
+  );
+
   it('is false for a paid teams organization', async () => {
     const organizationId = await createOrganization({ plan: 'teams' });
     await insertSeatPurchase(organizationId, 'active');

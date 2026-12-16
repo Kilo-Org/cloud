@@ -65,7 +65,7 @@ async function queryIsNonTrialEnterpriseOrganization(
       and(
         eq(organizations.id, organizationId),
         isNull(organizations.deleted_at),
-        eq(organizations.plan, 'enterprise')
+        eq(billingOrganization.plan, 'enterprise')
       )
     )
     .limit(1);

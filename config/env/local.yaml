@@ -319,7 +319,7 @@ vars:
 
   LOCAL_WEB_STRIPE_KILOCLAW_2026_05_10_COMMIT_PRICE_ID:
     description: Local test Stripe price ID for current KiloClaw 2026-05-10 Commit tier.
-    dev: price_test_kiloclaw_2026_05_10_COMMIT_PRICE_ID
+    dev: price_test_kiloclaw_2026_05_10_commit
     targets:
       - target: local:web
         as: STRIPE_KILOCLAW_2026_05_10_COMMIT_PRICE_ID

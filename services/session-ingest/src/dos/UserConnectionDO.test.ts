@@ -10483,6 +10483,13 @@ describe('UserConnectionDO', () => {
       const timeoutResponses = () =>
         allSent(webWs).filter(m => m.type === 'response' && m.id === 'timeout-cmd');
       expect(timeoutResponses()).toHaveLength(1);
+      expect(error).toHaveBeenCalledWith(
+        'Failed to persist expirePendingCommands terminal outcome',
+        {
+          event: 'durable_pending_command_timeout_write_failed',
+          errorClass: 'Error',
+        }
+      );
       const pendingEntry = await ctx.storage.get(`pendingCommand/${correlationId}`);
       expect((pendingEntry as Record<string, unknown>).state).toBe('pending');
 
@@ -10575,6 +10582,60 @@ describe('UserConnectionDO', () => {
       await flushAsync();
       expect(ctx.storage.store.has('pendingCommand/z-due')).toBe(false);
       expect(ctx.storage.setAlarm).toHaveBeenLastCalledWith(nextDeadline);
+    });
+
+    it('re-reads reconciliation keys in page-sized batches when rows land behind the sweep cursor', async () => {
+      const now = 1_700_000_000_000;
+      vi.spyOn(Date, 'now').mockReturnValue(now);
+      const { doInstance, ctx } = setup();
+      const nextDeadline = now + 60_000;
+      const futureCount = ALARM_PENDING_COMMAND_PAGE_LIMIT * PENDING_COMMAND_PAGE_SIZE;
+      for (let i = 0; i < futureCount; i++) {
+        await ctx.storage.put(`pendingCommand/a-${String(i).padStart(3, '0')}`, {
+          sessionId: 'ses-reconcile',
+          originalId: `reconcile-original-${i}`,
+          command: 'send_message',
+          targetConnectionId: 'cli-reconcile',
+          expiresAt: nextDeadline,
+          webConnectionId: 'web-reconcile',
+          state: 'done' as const,
+        });
+      }
+      const internal = doInstance as unknown as {
+        durablePendingCommandExpiresAt: Map<string, number>;
+      };
+
+      await doInstance.alarm();
+      await flushAsync();
+
+      const behindCount = PENDING_COMMAND_PAGE_SIZE + 5;
+      for (let i = 0; i < behindCount; i++) {
+        const correlationId = `0-extra-${String(i).padStart(2, '0')}`;
+        await ctx.storage.put(`pendingCommand/${correlationId}`, {
+          sessionId: 'ses-reconcile',
+          originalId: `extra-original-${i}`,
+          command: 'send_message',
+          targetConnectionId: 'cli-reconcile',
+          expiresAt: nextDeadline,
+          webConnectionId: 'web-reconcile',
+          state: 'done' as const,
+        });
+        internal.durablePendingCommandExpiresAt.set(correlationId, nextDeadline);
+      }
+
+      const pendingGetBatches: number[] = [];
+      const originalGet = ctx.storage.get;
+      ctx.storage.get = vi.fn(async (key: string | string[]) => {
+        if (Array.isArray(key)) pendingGetBatches.push(key.length);
+        return (originalGet as any)(key);
+      }) as typeof ctx.storage.get;
+
+      await doInstance.alarm();
+      await flushAsync();
+
+      expect(pendingGetBatches.length).toBeGreaterThan(1);
+      expect(pendingGetBatches.every(count => count <= PENDING_COMMAND_PAGE_SIZE)).toBe(true);
+      expect(pendingGetBatches.reduce((sum, count) => sum + count, 0)).toBe(behindCount);
     });
 
     it('logs a stable event when the durable pending mirror rebuild fails', async () => {

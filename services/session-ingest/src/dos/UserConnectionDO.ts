@@ -4691,8 +4691,8 @@ export class UserConnectionDO extends DurableObject<Env> {
 
   /**
    * Drop mirror and delivery bookkeeping for ids that a full scan of the
-   * durable prefix did not see. Re-read those keys in batches so a concurrent
-   * write the scan passed over is kept rather than pruned.
+   * durable prefix did not see. Re-read those keys in page-sized batches so a
+   * concurrent write the scan passed over is kept rather than pruned.
    */
   private async reconcileDurablePendingCommandState(seen: ReadonlySet<string>): Promise<void> {
     const unseen = new Set<string>();
@@ -4704,8 +4704,8 @@ export class UserConnectionDO extends DurableObject<Env> {
     }
     if (unseen.size === 0) return;
     const ids = [...unseen];
-    for (let start = 0; start < ids.length; start += STORAGE_READ_KEYS_PER_CALL) {
-      const chunk = ids.slice(start, start + STORAGE_READ_KEYS_PER_CALL);
+    for (let start = 0; start < ids.length; start += PENDING_COMMAND_PAGE_SIZE) {
+      const chunk = ids.slice(start, start + PENDING_COMMAND_PAGE_SIZE);
       const keys = chunk.map(id => `${PENDING_COMMAND_KEY_PREFIX}${id}`);
       const stored = await this.ctx.storage.get<PendingCommandEntry>(keys);
       for (const correlationId of chunk) {
@@ -4938,6 +4938,7 @@ export class UserConnectionDO extends DurableObject<Env> {
               } catch (error: unknown) {
                 this.markDurablePendingCommandRetry(correlationId);
                 console.error('Failed to persist expirePendingCommands terminal outcome', {
+                  event: 'durable_pending_command_timeout_write_failed',
                   errorClass: errorClass(error),
                 });
               }
@@ -4965,6 +4966,7 @@ export class UserConnectionDO extends DurableObject<Env> {
               this.completedCorrelationIds.delete(correlationId);
               this.markDurablePendingCommandRetry(correlationId);
               console.error('Failed to persist expirePendingCommands terminal outcome', {
+                event: 'durable_pending_command_timeout_write_failed',
                 errorClass: errorClass(error),
               });
               continue;

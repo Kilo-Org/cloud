@@ -33,6 +33,11 @@ import {
 } from '@kilocode/db/schema';
 import {
   UTS_PROVIDER_CLIENT_HEADER,
+  UTS_MAILBOX_RECOVERY_HEADER,
+  UTS_SIGN_IN_RESOLVE_CAPABILITY_BOUND_MAILBOX_RECOVERY,
+  UtsMailboxRecoveryClaimsSchema,
+  UtsMailboxRecoveryHeaderSchema,
+  UtsOAuthProviderSchema,
   UTS_PROVIDER_OBSERVED_AT_HEADER,
   UTS_SIGN_IN_RESOLVE_CAPABILITIES_HEADER,
   UTS_SIGN_IN_RESOLVE_CAPABILITY_MAILBOX_UNVERIFIED,
@@ -166,23 +171,44 @@ async function mailboxWriteFence(
   return row?.pending ? 'retry' : null;
 }
 
+type RecoveryOwner = { accountId: string; provider: UtsOAuthProvider; subject: string };
+
+type EnrollmentRefusal =
+  | 'mailbox_ambiguous'
+  | 'mailbox_reserved'
+  | 'recovery_mismatch'
+  | 'account_ineligible'
+  | 'deletion_requested'
+  | 'mailbox_quarantined'
+  | 'sso_required'
+  | 'method_conflict'
+  | 'primary_unverified';
+
+function enrollmentRefused(reason: EnrollmentRefusal) {
+  return { outcome: 'refused', reason } as const;
+}
+
 async function enrollMailbox(
-  email: string
-): Promise<{ id: string } | typeof missing | typeof refused | typeof retry> {
+  email: string,
+  recovery: RecoveryOwner | undefined
+): Promise<{ id: string } | typeof missing | ReturnType<typeof enrollmentRefused> | typeof retry> {
   const candidates = await db
     .select({ id: users.id, email: users.google_user_email })
     .from(users)
     .where(primaryMailboxIndex(email))
     .orderBy(users.id)
     .limit(2);
-  if (candidates.length === 0) return missing;
+  if (candidates.length === 0)
+    return recovery ? enrollmentRefused('recovery_mismatch') : missing;
   if (candidates.length !== 1 || getDeliveredEmailAddress(candidates[0].email) !== email)
-    return refused;
+    return enrollmentRefused('mailbox_ambiguous');
+  if (recovery && candidates[0].id !== recovery.accountId)
+    return enrollmentRefused('recovery_mismatch');
   const [reserved, precomputedHmac] = await Promise.all([
     webMirrorAccountOperator()?.emailReserved(candidates[0].id, email),
     precomputeDeletionEmailHmac(candidates[0].email),
   ]);
-  if (reserved !== false) return reserved ? refused : retry;
+  if (reserved !== false) return reserved ? enrollmentRefused('mailbox_reserved') : retry;
   return withWebAuthorityWriter(async tx => {
     const locked = await tx
       .select({
@@ -212,10 +238,10 @@ async function enrollMailbox(
       owner.is_bot ||
       id.startsWith('uts_') ||
       id.startsWith('sales-demo-member-') ||
-      isBlockedAccount(owner) ||
-      hasPendingDeletionRequest(owner)
+      isBlockedAccount(owner)
     )
-      return refused;
+      return enrollmentRefused('account_ineligible');
+    if (hasPendingDeletionRequest(owner)) return enrollmentRefused('deletion_requested');
     // An enqueued deletion request sets no column on the user row; only the fence sees it.
     const fence = await deletionFenceVerdict({
       email: owner.email,
@@ -224,7 +250,7 @@ async function enrollMailbox(
       precomputed: precomputedHmac,
     });
     if (fence === 'unavailable') return retry;
-    if (fence === 'active') return refused;
+    if (fence === 'active') return enrollmentRefused('deletion_requested');
     // One statement reads the authority version, pending authority (the canonical intents /
     // non-membership outbox predicates), any mailbox correction, and the existing email
     // method. The answers are then judged in the exact serial precedence below: a deleted
@@ -270,15 +296,27 @@ async function enrollMailbox(
         AND v.subject = ${id}
     `);
     const enrollState = enrollRows[0];
-    if (enrollState?.auth_deleted || enrollState?.auth_mailbox_unconfirmed) return refused;
+    if (enrollState?.auth_deleted || enrollState?.auth_mailbox_unconfirmed)
+      return enrollmentRefused('mailbox_quarantined');
     if (enrollState?.pending_authority) return retry;
     const domain = getLowerDomainFromEmail(email);
-    if (
-      enrollState?.correction_pending ||
-      !domain ||
-      (await resolveSsoAuthorityForDomain(domain, tx)).status !== 'not_required'
-    )
-      return refused;
+    if (enrollState?.correction_pending) return enrollmentRefused('mailbox_quarantined');
+    if (!domain || (await resolveSsoAuthorityForDomain(domain, tx)).status !== 'not_required')
+      return enrollmentRefused('sso_required');
+    if (recovery) {
+      const [method] = await tx
+        .select({ owner: methods.kilo_user_id })
+        .from(methods)
+        .where(
+          and(
+            eq(methods.kilo_user_id, id),
+            exactProviderKey(recovery.provider, recovery.subject)
+          )
+        )
+        .limit(1)
+        .for('update');
+      if (!method) return enrollmentRefused('recovery_mismatch');
+    }
     const existingMethod = () =>
       tx.query.user_auth_provider.findFirst({
         where: and(eq(methods.provider, 'email'), eq(methods.provider_account_id, email)),
@@ -290,12 +328,13 @@ async function enrollMailbox(
     // method is a mailbox write, and the fence refuses it deterministically under a hold instead
     // of the write failing inside the transaction as a retryable 503.
     const existing = enrollState?.existing_method ?? undefined;
-    if (existing) return matches(existing) ? { id } : refused;
-    if (enrollState?.auth_hold_required) return refused;
+    if (existing) return matches(existing) ? { id } : enrollmentRefused('method_conflict');
+    if (enrollState?.auth_hold_required) return enrollmentRefused('mailbox_quarantined');
     // The mailbox-proof quarantine every sibling settlement path enforces: a
     // new email method never enrolls while an import handoff hold is live.
     // The caller retries after the hold, exactly as the WorkOS fence answers.
     if (enrollState?.handoff_hold) return retry;
+    if (!recovery) {
     const signInMethods = await tx.query.user_auth_provider.findMany({
       where: eq(methods.kilo_user_id, id),
       columns: {
@@ -323,7 +362,8 @@ async function enrollMailbox(
       );
     });
     if (signInMethods.length > 0 && !hasVerifiedPrimaryAddress(email, provenMethods))
-      return refused;
+      return enrollmentRefused('primary_unverified');
+    }
 
     const inserted = await tx
       .insert(methods)
@@ -340,7 +380,7 @@ async function enrollMailbox(
       await advanceUserAuthorityVersion(tx, id);
       return { id };
     }
-    return matches(await existingMethod()) ? { id } : refused;
+    return matches(await existingMethod()) ? { id } : enrollmentRefused('method_conflict');
   });
 }
 
@@ -897,7 +937,8 @@ async function resolve(
   environment: WebStsDeployment['environment'],
   capabilities: ReadonlySet<string>,
   providerClientId: string | undefined,
-  providerObservedAt: string | undefined
+  providerObservedAt: string | undefined,
+  recovery?: RecoveryOwner
 ): Promise<UtsSignInResolveResponse> {
   // The reason names no account or credential, only which check refused the copy.
   const refuse = (
@@ -919,8 +960,9 @@ async function resolve(
   let id: string | undefined;
   let pendingWorkosRestorationFor: string | undefined;
   if (input.provider === 'email') {
-    const enrolled = await enrollMailbox(getDeliveredEmailAddress(input.subject));
-    if ('outcome' in enrolled) return enrolled;
+    const enrolled = await enrollMailbox(getDeliveredEmailAddress(input.subject), recovery);
+    if ('outcome' in enrolled)
+      return enrolled.outcome === 'refused' ? refuse(enrolled.reason) : enrolled;
     id = enrolled.id;
   } else if (input.provider === 'passkey') {
     if (input.rpId !== getWebCopyRpId()) return refused;
@@ -1056,10 +1098,14 @@ async function resolve(
     return 'reason' in settled ? refuse(settled.reason) : settled;
   }
   if (settled.outcome === 'mailbox_unverified') {
-    return 'reason' in settled ? refuse(settled.reason, mailboxUnverified) : settled;
+    const outcome = 'reason' in settled ? refuse(settled.reason, mailboxUnverified) : settled;
+    return capabilities.has(UTS_SIGN_IN_RESOLVE_CAPABILITY_BOUND_MAILBOX_RECOVERY)
+      ? { ...outcome, accountId: subject }
+      : outcome;
   }
   // A pre-copy SSO answer is a refusal too, so it reports like every other one.
   if (settled.outcome === 'sso_required') return refuse('sso_required', ssoRequired);
+  if (recovery && settled.outcome === 'ready') return { ...settled, mailboxRecovery: true };
   return settled;
 }
 
@@ -1076,15 +1122,48 @@ export async function POST(request: Request): Promise<Response> {
       .filter(entry => entry !== '')
   );
   const providerClientId = request.headers.get(PROVIDER_CLIENT_HEADER) ?? undefined;
-  const providerObservedAt = observedAtOf(request.headers.get(PROVIDER_OBSERVED_AT_HEADER));
+  const rawObservedAt = request.headers.get(PROVIDER_OBSERVED_AT_HEADER);
+  const providerObservedAt = observedAtOf(rawObservedAt);
+  const rawRecovery = request.headers.get(UTS_MAILBOX_RECOVERY_HEADER);
+  let input = parsed.data;
+  let recovery: RecoveryOwner | undefined;
+  if (rawRecovery !== null) {
+    const provider = UtsOAuthProviderSchema.safeParse(input.provider);
+    const encoded = UtsMailboxRecoveryHeaderSchema.safeParse(rawRecovery);
+    if (
+      !provider.success ||
+      'emailHint' in input ||
+      !capabilities.has(MAILBOX_UNVERIFIED_CAPABILITY) ||
+      !capabilities.has(UTS_SIGN_IN_RESOLVE_CAPABILITY_BOUND_MAILBOX_RECOVERY) ||
+      providerObservedAt === undefined ||
+      providerObservedAt !== rawObservedAt ||
+      Date.parse(providerObservedAt) > Date.now() ||
+      !encoded.success
+    )
+      return Response.json({ error: 'invalid_request' }, { status: 400, headers });
+    let decoded: unknown;
+    try {
+      decoded = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(
+        Buffer.from(encoded.data, 'base64url')
+      ));
+    } catch {
+      return Response.json({ error: 'invalid_request' }, { status: 400, headers });
+    }
+    const claims = UtsMailboxRecoveryClaimsSchema.safeParse(decoded);
+    if (!claims.success)
+      return Response.json({ error: 'invalid_request' }, { status: 400, headers });
+    recovery = { accountId: claims.data.accountId, provider: provider.data, subject: input.subject };
+    input = { provider: 'email', subject: claims.data.email };
+  }
   try {
     return Response.json(
       await resolve(
-        parsed.data,
+        input,
         admission.deployment.environment,
         capabilities,
         providerClientId,
-        providerObservedAt
+        providerObservedAt,
+        recovery
       ),
       { headers }
     );

@@ -1153,6 +1153,10 @@ sign in as its existing Web account only if the exact subject is already linked 
 subject's email already belongs to an account, the issuer offers an existing sign-in method or a
 separate email sign-in link. A new identity and email proceed to ordinary Web signup.
 
+If your provider cannot confirm the email on your Kilo account, enter that address when prompted.
+Open the emailed link or enter the code in the browser where you started. If the link or code
+expires, start again with your original provider.
+
 The loopback browser proof is `scripts/lazy-signin-e2e.ts`. Run it in an isolated checkout with
 egress disabled outside loopback, a local migrated Web database (`UTS_E2E_WEB_DB_URL`), and a
 local identity store (`UTS_E2E_ADMIN_URL`, provisioned by `dev/local/auth/identity-db.sh`).

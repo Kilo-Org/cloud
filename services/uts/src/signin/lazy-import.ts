@@ -1,4 +1,6 @@
 import {
+  UTS_MAILBOX_RECOVERY_HEADER,
+  UTS_SIGN_IN_RESOLVE_CAPABILITY_BOUND_MAILBOX_RECOVERY,
   UTS_PROVIDER_CLIENT_HEADER,
   UTS_PROVIDER_OBSERVED_AT_HEADER,
   UTS_SIGN_IN_CREATE_PATH,
@@ -15,6 +17,7 @@ import {
   type UtsSignInResolveResponse,
 } from '@kilocode/uts-contracts';
 import type { BrokerProofOptions } from '@kilocode/sts-contracts';
+import { Buffer } from 'node:buffer';
 import type { Env, UtsConfig } from '../env';
 import { postWeb } from '../web-internal';
 
@@ -66,6 +69,7 @@ export type SignInResolveContext = {
   providerClientId?: string;
   /** When UTS's provider exchange completed, so Web records the real observation instant. */
   observedAt?: string;
+  mailboxRecovery?: 'offer' | { accountId: string; email: string };
 };
 
 export type SignInResolver = (
@@ -132,7 +136,16 @@ export function signInResolver(
         // Web answers `mailbox_unverified` only to a caller that names it: a Worker deployed
         // before that answer would parse it as invalid and retry.
         [UTS_SIGN_IN_RESOLVE_CAPABILITIES_HEADER]:
-          UTS_SIGN_IN_RESOLVE_CAPABILITY_MAILBOX_UNVERIFIED,
+          signIn?.mailboxRecovery === undefined
+            ? UTS_SIGN_IN_RESOLVE_CAPABILITY_MAILBOX_UNVERIFIED
+            : `${UTS_SIGN_IN_RESOLVE_CAPABILITY_MAILBOX_UNVERIFIED},${UTS_SIGN_IN_RESOLVE_CAPABILITY_BOUND_MAILBOX_RECOVERY}`,
+        ...(typeof signIn?.mailboxRecovery !== 'object'
+          ? {}
+          : {
+              [UTS_MAILBOX_RECOVERY_HEADER]: Buffer.from(
+                JSON.stringify(signIn.mailboxRecovery)
+              ).toString('base64url'),
+            }),
         ...(signIn?.providerClientId === undefined
           ? {}
           : { [UTS_PROVIDER_CLIENT_HEADER]: signIn.providerClientId }),

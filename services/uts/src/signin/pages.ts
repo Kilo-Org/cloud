@@ -669,6 +669,7 @@ export function emailCheckPage(view: {
   deviceCode: string | null;
   siteKey: string;
   refused: boolean;
+  mailboxRecovery?: string;
 }): Response {
   const notice = view.refused
     ? '<p class="notice notice-error" role="alert">The check that you are a person did not pass. Try again.</p>\n'
@@ -685,7 +686,7 @@ export function emailCheckPage(view: {
 <input type="hidden" name="return_to" value="${escapeHtml(view.returnTo)}">
 <input type="hidden" name="${EMAIL_ROUTE_FIELD}" value="${EMAIL_ROUTE}">
 <input type="hidden" name="email" value="${escapeHtml(view.email)}">
-${deviceCode}${turnstileWidget(view.siteKey, 'always')}<button type="submit">${marked(EMAIL_MARK, 'Send the sign-in email')}</button>
+${recoveryField(view.mailboxRecovery)}${deviceCode}${turnstileWidget(view.siteKey, 'always')}<button type="submit">${marked(EMAIL_MARK, 'Send the sign-in email')}</button>
 </form>
 <p><a href="${escapeHtml(view.returnTo)}" class="back-link">Back</a></p>`,
     view.refused ? 400 : 200,
@@ -770,10 +771,17 @@ export function ssoContinuationPage(view: { email: string; returnTo: string }): 
  * recipient rule, an org that requires SSO). The address is pre-filled only where the sign-in
  * already proved it (`email_in_use`); otherwise the address is typed.
  */
+function recoveryField(selector: string | undefined) {
+  return selector === undefined
+    ? ''
+    : `<input type="hidden" name="mailbox_recovery" value="${escapeHtml(selector)}">\n`;
+}
+
 export function emailRecoveryPage(
   message: string,
   returnTo: string,
-  prefilledEmail?: string | null
+  prefilledEmail?: string | null,
+  mailboxRecovery?: string
 ): Response {
   const back = escapeHtml(returnTo);
   // Only a bare device return takes the tab's code; a named flow uses its own cookie.
@@ -789,7 +797,7 @@ export function emailRecoveryPage(
 <form method="post" action="${UTS_EMAIL_START_PATH}" id="email-recovery-form">
 <input type="hidden" name="return_to" value="${back}">
 <input type="hidden" name="${EMAIL_ROUTE_FIELD}" value="${EMAIL_ROUTE}">
-${deviceCode}<div class="field">
+${recoveryField(mailboxRecovery)}${deviceCode}<div class="field">
 <label for="recovery-email">Email address</label>
 <input id="recovery-email" name="email" type="email" autocomplete="email" maxlength="320" required${value}>
 </div>

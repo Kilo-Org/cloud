@@ -337,12 +337,15 @@ export async function consumeFlow(
   tx: UtsDb,
   state: Uint8Array,
   binder: Uint8Array,
-  provider: CompleteFlowInput['provider']
-): Promise<void> {
-  await tx
+  provider: CompleteFlowInput['provider'],
+  intent?: 'sign_in'
+): Promise<boolean> {
+  const consumed = await tx
     .update(f)
     .set({ status: 'consumed', consumedAt: now })
-    .where(liveFlow(state, binder, provider));
+    .where(and(liveFlow(state, binder, provider), intent && eq(f.intent, intent)))
+    .returning({ id: f.id });
+  return consumed.length === 1;
 }
 
 export async function completeFlow(

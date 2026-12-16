@@ -281,6 +281,75 @@ it('refuses mailbox enrollment on an account whose only method did not verify it
   expect(providers).toEqual([{ provider: 'linkedin' }]);
 });
 
+function recoveryHeaders(fixture: { id: string; email: string }) {
+  return {
+    'x-uts-resolve-capabilities': 'mailbox_unverified,bound_mailbox_recovery_v1',
+    'x-uts-provider-observed-at': new Date().toISOString(),
+    'x-uts-mailbox-recovery': Buffer.from(
+      JSON.stringify({ accountId: fixture.id, email: fixture.email })
+    ).toString('base64url'),
+  };
+}
+
+it('enrolls a mailbox only with its original exact OAuth identity and publishes the email method', async () => {
+  const fixture = await seed('linkedin');
+  const oauth = { provider: 'linkedin', subject: fixture.subject };
+  const headers = recoveryHeaders(fixture);
+  expect(await (await call(oauth, {
+    'x-uts-resolve-capabilities': headers['x-uts-resolve-capabilities'],
+  })).json()).toEqual({ outcome: 'mailbox_unverified', accountId: fixture.id });
+  for (const body of [
+    { ...oauth, subject: randomUUID() },
+    { ...oauth, provider: 'gitlab' },
+  ]) {
+    expect(await (await call(body, headers)).json()).toEqual({ outcome: 'refused' });
+  }
+  expect(mockSend).not.toHaveBeenCalled();
+  expect(await (await call(oauth, headers)).json()).toEqual({
+    outcome: 'ready', accountId: fixture.id, mailboxRecovery: true,
+  });
+  expect(mockSend).toHaveBeenCalledWith(expect.objectContaining({
+    app_user_id: fixture.id,
+    verified_identities: [expect.objectContaining({ provider: 'email', provider_subject: fixture.email })],
+  }));
+  expect(await db.select({ provider: user_auth_provider.provider }).from(user_auth_provider)
+    .where(eq(user_auth_provider.kilo_user_id, fixture.id)).orderBy(user_auth_provider.provider))
+    .toEqual([{ provider: 'email' }, { provider: 'linkedin' }]);
+  await db.delete(user_auth_provider).where(eq(user_auth_provider.provider_account_id, fixture.subject));
+  expect(await (await call(oauth, headers)).json()).toEqual({ outcome: 'refused' });
+});
+
+it('refuses invalid recovery headers without using them as ordinary sign-in', async () => {
+  const fixture = await seed('linkedin');
+  const headers = recoveryHeaders(fixture);
+  for (const change of [
+    { 'x-uts-mailbox-recovery': `${headers['x-uts-mailbox-recovery']}, ${headers['x-uts-mailbox-recovery']}` },
+    { 'x-uts-mailbox-recovery': '**' },
+    { 'x-uts-provider-observed-at': '' },
+    { 'x-uts-provider-observed-at': new Date(Date.now() - 601_000).toISOString() },
+    { 'x-uts-provider-observed-at': new Date(Date.now() + 5000).toISOString() },
+    { 'x-uts-resolve-capabilities': 'mailbox_unverified' },
+  ]) {
+    expect((await call({ provider: 'linkedin', subject: fixture.subject }, { ...headers, ...change })).status).toBe(400);
+  }
+  expect(mockSend).not.toHaveBeenCalled();
+});
+
+it('logs one category without mailbox or identity data when ordinary email enrollment refuses', async () => {
+  const fixture = await seed('linkedin');
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    expect(await (await call({ provider: 'email', subject: fixture.email })).json()).toEqual({
+      outcome: 'refused',
+    });
+    expect(warn.mock.calls).toEqual([[JSON.stringify({
+      event: 'uts.sign_in_resolve.refused', provider: 'email', reason: 'primary_unverified',
+    })]]);
+  } finally {
+    warn.mockRestore();
+  }
+});
+
 it('refuses an email sign-in for an account with an active deletion request', async () => {
   const fixture = await seed('google');
   await db.insert(user_deletion_requests).values({

@@ -1,4 +1,5 @@
 import type { UtsEnvironment, UtsOAuthProvider } from '@kilocode/uts-contracts';
+import type { RecoveryTransfer } from '../email/recovery';
 import { and, eq } from 'drizzle-orm';
 import { accounts, signInMethods } from '../../db/schema';
 import { type IdentityStore, type WaitUntil, withIdentityStore } from '../../db/client';
@@ -195,6 +196,7 @@ export type CompleteFlowResult =
       returnTo: string;
     };
 
+
 export type StartEmailInput = {
   environment: UtsEnvironment;
   email: string;
@@ -213,6 +215,7 @@ export type StartEmailInput = {
   clientIp: string | null;
   /** Whether this start itself passed Turnstile (browser starts), as opposed to device attestation. */
   turnstilePassed: boolean;
+  recovery?: RecoveryTransfer;
 };
 
 /**
@@ -225,7 +228,7 @@ export type StartEmailInput = {
 export type StartEmailResult =
   | { outcome: 'stored'; id: string; withCode: boolean; expiresAt: Date }
   | { outcome: 'rate_limited'; retryAfterSeconds: number }
-  | { outcome: 'sso_required' | 'send_limited' };
+  | { outcome: 'sso_required' | 'send_limited' | 'invalid_recovery' };
 
 export type RedeemedEmail = {
   outcome: 'redeemed_email';
@@ -233,6 +236,7 @@ export type RedeemedEmail = {
   email: string;
   /** Whether the redeemed challenge's own start passed Turnstile. */
   turnstilePassed: boolean;
+  mailboxRecovery?: string;
 };
 
 export type ResolvedEmailSignIn = Pick<
@@ -304,7 +308,12 @@ export type EmailLinkResult =
  * What the link's confirmation page shows: the address, and whether this browser asked. Its
  * `returnTo` is where the link's sign-in returns, which sets the page's `form-action`.
  */
-export type EmailLinkRead = { email: string; binderHash: Uint8Array; returnTo: string } | null;
+export type EmailLinkRead = {
+  email: string;
+  binderHash: Uint8Array;
+  returnTo: string;
+  recovery?: boolean;
+} | null;
 
 /** The session method a new account's first sign-in records. */
 export type SignUpMethod = 'oauth' | 'email_code' | 'email_link';
@@ -559,8 +568,9 @@ export function identityStoreProviderSignIn(
       store.drizzle(db => readFlow(db, state, binder, provider)),
     reserveExchangeAttempt: (state, binder, provider) =>
       store.drizzle(db => reserveExchangeAttempt(db, state, binder, provider)),
-    consumeFlow: (state, binder, provider) =>
-      store.transaction(tx => consumeFlow(tx, state, binder, provider)),
+    consumeFlow: async (state, binder, provider) => {
+      await store.transaction(tx => consumeFlow(tx, state, binder, provider));
+    },
     readRenewalSession: async tokenHash => {
       const sessionTarget =
         freshSso === null ? null : await store.drizzle(db => sessionAuthorityTarget(db, tokenHash));

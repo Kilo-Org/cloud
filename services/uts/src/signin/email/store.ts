@@ -10,6 +10,7 @@ import {
   requireInputs,
   signInWithMethod,
 } from '../identity-settlement';
+import { consumeFlow } from '../providers/flow-store';
 import type {
   EmailLinkInput,
   EmailLinkRead,
@@ -35,11 +36,13 @@ const emailProjection = {
   binderHash: emailCodes.binderHash,
   returnTo: emailCodes.returnTo,
   turnstilePassed: emailCodes.turnstilePassed,
+  mailboxRecovery: emailCodes.mailboxRecovery,
 };
 const EmailProofSchema = z.object({
   email: z.string(),
   returnTo: z.string(),
   turnstilePassed: z.boolean(),
+  mailboxRecovery: z.string().nullable(),
 });
 const EmailLinkSchema = EmailProofSchema.extend({ binderHash: z.instanceof(Uint8Array) });
 
@@ -108,12 +111,24 @@ export async function startEmail(tx: UtsDb, input: StartEmailInput): Promise<Sta
   }
   if (capped) return { outcome: 'send_limited' };
 
+  const recovery = input.recovery;
+  if (
+    recovery &&
+    (recovery.expiresAt.getTime() <= Date.now() ||
+      !(await consumeFlow(tx, recovery.stateHash, recovery.binderHash, recovery.provider, 'sign_in')))
+  )
+    return { outcome: 'invalid_recovery' };
+
   const c = emailCodes;
+  const deadline = recovery?.expiresAt.toISOString() ?? null;
   const { rows } = await tx.execute<{ id: string; expires_at: string }>(sql`
     insert into ${c} (${col(c.purpose)}, ${col(c.emailHash)}, ${col(c.email)}, ${col(c.linkHash)},
-      ${col(c.codeHash)}, ${col(c.binderHash)}, ${col(c.returnTo)}, ${col(c.turnstilePassed)}, ${col(c.expiresAt)})
+      ${col(c.codeHash)}, ${col(c.binderHash)}, ${col(c.returnTo)}, ${col(c.turnstilePassed)},
+      ${col(c.expiresAt)}, ${col(c.mailboxRecovery)})
     values ('sign_in', ${hash}, ${input.email}, ${bytes(input.linkHash)},
-      ${withCode ? bytes(input.codeHash) : null}, ${bytes(input.binderHash)}, ${input.returnTo}, ${input.turnstilePassed}, now() + ${emailChallengeInterval})
+      ${withCode ? bytes(input.codeHash) : null}, ${bytes(input.binderHash)}, ${input.returnTo},
+      ${input.turnstilePassed}, least(now() + ${emailChallengeInterval}, ${deadline}::timestamptz),
+      ${recovery?.sealed ?? null})
     returning ${c.id}, ${c.expiresAt}
   `);
   return { outcome: 'stored', id: rows[0].id, withCode, expiresAt: new Date(rows[0].expires_at) };
@@ -211,10 +226,7 @@ export async function verifyEmailCode(
   const pending = await tx
     .select({
       id: c.id,
-      email: c.email,
-      binderHash: c.binderHash,
-      returnTo: c.returnTo,
-      turnstilePassed: c.turnstilePassed,
+      ...emailProjection,
       codeHash: c.codeHash,
       attempts: c.attempts,
       correct: eq(c.codeHash, bytes(input.codeHash)),
@@ -304,6 +316,8 @@ export async function verifyEmailCode(
       ? { outcome: 'code_locked', returnTo: proof.returnTo, bound }
       : { outcome: 'invalid_code', entriesLeft, returnTo: proof.returnTo, bound };
   }
+  if (proof.mailboxRecovery !== null && (!bound || !input.redeemOnly))
+    return { outcome: 'invalid_code', entriesLeft: 0, returnTo: null, bound: false };
   await tx.update(c).set({ status: 'consumed', consumedAt: now }).where(eq(c.id, row.id));
   if (input.redeemOnly)
     return {
@@ -311,6 +325,7 @@ export async function verifyEmailCode(
       email: proof.email,
       returnTo: proof.returnTo,
       turnstilePassed: proof.turnstilePassed,
+      ...(proof.mailboxRecovery === null ? {} : { mailboxRecovery: proof.mailboxRecovery }),
     };
   return finishEmailSignIn(tx, input, proof, 'email_code', undefined, sso);
 }
@@ -326,7 +341,9 @@ function emailLinkFilter(hash: Uint8Array) {
 
 export async function readEmailLink(tx: UtsDb, hash: Uint8Array): Promise<EmailLinkRead> {
   const [code] = await tx.select(emailProjection).from(emailCodes).where(emailLinkFilter(hash));
-  return code ? EmailLinkSchema.parse(code) : null;
+  if (!code) return null;
+  const { mailboxRecovery, ...proof } = EmailLinkSchema.parse(code);
+  return mailboxRecovery === null ? proof : { ...proof, recovery: true };
 }
 
 export async function completeEmailLink(
@@ -343,10 +360,9 @@ export async function completeEmailLink(
   if (!row) return { outcome: 'invalid_link' };
   const proof = EmailLinkSchema.parse(row);
   const bound = input.binderHash !== null && bytes(proof.binderHash).equals(input.binderHash);
-  if (
-    !input.otherBrowser &&
-    (input.binderHash === null || !bytes(proof.binderHash).equals(input.binderHash))
-  ) {
+  if (proof.mailboxRecovery !== null && (!bound || !input.redeemOnly))
+    return { outcome: 'invalid_link' };
+  if (!input.otherBrowser && !bound) {
     return { outcome: 'confirm_other_browser', returnTo: proof.returnTo };
   }
   // A link confirmed in another browser never follows the starter's stored return path (it may
@@ -363,6 +379,7 @@ export async function completeEmailLink(
       email: proof.email,
       returnTo,
       turnstilePassed: proof.turnstilePassed,
+      ...(proof.mailboxRecovery === null ? {} : { mailboxRecovery: proof.mailboxRecovery }),
     };
   return finishEmailSignIn(tx, input, { ...proof, returnTo }, 'email_link', undefined, sso);
 }

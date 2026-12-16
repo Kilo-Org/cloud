@@ -7,6 +7,8 @@ import {
   UTS_SIGN_IN_CREATE_SCOPE,
   UtsSignInCreateRequestSchema,
   UtsSignInCreateResponseSchema,
+  UtsMailboxRecoveryClaimsSchema,
+  UtsMailboxRecoveryHeaderSchema,
   UtsSignInResolveRequestSchema,
   UtsSignInResolveResponseSchema,
   googleEmailIsAuthoritative,
@@ -132,12 +134,27 @@ describe('the sign-in resolve contract', () => {
       { outcome: 'email_in_use' },
       { outcome: 'refused' },
       { outcome: 'mailbox_unverified' },
+      { outcome: 'mailbox_unverified', accountId: 'original-account' },
       { outcome: 'sso_required' },
       { outcome: 'retry' },
       { outcome: 'ready', accountId: 'account-fixture' },
+      { outcome: 'ready', accountId: 'original-account', mailboxRecovery: true },
     ])
       expect(UtsSignInResolveResponseSchema.parse(answer)).toEqual(answer);
   });
+});
+
+it('keeps recovery out of the strict body and rejects ambiguous or oversized headers', () => {
+  const claims = { accountId: 'original-account', email: 'name+tag@example.com' };
+  const encoded = Buffer.from(JSON.stringify(claims)).toString('base64url');
+  expect(UtsMailboxRecoveryHeaderSchema.parse(encoded)).toBe(encoded);
+  for (const header of ['', `${encoded}, ${encoded}`, 'a'.repeat(4097)])
+    expect(UtsMailboxRecoveryHeaderSchema.safeParse(header).success).toBe(false);
+  expect(UtsMailboxRecoveryClaimsSchema.parse(claims)).toEqual(claims);
+  expect(UtsMailboxRecoveryClaimsSchema.safeParse({ ...claims, subject: 'extra' }).success).toBe(false);
+  expect(UtsSignInResolveRequestSchema.safeParse({
+    provider: 'linkedin', subject: 'subject-1', mailboxRecovery: claims,
+  }).success).toBe(false);
 });
 
 describe('googleEmailIsAuthoritative', () => {

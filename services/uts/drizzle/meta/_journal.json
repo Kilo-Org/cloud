@@ -610,6 +610,13 @@
       "when": 1797382153615,
       "tag": "0086_validate_personal_grant_sso_proof",
       "breakpoints": true
+    },
+    {
+      "idx": 87,
+      "version": "7",
+      "when": 1797425489804,
+      "tag": "0087_email_mailbox_recovery",
+      "breakpoints": true
     }
   ]
 }

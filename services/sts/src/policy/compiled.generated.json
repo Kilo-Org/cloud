@@ -2942,6 +2942,40 @@
       "LAUNCH_PARTNER_WEBHOOK_URL"
     ]
   },
+  "kwf-e2e-runner.yaml": {
+    "workload": "kwf-e2e-runner",
+    "environments": [
+      "production"
+    ],
+    "identity": {
+      "kind": "gcp-oidc",
+      "serviceAccountEmail": "kwf-e2e-runner@kilocode.iam.gserviceaccount.com",
+      "subject": "109949975672859945241"
+    },
+    "secrets": [
+      "KWF_E2E_WEB_PASSKEY_JSON",
+      "KWF_E2E_EXT_PASSKEY_JSON",
+      "KWF_E2E_MOBILE_ATTESTATION_PRIVATE_KEY_PEM"
+    ],
+    "scopes": [
+      "uts:bot-token.mint"
+    ],
+    "dynamic": [
+      {
+        "grant": "github-app-token",
+        "installation": "kwf-readonly",
+        "repositories": [
+          "Kilo-Org/cloud"
+        ],
+        "permissions": {
+          "actions": "read",
+          "contents": "read",
+          "pull_requests": "read"
+        },
+        "maxPerHour": 30
+      }
+    ]
+  },
   "kwf-fixer-launcher.yaml": {
     "workload": "kwf-fixer-launcher",
     "environments": [

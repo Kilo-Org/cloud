@@ -7043,6 +7043,235 @@ describe('UserConnectionDO', () => {
     });
   });
 
+  describe('live CLI socket index', () => {
+    it('serves a 12,180-row aggregate, a web connect and a status update without rereading attachments', async () => {
+      const { doInstance, mockCtx, ctx } = setup();
+      // 174 live connections, 70 rows each. The index is the whole point of the
+      // change: 12,180 rows must not cost 174 attachment deserializations per
+      // aggregate, per web connect or per status update.
+      const cliSockets: MockWS[] = [];
+      for (let connection = 0; connection < 174; connection++) {
+        const sessions = Array.from({ length: 70 }, (_, row) => ({
+          id: `ses_${connection}_${row}`,
+          status: 'busy',
+          title: `Session ${connection}-${row}`,
+        }));
+        cliSockets.push(addCliSocket(mockCtx, `cli-${connection}`, sessions));
+      }
+
+      // The first read reconstructs the index from the attachments once, before
+      // any measurement.
+      expect(doInstance.getActiveSessions()).toHaveLength(12_180);
+
+      let attachmentReads = 0;
+      for (const ws of cliSockets) {
+        const read = ws.deserializeAttachment;
+        ws.deserializeAttachment = () => {
+          attachmentReads += 1;
+          return read();
+        };
+      }
+
+      // The index answers the aggregate and both ownership lookups.
+      const first = doInstance.getActiveSessions();
+      expect(first).toHaveLength(12_180);
+      expect(doInstance.getActiveSessions()).toHaveLength(12_180);
+      expect(doInstance.hasActiveCliSession('ses_0_0')).toBe(true);
+      expect(attachmentReads).toBe(0);
+
+      // A web connect sends the same list from the index.
+      connectWebSocket(doInstance, 'web-1');
+      expect(attachmentReads).toBe(0);
+
+      // One status update reads only the owning connection's attachment.
+      await doInstance.notifySessionEvent({
+        type: 'session.status.updated',
+        data: {
+          source: 'v2',
+          sessionId: 'ses_0_0',
+          previousStatus: 'busy',
+          status: 'idle',
+          statusUpdatedAt: null,
+          changedAt: '2026-12-15T10:00:00.000Z',
+        },
+      });
+      expect(attachmentReads).toBe(1);
+      const after = doInstance.getActiveSessions();
+      expect(after).toHaveLength(12_180);
+      expect(after.find(session => session.id === 'ses_0_0')).toMatchObject({
+        status: 'idle',
+        connectionId: 'cli-0',
+      });
+
+      // The index read equals a cold rebuild from the same attachments: the
+      // aggregate stays byte-identical to the scan it replaces.
+      const cold = new UserConnectionDO(ctx as never, {} as Env).getActiveSessions();
+      expect(JSON.stringify(cold)).toBe(JSON.stringify(after));
+    });
+
+    it('keeps the replacement entry when the closing socket reports its close', async () => {
+      const { doInstance } = setup();
+      const first = connectCliSocket(doInstance, 'cli-1');
+      sendHeartbeat(doInstance, first, [makeSession('s1')]);
+      const replacement = connectCliSocket(doInstance, 'cli-1');
+      sendHeartbeat(doInstance, replacement, [makeSession('s1')]);
+
+      await doInstance.webSocketClose(first as never, 1000, 'replaced by reconnect', true);
+
+      expect(doInstance.hasActiveCliSession('s1')).toBe(true);
+      expect(doInstance.getActiveSessions()).toMatchObject([{ id: 's1', connectionId: 'cli-1' }]);
+    });
+
+    it('keeps the replacement after a late heartbeat from the closing socket', async () => {
+      const { doInstance } = setup();
+      const first = connectCliSocket(doInstance, 'cli-1');
+      await doInstance.webSocketMessage(
+        first as never,
+        JSON.stringify({
+          type: 'heartbeat',
+          protocolVersion: '1',
+          sessions: [makeSession('s1', 'question'), makeSession('ses_stale', 'busy')],
+        })
+      );
+      const replacement = connectCliSocket(doInstance, 'cli-1');
+      await doInstance.webSocketMessage(
+        replacement as never,
+        JSON.stringify({
+          type: 'heartbeat',
+          protocolVersion: '2',
+          sessions: [makeSession('s1', 'question')],
+        })
+      );
+
+      // A heartbeat that was already in flight from the socket the reconnect
+      // replaced must not touch the maps the replacement now owns.
+      await doInstance.webSocketMessage(
+        first as never,
+        JSON.stringify({
+          type: 'heartbeat',
+          protocolVersion: '0',
+          sessions: [makeSession('s1', 'idle'), makeSession('ses_stale', 'busy')],
+        })
+      );
+      expect(doInstance.getActiveSessions()).toMatchObject([
+        { id: 's1', status: 'question', connectionId: 'cli-1', protocolVersion: '2' },
+      ]);
+
+      await doInstance.notifySessionEvent({
+        type: 'session.status.updated',
+        data: {
+          source: 'v2',
+          sessionId: 's1',
+          previousStatus: 'question',
+          status: 'idle',
+          statusUpdatedAt: null,
+          changedAt: '2026-12-15T10:00:00.000Z',
+        },
+      });
+      // The status update reached the open replacement, not the closing socket.
+      expect(replacement.deserializeAttachment()).toMatchObject({
+        sessions: [{ id: 's1', status: 'idle' }],
+      });
+
+      // The closing socket's own close event must keep the replacement's ownership.
+      await doInstance.webSocketClose(first as never, 1000, 'replaced by reconnect', true);
+      expect(doInstance.hasActiveCliSession('s1')).toBe(true);
+      expect(doInstance.getActiveSessions()).toMatchObject([
+        { id: 's1', status: 'idle', connectionId: 'cli-1' },
+      ]);
+    });
+
+    it('does not let a close event delete a replacement that attached during its cleanup', async () => {
+      const { doInstance, mockCtx } = setup();
+      const oldCli = addCliSocket(mockCtx, 'cli-1', [makeSession('s1')]);
+      await doInstance.webSocketMessage(
+        oldCli as never,
+        JSON.stringify({ type: 'heartbeat', sessions: [makeSession('s1')] })
+      );
+
+      const closing = doInstance.webSocketClose(oldCli as never, 0, '', false);
+      // The close handler is suspended on its terminal writes; a reconnect
+      // attaches and registers the replacement before it resumes.
+      connectCliSocket(doInstance, 'cli-1');
+      await closing;
+
+      expect(doInstance.hasActiveCliSession('s1')).toBe(true);
+      expect(doInstance.getActiveSessions()).toMatchObject([{ id: 's1', connectionId: 'cli-1' }]);
+    });
+
+    it('retires every socket that shares a reconnecting connection id', async () => {
+      const { doInstance, mockCtx } = setup();
+      const closing = addCliSocket(mockCtx, 'cli-1', [makeSession('s1', 'busy')]);
+      closing.readyState = WebSocket.CLOSING;
+      const duplicate = addCliSocket(mockCtx, 'cli-1', [makeSession('s1', 'busy')]);
+      await doInstance.webSocketMessage(
+        duplicate as never,
+        JSON.stringify({ type: 'heartbeat', sessions: [makeSession('s1', 'busy')] })
+      );
+
+      connectCliSocket(doInstance, 'cli-1');
+
+      expect(closing.close).toHaveBeenCalledWith(1000, 'replaced by reconnect');
+      expect(duplicate.close).toHaveBeenCalledWith(1000, 'replaced by reconnect');
+
+      // The retired duplicate cannot take the connection id back.
+      await doInstance.webSocketMessage(
+        duplicate as never,
+        JSON.stringify({ type: 'heartbeat', sessions: [makeSession('s1', 'idle')] })
+      );
+      expect(doInstance.getActiveSessions()).toMatchObject([
+        { id: 's1', status: 'busy', connectionId: 'cli-1' },
+      ]);
+    });
+
+    it('drops a timed-out connection from the index when the alarm closes it', async () => {
+      const { doInstance, mockCtx } = setup();
+      const cliWs = addCliSocket(mockCtx, 'cli-1', [makeSession('s1')]);
+      expect(doInstance.getActiveSessions()).toHaveLength(1);
+
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 31_000);
+      await doInstance.alarm();
+
+      expect(cliWs.close).toHaveBeenCalledWith(4408, 'heartbeat timeout');
+      expect(doInstance.hasActiveCliSession('s1')).toBe(false);
+      expect(doInstance.getActiveSessions()).toEqual([]);
+
+      // A heartbeat that was already in flight must not restore the entry.
+      await doInstance.webSocketMessage(
+        cliWs as never,
+        JSON.stringify({ type: 'heartbeat', sessions: [makeSession('s1')] })
+      );
+      expect(doInstance.hasActiveCliSession('s1')).toBe(false);
+      expect(doInstance.getActiveSessions()).toEqual([]);
+    });
+
+    it('drops a device-revoked connection from the index', async () => {
+      const { doInstance, mockCtx } = setup();
+      const cliWs = addCliSocket(
+        mockCtx,
+        'cli-1',
+        [makeSession('s1')],
+        undefined,
+        undefined,
+        'device-1'
+      );
+      expect(doInstance.getActiveSessions()).toHaveLength(1);
+
+      expect(doInstance.closeDeviceSockets('device-1')).toBe(1);
+
+      expect(doInstance.hasActiveCliSession('s1')).toBe(false);
+      expect(doInstance.getActiveSessions()).toEqual([]);
+
+      // A heartbeat that was already in flight must not restore the entry.
+      await doInstance.webSocketMessage(
+        cliWs as never,
+        JSON.stringify({ type: 'heartbeat', sessions: [makeSession('s1')] })
+      );
+      expect(doInstance.hasActiveCliSession('s1')).toBe(false);
+      expect(doInstance.getActiveSessions()).toEqual([]);
+    });
+  });
+
   describe('heartbeat attachment compatibility', () => {
     // Measured by the native Workers regression, not inferred from JSON size.
     const capacityMessage =
@@ -9286,8 +9515,9 @@ describe('UserConnectionDO', () => {
       const now = 1_700_000_000_000;
       vi.spyOn(Date, 'now').mockReturnValue(now);
 
-      // The held sessions are owned by the last socket, so the ownership check
-      // walks every attachment, the expensive path the 25-entry cap exists for.
+      // The held sessions are owned by the last socket. The ownership check now
+      // reads the live connection index, so even the owner's attachment is not
+      // deserialized when the batch checks it.
       const held = Array.from({ length: 120 }, (_, index) => `ses_owned_${index}`);
       const cliSockets: MockWS[] = [];
       for (let socket = 0; socket < SOCKETS - 1; socket++) {
@@ -9355,8 +9585,10 @@ describe('UserConnectionDO', () => {
           .filter(([key]) => Array.isArray(key))
           .reduce((count, [key]) => count + (key as string[]).length, 0);
         expect(keysRead).toBe(checked);
-        expect(lastSocketReads).toBe(checked);
-        expect(attachmentReads).toBeLessThanOrEqual(ALARM_ATTENTION_RESET_BATCH_LIMIT * SOCKETS);
+        // The index answers every ownership check: a tick that checks a whole
+        // batch reads no CLI attachment at all.
+        expect(lastSocketReads).toBe(0);
+        expect(attachmentReads).toBe(0);
         remaining -= checked;
       }
 

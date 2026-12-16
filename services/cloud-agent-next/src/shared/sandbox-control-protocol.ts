@@ -225,6 +225,11 @@ export const sessionAttachPayloadSchema = z
     snapshotIdentity: z.string().min(1).max(512).optional(),
     directory: z.string().min(1).max(1024).optional(),
     ...branchSelectionFields,
+    /** Exact head commit recorded for a synthetic review checkout. */
+    expectedHeadSha: z
+      .string()
+      .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
+      .optional(),
     kilo: z
       .object({
         scopeId: z.string().min(1).max(256),

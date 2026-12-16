@@ -935,6 +935,31 @@ describe('prepareSession operation-ledger admission gate', () => {
     );
   });
 
+  it('adapts the GitHub expected head commit into grouped repository identity', () => {
+    const githubExpectedHeadSha = '0123456789abcdef0123456789abcdef01234567';
+    const request = prepareInputToSessionCreateRequest(
+      PrepareSessionInput.parse({
+        prompt: 'Review the pull request',
+        mode: 'code',
+        model: 'claude-3',
+        githubRepo: 'acme/repo',
+        githubPullRequestNumber: 12,
+        githubExpectedHeadSha,
+        upstreamBranch: 'refs/pull/12/head',
+        createdOnPlatform: 'code-review',
+      })
+    );
+
+    expect(request.repository).toEqual({
+      type: 'github',
+      repo: 'acme/repo',
+      githubAccessPurpose: 'workflow',
+      pullRequestNumber: 12,
+      expectedHeadSha: githubExpectedHeadSha,
+      branch: 'refs/pull/12/head',
+    });
+  });
+
   it('adapts the GitLab merge request IID into grouped repository identity for a code review', () => {
     const request = prepareInputToSessionCreateRequest(
       PrepareSessionInput.parse({

@@ -368,6 +368,7 @@ async function prepareWarmRoute(
     runtimeInstructions?: boolean;
     reviewPublication?: boolean;
     autoGit?: boolean;
+    reviewExpectedHead?: boolean;
   } = {}
 ): Promise<{
   wrapper: FakeWrapper;
@@ -2122,6 +2123,84 @@ describe('SandboxControlV2 credentials (B3)', () => {
       mergeRequestIid: 7,
     });
   });
+
+  it('sends the expected review head commit to a capable wrapper and keeps it stored', async () => {
+    const provider = createFakeProvider();
+    const { stub } = await setupSyntheticVercel(provider);
+    const expectedHeadSha = '0123456789abcdef0123456789abcdef01234567';
+    const input = prepareInput(
+      SESSION,
+      {
+        ...credentialsSource(SESSION, {
+          repository: { type: 'github', repo: 'acme/widgets', pullRequestNumber: 12 },
+        }),
+        createdOnPlatform: 'code-review',
+      },
+      { ...routeSpec(SESSION), branch: 'refs/pull/12/head', expectedHeadSha }
+    );
+    const { prepareFrame } = await prepareWarmRoute(stub, provider, input, 'worktree', {
+      reviewExpectedHead: true,
+    });
+    if (prepareFrame?.type !== 'session.prepare') throw new Error('missing prepare frame');
+    expect(prepareFrame.spec.expectedHeadSha).toBe(expectedHeadSha);
+    const stored = JSON.parse((await readRouteRow(stub, SESSION))?.spec ?? '{}');
+    expect(stored.expectedHeadSha).toBe(expectedHeadSha);
+  });
+
+  it('omits the expected review head commit from a pre-deploy wrapper but keeps it stored', async () => {
+    const provider = createFakeProvider();
+    const { stub } = await setupSyntheticVercel(provider);
+    const expectedHeadSha = '0123456789abcdef0123456789abcdef01234567';
+    const input = prepareInput(
+      SESSION,
+      {
+        ...credentialsSource(SESSION, {
+          repository: { type: 'github', repo: 'acme/widgets', pullRequestNumber: 12 },
+        }),
+        createdOnPlatform: 'code-review',
+      },
+      { ...routeSpec(SESSION), branch: 'refs/pull/12/head', expectedHeadSha }
+    );
+    const { prepareFrame } = await prepareWarmRoute(stub, provider, input);
+    if (prepareFrame?.type !== 'session.prepare') throw new Error('missing prepare frame');
+    expect(prepareFrame.spec).not.toHaveProperty('expectedHeadSha');
+    const stored = JSON.parse((await readRouteRow(stub, SESSION))?.spec ?? '{}');
+    expect(stored.expectedHeadSha).toBe(expectedHeadSha);
+  });
+
+  it.each([
+    ['capable', true],
+    ['pre-deploy', false],
+  ] as const)(
+    'projects the expected review head commit on session.attach only for a %s wrapper',
+    async (_label, capable) => {
+      const provider = createFakeProvider();
+      const { stub } = await setupSyntheticVercel(provider);
+      const expectedHeadSha = '0123456789abcdef0123456789abcdef01234567';
+      const input = prepareInput(
+        SESSION,
+        {
+          ...credentialsSource(SESSION, {
+            repository: { type: 'github', repo: 'acme/widgets', pullRequestNumber: 12 },
+          }),
+          createdOnPlatform: 'code-review',
+        },
+        { ...routeSpec(SESSION), branch: 'refs/pull/12/head', expectedHeadSha }
+      );
+      const { prepareFrame } = await prepareWarmRoute(stub, provider, input, 'worktree', {
+        workspaceConfiguration: true,
+        ...(capable ? { reviewExpectedHead: true } : {}),
+      });
+      if (prepareFrame?.type !== 'session.attach') throw new Error('missing attach frame');
+      if (capable) {
+        expect(prepareFrame.spec.expectedHeadSha).toBe(expectedHeadSha);
+      } else {
+        expect(prepareFrame.spec).not.toHaveProperty('expectedHeadSha');
+      }
+      const stored = JSON.parse((await readRouteRow(stub, SESSION))?.spec ?? '{}');
+      expect(stored.expectedHeadSha).toBe(expectedHeadSha);
+    }
+  );
 
   it('sends the publication target on an attach to a capable wrapper', async () => {
     const provider = createFakeProvider();

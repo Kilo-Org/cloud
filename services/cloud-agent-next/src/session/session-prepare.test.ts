@@ -1339,6 +1339,37 @@ describe('explicit sandbox session creation', () => {
     }
   );
 
+  it('rejects a changed GitHub expected head commit on ledger replay', async () => {
+    const doStub = makeDoStub();
+    const ctx = selectedContext(doStub);
+    const expectedHeadSha = '0123456789abcdef0123456789abcdef01234567';
+    const request = {
+      ...requestForPreset('cloudflare-containers-standard-3'),
+      repository: { type: 'github' as const, repo: 'acme/repo', expectedHeadSha },
+    } satisfies SessionCreateRequest;
+    await runCreate(ctx, request);
+    const progress = Object.assign(
+      {},
+      ...recordOperationProgressMock.mock.calls.map(call => call[2])
+    );
+    getPgDbMock.mockReturnValue(makeDb([[{ id: 'member' }]]));
+    admitOperationMock.mockResolvedValueOnce({
+      admission: 'duplicate_settled',
+      row: makeLedgerRow({
+        organization_id: orgId,
+        status: 'completed',
+        canonical_result: progress,
+      }),
+    });
+    await expect(
+      runCreate(ctx, {
+        ...request,
+        repository: { ...request.repository, expectedHeadSha: 'b'.repeat(40) },
+      })
+    ).rejects.toMatchObject({ code: 'CONFLICT', message: 'session_create_intent_conflict' });
+    expect(doStub.createSessionWithInitialAdmission).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     {},
     { egressMode: 'unrestricted' as const },

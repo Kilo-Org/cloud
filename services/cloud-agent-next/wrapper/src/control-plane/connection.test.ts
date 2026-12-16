@@ -10,6 +10,8 @@ import {
   RUNTIME_INSTRUCTIONS_VERSION,
   REVIEW_PUBLICATION_HEADER,
   REVIEW_PUBLICATION_VERSION,
+  REVIEW_EXPECTED_HEAD_HEADER,
+  REVIEW_EXPECTED_HEAD_VERSION,
 } from '../../../src/shared/control-plane-runtime-contract.js';
 import { describe, expect, it } from 'bun:test';
 import { z } from 'zod';
@@ -284,6 +286,9 @@ it('advertises worktree support without changing the strict legacy hello', () =>
       RUNTIME_INSTRUCTIONS_VERSION
     );
     expect(socket.options?.headers?.[REVIEW_PUBLICATION_HEADER]).toBe(REVIEW_PUBLICATION_VERSION);
+    expect(socket.options?.headers?.[REVIEW_EXPECTED_HEAD_HEADER]).toBe(
+      REVIEW_EXPECTED_HEAD_VERSION
+    );
     socket.onopen?.();
     expect(socket.frames[0]).toEqual({
       type: 'hello',

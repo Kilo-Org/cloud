@@ -584,6 +584,11 @@ const routeSpecObjectSchema = z
       )
       .optional(),
     ...branchSelectionFields,
+    /** Exact head commit recorded for a synthetic review checkout. */
+    expectedHeadSha: z
+      .string()
+      .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
+      .optional(),
     worktreeRecovery: worktreeRecoverySchema.optional(),
     cloudWakeup: z.enum(['stay-awake', 'snapshot']).optional(),
     workspaceSnapshot: z
@@ -1647,6 +1652,13 @@ export const CONTROL_PLANE_CHECKOUT_PHASES = [
 ] as const;
 export type ControlPlaneCheckoutPhase = (typeof CONTROL_PLANE_CHECKOUT_PHASES)[number];
 
+export const CONTROL_PLANE_REVIEW_CHECKOUT_FALLBACK_OUTCOMES = [
+  'used',
+  'verification_failed',
+] as const;
+export type ControlPlaneReviewCheckoutFallbackOutcome =
+  (typeof CONTROL_PLANE_REVIEW_CHECKOUT_FALLBACK_OUTCOMES)[number];
+
 export const controlPlaneReviewCheckoutDiagnosticsSchema = z
   .object({
     /** Tree entries counted by `ls-tree`; absent when the probe timed out. */
@@ -1656,6 +1668,8 @@ export const controlPlaneReviewCheckoutDiagnosticsSchema = z
     reviewRefFetchMs: z.number().int().nonnegative().max(86_400_000),
     checkoutMs: z.number().int().nonnegative().max(86_400_000),
     checkoutPhase: z.enum(CONTROL_PLANE_CHECKOUT_PHASES).optional(),
+    /** Present only when the stored expected head commit fallback was selected or failed verification. */
+    expectedHeadFallback: z.enum(CONTROL_PLANE_REVIEW_CHECKOUT_FALLBACK_OUTCOMES).optional(),
   })
   .strict();
 export type ControlPlaneReviewCheckoutDiagnostics = z.infer<
@@ -1774,7 +1788,10 @@ const controlPlaneSessionFailedFrameSchema = z
     reason: controlPlaneFailureReasonSchema,
     step: controlPlanePreparationStepSchema.optional(),
     subtype: controlPlaneWorkspaceFailureSubtypeSchema.optional().catch(undefined),
-    /** Present when a fresh synthetic review checkout failed with a checkout timeout. */
+    /**
+     * Present when a fresh synthetic review checkout failed with a checkout
+     * timeout or expected head commit verification failure.
+     */
     reviewCheckout: controlPlaneReviewCheckoutDiagnosticsSchema.optional().catch(undefined),
     /**
      * How many `refs/remotes/origin/*` branches the fresh clone had, present only

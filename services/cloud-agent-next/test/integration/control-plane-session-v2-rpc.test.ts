@@ -1712,6 +1712,66 @@ describe('SandboxSessionV2 worker RPC surface', () => {
     }
   );
 
+  it('rejects a registration replay that differs only in the GitHub expected head commit', async () => {
+    const sessionId = newSessionId();
+    const kiloId = kiloSessionId();
+    const sandboxId = await generateSandboxId(sessionId);
+    const expectedHeadSha = '0123456789abcdef0123456789abcdef01234567';
+    const repository = {
+      type: 'github',
+      repo: 'acme/widgets',
+      upstreamBranch: 'refs/pull/42/head',
+      expectedHeadSha,
+    };
+    const registered = metadata({
+      sessionId,
+      kiloSessionId: kiloId,
+      sandboxId,
+      sandboxProvider: 'cloudflare-containers',
+      repository,
+    });
+    const input = {
+      metadata: registered,
+      sandboxSelection: { provider: 'cloudflare-containers' as const },
+    };
+    let stub = sessions.getByName(sessionId);
+    await expect(stub.registerSessionFromMetadata(input)).resolves.toEqual({ success: true });
+    await evictAllDurableObjects();
+    stub = sessions.getByName(sessionId);
+    await expect(stub.registerSessionFromMetadata(input)).resolves.toEqual({ success: true });
+    const changed = metadata({
+      sessionId,
+      kiloSessionId: kiloId,
+      sandboxId,
+      sandboxProvider: 'cloudflare-containers',
+      repository: { ...repository, expectedHeadSha: 'b'.repeat(40) },
+    });
+    await expect(
+      stub.registerSessionFromMetadata({ ...input, metadata: changed })
+    ).resolves.toMatchObject({
+      success: false,
+      rejectionReason: 'intent_mismatch',
+    });
+
+    const plainSessionId = newSessionId();
+    const plainKiloId = kiloSessionId();
+    const plainSandboxId = await generateSandboxId(plainSessionId);
+    const plainMetadata = metadata({
+      sessionId: plainSessionId,
+      kiloSessionId: plainKiloId,
+      sandboxId: plainSandboxId,
+      sandboxProvider: 'cloudflare-containers',
+      repository: { type: 'github', repo: 'acme/widgets', upstreamBranch: 'refs/pull/42/head' },
+    });
+    const plainInput = {
+      metadata: plainMetadata,
+      sandboxSelection: { provider: 'cloudflare-containers' as const },
+    };
+    await expect(
+      sessions.getByName(plainSessionId).registerSessionFromMetadata(plainInput)
+    ).resolves.toEqual({ success: true });
+  });
+
   it('does not republish a prepared bot session when a delayed registration follows deletion', async () => {
     const sessionId = newSessionId();
     const stub = sessions.getByName(sessionDoName(USER_ID, sessionId));

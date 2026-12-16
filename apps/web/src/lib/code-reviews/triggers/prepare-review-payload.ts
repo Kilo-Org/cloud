@@ -109,6 +109,7 @@ import { buildThreadResolutionBinding } from '../thread-resolution/binding';
 const BitbucketWorkspaceSlugSchema = z.string().regex(/^[a-z0-9][a-z0-9_.-]*$/);
 const BitbucketRepositorySlugSchema = z.string().regex(/^[A-Za-z0-9_.-]+$/);
 const BitbucketHeadShaSchema = z.string().regex(/^[0-9a-f]{40}$/);
+const GitHubHeadShaSchema = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
 const BitbucketCachedRepositoriesSchema = z.array(
   z
     .object({
@@ -148,6 +149,8 @@ export type SessionInput = {
   githubToken?: string;
   /** GitHub pull request number the review must publish its summary to. */
   githubPullRequestNumber?: number;
+  /** Exact GitHub pull request head commit recorded for the review. */
+  githubExpectedHeadSha?: string;
   /** GitHub integration the session must authorize through (delegated reviews). */
   githubIntegrationId?: string;
   githubAccessPurpose?: 'workflow' | 'agent';
@@ -962,6 +965,7 @@ export async function prepareReviewPayload(
     const standardModel = config.model_slug || DEFAULT_CODE_REVIEW_MODEL;
     const gateThreshold = config.gate_threshold ?? 'off';
     const githubCheckoutRef = getGitHubPullRequestCheckoutRef(review.pr_number);
+    const githubExpectedHeadSha = GitHubHeadShaSchema.safeParse(review.head_sha);
     // GitLab keeps the merge-request ref after the source branch is deleted, so a
     // review still checks out when the branch disappeared before dispatch.
     const gitlabCheckoutRef = getGitLabMergeRequestCheckoutRef(review.pr_number);
@@ -1001,6 +1005,9 @@ export async function prepareReviewPayload(
               githubRepo: review.repo_full_name,
               githubToken,
               githubPullRequestNumber: review.pr_number,
+              ...(githubExpectedHeadSha.success
+                ? { githubExpectedHeadSha: githubExpectedHeadSha.data }
+                : {}),
               ...(providerIntegration?.github_connection_role === 'agent_only'
                 ? {
                     githubIntegrationId: providerIntegration.id,

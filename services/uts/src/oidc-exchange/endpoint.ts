@@ -160,11 +160,4 @@ export async function exchangeWorkloadOidcToken(params: {
     botUserId: matchedPolicy.botUserId,
     policyId: matchedPolicy.id,
   };
-
-  return {
-    ok: false,
-    status: 400,
-    error: 'invalid_grant',
-    description: 'External OIDC token did not match any active trust policy',
-  };
 }

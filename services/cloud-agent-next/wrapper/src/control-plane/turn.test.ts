@@ -5253,7 +5253,7 @@ describe('Bitbucket review publication recovery', () => {
         `bb comments create 42 --input - < ${SCRATCH}`,
         1,
         runtimeKey(spec),
-        SUMMARY_RESPONSE
+        `provider-body-secret\nbb: diffstat_file_limit_exceeded\n`
       )
     );
     h.manager.observeKiloEvent(completedKiloTurn());
@@ -5276,9 +5276,12 @@ describe('Bitbucket review publication recovery', () => {
           gitLabReviewRecoveryWarning: 'unverified',
           reviewPublicationRecoveryProvider: 'bitbucket',
           reviewPublicationSummaryWrite: 'attempted_exit_nonzero',
+          reviewPublicationSummaryWriteErrorClass: 'diffstat_limit',
         },
       },
     ]);
+    expect(JSON.stringify(h.frames)).not.toContain('provider-body-secret');
+    expect(JSON.stringify(h.frames)).not.toContain('bb:');
   });
 
   it('records a zero-exit write the classifier did not credit', async () => {
@@ -5375,6 +5378,7 @@ describe('Bitbucket review publication recovery', () => {
           gitLabReviewRecoveryWarning: 'recovery_failed',
           reviewPublicationRecoveryProvider: 'bitbucket',
           reviewPublicationSummaryWrite: 'attempted_exit_nonzero',
+          reviewPublicationSummaryWriteErrorClass: 'unknown',
         },
       },
     ]);

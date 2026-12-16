@@ -10,6 +10,7 @@ import {
   type CodeReviewPublicationErrorCode,
   type ControlPlaneReviewPublicationTarget,
   type ReviewPublicationSummaryWrite,
+  type ReviewPublicationSummaryWriteErrorClass,
 } from '../../src/shared/control-plane-protocol.js';
 import type { ActivityTool } from './control-plane/harness-activity.js';
 
@@ -340,17 +341,24 @@ const BITBUCKET_SUMMARY_INPUT_PATH =
 export type BitbucketSummaryWriteExit = 'zero' | 'non-zero' | 'absent';
 
 /** A Bitbucket summary write command the turn ran, with its exit class. */
-export type BitbucketSummaryWriteAttempt = {
-  kind: 'create' | 'update';
-  exit: BitbucketSummaryWriteExit;
-};
+export type BitbucketSummaryWriteAttempt =
+  | {
+      kind: 'create' | 'update';
+      exit: 'zero' | 'absent';
+    }
+  | {
+      kind: 'create' | 'update';
+      exit: 'non-zero';
+      /** Bounded CLI error class; raw output never reaches this value. */
+      errorClass: ReviewPublicationSummaryWriteErrorClass;
+    };
 
 /**
  * The summary write command the turn ran, whatever its outcome, or null. The
  * command must name the trusted pull request, so a write or a read aimed at
- * another request is never reported as an attempt. This reads only the command
- * text and the exit status; the body, the scratch path and the output are never
- * kept.
+ * another request is never reported as an attempt. A nonzero exit keeps only
+ * one bounded error class; the body, the scratch path and the raw output are
+ * never kept.
  */
 export function observeBitbucketSummaryWrite(
   tool: ActivityTool,
@@ -361,9 +369,81 @@ export function observeBitbucketSummaryWrite(
   if (tool.command === undefined) return null;
   const kind = matchesBitbucketSummaryCommand(tool.command, target.pullRequestId);
   if (kind === null) return null;
-  const exit: BitbucketSummaryWriteExit =
-    tool.exit === undefined ? 'absent' : tool.exit === 0 ? 'zero' : 'non-zero';
-  return { kind, exit };
+  if (tool.exit === undefined) return { kind, exit: 'absent' };
+  if (tool.exit === 0) return { kind, exit: 'zero' };
+  return {
+    kind,
+    exit: 'non-zero',
+    errorClass: classifyBitbucketSummaryWriteError(tool.output, tool.exit),
+  };
+}
+
+/**
+ * The CLI's fixed error codes that a summary write can print as `bb: <code>`,
+ * grouped into bounded classes. A code not listed here is `unknown`, so a new
+ * CLI code is never copied into telemetry.
+ */
+const BITBUCKET_SUMMARY_WRITE_ERROR_CLASSES: Record<
+  string,
+  ReviewPublicationSummaryWriteErrorClass
+> = {
+  diffstat_file_limit_exceeded: 'diffstat_limit',
+  diffstat_page_entry_limit_exceeded: 'diffstat_limit',
+  diffstat_page_limit_exceeded: 'diffstat_limit',
+  diffstat_total_byte_limit_exceeded: 'diffstat_limit',
+  diffstat_pagination_cycle: 'diffstat_limit',
+  pagination_limit_exceeded: 'comment_list_limit',
+  invalid_input: 'invalid_input',
+  input_too_large: 'invalid_input',
+  summary_body_required: 'invalid_input',
+  invalid_command: 'invalid_input',
+  summary_already_exists: 'summary_exists',
+  comment_not_owned: 'comment_not_owned',
+  pull_request_not_writable: 'head_or_state_refusal',
+  review_head_changed: 'head_or_state_refusal',
+  repository_identity_mismatch: 'head_or_state_refusal',
+  invalid_environment: 'environment_error',
+  review_target_required: 'environment_error',
+  invalid_review_target: 'environment_error',
+  review_target_mismatch: 'environment_error',
+  token_expired: 'provider_status',
+  access_denied: 'provider_status',
+  resource_not_found: 'provider_status',
+  rate_limited: 'provider_status',
+  redirect_rejected: 'provider_status',
+  provider_request_failed: 'provider_status',
+  provider_response_too_large: 'provider_status',
+  invalid_provider_response: 'provider_status',
+  incomplete_diff_response: 'provider_status',
+  invalid_pagination: 'provider_status',
+  provider_unavailable: 'provider_unavailable',
+};
+
+/** The CLI's error line: `bb: <snake_case_code>`, never a hint line. */
+const BITBUCKET_CLI_ERROR_LINE = /^bb:\s+([a-z][a-z0-9_]*)$/;
+
+/**
+ * Reads one bounded error class from a nonzero summary write. The trusted CLI
+ * prints its own fixed `bb: <code>` line; a shell that fails before the CLI
+ * runs leaves a fixed file or shell marker. Any other output, including a
+ * provider response or command text, yields `unknown`.
+ */
+export function classifyBitbucketSummaryWriteError(
+  output: string | undefined,
+  exit: number
+): ReviewPublicationSummaryWriteErrorClass {
+  if (output !== undefined) {
+    for (const line of output.split(/\r?\n/)) {
+      const match = BITBUCKET_CLI_ERROR_LINE.exec(line.trim());
+      if (match !== null) return BITBUCKET_SUMMARY_WRITE_ERROR_CLASSES[match[1] ?? ''] ?? 'unknown';
+    }
+    // The cue's scratch input file is absent: the redirect fails before `bb` runs.
+    if (/no such file or directory/i.test(output)) return 'invalid_input';
+    if (/permission denied/i.test(output)) return 'environment_error';
+    if (/command not found|:\s*not found\b/i.test(output)) return 'environment_error';
+  }
+  if (exit === 126 || exit === 127) return 'environment_error';
+  return 'unknown';
 }
 
 /**
@@ -376,6 +456,13 @@ export function summaryWriteStopSignal(
   if (attempt === null) return 'not_attempted';
   if (attempt.exit === 'absent') return 'attempted_no_exit';
   return attempt.exit === 'zero' ? 'attempted_exit_zero' : 'attempted_exit_nonzero';
+}
+
+/** The error class of a nonzero summary write, or undefined for any other outcome. */
+export function summaryWriteErrorClass(
+  attempt: BitbucketSummaryWriteAttempt | null
+): ReviewPublicationSummaryWriteErrorClass | undefined {
+  return attempt?.exit === 'non-zero' ? attempt.errorClass : undefined;
 }
 
 /**

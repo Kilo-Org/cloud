@@ -19,6 +19,7 @@ import {
   controlPlaneWorkspaceStoppedPayloadSchema,
   gitLabReviewRecoveryWarningSchema,
   reviewPublicationRecoveryProviderSchema,
+  reviewPublicationSummaryWriteErrorClassSchema,
   reviewPublicationSummaryWriteSchema,
   type ControlPlaneEventsNotification,
   type ControlPlaneOutcome,
@@ -194,17 +195,22 @@ type SessionPeerReads = {
 };
 
 /**
- * The summary write stop signal is log-only telemetry. The warning keeps its
- * text, reason and provider, but the value never becomes session content, also
- * when it is outside the enum.
+ * The summary write stop signal and its error class are log-only telemetry. The
+ * warning keeps its text, reason and provider, but the values never become
+ * session content, also when they are outside the enums.
  */
 function withoutSummaryWriteTelemetry(
   event: ControlPlaneSessionEventsFrame['events'][number]
 ): ControlPlaneSessionEventsFrame['events'][number] {
-  if (event.type !== 'error' || event.properties.reviewPublicationSummaryWrite === undefined)
+  if (
+    event.type !== 'error' ||
+    (event.properties.reviewPublicationSummaryWrite === undefined &&
+      event.properties.reviewPublicationSummaryWriteErrorClass === undefined)
+  )
     return event;
   const properties = { ...event.properties };
   delete properties.reviewPublicationSummaryWrite;
+  delete properties.reviewPublicationSummaryWriteErrorClass;
   return { ...event, properties };
 }
 
@@ -320,6 +326,9 @@ export function createSessionPeers(
         const summaryWrite = reviewPublicationSummaryWriteSchema.safeParse(
           event.properties.reviewPublicationSummaryWrite
         );
+        const summaryWriteErrorClass = reviewPublicationSummaryWriteErrorClassSchema.safeParse(
+          event.properties.reviewPublicationSummaryWriteErrorClass
+        );
         const bitbucket = provider.success && provider.data === 'bitbucket';
         logger
           .withFields({
@@ -328,6 +337,12 @@ export function createSessionPeers(
             ...(bitbucket ? { sessionId: frame.sessionId } : {}),
             reason: reason.data,
             ...(bitbucket && summaryWrite.success ? { summaryWrite: summaryWrite.data } : {}),
+            ...(bitbucket &&
+            summaryWrite.success &&
+            summaryWrite.data === 'attempted_exit_nonzero' &&
+            summaryWriteErrorClass.success
+              ? { summaryWriteErrorClass: summaryWriteErrorClass.data }
+              : {}),
           })
           .warn('Review publication recovery warning');
       }

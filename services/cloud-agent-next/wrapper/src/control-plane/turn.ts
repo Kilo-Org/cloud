@@ -20,6 +20,7 @@ import {
   type GitLabReviewRecoveryWarning,
   type ReviewPublicationRecoveryProvider,
   type ReviewPublicationSummaryWrite,
+  type ReviewPublicationSummaryWriteErrorClass,
 } from '../../../src/shared/control-plane-protocol.js';
 import type { ControlDiagnosticReporter } from '../../../src/shared/control-diagnostics.js';
 import type { ControlPlaneTimers } from '../../../src/shared/control-plane-timers.js';
@@ -435,7 +436,8 @@ export function createTurnManager(deps: TurnManagerDeps) {
     message: string,
     reviewRecoveryWarning?: GitLabReviewRecoveryWarning,
     reviewPublicationRecoveryProvider?: ReviewPublicationRecoveryProvider,
-    reviewPublicationSummaryWrite?: ReviewPublicationSummaryWrite
+    reviewPublicationSummaryWrite?: ReviewPublicationSummaryWrite,
+    reviewPublicationSummaryWriteErrorClass?: ReviewPublicationSummaryWriteErrorClass
   ): void {
     log(`turn: warning - ${message}`);
     emitEvents(sessionId, [
@@ -452,6 +454,9 @@ export function createTurnManager(deps: TurnManagerDeps) {
             ? {}
             : { reviewPublicationRecoveryProvider }),
           ...(reviewPublicationSummaryWrite === undefined ? {} : { reviewPublicationSummaryWrite }),
+          ...(reviewPublicationSummaryWriteErrorClass === undefined
+            ? {}
+            : { reviewPublicationSummaryWriteErrorClass }),
         },
       },
     ]);
@@ -559,12 +564,14 @@ export function createTurnManager(deps: TurnManagerDeps) {
    */
   function recoveryOwnsFailure(turn: Turn): boolean {
     if (turn.publication?.bitbucketRecoveryOwnsTurn() !== true) return false;
+    const telemetry = turn.publication.summaryWriteTelemetry();
     emitWarning(
       turn.route.sessionId,
       'Review publication recovery failed',
       'recovery_failed',
       'bitbucket',
-      turn.publication.summaryWriteSignal()
+      telemetry?.summaryWrite,
+      telemetry?.errorClass
     );
     return true;
   }
@@ -825,14 +832,15 @@ export function createTurnManager(deps: TurnManagerDeps) {
             void finalize(turn);
           });
         },
-        warn: (message, reason, summaryWrite) =>
+        warn: (message, reason, summaryWrite, summaryWriteErrorClass) =>
           emitWarning(
             route.sessionId,
             message,
             reason,
             route.reviewPublicationTarget?.platform ??
               (route.bitbucketReviewTarget === undefined ? undefined : 'bitbucket'),
-            summaryWrite
+            summaryWrite,
+            summaryWriteErrorClass
           ),
         report: result => emitReviewPublicationResult(route.sessionId, result),
       });

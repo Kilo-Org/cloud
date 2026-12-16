@@ -962,9 +962,16 @@ describe('the UTS configs themselves', () => {
     const production = botTokenPolicies(VarsSchema.parse(mint).vars ?? {}, utsScopeEntry);
     if (production.status !== 'on') throw new Error(`production: ${production.status}`);
     const ciBotWorkloads = Object.keys(GATEWAY_CI_BOTS) as Array<keyof typeof GATEWAY_CI_BOTS>;
-    expect(production.policies).toHaveLength(5 + ciBotWorkloads.length);
+    expect(production.policies).toHaveLength(6 + ciBotWorkloads.length);
     expect(production.policies).toEqual(
       expect.arrayContaining([
+        {
+          workload: 'kwf-e2e-runner',
+          account: 'bot-internal-kwf-scanner',
+          org: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+          scopes: ['kilo-gateway:inference'],
+          lifetimeSeconds: 900,
+        },
         {
           workload: 'auto-routing-benchmark',
           account: 'bot-internal-benchmark',

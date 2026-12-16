@@ -22,7 +22,7 @@ vi.mock('@kilocode/worker-utils/organization-sso', () => ({
 }));
 vi.mock('@kilocode/worker-utils/kilo-token-auth', () => ({ findKiloUserPepper }));
 vi.mock('@kilocode/db/client', () => ({ getWorkerDb: vi.fn(() => ({})) }));
-vi.mock('../services/live-roster', () => ({ liveRosterEnabled: () => true }));
+vi.mock('../services/live-roster', () => ({}));
 vi.mock('../dos/TenantConnectionDO', () => ({
   ROSTER_GRANT_HEADER: 'X-Kilo-Roster-Grant',
   getTenantConnection: () => ({ fetch: async () => new Response('roster', { status: 200 }) }),

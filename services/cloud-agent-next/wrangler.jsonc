@@ -81,7 +81,6 @@
     "CONTAINER_BILLING_HEARTBEAT_SECONDS": "300",
     "SANDBOX_V1_ENABLED_IDS": "9d278969-5453-4ae3-a51f-a8d2274a7b56",
     "SANDBOX_SELECTION_IDS": "9d278969-5453-4ae3-a51f-a8d2274a7b56,30f1620a-4aad-4456-bf4d-550f335e6f55",
-    "WORKSPACE_SNAPSHOT_IDS": "*",
     "PREVIEW_HOST_SUFFIX": "cloud-agent.kiloapps.ai",
     "BYOC_VERCEL_IDS": "9d278969-5453-4ae3-a51f-a8d2274a7b56",
     // A `vars` entry, not an STS secret: `sandboxAllocationUnavailableReason` reads it
@@ -468,7 +467,6 @@
         // Local QA of the `/v1` Sandbox API. Production keeps both unset.
         "SANDBOX_V1_ENABLED_IDS": "*",
         "SANDBOX_V1_MANAGED_COMPUTE_IDS": "*",
-        "WORKSPACE_SNAPSHOT_IDS": "",
         "CLOUD_WAKEUP_ORG_IDS": "",
         "BYOC_VERCEL_IDS": "",
         "VERCEL_SANDBOX_RUNTIME": "node24",

@@ -18,7 +18,7 @@ import {
   STAGING_MAX_BYTES,
 } from '../util/ingest-limits';
 import { readBoundedStream } from './bounded-stream-reader';
-import { parseDirectIngestConfig, selectDirectIngestUser } from './direct-ingest-rollout';
+import { parseDirectIngestConfig } from './direct-ingest-rollout';
 import { applyMetadataChanges } from './metadata';
 import { closedTurnsFromItems, recordClosedTurns } from './closed-turns';
 import { stripScopedUploadMutations } from './scoped-upload';
@@ -54,7 +54,6 @@ export type DirectIngestResponse =
 
 type LegacyReason =
   | 'gate_config'
-  | 'gate_percent'
   | 'no_content_length'
   | 'invalid_content_length'
   | 'empty_body'
@@ -188,21 +187,6 @@ export async function handleDirectIngestRequest(
   if (!configResult.ok) {
     console.error({ event: 'direct_ingest_config_error', reason: configResult.reason });
     return legacyWithBoundedBody('gate_config', unknownMetrics());
-  }
-
-  let selection;
-  try {
-    selection = await selectDirectIngestUser(configResult.config, request.kiloUserId);
-  } catch (error) {
-    console.error({
-      event: 'direct_ingest_config_error',
-      reason: 'bucket_failure',
-      error: errorMessage(error),
-    });
-    return legacyWithBoundedBody('gate_config', unknownMetrics());
-  }
-  if (!selection.selected) {
-    return legacyWithBoundedBody('gate_percent', unknownMetrics());
   }
 
   const contentLength = parseContentLength(request.contentLength);

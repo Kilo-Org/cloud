@@ -415,8 +415,7 @@ repository.
 
 ### Workspace tail snapshots
 
-1. `WORKSPACE_SNAPSHOT_IDS` MUST accept a comma-separated allowlist of user or organization
-   IDs. Matching either MUST enroll the owner. Empty or unset is off; `*` MUST enroll everyone.
+1. Every owner MAY capture or restore a tail snapshot.
 2. Only a trusted registered `worktree_*` workspace MAY capture or restore a tail
    snapshot. Standalone sessions MUST NOT capture or restore one.
 3. A snapshot MUST belong to one workspace, user, organization, sandbox binding,
@@ -439,7 +438,7 @@ repository.
    resource teardown. Restored disks MUST NOT restore deleted-session authorization or
    recreate a deleted workspace.
 8. When a private workspace snapshot exists, cold startup MUST use it as the only source.
-   Selection MUST validate ownership, enrollment, provider, startup mode, image class and
+   Selection MUST validate ownership, provider, startup mode, image class and
    the 30-day lifetime from durable Sandbox DO metadata. The provider checks base compatibility.
    EC2 snapshots MUST use the same AWS connection and storage layout as capture.
    A compatible downloaded runtime release MAY update the restored disk.

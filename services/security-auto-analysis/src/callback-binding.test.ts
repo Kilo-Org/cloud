@@ -33,7 +33,7 @@ function bindingRequest(body: unknown): Request {
   });
 }
 
-function setup(environment = 'production', ingress = 'true') {
+function setup(environment = 'production') {
   const sendBatch = vi.fn(async (_messages: Array<{ body: unknown }>) => undefined);
   const limit = vi.fn<() => Promise<unknown[]>>();
   const query = { from: () => query, innerJoin: () => query, where: () => query, limit };
@@ -42,7 +42,6 @@ function setup(environment = 'production', ingress = 'true') {
     ENVIRONMENT: environment,
     WORKER_ENV: 'development',
     CALLBACK_TOKEN_SECRET: { get: async () => CALLBACK_SECRET },
-    SECURITY_ANALYSIS_CALLBACK_WORKER_INGRESS_ENABLED: ingress,
     HYPERDRIVE: { connectionString: 'postgres://unused' },
     CALLBACK_QUEUE: { sendBatch },
     REMEDIATION_CALLBACK_QUEUE: { sendBatch },
@@ -96,13 +95,10 @@ describe.each(['analysis', 'remediation'] as const)('%s binding callback', kind 
     }
   );
 
-  it('keeps binding ingress off in development and respects the production pause', async () => {
+  it('keeps binding ingress off in development', async () => {
     await expect(
       setup('development').send(CALLER, bindingRequest({ target, payload }))
     ).resolves.toBe(404);
-    await expect(
-      setup('production', 'false').send(CALLER, bindingRequest({ target, payload }))
-    ).resolves.toBe(503);
     expect(getWorkerDb).not.toHaveBeenCalled();
   });
 

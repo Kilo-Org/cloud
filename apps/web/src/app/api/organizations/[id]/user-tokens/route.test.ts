@@ -1,7 +1,6 @@
 const mockGetAuthorizedOrgContext = jest.fn();
 
 import { NextRequest, NextResponse } from 'next/server';
-import { isResourceTokenIssuanceEnabled } from '@kilocode/web-shared/lib/config.server';
 import { mintFromRequestSession } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { fixtureBrowserMintClaims } from '@kilocode/web-shared/tests/helpers/uts-kilo-web.helper';
 import { generateOrganizationApiToken } from '@/lib/auth/kilo-token-signing';
@@ -14,9 +13,6 @@ const ORG_RESOURCE_SCOPES = [
   'kilo-api:organizations.write',
 ];
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  isResourceTokenIssuanceEnabled: jest.fn(),
-}));
 jest.mock('@/lib/organizations/organization-auth', () => ({
   getAuthorizedOrgContext: (...args: unknown[]) => mockGetAuthorizedOrgContext(...args),
 }));
@@ -90,7 +86,6 @@ async function post(body?: string, headers?: Record<string, string>) {
 beforeEach(() => {
   jest.clearAllMocks();
   delete process.env.AI_ATTRIBUTION_UTS_RECEIVER_READY;
-  jest.mocked(isResourceTokenIssuanceEnabled).mockReturnValue(false);
   mockGetAuthorizedOrgContext.mockResolvedValue(orgContext());
 });
 

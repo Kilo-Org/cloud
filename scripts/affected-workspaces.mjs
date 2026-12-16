@@ -103,6 +103,9 @@ const OWNED = [
   [/^scripts\/harness-sdk-build-key\.mjs$/, 'packages/harness-sdk'],
   [/^\.github\/actions\/trpc-declarations\//, 'packages/trpc'],
   [/^scripts\/trpc-declaration-key\.mjs$/, 'packages/trpc'],
+  // Centralized non-secret env manifests belong to packages/env-config for CI validation;
+  // Vercel app rebuilds are decided per-app from resolved target digests in vercel-app-decision.mjs.
+  [/^config\/env\//, 'packages/env-config'],
 ];
 
 // [pattern, workspace]: files whose change affects a workspace's build and
@@ -1206,9 +1209,23 @@ export function packageTypecheckGroupsForRepository() {
   return cachedPackageGroups;
 }
 
-// Workspaces the rest lint group leaves out: apps/web has its own group,
-// kilo-app CI lints the app, and the extension belongs to the trpc group.
-const LINT_REST_EXCLUDED_DIRS = ['apps/mobile', 'apps/extension', 'apps/web'];
+// The lint groups that partition every workspace. apps/extension and
+// apps/mobile belong to trpc on a full lint; their own CI lints them on pull
+// requests, so a partial selection starts no row for them. The packages and
+// services groups split the remaining workspaces: services covers services/*
+// and packages covers every other workspace.
+export const LINT_GROUPS = ['trpc', 'web', 'packages', 'services'];
+
+const LINT_TRPC_ONLY_DIRS = ['apps/extension', 'apps/mobile'];
+
+// The lint group a workspace belongs to on a full lint. The four groups cover
+// every workspace exactly once.
+export function lintGroupForWorkspace(dir) {
+  if (LINT_TRPC_ONLY_DIRS.includes(dir)) return 'trpc';
+  if (dir === 'apps/web') return 'web';
+  if (dir.startsWith('services/')) return 'services';
+  return 'packages';
+}
 
 // The CI matrix groups that a selection pays for (the ci.yml `changes` job).
 // The trpc rows repeat the extension's own typecheck and lint against the built
@@ -1249,8 +1266,11 @@ export function selectGroups({ full_checks: fullChecks = [], dirs = [], packages
   const lint_groups = [];
   if (everyLint) lint_groups.push('trpc');
   if (everyLint || dirs.includes('apps/web')) lint_groups.push('web');
-  if (everyLint || dirs.some(dir => !LINT_REST_EXCLUDED_DIRS.includes(dir)))
-    lint_groups.push('rest');
+  const lintableDirs = dirs.filter(dir => !LINT_TRPC_ONLY_DIRS.includes(dir) && dir !== 'apps/web');
+  if (everyLint || lintableDirs.some(dir => lintGroupForWorkspace(dir) === 'packages'))
+    lint_groups.push('packages');
+  if (everyLint || lintableDirs.some(dir => lintGroupForWorkspace(dir) === 'services'))
+    lint_groups.push('services');
   return { typecheck_groups, lint_groups };
 }
 

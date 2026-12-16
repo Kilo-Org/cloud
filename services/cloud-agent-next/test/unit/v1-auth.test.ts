@@ -282,7 +282,9 @@ it('refuses a missing client address, legacy and bot credentials, and a missing 
   }
   mocks.pepper.mockResolvedValue({ pepper: null, blocked: false });
   await expect(admit(token)).rejects.toMatchObject({ status: 401 });
-  expect(mocks.serviceToken).toHaveBeenCalledWith(env.STS, expect.any(Object), ctx);
+  expect(mocks.serviceToken).toHaveBeenCalledWith(env.STS, expect.any(Object), ctx, {
+    brokerProof: undefined,
+  });
 });
 
 it.each([

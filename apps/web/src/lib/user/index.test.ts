@@ -97,6 +97,7 @@ import {
   agent_briefing_context_preferences,
   agent_briefing_preferences,
   cli_sessions_v2,
+  session_closed_turns,
   cli_session_retirements,
   spend_alert_settings,
   spend_alert_rules,
@@ -1230,8 +1231,7 @@ describe('User', () => {
     it('checks UTS and commits the first-link copy marker without synchronously importing', async () => {
       jest.replaceProperty(process, 'env', {
         ...process.env,
-        UTS_WEB_ACCOUNT_COPY: 'on',
-        UTS_BROWSER_SESSIONS: 'off',
+        UTS_BROWSER_SESSIONS: 'on',
       });
       const fetch = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('offline'));
       const email = 'copy-new-account@example.test';
@@ -1268,16 +1268,14 @@ describe('User', () => {
     });
 
     it.each([
-      [true, 'EMAIL-ALREADY-USED', 'off', 'on'],
-      [null, 'SIGNUP-UNAVAILABLE', 'on', 'off'],
-      [null, 'SIGNUP-UNAVAILABLE', 'off', 'on'],
+      [true, 'EMAIL-ALREADY-USED'],
+      [null, 'SIGNUP-UNAVAILABLE'],
     ] as const)(
-      'does not create an account when the issuer email lookup returns %p (%s, copy %s, browser %s)',
-      async (exists, error, copy, browser) => {
+      'does not create an account when the issuer email lookup returns %p (%s)',
+      async (exists, error) => {
         jest.replaceProperty(process, 'env', {
           ...process.env,
-          UTS_WEB_ACCOUNT_COPY: copy,
-          UTS_BROWSER_SESSIONS: browser,
+          UTS_BROWSER_SESSIONS: 'on',
         });
         mockUtsEmailExists.mockResolvedValue(exists);
         const email = `copy-conflict-${exists}@example.test`;
@@ -1305,10 +1303,9 @@ describe('User', () => {
       }
     );
 
-    it('does not ask UTS about signup when both copy flags are off', async () => {
+    it('does not ask UTS about signup when local Web browser sessions are off', async () => {
       jest.replaceProperty(process, 'env', {
         ...process.env,
-        UTS_WEB_ACCOUNT_COPY: 'off',
         UTS_BROWSER_SESSIONS: 'off',
       });
       mockUtsEmailExists.mockResolvedValue(null);
@@ -3638,6 +3635,35 @@ describe('User', () => {
   describe('anonymizeCloudUserData', () => {
     const userId = 'oauth/google/Legacy.User';
     const deletedEmail = `deleted+${userId}@deleted.invalid`;
+
+    it('erases closed-turn attribution only for the deleted account', async () => {
+      const user = await insertTestUser();
+      const other = await insertTestUser();
+      // The same session id under both accounts: only the deleted account's rows go.
+      const sessionId = `ses_closed_turn_delete_${crypto.randomUUID()}`;
+      for (const owner of [user, other]) {
+        await db
+          .insert(cli_sessions_v2)
+          .values({ session_id: sessionId, kilo_user_id: owner.id, created_on_platform: 'cli' });
+        await db.insert(session_closed_turns).values({
+          session_id: sessionId,
+          kilo_user_id: owner.id,
+          turn_message_id: 'msg_start',
+          closed_at: new Date().toISOString(),
+          reason: 'completed',
+          requested_model: { providerID: 'kilo', modelID: 'kilo-auto/free' },
+          auto: true,
+          continuation_message_ids: ['msg_compaction'],
+        });
+      }
+      await db.transaction(tx => anonymizeCloudUserData(tx, user.id));
+      expect(
+        await db
+          .select({ user: session_closed_turns.kilo_user_id })
+          .from(session_closed_turns)
+          .where(inArray(session_closed_turns.kilo_user_id, [user.id, other.id]))
+      ).toEqual([{ user: other.id }]);
+    });
 
     it('keeps pending session erases and purges only this account’s ledger after cleanup', async () => {
       const user = await insertTestUser();
@@ -10463,7 +10489,7 @@ describe('User', () => {
     test('delivers the pending mirror before removing the provider row', async () => {
       const env = jest.replaceProperty(process, 'env', {
         ...process.env,
-        UTS_WEB_ACCOUNT_COPY: 'on',
+        UTS_BROWSER_SESSIONS: 'on',
       });
       const user = await seedCopyUser();
       try {
@@ -10514,7 +10540,7 @@ describe('User', () => {
     test('keeps the provider row and enqueues no removal when the mirror delivery retries', async () => {
       const env = jest.replaceProperty(process, 'env', {
         ...process.env,
-        UTS_WEB_ACCOUNT_COPY: 'on',
+        UTS_BROWSER_SESSIONS: 'on',
       });
       const user = await seedCopyUser();
       try {
@@ -10547,7 +10573,7 @@ describe('User', () => {
     test('unlinks without a delivery once the pending import completed', async () => {
       const env = jest.replaceProperty(process, 'env', {
         ...process.env,
-        UTS_WEB_ACCOUNT_COPY: 'on',
+        UTS_BROWSER_SESSIONS: 'on',
       });
       const user = await seedCopyUser();
       try {
@@ -10571,7 +10597,7 @@ describe('User', () => {
     test('skips the delivery when the snapshot keeps no method besides the removed one', async () => {
       const env = jest.replaceProperty(process, 'env', {
         ...process.env,
-        UTS_WEB_ACCOUNT_COPY: 'on',
+        UTS_BROWSER_SESSIONS: 'on',
       });
       // The mirror leaves an unapproved LinkedIn method out, so the snapshot holds only Google.
       const user = await seedCopyUser('linkedin');
@@ -10591,7 +10617,7 @@ describe('User', () => {
     test('skips the delivery when an SSO-required snapshot keeps no WorkOS method', async () => {
       const env = jest.replaceProperty(process, 'env', {
         ...process.env,
-        UTS_WEB_ACCOUNT_COPY: 'on',
+        UTS_BROWSER_SESSIONS: 'on',
       });
       const user = await insertTestUserAndGoogleAuth({
         google_user_email: `copy-sso-${randomUUID()}@gmail.com`,
@@ -10668,7 +10694,7 @@ describe('User', () => {
     test('keeps the provider row while a mailbox proof correction is pending', async () => {
       const env = jest.replaceProperty(process, 'env', {
         ...process.env,
-        UTS_WEB_ACCOUNT_COPY: 'on',
+        UTS_BROWSER_SESSIONS: 'on',
       });
       const user = await seedCopyUser();
       try {
@@ -10700,7 +10726,7 @@ describe('User', () => {
     test('refuses the removal when the mirror changed after the delivery', async () => {
       const env = jest.replaceProperty(process, 'env', {
         ...process.env,
-        UTS_WEB_ACCOUNT_COPY: 'on',
+        UTS_BROWSER_SESSIONS: 'on',
       });
       const user = await seedCopyUser();
       try {
@@ -10766,7 +10792,7 @@ describe('User', () => {
     test('captures linking and unlinking by the exact persisted provider subject', async () => {
       const env = jest.replaceProperty(process, 'env', {
         ...process.env,
-        UTS_WEB_ACCOUNT_COPY: 'on',
+        UTS_BROWSER_SESSIONS: 'on',
       });
       const user = await seedUserWithOpenAiProvider();
       try {

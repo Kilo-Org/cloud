@@ -10,17 +10,18 @@ scans accounts and never takes a user selector or mode from a request.
 
 ## When a snapshot is sent
 
-`webAccountCopyEnabled()` decides the snapshot shape on its own: `UTS_WEB_ACCOUNT_COPY=on`, or
-`UTS_BROWSER_SESSIONS=on` in a deployment UTS serves `kilo-web` for. The on-demand sign-in copy
-(`POST /api/internal/uts/sign-in/resolve`) and the drain (`account-import-drain.ts`) both branch on
-it, so mirror snapshots go out whether or not the legacy sender is on. `legacyWebAuthorityEnabled()`
+In production, Web sends mirror snapshots even when browser sign-in rolls back to NextAuth.
+Outside production, mirroring requires UTS browser sessions. The on-demand sign-in copy
+(`POST /api/internal/uts/sign-in/resolve`) and the drain (`account-import-drain.ts`) both branch
+on `webAccountCopyEnabled()`, so mirror snapshots go out whether or not the legacy sender is on.
+`legacyWebAuthorityEnabled()`
 needs `UTS_WEB_AUTHORITY_SCRUB=on` and `UTS_WEB_AUTHORITY_OUTBOX=on`; with both it and the mirror on,
 imports are still mirror snapshots. The on-demand copy never checks readiness. The snapshot's
 `source_version` is `web_uts_authority.uts_web_authority_versions.source_version` when that row
 exists.
 
 Live account creation, sign-in, membership reconciliation and account deletion mark the account for
-a mirror snapshot (`UTS_ACCOUNT_IMPORT_LAZY`, `UTS_ACCOUNT_IMPORT_RECORD_PROOF`). A confirmed
+a mirror snapshot when account import is enabled. A confirmed
 deletion erases the raw queue ID if a row exists and leaves a keyed fence.
 
 ## Receiver behavior
@@ -45,8 +46,8 @@ address, `mailbox_proof_refresh_required` keeps the account on Web until a fresh
 observation can admit it.
 
 An unresolved mailbox correction keeps that account from being sent again, even if another method
-proves its primary address or proof recording is paused. The correction or authoritative method
-removal must commit; age alone does not clear the hold.
+proves its primary address. The correction or authoritative method removal must commit; age alone
+does not clear the hold.
 
 Numeric cursors contain no raw Web account IDs; a user whose transaction commits after a cursor has
 passed it needs a fresh signal. The queue is readable only on the Web primary, not with a replica

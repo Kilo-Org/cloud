@@ -14,7 +14,6 @@ import {
   createSessionCallerForUser,
 } from '@/routers/test-utils';
 import {
-  ALLOWED_ADMIN_ADDRESS,
   OFF_NETWORK_ADDRESS,
   withAdminStepUpEnabled,
   withEnforcedAdminNetwork,
@@ -178,28 +177,6 @@ describe('organizations.auditLog.list actor details', () => {
     expect(actorsByMessage(logs)['staff change']).toEqual(MASKED_ACTOR);
   });
 
-  it('shows stored actor fields to a non-member staff browser session the guard admits', async () => {
-    const organization = await seedOrganizationWithAuditEntries();
-    const admin = await insertTestUser({
-      google_user_email: 'administrator@example.test',
-      is_admin: true,
-    });
-
-    await withEnforcedAdminNetwork(async () => {
-      const caller = await createSessionCallerForUser(admin.id, {
-        headers: ALLOWED_ADMIN_ADDRESS,
-      });
-      const { logs } = await caller.organizations.auditLogs.list({
-        organizationId: organization.id,
-      });
-      const actors = actorsByMessage(logs);
-
-      expect(actors['staff change']).toEqual(STAFF_ACTOR);
-      expect(actors['second domain staff change']).toEqual(SECOND_DOMAIN_STAFF_ACTOR);
-      expect(actors['customer change']).toEqual(CUSTOMER_ACTOR);
-    });
-  });
-
   it('refuses a non-member staff browser session off the admin network', async () => {
     const organization = await seedOrganizationWithAuditEntries();
     const admin = await insertTestUser({
@@ -252,7 +229,6 @@ describe('organizations.auditLog.list actor details', () => {
       expires_at: new Date(now.getTime() + 30 * 60 * 1000).toISOString(),
     });
 
-    process.env.SUPPORT_ACCESS_ENABLED = 'true';
     try {
       const caller = await createSessionCallerForUser(admin.id);
       const { logs } = await caller.organizations.auditLogs.list({
@@ -263,9 +239,9 @@ describe('organizations.auditLog.list actor details', () => {
       expect(actors['staff change']).toEqual(MASKED_ACTOR);
       expect(actors['customer change']).toEqual(CUSTOMER_ACTOR);
     } finally {
-      delete process.env.SUPPORT_ACCESS_ENABLED;
       await db
         .delete(support_access_grants)
+
         .where(eq(support_access_grants.actor_kilo_user_id, admin.id));
     }
   });

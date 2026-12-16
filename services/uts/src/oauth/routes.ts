@@ -355,7 +355,10 @@ export function oauthService(
       sign: signer,
       scopes,
       publish,
-      tickets: { config, tickets: ticketAccess(binding.connectionString, ctx, ports) },
+      tickets: {
+        config,
+        tickets: ticketAccess(binding.connectionString, ctx, ports, config.personalDomainSsoMode),
+      },
       web: {
         config,
         keys: () => webClientKeys(env),

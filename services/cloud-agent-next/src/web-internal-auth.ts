@@ -1,4 +1,5 @@
 import type {
+  BrokerProofOptions,
   MintBinding,
   ServiceTokenRequest,
   ServiceTokensExecutionContext,
@@ -58,6 +59,7 @@ function unavailableReason(reason: WebInternalCredentialFailure): WebInternalUna
 export async function webInternalCredential(input: {
   auth: string | undefined;
   sts: MintBinding | undefined;
+  brokerProof?: BrokerProofOptions;
   stsIssuer?: string;
   production: boolean;
   url: string;
@@ -86,7 +88,7 @@ export async function webInternalCredential(input: {
       },
     },
     input.url,
-    { ctx: input.ctx }
+    { ctx: input.ctx, brokerProof: input.brokerProof }
   );
   return credential.kind === 'ready'
     ? { kind: 'headers', headers: { [credential.header]: credential.value } }
@@ -102,12 +104,13 @@ export async function webInternalCredential(input: {
 export async function prefetchWebInternalTokens(input: {
   auth: string | undefined;
   sts: MintBinding | undefined;
+  brokerProof?: BrokerProofOptions;
   url: string;
   tokens: readonly ServiceTokenRequest[];
   ctx?: ServiceTokensExecutionContext;
 }): Promise<void> {
   if (senderAuth(input.auth) !== 'sts' || input.sts === undefined) return;
   if (!isWebProductionOrigin(input.url)) return;
-  const { sts, ctx } = input;
-  await Promise.all(input.tokens.map(token => readStsToken(sts, token, ctx)));
+  const { sts, ctx, brokerProof } = input;
+  await Promise.all(input.tokens.map(token => readStsToken(sts, token, ctx, { brokerProof })));
 }

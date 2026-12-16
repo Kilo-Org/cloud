@@ -131,7 +131,6 @@ describe('analysis lifecycle push emit wiring', () => {
       expect.objectContaining({ id: 'user-1' }),
       'nextauth-secret',
       'development',
-      undefined,
       'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
     );
     expect(extractSandboxAnalysis).toHaveBeenCalledWith(

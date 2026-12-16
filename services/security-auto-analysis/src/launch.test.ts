@@ -176,8 +176,6 @@ function createParams(retrySandboxOnly: boolean, cloudAgentFetch: typeof fetch, 
     env: {
       ENVIRONMENT: 'development',
       KILOCODE_BACKEND_BASE_URL: 'https://backend.test',
-      SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE: 'worker',
-      SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL: 'https://app.kilo.ai',
       SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL: 'https://security-analysis.test',
       CLOUD_AGENT_NEXT: { fetch: cloudAgentFetch },
       STS: { mintTokens: vi.fn(mintPrepareToken) },
@@ -202,9 +200,6 @@ function createParams(retrySandboxOnly: boolean, cloudAgentFetch: typeof fetch, 
 
 describe('buildSecurityAnalysisCallbackTarget', () => {
   it('keeps deployment callback routing defaults on durable Worker ingress', () => {
-    expect(workerConfig.match(/"SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE": "worker"/g)).toHaveLength(
-      2
-    );
     expect(workerConfig).toContain('"pattern": "security-auto-analysis.kilosessions.ai"');
     expect(workerConfig).toContain('"custom_domain": true');
     expect(workerConfig).toContain(
@@ -219,8 +214,6 @@ describe('buildSecurityAnalysisCallbackTarget', () => {
     await expect(
       buildSecurityAnalysisCallbackTarget(
         {
-          SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE: 'worker',
-          SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL: 'https://app.kilo.ai',
           SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL: 'https://security-analysis.test/',
         },
         finding.id,
@@ -239,41 +232,10 @@ describe('buildSecurityAnalysisCallbackTarget', () => {
     });
   });
 
-  it('adds an independent attempt proof to web callback targets', async () => {
-    await expect(
-      buildSecurityAnalysisCallbackTarget(
-        {
-          SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE: 'web',
-          SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL: 'https://app.kilo.ai/',
-          SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL: '',
-        },
-        finding.id,
-        CALLBACK_SECRET,
-        'attempt-token'
-      )
-    ).resolves.toEqual({
-      url: `https://app.kilo.ai/api/internal/security-analysis-callback/${finding.id}?attempt=attempt-token`,
-      headers: {
-        'X-Callback-Token': await deriveCallbackToken({
-          secret: CALLBACK_SECRET,
-          scope: 'security-analysis-callback',
-          resourceParts: [finding.id, 'attempt-token'],
-        }),
-        'X-Security-Analysis-Attempt-Proof': await deriveCallbackToken({
-          secret: CALLBACK_SECRET,
-          scope: 'security-analysis-attempt-proof',
-          resourceParts: [finding.id, 'attempt-token'],
-        }),
-      },
-    });
-  });
-
   it('requires a public Worker base URL for Worker callback routing', async () => {
     await expect(
       buildSecurityAnalysisCallbackTarget(
         {
-          SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE: 'worker',
-          SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL: 'https://app.kilo.ai',
           SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL: '',
         },
         'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
@@ -414,7 +376,7 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
       try {
         const result = await startSecurityAnalysis({
           ...params,
-          env: { ...params.env, SECURITY_CALLBACK_TARGET_AUTH: 'binding' } as CloudflareEnv,
+          env: { ...params.env, ENVIRONMENT: 'production' } as CloudflareEnv,
           lifecycleClaim: { ...params.lifecycleClaim, claimToken: proof },
         });
         expect(result.started).toBe(!fail);
@@ -469,14 +431,12 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
       expect.objectContaining({ id: 'user-123' }),
       'next-auth-secret',
       'development',
-      undefined,
       organizationId
     );
     expect(generateTriageToken).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'user-123' }),
       'next-auth-secret',
       'development',
-      undefined,
       organizationId
     );
     expect(triageSecurityFinding).toHaveBeenCalledWith(expect.objectContaining({ organizationId }));

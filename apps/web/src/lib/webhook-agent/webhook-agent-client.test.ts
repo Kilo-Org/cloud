@@ -528,7 +528,7 @@ describe('webhook agent client credential in Vercel production', () => {
     jest.restoreAllMocks();
   });
 
-  it('pins the STS credential even when the switch is unset', async () => {
+  it('sends only the scoped STS credential', async () => {
     jest.resetModules();
     // Confirmed production sends only to the Worker's own origin.
     mockConfig.WEBHOOK_AGENT_URL = 'https://hooks.kilosessions.ai';
@@ -604,45 +604,11 @@ describe('webhook agent client destination outside confirmed production', () => 
     jest.restoreAllMocks();
   });
 
-  it('is unconfigured when a preview deployment refuses the sts switch', async () => {
-    jest.resetModules();
-    mockConfig.WEBHOOK_AGENT_URL = 'https://webhook-agent.example.test';
-    process.env.VERCEL_ENV = 'preview';
-    process.env.VERCEL_TARGET_ENV = 'preview';
-    process.env.WEBHOOK_AGENT_INGEST_SENDER_AUTH = 'sts';
-    // Re-imported so the module resolves its sender switch from the environment this test sets.
-    const {
-      buildInboundUrl: inbound,
-      createWorkerTrigger: create,
-      isWebhookAgentConfigured: configured,
-    } = await import('./webhook-agent-client');
-    const fetchSpy = jest.spyOn(global, 'fetch');
-
-    // The switch has no credential to send off production, so the URL is not a destination.
-    expect(configured()).toBe(false);
-    expect(() => inbound('user-1', undefined, 'trigger')).toThrow(
-      expect.objectContaining({
-        code: 'SERVICE_UNAVAILABLE',
-        message: 'Webhook triggers are unavailable',
-      })
-    );
-    await expect(
-      create('user-1', undefined, 'trigger', { promptTemplate: 'Run task' })
-    ).resolves.toEqual({
-      success: false,
-      error: 'Webhook agent worker is not configured',
-      status: 503,
-      isConflict: false,
-    });
-    expect(fetchSpy).not.toHaveBeenCalled();
-  });
-
   it('keeps the configured path of a nonproduction destination', async () => {
     jest.resetModules();
     mockConfig.WEBHOOK_AGENT_URL = 'https://preview.example/hooks/';
     delete process.env.VERCEL_ENV;
     delete process.env.VERCEL_TARGET_ENV;
-    delete process.env.WEBHOOK_AGENT_INGEST_SENDER_AUTH;
     // Re-imported so the module reads this test's URL instead of the beforeAll instance's.
     const { buildInboundUrl: inbound, isWebhookAgentConfigured: configured } =
       await import('./webhook-agent-client');

@@ -1,52 +1,12 @@
-import { afterEach, describe, expect, test } from '@jest/globals';
+import { describe, expect, test } from '@jest/globals';
 import {
   SUPPORT_NEVER_KEYS,
   SUPPORT_READ_ALLOWLIST,
   SUPPORT_WRITE_ALLOWLIST,
   findSupportAllowEntry,
-  isSupportAccessEnabled,
   supportEntrySatisfiesRoles,
   supportStandInRole,
 } from '@kilocode/web-shared/lib/admin/support-access';
-
-describe('support access switch', () => {
-  afterEach(() => {
-    delete process.env.SUPPORT_ACCESS_ENABLED;
-    delete process.env.VERCEL_ENV;
-    delete process.env.VERCEL_TARGET_ENV;
-  });
-
-  test('only the exact string true enables support access', () => {
-    delete process.env.VERCEL_ENV;
-    delete process.env.VERCEL_TARGET_ENV;
-    delete process.env.SUPPORT_ACCESS_ENABLED;
-    expect(isSupportAccessEnabled()).toBe(false);
-    process.env.SUPPORT_ACCESS_ENABLED = '';
-    expect(isSupportAccessEnabled()).toBe(false);
-    process.env.SUPPORT_ACCESS_ENABLED = 'false';
-    expect(isSupportAccessEnabled()).toBe(false);
-    process.env.SUPPORT_ACCESS_ENABLED = '1';
-    expect(isSupportAccessEnabled()).toBe(false);
-    process.env.SUPPORT_ACCESS_ENABLED = 'true';
-    expect(isSupportAccessEnabled()).toBe(true);
-  });
-
-  test('a confirmed production deployment pins enforcement on whatever the switch says', () => {
-    process.env.VERCEL_ENV = 'production';
-    process.env.VERCEL_TARGET_ENV = 'production';
-    delete process.env.SUPPORT_ACCESS_ENABLED;
-    expect(isSupportAccessEnabled()).toBe(true);
-    process.env.SUPPORT_ACCESS_ENABLED = 'flase';
-    expect(isSupportAccessEnabled()).toBe(true);
-  });
-
-  test('a preview deployment keeps the opt-in switch', () => {
-    process.env.VERCEL_ENV = 'preview';
-    process.env.VERCEL_TARGET_ENV = 'preview';
-    delete process.env.SUPPORT_ACCESS_ENABLED;
-    expect(isSupportAccessEnabled()).toBe(false);
-  });
-});
 
 describe('support access allowlists', () => {
   test('never list is disjoint from both allowlists', () => {

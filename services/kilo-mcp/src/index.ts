@@ -108,6 +108,13 @@ import OAuthProvider, {
   type ResolveExternalTokenResult,
 } from '@cloudflare/workers-oauth-provider';
 import type { ZodError } from 'zod';
+
+declare global {
+  interface Env {
+    STS_BROKER_CALLER_HMAC_KEY?: string;
+  }
+}
+
 /** The bundled catalog dumped by apps/web/src/scripts/mcp-catalog (s1). */
 const catalog = catalogJson as unknown as Catalog;
 /** Delegated callers see only the procedures covered by their consent. */

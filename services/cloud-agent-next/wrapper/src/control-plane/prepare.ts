@@ -260,6 +260,7 @@ export type PrepareDeps = {
   /** This wrapper's allocation; a workspace stamped by another one came from a snapshot. */
   allocationId: string;
   log?: (message: string) => void;
+  onDiagnostic?: ControlDiagnosticReporter;
   onNativeDiagnostic?: ControlDiagnosticReporter;
   onPreparedRoute?: (spec: ControlPlaneRouteSpec) => void;
   /**
@@ -672,6 +673,18 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     });
   }
 
+  function reportPreparationFailure(
+    step: ControlPlanePreparationStep,
+    subtype: string | undefined
+  ) {
+    // Keep the free-text error and git failure in the file log.
+    deps.onDiagnostic?.('wrapper.lifecycle', {
+      phase: 'prepare_failed',
+      preparationStep: step,
+      ...(subtype === undefined ? {} : { subtype }),
+    });
+  }
+
   function emitFailure(
     sessionId: string,
     step: ControlPlanePreparationStep,
@@ -713,12 +726,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       ...(checkoutDiagnostics === undefined ? {} : { reviewCheckout: checkoutDiagnostics }),
       ...(remoteBranchRefCount === undefined ? {} : { remoteBranchRefCount }),
     });
-    // Closed native record; the free-text error and git failure stay in the file log.
-    deps.onNativeDiagnostic?.('wrapper.lifecycle', {
-      phase: 'prepare_failed',
-      preparationStep: step,
-      ...(subtype === undefined ? {} : { subtype }),
-    });
+    reportPreparationFailure(step, subtype);
   }
 
   async function withinStep<T>(
@@ -2305,6 +2313,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         ? controller.signal
         : AbortSignal.any([externalSignal, controller.signal]);
     log(`control-plane sandbox prepare received directory=${input.directory} mode=${input.mode}`);
+    let currentStep: ControlPlanePreparationStep = 'sandbox_start';
     try {
       await mkdir(input.directory);
       const result = await withWorkspaceLock(input.directory, async () => {
@@ -2332,7 +2341,9 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
           additionalHostCredentials(credentials?.gitCredentials),
           cloneEnv,
           redact,
-          () => undefined,
+          step => {
+            currentStep = step;
+          },
           signal,
           undefined,
           [],
@@ -2383,6 +2394,15 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       };
     } catch (error) {
       signal.throwIfAborted();
+      const subtype = error instanceof WrapperBootstrapError ? error.subtype : undefined;
+      log(
+        `control-plane sandbox prepare failed workspace=${input.workspaceId} step=${currentStep}${
+          subtype === undefined ? '' : ` subtype=${subtype}`
+        } error=${redact(error instanceof Error ? error.message : String(error))}${
+          error instanceof WrapperBootstrapError && error.gitFailure ? ` ${error.gitFailure}` : ''
+        }`
+      );
+      reportPreparationFailure(currentStep, subtype);
       if (error instanceof SandboxPrepareError) throw error;
       if (error instanceof WrapperBootstrapError) {
         throw new SandboxPrepareError(

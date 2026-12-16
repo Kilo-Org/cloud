@@ -98,7 +98,7 @@ import {
 } from './routes.js';
 import { pinFromInput, type EnsureAllocationInput } from './provider-pin.js';
 import { workspacePlacementInput } from './workspace-placement.js';
-import { parsePersistedPrepareSpec, workspaceGitUrls } from './prepare-spec.js';
+import { parsePersistedPrepareSpec } from './prepare-spec.js';
 import type { Platform } from './platform.js';
 import type { createLaunchState } from './launch.js';
 import { touchActivity, type Allocation } from './allocation-events.js';
@@ -470,7 +470,7 @@ export async function runPrepare(
   source: ControlPlaneCredentialSource,
   sandboxSelection?: ControlPlaneSandboxSelection,
   environment?: SessionEnvironmentReference,
-  intent?: { stopEpoch?: number; intentAt?: number; profileId?: string }
+  intent?: { stopEpoch?: number; intentAt?: number }
 ): Promise<ControlPlaneRouteView> {
   // Stale preparation (work created before the Stop) must not revive the sandbox.
   const stop = await owners.stop.read();
@@ -523,36 +523,15 @@ export async function runPrepare(
         : parsePersistedPrepareSpec(workspace.prepareSpecJson);
     if (state.kind !== 'connected' || workspace.desiredState !== 'ready' || prepared === null)
       return { state: 'unknown', stopEpoch: stop.epoch, stopAt: stop.at };
-    const endpoint = (url: string) => url.replace(/\.git$/, '');
-    const preparedRepositories = workspaceGitUrls(prepared).map(endpoint);
-    const sourceRepository = source.repository;
-    const sourceUrl =
-      sourceRepository?.type === 'github'
-        ? `https://github.com/${sourceRepository.repo}`
-        : sourceRepository?.url;
+    // A chat may attach only to its own workspace. The record decides the
+    // directory, checkout and environment. The chat's repository credential
+    // still follows the chat's source, which the v1 chat route builds from
+    // this same record.
     const mismatchedFields = Object.entries({
       workspaceId: source.workspaceId !== workspace.workspaceId,
       scopeId: source.scopeId !== workspace.workspaceId,
       userId: source.userId !== workspace.spec.owner.userId,
       orgId: (source.orgId ?? null) !== workspace.spec.owner.orgId,
-      directory: spec.directory !== workspace.spec.directory,
-      profileId: (intent?.profileId ?? null) !== workspace.spec.profileId,
-      environmentId: (environment?.environmentId ?? null) !== workspace.spec.environmentId,
-      environment:
-        JSON.stringify(environment ?? null) !== JSON.stringify(workspace.spec.environment),
-      repositories:
-        JSON.stringify(workspaceGitUrls(spec).map(endpoint)) !==
-        JSON.stringify(preparedRepositories),
-      roots:
-        JSON.stringify(
-          spec.roots?.map(root => [root.directory, root.repoFullName, root.branch]) ?? []
-        ) !==
-        JSON.stringify(
-          prepared.roots?.map(root => [root.directory, root.repoFullName, root.branch]) ?? []
-        ),
-      branch: prepared.branch !== undefined && spec.branch !== prepared.branch,
-      sourceRepository:
-        sourceUrl !== undefined && !preparedRepositories.includes(endpoint(sourceUrl)),
     }).flatMap(([field, mismatches]) => (mismatches ? [field] : []));
     if (mismatchedFields.length > 0) {
       logControlDiagnostic(
@@ -571,6 +550,7 @@ export async function runPrepare(
     // opens the chat runtime on that checkout.
     spec = {
       ...spec,
+      directory: workspace.spec.directory,
       git: prepared.git,
       roots: prepared.roots,
       branch: prepared.branch,

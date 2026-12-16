@@ -1,4 +1,5 @@
 import {
+  brokerProofFromEnv,
   SecretUnavailableError,
   readLegacyBinding,
   secretsSource as sharedSecretsSource,
@@ -9,6 +10,13 @@ import {
   type Secrets,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
+
+export type StsBrokerEnv = { STS_BROKER_CALLER_HMAC_KEY?: string; STS_ENVIRONMENT?: string };
+
+export function stsBrokerProof(env: StsBrokerEnv) {
+  const environment = env.STS_ENVIRONMENT === 'development' ? 'development' : 'production';
+  return brokerProofFromEnv(env, 'cloud-agent-next', environment);
+}
 
 /**
  * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no
@@ -73,11 +81,12 @@ type BindingName =
  * deployment holds, `sts` reads the bundle. An absent selector means `secrets-store`; any other
  * value refuses every read. A failed bundle read fails the read; it never falls back.
  */
-export type CloudAgentNextSecretsEnv = Partial<Record<BindingName, LegacySecretValue>> & {
-  ENVIRONMENT?: string;
-  SECRETS_SOURCE?: string;
-  STS?: BundleBinding;
-};
+export type CloudAgentNextSecretsEnv = StsBrokerEnv &
+  Partial<Record<BindingName, LegacySecretValue>> & {
+    ENVIRONMENT?: string;
+    SECRETS_SOURCE?: string;
+    STS?: BundleBinding;
+  };
 
 export type SecretsSource = 'secrets-store' | 'sts';
 
@@ -99,12 +108,12 @@ export function secretsSource(
 }
 
 /** The isolate's bundle client; a deployment without the binding cannot read the bundle. */
-function bundleSecrets(env: Pick<CloudAgentNextSecretsEnv, 'STS'>): Secrets {
+function bundleSecrets(env: Pick<CloudAgentNextSecretsEnv, 'STS'> & StsBrokerEnv): Secrets {
   const binding = env.STS;
   if (binding === undefined) {
     throw new Error('the STS source is selected but the STS service binding is missing');
   }
-  return workerSecretsFor(binding);
+  return workerSecretsFor(binding, { brokerProof: stsBrokerProof(env) });
 }
 
 /**
@@ -113,7 +122,7 @@ function bundleSecrets(env: Pick<CloudAgentNextSecretsEnv, 'STS'>): Secrets {
  * invocation's `waitUntil`.
  */
 async function readBundleSecret(
-  env: Pick<CloudAgentNextSecretsEnv, 'SECRETS_SOURCE' | 'STS'>,
+  env: Pick<CloudAgentNextSecretsEnv, 'STS'> & StsBrokerEnv,
   name: CloudAgentNextSecretName,
   ctx?: SecretsExecutionContext
 ): Promise<string> {

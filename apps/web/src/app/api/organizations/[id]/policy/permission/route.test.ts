@@ -426,7 +426,6 @@ localConsentE2e(
         KILO_API_BEARER_ACCEPT: 'legacy-and-uts-additive',
         UTS_WEB_AUTHORITY_OUTBOX: 'on',
         UTS_WEB_AUTHORITY_SCRUB: 'on',
-        UTS_WEB_ACCOUNT_COPY: 'off',
         UTS_BROWSER_SESSIONS: 'off',
       });
       mockAuthorityTransport.mockReturnValue({
@@ -951,8 +950,9 @@ test('keeps a direct membership lock when the organization is omitted from the p
     .where(eq(organizations.id, organizationId));
   const blocked = await requestProfile({ token });
   expect(blocked.status).toBe(200);
-  expect(await blocked.json()).toMatchObject({
-    organizations: [{ id: child }],
+  const blockedBody = await blocked.json();
+  expect(blockedBody.organizations).toBeUndefined();
+  expect(blockedBody).toMatchObject({
     clientContext: {
       status: 'available',
       lockedOrganizationId: organizationId,

@@ -8,13 +8,17 @@ import {
   markSecurityAgentCommandRetriesExhausted,
   transitionSecurityAgentCommandWithCurrentState,
 } from '@kilocode/db';
+import { organizations } from '@kilocode/db/schema';
 import type * as DbModule from '@kilocode/db';
 import { getWorkerDb } from '@kilocode/db/client';
+import { clearGitHubEgressRouteCacheForTest } from '@kilocode/worker-utils/github-egress-route';
 import { transitionAnalysisStartLifecycle } from './analysis-start-lifecycle.js';
 import {
   ensureManualAnalysisQueueRow,
   prepareActiveAnalysisRestart,
   releaseOrphanedStartReservation,
+  settlePreparedActiveRestartClaim,
+  transitionManualAnalysisQueueFromStart,
   tryAcquireAnalysisStartLease,
 } from './db/queries.js';
 import type * as QueriesModule from './db/queries.js';
@@ -45,6 +49,8 @@ vi.mock('./db/queries.js', async importOriginal => {
   return {
     ...actual,
     prepareActiveAnalysisRestart: vi.fn(),
+    settlePreparedActiveRestartClaim: vi.fn(async () => undefined),
+    transitionManualAnalysisQueueFromStart: vi.fn(async () => undefined),
     tryAcquireAnalysisStartLease: vi.fn(async () => true),
     releaseOrphanedStartReservation: vi.fn(async () => undefined),
   };
@@ -181,6 +187,40 @@ function fakeAdmissionDb(options: {
   return db;
 }
 
+function routeLookupFailureDb(admissionOptions: Parameters<typeof fakeAdmissionDb>[0]) {
+  const baseDb = fakeAdmissionDb(admissionOptions);
+  return {
+    ...baseDb,
+    select: () => {
+      const chain = baseDb.select();
+      return {
+        ...chain,
+        from: (table: unknown) => {
+          if (table === organizations) {
+            return {
+              where: () => ({
+                limit: async () => {
+                  throw new Error('route lookup database unavailable');
+                },
+              }),
+            };
+          }
+          return (chain as { from: (table: unknown) => unknown }).from(table);
+        },
+      };
+    },
+  };
+}
+
+function routeFailureEnv(): CloudflareEnv {
+  return {
+    ...manualStartEnv(),
+    GIT_TOKEN_SERVICE: {
+      getTokenForRepositoryId: async () => ({ success: true, token: 'github-token' }),
+    },
+  } as unknown as CloudflareEnv;
+}
+
 function manualStartEnv(): CloudflareEnv {
   return {
     GIT_TOKEN_SERVICE: {
@@ -200,8 +240,13 @@ function manualStartEnv(): CloudflareEnv {
 }
 
 beforeEach(() => {
+  clearGitHubEgressRouteCacheForTest();
   vi.mocked(startSecurityAnalysis).mockReset();
   vi.mocked(prepareActiveAnalysisRestart).mockReset();
+  vi.mocked(settlePreparedActiveRestartClaim).mockReset();
+  vi.mocked(settlePreparedActiveRestartClaim).mockResolvedValue(undefined);
+  vi.mocked(transitionManualAnalysisQueueFromStart).mockReset();
+  vi.mocked(transitionManualAnalysisQueueFromStart).mockResolvedValue(undefined);
   vi.mocked(tryAcquireAnalysisStartLease).mockReset();
   vi.mocked(tryAcquireAnalysisStartLease).mockResolvedValue(true);
   vi.mocked(releaseOrphanedStartReservation).mockReset();
@@ -542,6 +587,67 @@ describe('processManualAnalysisStart', () => {
     expect(startSecurityAnalysis).toHaveBeenCalledWith(
       expect.objectContaining({ githubToken: 'github-token', githubRepo: 'kilo/new-name' })
     );
+  });
+
+  it('replays a route lookup failure as a retryable manual start', async () => {
+    const db = routeLookupFailureDb({
+      admissionAnalysisStatus: null,
+      queueRowId: 'queue-row-route',
+      actorRow: { id: 'user-123', api_token_pepper: null },
+      configRow: { config: { analysis_mode: 'auto' } },
+      findingRow: { ...finding, provider_repository_id: '4242' },
+    });
+
+    await expect(
+      processManualAnalysisStart({
+        db: db as never,
+        isFinalAttempt: false,
+        env: routeFailureEnv(),
+        command,
+      })
+    ).rejects.toBeInstanceOf(RetryableManualAnalysisStartError);
+
+    expect(startSecurityAnalysis).not.toHaveBeenCalled();
+    expect(transitionManualAnalysisQueueFromStart).not.toHaveBeenCalled();
+    expect(releaseOrphanedStartReservation).not.toHaveBeenCalled();
+  });
+
+  it('settles the manual claim and releases its reservation when route failure exhausts retries', async () => {
+    const writes: unknown[] = [];
+    const db = routeLookupFailureDb({
+      admissionAnalysisStatus: null,
+      queueRowId: 'queue-row-route-final',
+      actorRow: { id: 'user-123', api_token_pepper: null },
+      configRow: { config: { analysis_mode: 'auto' } },
+      findingRow: { ...finding, provider_repository_id: '4242' },
+      writes,
+    });
+
+    await expect(
+      processManualAnalysisStart({
+        db: db as never,
+        isFinalAttempt: true,
+        env: routeFailureEnv(),
+        command,
+      })
+    ).resolves.toEqual({ status: 'failed', resultCode: 'TEMP_TOKEN_FAILURE' });
+
+    expect(startSecurityAnalysis).not.toHaveBeenCalled();
+    const claim = writes.find(
+      entry =>
+        typeof entry === 'object' &&
+        entry !== null &&
+        (entry as { kind?: string }).kind === 'insert'
+    ) as { values?: { claim_token?: string } } | undefined;
+    expect(claim?.values?.claim_token).toEqual(expect.any(String));
+    expect(transitionManualAnalysisQueueFromStart).toHaveBeenCalledWith(db, {
+      findingId: finding.id,
+      claimToken: claim?.values?.claim_token,
+      status: 'failed',
+      failureCode: 'TEMP_TOKEN_FAILURE',
+      errorMessage: 'GitHub egress route lookup failed',
+    });
+    expect(releaseOrphanedStartReservation).toHaveBeenCalledWith(db, finding.id);
   });
 
   it('restarts an active run without owner capacity and keeps interruption best-effort', async () => {
@@ -999,8 +1105,8 @@ describe('processManualAnalysisStart', () => {
 });
 
 describe('consumeManualAnalysisBatch', () => {
-  function queueMessage(attempts = 1) {
-    return { body: command, attempts, ack: vi.fn(), retry: vi.fn() };
+  function queueMessage(attempts = 1, body: ManualAnalysisStartCommand = command) {
+    return { body, attempts, ack: vi.fn(), retry: vi.fn() };
   }
 
   it('persists running and terminal state before acknowledging', async () => {
@@ -1170,6 +1276,138 @@ describe('consumeManualAnalysisBatch', () => {
       expect(markSecurityAgentCommandRetriesExhausted).not.toHaveBeenCalled();
     }
   );
+
+  it('replays a route lookup failure on a non-final delivery', async () => {
+    const message = queueMessage(2);
+    const db = routeLookupFailureDb({
+      admissionAnalysisStatus: null,
+      queueRowId: 'queue-row-route-replay',
+      actorRow: { id: 'user-123', api_token_pepper: null },
+      configRow: { config: { analysis_mode: 'auto' } },
+      findingRow: { ...finding, provider_repository_id: '4242' },
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    await consumeManualAnalysisBatch(
+      { messages: [message] } as never,
+      {
+        ...routeFailureEnv(),
+        HYPERDRIVE: { connectionString: 'postgres://worker' },
+      } as CloudflareEnv
+    );
+
+    expect(message.retry).toHaveBeenCalledWith({ delaySeconds: 60 });
+    expect(message.ack).not.toHaveBeenCalled();
+    expect(transitionSecurityAgentCommandWithCurrentState).toHaveBeenCalledTimes(1);
+    expect(transitionSecurityAgentCommandWithCurrentState).toHaveBeenCalledWith(
+      db,
+      expect.objectContaining({ status: 'running' })
+    );
+    expect(transitionManualAnalysisQueueFromStart).not.toHaveBeenCalled();
+    expect(releaseOrphanedStartReservation).not.toHaveBeenCalled();
+    expect(markSecurityAgentCommandRetriesExhausted).not.toHaveBeenCalled();
+  });
+
+  it('settles the manual claim and command when route lookup retries are exhausted', async () => {
+    const message = queueMessage(4);
+    const db = routeLookupFailureDb({
+      admissionAnalysisStatus: null,
+      queueRowId: 'queue-row-route-exhausted',
+      actorRow: { id: 'user-123', api_token_pepper: null },
+      configRow: { config: { analysis_mode: 'auto' } },
+      findingRow: { ...finding, provider_repository_id: '4242' },
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    await consumeManualAnalysisBatch(
+      { messages: [message] } as never,
+      {
+        ...routeFailureEnv(),
+        HYPERDRIVE: { connectionString: 'postgres://worker' },
+      } as CloudflareEnv
+    );
+
+    expect(transitionManualAnalysisQueueFromStart).toHaveBeenCalledWith(db, {
+      findingId: command.findingId,
+      claimToken: expect.any(String),
+      status: 'failed',
+      failureCode: 'TEMP_TOKEN_FAILURE',
+      errorMessage: 'GitHub egress route lookup failed',
+    });
+    expect(releaseOrphanedStartReservation).toHaveBeenCalledWith(db, command.findingId);
+    expect(transitionSecurityAgentCommandWithCurrentState).toHaveBeenLastCalledWith(
+      db,
+      expect.objectContaining({
+        status: 'failed',
+        resultCode: 'TEMP_TOKEN_FAILURE',
+      })
+    );
+    expect(message.ack).toHaveBeenCalledTimes(1);
+    expect(message.retry).not.toHaveBeenCalled();
+    expect(markSecurityAgentCommandRetriesExhausted).not.toHaveBeenCalled();
+  });
+
+  it('replays an active-restart route lookup failure on a non-final delivery', async () => {
+    const message = queueMessage(2, { ...command, restartActive: true });
+    const db = routeLookupFailureDb({
+      admissionAnalysisStatus: null,
+      actorRow: { id: 'user-123', api_token_pepper: null },
+      configRow: { config: { analysis_mode: 'auto' } },
+      findingRow: { ...finding, provider_repository_id: '4242' },
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    await consumeManualAnalysisBatch(
+      { messages: [message] } as never,
+      {
+        ...routeFailureEnv(),
+        HYPERDRIVE: { connectionString: 'postgres://worker' },
+      } as CloudflareEnv
+    );
+
+    expect(message.retry).toHaveBeenCalledWith({ delaySeconds: 60 });
+    expect(message.ack).not.toHaveBeenCalled();
+    expect(settlePreparedActiveRestartClaim).not.toHaveBeenCalled();
+    expect(releaseOrphanedStartReservation).not.toHaveBeenCalled();
+    expect(markSecurityAgentCommandRetriesExhausted).not.toHaveBeenCalled();
+  });
+
+  it('settles a prepared active-restart claim and command when route lookup retries are exhausted', async () => {
+    const message = queueMessage(4, { ...command, restartActive: true });
+    const db = routeLookupFailureDb({
+      admissionAnalysisStatus: null,
+      actorRow: { id: 'user-123', api_token_pepper: null },
+      configRow: { config: { analysis_mode: 'auto' } },
+      findingRow: { ...finding, provider_repository_id: '4242' },
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    await consumeManualAnalysisBatch(
+      { messages: [message] } as never,
+      {
+        ...routeFailureEnv(),
+        HYPERDRIVE: { connectionString: 'postgres://worker' },
+      } as CloudflareEnv
+    );
+
+    expect(settlePreparedActiveRestartClaim).toHaveBeenCalledWith(db, {
+      findingId: command.findingId,
+      commandId: command.commandId,
+      failureCode: 'TEMP_TOKEN_FAILURE',
+      errorMessage: 'GitHub egress route lookup failed',
+    });
+    expect(releaseOrphanedStartReservation).toHaveBeenCalledWith(db, command.findingId);
+    expect(transitionSecurityAgentCommandWithCurrentState).toHaveBeenLastCalledWith(
+      db,
+      expect.objectContaining({
+        status: 'failed',
+        resultCode: 'TEMP_TOKEN_FAILURE',
+      })
+    );
+    expect(message.ack).toHaveBeenCalledTimes(1);
+    expect(message.retry).not.toHaveBeenCalled();
+    expect(markSecurityAgentCommandRetriesExhausted).not.toHaveBeenCalled();
+  });
 
   it('settles the command when the retryable start exhausts its delivery budget', async () => {
     const message = queueMessage(4);

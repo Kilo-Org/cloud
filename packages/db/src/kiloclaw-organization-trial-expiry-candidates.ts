@@ -5,12 +5,16 @@ import {
   kiloclaw_instances,
   kiloclaw_subscriptions,
   kilocode_users,
-  organization_seats_purchases,
   organizations,
   type Organization,
   type OrganizationSeatsPurchase,
 } from './schema';
 import type { KiloClawPlan } from './schema-types';
+import {
+  billingOrganization,
+  billingOrganizationJoin,
+  latestBillingOrganizationSeatPurchaseStatus,
+} from './organization-entitlement';
 
 export type OrganizationTrialExpiryCandidateRow = {
   id: string;
@@ -40,18 +44,8 @@ export type ListOrganizationTrialExpiryEnforcementCandidatesOptions = {
   limit: number;
 };
 
-function organizationHardExpiryBoundaryExpression() {
-  return sql<string>`coalesce(${organizations.free_trial_end_at}, ${organizations.created_at} + interval '14 days') + interval '3 days'`;
-}
-
-function latestOrganizationSeatPurchaseStatusExpression() {
-  return sql<OrganizationSeatsPurchase['subscription_status'] | null>`(
-    select ${organization_seats_purchases.subscription_status}
-    from ${organization_seats_purchases}
-    where ${organization_seats_purchases.organization_id} = ${organizations.id}
-    order by ${organization_seats_purchases.created_at} desc
-    limit 1
-  )`;
+export function organizationHardExpiryBoundaryExpression() {
+  return sql<string>`coalesce(${billingOrganization.free_trial_end_at}, ${billingOrganization.created_at} + interval '14 days') + interval '3 days'`;
 }
 
 function activeLiveOrganizationManagedRowFilter() {
@@ -95,11 +89,11 @@ function selectOrganizationTrialExpiryCandidateFields() {
     plan: kiloclaw_subscriptions.plan,
     organization_id: kiloclaw_instances.organization_id,
     organization_name: organizations.name,
-    organization_created_at: organizations.created_at,
-    organization_free_trial_end_at: organizations.free_trial_end_at,
-    organization_require_seats: organizations.require_seats,
-    organization_settings: organizations.settings,
-    latest_seat_purchase_status: latestOrganizationSeatPurchaseStatusExpression().as(
+    organization_created_at: billingOrganization.created_at,
+    organization_free_trial_end_at: billingOrganization.free_trial_end_at,
+    organization_require_seats: billingOrganization.require_seats,
+    organization_settings: billingOrganization.settings,
+    latest_seat_purchase_status: latestBillingOrganizationSeatPurchaseStatus().as(
       'latest_seat_purchase_status'
     ),
     hard_expiry_boundary: organizationHardExpiryBoundaryExpression().as('hard_expiry_boundary'),
@@ -115,7 +109,8 @@ function selectOrganizationTrialExpiryCandidateQuery(
     .from(kiloclaw_subscriptions)
     .innerJoin(kilocode_users, eq(kiloclaw_subscriptions.user_id, kilocode_users.id))
     .innerJoin(kiloclaw_instances, eq(kiloclaw_subscriptions.instance_id, kiloclaw_instances.id))
-    .innerJoin(organizations, eq(kiloclaw_instances.organization_id, organizations.id));
+    .innerJoin(organizations, eq(kiloclaw_instances.organization_id, organizations.id))
+    .innerJoin(billingOrganization, billingOrganizationJoin({ includeDeleted: true }));
 }
 
 export async function listOrganizationTrialExpiryEnforcementCandidates(

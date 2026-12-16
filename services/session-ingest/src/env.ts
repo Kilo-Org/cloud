@@ -40,6 +40,7 @@ export type Env = ProductionBindings &
      * The STS broker: the secret bundle, and the token mint the hosted-lifecycle dual write needs.
      * A profile or fixture that binds only the bundle keeps the PostgreSQL-only behavior.
      */
+    STS_BROKER_CALLER_HMAC_KEY?: string;
     STS?: BundleBinding & Partial<Pick<StsBinding, 'mintTokens'>>;
     /** Session Sync's hosted lifecycle (delete, metadata); absent in a deployment that binds none. */
     SESSION_SYNC?: Fetcher;
@@ -48,7 +49,6 @@ export type Env = ProductionBindings &
     DIRECT_INGEST_PERCENT: string;
     DIRECT_INGEST_MAX_BYTES: string;
     SESSION_SHARE_TOKEN_MIN_IAT: string;
-    SESSION_INGEST_RPC_CALLER_ACCEPT?: string;
     /**
      * Dormant writer-owned live-roster registration. Unset, `off` or any unknown
      * value leaves the legacy heartbeat path without session-row claims; only `on`

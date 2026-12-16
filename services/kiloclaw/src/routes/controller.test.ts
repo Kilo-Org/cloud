@@ -60,7 +60,6 @@ function makeEnv(options?: {
   workerEnv?: string;
   tryMarkInstanceReady?: Mock;
   internalApiSecret?: string;
-  webInternalAuth?: string;
   sts?: {
     mintTokens: (request: { tokens: { audience: string; scope: string }[] }) => Promise<unknown>;
   };
@@ -100,8 +99,7 @@ function makeEnv(options?: {
           writeDataPoint: options.writeDataPoint,
         }
       : undefined,
-    BACKEND_API_URL: options?.backendApiUrl ?? 'https://kilo.test',
-    WEB_INTERNAL_AUTH: options?.webInternalAuth,
+    BACKEND_API_URL: options?.backendApiUrl ?? 'http://localhost:3000',
     STS: options?.sts,
     NEXT_PUBLIC_POSTHOG_KEY: options?.posthogKey,
     HYPERDRIVE: options?.hyperdriveConnectionString
@@ -589,7 +587,11 @@ describe('POST /checkin', () => {
 
   it('includes instanceId when dispatching instance-ready notifications for instance-keyed sandboxes', async () => {
     const tryMarkInstanceReady = vi.fn().mockResolvedValue({ shouldNotify: true, userId: null });
-    const env = makeEnv({ tryMarkInstanceReady, internalApiSecret: 'internal-secret' });
+    const env = makeEnv({
+      tryMarkInstanceReady,
+      internalApiSecret: 'internal-secret',
+      workerEnv: 'development',
+    });
     const instanceId = '11111111-1111-4111-8111-111111111111';
     const instanceSandboxId = 'ki_11111111111141118111111111111111';
     const headers = await makeAuthHeaders(instanceSandboxId);
@@ -612,7 +614,7 @@ describe('POST /checkin', () => {
       expect(fetchSpy).toHaveBeenCalled();
     });
     expect(fetchSpy).toHaveBeenCalledWith(
-      'https://kilo.test/api/internal/kiloclaw/instance-ready',
+      'http://localhost:3000/api/internal/kiloclaw/instance-ready',
       {
         method: 'POST',
         headers: {
@@ -631,7 +633,11 @@ describe('POST /checkin', () => {
 
   it('still dispatches instance-ready notification when the one-time email gate is closed', async () => {
     const tryMarkInstanceReady = vi.fn().mockResolvedValue({ shouldNotify: false, userId: null });
-    const env = makeEnv({ tryMarkInstanceReady, internalApiSecret: 'internal-secret' });
+    const env = makeEnv({
+      tryMarkInstanceReady,
+      internalApiSecret: 'internal-secret',
+      workerEnv: 'development',
+    });
     const headers = await makeAuthHeaders();
     const fetchSpy = vi
       .spyOn(globalThis, 'fetch')
@@ -652,7 +658,7 @@ describe('POST /checkin', () => {
       expect(fetchSpy).toHaveBeenCalled();
     });
     expect(fetchSpy).toHaveBeenCalledWith(
-      'https://kilo.test/api/internal/kiloclaw/instance-ready',
+      'http://localhost:3000/api/internal/kiloclaw/instance-ready',
       {
         method: 'POST',
         headers: {
@@ -674,7 +680,7 @@ describe('instance-ready web internal auth', () => {
     vi.restoreAllMocks();
   });
 
-  it('sends an STS bearer and no internal secret when WEB_INTERNAL_AUTH is sts', async () => {
+  it('sends an STS bearer and no internal secret to production web', async () => {
     const tryMarkInstanceReady = vi.fn().mockResolvedValue({ shouldNotify: true, userId: null });
     const mintTokens = vi.fn(
       async (request: { tokens: { audience: string; scope: string }[] }) => ({
@@ -691,7 +697,6 @@ describe('instance-ready web internal auth', () => {
     );
     const env = makeEnv({
       tryMarkInstanceReady,
-      webInternalAuth: 'sts',
       sts: { mintTokens },
       backendApiUrl: 'https://app.kilo.ai',
     });

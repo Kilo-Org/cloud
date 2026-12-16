@@ -101,36 +101,53 @@ that need an allow-listed sandbox address.
 2. Add both addresses to the IP allow list of both GitHub Apps, `kiloconnect` and
    `kiloconnect-lite`. If one app's list is missing an address, organizations that
    installed that app are refused.
-3. Set `GITHUB_EGRESS_ORG_IDS` in every workload that makes GitHub installation-token
+3. Set `GITHUB_EGRESS_ORIGIN` in every workload that makes GitHub installation-token
    calls: the web application, `git-token-service`, `cloud-agent-next`, Cloudflare
-   Security Sync, and Security Auto Analysis.
-4. Set `GITHUB_EGRESS_ORIGIN` in the same workloads. A call for an enrolled organization
-   fails closed when the origin is unset or invalid. It never falls back to the direct
-   path.
-5. Enroll a Kilo organization only after its GitHub organization has the inheritance
-   setting on, and, for AWS compute, after the stack **Egress IP** is on the allow list.
+   Security Sync, and Security Auto Analysis. A call for an organization with the
+   GitHub egress admin setting enabled fails closed when the origin is unset or invalid.
+   It never falls back to the direct path.
+4. In the web admin organization page, turn on **GitHub Egress** for the Kilo
+   organization. Do this only after its GitHub organization has the inheritance setting
+   on, and, for AWS compute, after the stack **Egress IP** is on the allow list.
+   If any workload currently sets `GITHUB_EGRESS_ORG_IDS`, keep it during this rollout
+   and follow [Migrating from GITHUB_EGRESS_ORG_IDS](#migrating-from-github_egress_org_ids).
 
-`GITHUB_EGRESS_ORG_IDS` is a comma-separated list of Kilo organization UUIDs. Entries are
-exact; surrounding whitespace is trimmed; there is no wildcard. Unset or blank keeps every
-organization on the direct path. Use placeholders like these in deployment notes:
+### Migrating from GITHUB_EGRESS_ORG_IDS
+
+This release keeps `GITHUB_EGRESS_ORG_IDS` as a fallback while the organization
+admin setting takes over. An organization uses the shared route when its admin
+setting is enabled or its id is in the legacy list.
+
+1. Deploy this release with the existing `GITHUB_EGRESS_ORG_IDS` values still
+   configured in every workload and in Vercel.
+2. Enable GitHub Egress in the web admin organization page for every organization
+   listed in each workload's `GITHUB_EGRESS_ORG_IDS` and in Vercel.
+3. Verify that each listed organization still uses the shared route.
+4. In a follow-up release, remove `GITHUB_EGRESS_ORG_IDS` from every Worker Wrangler
+   config and from Vercel. Do not remove it before step 2 completes.
+
+If you roll back before the legacy variable is removed, the old build still reads
+`GITHUB_EGRESS_ORG_IDS`. If you roll back after it is removed, restore the old
+comma-separated value in each affected workload before or with the rollback.
+
+`GITHUB_EGRESS_ORIGIN` is the egress origin, for example:
 
 ```sh
-GITHUB_EGRESS_ORG_IDS=00000000-0000-4000-8000-000000000001,00000000-0000-4000-8000-000000000002
 GITHUB_EGRESS_ORIGIN=https://egress.example.com
 ```
 
-An installation uses the shared route when at least one Kilo organization that owns it is
-listed. An unknown, unlisted, or personal installation stays direct. Cloud Agent uses the
-token service route for a managed session and the workspace organization for its hosted
-pull-request read.
+The organization admin setting `github_egress_enabled` in `organizations.settings`
+is off by default. An installation uses the shared route when at least one Kilo
+organization that owns it has the setting enabled. An unknown, disabled, or personal
+installation stays direct. Cloud Agent uses the token service route for a managed
+session and the workspace organization for its hosted pull-request read.
 
-There is no customer setting and no admin mutation for this enrollment. Only a Kilo
-operator changes it. To enroll or remove an organization, change `GITHUB_EGRESS_ORG_IDS`
-and deploy the workloads.
+Only a Kilo admin changes the setting. Each route resolver caches a decision per isolate
+for up to 60 seconds, so setting changes propagate within one minute.
 
-Set both variables in the production Wrangler configs for `git-token-service`,
+Set `GITHUB_EGRESS_ORIGIN` in the production Wrangler configs for `git-token-service`,
 `cloud-agent-next`, `cloudflare-security-sync`, and `security-auto-analysis`.
-Set both variables in Vercel for the production web app.
+Set it in Vercel for the production web app.
 
 ## Troubleshooting
 
@@ -140,7 +157,7 @@ that GitHub did not accept the caller's source address. Check these items in ord
 - The organization has **Enable IP allow list configuration for installed GitHub Apps**
   on.
 - Both shared egress addresses are in the IP allow list of both GitHub Apps.
-- The Kilo organization is in `GITHUB_EGRESS_ORG_IDS` in the workload that made the call.
+- The Kilo organization has **GitHub Egress** enabled in the web admin organization page.
 - For a Git operation in an AWS Cloud Agent sandbox, the stack **Egress IP** is in the
   organization allow list.
 - The session uses AWS compute, not Cloudflare compute, when Git must work under an allow
@@ -151,7 +168,7 @@ that GitHub did not accept the caller's source address. Check these items in ord
 
 - IP allow lists are a GitHub Enterprise Cloud feature.
 - The shared egress is IPv4 only.
-- The shared pair is common to every enrolled organization. A dedicated address per
+- The shared pair is common to every enabled organization. A dedicated address per
   organization is not part of v1.
 - User-token flows stay direct and need a manual entry, as described above.
 - Cloudflare container Git stays direct and is not supported under an allow list in v1.

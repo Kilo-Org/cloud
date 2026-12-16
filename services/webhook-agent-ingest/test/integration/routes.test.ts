@@ -643,7 +643,6 @@ describe('Hono Routes', () => {
         new Request(metadataUrl),
         {
           ENVIRONMENT: 'development',
-          EXECUTION_CALLBACK_CREDENTIAL_ACCEPT: 'sts-only',
           STS_ENVIRONMENT: 'production',
         } as Env,
         createExecutionContext()

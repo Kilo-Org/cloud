@@ -434,12 +434,10 @@ binds these objects directly at deploy time. Every public Durable Object RPC met
 verifies a capability token (`src/dos/capability-auth.ts`): a base64url HMAC-SHA256, keyed by this
 Worker's own `STS_DO_CAPABILITY_KEY` secret, over the object class, the method, the object name
 and a 30-second bucket. STS's own call sites mint one token per call. The key is a plain Worker
-secret, never an Infisical bundle value, so no workload can read it. Provision it with
-`wrangler secret put STS_DO_CAPABILITY_KEY` (32+ random characters) per deployed block; until it
-exists, calls run the pre-rollout legacy path with or without a token. Once it exists it enforces
-by default: an absent or present-but-invalid token is refused before any state mutation, fetch or
-signing, and a key that is set but malformed refuses every call instead of silently disabling the
-check.
+secret, never an Infisical bundle value, so no workload can read it. Configure it before serving
+traffic in a new deployment. With a key configured, absent and invalid tokens are refused before
+any state mutation, fetch or signing. A malformed key refuses every call. Missing keys also refuse
+every call except on the local development and test issuers.
 
 A secret write is not atomic across isolates. Each write ships a new Worker version, and for
 several minutes callers and Durable Object instances can run different versions. A caller can then
@@ -447,8 +445,6 @@ present a token (or no token) that an object on the other version refuses. Every
 therefore follows the steps below. Each "wait" means: wait until `cloudflare-logpush` shows only
 the new `ScriptVersion.ID` for `ScriptName == 'sts'` and no `sts.do_rpc.capability_refused`.
 
-- Provision: set `STS_DO_CAPABILITY_MODE=dual-accept` (an absent token then still runs and logs
-  `sts.do_rpc.capability_legacy`), wait, put the key, wait, then remove the mode.
 - Rotate: set `STS_DO_CAPABILITY_KEY_PREVIOUS` to the new key (objects verify it, callers still
   mint under the old key), wait, swap the two values (new key current, old key previous) in one
   `wrangler secret bulk` write, wait, then remove the previous key. Two separate writes for the
@@ -806,7 +802,7 @@ Workloads with a policy, all over `worker-binding`:
 | `session-sync` | production | `services/session-sync/wrangler.jsonc`; production reads the STS bundle only; raw local development keeps its bindings |
 | `user-data-export` | production | `services/user-data-export/wrangler.jsonc`; production reads the STS bundle only |
 | `kilo-ops` | production | `services/kilo-ops/wrangler.jsonc`; production reads the STS bundle only; the `dev` block keeps the `SECRETS_SOURCE` selector |
-| `cloud-agent-next` | production | `services/cloud-agent-next/wrangler.jsonc`; production reads the STS bundle only; the Worker's plain secret and `_PROD` Secrets Store binding stay retained for the non-production arms. A `SESSION_INGEST_CALLER_AUTH=legacy` rollback must restore and deploy the `INTERNAL_API_SECRET` grant first, because the scoped proxy reads it over STS |
+| `cloud-agent-next` | production | `services/cloud-agent-next/wrangler.jsonc`; production reads the STS bundle only; the Worker's plain secret and `_PROD` Secrets Store binding stay retained for the non-production arms |
 | `pages-dev` | production | `services/pages/wrangler.jsonc`; reads its three secrets from the bundle only, over the `STS` binding |
 
 A Worker's workload is its top-level config `name`, because STS authorizes on `props.caller` and the

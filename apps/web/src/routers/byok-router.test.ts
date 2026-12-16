@@ -2974,20 +2974,13 @@ describe('BYOK Router', () => {
   });
 
   // Storing, replacing and removing an organization key need a real owner or
-  // billing-manager membership. A platform admin on a browser session, with
-  // support access off, still reads the keys through the guarded staff path.
+  // billing-manager membership; a platform admin without a membership or grant
+  // is refused.
   describe('organization key writes by a platform admin without a membership', () => {
-    const previousSupport = process.env.SUPPORT_ACCESS_ENABLED;
     let staffUser: User;
 
     beforeAll(async () => {
-      delete process.env.SUPPORT_ACCESS_ENABLED;
       staffUser = await insertTestUser({ is_admin: true });
-    });
-
-    afterAll(() => {
-      if (previousSupport === undefined) delete process.env.SUPPORT_ACCESS_ENABLED;
-      else process.env.SUPPORT_ACCESS_ENABLED = previousSupport;
     });
 
     test('refuses create, update and delete and keeps the owner key and flow', async () => {
@@ -3000,17 +2993,15 @@ describe('BYOK Router', () => {
         api_key: 'owner-key',
       });
 
-      // The guarded staff path admits this caller for a read.
-      const listed = await staffCaller.byok.list({ organizationId });
-      expect(listed.map(key => key.id)).toEqual([ownerKey.id]);
+      const nonMember = { code: 'UNAUTHORIZED' };
 
-      const nonMember = {
-        code: 'UNAUTHORIZED',
-        message: 'You do not have access to this organization',
-      };
+      await expect(staffCaller.byok.list({ organizationId })).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+      });
       await expect(
         staffCaller.byok.create({ organizationId, provider_id: 'openai', api_key: 'staff-key' })
       ).rejects.toMatchObject(nonMember);
+
       await expect(
         staffCaller.byok.update({ organizationId, id: ownerKey.id, api_key: 'staff-key' })
       ).rejects.toMatchObject(nonMember);

@@ -15,14 +15,12 @@ declare global {
     // `wrangler types` types the cross-Worker entrypoint binding as a plain
     // `Service`; this layers on the `SecretsBroker` RPC shape: the secret
     // bundle and the service-token mint.
+    STS_BROKER_CALLER_HMAC_KEY?: string;
     STS?: Service & BundleBinding & MintBinding;
     UTS_FEED?: Service & UtsFeedBinding;
     // The glanceable snapshot request's credential switch
     STS_ISSUER?: string;
     SECRETS_SOURCE?: string;
-    // (`lib/glanceable-delivery-deps.ts`, ENVIRONMENT.md): ignored in production, where
-    // the request always sends STS; outside production unset means `legacy`.
-    GLANCEABLE_SNAPSHOT_SENDER_AUTH?: string;
     // Local dev / E2E push sink mode. Absent from `wrangler.jsonc` (which
     // is single-config production); supplied via `.dev.vars` by
     // `pnpm dev:env`. The runtime check is string equality on `'log'`.

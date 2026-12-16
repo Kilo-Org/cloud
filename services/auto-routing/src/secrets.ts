@@ -1,5 +1,16 @@
-import { workerSecretsFor, type SecretsExecutionContext } from '@kilocode/secrets-client';
+import {
+  brokerProofFromEnv,
+  workerSecretsFor,
+  type SecretsExecutionContext,
+} from '@kilocode/secrets-client';
 import { honoExecutionCtx, type StsBinding } from '@kilocode/worker-utils/sts-sender';
+
+export type StsBrokerEnv = { STS_BROKER_CALLER_HMAC_KEY?: string; STS_ENVIRONMENT?: string };
+
+export function stsBrokerProof(env: StsBrokerEnv) {
+  const environment = env.STS_ENVIRONMENT === 'development' ? 'development' : 'production';
+  return brokerProofFromEnv(env, 'auto-routing', environment);
+}
 
 /**
  * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no
@@ -17,7 +28,7 @@ export const BINDINGS = {
 
 export type AutoRoutingSecretName = keyof typeof BINDINGS;
 
-export type AutoRoutingSecretsEnv = {
+export type AutoRoutingSecretsEnv = StsBrokerEnv & {
   /** The one `STS` binding: `service: "sts"`, entrypoint `SecretsBroker`. */
   STS?: StsBinding;
 };
@@ -44,5 +55,5 @@ export async function readAutoRoutingSecret(
   if (binding === undefined) {
     throw new Error('the STS service binding is missing');
   }
-  return workerSecretsFor(binding).get(name, ctx);
+  return workerSecretsFor(binding, { brokerProof: stsBrokerProof(env) }).get(name, ctx);
 }

@@ -115,14 +115,13 @@ async function gatePassBrowserSessionIsLive(
 }
 
 /**
- * The device-exchange statement found an organization the pre-read could not answer for: the
- * approval committed after it. The caller rolls back, resolves the authority outside the
- * transaction and retries once, so a missing pre-read is never read as a personal grant.
+ * A device statement needs authority the pre-read could not resolve before approval committed.
+ * The caller rolls back, resolves authority outside the transaction and retries once.
  */
 export class DeviceAuthorityPrefetchMissing extends Error {
   constructor(
     readonly accountId: string,
-    readonly orgId: string,
+    readonly orgId: string | null,
     readonly requireSsoAuthority: boolean
   ) {
     super('the device grant authority was not prefetched');
@@ -304,6 +303,8 @@ export async function exchangeDeviceCode(
       : selectedOrgAuthorityIsCurrent(authority, orgProof);
     if (!current) return { outcome: 'invalid_grant', feedEntries: [] };
   }
+  if (orgId === null && stored.selectedSsoConnection !== null && personal.sessionSso === null)
+    throw new DeviceAuthorityPrefetchMissing(accountId, null, false);
   // A personal device code has no organization authority to re-check, so its selected proof
   // and the account's primary-email domain are checked here instead, before the code is
   // consumed or any grant is inserted (src/grants/personal-sso.ts).
@@ -564,6 +565,8 @@ async function exchangeThirdPartyDeviceCode(
       return { outcome: 'invalid_grant', feedEntries: [] };
     }
   }
+  if (orgId === null && family.connection !== null && personal.sessionSso === null)
+    throw new DeviceAuthorityPrefetchMissing(accountId, null, false);
   // A personal third-party family has no organization authority to re-check, so its stored
   // proof and the account's primary-email domain are checked here instead, before the code
   // is consumed or any refresh token is created (src/grants/personal-sso.ts).

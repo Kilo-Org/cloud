@@ -1,4 +1,5 @@
 import type {
+  BrokerProofOptions,
   MintBinding,
   ServiceTokenRequest,
   ServiceTokensExecutionContext,
@@ -171,7 +172,7 @@ export async function resolveWebInternalCredential(
   target: ServiceTokenRequest,
   secret: () => Promise<string | null | undefined>,
   url?: string,
-  options?: { ctx?: ServiceTokensExecutionContext; signal?: AbortSignal }
+  options?: WebCredentialOptions
 ): Promise<WebInternalServiceCredential> {
   const mode = senderAuth(env.WEB_INTERNAL_AUTH);
   if (mode === null) return unavailable(target, 'auth_misconfigured');
@@ -203,13 +204,32 @@ export async function resolveWebInternalCredential(
     }
     return value ? { kind: 'legacy', secret: value } : unavailable(target, 'secret_missing');
   }
+  return resolveWebStsCredential(env, target, url, options);
+}
+
+type WebStsEnv = Pick<WebInternalAuthEnv, 'STS' | 'STS_ISSUER'>;
+type WebCredentialOptions = {
+  ctx?: ServiceTokensExecutionContext;
+  signal?: AbortSignal;
+  brokerProof?: BrokerProofOptions;
+};
+
+async function resolveWebStsCredential(
+  env: WebStsEnv,
+  target: ServiceTokenRequest,
+  url?: string,
+  options?: WebCredentialOptions
+): Promise<Exclude<WebInternalServiceCredential, { kind: 'legacy' }>> {
   // Production is pinned to `WEB_PRODUCTION_ORIGINS`: only a local development stack, which names
   // the loopback STS issuer, may send its token to its own loopback web app.
   if (url !== undefined && !isWebProductionOrigin(url)) {
     const local = env.STS_ISSUER === LOCAL_STS_ISSUER && isLocalWebOrigin(url);
     if (!local) return unavailable(target, 'origin_mismatch');
   }
-  const read = await readStsToken(env.STS, target, options?.ctx, { signal: options?.signal });
+  const read = await readStsToken(env.STS, target, options?.ctx, {
+    signal: options?.signal,
+    brokerProof: options?.brokerProof,
+  });
   if (read.kind === 'token') return { kind: 'sts', token: read.token };
   switch (read.reason) {
     case 'sts_binding_missing':
@@ -229,13 +249,26 @@ export async function resolveWebInternalCredential(
   }
 }
 
+/** A scoped STS bearer for a web internal route, with no legacy credential path. */
+export async function webStsCredential(
+  env: WebStsEnv,
+  target: ServiceTokenRequest,
+  url: string,
+  options?: WebCredentialOptions
+): Promise<WebInternalCredential> {
+  const credential = await resolveWebStsCredential(env, target, url, options);
+  return credential.kind === 'sts'
+    ? { kind: 'ready', header: 'authorization', value: `Bearer ${credential.token}` }
+    : credential;
+}
+
 /** `resolveWebInternalCredential` as the header of the route: a bearer, or the legacy header. */
 export async function webInternalCredential(
   env: WebInternalAuthEnv,
   target: ServiceTokenRequest,
   legacy: LegacyWebInternalCredential,
   url?: string,
-  options?: { ctx?: ServiceTokensExecutionContext; signal?: AbortSignal }
+  options?: WebCredentialOptions
 ): Promise<WebInternalCredential> {
   const credential = await resolveWebInternalCredential(env, target, legacy.secret, url, options);
   switch (credential.kind) {

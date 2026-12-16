@@ -235,7 +235,10 @@ beforeEach(() => {
 
 describe('Bitbucket repository-list HTTP authorization', () => {
   const jwtSecret = 'test-secret-that-is-at-least-32-characters';
-  const env = { STS: testSts({ NEXTAUTH_SECRET: jwtSecret }) } as CloudflareEnv;
+  const env = {
+    WORKER_ENV: 'development',
+    STS: testSts({ NEXTAUTH_SECRET: jwtSecret }),
+  } as CloudflareEnv;
 
   beforeEach(() => {
     serviceMocks.listBitbucketRepositories.mockReset().mockResolvedValue({
@@ -326,7 +329,10 @@ describe('Bitbucket workspace access-token release HTTP authorization', () => {
   const organizationId = '123e4567-e89b-12d3-a456-426614174030';
   const integrationId = '123e4567-e89b-12d3-a456-426614174012';
   const workspaceUuid = '123e4567-e89b-12d3-a456-426614174044';
-  const env = { STS: testSts({ NEXTAUTH_SECRET: jwtSecret }) } as CloudflareEnv;
+  const env = {
+    WORKER_ENV: 'development',
+    STS: testSts({ NEXTAUTH_SECRET: jwtSecret }),
+  } as CloudflareEnv;
   const RELEASE_AUDIENCE = 'git-token-service:bitbucket-workspace-access-token';
 
   type ReleaseBody = {
@@ -532,6 +538,10 @@ describe('Bitbucket workspace access-token release HTTP authorization', () => {
 describe('GitLab credential broker HTTP authorization', () => {
   const jwtSecret = 'test-secret-that-is-at-least-32-characters';
   const integrationId = '123e4567-e89b-12d3-a456-426614174012';
+  const env = {
+    WORKER_ENV: 'development',
+    STS: testSts({ NEXTAUTH_SECRET: jwtSecret }),
+  } as CloudflareEnv;
 
   beforeEach(() => {
     serviceMocks.findGitLabIntegration.mockReset().mockResolvedValue({
@@ -570,9 +580,7 @@ describe('GitLab credential broker HTTP authorization', () => {
         },
         body: JSON.stringify({ credential: 'integration', integrationId }),
       }),
-      {
-        STS: testSts({ NEXTAUTH_SECRET: jwtSecret }),
-      } as unknown as CloudflareEnv
+      env
     );
 
     expect(response.status).toBe(200);
@@ -605,9 +613,7 @@ describe('GitLab credential broker HTTP authorization', () => {
         },
         body: JSON.stringify({ credential: 'integration', integrationId }),
       }),
-      {
-        STS: testSts({ NEXTAUTH_SECRET: jwtSecret }),
-      } as unknown as CloudflareEnv
+      env
     );
 
     expect(response.status).toBe(401);

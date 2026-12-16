@@ -1,3 +1,4 @@
+import { type Env } from './secrets';
 import { randomUUID } from 'crypto';
 import { z } from 'zod';
 import type { WorkerDb } from '@kilocode/db/client';
@@ -115,7 +116,7 @@ Provide a markdown analysis with:
 
 type StartSecurityAnalysisParams = {
   db: WorkerDb;
-  env: CloudflareEnv;
+  env: Env;
   /** The invoking request or queue context; a token renewal runs under its `waitUntil`. */
   ctx?: ExecutionContext;
   findingId: string;
@@ -130,7 +131,7 @@ type StartSecurityAnalysisParams = {
   analysisModel: string;
   analysisMode: AnalysisMode;
   nextAuthSecret: string;
-  callbackTokenSecret: string;
+  callbackTokenSecret?: string;
   forceSandbox?: boolean;
   retrySandboxOnly?: boolean;
   manualCommandId?: string;
@@ -147,16 +148,13 @@ type StartSecurityAnalysisParams = {
 };
 
 export async function buildSecurityAnalysisCallbackTarget(
-  env: Pick<
-    CloudflareEnv,
-    | 'SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE'
-    | 'SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL'
-    | 'SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL'
-  >,
+  env: Pick<Env, 'SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL'>,
   findingId: string,
-  callbackTokenSecret: string,
+  callbackTokenSecret: string | undefined,
   attemptToken: string
 ): Promise<{ url: string; headers: Record<string, string> }> {
+  if (callbackTokenSecret === undefined)
+    throw new Error('Development callback secret is not configured');
   const resourceParts = [findingId, attemptToken];
   const headers: Record<string, string> = {
     'X-Callback-Token': await deriveCallbackToken({
@@ -166,19 +164,6 @@ export async function buildSecurityAnalysisCallbackTarget(
     }),
   };
   const encodedAttemptToken = encodeURIComponent(attemptToken);
-  if (env.SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE === 'web') {
-    const baseUrl = env.SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL.replace(/\/$/, '');
-    headers['X-Security-Analysis-Attempt-Proof'] = await deriveCallbackToken({
-      secret: callbackTokenSecret,
-      scope: 'security-analysis-attempt-proof',
-      resourceParts,
-    });
-    return {
-      url: `${baseUrl}/api/internal/security-analysis-callback/${findingId}?attempt=${encodedAttemptToken}`,
-      headers,
-    };
-  }
-
   const baseUrl = env.SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL.replace(/\/$/, '');
   if (!baseUrl) {
     throw new Error(
@@ -256,7 +241,6 @@ export async function startSecurityAnalysis(
       params.actorUser,
       params.nextAuthSecret,
       environment,
-      params.env.SHARED_RESOURCE_TOKENS_ENABLED,
       finding.owned_by_organization_id ?? undefined
     );
 
@@ -321,7 +305,6 @@ export async function startSecurityAnalysis(
           params.actorUser,
           params.nextAuthSecret,
           environment,
-          params.env.SHARED_RESOURCE_TOKENS_ENABLED,
           finding.owned_by_organization_id ?? undefined
         ),
         model: params.triageModel,
@@ -430,7 +413,7 @@ export async function startSecurityAnalysis(
 
     let prepareHeaders: HeadersInit;
     try {
-      prepareHeaders = await cloudAgentPrepareHeaders(params.env.STS, controlToken, params.ctx);
+      prepareHeaders = await cloudAgentPrepareHeaders(params.env, controlToken, params.ctx);
     } catch (error) {
       if (!(error instanceof CloudAgentPrepareAuthError)) throw error;
       return {

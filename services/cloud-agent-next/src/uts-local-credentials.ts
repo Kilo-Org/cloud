@@ -1,10 +1,10 @@
+import { stsBrokerProof, type CloudAgentNextSecretsEnv } from './secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { MintBinding } from '@kilocode/service-token-client';
 import { UTS_ENDPOINTS, UtsEnvironmentSchema } from '@kilocode/uts-contracts';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import { z } from 'zod';
-import type { CloudAgentNextSecretsEnv } from './secrets.js';
 
 export type UtsLocalCredentialsEnv = CloudAgentNextSecretsEnv & {
   STS?: CloudAgentNextSecretsEnv['STS'] & Partial<MintBinding>;
@@ -46,7 +46,9 @@ export async function requestUtsLocalCredential(
 > {
   const environment = UtsEnvironmentSchema.safeParse(env.ENVIRONMENT);
   if (!environment.success || !canMint(env.STS)) return { status: 'unavailable' };
-  const token = await readStsToken(env.STS, { audience: 'uts', scope }, ctx);
+  const token = await readStsToken(env.STS, { audience: 'uts', scope }, ctx, {
+    brokerProof: stsBrokerProof(env),
+  });
   if (token.kind !== 'token') return { status: 'unavailable' };
   try {
     const response = await fetch(`${UTS_ENDPOINTS[environment.data].issuer}${path}`, {

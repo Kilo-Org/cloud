@@ -12,6 +12,7 @@ import {
 import { InsufficientCreditsError, startSecurityAnalysis } from './launch.js';
 import { consumeOwnerBatch } from './consumer.js';
 import { logger } from './logger.js';
+import { AUTO_ANALYSIS_MAX_ATTEMPTS } from './types.js';
 
 vi.mock('@kilocode/db/client', () => ({
   getWorkerDb: vi.fn(),
@@ -120,6 +121,69 @@ function scheduledMessage() {
 }
 
 describe('consumeOwnerBatch repository identity', () => {
+  it.each([
+    { attemptCount: 0, expectedStatus: 'queued' },
+    { attemptCount: AUTO_ANALYSIS_MAX_ATTEMPTS - 1, expectedStatus: 'failed' },
+  ])(
+    'bounds route lookup failures after attempt $attemptCount',
+    async ({ attemptCount, expectedStatus }) => {
+      const organizationId = '11111111-1111-4111-8111-111111111111';
+      vi.mocked(claimRowsForOwner).mockResolvedValue({
+        rows: [
+          {
+            id: queueRowId,
+            finding_id: findingId,
+            claim_token: 'scheduled-claim-token',
+            attempt_count: attemptCount,
+            owned_by_organization_id: organizationId,
+            owned_by_user_id: null,
+          },
+        ],
+        config: {
+          analysis_mode: 'auto',
+          auto_analysis_enabled: true,
+          auto_analysis_min_severity: 'high',
+          auto_analysis_include_existing: true,
+        },
+        isAgentEnabled: true,
+        autoAnalysisEnabledAt: '2026-05-19T08:00:00.000Z',
+        blocked: false,
+      } as never);
+      vi.mocked(getWorkerDb).mockReturnValue({
+        select: () => {
+          throw new Error('select organizations.settings failed');
+        },
+      } as never);
+      const message = scheduledMessage();
+      message.body = {
+        ...message.body,
+        ownerType: 'org',
+        ownerId: organizationId,
+      };
+
+      await consumeOwnerBatch(
+        { queue: 'security-auto-analysis-owner', messages: [message] } as never,
+        scheduledEnv()
+      );
+
+      expect(startSecurityAnalysis).not.toHaveBeenCalled();
+      expect(updateQueueFromPending).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          rowId: queueRowId,
+          status: expectedStatus,
+          failureCode: 'TEMP_TOKEN_FAILURE',
+          errorMessage: 'GitHub egress route lookup failed',
+          incrementAttempt: true,
+          nextRetryAt: expectedStatus === 'failed' ? null : expect.any(String),
+        })
+      );
+      expect(JSON.stringify(vi.mocked(updateQueueFromPending).mock.calls)).not.toContain(
+        'select organizations.settings'
+      );
+    }
+  );
+
   it('analyzes the repository named by the finding ID, not a stale queued name', async () => {
     vi.mocked(getSecurityFindingById).mockResolvedValue({
       id: findingId,
@@ -217,7 +281,7 @@ describe('consumeOwnerBatch repository identity', () => {
 });
 
 describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
-  it('keeps the launch handoff unchanged', async () => {
+  it('hands off the production launch without reading a callback HMAC secret', async () => {
     const getTokenForRepositoryId = vi.fn(async () => ({ success: true, token: 'github-token' }));
     const message = {
       body: {
@@ -239,7 +303,6 @@ describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
       fetchedAt: '2026-11-28T00:00:00.000Z',
       secrets: {
         NEXTAUTH_SECRET: { value: 'next-auth-secret', version: 1 },
-        CALLBACK_TOKEN_SECRET: { value: 'callback-token-secret', version: 1 },
       },
       missing: [],
     }));
@@ -263,7 +326,7 @@ describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
     expect(startSecurityAnalysis).toHaveBeenCalledWith(
       expect.objectContaining({
         nextAuthSecret: 'next-auth-secret',
-        callbackTokenSecret: 'callback-token-secret',
+        callbackTokenSecret: undefined,
         lifecycleClaim: {
           source: 'scheduled',
           findingId,

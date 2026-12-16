@@ -1,4 +1,5 @@
 import { DrizzleQueryError } from 'drizzle-orm';
+import { STS_WEB_GLANCEABLE_SNAPSHOT_READ } from '@kilocode/sts-contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type * as ApnsLiveActivityModule from './apns-live-activity';
@@ -555,8 +556,20 @@ describe('glanceableDeliveryDeps discarded response bodies', () => {
     return fakeEnv({
       WORKER_ENV: 'development',
       KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
-      GLANCEABLE_SNAPSHOT_SENDER_AUTH: 'legacy',
-      INTERNAL_API_SECRET: { get: vi.fn(async () => 'internal-fixture') },
+      STS: {
+        mintTokens: async () => ({
+          status: 'ok',
+          tokens: [
+            {
+              ...STS_WEB_GLANCEABLE_SNAPSHOT_READ,
+              status: 'issued',
+              token: 'snapshot-fixture',
+              jti: 'snapshot-fixture',
+              expiresAt: Math.floor(Date.now() / 1000) + 300,
+            },
+          ],
+        }),
+      },
     }).env;
   }
 

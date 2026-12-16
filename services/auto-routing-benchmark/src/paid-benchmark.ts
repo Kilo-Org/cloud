@@ -94,7 +94,7 @@ import { drainPaidBillingOutbox } from './paid-billing';
 import { STAGE_SLICE_MAX_SLOTS } from './d1-limits';
 import { minimumCaseRevisions } from './measurement-revision';
 import { variantFromStorage } from './reasoning-effort';
-import { readAutoRoutingBenchmarkSecret } from './secrets';
+import { stsBrokerProof, readAutoRoutingBenchmarkSecret, type StsBrokerEnv } from './secrets';
 
 /** How long a displayed quote stays confirmable. */
 export const PAID_QUOTE_TTL_MS = 30 * 60 * 1000;
@@ -159,7 +159,7 @@ type PaidBenchmarkEnv = HonoEnv['Bindings'];
 
 /** The bindings a receipt read needs; a caller can pass its own narrower Worker env. */
 type UsageReceiptsEnv = Pick<PaidBenchmarkEnv, 'BENCH_DB' | 'STS'> &
-  WebInternalAuthEnv & { KILO_WEB_API_BASE_URL: string; STS_ENVIRONMENT?: string };
+  WebInternalAuthEnv & { KILO_WEB_API_BASE_URL: string; STS_ENVIRONMENT?: string } & StsBrokerEnv;
 
 type RequestCounts = {
   total: number;
@@ -1311,7 +1311,7 @@ async function readUsageReceipts(
       secret: () => readAutoRoutingBenchmarkSecret(env, 'INTERNAL_API_SECRET', ctx),
     },
     url,
-    { ctx, signal }
+    { ctx, signal, brokerProof: stsBrokerProof(env) }
   );
   if (credential.kind === 'unavailable') return null;
   let response: Response;

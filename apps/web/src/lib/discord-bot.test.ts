@@ -473,11 +473,6 @@ describe('processDiscordBotMessage session start authorization', () => {
   it.each(['user', 'org'] as const)(
     'authenticates %s session operations with bounded workflow authority',
     async ownerType => {
-      jest.replaceProperty(process, 'env', {
-        ...process.env,
-        SHARED_RESOURCE_TOKENS_ENABLED: 'true',
-        CLOUD_AGENT_RESOURCE_TOKENS_ENABLED: 'true',
-      });
       const organization =
         ownerType === 'org'
           ? await createTestOrganization('Discord workspace', installationOwner.id, 0)

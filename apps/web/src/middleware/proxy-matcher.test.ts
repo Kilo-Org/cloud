@@ -17,36 +17,120 @@ afterEach(() => {
   }
 });
 
+const MATCHER_CASES = [
+  ['/api', true],
+  ['/api/trpc/admin.users.list', true],
+  ['/api/trpc/foo,admin.users.list.png', true],
+  ['/api/users/avatar.webp', true],
+  ['/api/uploads', true],
+  ['/api/auth/session', true],
+  ['/admin/users', true],
+  ['/admin/users/x.png', true],
+  ['/admin/api/users/avatar.webp', true],
+  ['/logo.png', false],
+  ['/%61dmin/users/x.png', true],
+  ['/%61dmin/users', true],
+  ['/%61pi/trpc/admin.users.list', true],
+  ['/api/%74rpc/admin.users.list', true],
+  ['/foo%20bar.png', true],
+  ['/favicon.ico', false],
+  ['/_next/static/chunk.js', false],
+  ['/_next/image?url=%2Flogo.png', false],
+  // AI Gateway `beforeFiles` rewrite sources (ai-gateway-rewrites.mjs).
+  ['/api/gateway', false],
+  ['/api/gateway/', false],
+  ['/api/gateway/v1/chat/completions', false],
+  ['/api/gateway/typesafe/v1/systemone', false],
+  ['/api/gateway/v1/models', false],
+  ['/api/openrouter', false],
+  ['/api/openrouter/v1/chat/completions', false],
+  ['/api/openrouter/chat/completions', false],
+  ['/api/organizations/org-1/models', false],
+  ['/api/organizations/org-1/models/', false],
+  ['/api/organizations/org-1/models/validate', false],
+  ['/api/organizations/org-1/models/validate/', false],
+  // Machine-to-machine API routes.
+  ['/api/internal', false],
+  ['/api/internal/health', false],
+  ['/api/cron', false],
+  ['/api/cron/nightly', false],
+  ['/api/webhooks', false],
+  ['/api/webhooks/github', false],
+  ['/api/stripe/webhook', false],
+  ['/api/stripe/webhook/', false],
+  ['/api/up', false],
+  ['/api/up/', false],
+  // Strict boundaries: prefix-adjacent and non-rewrite routes still run.
+  ['/api/gateway-other', true],
+  ['/api/gateway-other/v1/models', true],
+  ['/api/openrouter-other', true],
+  ['/api/internal-other', true],
+  ['/api/cron-other', true],
+  ['/api/webhooks-other', true],
+  ['/api/up-other', true],
+  ['/api/stripe/webhook-extra', true],
+  ['/api/organizations/org-1/user-tokens', true],
+  ['/api/organizations/org-1/models-other', true],
+  ['/api/organizations/org-1/models/extra', true],
+] as const;
+
+/**
+ * Compile a Next.js `config.matcher` entry to a RegExp the way Next's
+ * path-to-regexp handling treats the shapes used here: `:path*` segments,
+ * literal prefixes, and raw regex groups such as `((?!...).*)`.
+ */
+function matcherEntryToRegExp(entry: string): RegExp {
+  if (entry.includes(':path*')) {
+    const base = entry.replace(/\/:path\*$/, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`^${base}(?:/.*)?$`);
+  }
+  if (entry.includes('(')) return new RegExp(`^${entry}$`);
+  return new RegExp(`^${entry.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
+}
+
 describe('proxy matcher', () => {
-  test.each([
-    ['/api', true],
-    ['/api/trpc/admin.users.list', true],
-    ['/api/trpc/foo,admin.users.list.png', true],
-    ['/api/users/avatar.webp', true],
-    ['/admin/users', true],
-    ['/admin/users/x.png', true],
-    ['/admin/api/users/avatar.webp', true],
-    ['/logo.png', false],
-    ['/%61dmin/users/x.png', true],
-    ['/foo%20bar.png', true],
-    ['/favicon.ico', false],
-    ['/_next/static/chunk.js', false],
-    ['/_next/image?url=%2Flogo.png', false],
-  ] as const)('%s runs the proxy: %s', (pathname, expected) => {
+  test.each(MATCHER_CASES)('%s runs the proxy: %s', (pathname, expected) => {
     expect(proxyMatcherMatches(pathname)).toBe(expected);
+  });
+
+  test('compiled config.matcher entries agree with proxyMatcherMatches', () => {
+    const compiled = (config.matcher as string[]).map(matcherEntryToRegExp);
+    for (const [pathname, expected] of MATCHER_CASES) {
+      const cleanPathname = pathname.split('?')[0];
+      const compiledMatches = compiled.some(pattern => pattern.test(cleanPathname));
+      expect({ pathname, compiledMatches }).toEqual({ pathname, compiledMatches: expected });
+      expect(proxyMatcherMatches(pathname)).toBe(compiledMatches);
+    }
   });
 
   test('the exported matcher keeps an API batch whatever its extension', () => {
     const apiBatch = new NextRequest('http://localhost/api/trpc/foo,admin.users.list.png');
     expect(apiBatch.nextUrl.pathname).toBe('/api/trpc/foo,admin.users.list.png');
     expect(proxyMatcherMatches(apiBatch.nextUrl.pathname)).toBe(true);
-    expect(PROXY_MATCHER[0]).toBe('/api/:path*');
+    expect(PROXY_MATCHER[0]).not.toBe('/api/:path*');
   });
 
   test('the proxy config runs the shared matcher', () => {
     expect(config.matcher).toEqual([...PROXY_MATCHER]);
-    expect(config.matcher).toContain('/api/:path*');
+    expect(config.matcher).not.toContain('/api/:path*');
     expect(config.matcher).toContain('/admin/:path*');
+  });
+
+  test('AI Gateway and M2M exclusions appear in both matcher entries', () => {
+    const [apiEntry, , catchAllEntry] = PROXY_MATCHER;
+    for (const fragment of [
+      'gateway(?:/|$)',
+      'openrouter(?:/|$)',
+      'organizations/[^/]+/models(?:/validate)?/?$',
+      'internal(?:/|$)',
+      'cron(?:/|$)',
+      'webhooks(?:/|$)',
+      'stripe/webhook/?$',
+      'up/?$',
+    ]) {
+      expect(apiEntry).toContain(fragment);
+      expect(catchAllEntry).toContain(`api/${fragment}`);
+    }
   });
 });
 

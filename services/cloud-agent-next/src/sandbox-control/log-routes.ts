@@ -52,6 +52,25 @@ function reportTerminalFailures(batch: ControlLogBatch): void {
   }
 }
 
+/**
+ * A preparation failure with its closed step and failure subtype, projected to
+ * the Axiom log push. The free-text error stays in the archived file log.
+ */
+function reportPrepareFailures(identity: ControlLogIdentity, batch: ControlLogBatch): void {
+  for (const record of batch.records) {
+    if (record.event !== 'wrapper.lifecycle' || record.fields.phase !== 'prepare_failed') continue;
+    const { preparationStep, subtype } = record.fields;
+    logger
+      .withFields({
+        logTag: 'wrapper_prepare_failed',
+        sandboxId: identity.sandboxId,
+        ...(preparationStep === undefined ? {} : { preparationStep }),
+        ...(subtype === undefined ? {} : { subtype }),
+      })
+      .warn('Wrapper preparation failed');
+  }
+}
+
 function archivePrefix(identity: ControlLogIdentity): string {
   return `logs/control/${[identity.sandboxId, identity.allocationId, identity.wrapperInstanceId]
     .map(encodeURIComponent)
@@ -213,6 +232,7 @@ function registerAt(app: Hono<HonoContext>, base: string, identityPath: string):
       reportAgentBoardStartup(authorized.identity, batch.data);
       reportQuietDrainInventory(authorized.identity, batch.data);
       reportTerminalFailures(batch.data);
+      reportPrepareFailures(authorized.identity, batch.data);
     }
     return c.body(null, 204);
   });

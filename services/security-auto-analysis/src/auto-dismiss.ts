@@ -122,8 +122,9 @@ async function writeBackDependabotDismissal(params: {
     const alertPath = repositoryId
       ? `repositories/${repositoryId}`
       : `repos/${target.repoOwner}/${target.repoName}`;
-    const githubFetch = gitHubEgressFetchForOrganization(
+    const githubFetch = await gitHubEgressFetchForOrganization(
       params.env,
+      params.db,
       owner.type === 'org' ? owner.id : null
     );
     const response = await (githubFetch ?? fetch)(

@@ -14,8 +14,10 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   isLocalCodeReviewDevelopmentEnabled: () => mockIsLocalCodeReviewDevelopmentEnabled(),
 }));
 
-// Real classifyOrganizationEntitlement is used (not mocked) so the tests exercise the
-// canonical active-entitlement logic layered on top of the plan tier.
+import {
+  readOrganizationEntitlementClassification,
+  requireActiveSubscriptionOrTrial,
+} from '@kilocode/web-shared/lib/organizations/trial-middleware';
 import {
   isCouncilEntitledForOrganization,
   isCouncilEntitledForOwner,
@@ -29,6 +31,7 @@ function enterpriseOrg(overrides: Record<string, unknown> = {}) {
   return {
     id: 'org-1',
     plan: 'enterprise',
+    parent_organization_id: null,
     created_at: new Date(Date.now() - 60 * DAY_MS).toISOString(),
     free_trial_end_at: hardExpiredTrialEnd,
     require_seats: true,
@@ -71,6 +74,98 @@ describe('isCouncilEntitledForOrganization', () => {
     await expect(isCouncilEntitledForOrganization('org-1')).resolves.toBe(false);
     await expect(isCouncilEntitledForOrganization(null)).resolves.toBe(false);
     expect(mockGetOrganizationById).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('child organization entitlement', () => {
+  function setBillingParent(
+    overrides: Record<string, unknown>,
+    subscriptionStatus?: string,
+    childPlan = 'enterprise'
+  ) {
+    const child = enterpriseOrg({
+      id: 'child',
+      plan: childPlan,
+      parent_organization_id: 'parent',
+      require_seats: false,
+      settings: { suppress_trial_messaging: true },
+    });
+    const parent = enterpriseOrg({ id: 'parent', ...overrides });
+    mockGetOrganizationById.mockImplementation(async (id: string) =>
+      id === child.id ? child : id === parent.id ? parent : null
+    );
+    mockGetMostRecentSeatPurchase.mockImplementation(async (id: string) =>
+      id === parent.id && subscriptionStatus ? { subscription_status: subscriptionStatus } : null
+    );
+  }
+
+  it.each([
+    { childPlan: 'enterprise', parentPlan: 'teams', entitled: false },
+    { childPlan: 'teams', parentPlan: 'enterprise', entitled: true },
+  ])(
+    'uses the parent $parentPlan plan for a child labeled $childPlan',
+    async ({ childPlan, parentPlan, entitled }) => {
+      setBillingParent({ plan: parentPlan }, 'active', childPlan);
+
+      await expect(isCouncilEntitledForOrganization('child')).resolves.toBe(entitled);
+    }
+  );
+
+  it('blocks a child when its unpaid parent is hard-expired despite legacy child bypasses', async () => {
+    setBillingParent({});
+
+    await expect(readOrganizationEntitlementClassification('child')).resolves.toMatchObject({
+      isTrialExpiredForEnforcement: true,
+      hasEntitlement: false,
+    });
+    await expect(requireActiveSubscriptionOrTrial('child')).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    await expect(
+      assertCouncilCreationAllowed({
+        owner: { type: 'org', id: 'child', userId: 'u1' },
+        reviewType: 'council',
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  it.each([
+    {
+      name: 'active trial',
+      parent: { free_trial_end_at: new Date(Date.now() + 5 * DAY_MS).toISOString() },
+      status: undefined,
+      bypassReason: null,
+    },
+    { name: 'paid seats', parent: {}, status: 'active', bypassReason: 'paid_seat_purchase' },
+    {
+      name: 'OSS sponsorship',
+      parent: { settings: { oss_sponsorship_tier: 1 } },
+      status: undefined,
+      bypassReason: 'oss_sponsorship',
+    },
+    {
+      name: 'suppressed trial messaging',
+      parent: { settings: { suppress_trial_messaging: true } },
+      status: undefined,
+      bypassReason: 'trial_messaging_suppressed',
+    },
+    {
+      name: 'disabled seat requirements',
+      parent: { require_seats: false },
+      status: undefined,
+      bypassReason: 'require_seats_disabled',
+    },
+  ])('entitles a child when its parent has $name', async ({ parent, status, bypassReason }) => {
+    setBillingParent(parent, status);
+
+    await expect(readOrganizationEntitlementClassification('child')).resolves.toMatchObject({
+      hasEntitlement: true,
+      bypassReason,
+    });
+    await expect(requireActiveSubscriptionOrTrial('child')).resolves.toMatchObject({
+      isReadOnly: false,
+    });
+    await expect(isCouncilEntitledForOrganization('child')).resolves.toBe(true);
   });
 });
 

@@ -5,7 +5,6 @@ import { auditVerifierNs } from '../env';
 import { pageArchiveHole } from '../page';
 import { archiveObjectKey, archiveSequenceOf, archiveStreamPrefix } from '../relay/archive';
 import { recheckPageCandidate, scanHoles, type HoleScanState } from '../relay/holes';
-import { legacyFloorOverride } from './legacy-floor';
 import { getRegistryDOStub } from './RegistryDO';
 import { getStreamDOStub } from './StreamDO';
 
@@ -18,8 +17,8 @@ const COORDINATOR_NAME = 'verifier';
 const DAY_MS = 24 * 60 * 60_000;
 
 /**
- * Keeps post-cutover holes (and their ages) when a configured floor rises. Only ranges at or
- * below the new floor are dropped; cursor state is restarted above the floor.
+ * Keeps post-cutover holes (and their ages) when the persisted floor exceeds the scan state's
+ * floor. Only ranges at or below the persisted floor are dropped; the scan restarts above it.
  */
 function trimHolesToFloor(state: HoleScanState, floor: number): HoleScanState | undefined {
   const holes = state.holes
@@ -42,6 +41,7 @@ export class VerifierDO extends DurableObject<Env> {
   static {
     /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
     retryable(this.prototype.readSweepCursor);
+    retryable(this.prototype.legacyFloor);
     /* oxlint-enable typescript/unbound-method */
   }
 
@@ -63,11 +63,7 @@ export class VerifierDO extends DurableObject<Env> {
       this.ctx.storage.get<HoleScanState>(STATE),
       this.ctx.storage.get<number>(LEGACY_FLOOR),
     ]);
-    const floor = Math.max(
-      savedFloor ?? 0,
-      stored?.legacyFloor ?? 0,
-      legacyFloorOverride(this.env, stream)
-    );
+    const floor = Math.max(savedFloor ?? 0, stored?.legacyFloor ?? 0);
     const state =
       stored === undefined || stored.legacyFloor === floor
         ? stored
@@ -81,7 +77,8 @@ export class VerifierDO extends DurableObject<Env> {
       // Existing counters are the migration inventory. A new archive writes no custody rows.
       await getStreamDOStub(this.env, stream).resumeLegacyDrain(stream);
       if (savedFloor === undefined) {
-        legacyFloor = Math.max(legacyFloor, await getRegistryDOStub(this.env).legacyFloor(stream));
+        const legacyHead = await getRegistryDOStub(this.env).legacyHead(stream);
+        legacyFloor = Math.max(legacyFloor, legacyHead ?? 0);
       }
       const seed = await this.completeLegacyFloor(stream, legacyFloor);
       // The registry floor was read before this listing. A truncated listing keeps its progress
@@ -166,6 +163,14 @@ export class VerifierDO extends DurableObject<Env> {
     }
     await this.ctx.storage.put(LEGACY_FLOOR, floor);
     return null;
+  }
+
+  async legacyFloor(): Promise<number> {
+    const [stored, savedFloor] = await Promise.all([
+      this.ctx.storage.get<HoleScanState>(STATE),
+      this.ctx.storage.get<number>(LEGACY_FLOOR),
+    ]);
+    return Math.max(savedFloor ?? 0, stored?.legacyFloor ?? 0);
   }
 
   /**

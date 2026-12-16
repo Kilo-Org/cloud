@@ -1,4 +1,12 @@
-import type { OrganizationTrialExpiryCandidateRow } from '@kilocode/db/kiloclaw-organization-trial-expiry-candidates';
+import {
+  listOrganizationTrialExpiryEnforcementCandidates,
+  type OrganizationTrialExpiryCandidateRow,
+} from '@kilocode/db/kiloclaw-organization-trial-expiry-candidates';
+import { CURRENT_KILOCLAW_PRICE_VERSION } from '@kilocode/db';
+import { kiloclaw_instances, kiloclaw_subscriptions, organizations } from '@kilocode/db/schema';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { eq } from 'drizzle-orm';
 
 import {
   evaluateOrganizationTrialExpiryInventory,
@@ -32,6 +40,53 @@ function candidateRow(
 }
 
 describe('organization KiloClaw trial expiry inventory', () => {
+  it('still discovers an expired instance after its organization is soft-deleted', async () => {
+    const user = await insertTestUser();
+    const instanceId = crypto.randomUUID();
+    const [organization] = await db
+      .insert(organizations)
+      .values({
+        name: 'Soft-deleted Organization',
+        free_trial_end_at: '2020-01-01T00:00:00.000Z',
+        deleted_at: '2020-01-31T00:00:00.000Z',
+        require_seats: true,
+      })
+      .returning({ id: organizations.id });
+
+    try {
+      await db.insert(kiloclaw_instances).values({
+        id: instanceId,
+        user_id: user.id,
+        organization_id: organization.id,
+        sandbox_id: `ki_${instanceId.replaceAll('-', '')}`,
+      });
+      const [subscription] = await db
+        .insert(kiloclaw_subscriptions)
+        .values({
+          user_id: user.id,
+          instance_id: instanceId,
+          kiloclaw_price_version: CURRENT_KILOCLAW_PRICE_VERSION,
+          plan: 'standard',
+          status: 'active',
+        })
+        .returning({ id: kiloclaw_subscriptions.id });
+
+      const candidates = await listOrganizationTrialExpiryEnforcementCandidates(db, {
+        cutoffTime: generatedAtIso,
+        limit: 25,
+      });
+      expect(candidates).toContainEqual(
+        expect.objectContaining({ id: subscription.id, organization_id: organization.id })
+      );
+    } finally {
+      await db
+        .delete(kiloclaw_subscriptions)
+        .where(eq(kiloclaw_subscriptions.instance_id, instanceId));
+      await db.delete(kiloclaw_instances).where(eq(kiloclaw_instances.id, instanceId));
+      await db.delete(organizations).where(eq(organizations.id, organization.id));
+    }
+  });
+
   it('groups hard-expired unentitled rows, entitled exclusions, and rows before hard expiry', () => {
     const result = evaluateOrganizationTrialExpiryInventory({
       generatedAtIso,

@@ -401,7 +401,6 @@ try {
       POSTGRES_SCRIPT_URL: webDatabase.href,
       // Web still gates browserSessionSetup() on its own switch; UTS itself no longer reads it.
       UTS_BROWSER_SESSIONS: 'on',
-      UTS_WEB_ACCOUNT_COPY: 'on',
       UTS_ACCOUNT_IMPORT_DRAIN: 'all',
       KILO_API_BASE: web,
       KILO_API_BASE_URL: web,

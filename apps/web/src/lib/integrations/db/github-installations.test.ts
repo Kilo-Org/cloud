@@ -3452,6 +3452,144 @@ describe('GitHub installation persistence', () => {
     });
   });
 
+  test('recovers legacy provider suspensions only when recoverLegacyProviderSuspensions is enabled', async () => {
+    const organization = await createTestOrganization('Legacy provider recovery gate', ownerId, 0);
+    const inserted = await db
+      .insert(platform_integrations)
+      .values(
+        (
+          [
+            ['810001', 'github_suspend'],
+            ['810002', 'octocat'],
+          ] as const
+        ).map(([installationId, suspendedBy]) => ({
+          owned_by_organization_id: organization.id,
+          platform: 'github',
+          integration_type: 'app',
+          platform_installation_id: installationId,
+          github_app_type: 'standard' as const,
+          platform_account_id: '98765',
+          platform_account_login: 'acme',
+          integration_status: 'suspended' as const,
+          suspended_at: new Date().toISOString(),
+          suspended_by: suspendedBy,
+          repository_access: 'all',
+        }))
+      )
+      .returning();
+    const read = async (installationId: string) => {
+      const row = inserted.find(value => value.platform_installation_id === installationId);
+      if (!row) throw new Error('Expected the inserted association');
+      const [current] = await db
+        .select()
+        .from(platform_integrations)
+        .where(eq(platform_integrations.id, row.id));
+      return current;
+    };
+
+    for (const installationId of ['810001', '810002']) {
+      await observeGitHubInstallationLifecycle({
+        installationId,
+        appType: 'standard',
+        state: 'active',
+      });
+      await expect(read(installationId)).resolves.toMatchObject({
+        integration_status: 'suspended',
+        suspended_at: expect.any(String),
+      });
+      await observeGitHubInstallationLifecycle({
+        installationId,
+        appType: 'standard',
+        state: 'active',
+        recoverLegacyProviderSuspensions: false,
+      });
+      await expect(read(installationId)).resolves.toMatchObject({
+        integration_status: 'suspended',
+        suspended_at: expect.any(String),
+      });
+      await observeGitHubInstallationLifecycle({
+        installationId,
+        appType: 'standard',
+        state: 'active',
+        recoverLegacyProviderSuspensions: true,
+      });
+      await expect(read(installationId)).resolves.toMatchObject({
+        integration_status: 'active',
+        suspended_at: null,
+        suspended_by: null,
+      });
+    }
+  });
+
+  test('legacy provider recovery leaves terminal and disconnected suspensions untouched', async () => {
+    const organization = await createTestOrganization('Legacy recovery exclusions', ownerId, 0);
+    const inserted = await db
+      .insert(platform_integrations)
+      .values([
+        {
+          owned_by_organization_id: organization.id,
+          platform: 'github',
+          integration_type: 'app',
+          platform_installation_id: '810003',
+          github_app_type: 'standard',
+          platform_account_id: '98765',
+          platform_account_login: 'acme',
+          integration_status: 'suspended',
+          suspended_at: new Date().toISOString(),
+          suspended_by: 'local_disconnect',
+          repository_access: 'all',
+        },
+        {
+          owned_by_organization_id: organization.id,
+          platform: 'github',
+          integration_type: 'app',
+          platform_installation_id: '810004',
+          github_app_type: 'standard',
+          platform_account_id: '98765',
+          platform_account_login: 'acme',
+          integration_status: 'suspended',
+          suspended_at: new Date().toISOString(),
+          suspended_by: 'github_deleted',
+          repository_access: 'all',
+        },
+        {
+          owned_by_organization_id: organization.id,
+          platform: 'github',
+          integration_type: 'app',
+          platform_installation_id: '810005',
+          github_app_type: 'standard',
+          platform_account_id: '98765',
+          platform_account_login: 'acme',
+          integration_status: 'suspended',
+          suspended_at: new Date().toISOString(),
+          suspended_by: 'github_suspend',
+          github_disconnected_at: new Date().toISOString(),
+          repository_access: 'all',
+        },
+      ])
+      .returning();
+
+    for (const row of inserted) {
+      if (!row.platform_installation_id) throw new Error('Expected an installation id');
+      await observeGitHubInstallationLifecycle({
+        installationId: row.platform_installation_id,
+        appType: 'standard',
+        state: 'active',
+        recoverLegacyProviderSuspensions: true,
+      });
+      const [current] = await db
+        .select()
+        .from(platform_integrations)
+        .where(eq(platform_integrations.id, row.id));
+      await expect(current).toMatchObject({
+        integration_status: 'suspended',
+        suspended_at: expect.any(String),
+        suspended_by: row.suspended_by,
+      });
+      await expect(current?.github_disconnected_at).toEqual(row.github_disconnected_at);
+    }
+  });
+
   test('backfills one safe legacy association as a shadow observation', async () => {
     const [legacy] = await db
       .insert(platform_integrations)

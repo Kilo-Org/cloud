@@ -778,7 +778,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
         sandboxSelection,
         environment,
         {
-          ...(input.profileId === undefined ? {} : { profileId: z.uuid().parse(input.profileId) }),
           ...(stopEpoch === undefined ? {} : { stopEpoch }),
           ...(intentAt === undefined ? {} : { intentAt }),
         }

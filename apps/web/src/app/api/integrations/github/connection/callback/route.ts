@@ -18,7 +18,6 @@ import { github_connection_attempts } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
 import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
-import { isGitHubConnectionManagementEnabled } from '@/lib/integrations/github/multiple-installations';
 
 function redirect(path: string, error?: string) {
   const url = new URL(path, APP_URL);
@@ -29,7 +28,6 @@ function redirect(path: string, error?: string) {
 export async function GET(request: NextRequest) {
   const { user, authFailedResponse } = await getUserFromAuth({ adminOnly: false });
   if (authFailedResponse) return NextResponse.redirect(new URL('/users/sign_in', APP_URL));
-  if (!isGitHubConnectionManagementEnabled()) return redirect('/github-app', 'not_available');
   const state = await consumeGitHubConnectionOAuthState(
     request.nextUrl.searchParams.get('state'),
     user.id

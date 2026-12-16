@@ -49,7 +49,7 @@ export function productionStsRoute(config: {
   /** The route's path on the gateway origin, which names its resource and metadata document. */
   path: string;
   /** The acceptance switch; its value is read only outside confirmed production. */
-  acceptModeVariable: string;
+  acceptModeVariable?: string;
 }): ProductionStsRoute {
   const { audience, scope } = config.scopeContract;
   const issuer = STS_ISSUERS.production;
@@ -65,7 +65,11 @@ export function productionStsRoute(config: {
     isJwsBearer: authorization => JWS_BEARER.test(authorization),
     credentialAcceptance: () =>
       internalCredentialAcceptance(
-        isProduction() ? 'sts-only' : process.env[config.acceptModeVariable]
+        isProduction()
+          ? 'sts-only'
+          : config.acceptModeVariable === undefined
+            ? 'legacy-only'
+            : process.env[config.acceptModeVariable]
       ),
     metadata() {
       if (!this.credentialAcceptance()?.sts || !isProduction()) {

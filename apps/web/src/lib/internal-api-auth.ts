@@ -309,6 +309,7 @@ type ReceiverMode = 'legacy' | 'dual' | 'sts';
  *   token. Any other value refuses every request with 503. Edges without a switch accept legacy
  *   credentials outside production only if they have `legacyHeaders`; all others require STS.
  * - `legacyHeaders`: every header the route's legacy check reads.
+ * - `nonProductionLegacyOnly`: outside production, accept only the route's legacy credential.
  * - `bearerSecret`: the legacy secret travels as `Authorization: Bearer <secret>`, the header an
  *   STS token uses too. Under `dual` the route's legacy check runs first on every bearer and an
  *   exact match is legacy; under `sts` every bearer is an STS token and the secret is never read.
@@ -319,6 +320,7 @@ type ReceiverMode = 'legacy' | 'dual' | 'sts';
  */
 type ReceiverEdge = {
   nonProductionSwitch?: string;
+  nonProductionLegacyOnly?: true;
   legacyHeaders?: readonly string[];
   bearerSecret?: true;
   dualPhase?: true;
@@ -492,10 +494,7 @@ const RECEIVER_EDGES = {
     grants: [{ scope: STS_WEB_CODE_REVIEWS_HEALTH_READ.scope, ...WEB_HEALTH_CHECK }],
   },
   dispatch_health: {
-    nonProductionSwitch: 'DISPATCH_HEALTH_RECEIVER_AUTH',
-    legacyHeaders: ['authorization'],
-    bearerSecret: true,
-    dualPhase: true,
+    nonProductionLegacyOnly: true,
     grants: [{ scope: STS_WEB_DISPATCH_HEALTH_READ.scope, ...WEB_HEALTH_CHECK }],
   },
   kiloclaw_billing_side_effects: {
@@ -568,6 +567,7 @@ function receiverMode(edge: ReceiverEdge): ReceiverMode | null {
   // A dual-phase edge accepts both credential families in production; its follow-up removes the
   // legacy arm and this branch, restoring the pin below.
   if (production) return edge.dualPhase === true ? 'dual' : 'sts';
+  if (edge.nonProductionLegacyOnly) return 'legacy';
   const selector = edge.nonProductionSwitch;
   // Local and preview senders can still run with their existing legacy credentials.
   if (selector === undefined) return edge.legacyHeaders ? 'dual' : 'sts';

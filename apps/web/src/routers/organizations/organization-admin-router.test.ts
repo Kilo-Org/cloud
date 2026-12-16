@@ -143,6 +143,55 @@ describe('organization admin router', () => {
       ).toMatchObject({ freeTrialEndAt: '2099-01-01T00:00:00.000Z' });
     });
 
+    it('toggles GitHub Egress only for Kilo admins and audits both values', async () => {
+      await expect(
+        (
+          await createSessionCallerForUser(nonAdminUser.id)
+        ).organizations.admin.updateGitHubEgressEnabled({
+          organizationId: testOrganization.id,
+          github_egress_enabled: true,
+        })
+      ).rejects.toThrow();
+
+      const adminCaller = await createSessionCallerForUser(adminUser.id);
+      await adminCaller.organizations.admin.updateGitHubEgressEnabled({
+        organizationId: testOrganization.id,
+        github_egress_enabled: true,
+      });
+      const [enabled] = await db
+        .select({ settings: organizations.settings })
+        .from(organizations)
+        .where(eq(organizations.id, testOrganization.id));
+      expect(enabled?.settings.github_egress_enabled).toBe(true);
+
+      await adminCaller.organizations.admin.updateGitHubEgressEnabled({
+        organizationId: testOrganization.id,
+        github_egress_enabled: false,
+      });
+      const [disabled] = await db
+        .select({ settings: organizations.settings })
+        .from(organizations)
+        .where(eq(organizations.id, testOrganization.id));
+      expect(disabled?.settings.github_egress_enabled).toBe(false);
+
+      const audits = await db
+        .select()
+        .from(admin_action_audit_logs)
+        .where(
+          and(
+            eq(admin_action_audit_logs.action, 'organization.github_egress.set'),
+            eq(admin_action_audit_logs.target_id, testOrganization.id)
+          )
+        );
+      expect(audits).toHaveLength(2);
+      expect(audits.map(audit => audit.metadata)).toEqual(
+        expect.arrayContaining([
+          { previousGitHubEgressEnabled: null, githubEgressEnabled: true },
+          { previousGitHubEgressEnabled: true, githubEgressEnabled: false },
+        ])
+      );
+    });
+
     it('revokes organization shares and invalidates every affected member on delete', async () => {
       const member = await insertTestUser();
       const otherUser = await insertTestUser();
@@ -224,16 +273,15 @@ describe('organization admin router', () => {
         expect(bySession.get(otherOrgSession)).toBe(otherOrgPublicId);
         expect(invalidateOrganizationSessionAccess).toHaveBeenCalledWith(
           adminUser.id,
-          organization.id
+          organization.id,
+          { allSessions: true }
         );
         expect(invalidateOrganizationSessionAccess).toHaveBeenCalledWith(
           member.id,
-          organization.id
+          organization.id,
+          { allSessions: true }
         );
-        expect(invalidateOrganizationSessionAccess).not.toHaveBeenCalledWith(
-          otherUser.id,
-          organization.id
-        );
+        expect(invalidateOrganizationSessionAccess).toHaveBeenCalledTimes(2);
       } finally {
         await db
           .delete(cli_sessions_v2)
@@ -1627,11 +1675,11 @@ describe('organization admin router', () => {
         expect(result.organization.parent_organization_id).toBe(parentOrganization.id);
         expect(result.organization.require_seats).toBe(false);
         expect(result.organization.free_trial_end_at).toBeNull();
-        expect(result.organization.settings.suppress_trial_messaging).toBe(true);
+        expect(result.organization.settings).not.toHaveProperty('suppress_trial_messaging');
         expect(childOrganization.parent_organization_id).toBe(parentOrganization.id);
         expect(childOrganization.require_seats).toBe(false);
         expect(childOrganization.free_trial_end_at).toBeNull();
-        expect(childOrganization.settings.suppress_trial_messaging).toBe(true);
+        expect(childOrganization.settings).not.toHaveProperty('suppress_trial_messaging');
         expect(childOrganization.member_count).toBe(0);
       } finally {
         await db
@@ -1688,7 +1736,7 @@ describe('organization admin router', () => {
         });
         expect(updatedChildOrganization.require_seats).toBe(false);
         expect(updatedChildOrganization.free_trial_end_at).toBeNull();
-        expect(updatedChildOrganization.settings.suppress_trial_messaging).toBe(true);
+        expect(updatedChildOrganization.settings).not.toHaveProperty('suppress_trial_messaging');
       } finally {
         await db
           .update(organizations)

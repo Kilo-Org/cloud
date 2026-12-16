@@ -3073,7 +3073,9 @@
       "KWF_SLACK_ALERT_WEBHOOK_URL"
     ],
     "scopes": [
-      "uts:bot-token.mint"
+      "uts:bot-token.mint",
+      "internal-read-proxy:axiom.read",
+      "internal-read-proxy:db.explain"
     ],
     "dynamic": [
       {
@@ -3292,6 +3294,10 @@
       "NEXTAUTH_SECRET",
       "USER_DATA_EXPORT_DISPATCH_SECRET",
       "CLIENT_GEO_HASH_KEY",
+      "R2_ACCESS_KEY_ID",
+      "R2_SECRET_ACCESS_KEY"
+    ],
+    "localOnlySecrets": [
       "R2_ACCESS_KEY_ID",
       "R2_SECRET_ACCESS_KEY"
     ],

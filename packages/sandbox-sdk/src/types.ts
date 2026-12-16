@@ -96,7 +96,8 @@ const sandbox = z.object({
   createdAt: z.string().nullable(),
   updatedAt: z.string().nullable(),
   deletionState: z.enum(['active', 'deleting', 'deleted']),
-  errorCode: z.literal('quota_exceeded').nullable(),
+  // Why the sandbox failed. The server may add codes, so any string is accepted.
+  errorCode: z.string().nullable(),
 });
 const lifecycle = z.object({
   operationId: z.uuid(),

@@ -27,7 +27,9 @@ jest.mock('@/components/auth/UtsSessionProvider', () => ({
 
 jest.mock('@/app/api/organizations/hooks', () => ({
   useOrganizationWithMembers: () => ({ data: mockOrganization }),
-  useOrganizationTrialStatus: () => 'trial_ending_soon',
+  useOrganizationTrial: () => ({
+    data: { ...mockParentTrial, checkoutOrganization: mockCheckoutOrganization },
+  }),
 }));
 
 jest.mock('next/navigation', () => ({
@@ -39,6 +41,16 @@ jest.mock('./UpgradeTrialDialog', () => ({ UpgradeTrialDialog: () => null }));
 
 let mockAssumedRole: OrganizationRole | 'KILO ADMIN' | null = null;
 let mockIsKiloAdmin = false;
+
+const mockParentTrial = {
+  status: 'trial_ending_soon',
+  plan: 'enterprise',
+  trialEndsAt: '2026-07-14T12:00:00.000Z',
+  daysRemaining: 5,
+  isParentManaged: true,
+} as const;
+const authorizedCheckout = { id: 'parent', name: 'Billing parent', plan: 'enterprise' } as const;
+let mockCheckoutOrganization: typeof authorizedCheckout | null = authorizedCheckout;
 
 const mockOrganization = {
   id: 'child',
@@ -84,6 +96,7 @@ afterAll(() => {
 beforeEach(() => {
   mockAssumedRole = null;
   mockIsKiloAdmin = false;
+  mockCheckoutOrganization = authorizedCheckout;
 });
 
 function Permissions() {
@@ -161,26 +174,27 @@ describe('OrganizationAdminContextProvider effective roles', () => {
 });
 
 describe('OrganizationTrialWrapper effective roles', () => {
-  it.each(['owner', 'admin'] as const)(
-    'offers the upgrade action to an inherited %s without a direct child membership',
+  it.each(['owner', 'admin', 'billing_manager'] as const)(
+    'offers checkout to an authorized parent %s and displays the effective trial',
     role => {
       const html = renderTrial(role);
 
       expect(html).toContain('Checkout Now');
       expect(html).toContain('Organization content');
-      expect(html).not.toContain('Contact an owner');
+      expect(html).toContain('July 14, 2026');
+      expect(html).toContain('Enterprise Trial Ending Soon');
+      expect(html).not.toContain('billing owner');
     }
   );
 
-  it.each(['member', 'billing_manager'] as const)(
-    'does not grant the upgrade action to a %s',
-    role => {
-      const html = renderTrial(role);
+  it('directs a child-only owner to the parent billing owner instead of checkout', () => {
+    mockCheckoutOrganization = null;
+    const html = renderTrial('owner');
 
-      expect(html).not.toContain('Checkout Now');
-      expect(html).toContain('Contact an owner');
-    }
-  );
+    expect(html).not.toContain('Checkout Now');
+    expect(html).toContain('Contact your parent organization');
+    expect(html).toContain('billing owner to subscribe.');
+  });
 
   it('preserves the assumed member role on trial pages', () => {
     mockAssumedRole = 'member';

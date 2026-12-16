@@ -68,7 +68,6 @@ beforeEach(() => {
     user,
     credentialKind: 'device-access',
     deviceSessionId,
-    isModern: false,
     runtimeAdmission: {
       source: 'user',
       authorizationUserId: user.id,
@@ -115,7 +114,6 @@ describe('dedicated Home widget credential', () => {
     authority.mockResolvedValue({
       user,
       credentialKind: 'human-api',
-      isModern: false,
       runtimeAdmission: {
         source: 'user',
         authorizationUserId: user.id,
@@ -136,7 +134,6 @@ describe('dedicated Home widget credential', () => {
       credentialKind: 'device-access',
       deviceSessionId,
       organizationId,
-      isModern: false,
       runtimeAdmission: {
         source: 'user',
         authorizationUserId: user.id,

@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { STS_DENIED_PROBE_APL_EXCLUSION } from '@kilocode/sts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { resolveWorkloadSecrets, type FolderCopy } from '../../src/bundle/resolve';
 import { IdentityVerifier, issuerForPolicyIdentity } from '../../src/identity/verify';
 import { POLICY_FILES, policyIndex } from '../../src/policy';
 import compiledPolicies from '../../src/policy/compiled.generated.json';
@@ -15,9 +16,11 @@ import {
 import {
   PolicySchema,
   PolicySnapshotSchema,
+  bundleFolder,
   githubAppTokenGrants,
   policyFileProblems,
 } from '../../src/policy/schema';
+import { checkProductionWriteTarget } from '../../src/secret-crud/gates';
 import {
   policyFileNames,
   repoRoot,
@@ -130,6 +133,63 @@ describe('policy files', () => {
       if (policy === null) throw new Error(`${workload}: missing production policy`);
       expect(policy.secrets, workload).toEqual([]);
     }
+  });
+
+  it('keeps user-data-export R2 credentials local to its own folder', () => {
+    const policies = loadPolicies(shippedPolicySources());
+    const policy = policies.get('production', 'user-data-export');
+    if (policy === null) throw new Error('user-data-export: missing production policy');
+    const r2Secrets = ['R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY'];
+    expect(policy.localOnlySecrets).toEqual(r2Secrets);
+    expect(policyFileProblems(policy)).toEqual([]);
+    const path = bundleFolder(policy).path;
+    expect(path).toBe('/workloads/user-data-export');
+    const entry = (folder: string, name: string) => ({
+      path: folder,
+      name,
+      value: `${folder}:${name}`,
+      id: `${folder}/${name}`,
+      version: 1,
+    });
+    const shared: FolderCopy = {
+      entries: policy.secrets.map(name => entry('/shared', name)),
+      refused: [],
+    };
+    const resolve = (entries: FolderCopy['entries']) =>
+      resolveWorkloadSecrets(
+        path,
+        policy.secrets,
+        { entries, refused: [] },
+        shared,
+        policy.aliases,
+        policy.localOnlySecrets
+      );
+    const served = resolve(r2Secrets.map(name => entry(path, name)));
+    expect(served.missing).toEqual([]);
+    for (const name of r2Secrets) {
+      expect(served.secrets[name]).toMatchObject({ value: `${path}:${name}`, source: 'own' });
+    }
+    expect(served.secrets.NEXTAUTH_SECRET).toMatchObject({
+      value: '/shared:NEXTAUTH_SECRET',
+      source: 'shared',
+    });
+    expect(served.secrets.USER_DATA_EXPORT_DISPATCH_SECRET).toMatchObject({
+      value: '/shared:USER_DATA_EXPORT_DISPATCH_SECRET',
+      source: 'shared',
+    });
+    const withoutOwn = resolve([]);
+    expect(withoutOwn.missing).toEqual(r2Secrets);
+    for (const name of r2Secrets) {
+      expect(withoutOwn.secrets).not.toHaveProperty(name);
+      expect(checkProductionWriteTarget([policy], '/shared', name)).toEqual({
+        ok: false,
+        reason: 'undeclared_in_production_policy',
+      });
+      expect(checkProductionWriteTarget([policy], path, name)).toEqual({ ok: true });
+    }
+    expect(checkProductionWriteTarget([policy], '/shared', 'NEXTAUTH_SECRET')).toEqual({
+      ok: true,
+    });
   });
 
   it('grants only the assigned bundle secrets to each KWF workload', () => {

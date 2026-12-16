@@ -17,7 +17,6 @@ describe('cloud-agent-next wrangler.jsonc', () => {
 
     for (const name of [
       'RUNTIME_TOKEN_AUDIENCE_MODE',
-      'SESSION_INGEST_CALLER_AUTH',
       'UTS_WORKTREE_CHAT_ACCEPT',
       'UTS_ENTRY_TICKET_ACCEPT',
       'PREVIEW_SESSION_ISSUER',

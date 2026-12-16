@@ -107,7 +107,8 @@ scopes:
 # exact production target grants it.
 #
 # The two GitHub egress audiences and scopes are production grants: installation-token GitHub
-# calls for an organization in GITHUB_EGRESS_ORG_IDS use them; a user-token flow never does.
+# calls for an organization with the GitHub egress admin setting enabled use them; a user-token
+# flow never does.
 environmentGrants:
   production:
     scopes:

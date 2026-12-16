@@ -1,10 +1,17 @@
+import type { WorkerDb } from '@kilocode/db/client';
+import type { GitHubEgressFetch } from '@kilocode/github-egress-client';
 import { z } from 'zod';
 import { gitHubEgressFetchForOrganization } from './github-egress';
 
 const githubRepositorySchema = z.object({ id: z.number(), full_name: z.string().min(1) });
 
 export type FindingRepositoryResolution =
-  | { status: 'ok'; fullName: string; token: string }
+  | {
+      status: 'ok';
+      fullName: string;
+      token: string;
+      githubFetch: GitHubEgressFetch | null;
+    }
   | { status: 'token_unavailable' }
   | { status: 'missing' };
 
@@ -37,6 +44,7 @@ async function isRateLimited(response: Response): Promise<boolean> {
  */
 export async function resolveFindingRepository(params: {
   env: CloudflareEnv;
+  db: Pick<WorkerDb, 'select'>;
   providerRepositoryId: string;
   userId: string;
   orgId?: string;
@@ -56,7 +64,7 @@ export async function resolveFindingRepository(params: {
     return { status: 'token_unavailable' };
   }
 
-  const githubFetch = gitHubEgressFetchForOrganization(params.env, params.orgId);
+  const githubFetch = await gitHubEgressFetchForOrganization(params.env, params.db, params.orgId);
   const response = await (githubFetch ?? fetch)(
     `https://api.github.com/repositories/${repositoryId}`,
     {
@@ -73,5 +81,10 @@ export async function resolveFindingRepository(params: {
   if (!response.ok) throw new RetryableGitHubRepositoryError(response.status);
   const repository = githubRepositorySchema.parse(await response.json());
   if (repository.id !== repositoryId) return { status: 'missing' };
-  return { status: 'ok', fullName: repository.full_name, token: lookup.token };
+  return {
+    status: 'ok',
+    fullName: repository.full_name,
+    token: lookup.token,
+    githubFetch,
+  };
 }

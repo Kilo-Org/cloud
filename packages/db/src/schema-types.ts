@@ -953,6 +953,7 @@ export const AdminActionAuditAction = z.enum([
   'organization.free_trial_end.set',
   'organization.trial_messaging.set',
   'organization.kilo_encrypt.set',
+  'organization.github_egress.set',
   'organization.sso.config.create',
   'organization.sso.config.delete',
   'organization.sso.admin_portal_link.generate',
@@ -1985,6 +1986,8 @@ const OrganizationSettingsSchema = z.object({
   // lets members of that domain link sign-in methods other than SSO. Absent
   // means members can not link them.
   allow_non_sso_sign_in_methods: z.boolean().optional(),
+  // Set by Kilo admins: routes the organization's GitHub App installation calls through Kilo's shared GitHub egress.
+  github_egress_enabled: z.boolean().optional(),
   // Enterprise-only advanced policy. Models new to the catalog
   // are added to `model_allow_list` unless this is true; then they are put on `model_deny_list`
   // instead, and the ones that become available to the organization are recorded in the audit log.
@@ -2210,6 +2213,7 @@ export const AuditLogAction = z.enum([
   'organization.mode.create', // ✅
   'organization.mode.update', // ✅
   'organization.mode.delete', // ✅
+  'organization.code_index.delete',
   'organization.webhook_trigger.update',
   'organization.group.create',
   'organization.group.update',

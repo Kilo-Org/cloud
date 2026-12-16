@@ -18,7 +18,13 @@ import { fileURLToPath } from 'node:url';
 
 import { load } from 'js-yaml';
 
-import { DEPENDENCY_INPUTS, packageTypecheckGroupsForRepository } from './affected-workspaces.mjs';
+import {
+  DEPENDENCY_INPUTS,
+  LINT_GROUPS,
+  lintGroupForWorkspace,
+  packageTypecheckGroupsForRepository,
+  selectGroups,
+} from './affected-workspaces.mjs';
 
 // GitHub resolves `$/path` (self-repository syntax) and `./path` to the same
 // in-repo action, so the suites compare one spelling.
@@ -1978,7 +1984,9 @@ test('the UTS Postgres job installs the UTS closure and tests against its servic
   assert.equal(job.name, 'uts-postgres (${{ matrix.suite }})');
   assert.deepEqual(job.strategy, {
     'fail-fast': false,
-    matrix: { suite: ['identity-store', 'migration-gate'] },
+    matrix: {
+      suite: ['identity-store-1', 'identity-store-2', 'migration-gate', 'issuance-receipts'],
+    },
   });
   const installs = job.steps.filter(step => /^pnpm\b.*\binstall\b/.test(step.run ?? ''));
   assert.deepEqual(
@@ -2014,8 +2022,9 @@ test('the UTS Postgres job installs the UTS closure and tests against its servic
     'the service publishes the admin URL port on loopback only'
   );
   const run = job.steps.find(step => step.name === 'Run UTS identity-store tests');
-  assert.equal(run.run, 'pnpm --filter cloudflare-uts test:postgres');
-  assert.equal(run.if, "matrix.suite == 'identity-store'");
+  assert.equal(run.run, 'pnpm --filter cloudflare-uts run test:postgres --shard="$SHARD/2"');
+  assert.equal(run.if, "matrix.suite == 'identity-store-1' || matrix.suite == 'identity-store-2'");
+  assert.equal(run.env.SHARD, "${{ matrix.suite == 'identity-store-1' && '1' || '2' }}");
   const migrationGate = job.steps.find(
     step => step.name === 'Exercise the UTS migration gate over local TLS'
   );
@@ -2023,7 +2032,7 @@ test('the UTS Postgres job installs the UTS closure and tests against its servic
   const issuance = job.steps.find(
     step => step.name === 'Exercise UTS issuance receipts over local HTTP'
   );
-  assert.equal(issuance.if, "matrix.suite == 'migration-gate'");
+  assert.equal(issuance.if, "matrix.suite == 'issuance-receipts'");
   assert.equal(
     migrationGate.env.UTS_PG_CONTAINER,
     '${{ job.services.postgres.id }}',
@@ -2074,7 +2083,7 @@ test('the STS db-lease job runs psql through the already-pulled Postgres image',
 // second install step would resolve and link the same lockfile again on the
 // same runner.
 const wiringInstall =
-  'pnpm install --frozen-lockfile --ignore-scripts --filter cloudflare-usage-ingest --filter kilocode-monorepo';
+  'pnpm install --frozen-lockfile --ignore-scripts --filter cloudflare-usage-ingest --filter @kilocode/env-config --filter kilocode-monorepo';
 
 test('the ci-wiring job installs its closure in one pass', () => {
   const steps = ciJobs['ci-wiring'].steps;
@@ -2158,7 +2167,7 @@ test('the extension matrix row defers to extension CI outside the merge queue', 
   );
   assert.equal(
     steps.find(step => step.name === 'Run tests').if.trim(),
-    `matrix.workspace.name != 'cloudflare-sts' && matrix.workspace.name != 'cloudflare-uts' && matrix.workspace.name != 'auto-routing-benchmark' && (${gate}) && ${cached}`
+    `matrix.workspace.name != 'cloudflare-sts' && matrix.workspace.name != 'cloudflare-uts' && matrix.workspace.name != 'auto-routing-benchmark' && matrix.workspace.name != 'kilo-chat' && (${gate}) && ${cached}`
   );
   const matrix = ciJobs.changes.steps.find(step => step.id === 'workspaces');
   assert.doesNotMatch(
@@ -2202,7 +2211,8 @@ test('the STS suite partitions are in the required test fan-in', () => {
     'rest-2',
     'rest-3',
     'rest-4',
-    'node',
+    'node-1',
+    'node-2',
   ];
   for (const suite of suites) {
     assert.match(matrix.run, new RegExp(`suite:"${suite}"`));
@@ -2244,9 +2254,30 @@ test('the STS suite partitions are in the required test fan-in', () => {
   const node = workspace.steps.find(step => step.name === 'Run STS repo and runtime tests');
   assert.equal(
     node?.if,
-    "matrix.workspace.name == 'cloudflare-sts' && matrix.workspace.suite == 'node' && steps.check_cache.outputs.cache-hit != 'true'"
+    "matrix.workspace.name == 'cloudflare-sts' && startsWith(matrix.workspace.suite, 'node-') && steps.check_cache.outputs.cache-hit != 'true'"
   );
-  assert.equal(node?.run, 'pnpm --filter cloudflare-sts run test:node');
+  assert.equal(node?.env.SHARD, "${{ matrix.workspace.suite == 'node-1' && '1' || '2' }}");
+  assert.equal(node?.run, 'pnpm --filter cloudflare-sts run test:node --shard="$SHARD/2"');
+});
+
+test('the kilo-chat suite runs two Vitest shards', () => {
+  const matrix = ciJobs.changes.steps.find(step => step.id === 'workspaces');
+  assert.match(
+    matrix.run,
+    /elif \$n == "kilo-chat" then\s*\(\. \+ \{suite:"shard-1", runner:\$large\}\),\s*\(\. \+ \{suite:"shard-2", runner:\$large\}\)/
+  );
+  const workspace = ciJobs['workspace-tests'];
+  const shards = workspace.steps.find(step => step.name === 'Run kilo-chat test shards');
+  assert.equal(
+    shards?.if,
+    "matrix.workspace.name == 'kilo-chat' && startsWith(matrix.workspace.suite, 'shard-') && steps.check_cache.outputs.cache-hit != 'true'"
+  );
+  assert.equal(shards?.env.SHARD, "${{ matrix.workspace.suite == 'shard-2' && '2' || '1' }}");
+  assert.equal(shards?.run, 'pnpm --filter kilo-chat run test --shard="$SHARD/2"');
+  const manifest = JSON.parse(
+    readFileSync(new URL('../services/kilo-chat/package.json', import.meta.url), 'utf8')
+  );
+  assert.equal(manifest.scripts.test, 'vitest');
 });
 
 test('the local checks restore and save a content-addressed check cache', () => {
@@ -2928,6 +2959,42 @@ function scriptTargets(dir, script, verb) {
 }
 
 const typecheckedWorkspaces = (dir, script) => scriptTargets(dir, script, 'typecheck');
+
+test('the lint groups cover every workspace exactly once', () => {
+  const byGroup = new Map(LINT_GROUPS.map(group => [group, []]));
+  for (const { dir } of workspaces) {
+    const group = lintGroupForWorkspace(dir);
+    assert.ok(byGroup.has(group), `${dir} belongs to a lint group`);
+    byGroup.get(group).push(dir);
+  }
+  assert.deepEqual(
+    [...byGroup.values()].flat().sort(),
+    workspaces.map(({ dir }) => dir).sort(),
+    'the lint groups partition every workspace with no gap or overlap'
+  );
+  for (const group of LINT_GROUPS) {
+    assert.ok(byGroup.get(group).length > 0, `lint group ${group} covers at least one workspace`);
+  }
+  assert.deepEqual(
+    [...byGroup.get('services')].sort(),
+    workspaces
+      .map(({ dir }) => dir)
+      .filter(dir => dir.startsWith('services/'))
+      .sort(),
+    'the services group covers every workspace under services/'
+  );
+  assert.ok(
+    byGroup
+      .get('packages')
+      .every(
+        dir =>
+          !dir.startsWith('services/') &&
+          !['apps/web', 'apps/extension', 'apps/mobile'].includes(dir)
+      ),
+    'the packages group covers every remaining workspace'
+  );
+  assert.deepEqual(selectGroups({ full_checks: ['lint'] }).lint_groups, LINT_GROUPS);
+});
 
 test('no workspace typecheck starts another workspace typecheck', () => {
   const duplicates = [];

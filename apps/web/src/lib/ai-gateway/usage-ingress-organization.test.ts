@@ -123,7 +123,6 @@ beforeEach(() => {
   jest.replaceProperty(process, 'env', {
     ...process.env,
     NEXTAUTH_SECRET: 'synthetic-auth-secret',
-    USAGE_PUBLISHER_AUTH: 'legacy',
     USAGE_INGEST_PUBLISH_SECRET: publishSecret,
   });
   jest.clearAllMocks();

@@ -53,7 +53,7 @@ export const autoRoutingPreviewRedisKey = (userId: string, minute: number) =>
   redisKey(`auto-routing:preview:v1:${userId}:${minute}`);
 
 export const nonTrialEnterpriseRedisKey = (organizationId: string) =>
-  redisKey(`organization:non-trial-enterprise:${organizationId}`);
+  redisKey(`organization:non-trial-enterprise:v2:${organizationId}`);
 
 /** Anonymized AI-adoption aggregates for an organization over one rounded date range. */
 export const organizationAIAdoptionRedisKey = (input: {

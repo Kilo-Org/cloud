@@ -8,12 +8,10 @@ import {
   createSessionCallerForUser,
 } from '@/routers/test-utils';
 import {
-  ALLOWED_ADMIN_ADDRESS,
   OFF_NETWORK_ADDRESS,
   withAdminStepUpEnabled,
   withEnforcedAdminNetwork,
 } from '@/tests/helpers/admin-network.helper';
-import { StepUpRequiredError } from '@kilocode/web-shared/lib/admin/privileged-access';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -64,11 +62,6 @@ import {
   SessionIngestCredentialUnavailableError,
   isExpectedSessionIngestCredentialFailure,
 } from '@kilocode/web-shared/lib/trpc/session-ingest-credential-unavailable';
-
-function enableSupportAccess(enabled: boolean) {
-  if (enabled) process.env.SUPPORT_ACCESS_ENABLED = 'true';
-  else delete process.env.SUPPORT_ACCESS_ENABLED;
-}
 
 // Mock the cloud agent client for watermark and runtime-state tests.
 const mockGetSession = jest.fn().mockRejectedValue(new Error('not mocked'));
@@ -2735,12 +2728,7 @@ describe('cli-sessions-v2-router', () => {
       });
 
       it('serves the same ordinary default view with support access on', async () => {
-        enableSupportAccess(true);
-        try {
-          await expectOrdinaryDefaultView(await createSessionCallerForUser(adminUser.id));
-        } finally {
-          enableSupportAccess(false);
-        }
+        await expectOrdinaryDefaultView(await createSessionCallerForUser(adminUser.id));
       });
 
       it('refuses an explicit organization view from an off-network browser session', async () => {
@@ -2766,17 +2754,12 @@ describe('cli-sessions-v2-router', () => {
         });
       });
 
-      it('refuses an explicit organization view without a step-up proof', async () => {
+      it('refuses an explicit organization view without a support grant', async () => {
         await withAdminStepUpEnabled(async () => {
           const caller = await createSessionCallerForUser(adminUser.id);
-          const error: unknown = await caller.cliSessionsV2
-            .list({ organizationId: testOrganization.id })
-            .catch(caught => caught);
-
-          if (!(error instanceof TRPCError)) throw error;
-          expect(error.code).toBe('FORBIDDEN');
-          expect(error.cause).toBeInstanceOf(StepUpRequiredError);
-          expect(error.cause).toMatchObject({ actionClass: 'support_read' });
+          await expect(
+            caller.cliSessionsV2.list({ organizationId: testOrganization.id })
+          ).rejects.toMatchObject({ code: 'FORBIDDEN' });
         });
       });
 
@@ -2788,36 +2771,6 @@ describe('cli-sessions-v2-router', () => {
         ).rejects.toMatchObject({
           code: 'FORBIDDEN',
           cause: expect.objectContaining({ code: 'BEARER_NOT_ALLOWED' }),
-        });
-      });
-
-      it('lets an admitted browser session see its own rows in the explicit organization', async () => {
-        await withEnforcedAdminNetwork(async () => {
-          const caller = await createSessionCallerForUser(adminUser.id, {
-            headers: ALLOWED_ADMIN_ADDRESS,
-          });
-          const organizationId = testOrganization.id;
-
-          const listed = await caller.cliSessionsV2.list({ organizationId });
-          expect(listed.cliSessions.map(session => session.session_id)).toEqual([
-            adminOrganizationSessionId,
-          ]);
-
-          const searched = await caller.cliSessionsV2.search({
-            search_string: searchTitle,
-            organizationId,
-          });
-          expect(searched.results.map(session => session.session_id)).toEqual([
-            adminOrganizationSessionId,
-          ]);
-
-          const recent = await caller.cliSessionsV2.recentRepositories({
-            updatedSince,
-            organizationId,
-          });
-          expect(recent.repositories.map(repository => repository.gitUrl)).toContain(
-            adminOrganizationGitUrl
-          );
         });
       });
     });

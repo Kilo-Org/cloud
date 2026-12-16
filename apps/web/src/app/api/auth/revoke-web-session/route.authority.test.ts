@@ -59,12 +59,12 @@ function revoke(cookie: string, headers: Record<string, string> = {}, body?: unk
   );
 }
 
-const savedCopy = process.env.UTS_WEB_ACCOUNT_COPY;
+const savedBrowserSessions = process.env.UTS_BROWSER_SESSIONS;
 
 beforeEach(() => {
   jest.resetAllMocks();
   // The copy-enabled deployment every UTS confirmation path requires.
-  process.env.UTS_WEB_ACCOUNT_COPY = 'on';
+  process.env.UTS_BROWSER_SESSIONS = 'on';
   // No UTS app origin by default: the legacy flow is the one under test.
   jest.mocked(browserSessionSetup).mockReturnValue(null);
   jest
@@ -77,8 +77,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  if (savedCopy === undefined) delete process.env.UTS_WEB_ACCOUNT_COPY;
-  else process.env.UTS_WEB_ACCOUNT_COPY = savedCopy;
+  if (savedBrowserSessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
+  else process.env.UTS_BROWSER_SESSIONS = savedBrowserSessions;
 });
 
 const entryRefusals: Array<[string, Record<string, string>]> = [
@@ -314,14 +314,12 @@ test('a revocation whose UTS end is still pending answers retryable without rota
   expect(revokeWebSessions).not.toHaveBeenCalled();
 });
 
-test('a legacy-authority-only deployment still requires the UTS end', async () => {
+test('a browser rollback still requires the UTS end with the legacy sender', async () => {
   const saved = {
-    copy: process.env.UTS_WEB_ACCOUNT_COPY,
     sessions: process.env.UTS_BROWSER_SESSIONS,
     scrub: process.env.UTS_WEB_AUTHORITY_SCRUB,
     outbox: process.env.UTS_WEB_AUTHORITY_OUTBOX,
   };
-  delete process.env.UTS_WEB_ACCOUNT_COPY;
   delete process.env.UTS_BROWSER_SESSIONS;
   process.env.UTS_WEB_AUTHORITY_SCRUB = 'on';
   process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
@@ -329,8 +327,6 @@ test('a legacy-authority-only deployment still requires the UTS end', async () =
     jest.mocked(getUserFromAuth).mockResolvedValue({ user, authFailedResponse: null } as never);
     jest.mocked(endUtsBrowserSessionsOf).mockResolvedValueOnce(false);
 
-    // The copy is off, but the authority deployment still holds the account's UTS sessions, so
-    // its pepper rotation may not pass for a confirmed revocation.
     const pending = await revoke(
       'next-auth.session-token=fixture',
       {},
@@ -344,8 +340,6 @@ test('a legacy-authority-only deployment still requires the UTS end', async () =
     );
     expect(revokeWebSessions).not.toHaveBeenCalled();
   } finally {
-    if (saved.copy === undefined) delete process.env.UTS_WEB_ACCOUNT_COPY;
-    else process.env.UTS_WEB_ACCOUNT_COPY = saved.copy;
     if (saved.sessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
     else process.env.UTS_BROWSER_SESSIONS = saved.sessions;
     if (saved.scrub === undefined) delete process.env.UTS_WEB_AUTHORITY_SCRUB;
@@ -452,18 +446,16 @@ describe('initial browser binding', () => {
     expect(endInitialBrowserSession).not.toHaveBeenCalled();
   });
 
-  test('a registered rollback deployment with both flags off still requires the UTS end', async () => {
+  test('a registered rollback still requires the UTS end without the legacy sender', async () => {
     const saved = {
-      copy: process.env.UTS_WEB_ACCOUNT_COPY,
+      sessions: process.env.UTS_BROWSER_SESSIONS,
       scrub: process.env.UTS_WEB_AUTHORITY_SCRUB,
       outbox: process.env.UTS_WEB_AUTHORITY_OUTBOX,
       vercel: process.env.VERCEL,
       environment: process.env.VERCEL_ENV,
       target: process.env.VERCEL_TARGET_ENV,
     };
-    // A rollback: no account copy, no legacy authority. The deployment is still registered, so
-    // the account's UTS sessions can be live there even though this app serves no UTS copy.
-    delete process.env.UTS_WEB_ACCOUNT_COPY;
+    delete process.env.UTS_BROWSER_SESSIONS;
     delete process.env.UTS_WEB_AUTHORITY_SCRUB;
     delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
     process.env.VERCEL = '1';
@@ -493,8 +485,8 @@ describe('initial browser binding', () => {
         'pepper:synthetic-pepper'
       );
     } finally {
-      if (saved.copy === undefined) delete process.env.UTS_WEB_ACCOUNT_COPY;
-      else process.env.UTS_WEB_ACCOUNT_COPY = saved.copy;
+      if (saved.sessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
+      else process.env.UTS_BROWSER_SESSIONS = saved.sessions;
       if (saved.scrub === undefined) delete process.env.UTS_WEB_AUTHORITY_SCRUB;
       else process.env.UTS_WEB_AUTHORITY_SCRUB = saved.scrub;
       if (saved.outbox === undefined) delete process.env.UTS_WEB_AUTHORITY_OUTBOX;

@@ -1,8 +1,20 @@
 import {
+  brokerProofFromEnv,
   workerSecretsFor,
   type BundleBinding,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
+
+export type StsBrokerEnv = { STS_BROKER_CALLER_HMAC_KEY?: string; WORKER_ENV?: string };
+
+export function stsBrokerProof(env: StsBrokerEnv) {
+  const development = env.WORKER_ENV === 'development';
+  return brokerProofFromEnv(
+    env,
+    development ? 'git-token-service-dev' : 'git-token-service',
+    development ? 'development' : 'production'
+  );
+}
 
 /**
  * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no
@@ -33,13 +45,12 @@ export type GitTokenServiceSecretName = keyof typeof BINDINGS;
 
 type DevSecretBinding = string | { get(): Promise<string> };
 
-export type GitTokenServiceSecretsEnv = Partial<
-  Record<GitTokenServiceSecretName, DevSecretBinding>
-> & {
-  GIT_TOKEN_DEV_SECRET_BINDINGS?: string;
-  WORKER_ENV?: string;
-  STS?: BundleBinding;
-};
+export type GitTokenServiceSecretsEnv = StsBrokerEnv &
+  Partial<Record<GitTokenServiceSecretName, DevSecretBinding>> & {
+    GIT_TOKEN_DEV_SECRET_BINDINGS?: string;
+    WORKER_ENV?: string;
+    STS?: BundleBinding;
+  };
 
 /**
  * The raw dev profile reads its existing bindings. Production and the isolated dev renderer
@@ -58,5 +69,5 @@ export async function readGitTokenServiceSecret(
   }
 
   const binding = env.STS;
-  return workerSecretsFor(binding).get(name, ctx);
+  return workerSecretsFor(binding, { brokerProof: stsBrokerProof(env) }).get(name, ctx);
 }

@@ -451,6 +451,14 @@ describe('named organization policy storage', () => {
         code: 'CONFLICT',
         message: 'This policy version cannot be edited.',
       });
+      await expect(
+        updateNamedOrganizationPolicy(access, policy.id, {
+          document: { tools: { browser_open: 'deny' } },
+        })
+      ).rejects.toMatchObject({
+        code: 'CONFLICT',
+        message: 'This policy version cannot be edited.',
+      });
       expect(await listNamedOrganizationPolicies(access)).toEqual(before);
       expect(await namedAudit(organizationId)).toEqual(audit);
     } finally {

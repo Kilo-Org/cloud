@@ -445,9 +445,35 @@ vars:
     });
     const manifest = loadManifest(path.join(dir, 'env.yaml'));
     const violations = runSecretGuard(manifest);
-    expect(violations.map(v => `${v.key}:${v.kind}`)).toEqual([
-      'JSON_NESTED_CONFIG:secret_value_pattern',
+    expect(violations.map(v => `${v.targetId}:${v.key}:${v.kind}`)).toEqual([
+      'catalog:JSON_NESTED_CONFIG:secret_value_pattern',
+      'worker:demo:JSON_NESTED_CONFIG:secret_value_pattern',
     ]);
     expect(violations[0]?.message).toContain('GitHub token');
+  });
+
+  it('rejects escaped secrets in catalog-only json: true values excluded by only:', () => {
+    const dir = createTempDir({
+      'env.yaml': `
+targets:
+  worker:demo:
+    kind: worker
+    wranglerPath: services/demo/wrangler.jsonc
+vars:
+  JSON_CATALOG_ONLY_CONFIG:
+    description: Encoded token in dev-only value excluded by only:[production] must still be caught.
+    dev: '{"nested":["\\u0067hp_BBBBBBBBBBBBBBBBBBBB"]}'
+    production: '{"nested":["ok"]}'
+    json: true
+    targets:
+      - target: worker:demo
+        only: [production]
+`,
+    });
+    const manifest = loadManifest(path.join(dir, 'env.yaml'));
+    const violations = runSecretGuard(manifest);
+    expect(violations.map(v => `${v.targetId}:${v.key}:${v.kind}`)).toEqual([
+      'catalog:JSON_CATALOG_ONLY_CONFIG:secret_value_pattern',
+    ]);
   });
 });

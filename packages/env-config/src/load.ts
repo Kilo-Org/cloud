@@ -40,6 +40,7 @@ export type CatalogEntry = {
   allowPublicName?: string;
   dev?: string;
   production?: string;
+  json?: boolean;
   bindings: Array<{
     target: TargetId;
     key: string;
@@ -344,6 +345,7 @@ export function loadManifest(manifestPath: string): LoadedManifest {
         allowPublicName: entry.allowPublicName,
         dev: devVal,
         production: prodVal,
+        json: entry.json === true,
         bindings: catalogBindings,
       });
     }

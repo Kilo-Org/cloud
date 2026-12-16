@@ -3305,10 +3305,7 @@ describe('UserConnectionDO', () => {
       ctx.storage.setAlarm.mockClear();
 
       const alarm = doInstance.alarm();
-      for (let turn = 0; turn < 20 && check.mock.calls.length < 2; turn += 1) {
-        await Promise.resolve();
-      }
-      expect(check).toHaveBeenCalledTimes(2);
+      await vi.waitFor(() => expect(check).toHaveBeenCalledTimes(2));
       // The healthy viewer's check is still pending, so its lease is untouched.
       expect(checked.deserializeAttachment()).toMatchObject({ grantCheckBy: start + 10_000 });
 
@@ -3397,25 +3394,41 @@ describe('UserConnectionDO', () => {
       error.mockRestore();
     });
 
-    it('logs bounded state counters and a hashed object id when a phase fails', async () => {
+    it('logs bounded state counters and a hashed object id before and after a phase fails', async () => {
       const { doInstance, mockCtx } = setup();
+      const start = 1_700_000_000_000;
+      let currentTime = start;
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => currentTime);
       const secretTitle = 'Secret Title Not For Logs';
       const secretSessionId = 'ses_secret_session_not_for_logs';
-      const cliWs = createMockWs(['cli'], {
+      const secondSecretSessionId = 'ses_secret_session_two_not_for_logs';
+      const rows = [
+        makeSession(secretSessionId, 'busy', secretTitle),
+        makeSession(secondSecretSessionId, 'busy', secretTitle),
+      ];
+      const cliA = createMockWs(['cli'], {
         role: 'cli',
-        connectionId: 'cli_secret_connection_not_for_logs',
-        sessions: [makeSession(secretSessionId, 'busy', secretTitle)],
+        connectionId: 'cli_secret_a_not_for_logs',
+        sessions: rows,
         kiloUserId: 'usr_secret_user_not_for_logs',
       });
-      mockCtx.addSocket(cliWs);
-      const utsCliWs = createMockWs(['cli', 'uts-cli'], {
+      mockCtx.addSocket(cliA);
+      const cliB = createMockWs(['cli'], {
         role: 'cli',
-        connectionId: 'uts_cli_secret_connection_not_for_logs',
-        sessions: [makeSession('ses_secret_uts_session', 'busy', secretTitle)],
+        connectionId: 'cli_secret_b_not_for_logs',
+        sessions: rows,
         kiloUserId: 'usr_secret_user_not_for_logs',
       });
-      mockCtx.addSocket(utsCliWs);
-      addWebSocket(mockCtx, 'web_secret_connection_not_for_logs', [secretSessionId]);
+      mockCtx.addSocket(cliB);
+      const utsCli = createMockWs(['cli', 'uts-cli'], {
+        role: 'cli',
+        connectionId: 'uts_cli_secret_c_not_for_logs',
+        sessions: [],
+        kiloUserId: 'usr_secret_user_not_for_logs',
+      });
+      mockCtx.addSocket(utsCli);
+      addWebSocket(mockCtx, 'web_secret_connection_one', [secretSessionId]);
+      addWebSocket(mockCtx, 'web_secret_connection_two', [secretSessionId]);
 
       const internal = doInstance as unknown as {
         readyPushFireAt: Map<string, number>;
@@ -3425,7 +3438,7 @@ describe('UserConnectionDO', () => {
         pendingInitialCommandWrites: Set<string>;
         terminalDuringInitialWrite: Map<string, unknown>;
       };
-      const future = Date.now() + 60_000;
+      const future = start + 60_000;
       internal.readyPushFireAt.set('ready-secret-session', future);
       internal.pendingAttentionResetAt.set('attention-secret-session', future);
       internal.pendingCommands.set('correlation-secret', { expiresAt: future });
@@ -3438,26 +3451,26 @@ describe('UserConnectionDO', () => {
         fireReadyPushes(now: number): Promise<void>;
         firePendingAttentionResets(now: number): Promise<void>;
       };
-      vi.spyOn(proto, 'recheckWebGrants').mockRejectedValue(new Error('phase down'));
+      vi.spyOn(proto, 'recheckWebGrants').mockImplementation(async () => {
+        currentTime += 1_234;
+        throw new Error('phase down');
+      });
       vi.spyOn(proto, 'fireReadyPushes').mockResolvedValue(undefined);
       vi.spyOn(proto, 'firePendingAttentionResets').mockResolvedValue(undefined);
       const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
 
       await doInstance.alarm();
 
-      const failure = error.mock.calls.find(
-        ([message]) => message === 'User connection alarm phase failed'
-      );
-      expect(failure).toBeDefined();
-      expect(failure?.[1]).toEqual({
-        phase: 'recheck_web_grants',
-        durationMs: expect.any(Number),
-        errorClass: 'Error',
-        objectFingerprint: createHash('sha256').update('do-id-legacy').digest('hex').slice(0, 16),
-        socketsByTag: { cli: 2, 'uts-cli': 1, web: 1 },
-        liveCliSockets: 2,
-        connectionSessions: 2,
-        connectionSessionsRowCount: 2,
+      const expectedFingerprint = createHash('sha256')
+        .update('do-id-legacy')
+        .digest('hex')
+        .slice(0, 16);
+      const expectedCounters = {
+        socketsByTag: { cli: 3, 'uts-cli': 1, web: 2 },
+        liveCliSockets: 3,
+        connectionSessions: 3,
+        connectionSessionsRowCount: 4,
         sessionOwners: 2,
         readyPushFireAt: 1,
         pendingAttentionResetAt: 1,
@@ -3466,23 +3479,49 @@ describe('UserConnectionDO', () => {
         pendingInitialCommandWrites: 1,
         terminalDuringInitialWrite: 1,
         webSubscriptions: 1,
+      };
+      const started = log.mock.calls.find(
+        ([message]) => message === 'User connection alarm started'
+      );
+      expect(started?.[1]).toEqual({
+        objectFingerprint: expectedFingerprint,
+        ...expectedCounters,
       });
-      const serialized = JSON.stringify(failure);
-      for (const raw of [
-        'do-id-legacy',
-        'usr_legacy',
-        'usr_secret_user_not_for_logs',
-        secretSessionId,
-        secretTitle,
-        'cli_secret_connection_not_for_logs',
-        'web_secret_connection_not_for_logs',
-        'ready-secret-session',
-        'attention-secret-session',
-        'correlation-secret',
-      ]) {
-        expect(serialized).not.toContain(raw);
+      const failure = error.mock.calls.find(
+        ([message]) => message === 'User connection alarm phase failed'
+      );
+      expect(failure).toBeDefined();
+      expect(failure?.[1]).toEqual({
+        phase: 'recheck_web_grants',
+        durationMs: 1_234,
+        errorClass: 'Error',
+        objectFingerprint: expectedFingerprint,
+        ...expectedCounters,
+      });
+      for (const logged of [started, failure]) {
+        const serialized = JSON.stringify(logged);
+        for (const raw of [
+          'do-id-legacy',
+          'usr_legacy',
+          'usr_secret_user_not_for_logs',
+          secretSessionId,
+          secondSecretSessionId,
+          secretTitle,
+          'cli_secret_a_not_for_logs',
+          'cli_secret_b_not_for_logs',
+          'uts_cli_secret_c_not_for_logs',
+          'web_secret_connection_one',
+          'web_secret_connection_two',
+          'ready-secret-session',
+          'attention-secret-session',
+          'correlation-secret',
+        ]) {
+          expect(serialized).not.toContain(raw);
+        }
       }
+      log.mockRestore();
       error.mockRestore();
+      clock.mockRestore();
     });
 
     it('logs a failed queue read as its alarm phase and still runs the later phases', async () => {

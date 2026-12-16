@@ -36,9 +36,6 @@ ALTER TABLE uts.org_bot_keys
   ADD CONSTRAINT org_bot_keys_bot_user_id_len_check
   CHECK (bot_user_id IS NULL OR (length(bot_user_id) >= 1 AND length(bot_user_id) <= 128)) NOT VALID;
 --> statement-breakpoint
-ALTER TABLE uts.org_bot_keys
-  VALIDATE CONSTRAINT org_bot_keys_bot_user_id_len_check;
---> statement-breakpoint
 GRANT INSERT (bot_user_id) ON uts.org_bot_keys TO uts_app;
 --> statement-breakpoint
 CREATE OR REPLACE FUNCTION uts.lookup_bot_key_v2(p_token_hash bytea)

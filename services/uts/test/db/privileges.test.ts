@@ -1731,6 +1731,7 @@ describe('functions', () => {
       'uts.end_workflow_grants_of(text,uuid)',
       'uts.exempt_code_attestation(text,bytea)',
       'uts.feed_browser_session_end()',
+      'uts.guard_oidc_trust_policy_revocation()',
       'uts.feed_ended_sandbox_grant()',
       'uts.feed_entries_of_statement()',
       'uts.feed_retired_bot_runtime_lease()',

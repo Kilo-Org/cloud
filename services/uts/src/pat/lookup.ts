@@ -322,6 +322,7 @@ export async function lookupBotKeyHash(
     record: {
       botKeyId: row.botKeyId,
       org: row.orgId,
+      ...(row.botUserId ? { botUserId: row.botUserId } : {}),
       audience: row.audience,
       scope: row.scope,
       validUntil: Math.floor(row.validUntil.getTime() / 1000),
@@ -343,6 +344,7 @@ export function identityStoreBotKeyLookup(
         : {
             botKeyId: row.bot_key_id,
             orgId: row.org_id,
+            ...(row.bot_user_id ? { botUserId: row.bot_user_id } : {}),
             audience: row.audience,
             scope: row.scope,
             validUntil: row.valid_until,

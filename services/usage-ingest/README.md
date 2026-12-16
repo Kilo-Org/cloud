@@ -1110,11 +1110,9 @@ to the ingress before the producer is deployed.
 
 Rollback: revert the gateway source that makes the queue path permanent and redeploy. New
 Enkrypt usage then takes the direct path again, and the consumer drains what the queue already
-accepted. Delete the now-unused `ENKRYPT_USAGE_QUEUE_ENABLED` selector from the gateway project
-only after the new source is deployed and the old instances have turned over; deleting it while
-old code still reads it would flip that code back to the direct path. If rolling back to source
-that still reads the selector, reinstate the flag first. Never roll the consumer back to an
-LLM-only version while tagged Enkrypt messages may still be in the source queue or in flight:
+accepted. The retired gateway selector is no longer configured in the gateway project. Never roll
+the consumer back to an LLM-only version while tagged Enkrypt messages may still be in the source
+queue or in flight:
 they would fail every retry and reach the DLQ.
 
 The now-mixed DLQ needs a replay owner whose replay handles both LLM and Enkrypt messages, and
@@ -1283,12 +1281,11 @@ The consumer that routes tagged Exa messages and its `/exa-usage` ingress, toget
 web app's Exa writer taking the `non_llm` admission class for queue writes, must be deployed
 before any `kilocode-app` deployment whose publisher configuration is valid.
 
-Rollback: remove the web app's publisher configuration and redeploy, or revert the producer
-source change and redeploy with `EXA_USAGE_QUEUE_FALLBACK_ENABLED` absent or not `true`; the
-reverted source still publishes whenever that value is `true`. Failed direct writes then stop publishing, and the consumer drains what the
-queue already accepted. Never roll the consumer back to a version without Exa routing while
-Exa messages may still be in the source queue or in flight: they would fail every retry and
-reach the DLQ.
+Rollback: remove the web app's publisher configuration and redeploy, or revert the producer source
+change and redeploy. Failed direct writes then stop publishing, and the consumer drains what the
+queue already accepted. Never roll the consumer back to a version without Exa routing while Exa
+messages may still be in the source queue or in flight: they would fail every retry and reach the
+DLQ.
 
 The shared DLQ and the tagged DLQ need a replay owner whose replay handles LLM, Enkrypt and Exa
 messages, and the existing DLQ alerting covers both.

@@ -391,28 +391,25 @@ it('refuses an ack it cannot keep instead of dropping it from the ahead buffer',
   await expect(readAck()).resolves.toMatchObject({ through: overflowing, ahead: [] });
 });
 
-it('an ack before the first sweep seeds above a configured override floor', async () => {
-  const stream = uniqueStream('custody-override-ack');
+it('an ack before the first sweep seeds above the legacy registry head', async () => {
+  const stream = uniqueStream('custody-legacy-head-ack');
   const registry = getRegistryDOStub(env);
-  await runInDurableObject(registry, async instance => {
-    Object.defineProperty(instance, 'env', {
-      configurable: true,
-      value: { ...env, AUDIT_LEGACY_FLOOR_OVERRIDES: JSON.stringify({ [stream]: 50913 }) },
-    });
-  });
+  await runInDurableObject(registry, (_instance, state) =>
+    state.storage.put(`head:${stream}`, { seq: 50913 })
+  );
   const readAck = () =>
     runInDurableObject(registry, async (_instance, state) =>
       state.storage.get<{ through: number; ahead: [number, number][] }>(`axiom_acked:${stream}`)
     );
-  // The first ack lands before any custody sweep seeds a baseline: the override floor
+  // The first ack lands before any custody sweep seeds a baseline: the registry head
   // is its starting watermark, so the contiguous range folds straight through.
   await registry.noteAxiomAcked(stream, 50914, 50916);
   await expect(readAck()).resolves.toMatchObject({ through: 50916, ahead: [] });
   await expect(registry.legacyFloor(stream)).resolves.toBe(50913);
 });
 
-it('a trapped pre-fix ack row folds up to the override floor on the first sweep', async () => {
-  const stream = uniqueStream('custody-override-trapped');
+it('an ack row below the persisted verifier floor folds on the first sweep', async () => {
+  const stream = uniqueStream('custody-persisted-floor');
   await writeDirectBatch(env.AUDIT_ARCHIVE, auditBatch(50914, 50914, stream));
   const verifier = getVerifierDOStub(env, stream);
   await runInDurableObject(verifier, async (_instance, state) => {
@@ -426,8 +423,7 @@ it('a trapped pre-fix ack row folds up to the override floor on the first sweep'
     await state.storage.put('scan_complete', true);
   });
   const registry = getRegistryDOStub(env);
-  // The row an ack wrote while the override was ignored: through stuck far below the
-  // floor, its real receipts parked in `ahead`.
+  // The ack row has a watermark below the verifier floor, with real receipts parked in `ahead`.
   await runInDurableObject(registry, async (_instance, state) => {
     await state.storage.put(`axiom_acked:${stream}`, {
       through: 10,

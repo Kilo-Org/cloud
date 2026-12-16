@@ -3,7 +3,6 @@ import { DurableObject } from 'cloudflare:workers';
 import type { Env } from '../env';
 import { auditRegistryNs, auditStreamNs, auditVerifierNs } from '../env';
 import { ARCHIVE_PREFIX } from '../relay/archive';
-import { legacyFloorOverride } from './legacy-floor';
 
 /** One exact hourly part of a day, checkpointed before its Axiom forward. */
 export type DailyPartEntry = { key: string; digest: string; events: number; posted: boolean };
@@ -187,8 +186,7 @@ export class RegistryDO extends DurableObject<Env> {
   }
 
   async legacyFloor(stream: string): Promise<number> {
-    const stored = (await this.ctx.storage.get<{ seq: number }>(`head:${stream}`))?.seq ?? 0;
-    return Math.max(stored, legacyFloorOverride(this.env, stream));
+    return (await this.ctx.storage.get<{ seq: number }>(`head:${stream}`))?.seq ?? 0;
   }
 
   /** Adds `stream` to the durable custody inventory the delete-gate sweep enumerates. */

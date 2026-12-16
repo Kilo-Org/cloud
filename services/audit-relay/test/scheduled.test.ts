@@ -44,19 +44,12 @@ it('finds direct streams hourly and treats legacy archive keys as covered', asyn
   expect(http.requests).toEqual([]);
 });
 
-it('raises a stream floor from the configured pre-cutover override', async () => {
+it('starts above a persisted floor when no scan state exists', async () => {
   freezeClock();
-  const stream = uniqueStream('legacy-floor-override');
+  const stream = uniqueStream('legacy-floor-persisted');
   await writeDirectBatch(env.AUDIT_ARCHIVE, auditBatch(201, 201, stream));
   const stub = env.AUDIT_VERIFIER.getByName(`holes:${stream}`);
-  await runInDurableObject(stub, async instance => {
-    Object.defineProperty(instance, 'env', {
-      value: {
-        ...env,
-        AUDIT_LEGACY_FLOOR_OVERRIDES: JSON.stringify({ [stream]: 200 }),
-      },
-    });
-  });
+  await runInDurableObject(stub, (_instance, state) => state.storage.put('legacy_floor', 200));
 
   await stub.check(stream);
 
@@ -68,21 +61,13 @@ it('raises a stream floor from the configured pre-cutover override', async () =>
   expect(state).toMatchObject({ legacyFloor: 200, highSeq: 201, holes: [] });
 });
 
-it('never lowers a stored legacy floor to the configured override', async () => {
+it('retains the higher floor from the stored scan state', async () => {
   freezeClock();
-  const stream = uniqueStream('legacy-floor-override-lower');
+  const stream = uniqueStream('legacy-floor-from-state');
   const stub = env.AUDIT_VERIFIER.getByName(`holes:${stream}`);
-  await runInDurableObject(stub, async instance => {
-    Object.defineProperty(instance, 'env', {
-      value: {
-        ...env,
-        AUDIT_LEGACY_FLOOR_OVERRIDES: JSON.stringify({ [stream]: 100 }),
-      },
-    });
-  });
   await runInDurableObject(stub, (_instance, storage) =>
     storage.storage.put({
-      legacy_floor: 300,
+      legacy_floor: 100,
       sequence_holes: {
         legacyFloor: 300,
         highSeq: 300,
@@ -104,22 +89,14 @@ it('never lowers a stored legacy floor to the configured override', async () => 
 
 it('preserves the age of a post-cutover hole above a raised floor', async () => {
   freezeClock();
-  const stream = uniqueStream('legacy-floor-override-hole');
+  const stream = uniqueStream('legacy-floor-hole');
   await writeDirectBatch(env.AUDIT_ARCHIVE, auditBatch(202, 300, stream));
   const stub = env.AUDIT_VERIFIER.getByName(`holes:${stream}`);
-  await runInDurableObject(stub, async instance => {
-    Object.defineProperty(instance, 'env', {
-      value: {
-        ...env,
-        AUDIT_LEGACY_FLOOR_OVERRIDES: JSON.stringify({ [stream]: 200 }),
-      },
-    });
-  });
   const start = Date.now();
   const firstSeenAtMs = start - 25 * HOUR;
   await runInDurableObject(stub, (_instance, storage) =>
     storage.storage.put({
-      legacy_floor: 100,
+      legacy_floor: 200,
       sequence_holes: {
         legacyFloor: 100,
         highSeq: 300,
@@ -152,6 +129,7 @@ it('keeps the initial listing checkpoint and resumes beyond it on the next check
   freezeClock();
   const stream = uniqueStream('legacy-floor-resume');
   const stub = env.AUDIT_VERIFIER.getByName(`holes:${stream}`);
+  await runInDurableObject(stub, (_instance, state) => state.storage.put('legacy_floor', 200));
   let page = 200;
   const truncatedArchive = {
     list: async () => {
@@ -168,7 +146,6 @@ it('keeps the initial listing checkpoint and resumes beyond it on the next check
       configurable: true,
       value: {
         ...env,
-        AUDIT_LEGACY_FLOOR_OVERRIDES: JSON.stringify({ [stream]: 200 }),
         AUDIT_ARCHIVE: truncatedArchive,
       },
     });
@@ -181,7 +158,7 @@ it('keeps the initial listing checkpoint and resumes beyond it on the next check
   );
   expect(checkpoint).toBe(208);
 
-  // The next check resumes above the eight scanned pages instead of restarting at the override.
+  // The next check resumes above the eight scanned pages instead of restarting at the old floor.
   await env.AUDIT_ARCHIVE.put(archiveObjectKey(stream, 300), 'opaque archive fixture');
   const legacyListCalls: Array<{ prefix?: string; startAfter?: string }> = [];
   const recordingArchive = {
@@ -196,7 +173,6 @@ it('keeps the initial listing checkpoint and resumes beyond it on the next check
       value: {
         ...env,
         AUDIT_ARCHIVE: recordingArchive,
-        AUDIT_LEGACY_FLOOR_OVERRIDES: JSON.stringify({ [stream]: 200 }),
       },
     });
   });

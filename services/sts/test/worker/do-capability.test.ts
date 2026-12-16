@@ -37,18 +37,20 @@ import {
 } from './reset';
 import { config, env, workerBindingDigest } from './test-env';
 
-/**
- * Internal DO RPC capability authentication. The test pool configures both keys in
- * dual-accept mode, so a forged token must be refused before any state, fetch or signing
- * while an absent token runs the legacy path; the verdict tests below prove the default
- * enforce mode refuses an absent token once a key is configured.
- */
+const configured = {
+  STS_DO_CAPABILITY_KEY: 'current-key-that-is-long-enough-0123456789abcd',
+  STS_DO_CAPABILITY_KEY_PREVIOUS: 'previous-key-that-is-long-enough-0123456789abc',
+};
+
+function configureCapability(instance: object): void {
+  Object.defineProperty(instance, 'env', { value: { ...env, ...configured } });
+}
 
 const ATTACKER_ENV: DoCapabilityEnv = {
   STS_DO_CAPABILITY_KEY: 'attacker-held-key-that-is-long-enough-0123456789',
 };
 const PREVIOUS_ONLY_ENV: DoCapabilityEnv = {
-  STS_DO_CAPABILITY_KEY: env.STS_DO_CAPABILITY_KEY_PREVIOUS,
+  STS_DO_CAPABILITY_KEY: configured.STS_DO_CAPABILITY_KEY_PREVIOUS,
 };
 
 async function forged(doClass: string, method: string, objectName: string): Promise<string> {
@@ -59,10 +61,6 @@ async function forged(doClass: string, method: string, objectName: string): Prom
 
 describe('capability verdicts', () => {
   const now = 1_700_000_100_000;
-  const configured: DoCapabilityEnv = {
-    STS_DO_CAPABILITY_KEY: 'current-key-that-is-long-enough-0123456789abcd',
-    STS_DO_CAPABILITY_KEY_PREVIOUS: 'previous-key-that-is-long-enough-0123456789abc',
-  };
 
   it('mints nothing and allows everything while no key is configured', async () => {
     await expect(
@@ -71,7 +69,6 @@ describe('capability verdicts', () => {
     await expect(
       verifyDoCapability({}, 'BundleDO', 'getBundle', 'development:o11y', undefined, now)
     ).resolves.toEqual({ mode: 'legacy', reason: 'unconfigured' });
-    // A token arriving before the secret does (rollout skew) must not break the call.
     const token = await mintDoCapability(
       configured,
       'BundleDO',
@@ -84,41 +81,23 @@ describe('capability verdicts', () => {
     ).resolves.toEqual({ mode: 'legacy', reason: 'unconfigured' });
   });
 
-  it('refuses an absent token by default (enforce) but allows it in dual-accept', async () => {
-    await expect(
-      verifyDoCapability(configured, 'DeployTokenDO', 'mint', 'production', undefined, now)
-    ).resolves.toEqual({ mode: 'refused' });
-    await expect(
-      verifyDoCapability(
-        { ...configured, STS_DO_CAPABILITY_MODE: 'enforce' },
-        'DeployTokenDO',
-        'mint',
-        'production',
-        undefined,
-        now
-      )
-    ).resolves.toEqual({ mode: 'refused' });
-    await expect(
-      verifyDoCapability(
-        { ...configured, STS_DO_CAPABILITY_MODE: 'dual-accept' },
-        'DeployTokenDO',
-        'mint',
-        'production',
-        undefined,
-        now
-      )
-    ).resolves.toEqual({ mode: 'legacy', reason: 'absent' });
+  it('refuses an absent token when either key is configured', async () => {
+    for (const keys of [configured, PREVIOUS_ONLY_ENV]) {
+      await expect(
+        verifyDoCapability(keys, 'DeployTokenDO', 'mint', 'production', undefined, now)
+      ).resolves.toEqual({ mode: 'refused' });
+    }
   });
 
-  it('fails closed on a malformed configured key, previous key, or mode', async () => {
+  it('fails closed on a malformed current or previous key', async () => {
     for (const malformed of [
+      { STS_DO_CAPABILITY_KEY: '' },
       { STS_DO_CAPABILITY_KEY: 'too-short' },
       { STS_DO_CAPABILITY_KEY: 'x'.repeat(513) },
       {
         STS_DO_CAPABILITY_KEY: configured.STS_DO_CAPABILITY_KEY,
         STS_DO_CAPABILITY_KEY_PREVIOUS: 'too-short',
       },
-      { ...configured, STS_DO_CAPABILITY_MODE: 'permissive' },
     ] as const) {
       await expect(
         mintDoCapability(malformed, 'DeployTokenDO', 'mint', 'production', now)
@@ -145,7 +124,7 @@ describe('capability verdicts', () => {
     ).resolves.toEqual({ mode: 'refused' });
   });
 
-  it('always refuses a forged token, in dual-accept too', async () => {
+  it('refuses forged and malformed tokens', async () => {
     const good = await mintDoCapability(configured, 'DeployTokenDO', 'mint', 'production', now);
     await expect(
       verifyDoCapability(configured, 'DeployTokenDO', 'mint', 'production', good, now)
@@ -240,6 +219,7 @@ describe('token signer capability gate', () => {
   beforeEach(async () => {
     stubOfflineNetwork();
     await resetTokenSignerObject(signer());
+    await runInDurableObject(signer(), configureCapability);
     TokenSignerDO.scopeRegistryOverride = { 'aud-1': { scopes: ['aud-1:read'] } };
     const probePolicy: Policy = {
       workload: 'probe',
@@ -267,10 +247,11 @@ describe('token signer capability gate', () => {
     vi.restoreAllMocks();
   });
 
-  it('signs with a valid capability, with none (legacy), and with the previous key', async () => {
-    const valid = await mintDoCapability(env, 'TokenSignerDO', 'mint', signerName);
+  it('refuses a missing capability and signs with the current and previous keys', async () => {
+    await expect(signer().mint(signRequest())).resolves.toEqual({ status: 'unavailable' });
+    await expect(auditRowCount()).resolves.toBe(0);
+    const valid = await mintDoCapability(configured, 'TokenSignerDO', 'mint', signerName);
     await expect(signer().mint(signRequest(), valid)).resolves.toMatchObject({ status: 'signed' });
-    await expect(signer().mint(signRequest())).resolves.toMatchObject({ status: 'signed' });
     const previous = await mintDoCapability(PREVIOUS_ONLY_ENV, 'TokenSignerDO', 'mint', signerName);
     await expect(signer().mint(signRequest(), previous)).resolves.toMatchObject({
       status: 'signed',
@@ -288,7 +269,7 @@ describe('token signer capability gate', () => {
 
   it('refuses a capability minted for another object and method (cross-DO replay)', async () => {
     const bundleToken = await mintDoCapability(
-      env,
+      configured,
       'BundleDO',
       'getBundle',
       bundleObjectName(config.environment, 'o11y')
@@ -329,6 +310,7 @@ describe('bundle capability gate', () => {
     stubOfflineNetwork();
     await resetRefresherObject(getRefresherStub(env, config));
     await resetBundleObject(stub());
+    await runInDurableObject(stub(), configureCapability);
   });
 
   afterEach(() => {
@@ -345,7 +327,7 @@ describe('bundle capability gate', () => {
     ).resolves.toEqual({ status: 'mismatch' });
     await expect(bundleRowCount()).resolves.toBe(0);
 
-    const validPut = await mintDoCapability(env, 'BundleDO', 'putBundleV2', objectName);
+    const validPut = await mintDoCapability(configured, 'BundleDO', 'putBundleV2', objectName);
     await expect(stub().putBundleV2(await bundle(1), undefined, validPut)).resolves.toMatchObject({
       status: 'stored',
     });
@@ -353,7 +335,7 @@ describe('bundle capability gate', () => {
   });
 
   it('refuses a forged read and serves a valid one', async () => {
-    const validPut = await mintDoCapability(env, 'BundleDO', 'putBundleV2', objectName);
+    const validPut = await mintDoCapability(configured, 'BundleDO', 'putBundleV2', objectName);
     await stub().putBundleV2(await bundle(1), undefined, validPut);
     await expect(
       stub().getBundle(
@@ -365,7 +347,7 @@ describe('bundle capability gate', () => {
         await forged('BundleDO', 'getBundle', objectName)
       )
     ).resolves.toMatchObject({ status: 'unavailable', reason: 'internal' });
-    const validGet = await mintDoCapability(env, 'BundleDO', 'getBundle', objectName);
+    const validGet = await mintDoCapability(configured, 'BundleDO', 'getBundle', objectName);
     await expect(
       stub().getBundle('o11y', 'development', {}, null, workerBindingDigest, validGet)
     ).resolves.toMatchObject({
@@ -386,14 +368,14 @@ describe('bundle capability gate', () => {
         {},
         null,
         workerBindingDigest,
-        await mintDoCapability(env, 'BundleDO', 'getBundle', otherName)
+        await mintDoCapability(configured, 'BundleDO', 'getBundle', otherName)
       )
     ).resolves.toMatchObject({ status: 'unavailable', reason: 'internal' });
     await expect(
       stub().putBundleV2(
         { ...(await bundle(1)), workload: 'uts' },
         undefined,
-        await mintDoCapability(env, 'BundleDO', 'putBundleV2', otherName)
+        await mintDoCapability(configured, 'BundleDO', 'putBundleV2', otherName)
       )
     ).resolves.toEqual({ status: 'mismatch' });
     await expect(
@@ -407,7 +389,7 @@ describe('bundle capability gate', () => {
           stale: false,
         },
         undefined,
-        await mintDoCapability(env, 'BundleDO', 'touchBundleV2', otherName)
+        await mintDoCapability(configured, 'BundleDO', 'touchBundleV2', otherName)
       )
     ).resolves.toEqual({ status: 'miss' });
     await expect(bundleRowCount()).resolves.toBe(0);
@@ -419,6 +401,8 @@ describe('throwing capability refusals', () => {
     stubOfflineNetwork();
     await resetDenialObject(getDenialStub(env, config));
     await resetTokenKeySetObject(getTokenKeySetStub(env, config));
+    await runInDurableObject(getDenialStub(env, config), configureCapability);
+    await runInDurableObject(getTokenKeySetStub(env, config), configureCapability);
   });
 
   afterEach(() => {
@@ -445,7 +429,7 @@ describe('throwing capability refusals', () => {
         await forged('DenialDO', 'record', config.environment)
       )
     ).resolves.toEqual({ ok: false, reason: 'capability_refused' });
-    const valid = await mintDoCapability(env, 'DenialDO', 'record', config.environment);
+    const valid = await mintDoCapability(configured, 'DenialDO', 'record', config.environment);
     await expect(getDenialStub(env, config).record(sample, valid)).resolves.toEqual({ ok: true });
   });
 
@@ -456,7 +440,7 @@ describe('throwing capability refusals', () => {
         await forged('TokenKeySetDO', 'invalidate', config.environment)
       )
     ).resolves.toEqual({ ok: false, reason: 'capability_refused' });
-    const valid = await mintDoCapability(env, 'TokenKeySetDO', 'invalidate', config.environment);
+    const valid = await mintDoCapability(configured, 'TokenKeySetDO', 'invalidate', config.environment);
     await expect(getTokenKeySetStub(env, config).invalidate(0, valid)).resolves.toEqual({
       ok: true,
     });
@@ -470,6 +454,7 @@ describe('secret-crud capability gate', () => {
   beforeEach(async () => {
     stubOfflineNetwork();
     await resetSecretCrudObject(stub());
+    await runInDurableObject(stub(), configureCapability);
   });
 
   afterEach(() => {
@@ -499,9 +484,9 @@ describe('secret-crud capability gate', () => {
     );
     expect(rows).toBe(0);
 
-    const valid = await mintDoCapability(env, 'SecretCrudDO', 'submit', objectName);
+    const valid = await mintDoCapability(configured, 'SecretCrudDO', 'submit', objectName);
     await expect(stub().submit(params, valid)).resolves.toMatchObject({ ok: true });
-    const listValid = await mintDoCapability(env, 'SecretCrudDO', 'list', objectName);
+    const listValid = await mintDoCapability(configured, 'SecretCrudDO', 'list', objectName);
     await expect(
       stub().list({ staffSub: 'requester', now: Date.now(), limit: 10 }, listValid)
     ).resolves.toMatchObject({ requests: [expect.objectContaining({ id: params.id })] });
@@ -520,6 +505,7 @@ describe('deploy-token capability gate', () => {
   beforeEach(async () => {
     stubOfflineNetwork();
     await resetDeployTokenObject(stub());
+    await runInDurableObject(stub(), configureCapability);
   });
 
   afterEach(() => {
@@ -559,7 +545,7 @@ describe('deploy-token capability gate', () => {
     );
     expect(rows).toBe(0);
     // Valid: passes the gate and reaches the object's own grant check.
-    const valid = await mintDoCapability(env, 'DeployTokenDO', 'mint', config.environment);
+    const valid = await mintDoCapability(configured, 'DeployTokenDO', 'mint', config.environment);
     await expect(stub().mint(request, valid)).resolves.toEqual({
       status: 'refused',
       reason: 'grant_not_allowed',

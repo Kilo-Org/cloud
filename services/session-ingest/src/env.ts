@@ -48,7 +48,6 @@ export type Env = ProductionBindings &
     DIRECT_INGEST_PERCENT: string;
     DIRECT_INGEST_MAX_BYTES: string;
     SESSION_SHARE_TOKEN_MIN_IAT: string;
-    SESSION_INGEST_RPC_CALLER_ACCEPT?: string;
     /**
      * Dormant writer-owned live-roster registration. Unset, `off` or any unknown
      * value leaves the legacy heartbeat path without session-row claims; only `on`

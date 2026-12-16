@@ -5,7 +5,6 @@ import { auditVerifierNs } from '../env';
 import { pageArchiveHole } from '../page';
 import { archiveObjectKey, archiveSequenceOf, archiveStreamPrefix } from '../relay/archive';
 import { recheckPageCandidate, scanHoles, type HoleScanState } from '../relay/holes';
-import { legacyFloorOverride } from './legacy-floor';
 import { getRegistryDOStub } from './RegistryDO';
 import { getStreamDOStub } from './StreamDO';
 
@@ -18,8 +17,8 @@ const COORDINATOR_NAME = 'verifier';
 const DAY_MS = 24 * 60 * 60_000;
 
 /**
- * Keeps post-cutover holes (and their ages) when a configured floor rises. Only ranges at or
- * below the new floor are dropped; cursor state is restarted above the floor.
+ * Keeps post-cutover holes (and their ages) when the persisted floor exceeds the scan state's
+ * floor. Only ranges at or below the persisted floor are dropped; the scan restarts above it.
  */
 function trimHolesToFloor(state: HoleScanState, floor: number): HoleScanState | undefined {
   const holes = state.holes
@@ -63,11 +62,7 @@ export class VerifierDO extends DurableObject<Env> {
       this.ctx.storage.get<HoleScanState>(STATE),
       this.ctx.storage.get<number>(LEGACY_FLOOR),
     ]);
-    const floor = Math.max(
-      savedFloor ?? 0,
-      stored?.legacyFloor ?? 0,
-      legacyFloorOverride(this.env, stream)
-    );
+    const floor = Math.max(savedFloor ?? 0, stored?.legacyFloor ?? 0);
     const state =
       stored === undefined || stored.legacyFloor === floor
         ? stored

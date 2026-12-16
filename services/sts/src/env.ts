@@ -335,8 +335,6 @@ export type Env = z.input<typeof EnvVarsSchema> & {
    */
   STS_DO_CAPABILITY_KEY?: string;
   STS_DO_CAPABILITY_KEY_PREVIOUS?: string;
-  /** `dual-accept` only during a rollout soak; absent means `enforce` once a key exists. */
-  STS_DO_CAPABILITY_MODE?: string;
   /**
    * Per-workload `SecretsBroker` caller HMAC keys (`src/broker-auth.ts`) as JSON
    * `{"<workload>": "<key>" | ["<current>", "<previous>"]}`. A plain Worker secret, never an

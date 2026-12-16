@@ -62,7 +62,10 @@ beforeAll(async () => {
     notifyWorkspaceUpdates,
   } as never);
   rpc = new SessionIngestRPC(
-    { waitUntil: (promise: Promise<unknown>) => pending.push(promise) } as never,
+    {
+      waitUntil: (promise: Promise<unknown>) => pending.push(promise),
+      props: { caller: 'cloud-agent-next' },
+    } as never,
     env
   );
   await client.db.execute(sql`

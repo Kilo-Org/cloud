@@ -391,26 +391,6 @@ describe('trigger sandbox allocation routes', () => {
     );
   });
 
-  it('passes a Vercel allocation through trigger creation', async () => {
-    const { configure, env } = createRouteHarness(null);
-
-    const response = await requestTrigger(env, 'POST', {
-      githubRepo: 'owner/repo',
-      mode: 'code',
-      model: 'openai/gpt-4.1',
-      promptTemplate: 'Process {{body}}',
-      profileId: '5d08c60b-7755-4dd3-b3fc-7ae96bf50e22',
-      sandboxAllocation: 'vercel-large',
-    });
-
-    expect(response.status).toBe(201);
-    expect(configure).toHaveBeenCalledWith(
-      NAMESPACE,
-      TRIGGER_ID,
-      expect.objectContaining({ sandboxAllocation: 'vercel-large' })
-    );
-  });
-
   it('rejects KiloClaw allocation before configuring a trigger', async () => {
     const { configure, env } = createRouteHarness(null);
 

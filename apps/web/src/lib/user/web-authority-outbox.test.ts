@@ -48,9 +48,7 @@ afterEach(async () => {
   const ids = fixtureIds.splice(0);
   if (ids.length === 0) return;
   await db.delete(uts_account_import_outbox).where(inArray(uts_account_import_outbox.user_id, ids));
-  await db
-    .delete(uts_web_authority_intents)
-    .where(inArray(uts_web_authority_intents.subject, ids));
+  await db.delete(uts_web_authority_intents).where(inArray(uts_web_authority_intents.subject, ids));
   await db.delete(uts_web_authority_outbox).where(inArray(uts_web_authority_outbox.subject, ids));
   await db
     .delete(uts_web_authority_versions)
@@ -404,14 +402,19 @@ describe('Web lifecycle authority outbox', () => {
       .update(uts_web_authority_versions)
       .set({ hold_required: true })
       .where(eq(uts_web_authority_versions.subject, user.id));
-    process.env.UTS_BROWSER_SESSIONS = 'off';
-    await db.transaction(tx => captureDeletedUserAuthority(tx, user.id, actor));
-    await expect(
+    const queued = () =>
       db
         .select()
         .from(uts_web_authority_outbox)
-        .where(eq(uts_web_authority_outbox.subject, user.id))
-    ).resolves.toEqual([]);
+        .where(eq(uts_web_authority_outbox.subject, user.id));
+    process.env.UTS_BROWSER_SESSIONS = 'off';
+    await db.transaction(tx => captureDeletedUserAuthority(tx, user.id, actor));
+    await expect(queued()).resolves.toEqual([
+      expect.objectContaining({
+        kind: 'revoke',
+        body: { actor, reason: 'account_deleted' },
+      }),
+    ]);
     await expect(
       db
         .select({
@@ -425,12 +428,12 @@ describe('Web lifecycle authority outbox', () => {
     await expect(
       withWebAuthorityWriter(tx => captureDeletedUserAuthority(tx, user.id, actor))
     ).resolves.toBeUndefined();
-    await expect(
-      db
-        .select()
-        .from(uts_web_authority_outbox)
-        .where(eq(uts_web_authority_outbox.subject, user.id))
-    ).resolves.toEqual([]);
+    await expect(queued()).resolves.toEqual([
+      expect.objectContaining({
+        kind: 'revoke',
+        body: { actor, reason: 'account_deleted' },
+      }),
+    ]);
   });
 
   it('fails closed on paused deletion with an unresolved hold intent', async () => {

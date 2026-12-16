@@ -26,7 +26,12 @@ import { readBoundedAuthorityJson, webAuthorityTransportConfig } from './web-aut
 import { webAccountCopyEnabled } from './account-import-config';
 import { bumpBrowserSessionReadEpoch } from './browser-session-config';
 import { markUtsAccountCopy } from './account-import-marker';
-import { invalidatesWebAccountCopy, webAuthorityHoldEnabled } from './web-authority-events';
+import {
+  invalidatesWebAccountCopy,
+  webAuthorityHoldEnabled,
+  WebAuthorityHoldUnavailable,
+} from './web-authority-events';
+export { WebAuthorityHoldUnavailable };
 import { createUtsImportReadiness } from './account-import-readiness';
 import { createWebAuthoritySender, type WebAuthorityScope } from './web-authority-drain';
 import {
@@ -189,13 +194,6 @@ async function prepareHold(
 function configuredTransport() {
   const config = webAuthorityTransportConfig();
   return config === null ? null : createWebAuthorityHoldTransport(config);
-}
-
-export class WebAuthorityHoldUnavailable extends Error {
-  constructor() {
-    super('Could not confirm the authority change. Try again shortly.');
-    this.name = 'WebAuthorityHoldUnavailable';
-  }
 }
 
 function mutationDigest(plan: SourcePlan) {

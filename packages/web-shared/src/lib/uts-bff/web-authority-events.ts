@@ -9,6 +9,13 @@ import {
 import { z } from 'zod';
 import { webAccountCopyEnabled } from './account-import-config';
 
+export class WebAuthorityHoldUnavailable extends Error {
+  constructor(message = 'Could not confirm the authority change. Try again shortly.') {
+    super(message);
+    this.name = 'WebAuthorityHoldUnavailable';
+  }
+}
+
 const common = { operation_id: true, subject: true, source_version: true } as const;
 
 export const webAuthorityPayloads = {

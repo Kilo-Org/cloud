@@ -29,6 +29,7 @@ import {
   fencedWebAuthorityWriters,
   invalidatesWebAccountCopy,
   webAuthorityEnabled,
+  WebAuthorityHoldUnavailable,
   webAuthorityPayloads,
   type WebAuthorityEvent,
 } from './web-authority-events';
@@ -439,22 +440,43 @@ async function hasUnresolvedAuthorityIntent(tx: DrizzleTransaction, subject: str
   const [intent] = await tx
     .select({ subject: uts_web_authority_intents.subject })
     .from(uts_web_authority_intents)
-    .where(eq(uts_web_authority_intents.subject, subject));
+    .where(eq(uts_web_authority_intents.subject, subject))
+    .for('update');
   return intent !== undefined;
 }
 
-async function markHeldLifecycleDeleted(tx: DrizzleTransaction, subject: string) {
-  await tx
-    .update(uts_web_authority_versions)
-    .set({ deleted: true, mailbox_unconfirmed: false })
-    .where(
-      and(
-        eq(uts_web_authority_versions.stream, 'user'),
-        eq(uts_web_authority_versions.subject, subject),
-        eq(uts_web_authority_versions.hold_required, true),
-        eq(uts_web_authority_versions.deleted, false)
-      )
-    );
+async function markHeldLifecycleDeleted(
+  tx: DrizzleTransaction,
+  subject: string,
+  body: WebAuthorityEvent['body']
+) {
+  await scrubLifecycleAuthorityPayloads(tx, subject);
+  const updated = await tx.execute<{ source_version: number | string }>(sql`
+    UPDATE ${uts_web_authority_versions}
+    SET deleted = true,
+        mailbox_unconfirmed = false,
+        source_version = greatest(
+          source_version + 1,
+          floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint
+        ),
+        last_invalidating_version = greatest(
+          source_version + 1,
+          floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint
+        )
+    WHERE stream = 'user' AND subject = ${subject}
+      AND hold_required = true AND deleted = false
+    RETURNING source_version::text AS source_version
+  `);
+  const version = updated.rows[0];
+  if (!version) return;
+  await tx.execute(sql`
+    INSERT INTO ${uts_web_authority_outbox}
+      (operation_id, stream, subject, source_version, kind, body)
+    VALUES (
+      gen_random_uuid(), 'user', ${subject}, ${version.source_version}::bigint, 'revoke',
+      ${JSON.stringify(body)}::jsonb
+    )
+  `);
 }
 
 async function hasLifecycleAuthorityState(tx: DrizzleTransaction, subject: string) {
@@ -479,12 +501,24 @@ export async function captureDeletedUserAuthority(
 ) {
   const event = { kind: 'revoke', subject, body: { actor, reason: 'account_deleted' } } as const;
   if (!webAuthorityEnabled()) {
-    if (await holdsWebAuthority(tx, subject)) {
+    const [version] = await tx
+      .select({
+        holdRequired: uts_web_authority_versions.hold_required,
+        deleted: uts_web_authority_versions.deleted,
+      })
+      .from(uts_web_authority_versions)
+      .where(
+        and(
+          eq(uts_web_authority_versions.stream, 'user'),
+          eq(uts_web_authority_versions.subject, subject)
+        )
+      )
+      .for('update');
+    if (version?.holdRequired && !version.deleted) {
       if (await hasUnresolvedAuthorityIntent(tx, subject)) {
-        throw new Error('Unresolved Web authority intent blocks deletion');
+        throw new WebAuthorityHoldUnavailable('Unresolved Web authority intent blocks deletion');
       }
-      await scrubLifecycleAuthorityPayloads(tx, subject);
-      await markHeldLifecycleDeleted(tx, subject);
+      await markHeldLifecycleDeleted(tx, subject, event.body);
       await revokeInternalReadProxyOnAuthorityEvents(tx, [event]);
       return;
     }

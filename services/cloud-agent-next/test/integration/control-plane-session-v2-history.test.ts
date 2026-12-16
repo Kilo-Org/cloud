@@ -21,6 +21,7 @@ import {
   markHistoryHydrated,
   readHistoryHydration,
 } from '../../src/control-plane/session/history-hydration.js';
+import { readStoredHistoryLineage } from '../../src/control-plane/session/history-lineage.js';
 import {
   persistSessionEvent,
   readNativeEventPayload,
@@ -187,6 +188,27 @@ describe('workspace DO history and mutation cursors', () => {
       await stub.hasSessionSyncDescendant(kiloSessionId, nativeId(), Number.POSITIVE_INFINITY)
     ).toBe(false);
   });
+  it('follows a verified Flow-run ownership link and wakes waiting uploads', async () => {
+    const source = await fixture();
+    const sibling = await fixture();
+    const flowRun = nativeId();
+    const ownership = { type: 'flow-run', sourceSessionID: source.kiloSessionId };
+    const startedAt = Date.now();
+    const pending = source.stub.hasSessionSyncDescendant(source.kiloSessionId, flowRun, 1000);
+    await new Promise(resolve => setTimeout(resolve, 50));
+    await publish(source.stub, 'session.created', { info: { ...snapshot(flowRun), ownership } });
+    expect(await pending).toBe(true);
+    expect(Date.now() - startedAt).toBeLessThan(800);
+    expect(await source.stub.hasSessionSyncDescendant(source.kiloSessionId, flowRun)).toBe(true);
+    expect(await sibling.stub.hasSessionSyncDescendant(sibling.kiloSessionId, flowRun)).toBe(false);
+    expect(await sibling.stub.hasSessionSyncDescendant(source.kiloSessionId, flowRun)).toBe(false);
+    await runInDurableObject(source.stub, (_instance, state) => {
+      expect(
+        readStoredHistoryLineage(drizzle(state.storage), source.kiloSessionId, flowRun)
+      ).toEqual({});
+    });
+  });
+
   it('sanitizes native turn-close errors in durable storage and the public stream', async () => {
     const { stub, sessionId, kiloSessionId } = await fixture();
     await runInDurableObject(stub, (_instance, state) => {

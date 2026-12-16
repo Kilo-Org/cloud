@@ -111,6 +111,13 @@ export type Kilo2Message = z.infer<typeof kilo2MessageSchema>;
 export const kilo2SessionSchema = z.object({
   id: z.string().startsWith(KILO_SESSION_ID_PREFIX),
   parentID: z.string().optional(),
+  /** Producer-emitted lineage of a Flow-run session; it stays parentless. */
+  ownership: z
+    .object({
+      type: z.literal('flow-run'),
+      sourceSessionID: z.string().startsWith(KILO_SESSION_ID_PREFIX),
+    })
+    .optional(),
   location: z.object({ directory: z.string() }),
   title: z.string().optional(),
   agent: z.string().optional(),

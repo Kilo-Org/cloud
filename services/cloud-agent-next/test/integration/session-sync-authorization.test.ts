@@ -364,6 +364,54 @@ describe('Session Sync descendant authorization', () => {
     return calls;
   }
 
+  it('authorizes a Flow-run ownership upload when its link arrives, and rejects a sibling chat', async () => {
+    const source = await fixture();
+    const sibling = await fixture();
+    for (const f of [source, sibling]) {
+      await seedRegistration(f.stub, {
+        sandboxId: `ses-${crypto.randomUUID().replaceAll('-', '')}`,
+        spec: {
+          sessionId: f.sessionId,
+          kiloSessionId: f.kiloSessionId,
+          directory: `/workspace/${f.sessionId}`,
+          attemptId: `${f.sessionId}-requested`,
+        },
+        credentials: {
+          userId: f.userId,
+          kiloSessionId: f.kiloSessionId,
+          kiloToken: 'synthetic-token',
+          scopeId: f.sessionId,
+        },
+      });
+    }
+    const flowRunId = 'ses_syntheticflowrun';
+    postgres({});
+    const pending = source.service.authorizeUpload({
+      handle: source.handle,
+      sessionID: flowRunId,
+    });
+    await new Promise(resolve => setTimeout(resolve, 50));
+    await source.stub.onEvents({
+      events: [
+        {
+          type: 'session.created',
+          properties: {
+            info: {
+              id: flowRunId,
+              ownership: { type: 'flow-run', sourceSessionID: source.kiloSessionId },
+            },
+          },
+        },
+      ],
+    });
+    expect(await pending).toEqual({ userID: source.userId, expiresAt: expect.any(Number) });
+
+    postgres({});
+    await expect(
+      sibling.service.authorizeUpload({ handle: sibling.handle, sessionID: flowRunId })
+    ).rejects.toThrow('Native session ownership is not available');
+  });
+
   it('keeps the handle root when the scope view is empty', async () => {
     const f = await fixture({
       scopeId: 'synthetic-scope',

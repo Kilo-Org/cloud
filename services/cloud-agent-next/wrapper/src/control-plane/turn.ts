@@ -34,7 +34,11 @@ import { getCurrentBranch } from '../utils.js';
 import { autoCommitFailure, autoCommitRoots } from './auto-commit-roots.js';
 import { isEnvironmentRoot, routeRoots, sameRoots, type RouteRoot } from './workspace-roots.js';
 import { DEFAULT_CONDENSE_TIMEOUT_MS, type CondenseResult } from '../condense-on-complete.js';
-import { childFromSessionCreated, eventKiloSessionId } from '../control/feed.js';
+import {
+  childFromSessionCreated,
+  eventKiloSessionId,
+  ownershipFromSessionCreated,
+} from '../control/feed.js';
 import { isDirectoryRewriteActive } from '../control/worktree-operations.js';
 import type { KiloFeedEvent } from './kilo-event-feed.js';
 import {
@@ -1699,20 +1703,51 @@ export function createTurnManager(deps: TurnManagerDeps) {
     }
   }
 
+  /**
+   * The route that owns a newly announced native child: `session.created` is the
+   * one event a route may adopt, and the runtime that emitted it is authoritative,
+   * because its reported parent may name another route in the same worktree.
+   */
   function registerChild(event: KiloFeedEvent): void {
     const child = childFromSessionCreated(event.properties);
-    if (child === undefined) return;
-    // The created session names the session that spawned it. A child is tracked
-    // only under a parent this wrapper serves.
-    const parentRoot = resolveRootKiloSession(child.parentId);
-    if (parentRoot === undefined) {
+    if (child !== undefined) {
+      // The created session names the session that spawned it. A child is tracked
+      // only under a parent this wrapper serves.
+      const parentRoot = resolveRootKiloSession(child.parentId);
+      if (parentRoot === undefined) {
+        log(
+          `turn: ignoring session.created for a child of an unknown parent child=${child.childId} parent=${child.parentId}`
+        );
+        return;
+      }
+      const owner = emittingRoute(event.runtimeKey, child.parentId);
+      childRoots.set(child.childId, owner?.kiloSessionId ?? parentRoot);
+      return;
+    }
+    // A Flow run announces itself parentless with the source chat's root as its
+    // verified owner. Only that root's own route on the emitting runtime owns it;
+    // another route on the runtime is never a fallback.
+    const owned = ownershipFromSessionCreated(event.properties);
+    if (owned === undefined) return;
+    const owner = flowRunOwner(event.runtimeKey, owned.sourceSessionID);
+    if (owner === undefined) {
       log(
-        `turn: ignoring session.created for a child of an unknown parent child=${child.childId} parent=${child.parentId}`
+        `turn: ignoring session.created for an unverified Flow-run owner session=${owned.childId} source=${owned.sourceSessionID} runtimeKey=${
+          event.runtimeKey ?? 'unknown'
+        }`
       );
       return;
     }
-    const owner = emittingRoute(event.runtimeKey, child.parentId);
-    childRoots.set(child.childId, owner?.kiloSessionId ?? parentRoot);
+    childRoots.set(owned.childId, owner.kiloSessionId);
+  }
+
+  function flowRunOwner(key: string | undefined, sourceSessionID: string): TurnRoute | undefined {
+    if (key === undefined) return undefined;
+    const sessionId = turnByKiloSession.get(sourceSessionID);
+    const route = sessionId === undefined ? undefined : routes.get(sessionId);
+    if (route === undefined || route.kiloSessionId !== sourceSessionID || route.runtimeKey !== key)
+      return undefined;
+    return route;
   }
 
   /**

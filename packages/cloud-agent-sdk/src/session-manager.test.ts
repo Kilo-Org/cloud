@@ -5595,6 +5595,27 @@ describe('createSessionManager', () => {
       expect(atomValue(config.store, mgr.atoms.messagesList)).not.toContainEqual(childMessage);
     });
 
+    it('keeps the chat root when a Flow-run ownership session is announced', async () => {
+      const config = createMockConfig();
+      const mgr = createSessionManager(config);
+      const rootMessage = createStoredMessage('msg-root', 'ses-root', 'assistant');
+      const flowRunMessage = createStoredMessage('msg-flowrun', 'ses_flowrun', 'assistant');
+      mockSession.connect.mockImplementation(() => {
+        mockSessionCallbacks.onSessionCreated?.({ id: 'ses-root' });
+      });
+
+      await mgr.switchSession(kiloId('ses-root'));
+      if (!latestStorage) throw new Error('expected session storage');
+      latestStorage.upsertMessage(rootMessage.info);
+      latestStorage.upsertMessage(flowRunMessage.info);
+      mockSessionCallbacks.onSessionCreated?.({
+        id: 'ses_flowrun',
+        ownership: { type: 'flow-run', sourceSessionID: 'ses-root' },
+      });
+
+      expect(atomValue(config.store, mgr.atoms.messagesList)).toEqual([rootMessage]);
+    });
+
     it('main chat includes only root-session messages for the active kiloSessionId', async () => {
       const config = createMockConfig();
       const mgr = createSessionManager(config);

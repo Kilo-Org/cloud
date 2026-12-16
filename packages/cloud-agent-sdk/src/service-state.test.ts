@@ -752,6 +752,24 @@ describe('createServiceState', () => {
       expect(onSessionCreated).toHaveBeenCalledWith(childInfo);
       expect(state.getSessionInfo()).toBeNull();
     });
+
+    it('does not adopt a Flow-run ownership session as the root', () => {
+      const onSessionCreated = jest.fn();
+      const state = createServiceState(makeConfig({ onSessionCreated }));
+      const rootInfo = makeSession('root-1');
+      state.process({ type: 'session.created', info: rootInfo });
+      const runInfo = {
+        id: 'ses_flowrun',
+        ownership: { type: 'flow-run' as const, sourceSessionID: 'root-1' },
+      };
+
+      state.process({ type: 'session.created', info: runInfo });
+      state.process({ type: 'session.status', sessionId: 'root-1', status: { type: 'busy' } });
+
+      expect(onSessionCreated).toHaveBeenLastCalledWith(runInfo);
+      expect(state.getSessionInfo()).toEqual(rootInfo);
+      expect(state.getActivity()).toEqual({ type: 'busy' });
+    });
   });
 
   describe('session.updated', () => {

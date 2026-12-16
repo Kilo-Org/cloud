@@ -6,8 +6,16 @@ import { getPgDb } from '../../db/pg.js';
 import type { Env } from '../../types.js';
 import { events } from './sqlite-schema.js';
 
-type HistoryLineage = { parentID: string };
-const lineageSchema = z.object({ parentID: z.string().min(1) });
+type HistoryLineage = { parentID?: string };
+const lineageSchema = z.object({
+  parentID: z.string().min(1).optional(),
+  ownership: z
+    .object({
+      type: z.literal('flow-run'),
+      sourceSessionID: z.string().min(1),
+    })
+    .optional(),
+});
 
 /**
  * One stored-ancestry walk. `owned` proves the chain reaches the root; `settled` is a complete
@@ -16,7 +24,7 @@ const lineageSchema = z.object({ parentID: z.string().min(1) });
  * delivery can change.
  */
 export type StoredHistoryLineageState =
-  | { state: 'owned'; parentID: string }
+  | { state: 'owned'; parentID?: string }
   | { state: 'settled' }
   | { state: 'missing'; kiloSessionId: string };
 
@@ -27,6 +35,7 @@ export function readStoredHistoryLineageState(
 ): StoredHistoryLineageState {
   let current = kiloSessionId;
   let parentID: string | undefined;
+  let linked = false;
   const visited = new Set<string>();
   for (let depth = 0; depth < 64 && current !== rootKiloSessionId; depth += 1) {
     if (visited.has(current)) return { state: 'settled' };
@@ -34,18 +43,35 @@ export function readStoredHistoryLineageState(
     const row = db
       .select({
         parentID: sql<unknown>`json_extract(${events.payload}, '$.properties.info.parentID')`,
+        ownershipType: sql<unknown>`json_extract(${events.payload}, '$.properties.info.ownership.type')`,
+        ownershipSource: sql<unknown>`json_extract(${events.payload}, '$.properties.info.ownership.sourceSessionID')`,
       })
       .from(events)
       .where(eq(events.entity_id, `session/${current}`))
       .get();
     if (row === undefined) return { state: 'missing', kiloSessionId: current };
-    const parsed = lineageSchema.safeParse(row);
+    const parsed = lineageSchema.safeParse({
+      ...(row.parentID == null ? {} : { parentID: row.parentID }),
+      ...(row.ownershipType == null && row.ownershipSource == null
+        ? {}
+        : {
+            ownership: {
+              type: row.ownershipType,
+              sourceSessionID: row.ownershipSource,
+            },
+          }),
+    });
     if (!parsed.success) return { state: 'settled' };
+    // A native parent is the direct ancestry; a Flow run has none and follows its
+    // verified ownership link to the source chat root.
+    const next = parsed.data.parentID ?? parsed.data.ownership?.sourceSessionID;
+    if (next === undefined) return { state: 'settled' };
     parentID ??= parsed.data.parentID;
-    current = parsed.data.parentID;
+    linked = true;
+    current = next;
   }
-  return current === rootKiloSessionId && parentID !== undefined
-    ? { state: 'owned', parentID }
+  return current === rootKiloSessionId && linked
+    ? { state: 'owned', ...(parentID === undefined ? {} : { parentID }) }
     : { state: 'settled' };
 }
 
@@ -55,7 +81,8 @@ export function readStoredHistoryLineage(
   kiloSessionId: string
 ): HistoryLineage | null | undefined {
   const stored = readStoredHistoryLineageState(db, rootKiloSessionId, kiloSessionId);
-  if (stored.state === 'owned') return { parentID: stored.parentID };
+  if (stored.state === 'owned')
+    return stored.parentID === undefined ? {} : { parentID: stored.parentID };
   return stored.state === 'settled' ? null : undefined;
 }
 
@@ -85,7 +112,7 @@ export async function readOwnedHistoryLineage(input: {
       )
       .limit(1);
     const parsed = lineageSchema.safeParse(row);
-    if (!parsed.success) return null;
+    if (!parsed.success || parsed.data.parentID === undefined) return null;
     parentID ??= parsed.data.parentID;
     current = parsed.data.parentID;
   }

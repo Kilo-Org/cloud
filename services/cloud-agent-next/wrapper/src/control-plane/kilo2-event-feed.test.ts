@@ -7,6 +7,68 @@ import type { KiloFeedEvent } from './kilo-event-feed.js';
 import type { HarnessActivityEvent } from './harness-activity.js';
 import { KILO_ACTIVITY_MESSAGE_LIMIT } from '../kilo-api.js';
 
+it('forwards a Flow-run ownership link from the native session info', async () => {
+  const flowRunId = 'ses_flowrun';
+  const ownership = {
+    type: 'flow-run',
+    sourceSessionID: 'ses_source',
+  };
+  const events: KiloFeedEvent[] = [];
+  const received = Promise.withResolvers<void>();
+  const native = Bun.serve({
+    port: 0,
+    fetch(request) {
+      const path = new URL(request.url).pathname;
+      if (path === '/api/event')
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(
+                new TextEncoder().encode(
+                  `data: ${JSON.stringify({ id: 'evt_created', type: 'session.created', created: 3, data: { sessionID: flowRunId }, location: { directory: '/workspace' } })}\n\n`
+                )
+              );
+            },
+          }),
+          { headers: { 'content-type': 'text/event-stream' } }
+        );
+      if (path === `/api/session/${flowRunId}`)
+        return Response.json({
+          data: {
+            id: flowRunId,
+            ownership,
+            location: { directory: '/workspace' },
+            time: { created: 1, updated: 3 },
+          },
+        });
+      return new Response(null, { status: 404 });
+    },
+  });
+  const feed = createKilo2EventFeed({
+    source: {
+      server: { url: native.url.origin },
+      directory: '/workspace',
+      nativeRuntimeId: 'rt_local',
+    },
+    signal: AbortSignal.timeout(5000),
+    onEvent(event) {
+      events.push(event);
+      if (event.type === 'session.created') received.resolve();
+    },
+    onFailure() {},
+  });
+  try {
+    await feed.open();
+    await received.promise;
+    expect(events.find(event => event.type === 'session.created')?.properties).toMatchObject({
+      info: { id: flowRunId, ownership },
+    });
+  } finally {
+    feed.close();
+    await native.stop(true);
+  }
+});
+
 it('persists a native background notice before another model turn starts', async () => {
   const events: KiloFeedEvent[] = [];
   const received = Promise.withResolvers<void>();

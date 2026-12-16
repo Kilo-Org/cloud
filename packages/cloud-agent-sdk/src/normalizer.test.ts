@@ -694,6 +694,19 @@ describe('normalize', () => {
       });
     });
 
+    it('preserves Flow-run ownership from session.created', () => {
+      const ownership = { type: 'flow-run', sourceSessionID: 'ses-1' };
+      const result = normalize(
+        createRaw('session.created', {
+          info: { id: 'ses-2', ownership },
+        })
+      );
+      expect(result).toEqual({
+        type: 'session.created',
+        info: { id: 'ses-2', parentID: undefined, ownership },
+      });
+    });
+
     it('preserves session model identity from session.created', () => {
       const result = normalize(
         createRaw('session.created', {

@@ -98,6 +98,21 @@ function messageKey(sessionId: string, messageId: string): string {
   return `${sessionId}:${messageId}`;
 }
 
+/** A Flow run is parentless; its source chat is the parent for child-session routing. */
+function flowRunSourceSessionId(info: unknown): string | null {
+  if (typeof info !== 'object' || info === null || !('ownership' in info)) return null;
+  const ownership = info.ownership;
+  if (typeof ownership !== 'object' || ownership === null) return null;
+  if (
+    !('type' in ownership) ||
+    ownership.type !== 'flow-run' ||
+    !('sourceSessionID' in ownership) ||
+    typeof ownership.sourceSessionID !== 'string'
+  )
+    return null;
+  return ownership.sourceSessionID;
+}
+
 export type EventProcessor = {
   /** Process a cloud agent event from WebSocket */
   processEvent: (event: CloudAgentEvent) => void;
@@ -345,7 +360,7 @@ export function createEventProcessor(config: EventProcessorConfig = {}): EventPr
   function handleSessionCreated(data: EventSessionCreated['properties']): void {
     const { info } = data;
 
-    sessionParents.set(info.id, info.parentID ?? null);
+    sessionParents.set(info.id, info.parentID ?? flowRunSourceSessionId(info));
 
     callbacks.onSessionCreated?.(info);
   }

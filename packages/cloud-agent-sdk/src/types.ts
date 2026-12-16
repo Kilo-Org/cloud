@@ -87,10 +87,18 @@ export type SessionGoal = {
   reason?: string | undefined;
 };
 
+/** Kilo extension: producer-emitted ownership lineage of a Flow-run session. */
+export type SessionOwnership = {
+  type: 'flow-run';
+  sourceSessionID: string;
+};
+
 /** Minimal session metadata — only the fields the SDK actually reads. */
 export type SessionInfo = {
   id: string;
   parentID?: string | undefined;
+  /** Present when the session is a Flow run owned by `sourceSessionID`, not the chat root. */
+  ownership?: SessionOwnership | undefined;
   title?: string | undefined;
   model?:
     | {

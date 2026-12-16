@@ -22,6 +22,21 @@ export function childFromSessionCreated(
   };
 }
 
+export function ownershipFromSessionCreated(
+  properties: Record<string, unknown>
+): { childId: string; sourceSessionID: string } | undefined {
+  if (!isRecord(properties.info) || typeof properties.info.id !== 'string') return undefined;
+  const ownership = properties.info.ownership;
+  if (
+    !isRecord(ownership) ||
+    ownership.type !== 'flow-run' ||
+    typeof ownership.sourceSessionID !== 'string' ||
+    ownership.sourceSessionID.length === 0
+  )
+    return undefined;
+  return { childId: properties.info.id, sourceSessionID: ownership.sourceSessionID };
+}
+
 export async function* unfilteredKiloEvents(
   stream: AsyncIterable<unknown> | Iterable<unknown>
 ): AsyncGenerator<{ type: string; properties: Record<string, unknown>; directory?: string }> {

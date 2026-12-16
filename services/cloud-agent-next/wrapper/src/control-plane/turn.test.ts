@@ -1995,6 +1995,82 @@ describe('turn resubmission', () => {
     expect(frames[0]).toMatchObject({ sessionId: SESSION_ID });
   });
 
+  it('attributes a verified Flow-run ownership link to its source route, not a sibling on the runtime', async () => {
+    const flowRunId = 'ses_flowrun';
+    const routeB = routeSpec({
+      sessionId: 'workspace_b',
+      kiloSessionId: 'ses_cccccccccccccccccccccccccc',
+    });
+    const h = createHarness();
+    h.registerRoute(routeSpec());
+    h.registerRoute(routeB);
+    h.manager.submit(routeB.sessionId, promptPayload('m2'));
+    await settle();
+    h.frames.length = 0;
+    h.manager.observeKiloEvent(
+      kiloEvent(
+        'session.created',
+        {
+          info: {
+            id: flowRunId,
+            ownership: { type: 'flow-run', sourceSessionID: KILO_SESSION },
+          },
+        },
+        DIRECTORY
+      )
+    );
+    const created = h.frames.filter(frame => frame.type === 'session.events');
+    expect(created).toHaveLength(1);
+    expect(created[0]).toMatchObject({ sessionId: SESSION_ID });
+    h.frames.length = 0;
+    h.manager.observeKiloEvent(
+      kiloEvent(
+        'message.updated',
+        { info: { id: 'flow-message', sessionID: flowRunId, role: 'assistant' } },
+        DIRECTORY
+      )
+    );
+    const relayed = h.frames.filter(frame => frame.type === 'session.events');
+    expect(relayed).toHaveLength(1);
+    expect(relayed[0]).toMatchObject({ sessionId: SESSION_ID });
+  });
+
+  it('drops a Flow-run ownership link without a registered source root on the emitting runtime', async () => {
+    const flowRunId = 'ses_flowrun';
+    const childId = 'ses_child';
+    const routeB = routeSpec({
+      sessionId: 'workspace_b',
+      kiloSessionId: 'ses_cccccccccccccccccccccccccc',
+    });
+    const h = createHarness();
+    h.registerRoute(routeSpec());
+    h.registerRoute(routeB);
+    h.manager.submit(routeB.sessionId, promptPayload('m2'));
+    await settle();
+    h.frames.length = 0;
+    const created = (sourceSessionID: string, runtimeKey = DIRECTORY) =>
+      kiloEvent(
+        'session.created',
+        {
+          info: {
+            id: flowRunId,
+            ownership: { type: 'flow-run', sourceSessionID },
+          },
+        },
+        runtimeKey
+      );
+    h.manager.observeKiloEvent(created('ses_unknown'));
+    h.manager.observeKiloEvent(created(KILO_SESSION, '/workspace/other'));
+    expect(h.frames.filter(frame => frame.type === 'session.events')).toHaveLength(0);
+    h.manager.observeKiloEvent(
+      kiloEvent('session.created', { info: { id: childId, parentID: KILO_SESSION } }, DIRECTORY)
+    );
+    h.frames.length = 0;
+    h.manager.observeKiloEvent(created(childId));
+    expect(h.frames.filter(frame => frame.type === 'session.events')).toHaveLength(0);
+    expect(h.logs.some(line => line.includes('unverified Flow-run owner'))).toBe(true);
+  });
+
   it('drops a descendant whose parent no route knows', async () => {
     const childId = 'ses_bbbbbbbbbbbbbbbbbbbbbbbbbb';
     const h = createHarness();

@@ -569,6 +569,50 @@ describe('createEventProcessor', () => {
       );
     });
 
+    it('tracks a Flow-run ownership link as a descendant of its source chat', () => {
+      const callbacks: EventProcessorCallbacks = {
+        onMessageUpdated: jest.fn(),
+        onSessionStatusChanged: jest.fn(),
+      };
+      const processor = createEventProcessor({ callbacks });
+
+      processor.processEvent(
+        createKilocodeEvent('session.created', {
+          info: {
+            id: 'ses_flowrun',
+            slug: 'flowrun',
+            projectID: 'proj-1',
+            directory: '/test',
+            ownership: { type: 'flow-run', sourceSessionID: 'ses_source' },
+            title: 'Flow run',
+            version: '1.0',
+            time: { created: 1, updated: 1 },
+          },
+        })
+      );
+      processor.processEvent(
+        createKilocodeEvent('session.status', {
+          sessionID: 'ses_flowrun',
+          status: { type: 'busy' },
+        })
+      );
+      processor.processEvent(
+        createKilocodeEvent(
+          'message.updated',
+          { info: createAssistantInfo('flow-msg', 'ses_flowrun') },
+          'ses_flowrun'
+        )
+      );
+
+      expect(callbacks.onSessionStatusChanged).not.toHaveBeenCalled();
+      expect(callbacks.onMessageUpdated).toHaveBeenCalledWith(
+        'ses_flowrun',
+        'flow-msg',
+        expect.anything(),
+        'ses_source'
+      );
+    });
+
     it('should distinguish root and child session messages via parentSessionId callback arg', () => {
       const callbacks: EventProcessorCallbacks = {
         onMessageUpdated: jest.fn(),

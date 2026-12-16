@@ -213,6 +213,7 @@ export type {
   PreparationStepStatus,
   ServiceStateSnapshot,
   SessionInfo,
+  SessionOwnership,
   SessionGoal,
   SessionGoalStatus,
   KiloSessionId,

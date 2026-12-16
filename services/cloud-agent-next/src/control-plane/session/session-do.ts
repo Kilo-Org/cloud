@@ -4983,7 +4983,16 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           this.registration !== null
         ) {
           const info = z
-            .object({ id: z.string(), parentID: z.string() })
+            .union([
+              z.object({ id: z.string(), parentID: z.string() }),
+              z.object({
+                id: z.string(),
+                ownership: z.object({
+                  type: z.literal('flow-run'),
+                  sourceSessionID: z.string().min(1),
+                }),
+              }),
+            ])
             .safeParse(event.properties.info);
           if (info.success) {
             // The lineage row is stored now: answer uploads that waited for this session's ancestry.

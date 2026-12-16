@@ -448,7 +448,8 @@ function createServiceState(initialConfig: ServiceStateConfig): ServiceState {
   }
 
   function processSessionCreated(event: Extract<ServiceEvent, { type: 'session.created' }>): void {
-    if (event.info.parentID == null) {
+    // A Flow run is parentless but owned by its source chat, so it never becomes the chat root.
+    if (event.info.parentID == null && event.info.ownership == null) {
       rootSessionId = event.info.id;
     }
     let info = event.info;

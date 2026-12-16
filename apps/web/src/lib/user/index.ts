@@ -3116,6 +3116,11 @@ export async function softDeleteUser(userId: string) {
     await releaseErasedDeviceSessions(userId, erasedDeviceSessionIds);
     return;
   }
+  if (!webAuthorityEnabled() && (await requiresWebAuthorityHold(userId))) {
+    throw new WebAuthorityHoldUnavailable(
+      'Hold-enrolled authority deletion requires active copy transport'
+    );
+  }
 
   await deleteUserClaudeProfiles(userId);
   erasedDeviceSessionIds =

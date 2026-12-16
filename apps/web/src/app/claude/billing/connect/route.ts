@@ -3,7 +3,9 @@ import { createHash, randomBytes } from 'node:crypto';
 import { NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
-import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
+import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { TRPCError } from '@trpc/server';
 import type { ClaudeBillingOwner } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
 import { ensureClaudeBillingProfile } from '@/lib/claude-billing/profile';
 import { saveClaudeBillingPending } from '@/lib/claude-billing/pending';
@@ -57,12 +59,20 @@ async function resolveOwner(
 export async function GET(request: NextRequest) {
   const returnPath =
     validateReturnPath(request.nextUrl.searchParams.get('return') ?? '/byok') ?? '/byok';
-  // The standard authorized session: an existing account whose recorded session
-  // pepper still matches, that a block and the domain blacklist admit. A refused
-  // person is reported before any billing write or upstream authorization push.
-  const { user, authFailedResponse, authorizationRefused } = await getUserFromAuth({
-    adminOnly: false,
+  if (request.headers.has('authorization')) {
+    return outcomeRedirect(returnPath, requestedOwner(request), 'forbidden');
+  }
+  // The standard authorized browser session: an existing account whose recorded
+  // session pepper still matches, that a block and the domain blacklist admit.
+  // Bearer credentials are refused above; a refused person is reported before
+  // any billing write or upstream authorization push.
+  const auth = await getUserFromSessionForCredentialIssuance({
+    requestHeaders: request.headers,
   });
+  if (auth.sessionCheckUnavailable) {
+    return outcomeRedirect(returnPath, requestedOwner(request), 'failed');
+  }
+  const { user, authFailedResponse, authorizationRefused } = auth;
   if (authFailedResponse || !user) {
     if (authorizationRefused) {
       return outcomeRedirect(returnPath, requestedOwner(request), 'forbidden');
@@ -74,6 +84,22 @@ export async function GET(request: NextRequest) {
   const owner = await resolveOwner(request, user.id);
   if (!owner) {
     return outcomeRedirect(returnPath, requestedOwner(request), 'forbidden');
+  }
+  if (owner.kind === 'organization') {
+    try {
+      await assertOrganizationSso(
+        {
+          browserSso: {
+            ssoOrganizationId: auth.ssoSourceOrganizationId,
+            workosOrganizationId: auth.browserSessionSsoOrganization,
+          },
+        },
+        owner.organizationId
+      );
+    } catch (error) {
+      const forbidden = error instanceof TRPCError && error.code === 'FORBIDDEN';
+      return outcomeRedirect(returnPath, owner, forbidden ? 'forbidden' : 'failed');
+    }
   }
 
   try {

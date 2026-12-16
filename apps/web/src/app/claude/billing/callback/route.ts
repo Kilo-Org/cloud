@@ -6,7 +6,9 @@ import { byok_api_keys } from '@kilocode/db/schema';
 import { ClaudeBillingConnectionStatus } from '@kilocode/db/schema-types';
 import { and, eq, isNull } from 'drizzle-orm';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
-import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
+import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { TRPCError } from '@trpc/server';
 import { claude_billing_connections } from '@kilocode/db/schema';
 import {
   activateClaudeBillingGrant,
@@ -56,11 +58,25 @@ async function mayComplete(owner: ClaudeBillingOwner, userId: string): Promise<b
 
 export async function GET(request: NextRequest) {
   const params = request.nextUrl.searchParams;
+  if (request.headers.has('authorization')) {
+    return outcomeRedirect('/byok', { kind: 'personal' }, 'forbidden');
+  }
   const pending = await consumeClaudeBillingPending();
-  // The standard authorized session, so a blocked account or a revoked web
-  // session cannot complete a link: the person is reported before the code is
-  // exchanged and before the connection row, the grant, or the stored key change.
-  const { user, authorizationRefused } = await getUserFromAuth({ adminOnly: false });
+  // The standard authorized browser session, so a blocked account, a revoked
+  // web session, or a bearer cannot complete a link: the person is reported
+  // before the code is exchanged and before the connection row, the grant, or
+  // the stored key change.
+  const auth = await getUserFromSessionForCredentialIssuance({
+    requestHeaders: request.headers,
+  });
+  if (auth.sessionCheckUnavailable) {
+    return outcomeRedirect(
+      validateReturnPath(pending?.returnPath ?? '/byok') ?? '/byok',
+      pending?.owner ?? { kind: 'personal' },
+      'failed'
+    );
+  }
+  const { user, authorizationRefused } = auth;
   if (authorizationRefused) {
     return outcomeRedirect(
       validateReturnPath(pending?.returnPath ?? '/byok') ?? '/byok',
@@ -81,6 +97,22 @@ export async function GET(request: NextRequest) {
   // Role can change while the person is on Claude's approval page.
   if (!(await mayComplete(owner, user.id))) {
     return outcomeRedirect(returnPath, owner, 'forbidden');
+  }
+  if (owner.kind === 'organization') {
+    try {
+      await assertOrganizationSso(
+        {
+          browserSso: {
+            ssoOrganizationId: auth.ssoSourceOrganizationId,
+            workosOrganizationId: auth.browserSessionSsoOrganization,
+          },
+        },
+        owner.organizationId
+      );
+    } catch (ssoError) {
+      const forbidden = ssoError instanceof TRPCError && ssoError.code === 'FORBIDDEN';
+      return outcomeRedirect(returnPath, owner, forbidden ? 'forbidden' : 'failed');
+    }
   }
   const error = params.get('error');
   if (error) return outcomeRedirect(returnPath, owner, errorOutcome(error));

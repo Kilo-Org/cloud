@@ -134,7 +134,8 @@ export type Minted = {
   orgId: string | null;
   /**
    * The WorkOS organization the interactive sign-in proved, from its browser or device session.
-   * Null or absent for a grant without an SSO sign-in. Emitted as `sso_org` when present.
+   * Null or absent for a grant without an SSO sign-in. Emitted as `sso_org` only while the
+   * `UTS_EMIT_SSO_ORG_CLAIM` switch is on.
    */
   ssoOrganizationId?: string | null;
   /**

@@ -71,7 +71,8 @@ export type AcceptedEnvironment = z.infer<typeof AcceptedEnvironmentSchema>;
 const VerifiedAccessTokenClaimsSchema = AccessTokenClaimsSchema.extend({
   env: AcceptedEnvironmentSchema,
   /**
-   * The WorkOS organization an SSO sign-in proved. Consumers pass it as `ssoOrganizationId` to the
+   * The WorkOS organization an SSO sign-in proved, which UTS emits only while its
+   * `UTS_EMIT_SSO_ORG_CLAIM` switch is on. Consumers pass it as `ssoOrganizationId` to the
    * interactive-organization admission checks.
    */
   sso_org: z.string().min(1).max(255).optional(),

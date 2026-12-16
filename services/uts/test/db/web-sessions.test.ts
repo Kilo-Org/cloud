@@ -1542,12 +1542,19 @@ describe('an organization-bound token from the browser session', () => {
     if (issued.outcome !== 'issued') throw new Error('expected tokens');
     expect(issued.ssoOrganizationId).toBe(proof.organization);
 
+    // The claim is emitted only while the switch is on.
     const nowSeconds = Math.floor(Date.now() / 1000);
     expect(
       accessTokenClaims(claimConfig, 'kilo-web', sessionId, minted, nowSeconds)[0]
-    ).toMatchObject({ sso_org: proof.organization });
+    ).not.toHaveProperty('sso_org');
     expect(
-      accessTokenClaims(claimConfig, 'kilo-web', sessionId, issued, nowSeconds)[0]
+      accessTokenClaims(
+        { ...claimConfig, emitSsoOrgClaim: true },
+        'kilo-web',
+        sessionId,
+        issued,
+        nowSeconds
+      )[0]
     ).toMatchObject({ sso_org: proof.organization });
   });
 

@@ -390,7 +390,7 @@ export type DeviceExchangeResult =
       /**
        * The WorkOS organization the approving browser session proved through SSO, from the
        * device session the exchange wrote (or read back on a retry). Null for a sign-in without
-       * SSO. Emitted as `sso_org` when present.
+       * SSO. Emitted as `sso_org` only while the `UTS_EMIT_SSO_ORG_CLAIM` switch is on.
        */
       ssoOrganizationId: string | null;
       authTime: Date;

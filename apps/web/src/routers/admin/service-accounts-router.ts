@@ -1,6 +1,7 @@
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { inputFieldTarget } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import {
   createOrganizationServiceAccount,
   deleteOrganizationServiceAccount,
@@ -38,6 +39,12 @@ export const adminServiceAccountsRouter = createTRPCRouter({
     .query(async ({ input }) => listOrganizationServiceAccounts(input.organizationId)),
 
   create: adminProcedure
+    .meta({
+      adminAudit: {
+        action: 'admin.serviceAccounts.create',
+        target: inputFieldTarget('organization', 'organizationId'),
+      },
+    })
     .input(
       z.object({
         organizationId: z.uuid(),
@@ -65,6 +72,12 @@ export const adminServiceAccountsRouter = createTRPCRouter({
     }),
 
   update: adminProcedure
+    .meta({
+      adminAudit: {
+        action: 'admin.serviceAccounts.update',
+        target: inputFieldTarget('organization', 'organizationId'),
+      },
+    })
     .input(
       z.object({
         organizationId: z.uuid(),
@@ -91,6 +104,12 @@ export const adminServiceAccountsRouter = createTRPCRouter({
     }),
 
   setStatus: adminProcedure
+    .meta({
+      adminAudit: {
+        action: 'admin.serviceAccounts.setStatus',
+        target: inputFieldTarget('organization', 'organizationId'),
+      },
+    })
     .input(
       z.object({
         organizationId: z.uuid(),
@@ -111,6 +130,12 @@ export const adminServiceAccountsRouter = createTRPCRouter({
     }),
 
   delete: adminProcedure
+    .meta({
+      adminAudit: {
+        action: 'admin.serviceAccounts.delete',
+        target: inputFieldTarget('organization', 'organizationId'),
+      },
+    })
     .input(
       z.object({
         organizationId: z.uuid(),

@@ -166,9 +166,11 @@ export async function createOrganizationServiceAccount(input: {
   const trimmedName = input.name.trim();
   const trimmedDescription = input.description?.trim() || null;
 
+  const canonicalOrgId = input.organizationId.toLowerCase();
+
   return db.transaction(async tx => {
     await tx.execute(
-      sql`SELECT pg_advisory_xact_lock(hashtextextended('org_service_accounts:' || ${input.organizationId}, 0))`
+      sql`SELECT pg_advisory_xact_lock(hashtextextended('org_service_accounts:' || ${canonicalOrgId}, 0))`
     );
 
     const [active] = await tx
@@ -192,11 +194,11 @@ export async function createOrganizationServiceAccount(input: {
       id: kiloUserId,
       google_user_email: email,
       google_user_name: trimmedName,
+      google_user_image_url: '',
       is_bot: true,
       api_token_pepper: randomBytes(32).toString('hex'),
       stripe_customer_id: `bot_stripe_${kiloUserId}`,
-      openrouter_upstream_safety_identifier:
-        generateOpenRouterUpstreamSafetyIdentifier(kiloUserId),
+      openrouter_upstream_safety_identifier: generateOpenRouterUpstreamSafetyIdentifier(kiloUserId),
       openrouter_downstream_safety_identifier:
         generateOpenRouterDownstreamSafetyIdentifier(kiloUserId),
       vercel_downstream_safety_identifier: generateVercelDownstreamSafetyIdentifier(kiloUserId),
@@ -267,24 +269,34 @@ export async function updateOrganizationServiceAccount(input: {
           isNull(organization_service_accounts.deleted_at)
         )
       )
+      .for('update')
       .limit(1);
 
     if (!existing) throw new ServiceAccountNotFoundError();
 
-    const nextName = input.name !== undefined ? input.name.trim() : existing.name;
-    const nextDescription =
-      input.description !== undefined ? input.description?.trim() || null : existing.description;
+    const patch: Partial<Pick<OrganizationServiceAccount, 'name' | 'description'>> = {};
+    if (input.name !== undefined) patch.name = input.name.trim();
+    if (input.description !== undefined) patch.description = input.description?.trim() || null;
 
-    const [updated] = await tx
-      .update(organization_service_accounts)
-      .set({ name: nextName, description: nextDescription })
-      .where(eq(organization_service_accounts.id, existing.id))
-      .returning();
+    let updated = existing;
+    if (Object.keys(patch).length > 0) {
+      const [row] = await tx
+        .update(organization_service_accounts)
+        .set(patch)
+        .where(
+          and(
+            eq(organization_service_accounts.id, existing.id),
+            isNull(organization_service_accounts.deleted_at)
+          )
+        )
+        .returning();
+      if (row) updated = row;
+    }
 
-    if (input.name !== undefined) {
+    if (patch.name !== undefined) {
       await tx
         .update(kilocode_users)
-        .set({ google_user_name: nextName })
+        .set({ google_user_name: patch.name })
         .where(eq(kilocode_users.id, existing.kilo_user_id));
     }
 
@@ -327,6 +339,7 @@ export async function setOrganizationServiceAccountStatus(input: {
           isNull(organization_service_accounts.deleted_at)
         )
       )
+      .for('update')
       .limit(1);
 
     if (!existing) throw new ServiceAccountNotFoundError();
@@ -334,25 +347,40 @@ export async function setOrganizationServiceAccountStatus(input: {
     const [updated] = await tx
       .update(organization_service_accounts)
       .set({ status: input.status })
-      .where(eq(organization_service_accounts.id, existing.id))
+      .where(
+        and(
+          eq(organization_service_accounts.id, existing.id),
+          isNull(organization_service_accounts.deleted_at)
+        )
+      )
       .returning();
 
-    // Sync to kilocode_users.blocked_at so gateway inference cuts off immediately on suspend
-    // (even for live short-lived OIDC/OAuth JWTs) and resumes immediately on reactivate.
-    await tx
-      .update(kilocode_users)
-      .set(
-        input.status === 'suspended'
-          ? {
-              blocked_at: new Date().toISOString(),
-              blocked_reason: SERVICE_ACCOUNT_SUSPENDED_REASON,
-            }
-          : {
-              blocked_at: null,
-              blocked_reason: null,
-            }
-      )
-      .where(eq(kilocode_users.id, existing.kilo_user_id));
+    // Sync to kilocode_users.blocked_at for immediate gateway cutoff on suspend, without
+    // overwriting or clearing any staff/platform abuse block owned by another flow.
+    if (input.status === 'suspended') {
+      await tx
+        .update(kilocode_users)
+        .set({
+          blocked_at: new Date().toISOString(),
+          blocked_reason: SERVICE_ACCOUNT_SUSPENDED_REASON,
+        })
+        .where(
+          and(eq(kilocode_users.id, existing.kilo_user_id), isNull(kilocode_users.blocked_at))
+        );
+    } else {
+      await tx
+        .update(kilocode_users)
+        .set({
+          blocked_at: null,
+          blocked_reason: null,
+        })
+        .where(
+          and(
+            eq(kilocode_users.id, existing.kilo_user_id),
+            eq(kilocode_users.blocked_reason, SERVICE_ACCOUNT_SUSPENDED_REASON)
+          )
+        );
+    }
 
     return updated ?? existing;
   });
@@ -373,6 +401,7 @@ export async function deleteOrganizationServiceAccount(input: {
           isNull(organization_service_accounts.deleted_at)
         )
       )
+      .for('update')
       .limit(1);
 
     if (!existing) throw new ServiceAccountNotFoundError();

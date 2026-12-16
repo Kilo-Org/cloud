@@ -255,7 +255,9 @@ describe.each(['scoped', 'unscoped'] as const)('personal %s ticket issuance', fo
           ? null
           : await browserSession(accountId, kind === 'matching' ? proof : ssoDomain().proof);
       const scoped = form === 'scoped';
-      const scope = scoped ? 'kilo-api:cloud-agent.sessions.read' : 'event-service:events.subscribe';
+      const scope = scoped
+        ? 'kilo-api:cloud-agent.sessions.read'
+        : 'event-service:events.subscribe';
       const fixture = await issuePersonalCode(
         observeGrants,
         accountId,

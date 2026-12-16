@@ -173,7 +173,8 @@ async function issue(
     });
     if (!decision.ok)
       return {
-        outcome: orgId !== null && decision.reason === 'domain_sso' ? 'org_denied' : 'invalid_grant',
+        outcome:
+          orgId !== null && decision.reason === 'domain_sso' ? 'org_denied' : 'invalid_grant',
       };
   }
   const hash = byteaParameter(input.ticketHash);

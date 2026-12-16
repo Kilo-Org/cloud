@@ -28,6 +28,7 @@ describe('STS GitHub App relay installations', () => {
       installations.length
     );
     expect(Object.keys(STS_GITHUB_APP_RELAY_INSTALLATIONS).sort()).toEqual([
+      'kilo-env-sync',
       'kilo-maintainer',
       'kilo-release-committer',
       'kwf-publisher',
@@ -48,6 +49,22 @@ describe('STS GitHub App relay installations', () => {
       appSlug: 'kilo-release-committer',
       clientId: 'Iv23liEsn5Oiy5Tcg4uJ',
       installationId: 193273155,
+    });
+  });
+
+  it('pins kilo-env-sync to the live kilo-env-sync App identity', () => {
+    expect(STS_GITHUB_APP_RELAY_INSTALLATIONS['kilo-env-sync']).toEqual({
+      owner: 'Kilo-Org',
+      appSlug: 'kilo-env-sync',
+      clientId: 'Iv23liK0dGlXXpZVIpAB',
+      installationId: 193648583,
+    });
+    expect(stsGithubAppRelayInstallationByClientId('Iv23liK0dGlXXpZVIpAB')).toEqual({
+      name: 'kilo-env-sync',
+      owner: 'Kilo-Org',
+      appSlug: 'kilo-env-sync',
+      clientId: 'Iv23liK0dGlXXpZVIpAB',
+      installationId: 193648583,
     });
   });
 });

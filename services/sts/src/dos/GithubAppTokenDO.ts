@@ -388,6 +388,15 @@ export class GithubAppTokenDO extends DurableObject<Env> {
         return { status: 'denied', reason: 'request_exceeds_grant' };
       }
     }
+    if (grant.installation === 'kilo-env-sync') {
+      const invalidRepoCount = grant.repositories.length !== 1 || input.repositories.length !== 1;
+      const invalidPerm = [grant.permissions, input.permissions].some(permissions =>
+        Object.keys(permissions).some(name => name !== 'actions_variables')
+      );
+      if (caller.identity !== 'github' || invalidRepoCount || invalidPerm) {
+        return { status: 'denied', reason: 'request_exceeds_grant' };
+      }
+    }
     if (caller.identity === 'github') {
       if (grant.maxPerHour > GITHUB_APP_TOKEN_MAX_PER_HOUR_CEILING) {
         return { status: 'denied', reason: 'request_exceeds_grant' };

@@ -674,6 +674,22 @@ export const KILOCODE_RELEASE_COMMITTER_WORKFLOW_REF =
   'Kilo-Org/kilocode/.github/workflows/publish.yml@refs/heads/main';
 
 /**
+ * Hard pin for `kilo-env-sync`: only reusable `reconcile-env-vars.yml` runs in a repo's protected
+ * `production-env-sync` environment under `Kilo-Org` (`ownerId: 201822503`), with explicit
+ * `callerWorkflowRefs` and `events` limited to `push`, `schedule`, and `workflow_dispatch`.
+ * Each policy may mint ONLY `actions_variables` for its own repository.
+ */
+export const KILO_ENV_SYNC_OWNER_ID = '201822503';
+export const KILO_ENV_SYNC_ENVIRONMENT = 'production-env-sync';
+export const KILO_ENV_SYNC_WORKFLOW_REF =
+  'Kilo-Org/cloud/.github/workflows/reconcile-env-vars.yml@refs/heads/main';
+export const KILO_ENV_SYNC_ALLOWED_EVENTS: readonly string[] = [
+  'push',
+  'schedule',
+  'workflow_dispatch',
+];
+
+/**
  * A permission whose `write` level lets its holder create a credential or grant that outlives the
  * one-hour token (API-token and secret stores, member and role administration, account keys), so
  * no grant may ask for it. Reads of these names are allowed.
@@ -1128,6 +1144,46 @@ function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): str
       } else if (level !== 'write' && level !== 'read') {
         problems.push(
           `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-release-committer holds contents at write only`
+        );
+      }
+    }
+  }
+  if (entry.installation === 'kilo-env-sync') {
+    const validEnvSyncIdentity =
+      policy.environments.length === 1 &&
+      policy.environments[0] === 'production' &&
+      identity.kind === 'github-oidc' &&
+      identity.repositoryOwnerId === KILO_ENV_SYNC_OWNER_ID &&
+      identity.environment === KILO_ENV_SYNC_ENVIRONMENT &&
+      identity.jobWorkflowRefs?.length === 1 &&
+      identity.jobWorkflowRefs[0] === KILO_ENV_SYNC_WORKFLOW_REF &&
+      identity.callerWorkflowRefs !== undefined &&
+      identity.callerWorkflowRefs.length >= 1 &&
+      identity.events.length >= 1 &&
+      identity.events.every(event => KILO_ENV_SYNC_ALLOWED_EVENTS.includes(event)) &&
+      identity.jobWorkflowEvents === undefined &&
+      identity.directWorkflow !== true;
+    if (!validEnvSyncIdentity) {
+      problems.push(
+        `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-env-sync is only for production github-oidc policies running ${KILO_ENV_SYNC_WORKFLOW_REF} in ${KILO_ENV_SYNC_ENVIRONMENT} with callerWorkflowRefs`
+      );
+    }
+    if (
+      identity.kind === 'github-oidc' &&
+      (entry.repositories.length !== 1 || entry.repositories[0] !== identity.repository)
+    ) {
+      problems.push(
+        `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-env-sync is limited to the policy's own repository (${identity.repository})`
+      );
+    }
+    for (const [name, level] of Object.entries(entry.permissions)) {
+      if (name !== 'actions_variables') {
+        problems.push(
+          `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-env-sync holds ${name} at no access only`
+        );
+      } else if (level !== 'write' && level !== 'read') {
+        problems.push(
+          `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-env-sync holds actions_variables at read or write only`
         );
       }
     }

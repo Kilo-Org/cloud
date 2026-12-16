@@ -878,6 +878,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `GIT_TOKEN_DEV_SECRET_BINDINGS` | `worker:git-token-service-dev` | — | `true` | Cloudflare Worker Wrangler non-secret variable `GIT_TOKEN_DEV_SECRET_BINDINGS`. |
 | `GIT_TOKEN_SERVICE_SENDER_AUTH` | `vercel:kilocode-app` | — | `sts` | Production non-secret Vercel configuration variable `GIT_TOKEN_SERVICE_SENDER_AUTH` for kilocode-app. |
 | `GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS` | `worker:git-token-service` | — | `{"keys":[{"kty":"OKP","crv":"Ed25519","kid":"kilo-web-gts-202…` | Cloudflare Worker Wrangler non-secret variable `GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS`. |
+| `GOOGLE_PLAY_INTEGRITY_PROJECT_NUMBER` | `eas:mobile` | — | `477580011579` | Google Cloud project number used for Android Play Integrity attestation in production EAS builds. |
 | `INBOUND_EMAIL_DOMAIN` | `worker:kiloclaw-inbound-email` | — | `kiloclaw.ai` | Cloudflare Worker Wrangler non-secret variable `INBOUND_EMAIL_DOMAIN`. |
 | `INFISICAL_AUDIT_EXPORT_ENABLED` | `worker:audit-relay-local` | — | `false` | Cloudflare Worker Wrangler non-secret variable `INFISICAL_AUDIT_EXPORT_ENABLED`. |
 | `INFISICAL_AUDIT_EXPORT_ENABLED_AUDIT_RELAY` | `worker:audit-relay` (`INFISICAL_AUDIT_EXPORT_ENABLED`) | — | `true` | Cloudflare Worker Wrangler non-secret variable `INFISICAL_AUDIT_EXPORT_ENABLED`. |

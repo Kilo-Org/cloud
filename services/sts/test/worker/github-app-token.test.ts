@@ -2240,6 +2240,101 @@ dynamic:
     ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
   });
 
+  it('denies kilo-env-sync at the DO boundary for multi-repo grants or non-actions_variables permissions', async () => {
+    const envIndex = loadPolicies({
+      'ci-env-sync-github.yaml': `
+workload: ci-env-sync-github
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/cloud
+  repositoryId: '1145038391'
+  repositoryOwnerId: '201822503'
+  environment: production-env-sync
+  refs: [refs/heads/main]
+  jobWorkflowRefs:
+    - Kilo-Org/cloud/.github/workflows/reconcile-env-vars.yml@refs/heads/main
+  callerWorkflowRefs:
+    - Kilo-Org/cloud/.github/workflows/sync-env-vars.yml@refs/heads/main
+  events:
+    - push
+    - schedule
+    - workflow_dispatch
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kilo-env-sync
+    repositories: [Kilo-Org/cloud]
+    permissions:
+      actions_variables: write
+    maxPerHour: 12
+    maxPerRun: 2
+`,
+    });
+    const envPolicy = envIndex.get('production', 'ci-env-sync-github');
+    const envGrant = envPolicy === null ? undefined : githubAppTokenGrant(envPolicy);
+    if (envGrant === undefined) throw new Error('no ci-env-sync-github grant');
+
+    const syntheticOverride = (grant: GithubAppTokenGrant): PolicyIndex => ({
+      ...envIndex,
+      get: (_environment, name) => {
+        const policy = envIndex.get('production', name);
+        return policy !== null && name === 'ci-env-sync-github'
+          ? { ...policy, dynamic: [grant] }
+          : policy;
+      },
+    });
+    fake();
+    const mintAs = async (
+      grant: GithubAppTokenGrant,
+      repositories: string[],
+      permissions: Record<string, 'read' | 'write'>
+    ) =>
+      await getGithubAppTokenStub(env, config).mint({
+        environment: config.environment,
+        policyIdentityDigest: await fixtureIdentityDigest(
+          envIndex,
+          'production',
+          'ci-env-sync-github'
+        ),
+        caller: {
+          workload: 'ci-env-sync-github',
+          identity: 'github',
+          channel: 'http',
+          run: {
+            jobWorkflowRef:
+              'Kilo-Org/cloud/.github/workflows/reconcile-env-vars.yml@refs/heads/main',
+            runId: '2001',
+            runAttempt: '1',
+          },
+        },
+        grant,
+        repositories,
+        permissions,
+        requestedAt: Date.now(),
+      });
+
+    // Multi-repo grant is refused even if caller narrows to one repo.
+    const multiRepoGrant: GithubAppTokenGrant = {
+      ...envGrant,
+      repositories: ['Kilo-Org/cloud', 'Kilo-Org/bouncer'],
+    };
+    GithubAppTokenDO.policyIndexOverride = syntheticOverride(multiRepoGrant);
+    expect(
+      await mintAs(multiRepoGrant, ['Kilo-Org/cloud'], { actions_variables: 'write' })
+    ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+
+    // Any permission other than actions_variables in grant is refused.
+    const extraPermGrant: GithubAppTokenGrant = {
+      ...envGrant,
+      permissions: { actions_variables: 'write', contents: 'read' },
+    };
+    GithubAppTokenDO.policyIndexOverride = syntheticOverride(extraPermGrant);
+    expect(
+      await mintAs(extraPermGrant, ['Kilo-Org/cloud'], { actions_variables: 'write' })
+    ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+  });
+
   it('counts a runless caller against maxPerHour alone', async () => {
     fake();
     const limited = { ...grant(), maxPerHour: 1 };

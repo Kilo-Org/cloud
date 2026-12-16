@@ -5,7 +5,9 @@ import { setImmediate as nextMacrotask } from 'node:timers/promises';
 const cookieStore = new Map<string, { name: string; value: string }>();
 jest.mock('next/headers', () => ({
   headers: async () => {
-    const headers = new Headers({ 'x-forwarded-for': '203.0.113.7' });
+    const headers = new Headers({
+      [process.env.VERCEL ? 'x-vercel-forwarded-for' : 'x-forwarded-for']: '203.0.113.7',
+    });
     const cookie = [...cookieStore.values()]
       .map(({ name, value }) => `${name}=${value}`)
       .join('; ');
@@ -1475,6 +1477,7 @@ describe('sign-in audit rows', () => {
   }
 
   it('keeps a newer Workspace withdrawal when an older receipt reserves last at the same clock tick', async () => {
+    process.env.VERCEL = '1';
     process.env.VERCEL_ENV = 'production';
     process.env.VERCEL_TARGET_ENV = 'production';
     process.env.UTS_ACCOUNT_IMPORT_LAZY = 'off';

@@ -14,7 +14,10 @@ import { kilo2MessageSchema } from './kilo2-api.js';
 import { kilo2MessageActivity } from './kilo2-message-activity.js';
 import { nativeTurnError } from './kilo2-native-error.js';
 import { createKilo2EventFeed } from './kilo2-event-feed.js';
-import type { ControlDiagnosticFields } from '../../../src/shared/control-diagnostics.js';
+import {
+  createControlDiagnosticRecord,
+  type ControlDiagnosticFields,
+} from '../../../src/shared/control-diagnostics.js';
 import type { KiloFeedEvent } from './kilo-event-feed.js';
 import { runtimeKey } from './prepare.js';
 import { runDirectoryRewrite } from '../control/worktree-operations.js';
@@ -2078,11 +2081,27 @@ describe('turn resubmission', () => {
     expect(rejected).toHaveLength(3);
     expect(rejected[0]?.fields).toEqual(
       expect.objectContaining({
+        phase: 'skipped',
         category: 'session_event',
         eventType: 'session.created',
         errorKind: 'rejected',
       })
     );
+    expect(
+      createControlDiagnosticRecord(
+        'control.event',
+        rejected[0]?.fields as ControlDiagnosticFields,
+        1
+      )
+    ).toEqual({
+      timestamp: 1,
+      event: 'control.event',
+      fields: expect.objectContaining({
+        phase: 'skipped',
+        reason: 'flow_run_owner_unverified',
+        kiloSessionId: flowRunId,
+      }),
+    });
   });
 
   it('keeps Flow-run questions and permissions out of the source chat', async () => {

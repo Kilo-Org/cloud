@@ -1755,6 +1755,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
     const owner = flowRunOwner(event.runtimeKey, owned.sourceSessionID);
     if (owner === undefined) {
       deps.onDiagnostic?.('control.event', {
+        phase: 'skipped',
         category: 'session_event',
         eventType: 'session.created',
         errorKind: 'rejected',

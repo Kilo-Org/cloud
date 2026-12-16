@@ -41,7 +41,9 @@ describe('OSS sponsorship router', () => {
   it('rejects amounts above $10,000 before attempting either enrollment', async () => {
     const caller = await createStaffCaller(true);
 
-    await expect(caller.processOssCsv([{ ...csvRow, creditsDollars: 10_001 }])).rejects.toMatchObject({
+    await expect(
+      caller.processOssCsv([{ ...csvRow, creditsDollars: 10_001 }])
+    ).rejects.toMatchObject({
       code: 'BAD_REQUEST',
     });
     await expect(

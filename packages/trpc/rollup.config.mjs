@@ -89,7 +89,7 @@ const entries = {
 const selectedEntry = process.env.TRPC_ROLLUP_ENTRY;
 let config;
 if (selectedEntry) {
-  config = entries[selectedEntry];
+  config = Object.hasOwn(entries, selectedEntry) ? entries[selectedEntry] : undefined;
   if (!config) {
     throw new Error(
       `Unknown TRPC_ROLLUP_ENTRY ${JSON.stringify(selectedEntry)}; expected "index" or "mobile"`

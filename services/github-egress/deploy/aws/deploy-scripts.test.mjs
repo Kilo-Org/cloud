@@ -237,6 +237,10 @@ if (args[0] === 'ec2' && args[1] === 'run-instances') {
   const tagIdx = args.indexOf('--tag-specifications');
   const m = /BuildKey,Value=([0-9a-f]+)/.exec(args[tagIdx + 1]);
   state.buildKey = m ? m[1] : '';
+  const udIdx = args.indexOf('--user-data');
+  if (udIdx >= 0 && args[udIdx + 1]?.startsWith('file://')) {
+    writeFileSync(${JSON.stringify(join(dir, 'captured-userdata.sh'))}, readFileSync(args[udIdx + 1].slice('file://'.length), 'utf8'));
+  }
   save();
   console.log('i-0cafe00000000001');
   process.exit(0);
@@ -276,6 +280,15 @@ process.exit(1);
     const commands = calls.map(c => `${c[0]} ${c[1]}`);
     assert.equal(commands.includes('ec2 create-image'), true);
     assert.equal(commands.includes('ec2 wait'), true);
+    const renderedUserData = readFileSync(join(dir, 'captured-userdata.sh'), 'utf8');
+    const syntax = spawnSync('bash', ['-n', join(dir, 'captured-userdata.sh')], {
+      encoding: 'utf8',
+    });
+    assert.equal(syntax.status, 0, syntax.stderr);
+    assert.match(
+      renderedUserData,
+      /systemd-run[\s\S]*--property=User=kilo-egress[\s\S]*--property=ProtectSystem=strict[\s\S]*--property=PrivateDevices=yes[\s\S]*--property=StandardOutput=null/
+    );
     assert.equal(commands.includes('ec2 terminate-instances'), true);
     assert.equal(commands.includes('s3 rm'), true);
   } finally {

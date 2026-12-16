@@ -224,10 +224,25 @@ systemctl enable github-egress.service amazon-cloudwatch-agent.service
   -a fetch-config -m ec2 \
   -c file:/opt/aws/amazon-cloudwatch-agent/etc/egress.json
 
-# Local smoke check of the installed bundle without touching /etc/kilo/github-egress.env.
-GITHUB_EGRESS_PUBLIC_URL="https://smoke.example.invalid" GITHUB_EGRESS_PORT="18080" \
-  /usr/local/bin/node /opt/github-egress/server.mjs >/tmp/smoke.log 2>&1 &
-SMOKE_PID=\$!
+# Local smoke check of the installed bundle confined identically to github-egress.service
+# (non-root, read-only rootfs, private devices/tmp, null stdio) without touching /etc/kilo/github-egress.env.
+systemd-run \
+  --no-block \
+  --unit=github-egress-smoke \
+  --service-type=simple \
+  --property=DefaultDependencies=no \
+  --property=User=kilo-egress \
+  --property=Group=kilo-egress \
+  --property=NoNewPrivileges=yes \
+  --property=ProtectSystem=strict \
+  --property=ProtectHome=yes \
+  --property=PrivateTmp=yes \
+  --property=PrivateDevices=yes \
+  --property=StandardOutput=null \
+  --property=StandardError=null \
+  --setenv=GITHUB_EGRESS_PUBLIC_URL=https://smoke.example.invalid \
+  --setenv=GITHUB_EGRESS_PORT=18080 \
+  /usr/local/bin/node /opt/github-egress/server.mjs
 SMOKE_OK=0
 for _ in \$(seq 1 20); do
   if [ "\$(curl -fsS --max-time 2 http://127.0.0.1:18080/healthz 2>/dev/null || true)" = "ok" ]; then
@@ -241,9 +256,8 @@ AUTH_STATUS="\$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'x-kilo-org: 0
 test "\$AUTH_STATUS" = "401"
 HOST_STATUS="\$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:18080/smoke/not-allowed.example/)"
 test "\$HOST_STATUS" = "403"
-kill "\$SMOKE_PID"
-wait "\$SMOKE_PID" || true
-rm -f /tmp/smoke.log
+systemctl stop github-egress-smoke.service
+systemctl reset-failed github-egress-smoke.service >/dev/null 2>&1 || true
 
 test ! -e /etc/kilo/github-egress.env
 

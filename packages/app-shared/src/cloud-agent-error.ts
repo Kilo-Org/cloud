@@ -77,6 +77,17 @@ export function isUnconfirmedInitialAdmission(code: string | undefined, message:
 }
 
 /**
+ * The Worker's answer when a session message send and its single replay both
+ * hit a confirmed platform failure. The message may already be queued, so the
+ * caller sees a retryable refusal, not an internal error.
+ */
+export const UNCONFIRMED_MESSAGE_SEND_MESSAGE = 'Message delivery could not be confirmed';
+
+export function isUnconfirmedMessageSend(code: string | undefined, message: string): boolean {
+  return code === 'SERVICE_UNAVAILABLE' && message === UNCONFIRMED_MESSAGE_SEND_MESSAGE;
+}
+
+/**
  * The Worker's refusal for a session it keeps no runtime state for. A caller
  * that has already proved access from the database reads this as "not
  * registered yet", not as a permanent absence.

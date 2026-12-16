@@ -41,6 +41,8 @@ import {
 import { getWorktreeWorkspacePath } from '../../src/workspace.js';
 import { withStackedWorkspaceInstruction } from '../../src/session/stacked-workspace-instruction.js';
 import { createWithInitialAdmissionReplay } from '../../src/session/initial-admission-rpc.js';
+import { preflightAndQueuePromptMessage } from '../../src/session/queue-message.js';
+import type { Env } from '../../src/types.js';
 import { readReportAnchor } from '../../src/sandbox-session/report-outbox.js';
 import type { ControlPlanePromptPayload } from '../../src/shared/control-plane-protocol.js';
 import type {
@@ -723,6 +725,111 @@ describe('SandboxSessionV2 worker RPC surface', () => {
       }
     }
   );
+
+  it('acknowledges a send whose reply a reset lost after the queue commit, without admitting it twice', async () => {
+    const sessionId = newSessionId();
+    const kiloId = kiloSessionId();
+    const sandboxId = await generateSandboxId(sessionId);
+    // The worker addresses the DO by owner and session id.
+    const stub = sessions.getByName(sessionDoName(USER_ID, sessionId));
+    const peer = new FakeSandboxPeer();
+    await runInDurableObject(stub, instance => {
+      instance.sandboxPeerFor = () => peer;
+    });
+    await installGeneratedTitleFakes(stub);
+    const sessionMetadata = metadata({ sessionId, kiloSessionId: kiloId, sandboxId });
+    peer.prepareView = peer.view('ready');
+    const initialMessageId = messageId();
+    await expect(
+      stub.createSessionWithInitialAdmission({
+        metadata: sessionMetadata,
+        sandboxSelection: { provider: 'cloudflare-containers' },
+        message: promptPayload(initialMessageId),
+      })
+    ).resolves.toMatchObject({ success: true, messageId: initialMessageId });
+    expect(peer.deliverCalls.flatMap(call => call.messages.map(m => m.messageId))).toEqual([
+      initialMessageId,
+    ]);
+
+    const followUpId = messageId();
+    const resetError = new Error('Durable Object reset because its code was updated.');
+    const readAdmission = (target: DurableObjectStub<SandboxSessionV2>) =>
+      runInDurableObject(target, (_instance, state) => ({
+        messageIds: drizzle(state.storage)
+          .select({ id: controlPlaneMessages.message_id })
+          .from(controlPlaneMessages)
+          .all()
+          .map(row => row.id)
+          .filter(id => id === followUpId),
+        queuedEvents: drizzle(state.storage)
+          .select({ entity: events.entity_id })
+          .from(events)
+          .where(eq(events.stream_event_type, 'cloud.message.queued'))
+          .all()
+          .filter(row => row.entity === `cloud-message/queued/${followUpId}`),
+      }));
+    let sends = 0;
+    let committed: Awaited<ReturnType<typeof readAdmission>> | undefined;
+    // The worker only reads metadata and sends on this path. The first send
+    // runs the real admission, then loses its reply to the platform reset.
+    const stubWithLostReply = (target: DurableObjectStub<SandboxSessionV2>) =>
+      ({
+        getMetadata: () => target.getMetadata(),
+        send: async (intent: ControlPlanePromptPayload) => {
+          sends += 1;
+          if (sends > 1) return target.send(intent);
+          await runInDurableObject(target, instance => instance.send(intent));
+          committed = await readAdmission(target);
+          throw resetError;
+        },
+      }) as unknown as DurableObjectStub<SandboxSessionV2>;
+    const faultEnv = {
+      ...env,
+      SANDBOX_SESSION: {
+        idFromName: (name: string) => sessions.idFromName(name),
+        idFromString: (id: string) => sessions.idFromString(id),
+        newUniqueId: (options?: Parameters<SessionNamespace['newUniqueId']>[0]) =>
+          sessions.newUniqueId(options),
+        jurisdiction: (jurisdiction: Parameters<SessionNamespace['jurisdiction']>[0]) =>
+          sessions.jurisdiction(jurisdiction),
+        get: (
+          id: Parameters<SessionNamespace['get']>[0],
+          options?: Parameters<SessionNamespace['get']>[1]
+        ) => stubWithLostReply(sessions.get(id, options)),
+        getByName: (name: string, options?: Parameters<SessionNamespace['getByName']>[1]) =>
+          stubWithLostReply(sessions.getByName(name, options)),
+      },
+    } as unknown as Env;
+
+    await expect(
+      preflightAndQueuePromptMessage(
+        {
+          cloudAgentSessionId: sessionId,
+          turn: { type: 'prompt', id: followUpId, prompt: 'follow up' },
+          agent: { mode: 'code', model: 'test/model' },
+        },
+        { env: faultEnv, userId: USER_ID, botModelAuthorized: true },
+        'send'
+      )
+    ).resolves.toMatchObject({
+      cloudAgentSessionId: sessionId,
+      messageId: followUpId,
+      status: 'started',
+      delivery: 'queued',
+    });
+
+    expect(sends).toBe(2);
+    expect(committed).toEqual({
+      messageIds: [followUpId],
+      queuedEvents: [{ entity: `cloud-message/queued/${followUpId}` }],
+    });
+    // The replay found the committed admission and changed nothing.
+    await expect(readAdmission(stub)).resolves.toEqual(committed);
+    expect(peer.deliverCalls.flatMap(call => call.messages.map(m => m.messageId))).toEqual([
+      initialMessageId,
+      followUpId,
+    ]);
+  });
 
   it('publishes background status for preparation, input waits, answers, completion, and failure without a chat socket', async () => {
     const { stub, peer, sessionId, kiloId, sessionMetadata, sandboxSelection } =

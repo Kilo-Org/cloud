@@ -8,7 +8,7 @@
  * Returns the explicitly compatibility-projected public acknowledgment shape.
  */
 import { TRPCError } from '@trpc/server';
-import type { DOReplayBudget } from '../utils/do-replay-budget.js';
+import { createDOReplayBudget, type DOReplayBudget } from '../utils/do-replay-budget.js';
 
 import type {
   QueueExecutionTurnCommand,
@@ -27,6 +27,7 @@ import {
 } from './control-plane-session-input.js';
 import type { ControlPlanePromptPayload } from '../shared/control-plane-protocol.js';
 import { preflightExistingPromptModel, preflightSessionRuntime } from './model-preflight.js';
+import { sendSessionDO } from './session-send-rpc.js';
 import {
   createRuntimeAuthorization,
   RuntimeAuthorizationRevokedError,
@@ -343,10 +344,19 @@ async function queueControlPlaneMessage(
     }
     throw error;
   }
-  const result = await getSandboxSessionStub(ctx.env, ctx.userId, sessionId).send({
-    ...payload,
-    ...(input.unattendedMode === undefined ? {} : { unattendedMode: input.unattendedMode }),
-  });
+  // Callback, workspace and v1 callers pass no budget: this fallback is
+  // intentionally free of a caller deadline. Its added wait is bounded by the
+  // budget itself, and the replay repeats an idempotent payload.
+  const result = await sendSessionDO(
+    ctx.env,
+    ctx.userId,
+    sessionId,
+    {
+      ...payload,
+      ...(input.unattendedMode === undefined ? {} : { unattendedMode: input.unattendedMode }),
+    },
+    ctx.replayBudget ?? createDOReplayBudget()
+  );
   if (result.type === 'session-not-found') {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
   }

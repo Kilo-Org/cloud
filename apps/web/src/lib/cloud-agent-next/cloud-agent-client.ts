@@ -106,6 +106,7 @@ import {
   readCloudAgentErrorFields,
   UNCONFIRMED_SESSION_REGISTRATION_MESSAGE,
   isUnconfirmedInitialAdmission,
+  isUnconfirmedMessageSend,
   isRetryableSessionAuthorizationUnavailable,
   SESSION_AUTHORIZATION_UNAVAILABLE_MESSAGE,
   WORKER_SESSION_NOT_FOUND_MESSAGE,
@@ -648,7 +649,8 @@ export function rethrowCloudAgentError(error: unknown): never {
       const workerError = new TRPCError({ code, message: error.message, cause: error });
       if (
         getHTTPStatusCodeFromError(workerError) < 500 ||
-        isUnconfirmedInitialAdmission(code, error.message)
+        isUnconfirmedInitialAdmission(code, error.message) ||
+        isUnconfirmedMessageSend(code, error.message)
       ) {
         throw workerError;
       }

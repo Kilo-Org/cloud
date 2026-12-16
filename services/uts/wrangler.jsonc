@@ -35,6 +35,7 @@
   "routes": [{ "pattern": "uts.kiloapps.io", "zone_name": "kiloapps.io", "custom_domain": true }],
   "vars": {
     "UTS_ENVIRONMENT": "production",
+    "UTS_EMIT_SSO_ORG_CLAIM": "on",
     "SANDBOX_V1_ENABLED_IDS": "9d278969-5453-4ae3-a51f-a8d2274a7b56",
     // Signer objects hold private keys, so production pins them to the EU.
     "DO_JURISDICTION": "eu",

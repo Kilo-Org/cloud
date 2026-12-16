@@ -559,6 +559,11 @@ describe('the UTS configs themselves', () => {
     );
   });
 
+  it('enables SSO organization claim emission in production', () => {
+    const vars = z.record(z.string(), z.unknown()).parse(configAt(MINT_CONFIG).config.vars);
+    expect(vars.UTS_EMIT_SSO_ORG_CLAIM).toBe('on');
+  });
+
   it('pins production passkeys to the app host, with the UTS issuer origin as its related origin', () => {
     const vars = z.record(z.string(), z.unknown()).parse(configAt(MINT_CONFIG).config.vars);
     const rpId = vars.WEBAUTHN_RP_ID;

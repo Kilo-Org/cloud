@@ -193,7 +193,10 @@ describe('External OIDC JWT verification (ES256)', () => {
     ).toBeNull();
 
     // Tampered payload
-    const tamperedPayload = jsonToBase64Url({ ...payload, sub: 'repo:attacker/repo:ref:refs/heads/main' });
+    const tamperedPayload = jsonToBase64Url({
+      ...payload,
+      sub: 'repo:attacker/repo:ref:refs/heads/main',
+    });
     const tamperedJwt = `${jsonToBase64Url(header)}.${tamperedPayload}.${bytesToBase64Url(new Uint8Array(sigBuffer))}`;
     expect(
       await verifyExternalOidcJwt(

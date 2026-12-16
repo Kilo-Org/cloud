@@ -160,7 +160,10 @@ export async function fetchIssuerJwks(
       throw new Error('OIDC issuer temporarily unavailable (cached failure)');
     }
   } else {
-    if (!lastForceRefreshAt.has(normalizedIssuer) && lastForceRefreshAt.size >= JWKS_CACHE_MAX_ENTRIES) {
+    if (
+      !lastForceRefreshAt.has(normalizedIssuer) &&
+      lastForceRefreshAt.size >= JWKS_CACHE_MAX_ENTRIES
+    ) {
       const oldestKey = lastForceRefreshAt.keys().next().value;
       if (oldestKey !== undefined) lastForceRefreshAt.delete(oldestKey);
     }

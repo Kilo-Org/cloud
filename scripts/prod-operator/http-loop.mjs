@@ -21,6 +21,7 @@ const MAX_RETRY_AFTER_MS = 300_000;
 const REQUEST_TIMEOUT_MS = 600_000;
 const OIDC_TIMEOUT_MS = 30_000;
 const MAX_COUNT_KEYS = 64;
+const MAX_TRACKED_CURSORS = 10_000;
 const COUNT_KEY_RE = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 
 export class HttpOperatorError extends Error {
@@ -385,6 +386,10 @@ export async function runHttpOperatorLoop(
     batches += 1;
     lastCursor = parsed.nextCursor;
     if (parsed.nextCursor !== null) {
+      if (visitedCursors.size >= MAX_TRACKED_CURSORS) {
+        const oldest = visitedCursors.values().next().value;
+        if (oldest !== undefined) visitedCursors.delete(oldest);
+      }
       visitedCursors.add(parsed.nextCursor);
     }
     syncProgress();

@@ -5,7 +5,7 @@
  * Security invariants:
  * - HTTPS only, no embedded credentials, no non-default ports except 443.
  * - Rejects IP literals, localhost, `.local`, `.internal`, `.localhost`, and single-label hosts.
- * - Refuses HTTP redirects (`redirect: 'error'`), enforces 5s timeout and 256 KiB response cap.
+ * - Refuses HTTP 3xx redirects (`redirect: 'manual'` + explicit 3xx check), enforces 5s timeout and 256 KiB response cap.
  * - Caches JWKS per issuer for 5 minutes to prevent amplification against external IdPs.
  */
 
@@ -102,7 +102,9 @@ async function fetchBoundedJson(
       | undefined;
     if (!reader) {
       const text = await response.text();
-      if (text.length > JWKS_MAX_BODY_BYTES) throw new Error('OIDC response too large');
+      if (new TextEncoder().encode(text).byteLength > JWKS_MAX_BODY_BYTES) {
+        throw new Error('OIDC response too large');
+      }
       return JSON.parse(text);
     }
     const chunks: Uint8Array[] = [];
@@ -158,6 +160,10 @@ export async function fetchIssuerJwks(
       throw new Error('OIDC issuer temporarily unavailable (cached failure)');
     }
   } else {
+    if (!lastForceRefreshAt.has(normalizedIssuer) && lastForceRefreshAt.size >= JWKS_CACHE_MAX_ENTRIES) {
+      const oldestKey = lastForceRefreshAt.keys().next().value;
+      if (oldestKey !== undefined) lastForceRefreshAt.delete(oldestKey);
+    }
     lastForceRefreshAt.set(normalizedIssuer, currentNow);
   }
 
@@ -186,7 +192,7 @@ export async function fetchIssuerJwks(
       ),
     };
 
-    if (jwksCache.size >= JWKS_CACHE_MAX_ENTRIES) {
+    if (!jwksCache.has(normalizedIssuer) && jwksCache.size >= JWKS_CACHE_MAX_ENTRIES) {
       const oldestKey = jwksCache.keys().next().value;
       if (oldestKey !== undefined) jwksCache.delete(oldestKey);
     }
@@ -194,7 +200,7 @@ export async function fetchIssuerJwks(
     jwksCache.set(normalizedIssuer, { jwks, expiresAt: currentNow + JWKS_CACHE_TTL_MS });
     return jwks;
   } catch (err) {
-    if (negativeCache.size >= JWKS_CACHE_MAX_ENTRIES) {
+    if (!negativeCache.has(normalizedIssuer) && negativeCache.size >= JWKS_CACHE_MAX_ENTRIES) {
       const oldestKey = negativeCache.keys().next().value;
       if (oldestKey !== undefined) negativeCache.delete(oldestKey);
     }

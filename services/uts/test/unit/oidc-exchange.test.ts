@@ -36,11 +36,16 @@ describe('OIDC subject glob and extra claims matching', () => {
     expect(matchOidcSubject('a*b*c*d*e', 'a111b222c333d444e')).toBe(true);
   });
 
-  it('rejects patterns with more than 4 wildcards or control characters', () => {
+  it('rejects patterns with leading wildcards, >4 wildcards, control chars, or oversized subjects', () => {
+    expect(isValidOidcSubjectPattern('*')).toBe(false);
+    expect(isValidOidcSubjectPattern('*acme')).toBe(false);
+    expect(matchOidcSubject('*acme', 'my-acme')).toBe(false);
     expect(isValidOidcSubjectPattern('a*b*c*d*e*f')).toBe(false);
     expect(matchOidcSubject('a*b*c*d*e*f', 'abcdef')).toBe(false);
     expect(isValidOidcSubjectPattern('repo:acme\nmain')).toBe(false);
     expect(isValidOidcSubjectPattern('')).toBe(false);
+    expect(matchOidcSubject('a*c', 'a*xc')).toBe(true);
+    expect(matchOidcSubject('repo:acme/*', `repo:acme/${'x'.repeat(1025)}`)).toBe(false);
   });
 
   it('matches exact string extra claims without type coercion', () => {
@@ -183,6 +188,21 @@ describe('External OIDC JWT verification (ES256)', () => {
           issuer: 'https://token.actions.githubusercontent.com',
           audience: 'https://auth.kilo.ai',
           nowSeconds: now + 400,
+        }
+      )
+    ).toBeNull();
+
+    // Tampered payload
+    const tamperedPayload = jsonToBase64Url({ ...payload, sub: 'repo:attacker/repo:ref:refs/heads/main' });
+    const tamperedJwt = `${jsonToBase64Url(header)}.${tamperedPayload}.${bytesToBase64Url(new Uint8Array(sigBuffer))}`;
+    expect(
+      await verifyExternalOidcJwt(
+        tamperedJwt,
+        { keys: [publicJwk] },
+        {
+          issuer: 'https://token.actions.githubusercontent.com',
+          audience: 'https://auth.kilo.ai',
+          nowSeconds: now,
         }
       )
     ).toBeNull();

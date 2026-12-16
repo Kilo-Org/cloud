@@ -19,6 +19,7 @@ import type {
   EnkryptGuardrailDecision,
   EnkryptGuardrailDirection,
 } from '@kilocode/db/schema-types';
+import { resolveUsageSessionId, USAGE_SESSION_MAX_LENGTH } from '@kilocode/db/lookup-ids';
 import { db, isUSRegion, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { recordOrganizationConsumption } from '@kilocode/web-shared/lib/kilo-pass-org/consumption';
 import {
@@ -206,8 +207,6 @@ async function detectorIds(
 
 /** `usage_model` and `usage_project` values are capped like the `usage_hourly` rollup caps them. */
 const USAGE_DIMENSION_MAX_LENGTH = ENKRYPT_REQUESTED_MODEL_MAX_LENGTH;
-/** Session ids come from a header capped at `GATEWAY_HEADER_VALUE_MAX_LENGTH`. */
-const USAGE_SESSION_MAX_LENGTH = 500;
 
 type UsageDimensions = {
   requestedModel: string | null;
@@ -346,19 +345,7 @@ async function usageDictionaryIds(
       ? null
       : warm.sessionNumericId !== null
         ? Number(warm.sessionNumericId)
-        : await lookupId(
-            () =>
-              tx
-                .select({ id: usage_session.session_numeric_id })
-                .from(usage_session)
-                .where(eq(usage_session.session_id, sessionId)),
-            () =>
-              tx
-                .insert(usage_session)
-                .values({ session_id: sessionId })
-                .onConflictDoNothing({ target: usage_session.session_id })
-                .returning({ id: usage_session.session_numeric_id })
-          );
+        : await resolveUsageSessionId(tx, sessionId);
   return {
     organizationNumericId: warm.organizationNumericId,
     userNumericId: warm.userNumericId,

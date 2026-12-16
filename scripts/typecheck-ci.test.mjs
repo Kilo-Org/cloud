@@ -2013,6 +2013,52 @@ test('the session-sync Postgres job installs the closure its steps read', () => 
   );
 });
 
+// The auto-routing Postgres job runs the same root `drizzle` migrate and then
+// the store's suite, so its install names the auto-routing closure, the
+// database closure and the root project, like the session-sync job.
+const autoRoutingPostgresInstall =
+  "pnpm install --frozen-lockfile --filter 'auto-routing...' --filter '@kilocode/db...' --filter kilocode-monorepo";
+
+test('the auto-routing Postgres job installs the closure its steps read', () => {
+  const job = ciJobs['auto-routing-postgres'];
+  const installs = job.steps.filter(step => /^pnpm\b.*\binstall\b/.test(step.run ?? ''));
+  assert.deepEqual(
+    installs.map(step => step.run),
+    [autoRoutingPostgresInstall],
+    'one install links the auto-routing closure, the database closure and the root project'
+  );
+  const run = job.steps.find(step => step.name === 'Run auto-routing Postgres tests');
+  assert.equal(
+    run.run,
+    'NODE_ENV=development pnpm drizzle migrate && pnpm --filter auto-routing test:postgres',
+    'the migrate and suite commands are unchanged'
+  );
+  assert.ok(
+    ciJobs.test.needs.includes('auto-routing-postgres'),
+    'the required test job fails when the suite fails'
+  );
+  const paths = [
+    'services/auto-routing/**',
+    'packages/db/**',
+    'packages/usage-contracts/**',
+    'packages/auto-routing-contracts/**',
+    '.github/workflows/ci.yml',
+    'pnpm-lock.yaml',
+  ];
+  const manifestFilters = JSON.parse(
+    readFileSync(new URL('./ci/ci-path-filters.json', import.meta.url), 'utf8')
+  );
+  assert.deepEqual(
+    manifestFilters.auto_routing_postgres,
+    paths,
+    'the local filter starts the suite for the service, the database and contracts packages it reads'
+  );
+  assert.equal(
+    ciJobs.changes.outputs.auto_routing_postgres,
+    '${{ steps.filters.outputs.auto_routing_postgres }}'
+  );
+});
+
 // The UTS identity-store job runs only `pnpm --filter cloudflare-uts` scripts,
 // and the service's one workspace import, @kilocode/sts-contracts, is declared,
 // so its closure is the whole install. The job bootstraps the service container

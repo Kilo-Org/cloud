@@ -87,6 +87,14 @@
     ".github/workflows/ci.yml",
     "pnpm-lock.yaml"
   ],
+  "auto_routing_postgres": [
+    "services/auto-routing/**",
+    "packages/db/**",
+    "packages/usage-contracts/**",
+    "packages/auto-routing-contracts/**",
+    ".github/workflows/ci.yml",
+    "pnpm-lock.yaml"
+  ],
   "wiring": [
     ".github/workflows/**",
     ".github/actions/**",

@@ -345,7 +345,9 @@ targets:
       target => target.definition.kind === 'eas'
     );
     expect(
-      Object.fromEntries(easTargets.map(target => [target.id, [...target.production.keys()].sort()]))
+      Object.fromEntries(
+        easTargets.map(target => [target.id, [...target.production.keys()].sort()])
+      )
     ).toEqual({
       'eas:mobile': ['GOOGLE_PLAY_INTEGRITY_PROJECT_NUMBER'],
       'eas:mobile-all': ['CI', 'GOOGLE_IOS_CLIENT_ID', 'GOOGLE_WEB_CLIENT_ID'],

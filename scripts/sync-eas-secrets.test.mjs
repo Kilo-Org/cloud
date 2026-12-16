@@ -55,7 +55,12 @@ function standIn({ project = [sentry], accountName = 'kilocode' } = {}) {
     const { value: _value, ...metadata } = result;
     return Response.json({ data: { environmentVariable: { result: metadata } } });
   }
-  return { writes, records, messages, options: { env, fetchImpl, log: text => messages.push(text) } };
+  return {
+    writes,
+    records,
+    messages,
+    options: { env, fetchImpl, log: text => messages.push(text) },
+  };
 }
 
 test('plan verifies unreadable record bindings without writing or revealing values', async () => {

@@ -1835,7 +1835,10 @@ test('sync-env-vars manages GitHub repo variables from manifest with no protecte
   );
   assert.match(bundleStep.with.secrets, /SENTRY_AUTH_TOKEN/);
   assert.equal(runStep.env.SENTRY_AUTH_TOKEN, undefined);
-  assert.equal(secretStep.env.SENTRY_AUTH_TOKEN, '${{ steps.eas-bundle.outputs.SENTRY_AUTH_TOKEN }}');
+  assert.equal(
+    secretStep.env.SENTRY_AUTH_TOKEN,
+    '${{ steps.eas-bundle.outputs.SENTRY_AUTH_TOKEN }}'
+  );
   assert.equal(secretStep.env.EXPO_TOKEN, '${{ steps.eas-bundle.outputs[inputs.sts_bundle_key] }}');
   assert.match(secretStep.run, /unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL/);
   assert.match(secretStep.run, /node "\$RUNNER_TEMP\/engine\/scripts\/sync-eas-secrets\.mjs"/);

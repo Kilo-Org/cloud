@@ -751,7 +751,9 @@ describe('EAS GraphQL adapter', () => {
             if (query.includes(field)) {
               return Response.json({
                 data: {
-                  environmentVariable: { [field]: { ...record, id: 'new-id', name: args.input.name } },
+                  environmentVariable: {
+                    [field]: { ...record, id: 'new-id', name: args.input.name },
+                  },
                 },
               });
             }

@@ -136,8 +136,8 @@ export async function syncEasSecrets({
     `${existing ? 'update' : 'create'} ${NAME}`,
     existing ? UPDATE : CREATE,
     existing
-      // Pin the visibility so a concurrent reclassification cannot expose the value.
-      ? { input: { id: existing.id, value, visibility: VISIBILITY } }
+      ? // Pin the visibility so a concurrent reclassification cannot expose the value.
+        { input: { id: existing.id, value, visibility: VISIBILITY } }
       : {
           appId: APP_ID,
           input: {

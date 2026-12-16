@@ -399,12 +399,7 @@ export async function applyEasPlan(
   for (const op of plan.deletes) {
     const id = await reverifyEligible('delete', op.key);
 
-    const raw = await callExpoGraphql(
-      deps,
-      DELETE_MUTATION,
-      { id },
-      `delete '${op.key}'`
-    );
+    const raw = await callExpoGraphql(deps, DELETE_MUTATION, { id }, `delete '${op.key}'`);
     const parsed = EasDeleteResponseSchema.safeParse(raw);
     if (!parsed.success) {
       throw new Error(`Expo EAS delete '${op.key}' returned an unexpected response shape`);

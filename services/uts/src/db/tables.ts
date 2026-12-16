@@ -3176,3 +3176,52 @@ export const discordRunStreamTickets = uts.table(
     ),
   ]
 );
+
+export const oidcTrustPolicies = uts.table(
+  'oidc_trust_policies',
+  {
+    id: uuid().primaryKey().notNull().defaultRandom(),
+    orgId: uuid('org_id').notNull(),
+    botUserId: text('bot_user_id').notNull(),
+    name: text().notNull(),
+    issuer: text().notNull(),
+    audience: text(),
+    subjectPattern: text('subject_pattern').notNull(),
+    extraClaims: jsonb('extra_claims').notNull().default(sql`'{}'::jsonb`),
+    maxTtlSeconds: integer('max_ttl_seconds').notNull().default(600),
+    createdBy: text('created_by').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' })
+      .notNull()
+      .defaultNow(),
+    revokedAt: timestamp('revoked_at', { withTimezone: true, mode: 'string' }),
+    revokedBy: text('revoked_by'),
+    lastUsedAt: timestamp('last_used_at', { withTimezone: true, mode: 'string' }),
+    status: text().notNull().default('active'),
+  },
+  table => [
+    index('oidc_trust_policies_org_bot_active_idx')
+      .using('btree', table.orgId, table.botUserId)
+      .where(sql`(status = 'active'::text)`),
+    index('oidc_trust_policies_bot_issuer_active_idx')
+      .using('btree', table.botUserId, table.issuer)
+      .where(sql`(status = 'active'::text)`),
+    check('oidc_trust_policies_name_check', sql`((length(name) >= 1) AND (length(name) <= 100))`),
+    check(
+      'oidc_trust_policies_issuer_check',
+      sql`((length(issuer) >= 8) AND (length(issuer) <= 512))`
+    ),
+    check(
+      'oidc_trust_policies_audience_check',
+      sql`((audience IS NULL) OR ((length(audience) >= 1) AND (length(audience) <= 512)))`
+    ),
+    check(
+      'oidc_trust_policies_subject_pattern_check',
+      sql`((length(subject_pattern) >= 1) AND (length(subject_pattern) <= 255))`
+    ),
+    check(
+      'oidc_trust_policies_max_ttl_seconds_check',
+      sql`((max_ttl_seconds >= 60) AND (max_ttl_seconds <= 3600))`
+    ),
+    check('oidc_trust_policies_status_check', sql`(status = ANY (ARRAY['active'::text, 'revoked'::text]))`),
+  ]
+);

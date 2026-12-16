@@ -60,7 +60,8 @@ const BASE_RETRY_DELAY_MS = 60 * 60 * 1000;
 const MAX_RETRY_DELAY_MS = 24 * 60 * 60 * 1000;
 
 function retryDelayMs(attempts: number): number {
-  return Math.min(BASE_RETRY_DELAY_MS * 2 ** Math.min(attempts, 4), MAX_RETRY_DELAY_MS);
+  const exponent = Math.min(Math.max(attempts - 1, 0), 5);
+  return Math.min(BASE_RETRY_DELAY_MS * 2 ** exponent, MAX_RETRY_DELAY_MS);
 }
 
 /** Processes due retired-key rows in a bounded batch. Safe to call concurrently. */

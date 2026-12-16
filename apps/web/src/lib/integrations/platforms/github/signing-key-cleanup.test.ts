@@ -61,6 +61,36 @@ describe('GitHub signing key cleanup outbox (simulated KMS manager)', () => {
     expect(new Date(remaining[0].next_attempt_at).getTime()).toBeGreaterThan(now.getTime());
   });
 
+  it('backs off retryable failures from 1 hour to a 24 hour cap', async () => {
+    const HOUR_MS = 60 * 60 * 1000;
+    await enqueueGitHubSigningKeyCleanup(db, KEY_ARN_1, 'replaced');
+    mockKms.scheduleKeyDeletion.mockRejectedValue(
+      new GitHubSigningKeyKmsError('ThrottlingException', true)
+    );
+
+    const first = new Date();
+    await processGitHubSigningKeyCleanups({ now: first });
+    let [row] = await db.select().from(github_signing_key_cleanups);
+    expect(row.attempts).toBe(1);
+    expect(new Date(row.next_attempt_at).getTime() - first.getTime()).toBe(1 * HOUR_MS);
+
+    const second = new Date(first.getTime() + HOUR_MS);
+    await processGitHubSigningKeyCleanups({ now: second });
+    [row] = await db.select().from(github_signing_key_cleanups);
+    expect(row.attempts).toBe(2);
+    expect(new Date(row.next_attempt_at).getTime() - second.getTime()).toBe(2 * HOUR_MS);
+
+    const later = new Date(second.getTime() + 24 * HOUR_MS);
+    await db
+      .update(github_signing_key_cleanups)
+      .set({ attempts: 40, next_attempt_at: later.toISOString() })
+      .where(eq(github_signing_key_cleanups.kms_key_arn, KEY_ARN_1));
+    await processGitHubSigningKeyCleanups({ now: later });
+    [row] = await db.select().from(github_signing_key_cleanups);
+    expect(row.attempts).toBe(41);
+    expect(new Date(row.next_attempt_at).getTime() - later.getTime()).toBe(24 * HOUR_MS);
+  });
+
   it('deletes rows whose KMS key is already unavailable or gone', async () => {
     await enqueueGitHubSigningKeyCleanup(db, KEY_ARN_1, 'revoked');
     await enqueueGitHubSigningKeyCleanup(db, KEY_ARN_2, 'abandoned');

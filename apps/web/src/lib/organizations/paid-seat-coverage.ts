@@ -286,11 +286,12 @@ async function getLatestSeatPurchase(
   return row ?? null;
 }
 
-async function findCurrentPaidSeatInvoice(params: {
+async function findCurrentPaidSeatInvoices(params: {
   stripe: Stripe;
   subscriptionStripeId: string;
   nowSeconds: number;
-}): Promise<{ invoiceId: string } | null> {
+}): Promise<Array<{ invoiceId: string }>> {
+  const candidates: Array<{ invoiceId: string }> = [];
   let startingAfter: string | undefined;
   for (;;) {
     const page = await params.stripe.invoices.list({
@@ -304,7 +305,7 @@ async function findCurrentPaidSeatInvoice(params: {
       const lines = await listAllInvoiceLines(params.stripe, invoice);
       const period = getSeatServicePeriodSeconds(lines);
       if (period && period.start <= params.nowSeconds && params.nowSeconds < period.end) {
-        return { invoiceId: invoice.id };
+        candidates.push({ invoiceId: invoice.id });
       }
     }
     if (!page.has_more) break;
@@ -316,7 +317,7 @@ async function findCurrentPaidSeatInvoice(params: {
     }
     startingAfter = cursor;
   }
-  return null;
+  return candidates;
 }
 
 async function persistEvaluationLocked(
@@ -585,6 +586,7 @@ function isStaleBackfillCoverageRow(
   const periodStartMs = Date.parse(row.period_start);
   const periodEndMs = Date.parse(row.period_end);
   if (Number.isFinite(periodEndMs) && periodEndMs <= context.nowMs) return true;
+  if (row.status === 'revoked') return context.currentInvoiceId != null;
   if (
     !context.currentInvoiceId &&
     Number.isFinite(periodStartMs) &&
@@ -646,22 +648,27 @@ export async function reconcilePaidSeatCoverageForBackfill(params: {
           subscription.ended_at == null
         ) {
           effectiveActiveSubscriptionId = activeSubscriptionId;
-          const currentInvoice = await findCurrentPaidSeatInvoice({
+          const candidates = await findCurrentPaidSeatInvoices({
             stripe: params.stripe,
             subscriptionStripeId: activeSubscriptionId,
             nowSeconds: Math.floor(params.now.getTime() / 1000),
           });
-          if (currentInvoice) {
-            await lockInvoice(tx, currentInvoice.invoiceId);
+          let bestPeriodEndMs = Number.NEGATIVE_INFINITY;
+          for (const candidate of candidates) {
+            await lockInvoice(tx, candidate.invoiceId);
             const reconciled = await reconcileInvoiceLocked(tx, params.stripe, {
-              invoiceId: currentInvoice.invoiceId,
+              invoiceId: candidate.invoiceId,
               expectedSubscriptionId: activeSubscriptionId,
               eventVersion: null,
               now: params.now,
             });
-            if (reconciled) {
-              currentInvoiceId = currentInvoice.invoiceId;
-              row = reconciled;
+            if (reconciled?.status === 'active') {
+              const periodEndMs = Date.parse(reconciled.period_end);
+              if (!row || periodEndMs > bestPeriodEndMs) {
+                currentInvoiceId = candidate.invoiceId;
+                row = reconciled;
+                bestPeriodEndMs = periodEndMs;
+              }
             }
           }
         }

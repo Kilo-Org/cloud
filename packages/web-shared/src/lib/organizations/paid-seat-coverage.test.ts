@@ -478,6 +478,90 @@ describe('evaluatePaidSeatCoverage', () => {
     });
   });
 
+  test('determines settled seat payment before refunds when account credit reduces the invoice payment', () => {
+    const accountCreditInvoice = {
+      invoice: { amount_paid: 2_000 },
+      lines: [paidSeatLine({ amount: 10_000, quantity: 5 })],
+    };
+    expect(evaluate(accountCreditInvoice)).toMatchObject({
+      status: 'active',
+      netPaidAmountCents: 2_000,
+      paidSeatQuantity: 5,
+    });
+    expect(
+      evaluate({
+        ...accountCreditInvoice,
+        refunds: [refund('re_account_credit', 2_000)],
+      })
+    ).toMatchObject({
+      status: 'revoked',
+      netPaidAmountCents: 0,
+      paidSeatQuantity: 0,
+    });
+  });
+
+  test('revokes ambiguous mixed-invoice settlement with an unattributed invoice-level credit', () => {
+    const result = evaluate({
+      lines: [
+        paidSeatLine({ id: 'il_seat', amount: 4_900 }),
+        addonLine({ id: 'il_addon', amount: 2_000 }),
+      ],
+      invoice: { amount_paid: 2_000 },
+    });
+    expect(result).toMatchObject({
+      status: 'revoked',
+      revokedReason: 'unattributed_payment_reduction',
+      netPaidAmountCents: 0,
+      paidSeatQuantity: 0,
+    });
+  });
+
+  test('excludes fully credited seat lines from the remaining paid seat quantity', () => {
+    const creditNoteOnFirstLine = evaluate({
+      invoice: { amount_paid: 7_800 },
+      lines: [
+        paidSeatLine({ id: 'il_seat_a', amount: 4_900, quantity: 5 }),
+        paidSeatLine({ id: 'il_seat_b', amount: 2_900, quantity: 2 }),
+      ],
+      creditNotes: [
+        creditNote({
+          id: 'cn_line_a',
+          amount: 4_900,
+          lines: [{ amount: 4_900, invoice_line_item: 'il_seat_a' }],
+        }),
+      ],
+    });
+    expect(creditNoteOnFirstLine).toMatchObject({
+      status: 'active',
+      netPaidAmountCents: 2_900,
+      paidSeatQuantity: 2,
+    });
+
+    const lineCreditOnFirstLine = evaluate({
+      invoice: { amount_paid: 2_900 },
+      lines: [
+        paidSeatLine({
+          id: 'il_seat_a',
+          amount: 4_900,
+          quantity: 5,
+          pretaxCredits: [
+            {
+              amount: 4_900,
+              type: 'credit_balance_transaction',
+              credit_balance_transaction: 'cbt_line_a',
+            },
+          ],
+        }),
+        paidSeatLine({ id: 'il_seat_b', amount: 2_900, quantity: 2 }),
+      ],
+    });
+    expect(lineCreditOnFirstLine).toMatchObject({
+      status: 'active',
+      netPaidAmountCents: 2_900,
+      paidSeatQuantity: 2,
+    });
+  });
+
   test('revokes coverage when payment evidence is incomplete', () => {
     expect(evaluate({ paymentEvidenceComplete: false })).toMatchObject({
       status: 'revoked',

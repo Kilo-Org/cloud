@@ -225,23 +225,36 @@ export function evaluatePaidSeatCoverage(
 
   const invoiceLineIds = new Set(invoiceLines.map(line => line.id));
   const seatLineIds = new Set<string>();
+  const seatLines = new Map<string, { quantity: number; remainingCents: number }>();
   const invoiceCurrency = invoice.currency || 'usd';
-  let paidSeatQuantity = 0;
   let seatNetAmountCents = 0;
+  let nonSeatNetAmountCents = 0;
   let hasNonSeatLine = false;
 
   for (const line of invoiceLines) {
+    const lineNet = getSeatLineNetAmountMinor(line, invoiceCurrency);
     if (isSeatInvoiceLine(line)) {
       seatLineIds.add(line.id);
-      const lineNet = getSeatLineNetAmountMinor(line, invoiceCurrency);
       seatNetAmountCents += lineNet;
-      if (lineNet > 0) {
-        paidSeatQuantity += line.quantity ?? 0;
+      seatLines.set(line.id, {
+        quantity: line.quantity ?? 0,
+        remainingCents: Math.max(0, lineNet),
+      });
+    } else {
+      nonSeatNetAmountCents += lineNet;
+      if ((line.amount ?? 0) !== 0 || lineNet !== 0) {
+        hasNonSeatLine = true;
       }
-    } else if ((line.amount ?? 0) !== 0) {
-      hasNonSeatLine = true;
     }
   }
+
+  const getRemainingPaidSeatQuantity = (): number => {
+    let quantity = 0;
+    for (const line of seatLines.values()) {
+      if (line.remainingCents > 0) quantity += line.quantity;
+    }
+    return quantity;
+  };
 
   let creditReductionCents = 0;
   let refundReductionCents = 0;
@@ -284,6 +297,10 @@ export function evaluatePaidSeatCoverage(
       if (invoiceLineId && invoiceLineIds.has(invoiceLineId)) {
         if (seatLineIds.has(invoiceLineId)) {
           creditReductionCents += amount;
+          const seatLine = seatLines.get(invoiceLineId);
+          if (seatLine) {
+            seatLine.remainingCents = Math.max(0, seatLine.remainingCents - amount);
+          }
         }
         continue;
       }
@@ -336,16 +353,27 @@ export function evaluatePaidSeatCoverage(
   }
 
   const paymentEvidenceComplete = input.paymentEvidenceComplete ?? true;
-  const seatNetAfterReductions = Math.max(
-    0,
-    seatNetAmountCents - creditReductionCents - refundReductionCents - disputeReductionCents
-  );
   const settledPaidCents = Number.isFinite(invoice.amount_paid)
     ? Math.max(0, invoice.amount_paid)
     : 0;
+  let settledSeatCents = 0;
+  let unattributedSettlement = false;
+  if (seatNetAmountCents > 0) {
+    if (nonSeatNetAmountCents <= 0) {
+      settledSeatCents = Math.min(seatNetAmountCents, settledPaidCents);
+    } else if (settledPaidCents >= seatNetAmountCents + nonSeatNetAmountCents) {
+      settledSeatCents = Math.min(seatNetAmountCents, settledPaidCents);
+    } else {
+      // An invoice-level credit with no line attribution on a mixed invoice
+      // cannot prove whether the settled payment covered seats or add-ons.
+      unattributedSettlement = true;
+    }
+  }
+  const reductionsCents = creditReductionCents + refundReductionCents + disputeReductionCents;
   const netPaidAmountCents = paymentEvidenceComplete
-    ? Math.min(seatNetAfterReductions, settledPaidCents)
+    ? Math.max(0, settledSeatCents - reductionsCents)
     : 0;
+  const paidSeatQuantity = getRemainingPaidSeatQuantity();
 
   const servicePeriod = getSeatServicePeriodSeconds(invoiceLines);
   const fallbackStartSeconds = Number.isFinite(invoice.period_start)
@@ -380,7 +408,7 @@ export function evaluatePaidSeatCoverage(
     revoke('invalid_period');
   } else if (!paymentEvidenceComplete) {
     revoke('payment_evidence_incomplete');
-  } else if (unattributedReduction) {
+  } else if (unattributedReduction || unattributedSettlement) {
     revoke('unattributed_payment_reduction');
   } else if (lostDispute) {
     revoke('dispute_lost');

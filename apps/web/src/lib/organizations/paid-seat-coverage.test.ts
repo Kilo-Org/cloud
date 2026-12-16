@@ -1421,6 +1421,64 @@ describe('paid seat coverage projection', () => {
     expect(await coverageRows(staleOrganizationId)).toHaveLength(0);
   });
 
+  test('backfill evaluates overlapping candidates and picks a qualifying renewal over a refunded proration', async () => {
+    const organizationId = await createTestOrganization(
+      'Backfill overlapping candidates organization'
+    );
+    const subscriptionId = 'sub_backfill_overlap';
+    const prorationInvoiceId = 'in_backfill_refunded_proration';
+    const renewalInvoiceId = 'in_backfill_qualifying_renewal';
+    await insertActivePurchase({ organizationId, subscriptionStripeId: subscriptionId });
+    const { stripe, state } = createFakeStripe();
+    state.subscriptions.set(
+      subscriptionId,
+      buildSubscription({
+        id: subscriptionId,
+        organizationId,
+        latestInvoice: renewalInvoiceId,
+      })
+    );
+    state.invoices.set(
+      prorationInvoiceId,
+      buildInvoice({
+        id: prorationInvoiceId,
+        subscriptionId,
+        organizationId,
+        chargeId: 'ch_backfill_proration',
+        lines: [paidSeatLine({ id: 'il_proration_seat', amount: 1_000, quantity: 1 })],
+        amountPaid: 1_000,
+      })
+    );
+    state.invoices.set(
+      renewalInvoiceId,
+      buildInvoice({
+        id: renewalInvoiceId,
+        subscriptionId,
+        organizationId,
+        chargeId: 'ch_backfill_renewal',
+        lines: [paidSeatLine({ id: 'il_renewal_seat', amount: 4_900, quantity: 5 })],
+        amountPaid: 4_900,
+      })
+    );
+    state.refunds.set('ch_backfill_proration', [buildRefund('re_backfill_proration', 1_000)]);
+
+    const summary = await runPaidSeatCoverageBackfill({
+      execute: true,
+      stripe,
+      now: NOW,
+    });
+
+    expect(summary).toMatchObject({ reconciled: 1, skipped: 0 });
+    const rows = await coverageRows(organizationId);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      invoice_stripe_id: renewalInvoiceId,
+      status: 'active',
+      net_paid_amount_cents: 4_900,
+      paid_seat_quantity: 5,
+    });
+  });
+
   test('backfill uses the seat service period and serializes cleanup against renewal writes', async () => {
     const serviceOrganizationId = await createTestOrganization(
       'Backfill service period organization'

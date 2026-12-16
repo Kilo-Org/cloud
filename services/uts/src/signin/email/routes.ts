@@ -786,7 +786,7 @@ async function completeRedeemedEmail(
   methods: SignInMethods,
   proof: RedeemedEmail,
   method: ResolvedEmailSignIn['method'],
-  session: Omit<ResolvedEmailSignIn, 'proof' | 'method' | 'expectedAccount'>
+  session: Pick<ResolvedEmailSignIn, 'environment' | 'network' | 'sessionTokenHash'>
 ) {
   const resolve = methods.resolve;
   if (resolve === undefined) throw new Error('Redeemed email has no resolver');
@@ -820,6 +820,7 @@ async function completeRedeemedEmail(
           proof,
           method,
           expectedAccount: recovery.accountId,
+          recoveryObservedAt: recovery.observedAt,
         })
       );
       return signedIn.outcome === 'signed_in' ? signedIn : restartRecovery(restartPath);

@@ -246,6 +246,7 @@ export type ResolvedEmailSignIn = Pick<
   proof: RedeemedEmail;
   method: 'email_code' | 'email_link';
   expectedAccount: string;
+  recoveryObservedAt?: string;
 };
 
 export type VerifyCodeInput = {
@@ -670,6 +671,8 @@ export function identityStoreProviderSignIn(
       return await store.transaction(tx => completeEmailLink(tx, input, decision));
     },
     finishResolvedEmail: async input => {
+      if (input.proof.mailboxRecovery !== undefined && input.recoveryObservedAt === undefined)
+        return { outcome: 'link_required', returnTo: input.proof.returnTo };
       const decision = await store.drizzle(db =>
         ssoRequiredForSignIn(db, freshSso, {
           kind: 'method',

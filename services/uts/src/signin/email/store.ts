@@ -16,6 +16,7 @@ import type {
   EmailLinkRead,
   EmailLinkResult,
   RecoveryDeadlineInput,
+  ResolvedEmailSignIn,
   StartEmailInput,
   StartEmailResult,
   VerifyCodeInput,
@@ -438,7 +439,10 @@ export async function completeEmailLink(
 
 export async function finishEmailSignIn(
   tx: UtsDb,
-  input: Pick<VerifyCodeInput, 'environment' | 'sessionTokenHash' | 'network'>,
+  input: Pick<
+    ResolvedEmailSignIn,
+    'environment' | 'sessionTokenHash' | 'network' | 'recoveryObservedAt'
+  >,
   proof: { email: string; returnTo: string },
   method: 'email_code' | 'email_link',
   expectedAccount: string | undefined,

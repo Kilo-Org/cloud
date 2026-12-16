@@ -8,6 +8,11 @@ import { maintainRows } from '../../src/audit/outbox';
 import { IdentityStore } from '../../src/db/client';
 import { deviceRenewalReturnTo } from '../../src/signin/device/continuation';
 import { sendLimitAddress } from '../../src/signin/email/address';
+import {
+  issueMailboxRecovery,
+  openMailboxRecovery,
+  readMailboxRecovery,
+} from '../../src/signin/email/recovery';
 import { openBrowserTierAGatePass } from '../../src/signin/gates-store';
 import { signInWithMethod } from '../../src/signin/identity-settlement';
 import {
@@ -401,6 +406,88 @@ it('transfers one OAuth flow and keeps its challenge separate from ordinary emai
   } finally {
     await Promise.all(clients.map(client => client.end()));
   }
+});
+
+it('refuses to settle a redeemed recovery proof when an account reset wins the account lock', async () => {
+  const email = address();
+  const accountId = await accountWithEmailMethod(email);
+  const returnTo = '/signin/done';
+  const { flow } = await startFlow('linkedin', { returnTo });
+  const issued = await issueMailboxRecovery(hashKey, {
+    accountId,
+    provider: 'linkedin',
+    subject: randomUUID(),
+    observedAt: new Date().toISOString(),
+    stateHash: sha256(flow.state),
+    binderHash: sha256(flow.binder),
+    returnTo,
+  });
+  if (!issued) throw new Error('test recovery did not seal');
+  const transfer = await readMailboxRecovery(
+    new Request('https://issuer.example/signin/email/recovery/start', {
+      headers: { Cookie: issued.cookie.split(';')[0] },
+    }),
+    [issued.selector],
+    hashKey,
+    returnTo
+  );
+  if (transfer.kind !== 'bound') throw new Error('test recovery did not bind');
+  const linkHash = sha256(token());
+  const binderHash = sha256(token());
+  expect(
+    await store.startEmail({
+      environment,
+      email,
+      emailHash: keyed('kilo-uts-email', email),
+      sendLimitHash: limitKey(email),
+      codeHash: keyed('kilo-uts-email-code', `${email}:123456`),
+      linkHash,
+      binderHash,
+      returnTo,
+      clientIp: network.clientIp,
+      turnstilePassed: true,
+      recovery: transfer.transfer,
+    })
+  ).toMatchObject({ outcome: 'stored' });
+  const sessionToken = token();
+  const session = { environment, network, sessionTokenHash: sha256(sessionToken) } as const;
+  const proof = await store.completeEmailLink({
+    ...session,
+    linkHash,
+    binderHash,
+    otherBrowser: false,
+    redeemOnly: true,
+  });
+  if (proof.outcome !== 'redeemed_email' || proof.mailboxRecovery === undefined)
+    throw new Error('test recovery did not redeem');
+  const recovery = await openMailboxRecovery(hashKey, proof.mailboxRecovery);
+  if (!recovery) throw new Error('test recovery did not reopen');
+  const settle = { ...session, proof, method: 'email_link', expectedAccount: accountId } as const;
+  expect(await store.finishResolvedEmail(settle)).toEqual({ outcome: 'link_required', returnTo });
+
+  const reset = await db.connectAsOwner();
+  const {
+    rows: [{ pid }],
+  } = await reset.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+  await reset.query('BEGIN');
+  await reset.query('UPDATE uts.accounts SET revoked_before = clock_timestamp() WHERE id = $1', [
+    accountId,
+  ]);
+  const pending = store.finishResolvedEmail({ ...settle, recoveryObservedAt: recovery.observedAt });
+  try {
+    await waitForLockWaiters(owner, pid, 1);
+    await reset.query('COMMIT');
+  } finally {
+    await reset.query('ROLLBACK');
+    await reset.end();
+  }
+  expect(await pending).toEqual({ outcome: 'link_required', returnTo });
+  expect(await sessionRow(sessionToken)).toBeUndefined();
+  const { mailboxRecovery: _, ...ordinary } = proof;
+  expect(await store.finishResolvedEmail({ ...settle, proof: ordinary })).toMatchObject({
+    outcome: 'signed_in',
+    signedIn: { accountId },
+  });
 });
 
 describe('provider sign-in', () => {

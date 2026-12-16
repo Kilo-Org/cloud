@@ -3877,6 +3877,7 @@ describe('email routes', () => {
     { code: '', answer: 'wrong_owner', status: 409 },
     { code: '', answer: 'outage', status: 503 },
     { code: '', answer: 'missing', status: 409 },
+    { code: '', answer: 'reset', status: 409 },
   ])('binds device recovery across tabs ($answer, $code)', async ({ code, answer, status }) => {
     const deviceFlow = newContinuation('CCCCDDDD');
     const otherFlow = newContinuation('GHJKBCDF');
@@ -3917,9 +3918,11 @@ describe('email routes', () => {
                 mailboxRecovery: sealed,
               },
         finishResolvedEmail: async input =>
-          input.expectedAccount === session.accountId
-            ? { outcome: 'signed_in', returnTo: input.proof.returnTo, signedIn: session }
-            : { outcome: 'account_missing', returnTo: input.proof.returnTo },
+          answer === 'reset'
+            ? { outcome: 'link_required', returnTo: input.proof.returnTo }
+            : input.expectedAccount === session.accountId
+              ? { outcome: 'signed_in', returnTo: input.proof.returnTo, signedIn: session }
+              : { outcome: 'account_missing', returnTo: input.proof.returnTo },
       },
       mail
     );
@@ -4019,6 +4022,14 @@ describe('email routes', () => {
       { provider: 'google', subject: 'g-1' },
       { observedAt: expect.any(String), mailboxRecovery: { accountId: session.accountId, email } }
     );
+    if (answer === 'acknowledged' || answer === 'reset') {
+      expect(
+        harness.calls.find(call => call.method === 'finishResolvedEmail')?.input
+      ).toMatchObject({
+        expectedAccount: session.accountId,
+        recoveryObservedAt: resolve.mock.calls[1][1]?.observedAt,
+      });
+    }
     if (status !== 303) {
       expect(confirmed?.headers.get('Location')).toBeNull();
       const html = await confirmed?.text();

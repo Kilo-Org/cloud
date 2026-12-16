@@ -1356,7 +1356,12 @@ describe('CustomLlmDefinitionSchema partner', () => {
       output: 2,
       cache_read: 0,
     });
-    expect(ModelPricingSchema.safeParse(tiers).success).toBe(false);
+    // The admin editor sends the parsed definition to the server for validation again.
+    expect(CustomLlmDefinitionSchema.safeParse(definition).data).toEqual(definition);
+    expect(ModelPricingSchema.safeParse(definition.pricing).success).toBe(false);
+    expect(
+      issuePaths({ pricing: definition.pricing?.map(tier => ({ ...tier, reasoning: 2 })) })
+    ).not.toBeNull();
   });
 
   it('keeps legacy custom rate ordering and numeric validation', () => {

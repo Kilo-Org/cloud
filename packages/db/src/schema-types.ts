@@ -4308,7 +4308,10 @@ const ModelPricingTierSchema = ModelTokenRatesSchema.extend({
 
 export const MAX_MODEL_PRICING_TIERS = 16;
 
-function checkPricingOrder(tiers: { start_context_length: number }[], ctx: z.RefinementCtx) {
+function checkPricingOrder<T extends { start_context_length: number }>(
+  tiers: [T, ...T[]],
+  ctx: z.RefinementCtx
+) {
   if (tiers[0].start_context_length !== 0) {
     ctx.addIssue({
       code: 'custom',
@@ -4365,11 +4368,19 @@ function flatTier(
   };
 }
 
+// Admin saves re-parse the normalized rates. Only the old set of static rates can
+// exceed the limit on custom definitions; never strip a schedule or reasoning rate.
+const FlatLegacyTierSchema = ModelPricingTierSchema.omit({
+  reasoning: true,
+  time_adjustments: true,
+}).strict();
+
 // Keep the union inspectable by the admin editor's deepStrict (a transform creates a pipe).
 const CustomLlmPricingSchema = z
   .union([
     ModelPricingSchema,
     z.tuple([LegacyPricingTierSchema], LegacyPricingTierSchema).superRefine(checkPricingOrder),
+    z.tuple([FlatLegacyTierSchema], FlatLegacyTierSchema).superRefine(checkPricingOrder),
   ])
   .overwrite(([first, ...rest]): ModelPricing => [flatTier(first), ...rest.map(flatTier)])
   .refine((tiers): tiers is ModelPricing => 'input' in tiers[0]);

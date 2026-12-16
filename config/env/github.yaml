@@ -5,7 +5,7 @@ vars:
     description: IAM role ARN assumed by the byoc-image-bake environment when baking BYOC release images.
     production: arn:aws:iam::481448018896:role/byoc-release-bootstrap-BakeRole-FzE2Crs17tH7
     targets:
-      - github:repo
+      - github-env:byoc-image-bake
   AWS_BYOC_RELEASE_BAKE_SECURITY_GROUP_ID:
     description: Security group ID used when baking BYOC release images.
     production: sg-08982d88be617ec6f
@@ -30,7 +30,7 @@ vars:
     description: IAM role ARN assumed by the byoc-image-publication environment when publishing BYOC release images.
     production: arn:aws:iam::481448018896:role/byoc-release-bootstrap-PublishRole-BVjm3rrqzBYt
     targets:
-      - github:repo
+      - github-env:byoc-image-publication
   AWS_GITHUB_EGRESS_BAKE_BUCKET:
     description: Staging S3 bucket used when baking the GitHub egress AMI.
     production: github-egress-ci-bootstrap-stagingbucket-wji43rxjyvyq

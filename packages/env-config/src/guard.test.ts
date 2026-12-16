@@ -335,7 +335,7 @@ vars:
     production: "${fakeQuotedPassDb}"
     targets: [github:repo]
   BENIGN_URI_WITH_EMAIL:
-    description: "Connect to \`redis://localhost:6379/\`[docs](https://docs.example/reset?password=example) then contact ops@kilo.ai.\\nEmail support@kilo.ai if down."
+    description: "Connect to \`redis://localhost:6379/\`[docs](https://docs.example/reset?password=example) or redis://localhost:6379/?mode=read\`&password=example\` then contact ops@kilo.ai.\\nEmail support@kilo.ai if down."
     production: benign
     targets: [github:repo]
   LEAKED_DESC_UNQUOTED_SPACE_DB:
@@ -351,7 +351,7 @@ vars:
     production: "${fakeQueryPassDb}"
     targets: [github:repo]
   LEAKED_DESC_CODE_SPAN_QUERY_PASS_DB:
-    description: "Avoid leaking \`\`${fakeQueryPassDb}\`\` in docs."
+    description: "Avoid leaking \`\`prefix \`${fakeQueryPassDb}\`\` in docs."
     production: benign
     targets: [github:repo]
   LEAKED_DESC_QUOTED_SPACE_DB:

@@ -191,6 +191,54 @@ function isKnownPublicKeyName(key: string): boolean {
 }
 
 /**
+ * Returns the content bounds `[start, end)` of the CommonMark inline code span enclosing `offset`,
+ * or `null` if `offset` lies outside any closed code span.
+ */
+function findEnclosingCodeSpan(
+  text: string,
+  offset: number
+): { start: number; end: number } | null {
+  let i = 0;
+  while (i < text.length) {
+    if (text[i] !== '`') {
+      i++;
+      continue;
+    }
+    let runLen = 0;
+    while (i + runLen < text.length && text[i + runLen] === '`') {
+      runLen++;
+    }
+    const contentStart = i + runLen;
+    let j = contentStart;
+    let closingStart = -1;
+    while (j < text.length) {
+      if (text[j] !== '`') {
+        j++;
+        continue;
+      }
+      let closeLen = 0;
+      while (j + closeLen < text.length && text[j + closeLen] === '`') {
+        closeLen++;
+      }
+      if (closeLen === runLen) {
+        closingStart = j;
+        break;
+      }
+      j += closeLen;
+    }
+    if (closingStart === -1) {
+      i = contentStart;
+      continue;
+    }
+    if (offset >= contentStart && offset < closingStart) {
+      return { start: contentStart, end: closingStart };
+    }
+    i = closingStart + runLen;
+  }
+  return null;
+}
+
+/**
  * Fail-closed database/cache credential URI detector.
  *
  * For every database/cache URI scheme (`postgres://`, `redis://`, etc.), any `@` appearing before
@@ -236,32 +284,17 @@ function hasForbiddenDatabaseCredentialUri(
     // `?password=...`, `?passfile=...`, `?sslpassword=...`, `?pwd=...`) before any dev-host
     // exception.
     // Standalone env var values inspect the complete query string up to `#` with zero delimiter
-    // truncation. Descriptions inside Markdown backtick code spans match the exact CommonMark
-    // delimiter run length (so a literal backtick inside a 2-backtick span is scanned while an
-    // adjacent `[docs](...)` link after a closing backtick stays ignored); unquoted prose URLs
-    // stop at whitespace/`"`/`<`/`>`.
+    // truncation. For prose descriptions, parse CommonMark inline code spans from index 0: if the
+    // URI lies inside a closed code span, inspect up to that true span's closing delimiter (so
+    // literal interior backticks before or inside the URI cannot truncate the query); otherwise
+    // stop at whitespace / `"` / `` ` `` / `<` / `>`.
     let queryToken = tail;
     if (isProse) {
-      if (match.index > 0 && value[match.index - 1] === '`') {
-        let runLen = 0;
-        for (let i = match.index - 1; i >= 0 && value[i] === '`'; i--) {
-          runLen++;
-        }
-        const closingRun = '`'.repeat(runLen);
-        let searchPos = match.index + match[0].length;
-        while (searchPos < value.length) {
-          const idx = value.indexOf(closingRun, searchPos);
-          if (idx === -1) break;
-          const prevIsTick = idx > 0 && value[idx - 1] === '`';
-          const nextIsTick = idx + runLen < value.length && value[idx + runLen] === '`';
-          if (!prevIsTick && !nextIsTick) {
-            queryToken = value.slice(match.index, idx);
-            break;
-          }
-          searchPos = idx + 1;
-        }
+      const codeSpan = findEnclosingCodeSpan(value, match.index);
+      if (codeSpan !== null) {
+        queryToken = value.slice(match.index, codeSpan.end);
       } else {
-        const queryTokenEnd = tail.search(/[\s"<>]/);
+        const queryTokenEnd = tail.search(/[\s"`<>]/);
         queryToken = queryTokenEnd === -1 ? tail : tail.slice(0, queryTokenEnd);
       }
     }

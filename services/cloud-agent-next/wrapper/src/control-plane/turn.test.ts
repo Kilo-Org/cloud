@@ -2144,6 +2144,32 @@ describe('turn resubmission', () => {
       )
     );
     expect(h.frames.filter(frame => frame.type === 'session.events')).toHaveLength(0);
+    // A native child of the Flow run inherits the Flow-run attribution.
+    const flowChildId = 'ses_flowchild';
+    h.manager.observeKiloEvent(
+      kiloEvent('session.created', { info: { id: flowChildId, parentID: flowRunId } }, DIRECTORY)
+    );
+    h.frames.length = 0;
+    h.manager.observeKiloEvent(
+      kiloEvent(
+        'question.asked',
+        { sessionID: flowChildId, id: 'question_flow_child', questions: [] },
+        DIRECTORY
+      )
+    );
+    h.manager.observeKiloEvent(
+      kiloEvent(
+        'permission.asked',
+        {
+          sessionID: flowChildId,
+          id: 'permission_flow_child',
+          permission: 'bash',
+          metadata: { skillShell: true },
+        },
+        DIRECTORY
+      )
+    );
+    expect(h.frames.filter(frame => frame.type === 'session.events')).toHaveLength(0);
     // A native child interaction still reaches the source route's pending interactions.
     h.manager.observeKiloEvent(
       kiloEvent('session.created', { info: { id: childId, parentID: KILO_SESSION } }, DIRECTORY)

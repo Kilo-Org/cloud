@@ -333,7 +333,7 @@ const sessionModelSchema = z.object({
 
 const sessionOwnershipSchema = z.object({
   type: z.literal('flow-run'),
-  sourceSessionID: z.string(),
+  sourceSessionID: z.string().startsWith('ses_'),
 });
 
 export { projectSessionGoal } from './schemas';
@@ -352,12 +352,13 @@ const cloudMessageCanceledDataSchema = z
 
 function normalizeSessionInfo(rawInfo: { id: string; [key: string]: unknown }): SessionInfo {
   const model = sessionModelSchema.safeParse(rawInfo['model']);
-  const ownership = sessionOwnershipSchema.safeParse(rawInfo['ownership']);
+  const rawOwnership = rawInfo['ownership'];
+  const ownership = sessionOwnershipSchema.safeParse(rawOwnership);
   const goal = projectSessionGoal(rawInfo['metadata']);
   return {
     id: rawInfo.id,
     parentID: rawInfo['parentID'] != null ? String(rawInfo['parentID']) : undefined,
-    ...(ownership.success ? { ownership: ownership.data } : {}),
+    ...(rawOwnership === undefined ? {} : { ownership: ownership.success ? ownership.data : null }),
     ...(typeof rawInfo['title'] === 'string' ? { title: rawInfo['title'] } : {}),
     ...(model.success ? { model: model.data } : {}),
     ...(goal === undefined ? {} : { goal }),

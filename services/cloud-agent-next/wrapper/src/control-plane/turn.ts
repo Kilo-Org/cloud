@@ -1743,7 +1743,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
       const owner = emittingRoute(event.runtimeKey, child.parentId);
       childAttributions.set(child.childId, {
         root: owner?.kiloSessionId ?? parentRoot,
-        flowRun: false,
+        flowRun: childAttributions.get(child.parentId)?.flowRun === true,
       });
       return;
     }

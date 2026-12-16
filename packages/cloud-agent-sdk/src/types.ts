@@ -97,8 +97,11 @@ export type SessionOwnership = {
 export type SessionInfo = {
   id: string;
   parentID?: string | undefined;
-  /** Present when the session is a Flow run owned by `sourceSessionID`, not the chat root. */
-  ownership?: SessionOwnership | undefined;
+  /**
+   * Present when the session declares Flow-run ownership. A malformed declaration
+   * is `null` so the session still never becomes the chat root.
+   */
+  ownership?: SessionOwnership | null | undefined;
   title?: string | undefined;
   model?:
     | {

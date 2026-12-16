@@ -7,14 +7,10 @@ import type { Env } from '../../types.js';
 import { events } from './sqlite-schema.js';
 
 type HistoryLineage = { parentID?: string };
-const lineageSchema = z.object({
-  parentID: z.string().min(1).optional(),
-  ownership: z
-    .object({
-      type: z.literal('flow-run'),
-      sourceSessionID: z.string().min(1),
-    })
-    .optional(),
+const lineageSchema = z.object({ parentID: z.string().min(1) });
+const ownershipSchema = z.object({
+  type: z.literal('flow-run'),
+  sourceSessionID: z.string().min(1),
 });
 
 /**
@@ -50,25 +46,23 @@ export function readStoredHistoryLineageState(
       .where(eq(events.entity_id, `session/${current}`))
       .get();
     if (row === undefined) return { state: 'missing', kiloSessionId: current };
-    const parsed = lineageSchema.safeParse({
-      ...(row.parentID == null ? {} : { parentID: row.parentID }),
-      ...(row.ownershipType == null && row.ownershipSource == null
-        ? {}
-        : {
-            ownership: {
-              type: row.ownershipType,
-              sourceSessionID: row.ownershipSource,
-            },
-          }),
+    // A native parent is authoritative and is parsed alone, so malformed ownership
+    // metadata on the same row cannot discard a valid native ancestry.
+    if (row.parentID != null) {
+      const parent = lineageSchema.safeParse({ parentID: row.parentID });
+      if (!parent.success) return { state: 'settled' };
+      parentID ??= parent.data.parentID;
+      linked = true;
+      current = parent.data.parentID;
+      continue;
+    }
+    const ownership = ownershipSchema.safeParse({
+      type: row.ownershipType,
+      sourceSessionID: row.ownershipSource,
     });
-    if (!parsed.success) return { state: 'settled' };
-    // A native parent is the direct ancestry; a Flow run has none and follows its
-    // verified ownership link to the source chat root.
-    const next = parsed.data.parentID ?? parsed.data.ownership?.sourceSessionID;
-    if (next === undefined) return { state: 'settled' };
-    parentID ??= parsed.data.parentID;
+    if (!ownership.success) return { state: 'settled' };
     linked = true;
-    current = next;
+    current = ownership.data.sourceSessionID;
   }
   return current === rootKiloSessionId && linked
     ? { state: 'owned', ...(parentID === undefined ? {} : { parentID }) }
@@ -112,7 +106,7 @@ export async function readOwnedHistoryLineage(input: {
       )
       .limit(1);
     const parsed = lineageSchema.safeParse(row);
-    if (!parsed.success || parsed.data.parentID === undefined) return null;
+    if (!parsed.success) return null;
     parentID ??= parsed.data.parentID;
     current = parsed.data.parentID;
   }

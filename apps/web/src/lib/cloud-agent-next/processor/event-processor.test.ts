@@ -613,6 +613,36 @@ describe('createEventProcessor', () => {
       );
     });
 
+    it('treats a malformed Flow-run ownership declaration as a child session', () => {
+      const callbacks: EventProcessorCallbacks = {
+        onSessionStatusChanged: jest.fn(),
+      };
+      const processor = createEventProcessor({ callbacks });
+
+      processor.processEvent(
+        createKilocodeEvent('session.created', {
+          info: {
+            id: 'ses_flowrun',
+            slug: 'flowrun',
+            projectID: 'proj-1',
+            directory: '/test',
+            ownership: { type: 'flow-run', sourceSessionID: 'invalid' },
+            title: 'Flow run',
+            version: '1.0',
+            time: { created: 1, updated: 1 },
+          },
+        })
+      );
+      processor.processEvent(
+        createKilocodeEvent('session.status', {
+          sessionID: 'ses_flowrun',
+          status: { type: 'busy' },
+        })
+      );
+
+      expect(callbacks.onSessionStatusChanged).not.toHaveBeenCalled();
+    });
+
     it('should distinguish root and child session messages via parentSessionId callback arg', () => {
       const callbacks: EventProcessorCallbacks = {
         onMessageUpdated: jest.fn(),

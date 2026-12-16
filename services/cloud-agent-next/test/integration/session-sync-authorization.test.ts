@@ -86,20 +86,24 @@ async function fixture(scopeView?: ScopeGrantView) {
   });
   const handle = await issueRuntimeCredentialProxyHandle(bindings, grant);
   const stub = getSandboxSessionStub(bindings, userId, sessionId);
-  await runInDurableObject(stub, instance => {
-    vi.spyOn(
-      Object.getPrototypeOf(instance),
-      'resolveRuntimeCredentialProxyGrant'
-    ).mockResolvedValue({
-      token: 'synthetic-backing-token-never-returned',
-      runtimeAuthorization: {
-        userId,
-        authorizationId: grant.authorizationId,
-        resourceId: sessionId,
-      },
-      ...(scopeView ? { scopeView } : {}),
+  const resolution = {
+    token: 'synthetic-backing-token-never-returned',
+    runtimeAuthorization: {
+      userId,
+      authorizationId: grant.authorizationId,
+      resourceId: sessionId,
+    },
+    ...(scopeView ? { scopeView } : {}),
+  };
+  const mockGrant = async () => {
+    await runInDurableObject(stub, instance => {
+      vi.spyOn(
+        Object.getPrototypeOf(instance),
+        'resolveRuntimeCredentialProxyGrant'
+      ).mockResolvedValue(resolution);
     });
-  });
+  };
+  await mockGrant();
   return {
     bindings,
     handle,
@@ -107,6 +111,7 @@ async function fixture(scopeView?: ScopeGrantView) {
     userId,
     sessionId,
     kiloSessionId,
+    mockGrant,
     service: new SessionSyncAuthorization(createExecutionContext(), bindings),
   };
 }
@@ -385,6 +390,7 @@ describe('Session Sync descendant authorization', () => {
       });
     }
     const flowRunId = 'ses_syntheticflowrun';
+    await source.mockGrant();
     postgres({});
     const pending = source.service.authorizeUpload({
       handle: source.handle,
@@ -406,6 +412,7 @@ describe('Session Sync descendant authorization', () => {
     });
     expect(await pending).toEqual({ userID: source.userId, expiresAt: expect.any(Number) });
 
+    await sibling.mockGrant();
     postgres({});
     await expect(
       sibling.service.authorizeUpload({ handle: sibling.handle, sessionID: flowRunId })

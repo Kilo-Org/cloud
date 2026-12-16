@@ -3619,7 +3619,7 @@ function createSessionManager(config: SessionManagerConfig): SessionManager {
     const expectedGeneration = open.expectedGeneration;
     const handlers: OpenSessionHandlers = {
       onSessionCreated: info => {
-        if (info.parentID == null && info.ownership == null) {
+        if (info.parentID == null && info.ownership === undefined) {
           // Adopt the server-reported root session ID so message
           // filtering works even when switchSession was called with a
           // cast cloudAgentSessionId (the createAndStart path).

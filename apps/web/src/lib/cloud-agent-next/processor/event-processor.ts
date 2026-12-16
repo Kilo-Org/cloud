@@ -102,15 +102,19 @@ function messageKey(sessionId: string, messageId: string): string {
 function flowRunSourceSessionId(info: unknown): string | null {
   if (typeof info !== 'object' || info === null || !('ownership' in info)) return null;
   const ownership = info.ownership;
-  if (typeof ownership !== 'object' || ownership === null) return null;
-  if (
-    !('type' in ownership) ||
-    ownership.type !== 'flow-run' ||
-    !('sourceSessionID' in ownership) ||
-    typeof ownership.sourceSessionID !== 'string'
-  )
-    return null;
-  return ownership.sourceSessionID;
+  if (ownership === undefined) return null;
+  if (typeof ownership === 'object' && ownership !== null) {
+    if (
+      'type' in ownership &&
+      ownership.type === 'flow-run' &&
+      'sourceSessionID' in ownership &&
+      typeof ownership.sourceSessionID === 'string' &&
+      ownership.sourceSessionID.startsWith('ses_')
+    )
+      return ownership.sourceSessionID;
+  }
+  // A declared ownership never makes the session the chat root, even when malformed.
+  return '';
 }
 
 export type EventProcessor = {

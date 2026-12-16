@@ -770,6 +770,18 @@ describe('createServiceState', () => {
       expect(state.getSessionInfo()).toEqual(rootInfo);
       expect(state.getActivity()).toEqual({ type: 'busy' });
     });
+
+    it('does not adopt a malformed ownership declaration as the root', () => {
+      const state = createServiceState(makeConfig());
+      const rootInfo = makeSession('root-1');
+      state.process({ type: 'session.created', info: rootInfo });
+
+      state.process({ type: 'session.created', info: { id: 'ses_flowrun', ownership: null } });
+      state.process({ type: 'session.status', sessionId: 'root-1', status: { type: 'busy' } });
+
+      expect(state.getSessionInfo()).toEqual(rootInfo);
+      expect(state.getActivity()).toEqual({ type: 'busy' });
+    });
   });
 
   describe('session.updated', () => {

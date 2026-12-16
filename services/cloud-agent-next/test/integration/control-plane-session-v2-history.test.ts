@@ -188,6 +188,19 @@ describe('workspace DO history and mutation cursors', () => {
       await stub.hasSessionSyncDescendant(kiloSessionId, nativeId(), Number.POSITIVE_INFINITY)
     ).toBe(false);
   });
+  it('prefers a valid parentID over malformed ownership on the same session row', async () => {
+    const { stub, kiloSessionId } = await fixture();
+    const child = nativeId();
+    await publish(stub, 'session.created', {
+      info: {
+        ...snapshot(child),
+        parentID: kiloSessionId,
+        ownership: { type: 'unrecognized', sourceSessionID: '' },
+      },
+    });
+    expect(await stub.hasSessionSyncDescendant(kiloSessionId, child)).toBe(true);
+  });
+
   it('follows a verified Flow-run ownership link and wakes waiting uploads', async () => {
     const source = await fixture();
     const sibling = await fixture();

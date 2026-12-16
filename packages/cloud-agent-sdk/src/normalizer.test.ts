@@ -695,7 +695,7 @@ describe('normalize', () => {
     });
 
     it('preserves Flow-run ownership from session.created', () => {
-      const ownership = { type: 'flow-run', sourceSessionID: 'ses-1' };
+      const ownership = { type: 'flow-run', sourceSessionID: 'ses_1' };
       const result = normalize(
         createRaw('session.created', {
           info: { id: 'ses-2', ownership },
@@ -704,6 +704,18 @@ describe('normalize', () => {
       expect(result).toEqual({
         type: 'session.created',
         info: { id: 'ses-2', parentID: undefined, ownership },
+      });
+    });
+
+    it('keeps a malformed ownership declaration as a non-root marker', () => {
+      const result = normalize(
+        createRaw('session.created', {
+          info: { id: 'ses-2', ownership: { type: 'flow-run', sourceSessionID: 'invalid' } },
+        })
+      );
+      expect(result).toEqual({
+        type: 'session.created',
+        info: { id: 'ses-2', parentID: undefined, ownership: null },
       });
     });
 

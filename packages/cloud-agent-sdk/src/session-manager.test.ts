@@ -5612,6 +5612,7 @@ describe('createSessionManager', () => {
         id: 'ses_flowrun',
         ownership: { type: 'flow-run', sourceSessionID: 'ses-root' },
       });
+      mockSessionCallbacks.onSessionCreated?.({ id: 'ses_flowrun', ownership: null });
 
       expect(atomValue(config.store, mgr.atoms.messagesList)).toEqual([rootMessage]);
     });

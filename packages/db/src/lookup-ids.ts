@@ -1,9 +1,14 @@
 import { sql } from 'drizzle-orm';
-import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
+import type { NodePgQueryResultHKT } from 'drizzle-orm/node-postgres';
+import type { PgDatabase } from 'drizzle-orm/pg-core';
 
 const LOOKUP_BATCH_SIZE = 1_000;
 
-type Tx = Parameters<Parameters<DrizzleDatabase['transaction']>[0]>[0];
+/** The usage rollups' cap on a lookup value, so the unique index entry fits a B-tree page. */
+export const LOOKUP_VALUE_MAX_LENGTH = 256;
+
+/** Any Drizzle node-postgres database or transaction, such as the web one or `WorkerDb`. */
+type Tx = Pick<PgDatabase<NodePgQueryResultHKT>, 'execute'>;
 
 type LookupTable = 'usage_model' | 'usage_provider' | 'usage_project';
 

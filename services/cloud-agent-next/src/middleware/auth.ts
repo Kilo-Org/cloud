@@ -206,10 +206,6 @@ const kiloApiPersonalDeleteRoutes = {
   deleteHostedWorkspaceSession: operationRoute('kilo-api:cloud-agent.sessions.write', 'forbidden'),
 } as const satisfies Record<string, UtsUserRoute>;
 
-function personalDeleteRouteEnabled(env: HonoContext['Bindings']) {
-  return env.USER_BEARER_ACCEPT === 'legacy-and-uts';
-}
-
 const personalEnvironmentBuildRead = {
   scope: PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE,
   requiresSession: true,
@@ -301,13 +297,10 @@ const kiloApiGate = createUtsUserGate({
   },
 });
 
-function acceptsSoleWorktreeDelete(env: HonoContext['Bindings']): boolean {
-  return env.USER_BEARER_ACCEPT === 'legacy-and-uts';
-}
-
 /** The scopes this deployment dispatches, so the metadata advertises only what a token can use. */
-function readerMetadataGate(env: HonoContext['Bindings']) {
-  const routes: Record<string, UtsUserRoute> = {
+const readerMetadataGate = createUtsUserGate({
+  audience: 'cloud-agent-next',
+  routes: {
     'sessions.read': cloudAgentOperationRoutes['sessions.read'],
     'sessions.read.org': cloudAgentOperationRoutes['sessions.read.org'],
     getPendingInteractions: pendingInteractionsRead,
@@ -320,23 +313,17 @@ function readerMetadataGate(env: HonoContext['Bindings']) {
     worktreeChatCreatePersonal: worktreeChatCreateRoutes.personal,
     worktreeChatCreateOrganization: worktreeChatCreateRoutes.organization,
     ...personalRuntimeControlRoutes,
-  };
-  if (acceptsSoleWorktreeDelete(env)) {
-    routes.deleteWorktree = soleWorktreeDelete;
-  }
-  if (personalDeleteRouteEnabled(env)) {
-    routes.deleteSession = personalDeleteRoutes.deleteSession;
-    routes.deleteHostedWorkspaceSession = personalDeleteRoutes.deleteHostedWorkspaceSession;
-  }
-  return createUtsUserGate({ audience: 'cloud-agent-next', routes });
-}
+    ...personalDeleteRoutes,
+    deleteWorktree: soleWorktreeDelete,
+  },
+});
 
 function sessionReaderEnv(env: HonoContext['Bindings']): UserBearerEnv {
   return { environment: env.ENVIRONMENT, feed: env.UTS_FEED };
 }
 
 export function sessionReaderResourceMetadata(c: Context<HonoContext>) {
-  const response = readerMetadataGate(c.env).metadata(sessionReaderEnv(c.env));
+  const response = readerMetadataGate.metadata(sessionReaderEnv(c.env));
   return response.status === 404 ? c.notFound() : response;
 }
 
@@ -741,15 +728,14 @@ export const authMiddleware = createMiddleware<HonoContext>(
           : null;
       const unbatchedPost = c.req.method === 'POST' && url.search === '';
       const personalDelete =
-        !unbatchedPost || !personalDeleteRouteEnabled(c.env)
+        !unbatchedPost
           ? null
           : pathname === '/trpc/deleteSession'
             ? 'deleteSession'
             : pathname === '/trpc/deleteHostedWorkspaceSession'
               ? 'deleteHostedWorkspaceSession'
               : null;
-      const scopedDelete =
-        unbatchedPost && pathname === '/trpc/deleteWorktree' && acceptsSoleWorktreeDelete(c.env);
+      const scopedDelete = unbatchedPost && pathname === '/trpc/deleteWorktree';
       const routing =
         family === 'uts' &&
         token !== null &&

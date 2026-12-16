@@ -559,8 +559,6 @@ export type Env = {
    * after compatible report-queue and report-outbox readers are deployed.
    */
   CLOUD_AGENT_COMPUTE_ACCOUNT_LIMIT_CODE?: string;
-  /** Unset is legacy-only; UTS session reads need the matching environment's feed. */
-  USER_BEARER_ACCEPT?: string;
   /** `uts` mints UTS runtime handles; unset or `legacy` keeps Worker-signed handles. */
   RUNTIME_HANDLE_ISSUER?: string;
   /** `uts` dispatches the C5 sandbox grant; unset or `legacy` keeps the backing token. */

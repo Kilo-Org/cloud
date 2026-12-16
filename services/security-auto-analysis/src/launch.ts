@@ -32,7 +32,6 @@ import {
   interruptAnalysisCloudAgentSession,
 } from './session-interrupt.js';
 import { maybeAutoDismissCompletedAnalysis } from './auto-dismiss.js';
-import { resultReadSelector } from './session-result.js';
 import type { AnalysisMode, AutoAnalysisFailureCode, SecurityFindingAnalysis } from './types.js';
 
 export class InsufficientCreditsError extends Error {
@@ -277,7 +276,7 @@ export async function startSecurityAnalysis(
 
     // The pending write follows admission, and the caller's start-failed
     // transition releases the reservation this write records.
-    const selector = resultReadSelector(params.env);
+    const selector = params.env.ENVIRONMENT === 'production' ? 'sts' : undefined;
     const pending = await setFindingPending(
       params.db,
       params.lifecycleClaim,

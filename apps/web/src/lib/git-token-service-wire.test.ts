@@ -182,7 +182,6 @@ type FixtureEnv = {
   STS_ENVIRONMENT?: string;
   STS_RESOURCE_ORIGIN?: string;
   GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS?: string;
-  USER_BEARER_ACCEPT?: string;
   GITHUB_USER_TOKEN_BEARER_ACCEPT?: string;
   GITLAB_CREDENTIALS_BEARER_ACCEPT?: string;
   WORKER_ENV?: string;
@@ -326,7 +325,6 @@ it('runs the same Git broker operations and actors over the sts wire', async () 
   mockDestination = 'http://localhost:8802';
   env.WORKER_ENV = uts.environment;
   env.UTS_FEED = uts.feed;
-  env.USER_BEARER_ACCEPT = 'legacy-and-uts';
   env.GITHUB_USER_TOKEN_BEARER_ACCEPT = 'legacy-and-uts';
   env.GITLAB_CREDENTIALS_BEARER_ACCEPT = 'legacy-and-uts';
   mockServingEnvironment = uts.environment;
@@ -545,7 +543,6 @@ it('requires both scoped STS workload and a live UTS browser actor before discon
     value: { token, sessionDeadline: expiresAt },
   }));
   mockDestination = 'http://localhost:8802';
-  env.USER_BEARER_ACCEPT = 'legacy-and-uts';
   env.WORKER_ENV = uts.environment;
   env.UTS_FEED = uts.feed;
   mockBrowserSetup.mockReturnValue({
@@ -653,7 +650,6 @@ it('lists Bitbucket repositories only with the Web STS caller token and an exact
     value: { token, sessionDeadline: now + 3600 },
   }));
   mockDestination = 'http://localhost:8802';
-  env.USER_BEARER_ACCEPT = 'legacy-and-uts';
   env.WORKER_ENV = uts.environment;
   env.UTS_FEED = uts.feed;
   mockBrowserSetup.mockReturnValue({
@@ -715,7 +711,6 @@ it('lists Bitbucket repositories only with the Web STS caller token and an exact
   expect(await send(await withProof({ ...claims, sid: undefined }))).not.toBe(200);
   expect(await send(await withProof({ ...claims, scope: disconnectScope }))).not.toBe(200);
   expect(await send(captured, bbList, '{}')).toBe(400);
-  env.USER_BEARER_ACCEPT = 'legacy-and-uts';
   expect(mockList).not.toHaveBeenCalled();
 
   // The proof bound is strict: a live proof just under 2048 characters lists, and a value of

@@ -23,6 +23,7 @@ import {
 import {
   applyResolvedAutoModel,
   applyResolvedModel,
+  type AutoFreeFallbackResolver,
   type BuiltInRoutingOutcome,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution';
 import type { AutoFreeStickiness } from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness';
@@ -142,6 +143,8 @@ type ModelResolution =
       routingUsage: AnswerRoutingUsage | null;
       /** The kilo-auto/free session's sticky model, remembered once the upstream answers. */
       autoFreeStickiness?: AutoFreeStickiness;
+      /** Another eligible kilo-auto/free candidate for an upstream 5xx retry. */
+      autoFreeFallback?: AutoFreeFallbackResolver;
     }
   | {
       kind: 'rejected';
@@ -574,6 +577,7 @@ async function resolveAutoModelId(
         classifierCostUsd,
         routingUsage: answerRoutingUsage(builtInDecision, result.routingOutcome),
         ...(result.autoFreeStickiness ? { autoFreeStickiness: result.autoFreeStickiness } : {}),
+        ...(result.autoFreeFallback ? { autoFreeFallback: result.autoFreeFallback } : {}),
       };
     case 'no_free_models_available':
       return rejected({ kind: 'no_free_models_available' }, autoModel, classifierCostUsd);

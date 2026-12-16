@@ -251,6 +251,23 @@ test('combines full metadata fidelity and routing fields in exactly one PutObjec
   expect([...fakeR2.objects.keys()]).toEqual([`test-provider-metadata/${USAGE_ID}.json`]);
 });
 
+test('replaces the routing decision on a retry and keeps one archive with that response id', async () => {
+  const capture = createAiProviderMetadataCapture(USAGE_ID, null);
+  capture?.captureRoutingDecision(decision);
+  const replaced = { ...decision, requested_model: 'fallback/model:free' };
+  capture?.captureRoutingDecision(replaced, { replace: true });
+  capture?.captureUpstreamId('gen-fallback');
+  expect(mockedAfter).toHaveBeenCalledTimes(1);
+
+  await runScheduledUpload();
+
+  expect(fakeR2.send).toHaveBeenCalledTimes(1);
+  expect(archivedRecord()).toMatchObject({
+    ...replaced,
+    kilo: { upstream_id: 'gen-fallback' },
+  });
+});
+
 test('archives the final stream error reported after the ChatGPT routing decision', async () => {
   const capture = createAiProviderMetadataCapture(USAGE_ID, null);
   capture?.captureRoutingDecision({

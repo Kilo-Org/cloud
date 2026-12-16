@@ -161,6 +161,11 @@ function resolveOrganizationAutoRouteTarget(
  */
 export type BuiltInRoutingOutcome = 'auto' | 'fallback';
 
+/** Selects another eligible kilo-auto/free candidate after an upstream failure. */
+export type AutoFreeFallbackResolver = (
+  excludedModels: ReadonlyArray<string>
+) => Promise<ResolvedAutoModel | null>;
+
 export type ResolveAutoModelResult =
   | {
       kind: 'ok';
@@ -169,6 +174,8 @@ export type ResolveAutoModelResult =
       routingOutcome?: BuiltInRoutingOutcome;
       /** Set for a kilo-auto/free request with a routing identity; remembered on a 2xx answer. */
       autoFreeStickiness?: AutoFreeStickiness;
+      /** Set when another eligible kilo-auto/free candidate can serve a retry. */
+      autoFreeFallback?: AutoFreeFallbackResolver;
     }
   | { kind: 'no_free_models_available' }
   | { kind: 'organization_auto_configuration_error'; message: string }
@@ -382,24 +389,44 @@ export async function resolveAutoModel(
     }
     // Stay on the model that last answered while it is still a candidate.
     const sticky = await stickyPromise;
+    const routingIdentity = await routingIdentityPromise;
+    const sortedCandidates = candidates.toSorted((a, b) => a.model.localeCompare(b.model));
     const selectedCandidate =
-      candidates.find(candidate => candidate.weight > 0 && candidate.model === sticky?.model) ??
-      selectAutoFreeCandidate(
-        candidates.toSorted((a, b) => a.model.localeCompare(b.model)),
-        'free_routing_' + (await routingIdentityPromise)
-      );
-    return selectedCandidate
-      ? {
-          kind: 'ok',
-          resolved: {
-            model: selectedCandidate.model,
-            reasoning: { ...selectedCandidate.reasoning },
-          },
-          ...(sticky
-            ? { autoFreeStickiness: { key: sticky.key, model: selectedCandidate.model } }
-            : {}),
+      sortedCandidates.find(
+        candidate => candidate.weight > 0 && candidate.model === sticky?.model
+      ) ?? selectAutoFreeCandidate(sortedCandidates, 'free_routing_' + routingIdentity);
+    if (!selectedCandidate) {
+      return { kind: 'no_free_models_available' };
+    }
+    const hasFallbackCandidate = sortedCandidates.some(
+      candidate => candidate.weight > 0 && candidate.model !== selectedCandidate.model
+    );
+    const autoFreeFallback: AutoFreeFallbackResolver | undefined = hasFallbackCandidate
+      ? async excludedModels => {
+          const excluded = new Set(excludedModels.map(model => model.toLowerCase()));
+          const remaining = sortedCandidates.filter(
+            candidate => candidate.weight > 0 && !excluded.has(candidate.model.toLowerCase())
+          );
+          const fallbackCandidate = selectAutoFreeCandidate(
+            remaining,
+            'free_routing_fallback_' + routingIdentity + ':' + [...excluded].toSorted().join(',')
+          );
+          return fallbackCandidate
+            ? { model: fallbackCandidate.model, reasoning: { ...fallbackCandidate.reasoning } }
+            : null;
         }
-      : { kind: 'no_free_models_available' };
+      : undefined;
+    return {
+      kind: 'ok',
+      resolved: {
+        model: selectedCandidate.model,
+        reasoning: { ...selectedCandidate.reasoning },
+      },
+      ...(sticky
+        ? { autoFreeStickiness: { key: sticky.key, model: selectedCandidate.model } }
+        : {}),
+      ...(autoFreeFallback ? { autoFreeFallback } : {}),
+    };
   }
   if (model === KILO_AUTO_SMALL_MODEL.id) {
     return {

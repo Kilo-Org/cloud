@@ -7,12 +7,21 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/gateway';
 import { extractPromptInfo } from '@kilocode/web-shared/lib/ai-gateway/extractPromptInfo';
 import { rememberAutoFreeStickyModel } from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness';
+import { applyResolvedModel } from '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution';
+import type { ResolvedAutoModel } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import { determineFallbackFeature } from '@kilocode/web-shared/lib/ai-gateway/determineFallbackFeature';
 import { validateFeatureHeader, FEATURE_HEADER } from '@kilocode/web-shared/lib/feature-detection';
 import { BRIEFING_SETTLEMENT_HEADER } from '@kilocode/web-shared/lib/agent-briefing-usage';
 import { getEffectiveProviderPrivacy } from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
 import { sendUpstreamWithFailover } from '@kilocode/web-shared/lib/ai-gateway/providers/route-failover';
 import type { SendUpstreamAttemptResult } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-attempt';
+import {
+  MIN_RETRY_BUDGET_MS,
+  UPSTREAM_DURATION_BUDGET_MS,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
+import type { ProviderRoute } from '@kilocode/web-shared/lib/ai-gateway/providers/get-provider';
+import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
+import { applyUpstreamErrorPolicy } from '@kilocode/web-shared/lib/ai-gateway/upstream-error-policy';
 import { debugSaveProxyRequest } from '@kilocode/web-shared/lib/debugUtils';
 import { setTag, startInactiveSpan } from '@sentry/nextjs';
 import {
@@ -93,6 +102,7 @@ import {
   autoRoutingFailureResponse,
   billLegacyClassifierCost,
   resolveModel,
+  type AdmittedModelResolution,
 } from '@kilocode/web-shared/lib/ai-gateway/handlers/llm-proxy-model-resolution';
 import { resolveProviderAndPolicy } from '@kilocode/web-shared/lib/ai-gateway/handlers/llm-proxy-provider-policy';
 import { respondToUpstream } from '@kilocode/web-shared/lib/ai-gateway/handlers/llm-proxy-respond';
@@ -406,7 +416,7 @@ export async function handleLlmProxyRequest(
     );
   }
 
-  const effectiveModelIdLowerCased = requestBodyParsed.body.model.toLowerCase();
+  let effectiveModelIdLowerCased = requestBodyParsed.body.model.toLowerCase();
   // Overlaps routing work; a failed lookup only drops the profile header.
   const anthropicUserProfilePromise = callerPromise
     .then(caller =>
@@ -422,7 +432,7 @@ export async function handleLlmProxyRequest(
       console.error('Failed to resolve the Anthropic user profile', error);
       return null;
     });
-  const customLlm = await findCustomLlm(effectiveModelIdLowerCased);
+  let customLlm = await findCustomLlm(effectiveModelIdLowerCased);
   const isPrivateCustomLlm = customLlm !== null && !isPublicCustomLlm(customLlm.definition);
   // The free class belongs to the model that is served and billed, which a `~` alias names by its target.
   const servedModelLowerCased = (
@@ -529,11 +539,14 @@ export async function handleLlmProxyRequest(
       autoRoutingFailureResponse(modelResolution.failure, requestedModelLowerCased)
     );
   }
+  const admittedModelResolution: AdmittedModelResolution = modelResolution;
   if (effectiveModelIdLowerCased !== requestedModelLowerCased) {
     const routedResponse = await legacyModelResponse(effectiveModelIdLowerCased, 'routed');
     if (routedResponse) return routedResponse;
   }
   const autoModel = modelResolution.kind === 'routed' ? modelResolution.autoModel : null;
+  let autoFreeStickiness =
+    modelResolution.kind === 'routed' ? modelResolution.autoFreeStickiness : undefined;
 
   const requestCostLimit = request.headers.get('x-kilo-max-cost-microdollars');
   const providerMetadataCapture = createAiProviderMetadataCapture(
@@ -578,7 +591,7 @@ export async function handleLlmProxyRequest(
       consentUrl: customLlmDataConsentUrl(customLlm.public_id),
     });
   }
-  const { route, failoverRoutes, isNonTrialEnterprise, dataRegion } = providerPolicy;
+  let { route, failoverRoutes, isNonTrialEnterprise, dataRegion } = providerPolicy;
 
   console.debug(`Routing request to ${route.provider.type}`, {
     byokProviderIds: route.userByok?.map(byok => byok.providerId) ?? null,
@@ -697,41 +710,184 @@ export async function handleLlmProxyRequest(
     benchmark.state.admitted = true;
   }
 
-  const {
+  const prepareAutoFreeFallback = async (fallbackResolved: ResolvedAutoModel) => {
+    const fallbackModel = fallbackResolved.model.toLowerCase();
+    const fallbackParsed = parseLlmProxyRequest(path, requestBodyText, rawIpAddress);
+    if (!fallbackParsed.ok) return null;
+    const fallbackRequest = fallbackParsed.request;
+    applyResolvedModel(fallbackRequest, fallbackResolved);
+    if (Object.keys(effectivePrivacy).length > 0) {
+      fallbackRequest.body.provider = { ...requestProvider, ...effectivePrivacy };
+    }
+    if (await legacyModelResponse(fallbackModel, 'routed')) return null;
+    const fallbackCustomLlm = await findCustomLlm(fallbackModel);
+    const fallbackIsPrivateCustomLlm =
+      fallbackCustomLlm !== null && !isPublicCustomLlm(fallbackCustomLlm.definition);
+    const fallbackServedModel = (await resolveOpenRouterModelAlias(fallbackModel)).toLowerCase();
+    const fallbackIsPubliclyFree =
+      !fallbackIsPrivateCustomLlm &&
+      (await isFreeModel(fallbackServedModel)) &&
+      !(await isOwnerByokModelId(fallbackModel));
+    const fallbackAllowsAnonymous =
+      fallbackIsPubliclyFree &&
+      (fallbackCustomLlm === null || allowsAnonymousCustomLlm(fallbackCustomLlm.definition));
+    if (!fallbackIsPubliclyFree || (caller.kind === 'anonymous' && !fallbackAllowsAnonymous)) {
+      return null;
+    }
+    const fallbackProviderPolicy = await resolveProviderAndPolicy({
+      request: fallbackRequest,
+      model: fallbackModel,
+      requestProvider,
+      customLlm: fallbackCustomLlm,
+      modelResolution: admittedModelResolution,
+      user,
+      organizationId,
+      botId,
+      countryCode,
+      taskId: headers.taskId,
+      boundedSpending: requestCostLimit !== null,
+      providerMetadataCapture,
+      effectivePrivacy,
+      balanceAndSettingsPromise,
+      organizationGroupPolicyPromise,
+      managedRoutesOnly: Boolean(benchmark),
+      loadStoredByokKeys,
+    });
+    if (!fallbackProviderPolicy.ok) return null;
+    if (fallbackCustomLlm && requiresCustomLlmDataConsent(fallbackCustomLlm.definition)) {
+      if (caller.kind === 'signed-in') {
+        if (isOrganizationBot(botId)) return null;
+        const consentDate = await getCustomLlmDataConsentDate(
+          readDb,
+          caller.user.user_numeric_id,
+          fallbackCustomLlm.public_id
+        );
+        if (consentDate === null) return null;
+      }
+    }
+    return {
+      resolved: fallbackResolved,
+      model: fallbackModel,
+      request: fallbackRequest,
+      customLlm: fallbackCustomLlm,
+      providerPolicy: fallbackProviderPolicy,
+    };
+  };
+
+  const sendAttempt = (
+    attemptRoute: ProviderRoute,
+    attemptRequest: GatewayRequest,
+    upstreamDurationBudgetMs: number
+  ) =>
+    sendUpstreamWithFailover(
+      {
+        providerContext: attemptRoute,
+        request: attemptRequest,
+        requestedModel: effectiveModelIdLowerCased,
+        fraudHeaders,
+        // Upstream safety attribution names the request's principal, never the funding member.
+        userId: principalKiloUserId,
+        organizationId: organizationId ?? null,
+        sessionId: headers.sessionId,
+        taskId: headers.taskId,
+        isNonTrialEnterprise,
+        search: url.search,
+        method: request.method,
+        signal: request.signal,
+        vercelRequestId: headers.vercelRequestId,
+        dataRegion,
+        anthropicUserProfileId: anthropicUserProfile?.userProfileId ?? null,
+        costLimit:
+          requestCostLimit !== null && requestCostBalance
+            ? {
+                maximumMicrodollars: requestCostLimit,
+                availableBalanceMicrodollars: Math.floor(requestCostBalance.balance * 1_000_000),
+              }
+            : undefined,
+      },
+      // A benchmark case never fails over to another credential: the measurement transport is
+      // fixed at admission, and a key failover would change it and bill a different account.
+      benchmark ? [] : failoverRoutes,
+      upstreamDurationBudgetMs
+    );
+
+  const upstreamStartedAt = performance.now();
+  let {
     attempt,
     providerContext,
     request: sentRequest,
     failoverAttempts,
-  } = await sendUpstreamWithFailover(
-    {
-      providerContext: route,
-      request: requestBodyParsed,
-      requestedModel: effectiveModelIdLowerCased,
-      fraudHeaders,
-      // Upstream safety attribution names the request's principal, never the funding member.
-      userId: principalKiloUserId,
-      organizationId: organizationId ?? null,
-      sessionId: headers.sessionId,
-      taskId: headers.taskId,
-      isNonTrialEnterprise,
-      search: url.search,
-      method: request.method,
-      signal: request.signal,
-      vercelRequestId: headers.vercelRequestId,
-      dataRegion,
-      anthropicUserProfileId: anthropicUserProfile?.userProfileId ?? null,
-      costLimit:
-        requestCostLimit !== null && requestCostBalance
-          ? {
-              maximumMicrodollars: requestCostLimit,
-              availableBalanceMicrodollars: Math.floor(requestCostBalance.balance * 1_000_000),
-            }
-          : undefined,
-    },
-    // A benchmark case never fails over to another credential: the measurement transport is
-    // fixed at admission, and a key failover would change it and bill a different account.
-    benchmark ? [] : failoverRoutes
-  );
+  } = await sendAttempt(route, requestBodyParsed, UPSTREAM_DURATION_BUDGET_MS);
+  const autoFreeFallback =
+    admittedModelResolution.kind === 'routed'
+      ? admittedModelResolution.autoFreeFallback
+      : undefined;
+  if (
+    autoFreeFallback &&
+    attempt.type === 'success' &&
+    attempt.response.status >= 500 &&
+    attempt.response.status <= 599 &&
+    !request.signal.aborted
+  ) {
+    const initialRetryBudgetMs = Math.floor(
+      UPSTREAM_DURATION_BUDGET_MS - (performance.now() - upstreamStartedAt)
+    );
+    if (initialRetryBudgetMs >= MIN_RETRY_BUDGET_MS) {
+      const fallbackResolved = await autoFreeFallback([effectiveModelIdLowerCased]).catch(
+        (error: unknown) => {
+          console.error('[auto-free-fallback] Failed to resolve another free model', error);
+          return null;
+        }
+      );
+      const fallback = fallbackResolved ? await prepareAutoFreeFallback(fallbackResolved) : null;
+      const retryBudgetMs = Math.floor(
+        UPSTREAM_DURATION_BUDGET_MS - (performance.now() - upstreamStartedAt)
+      );
+      if (fallback && retryBudgetMs >= MIN_RETRY_BUDGET_MS && !request.signal.aborted) {
+        const failedModel = effectiveModelIdLowerCased;
+        const failedStatus = attempt.response.status;
+        await applyUpstreamErrorPolicy({
+          response: attempt.response,
+          providerId: providerContext.provider.type,
+          isUserByok: !!providerContext.userByok,
+          user,
+          request: sentRequest.body,
+          organizationId,
+          model: failedModel,
+          gatewayModel: failedModel,
+          byokProviderIds: providerContext.userByok?.map(byok => byok.providerId) ?? null,
+        });
+        void attempt.response.body?.cancel().catch(() => {});
+        console.warn('[auto-free-fallback] Retrying kilo-auto/free request on another candidate', {
+          failedModel,
+          status: failedStatus,
+          fallbackModel: fallback.model,
+          ...(headers.vercelRequestId && { vercelRequestId: headers.vercelRequestId }),
+        });
+        effectiveModelIdLowerCased = fallback.model;
+        customLlm = fallback.customLlm;
+        route = fallback.providerPolicy.route;
+        failoverRoutes = fallback.providerPolicy.failoverRoutes;
+        isNonTrialEnterprise = fallback.providerPolicy.isNonTrialEnterprise;
+        dataRegion = fallback.providerPolicy.dataRegion;
+        usageContext.provider = route.provider.type;
+        usageContext.requested_model = effectiveModelIdLowerCased;
+        usageContext.custom_llm_pricing =
+          route.customLlmPricing ?? customLlm?.definition.pricing ?? null;
+        usageContext.reasoning_setting = extractReasoningSetting(fallback.request.body);
+        setTag('ui.ai_model', fallback.request.body.model);
+        if (autoFreeStickiness) {
+          autoFreeStickiness = { ...autoFreeStickiness, model: fallback.resolved.model };
+        }
+        ({
+          attempt,
+          providerContext,
+          request: sentRequest,
+          failoverAttempts,
+        } = await sendAttempt(route, fallback.request, retryBudgetMs));
+      }
+    }
+  }
   if (failoverAttempts) providerMetadataCapture?.captureRouteFailoverAttempts(failoverAttempts);
   const terminalStatus = benchmarkTerminalNoChargeStatus(benchmark, attempt);
   if (terminalStatus !== null) {
@@ -741,12 +897,8 @@ export async function handleLlmProxyRequest(
     return unknownModelResponse(effectiveModelIdLowerCased);
   }
   if (attempt.type === 'error') return attempt.response;
-  if (
-    attempt.response.ok &&
-    modelResolution.kind === 'routed' &&
-    modelResolution.autoFreeStickiness
-  ) {
-    rememberAutoFreeStickyModel(modelResolution.autoFreeStickiness);
+  if (attempt.response.ok && autoFreeStickiness) {
+    rememberAutoFreeStickyModel(autoFreeStickiness);
   }
   usageContext.provider = providerContext.provider.type;
   // A Kilo-credits fallback after failed BYOK attempts is billed like any Kilo-paid request. Its

@@ -5794,6 +5794,349 @@ describe('kilo-auto/efficient classifier billing', () => {
     });
   });
 
+  describe('kilo-auto/free candidate fallback', () => {
+    const firstModel = 'vendor/first:free';
+    const secondModel = 'vendor/second:free';
+    const fallbackResolved = {
+      model: secondModel,
+      reasoning: { enabled: true, effort: 'high' as const },
+    };
+    const stickiness = {
+      key: autoFreeStickyKey('task-1'),
+      model: firstModel,
+    };
+    const fallbackResolver = jest.fn(async (excluded: ReadonlyArray<string>) =>
+      excluded.includes(firstModel) ? fallbackResolved : null
+    );
+    const { captureProxyError: mockedCaptureProxyError } = jest.requireMock<{
+      captureProxyError: jest.Mock;
+    }>('@kilocode/web-shared/lib/ai-gateway/proxy-error-capture');
+
+    function upstreamError(status: number) {
+      return {
+        type: 'success' as const,
+        response: upstreamJsonResponse(
+          { error: { message: `upstream failed with ${status}` } },
+          status
+        ),
+      };
+    }
+
+    async function readStreamBody(response: Response): Promise<string> {
+      const reader = response.body?.getReader();
+      if (!reader) return '';
+      const decoder = new TextDecoder();
+      let text = '';
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        text += typeof value === 'string' ? value : decoder.decode(value, { stream: true });
+      }
+      return text;
+    }
+
+    async function runAfterTasks() {
+      await Promise.all(
+        jest.mocked(after).mock.calls.map(([task]) => (typeof task === 'function' ? task() : task))
+      );
+    }
+
+    beforeEach(() => {
+      fallbackResolver.mockClear();
+      mockedCaptureProxyError.mockClear();
+      mockedUpstreamRequest.mockReset();
+      mockedIsFreeModelRateLimited.mockResolvedValue(false);
+      mockedFindCustomLlm.mockResolvedValue(null);
+      mockedIsCustomLlm.mockResolvedValue(false);
+      mockedIsConfiguredUnavailableModel.mockResolvedValue(false);
+      mockedResolveOpenRouterModelAlias.mockImplementation(async modelId => modelId);
+      mockedGetProvider.mockReset().mockImplementation(async () =>
+        providerResult({
+          provider,
+          userByok: null,
+          isFree: true,
+          bypassAccessCheck: false,
+        })
+      );
+      mockedApplyResolvedAutoModel.mockImplementation(async (_opts, request) => {
+        request.body.model = firstModel;
+        return {
+          kind: 'ok',
+          resolved: { model: firstModel, reasoning: { enabled: true, effort: 'high' } },
+          autoFreeStickiness: stickiness,
+          autoFreeFallback: fallbackResolver,
+        };
+      });
+    });
+
+    it('retries once with another eligible candidate when the selected model returns 5xx', async () => {
+      mockedUpstreamRequest.mockResolvedValueOnce(upstreamError(503)).mockResolvedValueOnce({
+        type: 'success',
+        response: upstreamJsonResponse({
+          id: 'chatcmpl-2',
+          model: secondModel,
+          choices: [],
+        }),
+      });
+
+      const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/free')));
+
+      expect(response.status).toBe(200);
+      expect(fallbackResolver).toHaveBeenCalledWith([firstModel]);
+      expect(mockedUpstreamRequest).toHaveBeenCalledTimes(2);
+      expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.model).toBe(firstModel);
+      expect(mockedUpstreamRequest.mock.calls[1]?.[0].request.body).toMatchObject({
+        model: secondModel,
+        reasoning: fallbackResolved.reasoning,
+      });
+      expect(mockedGetProvider).toHaveBeenCalledTimes(2);
+      expect(mockedGetProvider.mock.calls[1]?.[0].requestedModel).toBe(secondModel);
+      expect(mockedRememberAutoFreeStickyModel).toHaveBeenCalledWith({
+        ...stickiness,
+        model: secondModel,
+      });
+      expect(mockedCaptureProxyError).toHaveBeenCalledWith(
+        expect.objectContaining({
+          errorMessage: 'openrouter returned error 503',
+          model: firstModel,
+        })
+      );
+      expect(mockedAccountForMicrodollarUsage).toHaveBeenCalledTimes(1);
+      expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toEqual(
+        expect.objectContaining({
+          auto_model: 'kilo-auto/free',
+          requested_model: secondModel,
+          provider: 'openrouter',
+          is_free: true,
+          status_code: 200,
+        })
+      );
+    });
+
+    it('retries a streaming request and returns the fallback candidate SSE stream', async () => {
+      const actualRewrite = jest.requireActual<typeof RewriteModelResponseModule>(
+        '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse'
+      );
+      mockedRewriteModelResponse.mockImplementationOnce(actualRewrite.rewriteModelResponse);
+      const fallbackChunk = {
+        id: 'chatcmpl-2',
+        model: secondModel,
+        choices: [{ index: 0, delta: { content: 'fallback answer' } }],
+      };
+      const fallbackSse =
+        `data: ${JSON.stringify(fallbackChunk)}\n\n` +
+        `data: ${JSON.stringify({
+          ...fallbackChunk,
+          choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+        })}\n\n` +
+        'data: [DONE]\n\n';
+      mockedUpstreamRequest.mockResolvedValueOnce(upstreamError(503)).mockResolvedValueOnce({
+        type: 'success',
+        response: new Response(fallbackSse, {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        }),
+      });
+
+      const response = await handleLlmProxyRequest(
+        makeRequest({ ...makeBody('kilo-auto/free'), stream: true })
+      );
+      const body = await readStreamBody(response);
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-type')).toContain('text/event-stream');
+      expect(body).toContain('data: [DONE]');
+      const chunks = body
+        .split('\n\n')
+        .filter(block => block.startsWith('data: ') && block !== 'data: [DONE]')
+        .map(
+          block =>
+            JSON.parse(block.slice('data: '.length)) as {
+              choices?: Array<{ delta?: { content?: string } }>;
+            }
+        );
+      expect(chunks.map(chunk => chunk.choices?.[0]?.delta?.content ?? '').join('')).toBe(
+        'fallback answer'
+      );
+      expect(mockedUpstreamRequest).toHaveBeenCalledTimes(2);
+      expect(mockedUpstreamRequest.mock.calls[1]?.[0].request.body.model).toBe(secondModel);
+      expect(fallbackResolver).toHaveBeenCalledWith([firstModel]);
+    });
+
+    it('does not retry when the stream errors after the first SSE event', async () => {
+      const encoder = new TextEncoder();
+      const firstEvent = `data: ${JSON.stringify({
+        id: 'chatcmpl-1',
+        model: firstModel,
+        choices: [{ index: 0, delta: { content: 'first event' } }],
+      })}\n\n`;
+      let failStream = () => {};
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode(firstEvent));
+          failStream = () => controller.error(new Error('upstream stream failed'));
+        },
+      });
+      mockedUpstreamRequest.mockResolvedValueOnce({
+        type: 'success',
+        response: new Response(stream, {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        }),
+      });
+
+      const response = await handleLlmProxyRequest(
+        makeRequest({ ...makeBody('kilo-auto/free'), stream: true })
+      );
+
+      expect(response.status).toBe(200);
+      const reader = response.body?.getReader();
+      if (!reader) throw new Error('expected a response body');
+      const first = await reader.read();
+      expect(first.done).toBe(false);
+      expect(new TextDecoder().decode(first.value)).toContain('first event');
+      failStream();
+      await expect(reader.read()).rejects.toThrow('upstream stream failed');
+      expect(fallbackResolver).not.toHaveBeenCalled();
+      expect(mockedUpstreamRequest).toHaveBeenCalledTimes(1);
+    });
+
+    it('archives the fallback routing decision with the serving upstream response id', async () => {
+      const restoreEnv = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        R2_ACCOUNT_ID: 'test-metadata-account',
+        R2_AI_PROVIDER_METADATA_BUCKET_NAME: 'test-provider-metadata',
+        R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID: 'test-metadata-access-key',
+        R2_AI_PROVIDER_METADATA_SECRET_ACCESS_KEY: 'test-metadata-secret-key',
+      }).restore;
+      const { fakeR2 } = jest.requireMock<FakeR2ClientModule>(
+        '@kilocode/web-shared/lib/r2/create-client'
+      );
+      fakeR2.objects.clear();
+      try {
+        mockedGetProvider.mockReset().mockImplementation(async ({ requestedModel, onDecision }) => {
+          onDecision?.({
+            requested_model: requestedModel,
+            api_kind: 'chat_completions',
+            owner_type: 'user',
+            steps: [
+              {
+                step: 'kilo',
+                outcome: 'selected',
+                gateway: 'openrouter',
+                bounded_spending: false,
+                kilo_ignored_providers: [],
+              },
+            ],
+            byok_candidates: [],
+            result: {
+              kind: 'provider',
+              route: 'kilo',
+              provider_type: 'openrouter',
+              byok_provider_ids: [],
+              payer: 'kilo',
+              is_free: true,
+            },
+          });
+          return providerResult({
+            provider,
+            userByok: null,
+            isFree: true,
+            bypassAccessCheck: false,
+          });
+        });
+        mockedAccountForMicrodollarUsage.mockReturnValue(
+          usageAccountingResult(Promise.resolve(null), 'gen-fallback-123')
+        );
+        mockedUpstreamRequest.mockResolvedValueOnce(upstreamError(503)).mockResolvedValueOnce({
+          type: 'success',
+          response: upstreamJsonResponse({ id: 'chatcmpl-2', model: secondModel, choices: [] }),
+        });
+
+        const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/free')));
+        await response.text();
+        await runAfterTasks();
+
+        expect(response.status).toBe(200);
+        const usageId = mockedAccountForMicrodollarUsage.mock.calls[0]?.[1].usageId;
+        const archived = JSON.parse(
+          fakeR2.objects.get(`test-provider-metadata/${String(usageId)}.json`) ?? ''
+        );
+        expect(archived).toMatchObject({
+          requested_model: secondModel,
+          result: {
+            kind: 'provider',
+            route: 'kilo',
+            provider_type: 'openrouter',
+            is_free: true,
+          },
+          kilo: { upstream_id: 'gen-fallback-123' },
+        });
+      } finally {
+        restoreEnv();
+      }
+    });
+
+    it.each([400, 402, 429])('makes a single attempt for a %s answer', async status => {
+      mockedUpstreamRequest.mockResolvedValueOnce(upstreamError(status));
+
+      const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/free')));
+
+      expect(response.ok).toBe(false);
+      expect(fallbackResolver).not.toHaveBeenCalled();
+      expect(mockedUpstreamRequest).toHaveBeenCalledTimes(1);
+    });
+
+    it('returns the second failure after retrying once', async () => {
+      mockedUpstreamRequest
+        .mockResolvedValueOnce(upstreamError(503))
+        .mockResolvedValueOnce(upstreamError(502));
+
+      const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/free')));
+
+      expect(response.ok).toBe(false);
+      expect(fallbackResolver).toHaveBeenCalledTimes(1);
+      expect(mockedUpstreamRequest).toHaveBeenCalledTimes(2);
+      expect(mockedUpstreamRequest.mock.calls[1]?.[0].request.body.model).toBe(secondModel);
+      expect(mockedRememberAutoFreeStickyModel).not.toHaveBeenCalled();
+    });
+
+    it('keeps a single attempt when there is no other eligible candidate', async () => {
+      mockedApplyResolvedAutoModel.mockImplementation(async (_opts, request) => {
+        request.body.model = firstModel;
+        return { kind: 'ok', resolved: { model: firstModel } };
+      });
+      mockedUpstreamRequest.mockResolvedValueOnce(upstreamError(503));
+
+      const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/free')));
+
+      expect(response.ok).toBe(false);
+      expect(mockedUpstreamRequest).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps the original failure when the next candidate is refused by provider policy', async () => {
+      mockedGetProvider
+        .mockReset()
+        .mockResolvedValueOnce(
+          providerResult({
+            provider,
+            userByok: null,
+            isFree: true,
+            bypassAccessCheck: false,
+          })
+        )
+        .mockResolvedValueOnce({ kind: 'custom-llm-unavailable' });
+      mockedUpstreamRequest.mockResolvedValueOnce(upstreamError(503));
+
+      const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/free')));
+
+      expect(response.ok).toBe(false);
+      expect(fallbackResolver).toHaveBeenCalledTimes(1);
+      expect(mockedGetProvider).toHaveBeenCalledTimes(2);
+      expect(mockedUpstreamRequest).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('routes Frontier through the worker without reading a release toggle', async () => {
     mockedIsReleaseToggleEnabled.mockImplementation(async () => {
       throw new Error('Frontier must not read a release toggle');

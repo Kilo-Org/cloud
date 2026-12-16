@@ -751,6 +751,7 @@ describe('resolveAutoModel — kilo-auto/free branch', () => {
         kind: 'ok',
         resolved: { model: other, reasoning: { enabled: true, effort: 'high' } },
         autoFreeStickiness: { key: stickyKey, model: other },
+        autoFreeFallback: expect.any(Function),
       });
     });
 
@@ -919,6 +920,49 @@ describe('resolveAutoModel — kilo-auto/free branch', () => {
     expect(result).toEqual({
       kind: 'ok',
       resolved: { model: 'poolside/laguna-s-2.1:free', reasoning: { enabled: false } },
+    });
+  });
+
+  describe('candidate fallback', () => {
+    beforeEach(() => {
+      mockedReadAutoFreeStickyModel.mockReset().mockResolvedValue(null);
+    });
+
+    it('selects another eligible candidate excluding the failed model', async () => {
+      const result = await resolveAutoModel(
+        { ...baseParams, model: KILO_AUTO_FREE_MODEL.id, apiKind: 'chat_completions' },
+        nullUserPromise,
+        zeroBalancePromise
+      );
+      if (result.kind !== 'ok') throw new Error('expected a routed result');
+      const fallback = result.autoFreeFallback;
+      if (!fallback) throw new Error('expected a fallback resolver');
+      const otherModel = [
+        'nvidia/nemotron-3-ultra-550b-a55b:free',
+        'poolside/laguna-s-2.1:free',
+      ].find(model => model !== result.resolved.model);
+      if (!otherModel) throw new Error('expected another eligible candidate');
+
+      await expect(fallback([result.resolved.model])).resolves.toEqual({
+        model: otherModel,
+        reasoning: { enabled: true, effort: 'high' },
+      });
+      await expect(fallback([result.resolved.model, otherModel])).resolves.toBeNull();
+    });
+
+    it('does not offer a fallback when only one candidate is allowed', async () => {
+      const result = await resolveAutoModel(
+        {
+          ...baseParams,
+          model: KILO_AUTO_FREE_MODEL.id,
+          apiKind: 'chat_completions',
+          isAutoFreeCandidateAllowed: async modelId => modelId === 'poolside/laguna-s-2.1:free',
+        },
+        nullUserPromise,
+        zeroBalancePromise
+      );
+      if (result.kind !== 'ok') throw new Error('expected a routed result');
+      expect(result).not.toHaveProperty('autoFreeFallback');
     });
   });
 });

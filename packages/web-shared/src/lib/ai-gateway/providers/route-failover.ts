@@ -75,9 +75,9 @@ async function readErrorCode(response: Response): Promise<string | undefined> {
  * organization policy refuses. */
 export type FailoverRoute = () => Promise<ProviderRoute | null>;
 
-function remainingBudgetMs(startedAt: number): number {
+function remainingBudgetMs(startedAt: number, totalBudgetMs: number): number {
   // Node's AbortSignal.timeout throws for a fractional delay.
-  return Math.floor(UPSTREAM_DURATION_BUDGET_MS - (performance.now() - startedAt));
+  return Math.floor(totalBudgetMs - (performance.now() - startedAt));
 }
 
 type PendingAttempt = Omit<RouteFailoverAttempt, 'error_code'> & {
@@ -96,7 +96,8 @@ export async function sendUpstreamWithFailover(
     SendUpstreamAttemptInput,
     'upstreamDurationBudgetMs' | 'hasFailoverRoute' | 'onEncryptedReasoningStripped'
   >,
-  failoverRoutes: readonly FailoverRoute[]
+  failoverRoutes: readonly FailoverRoute[],
+  upstreamDurationBudgetMs = UPSTREAM_DURATION_BUDGET_MS
 ): Promise<RouteFailoverResult> {
   let providerContext = input.providerContext;
   let request = input.request;
@@ -104,7 +105,7 @@ export async function sendUpstreamWithFailover(
     return {
       attempt: await sendUpstreamAttempt({
         ...input,
-        upstreamDurationBudgetMs: UPSTREAM_DURATION_BUDGET_MS,
+        upstreamDurationBudgetMs,
       }),
       providerContext,
       request,
@@ -125,7 +126,7 @@ export async function sendUpstreamWithFailover(
     ...input,
     hasFailoverRoute: true,
     onEncryptedReasoningStripped,
-    upstreamDurationBudgetMs: UPSTREAM_DURATION_BUDGET_MS,
+    upstreamDurationBudgetMs,
   });
   let attemptDurationMs = Math.round(performance.now() - attemptStartedAt);
   let stopReason: RouteFailoverAttempt['stop_reason'];
@@ -145,7 +146,7 @@ export async function sendUpstreamWithFailover(
     providerContext.onUpstreamFailure?.();
     // All attempts share one upstream budget, so the invocation still ends within the route's
     // maxDuration with time left for usage accounting.
-    if (remainingBudgetMs(startedAt) < MIN_RETRY_BUDGET_MS) {
+    if (remainingBudgetMs(startedAt, upstreamDurationBudgetMs) < MIN_RETRY_BUDGET_MS) {
       stopReason = 'budget-exhausted';
       break;
     }
@@ -172,7 +173,7 @@ export async function sendUpstreamWithFailover(
       stopReason = 'no-keys-left';
       break;
     }
-    const budgetMs = remainingBudgetMs(startedAt);
+    const budgetMs = remainingBudgetMs(startedAt, upstreamDurationBudgetMs);
     if (input.signal?.aborted) {
       stopReason = 'client-disconnected';
       break;

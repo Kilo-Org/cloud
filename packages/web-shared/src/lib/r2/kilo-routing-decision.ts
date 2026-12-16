@@ -20,7 +20,10 @@ import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 const LOG_SOURCE = 'kilo-routing-decision';
 
 export type AiProviderMetadataCapture = UpstreamIdCapture & {
-  captureRoutingDecision: (decision: ProviderRoutingDecision) => void;
+  captureRoutingDecision: (
+    decision: ProviderRoutingDecision,
+    options?: { replace?: boolean }
+  ) => void;
   captureVercelMetadata: (value: unknown) => void;
   /** Called at upload time, after the response. */
   captureEnkryptReport: (report: () => Promise<EnkryptGuardrailReport | null>) => void;
@@ -57,14 +60,16 @@ export function createAiProviderMetadataCapture(
     });
 
   return {
-    captureRoutingDecision(decision) {
-      if (record) return;
+    captureRoutingDecision(decision, options) {
+      if (record && !options?.replace) return;
+      const alreadyScheduled = record !== undefined;
       record = {
         schema_version: 1,
         usage_id: usageId,
-        created_at: new Date().toISOString(),
+        created_at: record?.created_at ?? new Date().toISOString(),
         ...decision,
       };
+      if (alreadyScheduled) return;
       scheduleAiProviderMetadataArchive({
         bucket,
         logSource: LOG_SOURCE,

@@ -257,8 +257,17 @@ it('transfers one OAuth flow and returns proof only to the email-start browser',
     turnstilePassed: true,
     recovery,
   } as const;
+  const clients = await Promise.all([db.connect('uts_app_a'), db.connect('uts_app_a')]);
+  const [one, two] = clients.map(client =>
+    identityStoreProviderSignIn(new IdentityStore(client), authorityFixture.sso, {
+      orgs: authorityFixture.orgs,
+    })
+  );
+  try {
   const results = await Promise.all(
-    links.map(link => store.startEmail({ ...start, linkHash: sha256(link) }))
+    links.map((link, index) =>
+      (index === 0 ? one : two).startEmail({ ...start, linkHash: sha256(link) })
+    )
   );
   expect(results.map(x => x.outcome).sort()).toEqual(['invalid_recovery', 'stored']);
   const winner = results.findIndex(x => x.outcome === 'stored');
@@ -295,8 +304,8 @@ it('transfers one OAuth flow and returns proof only to the email-start browser',
     outcome: 'invalid_link',
   });
   const redeemed = await Promise.all([
-    store.verifyEmailCode({ ...code, binderHashes: [binderHash] }),
-    store.completeEmailLink({ ...follow, binderHash }),
+    one.verifyEmailCode({ ...code, binderHashes: [binderHash] }),
+    two.completeEmailLink({ ...follow, binderHash }),
   ]);
   expect(redeemed.filter(x => x.outcome === 'redeemed_email')).toEqual([
     {
@@ -316,10 +325,13 @@ it('transfers one OAuth flow and returns proof only to the email-start browser',
       binderHash: sha256(secondFlow.binder),
     },
   };
-  await expect(store.startEmail({ ...second, linkHash: sha256(link) })).rejects.toThrow();
-  expect(await store.startEmail({ ...second, linkHash: sha256(token()) })).toMatchObject({
+  await expect(one.startEmail({ ...second, linkHash: sha256(link) })).rejects.toThrow();
+  expect(await two.startEmail({ ...second, linkHash: sha256(token()) })).toMatchObject({
     outcome: 'stored',
   });
+  } finally {
+    await Promise.all(clients.map(client => client.end()));
+  }
 });
 
 describe('provider sign-in', () => {

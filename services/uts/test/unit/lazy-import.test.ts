@@ -108,7 +108,7 @@ it('sends bound recovery beside the OAuth body and preserves Web’s explicit ac
       Buffer.from(headers.get('x-uts-mailbox-recovery') ?? '', 'base64url').toString('utf8')
     )
   ).toEqual({ accountId, email });
-  expect(JSON.parse(String(init?.body))).toEqual(input);
+  expect(init?.body).toBe(JSON.stringify(input));
 });
 
 describe('lazy import failures', () => {

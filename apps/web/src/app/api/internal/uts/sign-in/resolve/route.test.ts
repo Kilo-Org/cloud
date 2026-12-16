@@ -336,15 +336,35 @@ it('enrolls a mailbox only with its original exact OAuth identity and publishes 
   expect(await (await call(oauth, headers)).json()).toEqual({ outcome: 'refused' });
 });
 
+it('requires the issuer-qualified OpenAI key for recovery ownership', async () => {
+  const fixture = await seed(null);
+  await db.insert(user_auth_provider).values({
+    provider: 'openai',
+    provider_account_id: 'bare-openai-subject',
+    kilo_user_id: fixture.id,
+    email: `${randomUUID()}@example.com`,
+    avatar_url: '',
+  });
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    expect(
+      await (await call({ provider: 'openai', subject: 'bare-openai-subject' }, recoveryHeaders(fixture))).json()
+    ).toEqual({ outcome: 'refused' });
+    expect(warn.mock.calls.map(([line]) => JSON.parse(String(line)).reason)).toEqual([
+      'recovery_mismatch',
+    ]);
+  } finally {
+    warn.mockRestore();
+  }
+});
+
 it.each([
   ['gitlab', 'gitlab-subject', 'gitlab-subject'],
   ['apple', 'apple-subject', 'apple-subject'],
   ['google', 'google-subject', 'google-subject'],
   ['openai', 'openai-subject', 'https://auth.openai.com#openai-subject'],
   ['anthropic', 'claude-subject', `${CLAUDE_OIDC_ISSUER}#claude-subject`],
-] as const)(
-  'recovers %s through its exact Web key without an email hint',
-  async (provider, subject, stored) => {
+] as const)('accepts %s ownership through its exact Web key without an email hint', async (provider, subject, stored) => {
     const fixture = await seed(null);
     await db.insert(user_auth_provider).values({
       provider: provider === 'anthropic' ? 'claude' : provider,
@@ -353,13 +373,25 @@ it.each([
       email: `${randomUUID()}@example.com`,
       avatar_url: '',
     });
-    expect(await (await call({ provider, subject }, recoveryHeaders(fixture))).json()).toEqual({
-      outcome: 'ready',
-      accountId: fixture.id,
-      mailboxRecovery: true,
-    });
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    const answer = await (await call({ provider, subject }, recoveryHeaders(fixture))).json();
+    const providers = await db
+      .select({ provider: user_auth_provider.provider })
+      .from(user_auth_provider)
+      .where(eq(user_auth_provider.kilo_user_id, fixture.id));
+    expect(providers).toContainEqual({ provider: 'email' });
+    // Outside production, Web's mirror refuses unapproved continuity providers after ownership.
+    if (provider === 'gitlab' || provider === 'google')
+      expect(answer).toEqual({ outcome: 'ready', accountId: fixture.id, mailboxRecovery: true });
+    else
+      expect(warn.mock.calls.map(([line]) => JSON.parse(String(line)).reason)).toEqual([
+        'unsupported_provider',
+      ]);
+  } finally {
+    warn.mockRestore();
   }
-);
+});
 
 it('refuses recovery against another owner, changed primary, alias, or existing email method', async () => {
   const fixture = await seed('linkedin');

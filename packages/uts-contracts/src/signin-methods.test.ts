@@ -146,7 +146,9 @@ describe('the sign-in resolve contract', () => {
 
 it('keeps recovery out of the strict body and rejects ambiguous or oversized headers', () => {
   const claims = { accountId: 'original-account', email: 'name+tag@example.com' };
-  const encoded = Buffer.from(JSON.stringify(claims)).toString('base64url');
+  // base64url of {"accountId":"original-account","email":"name+tag@example.com"}
+  const encoded =
+    'eyJhY2NvdW50SWQiOiJvcmlnaW5hbC1hY2NvdW50IiwiZW1haWwiOiJuYW1lK3RhZ0BleGFtcGxlLmNvbSJ9';
   expect(UtsMailboxRecoveryHeaderSchema.parse(encoded)).toBe(encoded);
   for (const header of ['', `${encoded}, ${encoded}`, 'a'.repeat(4097)])
     expect(UtsMailboxRecoveryHeaderSchema.safeParse(header).success).toBe(false);

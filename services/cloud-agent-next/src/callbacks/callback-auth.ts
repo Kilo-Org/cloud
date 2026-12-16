@@ -1,3 +1,4 @@
+import { stsBrokerProof, type StsBrokerEnv } from '../secrets.js';
 import type {
   MintBinding,
   ServiceTokenError,
@@ -12,7 +13,7 @@ import {
 import { readStsToken, type StsTokenUnavailableReason } from '@kilocode/worker-utils/sts-sender';
 import type { CallbackJob, CallbackTarget } from './types.js';
 
-export type CallbackSenderAuthEnv = {
+export type CallbackSenderAuthEnv = StsBrokerEnv & {
   ENVIRONMENT?: string;
   STS?: MintBinding;
   SECURITY_AUTO_ANALYSIS?: Pick<Fetcher, 'fetch'>;
@@ -194,7 +195,9 @@ export async function callbackAuth(
     return { kind: 'unavailable', reason: 'web_proof_unavailable', terminal: true };
   }
 
-  const read = await readStsToken(env.STS, { audience: route.audience, scope: route.scope }, ctx);
+  const read = await readStsToken(env.STS, { audience: route.audience, scope: route.scope }, ctx, {
+    brokerProof: stsBrokerProof(env),
+  });
   if (read.kind === 'unavailable') return read;
   const dropped = new Set([...route.legacyHeaders, 'authorization']);
   const headers: Record<string, string> = {};

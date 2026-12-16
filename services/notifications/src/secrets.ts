@@ -1,10 +1,18 @@
 import {
+  brokerProofFromEnv,
   SecretUnavailableError,
   workerSecretsFor,
   type BundleBinding,
   type SecretsExecutionContext,
   type SecretUnavailableReason,
 } from '@kilocode/secrets-client';
+
+export type StsBrokerEnv = { STS_BROKER_CALLER_HMAC_KEY?: string; WORKER_ENV?: string };
+
+export function stsBrokerProof(env: StsBrokerEnv) {
+  const environment = env.WORKER_ENV === 'development' ? 'development' : 'production';
+  return brokerProofFromEnv(env, 'notifications', environment);
+}
 
 /**
  * Every secret Notifications reads, by its manager and STS bundle name (design 4.7), mapped to the
@@ -47,7 +55,7 @@ type SecretsStoreBindings = Partial<Record<SecretsStoreBindingName, SecretsStore
  * fails the read. `development` (local `wrangler dev`, which `.dev.vars` sets) reads
  * the Secrets Store bindings. Any other value, an absent one included, reads neither and refuses.
  */
-export type NotificationsSecretsEnv = SecretsStoreBindings & {
+export type NotificationsSecretsEnv = StsBrokerEnv & SecretsStoreBindings & {
   WORKER_ENV?: string;
   SECRETS_SOURCE?: string;
   STS?: BundleBinding;
@@ -109,7 +117,8 @@ export async function readNotificationsSecret(
   if (name === LEGACY_INTERNAL_API_SECRET) {
     throw new SecretUnavailableError('not_granted', { secretName: name });
   }
-  const value = await workerSecretsFor(env.STS).get(name, ctx);
+  const secrets = workerSecretsFor(env.STS, { brokerProof: stsBrokerProof(env) });
+  const value = await secrets.get(name, ctx);
   logStsReadOnce(value);
   return value;
 }

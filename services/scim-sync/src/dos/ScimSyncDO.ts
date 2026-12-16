@@ -26,7 +26,7 @@ import {
 } from '../util/constants';
 import { clampPollIntervalSeconds } from '../util/interval';
 import { logger } from '../util/logger';
-import { readScimSyncSecret, type ScimSyncSecretName } from '../secrets';
+import { stsBrokerProof, readScimSyncSecret, type ScimSyncSecretName } from '../secrets';
 
 /**
  * A failure the loop steps over, and what it records for it.
@@ -182,7 +182,8 @@ export class ScimSyncDO extends DurableObject<Env> {
               header: 'x-internal-api-key',
               secret: () => this.secret('INTERNAL_API_SECRET'),
             },
-            this.env.BACKEND_API_URL
+            this.env.BACKEND_API_URL,
+            { brokerProof: stsBrokerProof(this.env) }
           ),
       };
 

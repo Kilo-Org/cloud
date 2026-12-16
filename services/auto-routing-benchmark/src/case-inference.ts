@@ -49,7 +49,12 @@ import * as z from 'zod';
 import { authMiddleware } from './auth';
 import type { HonoEnv } from './hono-env';
 import { BENCHMARK_CASE_HEADER, verifyCaseInferenceCapability } from './case-inference-capability';
-import { readOptionalAutoRoutingBenchmarkSecret, requestContext } from './secrets';
+import {
+  stsBrokerProof,
+  readOptionalAutoRoutingBenchmarkSecret,
+  requestContext,
+  type StsBrokerEnv,
+} from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   admitPaidModelRequestStatements,
@@ -898,7 +903,7 @@ export type CaseInferenceBindings = {
   KILO_WEB_API_BASE_URL: string;
   STS?: NonNullable<Env['STS']>;
   STS_ENVIRONMENT?: string;
-} & WebInternalAuthEnv;
+} & WebInternalAuthEnv & StsBrokerEnv;
 
 function selectedModelRequest(
   results: D1Result<unknown>[] | undefined
@@ -1196,6 +1201,7 @@ export async function createCaseInferenceDeps(
           gatewayToken: async signal => {
             const read = await readStsToken(env.STS, STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE, ctx, {
               signal,
+              brokerProof: stsBrokerProof(env),
             });
             return read.kind === 'token' ? read.token : null;
           },

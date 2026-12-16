@@ -1,8 +1,8 @@
 import type { SystemOneClient } from '@kilocode/auto-routing-contracts/classifier';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-import { readAutoRoutingBenchmarkSecret } from './secrets';
+import { readAutoRoutingBenchmarkSecret, type StsBrokerEnv } from './secrets';
 
-type OpenRouterEnv = Pick<Env, 'STS'>;
+type OpenRouterEnv = Pick<Env, 'STS'> & StsBrokerEnv;
 
 export const OPENROUTER_HTTP_REFERER = 'https://kilocode.ai';
 export const OPENROUTER_APP_TITLE = 'Kilo Code';

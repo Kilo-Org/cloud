@@ -1,3 +1,4 @@
+import { brokerProofFromEnv } from '@kilocode/sts-contracts';
 import {
   webStsCredential,
   type WebInternalCredentialFailure,
@@ -21,7 +22,10 @@ export async function webInternalHeaders(
       ? { kind: 'ok', headers: { 'X-Internal-Secret': env.INTERNAL_API_SECRET } }
       : { kind: 'unavailable', reason: 'secret_missing' };
   }
-  const credential = await webStsCredential(env, target, url, options);
+  const credential = await webStsCredential(env, target, url, {
+    ...options,
+    brokerProof: brokerProofFromEnv(env, 'kiloclaw', 'production'),
+  });
   if (credential.kind === 'unavailable') return { kind: 'unavailable', reason: credential.reason };
   return { kind: 'ok', headers: { [credential.header]: credential.value } };
 }

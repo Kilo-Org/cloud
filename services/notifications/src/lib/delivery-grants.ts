@@ -1,3 +1,4 @@
+import { stsBrokerProof, type StsBrokerEnv } from '../secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { MintBinding } from '@kilocode/service-token-client';
 import {
@@ -63,7 +64,7 @@ const DEVELOPMENT_GRANTS_LIVE_URL = `${UTS_ENDPOINTS.development.issuer}${UTS_GR
 /** How long each UTS request may take before its stamped rows are skipped. */
 const GRANTS_LIVE_TIMEOUT_MS = 5_000;
 
-export type DeliveryGrantsEnv = { STS?: MintBinding; WORKER_ENV?: string };
+export type DeliveryGrantsEnv = StsBrokerEnv & { STS?: MintBinding; WORKER_ENV?: string };
 
 /**
  * One UTS call per invocation, with a `uts:grants.live.read` STS token. Nothing is cached: a
@@ -86,7 +87,9 @@ export function utsGrantLiveness(
       return { live: new Set<string>(), held: new Set<string>(), heldReported: true };
     }
     try {
-      const read = await readStsToken(env.STS, GRANTS_LIVE_READ, ctx);
+      const read = await readStsToken(env.STS, GRANTS_LIVE_READ, ctx, {
+        brokerProof: stsBrokerProof(env),
+      });
       if (read.kind !== 'token') {
         console.warn('delivery_grants_unavailable', { reason: read.reason });
         return null;

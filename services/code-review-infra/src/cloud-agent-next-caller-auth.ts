@@ -13,7 +13,7 @@ import {
   createCloudAgentNextFetchClient,
   type CloudAgentNextFetchClient,
 } from '@kilocode/worker-utils/cloud-agent-next-client';
-import { readCodeReviewInfraSecret } from './secrets';
+import { stsBrokerProof, readCodeReviewInfraSecret } from './secrets';
 import type { Env } from './types';
 
 /**
@@ -87,7 +87,8 @@ export function createCloudAgentNextCaller(env: Env): CloudAgentNextCaller {
   return {
     client: createCloudAgentNextFetchClient(env.CLOUD_AGENT_NEXT_URL),
     async credential(kind, ctx): Promise<Record<string, string>> {
-      const token = await workerServiceTokensFor(sts).get(SCOPES[kind], ctx);
+      const tokens = workerServiceTokensFor(sts, { brokerProof: stsBrokerProof(env) });
+      const token = await tokens.get(SCOPES[kind], ctx);
       return { [HEADERS[kind]]: `Bearer ${token}` };
     },
   };

@@ -1,3 +1,4 @@
+import { stsBrokerProof, type StsBrokerEnv } from '../secrets.js';
 import {
   createGitHubEgressFetch,
   type GitHubEgressFetch,
@@ -17,7 +18,7 @@ export const GITHUB_EGRESS_CALLER = 'cloud-agent-next';
  * and is required for the hosted-workspace pull-request read of an enrolled organization. `STS`
  * mints the service token.
  */
-export type GitHubEgressBindings = {
+export type GitHubEgressBindings = StsBrokerEnv & {
   GITHUB_EGRESS_ORIGIN?: string;
   STS?: Partial<MintBinding>;
 };
@@ -52,7 +53,7 @@ export class GitHubEgressStsBindingMissingError extends Error {
 function serviceTokensFor(env: GitHubEgressBindings, options: GitHubEgressOptions): ServiceTokens {
   if (options.serviceTokens !== undefined) return options.serviceTokens;
   if (!canMint(env.STS)) throw new GitHubEgressStsBindingMissingError();
-  return workerServiceTokensFor(env.STS);
+  return workerServiceTokensFor(env.STS, { brokerProof: stsBrokerProof(env) });
 }
 
 /**

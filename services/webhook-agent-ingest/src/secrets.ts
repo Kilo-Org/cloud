@@ -1,4 +1,5 @@
 import {
+  brokerProofFromEnv,
   SecretUnavailableError,
   secretsSource as sharedSecretsSource,
   workerSecretsFor,
@@ -9,6 +10,13 @@ import type * as WorkerdModule from 'cloudflare:workers';
 import { resError } from '@kilocode/worker-utils';
 import { logger } from './util/logger';
 import { getSecretValue } from './util/secret';
+
+export type StsBrokerEnv = { STS_BROKER_CALLER_HMAC_KEY?: string; ENVIRONMENT?: string };
+
+export function stsBrokerProof(env: StsBrokerEnv) {
+  const environment = env.ENVIRONMENT === 'development' ? 'development' : 'production';
+  return brokerProofFromEnv(env, 'cloudflare-webhook-agent-ingest', environment);
+}
 
 /**
  * The three names the reader knows. `INTERNAL_API_SECRET` serves only the `development` legacy
@@ -28,7 +36,7 @@ export type WebhookSecretsSource = 'secrets-store' | 'sts';
  * local-only `env.dev`) reads its own bindings, `.dev.vars` strings included. Any other value, an
  * absent one included, reads neither and refuses.
  */
-export type WebhookSecretsSelection = {
+export type WebhookSecretsSelection = StsBrokerEnv & {
   ENVIRONMENT?: string;
   STS?: BundleBinding;
 };
@@ -98,7 +106,7 @@ function logStsReadOnce(value: string): void {
  * returns only a fixed reason, so no error name, message or cause reaches a log or a response.
  */
 async function readStsSecret(
-  env: Pick<WebhookSecretsSelection, 'STS'>,
+  env: WebhookSecretsSelection,
   name: WebhookSecretName
 ): Promise<StsReadResult> {
   const binding = env.STS;
@@ -113,7 +121,8 @@ async function readStsSecret(
       throw error;
     });
     const { waitUntil } = await workerdModule;
-    return { ok: true, value: await workerSecretsFor(binding).get(name, { waitUntil }) };
+    const secrets = workerSecretsFor(binding, { brokerProof: stsBrokerProof(env) });
+    return { ok: true, value: await secrets.get(name, { waitUntil }) };
   } catch (error) {
     const reason =
       error instanceof SecretUnavailableError && Object.hasOwn(CLIENT_REASONS, error.reason)

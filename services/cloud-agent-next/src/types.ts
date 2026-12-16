@@ -567,6 +567,7 @@ export type Env = {
    * secret bundle (secrets.ts) and mints the outbound service tokens (web-internal-auth.ts,
    * callbacks/callback-auth.ts). Absent until the deployment binds it.
    */
+  STS_BROKER_CALLER_HMAC_KEY?: string;
   STS?: BundleBinding & MintBinding;
   /**
    * Public Sentry DSN, read synchronously by the Sentry SDK and the egress hostname check.

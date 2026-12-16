@@ -2,7 +2,7 @@ import { TRPCError } from '@trpc/server';
 import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
 import { hasOrganizationAccess } from '@kilocode/worker-utils';
 import { z } from 'zod';
-import { readCloudAgentNextSecret } from '../../secrets.js';
+import { stsBrokerProof, readCloudAgentNextSecret } from '../../secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { DEFAULT_BACKEND_URL } from '../../constants.js';
 import { getPgDb } from '../../db/pg.js';
@@ -114,6 +114,7 @@ async function requestWorkspacePullRequestRefresh(
   const credential = await webInternalCredential({
     auth: webSenderAuth(env),
     sts: env.STS,
+    brokerProof: stsBrokerProof(env),
     stsIssuer: env.STS_ISSUER,
     production: env.ENVIRONMENT === 'production',
     url,

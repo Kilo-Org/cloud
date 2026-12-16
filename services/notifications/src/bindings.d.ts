@@ -15,6 +15,7 @@ declare global {
     // `wrangler types` types the cross-Worker entrypoint binding as a plain
     // `Service`; this layers on the `SecretsBroker` RPC shape: the secret
     // bundle and the service-token mint.
+    STS_BROKER_CALLER_HMAC_KEY?: string;
     STS?: Service & BundleBinding & MintBinding;
     UTS_FEED?: Service & UtsFeedBinding;
     // The glanceable snapshot request's credential switch

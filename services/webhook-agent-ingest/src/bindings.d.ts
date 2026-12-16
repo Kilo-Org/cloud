@@ -6,6 +6,7 @@ import type { MintBinding } from '@kilocode/service-token-client';
 // the production block binds STS, and `env.dev` keeps the Secrets Store source.
 declare global {
   interface Env {
+    STS_BROKER_CALLER_HMAC_KEY?: string;
     STS?: Service & BundleBinding & MintBinding;
   }
 }

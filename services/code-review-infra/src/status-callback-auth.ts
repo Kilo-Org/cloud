@@ -8,7 +8,11 @@ import { STS_WEB_CODE_REVIEW_STATUS_CALLBACK } from '@kilocode/sts-contracts';
 import { deriveCallbackToken } from '@kilocode/worker-utils';
 import { isWebProductionOrigin } from '@kilocode/worker-utils/web-internal-credential';
 import { readStsToken, type StsTokenUnavailableReason } from '@kilocode/worker-utils/sts-sender';
-import { readCodeReviewInfraSecret, type CodeReviewInfraSecretsEnv } from './secrets';
+import {
+  stsBrokerProof,
+  readCodeReviewInfraSecret,
+  type CodeReviewInfraSecretsEnv,
+} from './secrets';
 
 /**
  * The STS audience and scope of this Worker's own status writes to the web app's
@@ -86,7 +90,9 @@ export async function statusCallbackCredential(
   }
   if (!isWebProductionOrigin(apiUrl)) throw new StatusCallbackCredentialError('origin_mismatch');
   if (!attemptId) throw new StatusCallbackCredentialError('attempt_missing');
-  const read = await readStsToken(env.STS, STATUS_CALLBACK_SCOPE, ctx);
+  const read = await readStsToken(env.STS, STATUS_CALLBACK_SCOPE, ctx, {
+    brokerProof: stsBrokerProof(env),
+  });
   if (read.kind === 'unavailable') {
     throw new StatusCallbackCredentialError(read.reason, read.deniedReason);
   }

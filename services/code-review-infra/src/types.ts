@@ -194,6 +194,7 @@ export interface Env {
    * STS `SecretsBroker`, `props.caller` `kilo-code-review-worker`: one binding serves both entry
    * points, the bundle read (`BundleBinding`) and the status-write token mint (`MintBinding`).
    */
+  STS_BROKER_CALLER_HMAC_KEY?: string;
   STS?: BundleBinding & MintBinding;
   /** The STS environment whose tokens the review routes accept. */
   STS_ENVIRONMENT?: string;

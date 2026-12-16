@@ -26,7 +26,11 @@ import {
   webInternalCredential,
   webSenderAuth,
 } from '../web-internal-auth.js';
-import { readCloudAgentNextSecret, readCloudAgentNextStoreSecret } from '../secrets.js';
+import {
+  stsBrokerProof,
+  readCloudAgentNextSecret,
+  readCloudAgentNextStoreSecret,
+} from '../secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { z } from 'zod';
 
@@ -207,6 +211,7 @@ async function byocRouteHeaders(
   const credential = await webInternalCredential({
     auth: webSenderAuth(env),
     sts: env.STS,
+    brokerProof: stsBrokerProof(env),
     stsIssuer: env.STS_ISSUER,
     production: env.ENVIRONMENT === 'production',
     url,
@@ -349,6 +354,7 @@ export async function projectByocVercelSnapshotMissing(
   await prefetchWebInternalTokens({
     auth: webSenderAuth(env),
     sts: env.STS,
+    brokerProof: stsBrokerProof(env),
     url: backendUrl(env),
     tokens: [STS_WEB_BYOC_CREDENTIALS_READ, STS_WEB_BYOC_CREDENTIALS_WRITE],
     ctx,

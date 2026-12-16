@@ -1,3 +1,4 @@
+import { stsBrokerProof, type Env, type ProxyConfig } from './env';
 import {
   INTERNAL_READ_PROXY_AUDIENCE,
   INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
@@ -20,7 +21,6 @@ import { withTimeoutSignal } from '@kilocode/worker-utils';
 import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import { createVerifier, httpJwksSource, type Verifier, type WaitUntil } from '@kilocode/verify';
 import { z } from 'zod';
-import type { Env, ProxyConfig } from './env';
 
 const ELIGIBILITY_TIMEOUT_MS = 5_000;
 
@@ -249,7 +249,9 @@ export async function verifyManageRequest(
 /** Starts a cold eligibility credential mint without waiting for its result. */
 export function prefetchWebEligibilityToken(env: Env, waitUntil: WaitUntil): void {
   if (env.STS === undefined) return;
-  void readStsToken(env.STS, STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ, { waitUntil });
+  void readStsToken(env.STS, STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ, { waitUntil }, {
+    brokerProof: stsBrokerProof(env),
+  });
 }
 
 export async function fetchWebEligibility(
@@ -269,7 +271,7 @@ export async function fetchWebEligibility(
     env.STS,
     STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ,
     waitUntil ? { waitUntil } : undefined,
-    signal ? { signal } : undefined
+    { signal, brokerProof: stsBrokerProof(env) }
   );
   if (signal?.aborted) return { ok: false, retryAfterSeconds: 30 };
   if (read.kind !== 'token') {

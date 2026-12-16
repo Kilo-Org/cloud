@@ -46,7 +46,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', 
       ? 'vendor/model-2'
       : model === '~vendor/free-latest'
         ? 'vendor/model:free'
-        : model === '~meta/muse-ember-latest'
+        : model === '~meta/ember-latest'
           ? 'meta/muse-ember-1.1:free'
           : model
   ),
@@ -1953,24 +1953,29 @@ describe('applyProviderSpecificLogic Anthropic provider ignore', () => {
 
 describe('applyProviderSpecificLogic mandatory Muse reasoning', () => {
   const model = 'meta/muse-ember-1.1:free';
-  const openRouterRoutes = [
+  const routes = [
     { name: 'a Kilo OpenRouter key', provider: OPENROUTER, userByok: null },
     {
       name: 'a user OpenRouter key',
       provider: createUserOpenRouterProvider('user-key'),
       userByok: [{ providerId: 'openrouter', decryptedAPIKey: 'user-key' }] satisfies BYOKResult[],
     },
+    { name: 'Vercel', provider: VERCEL_AI_GATEWAY, userByok: null },
+    {
+      name: 'a direct provider',
+      provider: { ...makeProvider(null), type: 'custom' as const },
+      userByok: null,
+    },
   ];
 
   async function apply<Request extends GatewayRequest>(
     request: Request,
     provider: Provider = OPENROUTER,
-    userByok: BYOKResult[] | null = null,
-    requestedModel = request.body.model ?? model
+    userByok: BYOKResult[] | null = null
   ): Promise<Request['body']> {
     await applyProviderSpecificLogic({
       provider,
-      requestedModel,
+      requestedModel: request.body.model ?? model,
       requestToMutate: request,
       extraHeaders: {},
       userByok,
@@ -1998,7 +2003,7 @@ describe('applyProviderSpecificLogic mandatory Muse reasoning', () => {
     expect(body).toMatchObject({ model, messages: [{ role: 'user', content: 'hello' }] });
   }
 
-  it.each(openRouterRoutes)(
+  it.each(routes)(
     'drops disabled Chat Completions reasoning on $name',
     async ({ provider, userByok }) => {
       expectNoChatReasoningDisable(await apply(makeDisabledChatRequest(), provider, userByok));
@@ -2029,7 +2034,7 @@ describe('applyProviderSpecificLogic mandatory Muse reasoning', () => {
   });
 
   it('matches the model a latest alias is pinned to', async () => {
-    expectNoChatReasoningDisable(await apply(makeDisabledChatRequest('~meta/muse-ember-latest')));
+    expectNoChatReasoningDisable(await apply(makeDisabledChatRequest('~meta/ember-latest')));
   });
 
   it('keeps valid efforts, visibility settings, history, and other fields', async () => {
@@ -2073,7 +2078,7 @@ describe('applyProviderSpecificLogic mandatory Muse reasoning', () => {
     expect((await apply(request)).reasoning).toEqual({ exclude: true });
   });
 
-  it.each(openRouterRoutes)(
+  it.each(routes)(
     'drops a disabled Responses effort and keeps the summary on $name',
     async ({ provider, userByok }) => {
       const input = [
@@ -2110,24 +2115,21 @@ describe('applyProviderSpecificLogic mandatory Muse reasoning', () => {
     expect(body).toMatchObject({ reasoning: { effort: 'minimal', summary: 'auto' } });
   });
 
-  it.each(openRouterRoutes)(
-    'drops disabled Messages thinking on $name',
-    async ({ provider, userByok }) => {
-      const request = makeMessagesRequest(model);
-      request.body.thinking = { type: 'disabled' };
-      request.body.temperature = 0.2;
+  it.each(routes)('drops disabled Messages thinking on $name', async ({ provider, userByok }) => {
+    const request = makeMessagesRequest(model);
+    request.body.thinking = { type: 'disabled' };
+    request.body.temperature = 0.2;
 
-      const body = await apply(request, provider, userByok);
+    const body = await apply(request, provider, userByok);
 
-      expect(body).not.toHaveProperty('thinking');
-      expect(body).toMatchObject({
-        model,
-        max_tokens: 2_048,
-        messages: [{ role: 'user', content: 'hello' }],
-        temperature: 0.2,
-      });
-    }
-  );
+    expect(body).not.toHaveProperty('thinking');
+    expect(body).toMatchObject({
+      model,
+      max_tokens: 2_048,
+      messages: [{ role: 'user', content: 'hello' }],
+      temperature: 0.2,
+    });
+  });
 
   it('keeps enabled Messages thinking and its effort', async () => {
     const request = makeMessagesRequest(model);
@@ -2142,22 +2144,37 @@ describe('applyProviderSpecificLogic mandatory Muse reasoning', () => {
     });
   });
 
-  it.each([
-    { name: 'another model on OpenRouter', provider: OPENROUTER, model: 'openai/gpt-5.6-sol' },
-    { name: 'Muse on Vercel', provider: VERCEL_AI_GATEWAY, model },
-    {
-      name: 'Muse on a direct provider',
-      provider: { ...makeProvider(null), type: 'custom' as const },
-      model,
-    },
-  ])('leaves disabled reasoning unchanged for $name', async ({ provider, model }) => {
-    const body = await apply(makeDisabledChatRequest(model), provider);
+  it('removes disabled reasoning before and after a direct provider rewrites the request', async () => {
+    const extraReasoning = { enabled: false, exclude: true };
+    const provider: Provider = {
+      ...makeProvider(null),
+      type: 'custom',
+      async transformRequest({ request }) {
+        if (request.kind !== 'chat_completions') throw new Error('expected Chat Completions');
+        expectNoChatReasoningDisable(request.body);
+        request.body.model = 'deployment-1';
+        request.body.reasoning = extraReasoning;
+      },
+    };
 
-    expect(body).toMatchObject({
-      reasoning_effort: 'none',
-      reasoning: { effort: 'none', enabled: false },
-    });
+    const body = await apply(makeDisabledChatRequest(), provider);
+
+    expect(body.model).toBe('deployment-1');
+    expect(body.reasoning).toEqual({ exclude: true });
+    expect(extraReasoning).toEqual({ enabled: false, exclude: true });
   });
+
+  it.each(routes)(
+    'leaves disabled reasoning unchanged for another model on $name',
+    async ({ provider, userByok }) => {
+      const body = await apply(makeDisabledChatRequest('openai/gpt-5.6-sol'), provider, userByok);
+
+      expect(body).toMatchObject({
+        reasoning_effort: 'none',
+        reasoning: { effort: 'none', enabled: false },
+      });
+    }
+  );
 });
 
 describe('applyProviderSpecificLogic Muse tool_choice', () => {
@@ -2306,10 +2323,10 @@ describe('applyProviderSpecificLogic Muse tool_choice', () => {
   });
 
   it('drops a none choice for the model a latest alias is pinned to', async () => {
-    const request = makeMuseRequest('~meta/muse-ember-latest');
+    const request = makeMuseRequest('~meta/ember-latest');
     request.body.tool_choice = 'none';
 
-    const body = await apply(request, OPENROUTER, '~meta/muse-ember-latest');
+    const body = await apply(request);
 
     expect(body.tool_choice).toBeUndefined();
     expect(body.tools).toBeUndefined();

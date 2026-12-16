@@ -4,7 +4,9 @@ import { TRPCError } from '@trpc/server';
 import { cliSessions, cli_sessions_v2 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getWorkerRequest, type CapturedRequest } from '@/lib/webhook-agent/webhook-agent-client';
-import { fetchSessionTranscript } from '@/lib/session-transcript';
+import { readSessionTranscriptForDisplay } from '@/lib/session-transcript';
+import { describeTranscriptFailure } from '@/lib/transcript-read-failure';
+import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { getBlobContent } from '@/lib/r2/cli-sessions';
 import {
   v1BlobToLogEntries,
@@ -370,6 +372,7 @@ export async function getWebhookRequestLogs(
       userId: cli_sessions_v2.kilo_user_id,
       organizationId: cli_sessions_v2.organization_id,
       version: cli_sessions_v2.version,
+      cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
     })
     .from(cli_sessions_v2)
     .where(
@@ -386,18 +389,41 @@ export async function getWebhookRequestLogs(
     .limit(2);
 
   if (!v2 || duplicateV2) return empty;
-  const snapshot = await fetchSessionTranscript(v2);
-  if (!snapshot || snapshot.source === 'missing') return empty;
-  const transcriptMessages =
-    snapshot.source === 'sync' ? snapshot.messages : toSharedTranscriptMessages(snapshot.messages);
+  const read = await readSessionTranscriptForDisplay(v2);
+  for (const failure of read.failures) {
+    errorExceptInTest(
+      JSON.stringify({
+        event: 'webhook_request_logs_transcript_source_failed',
+        source: failure.source,
+        reason: describeTranscriptFailure(failure.error),
+      })
+    );
+  }
+  if (read.messages.length === 0 && read.incompleteMessageCount === 0 && read.failures.length > 0) {
+    throw new TRPCError({
+      code: 'BAD_GATEWAY',
+      message: `Failed to load the session transcript: ${describeTranscriptFailure(
+        read.failures[0]?.error
+      )}`,
+    });
+  }
+  if (read.messages.length === 0 && read.incompleteMessageCount === 0) return empty;
+  const transcriptMessages: StoredMessage[] =
+    read.source === 'sync'
+      ? (read.messages as unknown as StoredMessage[])
+      : toSharedTranscriptMessages(read.messages);
   return {
     ...empty,
-    logs: v2SnapshotToLogEntries(snapshot),
+    logs: v2SnapshotToLogEntries({
+      messages: read.messages,
+      incompleteMessageCount: read.incompleteMessageCount,
+    }),
     transcript: {
       version: 'v2',
       messages: organizationId ? sanitizeV2Transcript(transcriptMessages) : transcriptMessages,
-      incompleteMessageCount:
-        snapshot.source === 'sync' ? snapshot.incompleteMessageCount : undefined,
+      ...(read.incompleteMessageCount > 0
+        ? { incompleteMessageCount: read.incompleteMessageCount }
+        : {}),
     },
     logsReady: true,
   };

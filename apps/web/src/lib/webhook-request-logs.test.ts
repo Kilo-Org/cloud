@@ -1,14 +1,33 @@
 import { getWebhookRequestLogs } from './webhook-request-logs';
 import { getWorkerRequest } from '@/lib/webhook-agent/webhook-agent-client';
-import { fetchSessionSnapshot } from '@/lib/session-ingest-client';
+import { fetchSessionMessagesPage, fetchSessionSnapshot } from '@/lib/session-ingest-client';
+import { fetchCloudAgentSessionHistory } from '@/lib/cloud-agent-session-history';
 import { getBlobContent } from '@/lib/r2/cli-sessions';
+import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { cliSessions, cli_sessions_v2 } from '@kilocode/db/schema';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { SQL } from 'drizzle-orm';
 
+let mockSessionSyncWorkerUrl = '';
+
 jest.mock('@/lib/webhook-agent/webhook-agent-client', () => ({ getWorkerRequest: jest.fn() }));
-jest.mock('@/lib/session-ingest-client', () => ({ fetchSessionSnapshot: jest.fn() }));
+jest.mock('@/lib/session-ingest-client', () => ({
+  fetchSessionMessagesPage: jest.fn(),
+  fetchSessionSnapshot: jest.fn(),
+}));
+jest.mock('@/lib/cloud-agent-session-history', () => ({
+  fetchCloudAgentSessionHistory: jest.fn(),
+}));
 jest.mock('@/lib/r2/cli-sessions', () => ({ getBlobContent: jest.fn() }));
+jest.mock('@/lib/web-config.server', () => ({
+  get SESSION_SYNC_WORKER_URL() {
+    return mockSessionSyncWorkerUrl;
+  },
+}));
+jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/utils.server'),
+  errorExceptInTest: jest.fn(),
+}));
 const mockLimit = jest.fn();
 const mockWhere = jest.fn((_where: SQL) => ({ limit: mockLimit }));
 const mockFrom = jest.fn((_table: typeof cliSessions | typeof cli_sessions_v2) => ({
@@ -23,11 +42,14 @@ const readLogs = () => getWebhookRequestLogs('oauth/owner', undefined, 'trigger'
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockSessionSyncWorkerUrl = '';
   jest.mocked(getWorkerRequest).mockResolvedValue({
     success: true,
     status: 200,
     data: { id: requestId, processStatus: 'inprogress', cloudAgentSessionId: 'cloud-session' },
   });
+  jest.mocked(fetchSessionMessagesPage).mockResolvedValue(null);
+  jest.mocked(fetchCloudAgentSessionHistory).mockResolvedValue(null);
   mockLimit.mockResolvedValue([]);
 });
 
@@ -542,6 +564,301 @@ it('returns empty when the v2 snapshot is not ready', async () => {
   const result = await readLogs();
   expect(result.logsReady).toBe(false);
   expect(result.transcript).toBeNull();
+});
+
+it('reads a workspace session from the Cloud Agent DO when the session mirrors are empty', async () => {
+  mockLimit.mockResolvedValueOnce([]).mockResolvedValueOnce([
+    {
+      sessionId: 'ses_workspace',
+      userId: 'bot',
+      organizationId: 'org-id',
+      version: 2,
+      cloudAgentSessionId: 'workspace_123',
+    },
+  ]);
+  jest.mocked(fetchSessionSnapshot).mockResolvedValue({ info: {}, messages: [] });
+  jest.mocked(fetchCloudAgentSessionHistory).mockResolvedValue({
+    messages: [
+      {
+        info: {
+          id: 'msg_1',
+          sessionID: 'ses_workspace',
+          role: 'user',
+          time: { created: 1 },
+          agent: 'build',
+          model: { providerID: 'kilo', modelID: 'model' },
+        },
+        parts: [
+          {
+            id: 'part_1',
+            sessionID: 'ses_workspace',
+            messageID: 'msg_1',
+            type: 'text',
+            text: 'Run the webhook review',
+          },
+        ],
+      },
+      {
+        info: {
+          id: 'msg_2',
+          sessionID: 'ses_workspace',
+          parentID: 'msg_1',
+          role: 'assistant',
+          time: { created: 2 },
+          path: { cwd: '/workspace', root: '/workspace' },
+          modelID: 'model',
+          providerID: 'kilo',
+          mode: 'build',
+          agent: 'build',
+          cost: 0,
+          tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+        },
+        parts: [
+          {
+            id: 'part_2',
+            sessionID: 'ses_workspace',
+            messageID: 'msg_2',
+            type: 'text',
+            text: 'Review complete',
+          },
+        ],
+      },
+    ],
+    omittedItemCount: 0,
+  } as never);
+
+  const result = await getWebhookRequestLogs(undefined, 'org-id', 'trigger', requestId);
+
+  expect(fetchCloudAgentSessionHistory).toHaveBeenCalledWith({
+    ownerUserId: 'bot',
+    organizationId: 'org-id',
+    cloudAgentSessionId: 'workspace_123',
+    kiloSessionId: 'ses_workspace',
+  });
+  expect(result.logsReady).toBe(true);
+  expect(result.transcript).toEqual({
+    version: 'v2',
+    messages: [
+      expect.objectContaining({
+        info: expect.objectContaining({ id: 'msg_1', role: 'user' }),
+        parts: [expect.objectContaining({ type: 'text', text: 'Run the webhook review' })],
+      }),
+      expect.objectContaining({
+        info: expect.objectContaining({ id: 'msg_2', role: 'assistant' }),
+        parts: [expect.objectContaining({ type: 'text', text: 'Review complete' })],
+      }),
+    ],
+  });
+  expect(result.logs).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ message: 'Run the webhook review' }),
+      expect.objectContaining({ message: 'Review complete' }),
+    ])
+  );
+});
+
+it('returns a fallback transcript when a primary mirror fails', async () => {
+  mockLimit.mockResolvedValueOnce([]).mockResolvedValueOnce([
+    {
+      sessionId: 'ses_workspace',
+      userId: 'bot',
+      organizationId: 'org-id',
+      version: 2,
+      cloudAgentSessionId: 'workspace_123',
+    },
+  ]);
+  jest.mocked(fetchSessionSnapshot).mockRejectedValue(new Error('Snapshot worker down'));
+  jest.mocked(fetchCloudAgentSessionHistory).mockResolvedValue({
+    messages: [
+      {
+        info: {
+          id: 'msg_1',
+          sessionID: 'ses_workspace',
+          role: 'user',
+          time: { created: 1 },
+          agent: 'build',
+          model: { providerID: 'kilo', modelID: 'model' },
+        },
+        parts: [
+          {
+            id: 'part_1',
+            sessionID: 'ses_workspace',
+            messageID: 'msg_1',
+            type: 'text',
+            text: 'From Cloud Agent',
+          },
+        ],
+      },
+    ],
+    omittedItemCount: 0,
+  } as never);
+
+  const result = await getWebhookRequestLogs(undefined, 'org-id', 'trigger', requestId);
+
+  expect(result.logsReady).toBe(true);
+  expect(result.transcript).toEqual({
+    version: 'v2',
+    messages: [
+      expect.objectContaining({
+        info: expect.objectContaining({ id: 'msg_1', role: 'user' }),
+        parts: [expect.objectContaining({ type: 'text', text: 'From Cloud Agent' })],
+      }),
+    ],
+  });
+});
+
+it('keeps an incomplete transcript when no mirror has messages', async () => {
+  mockLimit.mockResolvedValueOnce([]).mockResolvedValueOnce([
+    {
+      sessionId: 'ses_123',
+      userId: 'owner',
+      organizationId: null,
+      version: 2,
+      cloudAgentSessionId: null,
+    },
+  ]);
+  jest.mocked(fetchSessionSnapshot).mockResolvedValue({ info: {}, messages: [] });
+  jest.mocked(fetchSessionMessagesPage).mockResolvedValue({
+    kiloSessionId: 'ses_123',
+    history: { messages: [], nextCursor: null, omittedItemCount: 2 },
+  } as never);
+
+  const result = await readLogs();
+
+  expect(result.logsReady).toBe(true);
+  expect(result.transcript).toEqual({
+    version: 'v2',
+    messages: [],
+    incompleteMessageCount: 2,
+  });
+  expect(result.logs).toEqual([
+    expect.objectContaining({
+      eventType: 'status',
+      message: 'Transcript incomplete: 2 messages have missing content.',
+    }),
+  ]);
+});
+
+it('surfaces an allowlisted transcript read failure without leaking source errors', async () => {
+  mockLimit.mockResolvedValueOnce([]).mockResolvedValueOnce([
+    {
+      sessionId: 'ses_123',
+      userId: 'owner',
+      organizationId: null,
+      version: 2,
+      cloudAgentSessionId: 'workspace_123',
+    },
+  ]);
+  jest.mocked(fetchSessionSnapshot).mockRejectedValue(new Error('Snapshot worker down'));
+  jest
+    .mocked(fetchCloudAgentSessionHistory)
+    .mockRejectedValue(new Error('Cloud Agent upstream body secret'));
+  jest
+    .mocked(fetchSessionMessagesPage)
+    .mockRejectedValue(new Error('Session ingest messages page failed: 503 Upstream body secret'));
+
+  const error = await readLogs().catch((thrown: unknown) => thrown);
+
+  expect(error).toMatchObject({
+    code: 'BAD_GATEWAY',
+    message: 'Failed to load the session transcript: the transcript source did not answer',
+  });
+  expect((error as Error).message).not.toContain('Snapshot worker down');
+  expect((error as Error).message).not.toContain('Cloud Agent upstream body secret');
+  expect((error as Error).message).not.toContain('Upstream body secret');
+  expect(errorExceptInTest).toHaveBeenCalledWith(
+    JSON.stringify({
+      event: 'webhook_request_logs_transcript_source_failed',
+      source: 'transcript',
+      reason: 'the transcript source did not answer',
+    })
+  );
+  expect(errorExceptInTest).toHaveBeenCalledWith(
+    JSON.stringify({
+      event: 'webhook_request_logs_transcript_source_failed',
+      source: 'cloud-agent',
+      reason: 'the transcript source did not answer',
+    })
+  );
+  expect(errorExceptInTest).toHaveBeenCalledWith(
+    JSON.stringify({
+      event: 'webhook_request_logs_transcript_source_failed',
+      source: 'ingest-history',
+      reason: 'Session Ingest messages page failed: 503',
+    })
+  );
+  const logged = JSON.stringify(jest.mocked(errorExceptInTest).mock.calls);
+  expect(logged).not.toContain('Snapshot worker down');
+  expect(logged).not.toContain('Cloud Agent upstream body secret');
+  expect(logged).not.toContain('Upstream body secret');
+});
+
+it('preserves native Session Sync message order in the transcript and flat logs', async () => {
+  mockSessionSyncWorkerUrl = 'https://sync.test';
+  const state = { version: 1, sessionID: 'ses_sync', revision: 1, position: 4 };
+  const fetchMock = jest.fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>();
+  fetchMock
+    .mockResolvedValueOnce(Response.json({ ...state, deleted: false }))
+    .mockResolvedValueOnce(
+      Response.json({
+        ...state,
+        next: null,
+        entities: [
+          {
+            kind: 'session',
+            id: 'ses_sync',
+            revision: 1,
+            value: {
+              id: 'ses_sync',
+              origin: { directory: '/workspace' },
+              title: 'Sync transcript',
+              time: { created: 1, updated: 2 },
+            },
+          },
+          {
+            kind: 'message',
+            id: 'msg_z',
+            revision: 1,
+            value: {
+              seq: 1,
+              message: { id: 'msg_z', type: 'user', time: { created: 2 }, text: 'first native' },
+            },
+          },
+          {
+            kind: 'message',
+            id: 'msg_a',
+            revision: 1,
+            value: {
+              seq: 2,
+              message: { id: 'msg_a', type: 'user', time: { created: 2 }, text: 'second native' },
+            },
+          },
+        ],
+      })
+    );
+  const fetchSpy = jest.spyOn(global, 'fetch').mockImplementation(fetchMock);
+  mockLimit.mockResolvedValueOnce([]).mockResolvedValueOnce([
+    {
+      sessionId: 'ses_sync',
+      userId: 'owner',
+      organizationId: null,
+      version: 2,
+      cloudAgentSessionId: null,
+    },
+  ]);
+
+  try {
+    const result = await readLogs();
+
+    expect(result.logsReady).toBe(true);
+    if (!result.transcript || result.transcript.version !== 'v2') {
+      throw new Error('Expected a v2 transcript');
+    }
+    expect(result.transcript.messages.map(message => message.info.id)).toEqual(['msg_z', 'msg_a']);
+    expect(result.logs.map(entry => entry.message)).toEqual(['first native', 'second native']);
+  } finally {
+    fetchSpy.mockRestore();
+  }
 });
 
 it('returns empty when a v1 blob is missing', async () => {

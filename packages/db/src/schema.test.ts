@@ -3608,3 +3608,238 @@ describe('sandbox operation ledger schema', () => {
     ]);
   });
 });
+
+describe('manual request label partitions', () => {
+  const tables = {
+    manual_request_label_attempts: 'usage_id',
+    manual_request_labels: 'request_claim',
+  } as const;
+  const partitionCount = schema.MANUAL_REQUEST_LABEL_PARTITIONS;
+  const claim = () => Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url');
+
+  // Drizzle cannot express partitioning, so a regenerated migration would create plain tables
+  // without failing `drizzle check`. This pins the hand-written layout.
+  it('hash partitions both tables on their request key into fixed partitions', async () => {
+    const { rows } = await schemaTestDb.db.execute(sql`
+      SELECT c.relname AS table, c.relkind::text AS kind, p.partstrat::text AS strategy,
+        (SELECT array_agg(a.attname::text ORDER BY k.position)
+          FROM unnest(p.partattrs::int2[]) WITH ORDINALITY AS k(attnum, position)
+          JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.attnum) AS key,
+        (SELECT coalesce(array_agg(
+            child.relname || ' ' || pg_get_expr(child.relpartbound, child.oid)
+            ORDER BY child.relname), '{}')
+          FROM pg_inherits i
+          JOIN pg_class child ON child.oid = i.inhrelid
+          WHERE i.inhparent = c.oid) AS partitions
+      FROM pg_class c
+      LEFT JOIN pg_partitioned_table p ON p.partrelid = c.oid
+      WHERE c.oid IN (
+        'public.manual_request_label_attempts'::regclass, 'public.manual_request_labels'::regclass
+      )
+      ORDER BY c.relname
+    `);
+    expect(rows).toEqual(
+      Object.entries(tables).map(([table, key]) => ({
+        table,
+        kind: 'p',
+        strategy: 'h',
+        key: [key],
+        partitions: Array.from({ length: partitionCount }, (_, remainder) => {
+          const suffix = String(remainder).padStart(2, '0');
+          return `${table}_p${suffix} FOR VALUES WITH (modulus ${partitionCount}, remainder ${remainder})`;
+        }),
+      }))
+    );
+  });
+
+  it('keys users and sessions by numeric id and indexes users for erasure', async () => {
+    const columns = await schemaTestDb.db.execute(sql`
+      SELECT table_name AS table, column_name AS column, data_type AS type, is_nullable AS nullable
+      FROM information_schema.columns
+      WHERE table_schema = 'public'
+        AND table_name IN ('manual_request_label_attempts', 'manual_request_labels')
+        AND column_name IN ('user_numeric_id', 'session_numeric_id', 'kilo_user_id', 'session_id')
+      ORDER BY table_name, column_name
+    `);
+    expect(columns.rows).toEqual([
+      {
+        table: 'manual_request_label_attempts',
+        column: 'user_numeric_id',
+        type: 'integer',
+        nullable: 'NO',
+      },
+      {
+        table: 'manual_request_labels',
+        column: 'session_numeric_id',
+        type: 'bigint',
+        nullable: 'YES',
+      },
+      {
+        table: 'manual_request_labels',
+        column: 'user_numeric_id',
+        type: 'integer',
+        nullable: 'NO',
+      },
+    ]);
+
+    const indexes = await schemaTestDb.db.execute(sql`
+      SELECT indexrelid::regclass::text AS name, pg_get_indexdef(indexrelid, 1, true) AS column
+      FROM pg_index
+      WHERE indrelid IN (
+        'public.manual_request_label_attempts'::regclass, 'public.manual_request_labels'::regclass
+      )
+      ORDER BY 1
+    `);
+    expect(indexes.rows).toEqual([
+      { name: '"IDX_manual_request_label_attempts_user_numeric_id"', column: 'user_numeric_id' },
+      { name: '"IDX_manual_request_labels_user_numeric_id"', column: 'user_numeric_id' },
+      { name: 'manual_request_label_attempts_pkey', column: 'usage_id' },
+      { name: 'manual_request_labels_pkey', column: 'request_claim' },
+    ]);
+  });
+
+  it('keeps one label per request and one attempt per usage id across retries and midnight', async () => {
+    const rollback = new Error('rollback manual request label fixtures');
+    await expect(
+      schemaTestDb.db.transaction(async tx => {
+        const user = 987654341;
+        const otherUser = 987654342;
+        const [firstStep, toolFollowUp] = [claim(), claim()];
+        const [firstUsage, toolUsage, retryUsage] = [0, 1, 2].map(() => crypto.randomUUID());
+        const label = (requestClaim: string, usageId: string, createdAt: string) => ({
+          request_claim: requestClaim,
+          user_numeric_id: user,
+          session_numeric_id: null,
+          step_kind:
+            requestClaim === firstStep
+              ? schema.MANUAL_REQUEST_LABEL_STEP_KIND_CODES.first_step
+              : schema.MANUAL_REQUEST_LABEL_STEP_KIND_CODES.tool_follow_up,
+          turn_message_id: requestClaim === firstStep ? 'turn-message' : null,
+          first_usage_id: usageId,
+          requested_model_id: 1,
+          status: schema.MANUAL_REQUEST_LABEL_STATUS_CODES.claimed,
+          created_at: createdAt,
+        });
+        const claimLabel = (requestClaim: string, usageId: string, createdAt: string) =>
+          tx
+            .insert(schema.manual_request_labels)
+            .values(label(requestClaim, usageId, createdAt))
+            .onConflictDoNothing()
+            .returning({ claim: schema.manual_request_labels.request_claim });
+        const recordAttempt = (usageId: string, requestClaim: string, userNumericId = user) =>
+          tx
+            .insert(schema.manual_request_label_attempts)
+            .values({
+              usage_id: usageId,
+              user_numeric_id: userNumericId,
+              request_claim: requestClaim,
+            })
+            .onConflictDoNothing()
+            .returning({ usageId: schema.manual_request_label_attempts.usage_id });
+        const counts = async () => {
+          const [labels] = await tx
+            .select({ count: sql<number>`count(*)::int` })
+            .from(schema.manual_request_labels)
+            .where(eq(schema.manual_request_labels.user_numeric_id, user));
+          const [attempts] = await tx
+            .select({ count: sql<number>`count(*)::int` })
+            .from(schema.manual_request_label_attempts)
+            .where(eq(schema.manual_request_label_attempts.user_numeric_id, user));
+          return [labels.count, attempts.count];
+        };
+
+        const beforeMidnight = '2026-01-01T23:59:59.000Z';
+        const afterMidnight = '2026-01-02T00:00:01.000Z';
+        expect(await claimLabel(firstStep, firstUsage, beforeMidnight)).toHaveLength(1);
+        expect(await recordAttempt(firstUsage, firstStep)).toHaveLength(1);
+        expect(await claimLabel(toolFollowUp, toolUsage, beforeMidnight)).toHaveLength(1);
+        expect(await recordAttempt(toolUsage, toolFollowUp)).toHaveLength(1);
+
+        // The first step retries after midnight with a new usage id: the claim is kept, and the
+        // new attempt joins it.
+        expect(await claimLabel(firstStep, retryUsage, afterMidnight)).toHaveLength(0);
+        expect(await recordAttempt(retryUsage, firstStep)).toHaveLength(1);
+        expect(await counts()).toEqual([2, 3]);
+
+        // Replaying the retry's usage id changes nothing.
+        expect(await claimLabel(firstStep, retryUsage, afterMidnight)).toHaveLength(0);
+        expect(await recordAttempt(retryUsage, firstStep)).toHaveLength(0);
+        expect(await counts()).toEqual([2, 3]);
+        const [kept] = await tx
+          .select({
+            firstUsageId: schema.manual_request_labels.first_usage_id,
+            createdAt: schema.manual_request_labels.created_at,
+          })
+          .from(schema.manual_request_labels)
+          .where(eq(schema.manual_request_labels.request_claim, firstStep));
+        expect(kept.firstUsageId).toBe(firstUsage);
+        expect(new Date(kept.createdAt).toISOString()).toBe(beforeMidnight);
+
+        // A usage id is unique across users, not only within one.
+        expect(await recordAttempt(retryUsage, firstStep, otherUser)).toHaveLength(0);
+        await expect(
+          tx.transaction(nested =>
+            nested.insert(schema.manual_request_label_attempts).values({
+              usage_id: retryUsage,
+              user_numeric_id: otherUser,
+              request_claim: firstStep,
+            })
+          )
+        ).rejects.toMatchObject({
+          cause: {
+            code: '23505',
+            constraint: expect.stringMatching(/^manual_request_label_attempts_p\d{2}_pkey$/),
+          },
+        });
+        throw rollback;
+      })
+    ).rejects.toBe(rollback);
+  });
+
+  it('prunes the usage-to-label join to one partition of each table', async () => {
+    const rollback = new Error('rollback manual request label join fixtures');
+    await expect(
+      schemaTestDb.db.transaction(async tx => {
+        // Small fixtures plan hash joins over every partition; readers probe a few usage rows.
+        await tx.execute(sql`SET LOCAL enable_hashjoin = off`);
+        await tx.execute(sql`SET LOCAL enable_mergejoin = off`);
+        const claims = Array.from({ length: 2 * partitionCount }, claim);
+        const usageIds = claims.map(() => crypto.randomUUID());
+        await tx.insert(schema.manual_request_labels).values(
+          claims.map((requestClaim, index) => ({
+            request_claim: requestClaim,
+            user_numeric_id: 987654341,
+            step_kind: schema.MANUAL_REQUEST_LABEL_STEP_KIND_CODES.tool_follow_up,
+            first_usage_id: usageIds[index],
+            requested_model_id: 1,
+            status: schema.MANUAL_REQUEST_LABEL_STATUS_CODES.claimed,
+          }))
+        );
+        await tx.insert(schema.manual_request_label_attempts).values(
+          claims.map((requestClaim, index) => ({
+            usage_id: usageIds[index],
+            user_numeric_id: 987654341,
+            request_claim: requestClaim,
+          }))
+        );
+        const plan = await tx.execute<{ 'QUERY PLAN': string }>(sql`
+          EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF, BUFFERS OFF)
+          SELECT label.task_type
+          FROM unnest(ARRAY[${usageIds[0]}]::uuid[]) AS source(usage_id)
+          JOIN ${schema.manual_request_label_attempts} AS attempt
+            ON attempt.usage_id = source.usage_id
+          JOIN ${schema.manual_request_labels} AS label
+            ON label.request_claim = attempt.request_claim
+        `);
+        const lines = plan.rows.map(row => row['QUERY PLAN']);
+        for (const table of Object.keys(tables)) {
+          const scanned = lines.filter(line =>
+            new RegExp(` on ${table}_p\\d{2} \\S+ \\(actual `).test(line)
+          );
+          expect(scanned).toHaveLength(1);
+        }
+        throw rollback;
+      })
+    ).rejects.toBe(rollback);
+  });
+});

@@ -131,6 +131,11 @@ import {
   impact_conversion_reports,
   github_branch_pull_requests,
   auto_routing_custom_routers,
+  manual_request_labels,
+  manual_request_label_attempts,
+  MANUAL_REQUEST_LABEL_PARTITIONS,
+  MANUAL_REQUEST_LABEL_STATUS_CODES,
+  MANUAL_REQUEST_LABEL_STEP_KIND_CODES,
   github_install_states,
   code_review_feedback_events,
   code_review_memory_proposals,
@@ -229,7 +234,8 @@ import {
 import { hosted_domain_specials } from '@kilocode/web-shared/lib/auth/constants';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { forceImmediateExpirationRecomputation } from '@kilocode/web-shared/lib/balanceCache';
-import { randomUUID } from 'crypto';
+import { randomBytes, randomUUID } from 'crypto';
+import { ACCOUNT_ERASURE_LOCK_KEY } from '@kilocode/db/account-erasure-lock';
 import {
   KiloPassCadence,
   KiloPassIssuanceItemKind,
@@ -8808,6 +8814,131 @@ describe('User', () => {
           .from(auto_routing_custom_routers)
           .where(eq(auto_routing_custom_routers.owned_by_user_id, otherUser.id))
       ).toHaveLength(1);
+    });
+
+    it('erases manual labels across partitions', async () => {
+      const user = await insertTestUser();
+      const otherUser = await insertTestUser();
+      // Both users use the same external session name, so their labels share one session id.
+      const [session] = await db
+        .insert(usage_session)
+        .values({ session_id: `shared-session-${randomUUID()}` })
+        .returning();
+      const newClaim = () => randomBytes(32).toString('base64url');
+
+      // Two keys that hash to different partitions of `table`.
+      const keysInTwoPartitions = async (
+        table: 'manual_request_labels' | 'manual_request_label_attempts',
+        keyType: 'text' | 'uuid',
+        newKey: () => string
+      ) => {
+        const keys = new Map<number, string>();
+        while (keys.size < 2) {
+          const key = newKey();
+          const { rows } = await db.execute<{ remainder: number }>(sql`
+            SELECT remainder
+            FROM generate_series(0, ${MANUAL_REQUEST_LABEL_PARTITIONS - 1}::int) AS remainder
+            WHERE satisfies_hash_partition(
+              ${table}::regclass, ${MANUAL_REQUEST_LABEL_PARTITIONS}::int, remainder,
+              ${key}::${sql.raw(keyType)}
+            )
+          `);
+          if (!keys.has(rows[0].remainder)) keys.set(rows[0].remainder, key);
+        }
+        return [...keys.values()];
+      };
+      const label = (userNumericId: number, requestClaim: string) => ({
+        request_claim: requestClaim,
+        user_numeric_id: userNumericId,
+        session_numeric_id: session.session_numeric_id,
+        step_kind: MANUAL_REQUEST_LABEL_STEP_KIND_CODES.tool_follow_up,
+        first_usage_id: randomUUID(),
+        requested_model_id: 1,
+        status: MANUAL_REQUEST_LABEL_STATUS_CODES.claimed,
+      });
+      const seed = async (userNumericId: number) => {
+        const claims = await keysInTwoPartitions('manual_request_labels', 'text', newClaim);
+        const usageIds = await keysInTwoPartitions(
+          'manual_request_label_attempts',
+          'uuid',
+          randomUUID
+        );
+        await db
+          .insert(manual_request_labels)
+          .values(claims.map(claim => label(userNumericId, claim)));
+        await db.insert(manual_request_label_attempts).values(
+          usageIds.map((usageId, index) => ({
+            usage_id: usageId,
+            user_numeric_id: userNumericId,
+            request_claim: claims[index],
+          }))
+        );
+        return claims;
+      };
+      const partitionsOf = (userNumericId: number) =>
+        Promise.all(
+          [manual_request_labels, manual_request_label_attempts].map(async table =>
+            (
+              await db
+                .select({ partition: sql<string>`${table}.tableoid::regclass::text` })
+                .from(table)
+                .where(eq(table.user_numeric_id, userNumericId))
+            )
+              .map(row => row.partition)
+              .sort()
+          )
+        );
+      const expectTwoPartitionsEach = (partitions: string[][]) => {
+        for (const [table, names] of [
+          ['manual_request_labels', partitions[0]],
+          ['manual_request_label_attempts', partitions[1]],
+        ] as const) {
+          expect(names).toHaveLength(2);
+          expect(new Set(names).size).toBe(2);
+          for (const name of names) expect(name).toMatch(new RegExp(`^${table}_p\\d{2}$`));
+        }
+      };
+
+      const claims = await seed(user.user_numeric_id);
+      await seed(otherUser.user_numeric_id);
+      expectTwoPartitionsEach(await partitionsOf(user.user_numeric_id));
+
+      await softDeleteUser(user.id);
+
+      // A write delayed past the erasure takes the erasure lock shared and writes only for an
+      // unblocked user. Erasure leaves the account blocked, so it writes nothing.
+      await db.transaction(async tx => {
+        await tx.execute(
+          sql`SELECT pg_advisory_xact_lock_shared(hashtext(${ACCOUNT_ERASURE_LOCK_KEY}))`
+        );
+        const writableUser = sql`
+          FROM ${kilocode_users}
+          WHERE ${kilocode_users.id} = ${user.id}
+            AND ${kilocode_users.blocked_at} IS NULL
+            AND ${kilocode_users.blocked_reason} IS NULL
+        `;
+        const delayed = label(user.user_numeric_id, claims[0]);
+        await tx.execute(sql`
+          INSERT INTO ${manual_request_labels}
+            (request_claim, user_numeric_id, session_numeric_id, step_kind, first_usage_id,
+             requested_model_id, status)
+          SELECT ${delayed.request_claim}, ${kilocode_users.user_numeric_id},
+            ${delayed.session_numeric_id}::bigint, ${delayed.step_kind}::smallint,
+            ${delayed.first_usage_id}::uuid, ${delayed.requested_model_id}::int,
+            ${delayed.status}::smallint
+          ${writableUser}
+          ON CONFLICT DO NOTHING
+        `);
+        await tx.execute(sql`
+          INSERT INTO ${manual_request_label_attempts} (usage_id, user_numeric_id, request_claim)
+          SELECT ${randomUUID()}::uuid, ${kilocode_users.user_numeric_id}, ${claims[0]}
+          ${writableUser}
+          ON CONFLICT DO NOTHING
+        `);
+      });
+
+      expect(await partitionsOf(user.user_numeric_id)).toEqual([[], []]);
+      expectTwoPartitionsEach(await partitionsOf(otherUser.user_numeric_id));
     });
 
     it('should delete github_branch_pull_requests owned by user', async () => {

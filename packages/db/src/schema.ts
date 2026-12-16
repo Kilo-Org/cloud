@@ -3150,6 +3150,90 @@ export const auto_routing_usage_hourly_hours = pgTable('auto_routing_usage_hourl
   build_version: integer().notNull().default(1),
 });
 
+// Persisted codes: append values; never renumber or reuse a retired code.
+export const MANUAL_REQUEST_LABEL_STEP_KIND_CODES = { first_step: 1, tool_follow_up: 2 } as const;
+export const MANUAL_REQUEST_LABEL_STATUS_CODES = { claimed: 1, labelled: 2, failed: 3 } as const;
+
+/** Hash partitions per manual label table, named `<table>_p00` to `<table>_p15`. */
+export const MANUAL_REQUEST_LABEL_PARTITIONS = 16;
+
+const LABELLED_STATUS = sql.raw(String(MANUAL_REQUEST_LABEL_STATUS_CODES.labelled));
+
+function codeList(codes: Record<string, number>) {
+  return sql.raw(Object.values(codes).join(', '));
+}
+
+// One classifier label per logical request on a hand-picked model. The first attempt to insert
+// the claim labels it; a failed label keeps its claim so a retry does not classify again. Rows
+// are kept like usage rows and erased with the user's data.
+//
+// Hash partitioned on `request_claim` into MANUAL_REQUEST_LABEL_PARTITIONS partitions created by
+// the migration; Drizzle cannot express partitioning, and `schema.test.ts` asserts the layout.
+// Ids are logical references without foreign keys, like `enkrypt_usage_v2`'s: `user_numeric_id`
+// to `kilocode_users`, `session_numeric_id` to `usage_session`, and the model ids to `usage_model`.
+export const manual_request_labels = pgTable(
+  'manual_request_labels',
+  {
+    // An HMAC over the user, session and request anchor, so it is unique across users.
+    // Unpadded base64url of 32 bytes: always 43 characters, checked by the store.
+    request_claim: text().primaryKey(),
+    user_numeric_id: integer().notNull(),
+    // Null when the request's session id is empty after the `usage_session` length cap.
+    session_numeric_id: bigint({ mode: 'number' }),
+    step_kind: smallint().notNull(),
+    // Linkage only; neither the claim nor the usage join reads it.
+    turn_message_id: text(),
+    first_usage_id: uuid().notNull(),
+    task_type: smallint(),
+    subtask_type: smallint(),
+    context_complexity: smallint(),
+    reasoning_complexity: smallint(),
+    risk_level: smallint(),
+    execution_mode: smallint(),
+    requires_tools: boolean(),
+    confidence: real(),
+    requested_model_id: integer().notNull(),
+    classifier_model_id: integer(),
+    status: smallint().notNull(),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+    labelled_at: timestamp({ withTimezone: true, mode: 'string' }),
+  },
+  table => [
+    // Account erasure deletes by user.
+    index('IDX_manual_request_labels_user_numeric_id').on(table.user_numeric_id),
+    check(
+      'manual_request_labels_step_kind_check',
+      sql`${table.step_kind} IN (${codeList(MANUAL_REQUEST_LABEL_STEP_KIND_CODES)})`
+    ),
+    check(
+      'manual_request_labels_first_step_turn_check',
+      sql`${table.step_kind} <> ${sql.raw(String(MANUAL_REQUEST_LABEL_STEP_KIND_CODES.first_step))} OR ${table.turn_message_id} IS NOT NULL`
+    ),
+    // Labelled exactly when the label is set: any other status has no task type or label time.
+    check(
+      'manual_request_labels_status_check',
+      sql`${table.status} IN (${codeList(MANUAL_REQUEST_LABEL_STATUS_CODES)})
+        AND ((${table.status} = ${LABELLED_STATUS} AND ${table.labelled_at} IS NOT NULL AND ${table.task_type} IS NOT NULL)
+          OR (${table.status} <> ${LABELLED_STATUS} AND ${table.labelled_at} IS NULL AND ${table.task_type} IS NULL))`
+    ),
+  ]
+);
+
+// One row per gateway attempt of a labelled request, so each usage row joins its request's label.
+// Hash partitioned on `usage_id` like the labels table; `usage_id` stays unique across users.
+export const manual_request_label_attempts = pgTable(
+  'manual_request_label_attempts',
+  {
+    usage_id: uuid().primaryKey(),
+    user_numeric_id: integer().notNull(),
+    request_claim: text().notNull(),
+  },
+  table => [
+    // Account erasure deletes by user.
+    index('IDX_manual_request_label_attempts_user_numeric_id').on(table.user_numeric_id),
+  ]
+);
+
 // `usage_hourly` summed per UTC day, with the same dimensions and measures. Built from
 // `usage_hourly` once all 24 hours of a day are recorded in `usage_hourly_hours`, and rebuilt
 // when one of those hours is rebuilt later. A busy day holds roughly 120k rows, about a third of

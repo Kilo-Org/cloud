@@ -3375,6 +3375,13 @@
       "when": 1797413970005,
       "tag": "0481_sweet_post",
       "breakpoints": true
+    },
+    {
+      "idx": 482,
+      "version": "7",
+      "when": 1797431711997,
+      "tag": "0482_manual_request_labels",
+      "breakpoints": true
     }
   ]
 }

@@ -129,6 +129,11 @@ analyzes every partitioned table in `public`, including new ones; a large new
 table must still fit its time budget, because ANALYZE on a parent also
 re-analyzes every partition unless `ANALYZE ONLY` (PostgreSQL 18+) is used.
 
+As an exception to "Schema and migrations", a generated migration may get a
+hand-written `PARTITION BY` clause and a `DO` block that creates the partitions,
+as `0437_enkrypt_usage_v2.sql` does, when a test in `schema.test.ts` asserts the
+resulting partitioning.
+
 ## Usage rollups
 
 `usage_hourly` and `usage_daily` (completion markers `usage_hourly_hours` and

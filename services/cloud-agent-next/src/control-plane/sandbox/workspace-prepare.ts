@@ -1,4 +1,5 @@
 import { networkSecretProviderError } from '@kilocode/worker-utils/network-secrets';
+import type { EnvironmentRepositoryIdentity } from '@kilocode/cloud-agent-profile';
 import {
   readWorkspaceSnapshot,
   readWorkspaceSnapshotAllocation,
@@ -63,6 +64,7 @@ import {
   prepareFrameTokensContained,
   workspaceScmFrameCredentials,
   workspaceScmPreflight,
+  workspaceScmRepositoryKey,
   writeWorkspaceScmGrant,
 } from './workspace-scm-grant.js';
 
@@ -216,7 +218,7 @@ export function prepareRefusal(facts: {
   workspace: Pick<WorkspaceSpecRecord, 'workspaceId' | 'specRevision' | 'prepareSpecJson'> & {
     spec: Pick<
       WorkspaceSpecRecord['spec'],
-      'directory' | 'mode' | 'environmentSetupCommandCount' | 'repositories'
+      'directory' | 'mode' | 'environmentSetupCommandCount' | 'repositories' | 'environment'
     >;
   };
   allocation: Pick<AllocationState, 'kind' | 'unconfirmedProviderRef'>;
@@ -261,7 +263,8 @@ export function prepareRefusal(facts: {
       workspaceGitUrls(spec).some(url => !admittedPaths.has(repositoryPath(url).toLowerCase())) ||
       spec.roots?.some(
         root => repositoryPath(root.git.url).toLowerCase() !== root.repoFullName.toLowerCase()
-      )
+      ) ||
+      !cloneSourcesAdmitted(spec, workspace.spec)
     )
       return { fault: 'The preparation repository does not match the workspace spec' };
   } else if (workspaceGitUrls(spec).length > 0) {
@@ -270,6 +273,55 @@ export function prepareRefusal(facts: {
   if (allocation.kind === 'stopping' || (facts.v1 && allocation.unconfirmedProviderRef !== null))
     return { error: WORKSPACE_STOPPING };
   return null;
+}
+
+/**
+ * Whether every URL the preparation clones names its repository on the platform and host the
+ * workspace admitted, so a repository on one platform cannot stand in for the same path on
+ * another. An environment records each repository's clone identity; without one the workspace
+ * records only the path, and the platform must agree with the host.
+ */
+function cloneSourcesAdmitted(
+  spec: SandboxPrepareSpec,
+  workspace: Pick<WorkspaceSpecRecord['spec'], 'repositories' | 'environment'>
+): boolean {
+  const environment = workspace.environment;
+  const admitted: Array<{ name: string; key: string | null }> | null =
+    environment === null
+      ? null
+      : environment.repositories !== undefined
+        ? environment.repositories.map(member => ({
+            name: member.repoFullName.toLowerCase(),
+            key: identityKey(member.identity),
+          }))
+        : workspace.repositories.map(repository => ({
+            name: repository.fullName.toLowerCase(),
+            key: identityKey(environment.repository),
+          }));
+  const sources = [
+    ...(spec.git === undefined ? [] : [{ git: spec.git, name: undefined }]),
+    ...(spec.roots ?? []).map(root => ({ git: root.git, name: root.repoFullName.toLowerCase() })),
+  ];
+  return sources.every(source => {
+    const key = workspaceScmRepositoryKey(source.git.url, source.git.platform);
+    if (key === null) return false;
+    if (admitted === null) return true;
+    return admitted.some(
+      member => member.key === key && (source.name === undefined || member.name === source.name)
+    );
+  });
+}
+
+/** The comparable key of an environment repository's clone identity, or null. */
+function identityKey(identity: EnvironmentRepositoryIdentity): string | null {
+  switch (identity.platform) {
+    case 'github':
+      return workspaceScmRepositoryKey(`https://github.com/${identity.repoFullName}`, 'github');
+    case 'gitlab':
+      return workspaceScmRepositoryKey(identity.cloneUrl, 'gitlab');
+    default:
+      return null;
+  }
 }
 
 /** The `owner/name` path a clone URL names. */

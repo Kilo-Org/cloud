@@ -47,6 +47,33 @@ const twoRepositories = workspace({
   repositories: [{ fullName: 'o/r' }, { fullName: 'o/s' }],
 });
 
+type RepositoryIdentity =
+  | { platform: 'github'; repoFullName: string }
+  | { platform: 'gitlab'; cloneUrl: string };
+
+/** A workspace whose environment admits these repositories, by name and clone identity. */
+function environmentWorkspace(...members: Array<[string, RepositoryIdentity]>) {
+  return workspace({
+    mode: 'repository',
+    repositories: members.map(([fullName]) => ({ fullName })),
+    environment: {
+      environmentId: '22222222-2222-4222-8222-222222222222',
+      owner: { type: 'user', id: 'user-1' },
+      configurationRevision: 1,
+      repositories: members.map(([repoFullName, identity]) => ({
+        identity,
+        repoFullName,
+        leaf: repoFullName.split('/')[1]!,
+      })),
+    },
+  });
+}
+
+const githubEnvironment = environmentWorkspace(
+  ['o/r', { platform: 'github', repoFullName: 'o/r' }],
+  ['o/s', { platform: 'github', repoFullName: 'o/s' }]
+);
+
 type PrepareFacts = Parameters<typeof prepareRefusal>[0];
 
 /** A blank workspace's first preparation on a connected allocation. */
@@ -62,6 +89,7 @@ function prepareFacts(overrides: Partial<PrepareFacts> = {}): PrepareFacts {
         mode: 'blank',
         environmentSetupCommandCount: 0,
         repositories: [],
+        environment: null,
       },
     },
     allocation: { kind: 'connected', unconfirmedProviderRef: null },
@@ -183,6 +211,46 @@ describe('prepareRefusal', () => {
           return spec;
         })(),
         workspace: twoRepositories,
+      },
+      'fault: The preparation repository does not match the workspace spec',
+    ],
+    [
+      'accepts the git roots of the repositories the environment admitted',
+      { spec: rootsSpec('o/r', 'o/s'), workspace: githubEnvironment },
+      null,
+    ],
+    [
+      'faults a GitLab root standing in for a GitHub repository the environment admitted',
+      {
+        spec: (() => {
+          const spec = rootsSpec('o/r', 'o/s');
+          spec.roots![0]!.git = { url: 'https://gitlab.com/o/r', platform: 'gitlab' };
+          return spec;
+        })(),
+        workspace: githubEnvironment,
+      },
+      'fault: The preparation repository does not match the workspace spec',
+    ],
+    [
+      'faults a root on another GitLab host than the environment admitted',
+      {
+        spec: (() => {
+          const spec = rootsSpec('o/r');
+          spec.roots![0]!.git = { url: 'https://gitlab.example.com/o/r', platform: 'gitlab' };
+          return spec;
+        })(),
+        workspace: environmentWorkspace([
+          'o/r',
+          { platform: 'gitlab', cloneUrl: 'https://gitlab.com/o/r' },
+        ]),
+      },
+      'fault: The preparation repository does not match the workspace spec',
+    ],
+    [
+      'faults a launch repository whose platform contradicts its host',
+      {
+        spec: { ...repositorySpec, git: { url: 'https://github.com/o/r', platform: 'gitlab' } },
+        workspace: workspace({ mode: 'repository', repositories: [{ fullName: 'o/r' }] }),
       },
       'fault: The preparation repository does not match the workspace spec',
     ],

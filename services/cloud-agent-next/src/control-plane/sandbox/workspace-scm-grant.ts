@@ -162,6 +162,7 @@ function targetOf(url: string, platform: string | undefined): WorkspaceScmTarget
     };
   }
   if (kind === 'gitlab') {
+    if (parsed.host === 'github.com') throw new WorkspaceScmRefusal('unsupported_repository_host');
     return {
       url,
       platform: 'gitlab',
@@ -169,6 +170,21 @@ function targetOf(url: string, platform: string | undefined): WorkspaceScmTarget
     };
   }
   throw new WorkspaceScmRefusal('unsupported_repository_platform');
+}
+
+/**
+ * The repository a clone URL names on `platform`, as one comparable key, or null when the platform
+ * and host do not name a repository the Sandbox DO can issue for.
+ */
+export function workspaceScmRepositoryKey(
+  url: string,
+  platform: string | undefined
+): string | null {
+  try {
+    return JSON.stringify(targetOf(url, platform).repository).toLowerCase();
+  } catch {
+    return null;
+  }
 }
 
 /** The repositories a preparation clones, the launch repository first, each once. */

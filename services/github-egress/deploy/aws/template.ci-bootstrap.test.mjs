@@ -137,6 +137,15 @@ test('CI deploy role restricts writes to tagged builders, change sets, and expli
   assert.deepEqual(bySid.ManageTaggedBuilders.Condition, {
     StringEquals: { 'ec2:ResourceTag/Purpose': 'github-egress-builder' },
   });
+  assert.ok(bySid.ManageTaggedBuilders.Action.includes('ec2:GetConsoleOutput'));
+  assert.ok(!bySid.ReadOnlyInspect.Action.includes('ec2:GetConsoleOutput'));
+  assert.deepEqual(bySid.UpdateEgressAutoScalingGroups.Action, [
+    'autoscaling:UpdateAutoScalingGroup',
+    'autoscaling:SetDesiredCapacity',
+    'autoscaling:TerminateInstanceInAutoScalingGroup',
+    'autoscaling:SuspendProcesses',
+    'autoscaling:ResumeProcesses',
+  ]);
   assert.deepEqual(bySid.PruneOldEgressAmis.Condition, {
     StringEquals: { 'ec2:ResourceTag/Purpose': 'github-egress' },
   });

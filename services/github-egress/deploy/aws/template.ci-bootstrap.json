@@ -463,19 +463,31 @@
                     "ec2:DescribeInstanceStatus",
                     "ec2:DescribeSnapshots",
                     "ec2:DescribeAddresses",
+                    "ec2:DescribeAvailabilityZones",
                     "ec2:DescribeNatGateways",
+                    "ec2:DescribeNetworkAcls",
                     "ec2:DescribeLaunchTemplates",
                     "ec2:DescribeLaunchTemplateVersions",
                     "ec2:DescribeSubnets",
                     "ec2:DescribeSecurityGroups",
                     "ec2:DescribeVpcs",
                     "ec2:DescribeTags",
-                    "ec2:GetConsoleOutput",
                     "autoscaling:DescribeAutoScalingGroups",
+                    "autoscaling:DescribeAutoScalingInstances",
+                    "autoscaling:DescribeLifecycleHooks",
+                    "autoscaling:DescribeNotificationConfigurations",
                     "autoscaling:DescribeScalingActivities",
+                    "autoscaling:DescribeScheduledActions",
                     "autoscaling:DescribeTags",
+                    "elasticloadbalancing:DescribeCapacityReservation",
+                    "elasticloadbalancing:DescribeLoadBalancerAttributes",
+                    "elasticloadbalancing:DescribeLoadBalancers",
+                    "elasticloadbalancing:DescribeTags",
                     "elasticloadbalancing:DescribeTargetHealth",
                     "elasticloadbalancing:DescribeTargetGroups",
+                    "logs:DescribeIndexPolicies",
+                    "logs:DescribeLogGroups",
+                    "logs:DescribeResourcePolicies",
                     "cloudformation:ValidateTemplate",
                     "sts:GetCallerIdentity"
                   ],
@@ -582,7 +594,12 @@
                 {
                   "Sid": "ManageTaggedBuilders",
                   "Effect": "Allow",
-                  "Action": ["ec2:StopInstances", "ec2:TerminateInstances", "ec2:CreateImage"],
+                  "Action": [
+                    "ec2:GetConsoleOutput",
+                    "ec2:StopInstances",
+                    "ec2:TerminateInstances",
+                    "ec2:CreateImage"
+                  ],
                   "Resource": [
                     {
                       "Fn::Sub": "arn:${AWS::Partition}:ec2:us-east-1:${AWS::AccountId}:instance/*"
@@ -682,6 +699,8 @@
                   "Effect": "Allow",
                   "Action": [
                     "autoscaling:UpdateAutoScalingGroup",
+                    "autoscaling:SetDesiredCapacity",
+                    "autoscaling:TerminateInstanceInAutoScalingGroup",
                     "autoscaling:SuspendProcesses",
                     "autoscaling:ResumeProcesses"
                   ],
@@ -700,6 +719,41 @@
                   "Resource": {
                     "Fn::Sub": "arn:${AWS::Partition}:logs:us-east-1:${AWS::AccountId}:log-group:/kilo/github-egress:*"
                   }
+                },
+                {
+                  "Sid": "ReadEgressLogGroupTags",
+                  "Effect": "Allow",
+                  "Action": ["logs:ListTagsForResource"],
+                  "Resource": [
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:logs:us-east-1:${AWS::AccountId}:log-group:/kilo/github-egress"
+                    },
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:logs:us-east-1:${AWS::AccountId}:log-group:/kilo/github-egress-flow-logs"
+                    }
+                  ]
+                },
+                {
+                  "Sid": "ReadEgressIamMetadata",
+                  "Effect": "Allow",
+                  "Action": [
+                    "iam:GetInstanceProfile",
+                    "iam:GetRole",
+                    "iam:GetRolePolicy",
+                    "iam:ListAttachedRolePolicies",
+                    "iam:ListRolePolicies"
+                  ],
+                  "Resource": [
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:iam::${AWS::AccountId}:instance-profile/${EgressStackName}-InstanceProfile-*"
+                    },
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${EgressStackName}-InstanceRole-*"
+                    },
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${EgressStackName}-FlowLogRole-*"
+                    }
+                  ]
                 },
                 {
                   "Sid": "DenyDestructiveNetworkStackAndIamChanges",

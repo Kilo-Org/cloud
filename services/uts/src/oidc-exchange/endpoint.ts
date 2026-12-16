@@ -86,29 +86,71 @@ export async function exchangeWorkloadOidcToken(params: {
     };
   }
 
-  const policies = await listActiveOidcPoliciesForBot(store, request.serviceAccountId);
+  // Extract unverified iss only to reject malformed tokens early and avoid JWKS fan-out to unrelated issuers.
+  const parts = request.subjectToken.split('.');
+  if (parts.length !== 3 || !parts[1]) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'invalid_grant',
+      description: 'Malformed external OIDC token',
+    };
+  }
+  let unverifiedIssuer: string | null = null;
+  try {
+    const padded = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const decoded = JSON.parse(atob(padded)) as { iss?: unknown };
+    if (typeof decoded.iss === 'string' && decoded.iss.length > 0) {
+      unverifiedIssuer = decoded.iss.replace(/\/+$/, '');
+    }
+  } catch {
+    return {
+      ok: false,
+      status: 400,
+      error: 'invalid_grant',
+      description: 'Malformed external OIDC token payload',
+    };
+  }
+  if (!unverifiedIssuer) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'invalid_grant',
+      description: 'External OIDC token missing iss claim',
+    };
+  }
+
+  const allPolicies = await listActiveOidcPoliciesForBot(store, request.serviceAccountId);
+  const policies = allPolicies.filter(p => p.issuer === unverifiedIssuer).slice(0, 10);
   if (policies.length === 0) {
     return {
       ok: false,
       status: 400,
       error: 'invalid_grant',
-      description: 'No active OIDC trust policies found for this service account',
+      description: 'No active OIDC trust policies found for this service account and issuer',
     };
   }
 
-  // Always verify against each stored policy's trusted issuer URL (never trusting unverified token iss).
+  // Always verify strictly against each stored policy's trusted issuer URL.
   let matchedPolicy: (typeof policies)[number] | null = null;
   let issuerUnavailable = false;
   for (const policy of policies) {
     const expectedAudience = policy.audience ?? utsIssuer;
+    let jwks;
     try {
-      const jwks = await fetchIssuerJwks(policy.issuer, { fetcher: fetchImpl });
-      let verified = await verifyExternalOidcJwt(request.subjectToken, jwks, {
-        issuer: policy.issuer,
-        audience: expectedAudience,
-      });
-      if (!verified) {
-        // Retry once with cooldown-throttled forceRefresh in case the issuer rotated its JWKS.
+      jwks = await fetchIssuerJwks(policy.issuer, { fetcher: fetchImpl });
+    } catch {
+      issuerUnavailable = true;
+      continue;
+    }
+
+    let verified = await verifyExternalOidcJwt(request.subjectToken, jwks, {
+      issuer: policy.issuer,
+      audience: expectedAudience,
+    });
+    if (!verified) {
+      // Retry once with cooldown-throttled forceRefresh in case the issuer rotated its JWKS.
+      try {
         const refreshedJwks = await fetchIssuerJwks(policy.issuer, {
           fetcher: fetchImpl,
           forceRefresh: true,
@@ -117,24 +159,23 @@ export async function exchangeWorkloadOidcToken(params: {
           issuer: policy.issuer,
           audience: expectedAudience,
         });
+      } catch {
+        // Do not convert a definitive token failure into 503 if forceRefresh fails.
       }
-      if (!verified) {
-        continue;
-      }
-
-      if (!matchOidcSubject(policy.subjectPattern, verified.payload.sub)) {
-        continue;
-      }
-      if (!matchOidcExtraClaims(policy.extraClaims, verified.payload)) {
-        continue;
-      }
-
-      matchedPolicy = policy;
-      break;
-    } catch {
-      issuerUnavailable = true;
+    }
+    if (!verified) {
       continue;
     }
+
+    if (!matchOidcSubject(policy.subjectPattern, verified.payload.sub)) {
+      continue;
+    }
+    if (!matchOidcExtraClaims(policy.extraClaims, verified.payload)) {
+      continue;
+    }
+
+    matchedPolicy = policy;
+    break;
   }
 
   if (!matchedPolicy) {

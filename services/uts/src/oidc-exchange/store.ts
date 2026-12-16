@@ -20,6 +20,7 @@ export interface StoredOidcTrustPolicy {
   extraClaims: Record<string, string>;
   maxTtlSeconds: number;
   status: 'active' | 'revoked';
+  createdBy: string;
   createdAt: string;
   lastUsedAt: string | null;
   revokedAt: string | null;
@@ -37,16 +38,33 @@ export interface CreateOidcTrustPolicyInput {
   createdBy: string;
 }
 
-const MULTI_TENANT_ISSUER_PREFIX_RULES: Record<string, RegExp> = {
-  'https://token.actions.githubusercontent.com': /^repo:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+:/,
-  'https://gitlab.com': /^project_path:[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+:ref_type:/,
+const MULTI_TENANT_ISSUER_RULES: Record<
+  string,
+  { subjectPattern: RegExp; requiredNumericClaims: readonly string[] }
+> = {
+  'https://token.actions.githubusercontent.com': {
+    subjectPattern: /^repo:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+:/,
+    requiredNumericClaims: ['repository_id', 'repository_owner_id'],
+  },
+  'https://gitlab.com': {
+    subjectPattern: /^project_path:[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+:ref_type:/,
+    requiredNumericClaims: ['project_id', 'namespace_id'],
+  },
 };
 
-export function validateMultiTenantSubjectPinning(issuer: string, subjectPattern: string): boolean {
+export function validateMultiTenantSubjectPinning(
+  issuer: string,
+  subjectPattern: string,
+  extraClaims: Record<string, string> = {}
+): boolean {
   const normalized = issuer.replace(/\/+$/, '');
-  const rule = MULTI_TENANT_ISSUER_PREFIX_RULES[normalized];
+  const rule = MULTI_TENANT_ISSUER_RULES[normalized];
   if (!rule) return true;
-  return rule.test(subjectPattern);
+  if (!rule.subjectPattern.test(subjectPattern)) return false;
+  return rule.requiredNumericClaims.every(claim => {
+    const val = extraClaims[claim];
+    return typeof val === 'string' && /^\d+$/.test(val);
+  });
 }
 
 function parseExtraClaims(raw: unknown): Record<string, string> {
@@ -70,6 +88,7 @@ function toStoredPolicy(row: typeof oidcTrustPolicies.$inferSelect): StoredOidcT
     extraClaims: parseExtraClaims(row.extraClaims),
     maxTtlSeconds: row.maxTtlSeconds,
     status: row.status === 'revoked' ? 'revoked' : 'active',
+    createdBy: row.createdBy,
     createdAt: row.createdAt,
     lastUsedAt: row.lastUsedAt,
     revokedAt: row.revokedAt,
@@ -127,9 +146,15 @@ export async function createOidcTrustPolicy(
   if (!isValidOidcSubjectPattern(input.subjectPattern)) {
     throw new Error('Invalid OIDC subject pattern');
   }
-  if (!validateMultiTenantSubjectPinning(normalizedIssuer, input.subjectPattern)) {
+  if (
+    !validateMultiTenantSubjectPinning(
+      normalizedIssuer,
+      input.subjectPattern,
+      input.extraClaims ?? {}
+    )
+  ) {
     throw new Error(
-      'Multi-tenant OIDC issuer requires a tenant-pinned subject pattern (for example repo:<owner>/<repo>:...)'
+      'Multi-tenant OIDC issuer requires a tenant-pinned subject pattern and immutable repository/project owner ID claims'
     );
   }
   const maxTtlSeconds = Math.min(

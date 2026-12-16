@@ -68,6 +68,7 @@ import {
 const invalidateSessionAccessSchema = z.object({
   kiloUserId: z.string().min(1),
   organizationId: z.uuid(),
+  allSessions: z.literal(true).optional(),
 });
 
 async function hasValidInternalSecret(
@@ -450,9 +451,12 @@ app.post(
       return c.json({ success: false, error: 'Invalid request', issues: parsed.error.issues }, 400);
     }
 
-    await getSessionAccessCacheDO(c.env, {
-      kiloUserId: parsed.data.kiloUserId,
-    }).invalidateOrganization(parsed.data.organizationId);
+    const cache = getSessionAccessCacheDO(c.env, { kiloUserId: parsed.data.kiloUserId });
+    if (parsed.data.allSessions) {
+      await cache.invalidateAll();
+    } else {
+      await cache.invalidateOrganization(parsed.data.organizationId);
+    }
 
     await getUserConnectionDO(c.env, { kiloUserId: parsed.data.kiloUserId }).closeViewerSockets();
 

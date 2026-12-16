@@ -214,17 +214,29 @@ describe('session access invalidation route', () => {
     );
   });
 
-  it.each(['on', 'off'] as const)(
-    'refuses a viewer that reconnects during revocation with roster %s',
-    async roster => {
+  it.each([
+    { roster: 'on', allSessions: undefined },
+    { roster: 'off', allSessions: undefined },
+    { roster: 'on', allSessions: true },
+  ] as const)(
+    'refuses a viewer that reconnects during revocation ($roster, allSessions=$allSessions)',
+    async ({ roster, allSessions }) => {
       const organizationId = '11111111-1111-4111-8111-111111111111';
+      const childOrganizationId = '22222222-2222-4222-8222-222222222222';
+      const cachedOrganizationId = allSessions ? childOrganizationId : organizationId;
       const sessionId = 'ses_12345678901234567890123456';
       let cached = true;
       const cache = {
         async getAccess() {
-          return cached ? { sessionId, organizationId, cloudAgentSessionScopeId: null } : null;
+          return cached
+            ? { sessionId, organizationId: cachedOrganizationId, cloudAgentSessionScopeId: null }
+            : null;
         },
-        invalidateOrganization: vi.fn(async () => {
+        invalidateOrganization: vi.fn(async (id: string) => {
+          await Promise.resolve();
+          if (id === cachedOrganizationId) cached = false;
+        }),
+        invalidateAll: vi.fn(async () => {
           await Promise.resolve();
           cached = false;
         }),
@@ -263,6 +275,7 @@ describe('session access invalidation route', () => {
           body: JSON.stringify({
             kiloUserId: 'usr_removed',
             organizationId,
+            allSessions,
           }),
         },
         env
@@ -272,7 +285,13 @@ describe('session access invalidation route', () => {
       expect(resumed).toBeNull();
       if (roster === 'off') expect(update).not.toHaveBeenCalled();
       else expect(closeViewerSockets).toHaveBeenCalledBefore(update);
-      expect(cache.invalidateOrganization).toHaveBeenCalledWith(organizationId);
+      if (allSessions) {
+        expect(cache.invalidateAll).toHaveBeenCalledOnce();
+        expect(cache.invalidateOrganization).not.toHaveBeenCalled();
+      } else {
+        expect(cache.invalidateOrganization).toHaveBeenCalledWith(organizationId);
+        expect(cache.invalidateAll).not.toHaveBeenCalled();
+      }
     }
   );
 });

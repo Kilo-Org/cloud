@@ -147,6 +147,44 @@ the existing Cloud Agent lifecycle, including deletion with the last chat.
    `sandboxes.v1.config` or `kilo-gateway:inference`) MAY mint one immutable
    multi-scope PAT holding those scopes in its chosen context.
 
+### Repository credentials
+
+The platform never issues a real token into a sandbox; values the user sets in an
+environment or profile pass through as given.
+
+1. The Sandbox DO MUST own one repository credential grant per workspace. It
+   MUST issue the grant when it prepares compute, and only for the repositories
+   the workspace admitted. A preparation that names any other repository MUST
+   fail.
+2. The sandbox MUST receive only placeholder aliases for repository access. The
+   Sandbox DO MUST refuse to send a preparation whose repository credential is
+   not an alias it issued. The platform's egress MUST exchange an alias for a
+   contained capability at admission time, on every provider through the same
+   admission.
+3. The grant MUST be bound to the sandbox, its current allocation, the
+   workspace owner, the exact owning organization, and the machine that
+   presents the alias. Admission MUST refuse an alias from another sandbox,
+   another machine, or a grant whose owner, organization, or allocation no
+   longer matches. Admission MUST NOT require a chat.
+4. The grant MUST expire after the credential grant lease. While the sandbox
+   runs, the Sandbox DO MUST renew it before it expires, keep its aliases, and
+   write the renewal only when the workspace and allocation are unchanged. A
+   renewal the broker refuses MUST revoke the grant. A renewal that fails for a
+   transient reason MUST keep the grant and retry with backoff.
+5. The Sandbox DO MUST revoke the grant when the workspace is deleted, when its
+   compute stops, when a preparation fails, and when the allocation is
+   replaced. A wake MUST issue a new grant with new aliases.
+6. A chat MUST use the workspace grant for repository access and MUST NOT mint
+   its own repository authority.
+7. A repository the platform cannot reach through a contained capability, such
+   as self-hosted GitLab on `aws-ec2`, or one the broker denies, MUST fail the
+   preparation with `repository_access_denied` before compute starts where the
+   refusal is known in advance. That code MUST be reported as not retryable,
+   because a new start cannot clear it. A broker that is unavailable, does not
+   answer by the preparation deadline, or finds more than one eligible GitHub
+   installation MUST fail the preparation as retryable; the public code is
+   `prepare_failed`.
+
 ### Sandbox allocation precedence
 
 The allocation of a new workspace follows the same order as a new Cloud Agent
@@ -316,8 +354,18 @@ allocation:
 2. Durable process handles, workspace file operations, previews, events, turn
    digests, and environment and profile management ship in later changes.
 3. The public SDK and CLI ship after the HTTP surface.
+4. Chats on a version 1 workspace still mint their own repository authority;
+   *Repository credentials* rule 6 ships in a later change. Commands a caller
+   runs with exec or spawn do not receive repository credentials yet.
 
 ## Changelog
+
+### 2026-12-16 -- Repository credentials
+
+- Added *Repository credentials*: the Sandbox DO owns one repository grant per
+  workspace, the sandbox receives only placeholder aliases, admission needs no
+  chat on any provider, and the grant is renewed, revoked, and re-issued with
+  the compute. Added the final `repository_access_denied` failure code.
 
 ### 2026-12-16 -- Vercel compute retired
 

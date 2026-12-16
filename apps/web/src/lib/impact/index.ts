@@ -1,9 +1,9 @@
 import 'server-only';
 
 import { createHash } from 'crypto';
-import { IMPACT_ACCOUNT_SID, IMPACT_CAMPAIGN_ID } from '@kilocode/web-shared/lib/config.server';
+import { IMPACT_CAMPAIGN_ID } from '@kilocode/web-shared/lib/config.server';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
-import { readServerSecret, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
+import { readServerSecrets, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
 import { logImpactReferralDebug, truncateForLog } from '@/lib/impact/debug';
 
 const IMPACT_REVERSAL_DISPOSITION_CODE = 'REJECTED';
@@ -136,19 +136,21 @@ export type ImpactSubmissionResolutionResult =
     };
 
 async function getImpactConfig(): Promise<ImpactConfig | null> {
-  if (!IMPACT_ACCOUNT_SID || !IMPACT_CAMPAIGN_ID) {
+  if (!isImpactConfigured()) {
     return null;
   }
 
-  const authToken = await readServerSecret('IMPACT_AUTH_TOKEN').catch(() => {
+  const [accountSid, authToken] = await readServerSecrets([
+    'IMPACT_ACCOUNT_SID',
+    'IMPACT_AUTH_TOKEN',
+  ]).catch(() => {
     throw new Error('Impact API auth token is unavailable');
   });
-  if (!authToken) {
+  if (!accountSid || !authToken) {
     return null;
   }
-
   return {
-    accountSid: IMPACT_ACCOUNT_SID,
+    accountSid,
     authToken,
     campaignId: IMPACT_CAMPAIGN_ID,
   };
@@ -156,9 +158,9 @@ async function getImpactConfig(): Promise<ImpactConfig | null> {
 
 export function isImpactConfigured(): boolean {
   return Boolean(
-    IMPACT_ACCOUNT_SID &&
-    (serverSecretFromSts('IMPACT_AUTH_TOKEN') || getEnvVariable('IMPACT_AUTH_TOKEN')) &&
-    IMPACT_CAMPAIGN_ID
+    IMPACT_CAMPAIGN_ID &&
+    (serverSecretFromSts('IMPACT_ACCOUNT_SID') || getEnvVariable('IMPACT_ACCOUNT_SID')) &&
+    (serverSecretFromSts('IMPACT_AUTH_TOKEN') || getEnvVariable('IMPACT_AUTH_TOKEN'))
   );
 }
 
@@ -500,7 +502,7 @@ function parseImpactRequestSuccess(responseBody: string): ImpactRequestSuccess {
 
 async function sendImpactRequest(params: {
   method: 'POST' | 'GET' | 'DELETE';
-  path: string;
+  path: string | ((accountSid: string) => string);
   body?: BodyInit;
   contentType?: string;
 }): Promise<ImpactDispatchResult> {
@@ -513,7 +515,8 @@ async function sendImpactRequest(params: {
   }
 
   try {
-    const response = await fetch(buildImpactUrl(params.path), {
+    const path = typeof params.path === 'function' ? params.path(config.accountSid) : params.path;
+    const response = await fetch(buildImpactUrl(path), {
       method: params.method,
       headers: {
         Authorization: getAuthorizationHeader(config),
@@ -560,11 +563,9 @@ function getNormalizedStatus(value: unknown): string | null {
 export async function sendImpactConversionPayload(
   payload: ImpactConversionPayload
 ): Promise<ImpactDispatchResult> {
-  const conversionPath = `/Advertisers/${IMPACT_ACCOUNT_SID}/Conversions`;
   logImpactReferralDebug('Sending Impact conversion payload', {
     actionTrackerId: payload.ActionTrackerId,
     orderId: payload.OrderId,
-    url: buildImpactUrl(conversionPath),
     clickIdPresent: Boolean(payload.ClickId?.trim()),
     customerIdPresent: Boolean(payload.CustomerId?.trim()),
     customerEmailHashPresent: Boolean(payload.CustomerEmail?.trim()),
@@ -576,7 +577,7 @@ export async function sendImpactConversionPayload(
 
   const result = await sendImpactRequest({
     method: 'POST',
-    path: conversionPath,
+    path: accountSid => `/Advertisers/${accountSid}/Conversions`,
     body: JSON.stringify(payload),
     contentType: 'application/json',
   });
@@ -716,7 +717,7 @@ export async function reverseImpactAction(params: {
 
   const result = await sendImpactRequest({
     method: 'DELETE',
-    path: `/Advertisers/${IMPACT_ACCOUNT_SID}/Actions`,
+    path: accountSid => `/Advertisers/${accountSid}/Actions`,
     body: formData.toString(),
     contentType: 'application/x-www-form-urlencoded',
   });

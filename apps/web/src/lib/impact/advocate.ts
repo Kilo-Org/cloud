@@ -4,14 +4,13 @@ import jwt from 'jsonwebtoken';
 import type { SignOptions } from 'jsonwebtoken';
 import type { User } from '@kilocode/db/schema';
 import {
-  IMPACT_ADVOCATE_ACCOUNT_SID,
   IMPACT_ADVOCATE_API_BASE_URL,
   IMPACT_ADVOCATE_KILO_PASS_PROGRAM_ID,
   IMPACT_ADVOCATE_KILO_PASS_WIDGET_ID,
   IMPACT_ADVOCATE_TENANT_ALIAS,
 } from '@kilocode/web-shared/lib/config.server';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
-import { readServerSecret, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
+import { readServerSecrets, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
 import { logImpactReferralDebug, truncateForLog } from '@/lib/impact/debug';
 import { ImpactAdvocateProgramKey, ImpactReferralProduct } from '@kilocode/db/schema-types';
 
@@ -237,7 +236,7 @@ function reusesRetiredKiloClawIdentifiers(params: {
   );
 }
 
-type ImpactAdvocatePublicConfig = Omit<ImpactAdvocateConfig, 'authToken'>;
+type ImpactAdvocatePublicConfig = Omit<ImpactAdvocateConfig, 'accountSid' | 'authToken'>;
 
 function getImpactAdvocatePublicConfig(
   scope?: ImpactAdvocateConfigScope
@@ -254,7 +253,9 @@ function getImpactAdvocatePublicConfig(
     widgetId: configuredValue(IMPACT_ADVOCATE_KILO_PASS_WIDGET_ID),
   };
 
-  const accountSid = configuredValue(IMPACT_ADVOCATE_ACCOUNT_SID);
+  const accountSidConfigured =
+    serverSecretFromSts('IMPACT_ADVOCATE_ACCOUNT_SID') ||
+    configuredValue(getEnvVariable('IMPACT_ADVOCATE_ACCOUNT_SID'));
   const authTokenConfigured = Boolean(
     serverSecretFromSts('IMPACT_ADVOCATE_AUTH_TOKEN') ||
     configuredValue(getEnvVariable('IMPACT_ADVOCATE_AUTH_TOKEN'))
@@ -263,7 +264,7 @@ function getImpactAdvocatePublicConfig(
   const programId = scopedValues.programId;
   const rawWidgetId = scopedValues.widgetId;
 
-  if (!accountSid || !authTokenConfigured || !tenantAlias || !programId || !rawWidgetId) {
+  if (!accountSidConfigured || !authTokenConfigured || !tenantAlias || !programId || !rawWidgetId) {
     return null;
   }
 
@@ -278,7 +279,6 @@ function getImpactAdvocatePublicConfig(
   }
 
   return {
-    accountSid,
     tenantAlias,
     programId,
     widgetId,
@@ -294,16 +294,21 @@ async function getImpactAdvocateConfig(
     return null;
   }
 
-  const selected = serverSecretFromSts('IMPACT_ADVOCATE_AUTH_TOKEN');
-  const token = await readServerSecret('IMPACT_ADVOCATE_AUTH_TOKEN').catch(() => {
+  const [sid, token] = await readServerSecrets([
+    'IMPACT_ADVOCATE_ACCOUNT_SID',
+    'IMPACT_ADVOCATE_AUTH_TOKEN',
+  ]).catch(() => {
     throw new Error('Impact Advocate API auth token is unavailable');
   });
-  const authToken = selected ? token : configuredValue(token);
-  if (!authToken) {
+  const accountSid = configuredValue(sid);
+  const authToken = serverSecretFromSts('IMPACT_ADVOCATE_AUTH_TOKEN')
+    ? token
+    : configuredValue(token);
+  if (!accountSid || !authToken) {
     return null;
   }
 
-  return { ...publicConfig, authToken };
+  return { ...publicConfig, accountSid, authToken };
 }
 
 export function isImpactAdvocateConfigured(scope?: ImpactAdvocateConfigScope): boolean {
@@ -730,7 +735,7 @@ export async function issueImpactAdvocateVerifiedAccessToken(
   const token = jwt.sign(payload, config.authToken, options);
 
   logImpactReferralDebug('[impact-advocate] issued verified access token', {
-    jwtHeader: header,
+    jwtHeader: { alg: header.alg, kid: 'omitted' },
     jwtPayload: getDebuggableVerifiedAccessTokenPayload(payload),
     signOptions: {
       algorithm: options.algorithm,

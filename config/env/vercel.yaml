@@ -6,6 +6,11 @@ vars:
       - vercel:kilocode-ai-gateway
       - vercel:kilocode-app
     allowPublicName: Public non-secret Vercel configuration (AGENT_ENV_VARS_PUBLIC_KEY); verified not a secret.
+  ANACONDA_CLIENT_ID:
+    description: Production Anaconda OAuth client identifier.
+    production: '8272288e-e862-4a1d-b31f-f06974b24c3f'
+    targets:
+      - vercel:kilocode-app
   APPLE_APP_APPLE_ID:
     description: Production non-secret Vercel config for APPLE_APP_APPLE_ID.
     production: '6761193135'
@@ -532,6 +537,11 @@ vars:
     targets:
       - vercel:kilocode-ai-gateway
       - vercel:kilocode-app
+  MODEL_EVAL_INGEST_URL:
+    description: Production endpoint for the Model Eval Ingest Worker.
+    production: 'https://model-eval-ingest.engineering-e11.workers.dev'
+    targets:
+      - vercel:kilocode-app
   NEXTAUTH_URL:
     description: Production non-secret Vercel config for NEXTAUTH_URL.
     production: https://app.kilo.ai
@@ -662,6 +672,12 @@ vars:
     targets:
       - target: vercel:kilocode-app
         as: O11Y_SERVICE_URL
+  OPENAI_CLIENT_ID:
+    description: Production OpenAI OAuth client identifier.
+    production: 'oaiapp_Abz1xcqSQAvvIwtxyemZbXBJ'
+    targets:
+      - vercel:kilocode-ai-gateway
+      - vercel:kilocode-app
   OPENROUTER_ORG_ID:
     description: Production non-secret Vercel config for OPENROUTER_ORG_ID.
     production: org_2uwFc1szZKyZweUX7pX97kXQf2O
@@ -912,6 +928,12 @@ vars:
     targets:
       - vercel:kilocode-ai-gateway
       - vercel:kilocode-app
+  UPSTASH_REDIS_REST_URL:
+    description: Production Upstash Redis REST endpoint.
+    production: 'https://vocal-donkey-63721.upstash.io'
+    targets:
+      - vercel:kilocode-ai-gateway
+      - vercel:kilocode-app
   USAGE_INGEST_URL:
     description: Production non-secret Vercel config for USAGE_INGEST_URL.
     production: https://usage-ingest.engineering-e11.workers.dev/usage
@@ -943,6 +965,11 @@ vars:
       - vercel:kilocode-ai-gateway
       - vercel:kilocode-app
     allowPublicName: Public non-secret Vercel configuration (USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY); verified not a secret.
+  UTS_ACCOUNT_IMPORT_DRAIN:
+    description: Production UTS account import drain mode.
+    production: 'all'
+    targets:
+      - vercel:kilocode-app
   UTS_ACCOUNT_IMPORT_PROVIDERS:
     description: Production non-secret Vercel config for UTS_ACCOUNT_IMPORT_PROVIDERS.
     production: apple,claude,openai,anaconda,linkedin

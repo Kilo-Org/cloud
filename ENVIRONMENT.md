@@ -788,6 +788,8 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `APPSFLYER_DEV_KEY` | `eas:shared`, `local:mobile` | `jnoVs6KzXanpbKrqXckPu9` | `jnoVs6KzXanpbKrqXckPu9` | Public client-side AppsFlyer SDK key bundled into the mobile app binary. |
 | `ATTEST_APPLE_BUNDLE_ID` | `worker:uts` | — | `com.kilocode.kiloapp` | Cloudflare Worker Wrangler non-secret variable `ATTEST_APPLE_BUNDLE_ID`. |
 | `ATTEST_APPLE_TEAM_ID` | `worker:uts` | — | `X96D76J65Z` | Cloudflare Worker Wrangler non-secret variable `ATTEST_APPLE_TEAM_ID`. |
+| `ATTEST_E2E_ALLOWED_ACCOUNT_IDS` | `worker:uts` | — | `84575568-6741-41e2-9132-c7761f7d2c7e` | Cloudflare Worker Wrangler non-secret variable `ATTEST_E2E_ALLOWED_ACCOUNT_IDS`. |
+| `ATTEST_E2E_ED25519_PUBLIC_KEY` | `worker:uts` | — | `MCowBQYDK2VwAyEA52AasUNaEATOTjhgHRBMZzdbxT5D4LgnNskNky0NtHY=` | Cloudflare Worker Wrangler non-secret variable `ATTEST_E2E_ED25519_PUBLIC_KEY`. |
 | `ATTEST_PLAY_INTEGRITY_CERT_DIGESTS` | `worker:uts` | — | `89:8E:D2:CA:DA:01:0D:76:D1:CE:B4:98:A1:40:0D:E4:51:42:D3:E0:4…` | Cloudflare Worker Wrangler non-secret variable `ATTEST_PLAY_INTEGRITY_CERT_DIGESTS`. |
 | `ATTEST_PLAY_INTEGRITY_PACKAGE_NAME` | `worker:uts` | — | `com.kilocode.kiloapp` | Cloudflare Worker Wrangler non-secret variable `ATTEST_PLAY_INTEGRITY_PACKAGE_NAME`. |
 | `AUDIT_DO_JURISDICTION` | `worker:audit-relay` | — | `none` | Cloudflare Worker Wrangler non-secret variable `AUDIT_DO_JURISDICTION`. |

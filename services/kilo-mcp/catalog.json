@@ -5872,7 +5872,7 @@
                                 "maximum": 9007199254740991
                               },
                               "time_adjustments": {
-                                "maxItems": 336,
+                                "maxItems": 168,
                                 "type": "array",
                                 "items": {
                                   "type": "object",
@@ -5894,10 +5894,6 @@
                                     "end": {
                                       "type": "string",
                                       "pattern": "^(?:(?:[01]\\d|2[0-3]):[0-5]\\d|24:00)$"
-                                    },
-                                    "exclude_holidays": {
-                                      "type": "string",
-                                      "const": "CN"
                                     },
                                     "multiplier": {
                                       "type": "number",
@@ -5977,7 +5973,7 @@
                               "maximum": 9007199254740991
                             },
                             "time_adjustments": {
-                              "maxItems": 336,
+                              "maxItems": 168,
                               "type": "array",
                               "items": {
                                 "type": "object",
@@ -5999,10 +5995,6 @@
                                   "end": {
                                     "type": "string",
                                     "pattern": "^(?:(?:[01]\\d|2[0-3]):[0-5]\\d|24:00)$"
-                                  },
-                                  "exclude_holidays": {
-                                    "type": "string",
-                                    "const": "CN"
                                   },
                                   "multiplier": {
                                     "type": "number",
@@ -6378,7 +6370,7 @@
                                 "maximum": 9007199254740991
                               },
                               "time_adjustments": {
-                                "maxItems": 336,
+                                "maxItems": 168,
                                 "type": "array",
                                 "items": {
                                   "type": "object",
@@ -6400,10 +6392,6 @@
                                     "end": {
                                       "type": "string",
                                       "pattern": "^(?:(?:[01]\\d|2[0-3]):[0-5]\\d|24:00)$"
-                                    },
-                                    "exclude_holidays": {
-                                      "type": "string",
-                                      "const": "CN"
                                     },
                                     "multiplier": {
                                       "type": "number",
@@ -6483,7 +6471,7 @@
                               "maximum": 9007199254740991
                             },
                             "time_adjustments": {
-                              "maxItems": 336,
+                              "maxItems": 168,
                               "type": "array",
                               "items": {
                                 "type": "object",
@@ -6505,10 +6493,6 @@
                                   "end": {
                                     "type": "string",
                                     "pattern": "^(?:(?:[01]\\d|2[0-3]):[0-5]\\d|24:00)$"
-                                  },
-                                  "exclude_holidays": {
-                                    "type": "string",
-                                    "const": "CN"
                                   },
                                   "multiplier": {
                                     "type": "number",
@@ -6864,7 +6848,7 @@
                                 "maximum": 9007199254740991
                               },
                               "time_adjustments": {
-                                "maxItems": 336,
+                                "maxItems": 168,
                                 "type": "array",
                                 "items": {
                                   "type": "object",
@@ -6886,10 +6870,6 @@
                                     "end": {
                                       "type": "string",
                                       "pattern": "^(?:(?:[01]\\d|2[0-3]):[0-5]\\d|24:00)$"
-                                    },
-                                    "exclude_holidays": {
-                                      "type": "string",
-                                      "const": "CN"
                                     },
                                     "multiplier": {
                                       "type": "number",
@@ -6969,7 +6949,7 @@
                               "maximum": 9007199254740991
                             },
                             "time_adjustments": {
-                              "maxItems": 336,
+                              "maxItems": 168,
                               "type": "array",
                               "items": {
                                 "type": "object",
@@ -6991,10 +6971,6 @@
                                   "end": {
                                     "type": "string",
                                     "pattern": "^(?:(?:[01]\\d|2[0-3]):[0-5]\\d|24:00)$"
-                                  },
-                                  "exclude_holidays": {
-                                    "type": "string",
-                                    "const": "CN"
                                   },
                                   "multiplier": {
                                     "type": "number",
@@ -8273,7 +8249,7 @@
                                 "maximum": 9007199254740991
                               },
                               "time_adjustments": {
-                                "maxItems": 336,
+                                "maxItems": 168,
                                 "type": "array",
                                 "items": {
                                   "type": "object",
@@ -8295,10 +8271,6 @@
                                     "end": {
                                       "type": "string",
                                       "pattern": "^(?:(?:[01]\\d|2[0-3]):[0-5]\\d|24:00)$"
-                                    },
-                                    "exclude_holidays": {
-                                      "type": "string",
-                                      "const": "CN"
                                     },
                                     "multiplier": {
                                       "type": "number",
@@ -8378,7 +8350,7 @@
                               "maximum": 9007199254740991
                             },
                             "time_adjustments": {
-                              "maxItems": 336,
+                              "maxItems": 168,
                               "type": "array",
                               "items": {
                                 "type": "object",
@@ -8400,10 +8372,6 @@
                                   "end": {
                                     "type": "string",
                                     "pattern": "^(?:(?:[01]\\d|2[0-3]):[0-5]\\d|24:00)$"
-                                  },
-                                  "exclude_holidays": {
-                                    "type": "string",
-                                    "const": "CN"
                                   },
                                   "multiplier": {
                                     "type": "number",
@@ -8779,7 +8747,7 @@
                                 "maximum": 9007199254740991
                               },
                               "time_adjustments": {
-                                "maxItems": 336,
+                                "maxItems": 168,
                                 "type": "array",
                                 "items": {
                                   "type": "object",
@@ -8801,10 +8769,6 @@
                                     "end": {
                                       "type": "string",
                                       "pattern": "^(?:(?:[01]\\d|2[0-3]):[0-5]\\d|24:00)$"
-                                    },
-                                    "exclude_holidays": {
-                                      "type": "string",
-                                      "const": "CN"
                                     },
                                     "multiplier": {
                                       "type": "number",
@@ -8884,7 +8848,7 @@
                               "maximum": 9007199254740991
                             },
                             "time_adjustments": {
-                              "maxItems": 336,
+                              "maxItems": 168,
                               "type": "array",
                               "items": {
                                 "type": "object",
@@ -8906,10 +8870,6 @@
                                   "end": {
                                     "type": "string",
                                     "pattern": "^(?:(?:[01]\\d|2[0-3]):[0-5]\\d|24:00)$"
-                                  },
-                                  "exclude_holidays": {
-                                    "type": "string",
-                                    "const": "CN"
                                   },
                                   "multiplier": {
                                     "type": "number",
@@ -9265,7 +9225,7 @@
                                 "maximum": 9007199254740991
                               },
                               "time_adjustments": {
-                                "maxItems": 336,
+                                "maxItems": 168,
                                 "type": "array",
                                 "items": {
                                   "type": "object",
@@ -9287,10 +9247,6 @@
                                     "end": {
                                       "type": "string",
                                       "pattern": "^(?:(?:[01]\\d|2[0-3]):[0-5]\\d|24:00)$"
-                                    },
-                                    "exclude_holidays": {
-                                      "type": "string",
-                                      "const": "CN"
                                     },
                                     "multiplier": {
                                       "type": "number",
@@ -9370,7 +9326,7 @@
                               "maximum": 9007199254740991
                             },
                             "time_adjustments": {
-                              "maxItems": 336,
+                              "maxItems": 168,
                               "type": "array",
                               "items": {
                                 "type": "object",
@@ -9392,10 +9348,6 @@
                                   "end": {
                                     "type": "string",
                                     "pattern": "^(?:(?:[01]\\d|2[0-3]):[0-5]\\d|24:00)$"
-                                  },
-                                  "exclude_holidays": {
-                                    "type": "string",
-                                    "const": "CN"
                                   },
                                   "multiplier": {
                                     "type": "number",

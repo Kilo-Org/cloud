@@ -77,8 +77,14 @@ describe('modelsDevV2Pricing', () => {
     expect(tiers?.[0].cache_write).toBe(expected);
   });
 
-  test('imports opencode-go/deepseek-v4-pro weekday surcharges', () => {
-    expect(modelsDevV2Pricing({ text, multipliers: [{ when: peak, factor: 2 }] })).toEqual([
+  test.each([
+    { label: 'ordinary', when: peak },
+    {
+      label: 'with an ignored Chinese holiday exception',
+      when: { ...peak, not: { holiday: { equals: 'CN' } } },
+    },
+  ])('imports the same weekday peak rates: $label', ({ when }) => {
+    expect(modelsDevV2Pricing({ text, multipliers: [{ when, factor: 2 }] })).toEqual([
       {
         start_context_length: 0,
         ...base,
@@ -183,87 +189,21 @@ describe('modelsDevV2Pricing', () => {
     ]);
   });
 
-  test('retains the Chinese holiday exception on DeepSeek peak hours', () => {
-    const tiers = modelsDevV2Pricing({
-      text,
-      multipliers: [{ when: { ...peak, not: { holiday: { equals: 'CN' } } }, factor: 2 }],
-    });
-    expect(tiers?.[0].time_adjustments).toEqual([
-      {
-        days: [1, 2, 3, 4, 5],
-        start: '01:00',
-        end: '04:00',
-        multiplier: 2,
-        exclude_holidays: 'CN',
-      },
-      {
-        days: [1, 2, 3, 4, 5],
-        start: '06:00',
-        end: '10:00',
-        multiplier: 2,
-        exclude_holidays: 'CN',
-      },
-    ]);
-  });
-
-  test('a separate weekend discount does not suppress a holiday-exempt weekday surcharge', () => {
-    const tiers = modelsDevV2Pricing({
-      text,
-      multipliers: [
-        { when: { ...peak, not: { holiday: { equals: 'CN' } } }, factor: 2 },
-        { when: { utc_days: { in: ['sat', 'sun'] } }, factor: 0.5 },
-      ],
-    });
-    expect(tiers?.[0].time_adjustments).toEqual(
-      expect.arrayContaining([
-        { days: [0, 6], start: '00:00', end: '24:00', multiplier: 0.5 },
-        {
-          days: [1, 2, 3, 4, 5],
-          start: '01:00',
-          end: '04:00',
-          multiplier: 2,
-          exclude_holidays: 'CN',
-        },
-      ])
-    );
-  });
-
-  test('applies a holiday-exempt factor on top of timed rates only on ordinary days', () => {
-    const tiers = modelsDevV2Pricing({
-      text: {
-        input: { price: 1, overrides: [{ when: peak, price: 3 }] },
-        output: { price: 4 },
-      },
-      multipliers: [{ when: { ...peak, not: { holiday: { equals: 'CN' } } }, factor: 2 }],
-    });
-    if (!tiers) throw new Error('Expected imported pricing');
-    const rates = (date: string) => resolveRequestPricing(tiers, new Date(date))[0];
-    expect(rates('2027-01-08T02:00:00Z')).toMatchObject({
-      input: 6,
-      output: 8,
-    });
-    expect(rates('2027-01-01T02:00:00Z')).toMatchObject({
-      input: 3,
-      output: 4,
-    });
-  });
-
-  test('keeps the holiday discount when overlapping factors cancel on ordinary days', () => {
+  test('omits windows where overlapping factors cancel', () => {
     const tiers = modelsDevV2Pricing({
       text,
       multipliers: [
         { when: weekdays, factor: 0.5 },
-        { when: { ...peak, not: { holiday: { equals: 'CN' } } }, factor: 2 },
+        { when: peak, factor: 2 },
       ],
     });
     if (!tiers) throw new Error('Expected imported pricing');
     const prompt = (date: string) => resolveRequestPricing(tiers, new Date(date))[0].input;
     expect(prompt('2027-01-08T02:00:00Z')).toBe(0.66);
-    expect(prompt('2027-01-01T02:00:00Z')).toBe(0.33);
     expect(prompt('2027-01-08T04:00:00Z')).toBe(0.33);
   });
 
-  test('imports a full week of distinct hourly rates with holiday fallbacks', () => {
+  test('imports a full week of distinct hourly rates', () => {
     const days = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
     const overrides = Array.from({ length: 24 }, (_, hour) => ({
       when: { utc_hours: { gte: `${String(hour).padStart(2, '0')}:00` } },
@@ -272,11 +212,12 @@ describe('modelsDevV2Pricing', () => {
     const tiers = modelsDevV2Pricing({
       text: { input: { price: 1, overrides }, output: { price: 4 } },
       multipliers: days.map((day, index) => ({
-        when: { utc_days: { in: [day] }, not: { holiday: { equals: 'CN' } } },
+        when: { utc_days: { in: [day] } },
         factor: index + 2,
       })),
     });
     if (!tiers) throw new Error('Expected imported pricing');
+    expect(tiers[0].time_adjustments).toHaveLength(7 * 24);
     const lastHour = new Date('2027-01-09T23:59:00Z');
     expect(resolveRequestPricing(tiers, lastHour)[0].input).toBe(25 * 8);
   });
@@ -293,6 +234,7 @@ describe('modelsDevV2Pricing', () => {
       },
       multipliers: [
         { when: { ...peak, not: { holiday: { equals: 'US' } } }, factor: 2 },
+        { when: { ...peak, ...priority, not: { holiday: { equals: 'CN' } } }, factor: 2 },
         { when: { any: [weekdays, priority] }, factor: 2 },
         { when: { utc_hours: { gte: '01:30' } }, factor: 2 },
         { when: weekdays, factor: { audio: 2 } },

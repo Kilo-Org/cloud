@@ -3416,7 +3416,6 @@ const PricingWindowSchema = z
     days: z.array(z.number().int().min(0).max(6)).min(1).max(7),
     start: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/),
     end: z.string().regex(/^(?:(?:[01]\d|2[0-3]):[0-5]\d|24:00)$/),
-    exclude_holidays: z.literal('CN').optional(),
     multiplier: z.number().nonnegative().optional(),
     pricing: ModelTokenRatesSchema.optional(),
   })
@@ -3428,10 +3427,10 @@ const PricingWindowSchema = z
 
 const ModelPricingTierSchema = ModelTokenRatesSchema.extend({
   start_context_length: z.number().int().nonnegative(),
-  // Each UTC hour of the week can have an ordinary rate followed by a holiday fallback.
+  // One distinct rate for every hour of the UTC week.
   time_adjustments: z
     .array(PricingWindowSchema)
-    .max(7 * 24 * 2)
+    .max(7 * 24)
     .optional(),
 });
 

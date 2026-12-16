@@ -44,7 +44,6 @@
     "@vercel/oidc": "catalog:",
     "@vercel/otel": "2.1.2",
     "aws4fetch": "catalog:",
-    "chinese-days": "2.0.0",
     "date-fns": "4.1.0",
     "dayjs": "1.11.20",
     "drizzle-orm": "catalog:",

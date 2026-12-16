@@ -7,7 +7,7 @@ import * as z from 'zod';
 
 type Tier = ModelPricing[number];
 type Window = NonNullable<Tier['time_adjustments']>[number];
-type Adjustment = Pick<Window, 'multiplier' | 'pricing' | 'exclude_holidays'>;
+type Adjustment = Pick<Window, 'multiplier' | 'pricing'>;
 type Time = { day: number; hour: string };
 type Predicate = (time: Time) => boolean;
 
@@ -82,20 +82,19 @@ const input = z.object({
 });
 const output = z.object({ price, reasoning: price.optional() });
 const unit = z.literal('token').optional();
-// DeepSeek's weekday surcharge excludes Chinese public holidays. Only accept that exact
-// exception; unknown conditions inside a negation must not turn into unconditional charges.
-const exceptHolidays = z
+// Only a few models exclude Chinese public holidays from peak hours. We haven't verified
+// whether the affected Chinese providers are reachable from our backend. BYOK costs are
+// indicative, so keep the weekly schedule and ignore that exception rather than maintain
+// a holiday calendar. All other conditions still have to pass the strict UTC parser.
+const weeklySchedule = z
   .looseObject({
     not: z.strictObject({ holiday: z.strictObject({ equals: z.literal('CN') }) }),
   })
-  .transform(({ not, ...when }) => ({ exclude_holidays: not.holiday.equals, matches: when }))
-  .pipe(z.object({ exclude_holidays: z.literal('CN'), matches: utc }));
+  .transform(({ not: _ignored, ...when }) => when)
+  .pipe(utc);
 const scalarFactor = z.union([price, z.object({ text: price }).transform(f => f.text)]);
 const timedMultiplier = z.object({
-  when: z.union([
-    utc.transform(matches => ({ matches, exclude_holidays: undefined })),
-    exceptHolidays,
-  ]),
+  when: z.union([utc, weeklySchedule]),
   factor: scalarFactor,
 });
 const datedMultiplier = z.object({
@@ -180,19 +179,18 @@ function clock(hour: number) {
   return `${String(hour).padStart(2, '0')}:00`;
 }
 
-// Group the entire ordered set so a holiday fallback never precedes its ordinary rate.
-function schedule(adjustmentsAt: (time: Time) => Adjustment[]) {
+// Merge adjacent hours with identical rates, then group identical windows across days.
+function schedule(adjustmentAt: (time: Time) => Adjustment | undefined) {
   const windows = new Map<string, Window>();
   for (let day = 0; day < 7; day++) {
-    const hours = Array.from({ length: 24 }, (_, hour) =>
-      adjustmentsAt({ day, hour: clock(hour) })
-    );
+    const hours = Array.from({ length: 24 }, (_, hour) => adjustmentAt({ day, hour: clock(hour) }));
     const keys = hours.map(value => JSON.stringify(value));
     for (let start = 0; start < 24;) {
       let end = start + 1;
       while (end < 24 && keys[start] === keys[end]) end++;
-      for (const [index, adjustment] of hours[start].entries()) {
-        const key = `${start}-${end}:${keys[start]}:${index}`;
+      const adjustment = hours[start];
+      if (adjustment) {
+        const key = `${start}-${end}:${keys[start]}`;
         const existing = windows.get(key);
         if (existing) existing.days.push(day);
         else windows.set(key, { days: [day], start: clock(start), end: clock(end), ...adjustment });
@@ -211,7 +209,7 @@ export function modelsDevV2Pricing(cost: unknown, asOf = new Date()): ModelPrici
   const multipliers: z.infer<typeof timedMultiplier>[] = [];
   const factors: z.infer<typeof datedMultiplier>['factor'][] = [];
   for (const { when, factor } of parsed.data.multipliers) {
-    if ('matches' in when) {
+    if (typeof when === 'function') {
       if (typeof factor === 'number') multipliers.push({ when, factor });
     } else if (effectiveOn(when, date)) factors.push(factor);
   }
@@ -231,32 +229,17 @@ export function modelsDevV2Pricing(cost: unknown, asOf = new Date()): ModelPrici
       const base = JSON.stringify(pricing);
       const windows = schedule(time => {
         const replacement = ratesAt(text, start_context_length, date, factors, time);
-        let ordinaryFactor = 1;
-        let holidayFactor = 1;
-        for (const { when, factor } of multipliers) {
-          if (!when.matches(time)) continue;
-          ordinaryFactor *= factor;
-          if (!when.exclude_holidays) holidayFactor *= factor;
+        let factor = 1;
+        for (const rule of multipliers) if (rule.when(time)) factor *= rule.factor;
+        if (JSON.stringify(replacement) === base) {
+          return factor === 1 ? undefined : { multiplier: factor };
         }
-        const overridden = JSON.stringify(replacement) !== base;
-        function adjustment(factor: number): Adjustment {
-          if (!overridden) return { multiplier: factor };
-          const rates = { ...replacement };
-          for (const key of Object.keys(rates) as (keyof typeof rates)[]) {
-            const rate = rates[key];
-            if (rate != null) rates[key] = rate * factor;
-          }
-          return JSON.stringify(rates) === base ? { multiplier: 1 } : { pricing: rates };
+        // Apply multipliers after overrides, storing a single replacement per window.
+        for (const key of Object.keys(replacement) as (keyof ModelTokenRates)[]) {
+          const rate = replacement[key];
+          if (rate !== undefined) replacement[key] = rate * factor;
         }
-
-        // First match wins. Even a 1x ordinary rate must mask a different holiday fallback.
-        const adjustments: Adjustment[] = [];
-        if (ordinaryFactor !== holidayFactor) {
-          adjustments.push({ ...adjustment(ordinaryFactor), exclude_holidays: 'CN' });
-        }
-        const fallback = adjustment(holidayFactor);
-        if (fallback.multiplier !== 1) adjustments.push(fallback);
-        return adjustments;
+        return JSON.stringify(replacement) === base ? undefined : { pricing: replacement };
       });
       if (windows.length) tier.time_adjustments = windows;
       return tier;

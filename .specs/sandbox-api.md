@@ -37,8 +37,9 @@ when, and only when, they appear in all capitals, as shown here.
   environment).
 - **Payer**: the account whose compute and usage the workspace bills:
   a user or an organization.
-- **Sandbox provider**: the compute backend. Public values are `aws-ec2`,
-  `vercel`, and `kilo-managed`.
+- **Sandbox provider**: the compute backend. Public values are `aws-ec2` and
+  `kilo-managed`. A read can also report the retired `vercel` provider for a
+  workspace created before Vercel compute retired.
 - **Provider binding**: the exact internal provider record, including whether
   the compute is platform-managed or customer-owned (BYOC) and which credential
   or connection it uses.
@@ -167,7 +168,11 @@ allocation:
    egress policy MUST be skipped, and the next rule MUST apply.
 4. A new workspace MUST NOT start on a sandbox that another workspace uses. The
    retired shared sandbox MUST NOT be offered or selected.
-5. On a provider that preserves disks, a stopped workspace MUST resume from its
+5. Vercel compute is retired. It MUST NOT be offered or selected, and a saved
+   Vercel value MUST be skipped. A workspace or environment build on Vercel
+   MUST NOT start compute; it MUST fail with a specific `provider_retired` or
+   `workspace_not_programmable` error.
+6. On a provider that preserves disks, a stopped workspace MUST resume from its
    preserved disk. On a provider that does not preserve disks, a stopped
    workspace MUST resume from its environment snapshot and MUST NOT claim that
    uncommitted changes survived.
@@ -178,10 +183,10 @@ allocation:
 |---|---|---|---|
 | `aws-ec2` (customer-owned) | All three | Durable: the workspace's own volume | Full proxy and network secrets |
 | `kilo-managed` (platform-managed, paid or allowlisted) | All three | Durable | Full proxy and network secrets |
-| `vercel` (customer-owned) | All three | Ephemeral: the dirty disk is not preserved | Allowlisted hosts only |
 
 1. `GET /v1/sandboxes/options` and every sandbox description MUST report
-   `persistence` as `durable` or `ephemeral` for the resolved provider.
+   `persistence` as `durable` or `ephemeral` for the resolved provider. A
+   workspace on the retired `vercel` provider reports `ephemeral`.
 2. A durable provider MUST confirm its disk capture before reporting a stop as
    complete.
 3. A failed restore MUST NOT silently replace the workspace's disk. The
@@ -278,7 +283,7 @@ allocation:
    window to count live containers.
 2. A managed start refused with `container_limit_reached` MUST return
    `quota_exceeded`. A refused start MUST leave no active workspace allocation.
-3. BYOC (`aws-ec2`, `vercel`) uses the customer's provider account. The
+3. BYOC (`aws-ec2`) uses the customer's provider account. The
    customer's provider sets its concurrency limits. The platform adds no BYOC
    concurrency cap.
 
@@ -313,6 +318,11 @@ allocation:
 3. The public SDK and CLI ship after the HTTP surface.
 
 ## Changelog
+
+### 2026-12-16 -- Vercel compute retired
+
+- Removed `vercel` from the selectable providers and the persistence matrix.
+  Reads still report it for older workspaces, which cannot start compute.
 
 ### 2026-12-14 -- Terminals
 

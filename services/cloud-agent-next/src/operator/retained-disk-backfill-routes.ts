@@ -53,6 +53,24 @@ function registerLane(app: Hono<HonoContext>, lane: Lane): void {
     const parsed = retainedDiskBackfillRequestSchema.safeParse(decoded);
     if (!parsed.success) return c.json({ error: 'invalid_request' }, 400);
 
+    const results: RetainedDiskBackfillCandidateResult[] = [];
+    const failedCandidate = (index: number, blocker: 'evidence_unavailable') => ({
+      index,
+      decision: lane.mode === 'apply' ? ('retryable' as const) : ('skipped' as const),
+      blocker,
+    });
+    const unattemptedResults = (from: number) =>
+      parsed.data.candidates.slice(from).map((_, offset): RetainedDiskBackfillCandidateResult => ({
+        index: from + offset,
+        decision: 'skipped',
+        blocker: 'not_attempted',
+      }));
+    const responseFor = (): RetainedDiskBackfillResponse => ({
+      mode: lane.mode,
+      results,
+      counts: countRetainedDiskBackfillResults(results),
+    });
+
     let db: ReturnType<typeof getPgDb>;
     try {
       db = getPgDb(c.env);
@@ -63,10 +81,11 @@ function registerLane(app: Hono<HonoContext>, lane: Lane): void {
         { mode: lane.mode },
         error
       );
-      return c.json({ error: 'evidence_unavailable' }, 503);
+      results.push(failedCandidate(0, 'evidence_unavailable'));
+      results.push(...unattemptedResults(1));
+      return c.json(responseFor(), 503);
     }
 
-    const results: RetainedDiskBackfillCandidateResult[] = [];
     let doCallFailed = false;
     for (const [index, candidate] of parsed.data.candidates.entries()) {
       let presence: Awaited<ReturnType<typeof preflightRetainedDiskBackfillCandidate>>;
@@ -79,7 +98,9 @@ function registerLane(app: Hono<HonoContext>, lane: Lane): void {
           { mode: lane.mode },
           error
         );
-        return c.json({ error: 'evidence_unavailable' }, 503);
+        results.push(failedCandidate(index, 'evidence_unavailable'));
+        results.push(...unattemptedResults(index + 1));
+        return c.json(responseFor(), 503);
       }
       if (presence.kind === 'blocked') {
         results.push({ index, decision: 'skipped', blocker: presence.blocker });
@@ -106,12 +127,7 @@ function registerLane(app: Hono<HonoContext>, lane: Lane): void {
         });
       }
     }
-    const response: RetainedDiskBackfillResponse = {
-      mode: lane.mode,
-      results,
-      counts: countRetainedDiskBackfillResults(results),
-    };
-    return c.json(response, doCallFailed ? 502 : 200);
+    return c.json(responseFor(), doCallFailed ? 502 : 200);
   });
 }
 

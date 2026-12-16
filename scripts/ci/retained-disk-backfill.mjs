@@ -409,13 +409,16 @@ export async function runBackfill({
     requestBody,
     180_000
   );
-  if (response.status !== 200) refuse('request_refused');
+  if (response.status !== 200 && response.status !== 502 && response.status !== 503) {
+    refuse('request_refused');
+  }
   const body = await readJson(response);
   if (
     body?.mode !== mode ||
     !Array.isArray(body?.results) ||
     body.results.length !== candidates.length
   ) {
+    if (response.status !== 200) refuse('request_refused');
     refuse('invalid_response');
   }
   const results = body.results.map((result, index) => sanitizeResult(result, index, mode));
@@ -447,8 +450,11 @@ export function summaryMarkdown(summary) {
 }
 
 export function summaryExitCode(summary) {
+  const failedBlockers = new Set(['sandbox_call_failed', 'evidence_unavailable', 'not_attempted']);
   return summary.counts.retryable > 0 ||
-    summary.results.some(result => result.blocker === 'sandbox_call_failed')
+    summary.results.some(
+      result => result.blocker !== undefined && failedBlockers.has(result.blocker)
+    )
     ? 1
     : 0;
 }

@@ -93,8 +93,46 @@ type Runtime = {
   assertTierSupport(instanceType: AwsEc2InstanceType, deadlineAt: number): Promise<void>;
   /** Resolve the current CloudFormation stack configuration from AWS. */
   resolveStack(): Promise<AwsEc2ByocConfiguration>;
+  /** Resolve the live CloudFormation stack identity without the short stack cache. */
+  resolveLiveStack(): Promise<AwsEc2ByocConfiguration>;
 };
 type Readiness = 'ready' | 'pending';
+type RetainedTargetState =
+  | 'stopped_root'
+  | 'termination_in_progress'
+  | 'instance_absent'
+  | 'mismatch'
+  | 'unavailable';
+type DestroyProgress = {
+  terminationRequested?: boolean;
+  fence?: 'mismatch' | 'unavailable';
+};
+type DestroyOptions = {
+  progress?: DestroyProgress;
+  requireStoppedRoot?: boolean;
+  volumeCleanup?: 'generation' | 'verified_root';
+};
+
+const SAFE_ERROR_CLASS = /^[A-Za-z][A-Za-z0-9_.:-]{0,63}$/;
+
+function safeErrorClassName(error: unknown): string {
+  if (!(error instanceof Error)) return 'UnknownError';
+  const name = error.name === 'Error' ? error.constructor.name : error.name;
+  return SAFE_ERROR_CLASS.test(name) ? name : 'UnknownError';
+}
+
+function logCheckFailure(
+  event: 'aws_ec2_installation_check_failed' | 'aws_ec2_retained_target_check_failed',
+  step: string,
+  errorCode: 'mismatch' | 'unavailable',
+  error: unknown
+): void {
+  logControlDiagnostic(
+    event,
+    { step, errorCode, errorClass: safeErrorClassName(error) },
+    errorCode === 'unavailable' ? 'warn' : 'info'
+  );
+}
 
 /**
  * The teardown step a diagnostic names. One value per decision, so a stuck
@@ -544,10 +582,8 @@ export function createAwsEc2Lifecycle(deps: {
     return 'ready';
   }
 
-  async function destroy(
-    workspace: AwsEc2Workspace,
-    progress?: { terminationRequested?: boolean }
-  ): Promise<Readiness> {
+  async function destroy(workspace: AwsEc2Workspace, options?: DestroyOptions): Promise<Readiness> {
+    const progress = options?.progress;
     workspace = await write({ ...workspace, phase: 'destroying' });
     if (!workspace.instanceId && workspace.submittedAt === undefined) {
       await deps.storage.delete(awsEc2Ref(workspace));
@@ -571,6 +607,13 @@ export function createAwsEc2Lifecycle(deps: {
       if (!workspace.instanceId) workspace = await write({ ...workspace, instanceId: vm.id });
       if (vm.state !== 'terminated') {
         if (vm.state !== 'shutting-down') {
+          if (options?.requireStoppedRoot) {
+            const live = await checkStoppedRoot(workspace, vm, ec2);
+            if (live !== 'stopped_root') {
+              if (progress) progress.fence = live;
+              return 'pending';
+            }
+          }
           await awsStep(workspace, 'terminate', () => ec2.terminate(vm.id), vmObserved);
           if (progress) progress.terminationRequested = true;
           reportTeardown({
@@ -613,7 +656,45 @@ export function createAwsEc2Lifecycle(deps: {
       () => ec2.generationVolumes(workspace.config, workspace.generation),
       observed
     );
-    if (volumes.length) {
+    if (options?.volumeCleanup === 'verified_root') {
+      const rootVolumeId = workspace.rootVolume;
+      if (!rootVolumeId) throw new ProviderCreationError('invalid_configuration');
+      const rootCandidate = volumes.find(volume => volume.id === rootVolumeId);
+      if (rootCandidate) {
+        if (
+          rootCandidate.tags.get(AWS_EC2_TAGS.installation) !== workspace.config.installation ||
+          rootCandidate.tags.get(AWS_EC2_TAGS.generation) !== workspace.generation
+        )
+          throw new ProviderCreationError('invalid_configuration');
+        const disk = { ...observed, volumeCount: volumes.length };
+        if (rootCandidate.state === 'available' && rootCandidate.attachments.length === 0) {
+          await awsStep(workspace, 'volume_delete', () => ec2.deleteVolume(rootCandidate.id), disk);
+          reportTeardown({
+            event: 'aws_ec2_volume_delete',
+            step: 'volume_delete',
+            outcome: 'requested',
+            workspace,
+            observation: disk,
+            coalesce: `volume:${rootCandidate.id}`,
+            coalesceIgnoredFields: ['vmState', 'volumeCount'],
+            extra: { volumeState: rootCandidate.state },
+          });
+        } else {
+          const reason = rootCandidate.attachments.length > 0 ? 'attached' : 'not_available';
+          reportTeardown({
+            event: 'aws_ec2_volume_delete',
+            step: 'volume_delete',
+            outcome: 'skipped',
+            workspace,
+            observation: disk,
+            coalesce: `volume:${rootCandidate.id}`,
+            coalesceIgnoredFields: ['vmState', 'volumeCount'],
+            extra: { reason, volumeState: rootCandidate.state },
+          });
+        }
+        return pendingStep(workspace, 'volume_delete', disk);
+      }
+    } else if (volumes.length) {
       const disk = { ...observed, volumeCount: volumes.length };
       for (const volume of volumes) {
         if (
@@ -671,11 +752,51 @@ export function createAwsEc2Lifecycle(deps: {
     return 'ready';
   }
 
+  async function checkStoppedRoot(
+    workspace: AwsEc2Workspace,
+    vm: AwsEc2Instance,
+    ec2: LifecycleEc2Client
+  ): Promise<'stopped_root' | 'mismatch' | 'unavailable'> {
+    if (!workspace.rootVolume || !workspace.instanceId || vm.state !== 'stopped') return 'mismatch';
+    try {
+      assertAwsEc2Instance(
+        vm,
+        workspace.config,
+        workspace.generation,
+        workspace.imageId,
+        instanceType
+      );
+    } catch (error) {
+      const errorCode =
+        error instanceof AwsRequestError && error.status === 422 ? 'mismatch' : 'unavailable';
+      logCheckFailure(
+        'aws_ec2_retained_target_check_failed',
+        'instance_verification',
+        errorCode,
+        error
+      );
+      return errorCode;
+    }
+    try {
+      const root = await checkedRoot(workspace, vm, ec2);
+      return root === workspace.rootVolume ? 'stopped_root' : 'mismatch';
+    } catch (error) {
+      const errorCode =
+        error instanceof ProviderCreationError ||
+        (error instanceof AwsRequestError && error.status === 422)
+          ? 'mismatch'
+          : 'unavailable';
+      logCheckFailure('aws_ec2_retained_target_check_failed', 'root_read', errorCode, error);
+      return errorCode;
+    }
+  }
+
   /**
    * The stored workspace stack must carry the requested installation, the saved
    * BYOC connection must describe the same stack, and the live CloudFormation
-   * stack must still resolve to that same identity. A live lookup failure stays
-   * retryable and never falls back to stored records alone.
+   * stack must still resolve to that same identity. The live read bypasses the
+   * short stack cache. A live lookup failure stays retryable and never falls
+   * back to stored records alone.
    */
   async function installationCheck(
     workspace: AwsEc2Workspace,
@@ -685,56 +806,60 @@ export function createAwsEc2Lifecycle(deps: {
     let saved: AwsEc2ByocConfiguration;
     try {
       saved = await deps.configuration();
-    } catch {
+    } catch (error) {
+      logCheckFailure(
+        'aws_ec2_installation_check_failed',
+        'saved_configuration',
+        'unavailable',
+        error
+      );
       return 'unavailable';
     }
     if (!sameAwsEc2StackIdentity(workspace.config, saved)) return 'mismatch';
+    let runtime: Runtime;
+    try {
+      runtime = await deps.runtime(workspace.config);
+    } catch (error) {
+      logCheckFailure('aws_ec2_installation_check_failed', 'live_stack', 'unavailable', error);
+      return 'unavailable';
+    }
     let live: AwsEc2ByocConfiguration;
     try {
-      live = await (await deps.runtime(workspace.config)).resolveStack();
-    } catch {
+      live = await runtime.resolveLiveStack();
+    } catch (error) {
+      logCheckFailure('aws_ec2_installation_check_failed', 'live_stack', 'unavailable', error);
       return 'unavailable';
     }
     return sameAwsEc2StackIdentity(workspace.config, live) ? 'verified' : 'mismatch';
   }
 
   /**
-   * Before an explicit operator teardown, the live instance must still be the
-   * expected stopped workspace with exactly its expected attached root volume.
-   * A deterministic drift is a refusal; an unavailable live read stays pending.
+   * The live instance must still be the expected stopped workspace with exactly
+   * its expected attached root volume. A deterministic drift is a mismatch; an
+   * unavailable live read stays unavailable. A previous accepted termination is
+   * already in progress and needs cleanup only.
    */
-  async function liveRetainedTargetCheck(
-    workspace: AwsEc2Workspace
-  ): Promise<'ok' | 'mismatch' | 'unavailable'> {
+  async function liveRetainedTargetCheck(workspace: AwsEc2Workspace): Promise<RetainedTargetState> {
     if (!workspace.rootVolume || !workspace.instanceId) return 'mismatch';
     let runtime: Runtime;
     try {
       runtime = await deps.runtime(workspace.config);
-    } catch {
+    } catch (error) {
+      logCheckFailure('aws_ec2_retained_target_check_failed', 'runtime', 'unavailable', error);
       return 'unavailable';
     }
     let vm: AwsEc2Instance | null;
     try {
       vm = await findVm(workspace, runtime.ec2);
     } catch (error) {
-      return error instanceof AwsRequestError && error.status === 422 ? 'mismatch' : 'unavailable';
+      const errorCode =
+        error instanceof AwsRequestError && error.status === 422 ? 'mismatch' : 'unavailable';
+      logCheckFailure('aws_ec2_retained_target_check_failed', 'instance_read', errorCode, error);
+      return errorCode;
     }
-    if (!vm || vm.state !== 'stopped') return 'mismatch';
-    try {
-      assertAwsEc2Instance(
-        vm,
-        workspace.config,
-        workspace.generation,
-        workspace.imageId,
-        instanceType
-      );
-      const root = await checkedRoot(workspace, vm, runtime.ec2);
-      return root === workspace.rootVolume ? 'ok' : 'mismatch';
-    } catch (error) {
-      if (error instanceof ProviderCreationError) return 'mismatch';
-      if (error instanceof AwsRequestError && error.status === 422) return 'mismatch';
-      return 'unavailable';
-    }
+    if (!vm) return 'instance_absent';
+    if (vm.state === 'shutting-down' || vm.state === 'terminated') return 'termination_in_progress';
+    return checkStoppedRoot(workspace, vm, runtime.ec2);
   }
 
   return {
@@ -1001,7 +1126,8 @@ export function createAwsEc2Lifecycle(deps: {
         if (verification !== 'verified') return verification;
         if (workspace.phase === 'retained') {
           const live = await liveRetainedTargetCheck(workspace);
-          if (live !== 'ok') return live === 'mismatch' ? 'mismatch' : 'unavailable';
+          if (live === 'unavailable') return 'unavailable';
+          if (live !== 'stopped_root') return 'mismatch';
         }
         return 'verified';
       });
@@ -1027,13 +1153,19 @@ export function createAwsEc2Lifecycle(deps: {
           const verification = await installationCheck(workspace, disk.installation);
           if (verification === 'mismatch') return 'refused';
           if (verification === 'unavailable') return 'pending';
-          if (workspace.phase === 'retained') {
-            const live = await liveRetainedTargetCheck(workspace);
-            if (live === 'mismatch') return 'refused';
-            if (live === 'unavailable') return 'pending';
-          }
-          const progress: { terminationRequested?: boolean } = {};
-          if ((await destroy(workspace, progress)) === 'ready') return 'destroyed';
+          const live = await liveRetainedTargetCheck(workspace);
+          if (live === 'mismatch') return 'refused';
+          if (live === 'unavailable') return 'pending';
+          if (workspace.phase === 'retained' && live !== 'stopped_root') return 'refused';
+          const progress: DestroyProgress = {};
+          const readiness = await destroy(workspace, {
+            progress,
+            requireStoppedRoot: true,
+            volumeCleanup: 'verified_root',
+          });
+          if (readiness === 'ready') return 'destroyed';
+          if (progress.fence === 'mismatch') return 'refused';
+          if (progress.fence === 'unavailable') return 'pending';
           return progress.terminationRequested ? 'accepted' : 'pending';
         }
         return (await destroy(workspace)) === 'ready' ? 'destroyed' : 'pending';

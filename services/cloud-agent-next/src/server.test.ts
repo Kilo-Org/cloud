@@ -2479,7 +2479,7 @@ describe('server /internal/operator/retained-disk-backfill', () => {
     options: {
       sessions?: string[];
       sandboxSessions?: Array<{ sandboxId: string; sessionId: string }>;
-      sequence?: unknown[][];
+      sequence?: Array<unknown[] | Error>;
     } = {}
   ) => {
     const sessions = options.sessions ?? [candidate.sessionId];
@@ -2492,7 +2492,11 @@ describe('server /internal/operator/retained-disk-backfill', () => {
         from: vi.fn((table: unknown) => ({
           where: vi.fn(() => ({
             limit: vi.fn(async () => {
-              if (options.sequence !== undefined) return options.sequence[query++] ?? [];
+              if (options.sequence !== undefined) {
+                const next = options.sequence[query++] ?? [];
+                if (next instanceof Error) throw next;
+                return next;
+              }
               if (table === cli_sessions_v2) {
                 return sessions.map(cloudAgentSessionId => ({ cloudAgentSessionId }));
               }
@@ -2750,7 +2754,11 @@ describe('server /internal/operator/retained-disk-backfill', () => {
     });
     const { response } = await request('dry-run', { candidates: [candidate] }, { env });
     expect(response.status).toBe(503);
-    await expect(response.json()).resolves.toEqual({ error: 'evidence_unavailable' });
+    await expect(response.json()).resolves.toMatchObject({
+      mode: 'dry-run',
+      results: [{ index: 0, decision: 'skipped', blocker: 'evidence_unavailable' }],
+      counts: { total: 1, skipped: 1 },
+    });
     expect(env.SANDBOX_CONTROL.getByName).not.toHaveBeenCalled();
     expect(loggerWithFieldsMock.mock.calls.map(([fields]) => fields)).toContainEqual(
       expect.objectContaining({
@@ -2760,6 +2768,50 @@ describe('server /internal/operator/retained-disk-backfill', () => {
       })
     );
     expect(JSON.stringify(loggerWithFieldsMock.mock.calls)).not.toContain('database unavailable');
+  });
+
+  it('preserves earlier outcomes and marks unattempted rows when a later lookup fails', async () => {
+    const env = backfillEnv();
+    const secondSessionId = 'workspace_55555555-5555-4555-8555-555555555555';
+    const thirdSessionId = 'workspace_66666666-6666-4666-8666-666666666666';
+    const second = {
+      ...candidate,
+      sandboxId: sandboxIdFor(secondSessionId),
+      sessionId: secondSessionId,
+    };
+    const third = {
+      ...candidate,
+      sandboxId: sandboxIdFor(thirdSessionId),
+      sessionId: thirdSessionId,
+    };
+    getPgDbMock.mockReturnValue(
+      mockBackfillDb({
+        sequence: [
+          [{ cloudAgentSessionId: candidate.sessionId }],
+          [{ cloudAgentSessionId: candidate.sessionId }],
+          new Error('database unavailable'),
+        ],
+      })
+    );
+    env.SANDBOX_CONTROL.getByName.mockReturnValueOnce({
+      backfillRetainedWorkspace: vi.fn().mockResolvedValue({ decision: 'eligible', disk }),
+    });
+    const { response } = await request(
+      'dry-run',
+      { candidates: [candidate, second, third] },
+      { env }
+    );
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toMatchObject({
+      mode: 'dry-run',
+      results: [
+        { index: 0, decision: 'eligible', disk },
+        { index: 1, decision: 'skipped', blocker: 'evidence_unavailable' },
+        { index: 2, decision: 'skipped', blocker: 'not_attempted' },
+      ],
+      counts: { total: 3, eligible: 1, skipped: 2 },
+    });
+    expect(env.SANDBOX_CONTROL.getByName).toHaveBeenCalledTimes(1);
   });
 });
 

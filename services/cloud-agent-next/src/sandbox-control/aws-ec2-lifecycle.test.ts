@@ -159,6 +159,21 @@ function fixture(
   });
   let currentConfig = config;
   let configurationError: Error | undefined;
+  let cachedStackConfig: typeof config | undefined;
+  let cachedStackAt = 0;
+  const resolveStack = vi.fn(async () => {
+    if (cachedStackConfig !== undefined && now - cachedStackAt <= 15_000) return cachedStackConfig;
+    if (liveConfigError) throw liveConfigError;
+    cachedStackConfig = liveConfig;
+    cachedStackAt = now;
+    return liveConfig;
+  });
+  const resolveLiveStack = vi.fn(async () => {
+    if (liveConfigError) throw liveConfigError;
+    cachedStackConfig = liveConfig;
+    cachedStackAt = now;
+    return liveConfig;
+  });
   const deps = {
     sandboxId: 'sbx_test',
     assertLaunchActive,
@@ -183,10 +198,8 @@ function fixture(
       ec2,
       objects,
       assertTierSupport,
-      resolveStack: async () => {
-        if (liveConfigError) throw liveConfigError;
-        return liveConfig;
-      },
+      resolveStack,
+      resolveLiveStack,
     }),
     ...(options.instanceType === undefined ? {} : { instanceType: options.instanceType }),
     ...(options.serialize === undefined ? {} : { serialize: options.serialize }),
@@ -203,6 +216,8 @@ function fixture(
     objects,
     documents,
     assertTierSupport,
+    cachedStackReads: () => resolveStack.mock.calls.length,
+    liveStackReads: () => resolveLiveStack.mock.calls.length,
     advanceTime: (ms: number) => {
       now += ms;
     },
@@ -259,6 +274,10 @@ function sharedSerializer() {
     return result;
   };
 }
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 describe('EC2 retained workspace lifecycle', () => {
   it('does not submit a builder VM after cancellation during an AWS read', async () => {
@@ -746,6 +765,176 @@ describe('EC2 retained workspace lifecycle', () => {
     await expect(f.controller.verifyInstallation(disk)).resolves.toBe('unavailable');
     expect(await f.controller.destroy(disk)).toBe('pending');
     expect(f.ec2.terminate).not.toHaveBeenCalled();
+  });
+
+  it('bypasses a warm stack cache for explicit apply and refuses live drift', async () => {
+    const f = fixture();
+    const ref = await f.controller.reserve(firstAllocation);
+    await f.controller.launch(ref, startup, 5000);
+    await f.controller.confirmAdmission(ref);
+    f.state('stopped');
+    expect(await f.controller.stopVerified(ref)).toBe('ready');
+    const workspace = f.workspace();
+    const disk = {
+      generation: workspace.generation,
+      allocationId: workspace.allocation.id,
+      installation: config.installation,
+    };
+
+    await expect(f.controller.verifyInstallation(disk)).resolves.toBe('verified');
+    f.setLiveConfig(
+      awsEc2ByocConfigurationSchema.parse({
+        ...config,
+        externalId: '00000000000000000000000000000002',
+      })
+    );
+    await expect(f.controller.verifyInstallation(disk)).resolves.toBe('mismatch');
+    expect(await f.controller.destroy(disk)).toBe('refused');
+    expect(f.cachedStackReads()).toBe(0);
+    expect(f.ec2.terminate).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a running instance', (f: ReturnType<typeof fixture>) => f.state('running')],
+    [
+      'a changed root attachment',
+      (f: ReturnType<typeof fixture>) => f.changeAttachment('i-0fedcba9876543210'),
+    ],
+  ])(
+    'refuses a retried explicit termination after a failed first attempt with %s',
+    async (_name, drift) => {
+      const f = fixture();
+      const ref = await f.controller.reserve(firstAllocation);
+      await f.controller.launch(ref, startup, 5000);
+      await f.controller.confirmAdmission(ref);
+      f.state('stopped');
+      expect(await f.controller.stopVerified(ref)).toBe('ready');
+      const workspace = f.workspace();
+      const disk = {
+        generation: workspace.generation,
+        allocationId: workspace.allocation.id,
+        installation: config.installation,
+      };
+
+      f.ec2.terminate.mockRejectedValueOnce(new Error('terminate failed'));
+      await expect(f.controller.destroy(disk)).rejects.toThrow('terminate failed');
+      expect(f.ec2.terminate).toHaveBeenCalledTimes(1);
+      expect(f.workspace().phase).toBe('destroying');
+
+      drift(f);
+      expect(await f.controller.destroy(disk)).toBe('refused');
+      expect(f.ec2.terminate).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it('restricts explicit backfill cleanup to the verified root volume and leaves another tagged volume', async () => {
+    const f = fixture();
+    const ref = await f.controller.reserve(firstAllocation);
+    await f.controller.launch(ref, startup, 5000);
+    await f.controller.confirmAdmission(ref);
+    f.state('stopped');
+    expect(await f.controller.stopVerified(ref)).toBe('ready');
+    const workspace = f.workspace();
+    const disk = {
+      generation: workspace.generation,
+      allocationId: workspace.allocation.id,
+      installation: config.installation,
+    };
+    expect(await f.controller.destroy(disk)).toBe('accepted');
+    f.state('terminated');
+
+    const rootVolume = await f.ec2.describeVolume(root.id);
+    if (!rootVolume) throw new Error('Test volume missing');
+    const extraVolume = {
+      id: 'vol-0123456789abcdef2',
+      encrypted: true,
+      state: 'available' as const,
+      attachments: [],
+      tags: new Map([
+        [AWS_EC2_TAGS.installation, config.installation],
+        [AWS_EC2_TAGS.generation, workspace.generation],
+      ]),
+    };
+    f.ec2.generationVolumes.mockResolvedValueOnce([
+      { ...rootVolume, state: 'available', attachments: [] },
+      extraVolume,
+    ]);
+    expect(await f.controller.destroy(disk)).toBe('pending');
+    expect(f.ec2.deleteVolume).toHaveBeenCalledExactlyOnceWith(root.id);
+    expect(f.ec2.deleteVolume).not.toHaveBeenCalledWith(extraVolume.id);
+
+    f.ec2.generationVolumes.mockResolvedValueOnce([extraVolume]);
+    f.ec2.describeVolume.mockResolvedValueOnce(null);
+    expect(await f.controller.destroy(disk)).toBe('destroyed');
+    expect(f.ec2.deleteVolume).toHaveBeenCalledTimes(1);
+    expect(f.ec2.deleteVolume).not.toHaveBeenCalledWith(extraVolume.id);
+  });
+
+  it('logs fixed safe events when installation or retained target reads fail', async () => {
+    const f = fixture();
+    const ref = await f.controller.reserve(firstAllocation);
+    await f.controller.launch(ref, startup, 5000);
+    await f.controller.confirmAdmission(ref);
+    f.state('stopped');
+    expect(await f.controller.stopVerified(ref)).toBe('ready');
+    const workspace = f.workspace();
+    const disk = {
+      generation: workspace.generation,
+      allocationId: workspace.allocation.id,
+      installation: config.installation,
+    };
+    const fields = vi.spyOn(logger, 'withFields');
+
+    f.failConfiguration(new Error('saved secret read failed'));
+    await expect(f.controller.verifyInstallation(disk)).resolves.toBe('unavailable');
+    expect(fields.mock.calls.map(([entry]) => entry)).toContainEqual(
+      expect.objectContaining({
+        diagnosticEvent: 'aws_ec2_installation_check_failed',
+        step: 'saved_configuration',
+        errorCode: 'unavailable',
+        errorClass: 'Error',
+      })
+    );
+
+    f.failConfiguration(undefined);
+    f.failLiveStack(new Error('stack read failed'));
+    await expect(f.controller.verifyInstallation(disk)).resolves.toBe('unavailable');
+    expect(fields.mock.calls.map(([entry]) => entry)).toContainEqual(
+      expect.objectContaining({
+        diagnosticEvent: 'aws_ec2_installation_check_failed',
+        step: 'live_stack',
+        errorCode: 'unavailable',
+        errorClass: 'Error',
+      })
+    );
+
+    f.failLiveStack(undefined);
+    f.ec2.describeInstance.mockRejectedValueOnce(new Error('instance read failed'));
+    await expect(f.controller.verifyInstallation(disk)).resolves.toBe('unavailable');
+    expect(fields.mock.calls.map(([entry]) => entry)).toContainEqual(
+      expect.objectContaining({
+        diagnosticEvent: 'aws_ec2_retained_target_check_failed',
+        step: 'instance_read',
+        errorCode: 'unavailable',
+        errorClass: 'Error',
+      })
+    );
+
+    f.ec2.describeVolume.mockRejectedValueOnce(new Error('root read failed'));
+    await expect(f.controller.verifyInstallation(disk)).resolves.toBe('unavailable');
+    expect(fields.mock.calls.map(([entry]) => entry)).toContainEqual(
+      expect.objectContaining({
+        diagnosticEvent: 'aws_ec2_retained_target_check_failed',
+        step: 'root_read',
+        errorCode: 'unavailable',
+        errorClass: 'Error',
+      })
+    );
+    const serialized = JSON.stringify(fields.mock.calls.map(([entry]) => entry));
+    expect(serialized).not.toContain('saved secret read failed');
+    expect(serialized).not.toContain('stack read failed');
+    expect(serialized).not.toContain('instance read failed');
+    expect(serialized).not.toContain('root read failed');
   });
 
   it('refuses an explicit teardown when the live instance is running', async () => {

@@ -76,6 +76,13 @@ export function createAwsEc2RuntimeAccess(env: Env, ctx?: SecretsExecutionContex
       let lastSettled:
         | { stack: AwsStack; config: AwsEc2ByocConfiguration; readAt: number }
         | undefined;
+      async function readLiveStack(): Promise<AwsEc2ByocConfiguration> {
+        const approvedImages = await approvedHostImages(env, ctx);
+        const stack = await access.readStack(configuration.stackId, AbortSignal.timeout(8000));
+        const resolved = resolveAwsEc2Stack(stack, configuration, approvedImages);
+        lastSettled = { stack, config: resolved, readAt: Date.now() };
+        return resolved;
+      }
       return {
         ...access,
         ec2,
@@ -97,12 +104,10 @@ export function createAwsEc2RuntimeAccess(env: Env, ctx?: SecretsExecutionContex
         async resolveStack(): Promise<AwsEc2ByocConfiguration> {
           if (lastSettled && Date.now() - lastSettled.readAt <= STACK_SNAPSHOT_TTL_MS)
             return lastSettled.config;
-          const approvedImages = await approvedHostImages(env, ctx);
-          const stack = await access.readStack(configuration.stackId, AbortSignal.timeout(8000));
-          const resolved = resolveAwsEc2Stack(stack, configuration, approvedImages);
-          lastSettled = { stack, config: resolved, readAt: Date.now() };
-          return resolved;
+          return readLiveStack();
         },
+        /** Read the current stack from AWS, bypassing the short launch/stack cache. */
+        resolveLiveStack: readLiveStack,
         /**
          * A stack created before sandbox size tiers has no output and allows one size.
          * Reuse the settled stack snapshot from `verifyLaunch()` when fresh; otherwise read live

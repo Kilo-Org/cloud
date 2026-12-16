@@ -454,6 +454,129 @@ test('the workflow accepts only the encrypted envelope and uses the protected en
   );
 });
 
+test('preserves sanitized row outcomes from partial 502 and 503 responses and exits nonzero', async () => {
+  const secondSessionId = 'workspace_55555555-5555-4555-8555-555555555555';
+  const thirdSessionId = 'workspace_66666666-6666-4666-8666-666666666666';
+  const candidates = [
+    CANDIDATE,
+    {
+      ...CANDIDATE,
+      sandboxId: `sbx-${'b'.repeat(48)}`,
+      sessionId: secondSessionId,
+    },
+    {
+      ...CANDIDATE,
+      sandboxId: `sbx-${'c'.repeat(48)}`,
+      sessionId: thirdSessionId,
+    },
+  ];
+  const partial = fixture({
+    candidates: candidates.slice(0, 2),
+    api: () =>
+      json(
+        {
+          mode: 'apply',
+          results: [
+            { index: 0, decision: 'accepted', disk: DISK },
+            { index: 1, decision: 'retryable', blocker: 'sandbox_call_failed' },
+          ],
+          counts: {
+            total: 2,
+            eligible: 0,
+            skipped: 0,
+            destroyed: 0,
+            accepted: 1,
+            refused: 0,
+            retryable: 1,
+          },
+        },
+        502
+      ),
+  });
+  const partialSummary = await runBackfill({
+    mode: 'apply',
+    encryptedCandidates: partial.env[BACKFILL_ENCRYPTED_CANDIDATES_ENV],
+    env: partial.env,
+    fetchImpl: partial.fetchImpl,
+  });
+  assert.deepEqual(partialSummary.results, [
+    {
+      index: 0,
+      decision: 'accepted',
+      disk: {
+        retained: true,
+        generationMatches: true,
+        allocationMatches: true,
+        createdForAllocationMatches: true,
+        installationCheck: 'verified',
+      },
+    },
+    { index: 1, decision: 'retryable', blocker: 'sandbox_call_failed' },
+  ]);
+  assert.equal(partialSummary.counts.accepted, 1);
+  assert.equal(summaryExitCode(partialSummary), 1);
+
+  const lookup = fixture({
+    candidates,
+    api: () =>
+      json(
+        {
+          mode: 'apply',
+          results: [
+            { index: 0, decision: 'accepted', disk: DISK },
+            { index: 1, decision: 'retryable', blocker: 'evidence_unavailable' },
+            { index: 2, decision: 'skipped', blocker: 'not_attempted' },
+          ],
+          counts: {
+            total: 3,
+            eligible: 0,
+            skipped: 1,
+            destroyed: 0,
+            accepted: 1,
+            refused: 0,
+            retryable: 1,
+          },
+        },
+        503
+      ),
+  });
+  const lookupSummary = await runBackfill({
+    mode: 'apply',
+    encryptedCandidates: lookup.env[BACKFILL_ENCRYPTED_CANDIDATES_ENV],
+    env: lookup.env,
+    fetchImpl: lookup.fetchImpl,
+  });
+  assert.deepEqual(lookupSummary.results, [
+    {
+      index: 0,
+      decision: 'accepted',
+      disk: {
+        retained: true,
+        generationMatches: true,
+        allocationMatches: true,
+        createdForAllocationMatches: true,
+        installationCheck: 'verified',
+      },
+    },
+    { index: 1, decision: 'retryable', blocker: 'evidence_unavailable' },
+    { index: 2, decision: 'skipped', blocker: 'not_attempted' },
+  ]);
+  assert.equal(summaryExitCode(lookupSummary), 1);
+  assert.ok(!JSON.stringify(lookupSummary).includes(secondSessionId));
+  assert.ok(!JSON.stringify(lookupSummary).includes(thirdSessionId));
+
+  const bare = fixture({ api: () => json({ error: 'evidence_unavailable' }, 503) });
+  await assert.rejects(
+    runBackfill({
+      mode: 'dry-run',
+      encryptedCandidates: bare.env[BACKFILL_ENCRYPTED_CANDIDATES_ENV],
+      env: bare.env,
+      fetchImpl: bare.fetchImpl,
+    }),
+    error => error instanceof BackfillRefusal && error.code === 'request_refused'
+  );
+});
+
 test('rejects malformed API responses and keeps retryable apply as a non-zero result', async () => {
   const invalidResponses = [
     json({ mode: 'apply', results: [], counts: {} }),

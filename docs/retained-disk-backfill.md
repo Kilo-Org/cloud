@@ -135,9 +135,12 @@ Dry run and apply share one decision owner inside the Sandbox Durable Object.
 The Worker route first checks Postgres for the session and its sandbox/session
 binding, and refuses an unknown candidate before it addresses any Sandbox DO.
 Apply rechecks the live state under the serial queue and the provider workspace
-lock, and the provider verifies the generation, allocation,
-created-for-allocation, installation, live stack identity, stopped instance
-and attached root volume again inside its destroy lock.
+lock. The provider verifies the generation, allocation, created-for-allocation
+and installation, performs an uncached live CloudFormation stack read, and
+verifies the stopped instance and exact attached root volume before every
+backfill termination attempt. Backfill cleanup deletes only that verified root
+volume ID, never another volume with the same generation tags. Saved, stack,
+instance and root read failures emit fixed diagnostics with a safe error class.
 
 A candidate is eligible only when all of these hold:
 
@@ -182,7 +185,13 @@ existing `retained_workspace_release` record, provider destroy and
   empty object. A Postgres outage returns `evidence_unavailable` per candidate
   or an HTTP 503 before any DO call.
 - Dry run does not simulate a provider teardown race. Apply rechecks inside the
-  DO queue and provider lock and reports `refused` if a newer allocation or
-  live drift owns the disk.
+  DO queue and provider lock and reports `refused` if a newer allocation owns
+  the disk, or the live stack, stopped instance or root drifted. A retry after
+  a failed termination checks the live stopped instance and root again before
+  another termination attempt.
 - An EC2 termination accepted asynchronously is reported as `accepted`; the
   deletion is confirmed only by the read-only completion check above.
+- A failed Durable Object call in a batch preserves the other row outcomes in
+  the summary, and a later Postgres lookup failure preserves earlier rows,
+  marks the failing row `evidence_unavailable` and later rows `not_attempted`.
+  The runner still exits non-zero for these incomplete invocations.

@@ -119,7 +119,7 @@ export type RetainedDiskBackfillDecision =
 
 export type RetainedDiskBackfillResult = {
   decision: RetainedDiskBackfillDecision;
-  blocker?: RetainedDiskBackfillBlocker | 'sandbox_call_failed';
+  blocker?: RetainedDiskBackfillBlocker | 'sandbox_call_failed' | 'not_attempted';
   disk?: RetainedDiskBackfillDisk;
 };
 

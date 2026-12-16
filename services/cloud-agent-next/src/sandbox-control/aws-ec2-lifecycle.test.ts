@@ -1,6 +1,7 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AwsRequestError } from '@kilocode/worker-utils/aws-client';
 import {
+  AWS_EC2_ROOT_VOLUME_GIB,
   AWS_EC2_TAGS,
   awsEc2ByocConfigurationSchema,
   type AwsEc2InstanceType,
@@ -10,6 +11,7 @@ import type {
   AwsEc2Image,
   AwsEc2Instance,
 } from '@kilocode/worker-utils/aws-ec2-client';
+import { logger } from '../logger.js';
 import {
   awsEc2LaunchKey,
   awsEc2Ref,
@@ -19,7 +21,6 @@ import {
 import { createAwsEc2SnapshotCapture, type AwsEc2SnapshotOperation } from './aws-ec2-snapshot.js';
 import { ProviderStoppedError } from './provider.js';
 import { ProviderLifecycleError } from './provider-failure.js';
-import { logger } from '../logger.js';
 
 const config = awsEc2ByocConfigurationSchema.parse({
   region: 'us-east-1',
@@ -193,6 +194,11 @@ function fixture(
     state(state: AwsEc2Instance['state']) {
       if (!vm) throw new Error('Test VM missing');
       vm.state = state;
+    },
+    /** Report a VM whose installation tag no longer matches the workspace. */
+    retagInstallation() {
+      if (!vm) throw new Error('Test VM missing');
+      vm.tags.set(AWS_EC2_TAGS.installation, '00000000-0000-4000-8000-000000000000');
     },
     deleteTestVolumes() {
       volumesRemain = false;
@@ -861,5 +867,514 @@ describe('EC2 environment images', () => {
       code: 'Ec2ImageIdentityMismatch',
     });
     expect(f.ec2.deregisterImage).not.toHaveBeenCalled();
+  });
+});
+
+describe('EC2 teardown diagnostics', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  /**
+   * Captures the teardown lines the real diagnostic path writes to the Worker
+   * log, so the assertions cover the bounded fields Axiom receives.
+   */
+  function teardownDiagnostics() {
+    const calls = vi.spyOn(logger, 'withFields');
+    return (event?: string) =>
+      calls.mock.calls
+        .map(([fields]) => fields as Record<string, unknown>)
+        .filter(
+          fields =>
+            typeof fields.diagnosticEvent === 'string' &&
+            fields.diagnosticEvent.startsWith('aws_ec2_') &&
+            (event === undefined || fields.diagnosticEvent === event)
+        );
+  }
+
+  async function retainedWorkspace() {
+    const f = fixture();
+    const ref = await f.controller.reserve(firstAllocation);
+    await f.controller.launch(ref, startup, 5000);
+    await f.controller.confirmAdmission(ref);
+    f.state('stopped');
+    expect(await f.controller.stop(firstAllocation)).toBe('ready');
+    return { f, generation: f.workspace().generation };
+  }
+
+  async function volumeOf(f: ReturnType<typeof fixture>) {
+    const volume = await f.ec2.describeVolume(root.id);
+    if (!volume) throw new Error('Test volume missing');
+    return volume;
+  }
+
+  it('reports a stop that keeps the disk, with its pinned size, once', async () => {
+    const f = fixture();
+    const diagnostics = teardownDiagnostics();
+    const ref = await f.controller.reserve(firstAllocation);
+    await f.controller.launch(ref, startup, 5000);
+    await f.controller.confirmAdmission(ref);
+    f.state('stopped');
+    expect(await f.controller.stop(firstAllocation)).toBe('ready');
+    expect(diagnostics()).toEqual([
+      {
+        sandboxId: 'sbx_test',
+        generation: f.workspace().generation,
+        step: 'retain',
+        outcome: 'retained',
+        vmState: 'stopped',
+        volumeCount: 1,
+        diskSizeGiB: AWS_EC2_ROOT_VOLUME_GIB,
+        logTag: 'sandbox_control',
+        diagnosticEvent: 'aws_ec2_workspace_retained',
+      },
+    ]);
+    expect(await f.controller.stop(firstAllocation)).toBe('ready');
+    expect(diagnostics('aws_ec2_workspace_retained')).toHaveLength(1);
+  });
+
+  it('reports each terminate, volume and completion transition and not a re-drive', async () => {
+    const f = fixture();
+    const ref = await f.controller.reserve(firstAllocation);
+    await f.controller.launch(ref, startup, 5000);
+    const generation = f.workspace().generation;
+    const diagnostics = teardownDiagnostics();
+
+    expect(await f.controller.destroy({ generation })).toBe('pending');
+    expect(diagnostics('aws_ec2_terminate_requested')).toEqual([
+      expect.objectContaining({
+        step: 'terminate',
+        outcome: 'requested',
+        vmState: 'running',
+        volumeCount: 1,
+      }),
+    ]);
+
+    expect(await f.controller.destroy({ generation })).toBe('pending');
+    expect(diagnostics('aws_ec2_terminate_requested')).toHaveLength(1);
+
+    f.state('shutting-down');
+    expect(await f.controller.destroy({ generation })).toBe('pending');
+    f.advanceTime(1000);
+    const before = diagnostics().length;
+    expect(await f.controller.destroy({ generation })).toBe('pending');
+    expect(diagnostics().length).toBe(before);
+
+    f.state('terminated');
+    expect(await f.controller.destroy({ generation })).toBe('pending');
+    expect(diagnostics('aws_ec2_terminate_observed')).toEqual([
+      expect.objectContaining({
+        step: 'terminate',
+        outcome: 'observed',
+        vmState: 'terminated',
+        volumeCount: 1,
+      }),
+    ]);
+    expect(diagnostics('aws_ec2_volume_delete')).toEqual([
+      expect.objectContaining({
+        step: 'volume_delete',
+        outcome: 'skipped',
+        reason: 'attached',
+        volumeState: 'in-use',
+        volumeCount: 1,
+      }),
+    ]);
+    expect(
+      diagnostics('aws_ec2_destroy_pending').map(fields => [fields.step, fields.vmState])
+    ).toEqual(
+      expect.arrayContaining([
+        ['terminate', 'running'],
+        ['terminate', 'shutting-down'],
+        ['volume_delete', 'terminated'],
+      ])
+    );
+
+    const volume = await volumeOf(f);
+    f.ec2.generationVolumes.mockResolvedValueOnce([
+      { ...volume, state: 'available', attachments: [] },
+    ]);
+    expect(await f.controller.destroy({ generation })).toBe('pending');
+    expect(f.ec2.deleteVolume).toHaveBeenCalledExactlyOnceWith(root.id);
+    expect(diagnostics('aws_ec2_volume_delete')).toEqual([
+      expect.objectContaining({ outcome: 'skipped', reason: 'attached' }),
+      expect.objectContaining({ outcome: 'skipped', reason: 'attached', occurrences: 1 }),
+      expect.objectContaining({ outcome: 'requested', volumeState: 'available' }),
+    ]);
+
+    f.deleteTestVolumes();
+    expect(await f.controller.destroy({ generation })).toBe('destroyed');
+    expect(diagnostics('aws_ec2_destroy_finished')).toEqual([
+      expect.objectContaining({
+        step: 'destroy',
+        outcome: 'finished',
+        vmState: 'terminated',
+        volumeCount: 0,
+      }),
+    ]);
+    expect(diagnostics('aws_ec2_terminate_observed')).toHaveLength(1);
+  });
+
+  it('reports one delete request per volume across repeated listings', async () => {
+    const f = fixture();
+    const ref = await f.controller.reserve(firstAllocation);
+    await f.controller.launch(ref, startup, 5000);
+    f.state('terminated');
+    const volume = await volumeOf(f);
+    f.ec2.generationVolumes.mockResolvedValue([{ ...volume, state: 'available', attachments: [] }]);
+    const generation = f.workspace().generation;
+    const diagnostics = teardownDiagnostics();
+
+    expect(await f.controller.destroy({ generation })).toBe('pending');
+    expect(await f.controller.destroy({ generation })).toBe('pending');
+    expect(f.ec2.deleteVolume).toHaveBeenCalledTimes(2);
+    expect(diagnostics('aws_ec2_volume_delete')).toEqual([
+      expect.objectContaining({
+        step: 'volume_delete',
+        outcome: 'requested',
+        volumeState: 'available',
+        volumeCount: 1,
+      }),
+    ]);
+    expect(diagnostics().some(fields => JSON.stringify(fields).includes(volume.id))).toBe(false);
+  });
+
+  it('reports each volume skipped for the same reason once', async () => {
+    const f = fixture();
+    const ref = await f.controller.reserve(firstAllocation);
+    await f.controller.launch(ref, startup, 5000);
+    f.state('terminated');
+    const volume = await volumeOf(f);
+    f.ec2.generationVolumes.mockResolvedValue([
+      { ...volume, state: 'deleting', attachments: [] },
+      { ...volume, id: 'vol-0123456789abcdef2', state: 'deleting', attachments: [] },
+    ]);
+    const generation = f.workspace().generation;
+    const diagnostics = teardownDiagnostics();
+
+    expect(await f.controller.destroy({ generation })).toBe('pending');
+    expect(await f.controller.destroy({ generation })).toBe('pending');
+    expect(diagnostics('aws_ec2_volume_delete')).toEqual([
+      expect.objectContaining({
+        step: 'volume_delete',
+        outcome: 'skipped',
+        reason: 'not_available',
+        volumeState: 'deleting',
+        volumeCount: 2,
+      }),
+      expect.objectContaining({
+        step: 'volume_delete',
+        outcome: 'skipped',
+        reason: 'not_available',
+        volumeState: 'deleting',
+        volumeCount: 2,
+      }),
+    ]);
+    expect(diagnostics().some(fields => JSON.stringify(fields).includes(volume.id))).toBe(false);
+  });
+
+  it('does not repeat an unchanged volume event when the VM state or volume list changes', async () => {
+    const f = fixture();
+    const ref = await f.controller.reserve(firstAllocation);
+    await f.controller.launch(ref, startup, 5000);
+    f.state('terminated');
+    const volume = await volumeOf(f);
+    f.ec2.generationVolumes
+      .mockResolvedValueOnce([
+        { ...volume, state: 'available', attachments: [] },
+        { ...volume, id: 'vol-0123456789abcdef2', state: 'deleting', attachments: [] },
+      ])
+      .mockResolvedValueOnce([{ ...volume, state: 'available', attachments: [] }]);
+    const generation = f.workspace().generation;
+    const diagnostics = teardownDiagnostics();
+
+    expect(await f.controller.destroy({ generation })).toBe('pending');
+    f.ec2.describeInstance.mockResolvedValue(null);
+    f.advanceTime(6 * 60_000);
+    expect(await f.controller.destroy({ generation })).toBe('pending');
+    expect(f.ec2.deleteVolume).toHaveBeenCalledTimes(2);
+    const lines = diagnostics('aws_ec2_volume_delete');
+    expect(lines).toHaveLength(2);
+    expect(lines.some(fields => 'occurrences' in fields)).toBe(false);
+  });
+
+  it('summarizes a requested volume when its state changes to deleting', async () => {
+    const f = fixture();
+    const ref = await f.controller.reserve(firstAllocation);
+    await f.controller.launch(ref, startup, 5000);
+    f.state('terminated');
+    const volume = await volumeOf(f);
+    f.ec2.generationVolumes
+      .mockResolvedValueOnce([{ ...volume, state: 'available', attachments: [] }])
+      .mockResolvedValueOnce([{ ...volume, state: 'deleting', attachments: [] }]);
+    const generation = f.workspace().generation;
+    const diagnostics = teardownDiagnostics();
+
+    expect(await f.controller.destroy({ generation })).toBe('pending');
+    expect(await f.controller.destroy({ generation })).toBe('pending');
+    expect(f.ec2.deleteVolume).toHaveBeenCalledTimes(1);
+    const lines = diagnostics('aws_ec2_volume_delete');
+    expect(lines).toEqual([
+      expect.objectContaining({ outcome: 'requested', volumeState: 'available' }),
+      expect.objectContaining({
+        outcome: 'requested',
+        volumeState: 'available',
+        occurrences: 1,
+      }),
+      expect.objectContaining({
+        outcome: 'skipped',
+        reason: 'not_available',
+        volumeState: 'deleting',
+      }),
+    ]);
+    expect(lines.filter(fields => !('occurrences' in fields))).toHaveLength(2);
+  });
+
+  it('reports a cleanup failure before the volume check and keeps the retry', async () => {
+    const f = fixture();
+    const ref = await f.controller.reserve(firstAllocation);
+    await f.controller.launch(ref, startup, 5000);
+    f.state('terminated');
+    const generation = f.workspace().generation;
+    const diagnostics = teardownDiagnostics();
+    f.objects.deleteLaunch.mockRejectedValueOnce(new AwsRequestError(403, 'AccessDenied'));
+
+    await expect(f.controller.destroy({ generation })).rejects.toThrow('AWS request failed');
+    expect(f.ec2.generationVolumes).not.toHaveBeenCalled();
+    expect(diagnostics('aws_ec2_teardown_error')).toEqual([
+      expect.objectContaining({
+        step: 'delete_launch',
+        outcome: 'error',
+        statusCode: 403,
+        errorCode: 'AccessDenied',
+        vmState: 'terminated',
+      }),
+    ]);
+
+    f.objects.deleteCleanStop.mockRejectedValueOnce(new AwsRequestError(503, 'SlowDown'));
+    await expect(f.controller.destroy({ generation })).rejects.toThrow('AWS request failed');
+    expect(f.ec2.generationVolumes).not.toHaveBeenCalled();
+    expect(diagnostics('aws_ec2_teardown_error')).toEqual([
+      expect.objectContaining({ step: 'delete_launch', errorCode: 'AccessDenied' }),
+      expect.objectContaining({ step: 'delete_clean_stop', errorCode: 'SlowDown' }),
+    ]);
+
+    f.deleteTestVolumes();
+    expect(await f.controller.destroy({ generation })).toBe('destroyed');
+    expect(diagnostics('aws_ec2_destroy_finished')).toHaveLength(1);
+  });
+
+  it('reports a cleanup failure while retaining a stopped workspace', async () => {
+    const f = fixture();
+    const ref = await f.controller.reserve(firstAllocation);
+    await f.controller.launch(ref, startup, 5000);
+    f.state('stopped');
+    const diagnostics = teardownDiagnostics();
+    f.objects.cleanStopExists.mockRejectedValueOnce(new AwsRequestError(403, 'AccessDenied'));
+
+    await expect(f.controller.stop(firstAllocation)).rejects.toThrow('AWS request failed');
+    expect(diagnostics('aws_ec2_teardown_error')).toEqual([
+      expect.objectContaining({
+        step: 'read_clean_stop',
+        outcome: 'error',
+        statusCode: 403,
+        errorCode: 'AccessDenied',
+        vmState: 'stopped',
+      }),
+    ]);
+
+    f.objects.deleteLaunch.mockRejectedValueOnce(new AwsRequestError(503, 'SlowDown'));
+    await expect(f.controller.stop(firstAllocation)).rejects.toThrow('AWS request failed');
+    expect(diagnostics('aws_ec2_teardown_error')).toEqual([
+      expect.objectContaining({ step: 'read_clean_stop' }),
+      expect.objectContaining({
+        step: 'delete_launch',
+        outcome: 'error',
+        statusCode: 503,
+        errorCode: 'SlowDown',
+        vmState: 'stopped',
+      }),
+    ]);
+
+    expect(await f.controller.stop(firstAllocation)).toBe('ready');
+    expect(diagnostics('aws_ec2_workspace_retained')).toHaveLength(1);
+  });
+
+  it('reports a volume that waits attached or not available without deleting it', async () => {
+    const f = fixture();
+    const ref = await f.controller.reserve(firstAllocation);
+    await f.controller.launch(ref, startup, 5000);
+    f.state('terminated');
+    const volume = await volumeOf(f);
+    f.ec2.generationVolumes.mockResolvedValueOnce([
+      { ...volume, state: 'in-use', attachments: [{ ...root, instanceId, state: 'attached' }] },
+      { ...volume, id: 'vol-0123456789abcdef2', state: 'deleting', attachments: [] },
+    ]);
+    const generation = f.workspace().generation;
+    const diagnostics = teardownDiagnostics();
+
+    expect(await f.controller.destroy({ generation })).toBe('pending');
+    expect(f.ec2.deleteVolume).not.toHaveBeenCalled();
+    expect(diagnostics('aws_ec2_volume_delete')).toEqual([
+      expect.objectContaining({ outcome: 'skipped', reason: 'attached', volumeState: 'in-use' }),
+      expect.objectContaining({
+        outcome: 'skipped',
+        reason: 'not_available',
+        volumeState: 'deleting',
+      }),
+    ]);
+    expect(diagnostics('aws_ec2_destroy_pending')).toEqual([
+      expect.objectContaining({ step: 'volume_delete', outcome: 'pending', volumeCount: 2 }),
+    ]);
+  });
+
+  it('reports an AWS rejection with its status and code once per observation', async () => {
+    const f = fixture();
+    const ref = await f.controller.reserve(firstAllocation);
+    await f.controller.launch(ref, startup, 5000);
+    const generation = f.workspace().generation;
+    const diagnostics = teardownDiagnostics();
+    f.ec2.terminate.mockRejectedValue(new AwsRequestError(400, 'IncorrectState'));
+
+    await expect(f.controller.destroy({ generation })).rejects.toThrow('AWS request failed');
+    await expect(f.controller.destroy({ generation })).rejects.toThrow('AWS request failed');
+    expect(diagnostics('aws_ec2_terminate_requested')).toEqual([]);
+    expect(diagnostics('aws_ec2_teardown_error')).toEqual([
+      expect.objectContaining({
+        step: 'terminate',
+        outcome: 'error',
+        statusCode: 400,
+        errorCode: 'IncorrectState',
+        vmState: 'running',
+        volumeCount: 1,
+      }),
+    ]);
+  });
+
+  it('does not report a guard failure as an AWS teardown error', async () => {
+    const f = fixture();
+    const ref = await f.controller.reserve(firstAllocation);
+    await f.controller.launch(ref, startup, 5000);
+    f.state('terminated');
+    const volume = await volumeOf(f);
+    f.ec2.generationVolumes.mockResolvedValueOnce([{ ...volume, tags: new Map() }]);
+    const generation = f.workspace().generation;
+    const diagnostics = teardownDiagnostics();
+
+    await expect(f.controller.destroy({ generation })).rejects.toMatchObject({
+      code: 'invalid_configuration',
+    });
+    expect(diagnostics('aws_ec2_teardown_error')).toEqual([]);
+  });
+
+  it('does not report the ownership guard as an AWS teardown error', async () => {
+    const f = fixture();
+    const ref = await f.controller.reserve(firstAllocation);
+    await f.controller.launch(ref, startup, 5000);
+    f.state('stopped');
+    f.retagInstallation();
+    const diagnostics = teardownDiagnostics();
+
+    await expect(f.controller.stop(firstAllocation)).rejects.toMatchObject({
+      code: 'Ec2OwnershipMismatch',
+    });
+    expect(diagnostics('aws_ec2_teardown_error')).toEqual([]);
+  });
+
+  it('reports an AWS failure of the instance read', async () => {
+    const f = fixture();
+    const ref = await f.controller.reserve(firstAllocation);
+    await f.controller.launch(ref, startup, 5000);
+    const generation = f.workspace().generation;
+    const diagnostics = teardownDiagnostics();
+    f.ec2.describeInstance.mockRejectedValueOnce(new AwsRequestError(0, 'TransportError'));
+
+    await expect(f.controller.destroy({ generation })).rejects.toThrow('AWS request failed');
+    expect(diagnostics('aws_ec2_teardown_error')).toEqual([
+      expect.objectContaining({ step: 'find_instance', errorCode: 'TransportError' }),
+    ]);
+  });
+
+  it('reports one pending line while an absent instance is inside the settle window', async () => {
+    const f = fixture();
+    const ref = await f.controller.reserve(firstAllocation);
+    await f.controller.launch(ref, startup, 5000);
+    const generation = f.workspace().generation;
+    const diagnostics = teardownDiagnostics();
+    f.ec2.describeInstance.mockResolvedValue(null);
+
+    expect(await f.controller.destroy({ generation })).toBe('pending');
+    f.advanceTime(30_000);
+    expect(await f.controller.destroy({ generation })).toBe('pending');
+    expect(diagnostics('aws_ec2_destroy_pending')).toEqual([
+      expect.objectContaining({ step: 'instance_absent', outcome: 'pending', vmState: 'absent' }),
+    ]);
+  });
+
+  it('names the egress and root-volume steps that wait for a destroy', async () => {
+    const f = fixture();
+    const ref = await f.controller.reserve(firstAllocation);
+    await f.controller.launch(ref, startup, 5000);
+    f.state('terminated');
+    const generation = f.workspace().generation;
+    const diagnostics = teardownDiagnostics();
+
+    f.holdGrant(true);
+    expect(await f.controller.destroy({ generation })).toBe('pending');
+    expect(diagnostics('aws_ec2_destroy_pending')).toEqual([
+      expect.objectContaining({ step: 'egress_revoke', outcome: 'pending' }),
+    ]);
+
+    f.holdGrant(false);
+    f.ec2.generationVolumes.mockResolvedValueOnce([]);
+    expect(await f.controller.destroy({ generation })).toBe('pending');
+    expect(diagnostics('aws_ec2_destroy_pending')).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ step: 'root_volume', outcome: 'pending', volumeCount: 0 }),
+      ])
+    );
+  });
+
+  it('reports finished for a workspace that never launched a VM', async () => {
+    const f = fixture();
+    await f.controller.reserve(firstAllocation);
+    const generation = f.workspace().generation;
+    const diagnostics = teardownDiagnostics();
+
+    expect(await f.controller.destroy({ generation })).toBe('destroyed');
+    expect(diagnostics()).toEqual([
+      {
+        sandboxId: 'sbx_test',
+        generation,
+        step: 'destroy',
+        outcome: 'finished',
+        vmState: 'absent',
+        volumeCount: 0,
+        logTag: 'sandbox_control',
+        diagnosticEvent: 'aws_ec2_destroy_finished',
+      },
+    ]);
+  });
+
+  it('reports finished when verification reaps a retained workspace whose VM and disk vanished', async () => {
+    const { f, generation } = await retainedWorkspace();
+    const diagnostics = teardownDiagnostics();
+    f.ec2.describeInstance.mockResolvedValue(null);
+    await expect(f.controller.hasRetainedWorkspace(generation)).rejects.toMatchObject({
+      code: 'stopping',
+    });
+    f.advanceTime(6 * 60_000);
+    await expect(f.controller.hasRetainedWorkspace(generation)).rejects.toMatchObject({
+      code: 'stopping',
+    });
+    f.deleteTestVolumes();
+    expect(await f.controller.hasRetainedWorkspace(generation)).toBe(false);
+    expect(diagnostics('aws_ec2_destroy_finished')).toEqual([
+      expect.objectContaining({
+        step: 'destroy',
+        outcome: 'finished',
+        vmState: 'absent',
+        volumeCount: 0,
+      }),
+    ]);
   });
 });

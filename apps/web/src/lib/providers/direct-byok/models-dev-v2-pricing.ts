@@ -10,7 +10,7 @@ const day = z.enum(['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat']);
 const hour = z.string().regex(/^(?:[01]\d|2[0-4]):00$/);
 
 // Reject the whole predicate on an unknown condition, including inside `not` or `any`.
-const utc: z.ZodType<Predicate> = z.lazy(() =>
+const utc: z.ZodType<Predicate, Record<string, unknown>> = z.lazy(() =>
   z
     .strictObject({
       utc_days: z.strictObject({ in: z.array(day) }).optional(),

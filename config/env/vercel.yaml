@@ -435,17 +435,6 @@ vars:
       - vercel:kilocode-ai-gateway
       - vercel:kilocode-app
     allowPublicName: Public non-secret Vercel configuration (GOOGLE_WORKSPACE_OAUTH_REDIRECT_URI); verified not a secret.
-  IMPACT_ACCOUNT_SID:
-    description: Production non-secret Vercel config for IMPACT_ACCOUNT_SID.
-    production: IRfLm28gbagn7138521n9kYn6aZbtKXXv1
-    targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
-  IMPACT_ADVOCATE_ACCOUNT_SID:
-    description: Production non-secret Vercel config for IMPACT_ADVOCATE_ACCOUNT_SID.
-    production: IRfLm28gbagn7138521n9kYn6aZbtKXXv1
-    targets:
-      - vercel:kilocode-ai-gateway
   IMPACT_ADVOCATE_API_BASE_URL:
     description: Production non-secret Vercel config for IMPACT_ADVOCATE_API_BASE_URL.
     production: https://app.referralsaasquatch.com

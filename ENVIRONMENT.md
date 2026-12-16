@@ -947,8 +947,6 @@ For the `worker:sts` production target, `STS_BROKER_CALLER_ENFORCE_WORKLOADS` is
 | `GOOGLE_PLAY_RTDN_PUSH_SERVICE_ACCOUNT_EMAIL` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `kilo-pass-rtdn-push@kilo-app-expo.iam.gserviceaccount.com` | Production non-secret Vercel config for GOOGLE_PLAY_RTDN_PUSH_SERVICE_ACCOUNT_EMAIL. |
 | `GOOGLE_WORKSPACE_OAUTH_CLIENT_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `187877862470-2bd82fhsarsuehminjqnt6cqepv02268.apps.googleuser…` | Production non-secret Vercel config for GOOGLE_WORKSPACE_OAUTH_CLIENT_ID. |
 | `GOOGLE_WORKSPACE_OAUTH_REDIRECT_URI` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `https://app.kilo.ai/api/integrations/google/callback` | Production non-secret Vercel config for GOOGLE_WORKSPACE_OAUTH_REDIRECT_URI. |
-| `IMPACT_ACCOUNT_SID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `IRfLm28gbagn7138521n9kYn6aZbtKXXv1` | Production non-secret Vercel config for IMPACT_ACCOUNT_SID. |
-| `IMPACT_ADVOCATE_ACCOUNT_SID` | `vercel:kilocode-ai-gateway` | — | `IRfLm28gbagn7138521n9kYn6aZbtKXXv1` | Production non-secret Vercel config for IMPACT_ADVOCATE_ACCOUNT_SID. |
 | `IMPACT_ADVOCATE_API_BASE_URL` | `vercel:kilocode-ai-gateway` | — | `https://app.referralsaasquatch.com` | Production non-secret Vercel config for IMPACT_ADVOCATE_API_BASE_URL. |
 | `IMPACT_ADVOCATE_DEBUG_LOGGING` | `vercel:kilocode-ai-gateway` | — | `false` | Production non-secret Vercel config for IMPACT_ADVOCATE_DEBUG_LOGGING. |
 | `IMPACT_ADVOCATE_KILO_PASS_PROGRAM_ID` | `vercel:kilocode-ai-gateway` | — | `52766` | Production non-secret Vercel config for IMPACT_ADVOCATE_KILO_PASS_PROGRAM_ID. |

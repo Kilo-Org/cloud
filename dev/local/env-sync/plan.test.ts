@@ -161,13 +161,27 @@ function withFakePnpm(output: string, fn: () => void): void {
   }
 }
 
-test('overrides the pulled web attachment bucket for nextjs development-local output', () => {
-  const repo = createRepo({
-    '.env.local': 'CLOUD_AGENT_R2_ATTACHMENTS_BUCKET_NAME=cloud-agent-attachments\n',
+function realWebEnvFiles(): Record<string, string> {
+  return {
+    'config/env/targets.yaml': fs.readFileSync(
+      new URL('../../../config/env/targets.yaml', import.meta.url),
+      'utf-8'
+    ),
+    'config/env/local.yaml': fs.readFileSync(
+      new URL('../../../config/env/local.yaml', import.meta.url),
+      'utf-8'
+    ),
     'apps/web/.env.development.local.example': fs.readFileSync(
       new URL('../../../apps/web/.env.development.local.example', import.meta.url),
       'utf-8'
     ),
+  };
+}
+
+test('overrides the pulled web attachment bucket for nextjs development-local output', () => {
+  const repo = createRepo({
+    '.env.local': 'CLOUD_AGENT_R2_ATTACHMENTS_BUCKET_NAME=cloud-agent-attachments\n',
+    ...realWebEnvFiles(),
   });
   try {
     const plan = computePlan(repo.root, new Set(['nextjs']));
@@ -190,10 +204,7 @@ test('overrides the pulled web attachment bucket for nextjs development-local ou
 test('generates the auto routing worker URL for local Next.js', () => {
   const repo = createRepo({
     '.env.local': '',
-    'apps/web/.env.development.local.example': fs.readFileSync(
-      new URL('../../../apps/web/.env.development.local.example', import.meta.url),
-      'utf-8'
-    ),
+    ...realWebEnvFiles(),
   });
   try {
     const plan = computePlan(repo.root, new Set(['nextjs']));
@@ -214,10 +225,7 @@ test('generates the auto routing worker URL for local Next.js', () => {
 test('generates the user data export Worker URL for local Next.js', () => {
   const repo = createRepo({
     '.env.local': '',
-    'apps/web/.env.development.local.example': fs.readFileSync(
-      new URL('../../../apps/web/.env.development.local.example', import.meta.url),
-      'utf-8'
-    ),
+    ...realWebEnvFiles(),
   });
   try {
     const plan = computePlan(repo.root, new Set(['nextjs']));
@@ -241,10 +249,7 @@ test('generates the session ingest Worker URL for local Next.js', () => {
   // throws PRECONDITION_FAILED ("Session ingest is not configured").
   const repo = createRepo({
     '.env.local': '',
-    'apps/web/.env.development.local.example': fs.readFileSync(
-      new URL('../../../apps/web/.env.development.local.example', import.meta.url),
-      'utf-8'
-    ),
+    ...realWebEnvFiles(),
   });
   try {
     const plan = computePlan(repo.root, new Set(['nextjs']));
@@ -517,10 +522,7 @@ test('renders the native session sync worker from its strict local profile', () 
 test('generates a blank cron secret and writes it to the web development env', () => {
   const repo = createRepo({
     '.env.local': 'CRON_SECRET=\n',
-    'apps/web/.env.development.local.example': fs.readFileSync(
-      new URL('../../../apps/web/.env.development.local.example', import.meta.url),
-      'utf-8'
-    ),
+    ...realWebEnvFiles(),
   });
   try {
     const plan = computePlan(repo.root, new Set(['nextjs']));

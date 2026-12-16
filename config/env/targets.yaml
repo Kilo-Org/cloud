@@ -21,6 +21,12 @@ targets:
     projectName: kilocode-ai-gateway-secure-proxy
     projectId: prj_7DqM6zcZkUdAwNXLciEtmQBBYjVd
     teamId: team_ItxRShuUkJaEd9GmXMEEgunb
+  local:web:
+    kind: local
+    file: apps/web/.env.development.local
+  local:mobile:
+    kind: local
+    file: apps/mobile/.env.local
   worker:ai-attribution:
     kind: worker
     wranglerPath: services/ai-attribution/wrangler.jsonc

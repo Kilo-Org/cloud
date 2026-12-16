@@ -29,19 +29,6 @@ import { recordSyncCompleted } from '@/lib/providers/sync-state';
 import { captureException } from '@sentry/nextjs';
 import { removeUnsupportedByokKeys } from './remove-unsupported-byok-keys';
 
-// Synthetic's own catalog lists USD per token and can be more current than models.dev.
-const syntheticRate = z
-  .string()
-  .regex(/^\$?\d+(?:\.\d+)?$/)
-  .transform(value => Number(value.replace(/^\$/, '')) * 1_000_000)
-  .pipe(z.number());
-const syntheticPricing = z.object({
-  prompt: syntheticRate,
-  completion: syntheticRate,
-  input_cache_reads: syntheticRate.optional(),
-  input_cache_writes: syntheticRate.optional(),
-});
-
 const OpenAICompatibleModelsResponseSchema = z.object({
   data: z.array(
     z.object({
@@ -52,7 +39,6 @@ const OpenAICompatibleModelsResponseSchema = z.object({
       max_output_length: z.number().optional(),
       input_modalities: z.array(ModalitySchema).optional(),
       supported_features: z.array(z.string()).optional(),
-      pricing: syntheticPricing.optional().catch(undefined),
     })
   ),
 });
@@ -93,10 +79,7 @@ function openAICompatibleFetcher(options: {
     providerId: options.providerId,
     metadataSources: [metadataSource],
     async fetch() {
-      return toOpenAICompatibleRawModels(
-        await getMetadata(metadataSource, readDb),
-        options.providerId
-      );
+      return toOpenAICompatibleRawModels(await getMetadata(metadataSource, readDb));
     },
   };
 }
@@ -105,28 +88,11 @@ export function parseOpenAICompatibleProviderModels(entry: unknown): RawModel[] 
   return toOpenAICompatibleRawModels(OpenAICompatibleModelsResponseSchema.parse(entry));
 }
 
-function toOpenAICompatibleRawModels(
-  parsed: OpenAICompatibleModelsResponse,
-  providerId?: DirectUserByokInferenceProviderId
-): RawModel[] {
+function toOpenAICompatibleRawModels(parsed: OpenAICompatibleModelsResponse): RawModel[] {
   return parsed.data
     .filter(model => !model.supported_features || model.supported_features.includes('tools'))
-    .map((model): RawModel => ({
+    .map(model => ({
       id: model.id,
-      ...(providerId === 'synthetic' &&
-        model.pricing && {
-          pricing: [
-            {
-              start_context_length: 0,
-              pricing: {
-                prompt_per_million: model.pricing.prompt,
-                completion_per_million: model.pricing.completion,
-                input_cache_read_per_million: model.pricing.input_cache_reads ?? null,
-                input_cache_write_per_million: model.pricing.input_cache_writes ?? null,
-              },
-            },
-          ],
-        }),
       name: shortenDisplayName(model.name),
       context_length: model.context_length ?? model.max_model_len,
       max_completion_tokens: model.max_output_length,
@@ -209,7 +175,7 @@ async function getModelsDevMetadata(
   return new Map(
     Object.values(provider.models).map(model => [
       model.id,
-      { catalog_model_id: ids.get(model.id), ...(model.cost && { pricing: model.cost }) },
+      { catalog_model_id: ids.get(model.id), pricing: model.cost },
     ])
   );
 }
@@ -300,19 +266,7 @@ async function syncProvider(fetcher: ProviderFetcher, ctx: SyncContext): Promise
     fetcher.fetch(ctx),
     getModelsDevMetadata(fetcher.providerId, ctx),
   ]);
-  const models: DirectByokModel[] = [];
-
-  for (const raw of fetched) {
-    const catalog = metadata.get(raw.id);
-    models.push({
-      ...normalizeRawModel(raw),
-      catalog_model_id: catalog?.catalog_model_id,
-      pricing:
-        fetcher.providerId === 'synthetic' && raw.pricing
-          ? raw.pricing
-          : (catalog?.pricing ?? raw.pricing),
-    });
-  }
+  const models = fetched.map(raw => ({ ...normalizeRawModel(raw), ...metadata.get(raw.id) }));
 
   const synced_at = new Date().toISOString();
   await db

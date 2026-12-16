@@ -416,7 +416,7 @@ describe('syncDirectByokModels database snapshots', () => {
   let availableOpenCodeGoModelIds: string[];
   let openRouterModels: Record<string, { id: string } & Record<string, unknown>>;
   let chutesModelsDevModels: Record<string, { id: string } & Record<string, unknown>>;
-  let chutesModels: Array<{ id: string }>;
+  let chutesModels: Array<{ id: string; pricing?: { prompt: string; completion: string } }>;
   let fetchAvailableModels: () => Promise<Response>;
 
   beforeEach(async () => {
@@ -497,8 +497,12 @@ describe('syncDirectByokModels database snapshots', () => {
     expect(snapshots.map(row => row.provider_id).sort()).toEqual(Object.keys(counts).sort());
   });
 
-  test('uses models.dev provider prices even for models listed by the provider API', async () => {
-    chutesModels = [{ id: 'provider-model' }, { id: 'unmatched' }];
+  test('uses only models.dev rates and still lists unmatched provider models', async () => {
+    const pricing = { prompt: '$0.000001', completion: '$0.000003' };
+    chutesModels = [
+      { id: 'provider-model', pricing },
+      { id: 'unmatched', pricing },
+    ];
     chutesModelsDevModels = { entry: { id: 'provider-model', cost: { input: 2, output: 8 } } };
     await syncDirectByokModels();
     const [row] = await db
@@ -507,69 +511,6 @@ describe('syncDirectByokModels database snapshots', () => {
       .where(eq(direct_byok_model_lists.provider_id, 'chutes-byok'));
     expect(row.models.map(model => model.pricing?.[0].pricing.prompt_per_million)).toEqual([
       2,
-      undefined,
-    ]);
-  });
-
-  test('prefers Synthetic’s own per-token catalog even when models.dev disagrees', async () => {
-    const original = jest.mocked(globalThis.fetch).getMockImplementation();
-    if (!original) throw new Error('Expected catalog fetch fixture');
-    jest.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
-      if (input === 'https://models.dev/api.json') {
-        const catalog = await (await original(input, init)).json();
-        return Response.json({
-          ...catalog,
-          synthetic: {
-            models: {
-              qwen: {
-                id: 'hf:Qwen/Qwen3.8-27B',
-                cost: { input: 0.45, output: 3.6, cache_read: 0.45 },
-              },
-            },
-          },
-        });
-      }
-      return input === 'https://api.synthetic.new/v1/models'
-        ? Promise.resolve(
-            Response.json({
-              data: [
-                {
-                  id: 'hf:Qwen/Qwen3.8-27B',
-                  pricing: {
-                    prompt: '$0.00000045',
-                    completion: '$0.0000022',
-                    input_cache_reads: '$0.00000009',
-                  },
-                },
-                {
-                  id: 'syn:large:text',
-                  pricing: {
-                    prompt: '$0.0000006',
-                    completion: '$0.0000012',
-                    input_cache_reads: '$0.00000003',
-                  },
-                },
-                { id: 'infinite:small:vision', pricing: { prompt: '0', completion: '0' } },
-                { id: 'unknown', pricing: { prompt: 'missing', completion: '0' } },
-              ],
-            })
-          )
-        : original(input, init);
-    });
-    await syncDirectByokModels();
-    const [row] = await db
-      .select()
-      .from(direct_byok_model_lists)
-      .where(eq(direct_byok_model_lists.provider_id, 'synthetic'));
-    expect(row.models.map(model => model.pricing?.[0].pricing)).toEqual([
-      expect.objectContaining({ completion_per_million: 2.2, input_cache_read_per_million: 0.09 }),
-      {
-        prompt_per_million: 0.6,
-        completion_per_million: 1.2,
-        input_cache_read_per_million: 0.03,
-        input_cache_write_per_million: null,
-      },
-      expect.objectContaining({ prompt_per_million: 0, completion_per_million: 0 }),
       undefined,
     ]);
   });

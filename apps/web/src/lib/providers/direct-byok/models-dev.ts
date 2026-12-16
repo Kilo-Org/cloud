@@ -146,19 +146,21 @@ export function loadModelsDevPricingCatalog() {
 const v2Provider = z.object({ models: z.record(z.string(), z.unknown()) });
 const v2Model = z.object({ cost: z.unknown() });
 
-/** Enrich a freshly parsed provider before changing model ids for Bedrock or Vertex. */
+/** Look up prices by the original models.dev ID before adapting IDs for Bedrock or Vertex. */
 export function applyModelsDevPricing(
   provider: ModelsDevProvider,
   providerId: string,
   catalog: ModelsDevCatalog | null | undefined
 ) {
-  const id =
+  // v2 folds two v1 provider aliases into their parent catalogs. This affects only the
+  // price lookup, not the provider, model ID or endpoint used for inference.
+  const pricingProviderId =
     providerId === 'google-vertex-anthropic'
       ? 'google-vertex'
       : providerId === 'azure-cognitive-services'
         ? 'azure'
         : providerId;
-  const entry = v2Provider.safeParse(catalog?.[id]);
+  const entry = v2Provider.safeParse(catalog?.[pricingProviderId]);
   if (!entry.success) return;
   for (const model of Object.values(provider.models)) {
     const v2 = v2Model.safeParse(entry.data.models[model.id]);

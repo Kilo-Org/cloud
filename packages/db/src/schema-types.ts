@@ -4306,8 +4306,11 @@ const ModelPricingTierSchema = ModelTokenRatesSchema.extend({
     .optional(),
 });
 
+export const MAX_MODEL_PRICING_TIERS = 16;
+
 export const ModelPricingSchema = z
   .tuple([ModelPricingTierSchema], ModelPricingTierSchema)
+  .check(z.maxLength(MAX_MODEL_PRICING_TIERS))
   .superRefine((tiers, ctx) => {
     if (tiers[0].start_context_length !== 0) {
       ctx.addIssue({
@@ -4345,7 +4348,7 @@ export const CustomLlmDefinitionSchema = z
     /** Hidden from model lists and refused by the gateway for requests from these countries.
      * A request without a known country is not restricted. */
     country_deny_list: z.array(VercelCountryCodeSchema).optional(),
-    /** What Kilo bills users, in the custom pricing tier format. Must be unset when the
+    /** What Kilo bills users in USD per million tokens. Must be unset when the
      * public id matches the free model id rules, and should be set otherwise. */
     pricing: ModelPricingSchema.optional(),
     /** Whether the upstream may train on prompts. Only allowed with pricing; without it,

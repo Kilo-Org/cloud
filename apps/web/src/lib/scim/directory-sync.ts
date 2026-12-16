@@ -1,4 +1,5 @@
 import {
+  kiloclaw_instances,
   kilocode_users,
   organization_membership_removals,
   organization_memberships,
@@ -56,9 +57,13 @@ import { disconnectLeavingFamilyReviewLinks } from '@/lib/integrations/github/re
 import { syncOrganizationStripeRootMetadata } from '@/lib/organizations/organization-billing';
 import {
   invalidateMemberSessionAccess,
+  invalidateOrganizationSessionAccessForUsers,
+  MEMBER_SESSION_INVALIDATION_BUDGET_MS,
   organizationMembershipRemoval,
   removeUserFromOrganization,
 } from '@/lib/organizations/organization-member-removal';
+import { workerInstanceId } from '@/lib/kiloclaw/instance-registry';
+import { KiloClawInternalClient } from '@/lib/kiloclaw/kiloclaw-internal-client';
 import { runAfterResponse } from '@/lib/after-response';
 import { cleanupRemovedClaudeProfilesForUser } from '@/lib/claude-billing/delete';
 import { extractEmailDomain } from '@/lib/email-domain';
@@ -1997,6 +2002,98 @@ export async function revokeAllDirectoryMemberships(
  * `deleted: false`, and never reach the remaining groups — whose `directory_id`
  * keeps matching group events.
  */
+type DestroyedOrganizationInstance = {
+  instanceId: string;
+  sandboxId: string;
+  userId: string;
+};
+
+type RetiredDirectoryOrganization = {
+  organizationId: string;
+  affectedUserIds: readonly string[];
+  destroyedInstances: readonly DestroyedOrganizationInstance[];
+};
+
+async function destroyOrgInstancesForOrganization(
+  organizationId: string,
+  tx: DrizzleTransaction
+): Promise<DestroyedOrganizationInstance[]> {
+  return tx
+    .update(kiloclaw_instances)
+    .set({ destroyed_at: new Date().toISOString() })
+    .where(
+      and(
+        eq(kiloclaw_instances.organization_id, organizationId),
+        isNull(kiloclaw_instances.destroyed_at)
+      )
+    )
+    .returning({
+      instanceId: kiloclaw_instances.id,
+      sandboxId: kiloclaw_instances.sandbox_id,
+      userId: kiloclaw_instances.user_id,
+    });
+}
+
+/**
+ * Best-effort post-commit revocation for organizations soft-deleted by a
+ * directory retirement: invalidate cached session access and close live Cloud
+ * Agent streams for their members, and tear down their KiloClaw instances.
+ * All session invalidations share one deadline so the fan-out stays inside the
+ * scim-sync Worker request budget; teardown failures never skip invalidation.
+ */
+async function revokeRetiredDirectoryOrganizations(
+  retired: readonly RetiredDirectoryOrganization[]
+): Promise<void> {
+  if (retired.length === 0) return;
+  await runAfterResponse(async () => {
+    const deadline = Date.now() + MEMBER_SESSION_INVALIDATION_BUDGET_MS;
+    for (const organization of retired) {
+      if (organization.affectedUserIds.length === 0) continue;
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) break;
+      try {
+        await invalidateOrganizationSessionAccessForUsers(
+          organization.organizationId,
+          organization.affectedUserIds,
+          { budgetMs: remainingMs }
+        );
+      } catch (error) {
+        logExceptInTest('[scim] Failed to invalidate session access for retired organization', {
+          organizationId: organization.organizationId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+
+    const instances = retired.flatMap(organization => organization.destroyedInstances);
+    if (instances.length === 0) return;
+    try {
+      const client = new KiloClawInternalClient();
+      const results = await Promise.allSettled(
+        instances.map(instance =>
+          client.destroy(
+            instance.userId,
+            workerInstanceId({ id: instance.instanceId, sandboxId: instance.sandboxId }),
+            { reason: 'org_member_cleanup' }
+          )
+        )
+      );
+      for (const [index, result] of results.entries()) {
+        if (result.status === 'rejected') {
+          logExceptInTest('[scim] Failed to destroy KiloClaw instance for retired organization', {
+            instanceId: instances[index].instanceId,
+            error: result.reason instanceof Error ? result.reason.message : String(result.reason),
+          });
+        }
+      }
+    } catch (error) {
+      logExceptInTest('[scim] Failed to tear down KiloClaw instances for retired organization', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  });
+}
+
 export async function deleteDirectoryOrganization(
   directoryId: string
 ): Promise<DirectorySyncDeleteResult> {
@@ -2014,6 +2111,7 @@ async function retireDirectoryOrganization(
   directoryId: string
 ): Promise<DirectorySyncDeleteResult | null> {
   const retiringOrganizationIds: string[] = [];
+  const retiredOrganizations: RetiredDirectoryOrganization[] = [];
   const result = await withWebAuthorityWriter(async tx => {
     const ownerRows = await tx
       .select({ id: organizations.id })
@@ -2115,13 +2213,25 @@ async function retireDirectoryOrganization(
       if (organization.adoptedAt !== null) {
         await releaseBindings(organization.id, false);
       } else {
-        await markOrganizationAsDeleted(organization.id, tx);
+        const affectedUserIds = await markOrganizationAsDeleted(organization.id, tx);
+        const destroyedInstances = await destroyOrgInstancesForOrganization(organization.id, tx);
+        retiredOrganizations.push({
+          organizationId: organization.id,
+          affectedUserIds,
+          destroyedInstances,
+        });
       }
     }
     if (root.adoptedAt !== null) {
       await releaseBindings(root.id, true);
     } else {
-      await markOrganizationAsDeleted(root.id, tx);
+      const affectedUserIds = await markOrganizationAsDeleted(root.id, tx);
+      const destroyedInstances = await destroyOrgInstancesForOrganization(root.id, tx);
+      retiredOrganizations.push({
+        organizationId: root.id,
+        affectedUserIds,
+        destroyedInstances,
+      });
     }
 
     if (stranded.length > 0) {
@@ -2143,6 +2253,7 @@ async function retireDirectoryOrganization(
         previousRootOrganizationId: result.id,
       });
     }
+    await revokeRetiredDirectoryOrganizations(retiredOrganizations);
   }
   return result;
 }
@@ -2191,10 +2302,15 @@ export async function deleteDirectorySubOrganization(
     .from(organizations)
     .where(eq(organizations.id, target.id))
     .limit(1);
-  await markOrganizationAsDeleted(target.id);
+  const retired = await withWebAuthorityWriter(async tx => {
+    const affectedUserIds = await markOrganizationAsDeleted(target.id, tx);
+    const destroyedInstances = await destroyOrgInstancesForOrganization(target.id, tx);
+    return { organizationId: target.id, affectedUserIds, destroyedInstances };
+  });
   await disconnectLeavingFamilyReviewLinks({
     organizationId: target.id,
     previousRootOrganizationId: row?.parent_organization_id ?? target.id,
   });
+  await revokeRetiredDirectoryOrganizations([retired]);
   return { id: target.id, deleted: true };
 }

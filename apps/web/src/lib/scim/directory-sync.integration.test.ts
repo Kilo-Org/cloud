@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import {
   github_app_installations,
   github_review_repository_assignments,
+  kiloclaw_instances,
   kilocode_users,
   organization_audit_logs,
   organization_sso_domains,
@@ -124,6 +125,30 @@ const getWorkOsClient = jest.requireMock<{ getWorkOsClient: jest.Mock }>(
 ).getWorkOsClient;
 let getWorkOsOrganization: jest.Mock;
 
+jest.mock('@/lib/session-ingest-client', () => ({
+  invalidateOrganizationSessionAccess: jest.fn().mockResolvedValue(undefined),
+}));
+
+jest.mock('@/lib/cloud-agent-next/cloud-agent-internal-api', () => ({
+  closeCloudAgentOrgStreams: jest.fn().mockResolvedValue(undefined),
+}));
+
+jest.mock('@/lib/kiloclaw/kiloclaw-internal-client', () => {
+  const destroy = jest.fn().mockResolvedValue({ ok: true });
+  return {
+    KiloClawApiError: class KiloClawApiError extends Error {},
+    KiloClawInternalClient: jest.fn().mockImplementation(() => ({ destroy })),
+    __mockDestroy: destroy,
+  };
+});
+
+const mockKiloClawDestroy = jest.requireMock<{ __mockDestroy: jest.Mock }>(
+  '@/lib/kiloclaw/kiloclaw-internal-client'
+).__mockDestroy;
+
+import { invalidateOrganizationSessionAccess } from '@/lib/session-ingest-client';
+import { closeCloudAgentOrgStreams } from '@/lib/cloud-agent-next/cloud-agent-internal-api';
+
 import {
   addDirectoryMembership,
   assertDirectoryMailboxProof,
@@ -172,6 +197,10 @@ beforeEach(() => {
   organizationBilling.getOrCreateStripeCustomerIdForOrganization.mockClear();
   organizationBilling.syncOrganizationStripeRootMetadata.mockClear();
   jest.mocked(createAnthropicUserProfile).mockReset();
+  jest.mocked(invalidateOrganizationSessionAccess).mockClear();
+  jest.mocked(closeCloudAgentOrgStreams).mockClear();
+  mockKiloClawDestroy.mockReset();
+  mockKiloClawDestroy.mockResolvedValue({ ok: true });
   getWorkOsOrganization = jest
     .fn()
     .mockRejectedValue(Object.assign(new Error('WorkOS organization not found'), { status: 404 }));
@@ -181,6 +210,9 @@ beforeEach(() => {
 afterEach(async () => {
   jest.restoreAllMocks();
   if (createdOrganizationIds.length > 0) {
+    await db
+      .delete(kiloclaw_instances)
+      .where(inArray(kiloclaw_instances.organization_id, createdOrganizationIds));
     await db
       .delete(organization_audit_logs)
       .where(inArray(organization_audit_logs.organization_id, createdOrganizationIds));
@@ -198,6 +230,7 @@ afterEach(async () => {
     createdOrganizationIds.length = 0;
   }
   if (createdUserIds.length > 0) {
+    await db.delete(kiloclaw_instances).where(inArray(kiloclaw_instances.user_id, createdUserIds));
     // A takeover links WorkOS over the account's other sign-in methods, which
     // sends the owner a security notice whose outbox row references the user.
     await deleteTransactionalEmailLogForUsers(createdUserIds);
@@ -235,6 +268,18 @@ async function seedSubOrganization(): Promise<string> {
     name: `kilo-users-${suffix}`,
   });
   return trackOrganization(result.id);
+}
+
+async function insertOrgInstance(
+  userId: string,
+  organizationId: string | null,
+  sandboxId: string
+): Promise<string> {
+  const [row] = await db
+    .insert(kiloclaw_instances)
+    .values({ sandbox_id: sandboxId, user_id: userId, organization_id: organizationId })
+    .returning({ id: kiloclaw_instances.id });
+  return row.id;
 }
 
 async function seedUser(): Promise<string> {
@@ -2765,6 +2810,35 @@ describe('revokeAllDirectoryMemberships', () => {
 });
 
 describe('deleteDirectorySubOrganization', () => {
+  test('revokes member sessions and tears down organization KiloClaw instances', async () => {
+    await seedOrganization();
+    const childId = await seedSubOrganization();
+    const member = await insertTestUser({
+      google_user_email: `suborg-member-${suffix}@example.test`,
+    });
+    createdUserIds.push(member.id);
+    await addUserToOrganization(childId, member.id, 'member');
+    const instanceId = await insertOrgInstance(member.id, childId, `ki_suborg_${suffix}`);
+
+    await expect(deleteDirectorySubOrganization(directoryGroupId)).resolves.toEqual({
+      id: childId,
+      deleted: true,
+    });
+
+    expect(invalidateOrganizationSessionAccess).toHaveBeenCalledWith(member.id, childId, {
+      allSessions: true,
+    });
+    expect(closeCloudAgentOrgStreams).toHaveBeenCalledWith(member.id, childId);
+    const [instance] = await db
+      .select({ destroyedAt: kiloclaw_instances.destroyed_at })
+      .from(kiloclaw_instances)
+      .where(eq(kiloclaw_instances.id, instanceId));
+    expect(instance.destroyedAt).not.toBeNull();
+    expect(mockKiloClawDestroy).toHaveBeenCalledWith(member.id, instanceId, {
+      reason: 'org_member_cleanup',
+    });
+  });
+
   test('soft-deletes the sub-organization and is idempotent', async () => {
     await seedOrganization();
     const childId = await seedSubOrganization();
@@ -2784,6 +2858,12 @@ describe('deleteDirectorySubOrganization', () => {
     const parentId = await seedOrganization();
     const child = await createChildOrganization(`Bound Child ${suffix}`, parentId);
     trackOrganization(child.id);
+    const member = await insertTestUser({
+      google_user_email: `adopted-child-member-${suffix}@example.test`,
+    });
+    createdUserIds.push(member.id);
+    await addUserToOrganization(child.id, member.id, 'member');
+    const instanceId = await insertOrgInstance(member.id, child.id, `ki_adopted_${suffix}`);
     await bindDirectorySubOrganization({
       organizationId: child.id,
       directoryId,
@@ -2805,6 +2885,14 @@ describe('deleteDirectorySubOrganization', () => {
     expect(row.directory_group_id).toBeNull();
     expect(row.directory_idp_id).toBeNull();
     expect(row.directory_adopted_at).toBeNull();
+    expect(invalidateOrganizationSessionAccess).not.toHaveBeenCalled();
+    expect(closeCloudAgentOrgStreams).not.toHaveBeenCalled();
+    expect(mockKiloClawDestroy).not.toHaveBeenCalled();
+    const [instance] = await db
+      .select({ destroyedAt: kiloclaw_instances.destroyed_at })
+      .from(kiloclaw_instances)
+      .where(eq(kiloclaw_instances.id, instanceId));
+    expect(instance.destroyedAt).toBeNull();
   });
 
   test('a soft-deleted group releases its binding for a new sub-organization', async () => {
@@ -2950,6 +3038,105 @@ describe('directory disconnect and gateway organization profiles', () => {
 });
 
 describe('deleteDirectoryOrganization', () => {
+  test('revokes every deleted member and tears down only its organization instances', async () => {
+    const parentId = await seedOrganization();
+    const childId = await seedSubOrganization();
+    const manual = await createChildOrganization(`manual-inst-${suffix}`, parentId);
+    trackOrganization(manual.id);
+    const member = await insertTestUser({
+      google_user_email: `org-member-${suffix}@example.test`,
+    });
+    createdUserIds.push(member.id);
+    await addUserToOrganization(parentId, member.id, 'member');
+    await addUserToOrganization(childId, member.id, 'member');
+    await addUserToOrganization(manual.id, member.id, 'member');
+    const parentInstanceId = await insertOrgInstance(member.id, parentId, `ki_parent_${suffix}`);
+    const alreadyDestroyedAt = '2025-01-01T00:00:00.000Z';
+    const alreadyDestroyedId = await insertOrgInstance(
+      member.id,
+      parentId,
+      `ki_destroyed_${suffix}`
+    );
+    await db
+      .update(kiloclaw_instances)
+      .set({ destroyed_at: alreadyDestroyedAt })
+      .where(eq(kiloclaw_instances.id, alreadyDestroyedId));
+    const childInstanceId = await insertOrgInstance(member.id, childId, `ki_child_${suffix}`);
+    const manualInstanceId = await insertOrgInstance(member.id, manual.id, `ki_manual_${suffix}`);
+    const personalInstanceId = await insertOrgInstance(member.id, null, `ki_personal_${suffix}`);
+
+    await deleteDirectoryOrganization(directoryId);
+
+    for (const organizationId of [parentId, childId]) {
+      expect(invalidateOrganizationSessionAccess).toHaveBeenCalledWith(member.id, organizationId, {
+        allSessions: true,
+      });
+      expect(closeCloudAgentOrgStreams).toHaveBeenCalledWith(member.id, organizationId);
+    }
+    expect(invalidateOrganizationSessionAccess).not.toHaveBeenCalledWith(
+      member.id,
+      manual.id,
+      expect.anything()
+    );
+    expect(mockKiloClawDestroy).toHaveBeenCalledTimes(2);
+    expect(mockKiloClawDestroy).toHaveBeenCalledWith(member.id, parentInstanceId, {
+      reason: 'org_member_cleanup',
+    });
+    expect(mockKiloClawDestroy).toHaveBeenCalledWith(member.id, childInstanceId, {
+      reason: 'org_member_cleanup',
+    });
+
+    const rows = await db
+      .select({ id: kiloclaw_instances.id, destroyedAt: kiloclaw_instances.destroyed_at })
+      .from(kiloclaw_instances)
+      .where(
+        inArray(kiloclaw_instances.id, [
+          parentInstanceId,
+          alreadyDestroyedId,
+          childInstanceId,
+          manualInstanceId,
+          personalInstanceId,
+        ])
+      );
+    const destroyedById = new Map(rows.map(row => [row.id, row.destroyedAt]));
+    expect(destroyedById.get(parentInstanceId)).not.toBeNull();
+    expect(new Date(destroyedById.get(alreadyDestroyedId) ?? '').toISOString()).toBe(
+      alreadyDestroyedAt
+    );
+    expect(destroyedById.get(childInstanceId)).not.toBeNull();
+    expect(destroyedById.get(manualInstanceId)).toBeNull();
+    expect(destroyedById.get(personalInstanceId)).toBeNull();
+
+    jest.mocked(invalidateOrganizationSessionAccess).mockClear();
+    mockKiloClawDestroy.mockClear();
+    await deleteDirectoryOrganization(directoryId);
+    expect(invalidateOrganizationSessionAccess).not.toHaveBeenCalled();
+    expect(mockKiloClawDestroy).not.toHaveBeenCalled();
+  });
+
+  test('worker teardown failure does not skip session invalidation or fail deletion', async () => {
+    const parentId = await seedOrganization();
+    const member = await insertTestUser({
+      google_user_email: `org-member-fail-${suffix}@example.test`,
+    });
+    createdUserIds.push(member.id);
+    await addUserToOrganization(parentId, member.id, 'member');
+    const instanceId = await insertOrgInstance(member.id, parentId, `ki_fail_${suffix}`);
+    mockKiloClawDestroy.mockRejectedValueOnce(new Error('worker unavailable'));
+
+    await expect(deleteDirectoryOrganization(directoryId)).resolves.toEqual({
+      id: parentId,
+      deleted: true,
+    });
+
+    expect(invalidateOrganizationSessionAccess).toHaveBeenCalledWith(member.id, parentId, {
+      allSessions: true,
+    });
+    expect(mockKiloClawDestroy).toHaveBeenCalledWith(member.id, instanceId, {
+      reason: 'org_member_cleanup',
+    });
+  });
+
   test('a directory disconnect soft-deletes the organization and its groups', async () => {
     const parentId = await seedOrganization();
     const childId = await seedSubOrganization();

@@ -36673,8 +36673,7 @@
         "name": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 100,
-          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+          "maxLength": 100
         },
         "description": {
           "anyOf": [
@@ -36851,8 +36850,7 @@
         "name": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 100,
-          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+          "maxLength": 100
         },
         "description": {
           "anyOf": [

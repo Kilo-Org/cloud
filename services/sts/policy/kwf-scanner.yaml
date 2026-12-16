@@ -13,6 +13,8 @@ identity:
 secrets: [KWF_SLACK_ALERT_WEBHOOK_URL]
 scopes:
   - uts:bot-token.mint
+  - internal-read-proxy:axiom.read
+  - internal-read-proxy:db.explain
 # Three disjoint single-repo entries so STS mechanically requires `repositories` in every request
 # and never mints a multi-repo token.
 dynamic:

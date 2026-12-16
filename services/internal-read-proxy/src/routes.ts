@@ -101,7 +101,9 @@ export type RouteConnectionRefusal =
 
 export type AuthenticatedToken = Extract<AuthenticateTokenOutcome, { status: 'ok' }>;
 
-export type QueryPrincipal = { kind: 'admin-token'; token: AuthenticatedToken };
+export type QueryPrincipal =
+  | { kind: 'admin-token'; token: AuthenticatedToken }
+  | { kind: 'workload'; workload: string };
 
 /** Backends a test replaces; production uses the real implementations. */
 export type RouteDeps = {

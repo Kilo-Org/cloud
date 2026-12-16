@@ -11,6 +11,7 @@ import { getBytePlusUsage } from '@/lib/coding-plans/byteplus-usage';
 import { CodingPlanUsageError } from '@/lib/coding-plans/usage-contract';
 import { CODING_PLAN_IDS } from '@/lib/coding-plans/pricing';
 import type { RedisClient } from '@kilocode/web-shared/lib/redis';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
 import { sealedInventoryColumns } from '@/tests/helpers/coding-plan-inventory.helper';
 import {
@@ -210,6 +211,8 @@ function usageResponse() {
 
 useFakeByokKms();
 
+const originalSecretRead = globalThis.__kilocodeServerSecretRead;
+
 beforeEach(() => {
   jest.replaceProperty(process, 'env', {
     ...process.env,
@@ -245,6 +248,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  globalThis.__kilocodeServerSecretRead = originalSecretRead;
   jest.restoreAllMocks();
   await db.delete(coding_plan_availability_intents);
   await db.delete(coding_plan_terms);
@@ -758,6 +762,18 @@ describe('coding plans router', () => {
       planId: BYTEPLUS_PLAN_ID,
       idempotencyKey: 'byteplus-usage',
     });
+
+    delete process.env.BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID;
+    delete process.env.BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY;
+    installServerSecretRead(
+      Object.assign(
+        async (name: string, fallback: string) => {
+          if (name.startsWith('BYTEPLUS_CODING_PLAN_')) throw new Error('STS is unavailable');
+          return fallback;
+        },
+        { fromSts: (name: string) => name.startsWith('BYTEPLUS_CODING_PLAN_') }
+      )
+    );
 
     const subscriptions = await ownerCaller.codingPlans.listSubscriptions();
     const detail = await ownerCaller.codingPlans.getSubscriptionDetail({

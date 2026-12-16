@@ -18,7 +18,7 @@ import type { CodingPlanId, CodingPlanProviderId } from '@/lib/coding-plans/pric
 import { getCodingPlanPrice } from '@/lib/coding-plans/pricing';
 import { VERCEL_AI_GATEWAY } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
 import { resolveProviderApiKey } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/gateway-provider';
-import { readServerSecret, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
+import { serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 
@@ -99,7 +99,10 @@ async function validateBytePlusCodingPlanCredential(
       serverSecretFromSts('BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY') ||
       getEnvVariable('BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY')
     ) ||
-    !(await readServerSecret('BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID').catch(() => ''))
+    !(
+      serverSecretFromSts('BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID') ||
+      getEnvVariable('BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID').trim()
+    )
   ) {
     logBytePlusValidationFailure('configuration', 'missing_management_credentials', {
       code: 'configuration',

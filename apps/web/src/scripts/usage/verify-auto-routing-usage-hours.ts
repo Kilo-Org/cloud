@@ -1,7 +1,8 @@
 /**
  * Read-only check of the hourly Auto routing summary against raw usage for settled UTC hours.
- * Compares hour totals of request count and billed cost, and each marker's row count with the
- * summary rows present. Rows that arrive after the settlement delay show as real mismatches.
+ * Compares hour totals of requests, billed cost and applicable savings measures, and checks each
+ * marker's row count against the summary rows present. Rows that arrive after the settlement
+ * delay show as real mismatches.
  * It writes nothing; running it against production needs separate approval.
  */
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -27,20 +28,27 @@ const HELP = `Usage: verify-auto-routing-usage-hours <start> <end> [--json]
 
 Checks settled UTC hours in [start, end), at most ${MAX_BACKFILL_DAYS} days
 from ${AUTO_ROUTING_USAGE_CAPTURE_START}, without writing. Each hour is match, mismatch, missing
-(no marker) or empty_verified. Differences are the summary value minus the raw usage value. Late
-rows show as real mismatches. An hour that runs out of time stops the run. When hours remain,
-rerun with the same start and the printed resumeEnd. Production runs need separate approval.
+(no marker), stale (below the minimum build version from the savings cutoff), or empty_verified.
+Differences are the summary value minus the raw usage value. Late rows show as real mismatches.
+An hour that runs out of time stops the run. When hours remain, rerun with the same start and
+the printed resumeEnd. Production runs need separate approval.
 
 Exit codes:
   0  every hour in the range was checked and each is match or empty_verified
-  1  a checked hour is mismatch or missing, or the run failed
+  1  a checked hour is mismatch, missing or stale, or the run failed
   ${INCOMPLETE_EXIT_CODE}  the run stopped early (resumeEnd is set) and every checked hour passed`;
 
 function tableRow({ hour, status, taskCoverage, measures }: HourVerification) {
-  const values = measures.map(({ measure, expected, actual, difference }) => [
-    measure,
-    difference === '0' ? expected : `${actual ?? 'none'} (expected ${expected})`,
-  ]);
+  const values = measures.map(check => {
+    const { measure, expected, actual, difference } = check;
+    const value =
+      'status' in check
+        ? check.status
+        : difference === '0'
+          ? expected
+          : `${actual ?? 'none'} (expected ${expected})`;
+    return [measure, value];
+  });
   return { hour, status, ...Object.fromEntries(values), taskCoverage };
 }
 

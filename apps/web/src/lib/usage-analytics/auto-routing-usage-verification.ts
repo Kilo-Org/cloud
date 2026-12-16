@@ -7,7 +7,10 @@ import {
 } from '@kilocode/db/schema';
 import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
 import {
+  AUTO_ROUTING_SAVINGS_MIN_BUILD_VERSION,
+  AUTO_ROUTING_SAVINGS_START,
   AUTO_ROUTING_USAGE_CAPTURE_START,
+  IS_AUTO_ANSWER,
   MAX_BACKFILL_DAYS,
   parseRoutingHour,
 } from '@/lib/auto-routing-usage-hourly-rollup';
@@ -25,20 +28,31 @@ import {
 const HOUR_MS = 60 * 60 * 1000;
 // The routing writer's per-statement limit.
 const STATEMENT_TIMEOUT_MS = 60_000;
-const MEASURES = ['request_count', 'cost_microdollars'] as const;
+const SAVINGS_MEASURES = ['auto_answer_count', 'auto_answer_cost_microdollars'] as const;
+const MEASURES = ['request_count', 'cost_microdollars', ...SAVINGS_MEASURES] as const;
 
 type Totals = Record<(typeof MEASURES)[number], bigint>;
 type Transaction = Parameters<Parameters<DrizzleDatabase['transaction']>[0]>[0];
 
-export type HourStatus = 'match' | 'mismatch' | 'missing' | 'empty_verified';
+export type HourStatus = 'match' | 'mismatch' | 'missing' | 'stale' | 'empty_verified';
 
 /** Bigint values as decimal strings. `difference` is actual minus expected; null when nothing was built. */
-export type MeasureCheck = {
+type ComparedMeasure = {
   measure: (typeof MEASURES)[number] | 'rows';
   expected: string;
   actual: string | null;
   difference: string | null;
 };
+
+type NotApplicableMeasure = {
+  measure: (typeof SAVINGS_MEASURES)[number];
+  expected: null;
+  actual: null;
+  difference: null;
+  status: 'not_applicable';
+};
+
+export type MeasureCheck = ComparedMeasure | NotApplicableMeasure;
 
 export type HourVerification = {
   hour: string;
@@ -84,7 +98,10 @@ function sourceSliceTotals(
 ) {
   return sql`
     SELECT COUNT(*)::text AS request_count,
-      COALESCE(SUM(r.cost_microdollars), 0)::text AS cost_microdollars
+      COALESCE(SUM(r.cost_microdollars), 0)::text AS cost_microdollars,
+      COUNT(*) FILTER (WHERE ${IS_AUTO_ANSWER})::text AS auto_answer_count,
+      COALESCE(SUM(r.cost_microdollars) FILTER (WHERE ${IS_AUTO_ANSWER}), 0)::text
+        AS auto_answer_cost_microdollars
     FROM (${usageHourlyRequestSource(start, end, metadataWindow)}) AS r
     LEFT JOIN kilocode_users u ON u.id = r.kilo_user_id
     LEFT JOIN organizations o ON o.id = r.organization_id
@@ -94,7 +111,11 @@ function sourceSliceTotals(
   `;
 }
 
-function check(measure: MeasureCheck['measure'], expected: bigint, actual: bigint | null) {
+function check(
+  measure: MeasureCheck['measure'],
+  expected: bigint,
+  actual: bigint | null
+): ComparedMeasure {
   return {
     measure,
     expected: expected.toString(),
@@ -119,21 +140,31 @@ async function verifyHour(db: DrizzleDatabase, hour: string, deadline: number) {
       request_count: string;
       cost_microdollars: string;
       task_coverage: boolean | null;
+      build_version: number | null;
+      auto_answer_count: string;
+      auto_answer_cost_microdollars: string;
     }>(sql`
-      SELECT m.rows, s.present, s.request_count, s.cost_microdollars,
+      SELECT m.rows, m.build_version, s.*,
         CASE WHEN m.hour IS NOT NULL THEN
           (m.general_usage_built_at = g.built_at AND m.general_usage_matches) IS TRUE
         END AS task_coverage
       FROM (
         SELECT COUNT(*)::integer AS present,
           COALESCE(SUM(request_count), 0)::text AS request_count,
-          COALESCE(SUM(cost_microdollars), 0)::text AS cost_microdollars
+          COALESCE(SUM(cost_microdollars), 0)::text AS cost_microdollars,
+          COALESCE(SUM(auto_answer_count), 0)::text AS auto_answer_count,
+          COALESCE(SUM(auto_answer_cost_microdollars), 0)::text AS auto_answer_cost_microdollars
         FROM ${auto_routing_usage_hourly} WHERE hour = ${hour}::timestamptz
       ) AS s
       LEFT JOIN ${auto_routing_usage_hourly_hours} m ON m.hour = ${hour}::timestamptz
       LEFT JOIN ${usage_hourly_hours} g ON g.hour = m.hour
     `);
-    const expected: Totals = { request_count: BigInt(0), cost_microdollars: BigInt(0) };
+    const expected: Totals = {
+      request_count: BigInt(0),
+      cost_microdollars: BigInt(0),
+      auto_answer_count: BigInt(0),
+      auto_answer_cost_microdollars: BigInt(0),
+    };
     for (let sliceMs = hourMs; sliceMs < hourMs + HOUR_MS; sliceMs += SLICE_MS) {
       await setStatementBudget(tx, deadline);
       const {
@@ -148,18 +179,39 @@ async function verifyHour(db: DrizzleDatabase, hour: string, deadline: number) {
       for (const measure of MEASURES) expected[measure] += BigInt(slice[measure]);
     }
     const built = summary.rows !== null;
-    const measures = MEASURES.map(measure =>
-      check(measure, expected[measure], built ? BigInt(summary[measure]) : null)
-    );
+    const savingsApplicable = hourMs >= Date.parse(AUTO_ROUTING_SAVINGS_START);
+    const measures = MEASURES.map((measure): MeasureCheck => {
+      if (
+        !savingsApplicable &&
+        (measure === 'auto_answer_count' || measure === 'auto_answer_cost_microdollars')
+      ) {
+        return {
+          measure,
+          expected: null,
+          actual: null,
+          difference: null,
+          status: 'not_applicable',
+        };
+      }
+      return check(measure, expected[measure], built ? BigInt(summary[measure]) : null);
+    });
     // The marker's recorded row count is the expectation for the summary rows present.
     if (built) measures.push(check('rows', BigInt(summary.rows ?? 0), BigInt(summary.present)));
-    const status: HourStatus = !built
-      ? 'missing'
-      : measures.some(m => m.difference !== '0')
-        ? 'mismatch'
-        : expected.request_count === BigInt(0)
-          ? 'empty_verified'
-          : 'match';
+
+    let status: HourStatus;
+    if (!built) {
+      status = 'missing';
+    } else if (
+      savingsApplicable &&
+      summary.build_version !== null &&
+      summary.build_version < AUTO_ROUTING_SAVINGS_MIN_BUILD_VERSION
+    ) {
+      status = 'stale';
+    } else if (measures.some(m => m.difference !== null && m.difference !== '0')) {
+      status = 'mismatch';
+    } else {
+      status = expected.request_count === BigInt(0) ? 'empty_verified' : 'match';
+    }
     return { hour, status, taskCoverage: summary.task_coverage, measures };
   });
 }

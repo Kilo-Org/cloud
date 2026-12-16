@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { ROUTING_OUTCOME_CODES } from '@kilocode/usage-contracts';
 import { eq, sql, type SQL } from 'drizzle-orm';
 import {
   auto_model,
@@ -12,6 +13,7 @@ import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { createOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
+  AUTO_ROUTING_SAVINGS_MIN_BUILD_VERSION,
   AUTO_ROUTING_USAGE_CAPTURE_START,
   MAX_BACKFILL_DAYS,
   rebuildAutoRoutingUsageHour,
@@ -35,7 +37,10 @@ async function insertUsage(input: {
   kilo_user_id?: string;
   organization_id?: string;
   model?: string;
-  cost?: number;
+  cost?: number | SQL;
+  has_error?: boolean;
+  output_tokens?: number;
+  confirmedAuto?: boolean;
   auto?: boolean;
   is_free?: boolean;
   is_user_byok?: boolean;
@@ -47,18 +52,19 @@ async function insertUsage(input: {
     organization_id: input.organization_id ?? null,
     cost: input.cost ?? 100,
     input_tokens: 10,
-    output_tokens: 5,
+    output_tokens: input.output_tokens ?? 5,
     cache_write_tokens: 0,
     cache_hit_tokens: 0,
     created_at: input.created_at,
     model: input.model ?? 'acme/model',
-    has_error: false,
+    has_error: input.has_error ?? false,
   });
   await db.insert(microdollar_usage_metadata).values({
     id,
     created_at: input.metadataCreatedAt ?? input.created_at,
     is_free: input.is_free ?? false,
     is_user_byok: input.is_user_byok ?? false,
+    routing_outcome: input.confirmedAuto ? ROUTING_OUTCOME_CODES.auto : null,
     auto_model_id: input.auto === false ? null : autoModelId,
   });
 }
@@ -102,6 +108,8 @@ function measures(requests: string, cost: string, rows: string) {
   return [
     { measure: 'request_count', expected: requests, actual: requests, difference: '0' },
     { measure: 'cost_microdollars', expected: cost, actual: cost, difference: '0' },
+    { measure: 'auto_answer_count', expected: '0', actual: '0', difference: '0' },
+    { measure: 'auto_answer_cost_microdollars', expected: '0', actual: '0', difference: '0' },
     { measure: 'rows', expected: rows, actual: rows, difference: '0' },
   ];
 }
@@ -179,6 +187,129 @@ test('a summary that is too high is a mismatch with a positive difference', asyn
   });
 });
 
+test('compares billed Auto answers and detects drift in each savings measure', async () => {
+  const org = await createOrganization('Savings org');
+  const base = { created_at: END, organization_id: org.id, confirmedAuto: true };
+  const end = '2026-12-05T11:00:00.000Z';
+  await insertUsage({ ...base, cost: 100 });
+  await insertUsage({ ...base, cost: 0 });
+  await insertUsage({ ...base, cost: 40, has_error: true });
+  await insertUsage({ ...base, cost: 30, has_error: true, output_tokens: 0 });
+  await insertUsage({ ...base, cost: 20, is_free: true });
+  await insertUsage({ ...base, cost: 10, is_user_byok: true });
+  await insertUsage({ ...base, cost: 5, model: 'auto-routing/classifier' });
+  await rebuildAutoRoutingUsageHour(END, { db });
+
+  const savings = async () => {
+    const [hour] = (await verify(END, end)).hours;
+    return {
+      status: hour.status,
+      measures: hour.measures.filter(m => m.measure.startsWith('auto_answer')),
+    };
+  };
+  const count = { measure: 'auto_answer_count', expected: '2', actual: '2', difference: '0' };
+  const cost = {
+    measure: 'auto_answer_cost_microdollars',
+    expected: '140',
+    actual: '140',
+    difference: '0',
+  };
+  expect(await savings()).toEqual({ status: 'match', measures: [count, cost] });
+
+  const billedAnswer = sql`${auto_routing_usage_hourly.hour} = ${END} AND ${auto_routing_usage_hourly.auto_answer_count} > 0`;
+  await db
+    .update(auto_routing_usage_hourly)
+    .set({ auto_answer_cost_microdollars: 150 })
+    .where(billedAnswer);
+  expect(await savings()).toEqual({
+    status: 'mismatch',
+    measures: [count, { ...cost, actual: '150', difference: '10' }],
+  });
+
+  await db
+    .update(auto_routing_usage_hourly)
+    .set({ auto_answer_count: 3, auto_answer_cost_microdollars: 140 })
+    .where(billedAnswer);
+  expect(await savings()).toEqual({
+    status: 'mismatch',
+    measures: [{ ...count, actual: '3', difference: '1' }, cost],
+  });
+});
+
+test('savings before the cutoff are not applicable while base measures still compare', async () => {
+  const hour = '2026-12-03T10:00:00.000Z';
+  await insertUsage({ created_at: hour, cost: 100, confirmedAuto: true });
+  await rebuildAutoRoutingUsageHour(hour, { db });
+  await db
+    .update(auto_routing_usage_hourly)
+    .set({ auto_answer_count: 0, auto_answer_cost_microdollars: 0 })
+    .where(eq(auto_routing_usage_hourly.hour, hour));
+
+  expect((await verify(hour, '2026-12-03T11:00:00.000Z')).hours[0]).toMatchObject({
+    status: 'match',
+    measures: [
+      { measure: 'request_count', expected: '1', actual: '1', difference: '0' },
+      { measure: 'cost_microdollars', expected: '100', actual: '100', difference: '0' },
+      { measure: 'auto_answer_count', status: 'not_applicable' },
+      { measure: 'auto_answer_cost_microdollars', status: 'not_applicable' },
+      { measure: 'rows', difference: '0' },
+    ],
+  });
+});
+
+test('savings comparisons start at the cutoff hour', async () => {
+  const before = '2026-12-03T23:00:00.000Z';
+  const cutoff = '2026-12-04T00:00:00.000Z';
+  for (const hour of [before, cutoff]) {
+    await insertUsage({ created_at: hour, cost: 100, confirmedAuto: true });
+    await rebuildAutoRoutingUsageHour(hour, { db });
+  }
+
+  const [atCutoff, beforeCutoff] = (await verify(before, '2026-12-04T01:00:00.000Z')).hours;
+  expect(atCutoff).toMatchObject({ hour: cutoff, status: 'match' });
+  expect(atCutoff.measures).toEqual(
+    expect.arrayContaining([
+      { measure: 'auto_answer_count', expected: '1', actual: '1', difference: '0' },
+      { measure: 'auto_answer_cost_microdollars', expected: '100', actual: '100', difference: '0' },
+    ])
+  );
+  expect(beforeCutoff).toMatchObject({ hour: before, status: 'match' });
+  expect(beforeCutoff.measures).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ measure: 'auto_answer_count', status: 'not_applicable' }),
+      expect.objectContaining({
+        measure: 'auto_answer_cost_microdollars',
+        status: 'not_applicable',
+      }),
+    ])
+  );
+});
+
+test('savings cost differences stay exact above the safe integer range', async () => {
+  await insertUsage({ created_at: HOUR, cost: 100, confirmedAuto: true });
+  await rebuildAutoRoutingUsageHour(HOUR, { db });
+  await db
+    .update(microdollar_usage)
+    .set({ cost: sql`9007199254740993` })
+    .where(eq(microdollar_usage.created_at, HOUR));
+  await db
+    .update(auto_routing_usage_hourly)
+    .set({
+      cost_microdollars: sql`9007199254740993`,
+      auto_answer_cost_microdollars: sql`9007199254740992`,
+    })
+    .where(eq(auto_routing_usage_hourly.hour, HOUR));
+
+  const [hour] = (await verify()).hours;
+  expect(hour.status).toBe('mismatch');
+  expect(hour.measures).toContainEqual({
+    measure: 'auto_answer_cost_microdollars',
+    expected: '9007199254740993',
+    actual: '9007199254740992',
+    difference: '-1',
+  });
+});
+
 test('hours without a marker are missing, with or without source rows', async () => {
   await insertUsage({ created_at: NEXT, cost: 40 });
 
@@ -190,6 +321,8 @@ test('hours without a marker are missing, with or without source rows', async ()
       measures: [
         { measure: 'request_count', expected: '1', actual: null, difference: null },
         { measure: 'cost_microdollars', expected: '40', actual: null, difference: null },
+        { measure: 'auto_answer_count', expected: '0', actual: null, difference: null },
+        { measure: 'auto_answer_cost_microdollars', expected: '0', actual: null, difference: null },
       ],
     },
     expect.objectContaining({ hour: HOUR, status: 'missing', taskCoverage: null }),
@@ -224,7 +357,7 @@ test('a marker whose row count differs from the summary rows is a mismatch', asy
 
   const [hour] = (await verify()).hours;
   expect(hour).toMatchObject({ status: 'mismatch', taskCoverage: true });
-  expect(hour.measures[2]).toEqual({
+  expect(hour.measures.find(m => m.measure === 'rows')).toEqual({
     measure: 'rows',
     expected: '2',
     actual: '1',
@@ -283,6 +416,33 @@ test('each hour reads in one read-only repeatable read transaction', async () =>
   });
   expect((await verify(HOUR, NEXT, Date.now() + 60_000, hooked)).hours).toHaveLength(1);
   expect(settings).toEqual({ read_only: 'on', isolation: 'repeatable read' });
+});
+
+test('verification leaves routing rows and build markers unchanged', async () => {
+  await insertUsage({ created_at: HOUR, confirmedAuto: true });
+  await rebuildAutoRoutingUsageHour(HOUR, { db });
+  const snapshot = () =>
+    Promise.all([
+      db.select().from(auto_routing_usage_hourly).where(eq(auto_routing_usage_hourly.hour, HOUR)),
+      db
+        .select()
+        .from(auto_routing_usage_hourly_hours)
+        .where(eq(auto_routing_usage_hourly_hours.hour, HOUR)),
+    ]);
+  const before = await snapshot();
+
+  expect((await verify()).hours[0].status).toBe('match');
+  expect(await snapshot()).toEqual(before);
+});
+
+test('the database rejects writes inside the verifier transaction', async () => {
+  const hooked = hookTransaction(1, async (tx, statement) => {
+    if (statement !== 2) return;
+    await tx.execute(sql`UPDATE ${auto_routing_usage_hourly_hours} SET rows = 0 WHERE false`);
+  });
+  await expect(verify(HOUR, NEXT, Date.now() + 60_000, hooked)).rejects.toMatchObject({
+    cause: { code: '25006' },
+  });
 });
 
 test('an hour that hits the statement timeout stops the run with a resume point at it', async () => {
@@ -350,6 +510,67 @@ describe('script', () => {
       counts: { empty_verified: 1 },
       remaining: 0,
       resumeEnd: null,
+    });
+  });
+
+  test('an old build before the cutoff passes when request and cost match', async () => {
+    const hour = '2026-12-03T23:00:00.000Z';
+    await insertUsage({ created_at: hour, cost: 100, confirmedAuto: true });
+    await rebuildAutoRoutingUsageHour(hour, { db });
+    await db
+      .update(auto_routing_usage_hourly_hours)
+      .set({ build_version: AUTO_ROUTING_SAVINGS_MIN_BUILD_VERSION - 1 })
+      .where(eq(auto_routing_usage_hourly_hours.hour, hour));
+
+    expect(await run(hour, '2026-12-04T00:00:00.000Z', '--json')).toBeUndefined();
+    expect(JSON.parse(log.mock.calls[0][0])).toMatchObject({
+      counts: { match: 1 },
+      hours: [
+        {
+          hour,
+          status: 'match',
+          measures: expect.arrayContaining([
+            { measure: 'request_count', expected: '1', actual: '1', difference: '0' },
+            { measure: 'cost_microdollars', expected: '100', actual: '100', difference: '0' },
+            expect.objectContaining({ measure: 'auto_answer_count', status: 'not_applicable' }),
+            expect.objectContaining({
+              measure: 'auto_answer_cost_microdollars',
+              status: 'not_applicable',
+            }),
+          ]),
+        },
+      ],
+    });
+  });
+
+  test('a stale marker at the cutoff fails the run and still reports measure differences', async () => {
+    const hour = '2026-12-04T00:00:00.000Z';
+    await rebuildAutoRoutingUsageHour(hour, { db });
+    await db
+      .update(auto_routing_usage_hourly_hours)
+      .set({ build_version: AUTO_ROUTING_SAVINGS_MIN_BUILD_VERSION - 1 })
+      .where(eq(auto_routing_usage_hourly_hours.hour, hour));
+    await insertUsage({ created_at: hour, confirmedAuto: true });
+
+    await expect(run(hour, '2026-12-04T01:00:00.000Z', '--json')).rejects.toThrow(
+      'failed for 1 hour(s)'
+    );
+    expect(JSON.parse(log.mock.calls[0][0])).toMatchObject({
+      counts: { stale: 1 },
+      hours: [
+        {
+          status: 'stale',
+          measures: expect.arrayContaining([
+            { measure: 'auto_answer_count', expected: '1', actual: '0', difference: '-1' },
+            {
+              measure: 'auto_answer_cost_microdollars',
+              expected: '100',
+              actual: '0',
+              difference: '-100',
+            },
+          ]),
+        },
+      ],
     });
   });
 

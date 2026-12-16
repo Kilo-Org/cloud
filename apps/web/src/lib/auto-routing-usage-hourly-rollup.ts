@@ -129,7 +129,7 @@ const SAVINGS_AUTO_MODELS = [
 
 // A confirmed Auto answer with a positive cost billed to the caller, over request source rows
 // `r`. A failed call still counts once it produced output.
-const IS_AUTO_ANSWER = sql`(
+export const IS_AUTO_ANSWER = sql`(
   NOT r.is_classifier
   AND r.routing_outcome = ${ROUTING_OUTCOME_CODES.auto}
   AND r.auto_model_id IN (

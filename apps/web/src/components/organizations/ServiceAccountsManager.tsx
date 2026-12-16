@@ -129,7 +129,7 @@ export function ServiceAccountsManager({ organizationId }: { organizationId: str
     });
   };
 
-  const handleUpdate = (serviceAccountId: string) => {
+  const handleUpdate = (account: NonNullable<typeof accounts>[number]) => {
     setFormError(null);
     const parsedDaily = parseOptionalLimit(editDailyLimit, 'Daily limit', 2000);
     if (!parsedDaily.ok) {
@@ -141,13 +141,16 @@ export function ServiceAccountsManager({ organizationId }: { organizationId: str
       setFormError(parsedMonthly.error);
       return;
     }
+    const nextDescription = editDescription.trim() || null;
     updateMutation.mutate({
       organizationId,
-      serviceAccountId,
-      name: editName,
-      description: editDescription.trim() || null,
-      dailyLimitUsd: parsedDaily.value,
-      monthlyLimitUsd: parsedMonthly.value,
+      serviceAccountId: account.id,
+      ...(editName !== account.name ? { name: editName } : {}),
+      ...(nextDescription !== account.description ? { description: nextDescription } : {}),
+      ...(parsedDaily.value !== account.dailyLimitUsd ? { dailyLimitUsd: parsedDaily.value } : {}),
+      ...(parsedMonthly.value !== account.monthlyLimitUsd
+        ? { monthlyLimitUsd: parsedMonthly.value }
+        : {}),
     });
   };
 
@@ -382,7 +385,13 @@ export function ServiceAccountsManager({ organizationId }: { organizationId: str
                   </div>
 
                   {isEditing && (
-                    <div className="grid gap-4 border-t pt-4 sm:grid-cols-2">
+                    <form
+                      onSubmit={e => {
+                        e.preventDefault();
+                        handleUpdate(account);
+                      }}
+                      className="grid gap-4 border-t pt-4 sm:grid-cols-2"
+                    >
                       <div className="space-y-2">
                         <Label htmlFor={`sa-edit-name-${account.id}`}>Name</Label>
                         <Input
@@ -430,18 +439,19 @@ export function ServiceAccountsManager({ organizationId }: { organizationId: str
                         />
                       </div>
                       <div className="flex justify-end gap-2 sm:col-span-2">
-                        <Button variant="outline" size="sm" onClick={() => setEditingId(null)}>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => setEditingId(null)}
+                        >
                           Cancel
                         </Button>
-                        <Button
-                          size="sm"
-                          disabled={updateMutation.isPending}
-                          onClick={() => handleUpdate(account.id)}
-                        >
+                        <Button type="submit" size="sm" disabled={updateMutation.isPending}>
                           {updateMutation.isPending ? 'Saving…' : 'Save Changes'}
                         </Button>
                       </div>
-                    </div>
+                    </form>
                   )}
                 </CardContent>
               </Card>

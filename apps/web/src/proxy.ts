@@ -105,7 +105,13 @@ export const config = {
    * Every API and admin path runs the proxy, whatever its suffix, so an admin
    * tRPC batch or an admin page named with an image extension cannot reach a
    * handler without the request stamps, the admin edge guard and the security
-   * headers. Other paths skip the static asset locations.
+   * headers. Other paths skip the static asset locations. AI Gateway
+   * `beforeFiles` rewrites and M2M API routes are excluded from both the
+   * `/api` entry and the catch-all: they are non-browser routes that use
+   * none of the proxy's stamps, cookies, guards, or HTML CSP headers, and
+   * Next runs this proxy before rewrites, so matching them would only add
+   * hot-path latency. Exclusions use strict path boundaries so adjacent
+   * routes still run the proxy.
    *
    * The array and its entries stay literal: Next's static config extractor
    * evaluates `config` from the source without executing it, and rejects a
@@ -113,8 +119,8 @@ export const config = {
    * array to the runtime `proxyMatcherMatches` definition.
    */
   matcher: [
-    '/api/:path*',
+    '/api/((?!gateway(?:/|$)|openrouter(?:/|$)|fim/completions/?$|organizations/[^/]+/models(?:/validate)?/?$|internal(?:/|$)|cron(?:/|$)|webhooks(?:/|$)|stripe/webhook/?$|up/?$).*)',
     '/admin/:path*',
-    '/((?!_next/static|_next/image|favicon.ico|[^%]*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
+    '/((?!_next/static|_next/image|favicon.ico|[^%]*\\.(?:svg|png|jpg|jpeg|gif|webp)$|api/gateway(?:/|$)|api/openrouter(?:/|$)|api/fim/completions/?$|api/organizations/[^/]+/models(?:/validate)?/?$|api/internal(?:/|$)|api/cron(?:/|$)|api/webhooks(?:/|$)|api/stripe/webhook/?$|api/up/?$).*)',
   ],
 };

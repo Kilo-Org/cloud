@@ -123,7 +123,7 @@ export async function exchangeWorkloadOidcToken(params: {
   }
 
   const allPolicies = await listActiveOidcPoliciesForBot(store, request.serviceAccountId);
-  const policies = allPolicies.filter(p => p.issuer === unverifiedIssuer).slice(0, 10);
+  const policies = allPolicies.filter(p => p.issuer === unverifiedIssuer);
   if (policies.length === 0) {
     return {
       ok: false,

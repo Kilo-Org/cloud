@@ -19,6 +19,7 @@ import { AuthorityFixture } from './sso-stub';
 
 /** The in-memory organization authority each store in this file reads. */
 const authorityFixture = new AuthorityFixture();
+const BROKER_KEY = 'synthetic-uts-bulk-import-test-broker-key';
 
 let database: TestDatabase;
 let heartbeatGeneration = 0;
@@ -52,6 +53,7 @@ it('only admits bulk with live scoped authority and rejects unqualified snapshot
     UTS_ACCOUNT_IMPORT_BULK_RECEIVER: 'on',
     UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS: 'workos',
     STS: stsBinding,
+    STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY,
   } as Env;
   const bulk = bulkReadinessDeps(env, config, context);
   expect(bulk).not.toBeNull();
@@ -355,6 +357,7 @@ it('reads one request-scoped registration for the admitted bulk receiver', async
     UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS: 'openai',
     ...qualified,
     STS: stsBinding,
+    STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY,
   } as Env;
   const continuity = (secretState: 'fresh' | 'unavailable' = 'fresh') =>
     importContinuityFor({ ...vars, ...qualified }, config, async () =>
@@ -446,6 +449,7 @@ it('keeps the GitLab legacy path on bulk until the registry names GitLab', async
       IDENTITY_STORE_IMPORT: { connectionString: database.url('uts_import') },
       UTS_ACCOUNT_IMPORT_BULK_RECEIVER: 'on',
       STS: stsBinding,
+      STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY,
       ...(qualified
         ? {
             UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS: JSON.stringify({ gitlab: pair }),

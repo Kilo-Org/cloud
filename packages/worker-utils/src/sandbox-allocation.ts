@@ -278,13 +278,22 @@ export const sandboxSelectionCapabilitiesSchema = z
      * only when the request named a repository type.
      */
     effectiveDestination: sandboxDestinationSchema.optional(),
-    options: z.array(
-      z.object({
-        allocation: selectableSandboxAllocationInputSchema,
-        unavailableReason: z.string().optional(),
-        repositoryUnavailableReason: z.string().optional(),
-      })
-    ),
+    // A Worker deployed before a retirement can still offer the retired allocation.
+    // Drop that option instead of failing the whole response.
+    options: z
+      .array(
+        z.object({
+          allocation: sandboxAllocationInputSchema,
+          unavailableReason: z.string().optional(),
+          repositoryUnavailableReason: z.string().optional(),
+        })
+      )
+      .transform(options =>
+        options.flatMap(option => {
+          const allocation = selectableSandboxAllocationRequestSchema.safeParse(option.allocation);
+          return allocation.success ? [{ ...option, allocation: allocation.data }] : [];
+        })
+      ),
   })
   .refine(value => value.enabled || value.options.length === 0, {
     message: 'Disabled sandbox selection must not expose options',

@@ -252,12 +252,13 @@ describe('sandbox allocation contract', () => {
       expect(isSelectableSandboxAllocation(allocation)).toBe(false);
       expect(SELECTABLE_SANDBOX_ALLOCATIONS).not.toContain(allocation);
       expect(selectableSandboxAllocationInputSchema.safeParse(allocation).success).toBe(false);
+      // An older Worker can still offer it: the option is dropped, the response still parses.
       expect(
-        sandboxSelectionCapabilitiesSchema.safeParse({
+        sandboxSelectionCapabilitiesSchema.parse({
           enabled: true,
-          options: [{ allocation }],
-        }).success
-      ).toBe(false);
+          options: [{ allocation }, { allocation: 'aws-ec2-4g' }],
+        }).options
+      ).toEqual([{ allocation: getSandboxAllocationRequest('aws-ec2-4g') }]);
     }
   );
 

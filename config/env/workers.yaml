@@ -676,6 +676,12 @@ vars:
     targets:
       - target: worker:sts-local
         as: MANAGER_PROJECT_ID
+  MANUAL_ANALYSIS_COMMAND_ROUTING_ENABLED:
+    description: Cloudflare Worker Wrangler non-secret variable `MANUAL_ANALYSIS_COMMAND_ROUTING_ENABLED`.
+    production: 'true'
+    targets:
+      - worker:security-auto-analysis
+      - worker:security-auto-analysis-dev
   MAX_EMAIL_RAW_BYTES:
     description: Cloudflare Worker Wrangler non-secret variable `MAX_EMAIL_RAW_BYTES`.
     production: '1048576'

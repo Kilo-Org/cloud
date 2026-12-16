@@ -5,11 +5,7 @@ import { sessionIdSchema } from '@kilocode/session-ingest-contracts';
 import { z } from 'zod';
 import type { Env } from '../env';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
-import {
-  claimLiveRoster,
-  readInterruptFence,
-  releaseLiveRoster,
-} from '../services/live-roster';
+import { claimLiveRoster, readInterruptFence, releaseLiveRoster } from '../services/live-roster';
 import {
   rosterGrantSchema,
   type InterruptTicket,

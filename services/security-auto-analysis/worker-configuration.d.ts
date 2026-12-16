@@ -111,6 +111,7 @@ declare type CloudflareEnv = {
   STS_RESOURCE_ORIGIN?: string;
   SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL: string;
   SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL: string;
+  MANUAL_ANALYSIS_COMMAND_ROUTING_ENABLED: string | undefined;
   NEXT_PUBLIC_POSTHOG_KEY: string | undefined;
 };
 

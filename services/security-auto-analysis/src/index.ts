@@ -139,6 +139,12 @@ async function handleFetch(request: Request, env: Env, ctx?: ExecutionContext): 
   }
 
   if (request.method === 'POST' && url.pathname === '/internal/manual-analysis-start') {
+    if (env.MANUAL_ANALYSIS_COMMAND_ROUTING_ENABLED === 'false') {
+      return Response.json(
+        { error: 'Manual analysis Worker routing is disabled' },
+        { status: 503 }
+      );
+    }
     const refusal = await webInternalRefusal(request, env, ctx, WEB_ROUTES.manualAnalysisStart);
     if (refusal !== null) return refusal;
 

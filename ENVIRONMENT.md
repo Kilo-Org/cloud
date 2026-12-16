@@ -1043,6 +1043,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `MANAGER_IDENTITY_ID_STS_LOCAL` | `worker:sts-local` (`MANAGER_IDENTITY_ID`) | — | `sts-local` | Cloudflare Worker Wrangler non-secret variable `MANAGER_IDENTITY_ID`. |
 | `MANAGER_PROJECT_ID` | `worker:sts` | — | `8cf601df-1c5a-4c8f-9e21-7e9af6728b06` | Cloudflare Worker Wrangler non-secret variable `MANAGER_PROJECT_ID`. |
 | `MANAGER_PROJECT_ID_STS_LOCAL` | `worker:sts-local` (`MANAGER_PROJECT_ID`) | — | `kilo-local` | Cloudflare Worker Wrangler non-secret variable `MANAGER_PROJECT_ID`. |
+| `MANUAL_ANALYSIS_COMMAND_ROUTING_ENABLED` | `worker:security-auto-analysis`, `worker:security-auto-analysis-dev` | — | `true` | Cloudflare Worker Wrangler non-secret variable `MANUAL_ANALYSIS_COMMAND_ROUTING_ENABLED`. |
 | `MAX_EMAIL_RAW_BYTES` | `worker:kiloclaw-inbound-email` | — | `1048576` | Cloudflare Worker Wrangler non-secret variable `MAX_EMAIL_RAW_BYTES`. |
 | `MAX_EMAIL_TEXT_CHARS` | `worker:kiloclaw-inbound-email` | — | `32000` | Cloudflare Worker Wrangler non-secret variable `MAX_EMAIL_TEXT_CHARS`. |
 | `MILVUS_ADDRESS` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `https://in01-5be7061c9f50e21.aws-eu-central-1.vectordb.zilliz…` | Production non-secret Vercel config for MILVUS_ADDRESS. |

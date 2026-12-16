@@ -458,6 +458,17 @@ describe('security analysis callback ingress', () => {
     });
   });
 
+  it('rejects manual analysis commands while Worker command routing is paused', async () => {
+    const response = await worker.fetch(
+      new Request('https://security-auto-analysis/internal/manual-analysis-start', {
+        method: 'POST',
+      }),
+      { MANUAL_ANALYSIS_COMMAND_ROUTING_ENABLED: 'false' } as CloudflareEnv
+    );
+
+    expect(response.status).toBe(503);
+  });
+
   it('compensates the accepted command when manual analysis queue admission fails', async () => {
     await expect(
       worker.fetch(

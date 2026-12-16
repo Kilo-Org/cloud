@@ -25,7 +25,9 @@
 --   relispartition`) in `public`, EXCEPT an explicit denylist of all auth, session, passkey, OAuth,
 --   BYOK/BYOC, share-token, IP/fingerprint, credential, webhook, payment-instrument, export,
 --   the column-excluded tables (`kilocode_users`, `organizations`, `auto_top_up_configs`,
---   `cli_sessions_v2`, `anthropic_user_profile_deletions`, `stripe_early_fraud_warning_cases`,
+--   `credit_transactions`, `security_analysis_queue`, `security_advisor_scans`,
+--   `security_remediation_attempts`, `agent_briefing_snapshots`, `cli_sessions_v2`,
+--   `anthropic_user_profile_deletions`, `stripe_early_fraud_warning_cases`,
 --   `stripe_dispute_cases`, `stripe_service_fee_assessments`, `impact_advocate_participants`,
 --   `impact_advocate_registration_attempts`, `impact_attribution_touches`, `user_affiliate_events`,
 --   `impact_advocate_reward_redemptions`, `impact_conversion_reports`), which receive explicit

@@ -9,7 +9,6 @@ export default async function OrganizationServiceAccountsPage({
   return (
     <OrganizationByPageLayout
       params={params}
-      supportRead="/organizations/[id]/service-accounts"
       render={({ role, organization }) =>
         role === 'owner' || role === 'admin' ? (
           <ServiceAccountsManager organizationId={organization.id} />

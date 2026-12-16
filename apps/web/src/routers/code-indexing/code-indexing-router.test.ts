@@ -227,8 +227,8 @@ describe('code index delete authorization', () => {
     ).resolves.toEqual([
       {
         actorId: owner.id,
-        message: 'Deleted indexed files from project acme/app',
-        details: { id: 'codeIndex.deleted', projectId: 'acme/app' },
+        message: 'Requested deletion of indexed files from project acme/app',
+        details: { id: 'codeIndex.deleteRequested', projectId: 'acme/app' },
       },
     ]);
   });

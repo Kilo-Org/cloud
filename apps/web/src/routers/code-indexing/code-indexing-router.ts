@@ -373,11 +373,11 @@ export async function deleteCodeIndexFiles(
         actor_email: ctx.user.google_user_email,
         actor_name: ctx.user.google_user_name,
         details: {
-          id: 'codeIndex.deleted',
+          id: 'codeIndex.deleteRequested',
           projectId: input.projectId,
           ...(input.gitBranch ? { gitBranch: input.gitBranch } : {}),
         },
-        message: `Deleted indexed files from project ${input.projectId}${
+        message: `Requested deletion of indexed files from project ${input.projectId}${
           input.gitBranch ? ` on branch ${input.gitBranch}` : ''
         }`,
       });

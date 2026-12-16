@@ -318,7 +318,7 @@ const AuditDetailSchema = z.discriminatedUnion('id', [
   z.strictObject({ id: z.literal('organization.renamed'), previous: z.string(), next: z.string() }),
 
   z.strictObject({
-    id: z.literal('codeIndex.deleted'),
+    id: z.literal('codeIndex.deleteRequested'),
     projectId: z.string(),
     gitBranch: z.string().optional(),
   }),

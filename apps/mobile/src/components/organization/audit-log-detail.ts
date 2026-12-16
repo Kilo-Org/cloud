@@ -579,7 +579,7 @@ function renderAuditDetail(detail: AuditDetail, tools: Tools): Render | undefine
 
     // The row shows its event name alone; this build carries no catalog
     // sentence for an index delete.
-    'codeIndex.deleted': () => undefined,
+    'codeIndex.deleteRequested': () => undefined,
   };
 
   // One lookup per event. The cast is the join the union cannot express on its

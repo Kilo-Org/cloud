@@ -355,7 +355,7 @@ describe('auditEntryDetail', () => {
       'token.user',
       'token.resource',
       'namedPolicy.linked',
-      'codeIndex.deleted',
+      'codeIndex.deleteRequested',
     ]);
     const samples = detailSample();
     for (const id of AUDIT_DETAIL_IDS) {
@@ -466,6 +466,6 @@ function detailSample(): Record<string, AuditDetail> {
     'token.user': { id: 'token.user' },
     'token.resource': { id: 'token.resource' },
     'organization.renamed': { id: 'organization.renamed', previous: 'A', next: 'B' },
-    'codeIndex.deleted': { id: 'codeIndex.deleted', projectId: 'p' },
+    'codeIndex.deleteRequested': { id: 'codeIndex.deleteRequested', projectId: 'p' },
   };
 }

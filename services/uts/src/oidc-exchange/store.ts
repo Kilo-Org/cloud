@@ -38,8 +38,8 @@ export interface CreateOidcTrustPolicyInput {
 }
 
 const MULTI_TENANT_ISSUER_PREFIX_RULES: Record<string, RegExp> = {
-  'https://token.actions.githubusercontent.com': /^repo:[A-Za-z0-9_.-]+\/[^*]+/,
-  'https://gitlab.com': /^project_path:[A-Za-z0-9_.-]+\/[^*]+/,
+  'https://token.actions.githubusercontent.com': /^repo:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+:/,
+  'https://gitlab.com': /^project_path:[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+:ref_type:/,
 };
 
 export function validateMultiTenantSubjectPinning(issuer: string, subjectPattern: string): boolean {
@@ -50,8 +50,8 @@ export function validateMultiTenantSubjectPinning(issuer: string, subjectPattern
 }
 
 function parseExtraClaims(raw: unknown): Record<string, string> {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
-  const result: Record<string, string> = {};
+  const result = Object.create(null) as Record<string, string>;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return result;
   for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
     if (typeof v === 'string') result[k] = v;
   }

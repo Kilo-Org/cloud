@@ -96,10 +96,11 @@ export async function exchangeWorkloadOidcToken(params: {
   }
 
   // Always verify against each stored policy's trusted issuer URL (never trusting unverified token iss).
+  let matchedPolicy: (typeof policies)[number] | null = null;
   for (const policy of policies) {
     const expectedAudience = policy.audience ?? utsIssuer;
     try {
-      const jwks = await fetchIssuerJwks(policy.issuer, { fetchImpl });
+      const jwks = await fetchIssuerJwks(policy.issuer, { fetcher: fetchImpl });
       const verified = await verifyExternalOidcJwt(request.subjectToken, jwks, {
         issuer: policy.issuer,
         audience: expectedAudience,
@@ -115,35 +116,50 @@ export async function exchangeWorkloadOidcToken(params: {
         continue;
       }
 
-      const requestedTtl =
-        typeof request.expiresIn === 'number' && Number.isFinite(request.expiresIn)
-          ? Math.floor(request.expiresIn)
-          : policy.maxTtlSeconds;
-      const ttl = Math.min(policy.maxTtlSeconds, Math.max(UTS_OIDC_MIN_TTL_SECONDS, requestedTtl));
-
-      const accessToken = await signInferenceToken({
-        sub: policy.botUserId,
-        org: policy.orgId,
-        aud: WORKLOAD_OIDC_AUDIENCE,
-        scope: WORKLOAD_OIDC_ALLOWED_SCOPE,
-        expiresInSeconds: ttl,
-      });
-
-      await touchOidcPolicyLastUsed(store, policy.id).catch(() => {});
-
-      return {
-        ok: true,
-        accessToken,
-        expiresIn: ttl,
-        scope: WORKLOAD_OIDC_ALLOWED_SCOPE,
-        orgId: policy.orgId,
-        botUserId: policy.botUserId,
-        policyId: policy.id,
-      };
+      matchedPolicy = policy;
+      break;
     } catch {
       continue;
     }
   }
+
+  if (!matchedPolicy) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'invalid_grant',
+      description: 'External OIDC token did not match any active trust policy',
+    };
+  }
+
+  const requestedTtl =
+    typeof request.expiresIn === 'number' && Number.isFinite(request.expiresIn)
+      ? Math.floor(request.expiresIn)
+      : matchedPolicy.maxTtlSeconds;
+  const ttl = Math.min(
+    matchedPolicy.maxTtlSeconds,
+    Math.max(UTS_OIDC_MIN_TTL_SECONDS, requestedTtl)
+  );
+
+  const accessToken = await signInferenceToken({
+    sub: matchedPolicy.botUserId,
+    org: matchedPolicy.orgId,
+    aud: WORKLOAD_OIDC_AUDIENCE,
+    scope: WORKLOAD_OIDC_ALLOWED_SCOPE,
+    expiresInSeconds: ttl,
+  });
+
+  await touchOidcPolicyLastUsed(store, matchedPolicy.id).catch(() => {});
+
+  return {
+    ok: true,
+    accessToken,
+    expiresIn: ttl,
+    scope: WORKLOAD_OIDC_ALLOWED_SCOPE,
+    orgId: matchedPolicy.orgId,
+    botUserId: matchedPolicy.botUserId,
+    policyId: matchedPolicy.id,
+  };
 
   return {
     ok: false,

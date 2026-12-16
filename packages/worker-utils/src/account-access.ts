@@ -210,9 +210,9 @@ export type OrganizationMemberBalanceRow = Pick<
   OrganizationPayerFamily & {
     microdollar_limit: number | null;
     microdollar_usage: number | null;
-    monthly_microdollar_limit: number | null;
-    monthly_microdollar_usage: number | null;
-    is_bot: boolean;
+    monthly_microdollar_limit?: number | null;
+    monthly_microdollar_usage?: number | null;
+    is_bot?: boolean;
   };
 
 // Billing managers manage credits but cannot spend them, so they have no member balance.

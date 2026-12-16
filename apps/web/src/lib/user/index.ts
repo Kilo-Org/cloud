@@ -91,6 +91,7 @@ import {
   organization_group_policy_settings,
   organization_guardrails,
   byoc_connections,
+  organization_service_accounts,
   organization_user_limits,
   organization_user_usage,
   organization_invitations,
@@ -2290,6 +2291,10 @@ export async function anonymizeCloudUserData(
     .delete(organization_user_limits)
     .where(eq(organization_user_limits.kilo_user_id, userId));
   await tx.delete(organization_user_usage).where(eq(organization_user_usage.kilo_user_id, userId));
+  await tx
+    .update(organization_service_accounts)
+    .set({ created_by_user_id: null })
+    .where(eq(organization_service_accounts.created_by_user_id, userId));
 
   // User-owned resources (these would have been CASCADE-deleted if we
   // deleted the user row, but since we keep it, we delete them explicitly)

@@ -330,6 +330,27 @@ describe('live roster correctness invariants', () => {
     expect(row && new Date(row.updatedAt).toISOString()).toBe(updatedAt);
   });
 
+  it('clears live claims across organizations without clearing personal claims', async () => {
+    await expireLease(orgASession);
+    await expireLease(orgBSession);
+    await expireLease(personalSession);
+    await claim([orgASession], organizationA, 'conn-clear-all');
+    await claim([orgBSession], organizationB, 'conn-clear-all');
+    await claim([personalSession], null, 'conn-clear-all');
+    expect((await read(organizationA)).map(row => row.sessionId)).toContain(orgASession);
+    expect((await read(organizationB)).map(row => row.sessionId)).toContain(orgBSession);
+
+    await clearLiveRosterOrganizationClaims(workerDb(), {
+      kiloUserId: owner,
+      organizationId: organizationA,
+      allSessions: true,
+    });
+
+    await expect(read(organizationA)).resolves.toEqual([]);
+    await expect(read(organizationB)).resolves.toEqual([]);
+    expect((await read(null)).map(row => row.sessionId)).toContain(personalSession);
+  });
+
   it('never returns a claim whose recorded fence is NULL', async () => {
     await client.db
       .update(cli_sessions_v2)

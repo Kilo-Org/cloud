@@ -256,9 +256,10 @@ describe('session access invalidation route', () => {
       vi.mocked(getUserConnectionDO).mockReturnValue({
         closeViewerSockets,
       } as unknown as ReturnType<typeof getUserConnectionDO>);
-      const update = vi.fn(() => {
+      const where = vi.fn((_condition: SQL | undefined) => {
         throw new Error('Postgres unavailable');
       });
+      const update = vi.fn(() => ({ set: () => ({ where }) }));
       const { db } = makeDbFakes();
       vi.mocked(getWorkerDb).mockReturnValue({ ...db, update } as unknown as ReturnType<
         typeof getWorkerDb
@@ -283,8 +284,16 @@ describe('session access invalidation route', () => {
 
       expect(res.status).toBe(204);
       expect(resumed).toBeNull();
-      if (roster === 'off') expect(update).not.toHaveBeenCalled();
-      else expect(closeViewerSockets).toHaveBeenCalledBefore(update);
+      if (roster === 'off') {
+        expect(update).not.toHaveBeenCalled();
+      } else {
+        expect(closeViewerSockets).toHaveBeenCalledBefore(update);
+        const condition = where.mock.calls[0]?.[0];
+        if (!condition) throw new Error('Expected a roster cleanup predicate');
+        expect(new PgDialect().sqlToQuery(condition).params).toEqual(
+          allSessions ? ['usr_removed'] : ['usr_removed', organizationId]
+        );
+      }
       if (allSessions) {
         expect(cache.invalidateAll).toHaveBeenCalledOnce();
         expect(cache.invalidateOrganization).not.toHaveBeenCalled();

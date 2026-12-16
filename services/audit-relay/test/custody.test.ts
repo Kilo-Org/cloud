@@ -425,10 +425,30 @@ it.each([undefined, 50900])(
     }
     await registry.noteAxiomAcked(stream, 50914, 50916);
 
-    const ack = await runInDurableObject(registry, (_instance, state) =>
-      state.storage.get<{ through: number; ahead: [number, number][] }>(`axiom_acked:${stream}`)
-    );
-    expect(ack).toMatchObject({ through: 50916, ahead: [] });
+    const readAck = () =>
+      runInDurableObject(registry, (_instance, state) =>
+        state.storage.get<{ through: number; ahead: [number, number][] }>(`axiom_acked:${stream}`)
+      );
+    await expect(readAck()).resolves.toMatchObject({ through: 50916, ahead: [] });
+
+    await runInDurableObject(registry, async instance => {
+      Object.defineProperty(instance, 'env', {
+        value: {
+          ...env,
+          AUDIT_VERIFIER: {
+            getByName: () => {
+              throw new Error('verifier unavailable');
+            },
+          },
+        },
+      });
+      try {
+        expect(await instance.noteAxiomAcked(stream, 50917, 50918)).toBe('ok');
+      } finally {
+        Object.defineProperty(instance, 'env', { value: env });
+      }
+    });
+    await expect(readAck()).resolves.toMatchObject({ through: 50918, ahead: [] });
   }
 );
 

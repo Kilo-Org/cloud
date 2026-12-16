@@ -72,8 +72,9 @@ function capabilityConfig(env: DoCapabilityEnv): CapabilityConfig {
     if (index === 0) current = parsed.data;
   }
   if (secrets.length === 0) {
+    const issuer = env.STS_ISSUER?.replace(/\/+$/, '');
     return env.STS_ENVIRONMENT === 'development' &&
-      (env.STS_ISSUER === LOCAL_STS_ISSUER || env.STS_ISSUER === 'https://sts.sts-test.invalid')
+      (issuer === LOCAL_STS_ISSUER || issuer === 'https://sts.sts-test.invalid')
       ? { kind: 'unconfigured' }
       : { kind: 'malformed' };
   }

@@ -62,7 +62,7 @@ async function forged(doClass: string, method: string, objectName: string): Prom
 describe('capability verdicts', () => {
   const now = 1_700_000_100_000;
 
-  it.each(['http://localhost:8825', 'https://sts.sts-test.invalid'])(
+  it.each(['http://localhost:8825', 'http://localhost:8825///', 'https://sts.sts-test.invalid'])(
     'allows absent capability keys for %s in development',
     async issuer => {
       const unkeyed = { STS_ENVIRONMENT: 'development', STS_ISSUER: issuer };

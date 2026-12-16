@@ -250,12 +250,14 @@ export class RegistryDO extends DurableObject<Env> {
       throw new TypeError('invalid axiom ack receipt');
     }
     const key = `axiom_acked:${stream}`;
-    const floor = await this.legacyFloor(stream);
+    const existing = this.ctx.storage.kv.get<AxiomAckState>(key);
+    // The custody sweep reconciles existing rows with later floors.
+    const floor = existing === undefined ? await this.legacyFloor(stream) : 0;
     // The prune clock is the incoming receipt's own ack time (when a caller supplies
     // one, as every direct delivery does); a fold-only legacy call prunes by wall clock.
     const now = receipt?.ackedAt ?? Date.now();
-    // One synchronous storage turn: a concurrent custody seed can never overwrite a
-    // receipt that landed while its remote calls were in flight (and vice versa).
+    // Re-read a missing row after the floor lookup: a concurrent ack or sweep can seed it
+    // during the RPC. With an existing row, there is no await before this transaction.
     return this.ctx.storage.transactionSync((): 'ok' | 'conflict' => {
       const kv = this.ctx.storage.kv;
       // Bounded receipt pruning, in this same turn as the fold: up to
@@ -318,15 +320,14 @@ export class RegistryDO extends DurableObject<Env> {
       ) {
         return 'conflict';
       }
-      const current = kv.get<AxiomAckState>(key) ?? {
-        through: floor,
-        ahead: [],
-        baselineSeq: floor,
-        baselineAt: 0,
-        baselineSeeded: false,
-      };
-      // A row written before the floor was recorded can sit below it. Start at the floor
-      // so contiguous ahead ranges can fold in.
+      const current = existing ??
+        kv.get<AxiomAckState>(key) ?? {
+          through: floor,
+          ahead: [],
+          baselineSeq: floor,
+          baselineAt: 0,
+          baselineSeeded: false,
+        };
       const startThrough = Math.max(current.through, floor);
       if (toSeq <= startThrough && current.ahead.length === 0) {
         if (receipt !== undefined && receiptKey !== null && existingReceipt === undefined) {
@@ -358,7 +359,7 @@ export class RegistryDO extends DurableObject<Env> {
       kv.put(key, {
         through,
         ahead,
-        baselineSeq: baselineReached ? floor : baselineSeq,
+        baselineSeq: baselineReached ? 0 : baselineSeq,
         baselineAt: baselineReached ? 0 : (current.baselineAt ?? 0),
         baselineSeeded: current.baselineSeeded ?? false,
       });

@@ -655,6 +655,8 @@ export function messagePage(
 /** The route field that sends an address to the email sign-in without the SSO-domain lookup. */
 export const EMAIL_ROUTE_FIELD = 'route';
 export const EMAIL_ROUTE = 'email';
+export const EMAIL_RECOVERY_START_PATH = '/signin/email/recovery/start';
+export const EMAIL_RECOVERY_FIELD = 'mailbox_recovery';
 
 /**
  * The email branch's check step (src/signin/email/routes.ts): the address form posted without a
@@ -682,7 +684,7 @@ export function emailCheckPage(view: {
     'Sign in to Kilo',
     'email-check',
     `${notice}<p>Confirm that you are a person, and we send a sign-in email to <strong>${escapeHtml(view.email)}</strong>.</p>
-<form method="post" action="${UTS_EMAIL_START_PATH}" id="email-check-form" data-turnstile="required">
+<form method="post" action="${view.mailboxRecovery === undefined ? UTS_EMAIL_START_PATH : EMAIL_RECOVERY_START_PATH}" id="email-check-form" data-turnstile="required">
 <input type="hidden" name="return_to" value="${escapeHtml(view.returnTo)}">
 <input type="hidden" name="${EMAIL_ROUTE_FIELD}" value="${EMAIL_ROUTE}">
 <input type="hidden" name="email" value="${escapeHtml(view.email)}">
@@ -774,7 +776,7 @@ export function ssoContinuationPage(view: { email: string; returnTo: string }): 
 function recoveryField(selector: string | undefined) {
   return selector === undefined
     ? ''
-    : `<input type="hidden" name="mailbox_recovery" value="${escapeHtml(selector)}">\n`;
+    : `<input type="hidden" name="${EMAIL_RECOVERY_FIELD}" value="${escapeHtml(selector)}">\n`;
 }
 
 export function emailRecoveryPage(
@@ -794,7 +796,7 @@ export function emailRecoveryPage(
     'Sign in to Kilo',
     'email-recovery',
     `<p class="notice notice-error" role="alert">${escapeHtml(message)}</p>
-<form method="post" action="${UTS_EMAIL_START_PATH}" id="email-recovery-form">
+<form method="post" action="${mailboxRecovery === undefined ? UTS_EMAIL_START_PATH : EMAIL_RECOVERY_START_PATH}" id="email-recovery-form">
 <input type="hidden" name="return_to" value="${back}">
 <input type="hidden" name="${EMAIL_ROUTE_FIELD}" value="${EMAIL_ROUTE}">
 ${recoveryField(mailboxRecovery)}${deviceCode}<div class="field">

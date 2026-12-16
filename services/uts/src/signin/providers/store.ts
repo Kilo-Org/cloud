@@ -8,6 +8,7 @@ import {
   completeEmailLink,
   finishEmailSignIn,
   readEmailLink,
+  readRecoveryDeadline,
   settleEmailStart,
   startEmail,
   verifyEmailCode,
@@ -265,6 +266,8 @@ export type VerifyCodeInput = {
   redeemOnly?: boolean;
 };
 
+export type RecoveryDeadlineInput = Pick<VerifyCodeInput, 'emailHash' | 'binderHashes'>;
+
 export type VerifyCodeResult =
   | RedeemedEmail
   | { outcome: 'signed_in'; returnTo: string; signedIn: SignedIn }
@@ -272,7 +275,13 @@ export type VerifyCodeResult =
    * `bound`: the request holds the binder of the start whose code it was compared with, so it may
    * learn the entries left; false for every other browser and when no code was waiting.
    */
-  | { outcome: 'invalid_code'; entriesLeft: number; returnTo: string | null; bound: boolean }
+  | {
+      outcome: 'invalid_code';
+      entriesLeft: number;
+      returnTo: string | null;
+      bound: boolean;
+      recoveryDeadline?: Date;
+    }
   /**
    * `bound` names whether this browser holds the start's binder. A caller without it must read
    * `codes_stopped` and `code_locked` exactly like an unbound `invalid_code`: neither outcome
@@ -425,6 +434,7 @@ export type ProviderSignInStore = {
   }): Promise<void>;
   startEmail(input: StartEmailInput): Promise<StartEmailResult>;
   verifyEmailCode(input: VerifyCodeInput): Promise<VerifyCodeResult>;
+  readRecoveryDeadline(input: RecoveryDeadlineInput): Promise<Date | undefined>;
   completeEmailLink(input: EmailLinkInput): Promise<EmailLinkResult>;
   finishResolvedEmail(
     input: ResolvedEmailSignIn
@@ -639,6 +649,7 @@ export function identityStoreProviderSignIn(
       return await store.transaction(tx => startEmail(tx, input));
     },
     settleEmailStart: input => store.transaction(tx => settleEmailStart(tx, input)),
+    readRecoveryDeadline: input => store.drizzle(db => readRecoveryDeadline(db, input)),
     verifyEmailCode: async input => {
       const decision =
         input.redeemOnly === true

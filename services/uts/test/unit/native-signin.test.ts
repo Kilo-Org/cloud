@@ -92,6 +92,11 @@ function fakeProviderStore(implementation: Partial<ProviderSignInStore> = {}): {
     localSignInOwner: recorded('localSignInOwner', calls, implementation.localSignInOwner),
     startEmail: recorded('startEmail', calls, implementation.startEmail),
     verifyEmailCode: recorded('verifyEmailCode', calls, implementation.verifyEmailCode),
+    readRecoveryDeadline: recorded(
+      'readRecoveryDeadline',
+      calls,
+      implementation.readRecoveryDeadline
+    ),
     completeEmailLink: recorded('completeEmailLink', calls, implementation.completeEmailLink),
     finishResolvedEmail: recorded('finishResolvedEmail', calls, implementation.finishResolvedEmail),
     readEmailLink: recorded('readEmailLink', calls, implementation.readEmailLink),

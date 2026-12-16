@@ -366,6 +366,7 @@ function methodsWith(
     startEmail: record('startEmail', implementation.startEmail),
     settleEmailStart: implementation.settleEmailStart ?? (async () => undefined),
     verifyEmailCode: record('verifyEmailCode', implementation.verifyEmailCode),
+    readRecoveryDeadline: record('readRecoveryDeadline', implementation.readRecoveryDeadline),
     finishResolvedEmail: record('finishResolvedEmail', implementation.finishResolvedEmail),
     completeEmailLink: record('completeEmailLink', implementation.completeEmailLink),
     readEmailLink: record('readEmailLink', implementation.readEmailLink),
@@ -3962,7 +3963,7 @@ describe('email routes', () => {
     expect(callback.status).toBe(409);
     expect(callback.headers.get('Location')).toBeNull();
     const recovery = await callback.text();
-    expect(recovery).toContain('action="/signin/email/start"');
+    expect(recovery).toContain('action="/signin/email/recovery/start"');
     expect(recovery).not.toContain('id="email-device-code"');
     expect(recovery).not.toMatch(/CCCC-?DDDD|continuation=/i);
     const returnTo = /name="return_to" value="([^"]+)"/.exec(recovery)?.[1] ?? '';
@@ -3975,7 +3976,7 @@ describe('email routes', () => {
     expect(recoveryCookie).toContain(`__Host-uts_recovery_${selector}=`);
     expect(recoveryCookie).toContain('; Path=/; Max-Age=600; Secure; HttpOnly; SameSite=Lax');
 
-    const startPath = '/signin/email/start';
+    const startPath = '/signin/email/recovery/start';
     const start = post(
       startPath,
       new URLSearchParams({
@@ -4358,6 +4359,53 @@ describe('email routes', () => {
       unboundReturnTo: '/device',
     });
   });
+
+  it.each(['12-34', '123456'])(
+    'shows recovery timing only to the bound browser after code %s',
+    async code => {
+      const path = '/signin/email/code';
+      const expiresAt = new Date('2026-12-16T13:42:35.000Z');
+      const binder = 'B'.repeat(43);
+      const binderHash = Buffer.from(await sha256(binder));
+      const { methods, calls } = methodsWith({
+        readRecoveryDeadline: async ({ binderHashes }) =>
+          binderHashes.some(hash => binderHash.equals(hash)) ? expiresAt : undefined,
+        verifyEmailCode: async ({ binderHashes }) => {
+          const bound = binderHashes.some(hash => binderHash.equals(hash));
+          return {
+            outcome: 'invalid_code',
+            entriesLeft: 4,
+            returnTo: '/signin/done',
+            bound,
+            ...(bound ? { recoveryDeadline: expiresAt } : {}),
+          };
+        },
+      });
+      for (const cookie of [binder, 'C'.repeat(43), null]) {
+        const request = post(
+          path,
+          new URLSearchParams({ email: 'a@example.com', code }).toString()
+        );
+        if (cookie !== null)
+          request.headers.set('Cookie', `__Host-uts_email_0011223344556677=${cookie}`);
+        const response = await handleEmailRequest(request, path, methods);
+        expect(response?.status).toBe(400);
+        const html = await response?.text();
+        if (cookie === binder) {
+          expect(html).toContain('Both work in this browser until 13:42:35 UTC');
+          expect(html).not.toContain('Both work for 10 minutes');
+        } else {
+          expect(html).not.toContain('13:42:35 UTC');
+          expect(html).not.toContain('in this browser');
+        }
+      }
+      expect(calls.map(call => call.method)).toEqual(
+        code === '12-34'
+          ? ['readRecoveryDeadline', 'readRecoveryDeadline']
+          : ['verifyEmailCode', 'verifyEmailCode', 'verifyEmailCode']
+      );
+    }
+  );
 
   it('re-renders the code entry inline for a malformed code, and strips spaces and hyphens', async () => {
     const seen: string[] = [];

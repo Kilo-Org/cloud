@@ -30,6 +30,10 @@ async function keyedHash(key: Uint8Array, label: string, value: string): Promise
   );
 }
 
+export function emailHashOf(key: Uint8Array, email: string): Promise<Uint8Array> {
+  return keyedHash(key, 'kilo-uts-email', email);
+}
+
 /**
  * The keyed hashes of an address and of a code sent to it; a code's hash names its address. The
  * send-limit hash keys the per-mailbox caps: it is the address hash of `sendLimitAddress`, so a
@@ -40,12 +44,11 @@ export async function emailHashes(
   email: string,
   code: string
 ): Promise<{ emailHash: Uint8Array; sendLimitHash: Uint8Array; codeHash: Uint8Array }> {
-  const emailHash = await keyedHash(key, 'kilo-uts-email', email);
+  const emailHash = await emailHashOf(key, email);
   const limitAddress = sendLimitAddress(email);
   return {
     emailHash,
-    sendLimitHash:
-      limitAddress === email ? emailHash : await keyedHash(key, 'kilo-uts-email', limitAddress),
+    sendLimitHash: limitAddress === email ? emailHash : await emailHashOf(key, limitAddress),
     codeHash: await keyedHash(key, 'kilo-uts-email-code', `${email}:${code}`),
   };
 }

@@ -15,6 +15,7 @@ import type {
   EmailLinkInput,
   EmailLinkRead,
   EmailLinkResult,
+  RecoveryDeadlineInput,
   StartEmailInput,
   StartEmailResult,
   VerifyCodeInput,
@@ -197,6 +198,30 @@ export async function settleEmailStart(
     );
 }
 
+export async function readRecoveryDeadline(tx: UtsDb, input: RecoveryDeadlineInput) {
+  if (input.binderHashes.length === 0) return undefined;
+  const c = emailCodes;
+  const [row] = await tx
+    .select({ expiresAt: c.expiresAt })
+    .from(c)
+    .where(
+      and(
+        eq(c.emailHash, bytes(input.emailHash)),
+        eq(c.purpose, 'mailbox_recovery'),
+        inArray(
+          c.binderHash,
+          input.binderHashes.map(hash => bytes(hash))
+        ),
+        eq(c.status, 'pending'),
+        isNotNull(c.codeHash),
+        gt(c.expiresAt, now)
+      )
+    )
+    .orderBy(desc(c.createdAt))
+    .limit(1);
+  return row === undefined ? undefined : new Date(row.expiresAt);
+}
+
 export async function verifyEmailCode(
   tx: UtsDb,
   input: VerifyCodeInput,
@@ -236,6 +261,7 @@ export async function verifyEmailCode(
       ...emailProjection,
       codeHash: c.codeHash,
       attempts: c.attempts,
+      expiresAt: c.expiresAt,
       correct: eq(c.codeHash, bytes(input.codeHash)),
     })
     .from(c)
@@ -323,7 +349,15 @@ export async function verifyEmailCode(
     if (stoppedNow) return { outcome: 'codes_stopped', bound };
     return entriesLeft === 0
       ? { outcome: 'code_locked', returnTo: proof.returnTo, bound }
-      : { outcome: 'invalid_code', entriesLeft, returnTo: proof.returnTo, bound };
+      : {
+          outcome: 'invalid_code',
+          entriesLeft,
+          returnTo: proof.returnTo,
+          bound,
+          ...(bound && proof.mailboxRecovery !== null
+            ? { recoveryDeadline: new Date(row.expiresAt) }
+            : {}),
+        };
   }
   if (proof.mailboxRecovery !== null && (!bound || !input.redeemOnly))
     return { outcome: 'invalid_code', entriesLeft: 0, returnTo: null, bound: false };

@@ -28,6 +28,8 @@ import {
   upstreamFailurePage,
 } from '../flows';
 import {
+  EMAIL_RECOVERY_FIELD,
+  EMAIL_RECOVERY_START_PATH,
   EMAIL_ROUTE,
   EMAIL_ROUTE_FIELD,
   appSignInHref,
@@ -56,7 +58,7 @@ import {
   plainReturnPath,
 } from '../device/continuation';
 import { mailAddress, maskedAddress } from './address';
-import { emailHashes, newCode } from './codes';
+import { emailHashes, emailHashOf, newCode } from './codes';
 import { sendSignInEmail } from './delivery';
 import { openMailboxRecovery, readMailboxRecovery } from './recovery';
 import type { RedeemedEmail, ResolvedEmailSignIn } from '../providers/store';
@@ -247,7 +249,9 @@ export async function handleEmailRequest(
   pathname: string,
   methods: SignInMethods
 ): Promise<Response | null> {
+  const recoveryStart = pathname === EMAIL_RECOVERY_START_PATH;
   if (
+    !recoveryStart &&
     pathname !== UTS_EMAIL_START_PATH &&
     pathname !== UTS_EMAIL_CODE_PATH &&
     pathname !== UTS_EMAIL_LINK_PATH
@@ -283,16 +287,19 @@ export async function handleEmailRequest(
   if (form === null) return jsonResponse({ error: 'invalid_request' }, 400);
   const network = requestNetwork(request);
 
-  if (pathname === UTS_EMAIL_START_PATH) {
+  if (recoveryStart || pathname === UTS_EMAIL_START_PATH) {
     const returnTo = returnPathOf(form.get('return_to'));
+    const restartPath = returnTo === UTS_SIGNED_IN_PATH ? appSignInHref(environment) : returnTo;
+    if (recoveryStart !== form.has(EMAIL_RECOVERY_FIELD))
+      return jsonResponse({ error: 'invalid_request' }, 400);
     const recovery = await readMailboxRecovery(
       request,
-      form.getAll('mailbox_recovery'),
+      form.getAll(EMAIL_RECOVERY_FIELD),
       hashKey,
       returnTo
     );
     if (recovery.kind === 'invalid' || (recovery.kind === 'bound' && methods.resolve === undefined))
-      return restartRecovery(returnTo);
+      return restartRecovery(restartPath);
     const email = mailAddress(form.get('email'));
     if (email === null) {
       return messagePage('Sign in to Kilo', 'Enter a valid email address.', 400, returnTo);
@@ -396,7 +403,7 @@ export async function handleEmailRequest(
       await logSignInOutcome(request, 'email', null, stored.outcome, methods.clientGeoHashKey);
       return rateLimitedPage(stored.retryAfterSeconds, returnTo);
     }
-    if (stored.outcome === 'invalid_recovery') return restartRecovery(returnTo);
+    if (stored.outcome === 'invalid_recovery') return restartRecovery(restartPath);
     if (stored.outcome !== 'stored') {
       await logSignInOutcome(request, 'email', null, stored.outcome, methods.clientGeoHashKey);
       return refusalPage(stored.outcome, returnTo);
@@ -412,8 +419,10 @@ export async function handleEmailRequest(
     });
     if (sent !== 'sent') {
       console.error(JSON.stringify({ event: 'uts.signin.mail_failed', result: sent }));
-      const failed = upstreamFailurePage(sent === 'retryable', plainReturnPath(returnTo));
-      if (recovery.kind === 'bound') failed.headers.append('Set-Cookie', recovery.clearCookie);
+      if (recovery.kind === 'ordinary')
+        return upstreamFailurePage(sent === 'retryable', plainReturnPath(returnTo));
+      const failed = restartRecovery(restartPath, sent === 'retryable' ? 503 : 502);
+      failed.headers.append('Set-Cookie', recovery.clearCookie);
       return failed;
     }
     const plainReturn = plainReturnPath(returnTo);
@@ -460,6 +469,21 @@ export async function handleEmailRequest(
       // the form's validated return path keeps its client origin and its way back.
       const returnTo = returnPathOf(form.get('return_to'));
       const plainReturn = plainReturnPath(returnTo);
+      const binderHashes = await emailBinderHashes(request);
+      let recoveryDeadline: Date | undefined;
+      if (binderHashes.length > 0) {
+        try {
+          const emailHash = await emailHashOf(hashKey, email);
+          recoveryDeadline = await methods.store(store =>
+            store.readRecoveryDeadline({ emailHash, binderHashes })
+          );
+        } catch (error) {
+          return unavailablePage(
+            classifyFailure(error, 'email_code_deadline') === 'retryable',
+            plainReturn
+          );
+        }
+      }
       return codeEntryPage(
         email,
         true,
@@ -467,7 +491,8 @@ export async function handleEmailRequest(
         'Enter the six-digit code from the email.',
         400,
         changeMethodHref(plainReturn),
-        plainReturn
+        plainReturn,
+        recoveryDeadline
       );
     }
     const rawFormReturn = form.get('return_to');
@@ -546,7 +571,8 @@ export async function handleEmailRequest(
           : 'That code is not right. If no code is waiting, request a new email.',
         400,
         formReturn === null ? null : changeMethodHref(formReturn),
-        formReturn
+        formReturn,
+        result.bound ? result.recoveryDeadline : undefined
       );
     }
     // A caller without the start's binder reads a stopped or locked code exactly like an
@@ -734,16 +760,16 @@ export async function handleEmailRequest(
   );
 }
 
-function restartRecovery(returnTo: string, retryable = false) {
+function restartRecovery(returnTo: string, status: 409 | 502 | 503 = 409) {
   const response = messagePage(
     'Sign in to Kilo',
-    retryable
+    status === 503
       ? 'Sign-in is temporarily unavailable. Start again with your original sign-in provider.'
       : 'Email recovery cannot finish here. Start again with your original sign-in provider.',
-    retryable ? 503 : 409,
+    status,
     plainReturnPath(returnTo)
   );
-  if (retryable) response.headers.set('Retry-After', '2');
+  if (status === 503) response.headers.set('Retry-After', '2');
   return response;
 }
 
@@ -777,7 +803,7 @@ async function completeRedeemedEmail(
         resolved.outcome === 'mailbox_unverified' ||
         (resolved.outcome === 'ready' && resolved.mailboxRecovery !== true)
       )
-        return restartRecovery(restartPath, true);
+        return restartRecovery(restartPath, 503);
       if (resolved.outcome !== 'ready' || resolved.accountId !== recovery.accountId)
         return restartRecovery(restartPath);
       const signedIn = await methods.store(store =>
@@ -838,7 +864,7 @@ async function completeRedeemedEmail(
     const retryable = classifyFailure(error, 'email_settlement') === 'retryable';
     return proof.mailboxRecovery === undefined
       ? unavailablePage(retryable, plainReturnPath(proof.returnTo))
-      : restartRecovery(restartPath, retryable);
+      : restartRecovery(restartPath, retryable ? 503 : 409);
   }
 }
 

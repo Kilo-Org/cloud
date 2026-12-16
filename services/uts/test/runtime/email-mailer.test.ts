@@ -75,6 +75,7 @@ function storeRecording(withCode = true) {
     completeFlow: unexpected,
     readEmailLink: unexpected,
     completeEmailLink: unexpected,
+    readRecoveryDeadline: unexpected,
     beginSignUp: unexpected,
     readSignUp: unexpected,
     consumeSignUp: unexpected,
@@ -113,9 +114,9 @@ function methods(
 
 let clientCounter = 0;
 /** A form post from the issuer's page, each from its own client address (the start limiter). */
-function start(fields: Record<string, string>) {
+function start(fields: Record<string, string>, path = '/signin/email/start') {
   clientCounter += 1;
-  return new Request(`${ISSUER}/signin/email/start`, {
+  return new Request(`${ISSUER}${path}`, {
     method: 'POST',
     headers: {
       Origin: ISSUER,
@@ -141,72 +142,111 @@ function textField(form: FormData, name: string): string {
 afterEach(() => vi.restoreAllMocks());
 
 describe('email start with Turnstile and Mailgun', () => {
-  it('keeps recovery bound through both Turnstile pages and delivers its real deadline', async () => {
-    const { calls, fetcher } = standIns({
-      siteverify: vi
-        .fn()
-        .mockReturnValueOnce(Response.json({ success: false }))
-        .mockImplementation(passed),
-    });
-    const { calls: stored, store } = storeRecording();
-    const settings = {
-      ...methods(fetcher, store),
-      resolve: async () => ({ outcome: 'retry' as const }),
-    };
-    if (settings.email.status !== 'on') throw new Error('test email must be on');
-    const observedAt = new Date(Date.now() - 179_000).toISOString();
-    const returnTo = '/signin/done';
-    const recovery = await issueMailboxRecovery(settings.email.hashKey, {
-      accountId: 'original-account',
-      provider: 'linkedin',
-      subject: 'original-subject',
-      stateHash: new Uint8Array(32).fill(1),
-      binderHash: new Uint8Array(32).fill(2),
-      observedAt,
-      returnTo,
-    });
-    if (!recovery) throw new Error('fixture must seal');
-    const deadline = new Date(Date.parse(observedAt) + 600_000);
-    const startEmail = vi.spyOn(store, 'startEmail').mockImplementation(async input => {
-      if (!input.recovery) throw new Error('recovery cannot start as ordinary email');
-      return {
-        outcome: 'stored',
-        id: '11111111-1111-4111-8111-111111111111',
-        withCode: true,
-        expiresAt: input.recovery.expiresAt,
+  it.each([
+    { mailStatus: 200, pageStatus: 200 },
+    { mailStatus: 429, pageStatus: 503 },
+    { mailStatus: 400, pageStatus: 502 },
+  ])(
+    'keeps recovery bound through Turnstile and mail delivery ($mailStatus)',
+    async ({ mailStatus, pageStatus }) => {
+      const { calls, fetcher } = standIns({
+        siteverify: vi
+          .fn()
+          .mockReturnValueOnce(Response.json({ success: false }))
+          .mockImplementation(passed),
+        mailgun: () =>
+          mailStatus === 200 ? accepted() : new Response('no', { status: mailStatus }),
+      });
+      const { calls: stored, store } = storeRecording();
+      const settings = {
+        ...methods(fetcher, store),
+        resolve: async () => ({ outcome: 'retry' as const }),
       };
-    });
-    for (const token of ['', TOKEN, TOKEN]) {
-      const request = start({
+      if (settings.email.status !== 'on') throw new Error('test email must be on');
+      const observedAt = new Date(Date.now() - 179_000).toISOString();
+      const returnTo = '/signin/done';
+      const recovery = await issueMailboxRecovery(settings.email.hashKey, {
+        accountId: 'original-account',
+        provider: 'linkedin',
+        subject: 'original-subject',
+        stateHash: new Uint8Array(32).fill(1),
+        binderHash: new Uint8Array(32).fill(2),
+        observedAt,
+        returnTo,
+      });
+      if (!recovery) throw new Error('fixture must seal');
+      const deadline = new Date(Date.parse(observedAt) + 600_000);
+      const startEmail = vi.spyOn(store, 'startEmail').mockImplementation(async input => {
+        if (!input.recovery) throw new Error('recovery cannot start as ordinary email');
+        return {
+          outcome: 'stored',
+          id: '11111111-1111-4111-8111-111111111111',
+          withCode: true,
+          expiresAt: input.recovery.expiresAt,
+        };
+      });
+      const path = '/signin/email/recovery/start';
+      const fields = {
         email: 'person@example.com',
         return_to: returnTo,
-        mailbox_recovery: recovery.selector,
-        'cf-turnstile-response': token,
-      });
-      request.headers.set('Cookie', recovery.cookie.split(';')[0]);
-      const response = await handleEmailRequest(request, '/signin/email/start', settings);
-      const html = await response?.text();
-      if (calls.length < 2) {
-        expect(html).toContain(`name="mailbox_recovery" value="${recovery.selector}"`);
-        expect(startEmail).not.toHaveBeenCalled();
-      } else {
-        expect(response?.status).toBe(200);
-        expect(html).toContain(`in this browser until ${deadline.toISOString().slice(11, 19)} UTC`);
-      }
-      expect(html).not.toMatch(/original-account|original-subject/);
-    }
-    expect(startEmail).toHaveBeenCalledTimes(1);
-    expect(stored).toEqual(['settleEmailStart:true']);
-    const message = formOf(calls[2]);
-    for (const mime of ['text', 'html']) {
-      const content = textField(message, mime);
-      expect(content).toContain(
-        `only in the browser where you started, until ${deadline.toISOString().slice(11, 19)} UTC`
+        'cf-turnstile-response': TOKEN,
+      };
+      const cookie = recovery.cookie.split(';')[0];
+      const ordinary = start({ ...fields, mailbox_recovery: recovery.selector });
+      ordinary.headers.set('Cookie', cookie);
+      expect((await handleEmailRequest(ordinary, '/signin/email/start', settings))?.status).toBe(
+        400
       );
-      expect(content).not.toMatch(/original-account|original-subject|10 minutes/);
-      expect(content).not.toContain(recovery.selector);
+      expect((await handleEmailRequest(start(fields, path), path, settings))?.status).toBe(400);
+      expect(calls).toEqual([]);
+      expect(startEmail).not.toHaveBeenCalled();
+      for (const token of ['', TOKEN, TOKEN]) {
+        const request = start(
+          {
+            ...fields,
+            mailbox_recovery: recovery.selector,
+            'cf-turnstile-response': token,
+          },
+          path
+        );
+        request.headers.set('Cookie', cookie);
+        const response = await handleEmailRequest(request, path, settings);
+        const html = await response?.text();
+        if (calls.length < 2) {
+          expect(html).toContain(`action="${path}" id="email-check-form"`);
+          expect(html).toContain(`name="mailbox_recovery" value="${recovery.selector}"`);
+          expect(startEmail).not.toHaveBeenCalled();
+        } else {
+          expect(response?.status).toBe(pageStatus);
+          expect(response?.headers.get('Set-Cookie')).toContain(
+            `__Host-uts_recovery_${recovery.selector}=; Path=/; Max-Age=0`
+          );
+          if (pageStatus === 200) {
+            expect(html).toContain(
+              `in this browser until ${deadline.toISOString().slice(11, 19)} UTC`
+            );
+          } else {
+            expect(html).toContain('Start again with your original sign-in provider.');
+            expect(html).not.toContain('Try again in a moment');
+            expect(response?.headers.get('Retry-After')).toBe(pageStatus === 503 ? '2' : null);
+            expect(response?.headers.get('Set-Cookie')).not.toContain('__Host-uts_email_');
+          }
+        }
+        expect(html).not.toMatch(/original-account|original-subject/);
+      }
+      expect(startEmail).toHaveBeenCalledTimes(1);
+      expect(stored).toEqual([`settleEmailStart:${pageStatus === 200}`]);
+      const message = formOf(calls[2]);
+      for (const mime of ['text', 'html']) {
+        const content = textField(message, mime);
+        expect(content).toContain(
+          `only in the browser where you started, until ${deadline.toISOString().slice(11, 19)} UTC`
+        );
+        expect(content).not.toMatch(/original-account|original-subject|10 minutes/);
+        expect(content).not.toContain(recovery.selector);
+      }
     }
-  });
+  );
 
   it('checks the token once, stores the email, then sends one text and HTML message', async () => {
     const { calls, fetcher } = standIns();

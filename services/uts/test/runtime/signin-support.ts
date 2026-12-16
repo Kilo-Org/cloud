@@ -125,6 +125,7 @@ export function ssoStartMethods(
     localSignInOwner: unexpected,
     startEmail: unexpected,
     verifyEmailCode: unexpected,
+    readRecoveryDeadline: unexpected,
     completeEmailLink: unexpected,
     finishResolvedEmail: unexpected,
     readEmailLink: unexpected,

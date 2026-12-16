@@ -304,13 +304,24 @@ it('transfers one OAuth flow and returns proof only to the email-start browser',
       unboundReturnTo: '/signin/done',
     };
     const follow = { ...challenge, linkHash: sha256(link), otherBrowser: true };
+    expect(await store.readRecoveryDeadline({ emailHash, binderHashes: [binderHash] })).toEqual(
+      expiresAt
+    );
+    expect(
+      await store.readRecoveryDeadline({ emailHash, binderHashes: [sha256(token())] })
+    ).toBeUndefined();
     expect(
       await store.verifyEmailCode({
         ...code,
         binderHashes: [binderHash],
         codeHash: keyed('kilo-uts-email-code', `${email}:987654`),
       })
-    ).toMatchObject({ outcome: 'invalid_code', entriesLeft: 4, bound: true });
+    ).toMatchObject({
+      outcome: 'invalid_code',
+      entriesLeft: 4,
+      bound: true,
+      recoveryDeadline: expiresAt,
+    });
     expect(await store.verifyEmailCode({ ...code, binderHashes: [] })).toEqual({
       outcome: 'invalid_code',
       entriesLeft: 0,
@@ -333,6 +344,9 @@ it('transfers one OAuth flow and returns proof only to the email-start browser',
         mailboxRecovery: recovery.sealed,
       },
     ]);
+    expect(
+      await store.readRecoveryDeadline({ emailHash, binderHashes: [binderHash] })
+    ).toBeUndefined();
     const { flow: secondFlow } = await startFlow('linkedin');
     const second = {
       ...start,

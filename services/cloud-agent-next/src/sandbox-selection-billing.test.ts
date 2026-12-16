@@ -204,9 +204,9 @@ describe('billing enrollment sandbox selection', () => {
 });
 
 /**
- * The production enrollment is `org:*`. Enrollment alone must never replace the
- * per-size container billing check, and a connection that is not ready must not
- * make the picker look available.
+ * Enrollment can be `org:*`, which enrolls every organization. Enrollment alone
+ * must never replace the per-size container billing check, and a connection that
+ * is not ready must not make the picker look available.
  */
 describe('AWS BYOC enrollment and paid container billing', () => {
   const owner = { userId: 'oauth/org-member', orgId: 'org-aws' };

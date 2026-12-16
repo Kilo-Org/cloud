@@ -214,15 +214,16 @@ for 60 seconds.
    is live and rollback to the previous Worker is no longer possible disables setup for existing
    organizations.
 6. Deploy the Worker and Web build that parse setup intents with `customerAccounts` optional and
-   ignored. Before the Worker with `BYOC_AWS_IDS=org:*` deploys, the public images and release
-   manifest from steps 4-5 must be published and the Kilo role must be able to assume new customer
-   controller roles. While Vercel promotion finishes, the previous Web build still parses the
-   prepare response with the old schema, so the Worker sets `customerAccounts` to `[accountId]` in
-   that response; the compatible Web build accepts a missing field and a new account. Verify that
-   a new organization can create a draft through Web with no `customerAccounts` field. `org:*`
-   enables every organization while keeping personal accounts gated; list a user ID to enable that
-   personal account. In Cloud Agent Compute settings, launch and verify the customer CloudFormation
-   stack.
+   ignored. While Vercel promotion finishes, the previous Web build still parses the prepare
+   response with the old schema, so the Worker sets `customerAccounts` to `[accountId]` in that
+   response; the compatible Web build accepts a missing field and a new account.
+7. Enroll more owners in `BYOC_AWS_IDS` only after the public images and release manifest from
+   steps 4-5 are published and the Kilo role can assume new customer controller roles. An owner
+   enrolled earlier can start setup, and its CloudFormation stack fails on the private images.
+   `org:*` enrolls every organization while keeping personal accounts gated; list a user ID to
+   enable that personal account. Verify that a new organization can create a draft through Web with
+   no `customerAccounts` field, then launch and verify its CloudFormation stack from Cloud Agent
+   Compute settings.
 Set `AWS_EC2_BYOC_RELEASE` to JSON with `format`, `templateVersion`, `template`, `imageId`, and
 `proxyImageId`. The `template` field contains `bucket`, `key`, and `sha256`. `proxyImageId` is
 required when `templateVersion` is 2; the legacy Template v1 manifest has no proxy fields.

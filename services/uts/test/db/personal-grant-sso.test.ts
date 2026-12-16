@@ -69,10 +69,13 @@ async function insertAccountWithEmail(email: string): Promise<string> {
 function ssoDomain() {
   const orgId = randomUUID();
   const domain = `corp-${randomUUID().slice(0, 8)}.example`;
-  const proof = authorityFixture.policy(orgId, 'required').domain(orgId, domain).connection(orgId, {
-    workosConnectionId: `conn_${randomUUID()}`,
-    workosOrganizationId: `workos_${randomUUID()}`,
-  });
+  const proof = authorityFixture
+    .policy(orgId, 'required')
+    .domain(orgId, domain)
+    .connection(orgId, {
+      workosConnectionId: `conn_${randomUUID()}`,
+      workosOrganizationId: `workos_${randomUUID()}`,
+    });
   return { domain, proof };
 }
 
@@ -341,7 +344,8 @@ describe('personal grants from a verified SSO browser session', () => {
           orgId: null,
           scopes,
         });
-        if (consent.outcome !== 'granted') throw new Error(`expected consent, got ${consent.outcome}`);
+        if (consent.outcome !== 'granted')
+          throw new Error(`expected consent, got ${consent.outcome}`);
         const codeHash = sha256(token());
         const codeChallenge = sha256(token()).toString('base64url');
         expect(

@@ -324,7 +324,9 @@ export function identityStoreGrants(
     async issueCode(input) {
       const { accountId, orgId, browserSessionId, scopes } = input;
       if (orgId === null && browserSessionId !== null) {
-        const session = await store.drizzle(db => browserSessionConnectionById(db, browserSessionId));
+        const session = await store.drizzle(db =>
+          browserSessionConnectionById(db, browserSessionId)
+        );
         const sessionSso =
           session?.connection == null || session.organization === null
             ? null

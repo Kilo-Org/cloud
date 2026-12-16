@@ -84,3 +84,30 @@ test('refuses a runtime archive that does not match its release', async () => {
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('bundles no runtime archives without a runtime store, and install accepts that', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ec2-image-bundle-test-'));
+  try {
+    const output = join(root, 'bundle.tar.gz');
+    const { files } = await buildBundle(output, undefined);
+    assert.ok(files.includes('install'));
+    assert.ok(!files.some(name => name.startsWith('runtime/')));
+    // The archive step of `install`, run with no runtime directory and with one archive.
+    const step = readFileSync(new URL('./install', import.meta.url), 'utf8').match(
+      /^for archive in runtime\/\*\.tar\.zst; do\n[\s\S]*?^done$/m
+    );
+    assert.ok(step, 'install has the archive step');
+    const archives = join(root, 'archives');
+    mkdirSync(archives);
+    const script = step[0].replaceAll('/opt/kilo-cloud/archives/', `${archives}/`);
+    const work = join(root, 'work');
+    mkdirSync(work);
+    execFileSync('sh', ['-eu', '-c', script], { cwd: work });
+    mkdirSync(join(work, 'runtime'));
+    writeFileSync(join(work, 'runtime', `${sha256('a')}.tar.zst`), 'a');
+    execFileSync('sh', ['-eu', '-c', script], { cwd: work });
+    assert.equal(readFileSync(join(archives, `${sha256('a')}.tar.zst`), 'utf8'), 'a');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

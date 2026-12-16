@@ -31,7 +31,11 @@ install -m 0644 timesyncd.conf /etc/systemd/timesyncd.conf.d/kilo.conf
 install -m 0644 sysctl-kilo-proxy.conf /etc/sysctl.d/90-kilo-proxy.conf
 # The runtime installer reuses an archive here when its hash and size match the release.
 install -d -m 0755 /opt/kilo-cloud /opt/kilo-cloud/archives
-install -m 0600 runtime/*.tar.zst /opt/kilo-cloud/archives/
+# A bundle built without runtime releases has none, and each VM downloads its runtime on first use.
+for archive in runtime/*.tar.zst; do
+  test -e "$archive" || continue
+  install -m 0600 "$archive" /opt/kilo-cloud/archives/
+done
 install -m 0644 kilo-role.service kilo-proxy.service kilo-proxy-dns.service \
   kilo-proxy-resolver.service kilo-proxy-claim.service kilo-proxy-signal.service \
   kilo-proxy-reclaim.service kilo-proxy-reclaim.timer kilo-proxy-updater.service \

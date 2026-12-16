@@ -7081,6 +7081,95 @@ fi
   }
 });
 
+test('the BYOC image release keeps baking and publication in separate roles', () => {
+  const release = workflow('byoc-image-release');
+  const account = JSON.parse(
+    readFileSync(
+      new URL(
+        '../services/cloud-agent-next/deploy/aws/template.release-account.json',
+        import.meta.url
+      ),
+      'utf8'
+    )
+  );
+  const { Parameters: parameters, Resources: resources, Outputs: outputs } = account;
+  const statements = role =>
+    resources[role].Properties.Policies.flatMap(policy => policy.PolicyDocument.Statement);
+  const actions = role => statements(role).flatMap(statement => [statement.Action].flat());
+  const trust = role =>
+    resources[role].Properties.AssumeRolePolicyDocument.Statement[0].Condition.StringEquals;
+
+  // Each AWS job reaches only its own role, from main of this workflow file.
+  assert.deepEqual(
+    Object.entries(release.jobs)
+      .filter(([, job]) => job.permissions?.['id-token'] === 'write')
+      .map(([name, job]) => [name, job.environment]),
+    [
+      ['bake', parameters.BakeEnvironment.Default],
+      ['publish', parameters.PublicationEnvironment.Default],
+    ]
+  );
+  assert.equal(release.permissions['id-token'], undefined);
+  for (const [job, role, variable] of [
+    ['bake', 'BakeRole', 'AWS_BYOC_RELEASE_BAKE_ROLE_ARN'],
+    ['publish', 'PublishRole', 'AWS_BYOC_RELEASE_PUBLISH_ROLE_ARN'],
+  ]) {
+    const credentials = release.jobs[job].steps.find(step =>
+      step.uses?.startsWith('aws-actions/configure-aws-credentials@')
+    );
+    assert.equal(credentials.with['role-to-assume'], `\${{ vars.${variable} }}`);
+    const conditions = trust(role);
+    assert.equal(conditions['token.actions.githubusercontent.com:ref'], 'refs/heads/main');
+    assert.equal(
+      conditions['token.actions.githubusercontent.com:job_workflow_ref']['Fn::Sub'],
+      '${GitHubOrg}/${GitHubRepo}/.github/workflows/byoc-image-release.yml@refs/heads/main'
+    );
+  }
+  assert.equal(release.jobs.publish.needs, 'bake');
+  // Only an admin can set an environment variable, so a missing or unprotected environment has no
+  // role ARN and fails closed.
+  assert.match(outputs.BakeRoleArn.Description, /^Environment variable .* byoc-image-bake /);
+  assert.match(
+    outputs.PublishRoleArn.Description,
+    /^Environment variable .* byoc-image-publication /
+  );
+
+  // The bake role cannot publish and the publish role cannot launch; neither changes IAM.
+  assert.ok(actions('BakeRole').includes('ec2:RunInstances'));
+  assert.ok(!actions('BakeRole').includes('ec2:ModifyImageAttribute'));
+  assert.ok(actions('PublishRole').includes('ec2:ModifyImageAttribute'));
+  assert.ok(
+    !actions('PublishRole').some(action => /^ec2:(?:RunInstances|CreateImage)$/.test(action))
+  );
+  for (const role of ['BakeRole', 'PublishRole']) {
+    assert.ok(!actions(role).some(action => action.includes('*')), `${role} uses no wildcards`);
+    const iam = statements(role).filter(statement =>
+      [statement.Action].flat().some(action => action.startsWith('iam:'))
+    );
+    assert.deepEqual(
+      iam.map(statement => [statement.Action, statement.Resource]),
+      role === 'BakeRole' ? [['iam:PassRole', { 'Fn::GetAtt': ['BuilderRole', 'Arn'] }]] : []
+    );
+  }
+  assert.deepEqual(resources.BakeSecurityGroup.Properties.SecurityGroupIngress, undefined);
+
+  // Every repository variable the workflow reads is a stack output.
+  const variables = new Set(
+    JSON.stringify(release.jobs)
+      .match(/vars\.AWS_BYOC_RELEASE_[A-Z_]+/g)
+      .map(v => v.slice(5))
+  );
+  const named = new Set(
+    Object.values(outputs).flatMap(
+      output =>
+        /(?:Repository|Environment) variable (AWS_BYOC_RELEASE_[A-Z_]+)\b/.exec(
+          output.Description ?? ''
+        )?.[1] ?? []
+    )
+  );
+  assert.deepEqual([...variables].toSorted(), [...named].toSorted());
+});
+
 if (!isMainThread) {
   parentPort.on('message', async index => {
     const cleanups = [];

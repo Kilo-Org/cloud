@@ -75,10 +75,16 @@ async function runtimeArchives(root, releases) {
   return archives;
 }
 
-/** `runtimeStore` names a directory with the runtime bucket layout and the releases to bake. */
+/**
+ * `runtimeStore` names a directory with the runtime bucket layout and the releases to bake. Without
+ * it the image has no runtime archives, and each VM downloads its runtime on first use, as it does
+ * whenever the Worker's release differs from the baked one.
+ */
 export async function buildBundle(output, runtimeStore, options = {}) {
   const destination = resolve(output);
-  const archives = await runtimeArchives(runtimeStore.root, runtimeStore.releases);
+  const archives = runtimeStore
+    ? await runtimeArchives(runtimeStore.root, runtimeStore.releases)
+    : new Map();
   const temporary = await mkdtemp(join(tmpdir(), 'kilo-ec2-image-'));
   const archive = `${destination}.partial-${process.pid}`;
   try {
@@ -135,20 +141,18 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
         'release-keys': { type: 'string' },
       },
     });
-    if (!values.out || !values.runtime) throw new Error('Missing arguments');
+    if (!values.out) throw new Error('Missing arguments');
+    if (values.release && !values.runtime) throw new Error('--release needs --runtime');
     const bundle = await buildBundle(
       values.out,
-      {
-        root: values.runtime,
-        releases: values.release ?? [],
-      },
+      values.runtime ? { root: values.runtime, releases: values.release ?? [] } : undefined,
       { releaseKeys: values['release-keys'] }
     );
     console.log(JSON.stringify(bundle));
   } catch (error) {
     console.error(
       `EC2 image bundle failed: ${error instanceof Error ? error.message : 'unknown error'}.`,
-      'Use --out <new-file> --runtime <dir> --release <descriptor-sha256>...'
+      'Use --out <new-file> [--runtime <dir> --release <descriptor-sha256>...]'
     );
     process.exitCode = 1;
   }

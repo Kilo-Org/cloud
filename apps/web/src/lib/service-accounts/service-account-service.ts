@@ -1,0 +1,406 @@
+import 'server-only';
+
+import { randomBytes, randomUUID } from 'node:crypto';
+import {
+  kilocode_users,
+  organization_memberships,
+  organization_service_accounts,
+  organization_user_limits,
+  organization_user_usage,
+  type OrganizationServiceAccount,
+  type OrganizationServiceAccountStatus,
+} from '@kilocode/db/schema';
+import {
+  generateOpenRouterDownstreamSafetyIdentifier,
+  generateOpenRouterUpstreamSafetyIdentifier,
+  generateVercelDownstreamSafetyIdentifier,
+} from '@kilocode/web-shared/lib/ai-gateway/providerHash';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import { fromMicrodollars } from '@kilocode/app-shared/utils';
+import { updateOrganizationUserLimit } from '@kilocode/web-shared/lib/organizations/organization-usage';
+import { and, count, desc, eq, isNull, sql } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
+
+export const SERVICE_ACCOUNT_USER_ID_PREFIX = 'bot-sa-';
+export const SERVICE_ACCOUNT_EMAIL_DOMAIN = 'kilocode.internal';
+export const DEFAULT_MAX_SERVICE_ACCOUNTS_PER_ORG = 100;
+export const SERVICE_ACCOUNT_SUSPENDED_REASON = 'service-account-suspended';
+export const SERVICE_ACCOUNT_DELETED_REASON = 'service-account-deleted';
+
+export function serviceAccountUserId(serviceAccountId: string): string {
+  return `${SERVICE_ACCOUNT_USER_ID_PREFIX}${serviceAccountId}`;
+}
+
+export function serviceAccountEmail(serviceAccountId: string): string {
+  return `sa-${serviceAccountId}@${SERVICE_ACCOUNT_EMAIL_DOMAIN}`;
+}
+
+export function isServiceAccountUserId(userId: string): boolean {
+  return userId.startsWith(SERVICE_ACCOUNT_USER_ID_PREFIX);
+}
+
+export type ServiceAccountSummary = {
+  id: string;
+  organizationId: string;
+  kiloUserId: string;
+  name: string;
+  description: string | null;
+  status: OrganizationServiceAccountStatus;
+  createdByUserId: string | null;
+  createdAt: string;
+  updatedAt: string;
+  dailyLimitUsd: number | null;
+  dailyUsageUsd: number;
+  monthlyLimitUsd: number | null;
+  monthlyUsageUsd: number;
+};
+
+export class ServiceAccountLimitReachedError extends Error {
+  constructor(limit: number) {
+    super(`Organization has reached the maximum of ${limit} active service accounts`);
+    this.name = 'ServiceAccountLimitReachedError';
+  }
+}
+
+export class ServiceAccountNotFoundError extends Error {
+  constructor() {
+    super('Service account not found');
+    this.name = 'ServiceAccountNotFoundError';
+  }
+}
+
+const monthlyLimits = alias(organization_user_limits, 'sa_monthly_limits');
+const monthlyUsage = alias(organization_user_usage, 'sa_monthly_usage');
+
+export async function listOrganizationServiceAccounts(
+  organizationId: string
+): Promise<ServiceAccountSummary[]> {
+  const rows = await db
+    .select({
+      id: organization_service_accounts.id,
+      organizationId: organization_service_accounts.organization_id,
+      kiloUserId: organization_service_accounts.kilo_user_id,
+      name: organization_service_accounts.name,
+      description: organization_service_accounts.description,
+      status: organization_service_accounts.status,
+      createdByUserId: organization_service_accounts.created_by_user_id,
+      createdAt: organization_service_accounts.created_at,
+      updatedAt: organization_service_accounts.updated_at,
+      dailyLimitMicrodollars: organization_user_limits.microdollar_limit,
+      dailyUsageMicrodollars: organization_user_usage.microdollar_usage,
+      monthlyLimitMicrodollars: monthlyLimits.microdollar_limit,
+      monthlyUsageMicrodollars: monthlyUsage.microdollar_usage,
+    })
+    .from(organization_service_accounts)
+    .leftJoin(
+      organization_user_limits,
+      and(
+        eq(organization_user_limits.organization_id, organization_service_accounts.organization_id),
+        eq(organization_user_limits.kilo_user_id, organization_service_accounts.kilo_user_id),
+        eq(organization_user_limits.limit_type, 'daily')
+      )
+    )
+    .leftJoin(
+      organization_user_usage,
+      and(
+        eq(organization_user_usage.organization_id, organization_service_accounts.organization_id),
+        eq(organization_user_usage.kilo_user_id, organization_service_accounts.kilo_user_id),
+        eq(organization_user_usage.limit_type, 'daily'),
+        eq(organization_user_usage.usage_date, sql`(now() AT TIME ZONE 'UTC')::date`)
+      )
+    )
+    .leftJoin(
+      monthlyLimits,
+      and(
+        eq(monthlyLimits.organization_id, organization_service_accounts.organization_id),
+        eq(monthlyLimits.kilo_user_id, organization_service_accounts.kilo_user_id),
+        eq(monthlyLimits.limit_type, 'monthly')
+      )
+    )
+    .leftJoin(
+      monthlyUsage,
+      and(
+        eq(monthlyUsage.organization_id, organization_service_accounts.organization_id),
+        eq(monthlyUsage.kilo_user_id, organization_service_accounts.kilo_user_id),
+        eq(monthlyUsage.limit_type, 'monthly'),
+        eq(monthlyUsage.usage_date, sql`date_trunc('month', now() AT TIME ZONE 'UTC')::date`)
+      )
+    )
+    .where(
+      and(
+        eq(organization_service_accounts.organization_id, organizationId),
+        isNull(organization_service_accounts.deleted_at)
+      )
+    )
+    .orderBy(desc(organization_service_accounts.created_at));
+
+  return rows.map(row => ({
+    id: row.id,
+    organizationId: row.organizationId,
+    kiloUserId: row.kiloUserId,
+    name: row.name,
+    description: row.description,
+    status: row.status,
+    createdByUserId: row.createdByUserId,
+    createdAt: new Date(row.createdAt).toISOString(),
+    updatedAt: new Date(row.updatedAt).toISOString(),
+    dailyLimitUsd:
+      row.dailyLimitMicrodollars != null ? fromMicrodollars(row.dailyLimitMicrodollars) : null,
+    dailyUsageUsd: fromMicrodollars(row.dailyUsageMicrodollars ?? 0),
+    monthlyLimitUsd:
+      row.monthlyLimitMicrodollars != null ? fromMicrodollars(row.monthlyLimitMicrodollars) : null,
+    monthlyUsageUsd: fromMicrodollars(row.monthlyUsageMicrodollars ?? 0),
+  }));
+}
+
+export async function createOrganizationServiceAccount(input: {
+  organizationId: string;
+  name: string;
+  description?: string | null;
+  createdByUserId: string | null;
+  dailyLimitUsd?: number | null;
+  monthlyLimitUsd?: number | null;
+  maxAccountsPerOrg?: number;
+}): Promise<OrganizationServiceAccount> {
+  const maxAccounts = input.maxAccountsPerOrg ?? DEFAULT_MAX_SERVICE_ACCOUNTS_PER_ORG;
+  const trimmedName = input.name.trim();
+  const trimmedDescription = input.description?.trim() || null;
+
+  return db.transaction(async tx => {
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtextextended('org_service_accounts:' || ${input.organizationId}, 0))`
+    );
+
+    const [active] = await tx
+      .select({ total: count() })
+      .from(organization_service_accounts)
+      .where(
+        and(
+          eq(organization_service_accounts.organization_id, input.organizationId),
+          isNull(organization_service_accounts.deleted_at)
+        )
+      );
+    if ((active?.total ?? 0) >= maxAccounts) {
+      throw new ServiceAccountLimitReachedError(maxAccounts);
+    }
+
+    const id = randomUUID();
+    const kiloUserId = serviceAccountUserId(id);
+    const email = serviceAccountEmail(id);
+
+    await tx.insert(kilocode_users).values({
+      id: kiloUserId,
+      google_user_email: email,
+      google_user_name: trimmedName,
+      is_bot: true,
+      api_token_pepper: randomBytes(32).toString('hex'),
+      stripe_customer_id: `bot_stripe_${kiloUserId}`,
+      openrouter_upstream_safety_identifier:
+        generateOpenRouterUpstreamSafetyIdentifier(kiloUserId),
+      openrouter_downstream_safety_identifier:
+        generateOpenRouterDownstreamSafetyIdentifier(kiloUserId),
+      vercel_downstream_safety_identifier: generateVercelDownstreamSafetyIdentifier(kiloUserId),
+    });
+
+    await tx.insert(organization_memberships).values({
+      organization_id: input.organizationId,
+      kilo_user_id: kiloUserId,
+      role: 'member',
+    });
+
+    const [created] = await tx
+      .insert(organization_service_accounts)
+      .values({
+        id,
+        organization_id: input.organizationId,
+        kilo_user_id: kiloUserId,
+        name: trimmedName,
+        description: trimmedDescription,
+        status: 'active',
+        created_by_user_id: input.createdByUserId,
+      })
+      .returning();
+
+    if (!created) {
+      throw new Error('Failed to insert organization service account');
+    }
+
+    if (input.dailyLimitUsd !== undefined && input.dailyLimitUsd !== null) {
+      await updateOrganizationUserLimit(
+        input.organizationId,
+        kiloUserId,
+        input.dailyLimitUsd,
+        'daily',
+        tx
+      );
+    }
+    if (input.monthlyLimitUsd !== undefined && input.monthlyLimitUsd !== null) {
+      await updateOrganizationUserLimit(
+        input.organizationId,
+        kiloUserId,
+        input.monthlyLimitUsd,
+        'monthly',
+        tx
+      );
+    }
+
+    return created;
+  });
+}
+
+export async function updateOrganizationServiceAccount(input: {
+  organizationId: string;
+  serviceAccountId: string;
+  name?: string;
+  description?: string | null;
+  dailyLimitUsd?: number | null;
+  monthlyLimitUsd?: number | null;
+}): Promise<OrganizationServiceAccount> {
+  return db.transaction(async tx => {
+    const [existing] = await tx
+      .select()
+      .from(organization_service_accounts)
+      .where(
+        and(
+          eq(organization_service_accounts.id, input.serviceAccountId),
+          eq(organization_service_accounts.organization_id, input.organizationId),
+          isNull(organization_service_accounts.deleted_at)
+        )
+      )
+      .limit(1);
+
+    if (!existing) throw new ServiceAccountNotFoundError();
+
+    const nextName = input.name !== undefined ? input.name.trim() : existing.name;
+    const nextDescription =
+      input.description !== undefined ? input.description?.trim() || null : existing.description;
+
+    const [updated] = await tx
+      .update(organization_service_accounts)
+      .set({ name: nextName, description: nextDescription })
+      .where(eq(organization_service_accounts.id, existing.id))
+      .returning();
+
+    if (input.name !== undefined) {
+      await tx
+        .update(kilocode_users)
+        .set({ google_user_name: nextName })
+        .where(eq(kilocode_users.id, existing.kilo_user_id));
+    }
+
+    if (input.dailyLimitUsd !== undefined) {
+      await updateOrganizationUserLimit(
+        input.organizationId,
+        existing.kilo_user_id,
+        input.dailyLimitUsd,
+        'daily',
+        tx
+      );
+    }
+    if (input.monthlyLimitUsd !== undefined) {
+      await updateOrganizationUserLimit(
+        input.organizationId,
+        existing.kilo_user_id,
+        input.monthlyLimitUsd,
+        'monthly',
+        tx
+      );
+    }
+
+    return updated ?? existing;
+  });
+}
+
+export async function setOrganizationServiceAccountStatus(input: {
+  organizationId: string;
+  serviceAccountId: string;
+  status: OrganizationServiceAccountStatus;
+}): Promise<OrganizationServiceAccount> {
+  return db.transaction(async tx => {
+    const [existing] = await tx
+      .select()
+      .from(organization_service_accounts)
+      .where(
+        and(
+          eq(organization_service_accounts.id, input.serviceAccountId),
+          eq(organization_service_accounts.organization_id, input.organizationId),
+          isNull(organization_service_accounts.deleted_at)
+        )
+      )
+      .limit(1);
+
+    if (!existing) throw new ServiceAccountNotFoundError();
+
+    const [updated] = await tx
+      .update(organization_service_accounts)
+      .set({ status: input.status })
+      .where(eq(organization_service_accounts.id, existing.id))
+      .returning();
+
+    // Sync to kilocode_users.blocked_at so gateway inference cuts off immediately on suspend
+    // (even for live short-lived OIDC/OAuth JWTs) and resumes immediately on reactivate.
+    await tx
+      .update(kilocode_users)
+      .set(
+        input.status === 'suspended'
+          ? {
+              blocked_at: new Date().toISOString(),
+              blocked_reason: SERVICE_ACCOUNT_SUSPENDED_REASON,
+            }
+          : {
+              blocked_at: null,
+              blocked_reason: null,
+            }
+      )
+      .where(eq(kilocode_users.id, existing.kilo_user_id));
+
+    return updated ?? existing;
+  });
+}
+
+export async function deleteOrganizationServiceAccount(input: {
+  organizationId: string;
+  serviceAccountId: string;
+}): Promise<{ kiloUserId: string }> {
+  return db.transaction(async tx => {
+    const [existing] = await tx
+      .select()
+      .from(organization_service_accounts)
+      .where(
+        and(
+          eq(organization_service_accounts.id, input.serviceAccountId),
+          eq(organization_service_accounts.organization_id, input.organizationId),
+          isNull(organization_service_accounts.deleted_at)
+        )
+      )
+      .limit(1);
+
+    if (!existing) throw new ServiceAccountNotFoundError();
+
+    const nowIso = new Date().toISOString();
+    await tx
+      .update(organization_service_accounts)
+      .set({ deleted_at: nowIso, status: 'suspended' })
+      .where(eq(organization_service_accounts.id, existing.id));
+
+    await tx
+      .update(kilocode_users)
+      .set({
+        blocked_at: nowIso,
+        blocked_reason: SERVICE_ACCOUNT_DELETED_REASON,
+        api_token_pepper: randomBytes(32).toString('hex'),
+      })
+      .where(eq(kilocode_users.id, existing.kilo_user_id));
+
+    await tx
+      .delete(organization_memberships)
+      .where(
+        and(
+          eq(organization_memberships.organization_id, input.organizationId),
+          eq(organization_memberships.kilo_user_id, existing.kilo_user_id)
+        )
+      );
+
+    return { kiloUserId: existing.kilo_user_id };
+  });
+}

@@ -58,7 +58,7 @@ function fixture(worktreeId: string | null = target.worktreeId) {
       auth: { kiloSessionId: target.kiloSessionId },
       workspace: {
         ...(worktreeId === null ? {} : { worktreeId }),
-        sandboxProvider: 'vercel',
+        sandboxProvider: 'cloudflare-containers',
         sandboxId: 'ses-0123456789abcdef',
       },
     })

@@ -3,32 +3,16 @@ import { AwsRequestError } from '@kilocode/worker-utils/aws-client';
 import type { WorkerDb } from '@kilocode/db/client';
 import type { EnvironmentReference } from '@kilocode/cloud-agent-profile';
 import type { EgressMode } from '@kilocode/worker-utils/egress-allowlist';
-import type * as vercelCredentialResolver from '../byoc/vercel-credential-resolver.js';
-import type * as vercelOwner from '../byoc/vercel-owner.js';
 import type * as awsCredentialResolver from '../byoc/aws-credential-resolver.js';
 import type { Env } from '../types.js';
 
 const resolveSaved = vi.hoisted(() => vi.fn());
-const fetchCredential = vi.hoisted(() => vi.fn());
-const fetchEnrollment = vi.hoisted(() => vi.fn());
-const fetchEnrollmentForUser = vi.hoisted(() => vi.fn());
-const enrolledOwner = vi.hoisted(() => vi.fn());
 const fetchAwsConnection = vi.hoisted(() => vi.fn());
 const resolveEc2Configuration = vi.hoisted(() => vi.fn());
 const resolveLiveStack = vi.hoisted(() => vi.fn());
 
 vi.mock('../session/sandbox-allocation-resolution.js', () => ({
   resolveSavedSandboxAllocation: resolveSaved,
-}));
-vi.mock('../byoc/vercel-credential-resolver.js', async importOriginal => ({
-  ...(await importOriginal<typeof vercelCredentialResolver>()),
-  fetchByocVercelCredential: fetchCredential,
-  fetchByocVercelEnrollment: fetchEnrollment,
-  fetchByocVercelEnrollmentForUser: fetchEnrollmentForUser,
-}));
-vi.mock('../byoc/vercel-owner.js', async importOriginal => ({
-  ...(await importOriginal<typeof vercelOwner>()),
-  enrolledByocVercelOwner: enrolledOwner,
 }));
 vi.mock('../byoc/aws-credential-resolver.js', async importOriginal => ({
   ...(await importOriginal<typeof awsCredentialResolver>()),
@@ -40,10 +24,6 @@ vi.mock('../byoc/aws-ec2-runtime.js', () => ({
 }));
 
 import { resolveEnvironmentBuildTarget } from './target.js';
-import {
-  ByocCredentialMissingError,
-  ByocCredentialResolverError,
-} from '../byoc/vercel-credential-resolver.js';
 
 const OWNER = { type: 'organization' as const, id: '22222222-2222-4222-8222-222222222222' };
 const REFERENCE: EnvironmentReference = {
@@ -55,7 +35,6 @@ const REFERENCE: EnvironmentReference = {
 const CREDENTIAL_ID = '44444444-4444-4444-8444-444444444444';
 const INSTALLATION = '55555555-5555-4555-8555-555555555555';
 const ENV = {
-  BYOC_VERCEL_IDS: OWNER.id,
   BYOC_AWS_IDS: OWNER.id,
   SANDBOX_CONTAINERS: {},
   RUNTIME_STARTUP_MODE: 'downloaded',
@@ -84,23 +63,6 @@ beforeEach(() => {
   resolveLiveStack.mockResolvedValue({
     installation: INSTALLATION,
     imageId: 'ami-0123456789abcdef0',
-  });
-  enrolledOwner.mockReturnValue({ organizationId: OWNER.id });
-  fetchEnrollment.mockResolvedValue({
-    credentialId: CREDENTIAL_ID,
-    setupStatus: 'ready',
-    buildGeneration: 'generation-1',
-    runtimeBuildId: 'runtime-1',
-    runtimeSnapshotId: 'snap-base',
-  });
-  fetchCredential.mockResolvedValue({
-    credentialId: CREDENTIAL_ID,
-    teamId: 'team-1',
-    projectId: 'project-1',
-    setupStatus: 'ready',
-    buildGeneration: 'generation-1',
-    runtimeBuildId: 'runtime-1',
-    runtimeSnapshotId: 'snap-base',
   });
 });
 
@@ -188,22 +150,6 @@ describe('resolveEnvironmentBuildTarget', () => {
     });
   });
 
-  it('pins the BYOC credential, account and base snapshot of a saved Vercel allocation', async () => {
-    resolveSaved.mockResolvedValue('vercel-small');
-    await expect(target()).resolves.toEqual({
-      ok: true,
-      target: {
-        provider: 'vercel',
-        credentialId: CREDENTIAL_ID,
-        teamId: 'team-1',
-        projectId: 'project-1',
-        runtimeBuildId: 'runtime-1',
-        baseSnapshotId: 'snap-base',
-        instance: 'vercel-small',
-      },
-    });
-  });
-
   it('falls back to the native builder when no saved allocation names a provider', async () => {
     resolveSaved.mockResolvedValue(undefined);
     await expect(target(['pnpm install'])).resolves.toEqual({
@@ -246,49 +192,5 @@ describe('resolveEnvironmentBuildTarget', () => {
       provider: 'cloudflare-containers',
       reason: 'Environment snapshots require the downloaded runtime-free image and runtime release',
     });
-  });
-
-  it('refuses a Vercel allocation when BYOC is not enabled', async () => {
-    resolveSaved.mockResolvedValue('vercel-small');
-    enrolledOwner.mockReturnValue(undefined);
-    await expect(target()).resolves.toEqual({
-      ok: false,
-      provider: 'vercel',
-      reason: 'Vercel BYOC is not enabled for this owner',
-    });
-  });
-
-  it('refuses Vercel before setup is ready', async () => {
-    resolveSaved.mockResolvedValue('vercel-small');
-    fetchCredential.mockResolvedValue({
-      credentialId: CREDENTIAL_ID,
-      teamId: 'team-1',
-      projectId: 'project-1',
-      setupStatus: 'building',
-      buildGeneration: 'generation-1',
-      runtimeBuildId: null,
-      runtimeSnapshotId: null,
-    });
-    await expect(target()).resolves.toEqual({
-      ok: false,
-      provider: 'vercel',
-      reason: 'Vercel compute setup is not ready',
-    });
-  });
-
-  it('refuses a deleted Vercel credential as an unsupported provider', async () => {
-    resolveSaved.mockResolvedValue('vercel-small');
-    fetchEnrollment.mockRejectedValue(new ByocCredentialMissingError(CREDENTIAL_ID));
-    await expect(target()).resolves.toEqual({
-      ok: false,
-      provider: 'vercel',
-      reason: 'Vercel credentials are unavailable',
-    });
-  });
-
-  it('surfaces a transient credential lookup failure instead of calling it unsupported', async () => {
-    resolveSaved.mockResolvedValue('vercel-small');
-    fetchCredential.mockRejectedValue(new ByocCredentialResolverError());
-    await expect(target()).rejects.toBeInstanceOf(ByocCredentialResolverError);
   });
 });

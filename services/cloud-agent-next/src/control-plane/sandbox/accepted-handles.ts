@@ -220,29 +220,6 @@ export async function listAcceptedHandlesForScopeIncludingExpired(
 }
 
 /**
- * The raw accepted handle strings per scope id, for the provider credential
- * policy. A previously accepted handle is kept in the policy's injection rules
- * until its `exp`, because a running wrapper that has not yet applied a rotation
- * still sends it. Entries without a retained raw handle are skipped.
- */
-export async function listAcceptedHandleStringsByScopeId(
-  storage: AcceptedHandleStorage,
-  now = Date.now()
-): Promise<Map<string, string[]>> {
-  const store = await readStore(storage);
-  const byScopeId = new Map<string, string[]>();
-  for (const entries of Object.values(store)) {
-    for (const entry of entries) {
-      if (entry.exp <= now || entry.handle === undefined) continue;
-      const handles = byScopeId.get(entry.scopeId) ?? [];
-      if (!handles.includes(entry.handle)) handles.push(entry.handle);
-      byScopeId.set(entry.scopeId, handles);
-    }
-  }
-  return byScopeId;
-}
-
-/**
  * Adds one accepted handle inside a `transactionSync`, so an accepted entry
  * commits atomically with the scope grant's member-row write. Expired entries
  * are pruned first, keeping the most recent as the adoption marker when all are

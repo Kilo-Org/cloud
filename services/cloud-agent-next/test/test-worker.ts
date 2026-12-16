@@ -122,7 +122,7 @@ export {
 } from './integration/helpers/sentry-durable-object.js';
 export { PreviewTunnel } from '../src/preview-tunnel/preview-tunnel-do.js';
 export { AwsStackProxy } from '../src/aws-stack-proxy/aws-stack-proxy-do.js';
-export { VercelSnapshotBuild } from '../src/persistence/VercelSnapshotBuild.js';
+export { VercelSnapshotBuild } from '../src/legacy-runtime-tombstones.js';
 
 const STREAM_PROBE_TELEMETRY = {
   ...SENTRY_PROBE_CREDENTIALS,

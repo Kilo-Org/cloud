@@ -1,5 +1,4 @@
-import type { ByocVercelOwner } from './byoc/vercel-owner.js';
-import { byocOwnerSchema, type ByocSource } from './byoc/owner.js';
+import { byocOwnerSchema, type ByocOwner, type ByocSource } from './byoc/owner.js';
 import { z } from 'zod';
 
 import type { AgentSandboxProvider } from './types.js';
@@ -8,9 +7,9 @@ export type SandboxProviderBinding =
   | { kind: 'aws-ec2'; source: { kind: 'byoc' } & ByocSource }
   | { kind: 'cloudflare' }
   | { kind: 'cloudflare-containers' }
-  // Decode-only legacy binding. Runtime admission rejects retired platform Vercel.
+  // Decode-only legacy bindings: Vercel compute is retired and starts nothing.
   | { kind: 'vercel'; source: { kind: 'platform' } }
-  | { kind: 'vercel'; source: { kind: 'byoc'; credentialId: string } & ByocVercelOwner };
+  | { kind: 'vercel'; source: { kind: 'byoc'; credentialId: string } & ByocOwner };
 
 export const SandboxProviderBindingSchema: z.ZodType<SandboxProviderBinding> = z.discriminatedUnion(
   'kind',

@@ -14,7 +14,9 @@ import {
 import { sandboxTerminalSizeSchema } from '../shared/sandbox-terminal-protocol.js';
 
 /** The clean public vocabulary of the `/v1` API. No internal provider or harness names leak. */
-export const sandboxProviderSchema = z.enum(['aws-ec2', 'vercel', 'kilo-managed']);
+export const sandboxProviderSchema = z.enum(['aws-ec2', 'kilo-managed']);
+/** A sandbox read can still report a workspace placed on the retired Vercel compute. */
+const storedSandboxProviderSchema = z.enum(['aws-ec2', 'vercel', 'kilo-managed']);
 export const sandboxSizeSchema = z.enum(['small', 'medium', 'large']);
 export const sandboxStatusSchema = z.enum([
   'starting',
@@ -273,7 +275,7 @@ export const sandboxInfoSchema = z
   .strictObject({
     id: z.string().min(1),
     status: sandboxStatusSchema,
-    provider: sandboxProviderSchema.nullable(),
+    provider: storedSandboxProviderSchema.nullable(),
     size: sandboxSizeSchema.nullable(),
     persistence: z.enum(['durable', 'ephemeral']).nullable(),
     workspaceMode: z.enum(['blank', 'repository', 'environment']).nullable(),

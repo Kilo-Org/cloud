@@ -81,6 +81,7 @@ const sessions = (env as unknown as { SANDBOX_SESSION: SessionNamespace }).SANDB
 
 const USER_ID = 'user_123';
 const ORG_ID = '11111111-1111-4111-8111-111111111111';
+const BYOC = { organizationId: ORG_ID, credentialId: '22222222-2222-4222-8222-222222222222' };
 let sequence = 0;
 
 function b64url(value: string): string {
@@ -141,7 +142,7 @@ function metadata(input: {
   sessionId: string;
   kiloSessionId: string;
   sandboxId: string;
-  sandboxProvider?: 'cloudflare' | 'vercel' | 'cloudflare-containers';
+  sandboxProvider?: 'cloudflare' | 'aws-ec2' | 'cloudflare-containers';
   kiloToken?: string;
   repository?: Record<string, string>;
   worktreeId?: string;
@@ -172,6 +173,9 @@ function metadata(input: {
       branchName: 'kilo/test-branch',
       sandboxId: input.sandboxId,
       sandboxProvider: input.sandboxProvider ?? 'cloudflare-containers',
+      ...(input.sandboxProvider === 'aws-ec2'
+        ? { sandboxProviderBinding: { kind: 'aws-ec2', source: { kind: 'byoc', ...BYOC } } }
+        : {}),
       ...(input.egressMode === undefined ? {} : { egressMode: input.egressMode }),
       ...(input.egressAllowlist === undefined ? {} : { egressAllowlist: input.egressAllowlist }),
       ...(input.egressAudit === undefined ? {} : { egressAudit: input.egressAudit }),
@@ -2450,10 +2454,9 @@ describe('SandboxSessionV2 worker RPC surface', () => {
         sessionId,
         kiloSessionId: kiloId,
         sandboxId: providedSandboxId,
-        sandboxProvider: 'vercel',
+        sandboxProvider: 'aws-ec2',
         kiloToken: runtimeAuthorizedKiloToken(),
-        // A generic git remote avoids the direct managed-GitHub path, which the
-        // Vercel pin does not use (it has no outbound credential proxy).
+        // A generic git remote avoids the direct managed-GitHub path.
         repository: {
           type: 'git',
           url: 'https://github.com/acme/widgets.git',
@@ -2461,11 +2464,7 @@ describe('SandboxSessionV2 worker RPC surface', () => {
         },
       }),
       message: promptPayload(firstMessageId),
-      sandboxSelection: {
-        provider: 'vercel',
-        allocationName: 'alloc_test',
-        byoc: { organizationId: ORG_ID, credentialId: '22222222-2222-4222-8222-222222222222' },
-      },
+      sandboxSelection: { provider: 'aws-ec2', allocationName: 'alloc_test', byoc: BYOC },
     });
 
     // M2: legacy admission ack shape.
@@ -2480,7 +2479,7 @@ describe('SandboxSessionV2 worker RPC surface', () => {
     const registration = await readRegistration(sessionStub);
     expect(registration?.sandboxId).toBe(providedSandboxId);
     expect(registration?.sandboxSelection).toMatchObject({
-      provider: 'vercel',
+      provider: 'aws-ec2',
       allocationName: 'alloc_test',
     });
     // Low: the raw Kilo token never reaches the route spec.
@@ -2495,10 +2494,10 @@ describe('SandboxSessionV2 worker RPC surface', () => {
       messages: [{ messageId: firstMessageId, state: 'queued' }],
     });
 
-    // Vercel pins each physical allocation under its own immutable name.
+    // AWS pins each physical allocation under its own immutable name.
     const allocation = await sandboxStub.getAllocationState();
     expect(allocation.allocationId).toEqual(expect.any(String));
-    expect(allocation.provider).toBe('vercel');
+    expect(allocation.provider).toBe('aws-ec2');
     const pin = await runInDurableObject(sandboxStub, (_instance, state) =>
       readProviderPinJson(drizzle(state.storage, { logger: false }))
     );
@@ -2793,10 +2792,7 @@ describe('SandboxSessionV2 worker RPC surface', () => {
       sessionStub.createSessionWithInitialAdmission({
         metadata: metadata({ sessionId, kiloSessionId: kiloSessionId(), sandboxId }),
         message: promptPayload(messageId()),
-        sandboxSelection: {
-          provider: 'vercel',
-          byoc: { organizationId: ORG_ID, credentialId: '22222222-2222-4222-8222-222222222222' },
-        },
+        sandboxSelection: { provider: 'aws-ec2', byoc: BYOC },
       })
     ).resolves.toEqual({
       success: false,
@@ -2812,7 +2808,7 @@ describe('SandboxSessionV2 worker RPC surface', () => {
         message: promptPayload(messageId()),
         sandboxSelection: {
           provider: 'cloudflare-containers',
-          configuration: { provider: 'vercel' },
+          configuration: { provider: 'aws-ec2' },
         },
       })
     ).resolves.toMatchObject({

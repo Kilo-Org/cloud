@@ -129,6 +129,25 @@ describe('environment builder startup selection', () => {
     expect(await provider.runtimeReleaseId()).toBeNull();
   });
 
+  it('starts and captures nothing for a build pinned to the retired Vercel compute', async () => {
+    const { provider, launchBuilder } = harness();
+    const retired = provider.bind({
+      provider: 'vercel',
+      sandboxId: 'sbx-builder',
+      allocationId: 'allocation',
+    });
+
+    await expect(retired.launch({ runner, deadlineAt: 100 }, lifecycle)).rejects.toMatchObject({
+      code: 'invalid_configuration',
+    });
+    expect(await retired.capture('capture', lifecycle)).toEqual({
+      status: 'failed',
+      reason: 'snapshot_failed',
+    });
+    expect(await retired.stop(lifecycle)).toBe('terminal');
+    expect(launchBuilder).not.toHaveBeenCalled();
+  });
+
   it('keeps an existing descriptor digest as the release identity', async () => {
     const digest = 'a'.repeat(64);
     const { provider } = harness({

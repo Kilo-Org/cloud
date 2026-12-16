@@ -23,7 +23,7 @@ describe('runtimeProxyOriginAdmitted', () => {
     ['cloudflare-containers', false],
     ['vercel', false],
     ['aws-ec2', true],
-    ['cloudflare', true],
+    ['cloudflare', false],
   ] as const)(
     'checks %s egress capability under wildcard enforcement',
     async (provider, allowed) => {
@@ -168,7 +168,7 @@ describe('runtimeProxyOriginStatus strict gate', () => {
         storage,
         env: { ...env, RUNTIME_PROXY_ORIGIN_ENFORCE_IDS: enforceIds },
         owner,
-        provider: 'vercel',
+        provider: 'cloudflare-containers',
         allocationId: 'alloc-1',
         outboundId: 'egress-1',
         presented,
@@ -184,7 +184,7 @@ describe('runtimeProxyOriginStatus strict gate', () => {
     const storage = memoryStorage();
     markRuntimeProxyOriginAllocation(storage, 'alloc-1');
     const check = (input: {
-      provider: 'vercel' | 'aws-ec2';
+      provider: 'cloudflare-containers' | 'vercel' | 'aws-ec2';
       allocationId: string;
       outboundId: string | null;
     }) =>
@@ -201,10 +201,17 @@ describe('runtimeProxyOriginStatus strict gate', () => {
       await check({ provider: 'aws-ec2', allocationId: 'alloc-1', outboundId: 'egress-1' })
     ).toBe('unsupported_provider');
     expect(
-      await check({ provider: 'vercel', allocationId: 'alloc-2', outboundId: 'egress-1' })
+      await check({ provider: 'vercel', allocationId: 'alloc-1', outboundId: 'egress-1' })
+    ).toBe('provider_retired');
+    expect(
+      await check({
+        provider: 'cloudflare-containers',
+        allocationId: 'alloc-2',
+        outboundId: 'egress-1',
+      })
     ).toBe('allocation_unmarked');
-    expect(await check({ provider: 'vercel', allocationId: 'alloc-1', outboundId: null })).toBe(
-      'outbound_unavailable'
-    );
+    expect(
+      await check({ provider: 'cloudflare-containers', allocationId: 'alloc-1', outboundId: null })
+    ).toBe('outbound_unavailable');
   });
 });

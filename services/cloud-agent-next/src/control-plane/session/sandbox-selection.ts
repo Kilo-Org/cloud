@@ -1,4 +1,4 @@
-import { byocVercelOwnerSchema } from '../../byoc/vercel-owner.js';
+import { byocOwnerSchema } from '../../byoc/owner.js';
 import { z } from 'zod';
 import { egressPolicySchema } from '@kilocode/worker-utils/egress-allowlist';
 import { egressRequestSupported } from '@kilocode/worker-utils/sandbox-provider-capabilities';
@@ -29,7 +29,7 @@ export const controlPlaneSandboxSelectionSchema = egressPolicySchema
     containment: credentialContainmentSchema.optional(),
     /** The stored kind of a placed (`sbx-`) key; absent for a legacy prefixed key. */
     sandboxKind: sandboxKindSchema.optional(),
-    byoc: z.object({ credentialId: z.uuid() }).and(byocVercelOwnerSchema).optional(),
+    byoc: z.object({ credentialId: z.uuid() }).and(byocOwnerSchema).optional(),
   })
   .strict()
   .refine(
@@ -42,12 +42,12 @@ export const controlPlaneSandboxSelectionSchema = egressPolicySchema
   .refine(
     input =>
       input.byoc === undefined || PROVIDER_DESCRIPTORS[input.provider].requiresCustomerCredential,
-    'BYOC requires Vercel'
+    'BYOC credentials require a customer-credential provider'
   )
   .refine(
     input =>
       !PROVIDER_DESCRIPTORS[input.provider].requiresCustomerCredential || input.byoc !== undefined,
-    'Vercel requires BYOC credentials'
+    'The provider requires BYOC credentials'
   );
 
 export type ControlPlaneSandboxSelection = z.infer<typeof controlPlaneSandboxSelectionSchema>;

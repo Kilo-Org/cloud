@@ -492,24 +492,6 @@ function publishRouteGrant(db: RouteDatabase, route: RouteRecord): void {
   });
 }
 
-function applyCandidateGrantPolicy(
-  platform: Platform,
-  db: RouteDatabase,
-  owners: CredentialOwners,
-  candidate: SessionCredentialGrant
-): Promise<boolean> {
-  const now = Date.now();
-  return refreshVercelNetworkPolicy(platform, db, owners, [
-    ...listScopeGrants(db).filter(
-      grant =>
-        hasRuntimeCredentialProxy(grant) &&
-        scopeGrantId(grant) !== scopeGrantId(candidate) &&
-        grant.expiresAt > now
-    ),
-    candidate,
-  ]);
-}
-
 function projectRouteSpec(
   spec: ControlPlaneRouteSpec,
   payload: {
@@ -669,9 +651,7 @@ async function renewDueRouteGrants(
 }
 
 /**
- * Re-issues a warm route's grant. The new grant is written only after the
- * provider policy that covers its aliases is applied, so a policy failure
- * leaves the previous grant in place. Any non-`issued` outcome means the
+ * Re-issues a warm route's grant. Any non-`issued` outcome means the
  * caller must not send `session.credentials`; `renewRouteGrant` keeps the
  * route while the previous grant is still due and fails it once that grant
  * has expired, so the Session DO starts a fresh attempt instead of waiting
@@ -686,7 +666,7 @@ async function reissueRouteGrant(
   owners: CredentialOwners,
   route: RouteRecord,
   state: AllocationState
-): Promise<'issued' | 'policy_failed' | 'skipped' | 'failed' | 'released'> {
+): Promise<'issued' | 'skipped' | 'failed' | 'released'> {
   const source = route.credentialSource;
   if (source === null) return 'skipped';
   const socket = owners.wrapper.bound(state);
@@ -713,8 +693,6 @@ async function reissueRouteGrant(
     return 'failed';
   }
   const cloudAgentMcp = await tryIssueCloudAgentMcpGrant(platform, cred, owners, route);
-  if (!(await applyCandidateGrantPolicy(platform, db, owners, issued.grant)))
-    return 'policy_failed';
   const next: RouteRecord = { ...route, grant: issued.grant, spec: issued.spec };
   publishRouteGrant(db, next);
   // Git/alias material is independent of the runtime-proxy handle, so a
@@ -777,7 +755,7 @@ async function maintainAdoptedScopeHandle(
     // canonical whose issuer left the scope is left to the members that hold
     // it, as admission already decided for the requestor that could not.
     const converged = canonical.usable ? setAllMemberHandles(grant, canonical.handle) : grant;
-    if (converged !== grant && (await applyCandidateGrantPolicy(platform, db, owners, converged))) {
+    if (converged !== grant) {
       storage.transactionSync(() => writeScopeGrant(db, converged));
       await fanoutCanonicalCredentials(platform, storage, db, owners, converged, state);
       logScopeHandleMaintenance(grant.scopeId, 'converged');
@@ -891,10 +869,6 @@ async function maintainAdoptedScopeHandle(
     : entries.length;
   if (!alreadyAccepted && liveCount >= ACCEPTED_HANDLES_MAX) {
     logScopeHandleMaintenance(grant.scopeId, 'set_full');
-    return { grant, adopted: true };
-  }
-  if (updated !== grant && !(await applyCandidateGrantPolicy(platform, db, owners, updated))) {
-    logScopeHandleMaintenance(grant.scopeId, 'mint_failed');
     return { grant, adopted: true };
   }
   const entry = {
@@ -1105,77 +1079,6 @@ function credentialContainmentEnabled(owners: CredentialOwners): boolean {
   return containment.kilocode || containment.github;
 }
 
-async function activeGrants(db: RouteDatabase, now: number): Promise<SessionCredentialGrant[]> {
-  return listScopeGrants(db).filter(
-    grant => hasRuntimeCredentialProxy(grant) && grant.expiresAt > now
-  );
-}
-
-/**
- * Rebuilds the Vercel network policy from the stored grants (or a caller's
- * candidate set) through the provider's contained-credential hook. Runs inside
- * the operation queue and does not stop the sandbox: it returns `false` on
- * failure so callers can decide (retry vs. fail closed). Transient failures
- * keep the route alive so a later send can retry. A live Vercel sandbox
- * whose adapter lacks the hook cannot apply the policy, so it fails closed
- * exactly like a throwing hook.
- */
-async function refreshVercelNetworkPolicy(
-  platform: Platform,
-  db: RouteDatabase,
-  owners: CredentialOwners,
-  grantsOverride?: readonly SessionCredentialGrant[]
-): Promise<boolean> {
-  if (PROVIDER_DESCRIPTORS[owners.provider.kind()].credentialTransport !== 'network-policy')
-    return true;
-  try {
-    const state = await owners.allocation.read();
-    const providerRef = state.providerRef;
-    const provider = owners.provider.adapter();
-    if (state.kind === 'stopping' || state.kind === 'stopped') return true;
-    if (providerRef === null) return true;
-    if (!provider.applyContainedCredentials) return false;
-    const grants = grantsOverride ?? (await activeGrants(db, Date.now()));
-    await withTimeout(
-      provider.applyContainedCredentials(providerRef, grants),
-      platform.timers().providerStopAttemptMs,
-      'Sandbox network policy update timed out'
-    );
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/**
- * The stop reason after a refused policy update: a platform failure. The
- * policy of a sandbox with an egress allowlist also holds the list, so that
- * stop names the network policy.
- */
-function refusedPolicyStopReason(
-  owners: CredentialOwners
-): 'sandbox_lost' | 'network_policy_failed' {
-  return owners.provider.pin()?.egressAllowlist === undefined
-    ? 'sandbox_lost'
-    : 'network_policy_failed';
-}
-
-/**
- * Fail-closed revocation path: if the released session's alias cannot be
- * removed from the provider policy, stop the sandbox.
- */
-async function applyVercelNetworkPolicyOrStop(
-  platform: Platform,
-  db: RouteDatabase,
-  owners: CredentialOwners
-): Promise<void> {
-  if (await refreshVercelNetworkPolicy(platform, db, owners)) return;
-  const state = await owners.allocation.read();
-  if (state.kind === 'stopped' || state.kind === 'stopping') return;
-  const reason = refusedPolicyStopReason(owners);
-  await platform.dispatch({ type: 'stop-requested', at: Date.now(), reason });
-}
-
 /** Whether the bound wrapper builds the personal commit-signing Git environment. */
 function wrapperSupportsGitSigning(owners: CredentialOwners, socket: WebSocket): boolean {
   return owners.wrapper.attachment(socket)?.supportsGitSigning === true;
@@ -1253,7 +1156,7 @@ function prepareCredentials(
 
 /**
  * Runtime credential proxy: mint the handle through the Session DO (bounded by
- * the grant bound, fence passed in), bind it for Vercel, then send
+ * the grant bound, fence passed in), bind it, then send
  * `session.prepare`. Runs off the serial queue; a mint or bind failure fails
  * the fenced attempt as `workspace_setup_failed`. An adopted worktree scope
  * routes through the canonical-handle path instead.
@@ -1879,14 +1782,6 @@ function claimAdoptedScopeHandle(
       const match = await lookupAcceptedHandle(storage, finalHandle, fence, now);
       if (match === undefined || match.scopeGrantId !== scopeKey) return { kind: 'fail' };
     }
-    // A grant the rows do not change needs no policy refresh: the member rows
-    // already carry the handle, and the maintenance path skips the same call
-    // for an unchanged grant so a transient provider failure cannot fail a
-    // preparation that writes no new shaping.
-    if (updated !== grant && !(await applyCandidateGrantPolicy(platform, db, owners, updated))) {
-      return { kind: 'fail' };
-    }
-
     const entry =
       adoptCandidate && candidate !== null && candidateDigest !== null
         ? {
@@ -2203,19 +2098,15 @@ async function bindRuntimeCredentialProxyHandle(
         },
       },
     };
-    if (!(await applyCandidateGrantPolicy(platform, db, owners, updated))) {
-      throw new Error('Sandbox credential policy is unavailable');
-    }
     writeScopeGrant(db, updated);
     return { bound: true };
   });
 }
 
 /**
- * The credentials owner: issues, renews and publishes route grants, keeps each route's
- * runtime-proxy handle and workspace MCP credential current on the wrapper, and keeps the
- * provider's network policy in step with the live grants. The platform and the owners are read
- * when a member is called.
+ * The credentials owner: issues, renews and publishes route grants, and keeps each route's
+ * runtime-proxy handle and workspace MCP credential current on the wrapper. The platform and the
+ * owners are read when a member is called.
  */
 export function createCredentials(
   storage: DurableObjectStorage,
@@ -2246,12 +2137,6 @@ export function createCredentials(
         diagnostic
       ),
     issueTimeoutMs: () => grantIssueTimeoutMs(wire.platform(), cred),
-    applyCandidate: (grant: SessionCredentialGrant) =>
-      applyCandidateGrantPolicy(wire.platform(), db, wire.owners(), grant),
-    refreshPolicy: () => refreshVercelNetworkPolicy(wire.platform(), db, wire.owners()),
-    applyPolicyOrStop: () => applyVercelNetworkPolicyOrStop(wire.platform(), db, wire.owners()),
-    /** Why to stop the sandbox when the provider refused its network policy. */
-    refusedStopReason: () => refusedPolicyStopReason(wire.owners()),
     publish: (route: RouteRecord) => publishRouteGrant(db, route),
     sendPrepare: (sessionId: string, attemptId: string) =>
       sendSessionPrepareWithRuntimeProxy(
@@ -2300,7 +2185,6 @@ export function createCredentials(
     outboundContainerId: () => outboundContainerIdFor(wire.platform(), wire.owners()),
     containmentEnabled: () => credentialContainmentEnabled(wire.owners()),
     supportsGitSigning: (socket: WebSocket) => wrapperSupportsGitSigning(wire.owners(), socket),
-    activeGrants: (now: number) => activeGrants(db, now),
     scopeBackingTokenMs: () => scopeBackingTokenMs(wire.platform()),
   };
 }

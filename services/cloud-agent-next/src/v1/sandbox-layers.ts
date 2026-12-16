@@ -538,11 +538,7 @@ export async function resolveSandboxLayers(
   // The provider stores the final merged secrets: a profile may add a secret or
   // override the environment's representation. Validate before any registration.
   const secretError = networkSecretProviderError(
-    placement.provider === 'kilo-managed'
-      ? 'cloudflare-containers'
-      : placement.provider === 'aws-ec2'
-        ? 'aws-ec2'
-        : 'vercel',
+    placement.provider === 'kilo-managed' ? 'cloudflare-containers' : 'aws-ec2',
     profile?.networkSecrets
   );
   if (secretError !== null) throw invalid('invalid_network_secrets', secretError);

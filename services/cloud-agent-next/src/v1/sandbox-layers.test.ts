@@ -595,23 +595,20 @@ describe('one environment-backed sandbox', () => {
   it('ignores a saved size when its provider differs from the registered one', async () => {
     const environment = oneRepositoryEnvironment({ sandboxAllocation: 'aws-ec2-8g' });
     const resolvePlacement = vi.fn(async () => ({
-      provider: 'vercel' as const,
-      allocation: 'vercel-small' as const,
-      binding: {
-        kind: 'vercel' as const,
-        source: { kind: 'byoc' as const, userId: 'user-1', credentialId: 'credential-1' },
-      } as V1ResolvedPlacement['binding'],
+      provider: 'kilo-managed' as const,
+      allocation: 'cloudflare-containers-standard-3' as const,
+      binding: { kind: 'cloudflare-containers' } as V1ResolvedPlacement['binding'],
     }));
     const layers = await resolveSandboxLayers(
       deps({ loadEnvironment: async () => environment, resolvePlacement }),
       {
         worktreeId: WORKTREE_ID,
         environmentId: ENVIRONMENT_ID,
-        requiredProvider: 'vercel',
+        requiredProvider: 'kilo-managed',
       }
     );
-    expect(resolvePlacement).toHaveBeenCalledWith({ provider: 'vercel' });
-    expect(layers.provider).toBe('vercel');
+    expect(resolvePlacement).toHaveBeenCalledWith({ provider: 'kilo-managed' });
+    expect(layers.provider).toBe('kilo-managed');
   });
 
   it('uses a pinned placement even when the saved allocation is unmapped', async () => {

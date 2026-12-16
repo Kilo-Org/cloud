@@ -282,7 +282,12 @@ describe('sandbox selection Worker API', () => {
   const isRetiredAllocation = (allocation: string | { provider: unknown }) => {
     const decoded =
       typeof allocation === 'string' ? allocation : getSandboxAllocation(allocation as never);
-    return decoded === 'cloudflare-shared' || decoded === 'isolated-standard';
+    return (
+      decoded === 'cloudflare-shared' ||
+      decoded === 'isolated-standard' ||
+      decoded === 'vercel-small' ||
+      decoded === 'vercel-large'
+    );
   };
 
   beforeEach(() => {
@@ -581,34 +586,6 @@ describe('sandbox selection Worker API', () => {
       expect(generateSessionIdMock).not.toHaveBeenCalled();
       expect(selectControlPlaneSandboxMock).not.toHaveBeenCalled();
       expect(createCliSessionMock).not.toHaveBeenCalled();
-    }
-  );
-
-  it.each(['small', 'large'] as const)(
-    'rejects BYOC %s before allocation side effects',
-    async instanceType => {
-      const ctx = createInternalApiContext({ skipBalanceCheck: true });
-      ctx.env.SANDBOX_SELECTION_IDS = orgId;
-      const caller = appRouter.createCaller(ctx);
-      const sandboxAllocation = {
-        provider: { id: 'vercel', account: 'byoc' },
-        instanceType,
-      } as const;
-      await expect(
-        caller.prepareSession({ ...prepareInput, sandboxAllocation })
-      ).rejects.toMatchObject({
-        code: 'BAD_REQUEST',
-        message: expect.stringContaining('BYOC'),
-      });
-      await expect(
-        caller.start({ ...startInput, runtime: { sandboxAllocation } })
-      ).rejects.toMatchObject({
-        code: 'BAD_REQUEST',
-        message: expect.stringContaining('BYOC'),
-      });
-      expect(mergeProfileConfigurationMock).not.toHaveBeenCalled();
-      expect(createCliSessionMock).not.toHaveBeenCalled();
-      expect(selectControlPlaneSandboxMock).not.toHaveBeenCalled();
     }
   );
 
@@ -2401,54 +2378,6 @@ describe('start endpoint', () => {
         repository: { type: 'github', repo: 'acme/repo' },
       })
     ).rejects.toThrow('metadata invalid');
-  });
-
-  it('ignores retired platform Vercel enrollment configuration', async () => {
-    const doStub = createMockDOStub();
-    const context = createInternalApiContext({ doStub });
-    Object.assign(context.env, {
-      VERCEL_TOKEN: 'private-vercel-token',
-      VERCEL_TEAM_ID: 'team-id',
-      VERCEL_PROJECT_ID: 'project-id',
-      VERCEL_SANDBOX_SNAPSHOT_ID: 'snapshot-id',
-      VERCEL_SANDBOX_RUNTIME_BUILD_ID: 'runtime-build-id',
-      VERCEL_SANDBOX_RUNTIME: 'node24',
-      VERCEL_SANDBOX_INITIAL_TIMEOUT_MS: '300000',
-      VERCEL_SANDBOX_EXTEND_DURATION_MS: '600000',
-    });
-    const caller = appRouter.createCaller(context);
-
-    await caller.start({
-      message: { prompt: 'Use the enrolled provider' },
-      agent: { mode: 'code', model: 'anthropic/claude-sonnet-4-20250514' },
-      repository: { type: 'github', repo: 'acme/repo' },
-      options: { kilocodeOrganizationId: 'f47ac10b-58cc-4372-a567-0e02b2c3d479' },
-    });
-
-    expect(selectControlPlaneSandboxMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        sessionId: 'workspace_12345678-1234-1234-1234-123456789abc',
-        orgId: 'f47ac10b-58cc-4372-a567-0e02b2c3d479',
-        env: expect.objectContaining({
-          VERCEL_TOKEN: 'private-vercel-token',
-          VERCEL_SANDBOX_SNAPSHOT_ID: 'snapshot-id',
-          VERCEL_SANDBOX_RUNTIME_BUILD_ID: 'runtime-build-id',
-        }),
-      })
-    );
-    expect(doStub.createSessionWithInitialAdmission).toHaveBeenCalledWith(
-      expect.objectContaining({
-        metadata: expect.objectContaining({
-          workspace: expect.objectContaining({
-            sandboxId: expect.stringMatching(/^sbx-/),
-            sandboxProvider: 'cloudflare-containers',
-          }),
-        }),
-      })
-    );
-    expect(JSON.stringify(doStub.createSessionWithInitialAdmission.mock.calls)).not.toContain(
-      'private-vercel-token'
-    );
   });
 
   it('compensates the ownership row when grouped Durable Object admission fails', async () => {

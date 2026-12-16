@@ -4396,6 +4396,26 @@ describe('sandbox v1 workspace credential grant', () => {
     expect(provider.launchEnvs).toHaveLength(0);
   });
 
+  it('revokes the grant of a ready repository workspace when it stops', async () => {
+    const { stub, provider } = await adoptedStub({
+      mode: 'repository',
+      repositories: [{ fullName: 'o/r' }],
+    });
+    const { allocationId } = await prepareToReady(stub, provider, 'wr_repo_ready', false, {
+      ...prepareSpec,
+      mode: 'repository',
+      git: { url: 'https://github.com/o/r' },
+    });
+    const grant = () =>
+      runInDurableObject(stub, async (_instance, state) =>
+        readWorkspaceScmGrant(drizzle(state.storage, { logger: false }))
+      );
+    await expect(grant()).resolves.toMatchObject({ allocationId, workspaceId: WORKSPACE_ID });
+    await expect(stub.stopWorkspaceSandbox()).resolves.toMatchObject({ stopRequested: true });
+    await waitFor(async () => expect((await stub.getAllocationState()).kind).toBe('stopped'));
+    await expect(grant()).resolves.toBeNull();
+  });
+
   it('clones with an alias it issues, revokes it on stop and issues a new one on wake', async () => {
     const { stub, provider } = await adoptedStub({
       mode: 'repository',
@@ -4427,6 +4447,11 @@ describe('sandbox v1 workspace credential grant', () => {
     expect(parseControlPlaneCredential(initial.tokens[0]!)).toMatchObject({
       sandboxId: SANDBOX_ID,
       purpose: 'github',
+    });
+    await runInDurableObject(stub, async (_instance, state) => {
+      expect(readWorkspaceScmGrant(drizzle(state.storage, { logger: false }))).toMatchObject({
+        allocationId: first.allocationId,
+      });
     });
     await expect(stub.stopWorkspaceSandbox()).resolves.toMatchObject({ stopRequested: true });
     await waitFor(async () => expect((await stub.getAllocationState()).kind).toBe('stopped'));

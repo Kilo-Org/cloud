@@ -690,6 +690,7 @@ export async function handleRequest(
           ).catch(() => undefined);
           deniedRecorded = fallback?.ok === true;
           if (deniedRecorded) {
+            workloadLedger = tokenLedgerStub(env, config, workloadService);
             await plainRpcResult(
               workloadLedger.releaseWorkloadLease(
                 { workload: workloadAuth.workload, leaseId: admission.leaseId },

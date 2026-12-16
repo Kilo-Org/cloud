@@ -6,6 +6,7 @@ import {
   internal_read_proxy_revocations,
   kilocode_users,
   uts_account_import_outbox,
+  uts_web_authority_intents,
   uts_web_authority_outbox,
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
@@ -47,6 +48,9 @@ afterEach(async () => {
   const ids = fixtureIds.splice(0);
   if (ids.length === 0) return;
   await db.delete(uts_account_import_outbox).where(inArray(uts_account_import_outbox.user_id, ids));
+  await db
+    .delete(uts_web_authority_intents)
+    .where(inArray(uts_web_authority_intents.subject, ids));
   await db.delete(uts_web_authority_outbox).where(inArray(uts_web_authority_outbox.subject, ids));
   await db
     .delete(uts_web_authority_versions)
@@ -416,7 +420,50 @@ describe('Web lifecycle authority outbox', () => {
         })
         .from(uts_web_authority_versions)
         .where(eq(uts_web_authority_versions.subject, user.id))
-    ).resolves.toEqual([{ holdRequired: true, deleted: false }]);
+    ).resolves.toEqual([{ holdRequired: true, deleted: true }]);
+    process.env.UTS_BROWSER_SESSIONS = 'on';
+    await expect(
+      withWebAuthorityWriter(tx => captureDeletedUserAuthority(tx, user.id, actor))
+    ).resolves.toBeUndefined();
+    await expect(
+      db
+        .select()
+        .from(uts_web_authority_outbox)
+        .where(eq(uts_web_authority_outbox.subject, user.id))
+    ).resolves.toEqual([]);
+  });
+
+  it('fails closed on paused deletion with an unresolved hold intent', async () => {
+    const user = await insertTestUser();
+    await withWebAuthorityWriter(tx =>
+      enqueueUserAuthority(
+        tx,
+        user.id,
+        primaryEmailAuthorityEvent('fixture@example.invalid', actor)
+      )
+    );
+    await db
+      .update(uts_web_authority_versions)
+      .set({ hold_required: true })
+      .where(eq(uts_web_authority_versions.subject, user.id));
+    await db.insert(uts_web_authority_intents).values({
+      subject: user.id,
+      intent_id: randomUUID(),
+      phase: 'reserved',
+      request: {},
+      lease_id: randomUUID(),
+      due_at: sql`clock_timestamp() + interval '75 seconds'`,
+    });
+    process.env.UTS_BROWSER_SESSIONS = 'off';
+    await expect(
+      db.transaction(tx => captureDeletedUserAuthority(tx, user.id, actor))
+    ).rejects.toThrow('Unresolved Web authority intent blocks deletion');
+    await expect(
+      db
+        .select()
+        .from(uts_web_authority_outbox)
+        .where(eq(uts_web_authority_outbox.subject, user.id))
+    ).resolves.not.toEqual([]);
   });
 
   it('scrubs pending lifecycle payloads on deletion while copy is paused', async () => {

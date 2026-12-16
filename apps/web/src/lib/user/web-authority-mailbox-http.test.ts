@@ -822,8 +822,8 @@ proof('signed Web authority mailbox retries', () => {
   it('keeps a queued unblock ahead of an explicit session revocation', async () => {
     const f = await fixture();
     const { user, correction, move, queued, receiver } = f;
-    const { browser } = receiverCredentials(receiver);
     const first = await retryingMailbox(f);
+    const { browser } = receiverCredentials(receiver);
     await withWebAuthorityWriter(tx =>
       enqueueUserAuthority(
         tx,

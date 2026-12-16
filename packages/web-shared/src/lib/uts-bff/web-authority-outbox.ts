@@ -12,6 +12,7 @@ import {
   kilocode_users,
   organization_memberships,
   organizations,
+  uts_web_authority_intents,
   uts_web_authority_outbox,
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
@@ -434,6 +435,28 @@ async function scrubLifecycleAuthorityPayloads(tx: DrizzleTransaction, subject: 
     );
 }
 
+async function hasUnresolvedAuthorityIntent(tx: DrizzleTransaction, subject: string) {
+  const [intent] = await tx
+    .select({ subject: uts_web_authority_intents.subject })
+    .from(uts_web_authority_intents)
+    .where(eq(uts_web_authority_intents.subject, subject));
+  return intent !== undefined;
+}
+
+async function markHeldLifecycleDeleted(tx: DrizzleTransaction, subject: string) {
+  await tx
+    .update(uts_web_authority_versions)
+    .set({ deleted: true, mailbox_unconfirmed: false })
+    .where(
+      and(
+        eq(uts_web_authority_versions.stream, 'user'),
+        eq(uts_web_authority_versions.subject, subject),
+        eq(uts_web_authority_versions.hold_required, true),
+        eq(uts_web_authority_versions.deleted, false)
+      )
+    );
+}
+
 async function hasLifecycleAuthorityState(tx: DrizzleTransaction, subject: string) {
   const result = await tx.execute<{ present: boolean }>(sql`
     SELECT (
@@ -457,7 +480,11 @@ export async function captureDeletedUserAuthority(
   const event = { kind: 'revoke', subject, body: { actor, reason: 'account_deleted' } } as const;
   if (!webAuthorityEnabled()) {
     if (await holdsWebAuthority(tx, subject)) {
+      if (await hasUnresolvedAuthorityIntent(tx, subject)) {
+        throw new Error('Unresolved Web authority intent blocks deletion');
+      }
       await scrubLifecycleAuthorityPayloads(tx, subject);
+      await markHeldLifecycleDeleted(tx, subject);
       await revokeInternalReadProxyOnAuthorityEvents(tx, [event]);
       return;
     }

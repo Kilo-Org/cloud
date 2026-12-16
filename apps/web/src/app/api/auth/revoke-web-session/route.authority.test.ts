@@ -365,9 +365,7 @@ test('a browser rollback still requires the UTS end', async () => {
       { expectedUserId: user.id }
     );
     expect(pending.status).toBe(503);
-    expect(endRequests).toMatchObject([
-      { environment: 'production', body: { subject: user.id } },
-    ]);
+    expect(endRequests).toMatchObject([{ environment: 'production', body: { subject: user.id } }]);
     expect(revokeWebSessions).not.toHaveBeenCalled();
   } finally {
     if (saved.sessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
@@ -473,9 +471,7 @@ describe('initial browser binding', () => {
       error: 'uts_revocation_unavailable',
       retryable: true,
     });
-    expect(endRequests).toMatchObject([
-      { environment: 'development', body: { subject: user.id } },
-    ]);
+    expect(endRequests).toMatchObject([{ environment: 'development', body: { subject: user.id } }]);
     expect(endInitialBrowserSession).not.toHaveBeenCalled();
   });
 

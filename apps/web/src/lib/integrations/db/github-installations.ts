@@ -14,7 +14,7 @@ import {
   organizations,
   platform_integrations,
 } from '@kilocode/db/schema';
-import { and, eq, isNull, lt, ne, or, sql } from 'drizzle-orm';
+import { and, eq, isNull, lt, ne, notInArray, or, sql } from 'drizzle-orm';
 import {
   getGitHubInstallationHolderRejectionReason,
   type GitHubInstallationHolderRejectionReason,
@@ -893,7 +893,14 @@ export async function observeGitHubInstallationLifecycle(
             eq(platform_integrations.platform, PLATFORM.GITHUB),
             associationCondition,
             isNull(platform_integrations.github_disconnected_at),
-            eq(platform_integrations.suspended_by, 'github_suspended')
+            eq(platform_integrations.integration_status, INTEGRATION_STATUS.SUSPENDED),
+            or(
+              isNull(platform_integrations.suspended_by),
+              notInArray(platform_integrations.suspended_by, [
+                'local_disconnect',
+                'github_deleted',
+              ])
+            )
           )
         );
     }

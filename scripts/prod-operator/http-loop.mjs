@@ -221,13 +221,7 @@ async function fetchGitHubOidcToken(
   return body.value;
 }
 
-async function mintStsToken(
-  stsUrl,
-  oidcJwt,
-  scope,
-  batchNumber = 1,
-  timeoutMs = OIDC_TIMEOUT_MS
-) {
+async function mintStsToken(stsUrl, oidcJwt, scope, batchNumber = 1, timeoutMs = OIDC_TIMEOUT_MS) {
   const body = await fetchJson(
     `${stsUrl}/v1/token`,
     {

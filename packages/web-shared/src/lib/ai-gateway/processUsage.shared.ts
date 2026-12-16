@@ -284,13 +284,10 @@ export function vercelUsageQuote(
   if (gateway?.marketCost == null && gateway?.cost == null) return undefined;
   const is_byok = extractVercelIsByok(gateway);
   const costs = computeVercelCostFields(gateway, is_byok);
-  const inference = gateway.marketCost ?? (is_byok ? undefined : gateway.cost);
+  const inference = parseFloat(gateway.marketCost ?? (is_byok ? undefined : gateway.cost) ?? '');
   return {
     costs: { ...costs, is_byok },
-    upstreamInferenceCost_USD:
-      inference != null && Number.isFinite(parseFloat(inference))
-        ? (costs.cost_mUsd - (costs.nonInferenceCost_mUsd ?? 0)) / 1_000_000
-        : undefined,
+    upstreamInferenceCost_USD: Number.isFinite(inference) ? inference : undefined,
   };
 }
 

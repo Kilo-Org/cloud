@@ -2019,10 +2019,12 @@ export const mapToUsageStats = (
       extra: { ...data, kiloUserId, provider },
     });
     // Only OpenRouter's reported fee can be used to approximate a missing inference price.
-    llmCostUsd =
-      provider === 'openrouter'
-        ? data.total_cost * OPENROUTER_BYOK_COST_MULTIPLIER
-        : data.total_cost;
+    if (provider === 'openrouter') {
+      llmCostUsd = data.total_cost * OPENROUTER_BYOK_COST_MULTIPLIER;
+    } else {
+      llmCostUsd = 0;
+      nonInferenceCost_mUsd = byokNonInferenceCost_mUsd(provider, data.total_cost, 0);
+    }
   } else {
     llmCostUsd = data.upstream_inference_cost;
     nonInferenceCost_mUsd = byokNonInferenceCost_mUsd(

@@ -3234,6 +3234,40 @@ export const manual_request_label_attempts = pgTable(
   ]
 );
 
+// Manual usage with a request label, built from the request source joined to labels through
+// attempts. Holds only labelled rows; the rest of manual usage reads as unknown from `usage_hourly`.
+// Lookup ids only, no session, request or claim ids. Rows of an erased user are deleted with the
+// account.
+export const manual_request_label_usage_hourly = pgTable(
+  'manual_request_label_usage_hourly',
+  {
+    ...hourlyUsageColumns(),
+    task_type: smallint().notNull(),
+    subtask_type: smallint(),
+  },
+  table => [
+    index('IDX_manual_request_label_usage_hourly_hour').using('brin', table.hour),
+    index('IDX_manual_request_label_usage_hourly_user_hour').on(table.user_numeric_id, table.hour),
+    index('IDX_manual_request_label_usage_hourly_org_hour')
+      .on(table.organization_numeric_id, table.hour)
+      .where(sql`${table.organization_numeric_id} IS NOT NULL`),
+  ]
+);
+
+export const manual_request_label_usage_hourly_hours = pgTable(
+  'manual_request_label_usage_hourly_hours',
+  {
+    hour: timestamp({ withTimezone: true, mode: 'string' }).primaryKey(),
+    rows: integer().notNull(),
+    built_at: timestamp({ withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+    // The general generation compared with this build, if one existed.
+    general_usage_built_at: timestamp({ withTimezone: true, mode: 'string' }),
+    // No labelled group exceeds the general manual group's request count or cost. Readers apply
+    // labels only when this is true and the compared general build is still current.
+    general_usage_matches: boolean().notNull().default(false),
+  }
+);
+
 // `usage_hourly` summed per UTC day, with the same dimensions and measures. Built from
 // `usage_hourly` once all 24 hours of a day are recorded in `usage_hourly_hours`, and rebuilt
 // when one of those hours is rebuilt later. A busy day holds roughly 120k rows, about a third of

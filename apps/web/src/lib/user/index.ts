@@ -106,6 +106,7 @@ import {
   auto_routing_custom_routers,
   manual_request_labels,
   manual_request_label_attempts,
+  manual_request_label_usage_hourly,
   platform_integrations,
   platform_oauth_credentials,
   platform_access_token_credentials,
@@ -1915,6 +1916,7 @@ export async function assertUserCanBeSoftDeleted(userId: string): Promise<void> 
  *   cloud_agent_code_reviews, review memory feedback/proposals,
  *   device_auth_requests, auto_top_up_configs, auto_routing_custom_routers,
  *   manual_request_labels, manual_request_label_attempts,
+ *   manual_request_label_usage_hourly,
  *   user_github_app_tokens, kiloclaw_instances/inbound_email_aliases/access_codes,
  *   kilo_pass_scheduled_changes, coding_plan_availability_intents,
  *   user_notification_preferences)
@@ -2633,6 +2635,9 @@ export async function anonymizeCloudUserData(
   await tx
     .delete(manual_request_labels)
     .where(eq(manual_request_labels.user_numeric_id, user.user_numeric_id));
+  await tx
+    .delete(manual_request_label_usage_hourly)
+    .where(eq(manual_request_label_usage_hourly.user_numeric_id, user.user_numeric_id));
   await tx.delete(kiloclaw_access_codes).where(eq(kiloclaw_access_codes.kilo_user_id, userId));
   await tx
     .update(kiloclaw_cli_runs)

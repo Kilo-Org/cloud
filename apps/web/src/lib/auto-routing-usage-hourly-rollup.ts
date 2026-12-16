@@ -49,7 +49,7 @@ const UTC_HOUR_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:00:00(?:\.000)?(?:Z|\+00:00)$
 const INSERT_BATCH_SIZE = 1_000;
 const STATEMENT_TIMEOUT_MS = 60_000;
 
-const ROUTING_DIMENSIONS = [
+export const ROUTING_DIMENSIONS = [
   'user_numeric_id',
   'organization_numeric_id',
   'model',
@@ -64,7 +64,7 @@ const ROUTING_DIMENSIONS = [
   'subtask_type',
 ] as const;
 
-const COUNT_MEASURES = [
+export const COUNT_MEASURES = [
   'request_count',
   'error_count',
   'cancelled_count',
@@ -72,7 +72,7 @@ const COUNT_MEASURES = [
   'generation_time_count',
 ] as const;
 
-const BIGINT_MEASURES = [
+export const BIGINT_MEASURES = [
   'input_tokens',
   'output_tokens',
   'cache_write_tokens',
@@ -240,7 +240,7 @@ type Transaction = Parameters<Parameters<DrizzleDatabase['transaction']>[0]>[0];
 
 // The shared reporting grain covers every grouped reader's scope and filter.
 // Compare sums at this grain, ignoring routing-only dimensions and free/BYOK.
-const GENERAL_DIMENSIONS = [
+export const GENERAL_DIMENSIONS = [
   'user_numeric_id',
   'organization_numeric_id',
   'model_id',

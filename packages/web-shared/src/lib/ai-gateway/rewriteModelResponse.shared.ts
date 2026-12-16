@@ -551,7 +551,7 @@ function rewriteUsageCost(
   gateway: NonNullable<VercelProviderMetaData['gateway']> | undefined,
   vercelCosts: ReturnType<typeof computeVercelCostFields> | undefined
 ) {
-  if (usage.cost_details?.upstream_inference_cost == null) {
+  if (context.provider === 'direct-byok' || usage.cost_details?.upstream_inference_cost == null) {
     let upstreamInferenceCost: number | undefined;
     if (context.provider === 'direct-byok') {
       upstreamInferenceCost = directInferenceCost(usage);

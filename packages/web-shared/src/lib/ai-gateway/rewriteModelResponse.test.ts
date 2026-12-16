@@ -2445,6 +2445,42 @@ describe.each(usageShapes)('$kind billed usage normalization', shape => {
       });
     });
 
+    test.each([
+      { upstreamByok: false, expected: 0.01 },
+      { upstreamByok: true, expected: 0.02 },
+    ])(
+      'reports the direct router inference price for upstream BYOK=$upstreamByok',
+      async ({ upstreamByok, expected }) => {
+        const { payload } = await rewriteUsageFixture(
+          shape,
+          stream,
+          {
+            requested_model: 'provider/model',
+            provider: 'direct-byok',
+            is_free: false,
+            user_byok: true,
+            api_kind: shape.kind,
+            custom_llm_pricing: null,
+            direct_byok_pricing: CUSTOM_LLM_TIERS,
+          },
+          {
+            ...shape.tokens,
+            cost: 0.01,
+            is_byok: upstreamByok,
+            cost_details: { upstream_inference_cost: 0.02, upstream_inference_prompt_cost: 0.003 },
+          }
+        );
+        expect(payload.usage).toMatchObject({
+          cost: 0,
+          is_byok: true,
+          cost_details: {
+            upstream_inference_cost: expected,
+            upstream_inference_prompt_cost: 0.003,
+          },
+        });
+      }
+    );
+
     describe.each(['openrouter', 'vercel'] as const)('%s', provider => {
       describe.each([false, true])('upstream BYOK=%s', upstreamByok => {
         test.each([

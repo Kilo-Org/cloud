@@ -1482,6 +1482,61 @@ describe('logMicrodollarUsage', () => {
     }
   );
 
+  test.each([
+    { reasoningTokens: undefined, expectedCost: 120 },
+    { reasoningTokens: 5, expectedCost: 110 },
+  ])(
+    'prices Vercel generation usage with response reasoning count $reasoningTokens',
+    async ({ reasoningTokens, expectedCost }) => {
+      const user = await insertTestUser({ microdollars_used: 0 });
+      const context = createBaseUsageContext(user);
+      const messageId = `gen-${crypto.randomUUID()}`;
+      jest.mocked(fetchGeneration).mockResolvedValueOnce({
+        data: {
+          id: messageId,
+          model: context.requested_model,
+          provider_name: 'Provider',
+          is_byok: false,
+          total_cost: 0.0005,
+          created_at: new Date().toISOString(),
+          origin: '',
+          usage: 0.0005,
+          native_tokens_prompt: 100,
+          native_tokens_completion: 40,
+          native_tokens_reasoning: 10,
+        },
+      });
+
+      await processTokenData(
+        {
+          ...BASE_USAGE_STATS,
+          messageId,
+          inference_provider: null,
+          is_byok: false,
+          reasoningTokens,
+        },
+        {
+          ...context,
+          provider: 'vercel',
+          custom_llm_pricing: [
+            {
+              start_context_length: 0,
+              pricing: {
+                prompt_per_million: 0,
+                completion_per_million: 2,
+                reasoning_per_million: 4,
+                input_cache_read_per_million: null,
+                input_cache_write_per_million: null,
+              },
+            },
+          ],
+        }
+      );
+
+      expect((await findUserById(user.id))?.microdollars_used).toBe(expectedCost);
+    }
+  );
+
   describe('served model recovery', () => {
     const generationModel = 'anthropic/claude-3-7-sonnet-20250219';
     const responseAlias = 'anthropic/claude-3.7-sonnet';

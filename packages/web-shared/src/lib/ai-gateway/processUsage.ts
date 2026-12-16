@@ -1826,7 +1826,7 @@ export async function processTokenData(
       // we keep the response usage data if we have it.
       genStats.inputTokens = usageStats.inputTokens;
       genStats.outputTokens = usageStats.outputTokens;
-      genStats.reasoningTokens = usageStats.reasoningTokens;
+      genStats.reasoningTokens = usageStats.reasoningTokens ?? genStats.reasoningTokens;
       genStats.cacheHitTokens = usageStats.cacheHitTokens;
       genStats.cacheWriteTokens = usageStats.cacheWriteTokens;
     }

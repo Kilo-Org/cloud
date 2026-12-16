@@ -14,7 +14,7 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import {
   STS_WEB_AUTO_ROUTING_PRODUCTION_PROFILE_READ,
-  productionWebInternalAuth,
+  webInternalSender,
   webInternalCredential,
   type WebInternalAuthEnv,
 } from '@kilocode/worker-utils/web-internal-credential';
@@ -292,12 +292,12 @@ export async function fetchProductionAutoMetrics(
   ctx?: SecretsExecutionContext
 ): Promise<ProductionAutoMetrics | null> {
   try {
-    // The route reads a bearer either way: production pins an STS
-    // `web:auto-routing.production-profile.read` token; elsewhere `WEB_INTERNAL_AUTH` selects it
-    // or the internal secret.
+    // The route reads a bearer either way: production and the local stack send an STS
+    // `web:auto-routing.production-profile.read` token; any other development deployment sends
+    // the internal secret.
     const url = `${env.KILO_WEB_API_BASE_URL}/api/internal/auto-routing-benchmark/production-profile`;
     const credential = await webInternalCredential(
-      productionWebInternalAuth(env, env.STS_ENVIRONMENT === 'production'),
+      webInternalSender(env, env.STS_ENVIRONMENT === 'production'),
       STS_WEB_AUTO_ROUTING_PRODUCTION_PROFILE_READ,
       {
         header: 'authorization',

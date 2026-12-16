@@ -60,8 +60,7 @@ function productionEnv(answer: (request: MintRequest) => MintResult = issue) {
   const mintTokens = vi.fn(async (request: MintRequest) => answer(request));
   const env = {
     WORKER_ENV: 'production',
-    // The legacy switches point at the shared secret; production must ignore both.
-    WEB_INTERNAL_AUTH: 'legacy',
+    // The legacy switch points at the shared secret; production must ignore it.
     KILOCLAW_PLATFORM_AUTH: 'legacy',
     STS: { getBundle, mintTokens },
   } as unknown as BillingWorkerEnv;

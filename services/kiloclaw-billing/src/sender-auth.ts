@@ -5,7 +5,7 @@ import {
 } from '@kilocode/sts-contracts';
 import { readStsToken, senderAuth } from '@kilocode/worker-utils/sts-sender';
 import {
-  productionWebInternalAuth,
+  webInternalSender,
   webInternalCredential,
   type WebInternalCredentialFailure,
 } from '@kilocode/worker-utils/web-internal-credential';
@@ -42,9 +42,8 @@ export function isNonRetryableSenderCredentialError(error: unknown): boolean {
 }
 
 /**
- * The credential for the web app's billing side-effects route. Production pins STS through
- * `productionWebInternalAuth`; local development keeps the `WEB_INTERNAL_AUTH` switch and its
- * legacy default.
+ * The credential for the web app's billing side-effects route (`webInternalSender`): production
+ * and the local stack send STS; any other development deployment sends the internal secret.
  */
 export async function billingSideEffectsCredential(
   env: BillingWorkerEnv,
@@ -52,7 +51,7 @@ export async function billingSideEffectsCredential(
   ctx?: SecretsExecutionContext
 ): Promise<SenderCredential> {
   const credential = await webInternalCredential(
-    productionWebInternalAuth(env, env.WORKER_ENV === 'production'),
+    webInternalSender(env, env.WORKER_ENV === 'production'),
     STS_WEB_KILOCLAW_BILLING_SIDE_EFFECTS_WRITE,
     {
       header: 'x-internal-api-key',

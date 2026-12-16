@@ -135,11 +135,11 @@ export function normalizeTargetBinding(binding: TargetBinding): NormalizedTarget
   return binding;
 }
 
-function hasNonFiniteJsonNumber(value: unknown): boolean {
-  if (typeof value === 'number') return !Number.isFinite(value);
-  if (Array.isArray(value)) return value.some(hasNonFiniteJsonNumber);
+function hasUnsupportedJsonNumber(value: unknown): boolean {
+  if (typeof value === 'number') return !Number.isFinite(value) || Object.is(value, -0);
+  if (Array.isArray(value)) return value.some(hasUnsupportedJsonNumber);
   if (value !== null && typeof value === 'object') {
-    return Object.values(value).some(hasNonFiniteJsonNumber);
+    return Object.values(value).some(hasUnsupportedJsonNumber);
   }
   return false;
 }
@@ -186,11 +186,11 @@ const ManagedVarEntrySchema = z
         if (value === undefined) continue;
         try {
           const parsed: unknown = JSON.parse(value);
-          if (hasNonFiniteJsonNumber(parsed)) {
+          if (hasUnsupportedJsonNumber(parsed)) {
             ctx.addIssue({
               code: 'custom',
               path: [field],
-              message: `Variable with \`json: true\` must not contain non-finite JSON numbers in \`${field}\``,
+              message: `Variable with \`json: true\` must not contain non-finite JSON numbers or -0 in \`${field}\``,
             });
           }
         } catch {

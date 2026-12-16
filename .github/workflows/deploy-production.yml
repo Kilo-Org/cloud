@@ -4,7 +4,8 @@ on:
   # A completed main CI run is the normal start: a new deployable candidate can
   # only appear when CI turns a main push green. The 15-minute poll is the
   # auto-reconciler catch-up path when a completion event is missed or a
-  # transient provider outage clears (pauseable via vars.DEPLOY_RECONCILER_PAUSED).
+  # transient provider outage clears (pauseable via vars.DEPLOY_RECONCILER_PAUSED,
+  # managed in Git via config/env/github.yaml as DEPLOY_RECONCILER_PAUSED: 'false').
   workflow_run:
     workflows: [CI]
     types: [completed]

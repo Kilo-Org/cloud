@@ -372,7 +372,26 @@ vars:
 `,
     });
     expect(() => loadManifest(path.join(nonFiniteDir, 'env.yaml'))).toThrow(
-      /must not contain non-finite JSON numbers/
+      /must not contain non-finite JSON numbers or -0/
+    );
+
+    const negativeZeroDir = createTempDir({
+      'env.yaml': `
+targets:
+  worker:pages:
+    kind: worker
+    wranglerPath: services/pages/wrangler.jsonc
+vars:
+  NEGATIVE_ZERO:
+    description: JSON mode rejects negative zero.
+    production: '{"nested":[-0]}'
+    json: true
+    targets:
+      - worker:pages
+`,
+    });
+    expect(() => loadManifest(path.join(negativeZeroDir, 'env.yaml'))).toThrow(
+      /must not contain non-finite JSON numbers or -0/
     );
   });
 });

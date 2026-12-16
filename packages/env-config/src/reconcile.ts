@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { computeReconcilePlan, ProtectedVarConflictError, type ReconcilePlan } from './diff';
 import { loadManifest, type LoadedManifest, type ResolvedTarget } from './load';
 import { loadStsSecretNames, runSecretGuard, type SecretGuardViolation } from './guard';
@@ -144,21 +145,6 @@ export function hashTargetProductionVars(manifest: LoadedManifest, targetId: Tar
     .digest('hex');
 }
 
-function canonicalJson(value: string): string {
-  const sortValue = (item: unknown): unknown => {
-    if (Array.isArray(item)) return item.map(sortValue);
-    if (item !== null && typeof item === 'object') {
-      return Object.fromEntries(
-        Object.keys(item)
-          .sort()
-          .map(key => [key, sortValue((item as Record<string, unknown>)[key])])
-      );
-    }
-    return item;
-  };
-  return JSON.stringify(sortValue(JSON.parse(value)));
-}
-
 /**
  * Synchronizes (or checks in dry-run mode) all Git-tracked generated targets.
  * Preflights ALL paths, canonical destination uniqueness, and accumulated in-memory edits per file
@@ -230,28 +216,32 @@ export function syncTrackedFiles(options: {
     const entries = readWranglerVarEntries(buffer.current, target.definition.wranglerEnv);
     const rawVars = readWranglerRawVars(buffer.current, target.definition.wranglerEnv);
     const current = new Map<string, string>();
-    const nonStringKeys = new Set<string>();
+    const forceUpdateKeys = new Set<string>();
     for (const [key, entry] of entries.entries()) {
-      if (jsonKeys.has(key)) {
-        current.set(key, canonicalJson(JSON.stringify(rawVars.get(key) ?? null)));
-      } else {
-        current.set(key, entry.value);
-        if (!entry.isStringLiteral) {
-          nonStringKeys.add(key);
-        }
+      current.set(key, entry.value);
+      if (!jsonKeys.has(key) && !entry.isStringLiteral) {
+        forceUpdateKeys.add(key);
       }
     }
 
     const rawDesired = desiredProductionMap(target);
     const desired = new Map<string, string>();
     for (const [key, value] of rawDesired.entries()) {
-      desired.set(key, jsonKeys.has(key) ? canonicalJson(value) : value);
+      if (jsonKeys.has(key)) {
+        const matches = isDeepStrictEqual(rawVars.get(key), JSON.parse(value));
+        if (!matches) {
+          forceUpdateKeys.add(key);
+        }
+        desired.set(key, matches && current.has(key) ? (current.get(key) ?? value) : value);
+      } else {
+        desired.set(key, value);
+      }
     }
     const plan = computeReconcilePlan({
       targetId: target.id,
       desired,
       current,
-      forceUpdateKeys: nonStringKeys,
+      forceUpdateKeys,
     });
 
     if (!plan.hasChanges) {

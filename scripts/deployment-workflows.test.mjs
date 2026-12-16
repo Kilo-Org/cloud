@@ -1676,6 +1676,25 @@ test('sync-env-vars manages GitHub repo variables from manifest with no protecte
     readFileSync(new URL('../config/env/github.yaml', import.meta.url), 'utf8')
   );
   const declaredGithubVars = githubManifest.vars ?? {};
+  const githubRepoProductionBindings = new Map();
+  for (const [canonicalKey, entry] of Object.entries(declaredGithubVars)) {
+    const productionValue = entry.production ?? entry.value;
+    if (productionValue === undefined) continue;
+    const bindings =
+      entry.targets ?? (githubManifest.defaultTarget ? [githubManifest.defaultTarget] : []);
+    for (const binding of bindings) {
+      const target = typeof binding === 'string' ? binding : binding.target;
+      if (target !== 'github:repo') continue;
+      const only = typeof binding === 'string' ? undefined : binding.only;
+      if (only && !only.includes('production')) continue;
+      const resolvedKey =
+        typeof binding === 'object' && binding.as !== undefined ? binding.as : canonicalKey;
+      githubRepoProductionBindings.set(resolvedKey, {
+        canonicalKey,
+        productionValue,
+      });
+    }
+  }
   for (const key of [
     'AWS_GITHUB_EGRESS_BAKE_BUCKET',
     'CLOUD_AGENT_RUNTIME_BUCKET',
@@ -1696,17 +1715,13 @@ test('sync-env-vars manages GitHub repo variables from manifest with no protecte
     'VERCEL_PROJECT_ID_GLOBAL_APP',
     'VITE_POSTHOG_API_KEY',
   ]) {
+    const binding = githubRepoProductionBindings.get(key);
     assert.ok(
-      Object.hasOwn(declaredGithubVars, key),
-      `config/env/github.yaml must declare ${key}`
+      binding,
+      `config/env/github.yaml must define a production binding targeting github:repo for ${key}`
     );
-    assert.equal(declaredGithubVars[key].manual, undefined);
-    assert.ok(
-      declaredGithubVars[key].targets.some(target =>
-        typeof target === 'string' ? target === 'github:repo' : target.target === 'github:repo'
-      ),
-      `config/env/github.yaml ${key} must target github:repo`
-    );
+    assert.equal(declaredGithubVars[binding.canonicalKey].manual, undefined);
+    assert.notEqual(binding.productionValue, undefined);
   }
   assert.doesNotMatch(String(ghJob.if), /ENV_SYNC_GITHUB_ENABLED/);
   assert.doesNotMatch(String(syncWf.jobs['sync-eas'].if), /ENV_SYNC_EAS_ENABLED/);
@@ -1730,8 +1745,8 @@ test('sync-env-vars manages GitHub repo variables from manifest with no protecte
       const key = match[1];
       if (unprovisionedWorkflowVars.has(key)) continue;
       assert.ok(
-        Object.hasOwn(declaredGithubVars, key),
-        `${file} variable vars.${key} must be declared in config/env/github.yaml`
+        githubRepoProductionBindings.has(key),
+        `${file} variable vars.${key} must have a production binding targeting github:repo in config/env/github.yaml`
       );
     }
   }

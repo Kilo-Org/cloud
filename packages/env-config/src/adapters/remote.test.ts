@@ -1084,5 +1084,20 @@ vars:
       wranglerSource
     );
     expect(out.join('\n')).not.toContain('PAGES_ACCOUNT_LINKS');
+
+    const jsonOut: string[] = [];
+    expect(
+      await runCli(['check-files', '--repo-root', dir, '--json'], {
+        stdout: line => jsonOut.push(line),
+        stderr: () => undefined,
+      })
+    ).toBe(0);
+    const changes = JSON.parse(jsonOut.join('\n')) as Array<{
+      targetId: string;
+      plan?: { updates: string[]; hasChanges: boolean };
+    }>;
+    const pagesChange = changes.find(change => change.targetId === 'worker:pages');
+    expect(pagesChange?.plan?.updates).toEqual([]);
+    expect(pagesChange?.plan?.hasChanges).toBe(false);
   });
 });

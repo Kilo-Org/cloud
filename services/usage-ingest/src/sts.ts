@@ -1,11 +1,12 @@
-import type { MintBinding } from '@kilocode/service-token-client';
+import {
+  brokerProofFromEnv,
+  type BrokerProofEnv,
+  type MintBinding,
+} from '@kilocode/service-token-client';
 import { STS_ISSUERS, StsEnvironmentSchema, type StsEnvironment } from '@kilocode/sts-contracts';
 
-/**
- * The STS settings the publish routes, the usage writer and the STS canary use. The canary keeps
- * its own verifier and token client, so neither path changes the other's caches.
- */
-export type StsEnv = {
+/** STS settings shared by the publish routes, the usage writer and the STS canary. */
+export type StsEnv = BrokerProofEnv & {
   STS?: MintBinding;
   /** The STS issuer: the `iss` the publish verifier accepts and the base of its key-set URL. */
   STS_URL?: string;
@@ -25,6 +26,16 @@ export const USAGE_INGEST_RESOURCE_ORIGINS: Readonly<Record<StsEnvironment, stri
 };
 
 export const RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';
+
+export function usageIngestBrokerProof(
+  env: Pick<StsEnv, 'STS_BROKER_CALLER_HMAC_KEY' | 'STS_ENVIRONMENT'>
+) {
+  return brokerProofFromEnv(
+    env,
+    'usage-ingest',
+    env.STS_ENVIRONMENT === 'development' ? 'development' : 'production'
+  );
+}
 
 export type StsVerifyConfig = {
   stsUrl: string;

@@ -1,10 +1,21 @@
 import {
+  brokerProofFromEnv,
   workerSecretsFor,
   type BundleBinding,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
+import type { BillingWorkerEnv } from './types.js';
 
-type KiloclawBillingSecretsEnv = { STS?: BundleBinding };
+type BillingBrokerEnv = Pick<BillingWorkerEnv, 'STS_BROKER_CALLER_HMAC_KEY' | 'WORKER_ENV'>;
+type KiloclawBillingSecretsEnv = BillingBrokerEnv & { STS?: BundleBinding };
+
+export function kiloclawBillingBrokerProof(env: BillingBrokerEnv) {
+  return brokerProofFromEnv(
+    env,
+    'kiloclaw-billing',
+    env.WORKER_ENV === 'development' ? 'development' : 'production'
+  );
+}
 
 /**
  * Reads one secret from STS and returns it as stored, empty included, so every
@@ -20,5 +31,5 @@ export async function readKiloclawBillingSecret(
   if (env.STS === undefined) {
     throw new Error('STS service binding is missing');
   }
-  return workerSecretsFor(env.STS).get(name, ctx);
+  return workerSecretsFor(env.STS, { brokerProof: kiloclawBillingBrokerProof(env) }).get(name, ctx);
 }

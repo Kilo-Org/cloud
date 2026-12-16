@@ -1,7 +1,9 @@
 import {
+  brokerProofFromEnv,
   readLegacyBinding,
   secretsSource as sharedSecretsSource,
   workerSecretsFor,
+  type BrokerProofEnv,
   type BundleBinding,
   type LegacySecretValue,
   type SecretsExecutionContext,
@@ -29,7 +31,7 @@ type BindingName = (typeof BINDINGS)[KiloOpsSecretName];
  * deployment holds, `sts` reads the bundle. An absent selector means `secrets-store`; any other
  * value refuses every read. A failed bundle read fails the read; it never falls back.
  */
-export type KiloOpsSecretsEnv = Partial<Record<BindingName, LegacySecretValue>> & {
+export type KiloOpsSecretsEnv = BrokerProofEnv & Partial<Record<BindingName, LegacySecretValue>> & {
   SECRETS_SOURCE?: string;
   STS?: BundleBinding;
   /** `production` or `development`: only a production deployment gets logged for a missing source. */
@@ -77,20 +79,17 @@ export async function readKiloOpsSecret(
   name: KiloOpsSecretName,
   ctx?: SecretsExecutionContext
 ): Promise<string> {
-  return secretsSource(env) === 'sts'
-    ? readBundleSecret(env.STS, name, ctx)
-    : readLegacyBinding(env, BINDINGS[name]);
-}
-
-function readBundleSecret(
-  binding: BundleBinding | undefined,
-  name: KiloOpsSecretName,
-  ctx?: SecretsExecutionContext
-): Promise<string> {
-  if (binding === undefined) {
+  if (secretsSource(env) === 'secrets-store') return readLegacyBinding(env, BINDINGS[name]);
+  if (env.STS === undefined) {
     throw new Error('the STS source is selected but the STS service binding is missing');
   }
-  return workerSecretsFor(binding).get(name, ctx);
+  return workerSecretsFor(env.STS, {
+    brokerProof: brokerProofFromEnv(
+      env,
+      'kilo-ops',
+      env.ENVIRONMENT === 'development' ? 'development' : 'production'
+    ),
+  }).get(name, ctx);
 }
 
 /** What one read produced, for a caller that has to answer its own HTTP. */

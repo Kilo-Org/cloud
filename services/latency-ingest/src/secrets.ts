@@ -1,5 +1,7 @@
 import {
+  brokerProofFromEnv,
   workerSecretsFor,
+  type BrokerProofEnv,
   type BundleBinding,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
@@ -16,7 +18,7 @@ export const BINDINGS = {
 
 export type LatencyIngestSecretName = keyof typeof BINDINGS;
 
-export type LatencyIngestSecretsEnv = {
+export type LatencyIngestSecretsEnv = BrokerProofEnv & {
   /** `production` on the deployment; `development` on `env.local`. */
   WORKER_ENV?: string;
   /** A plain string under the local profile (`env.local`), read from `.dev.vars`. */
@@ -43,7 +45,9 @@ export async function readLatencyIngestSecret(
   }
   const binding = env.STS;
   if (binding === undefined) throw new Error('the STS service binding is missing');
-  const value = await workerSecretsFor(binding).get(name, ctx);
+  const value = await workerSecretsFor(binding, {
+    brokerProof: brokerProofFromEnv(env, 'latency-ingest', 'production'),
+  }).get(name, ctx);
   if (value.length === 0) throw new Error(`${name} is empty in the STS bundle`);
   return value;
 }

@@ -1,3 +1,4 @@
+import type { BrokerProofEnv } from '@kilocode/secrets-client';
 import type { StsBinding } from '@kilocode/worker-utils/sts-sender';
 
 export type InboundEmailQueueMessage = {
@@ -11,7 +12,7 @@ export type InboundEmailQueueMessage = {
   receivedAt: string;
 };
 
-export type AppEnv = Env & {
+export type AppEnv = Env & BrokerProofEnv & {
   INBOUND_EMAIL_QUEUE: Queue<InboundEmailQueueMessage>;
   // worker-configuration.d.ts predates the SecretsBroker binding and WORKER_ENV; this is the
   // binding's RPC shape: the bundle reader and the token minter of the same entrypoint.

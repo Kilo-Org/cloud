@@ -1,8 +1,10 @@
 import {
   SecretUnavailableError,
+  brokerProofFromEnv,
   readLegacyBinding,
   secretsSource as sharedSecretsSource,
   workerSecretsFor,
+  type BrokerProofEnv,
   type BundleBinding,
   type LegacySecretValue,
   type SecretsExecutionContext,
@@ -30,7 +32,7 @@ type LegacyBindings = Partial<Record<BindingName, LegacySecretValue>>;
  * `wrangler dev`, which `.dev.vars` sets) reads the Secrets Store binding, a `.dev.vars` string
  * included. Any other value, an absent one included, reads neither and refuses.
  */
-export type EventServiceSecretsEnv = LegacyBindings & {
+export type EventServiceSecretsEnv = BrokerProofEnv & LegacyBindings & {
   WORKER_ENV?: string;
   STS?: BundleBinding;
 };
@@ -84,8 +86,9 @@ export async function readEventServiceSecret(
     throw new Error('WORKER_ENV must be either "production" or "development"');
   }
   if (source === 'secrets-store') return readLegacySecret(env, name);
-  const binding = env.STS;
-  const value = await workerSecretsFor(binding).get(name, ctx);
+  const value = await workerSecretsFor(env.STS, {
+    brokerProof: brokerProofFromEnv(env, 'event-service', 'production'),
+  }).get(name, ctx);
   logStsReadOnce(value);
   return value;
 }

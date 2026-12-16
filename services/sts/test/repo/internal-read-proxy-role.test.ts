@@ -204,18 +204,15 @@ describe('setup-internal-read-proxy.sql schema-sync guard', () => {
 
   it('documents every column-excluded table in the security-model header', () => {
     const sqlText = readFileSync(join(serviceRoot, 'sql/setup-internal-read-proxy.sql'), 'utf8');
-    const header = /the column-excluded tables \(([\s\S]*?)\), which receive explicit/.exec(sqlText);
-    expect(header, 'security-model header must enumerate column-excluded tables').not.toBeNull();
-    const documentedTables = new Set(
-      [...header![1].matchAll(/`([a-z0-9_]+)`/g)].map(m => m[1])
-    );
-    const insert = /INSERT INTO kilo_irp_excluded_columns \(relname, attname\) VALUES([\s\S]*?);/.exec(
+    const header = /the column-excluded tables \(([\s\S]*?)\), which receive explicit/.exec(
       sqlText
     );
+    expect(header, 'security-model header must enumerate column-excluded tables').not.toBeNull();
+    const documentedTables = new Set([...header![1].matchAll(/`([a-z0-9_]+)`/g)].map(m => m[1]));
+    const insert =
+      /INSERT INTO kilo_irp_excluded_columns \(relname, attname\) VALUES([\s\S]*?);/.exec(sqlText);
     expect(insert, 'kilo_irp_excluded_columns seed must exist').not.toBeNull();
-    const actualTables = new Set(
-      [...insert![1].matchAll(/\('([a-z0-9_]+)',/g)].map(m => m[1])
-    );
+    const actualTables = new Set([...insert![1].matchAll(/\('([a-z0-9_]+)',/g)].map(m => m[1]));
     expect(documentedTables).toEqual(actualTables);
   });
 });

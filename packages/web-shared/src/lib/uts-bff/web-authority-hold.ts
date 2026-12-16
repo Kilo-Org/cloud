@@ -28,6 +28,7 @@ import { bumpBrowserSessionReadEpoch } from './browser-session-config';
 import { markUtsAccountCopy } from './account-import-marker';
 import {
   invalidatesWebAccountCopy,
+  webAuthorityEnabled,
   webAuthorityHoldEnabled,
   WebAuthorityHoldUnavailable,
 } from './web-authority-events';
@@ -88,17 +89,33 @@ function subjectVersion(subject: string) {
   );
 }
 
+function isUndefinedTableError(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 5 && current && typeof current === 'object'; depth++) {
+    const record = current as { code?: unknown; cause?: unknown };
+    if (record.code === '42P01') return true;
+    current = record.cause;
+  }
+  return false;
+}
+
 export async function requiresWebAuthorityHold(
   subject: string,
   fromDb: typeof db | DrizzleTransaction = db
 ) {
-  const [row] = await fromDb
-    .select({
-      held: uts_web_authority_versions.hold_required,
-      deleted: uts_web_authority_versions.deleted,
-    })
-    .from(uts_web_authority_versions)
-    .where(subjectVersion(subject));
+  let row: { held: boolean; deleted: boolean } | undefined;
+  try {
+    [row] = await fromDb
+      .select({
+        held: uts_web_authority_versions.hold_required,
+        deleted: uts_web_authority_versions.deleted,
+      })
+      .from(uts_web_authority_versions)
+      .where(subjectVersion(subject));
+  } catch (error) {
+    if (!webAuthorityEnabled() && isUndefinedTableError(error)) return false;
+    throw error;
+  }
   return row?.held === true && !row.deleted;
 }
 

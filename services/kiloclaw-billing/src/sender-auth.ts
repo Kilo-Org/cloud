@@ -9,7 +9,7 @@ import {
   webInternalCredential,
   type WebInternalCredentialFailure,
 } from '@kilocode/worker-utils/web-internal-credential';
-import { readKiloclawBillingSecret } from './secrets.js';
+import { kiloclawBillingBrokerProof, readKiloclawBillingSecret } from './secrets.js';
 import type { BillingWorkerEnv } from './types.js';
 
 /** The resolved credential as the header a request carries. */
@@ -59,7 +59,7 @@ export async function billingSideEffectsCredential(
       secret: () => readKiloclawBillingSecret(env, 'INTERNAL_API_SECRET', ctx),
     },
     url,
-    { ctx }
+    { ctx, brokerProof: kiloclawBillingBrokerProof(env) }
   );
   if (credential.kind === 'unavailable') {
     throw new SenderCredentialError(credential.reason, credential.reason === 'token_unavailable');
@@ -83,7 +83,9 @@ export async function kiloclawPlatformCredential(
     if (!secret) throw new SenderCredentialError('secret_missing', false);
     return { header: 'x-internal-api-key', value: secret };
   }
-  const read = await readStsToken(env.STS, STS_KILOCLAW_PLATFORM_LIFECYCLE_WRITE, ctx);
+  const read = await readStsToken(env.STS, STS_KILOCLAW_PLATFORM_LIFECYCLE_WRITE, ctx, {
+    brokerProof: kiloclawBillingBrokerProof(env),
+  });
   if (read.kind === 'unavailable') {
     throw new SenderCredentialError(read.reason, read.reason === 'token_unavailable');
   }

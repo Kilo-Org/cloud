@@ -1,7 +1,9 @@
 import {
+  brokerProofFromEnv,
   readLegacyBinding,
   secretsSource as sharedSecretsSource,
   workerSecretsFor,
+  type BrokerProofEnv,
   type BundleBinding,
   type LegacySecretValue,
   type SecretsExecutionContext,
@@ -29,12 +31,23 @@ type LegacyBindings = Partial<Record<BindingName, LegacySecretValue>>;
  * `wrangler dev`, which `.dev.vars` sets) reads the Secrets Store binding, a `.dev.vars` string
  * included. Any other value, an absent one included, reads neither and refuses.
  */
-export type GmailPushSecretsEnv = LegacyBindings & {
-  WORKER_ENV?: string;
-  STS?: BundleBinding;
-};
+export type GmailPushSecretsEnv = BrokerProofEnv &
+  LegacyBindings & {
+    WORKER_ENV?: string;
+    STS?: BundleBinding;
+  };
 
 export type SecretsSource = 'secrets-store' | 'sts';
+
+export function gmailPushBrokerProof(
+  env: Pick<GmailPushSecretsEnv, 'STS_BROKER_CALLER_HMAC_KEY' | 'WORKER_ENV'>
+) {
+  return brokerProofFromEnv(
+    env,
+    'cloudflare-gmail-push',
+    env.WORKER_ENV === 'development' ? 'development' : 'production'
+  );
+}
 
 /** The source `WORKER_ENV` fixes, or `undefined` for an environment this Worker does not run in. */
 export function secretsSource(
@@ -75,8 +88,10 @@ export async function readGmailPushSecret(
     throw new Error('WORKER_ENV must be either "production" or "development"');
   }
   if (source === 'secrets-store') return readLegacySecret(env, name);
-  const binding = env.STS;
-  const value = await workerSecretsFor(binding).get(name, ctx);
+  const value = await workerSecretsFor(env.STS, { brokerProof: gmailPushBrokerProof(env) }).get(
+    name,
+    ctx
+  );
   logStsReadOnce(value);
   return value;
 }

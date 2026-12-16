@@ -237,6 +237,8 @@ jobs:
           AWS_REGION: us-east-1
           STACK_NAME: github-egress
           AMI_ID: ${{ steps.bake.outputs.ami_id }}
+          RESOLVED_SHA: ${{ needs.build.outputs.resolved_sha }}
+          BUNDLE_SHA256: ${{ needs.build.outputs.bundle_sha256 }}
           TEMPLATE_PATH: services/github-egress/deploy/aws/template.egress.json
           STACK_POLICY_PATH: .ci-helpers/services/github-egress/deploy/aws/stack-policy.json
         run: |
@@ -244,7 +246,7 @@ jobs:
           bash "$GITHUB_WORKSPACE/.ci-helpers/services/github-egress/deploy/aws/deploy.sh"
           {
             echo "Deployed \`@kilocode/github-egress\`"
-            echo "- Commit: \`${{ needs.build.outputs.resolved_sha }}\`"
-            echo "- Bundle SHA-256: \`${{ needs.build.outputs.bundle_sha256 }}\`"
-            echo "- AMI: \`${{ steps.bake.outputs.ami_id }}\`"
+            echo "- Commit: \`${RESOLVED_SHA}\`"
+            echo "- Bundle SHA-256: \`${BUNDLE_SHA256}\`"
+            echo "- AMI: \`${AMI_ID}\`"
           } >> "$GITHUB_STEP_SUMMARY"

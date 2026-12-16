@@ -72,7 +72,7 @@ function normalizedSet(modelIds: readonly string[] | undefined): Set<string> {
   return new Set((modelIds ?? []).map(normalizeModelId));
 }
 
-/** Only for settings after classifying the catalog, not for arbitrary stored subsets. */
+/** Whether reconciliation targets the entire catalog. A stored list may still lag that target. */
 export function canOmitModelAllowList(settings: OrganizationSettings): boolean {
   return (
     !settings.disable_new_models &&

@@ -647,8 +647,12 @@ export const organizationsSettingsRouter = createTRPCRouter({
             }
             const next = { ...previousSettings, disable_new_models };
             const allowed = readModelAllowList(previousSettings);
-            if (disable_new_models && allowed === undefined) {
-              // Pin today's catalog before a later sync can introduce new models.
+            if (
+              disable_new_models &&
+              (allowed === undefined || canOmitModelAllowList(previousSettings))
+            ) {
+              // A redundant list awaiting cleanup can lag the catalog. Pin today's models on
+              // transition, but never refresh a baseline that was already pinned.
               const catalog = await readModelCatalogUnderLock(tx, prefetchedCatalog);
               if (!catalog?.modelIds.size) throw missingModelCatalogError();
               next.model_allow_list = computeModelAllowList(catalog.modelIds, next.model_deny_list);
@@ -725,6 +729,8 @@ export const organizationsSettingsRouter = createTRPCRouter({
             if (modelRequest) {
               const catalog = await readModelCatalogUnderLock(tx, prefetchedCatalog);
               if (catalog) {
+                // An empty snapshot would turn a model edit into an explicit deny-all.
+                if (catalog.modelIds.size === 0) throw missingModelCatalogError();
                 catalogModelIds = catalog.modelIds;
                 const lists = modelAccessListsForUpdate({
                   settings: currentSettings,

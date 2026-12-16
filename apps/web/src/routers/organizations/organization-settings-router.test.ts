@@ -997,6 +997,24 @@ describe('organizations settings trpc router', () => {
         expect(await auditMessages()).toEqual([]);
       });
 
+      it('rejects a model edit when a snapshot has no routable models', async () => {
+        await db.insert(modelsByProvider).values({
+          data: buildCatalogSnapshot([
+            { slug: 'byok-only', models: ['byok/model'], byokOnly: true },
+          ]),
+        });
+        const caller = await createCallerForUser(owner.id);
+
+        await expect(
+          caller.organizations.settings.updateAllowLists({
+            organizationId: allowListOrg.id,
+            model_deny_list: [],
+          })
+        ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+        expect((await getOrganizationById(allowListOrg.id))?.settings).toEqual({});
+        expect(await auditMessages()).toEqual([]);
+      });
+
       it('can still update a deny-only baseline when there is no snapshot', async () => {
         await mutateOrganizationSettings(allowListOrg.id, () => ({
           model_deny_list: ['openai/gpt-4.1:free', 'anthropic/claude-3-opus'],
@@ -2377,18 +2395,45 @@ describe('organizations settings trpc router', () => {
         ).resolves.toMatchObject({ settings: { disable_new_models: true } });
       });
 
-      it('fails without a catalog rather than enabling the policy without a baseline', async () => {
+      it.each([{}, { model_allow_list: ['openai/gpt-4o'] }])(
+        'requires a catalog to pin an unrestricted baseline: %j',
+        async settings => {
+          await mutateOrganizationSettings(testOrganization.id, () => settings);
+          const caller = await createCallerForUser(owner.id);
+
+          await expect(
+            caller.organizations.settings.updateNewModelsPolicy({
+              organizationId: testOrganization.id,
+              disable_new_models: true,
+            })
+          ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+
+          expect((await getOrganizationById(testOrganization.id))?.settings).toEqual(settings);
+          expect(await auditMessages(testOrganization.id)).toEqual([]);
+        }
+      );
+
+      it('pins the latest catalog while a redundant list awaits cleanup, but never repins on retry', async () => {
         const caller = await createCallerForUser(owner.id);
-
-        await expect(
-          caller.organizations.settings.updateNewModelsPolicy({
-            organizationId: testOrganization.id,
-            disable_new_models: true,
-          })
-        ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
-
-        expect((await getOrganizationById(testOrganization.id))?.settings).toEqual({});
-        expect(await auditMessages(testOrganization.id)).toEqual([]);
+        await mutateOrganizationSettings(testOrganization.id, () => ({
+          model_allow_list: ['openai/gpt-4o', 'retired/model'],
+          model_deny_list: [],
+        }));
+        await storeCatalogSnapshot();
+        const input = { organizationId: testOrganization.id, disable_new_models: true };
+        const pinned = await caller.organizations.settings.updateNewModelsPolicy(input);
+        expect(pinned.settings.model_allow_list).toEqual([
+          'anthropic/claude-3-opus',
+          'openai/gpt-4.1',
+          'openai/gpt-4o',
+        ]);
+        await db.insert(modelsByProvider).values({
+          data: buildCatalogSnapshot([
+            { slug: 'openai', models: ['openai/gpt-4o', 'openai/later'] },
+          ]),
+        });
+        const retry = await caller.organizations.settings.updateNewModelsPolicy(input);
+        expect(retry.settings).toEqual(pinned.settings);
       });
 
       it('pins the current catalog and records an audit log', async () => {
@@ -2467,9 +2512,11 @@ describe('organizations settings trpc router', () => {
             model_allow_list: ['openai/gpt-4.1', 'openai/gpt-4o'],
           },
         },
-        { snapshot: true, settings: { model_allow_list: ['openai/gpt-4o'] } },
         { snapshot: true, settings: { model_allow_list: [] } },
-        { snapshot: false, settings: { model_allow_list: ['openai/gpt-4o'] } },
+        {
+          snapshot: false,
+          settings: { model_allow_list: ['openai/gpt-4o'], model_deny_list: ['openai/gpt-4.1'] },
+        },
       ])('keeps restricted or unverified lists on toggle: %j', async ({ snapshot, settings }) => {
         if (snapshot) await storeCatalogSnapshot();
         await mutateOrganizationSettings(testOrganization.id, () => settings);

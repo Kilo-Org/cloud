@@ -1738,12 +1738,22 @@ test('sync-env-vars manages GitHub repo variables from manifest with no protecte
     'STS_WATCH_ZONE_ID',
     'VERCEL_FIREWALL_PR_OIDC_POLICY_ID',
   ]);
+  // Variables of a protected GitHub environment, which only an admin can set: a job in a missing
+  // or auto-created environment gets no value and fails closed. They must never be repository
+  // variables, because a repository value would reach such a job.
+  const environmentWorkflowVars = new Set([
+    'AWS_BYOC_RELEASE_BAKE_ROLE_ARN',
+    'AWS_BYOC_RELEASE_PUBLISH_ROLE_ARN',
+  ]);
+  for (const key of environmentWorkflowVars) {
+    assert.ok(!githubRepoProductionBindings.has(key), `${key} must not be a repository variable`);
+  }
   const workflowDirUrl = new URL('../.github/workflows/', import.meta.url);
   for (const file of readdirSync(workflowDirUrl).filter(f => /\.ya?ml$/.test(f))) {
     const raw = readFileSync(new URL(file, workflowDirUrl), 'utf8');
     for (const match of raw.matchAll(/\bvars\.([A-Z0-9_]+)\b/g)) {
       const key = match[1];
-      if (unprovisionedWorkflowVars.has(key)) continue;
+      if (unprovisionedWorkflowVars.has(key) || environmentWorkflowVars.has(key)) continue;
       assert.ok(
         githubRepoProductionBindings.has(key),
         `${file} variable vars.${key} must have a production binding targeting github:repo in config/env/github.yaml`
@@ -7117,6 +7127,154 @@ fi
   } finally {
     rmSync(fixture, { recursive: true, force: true });
   }
+});
+
+test('the BYOC image release keeps baking and publication in separate roles', () => {
+  const release = workflow('byoc-image-release');
+  const account = JSON.parse(
+    readFileSync(
+      new URL(
+        '../services/cloud-agent-next/deploy/aws/template.release-account.json',
+        import.meta.url
+      ),
+      'utf8'
+    )
+  );
+  const { Parameters: parameters, Resources: resources, Outputs: outputs } = account;
+  const statements = role =>
+    resources[role].Properties.Policies.flatMap(policy => policy.PolicyDocument.Statement);
+  const actions = role => statements(role).flatMap(statement => [statement.Action].flat());
+  const trust = role =>
+    resources[role].Properties.AssumeRolePolicyDocument.Statement[0].Condition.StringEquals;
+
+  // Each AWS job reaches only its own role, from main of this workflow file.
+  assert.deepEqual(
+    Object.entries(release.jobs)
+      .filter(([, job]) => job.permissions?.['id-token'] === 'write')
+      .map(([name, job]) => [name, job.environment]),
+    [
+      ['bake', parameters.BakeEnvironment.Default],
+      ['publish', parameters.PublicationEnvironment.Default],
+    ]
+  );
+  assert.equal(release.permissions['id-token'], undefined);
+  for (const [job, role, environment, variable] of [
+    ['bake', 'BakeRole', 'BakeEnvironment', 'AWS_BYOC_RELEASE_BAKE_ROLE_ARN'],
+    ['publish', 'PublishRole', 'PublicationEnvironment', 'AWS_BYOC_RELEASE_PUBLISH_ROLE_ARN'],
+  ]) {
+    const credentials = release.jobs[job].steps.find(step =>
+      step.uses?.startsWith('aws-actions/configure-aws-credentials@')
+    );
+    assert.equal(credentials.with['role-to-assume'], `\${{ vars.${variable} }}`);
+    assert.deepEqual(trust(role), {
+      'token.actions.githubusercontent.com:aud': 'sts.amazonaws.com',
+      'token.actions.githubusercontent.com:sub': {
+        'Fn::Sub': `repo:\${GitHubOrg}@\${GitHubOwnerId}/\${GitHubRepo}@\${GitHubRepoId}:environment:\${${environment}}`,
+      },
+      'token.actions.githubusercontent.com:repository_owner_id': { Ref: 'GitHubOwnerId' },
+      'token.actions.githubusercontent.com:repository_id': { Ref: 'GitHubRepoId' },
+      'token.actions.githubusercontent.com:ref': 'refs/heads/main',
+      'token.actions.githubusercontent.com:environment': { Ref: environment },
+      'token.actions.githubusercontent.com:job_workflow_ref': {
+        'Fn::Sub':
+          '${GitHubOrg}/${GitHubRepo}/.github/workflows/byoc-image-release.yml@refs/heads/main',
+      },
+    });
+  }
+  assert.equal(release.jobs.publish.needs, 'bake');
+  assert.match(outputs.BakeRoleArn.Description, /^Environment variable .* byoc-image-bake /);
+  assert.match(
+    outputs.PublishRoleArn.Description,
+    /^Environment variable .* byoc-image-publication /
+  );
+
+  // The bake role cannot publish and the publish role cannot launch; neither changes IAM.
+  assert.ok(actions('BakeRole').includes('ec2:RunInstances'));
+  assert.ok(!actions('BakeRole').includes('ec2:ModifyImageAttribute'));
+  assert.ok(actions('PublishRole').includes('ec2:ModifyImageAttribute'));
+  assert.ok(
+    !actions('PublishRole').some(action => /^ec2:(?:RunInstances|CreateImage)$/.test(action))
+  );
+  for (const role of ['BakeRole', 'PublishRole']) {
+    assert.ok(!actions(role).some(action => action.includes('*')), `${role} uses no wildcards`);
+    const iam = statements(role).filter(statement =>
+      [statement.Action].flat().some(action => action.startsWith('iam:'))
+    );
+    assert.deepEqual(
+      iam.map(statement => [statement.Action, statement.Resource]),
+      role === 'BakeRole' ? [['iam:PassRole', { 'Fn::GetAtt': ['BuilderRole', 'Arn'] }]] : []
+    );
+  }
+  assert.deepEqual(resources.BakeSecurityGroup.Properties.SecurityGroupIngress, undefined);
+  const bakeStatement = sid => statements('BakeRole').find(statement => statement.Sid === sid);
+  assert.deepEqual(bakeStatement('LaunchInBakeNetwork').Resource, [
+    { 'Fn::Sub': 'arn:${AWS::Partition}:ec2:us-east-1::image/*' },
+    { 'Fn::Sub': 'arn:${AWS::Partition}:ec2:us-east-1:${AWS::AccountId}:subnet/${BakeSubnet}' },
+    {
+      'Fn::Sub':
+        'arn:${AWS::Partition}:ec2:us-east-1:${AWS::AccountId}:security-group/${BakeSecurityGroup}',
+    },
+    { 'Fn::Sub': 'arn:${AWS::Partition}:ec2:us-east-1:${AWS::AccountId}:network-interface/*' },
+  ]);
+  assert.deepEqual(bakeStatement('LaunchTaggedBuilder').Condition, {
+    StringEquals: { 'aws:RequestTag/kilo:purpose': 'image-bake' },
+  });
+  assert.deepEqual(bakeStatement('TagOnCreate').Condition, {
+    StringEquals: { 'ec2:CreateAction': ['RunInstances', 'CreateImage'] },
+  });
+  assert.deepEqual(bakeStatement('PassBuilderRole').Condition, {
+    StringEquals: { 'iam:PassedToService': 'ec2.amazonaws.com' },
+  });
+
+  // The publish role makes only a release layer public and creates templates without replacing one.
+  const publication = action =>
+    statements('PublishRole').find(statement => statement.Action === action).Condition;
+  assert.deepEqual(publication('ec2:ModifyImageAttribute'), {
+    StringEquals: {
+      'aws:ResourceTag/kilo:purpose': 'image-bake',
+      'aws:ResourceTag/kilo:image-layer': 'release',
+    },
+  });
+  assert.deepEqual(publication('s3:PutObject'), { Null: { 's3:if-none-match': 'false' } });
+  const publishScript = release.jobs.publish.steps.map(step => step.run ?? '').join('\n');
+  assert.match(publishScript, /aws s3api put-object --if-none-match '\*'/);
+  assert.doesNotMatch(publishScript, /aws s3 cp/);
+
+  // A partial rerun consumes the candidate from its successful upstream jobs.
+  assert.match(release.jobs.bundle.env.BUNDLE_ARTIFACT, /github\.run_attempt/);
+  assert.equal(release.jobs.bundle.outputs.filename, '${{ steps.bundle.outputs.filename }}');
+  assert.equal(release.jobs.bake.env.BUNDLE_ARTIFACT, '${{ needs.bundle.outputs.filename }}');
+  const check = release.jobs.publish.steps.find(step => step.id === 'check');
+  const template = release.jobs.publish.steps.find(step => step.id === 'template');
+  assert.equal(check.env.BAKE_RUN, '${{ needs.bake.outputs.bake_run }}');
+  assert.equal(check.env.BUNDLE_SHA256, '${{ needs.bake.outputs.bundle_sha256 }}');
+  assert.equal(template.env.TEMPLATE_SHA256, '${{ needs.bake.outputs.template_sha256 }}');
+  assert.equal(template.env.RELEASE_BUCKET, '${{ needs.bake.outputs.release_bucket }}');
+
+  // A failed or cancelled run still terminates its builders and reports what it published.
+  const always = "always() && steps.aws.outcome == 'success'";
+  assert.match(release.jobs.bake.env.KILO_BAKE_RUN_TAG, /github\.run_id/);
+  const cleanup = release.jobs.bake.steps.at(-1);
+  assert.equal(cleanup.if, always);
+  assert.match(cleanup.run, /Name=tag:kilo:bake-run,Values=\$KILO_BAKE_RUN_TAG/);
+  assert.match(cleanup.run, /aws ec2 terminate-instances/);
+  assert.equal(release.jobs.publish.steps.at(-1).if, always);
+
+  // Every repository variable the workflow reads is a stack output.
+  const variables = new Set(
+    JSON.stringify(release.jobs)
+      .match(/vars\.AWS_BYOC_RELEASE_[A-Z_]+/g)
+      .map(v => v.slice(5))
+  );
+  const named = new Set(
+    Object.values(outputs).flatMap(
+      output =>
+        /(?:Repository|Environment) variable (AWS_BYOC_RELEASE_[A-Z_]+)\b/.exec(
+          output.Description ?? ''
+        )?.[1] ?? []
+    )
+  );
+  assert.deepEqual([...variables].toSorted(), [...named].toSorted());
 });
 
 if (!isMainThread) {

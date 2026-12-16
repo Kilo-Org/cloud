@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, generateKeyPairSync } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { buildBundle } from './build-bundle.mjs';
+import { signProxyRelease } from './sign-proxy-release.mjs';
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
@@ -54,11 +56,73 @@ test('bundles the release layer and the runtime archives with a manifest that in
     execFileSync('mkdir', [unpacked]);
     execFileSync('tar', ['-xzf', output, '-C', unpacked]);
     execFileSync('shasum', ['-a', '256', '-c', 'manifest.sha256'], { cwd: unpacked });
+    assert.deepEqual(
+      readFileSync(join(unpacked, 'release-keys.json')),
+      readFileSync(new URL('./release-keys.json', import.meta.url))
+    );
     for (const artifact of store.artifacts)
       assert.equal(
         readFileSync(join(unpacked, `runtime/${artifact.sha256}.tar.zst`), 'utf8'),
         `${artifact.role} archive`
       );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('ships a proxy updater that verifies a signed release with the bundled key', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ec2-image-bundle-test-'));
+  try {
+    const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+    const releaseKeys = join(root, 'test-keys.json');
+    const publicPem = publicKey.export({ type: 'spki', format: 'pem' });
+    const privatePem = privateKey.export({ type: 'pkcs8', format: 'pem' });
+    writeFileSync(
+      releaseKeys,
+      `{"test":${JSON.stringify(privatePem)},"test":${JSON.stringify(publicPem)}}`
+    );
+    const output = join(root, 'bundle.tar.gz');
+    await buildBundle(output, undefined, { releaseKeys });
+    execFileSync('tar', ['-xzf', output, '-C', root]);
+    const { verifyProxyReleaseSignature } = await import(
+      pathToFileURL(join(root, 'proxy-updater.mjs'))
+    );
+    const bundledKeys = readFileSync(join(root, 'release-keys.json'), 'utf8');
+    assert.equal(bundledKeys.includes('PRIVATE KEY'), false);
+    const keys = JSON.parse(bundledKeys);
+    const release = signProxyRelease({
+      bytes: readFileSync(join(root, 'stack-proxy.mjs')),
+      url: 'https://example.com/stack-proxy.mjs',
+      version: '2026.12.16-test',
+      keyId: 'test',
+      privateKeyPem: privateKey,
+    });
+    assert.equal(verifyProxyReleaseSignature(release, keys), true);
+    assert.equal(verifyProxyReleaseSignature({ ...release, sha256: '0'.repeat(64) }, keys), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('refuses to bundle an empty trust store or private key material', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ec2-image-bundle-test-'));
+  try {
+    const releaseKeys = join(root, 'test-keys.json');
+    const output = join(root, 'bundle.tar.gz');
+    writeFileSync(releaseKeys, '{}');
+    await assert.rejects(
+      buildBundle(output, undefined, { releaseKeys }),
+      /at least one Ed25519 public key/
+    );
+    const { privateKey } = generateKeyPairSync('ed25519');
+    writeFileSync(
+      releaseKeys,
+      JSON.stringify({ test: privateKey.export({ type: 'pkcs8', format: 'pem' }) })
+    );
+    await assert.rejects(
+      buildBundle(output, undefined, { releaseKeys }),
+      /invalid Ed25519 public key/
+    );
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -80,6 +144,33 @@ test('refuses a runtime archive that does not match its release', async () => {
       buildBundle(join(root, 'bundle.tar.gz'), { root: join(root, 'store'), releases: [] }),
       /At least one runtime release/
     );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('bundles no runtime archives without a runtime store, and install accepts that', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ec2-image-bundle-test-'));
+  try {
+    const output = join(root, 'bundle.tar.gz');
+    const { files } = await buildBundle(output, undefined);
+    assert.ok(files.includes('install'));
+    assert.ok(!files.some(name => name.startsWith('runtime/')));
+    // The archive step of `install`, run with no runtime directory and with one archive.
+    const step = readFileSync(new URL('./install', import.meta.url), 'utf8').match(
+      /^for archive in runtime\/\*\.tar\.zst; do\n[\s\S]*?^done$/m
+    );
+    assert.ok(step, 'install has the archive step');
+    const archives = join(root, 'archives');
+    mkdirSync(archives);
+    const script = step[0].replaceAll('/opt/kilo-cloud/archives/', `${archives}/`);
+    const work = join(root, 'work');
+    mkdirSync(work);
+    execFileSync('sh', ['-eu', '-c', script], { cwd: work });
+    mkdirSync(join(work, 'runtime'));
+    writeFileSync(join(work, 'runtime', `${sha256('a')}.tar.zst`), 'a');
+    execFileSync('sh', ['-eu', '-c', script], { cwd: work });
+    assert.equal(readFileSync(join(archives, `${sha256('a')}.tar.zst`), 'utf8'), 'a');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

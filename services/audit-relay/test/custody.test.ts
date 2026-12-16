@@ -391,6 +391,31 @@ it('refuses an ack it cannot keep instead of dropping it from the ahead buffer',
   await expect(readAck()).resolves.toMatchObject({ through: overflowing, ahead: [] });
 });
 
+it('refreshes the saved verifier floor before refusing an overflowing ack', async () => {
+  const stream = uniqueStream('custody-ahead-refresh');
+  const registry = getRegistryDOStub(env);
+  const key = `axiom_acked:${stream}`;
+  await runInDurableObject(registry, (_instance, state) =>
+    state.storage.put(key, {
+      through: 1,
+      ahead: Array.from({ length: 64 }, (_, index) => {
+        const seq = 3 + index * 2;
+        return [seq, seq];
+      }),
+      baselineSeq: 0,
+      baselineAt: 0,
+      baselineSeeded: false,
+    })
+  );
+  await runInDurableObject(getVerifierDOStub(env, stream), (_instance, state) =>
+    state.storage.put('legacy_floor', 130)
+  );
+
+  await expect(registry.noteAxiomAcked(stream, 131, 131)).resolves.toBe('ok');
+  const ack = await runInDurableObject(registry, (_instance, state) => state.storage.get(key));
+  expect(ack).toMatchObject({ through: 131, ahead: [] });
+});
+
 it('an ack before the first sweep seeds above the legacy registry head', async () => {
   const stream = uniqueStream('custody-legacy-head-ack');
   const registry = getRegistryDOStub(env);

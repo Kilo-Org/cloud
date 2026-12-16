@@ -251,14 +251,10 @@ export class RegistryDO extends DurableObject<Env> {
     }
     const key = `axiom_acked:${stream}`;
     const existing = this.ctx.storage.kv.get<AxiomAckState>(key);
-    // The custody sweep reconciles existing rows with later floors.
-    const floor = existing === undefined ? await this.legacyFloor(stream) : 0;
     // The prune clock is the incoming receipt's own ack time (when a caller supplies
     // one, as every direct delivery does); a fold-only legacy call prunes by wall clock.
     const now = receipt?.ackedAt ?? Date.now();
-    // Re-read a missing row after the floor lookup: a concurrent ack or sweep can seed it
-    // during the RPC. With an existing row, there is no await before this transaction.
-    return this.ctx.storage.transactionSync((): 'ok' | 'conflict' => {
+    const storeAck = (floor: number, cached?: AxiomAckState): 'ok' | 'conflict' | 'overflow' => {
       const kv = this.ctx.storage.kv;
       // Bounded receipt pruning, in this same turn as the fold: up to
       // RECEIPT_PRUNE_SCAN_LIMIT of the stream's receipts (rotating past a stored
@@ -320,7 +316,7 @@ export class RegistryDO extends DurableObject<Env> {
       ) {
         return 'conflict';
       }
-      const current = existing ??
+      const current = cached ??
         kv.get<AxiomAckState>(key) ?? {
           through: floor,
           ahead: [],
@@ -344,11 +340,7 @@ export class RegistryDO extends DurableObject<Env> {
         ...current.ahead,
         [fromSeq, toSeq] as [number, number],
       ]);
-      // A receipt that does not fit would be discarded, and the batch's ack settled without it:
-      // fail the delivery so the queue retries after an earlier ack closes a gap.
-      if (ahead.length > MAX_AHEAD_RANGES) {
-        throw new Error('axiom ack ahead buffer full');
-      }
+      if (ahead.length > MAX_AHEAD_RANGES) return 'overflow';
       if (receipt !== undefined && receiptKey !== null && existingReceipt === undefined) {
         kv.put(receiptKey, { digest: receipt.digest, key: receipt.key, ackedAt: receipt.ackedAt });
       }
@@ -365,7 +357,17 @@ export class RegistryDO extends DurableObject<Env> {
       });
       pruneExpiredReceipts(through);
       return 'ok';
-    });
+    };
+
+    if (existing !== undefined) {
+      const result = this.ctx.storage.transactionSync(() => storeAck(0, existing));
+      if (result !== 'overflow') return result;
+    }
+    // A newer floor can free space. Re-read the row in the transaction after the RPC.
+    const floor = await this.legacyFloor(stream);
+    const result = this.ctx.storage.transactionSync(() => storeAck(floor));
+    if (result === 'overflow') throw new Error('axiom ack ahead buffer full');
+    return result;
   }
 
   /**

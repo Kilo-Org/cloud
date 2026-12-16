@@ -368,6 +368,10 @@ if (args[0] === 'ec2' && args[1] === 'describe-launch-templates') {
   process.exit(0);
 }
 if (args[0] === 'autoscaling' && args[1] === 'describe-auto-scaling-groups') {
+  if (args.includes('text')) {
+    console.log('i-0old00000000001\ti-0old00000000002');
+    process.exit(0);
+  }
   console.log(JSON.stringify([
     { AutoScalingGroupName: 'github-egress-egress-a', Instances: [{ InstanceId: 'i-0a0000000000001', LifecycleState: 'InService', LaunchTemplate: { Version: '5' } }] },
     { AutoScalingGroupName: 'github-egress-egress-b', Instances: [{ InstanceId: 'i-0b0000000000002', LifecycleState: 'InService', LaunchTemplate: { Version: '5' } }] },
@@ -637,6 +641,85 @@ printf 'ok\\n'
     assert.equal(result.status, 0, result.stderr);
     assert.equal(readFileSync(counterFile, 'utf8'), '3');
     const executeCalls = readCalls().filter(
+      c => c[0] === 'cloudformation' && c[1] === 'execute-change-set'
+    );
+    assert.equal(executeCalls.length, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('deploy.sh fails verification and rolls back when describe-launch-templates fails', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'egress-deploy-lt-fail-'));
+  try {
+    const { binDir, readCalls } = makeFakeBin(
+      dir,
+      deployAwsHandler(`
+if (args[0] === 'ec2' && args[1] === 'describe-launch-templates') {
+  console.error('AccessDenied');
+  process.exit(254);
+}
+`)
+    );
+    const result = spawnSync('bash', [deployScript], {
+      env: {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH}`,
+        AMI_ID: 'ami-0a0000000000002',
+        POLL_INTERVAL_SECONDS: '1',
+        HEALTH_POLL_SECONDS: '2',
+        PUBLIC_HEALTH_POLL_SECONDS: '2',
+        LOG_POLL_SECONDS: '2',
+      },
+      encoding: 'utf8',
+    });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /describe-launch-templates failed/);
+    const calls = readCalls();
+    const executeCalls = calls.filter(
+      c => c[0] === 'cloudformation' && c[1] === 'execute-change-set'
+    );
+    assert.equal(executeCalls.length, 2);
+    assert.match(executeCalls[1].join(' '), /github-egress-rollback-/);
+    assert.ok(!calls.some(c => c[0] === 'ec2' && c[1] === 'deregister-image'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('deploy.sh skips fresh CloudWatch log requirement for unchanged instances on metadata-only ASG updates', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'egress-deploy-no-replace-'));
+  try {
+    const { binDir, readCalls } = makeFakeBin(
+      dir,
+      deployAwsHandler(`
+if (args[0] === 'autoscaling' && args[1] === 'describe-auto-scaling-groups' && args.includes('text')) {
+  console.log('i-0a0000000000001\\ti-0b0000000000002');
+  process.exit(0);
+}
+if (args[0] === 'logs' && args[1] === 'filter-log-events') {
+  console.log('0');
+  process.exit(0);
+}
+`)
+    );
+    const result = spawnSync('bash', [deployScript], {
+      env: {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH}`,
+        AMI_ID: 'ami-0a0000000000002',
+        KEEP_AMIS: '2',
+        POLL_INTERVAL_SECONDS: '0',
+        HEALTH_POLL_SECONDS: '2',
+        PUBLIC_HEALTH_POLL_SECONDS: '2',
+        LOG_POLL_SECONDS: '2',
+      },
+      encoding: 'utf8',
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const calls = readCalls();
+    assert.ok(!calls.some(c => c[0] === 'logs' && c[1] === 'filter-log-events'));
+    const executeCalls = calls.filter(
       c => c[0] === 'cloudformation' && c[1] === 'execute-change-set'
     );
     assert.equal(executeCalls.length, 1);

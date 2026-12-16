@@ -239,49 +239,68 @@ create_and_inspect_changeset() {
   return 0
 }
 
+# Note: called in conditional contexts (`if ! verify_live_stack` / `|| die`), which disables
+# Bash errexit inside the function; every AWS/jq call therefore checks its exit status explicitly.
 verify_live_stack() {
   local expected_ami="$1"
   local deploy_start_ms="$2"
   local check_logs="$3"
+  local before_instances="${4:-}"
 
   local latest_lt_version
-  latest_lt_version="$(
+  if ! latest_lt_version="$(
     aws ec2 describe-launch-templates \
       --region "$AWS_REGION" \
       --launch-template-ids "$LAUNCH_TEMPLATE_ID" \
       --query 'LaunchTemplates[0].LatestVersionNumber' \
       --output text
-  )"
+  )"; then
+    log "verification failed: describe-launch-templates failed for ${LAUNCH_TEMPLATE_ID}"
+    return 1
+  fi
+  if [[ ! "$latest_lt_version" =~ ^[1-9][0-9]*$ ]]; then
+    log "verification failed: unexpected launch template version '${latest_lt_version}' for ${LAUNCH_TEMPLATE_ID}"
+    return 1
+  fi
 
   # Verify both ASGs have 1 InService instance on the expected AMI + latest LT version.
   local asgs_json
-  asgs_json="$(
+  if ! asgs_json="$(
     aws autoscaling describe-auto-scaling-groups \
       --region "$AWS_REGION" \
       --auto-scaling-group-names "${STACK_NAME}-egress-a" "${STACK_NAME}-egress-b" \
       --query 'AutoScalingGroups' \
       --output json
-  )"
+  )"; then
+    log "verification failed: describe-auto-scaling-groups failed"
+    return 1
+  fi
 
   local instance_ids=()
   for group_name in "${STACK_NAME}-egress-a" "${STACK_NAME}-egress-b"; do
     local group_instances
-    group_instances="$(
+    if ! group_instances="$(
       printf '%s' "$asgs_json" | jq -c --arg name "$group_name" '
         .[] | select(.AutoScalingGroupName == $name)
         | [.Instances[] | select(.LifecycleState == "InService")]
       '
-    )"
+    )"; then
+      log "verification failed: could not parse instances for ${group_name}"
+      return 1
+    fi
     local count
-    count="$(printf '%s' "$group_instances" | jq 'length')"
+    if ! count="$(printf '%s' "$group_instances" | jq 'length')"; then
+      log "verification failed: could not count InService instances for ${group_name}"
+      return 1
+    fi
     if [[ "$count" != "1" ]]; then
       log "verification failed: ${group_name} has ${count} InService instances (expected 1)"
       return 1
     fi
     local inst_id inst_lt_ver
-    inst_id="$(printf '%s' "$group_instances" | jq -r '.[0].InstanceId')"
-    inst_lt_ver="$(printf '%s' "$group_instances" | jq -r '.[0].LaunchTemplate.Version // ""')"
-    if [[ -n "$latest_lt_version" && "$latest_lt_version" != "None" && "$inst_lt_ver" != "$latest_lt_version" ]]; then
+    inst_id="$(printf '%s' "$group_instances" | jq -r '.[0].InstanceId')" || return 1
+    inst_lt_ver="$(printf '%s' "$group_instances" | jq -r '.[0].LaunchTemplate.Version // ""')" || return 1
+    if [[ "$inst_lt_ver" != "$latest_lt_version" ]]; then
       log "verification failed: ${group_name} instance ${inst_id} is on LT v${inst_lt_ver}, expected v${latest_lt_version}"
       return 1
     fi
@@ -290,17 +309,20 @@ verify_live_stack() {
 
   # Confirm both instances are actually running expected_ami.
   local inst_amis_json
-  inst_amis_json="$(
+  if ! inst_amis_json="$(
     aws ec2 describe-instances \
       --region "$AWS_REGION" \
       --instance-ids "${instance_ids[@]}" \
       --query 'Reservations[].Instances[].{Id:InstanceId,ImageId:ImageId,State:State.Name}' \
       --output json
-  )"
+  )"; then
+    log "verification failed: describe-instances failed for ${instance_ids[*]}"
+    return 1
+  fi
   for inst_id in "${instance_ids[@]}"; do
     local actual_ami actual_state
-    actual_ami="$(printf '%s' "$inst_amis_json" | jq -r --arg id "$inst_id" '.[] | select(.Id == $id) | .ImageId')"
-    actual_state="$(printf '%s' "$inst_amis_json" | jq -r --arg id "$inst_id" '.[] | select(.Id == $id) | .State')"
+    actual_ami="$(printf '%s' "$inst_amis_json" | jq -r --arg id "$inst_id" '.[] | select(.Id == $id) | .ImageId')" || return 1
+    actual_state="$(printf '%s' "$inst_amis_json" | jq -r --arg id "$inst_id" '.[] | select(.Id == $id) | .State')" || return 1
     if [[ "$actual_state" != "running" || "$actual_ami" != "$expected_ami" ]]; then
       log "verification failed: instance ${inst_id} state=${actual_state} image=${actual_ami} (expected running/${expected_ami})"
       return 1
@@ -312,24 +334,25 @@ verify_live_stack() {
   # receiving new traffic; any non-draining target outside the 2 new healthy instances fails.
   local health_deadline=$(( $(date +%s) + HEALTH_POLL_SECONDS ))
   local expected_sorted
-  expected_sorted="$(printf '%s\n' "${instance_ids[@]}" | sort | jq -R . | jq -s -c .)"
+  expected_sorted="$(printf '%s\n' "${instance_ids[@]}" | sort | jq -R . | jq -s -c .)" || return 1
   while true; do
-    local tg_json healthy_sorted active_targets
-    tg_json="$(
+    local tg_json="" healthy_sorted="" active_targets=""
+    if tg_json="$(
       aws elbv2 describe-target-health \
         --region "$AWS_REGION" \
         --target-group-arn "$TARGET_GROUP_ARN" \
         --query 'TargetHealthDescriptions' \
-        --output json
-    )"
-    active_targets="$(
-      printf '%s' "$tg_json" | jq '[.[] | select(.TargetHealth.State != "draining")] | length'
-    )"
-    healthy_sorted="$(
-      printf '%s' "$tg_json" | jq -c '[.[] | select(.TargetHealth.State == "healthy") | .Target.Id] | sort'
-    )"
-    if [[ "$active_targets" == "2" && "$healthy_sorted" == "$expected_sorted" ]]; then
-      break
+        --output json 2>/dev/null
+    )"; then
+      active_targets="$(
+        printf '%s' "$tg_json" | jq '[.[] | select(.TargetHealth.State != "draining")] | length' 2>/dev/null || true
+      )"
+      healthy_sorted="$(
+        printf '%s' "$tg_json" | jq -c '[.[] | select(.TargetHealth.State == "healthy") | .Target.Id] | sort' 2>/dev/null || true
+      )"
+      if [[ "$active_targets" == "2" && "$healthy_sorted" == "$expected_sorted" ]]; then
+        break
+      fi
     fi
     if (( $(date +%s) >= health_deadline )); then
       log "verification failed: target group health mismatch (active=${active_targets}, healthy=${healthy_sorted}, expected=${expected_sorted})"
@@ -340,15 +363,18 @@ verify_live_stack() {
 
   # Confirm both NAT Elastic IPs are completely unchanged.
   local stack_after eip_a_after eip_b_after
-  stack_after="$(
+  if ! stack_after="$(
     aws cloudformation describe-stacks \
       --region "$AWS_REGION" \
       --stack-name "$STACK_NAME" \
       --query 'Stacks[0].Outputs' \
       --output json
-  )"
-  eip_a_after="$(printf '%s' "$stack_after" | jq -r '.[] | select(.OutputKey == "EgressAddressA") | .OutputValue')"
-  eip_b_after="$(printf '%s' "$stack_after" | jq -r '.[] | select(.OutputKey == "EgressAddressB") | .OutputValue')"
+  )"; then
+    log "verification failed: describe-stacks failed during post-deploy EIP check"
+    return 1
+  fi
+  eip_a_after="$(printf '%s' "$stack_after" | jq -r '.[] | select(.OutputKey == "EgressAddressA") | .OutputValue')" || return 1
+  eip_b_after="$(printf '%s' "$stack_after" | jq -r '.[] | select(.OutputKey == "EgressAddressB") | .OutputValue')" || return 1
   if [[ "$eip_a_after" != "$EIP_A_BEFORE" || "$eip_b_after" != "$EIP_B_BEFORE" ]]; then
     log "verification failed: NAT EIP changed (before=${EIP_A_BEFORE},${EIP_B_BEFORE} after=${eip_a_after},${eip_b_after})"
     return 1
@@ -370,38 +396,47 @@ verify_live_stack() {
     sleep "$POLL_INTERVAL_SECONDS"
   done
 
-  # When a rollout occurred, confirm CloudWatch Logs received github_egress_* journald events
-  # from both new instances using the same JSON envelope filter syntax as DenialMetricFilter.
+  # Confirm CloudWatch Logs received fresh github_egress_* journald events from every newly
+  # replaced instance (skipping unchanged instances so metadata-only ASG updates on an idle fleet
+  # do not trigger false rollbacks).
   if [[ "$check_logs" == "true" ]]; then
-    local log_deadline=$(( $(date +%s) + LOG_POLL_SECONDS ))
-    while true; do
-      local missing=0
-      for inst_id in "${instance_ids[@]}"; do
-        local matched
-        matched="$(
-          aws logs filter-log-events \
-            --region "$AWS_REGION" \
-            --log-group-name "$LOG_GROUP_NAME" \
-            --log-stream-names "$inst_id" \
-            --start-time "$deploy_start_ms" \
-            --filter-pattern '{ $.body.MESSAGE = "*github_egress_*" }' \
-            --limit 1 \
-            --query 'length(events)' \
-            --output text 2>/dev/null || echo "0"
-        )"
-        if [[ ! "$matched" =~ ^[1-9][0-9]*$ ]]; then
-          missing=1
-        fi
-      done
-      if [[ "$missing" -eq 0 ]]; then
-        break
+    local replaced_ids=()
+    for inst_id in "${instance_ids[@]}"; do
+      if [[ " ${before_instances} " != *" ${inst_id} "* ]]; then
+        replaced_ids+=("$inst_id")
       fi
-      if (( $(date +%s) >= log_deadline )); then
-        log "verification failed: missing github_egress_* events in ${LOG_GROUP_NAME} for instances ${instance_ids[*]}"
-        return 1
-      fi
-      sleep "$POLL_INTERVAL_SECONDS"
     done
+    if [[ "${#replaced_ids[@]}" -gt 0 ]]; then
+      local log_deadline=$(( $(date +%s) + LOG_POLL_SECONDS ))
+      while true; do
+        local missing=0
+        for inst_id in "${replaced_ids[@]}"; do
+          local matched
+          matched="$(
+            aws logs filter-log-events \
+              --region "$AWS_REGION" \
+              --log-group-name "$LOG_GROUP_NAME" \
+              --log-stream-names "$inst_id" \
+              --start-time "$deploy_start_ms" \
+              --filter-pattern '{ $.body.MESSAGE = "*github_egress_*" }' \
+              --limit 1 \
+              --query 'length(events)' \
+              --output text 2>/dev/null || echo "0"
+          )"
+          if [[ ! "$matched" =~ ^[1-9][0-9]*$ ]]; then
+            missing=1
+          fi
+        done
+        if [[ "$missing" -eq 0 ]]; then
+          break
+        fi
+        if (( $(date +%s) >= log_deadline )); then
+          log "verification failed: missing github_egress_* events in ${LOG_GROUP_NAME} for replaced instances ${replaced_ids[*]}"
+          return 1
+        fi
+        sleep "$POLL_INTERVAL_SECONDS"
+      done
+    fi
   fi
 
   log "live verification passed: instances=${instance_ids[*]} ami=${expected_ami} eips=${eip_a_after},${eip_b_after}"
@@ -482,6 +517,14 @@ if [[ "$CHANGESET_RESULT" == "no_changes" ]]; then
   exit 0
 fi
 
+BEFORE_INSTANCE_IDS="$(
+  aws autoscaling describe-auto-scaling-groups \
+    --region "$AWS_REGION" \
+    --auto-scaling-group-names "${STACK_NAME}-egress-a" "${STACK_NAME}-egress-b" \
+    --query 'AutoScalingGroups[].Instances[?LifecycleState==`InService`].InstanceId' \
+    --output text | tr '\t\n' '  '
+)"
+
 log "executing change set ${CS_NAME} (prev AMI=${PREV_AMI_ID} -> new AMI=${AMI_ID})"
 aws cloudformation execute-change-set \
   --region "$AWS_REGION" \
@@ -494,7 +537,7 @@ aws cloudformation wait stack-update-complete \
   --stack-name "$STACK_NAME"
 log "stack update complete for ${STACK_NAME}"
 
-if ! verify_live_stack "$AMI_ID" "$DEPLOY_START_MS" "true"; then
+if ! verify_live_stack "$AMI_ID" "$DEPLOY_START_MS" "true" "$BEFORE_INSTANCE_IDS"; then
   if [[ "$APPLIED_CHANGE" -eq 1 ]]; then
     log "post-deploy verification failed; rolling back ${STACK_NAME} to previous AMI ${PREV_AMI_ID}"
     RB_CS_NAME="github-egress-rollback-${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}-$(date -u +%Y%m%d%H%M%S)"

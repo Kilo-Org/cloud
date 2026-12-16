@@ -71,6 +71,20 @@ child.stderr.on('data', chunk => {
   stderr += chunk;
 });
 
+let childClosed = false;
+const closePromise = new Promise(resolve => {
+  child.once('close', () => {
+    childClosed = true;
+    resolve();
+  });
+});
+
+async function stopChildAndDrain() {
+  if (childClosed) return;
+  child.kill('SIGTERM');
+  await closePromise;
+}
+
 try {
   // Wait for startup and /healthz == "ok".
   let healthy = false;
@@ -141,6 +155,9 @@ try {
   const primaryIssuerReqId = primaryIssuer.headers.get('kilo-egress-request-id');
   assert.ok(primaryIssuerReqId, 'primary issuer refusal must emit kilo-egress-request-id');
 
+  // Stop the child and wait for 'close' so stdio pipes drain completely before parsing JSON lines.
+  await stopChildAndDrain();
+
   const events = parseJsonLines(stdoutLines);
   const started = events.find(event => event.event === 'github_egress_started');
   assert.ok(started, 'bundle must log github_egress_started');
@@ -168,6 +185,5 @@ try {
     JSON.stringify({ verified: true, bundlePath, sha256, issuer: expectedProductionIssuer })
   );
 } finally {
-  child.kill('SIGTERM');
-  await new Promise(resolve => child.once('exit', resolve));
+  await stopChildAndDrain();
 }

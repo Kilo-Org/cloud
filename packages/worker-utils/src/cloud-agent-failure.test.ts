@@ -11,6 +11,7 @@ import {
   CloudAgentSafeFailureSchema,
   classifyCloudAgentFailure,
   isWorkspaceFailureSubtype,
+  userVisibleFailureMessage,
   WORKSPACE_FAILURE_SUBTYPES,
   type CloudAgentAdmissionFailureCode,
   type CloudAgentAssistantFailureReason,
@@ -47,6 +48,24 @@ describe('CloudAgentCallbackFailureSchema', () => {
       expect(CloudAgentCallbackFailureSchema.parse(failure)).toEqual(failure);
     }
   );
+
+  it('keeps the compute account limit message actionable and free of container guidance', () => {
+    const message = userVisibleFailureMessage('compute_account_limit_reached');
+    expect(message).toBe(
+      'The compute account reached its quota limit. Free unused resources or request a quota increase in the compute account, then try again.'
+    );
+    expect(message).not.toContain('container');
+  });
+
+  it('retains the compute account limit failure on the callback contract', () => {
+    const failure = {
+      stage: 'pre_dispatch',
+      code: 'compute_account_limit_reached',
+      message: userVisibleFailureMessage('compute_account_limit_reached'),
+    };
+
+    expect(CloudAgentCallbackFailureSchema.parse(failure)).toEqual(failure);
+  });
 
   it.each([
     { code: 'future_failure_code', message: 'Future failure' },
@@ -425,6 +444,10 @@ const ASSISTANT_FAILURE_CODES = ['assistant_error', 'payment_required', 'model_m
  */
 const NON_ASSISTANT_FAILURE_CLASSIFICATIONS = {
   container_limit_reached: { responsibility: 'user', reason: 'container_limit_reached' },
+  compute_account_limit_reached: {
+    responsibility: 'user',
+    reason: 'compute_account_limit_reached',
+  },
   account_blocked: { responsibility: 'user', reason: 'account_blocked' },
   sandbox_connect_failed: { responsibility: 'platform', reason: 'sandbox_connectivity' },
   workspace_setup_failed: { responsibility: 'unknown', reason: 'workspace_unknown' },

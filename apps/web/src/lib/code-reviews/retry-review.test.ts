@@ -192,6 +192,7 @@ describe('isAutomaticallyRetryableFailure', () => {
     ['assistant_unauthorized', 'failed', true],
     ['model_catalog_unavailable', 'failed', true],
     ['billing', 'failed', false],
+    ['compute_account_limit_reached', 'failed', false],
     ['repository_auth_failed', 'failed', false],
     [null, 'failed', false],
     ['assistant_timeout', 'cancelled', false],

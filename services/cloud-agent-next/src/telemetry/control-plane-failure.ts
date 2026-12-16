@@ -22,6 +22,23 @@ import {
  */
 export type ControlPlaneDispatchState = 'pre_dispatch' | 'accepted';
 
+/**
+ * Default-off Worker gate for emitting the dedicated compute account limit
+ * failure code. Readers must be compatible before it is enabled; see
+ * `docs/runtime-rollout.md`.
+ */
+export const CLOUD_AGENT_COMPUTE_ACCOUNT_LIMIT_CODE_ENV = 'CLOUD_AGENT_COMPUTE_ACCOUNT_LIMIT_CODE';
+
+export function computeAccountLimitCodeEnabled(
+  env: { CLOUD_AGENT_COMPUTE_ACCOUNT_LIMIT_CODE?: string } | undefined
+): boolean {
+  return env?.CLOUD_AGENT_COMPUTE_ACCOUNT_LIMIT_CODE === '1';
+}
+
+export type ControlPlaneFailureClassificationOptions = {
+  computeAccountLimitCode?: boolean;
+};
+
 export type ControlPlaneFailureClassification = {
   stage: CloudAgentFailureStage;
   code: CloudAgentFailureCode;
@@ -72,7 +89,8 @@ export function classifyControlPlaneFailure(
   reason: string | undefined,
   dispatchState: ControlPlaneDispatchState,
   status: 'failed' | 'interrupted',
-  workspaceSubtype?: WorkspaceFailureSubtype
+  workspaceSubtype?: WorkspaceFailureSubtype,
+  options?: ControlPlaneFailureClassificationOptions
 ): ControlPlaneFailureClassification {
   if (status === 'interrupted') {
     // An interrupted lifecycle is a cancellation, never a platform failure,
@@ -115,10 +133,13 @@ export function classifyControlPlaneFailure(
     case 'container_limit_reached':
       return { stage: 'pre_dispatch', code: 'container_limit_reached' };
     // The customer's own EC2 account quota is a confirmed account limit, not a platform
-    // fault: report it with the account-capacity code so triage separates it from
-    // sandbox connectivity.
+    // fault. The dedicated code separates it from both sandbox connectivity and the Kilo
+    // concurrent-container limit, but stays behind a default-off gate until every report
+    // reader accepts it.
     case 'byoc_aws_quota_exceeded':
-      return { stage: 'pre_dispatch', code: 'container_limit_reached' };
+      return options?.computeAccountLimitCode === true
+        ? { stage: 'pre_dispatch', code: 'compute_account_limit_reached' }
+        : { stage: 'pre_dispatch', code: 'container_limit_reached' };
     case 'account_blocked':
       return { stage: 'pre_dispatch', code: 'account_blocked' };
     case 'billing_unavailable':
@@ -251,12 +272,14 @@ export function classifyControlPlaneRunFailure(input: {
   providerOwnership?: CloudAgentProviderOwnership;
   admittedModel?: string;
   workspaceSubtype?: WorkspaceFailureSubtype;
+  computeAccountLimitCode?: boolean;
 }): ControlPlaneRunFailure {
   const base = classifyControlPlaneFailure(
     input.reason,
     input.dispatchState,
     input.status,
-    input.workspaceSubtype
+    input.workspaceSubtype,
+    { computeAccountLimitCode: input.computeAccountLimitCode === true }
   );
   if (input.status !== 'failed') return { ...base, reportStatus: reportStatusFor(base) };
   if (input.assistantReason === undefined) {

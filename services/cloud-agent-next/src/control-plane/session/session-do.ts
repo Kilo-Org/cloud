@@ -426,6 +426,7 @@ import {
   reportAnchorForQueue,
   type ControlPlaneReportFacts,
 } from './reports.js';
+import { computeAccountLimitCodeEnabled } from '../../telemetry/control-plane-failure.js';
 import {
   logOrganizationUnavailableCause,
   readOrganizationVisibilityFacts,
@@ -1344,6 +1345,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       getMetadata: () => this.metadata,
       getCallbackQueue: () => this.env.CALLBACK_QUEUE,
       getWebhookCallbackSenderAuth: () => webhookCallbackSenderAuth(this.env),
+      computeAccountLimitCodeEnabled: () => computeAccountLimitCodeEnabled(this.env),
       getRecentAssistantAnswersForUserMessage: (sessionId, kiloSessionId, parentMessageId) => {
         this.partText.flush();
         return this.eventQueries.getRecentAssistantAnswersForUserMessage(
@@ -5843,6 +5845,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     return projectMessageResult({
       cloudAgentSessionId: this.sessionId,
       message,
+      computeAccountLimitCode: computeAccountLimitCodeEnabled(this.env),
       readAssistantText: assistantMessageId => {
         try {
           flushAssistantText();
@@ -7968,6 +7971,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         message,
         ...(anchor === undefined ? {} : { anchor: reportAnchorForQueue(anchor) }),
         ...(facts === undefined ? {} : { facts }),
+        computeAccountLimitCode: computeAccountLimitCodeEnabled(this.env),
       });
       if (report !== undefined) this.reportOutbox.record(report);
     } catch {

@@ -4837,6 +4837,9 @@ export const CODE_REVIEW_TERMINAL_REASONS = [
   'billing',
   // The billed or acting user is blocked (abuse, ToS, deletion), not short on credit.
   'account_blocked',
+  // The customer's compute account reached a quota (for example an EC2 account
+  // limit). It is a confirmed account limit, separate from the Kilo container limit.
+  'compute_account_limit_reached',
   'model_not_found',
   // The runtime does not support the requested variant (thinking effort) for the model.
   'model_variant_unsupported',
@@ -4939,6 +4942,9 @@ export type CodeReviewTerminalReason = (typeof CODE_REVIEW_TERMINAL_REASONS)[num
 export const CODE_REVIEW_BENIGN_TERMINAL_REASONS = [
   'billing',
   'account_blocked',
+  // The customer's compute account reached a quota. Nothing on our side can
+  // restore it, so it counts as an account limit rather than a system failure.
+  'compute_account_limit_reached',
   'model_not_found',
   'github_installation_required',
   'github_ip_allow_list',

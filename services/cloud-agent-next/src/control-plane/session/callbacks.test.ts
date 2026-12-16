@@ -1,4 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
+import {
+  CLOUD_AGENT_FAILURE_CODES,
+  CloudAgentSafeFailureSchema,
+} from '@kilocode/worker-utils/cloud-agent-failure';
 import type { SessionMetadata } from '../../persistence/session-metadata.js';
 import type { AssistantAnswer } from '../../callbacks/assistant-answer.js';
 import type { SessionMessage } from './messages.js';
@@ -9,6 +14,7 @@ import {
   parseCallbackOutboxValue,
   type PendingCallbackJob,
 } from './callbacks.js';
+import { messageFailureText } from './failure-messages.js';
 
 const metadata = {
   metadataSchemaVersion: 2,
@@ -186,4 +192,116 @@ describe('control-plane callback recent activity', () => {
       }
     }
   );
+});
+
+describe('control-plane callback compute account limit', () => {
+  function callbackPayloadFor(message: SessionMessage, computeAccountLimitCode = true) {
+    const stored = new Map<string, PendingCallbackJob>();
+    const callbacks = createMessageCallbacks({
+      storage: {
+        kv: {
+          get: <T>(key: string) => stored.get(key) as T | undefined,
+          put: (key: string, value: PendingCallbackJob) => {
+            stored.set(key, value);
+          },
+          delete: (key: string) => stored.delete(key),
+          list: () => stored,
+        } as DurableObjectStorage['kv'],
+      },
+      getMetadata: () => metadata,
+      getCallbackQueue: () => undefined,
+      computeAccountLimitCodeEnabled: () => computeAccountLimitCode,
+      getAssistantAnswerForUserMessage: () => null,
+      getRecentAssistantAnswersForUserMessage: () => [],
+    });
+    expect(callbacks.persistDrainedBatchCallback([message], new Set([message.messageId]))).toBe(
+      true
+    );
+    const job = stored.get(`${CALLBACK_OUTBOX_PREFIX}${message.messageId}`)?.job;
+    return job && !('type' in job) ? job.payload : undefined;
+  }
+
+  const quotaMessage = {
+    messageId: 'msg_quota',
+    intent: { agent: {} },
+    state: 'failed',
+    createdAt: 1,
+    acceptedAt: null,
+    settledAt: 2,
+    reason: 'byoc_aws_quota_exceeded',
+  } as SessionMessage;
+
+  it('keeps the legacy callback failure before activation', () => {
+    const payload = callbackPayloadFor(quotaMessage, false);
+
+    expect(payload).toMatchObject({
+      status: 'failed',
+      errorMessage: messageFailureText('byoc_aws_quota_exceeded'),
+      failure: {
+        stage: 'pre_dispatch',
+        code: 'container_limit_reached',
+        message:
+          'Concurrent container limit reached. Stop an existing container before starting another.',
+      },
+      clientError: {
+        code: 'CONTAINER_LIMIT_REACHED',
+        retryable: false,
+      },
+    });
+  });
+
+  it('carries the compute account limit code, quota guidance and a non-retryable client error', () => {
+    const payload = callbackPayloadFor(quotaMessage);
+    const awsMessage = messageFailureText('byoc_aws_quota_exceeded');
+
+    expect(payload).toMatchObject({
+      status: 'failed',
+      errorMessage: awsMessage,
+      failure: {
+        stage: 'pre_dispatch',
+        code: 'compute_account_limit_reached',
+        message:
+          'The compute account reached its quota limit. Free unused resources or request a quota increase in the compute account, then try again.',
+      },
+      clientError: {
+        code: 'COMPUTE_ACCOUNT_LIMIT_REACHED',
+        message: awsMessage,
+        retryable: false,
+      },
+    });
+    expect(payload?.failure?.message).not.toContain('container');
+    expect(awsMessage).toContain('AWS account');
+  });
+
+  it('lets a reader that predates the new code keep the failed outcome and AWS message', () => {
+    const payload = callbackPayloadFor(quotaMessage);
+    if (payload === undefined) throw new Error('missing quota callback payload');
+
+    // The callback readers deployed before this change have a strict failure
+    // contract that does not know the new code, so the whole failure object is
+    // dropped. The top-level status and errorMessage still carry the failed
+    // outcome and the actionable AWS message.
+    const frozenLegacyFailureCodeSchema = z
+      .enum(CLOUD_AGENT_FAILURE_CODES)
+      .refine(code => code !== 'compute_account_limit_reached');
+    const FrozenLegacySafeFailureSchema = CloudAgentSafeFailureSchema.safeExtend({
+      code: frozenLegacyFailureCodeSchema.optional(),
+    });
+    const FrozenLegacyCallbackFailureSchema = z.preprocess(failure => {
+      const parsed = FrozenLegacySafeFailureSchema.safeParse(failure);
+      return parsed.success ? parsed.data : undefined;
+    }, FrozenLegacySafeFailureSchema.optional());
+    const LegacyCallbackPayloadSchema = z.object({
+      status: z.enum(['completed', 'failed', 'interrupted']),
+      errorMessage: z.string().optional(),
+      failure: FrozenLegacyCallbackFailureSchema,
+    });
+
+    const legacy = LegacyCallbackPayloadSchema.parse(payload);
+    expect(legacy.failure).toBeUndefined();
+    expect(legacy.status).toBe('failed');
+    expect(legacy.failure?.message ?? legacy.errorMessage).toBe(
+      messageFailureText('byoc_aws_quota_exceeded')
+    );
+  });
 });

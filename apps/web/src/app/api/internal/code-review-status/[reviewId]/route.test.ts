@@ -1685,6 +1685,34 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       );
     });
 
+    it('classifies a compute account limit separately from the container limit', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeReview());
+      const errorMessage =
+        'The AWS account reached an EC2 quota limit (volumes, vCPU, instances, IP addresses or Spot capacity). Free unused resources or request a quota increase in the AWS account, then try again.';
+
+      await POST(
+        makeRequest({
+          cloudAgentSessionId: 'agent_1',
+          status: 'failed',
+          errorMessage,
+          failure: {
+            stage: 'pre_dispatch',
+            code: 'compute_account_limit_reached',
+            message:
+              'The compute account reached its quota limit. Free unused resources or request a quota increase in the compute account, then try again.',
+          },
+        }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(mockUpdateCodeReviewAttemptForCallback).toHaveBeenCalledWith(
+        expect.objectContaining({
+          status: 'failed',
+          terminalReason: 'compute_account_limit_reached',
+        })
+      );
+    });
+
     it('records a confirmed account quota separately from an unattributed rate limit', async () => {
       mockGetCodeReviewById.mockResolvedValue(makeReview());
 
@@ -2458,6 +2486,45 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
       expect(mockUpdateCheckRun).not.toHaveBeenCalled();
       expect(mockTryDispatchPendingReviews).not.toHaveBeenCalled();
+    });
+
+    it('does not fresh-retry a compute account limit failure', async () => {
+      const retryFlow = mockCreatedInfraRetryFlow({
+        sessionId: 'agent-compute-quota-old',
+      });
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ status: 'running', session_id: retryFlow.sessionId })
+      );
+      const errorMessage =
+        'The AWS account reached an EC2 quota limit (volumes, vCPU, instances, IP addresses or Spot capacity). Free unused resources or request a quota increase in the AWS account, then try again.';
+
+      const response = await POST(
+        makeRequest({
+          status: 'failed',
+          cloudAgentSessionId: retryFlow.sessionId,
+          errorMessage,
+          failure: {
+            stage: 'pre_dispatch',
+            code: 'compute_account_limit_reached',
+            message:
+              'The compute account reached its quota limit. Free unused resources or request a quota increase in the compute account, then try again.',
+          },
+        }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockCreateInfraRetryAttemptIfMissing).not.toHaveBeenCalled();
+      expect(mockRetryReviewFresh).not.toHaveBeenCalled();
+      expect(mockDisableCodeReviewForActionRequiredFailure).not.toHaveBeenCalled();
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).toHaveBeenCalledWith(
+        REVIEW_ID,
+        'failed',
+        expect.objectContaining({
+          errorMessage,
+          terminalReason: 'compute_account_limit_reached',
+        })
+      );
     });
 
     it.each([

@@ -135,6 +135,15 @@ export function normalizeTargetBinding(binding: TargetBinding): NormalizedTarget
   return binding;
 }
 
+function hasNonFiniteJsonNumber(value: unknown): boolean {
+  if (typeof value === 'number') return !Number.isFinite(value);
+  if (Array.isArray(value)) return value.some(hasNonFiniteJsonNumber);
+  if (value !== null && typeof value === 'object') {
+    return Object.values(value).some(hasNonFiniteJsonNumber);
+  }
+  return false;
+}
+
 const ManagedVarEntrySchema = z
   .strictObject({
     description: z.string().min(1).max(2000),
@@ -176,7 +185,14 @@ const ManagedVarEntrySchema = z
       ] as const) {
         if (value === undefined) continue;
         try {
-          JSON.parse(value);
+          const parsed: unknown = JSON.parse(value);
+          if (hasNonFiniteJsonNumber(parsed)) {
+            ctx.addIssue({
+              code: 'custom',
+              path: [field],
+              message: `Variable with \`json: true\` must not contain non-finite JSON numbers in \`${field}\``,
+            });
+          }
         } catch {
           ctx.addIssue({
             code: 'custom',

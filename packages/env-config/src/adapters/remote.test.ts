@@ -1046,7 +1046,7 @@ vars:
     tempDirs.push(dir);
     fs.mkdirSync(path.join(dir, 'config/env'), { recursive: true });
     fs.mkdirSync(path.join(dir, 'services/pages'), { recursive: true });
-    const wranglerSource = `{\n  "name": "pages",\n  "vars": {\n    "APP_URL": "https://app.kilo.ai",\n    "PAGES_ACCOUNT_LINKS": [{ "label": "Profile", "href": "https://app.kilo.ai/profile" }],\n  },\n}\n`;
+    const wranglerSource = `{\n  "name": "pages",\n  "vars": {\n    "APP_URL": "https://app.kilo.ai",\n    "PAGES_ACCOUNT_LINKS": [{ "label": "Profile", "href": "https://app.kilo.ai/profile" }],\n    "GREETING": "hello",\n  },\n}\n`;
     fs.writeFileSync(path.join(dir, 'services/pages/wrangler.jsonc'), wranglerSource, 'utf8');
     fs.writeFileSync(
       path.join(dir, 'config/env/env.yaml'),
@@ -1063,6 +1063,11 @@ vars:
   PAGES_ACCOUNT_LINKS:
     description: Structured account links.
     production: '[{"href":"https://app.kilo.ai/profile","label":"Profile"}]'
+    json: true
+    targets: [worker:pages]
+  GREETING:
+    description: Converged JSON string literal.
+    production: '"hello"'
     json: true
     targets: [worker:pages]
 `,

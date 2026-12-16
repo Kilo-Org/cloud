@@ -367,6 +367,23 @@ function checkKeyName(
   }
 }
 
+function collectDecodedJsonStrings(value: unknown, out: string[]): void {
+  if (typeof value === 'string') {
+    out.push(value);
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) collectDecodedJsonStrings(item, out);
+    return;
+  }
+  if (value !== null && typeof value === 'object') {
+    for (const [key, nested] of Object.entries(value)) {
+      out.push(key);
+      collectDecodedJsonStrings(nested, out);
+    }
+  }
+}
+
 function checkResolvedVar(
   targetId: string,
   env: EnvName,
@@ -396,6 +413,31 @@ function checkResolvedVar(
     env === 'dev',
     violations
   );
+  if (item.json) {
+    let parsed: unknown;
+    let parsedOk = false;
+    try {
+      parsed = JSON.parse(item.value);
+      parsedOk = true;
+    } catch {
+      parsedOk = false;
+    }
+    if (parsedOk) {
+      const decodedStrings: string[] = [];
+      collectDecodedJsonStrings(parsed, decodedStrings);
+      for (const decoded of decodedStrings) {
+        checkValueContent(
+          targetId,
+          env,
+          item.key,
+          item.sourceFile,
+          decoded,
+          env === 'dev',
+          violations
+        );
+      }
+    }
+  }
 }
 
 function checkCatalogEntry(

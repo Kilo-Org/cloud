@@ -87,7 +87,6 @@ jobs:
       docs_path: ENVIRONMENT.md
 
   # Reconcile GitHub Actions repository variables on main push (apply) or schedule (plan --fail-on-diff).
-  # Gated by vars.ENV_SYNC_GITHUB_ENABLED == 'true' until GitHub App actions_variables grant is provisioned.
   # Every non-secret repository variable is managed from config/env/github.yaml with no exemptions.
   sync-github:
     needs: [detect-manifest, validate]
@@ -95,8 +94,7 @@ jobs:
       github.repository == 'Kilo-Org/cloud' &&
       github.ref == 'refs/heads/main' &&
       github.event_name != 'pull_request' &&
-      needs.detect-manifest.outputs.has_manifest == 'true' &&
-      vars.ENV_SYNC_GITHUB_ENABLED == 'true'
+      needs.detect-manifest.outputs.has_manifest == 'true'
     permissions:
       contents: read
       id-token: write
@@ -111,15 +109,13 @@ jobs:
       target_environment: production-env-sync
 
   # Reconcile EAS plaintext environment variables on main push (apply) or schedule (plan --fail-on-diff).
-  # Gated by vars.ENV_SYNC_EAS_ENABLED == 'true' until EAS STS bundle policy is provisioned.
   sync-eas:
     needs: [detect-manifest, validate]
     if: >-
       github.repository == 'Kilo-Org/cloud' &&
       github.ref == 'refs/heads/main' &&
       github.event_name != 'pull_request' &&
-      needs.detect-manifest.outputs.has_manifest == 'true' &&
-      vars.ENV_SYNC_EAS_ENABLED == 'true'
+      needs.detect-manifest.outputs.has_manifest == 'true'
     permissions:
       contents: read
       id-token: write

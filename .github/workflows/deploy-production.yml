@@ -183,7 +183,7 @@ jobs:
     uses: ./.github/workflows/reconcile-env-vars.yml
     with:
       mode: apply
-      engine_ref: ${{ github.sha }}
+      engine_ref: ${{ needs.check-changes.outputs.target_sha }}
       manifest_path: config/env
       visibility: public
       kind: vercel

@@ -13,7 +13,11 @@ import {
   readVercelProductionPlainVars,
   type VercelManagedRecord,
 } from './adapters/vercel';
-import { readWranglerVarEntries, updateWranglerVars } from './adapters/wrangler';
+import {
+  readWranglerRawVars,
+  readWranglerVarEntries,
+  updateWranglerVars,
+} from './adapters/wrangler';
 import type { RepoVisibility, TargetId } from './schema';
 
 export type FileSyncChange = {
@@ -224,18 +228,12 @@ export function syncTrackedFiles(options: {
     }
 
     const entries = readWranglerVarEntries(buffer.current, target.definition.wranglerEnv);
+    const rawVars = readWranglerRawVars(buffer.current, target.definition.wranglerEnv);
     const current = new Map<string, string>();
     const nonStringKeys = new Set<string>();
     for (const [key, entry] of entries.entries()) {
       if (jsonKeys.has(key)) {
-        try {
-          current.set(key, canonicalJson(entry.value));
-        } catch {
-          current.set(key, entry.value);
-        }
-        if (entry.isStringLiteral) {
-          nonStringKeys.add(key);
-        }
+        current.set(key, canonicalJson(JSON.stringify(rawVars.get(key) ?? null)));
       } else {
         current.set(key, entry.value);
         if (!entry.isStringLiteral) {

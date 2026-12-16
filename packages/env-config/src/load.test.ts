@@ -287,6 +287,7 @@ targets:
 vars:
   LEGACY_MANUAL:
     description: Manual exemption field was removed from the schema.
+    production: 'false'
     manual: true
     targets:
       - github:repo
@@ -353,6 +354,25 @@ vars:
     });
     expect(() => loadManifest(path.join(invalidJsonDir, 'env.yaml'))).toThrow(
       /must have valid JSON/
+    );
+
+    const nonFiniteDir = createTempDir({
+      'env.yaml': `
+targets:
+  worker:pages:
+    kind: worker
+    wranglerPath: services/pages/wrangler.jsonc
+vars:
+  NON_FINITE:
+    description: JSON mode rejects non-finite numbers such as 1e309.
+    production: '1e309'
+    json: true
+    targets:
+      - worker:pages
+`,
+    });
+    expect(() => loadManifest(path.join(nonFiniteDir, 'env.yaml'))).toThrow(
+      /must not contain non-finite JSON numbers/
     );
   });
 });

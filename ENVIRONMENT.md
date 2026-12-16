@@ -851,6 +851,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `DATABASE_CA` | `github:repo` | — | `-----BEGIN CERTIFICATE----- MIIDxDCCAqygAwIBAgIUbLxMod62P2ktC…` | Public Supabase PostgreSQL root CA certificate for database TLS verification. |
 | `DB_MIGRATION_LEASE_TARGETS` | `worker:sts-local` | — | _empty_ | Cloudflare Worker Wrangler non-secret variable `DB_MIGRATION_LEASE_TARGETS`. |
 | `DB_MIGRATION_LEASE_TARGETS_STS` | `worker:sts` (`DB_MIGRATION_LEASE_TARGETS`) | — | `{"app":{"mode":"hyperdrive","binding":"DB_MIGRATION_LEASE_APP…` | Cloudflare Worker Wrangler non-secret variable `DB_MIGRATION_LEASE_TARGETS`. |
+| `DEPLOY_RECONCILER_PAUSED` | `github:repo` | — | `false` | Emergency toggle to pause the scheduled deploy reconciler. |
 | `DEV_CRUD_MANAGER_IDENTITY_ID` | `worker:sts-local` | — | _empty_ | Cloudflare Worker Wrangler non-secret variable `DEV_CRUD_MANAGER_IDENTITY_ID`. |
 | `DEV_CRUD_MANAGER_IDENTITY_ID_STS` | `worker:sts` (`DEV_CRUD_MANAGER_IDENTITY_ID`) | — | `02399a45-6ecc-497f-89af-24cf4be0ed68` | Cloudflare Worker Wrangler non-secret variable `DEV_CRUD_MANAGER_IDENTITY_ID`. |
 | `DIRECT_INGEST_MAX_BYTES` | `worker:session-ingest` | — | `4194304` | Cloudflare Worker Wrangler non-secret variable `DIRECT_INGEST_MAX_BYTES`. |
@@ -860,8 +861,6 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `DO_JURISDICTION_STS_LOCAL` | `worker:sts-local` (`DO_JURISDICTION`) | — | `none` | Cloudflare Worker Wrangler non-secret variable `DO_JURISDICTION`. |
 | `ENVIRONMENT` | `worker:ai-attribution`, `worker:cloud-agent-next`, `worker:code-review-infra`, `worker:internal-read-proxy`, `worker:kilo-ops`, `worker:model-eval-ingest`, `worker:scim-sync`, `worker:security-auto-analysis`, `worker:security-sync`, `worker:session-sync`, `worker:webhook-agent-ingest` | — | `production` | Cloudflare Worker Wrangler non-secret variable `ENVIRONMENT`. |
 | `ENVIRONMENT_GROUP_2` | `worker:ai-attribution-dev` (`ENVIRONMENT`), `worker:cloud-agent-next-dev` (`ENVIRONMENT`), `worker:kilo-ops-dev` (`ENVIRONMENT`), `worker:model-eval-ingest-dev` (`ENVIRONMENT`), `worker:security-auto-analysis-dev` (`ENVIRONMENT`), `worker:security-sync-dev` (`ENVIRONMENT`), `worker:session-sync-local` (`ENVIRONMENT`), `worker:webhook-agent-ingest-dev` (`ENVIRONMENT`) | — | `development` | Cloudflare Worker Wrangler non-secret variable `ENVIRONMENT`. |
-| `ENV_SYNC_EAS_ENABLED` | `github:repo` | — | `true` | Enables scheduled EAS environment variable reconciliation. |
-| `ENV_SYNC_GITHUB_ENABLED` | `github:repo` | — | `true` | Enables GitHub Actions repository variable reconciliation. |
 | `FLY_APP_NAME` | `worker:kiloclaw` | — | `kiloclaw-machines` | Cloudflare Worker Wrangler non-secret variable `FLY_APP_NAME`. |
 | `FLY_IMAGE_TAG` | `worker:kiloclaw` | — | `latest` | Cloudflare Worker Wrangler non-secret variable `FLY_IMAGE_TAG`. |
 | `FLY_ORG_SLUG` | `worker:kiloclaw` | — | `kilo-679` | Cloudflare Worker Wrangler non-secret variable `FLY_ORG_SLUG`. |

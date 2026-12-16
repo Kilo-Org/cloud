@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   parseJsonc,
+  readWranglerRawVars,
   readWranglerVarEntries,
   readWranglerVars,
   updateWranglerVars,
@@ -119,6 +120,18 @@ describe('wrangler JSONC adapter', () => {
       value,
       isStringLiteral: false,
     });
+  });
+
+  it('treats converged JSON string literals as deep-equal', () => {
+    const source = `{\n  "name": "demo",\n  "vars": {\n    "GREETING": "hello",\n  },\n}\n`;
+    const updated = updateWranglerVars(
+      source,
+      new Map([['GREETING', '"hello"']]),
+      undefined,
+      new Set(['GREETING'])
+    );
+    expect(updated).toBe(source);
+    expect(readWranglerRawVars(source).get('GREETING')).toBe('hello');
   });
 
   it('supports UTF-8 BOM and compact single-line JSONC objects (both missing and existing vars blocks)', () => {

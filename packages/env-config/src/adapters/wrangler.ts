@@ -272,6 +272,17 @@ export function readWranglerVarEntries(
   return result;
 }
 
+/** Extracts parsed `vars` values (preserving JSON types) from a `wrangler.jsonc` source string. */
+export function readWranglerRawVars(source: string, wranglerEnv?: string): Map<string, unknown> {
+  const varsBlock = extractRawVarsBlock(parseJsonc(source), wranglerEnv);
+  const result = new Map<string, unknown>();
+  if (!varsBlock) return result;
+  for (const [key, value] of Object.entries(varsBlock)) {
+    result.set(key, value);
+  }
+  return result;
+}
+
 /** Extracts stringified `vars` from a `wrangler.jsonc` source string. */
 export function readWranglerVars(source: string, wranglerEnv?: string): Map<string, string> {
   const entries = readWranglerVarEntries(source, wranglerEnv);

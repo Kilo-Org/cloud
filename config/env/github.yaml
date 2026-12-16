@@ -70,14 +70,9 @@ vars:
       -----END CERTIFICATE-----
     targets:
       - github:repo
-  ENV_SYNC_EAS_ENABLED:
-    description: Enables scheduled EAS environment variable reconciliation.
-    production: 'true'
-    targets:
-      - github:repo
-  ENV_SYNC_GITHUB_ENABLED:
-    description: Enables GitHub Actions repository variable reconciliation.
-    production: 'true'
+  DEPLOY_RECONCILER_PAUSED:
+    description: Emergency toggle to pause the scheduled deploy reconciler.
+    production: 'false'
     targets:
       - github:repo
   GCP_GITHUB_APP_RELAY_DEPLOY_SERVICE_ACCOUNT:

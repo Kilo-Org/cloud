@@ -1681,8 +1681,7 @@ test('sync-env-vars manages GitHub repo variables from manifest with no protecte
     'CLOUD_AGENT_RUNTIME_BUCKET',
     'CLOUD_AGENT_RUNTIME_R2_PARENT_ACCESS_KEY_ID',
     'DATABASE_CA',
-    'ENV_SYNC_EAS_ENABLED',
-    'ENV_SYNC_GITHUB_ENABLED',
+    'DEPLOY_RECONCILER_PAUSED',
     'GCP_GITHUB_APP_RELAY_DEPLOY_SERVICE_ACCOUNT',
     'KWF_IOS_UPLOAD_SERVICE_ACCOUNT',
     'RUNNER_DEFAULT_LABEL',
@@ -1708,6 +1707,33 @@ test('sync-env-vars manages GitHub repo variables from manifest with no protecte
       ),
       `config/env/github.yaml ${key} must target github:repo`
     );
+  }
+  assert.doesNotMatch(String(ghJob.if), /ENV_SYNC_GITHUB_ENABLED/);
+  assert.doesNotMatch(String(syncWf.jobs['sync-eas'].if), /ENV_SYNC_EAS_ENABLED/);
+  assert.equal(ghJob.if.includes('vars.'), false);
+
+  // Sweep every workflow-consumed repository variable; only explicitly optional/unprovisioned
+  // switches are exempt from being declared in config/env/github.yaml.
+  const unprovisionedWorkflowVars = new Set([
+    'ENV_SYNC_VERCEL_OIDC_POLICY_ID',
+    'ENV_SYNC_VERCEL_DRIFT_OIDC_POLICY_ID',
+    'STS_WATCH_ALLOWED_TOKEN_IDS',
+    'STS_WATCH_EXPECTED_SCRIPT_TAG',
+    'STS_WATCH_ROUTES_DOMAINS_ENABLED',
+    'STS_WATCH_ZONE_ID',
+    'VERCEL_FIREWALL_PR_OIDC_POLICY_ID',
+  ]);
+  const workflowDirUrl = new URL('../.github/workflows/', import.meta.url);
+  for (const file of readdirSync(workflowDirUrl).filter(f => /\.ya?ml$/.test(f))) {
+    const raw = readFileSync(new URL(file, workflowDirUrl), 'utf8');
+    for (const match of raw.matchAll(/\bvars\.([A-Z0-9_]+)\b/g)) {
+      const key = match[1];
+      if (unprovisionedWorkflowVars.has(key)) continue;
+      assert.ok(
+        Object.hasOwn(declaredGithubVars, key),
+        `${file} variable vars.${key} must be declared in config/env/github.yaml`
+      );
+    }
   }
   const driftJob = syncWf.jobs['drift-vercel'];
   assert.equal(driftJob.with.mode, 'plan');

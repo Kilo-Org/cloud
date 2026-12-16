@@ -5,8 +5,6 @@ import {
   UTS_WORK_GRANT_LINK_SCOPE,
   type AutomationRuntimeSource,
 } from '@kilocode/uts-contracts';
-import { activeFinding } from '../job-link';
-import { POST } from './route';
 
 jest.mock('@/lib/internal-api-auth', () => ({
   webStsDeployment: async () => ({ origin: 'http://localhost:3000' }),
@@ -23,6 +21,9 @@ it.each([
 ])(
   'returns $status for a security-analysis lease when the finding is active=$active',
   async ({ active, status }) => {
+    // Load the route and collaborator only after Jest registers their mocks.
+    const { activeFinding } = await import('../job-link');
+    const { POST } = await import('./route');
     jest.mocked(activeFinding).mockResolvedValueOnce(active);
     const source = {
       scope: 'cloud-agent-next:security-analysis.control',

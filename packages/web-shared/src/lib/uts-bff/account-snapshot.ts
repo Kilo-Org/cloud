@@ -80,9 +80,6 @@ type ImportedIdentity = AccountImportRequest['verified_identities'][number];
 type SnapshotMode = 'manual' | 'bulk' | 'mirror';
 type LegacySsoAuthority = NonNullable<AccountImportRequest['sso_authority']>;
 type SsoAuthorityIds = Omit<LegacySsoAuthority, 'role'>;
-type SsoAdmission =
-  | { kind: 'member'; role: LegacySsoAuthority['role'] }
-  | { kind: 'pending_workos_invite' };
 
 type IdentityRefusal =
   | 'unsupported_provider'
@@ -508,7 +505,7 @@ async function readPendingRestorationInvites(
       },
       tx
     );
-    if (hasInvite) entry.ssoAdmission = { kind: 'pending_workos_invite' };
+    if (hasInvite) entry.ssoAdmission = true;
   }
 }
 
@@ -593,7 +590,7 @@ type SnapshotRows = {
    */
   pendingSessionEnd: boolean;
   sso?: SsoDomainAuthority;
-  ssoAdmission?: SsoAdmission;
+  ssoAdmission?: true;
   methods: MethodRow[];
   holds: HoldRow[];
   passkeys: PasskeyRow[];
@@ -871,7 +868,7 @@ async function readSnapshotRows(
       entry.sso = authority;
       if (authority.status === 'required') {
         const role = OrgRoleSchema.safeParse(roleByUser.get(userId)).data;
-        if (role !== undefined) entry.ssoAdmission = { kind: 'member', role };
+        if (role !== undefined) entry.ssoAdmission = true;
       }
     } else {
       fallbackDomains.add(domain);
@@ -930,18 +927,10 @@ async function resolveFallbackSsoAuthorities(
         )
       ) {
         const role = OrgRoleSchema.safeParse(membership.role).data;
-        if (role !== undefined)
-          rowsFor(rows, membership.userId).ssoAdmission = { kind: 'member', role };
+        if (role !== undefined) rowsFor(rows, membership.userId).ssoAdmission = true;
       }
     }
   }
-}
-
-function mirrorSsoAuthority(authority: SsoAuthorityIds, admission: SsoAdmission) {
-  // Enable only after every UTS mirror reader accepts role-free input. Until then the role is
-  // a wire compatibility field only; a restoration invite never stands for membership.
-  if (process.env.UTS_WEB_MIRROR_ROLE_FREE === 'on') return authority;
-  return { ...authority, role: admission.kind === 'member' ? admission.role : 'member' };
 }
 
 /**
@@ -1026,8 +1015,7 @@ function buildSnapshot(
     };
   }
   let company: SsoAuthorityIds | null = null;
-  const admission = rows.ssoAdmission;
-  if (sso.status === 'required' && admission === undefined)
+  if (sso.status === 'required' && rows.ssoAdmission === undefined)
     return { outcome: 'unsupported_snapshot', reason: 'workos_authority_unsynced' };
   const methods = rows.methods;
   if (methods.length >= METHOD_ROWS) {
@@ -1168,7 +1156,7 @@ function buildSnapshot(
     const parsed = WebMirrorImportRequestSchema.safeParse({
       ...snapshot,
       mode: 'web_mirror',
-      sso_authority: company !== null && admission ? mirrorSsoAuthority(company, admission) : null,
+      sso_authority: company,
       rp_id: getWebCopyRpId(),
     });
     if (!parsed.success)

@@ -24,10 +24,6 @@ STS-backed secrets live in Infisical under the service's workload folder and are
 
 Before enabling issuance, qualify the UTS browser sign-in and the matching inference credential reader, including revocation. When stopping issuance after activation, leave the reader and `manage` mode available for existing credentials.
 
-### Web account mirror
-
-- `UTS_WEB_MIRROR_ROLE_FREE` - Leave unset until every UTS reader and rollback version accepts account snapshots without organization roles. Set to `on` for Web to omit roles. After activation, roll back only to readers that accept both formats, even after turning the switch off. Existing receipts can use either format. [SERVER]
-
 ### Web browser session cohort
 
 What counts as a local Web deployment differs by subsystem, and no single local-mode verdict covers all three. The UTS browser-session classifier (`utsBrowserSessionServingEnvironment` in `packages/web-shared/src/lib/uts-bff/browser-session-config.ts`) accepts a process outside Vercel (`VERCEL` unset) whose labels are each unset or explicitly `development`, so explicit development labels still count as local there. The STS classifier (`stsEnvironmentOfRuntime` in `packages/web-shared/src/lib/sts-deployment.ts`) counts as local only a process with every Vercel marker absent (`VERCEL`, `VERCEL_ENV` and `VERCEL_TARGET_ENV` all unset); explicit `development` labels alone do not make it local. The account-import drain (`utsAccountImportDrain` in `packages/web-shared/src/lib/uts-bff/account-import-config.ts`) also checks the runtime mode: outside confirmed Vercel production it runs only with `NODE_ENV=development` and Web account copy enabled.
@@ -774,6 +770,8 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 - `KILOCLAW_USER_TIMEZONE` - User timezone parameter for lifecycle tests of the morning briefing plugin. [SERVER]
 
 ## Centralized Non-Secret Environment Variables
+
+For the `worker:sts` production target, `STS_BROKER_CALLER_ENFORCE_WORKLOADS` is `audit-relay,auto-routing,auto-routing-benchmark,cloudflare-gmail-push,cloudflare-scim-sync,cloudflare-security-sync,cloudflare-webhook-agent-ingest,container-usage-meter,event-service,git-token-service,internal-read-proxy,kilo-ai-attribution,kilo-chat,kilo-code-review-worker,kilo-mcp,kilo-ops,kiloclaw,kiloclaw-billing,kiloclaw-inbound-email,latency-ingest,models-health-check,notifications,o11y,security-auto-analysis,session-ingest,session-sync,usage-ingest,uts,web-health-check`. `user-data-export` stays out of enforcement while automatic deployment is suspended and the deployed caller lacks proof support.
 
 <!-- BEGIN GENERATED NON-SECRET ENV CATALOG -->
 <!-- Auto-generated from config/env/ by @kilocode/env-config. Do not edit manually. -->

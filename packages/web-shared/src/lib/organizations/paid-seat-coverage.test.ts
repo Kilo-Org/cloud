@@ -687,6 +687,142 @@ describe('evaluatePaidSeatCoverage', () => {
     });
   });
 
+  test('keeps seat-only pre-payment credit active with the correct net amount', () => {
+    const result = evaluate({
+      invoice: { amount_paid: 4_000 },
+      lines: [paidSeatLine({ amount: 10_000, quantity: 5 })],
+      creditNotes: [
+        creditNote({
+          id: 'cn_pre_payment',
+          amount: 6_000,
+          type: 'pre_payment',
+          pre_payment_amount: 6_000,
+          post_payment_amount: 0,
+          lines: [{ amount: 6_000, invoice_line_item: 'il_seat' }],
+        }),
+      ],
+    });
+    expect(result).toMatchObject({
+      status: 'active',
+      netPaidAmountCents: 4_000,
+      paidSeatQuantity: 5,
+    });
+  });
+
+  test('attributes pre-payment credits to referenced seat or non-seat lines on mixed invoices', () => {
+    const mixedLines = [
+      paidSeatLine({ id: 'il_seat', amount: 4_900, quantity: 5 }),
+      addonLine({ id: 'il_addon', amount: 2_000 }),
+    ];
+
+    const seatPreCredit = evaluate({
+      lines: mixedLines,
+      invoice: { amount_paid: 5_900 },
+      creditNotes: [
+        creditNote({
+          id: 'cn_pre_seat',
+          amount: 1_000,
+          type: 'pre_payment',
+          pre_payment_amount: 1_000,
+          post_payment_amount: 0,
+          lines: [{ amount: 1_000, invoice_line_item: 'il_seat' }],
+        }),
+      ],
+    });
+    expect(seatPreCredit).toMatchObject({
+      status: 'active',
+      netPaidAmountCents: 3_900,
+      paidSeatQuantity: 5,
+    });
+
+    const addonPreCredit = evaluate({
+      lines: mixedLines,
+      invoice: { amount_paid: 5_900 },
+      creditNotes: [
+        creditNote({
+          id: 'cn_pre_addon',
+          amount: 1_000,
+          type: 'pre_payment',
+          pre_payment_amount: 1_000,
+          post_payment_amount: 0,
+          lines: [{ amount: 1_000, invoice_line_item: 'il_addon' }],
+        }),
+      ],
+    });
+    expect(addonPreCredit).toMatchObject({
+      status: 'active',
+      netPaidAmountCents: 4_900,
+      paidSeatQuantity: 5,
+    });
+  });
+
+  test('deducts post-payment credit after settlement', () => {
+    const result = evaluate({
+      creditNotes: [
+        creditNote({
+          id: 'cn_post_payment',
+          amount: 1_000,
+          type: 'post_payment',
+          pre_payment_amount: 0,
+          post_payment_amount: 1_000,
+          lines: [{ amount: 1_000, invoice_line_item: 'il_seat' }],
+        }),
+      ],
+    });
+    expect(result).toMatchObject({
+      status: 'active',
+      netPaidAmountCents: 3_900,
+      paidSeatQuantity: 5,
+    });
+  });
+
+  test('revokes unattributable mixed-invoice credit notes', () => {
+    const splitMixed = evaluate({
+      lines: [
+        paidSeatLine({ id: 'il_seat', amount: 4_900, quantity: 5 }),
+        addonLine({ id: 'il_addon', amount: 2_000 }),
+      ],
+      invoice: { amount_paid: 6_900 },
+      creditNotes: [
+        creditNote({
+          id: 'cn_split_mixed',
+          amount: 3_000,
+          pre_payment_amount: 1_000,
+          post_payment_amount: 2_000,
+          lines: [
+            { amount: 1_500, invoice_line_item: 'il_seat' },
+            { amount: 1_500, invoice_line_item: 'il_addon' },
+          ],
+        }),
+      ],
+    });
+    expect(splitMixed).toMatchObject({
+      status: 'revoked',
+      revokedReason: 'unattributed_payment_reduction',
+    });
+
+    const noLineReferences = evaluate({
+      lines: [
+        paidSeatLine({ id: 'il_seat', amount: 4_900, quantity: 5 }),
+        addonLine({ id: 'il_addon', amount: 2_000 }),
+      ],
+      invoice: { amount_paid: 5_900 },
+      creditNotes: [
+        creditNote({
+          id: 'cn_no_refs',
+          amount: 1_000,
+          pre_payment_amount: 1_000,
+          post_payment_amount: 0,
+          lines: [{ amount: 1_000 }],
+        }),
+      ],
+    });
+    expect(noLineReferences).toMatchObject({
+      status: 'revoked',
+      revokedReason: 'unattributed_payment_reduction',
+    });
+  });
+
   test('allocates unattributed credits on a pure seat invoice to seat lines', () => {
     const result = evaluate({
       creditNotes: [

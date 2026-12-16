@@ -35,6 +35,7 @@ export type PaidSeatCoverageRevokedReason =
 
 export type PaidSeatCoverageCreditNoteLine = {
   amount: number;
+  type?: string | null;
   discount_amount?: number | null;
   discount_amounts?: ReadonlyArray<{ amount: number }> | null;
   pretax_credit_amounts?: ReadonlyArray<{ amount: number; type: string }> | null;
@@ -50,6 +51,9 @@ export type PaidSeatCoverageCreditNote = {
   id: string;
   status: string;
   amount: number;
+  type?: string | null;
+  pre_payment_amount?: number | null;
+  post_payment_amount?: number | null;
   refunds?: ReadonlyArray<PaidSeatCoverageCreditNoteRefund> | null;
   lines: readonly PaidSeatCoverageCreditNoteLine[];
 };
@@ -186,6 +190,37 @@ function getNetCreditNoteLineAmount(line: PaidSeatCoverageCreditNoteLine): numbe
   return Math.max(0, amount - discountReduction - otherCreditsTotal);
 }
 
+function getCreditNotePrePostNetAmounts(
+  creditNote: PaidSeatCoverageCreditNote,
+  totalNetCreditCents: number
+): { prePaymentCents: number; postPaymentCents: number } {
+  const preRaw =
+    typeof creditNote.pre_payment_amount === 'number' &&
+    Number.isFinite(creditNote.pre_payment_amount)
+      ? Math.max(0, creditNote.pre_payment_amount)
+      : null;
+  const postRaw =
+    typeof creditNote.post_payment_amount === 'number' &&
+    Number.isFinite(creditNote.post_payment_amount)
+      ? Math.max(0, creditNote.post_payment_amount)
+      : null;
+
+  if (preRaw != null || postRaw != null) {
+    const splitTotal = (preRaw ?? 0) + (postRaw ?? 0);
+    if (splitTotal > 0) {
+      const prePaymentCents = Math.min(
+        totalNetCreditCents,
+        Math.max(0, Math.round((totalNetCreditCents * (preRaw ?? 0)) / splitTotal))
+      );
+      return { prePaymentCents, postPaymentCents: totalNetCreditCents - prePaymentCents };
+    }
+  }
+  if (creditNote.type === 'pre_payment') {
+    return { prePaymentCents: totalNetCreditCents, postPaymentCents: 0 };
+  }
+  return { prePaymentCents: 0, postPaymentCents: totalNetCreditCents };
+}
+
 function disputeFundsWithdrawn(dispute: Pick<Stripe.Dispute, 'balance_transactions'>): boolean {
   const transactions = dispute.balance_transactions ?? [];
   if (!Array.isArray(transactions) || transactions.length === 0) return false;
@@ -256,6 +291,8 @@ export function evaluatePaidSeatCoverage(
     return quantity;
   };
 
+  let preSeatCreditCents = 0;
+  let preNonSeatCreditCents = 0;
   let creditReductionCents = 0;
   let refundReductionCents = 0;
   let disputeReductionCents = 0;
@@ -264,6 +301,12 @@ export function evaluatePaidSeatCoverage(
   let lostDispute = false;
   let withdrawnFundsDispute = false;
   const linkedRefundAmounts = new Map<string, { amount: number; full: boolean }>();
+
+  type CreditNoteEntry = {
+    lineId: string | null;
+    amount: number;
+    attribution: 'seat' | 'non_seat' | 'unattributed';
+  };
 
   for (const creditNote of creditNotes) {
     if (creditNote.status === 'void') continue;
@@ -279,35 +322,88 @@ export function evaluatePaidSeatCoverage(
       linkedRefundAmounts.set(refundId, existing);
     }
 
-    const lines = creditNote.lines ?? [];
-    if (lines.length === 0) {
-      if (creditNote.amount <= 0) continue;
-      if (hasNonSeatLine) {
+    const rawLines = creditNote.lines ?? [];
+    const entries: CreditNoteEntry[] = [];
+    if (rawLines.length === 0) {
+      const amount = Number.isFinite(creditNote.amount) ? Math.max(0, creditNote.amount) : 0;
+      if (amount > 0) entries.push({ lineId: null, amount, attribution: 'unattributed' });
+    } else {
+      for (const line of rawLines) {
+        const amount = getNetCreditNoteLineAmount(line);
+        if (amount <= 0) continue;
+        const invoiceLineId = line.invoice_line_item ?? null;
+        if (invoiceLineId && invoiceLineIds.has(invoiceLineId)) {
+          entries.push({
+            lineId: invoiceLineId,
+            amount,
+            attribution: seatLineIds.has(invoiceLineId) ? 'seat' : 'non_seat',
+          });
+        } else {
+          entries.push({ lineId: null, amount, attribution: 'unattributed' });
+        }
+      }
+    }
+    if (entries.length === 0) continue;
+
+    const totalNetCreditCents = entries.reduce((total, entry) => total + entry.amount, 0);
+    const { prePaymentCents, postPaymentCents } = getCreditNotePrePostNetAmounts(
+      creditNote,
+      totalNetCreditCents
+    );
+    const reduceSeatLine = (entry: CreditNoteEntry, amount: number) => {
+      if (!entry.lineId) return;
+      const seatLine = seatLines.get(entry.lineId);
+      if (seatLine) {
+        seatLine.remainingCents = Math.max(0, seatLine.remainingCents - amount);
+      }
+    };
+    const hasSeatEntry = entries.some(entry => entry.attribution === 'seat');
+    const hasNonSeatEntry = entries.some(entry => entry.attribution === 'non_seat');
+    const hasUnattributedEntry = entries.some(entry => entry.attribution === 'unattributed');
+
+    if (prePaymentCents > 0 && postPaymentCents > 0) {
+      if ((hasSeatEntry && hasNonSeatEntry) || (hasNonSeatLine && hasUnattributedEntry)) {
         unattributedReduction = true;
-      } else {
-        creditReductionCents += creditNote.amount;
+        continue;
+      }
+      if (hasNonSeatEntry) {
+        preNonSeatCreditCents += prePaymentCents;
+        continue;
+      }
+      preSeatCreditCents += prePaymentCents;
+      creditReductionCents += postPaymentCents;
+      for (const entry of entries) {
+        if (entry.attribution === 'seat') reduceSeatLine(entry, entry.amount);
       }
       continue;
     }
 
-    for (const line of lines) {
-      const amount = getNetCreditNoteLineAmount(line);
-      if (amount <= 0) continue;
-      const invoiceLineId = line.invoice_line_item ?? null;
-      if (invoiceLineId && invoiceLineIds.has(invoiceLineId)) {
-        if (seatLineIds.has(invoiceLineId)) {
-          creditReductionCents += amount;
-          const seatLine = seatLines.get(invoiceLineId);
-          if (seatLine) {
-            seatLine.remainingCents = Math.max(0, seatLine.remainingCents - amount);
-          }
+    if (prePaymentCents > 0) {
+      for (const entry of entries) {
+        if (entry.attribution === 'seat') {
+          preSeatCreditCents += entry.amount;
+          reduceSeatLine(entry, entry.amount);
+        } else if (entry.attribution === 'non_seat') {
+          preNonSeatCreditCents += entry.amount;
+        } else if (hasNonSeatLine) {
+          unattributedReduction = true;
+        } else {
+          preSeatCreditCents += entry.amount;
         }
-        continue;
       }
-      if (hasNonSeatLine) {
+      continue;
+    }
+
+    for (const entry of entries) {
+      if (entry.attribution === 'seat') {
+        creditReductionCents += entry.amount;
+        reduceSeatLine(entry, entry.amount);
+      } else if (entry.attribution === 'non_seat') {
+        continue;
+      } else if (hasNonSeatLine) {
         unattributedReduction = true;
       } else {
-        creditReductionCents += amount;
+        creditReductionCents += entry.amount;
       }
     }
   }
@@ -356,13 +452,15 @@ export function evaluatePaidSeatCoverage(
   const settledPaidCents = Number.isFinite(invoice.amount_paid)
     ? Math.max(0, invoice.amount_paid)
     : 0;
+  const expectedSeatCents = Math.max(0, seatNetAmountCents - preSeatCreditCents);
+  const expectedNonSeatCents = Math.max(0, nonSeatNetAmountCents - preNonSeatCreditCents);
   let settledSeatCents = 0;
   let unattributedSettlement = false;
-  if (seatNetAmountCents > 0) {
-    if (nonSeatNetAmountCents <= 0) {
-      settledSeatCents = Math.min(seatNetAmountCents, settledPaidCents);
-    } else if (settledPaidCents >= seatNetAmountCents + nonSeatNetAmountCents) {
-      settledSeatCents = Math.min(seatNetAmountCents, settledPaidCents);
+  if (expectedSeatCents > 0) {
+    if (expectedNonSeatCents <= 0) {
+      settledSeatCents = Math.min(expectedSeatCents, settledPaidCents);
+    } else if (settledPaidCents >= expectedSeatCents + expectedNonSeatCents) {
+      settledSeatCents = Math.min(expectedSeatCents, settledPaidCents);
     } else {
       // An invoice-level credit with no line attribution on a mixed invoice
       // cannot prove whether the settled payment covered seats or add-ons.

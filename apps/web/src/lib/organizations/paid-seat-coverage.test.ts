@@ -339,6 +339,9 @@ function buildCreditNote(params: {
   id: string;
   invoiceId: string;
   amount: number;
+  type?: string;
+  prePaymentAmount?: number;
+  postPaymentAmount?: number;
   lines: Array<{
     amount: number;
     invoice_line_item?: string;
@@ -351,7 +354,10 @@ function buildCreditNote(params: {
     id: params.id,
     object: 'credit_note',
     status: params.status ?? 'issued',
+    type: params.type ?? 'post_payment',
     amount: params.amount,
+    pre_payment_amount: params.prePaymentAmount ?? 0,
+    post_payment_amount: params.postPaymentAmount ?? params.amount,
     invoice: params.invoiceId,
     refunds: params.refunds ?? [],
     lines: listResponse(params.lines),
@@ -1043,6 +1049,59 @@ describe('paid seat coverage projection', () => {
     expect((await coverageRows(organizationId))[0]).toMatchObject({
       status: 'active',
       net_paid_amount_cents: 3_250,
+    });
+  });
+
+  test('carries the pre-payment and post-payment split through the Stripe credit note adapter', async () => {
+    const organizationId = await createTestOrganization('Pre-payment credit note organization');
+    const subscriptionId = 'sub_seat_pre_payment';
+    const invoiceId = 'in_seat_pre_payment';
+    const { stripe, state } = createFakeStripe();
+    state.subscriptions.set(
+      subscriptionId,
+      buildSubscription({ id: subscriptionId, organizationId, latestInvoice: invoiceId })
+    );
+    state.invoices.set(
+      invoiceId,
+      buildInvoice({
+        id: invoiceId,
+        subscriptionId,
+        organizationId,
+        chargeId: 'ch_pre_payment',
+        lines: [paidSeatLine({ id: 'il_seat', amount: 10_000, quantity: 5 })],
+        amountPaid: 4_000,
+      })
+    );
+
+    await syncPaidSeatCoverageForInvoice({
+      invoiceId,
+      subscriptionStripeId: subscriptionId,
+      eventVersion: STALE_VERSION,
+      stripe,
+      now: NOW,
+    });
+
+    state.creditNotes.set(invoiceId, [
+      buildCreditNote({
+        id: 'cn_pre_payment',
+        invoiceId,
+        amount: 6_000,
+        type: 'pre_payment',
+        prePaymentAmount: 6_000,
+        postPaymentAmount: 0,
+        lines: [{ amount: 6_000, invoice_line_item: 'il_seat' }],
+      }),
+    ]);
+    await handlePaidSeatCoverageCreditNoteEvent({
+      creditNote: { invoice: invoiceId } as Stripe.CreditNote,
+      eventCreated: NEWER_VERSION,
+      stripe,
+    });
+
+    expect((await coverageRows(organizationId))[0]).toMatchObject({
+      status: 'active',
+      net_paid_amount_cents: 4_000,
+      paid_seat_quantity: 5,
     });
   });
 

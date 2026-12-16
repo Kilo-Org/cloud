@@ -258,6 +258,9 @@ async function listAllCreditNotes(
         id: creditNote.id,
         status: creditNote.status,
         amount: creditNote.amount,
+        type: creditNote.type,
+        pre_payment_amount: creditNote.pre_payment_amount,
+        post_payment_amount: creditNote.post_payment_amount,
         refunds: creditNote.refunds,
         lines,
       });

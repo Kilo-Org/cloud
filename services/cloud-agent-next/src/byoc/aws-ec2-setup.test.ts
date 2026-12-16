@@ -226,6 +226,7 @@ describe('awsEc2SetupEnrollment over the STS bundle', () => {
     ({
       ENVIRONMENT: 'production',
       BYOC_AWS_IDS: owner.userId,
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
       STS: {
         getBundle: async () => ({
           status: 'ok',

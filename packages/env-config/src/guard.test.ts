@@ -229,7 +229,7 @@ vars:
       'postgresql',
       '://',
       'db.prod.example:5432/app',
-      '?user=app&pass',
+      "?app=it's&pass",
       'word=secret123',
     ].join('');
     const fakeDescQuotedSpaceDb = [
@@ -335,7 +335,7 @@ vars:
     production: "${fakeQuotedPassDb}"
     targets: [github:repo]
   BENIGN_URI_WITH_EMAIL:
-    description: "Connect to \\"redis://localhost:6379/\\" then contact ops@kilo.ai for support.\\nEmail support@kilo.ai if down."
+    description: "Connect to \\"redis://localhost:6379/\\" then contact ops@kilo.ai or see https://docs.example/reset?password=example.\\nEmail support@kilo.ai if down."
     production: benign
     targets: [github:repo]
   LEAKED_DESC_UNQUOTED_SPACE_DB:

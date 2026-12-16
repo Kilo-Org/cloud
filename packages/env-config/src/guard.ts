@@ -231,9 +231,14 @@ function hasForbiddenDatabaseCredentialUri(value: string, allowDevLoopback: bool
     // Reject database connection URIs carrying password query parameters (e.g. PostgreSQL
     // `?password=...`, `?passfile=...`, `?sslpassword=...`, `?pwd=...`) before any dev-host
     // exception.
-    const rawQueryIdx = candidate.indexOf('?');
+    // Stop raw query scan at whitespace / `"` / `<` / `>` (not `'`, which is legal in RFC 3986
+    // query values) so an apostrophe in an earlier query parameter cannot hide `&password=...`
+    // while unrelated URLs later in a description stay ignored.
+    const queryTokenEnd = tail.search(/[\s"<>]/);
+    const queryToken = queryTokenEnd === -1 ? tail : tail.slice(0, queryTokenEnd);
+    const rawQueryIdx = queryToken.indexOf('?');
     if (rawQueryIdx !== -1) {
-      const rawQuery = candidate.slice(rawQueryIdx + 1).split('#')[0] ?? '';
+      const rawQuery = queryToken.slice(rawQueryIdx + 1).split('#')[0] ?? '';
       if (/(?:^|[&;])(?:password|pwd|passfile|sslpassword)\s*=/i.test(rawQuery)) {
         return true;
       }

@@ -77,15 +77,13 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-authority-hold', () => {
 });
 
 const authorityEnv = {
-  UTS_WEB_AUTHORITY_SCRUB: 'on',
-  UTS_WEB_AUTHORITY_OUTBOX: 'on',
-  UTS_BROWSER_SESSIONS: 'off',
+  UTS_BROWSER_SESSIONS: 'on',
 };
 const authoritySubjects: string[] = [];
 
-async function withAuthority<T>(work: () => Promise<T>, extra: Record<string, string> = {}) {
+async function withAuthority<T>(work: () => Promise<T>) {
   const previous = process.env;
-  process.env = { ...previous, ...authorityEnv, ...extra };
+  process.env = { ...previous, ...authorityEnv };
   try {
     return await work();
   } finally {
@@ -418,9 +416,7 @@ describe('removeUserFromOrganization', () => {
       await enrollHeldSubject(member.id);
 
       await expect(
-        withAuthority(() => removeUserFromOrganization(organization.id, member.id, owner.id), {
-          UTS_WEB_AUTHORITY_HOLD: 'on',
-        })
+        withAuthority(() => removeUserFromOrganization(organization.id, member.id, owner.id))
       ).resolves.toMatchObject({ rowCount: 1 });
 
       await expect(membershipOf(organization.id, member.id)).resolves.toEqual([]);

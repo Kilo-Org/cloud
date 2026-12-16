@@ -113,17 +113,13 @@ function expireHeartbeat() {
   );
 }
 const previous = {
-  capture: process.env.UTS_WEB_AUTHORITY_OUTBOX,
-  scrub: process.env.UTS_WEB_AUTHORITY_SCRUB,
-  hold: process.env.UTS_WEB_AUTHORITY_HOLD,
+  browserSessions: process.env.UTS_BROWSER_SESSIONS,
 };
 let fixture: string | undefined;
 
 async function setup(addGithub?: string, passkeys: string[] = []) {
-  process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
-  process.env.UTS_WEB_AUTHORITY_SCRUB = 'on';
+  process.env.UTS_BROWSER_SESSIONS = 'on';
   expect(await heartbeat(AbortSignal.timeout(5000))).toBe(true);
-  process.env.UTS_WEB_AUTHORITY_HOLD = 'on';
   const user = await insertTestUserAndGoogleAuth({
     google_user_email: `${randomUUID()}@gmail.com`,
   });
@@ -358,12 +354,8 @@ proof('Web hold source adapters with a real UTS receiver', () => {
   });
   afterEach(async () => {
     afterPrepare = undefined;
-    if (previous.capture === undefined) delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
-    else process.env.UTS_WEB_AUTHORITY_OUTBOX = previous.capture;
-    if (previous.scrub === undefined) delete process.env.UTS_WEB_AUTHORITY_SCRUB;
-    else process.env.UTS_WEB_AUTHORITY_SCRUB = previous.scrub;
-    if (previous.hold === undefined) delete process.env.UTS_WEB_AUTHORITY_HOLD;
-    else process.env.UTS_WEB_AUTHORITY_HOLD = previous.hold;
+    if (previous.browserSessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
+    else process.env.UTS_BROWSER_SESSIONS = previous.browserSessions;
     if (fixture) {
       await db
         .delete(uts_web_authority_intents)
@@ -896,11 +888,9 @@ proof('Web hold source adapters with a real UTS receiver', () => {
     }
   );
 
-  it('keeps the legacy block with switches off and does not reserve a hold', async () => {
+  it('keeps the legacy block with copy off and does not reserve a hold', async () => {
     const subject = await setup();
-    delete process.env.UTS_WEB_AUTHORITY_HOLD;
-    delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
-    delete process.env.UTS_WEB_AUTHORITY_SCRUB;
+    process.env.UTS_BROWSER_SESSIONS = 'off';
     expireHeartbeat();
     await expect(blockUser({ kiloUserId: subject, reason: 'legacy fixture' })).resolves.toBe(true);
     expect(

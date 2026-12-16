@@ -1851,7 +1851,7 @@ missing answers `503 temporarily_unavailable` before the bulk check, not `bulk_i
 **Web account mirror.** `webAccountCopyEnabled()` selects the mirror in production even when Web
 rolls back to NextAuth. Outside production, mirroring requires UTS browser sessions. The on-demand
 sign-in copy (`POST /api/internal/uts/sign-in/resolve`) and the drain (`account-import-drain.ts`)
-both branch on it, so `mode: "web_mirror"` snapshots go out whether or not the legacy sender is on.
+both branch on it, so `mode: "web_mirror"` snapshots go out whenever account copy is enabled.
 The snapshot's
 `source_version` is `web_uts_authority.uts_web_authority_versions.source_version` when that row
 exists, a deletion snapshot included, and only falls back to the Web `updated_at` in epoch
@@ -1859,9 +1859,7 @@ milliseconds when it does not. The drain loads each claimed snapshot and, before
 the work budget and that the snapshot is not older than the claim. After the response it compares a
 mirror success's `source_version` with the sent snapshot; a mismatch marks the claim pending with
 `unexpected_reply` and records an invariant failure, without preventing or
-rolling back the UTS request. The legacy sender counts as on only with
-`UTS_WEB_AUTHORITY_SCRUB=on` and `UTS_WEB_AUTHORITY_OUTBOX=on`; with both it and the mirror on,
-imports are still mirror snapshots, and only the `all` drain's readiness bypass goes away. The
+rolling back the UTS request. The
 on-demand copy never checks readiness. With `UTS_ACCOUNT_IMPORT_BULK_RECEIVER` unset the import
 route writes those snapshots through `importSubjects` (`src/subjects/routes.ts`), which carries no
 `UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS` list and reads no readiness row; provider continuity

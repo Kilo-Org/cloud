@@ -77,8 +77,7 @@ async function importAccount(body: object) {
 
 const fixtureIds: string[] = [];
 async function fixture({ github = false, collision = true } = {}) {
-  process.env.UTS_WEB_AUTHORITY_SCRUB = 'on';
-  process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
+  process.env.UTS_BROWSER_SESSIONS = 'on';
   const user = await insertTestUserAndGoogleAuth({
     google_user_email: `${randomUUID()}@gmail.com`,
   });
@@ -329,14 +328,10 @@ async function postAppleConsentRevoked(sub: string) {
 }
 
 proof('signed Web authority mailbox retries', () => {
-  const flags = ['UTS_WEB_AUTHORITY_OUTBOX', 'UTS_WEB_AUTHORITY_SCRUB'] as const;
-  const originals = flags.map(flag => process.env[flag]);
+  const browserSessions = process.env.UTS_BROWSER_SESSIONS;
   afterEach(async () => {
-    flags.forEach((flag, i) => {
-      const original = originals[i];
-      if (original === undefined) delete process.env[flag];
-      else process.env[flag] = original;
-    });
+    if (browserSessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
+    else process.env.UTS_BROWSER_SESSIONS = browserSessions;
     for (const id of fixtureIds.splice(0)) {
       await db.delete(outbox).where(eq(outbox.subject, id));
       await db.delete(versions).where(eq(versions.subject, id));

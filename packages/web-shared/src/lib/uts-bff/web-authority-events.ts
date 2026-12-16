@@ -38,27 +38,21 @@ export type WebAuthorityEvent = {
   [Kind in WebAuthorityKind]: { kind: Kind; body: z.input<(typeof webAuthorityPayloads)[Kind]> };
 }[WebAuthorityKind];
 
-export function legacyWebAuthorityEnabled(): boolean {
-  return (
-    process.env.UTS_WEB_AUTHORITY_SCRUB === 'on' && process.env.UTS_WEB_AUTHORITY_OUTBOX === 'on'
-  );
-}
-
 export function webAuthorityEnabled(): boolean {
-  return webAccountCopyEnabled() || legacyWebAuthorityEnabled();
+  return webAccountCopyEnabled();
 }
 
 export function webAuthorityHoldEnabled(): boolean {
-  return webAuthorityEnabled() && process.env.UTS_WEB_AUTHORITY_HOLD === 'on';
+  return webAuthorityEnabled();
 }
 
 /**
  * Whether authority writers wait out the sender fence. Readiness arms that fence whenever a hold
- * may prepare, so a copy-mode writer must honor it then too, or it could land between the settled
+ * may prepare, so a copy-mode writer must honor it too, or it could land between the settled
  * read and the prepare it guards.
  */
 export function fencedWebAuthorityWriters(): boolean {
-  return legacyWebAuthorityEnabled() || webAuthorityHoldEnabled();
+  return webAuthorityEnabled();
 }
 
 export function isSubjectOperation(kind: string): kind is SubjectOperation {

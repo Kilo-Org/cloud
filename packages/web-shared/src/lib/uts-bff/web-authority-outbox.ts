@@ -22,7 +22,6 @@ import { pushCommittedWebAuthority } from './web-authority-drain';
 import {
   fencedWebAuthorityWriters,
   invalidatesWebAccountCopy,
-  legacyWebAuthorityEnabled,
   webAuthorityEnabled,
   webAuthorityPayloads,
   type WebAuthorityEvent,
@@ -281,7 +280,6 @@ export async function advanceUserAuthorityVersion(
   }: { invalidates?: boolean; precomputedSubjectKey?: UtsImportSubject } = {}
 ) {
   if (!webAuthorityEnabled()) return;
-  const legacy = legacyWebAuthorityEnabled();
   if (fencedWebAuthorityWriters()) requireWebAuthorityWriter(tx);
   const copy = webAccountCopyEnabled();
   const updated = await tx.execute<{
@@ -295,7 +293,7 @@ export async function advanceUserAuthorityVersion(
         floor(extract(epoch FROM u.updated_at) * 1000)::bigint) AS version,
         (${copySubject}) AS copy_subject
       FROM ${kilocode_users} u WHERE u.id = ${subject}
-        AND (${legacy || !copy} OR (${copySubject}))
+        AND (${copySubject})
     ), versions AS (
       INSERT INTO ${uts_web_authority_versions} AS v
         (stream, subject, source_version, last_invalidating_version)
@@ -311,7 +309,7 @@ export async function advanceUserAuthorityVersion(
     SELECT subject, source_version::float8 AS source_version, deleted, copy_subject
     FROM versions JOIN source ON source.id = versions.subject
   `);
-  if (updated.rowCount !== 1 && (legacy || (await holdsWebAuthority(tx, subject)))) {
+  if (updated.rowCount !== 1 && (await holdsWebAuthority(tx, subject))) {
     throw new Error('Enrolled authority mutation has no prepared hold');
   }
   if (copy)
@@ -414,7 +412,7 @@ export async function captureDeletedUserAuthority(
   actor: string
 ) {
   const event = { kind: 'revoke', subject, body: { actor, reason: 'account_deleted' } } as const;
-  if (!webAuthorityEnabled() && process.env.UTS_WEB_AUTHORITY_SCRUB !== 'on') {
+  if (!webAuthorityEnabled()) {
     await revokeInternalReadProxyOnAuthorityEvents(tx, [event]);
     return;
   }
@@ -540,7 +538,6 @@ async function enqueue(tx: DrizzleTransaction, input: readonly UserAuthorityInpu
   if (input.length === 0) return [];
   await revokeInternalReadProxyOnAuthorityEvents(tx, input);
   const events = input;
-  const legacy = legacyWebAuthorityEnabled();
   if (fencedWebAuthorityWriters()) requireWebAuthorityWriter(tx);
   const copy = webAccountCopyEnabled();
   const rows = events.map(event => ({
@@ -587,7 +584,7 @@ async function enqueue(tx: DrizzleTransaction, input: readonly UserAuthorityInpu
       FROM batch
       LEFT JOIN mailbox ON mailbox.subject = batch.subject
       LEFT JOIN ${kilocode_users} AS u ON u.id = batch.subject
-      WHERE ${legacy || !copy} OR (${copySubject})
+      WHERE (${copySubject})
         OR (coalesce(${retiredDirectUtsBotSubject}, false) AND batch.direct_bot_allowed)
     ), versions AS (
       INSERT INTO ${uts_web_authority_versions} AS v

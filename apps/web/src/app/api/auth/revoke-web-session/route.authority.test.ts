@@ -314,15 +314,17 @@ test('a revocation whose UTS end is still pending answers retryable without rota
   expect(revokeWebSessions).not.toHaveBeenCalled();
 });
 
-test('a browser rollback still requires the UTS end with the legacy sender', async () => {
+test('a browser rollback still requires the UTS end', async () => {
   const saved = {
     sessions: process.env.UTS_BROWSER_SESSIONS,
-    scrub: process.env.UTS_WEB_AUTHORITY_SCRUB,
-    outbox: process.env.UTS_WEB_AUTHORITY_OUTBOX,
+    vercel: process.env.VERCEL,
+    environment: process.env.VERCEL_ENV,
+    target: process.env.VERCEL_TARGET_ENV,
   };
   delete process.env.UTS_BROWSER_SESSIONS;
-  process.env.UTS_WEB_AUTHORITY_SCRUB = 'on';
-  process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
+  process.env.VERCEL = '1';
+  process.env.VERCEL_ENV = 'production';
+  process.env.VERCEL_TARGET_ENV = 'production';
   try {
     jest.mocked(getUserFromAuth).mockResolvedValue({ user, authFailedResponse: null } as never);
     jest.mocked(endUtsBrowserSessionsOf).mockResolvedValueOnce(false);
@@ -342,10 +344,12 @@ test('a browser rollback still requires the UTS end with the legacy sender', asy
   } finally {
     if (saved.sessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
     else process.env.UTS_BROWSER_SESSIONS = saved.sessions;
-    if (saved.scrub === undefined) delete process.env.UTS_WEB_AUTHORITY_SCRUB;
-    else process.env.UTS_WEB_AUTHORITY_SCRUB = saved.scrub;
-    if (saved.outbox === undefined) delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
-    else process.env.UTS_WEB_AUTHORITY_OUTBOX = saved.outbox;
+    if (saved.vercel === undefined) delete process.env.VERCEL;
+    else process.env.VERCEL = saved.vercel;
+    if (saved.environment === undefined) delete process.env.VERCEL_ENV;
+    else process.env.VERCEL_ENV = saved.environment;
+    if (saved.target === undefined) delete process.env.VERCEL_TARGET_ENV;
+    else process.env.VERCEL_TARGET_ENV = saved.target;
   }
 });
 
@@ -446,18 +450,14 @@ describe('initial browser binding', () => {
     expect(endInitialBrowserSession).not.toHaveBeenCalled();
   });
 
-  test('a registered rollback still requires the UTS end without the legacy sender', async () => {
+  test('a registered rollback still requires the UTS end', async () => {
     const saved = {
       sessions: process.env.UTS_BROWSER_SESSIONS,
-      scrub: process.env.UTS_WEB_AUTHORITY_SCRUB,
-      outbox: process.env.UTS_WEB_AUTHORITY_OUTBOX,
       vercel: process.env.VERCEL,
       environment: process.env.VERCEL_ENV,
       target: process.env.VERCEL_TARGET_ENV,
     };
     delete process.env.UTS_BROWSER_SESSIONS;
-    delete process.env.UTS_WEB_AUTHORITY_SCRUB;
-    delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
     process.env.VERCEL = '1';
     process.env.VERCEL_ENV = 'production';
     process.env.VERCEL_TARGET_ENV = 'production';
@@ -487,10 +487,6 @@ describe('initial browser binding', () => {
     } finally {
       if (saved.sessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
       else process.env.UTS_BROWSER_SESSIONS = saved.sessions;
-      if (saved.scrub === undefined) delete process.env.UTS_WEB_AUTHORITY_SCRUB;
-      else process.env.UTS_WEB_AUTHORITY_SCRUB = saved.scrub;
-      if (saved.outbox === undefined) delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
-      else process.env.UTS_WEB_AUTHORITY_OUTBOX = saved.outbox;
       if (saved.vercel === undefined) delete process.env.VERCEL;
       else process.env.VERCEL = saved.vercel;
       if (saved.environment === undefined) delete process.env.VERCEL_ENV;

@@ -12,8 +12,6 @@ import { clearUtsAccountRecoveryInWeb } from '@kilocode/web-shared/lib/uts-bff/c
 import { insertTestUser as seedUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
 const flags = {
-  scrub: process.env.UTS_WEB_AUTHORITY_SCRUB,
-  outbox: process.env.UTS_WEB_AUTHORITY_OUTBOX,
   browserSessions: process.env.UTS_BROWSER_SESSIONS,
 };
 
@@ -31,14 +29,10 @@ function restore(key: string, value: string | undefined) {
 }
 
 beforeEach(() => {
-  process.env.UTS_WEB_AUTHORITY_SCRUB = 'on';
-  process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
-  process.env.UTS_BROWSER_SESSIONS = 'off';
+  process.env.UTS_BROWSER_SESSIONS = 'on';
 });
 
 afterEach(async () => {
-  restore('UTS_WEB_AUTHORITY_SCRUB', flags.scrub);
-  restore('UTS_WEB_AUTHORITY_OUTBOX', flags.outbox);
   restore('UTS_BROWSER_SESSIONS', flags.browserSessions);
   const ids = fixtureIds.splice(0);
   if (ids.length === 0) return;

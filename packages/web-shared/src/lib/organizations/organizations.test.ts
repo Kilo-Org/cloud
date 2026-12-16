@@ -673,8 +673,7 @@ describe('Organizations', () => {
       const organization = await createOrganization('SSO Org', member.id);
       const flags = jest.replaceProperty(process, 'env', {
         ...process.env,
-        UTS_WEB_AUTHORITY_OUTBOX: 'on',
-        UTS_WEB_AUTHORITY_SCRUB: 'on',
+        UTS_BROWSER_SESSIONS: 'on',
       });
       const renewalId = randomUUID();
       try {
@@ -1455,9 +1454,7 @@ describe('Organizations', () => {
         previousEnv = process.env;
         process.env = {
           ...previousEnv,
-          UTS_WEB_AUTHORITY_SCRUB: 'on',
-          UTS_WEB_AUTHORITY_OUTBOX: 'on',
-          UTS_BROWSER_SESSIONS: 'off',
+          UTS_BROWSER_SESSIONS: 'on',
         };
       });
 
@@ -1618,7 +1615,6 @@ describe('Organizations', () => {
         await db
           .insert(uts_web_authority_versions)
           .values({ stream: 'user', subject: member.id, source_version: 40, hold_required: true });
-        process.env.UTS_WEB_AUTHORITY_HOLD = 'on';
 
         await expect(
           updateUserRoleInOrganization(organization.id, member.id, 'billing_manager')
@@ -1675,12 +1671,11 @@ describe('Organizations', () => {
         await expect(authorityRows(member.id)).resolves.toEqual([]);
       });
 
-      test('membership-removed: an enrolled subject promotion succeeds even when UTS_WEB_AUTHORITY_HOLD is off', async () => {
+      test('membership-removed: an enrolled subject promotion succeeds without an authority event', async () => {
         const { member, organization } = await memberWithRole('member');
         await db
           .insert(uts_web_authority_versions)
           .values({ stream: 'user', subject: member.id, source_version: 40, hold_required: true });
-        process.env.UTS_WEB_AUTHORITY_HOLD = 'off';
 
         await expect(
           updateUserRoleInOrganization(organization.id, member.id, 'admin')

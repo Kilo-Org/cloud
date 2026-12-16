@@ -1044,7 +1044,7 @@ describe('upsertDirectorySubOrganization', () => {
     const rootId = await seedOrganizationWithDomain(`enrolled-${suffix}.test`);
     const childId = await seedSubOrganization();
     const previous = process.env;
-    process.env = { ...previous, UTS_WEB_AUTHORITY_SCRUB: 'on', UTS_WEB_AUTHORITY_OUTBOX: 'on' };
+    process.env = { ...previous, UTS_BROWSER_SESSIONS: 'on' };
     try {
       // A version row a previous release wrote for the retired organization stream. Nothing
       // reads it now, so it must not refuse the rebind. Seeding the root above already
@@ -2400,9 +2400,7 @@ describe('revokeAllDirectoryMemberships', () => {
 
   describe('membership-removed authority events', () => {
     const authorityEnv = {
-      UTS_WEB_AUTHORITY_SCRUB: 'on',
-      UTS_WEB_AUTHORITY_OUTBOX: 'on',
-      UTS_BROWSER_SESSIONS: 'off',
+      UTS_BROWSER_SESSIONS: 'on',
     };
 
     async function offboardTwoSiblings() {
@@ -2479,7 +2477,7 @@ describe('revokeAllDirectoryMemberships', () => {
         .insert(uts_web_authority_versions)
         .values({ stream: 'user', subject: userId, source_version: 40, hold_required: true });
       const previous = process.env;
-      process.env = { ...previous, ...authorityEnv, UTS_WEB_AUTHORITY_HOLD: 'on' };
+      process.env = { ...previous, ...authorityEnv };
       try {
         const first = await revokeAllDirectoryMemberships(externalId, { directoryId });
         const replay = await revokeAllDirectoryMemberships(externalId, { directoryId });

@@ -602,8 +602,7 @@ describe('handleKiloPassInvoicePaid', () => {
     });
     const flags = jest.replaceProperty(process, 'env', {
       ...process.env,
-      UTS_WEB_AUTHORITY_OUTBOX: 'on',
-      UTS_WEB_AUTHORITY_SCRUB: 'on',
+      UTS_BROWSER_SESSIONS: 'on',
     });
     const renewalId = randomUUID();
     try {
@@ -1441,8 +1440,6 @@ describe('handleKiloPassInvoicePaid', () => {
     const flags = jest.replaceProperty(process, 'env', {
       ...process.env,
       UTS_BROWSER_SESSIONS: 'off',
-      UTS_WEB_AUTHORITY_OUTBOX: 'off',
-      UTS_WEB_AUTHORITY_SCRUB: 'off',
     });
     const cancel = jest.fn();
     try {

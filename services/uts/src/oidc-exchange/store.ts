@@ -149,11 +149,7 @@ export async function createOidcTrustPolicy(
   }
   const sanitizedExtraClaims = parseExtraClaims(input.extraClaims ?? {});
   if (
-    !validateMultiTenantSubjectPinning(
-      normalizedIssuer,
-      input.subjectPattern,
-      sanitizedExtraClaims
-    )
+    !validateMultiTenantSubjectPinning(normalizedIssuer, input.subjectPattern, sanitizedExtraClaims)
   ) {
     throw new Error(
       'Multi-tenant OIDC issuer requires a tenant-pinned subject pattern and immutable repository/project owner ID claims'

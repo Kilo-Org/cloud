@@ -89,11 +89,13 @@ vi.mock('../services/session-access', () => ({
 
 import {
   ALARM_ATTENTION_RESET_BATCH_LIMIT,
+  ALARM_PENDING_COMMAND_PAGE_LIMIT,
   ALARM_READY_PUSH_BATCH_LIMIT,
   CLI_ABSENCE_ATTENTION_RESET_MS,
   MAX_CATALOG_RESULT_BYTES,
   MAX_DURABLE_RESULT_BYTES,
   PENDING_COMMAND_PAGE_SIZE,
+  PENDING_COMMAND_RETRY_BACKOFF_MS,
   UserConnectionDO,
 } from './UserConnectionDO';
 import {
@@ -10494,6 +10496,85 @@ describe('UserConnectionDO', () => {
       await flushAsync();
       expect(ctx.storage.store.has(`pendingCommand/${correlationId}`)).toBe(false);
       error.mockRestore();
+    });
+
+    it('backs off an overdue durable entry whose cleanup fails instead of arming at now', async () => {
+      const now = 1_700_000_000_000;
+      vi.spyOn(Date, 'now').mockReturnValue(now);
+      const { doInstance, ctx } = setup();
+      await ctx.storage.put('pendingCommand/stuck-delete', {
+        sessionId: 'ses-stuck',
+        originalId: 'stuck-original',
+        command: 'send_message',
+        targetConnectionId: 'cli-stuck',
+        expiresAt: now - 1,
+        webConnectionId: 'web-stuck',
+        state: 'done' as const,
+      });
+      ctx.storage.delete.mockRejectedValueOnce(new Error('delete failed'));
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+      await doInstance.alarm();
+      await flushAsync();
+
+      expect(ctx.storage.store.has('pendingCommand/stuck-delete')).toBe(true);
+      await expect(ctx.storage.getAlarm()).resolves.toBe(now + PENDING_COMMAND_RETRY_BACKOFF_MS);
+      expect(ctx.storage.setAlarm).toHaveBeenLastCalledWith(now + PENDING_COMMAND_RETRY_BACKOFF_MS);
+      error.mockRestore();
+    });
+
+    it('prunes stale durable pending mirror entries after a full scan', async () => {
+      const now = 1_700_000_000_000;
+      vi.spyOn(Date, 'now').mockReturnValue(now);
+      const { doInstance, ctx } = setup();
+      const internal = doInstance as unknown as {
+        durablePendingCommandExpiresAt: Map<string, number>;
+      };
+      internal.durablePendingCommandExpiresAt.set('gone-row', now - 1);
+
+      await doInstance.alarm();
+      await flushAsync();
+
+      expect(internal.durablePendingCommandExpiresAt.has('gone-row')).toBe(false);
+      expect(ctx.storage.setAlarm).not.toHaveBeenCalled();
+    });
+
+    it('stops durable cleanup after one alarm page budget and resumes on the next tick', async () => {
+      const now = 1_700_000_000_000;
+      vi.spyOn(Date, 'now').mockReturnValue(now);
+      const { doInstance, ctx } = setup();
+      const nextDeadline = now + 60_000;
+      const futureCount = ALARM_PENDING_COMMAND_PAGE_LIMIT * PENDING_COMMAND_PAGE_SIZE;
+      for (let i = 0; i < futureCount; i++) {
+        await ctx.storage.put(`pendingCommand/a-${String(i).padStart(3, '0')}`, {
+          sessionId: 'ses-budget',
+          originalId: `budget-original-${i}`,
+          command: 'send_message',
+          targetConnectionId: 'cli-budget',
+          expiresAt: nextDeadline,
+          webConnectionId: 'web-budget',
+          state: 'done' as const,
+        });
+      }
+      await ctx.storage.put('pendingCommand/z-due', {
+        sessionId: 'ses-budget',
+        originalId: 'z-due-original',
+        command: 'send_message',
+        targetConnectionId: 'cli-budget',
+        expiresAt: now,
+        webConnectionId: 'web-budget',
+        state: 'done' as const,
+      });
+
+      await doInstance.alarm();
+      await flushAsync();
+      expect(ctx.storage.store.has('pendingCommand/z-due')).toBe(true);
+      expect(ctx.storage.setAlarm).toHaveBeenLastCalledWith(now);
+
+      await doInstance.alarm();
+      await flushAsync();
+      expect(ctx.storage.store.has('pendingCommand/z-due')).toBe(false);
+      expect(ctx.storage.setAlarm).toHaveBeenLastCalledWith(nextDeadline);
     });
 
     it('logs a stable event when the durable pending mirror rebuild fails', async () => {

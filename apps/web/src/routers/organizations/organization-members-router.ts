@@ -474,7 +474,6 @@ export const organizationsMembersRouter = createTRPCRouter({
       // a target promoted to owner before the plan cannot be demoted by an
       // admin who was cleared only for the former role.
       let lockedHeldRoles: OrganizationRole[] | undefined;
-      const addsSeat = !inviteConsumesSeat(targetMember.role) && inviteConsumesSeat(role);
 
       return runElevatedOrganizationWrite(
         ctx,
@@ -492,6 +491,10 @@ export const organizationsMembersRouter = createTRPCRouter({
         async () => {
           const updatedUser = await findUserById(memberId);
           const updatedUserEmail = updatedUser?.google_user_email || 'unknown';
+          const addsSeat =
+            updatedUser?.is_bot !== true &&
+            !inviteConsumesSeat(targetMember.role) &&
+            inviteConsumesSeat(role);
 
           const updateResult = await updateUserRoleInOrganization(organizationId, memberId, role, {
             authorization: {

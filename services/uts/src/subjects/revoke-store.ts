@@ -167,6 +167,8 @@ export async function flagBotKeys(
     .where(
       and(
         eq(keys.createdBy, subject),
+        // Org-owned service-account bot keys survive their creator's departure.
+        isNull(keys.botUserId),
         // A key an admin kept after an earlier flag still authenticates, so a later removal,
         // block or demotion of its creator re-flags it for a fresh review window.
         inArray(keys.status, ['active', 'kept']),

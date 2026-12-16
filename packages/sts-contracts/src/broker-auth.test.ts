@@ -183,6 +183,37 @@ describe('broker caller proof', () => {
       importSpy.mockRestore();
     }
   });
+
+  it('evicts the least-recently-used HMAC key once the 128-key cap is exceeded', async () => {
+    const keys = Array.from(
+      { length: 129 },
+      (_, index) => `broker-lru-eviction-key-${String(index).padStart(3, '0')}-01234567890`
+    );
+    const firstKey = keys[0];
+    const secondKey = keys[1];
+    const overflowKey = keys[128];
+    expect(firstKey).toBeDefined();
+    expect(secondKey).toBeDefined();
+    expect(overflowKey).toBeDefined();
+
+    for (let index = 0; index < 128; index += 1) {
+      await mintBrokerCallerProof(keys[index] ?? '', 'getBundle', 'production', 'o11y', NOW);
+    }
+    // Touch key 0 so key 1 becomes the least-recently-used entry before inserting key 128.
+    await mintBrokerCallerProof(firstKey ?? '', 'getBundle', 'production', 'o11y', NOW);
+    await mintBrokerCallerProof(overflowKey ?? '', 'getBundle', 'production', 'o11y', NOW);
+
+    const importSpy = vi.spyOn(crypto.subtle, 'importKey');
+    try {
+      await mintBrokerCallerProof(firstKey ?? '', 'getBundle', 'production', 'o11y', NOW);
+      expect(importSpy).not.toHaveBeenCalled();
+
+      await mintBrokerCallerProof(secondKey ?? '', 'getBundle', 'production', 'o11y', NOW);
+      expect(importSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      importSpy.mockRestore();
+    }
+  });
 });
 
 describe('brokerProofFromEnv', () => {

@@ -31,6 +31,7 @@ const warnedMalformedWorkloads = new Set<string>();
 let cacheGeneration = 0;
 let cachedConfigDigest: string | undefined;
 let cachedConfig: Promise<BrokerCallerConfig> | undefined;
+const pendingByDigest = new Map<string, Promise<BrokerCallerConfig>>();
 
 function clearCachedConfig(): void {
   cacheGeneration += 1;
@@ -115,19 +116,39 @@ async function brokerCallerConfig(rawKeys: string): Promise<BrokerCallerConfig> 
   if (cachedConfigDigest === digest && cachedConfig !== undefined) {
     return cachedConfig;
   }
-  const pending = parseBrokerCallerConfig(rawKeys);
+  let pending = pendingByDigest.get(digest);
+  if (pending === undefined) {
+    pending = parseBrokerCallerConfig(rawKeys);
+    pendingByDigest.set(digest, pending);
+    void pending.finally(() => {
+      if (pendingByDigest.get(digest) === pending) {
+        pendingByDigest.delete(digest);
+      }
+    });
+  }
   if (generation === cacheGeneration) {
     cacheGeneration += 1;
     cachedConfigDigest = digest;
     cachedConfig = pending;
-    warnedInvalidConfig = false;
-    warnedMalformedWorkloads.clear();
-    void pending.catch(() => {
-      if (cachedConfig === pending) {
-        cachedConfigDigest = undefined;
-        cachedConfig = undefined;
+    void pending.then(
+      config => {
+        if (cachedConfig !== pending) return;
+        if (config.kind === 'configured') {
+          warnedInvalidConfig = false;
+          for (const workload of warnedMalformedWorkloads) {
+            if (!config.malformedWorkloads.has(workload)) {
+              warnedMalformedWorkloads.delete(workload);
+            }
+          }
+        }
+      },
+      () => {
+        if (cachedConfig === pending) {
+          cachedConfigDigest = undefined;
+          cachedConfig = undefined;
+        }
       }
-    });
+    );
   }
   return pending;
 }

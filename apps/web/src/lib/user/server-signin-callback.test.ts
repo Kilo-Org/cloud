@@ -1524,11 +1524,11 @@ describe('sign-in audit rows', () => {
         allowReservation.promise.then(() => transaction(...args))
       );
     setValidTurnstileCookie();
-    const olderResult = signIn(older);
+    const olderResult = Promise.resolve(signIn(older));
     try {
       await Promise.race([
         stalled.promise,
-        olderResult.then(result => {
+        olderResult.then((result: string | boolean) => {
           throw new Error(`Expected legacy account settlement, got ${result}`);
         }),
       ]);

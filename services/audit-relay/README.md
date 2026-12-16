@@ -79,6 +79,8 @@ queues. It checks the exact producer and deployment, source, stream, system acto
 receipt labels. R2 stores only the validated receipts' canonical JSON in gzip. Refused C4
 deliveries retain only refusal metadata.
 
+Hosted C4 queues are not configured.
+
 | Relay deployment | Queue name stem (append `-web` or `-uts` before the suffix) | Suffix | Receipt environment |
 |---|---|---|---|
 | Production | `kilo-audit-credential-issuance` | — | `production` |
@@ -89,10 +91,11 @@ the event source is `kilo:credential-issuance:<environment>`. Neither the STS no
 audit queue carries these receipts.
 
 Reconcile the outbox high-water mark and exact sequence coverage in R2, and the event UUID sets
-after hot-copy deduplication. A replay of the same batch is one immutable archive object; the hot copy is
-at-least-once and must be deduplicated on the original event `id`. A hole scan alone cannot prove a
-missing tail. On rollback, pause the affected producer; keep the existing consumers, DLQs and
-archive intact to drain accepted receipts.
+after hot-copy deduplication. A replay of the same batch is one immutable archive object; the hot
+copy is at-least-once and must be deduplicated on the original event `id`. A hole scan alone cannot
+prove a missing tail. On rollback, pause the affected producer; keep the existing consumers, DLQs
+and archive intact to drain accepted receipts.
+
 ## Production paging rollback
 
 Use the [pinned Worker deployment workflow](../../.github/workflows/worker-version-deploy.yml)

@@ -4,11 +4,7 @@ import { createTestHarness } from 'wrangler';
 import { expect, it, vi } from 'vitest';
 import { enkryptMessage, enkryptRecord } from './enkrypt-usage.test-fixture';
 import { MAX_ENKRYPT_USAGE_BYTES } from './publish-enkrypt-usage';
-import {
-  STS_STAND_IN_BROKER_KEY,
-  stsStandIn,
-  stsStandInToken,
-} from './sts-stand-in.test-fixture';
+import { STS_STAND_IN_BROKER_KEY, stsStandIn, stsStandInToken } from './sts-stand-in.test-fixture';
 import { usage } from './usage.test-fixture';
 
 const publishSecret = 'local-enkrypt-publisher';

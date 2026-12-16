@@ -168,7 +168,9 @@ describe('usage writer credential', () => {
   });
 
   it('retries without writing when the STS binding is missing', async () => {
-    const { env, fetch, processing, credentialWarnings } = setup({});
+    const { env, fetch, processing, credentialWarnings } = setup({
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+    });
     const delivered = message();
     await worker.queue(batch([delivered]), env, context());
     expect(delivered.ack).not.toHaveBeenCalled();

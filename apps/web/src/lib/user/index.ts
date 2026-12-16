@@ -3085,7 +3085,7 @@ export async function softDeleteUser(userId: string) {
 
   await assertUserCanBeSoftDeleted(userId);
   let erasedDeviceSessionIds: string[] = [];
-  if (await requiresWebAuthorityHold(userId)) {
+  if (webAuthorityEnabled() && (await requiresWebAuthorityHold(userId))) {
     const effects = [
       { kind: 'revoke', body: { actor: 'system:account-deletion', reason: 'account_deleted' } },
     ] as const;

@@ -387,6 +387,38 @@ describe('Web lifecycle authority outbox', () => {
     }
   );
 
+  it('scrubs stale payloads for a hold-enrolled subject while copy is paused', async () => {
+    const user = await insertTestUser();
+    await withWebAuthorityWriter(tx =>
+      enqueueUserAuthority(
+        tx,
+        user.id,
+        primaryEmailAuthorityEvent('fixture@example.invalid', actor)
+      )
+    );
+    await db
+      .update(uts_web_authority_versions)
+      .set({ hold_required: true })
+      .where(eq(uts_web_authority_versions.subject, user.id));
+    process.env.UTS_BROWSER_SESSIONS = 'off';
+    await db.transaction(tx => captureDeletedUserAuthority(tx, user.id, actor));
+    await expect(
+      db
+        .select()
+        .from(uts_web_authority_outbox)
+        .where(eq(uts_web_authority_outbox.subject, user.id))
+    ).resolves.toEqual([]);
+    await expect(
+      db
+        .select({
+          holdRequired: uts_web_authority_versions.hold_required,
+          deleted: uts_web_authority_versions.deleted,
+        })
+        .from(uts_web_authority_versions)
+        .where(eq(uts_web_authority_versions.subject, user.id))
+    ).resolves.toEqual([{ holdRequired: true, deleted: false }]);
+  });
+
   it('scrubs pending lifecycle payloads on deletion while copy is paused', async () => {
     const user = await insertTestUser();
     await withWebAuthorityWriter(tx =>
@@ -432,7 +464,14 @@ describe('Web lifecycle authority outbox', () => {
           .where(eq(kilocode_users.id, user.id));
         await captureDeletedUserAuthority(tx, user.id, actor);
       })
-    ).rejects.toThrow(/relation "web_uts_authority\.uts_web_authority_outbox" does not exist/);
+    ).rejects.toMatchObject({
+      cause: {
+        code: '42P01',
+        message: expect.stringMatching(
+          /relation "web_uts_authority\.uts_web_authority_outbox" does not exist/
+        ),
+      },
+    });
     await expect(
       db.query.kilocode_users.findFirst({ where: eq(kilocode_users.id, user.id) })
     ).resolves.toMatchObject({ google_user_name: user.google_user_name });

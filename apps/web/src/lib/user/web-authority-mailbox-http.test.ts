@@ -682,6 +682,7 @@ proof('signed Web authority mailbox retries', () => {
       token_hash: refreshHash,
       expires_at: new Date(Date.now() + 60_000).toISOString(),
     });
+    const first = await retryingMailbox(f);
     const { browser, mobile, pat } = receiverCredentials(receiver);
     const active = {
       browser: 'active',
@@ -692,7 +693,6 @@ proof('signed Web authority mailbox retries', () => {
       providers: ['apple', 'google'],
     };
     expect(receiverState(receiver)).toEqual(active);
-    const first = await retryingMailbox(f);
 
     await postAppleConsentRevoked(sub);
     expect(
@@ -777,6 +777,7 @@ proof('signed Web authority mailbox retries', () => {
     async (action, kind, reason, pepper, feedKind) => {
       const f = await fixture();
       const { user, queued, receiver } = f;
+      const first = await retryingMailbox(f);
       const { browser, pat } = receiverCredentials(receiver);
       const active = {
         browser: 'active',
@@ -787,7 +788,6 @@ proof('signed Web authority mailbox retries', () => {
         providers: ['google'],
       };
       expect(receiverState(receiver)).toEqual(active);
-      const first = await retryingMailbox(f);
 
       const admin = await insertTestUser({ is_admin: true });
       const caller = await createSessionCallerForUser(admin.id);

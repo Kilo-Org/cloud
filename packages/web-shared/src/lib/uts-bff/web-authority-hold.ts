@@ -31,7 +31,6 @@ import { createUtsImportReadiness } from './account-import-readiness';
 import { createWebAuthoritySender, type WebAuthorityScope } from './web-authority-drain';
 import {
   revokeInternalReadProxyOnAuthorityEvents,
-  webAuthorityEnabled,
   withWebAuthorityWriter,
   type UserAuthorityEvent,
 } from './web-authority-outbox';
@@ -88,7 +87,6 @@ export async function requiresWebAuthorityHold(
   subject: string,
   fromDb: typeof db | DrizzleTransaction = db
 ) {
-  if (!webAuthorityEnabled()) return false;
   const [row] = await fromDb
     .select({
       held: uts_web_authority_versions.hold_required,

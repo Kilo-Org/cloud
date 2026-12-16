@@ -46,10 +46,11 @@ const provisionedInternalBotAccountIds = [
     bot => ensurableInternalBotAccount(bot).userId
   ),
 ];
-const provisionedInternalBotSubject = sql`u.is_bot AND u.id IN (${sql.join(
+const provisionedInternalBotIds = sql.join(
   provisionedInternalBotAccountIds.map(id => sql`${id}`),
   sql`, `
-)})`;
+);
+const provisionedInternalBotSubject = sql`u.is_bot AND u.id IN (${provisionedInternalBotIds})`;
 const directLifecycleRevokeBotSubject = sql`(
   u.is_bot AND starts_with(u.id, 'bot-internal-')
     AND starts_with(coalesce(u.blocked_reason, ''), ${RETIRED_INTERNAL_BOT_BLOCK_REASON_PREFIX})
@@ -422,6 +423,17 @@ export async function holdsWebAuthority(tx: DrizzleTransaction, subject: string)
   return version?.held === true;
 }
 
+async function scrubLifecycleAuthorityPayloads(tx: DrizzleTransaction, subject: string) {
+  await tx
+    .delete(uts_web_authority_outbox)
+    .where(
+      and(
+        eq(uts_web_authority_outbox.stream, 'user'),
+        eq(uts_web_authority_outbox.subject, subject)
+      )
+    );
+}
+
 async function hasLifecycleAuthorityState(tx: DrizzleTransaction, subject: string) {
   const result = await tx.execute<{ present: boolean }>(sql`
     SELECT (
@@ -443,9 +455,16 @@ export async function captureDeletedUserAuthority(
   actor: string
 ) {
   const event = { kind: 'revoke', subject, body: { actor, reason: 'account_deleted' } } as const;
-  if (!webAuthorityEnabled() && !(await hasLifecycleAuthorityState(tx, subject))) {
-    await revokeInternalReadProxyOnAuthorityEvents(tx, [event]);
-    return;
+  if (!webAuthorityEnabled()) {
+    if (await holdsWebAuthority(tx, subject)) {
+      await scrubLifecycleAuthorityPayloads(tx, subject);
+      await revokeInternalReadProxyOnAuthorityEvents(tx, [event]);
+      return;
+    }
+    if (!(await hasLifecycleAuthorityState(tx, subject))) {
+      await revokeInternalReadProxyOnAuthorityEvents(tx, [event]);
+      return;
+    }
   }
   await enqueue(tx, [event]);
 }

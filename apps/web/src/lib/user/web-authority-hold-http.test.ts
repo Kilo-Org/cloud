@@ -888,11 +888,13 @@ proof('Web hold source adapters with a real UTS receiver', () => {
     }
   );
 
-  it('keeps the legacy block with copy off and does not reserve a hold', async () => {
+  it('preserves the hold fence for a block with copy off', async () => {
     const subject = await setup();
     process.env.UTS_BROWSER_SESSIONS = 'off';
     expireHeartbeat();
-    await expect(blockUser({ kiloUserId: subject, reason: 'legacy fixture' })).resolves.toBe(true);
+    await expect(blockUser({ kiloUserId: subject, reason: 'legacy fixture' })).rejects.toThrow(
+      'Could not confirm the authority change. Try again shortly.'
+    );
     expect(
       await db
         .select()

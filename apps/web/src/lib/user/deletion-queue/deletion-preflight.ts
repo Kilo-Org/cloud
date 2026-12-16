@@ -4,7 +4,10 @@ import { kilocode_users, user_deletion_requests, type User } from '@kilocode/db/
 import { UserDeletionRequestStatus } from '@kilocode/db/schema-types';
 import { isSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import {
+  webAuthorityEnabled,
+  withWebAuthorityWriter,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { assertNoLiveSubscriptionsForSoftDelete, SoftDeletePreconditionError } from '@/lib/user';
 import { persistPreflightOutcomeTx } from '@/lib/user/deletion-queue/deletion-outcomes';
 import { accountDeletedAuthorityEvent } from './deletion-access';
@@ -97,6 +100,7 @@ export async function runDeletionPreflight(requestId: string): Promise<Preflight
       if (
         outcome.kind === 'promoted' &&
         outcome.adoptedUserId &&
+        webAuthorityEnabled() &&
         (await requiresWebAuthorityHold(outcome.adoptedUserId, tx))
       ) {
         return { kind: 'hold', subject: outcome.adoptedUserId } as const;

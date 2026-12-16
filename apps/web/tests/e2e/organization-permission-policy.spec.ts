@@ -117,7 +117,16 @@ async function signInWithSessionCookie(
       url: baseURL,
     },
   ]);
-  await page.goto(callbackPath);
+  const createPolicy = button(page, 'Create policy');
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    await page.goto(callbackPath);
+    try {
+      await createPolicy.waitFor({ state: 'visible', timeout: 5_000 });
+      return;
+    } catch (error) {
+      if (attempt === 2) throw error;
+    }
+  }
 }
 
 async function closeDrawer(page: Page) {

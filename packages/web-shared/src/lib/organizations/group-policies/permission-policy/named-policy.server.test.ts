@@ -18,14 +18,15 @@ const {
 import { TRPCError } from '@trpc/server';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import {
-  NamedMemberPermissionPolicySchema,
-  NamedPolicyDocumentSchema,
+  NamedMemberPermissionPolicyV2Schema,
+  NamedPolicyDraftSchema,
+  NamedPolicyV2DocumentSchema,
+  StoredNamedPolicyDocumentSchema,
 } from './named-policy.schema';
 import {
   assertNamedPolicyMembersCompatible,
   createNamedOrganizationPolicy,
   deleteNamedOrganizationPolicy,
-  getNamedPolicyMemberSnapshot,
   getNamedPolicyV2MemberSnapshot,
   listNamedOrganizationPolicies,
   setNamedOrganizationPolicyLink,
@@ -99,29 +100,56 @@ describe('named policy JSON', () => {
     { ...clientConfiguration, document: { disable_telemetry: null } },
     { ...clientConfiguration, document: { by_os: { windows: {} } } },
   ])('rejects invalid named policy JSON %#', input => {
-    expect(NamedPolicyDocumentSchema.safeParse(input).success).toBe(false);
+    expect(NamedPolicyV2DocumentSchema.safeParse(input).success).toBe(false);
   });
 
-  it('validates effective client configuration without widening the legacy member contract', () => {
+  it('validates managed v2 client configuration without widening the embedded v1 contract', () => {
     const response = {
-      schema_version: 1,
+      schema_version: 2,
       organization_id: '00000000-0000-4000-8000-000000000001',
       revision: 1,
       max_age_seconds: 300,
       managed: true,
       policy: { client_configuration: { disable_auto_approve: true, disable_client_byok: true } },
     };
-    expect(NamedMemberPermissionPolicySchema.safeParse(response).success).toBe(true);
+    expect(NamedMemberPermissionPolicyV2Schema.safeParse(response).success).toBe(true);
     expect(MemberPermissionPolicySchema.safeParse(response).success).toBe(false);
     expect(
-      NamedMemberPermissionPolicySchema.safeParse({ ...response, managed: false }).success
+      NamedMemberPermissionPolicyV2Schema.safeParse({ ...response, managed: false }).success
     ).toBe(false);
     expect(
-      NamedMemberPermissionPolicySchema.safeParse({
+      NamedMemberPermissionPolicyV2Schema.safeParse({
         ...response,
         policy: { client_configuration: { disable_client_byok: false } },
       }).success
     ).toBe(false);
+  });
+
+  it('accepts legacy v1 only at the stored-row boundary and narrows drafts to v2', () => {
+    expect(
+      StoredNamedPolicyDocumentSchema.safeParse({
+        ...agentPermissions,
+        schema_version: 1,
+        document: { shell: { bash: { fallback: 'deny', rules: [] } } },
+      }).success
+    ).toBe(true);
+    expect(
+      NamedPolicyDraftSchema.safeParse({
+        type: 'create',
+        id: '00000000-0000-4000-8000-000000000001',
+        name: 'Legacy draft',
+        ...agentPermissions,
+        document: { shell: { bash: { fallback: 'deny', rules: [] } } },
+      }).success
+    ).toBe(false);
+    expect(
+      NamedPolicyDraftSchema.safeParse({
+        type: 'create',
+        id: '00000000-0000-4000-8000-000000000001',
+        name: 'V2 draft',
+        ...agentPermissions,
+      }).success
+    ).toBe(true);
   });
 });
 
@@ -149,12 +177,15 @@ describe('named organization policy storage', () => {
       },
     });
     expect(agent).toMatchObject({
-      result: { name: 'Agent permissions', schema_version: 1 },
+      result: { name: 'Agent permissions', schema_version: 2 },
       policyRevision: 1,
     });
-    await expect(getNamedPolicyMemberSnapshot(input)).resolves.toEqual({
+    await expect(getNamedPolicyV2MemberSnapshot(input)).resolves.toEqual({
+      schema_version: 2,
+      organization_id: organizationId,
       managed: true,
-      policyRevision: 1,
+      revision: 1,
+      max_age_seconds: 300,
       policy: {},
     });
     const config = await createNamedOrganizationPolicy(access, {
@@ -198,26 +229,26 @@ describe('named organization policy storage', () => {
       policyId: neutral.result.id,
     });
 
-    expect((await getNamedPolicyMemberSnapshot(input)).policy).toEqual({
-      agent_permissions: { layers: [{ schema_version: 1, tools: { websearch: 'deny' } }] },
+    expect((await getNamedPolicyV2MemberSnapshot(input)).policy).toEqual({
+      agent_permissions: { layers: [{ schema_version: 2, tools: { websearch: 'deny' } }] },
     });
     await db.insert(organization_group_memberships).values({
       organization_id: organizationId,
       group_id: firstGroup.groupId,
       kilo_user_id: member,
     });
-    const result = await getNamedPolicyMemberSnapshot({ ...input, executionOs: 'windows' });
+    const result = await getNamedPolicyV2MemberSnapshot({ ...input, executionOs: 'windows' });
     expect(result.policy).toEqual({
       agent_permissions: {
         layers: [
-          { schema_version: 1, tools: { websearch: 'deny' } },
-          { schema_version: 1, tools: { browser_open: 'deny' } },
+          { schema_version: 2, tools: { websearch: 'deny' } },
+          { schema_version: 2, tools: { browser_open: 'deny' } },
         ],
       },
       client_configuration: { disable_auto_approve: true, disable_client_byok: true },
     });
     expect(await getOrganizationPermissionPolicy(organizationId, member)).toMatchObject({
-      response: { policy: legacy.response.policy, revision: result.policyRevision },
+      response: { policy: legacy.response.policy, revision: result.revision },
       sources: legacy.sources,
     });
     const view = await listNamedOrganizationPolicies({
@@ -241,7 +272,7 @@ describe('named organization policy storage', () => {
     });
     expect(renamed).toMatchObject({
       result: { id: agent.result.id, name: 'Agent baseline', kind: 'agent_permissions' },
-      policyRevision: result.policyRevision + 1,
+      policyRevision: result.revision + 1,
     });
     const auditBeforeDelete = await namedAudit(organizationId);
     expect(auditBeforeDelete).toEqual(
@@ -291,10 +322,12 @@ describe('named organization policy storage', () => {
         .map(groupId => ({ groupId, kind: 'client_configuration', id: config.result.id }))
     );
     await expect(
-      getNamedPolicyMemberSnapshot({ ...input, executionOs: 'windows' })
-    ).resolves.toEqual({
+      getNamedPolicyV2MemberSnapshot({ ...input, executionOs: 'windows' })
+    ).resolves.toMatchObject({
+      schema_version: 2,
+      organization_id: organizationId,
       managed: true,
-      policyRevision: deleted.policyRevision,
+      revision: deleted.policyRevision,
       policy: { client_configuration: { disable_auto_approve: true, disable_client_byok: true } },
     });
     const auditAfterDelete = await namedAudit(organizationId);
@@ -320,7 +353,7 @@ describe('named organization policy storage', () => {
       result: neutral.result.id,
     });
     await expect(
-      getNamedPolicyMemberSnapshot({ ...input, kiloUserId: 'outsider' })
+      getNamedPolicyV2MemberSnapshot({ ...input, kiloUserId: 'outsider' })
     ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
   });
 
@@ -420,51 +453,44 @@ describe('named organization policy storage', () => {
     expect(await namedAudit(organizationId)).toHaveLength(1);
     await enableFor();
     await expect(
-      getNamedPolicyMemberSnapshot({ organizationId, kiloUserId: owner })
-    ).resolves.toEqual({ managed: false, policyRevision: 1, policy: {} });
+      getNamedPolicyV2MemberSnapshot({ organizationId, kiloUserId: owner })
+    ).resolves.toMatchObject({ schema_version: 1, managed: false, revision: 1, policy: {} });
   });
 
   it('rejects edits to an invalid stored document in the active schema', async () => {
     const access = await createOrganization();
     const { organizationId } = access;
     await enableFor(organizationId);
-    const previous = process.env.ORG_PERMISSION_POLICY_V2;
-    process.env.ORG_PERMISSION_POLICY_V2 = 'on';
-    try {
-      const { result: policy } = await createNamedOrganizationPolicy(access, {
-        ...agentPermissions,
-        name: 'Invalid active document',
-      });
-      await db
-        .update(organization_named_policies)
-        .set({ document: { shell: { bash: { fallback: 'deny', rules: [] } } } })
-        .where(eq(organization_named_policies.id, policy.id));
-      const before = await listNamedOrganizationPolicies(access);
-      const audit = await namedAudit(organizationId);
-      expect(before.policies).toEqual([
-        expect.objectContaining({ id: policy.id, schema_version: 2, compatible: false }),
-      ]);
+    const { result: policy } = await createNamedOrganizationPolicy(access, {
+      ...agentPermissions,
+      name: 'Invalid active document',
+    });
+    await db
+      .update(organization_named_policies)
+      .set({ document: { shell: { bash: { fallback: 'deny', rules: [] } } } })
+      .where(eq(organization_named_policies.id, policy.id));
+    const before = await listNamedOrganizationPolicies(access);
+    const audit = await namedAudit(organizationId);
+    expect(before.policies).toEqual([
+      expect.objectContaining({ id: policy.id, schema_version: 2, compatible: false }),
+    ]);
 
-      await expect(
-        updateNamedOrganizationPolicy(access, policy.id, { name: 'Renamed invalid document' })
-      ).rejects.toMatchObject({
-        code: 'CONFLICT',
-        message: 'This policy version cannot be edited.',
-      });
-      await expect(
-        updateNamedOrganizationPolicy(access, policy.id, {
-          document: { tools: { browser_open: 'deny' } },
-        })
-      ).rejects.toMatchObject({
-        code: 'CONFLICT',
-        message: 'This policy version cannot be edited.',
-      });
-      expect(await listNamedOrganizationPolicies(access)).toEqual(before);
-      expect(await namedAudit(organizationId)).toEqual(audit);
-    } finally {
-      if (previous === undefined) delete process.env.ORG_PERMISSION_POLICY_V2;
-      else process.env.ORG_PERMISSION_POLICY_V2 = previous;
-    }
+    await expect(
+      updateNamedOrganizationPolicy(access, policy.id, { name: 'Renamed invalid document' })
+    ).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: 'This policy version cannot be edited.',
+    });
+    await expect(
+      updateNamedOrganizationPolicy(access, policy.id, {
+        document: { tools: { browser_open: 'deny' } },
+      })
+    ).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: 'This policy version cannot be edited.',
+    });
+    expect(await listNamedOrganizationPolicies(access)).toEqual(before);
+    expect(await namedAudit(organizationId)).toEqual(audit);
   });
 
   it('enforces scope cardinality, tenant and kind constraints, and required FK deletion semantics in PostgreSQL', async () => {
@@ -617,145 +643,6 @@ describe('named organization policy storage', () => {
     expect(await namedAudit(organizationId)).toEqual(audit);
   });
 
-  it('accepts policy reuse at 101 layers but rolls back group links, default links, or edits that add a 102nd OS layer', async () => {
-    const access = await createOrganization();
-    const { organizationId } = access;
-    await enableFor(organizationId);
-    const windowsDocument = {
-      ...agentPermissions.document,
-      by_os: { windows: { tools: { browser_open: 'deny' } } },
-    };
-    const [groups, policies] = await Promise.all([
-      db
-        .insert(organization_groups)
-        .values(
-          Array.from({ length: 51 }, (_, i) => ({
-            organization_id: organizationId,
-            name: `Group ${i}`,
-          }))
-        )
-        .returning({ id: organization_groups.id }),
-      db
-        .insert(organization_named_policies)
-        .values(
-          Array.from({ length: 51 }, (_, i) => ({
-            organization_id: organizationId,
-            kind: agentPermissions.kind,
-            name: `Policy ${i}`,
-            schema_version: 1,
-            document: i === 50 ? agentPermissions.document : windowsDocument,
-          }))
-        )
-        .returning({ id: organization_named_policies.id }),
-    ]);
-    await db.insert(organization_group_memberships).values(
-      groups.map(group => ({
-        organization_id: organizationId,
-        group_id: group.id,
-        kilo_user_id: member,
-      }))
-    );
-    await db.insert(organization_group_policy_links).values(
-      groups.slice(0, 50).map((group, i) => ({
-        organization_id: organizationId,
-        group_id: group.id,
-        kind: agentPermissions.kind,
-        policy_id: policies[i].id,
-      }))
-    );
-    const { result: defaultPolicy } = await createNamedOrganizationPolicy(access, {
-      ...agentPermissions,
-      name: 'Default policy',
-    });
-    await setNamedOrganizationPolicyLink(access, {
-      scope: defaultScope,
-      kind: agentPermissions.kind,
-      policyId: defaultPolicy.id,
-    });
-    const extraScope = { type: 'group', groupId: groups[50].id } as const;
-    const { policyRevision } = await setNamedOrganizationPolicyLink(access, {
-      scope: extraScope,
-      kind: agentPermissions.kind,
-      policyId: defaultPolicy.id,
-    });
-    const snapshot = { organizationId, kiloUserId: member, executionOs: 'windows' } as const;
-    const before = await getNamedPolicyMemberSnapshot(snapshot);
-    expect(before).toMatchObject({ managed: true, policyRevision });
-    expect(before.policy).toHaveProperty('agent_permissions.layers.length', 101);
-    const audit = await namedAudit(organizationId);
-    for (const scope of [extraScope, defaultScope]) {
-      await expect(
-        setNamedOrganizationPolicyLink(access, {
-          scope,
-          kind: agentPermissions.kind,
-          policyId: policies[50].id,
-        })
-      ).rejects.toMatchObject({
-        code: 'BAD_REQUEST',
-        message: expect.stringContaining('layer limit'),
-      });
-    }
-    await expect(
-      updateNamedOrganizationPolicy(access, defaultPolicy.id, {
-        document: windowsDocument,
-      })
-    ).rejects.toMatchObject({
-      code: 'BAD_REQUEST',
-      message: expect.stringContaining('layer limit'),
-    });
-    expect(await getNamedPolicyMemberSnapshot(snapshot)).toEqual(before);
-    expect(await namedAudit(organizationId)).toEqual(audit);
-  });
-
-  it('uses schema v1 parsing consistently for the v1 snapshot resolver when the v2 switch is on', async () => {
-    const access = await createOrganization();
-    const { organizationId } = access;
-    await enableFor(organizationId);
-    const previous = process.env.ORG_PERMISSION_POLICY_V2;
-    try {
-      delete process.env.ORG_PERMISSION_POLICY_V2;
-      const { result: legacyAgent } = await createNamedOrganizationPolicy(access, {
-        ...agentPermissions,
-        name: 'Legacy active resolver policy',
-      });
-      await setNamedOrganizationPolicyLink(access, {
-        scope: defaultScope,
-        kind: 'agent_permissions',
-        policyId: legacyAgent.id,
-      });
-      process.env.ORG_PERMISSION_POLICY_V2 = 'on';
-      await expect(
-        getNamedPolicyMemberSnapshot({ organizationId, kiloUserId: member })
-      ).resolves.toMatchObject({
-        managed: true,
-        policy: {
-          agent_permissions: {
-            layers: [{ schema_version: 1, ...agentPermissions.document }],
-          },
-        },
-      });
-
-      const { result: v2 } = await createNamedOrganizationPolicy(access, {
-        ...clientConfiguration,
-        name: 'Future v2 policy',
-      });
-      await setNamedOrganizationPolicyLink(access, {
-        scope: defaultScope,
-        kind: 'client_configuration',
-        policyId: v2.id,
-      });
-      await expect(
-        getNamedPolicyMemberSnapshot({ organizationId, kiloUserId: member })
-      ).rejects.toMatchObject({
-        code: 'INTERNAL_SERVER_ERROR',
-        message: 'Stored named policy is invalid or incompatible with the requested schema.',
-      });
-    } finally {
-      if (previous === undefined) delete process.env.ORG_PERMISSION_POLICY_V2;
-      else process.env.ORG_PERMISSION_POLICY_V2 = previous;
-    }
-  });
-
   it('does not mix revision or memberships with a concurrent link change', async () => {
     const access = await createOrganization();
     const { organizationId } = access;
@@ -798,7 +685,7 @@ describe('named organization policy storage', () => {
       }),
     ]);
     const input = { organizationId, kiloUserId: member };
-    const reading = getNamedPolicyMemberSnapshot(input);
+    const reading = getNamedPolicyV2MemberSnapshot(input);
     try {
       let blocked = false;
       for (let i = 0; i < 2000 && !blocked; i++) {
@@ -815,15 +702,21 @@ describe('named organization policy storage', () => {
       await reading;
     }
     await expect(reading).resolves.toEqual({
+      schema_version: 2,
+      organization_id: organizationId,
       managed: true,
-      policyRevision,
+      revision: policyRevision,
+      max_age_seconds: 300,
       policy: {
-        agent_permissions: { layers: [{ schema_version: 1, ...agentPermissions.document }] },
+        agent_permissions: { layers: [{ schema_version: 2, ...agentPermissions.document }] },
       },
     });
-    await expect(getNamedPolicyMemberSnapshot(input)).resolves.toEqual({
+    await expect(getNamedPolicyV2MemberSnapshot(input)).resolves.toEqual({
+      schema_version: 2,
+      organization_id: organizationId,
       managed: true,
-      policyRevision: policyRevision + 1,
+      revision: policyRevision + 1,
+      max_age_seconds: 300,
       policy: {},
     });
   }, 20_000);
@@ -1305,138 +1198,116 @@ describe('named policy v2 member snapshot', () => {
     it('batches member attachment and policy reads for large bulk membership changes', async () => {
       const { organizationId } = await createOrganization();
       await enableFor(organizationId);
-      const previous = process.env.ORG_PERMISSION_POLICY_V2;
-      process.env.ORG_PERMISSION_POLICY_V2 = 'on';
-      try {
-        const userIds = Array.from({ length: 40 }, (_, index) => `batch-member-${index}`);
-        await db.insert(organization_memberships).values(
-          userIds.map(kilo_user_id => ({
-            organization_id: organizationId,
-            kilo_user_id,
-            role: 'member' as const,
-          }))
-        );
-        const [policy] = await seedPolicies(organizationId, {
-          kind: 'agent_permissions',
-          name: 'Batch compatible',
-          document: { tools: { browser_open: 'ask' } },
-        });
-        const [group] = await addMemberGroups(organizationId, 'Batch group');
-        await db.insert(organization_group_memberships).values(
-          userIds.map(kilo_user_id => ({
-            organization_id: organizationId,
-            group_id: group.group_id,
-            kilo_user_id,
-          }))
-        );
-        await db.insert(organization_group_policy_links).values({
+      const userIds = Array.from({ length: 40 }, (_, index) => `batch-member-${index}`);
+      await db.insert(organization_memberships).values(
+        userIds.map(kilo_user_id => ({
+          organization_id: organizationId,
+          kilo_user_id,
+          role: 'member' as const,
+        }))
+      );
+      const [policy] = await seedPolicies(organizationId, {
+        kind: 'agent_permissions',
+        name: 'Batch compatible',
+        document: { tools: { browser_open: 'ask' } },
+      });
+      const [group] = await addMemberGroups(organizationId, 'Batch group');
+      await db.insert(organization_group_memberships).values(
+        userIds.map(kilo_user_id => ({
           organization_id: organizationId,
           group_id: group.group_id,
-          kind: policy.kind,
-          policy_id: policy.id,
-        });
-        const statements = await verifyCompatibilityQueries(organizationId, userIds);
-        expect(
-          statements.filter(statement => statement.includes('organization_group_memberships'))
-            .length
-        ).toBe(1);
-        expect(
-          statements.filter(statement => statement.includes('organization_named_policies')).length
-        ).toBe(1);
-      } finally {
-        if (previous === undefined) delete process.env.ORG_PERMISSION_POLICY_V2;
-        else process.env.ORG_PERMISSION_POLICY_V2 = previous;
-      }
+          kilo_user_id,
+        }))
+      );
+      await db.insert(organization_group_policy_links).values({
+        organization_id: organizationId,
+        group_id: group.group_id,
+        kind: policy.kind,
+        policy_id: policy.id,
+      });
+      const statements = await verifyCompatibilityQueries(organizationId, userIds);
+      expect(
+        statements.filter(statement => statement.includes('organization_group_memberships')).length
+      ).toBe(1);
+      expect(
+        statements.filter(statement => statement.includes('organization_named_policies')).length
+      ).toBe(1);
     });
 
     it('reports a missing direct membership as UNAUTHORIZED instead of a policy conflict', async () => {
       const { organizationId } = await createOrganization();
       await enableFor(organizationId);
-      const previous = process.env.ORG_PERMISSION_POLICY_V2;
-      process.env.ORG_PERMISSION_POLICY_V2 = 'on';
-      try {
-        await expect(
-          db.transaction(tx =>
-            assertNamedPolicyMembersCompatible(tx, organizationId, ['missing-member'])
-          )
-        ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
-      } finally {
-        if (previous === undefined) delete process.env.ORG_PERMISSION_POLICY_V2;
-        else process.env.ORG_PERMISSION_POLICY_V2 = previous;
-      }
+      await expect(
+        db.transaction(tx =>
+          assertNamedPolicyMembersCompatible(tx, organizationId, ['missing-member'])
+        )
+      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
     });
 
     it('rejects incompatible attached policy with CONFLICT and accepts a compatible one', async () => {
       const { organizationId } = await createOrganization();
       await enableFor(organizationId);
-      const previous = process.env.ORG_PERMISSION_POLICY_V2;
-      process.env.ORG_PERMISSION_POLICY_V2 = 'on';
-      try {
-        await db.insert(organization_memberships).values([
-          { organization_id: organizationId, kilo_user_id: 'compatible-member', role: 'member' },
-          { organization_id: organizationId, kilo_user_id: 'incompatible-member', role: 'member' },
-        ]);
-        const compatible = await seedPolicies(organizationId, {
-          kind: 'agent_permissions',
-          name: 'Compatible schema v2',
-          document: { tools: { browser_open: 'ask' } },
-        });
-        const incompatible = await seedPolicies(organizationId, {
-          kind: 'agent_permissions',
-          name: 'Legacy schema v1',
-          schema_version: 1,
-          document: { tools: { browser_open: 'ask' } },
-        });
-        const [compatibleGroup, incompatibleGroup] = await db
-          .insert(organization_groups)
-          .values([
-            { organization_id: organizationId, name: 'Compatible group' },
-            { organization_id: organizationId, name: 'Incompatible group' },
-          ])
-          .returning({ id: organization_groups.id });
-        await db.insert(organization_group_memberships).values([
-          {
-            organization_id: organizationId,
-            group_id: compatibleGroup.id,
-            kilo_user_id: 'compatible-member',
-          },
-          {
-            organization_id: organizationId,
-            group_id: incompatibleGroup.id,
-            kilo_user_id: 'incompatible-member',
-          },
-        ]);
-        await db.insert(organization_group_policy_links).values([
-          {
-            organization_id: organizationId,
-            group_id: compatibleGroup.id,
-            kind: compatible[0].kind,
-            policy_id: compatible[0].id,
-          },
-          {
-            organization_id: organizationId,
-            group_id: incompatibleGroup.id,
-            kind: incompatible[0].kind,
-            policy_id: incompatible[0].id,
-          },
-        ]);
-        await expect(
-          db.transaction(tx =>
-            assertNamedPolicyMembersCompatible(tx, organizationId, ['compatible-member'])
-          )
-        ).resolves.toBeUndefined();
-        await expect(
-          db.transaction(tx =>
-            assertNamedPolicyMembersCompatible(tx, organizationId, ['incompatible-member'])
-          )
-        ).rejects.toMatchObject({
-          code: 'CONFLICT',
-          message: 'A member would receive an incompatible named policy.',
-        });
-      } finally {
-        if (previous === undefined) delete process.env.ORG_PERMISSION_POLICY_V2;
-        else process.env.ORG_PERMISSION_POLICY_V2 = previous;
-      }
+      await db.insert(organization_memberships).values([
+        { organization_id: organizationId, kilo_user_id: 'compatible-member', role: 'member' },
+        { organization_id: organizationId, kilo_user_id: 'incompatible-member', role: 'member' },
+      ]);
+      const compatible = await seedPolicies(organizationId, {
+        kind: 'agent_permissions',
+        name: 'Compatible schema v2',
+        document: { tools: { browser_open: 'ask' } },
+      });
+      const incompatible = await seedPolicies(organizationId, {
+        kind: 'agent_permissions',
+        name: 'Legacy schema v1',
+        schema_version: 1,
+        document: { tools: { browser_open: 'ask' } },
+      });
+      const [compatibleGroup, incompatibleGroup] = await db
+        .insert(organization_groups)
+        .values([
+          { organization_id: organizationId, name: 'Compatible group' },
+          { organization_id: organizationId, name: 'Incompatible group' },
+        ])
+        .returning({ id: organization_groups.id });
+      await db.insert(organization_group_memberships).values([
+        {
+          organization_id: organizationId,
+          group_id: compatibleGroup.id,
+          kilo_user_id: 'compatible-member',
+        },
+        {
+          organization_id: organizationId,
+          group_id: incompatibleGroup.id,
+          kilo_user_id: 'incompatible-member',
+        },
+      ]);
+      await db.insert(organization_group_policy_links).values([
+        {
+          organization_id: organizationId,
+          group_id: compatibleGroup.id,
+          kind: compatible[0].kind,
+          policy_id: compatible[0].id,
+        },
+        {
+          organization_id: organizationId,
+          group_id: incompatibleGroup.id,
+          kind: incompatible[0].kind,
+          policy_id: incompatible[0].id,
+        },
+      ]);
+      await expect(
+        db.transaction(tx =>
+          assertNamedPolicyMembersCompatible(tx, organizationId, ['compatible-member'])
+        )
+      ).resolves.toBeUndefined();
+      await expect(
+        db.transaction(tx =>
+          assertNamedPolicyMembersCompatible(tx, organizationId, ['incompatible-member'])
+        )
+      ).rejects.toMatchObject({
+        code: 'CONFLICT',
+        message: 'A member would receive an incompatible named policy.',
+      });
     });
   });
 });

@@ -35,15 +35,13 @@ import {
   NAMED_POLICY_EXECUTION_OSES,
   NAMED_POLICY_V2_SCHEMA_VERSION,
   NAMED_POLICY_SCHEMA_VERSION,
-  NamedMemberPermissionPolicySchema,
   NamedMemberPermissionPolicyV2Schema,
-  NamedPolicyDocumentSchema,
   NamedPolicyKindSchema,
   NamedPolicyV2DocumentSchema,
-  StoredNamedPolicyV2DocumentSchema,
-  type NamedPolicyDocument,
+  StoredNamedPolicyDocumentSchema,
   type NamedPolicyDraft,
   type NamedPolicyV2Document,
+  type StoredNamedPolicyDocument,
 } from './named-policy.schema';
 import {
   PERMISSION_POLICY_MAX_AGE_SECONDS,
@@ -52,19 +50,15 @@ import {
 import {
   assertOrganizationPermissionPolicyWriteEnabled,
   isOrganizationPermissionPolicyEnabled,
-  isOrganizationPermissionPolicyV2Enabled,
 } from './permission-policy.server';
 
 type StoredPolicy = typeof organization_named_policies.$inferSelect;
-type PolicyKind = NamedPolicyDocument['kind'];
-type ResponsePolicyVersion =
-  | typeof NAMED_POLICY_SCHEMA_VERSION
-  | typeof NAMED_POLICY_V2_SCHEMA_VERSION;
-type AuthoredPolicy = NamedPolicyDocument | NamedPolicyV2Document;
-type ParsedStoredPolicy =
-  | { policy: NamedPolicyDocument; schema_version: typeof NAMED_POLICY_SCHEMA_VERSION }
-  | { policy: NamedPolicyV2Document; schema_version: typeof NAMED_POLICY_V2_SCHEMA_VERSION };
-type ParsedStoredPolicyWithLock = ParsedStoredPolicy & { restrictsToOrganization: boolean };
+type PolicyKind = NamedPolicyV2Document['kind'];
+type ParsedActivePolicy = {
+  policy: NamedPolicyV2Document;
+  schema_version: typeof NAMED_POLICY_V2_SCHEMA_VERSION;
+};
+type ParsedActivePolicyWithLock = ParsedActivePolicy & { restrictsToOrganization: boolean };
 export type NamedGroupPolicyAssignments = Partial<Record<PolicyKind, string | null>>;
 type Scope = { type: 'default' } | { type: 'group'; groupId: string };
 type Attachment = { policyId: string; scope: Scope };
@@ -190,48 +184,31 @@ async function readAttachments(
 
 type StoredPolicyDocument = Pick<StoredPolicy, 'kind' | 'document' | 'schema_version'>;
 
-function activePolicySchemaVersion(): ResponsePolicyVersion {
-  return isOrganizationPermissionPolicyV2Enabled()
-    ? NAMED_POLICY_V2_SCHEMA_VERSION
-    : NAMED_POLICY_SCHEMA_VERSION;
+function parseAuthoredPolicy(input: unknown, message: string): NamedPolicyV2Document {
+  return parse(NamedPolicyV2DocumentSchema, input, message);
 }
 
-function parseAuthoredPolicy(input: unknown, message: string): AuthoredPolicy {
-  return isOrganizationPermissionPolicyV2Enabled()
-    ? parse(NamedPolicyV2DocumentSchema, input, message)
-    : parse(NamedPolicyDocumentSchema, input, message);
-}
-
-function parseStoredPolicy(row: StoredPolicyDocument, schemaVersion: ResponsePolicyVersion) {
-  if (schemaVersion === NAMED_POLICY_V2_SCHEMA_VERSION) {
-    const parsed = StoredNamedPolicyV2DocumentSchema.safeParse({
-      kind: row.kind,
-      document: row.document,
-      schema_version: row.schema_version,
-    });
-    if (!parsed.success) return null;
-    const { kind, document } = parsed.data;
-    const policy = { kind, document } as NamedPolicyV2Document;
-    return { policy, schema_version: NAMED_POLICY_V2_SCHEMA_VERSION } as const;
-  }
-  if (row.schema_version !== NAMED_POLICY_SCHEMA_VERSION) return null;
-  const parsed = NamedPolicyDocumentSchema.safeParse({
+function parseStoredPolicy(row: StoredPolicyDocument): StoredNamedPolicyDocument | null {
+  const parsed = StoredNamedPolicyDocumentSchema.safeParse({
     kind: row.kind,
     document: row.document,
+    schema_version: row.schema_version,
   });
-  return parsed.success
-    ? ({ policy: parsed.data, schema_version: NAMED_POLICY_SCHEMA_VERSION } as const)
-    : null;
+  return parsed.success ? parsed.data : null;
 }
 
-function parseActiveStoredPolicy(row: StoredPolicyDocument): ParsedStoredPolicy | null {
-  return activePolicySchemaVersion() === NAMED_POLICY_V2_SCHEMA_VERSION
-    ? parseStoredPolicy(row, NAMED_POLICY_V2_SCHEMA_VERSION)
-    : parseStoredPolicy(row, NAMED_POLICY_SCHEMA_VERSION);
+function parseActiveStoredPolicy(row: StoredPolicyDocument): ParsedActivePolicy | null {
+  const parsed = parseStoredPolicy(row);
+  if (!parsed || parsed.schema_version !== NAMED_POLICY_V2_SCHEMA_VERSION) return null;
+  const policy: NamedPolicyV2Document =
+    parsed.kind === 'agent_permissions'
+      ? { kind: parsed.kind, document: parsed.document }
+      : { kind: parsed.kind, document: parsed.document };
+  return { policy, schema_version: NAMED_POLICY_V2_SCHEMA_VERSION };
 }
 
-function parsedPolicy(row: StoredPolicyDocument, schemaVersion = activePolicySchemaVersion()) {
-  const parsed = parseStoredPolicy(row, schemaVersion);
+function parsedPolicy(row: StoredPolicyDocument): ParsedActivePolicy {
+  const parsed = parseActiveStoredPolicy(row);
   if (!parsed) {
     throw new TRPCError({
       code: 'INTERNAL_SERVER_ERROR',
@@ -242,42 +219,24 @@ function parsedPolicy(row: StoredPolicyDocument, schemaVersion = activePolicySch
 }
 
 function parsedPolicyWithLock(
-  row: StoredPolicyDocument & Pick<StoredPolicy, 'restrict_to_organization'>,
-  schemaVersion: ResponsePolicyVersion
-): ParsedStoredPolicyWithLock {
-  const parsed = parsedPolicy(row, schemaVersion);
+  row: StoredPolicyDocument & Pick<StoredPolicy, 'restrict_to_organization'>
+): ParsedActivePolicyWithLock {
+  const parsed = parsedPolicy(row);
   const restrictsToOrganization =
     parsed.policy.kind === 'client_configuration' && row.restrict_to_organization;
-  return parsed.schema_version === NAMED_POLICY_V2_SCHEMA_VERSION
-    ? {
-        policy: parsed.policy,
-        schema_version: NAMED_POLICY_V2_SCHEMA_VERSION,
-        restrictsToOrganization,
-      }
-    : {
-        policy: parsed.policy,
-        schema_version: NAMED_POLICY_SCHEMA_VERSION,
-        restrictsToOrganization,
-      };
+  return { ...parsed, restrictsToOrganization };
 }
 
 function parsedOrganizationLock(row: StoredPolicy) {
   if (!row.restrict_to_organization) return null;
-  const parsed =
-    row.schema_version === NAMED_POLICY_SCHEMA_VERSION
-      ? NamedPolicyDocumentSchema.safeParse({ kind: row.kind, document: row.document })
-      : StoredNamedPolicyV2DocumentSchema.safeParse({
-          kind: row.kind,
-          document: row.document,
-          schema_version: row.schema_version,
-        });
-  if (!parsed.success || parsed.data.kind !== 'client_configuration') {
+  const parsed = parseStoredPolicy(row);
+  if (!parsed || parsed.kind !== 'client_configuration') {
     throw new TRPCError({
       code: 'INTERNAL_SERVER_ERROR',
       message: 'Stored organization lock policy is invalid.',
     });
   }
-  return parsed.data;
+  return parsed;
 }
 
 async function readAttachedPolicyRows(
@@ -307,37 +266,11 @@ async function readAttachedPolicies(
   tx: DrizzleTransaction,
   organizationId: string,
   attachments: Attachment[],
-  includeLocks = false,
-  schemaVersion = activePolicySchemaVersion()
+  includeLocks = false
 ) {
   const ids = [...new Set(attachments.map(({ policyId }) => policyId))];
   const rows = await readAttachedPolicyRows(tx, organizationId, ids, includeLocks);
-  return rows.map(row => parsedPolicyWithLock(row, schemaVersion));
-}
-
-function memberPolicy(
-  policies: NamedPolicyDocument[],
-  os?: (typeof NAMED_POLICY_EXECUTION_OSES)[number]
-) {
-  const configuration: z.infer<typeof EffectiveNamedClientConfigurationSchema> = {};
-  const layers = policies.flatMap(policy => {
-    if (policy.kind === 'client_configuration') {
-      for (const key of clientConfigurationKeys) {
-        if (policy.document[key]) configuration[key] = true;
-      }
-      return [];
-    }
-    const { by_os, ...generic } = policy.document;
-    const specific = os && by_os?.[os];
-    return [
-      { schema_version: NAMED_POLICY_SCHEMA_VERSION, ...generic },
-      ...(specific ? [{ schema_version: NAMED_POLICY_SCHEMA_VERSION, ...specific }] : []),
-    ];
-  });
-  return {
-    ...(layers.length ? { agent_permissions: { layers } } : {}),
-    ...(Object.keys(configuration).length ? { client_configuration: configuration } : {}),
-  };
+  return rows.map(row => parsedPolicyWithLock(row));
 }
 
 function memberPolicyV2(
@@ -365,31 +298,14 @@ function memberPolicyV2(
   };
 }
 
-function validateMemberPolicy(
-  organizationId: string,
-  revision: number,
-  managed: boolean,
-  policy: ReturnType<typeof memberPolicy>
-) {
-  return NamedMemberPermissionPolicySchema.safeParse({
-    schema_version: NAMED_POLICY_SCHEMA_VERSION,
-    organization_id: organizationId,
-    managed,
-    revision,
-    max_age_seconds: PERMISSION_POLICY_MAX_AGE_SECONDS,
-    policy,
-  });
-}
-
 function validateMemberPolicyV2(
   organizationId: string,
   revision: number,
   managed: boolean,
-  policy: ReturnType<typeof memberPolicyV2>,
-  schemaVersion: ResponsePolicyVersion = NAMED_POLICY_V2_SCHEMA_VERSION
+  policy: ReturnType<typeof memberPolicyV2>
 ) {
   return NamedMemberPermissionPolicyV2Schema.safeParse({
-    schema_version: managed ? schemaVersion : NAMED_POLICY_SCHEMA_VERSION,
+    schema_version: managed ? NAMED_POLICY_V2_SCHEMA_VERSION : NAMED_POLICY_SCHEMA_VERSION,
     organization_id: organizationId,
     managed,
     revision,
@@ -398,32 +314,21 @@ function validateMemberPolicyV2(
   });
 }
 
-function validateActiveMemberPolicy(
+function validateMemberPolicy(
   organizationId: string,
   revision: number,
   managed: boolean,
-  parsed: readonly ParsedStoredPolicy[],
+  parsed: readonly ParsedActivePolicy[],
   executionOs?: PermissionPolicyExecutionOs
 ) {
-  if (isOrganizationPermissionPolicyV2Enabled()) {
-    const policies = parsed.flatMap(item =>
-      item.schema_version === NAMED_POLICY_V2_SCHEMA_VERSION ? [item.policy] : []
-    );
-    return validateMemberPolicyV2(
-      organizationId,
-      revision,
-      managed,
-      memberPolicyV2(policies, executionOs)
-    );
-  }
-  const policies = parsed.flatMap(item =>
-    item.schema_version === NAMED_POLICY_SCHEMA_VERSION ? [item.policy] : []
-  );
-  return validateMemberPolicy(
+  return validateMemberPolicyV2(
     organizationId,
     revision,
     managed,
-    memberPolicy(policies, executionOs === 'other' ? undefined : executionOs)
+    memberPolicyV2(
+      parsed.map(item => item.policy),
+      executionOs
+    )
   );
 }
 
@@ -437,7 +342,7 @@ async function assertAttachedPoliciesFit(tx: DrizzleTransaction, organizationId:
     return parsed ? [parsed] : [];
   });
   for (const os of [undefined, ...NAMED_POLICY_EXECUTION_OSES]) {
-    if (!validateActiveMemberPolicy(organizationId, 2_147_483_647, true, policies, os).success) {
+    if (!validateMemberPolicy(organizationId, 2_147_483_647, true, policies, os).success) {
       throw new TRPCError({
         code: 'BAD_REQUEST',
         message: 'Linked named policies exceed the member policy size limit or layer limit.',
@@ -496,49 +401,6 @@ async function readMemberAttachments(
   );
 }
 
-async function resolveNamedPolicyMemberSnapshot(
-  tx: DrizzleTransaction,
-  params: MemberPolicyScope & {
-    executionOs?: (typeof NAMED_POLICY_EXECUTION_OSES)[number];
-  }
-) {
-  const { organizationId } = params;
-  const { managed, policyRevision } = await readMemberPolicyState(tx, params);
-  let policy: ReturnType<typeof memberPolicy> = {};
-  if (managed) {
-    const attachments = await readMemberAttachments(tx, params);
-    const parsed = await readAttachedPolicies(
-      tx,
-      organizationId,
-      attachments,
-      false,
-      NAMED_POLICY_SCHEMA_VERSION
-    );
-    policy = memberPolicy(
-      parsed.flatMap(item =>
-        item.schema_version === NAMED_POLICY_SCHEMA_VERSION ? [item.policy] : []
-      ),
-      params.executionOs
-    );
-  }
-  const validated = validateMemberPolicy(organizationId, policyRevision, managed, policy);
-  if (!validated.success) {
-    throw new TRPCError({
-      code: 'INTERNAL_SERVER_ERROR',
-      message: 'Effective named policy does not meet the member policy contract.',
-    });
-  }
-  return { managed: validated.data.managed, policyRevision, policy: validated.data.policy };
-}
-
-export async function getNamedPolicyMemberSnapshot(
-  params: MemberPolicyScope & {
-    executionOs?: (typeof NAMED_POLICY_EXECUTION_OSES)[number];
-  }
-) {
-  return await db.transaction(tx => resolveNamedPolicyMemberSnapshot(tx, params), snapshot);
-}
-
 async function resolveNamedPolicyV2MemberSnapshot(
   tx: DrizzleTransaction,
   params: MemberPolicyScope & {
@@ -548,13 +410,7 @@ async function resolveNamedPolicyV2MemberSnapshot(
   const { organizationId, executionOs } = params;
   const { managed, policyRevision } = await readMemberPolicyState(tx, params);
   if (!managed) {
-    const validated = validateMemberPolicyV2(
-      organizationId,
-      policyRevision,
-      false,
-      {},
-      NAMED_POLICY_SCHEMA_VERSION
-    );
+    const validated = validateMemberPolicyV2(organizationId, policyRevision, false, {});
     if (validated.success) return validated.data;
     throw new TRPCError({
       code: 'INTERNAL_SERVER_ERROR',
@@ -572,8 +428,8 @@ async function resolveNamedPolicyV2MemberSnapshot(
     });
   }
   const policies: NamedPolicyV2Document[] = rows.map(row => {
-    const parsed = parseStoredPolicy(row, NAMED_POLICY_V2_SCHEMA_VERSION);
-    if (!parsed || parsed.schema_version !== NAMED_POLICY_V2_SCHEMA_VERSION) {
+    const parsed = parseActiveStoredPolicy(row);
+    if (!parsed) {
       throw new TRPCError({
         code: 'INTERNAL_SERVER_ERROR',
         message: 'An attached named policy is invalid or incompatible with schema v2.',
@@ -671,7 +527,7 @@ export async function assertNamedPolicyMembersCompatible(
   }
   const policyIds = [...new Set([...byMember.values()].flatMap(ids => [...ids]))];
   const rows = await readAttachedPolicyRows(tx, organizationId, policyIds);
-  const parsedRows = new Map<string, ParsedStoredPolicy>();
+  const parsedRows = new Map<string, ParsedActivePolicy>();
   const rejectedPolicyIds = new Set<string>();
   for (const row of rows) {
     const parsed = parseActiveStoredPolicy(row);
@@ -692,8 +548,7 @@ export async function assertNamedPolicyMembersCompatible(
     });
     for (const executionOs of [undefined, ...NAMED_POLICY_EXECUTION_OSES]) {
       if (
-        !validateActiveMemberPolicy(organizationId, policyRevision, true, parsed, executionOs)
-          .success
+        !validateMemberPolicy(organizationId, policyRevision, true, parsed, executionOs).success
       ) {
         throw new TRPCError({
           code: 'CONFLICT',
@@ -792,7 +647,7 @@ export async function listNamedOrganizationPolicies(access: AdminAccess) {
         managed,
         writesEnabled: false,
         organizationLocksEnabled: false,
-        activeSchemaVersion: activePolicySchemaVersion(),
+        activeSchemaVersion: 2 as const,
         policyRevision,
         policies: [],
       };
@@ -812,27 +667,19 @@ export async function listNamedOrganizationPolicies(access: AdminAccess) {
       managed,
       writesEnabled: canManageOrganization(role),
       organizationLocksEnabled: organizationLocksEnabled(),
-      activeSchemaVersion: activePolicySchemaVersion(),
+      activeSchemaVersion: 2 as const,
       policyRevision,
       policies: rows.map(row => {
         const attachments = scopes.get(row.id) ?? [];
         const parsed = parseActiveStoredPolicy(row);
         if (parsed) {
-          return parsed.schema_version === NAMED_POLICY_V2_SCHEMA_VERSION
-            ? {
-                ...row,
-                ...parsed.policy,
-                schema_version: 2 as const,
-                compatible: true as const,
-                attachments,
-              }
-            : {
-                ...row,
-                ...parsed.policy,
-                schema_version: 1 as const,
-                compatible: true as const,
-                attachments,
-              };
+          return {
+            ...row,
+            ...parsed.policy,
+            schema_version: 2 as const,
+            compatible: true as const,
+            attachments,
+          };
         }
         const { document: _document, ...metadata } = row;
         return { ...metadata, compatible: false as const, attachments };
@@ -941,7 +788,7 @@ async function insertNamedPolicy(
       kind,
       name,
       document,
-      schema_version: activePolicySchemaVersion(),
+      schema_version: NAMED_POLICY_V2_SCHEMA_VERSION,
       restrict_to_organization: input.restrictToOrganization,
     })
     .returning();
@@ -984,7 +831,7 @@ async function writeNamedPolicy(
   }
   if (name !== undefined) await assertNameAvailable(tx, organizationId, name, policyId);
   if (
-    existing.schema_version !== activePolicySchemaVersion() ||
+    existing.schema_version !== NAMED_POLICY_V2_SCHEMA_VERSION ||
     !parseActiveStoredPolicy(existing)
   ) {
     throw new TRPCError({ code: 'CONFLICT', message: 'This policy version cannot be edited.' });
@@ -999,7 +846,7 @@ async function writeNamedPolicy(
     .set({
       name,
       document: parsed.document,
-      schema_version: activePolicySchemaVersion(),
+      schema_version: NAMED_POLICY_V2_SCHEMA_VERSION,
       restrict_to_organization: restrictToOrganization,
     })
     .where(
@@ -1261,9 +1108,7 @@ export async function setNamedOrganizationPolicyLink(
 export type NamedPolicySource = { id: string; name: string; kind: PolicyKind };
 
 export type NamedPolicyDiagnostics = {
-  response:
-    | z.infer<typeof NamedMemberPermissionPolicySchema>
-    | z.infer<typeof NamedMemberPermissionPolicyV2Schema>;
+  response: z.infer<typeof NamedMemberPermissionPolicyV2Schema>;
   organizationLocksEnabled: boolean;
   restrictsToOrganization: boolean;
   sources: {
@@ -1312,17 +1157,9 @@ export async function getNamedPolicyDiagnostics(
       : [];
     const locksEnabled = managed && organizationLocksEnabled();
     const policies = managed
-      ? await readAttachedPolicies(
-          tx,
-          organizationId,
-          attachments,
-          locksEnabled,
-          activePolicySchemaVersion()
-        )
+      ? await readAttachedPolicies(tx, organizationId, attachments, locksEnabled)
       : [];
-    const response = isOrganizationPermissionPolicyV2Enabled()
-      ? await resolveNamedPolicyV2MemberSnapshot(tx, { organizationId, ...params })
-      : await resolveNamedPolicyV1Response(tx, organizationId, params);
+    const response = await resolveNamedPolicyV2MemberSnapshot(tx, { organizationId, ...params });
 
     const meta = new Map<string, NamedPolicySource>();
     const policyIds = [...new Set(attachments.map(attachment => attachment.policyId))];
@@ -1372,27 +1209,4 @@ export async function getNamedPolicyDiagnostics(
       },
     };
   }, snapshot);
-}
-
-async function resolveNamedPolicyV1Response(
-  tx: DrizzleTransaction,
-  organizationId: string,
-  params: { kiloUserId: string; executionOs?: PermissionPolicyExecutionOs }
-) {
-  const resolved = await resolveNamedPolicyMemberSnapshot(tx, {
-    organizationId,
-    kiloUserId: params.kiloUserId,
-    executionOs: params.executionOs === 'other' ? undefined : params.executionOs,
-  });
-  const validated = validateMemberPolicy(
-    organizationId,
-    resolved.policyRevision,
-    resolved.managed,
-    resolved.policy
-  );
-  if (validated.success) return validated.data;
-  throw new TRPCError({
-    code: 'INTERNAL_SERVER_ERROR',
-    message: 'Effective named policy does not meet the member policy contract.',
-  });
 }

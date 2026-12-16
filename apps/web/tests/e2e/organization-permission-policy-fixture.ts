@@ -187,7 +187,7 @@ function permissionPolicyFixture(db: DrizzleClient['db']) {
           organization_id: organizationId,
           kind,
           name: 'Exclusive organization access',
-          schema_version: process.env.ORG_PERMISSION_POLICY_V2 === 'on' ? 2 : 1,
+          schema_version: 2,
           document: {},
           restrict_to_organization: true,
         });

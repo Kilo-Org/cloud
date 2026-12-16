@@ -1,7 +1,9 @@
 import {
   ai_gateway_config,
   organization_audit_logs,
+  organization_default_policy_links,
   organization_group_memberships,
+  organization_group_policy_links,
   organization_group_policy_settings,
   organization_named_policies,
   type User,
@@ -17,10 +19,9 @@ import { createBearerCallerForUser, createSessionCallerForUser } from '@/routers
 const agentDoc = {
   tools: { browser_open: 'ask' },
   by_os: { windows: { tools: { browser_open: 'deny' } } },
-};
-const configDoc = { disable_telemetry: true, hide_session_dollar_values: true };
+} as const;
+const configDoc = { disable_telemetry: true, hide_session_dollar_values: true } as const;
 const modelPolicy = { type: 'model_access', data: { mode: 'none' } } as const;
-const originalV2Switch = process.env.ORG_PERMISSION_POLICY_V2;
 
 async function enableFor(...organizationIds: string[]) {
   const config = { organization_features: { org_permission_policy: organizationIds } };
@@ -61,13 +62,7 @@ describe('organization groups named-permission administration', () => {
     ]);
   });
 
-  beforeEach(() => {
-    delete process.env.ORG_PERMISSION_POLICY_V2;
-  });
-
   afterEach(async () => {
-    if (originalV2Switch === undefined) delete process.env.ORG_PERMISSION_POLICY_V2;
-    else process.env.ORG_PERMISSION_POLICY_V2 = originalV2Switch;
     await db.delete(ai_gateway_config).where(eq(ai_gateway_config.id, 1));
   });
 
@@ -97,7 +92,7 @@ describe('organization groups named-permission administration', () => {
     };
   }
 
-  it('lets a browser admin save Defaults drafts atomically without the deployment switch', async () => {
+  it('lets a browser admin save v2 Defaults drafts atomically', async () => {
     const { organizationId } = await fixture();
     const caller = await createSessionCallerForUser(organizationAdmin.id);
     const groups = caller.organizations.groups;
@@ -207,7 +202,7 @@ describe('organization groups named-permission administration', () => {
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 
-  it('commits Group drafts without the deployment switch and rolls back shared edits on failure', async () => {
+  it('commits v2 Group drafts and rolls back shared edits on failure', async () => {
     const { caller, organizationId, admin } = await fixture();
     const groups = caller.organizations.groups;
     const draftId = crypto.randomUUID();
@@ -274,7 +269,7 @@ describe('organization groups named-permission administration', () => {
     });
   });
 
-  it('lets a browser owner create, attach, edit, and delete named policies without the deployment switch', async () => {
+  it('lets a browser owner create, attach, edit, and delete v2 named policies', async () => {
     const { caller, organizationId, firstGroupId, secondGroupId, admin } = await fixture();
     const groups = caller.organizations.groups;
     await expect(admin.list({ organizationId })).resolves.toMatchObject({
@@ -355,8 +350,8 @@ describe('organization groups named-permission administration', () => {
     expect(diagnostics.response.policy).toMatchObject({
       agent_permissions: {
         layers: [
-          { schema_version: 1, tools: { browser_open: 'ask' } },
-          { schema_version: 1, tools: { browser_open: 'deny' } },
+          { schema_version: 2, tools: { browser_open: 'ask' } },
+          { schema_version: 2, tools: { browser_open: 'deny' } },
         ],
       },
       client_configuration: { disable_telemetry: true, hide_session_dollar_values: true },
@@ -373,7 +368,7 @@ describe('organization groups named-permission administration', () => {
     expect(updated.result.document).toEqual({ tools: { browser_open: 'deny' } });
     const afterEdit = await admin.diagnostics({ organizationId, userId: member.id });
     expect(afterEdit.response.policy.agent_permissions).toEqual({
-      layers: [{ schema_version: 1, tools: { browser_open: 'deny' } }],
+      layers: [{ schema_version: 2, tools: { browser_open: 'deny' } }],
     });
 
     const reassigned = await admin.setLink({
@@ -401,7 +396,7 @@ describe('organization groups named-permission administration', () => {
     const afterDelete = await admin.diagnostics({ organizationId, userId: member.id });
     expect(afterDelete.response.revision).toBe(deleted.policyRevision);
     expect(afterDelete.response.policy).toEqual({
-      agent_permissions: { layers: [{ schema_version: 1, tools: { websearch: 'deny' } }] },
+      agent_permissions: { layers: [{ schema_version: 2, tools: { websearch: 'deny' } }] },
       client_configuration: configDoc,
     });
     expect(afterDelete.sources.defaultPolicies).toEqual([]);
@@ -414,29 +409,31 @@ describe('organization groups named-permission administration', () => {
     });
   });
 
-  it('switches staged writes to v2 without rewriting or hiding stale v1 rows', async () => {
+  it('authors v2 without rewriting or hiding directly seeded stale v1 rows', async () => {
     const { caller, organizationId, admin } = await fixture();
     const groups = caller.organizations.groups;
-    const old = await admin.create({
-      organizationId,
+    const [old] = await db
+      .insert(organization_named_policies)
+      .values({
+        organization_id: organizationId,
+        kind: 'agent_permissions',
+        name: 'Legacy policy',
+        document: agentDoc,
+        schema_version: 1,
+      })
+      .returning();
+    await db.insert(organization_default_policy_links).values({
+      organization_id: organizationId,
       kind: 'agent_permissions',
-      name: 'Legacy policy',
-      document: agentDoc,
-    });
-    await admin.setLink({
-      organizationId,
-      scope: { type: 'default' },
-      kind: 'agent_permissions',
-      policyId: old.result.id,
+      policy_id: old.id,
     });
 
-    process.env.ORG_PERMISSION_POLICY_V2 = 'on';
     const stale = await admin.list({ organizationId });
     expect(stale).toMatchObject({
       activeSchemaVersion: 2,
       policies: [
         {
-          id: old.result.id,
+          id: old.id,
           schema_version: 1,
           compatible: false,
           attachments: [{ type: 'default' }],
@@ -445,14 +442,14 @@ describe('organization groups named-permission administration', () => {
     });
     expect(stale.policies[0]).not.toHaveProperty('document');
     await expect(
-      admin.update({ organizationId, policyId: old.result.id, name: 'Implicitly migrated' })
+      admin.update({ organizationId, policyId: old.id, name: 'Implicitly migrated' })
     ).rejects.toMatchObject({ code: 'CONFLICT' });
     await expect(
       admin.setLink({
         organizationId,
         scope: { type: 'default' },
         kind: 'agent_permissions',
-        policyId: old.result.id,
+        policyId: old.id,
       })
     ).rejects.toMatchObject({ code: 'CONFLICT' });
 
@@ -466,7 +463,7 @@ describe('organization groups named-permission administration', () => {
     const document = {
       tools: { browser_open: 'ask' as const },
       shell: {
-        allowed_shells: ['bash', 'zsh'] as const,
+        allowed_shells: ['bash', 'zsh'] satisfies ('bash' | 'powershell' | 'zsh')[],
         fallback: 'deny' as const,
         rules: [{ pattern: 'git status*', action: 'allow' as const }],
       },
@@ -517,40 +514,30 @@ describe('organization groups named-permission administration', () => {
         },
       },
     });
-    await expect(admin.delete({ organizationId, policyId: old.result.id })).resolves.toMatchObject({
-      result: old.result.id,
+    await expect(admin.delete({ organizationId, policyId: old.id })).resolves.toMatchObject({
+      result: old.id,
     });
-  });
-
-  it.each(['ON', 'true', '1', 'on '])('keeps schema v1 when the switch is %p', async value => {
-    const { organizationId, admin } = await fixture();
-    process.env.ORG_PERMISSION_POLICY_V2 = value;
-    await expect(
-      admin.create({
-        organizationId,
-        kind: 'agent_permissions',
-        name: `Policy for ${value}`,
-        document: agentDoc,
-      })
-    ).resolves.toMatchObject({ result: { schema_version: 1 } });
   });
 
   it('rolls back membership additions that would apply a stale policy and allows replacement or removal', async () => {
     const { caller, organizationId, firstGroupId, admin } = await fixture();
     const groups = caller.organizations.groups;
-    const { result: stale } = await admin.create({
-      organizationId,
+    const [stale] = await db
+      .insert(organization_named_policies)
+      .values({
+        organization_id: organizationId,
+        kind: 'agent_permissions',
+        name: 'Stale group policy',
+        document: agentDoc,
+        schema_version: 1,
+      })
+      .returning();
+    await db.insert(organization_group_policy_links).values({
+      organization_id: organizationId,
+      group_id: firstGroupId,
       kind: 'agent_permissions',
-      name: 'Stale group policy',
-      document: agentDoc,
+      policy_id: stale.id,
     });
-    await admin.setLink({
-      organizationId,
-      scope: { type: 'group', groupId: firstGroupId },
-      kind: 'agent_permissions',
-      policyId: stale.id,
-    });
-    process.env.ORG_PERMISSION_POLICY_V2 = 'on';
     const revisionBefore = await revision(organizationId);
     const auditBefore = await auditCount(organizationId);
     const groupBefore = await groups.get({ organizationId, groupId: firstGroupId });
@@ -591,14 +578,10 @@ describe('organization groups named-permission administration', () => {
       })
     ).resolves.toMatchObject({ result: { memberIds: [member.id] } });
 
-    process.env.ORG_PERMISSION_POLICY_V2 = 'off';
-    await admin.setLink({
-      organizationId,
-      scope: { type: 'group', groupId: firstGroupId },
-      kind: 'agent_permissions',
-      policyId: stale.id,
-    });
-    process.env.ORG_PERMISSION_POLICY_V2 = 'on';
+    await db
+      .update(organization_group_policy_links)
+      .set({ policy_id: stale.id })
+      .where(eq(organization_group_policy_links.group_id, firstGroupId));
     await expect(
       groups.setMembers({ organizationId, groupId: firstGroupId, userIds: [] })
     ).resolves.toMatchObject({ result: [] });
@@ -688,7 +671,7 @@ describe('organization groups named-permission administration', () => {
         kind: 'agent_permissions',
         name: 'Bad',
         document: { by_os: { other: {} } },
-      })
+      } as never)
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     await expect(
       admin.create({
@@ -696,7 +679,7 @@ describe('organization groups named-permission administration', () => {
         kind: 'client_configuration',
         name: 'Old',
         document: { show_session_dollar_values: true },
-      })
+      } as never)
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     await expect(
       admin.setLink({
@@ -820,7 +803,7 @@ describe('organization groups named-permission administration', () => {
       managed: false,
       writesEnabled: false,
       organizationLocksEnabled: false,
-      activeSchemaVersion: 1,
+      activeSchemaVersion: 2,
       policies: [],
       policyRevision,
     });

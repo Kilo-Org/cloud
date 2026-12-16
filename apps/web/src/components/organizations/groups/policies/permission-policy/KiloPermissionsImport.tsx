@@ -327,7 +327,7 @@ export function KiloPermissionsImport<T>({
               </SelectContent>
             </Select>
           </div>
-          {pending.rules.shell?.bash && (
+          {pending.rules.shell && (
             <p className="type-label text-muted-foreground">{shellDescription}</p>
           )}
           <div className="flex flex-wrap gap-2">

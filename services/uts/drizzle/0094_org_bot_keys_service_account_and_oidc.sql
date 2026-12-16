@@ -38,6 +38,8 @@ ALTER TABLE uts.org_bot_keys
 --> statement-breakpoint
 GRANT INSERT (bot_user_id) ON uts.org_bot_keys TO uts_app;
 --> statement-breakpoint
+GRANT SELECT (bot_user_id) ON uts.org_bot_keys TO uts_import;
+--> statement-breakpoint
 CREATE OR REPLACE FUNCTION uts.flag_bot_keys_of_deleted_account() RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = pg_catalog, pg_temp

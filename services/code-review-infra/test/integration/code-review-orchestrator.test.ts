@@ -2971,6 +2971,39 @@ describe('CodeReviewOrchestrator recovery', () => {
     expect(stored?.sandboxRetryAttempted).toBeUndefined();
   });
 
+  it.each(['Service token refused', 'Internal API secret not configured'])(
+    'does not map prepareSession 500 configuration refusal %s to upstream_error',
+    async message => {
+      const stub = getReviewStub();
+      const fetchMock = vi.fn(async (request: RequestInfo | URL) => {
+        const url = String(request);
+        if (url.includes('/api/internal/code-review-status/')) {
+          return Response.json({ success: true });
+        }
+        if (url.includes('/trpc/prepareSession')) {
+          return trpcError(500, message, 'INTERNAL_SERVER_ERROR');
+        }
+        return new Response('unexpected fetch', { status: 500 });
+      });
+      globalThis.fetch = fetchMock;
+
+      await runInDurableObject(stub, async (_instance: CodeReviewOrchestrator, state) => {
+        await state.storage.put('state', codeReview());
+        await state.storage.setAlarm(Date.now() + 30_000);
+      });
+
+      const ran = await runDurableObjectAlarm(stub);
+
+      expect(ran).toBe(true);
+      await expect(stub.status()).resolves.toMatchObject({ status: 'failed' });
+      expect(lastStatusUpdateBody(fetchMock)).not.toHaveProperty('terminalReason');
+      const stored = await storedReview(stub);
+      expect(stored).toMatchObject({ status: 'failed' });
+      expect(stored?.terminalReason).toBeUndefined();
+      expect(stored?.sandboxRetryAttempted).toBeUndefined();
+    }
+  );
+
   it.each([
     { status: 401, code: 'UNAUTHORIZED', message: 'Invalid or expired token' },
     { status: 403, code: 'FORBIDDEN', message: 'Organization trial has expired.' },

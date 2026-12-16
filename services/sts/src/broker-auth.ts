@@ -120,11 +120,12 @@ async function brokerCallerConfig(rawKeys: string): Promise<BrokerCallerConfig> 
   if (pending === undefined) {
     pending = parseBrokerCallerConfig(rawKeys);
     pendingByDigest.set(digest, pending);
-    void pending.finally(() => {
+    const clearPending = () => {
       if (pendingByDigest.get(digest) === pending) {
         pendingByDigest.delete(digest);
       }
-    });
+    };
+    void pending.then(clearPending, clearPending);
   }
   if (generation === cacheGeneration) {
     cacheGeneration += 1;

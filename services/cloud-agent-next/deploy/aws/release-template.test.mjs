@@ -38,7 +38,10 @@ test('maps hosts and the stack proxy to the release image and names the exact by
 });
 
 test('refuses a malformed image ID, bucket or template', () => {
-  assert.throws(() => renderRelease(templateText, { imageId: 'ami-1', bucket }), /image ID/);
+  for (const bad of ['ami-1', 'ami-0123456789ab']) {
+    assert.throws(() => renderRelease(templateText, { imageId: bad, bucket }), /image ID/);
+  }
+  assert.doesNotThrow(() => renderRelease(templateText, { imageId: 'ami-0123abcd', bucket }));
   assert.throws(() => renderRelease(templateText, { imageId, bucket: 'Bad_Bucket' }), /bucket/);
   assert.throws(
     () =>

@@ -1738,12 +1738,22 @@ test('sync-env-vars manages GitHub repo variables from manifest with no protecte
     'STS_WATCH_ZONE_ID',
     'VERCEL_FIREWALL_PR_OIDC_POLICY_ID',
   ]);
+  // Variables of a protected GitHub environment, which only an admin can set: a job in a missing
+  // or auto-created environment gets no value and fails closed. They must never be repository
+  // variables, because a repository value would reach such a job.
+  const environmentWorkflowVars = new Set([
+    'AWS_BYOC_RELEASE_BAKE_ROLE_ARN',
+    'AWS_BYOC_RELEASE_PUBLISH_ROLE_ARN',
+  ]);
+  for (const key of environmentWorkflowVars) {
+    assert.ok(!githubRepoProductionBindings.has(key), `${key} must not be a repository variable`);
+  }
   const workflowDirUrl = new URL('../.github/workflows/', import.meta.url);
   for (const file of readdirSync(workflowDirUrl).filter(f => /\.ya?ml$/.test(f))) {
     const raw = readFileSync(new URL(file, workflowDirUrl), 'utf8');
     for (const match of raw.matchAll(/\bvars\.([A-Z0-9_]+)\b/g)) {
       const key = match[1];
-      if (unprovisionedWorkflowVars.has(key)) continue;
+      if (unprovisionedWorkflowVars.has(key) || environmentWorkflowVars.has(key)) continue;
       assert.ok(
         githubRepoProductionBindings.has(key),
         `${file} variable vars.${key} must have a production binding targeting github:repo in config/env/github.yaml`
@@ -7152,6 +7162,29 @@ test('the BYOC image release keeps baking and publication in separate roles', ()
     );
   }
   assert.deepEqual(resources.BakeSecurityGroup.Properties.SecurityGroupIngress, undefined);
+
+  // The publish role makes only a release layer public and creates templates without replacing one.
+  const publication = action =>
+    statements('PublishRole').find(statement => statement.Action === action).Condition;
+  assert.deepEqual(publication('ec2:ModifyImageAttribute'), {
+    StringEquals: {
+      'aws:ResourceTag/kilo:purpose': 'image-bake',
+      'aws:ResourceTag/kilo:image-layer': 'release',
+    },
+  });
+  assert.deepEqual(publication('s3:PutObject'), { Null: { 's3:if-none-match': 'false' } });
+  const publishScript = release.jobs.publish.steps.map(step => step.run ?? '').join('\n');
+  assert.match(publishScript, /aws s3api put-object --if-none-match '\*'/);
+  assert.doesNotMatch(publishScript, /aws s3 cp/);
+
+  // A failed or cancelled run still terminates its builders and reports what it published.
+  const always = "always() && steps.aws.outcome == 'success'";
+  assert.match(release.jobs.bake.env.KILO_BAKE_RUN_TAG, /github\.run_id/);
+  const cleanup = release.jobs.bake.steps.at(-1);
+  assert.equal(cleanup.if, always);
+  assert.match(cleanup.run, /Name=tag:kilo:bake-run,Values=\$KILO_BAKE_RUN_TAG/);
+  assert.match(cleanup.run, /aws ec2 terminate-instances/);
+  assert.equal(release.jobs.publish.steps.at(-1).if, always);
 
   // Every repository variable the workflow reads is a stack output.
   const variables = new Set(

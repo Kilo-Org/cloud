@@ -15,7 +15,9 @@
 # The builder powers off only after every step and check passed, so a stopped builder is the
 # success signal; a builder that is still running at the deadline is a failed bake.
 # The builder, its volume, the image and its snapshot carry the tag kilo:purpose=image-bake, so an
-# IAM policy can limit a bake role to them. The last line of a successful bake is "Image <ami-id>".
+# IAM policy can limit a bake role to them. The builder and its volume also carry
+# kilo:bake-run=$KILO_BAKE_RUN_TAG (default: a local value), so a CI job can find and terminate a
+# builder that this script could not clean up. The last line of a successful bake is "Image <ami-id>".
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -27,8 +29,22 @@ if [ "$layer" = release ]; then
 	: "${KILO_BAKE_INSTANCE_PROFILE:?Set KILO_BAKE_INSTANCE_PROFILE to an instance profile that can read the release bundle}"
 fi
 region=${AWS_REGION:?}
+run_tag=${KILO_BAKE_RUN_TAG:-local-$(date +%s)-$$}
+case "$run_tag" in
+*[!A-Za-z0-9._-]* | '')
+	echo 'KILO_BAKE_RUN_TAG may contain only letters, digits, ".", "_" and "-".' >&2
+	exit 2
+	;;
+esac
+# The EC2 client token "kilo-bake-<run>-<layer>" must stay within 64 characters.
+if [ "${#run_tag}" -gt 40 ]; then
+	echo 'KILO_BAKE_RUN_TAG must be at most 40 characters.' >&2
+	exit 2
+fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+# dash skips the EXIT trap on a signal; a cancelled CI job sends one.
+trap 'exit 1' INT TERM HUP
 aws() { command aws --region "$region" --output text "$@"; }
 
 default_encryption=$(aws ec2 get-ebs-encryption-by-default --query EbsEncryptionByDefault)
@@ -125,34 +141,63 @@ if grep -Eq 'X-Amz-(Signature|Credential)=|AWSAccessKeyId=' "$work/user-data"; t
 fi
 
 tag='Key=kilo:purpose,Value=image-bake'
+run="Key=kilo:bake-run,Value=$run_tag"
 set -- --image-id "$source_ami" --instance-type m7i.large \
+	--client-token "kilo-bake-$run_tag-$layer" \
 	--network-interfaces "DeviceIndex=0,SubnetId=$KILO_BAKE_SUBNET_ID,Groups=$KILO_BAKE_SECURITY_GROUP_ID,AssociatePublicIpAddress=true" \
 	--metadata-options HttpTokens=required,HttpEndpoint=enabled \
 	--block-device-mappings 'DeviceName=/dev/xvda,Ebs={VolumeSize=16,VolumeType=gp3}' \
 	--user-data "file://$work/user-data" \
-	--tag-specifications "ResourceType=instance,Tags=[{Key=Name,Value=kilo-image-bake-$layer},{$tag}]" \
-	"ResourceType=volume,Tags=[{$tag}]" \
+	--tag-specifications "ResourceType=instance,Tags=[{Key=Name,Value=kilo-image-bake-$layer},{$tag},{$run}]" \
+	"ResourceType=volume,Tags=[{$tag},{$run}]" \
 	--query 'Instances[0].InstanceId'
 if [ "$layer" = release ]; then
 	set -- "$@" --iam-instance-profile "Name=$KILO_BAKE_INSTANCE_PROFILE"
 fi
 builder=$(aws ec2 run-instances "$@")
 echo "Builder $builder"
-cleanup() { aws ec2 terminate-instances --instance-ids "$builder" >/dev/null || true; }
+cleanup() {
+	for attempt in 1 2 3; do
+		aws ec2 terminate-instances --instance-ids "$builder" >/dev/null && return 0
+		[ "$attempt" -lt 3 ] && sleep 2
+	done
+	echo "Warning: could not terminate builder $builder. Terminate it by hand." >&2
+}
 trap 'cleanup; rm -rf "$work"' EXIT
 
+# Tolerates a short run of describe failures (a new instance is missing from describe-instances for
+# a few seconds), but not a persistent one such as a missing permission.
+describe_failed() {
+	failures=$((failures + 1))
+	if [ "$failures" -ge 8 ]; then
+		echo "Bake failed: $1 failed $failures times in a row." >&2
+		exit 1
+	fi
+}
+failures=0
 deadline=$(($(date +%s) + 1800))
 while :; do
-	# A new instance can be missing from describe-instances for a few seconds: keep polling.
-	set -- $(aws ec2 describe-instances --instance-ids "$builder" \
-		--query 'Reservations[0].Instances[0].[State.Name,StateReason.Code]' 2>/dev/null || echo pending)
-	if [ "$1" = stopped ]; then
+	if status=$(aws ec2 describe-instances --instance-ids "$builder" \
+		--query 'Reservations[0].Instances[0].[State.Name,StateReason.Code]'); then
+		failures=0
+		set -- $status
+	else
+		describe_failed describe-instances
+		set -- pending
+	fi
+	case "$1" in
+	stopped)
 		test "${2:-}" = Client.InstanceInitiatedShutdown || {
 			echo "Builder stopped for another reason: ${2:-unknown}" >&2
 			exit 1
 		}
 		break
-	fi
+		;;
+	shutting-down | terminated)
+		echo "Bake failed: the builder is $1 (${2:-unknown})." >&2
+		exit 1
+		;;
+	esac
 	if [ "$(date +%s)" -ge "$deadline" ]; then
 		echo 'Bake failed: the builder did not power off. Console tail:' >&2
 		aws ec2 get-console-output --latest --instance-id "$builder" --query Output |
@@ -168,9 +213,15 @@ image=$(aws ec2 create-image --instance-id "$builder" \
 	"ResourceType=snapshot,Tags=[{Key=kilo:image-layer,Value=$layer},{$tag}]" \
 	--query ImageId)
 # The first snapshot of a new volume can outlast the 10-minute `aws ec2 wait image-available`.
+failures=0
 deadline=$(($(date +%s) + 1200))
 while :; do
-	state=$(aws ec2 describe-images --image-ids "$image" --query 'Images[0].State' 2>/dev/null || echo pending)
+	if state=$(aws ec2 describe-images --image-ids "$image" --query 'Images[0].State'); then
+		failures=0
+	else
+		describe_failed describe-images
+		state=pending
+	fi
 	case $state in
 	available) break ;;
 	failed | invalid | error | deregistered)

@@ -186,28 +186,32 @@ accounts.
    Limit both to the `main` branch, and require a reviewer for `byoc-image-publication`. Set each
    role ARN as a variable of its environment, as its stack output describes. Only an admin can set
    an environment variable, so a run in an environment that is missing or not protected yet gets
-   no role and fails. Do not set the role ARNs as repository variables. Set the other stack outputs
-   as repository variables.
+   no role and fails. Do not set the role ARNs as repository variables. Declare the other stack
+   outputs as repository variables in `config/env/github.yaml`; env sync sets them.
 
 ### Publish a release
 
 1. Run `BYOC Image Release` from `main`.
    - `bundle` tests the image tooling and builds the release bundle. The bundle has no runtime
      archives, so each VM downloads its runtime from the Worker on first use. It also has no proxy
-     release keys, so `kilo-proxy-updater.timer` rejects every signed proxy release; a proxy change
-     ships in a new image.
+     release keys, so signed proxy updates are off (see [Stack and proxy updates](#stack-and-proxy-updates)).
    - `bake` bakes a base layer from the latest Debian 13 AMI, or reuses the `base_ami` input, and
-     then bakes the release layer. Hosts and the stack proxy boot the same release image.
+     then bakes the release layer. Hosts and the stack proxy boot the same release image. Each
+     builder carries the tag `kilo:bake-run=<run>-<attempt>`, and the last step of the job
+     terminates every builder of the run that is still there, also after a failure or a cancel.
 2. Read the bake log, then approve `byoc-image-publication`. The publish job checks that the image
    is an available, unencrypted release layer and that image block public access is `unblocked`.
    It uploads `template.ec2.json` with the image in both `HostAmiId` and `ProxyAmiId` to
    `templates/<sha256>/template.ec2.json`, checks the SHA-256 of the public copy, and then makes
-   the image public. You cannot take a public image back: any account can copy it while it is
-   public.
-3. Set `AWS_EC2_BYOC_RELEASE` to the JSON in the publish job summary, and add the image to
-   `AWS_EC2_HOST_AMI_IDS`. Keep the existing IDs, because retained workspaces resume on the image
-   they were created from. Keep the existing `customerAccounts` list in the manifest through the
-   Worker rollout. The previous Worker rejects a manifest without it, so removing the field before
+   the image public. The publish role can make only a release layer public, and it can create a
+   template key but not replace one, so a template that setup serves cannot change. A rerun
+   accepts a key that already holds the same bytes. The job summary reports the image visibility
+   and the template state, also when a step fails. You cannot take a public image back: any
+   account can copy it while it is public.
+3. Add the image to `AWS_EC2_HOST_AMI_IDS` first. Setup refuses a release image that is not in
+   this list. Keep the existing IDs, because retained workspaces resume on the image they were
+   created from. Then set `AWS_EC2_BYOC_RELEASE` to the JSON in the publish job summary. Keep the
+   existing `customerAccounts` list in the manifest through the Worker rollout. The previous Worker rejects a manifest without it, so removing the field before
    the new Worker is live and rollback to the previous Worker is no longer possible disables setup
    for existing organizations.
 4. Deploy the Worker and Web build that parse setup intents with `customerAccounts` optional and
@@ -256,12 +260,15 @@ deletion during updates.
 
 ## Stack and proxy updates
 
-- **Routine proxy code updates (~2s, zero VM reboot, zero EIP touch):** Update SSM parameter
-  `/kilo/<installation>/proxy-release` (or the stack `ProxyRelease` parameter) with a JSON manifest
-  signed via `deploy/aws/ec2-image/sign-proxy-release.mjs` using an Ed25519 key whose public key is
-  baked into `/opt/kilo/proxy/release-keys.json`. `kilo-proxy-updater.timer` verifies the signature,
-  SHA-256, and `node --check`, atomically swaps `/var/lib/kilo-proxy/current`, restarts only
-  `kilo-proxy.service`, and rolls back automatically on readiness failure.
+- **Signed proxy code updates (off):** `kilo-proxy-updater.timer` can apply a JSON manifest from
+  SSM parameter `/kilo/<installation>/proxy-release` (or the stack `ProxyRelease` parameter),
+  signed with `deploy/aws/ec2-image/sign-proxy-release.mjs`. It accepts a manifest only when its
+  Ed25519 key is in `/opt/kilo/proxy/release-keys.json`, then verifies the SHA-256 and
+  `node --check`, swaps `/var/lib/kilo-proxy/current`, restarts only `kilo-proxy.service`, and
+  rolls back on readiness failure. The image bakes `ec2-image/release-keys.json`, which is empty,
+  so the updater refuses every manifest. Ship a proxy change in a new image and a stack update. To
+  turn this path on, create a key pair, keep the private key outside CI, and commit only the
+  public key to `ec2-image/release-keys.json`.
 - **OS / AMI / instance-type / IAM stack updates on v2 stacks (single Change Set with automatic rollback):**
   Template v2 uses Option B (`ProxyAddressReservation` for `10.84.0.10/32`, `CreationPolicy` on
   `ProxyInstance`, decoupled `ProxyAmiId`, and active 2s IMDS ownership fencing + 15s reclaim timer).
@@ -314,6 +321,7 @@ deletion during updates.
   the controller verifies the launch template's exact 32 GiB root volume size.
 - A new host AMI invalidates the environment images of the old one.
 - A runtime release that is not in the image is downloaded on the first start of each VM.
+- Signed proxy updates are off, so a proxy change ships in a new image and a stack update.
 - EC2 environment builds refuse network secrets.
 - A workspace captures its secrets, their hosts and their versions once, when it is created.
   Restarts, resumes and sibling chats keep them.

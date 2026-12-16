@@ -1,6 +1,6 @@
 {
   "AWSTemplateFormatVersion": "2010-09-09",
-  "Description": "Kilo BYOC release account: GitHub OIDC roles that bake and publish the public EC2 sandbox image, an isolated bake network, and and the release bucket that serves customer templates.",
+  "Description": "Kilo BYOC release account: GitHub OIDC roles that bake and publish the public EC2 sandbox image, an isolated bake network, and the release bucket that serves customer templates.",
   "Parameters": {
     "GitHubOrg": {
       "Type": "String",
@@ -539,7 +539,7 @@
     "PublishRole": {
       "Type": "AWS::IAM::Role",
       "Properties": {
-        "Description": "GitHub publish job, behind a required reviewer: makes a baked image public and uploads the CloudFormation template.",
+        "Description": "GitHub publish job, behind a required reviewer: makes a baked release image public and uploads new CloudFormation templates. It cannot replace a template.",
         "MaxSessionDuration": 3600,
         "AssumeRolePolicyDocument": {
           "Version": "2012-10-17",
@@ -602,16 +602,22 @@
                   },
                   "Condition": {
                     "StringEquals": {
-                      "aws:ResourceTag/kilo:purpose": "image-bake"
+                      "aws:ResourceTag/kilo:purpose": "image-bake",
+                      "aws:ResourceTag/kilo:image-layer": "release"
                     }
                   }
                 },
                 {
-                  "Sid": "UploadTemplates",
+                  "Sid": "UploadNewTemplates",
                   "Effect": "Allow",
                   "Action": "s3:PutObject",
                   "Resource": {
                     "Fn::Sub": "${ReleaseBucket.Arn}/templates/*"
+                  },
+                  "Condition": {
+                    "Null": {
+                      "s3:if-none-match": "false"
+                    }
                   }
                 }
               ]

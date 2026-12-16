@@ -11,8 +11,17 @@ const bake = fileURLToPath(new URL('./bake.sh', import.meta.url));
 /**
  * A fake `aws` that records each call and answers like a bake that succeeds. With `notListedFirst`,
  * the first describe-instances call fails as for an instance that EC2 does not list yet.
+ * `instanceState` replaces the stopped builder, and `terminateFails` refuses every termination.
  */
-function fakeAws(root, { encryptedByDefault = 'False', notListedFirst = false } = {}) {
+function fakeAws(
+  root,
+  {
+    encryptedByDefault = 'False',
+    notListedFirst = false,
+    instanceState = 'stopped\\tClient.InstanceInitiatedShutdown',
+    terminateFails = false,
+  } = {}
+) {
   const log = join(root, 'calls.log');
   const aws = join(root, 'aws');
   writeFileSync(
@@ -24,7 +33,8 @@ case "$*" in
 *run-instances*) echo i-0123456789abcdef0 ;;
 *describe-instances*)
   if [ ${notListedFirst ? 1 : 0} = 1 ] && [ ! -e '${root}/seen' ]; then : > '${root}/seen'; echo 'InvalidInstanceID.NotFound' >&2; exit 254; fi
-  printf 'stopped\\tClient.InstanceInitiatedShutdown\\n' ;;
+  printf '${instanceState}\\n' ;;
+*terminate-instances*) [ ${terminateFails ? 1 : 0} = 1 ] && { echo 'UnauthorizedOperation' >&2; exit 254; }; : ;;
 *create-image*) echo ami-0abcdef1234567890 ;;
 *describe-images*'Images[0].State'*) echo available ;;
 *describe-images*) echo '' ;;
@@ -52,15 +62,22 @@ test('a base bake launches a tagged builder in the bake network and prints the i
   const root = mkdtempSync(join(tmpdir(), 'bake-test-'));
   try {
     const log = fakeAws(root, { notListedFirst: true });
-    const result = run(root, ['base', 'ami-0debian']);
+    const result = run(root, ['base', 'ami-0debian'], { KILO_BAKE_RUN_TAG: '1234-1' });
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout.trim().split('\n').at(-1), 'Image ami-0abcdef1234567890');
     const calls = readFileSync(log, 'utf8');
     const launch = calls.split('\n').find(line => line.includes('run-instances'));
     assert.match(launch, /--image-id ami-0debian/);
     assert.match(launch, /SubnetId=subnet-0123,Groups=sg-0123,AssociatePublicIpAddress=true/);
-    assert.match(launch, /ResourceType=instance,Tags=\[.*\{Key=kilo:purpose,Value=image-bake\}\]/);
-    assert.match(launch, /ResourceType=volume,Tags=\[\{Key=kilo:purpose,Value=image-bake\}\]/);
+    assert.match(launch, /--client-token kilo-bake-1234-1-base/);
+    assert.match(
+      launch,
+      /ResourceType=instance,Tags=\[.*\{Key=kilo:purpose,Value=image-bake\},\{Key=kilo:bake-run,Value=1234-1\}\]/
+    );
+    assert.match(
+      launch,
+      /ResourceType=volume,Tags=\[\{Key=kilo:purpose,Value=image-bake\},\{Key=kilo:bake-run,Value=1234-1\}\]/
+    );
     assert.doesNotMatch(launch, /Encrypted=true/);
     assert.doesNotMatch(launch, /--iam-instance-profile/);
     const image = calls.split('\n').find(line => line.includes('create-image'));
@@ -113,6 +130,45 @@ test('a bake refuses to start without a security group or with EBS encryption by
     assert.notEqual(encrypted.status, 0);
     assert.match(encrypted.stderr, /EBS encryption by default is enabled/);
     assert.doesNotMatch(readFileSync(log, 'utf8'), /run-instances/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a terminated builder fails the bake at once, and a failed termination is retried and reported', () => {
+  const root = mkdtempSync(join(tmpdir(), 'bake-test-'));
+  try {
+    const log = fakeAws(root, {
+      instanceState: 'terminated\\tServer.InternalError',
+      terminateFails: true,
+    });
+    const result = run(root, ['base', 'ami-0debian']);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /the builder is terminated \(Server\.InternalError\)/);
+    assert.match(result.stderr, /could not terminate builder i-0123456789abcdef0/);
+    const calls = readFileSync(log, 'utf8');
+    assert.equal(
+      calls.match(/describe-instances/g)?.length,
+      1,
+      'the bake polled a terminated builder'
+    );
+    assert.equal(calls.match(/terminate-instances/g)?.length, 3);
+    assert.doesNotMatch(calls, /create-image/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a bake refuses a run tag that EC2 tags or client tokens cannot carry', () => {
+  const root = mkdtempSync(join(tmpdir(), 'bake-test-'));
+  try {
+    const log = fakeAws(root);
+    for (const tag of ['run,1', 'x'.repeat(41)]) {
+      const result = run(root, ['base', 'ami-0debian'], { KILO_BAKE_RUN_TAG: tag });
+      assert.equal(result.status, 2);
+      assert.match(result.stderr, /KILO_BAKE_RUN_TAG/);
+    }
+    assert.throws(() => readFileSync(log, 'utf8'));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

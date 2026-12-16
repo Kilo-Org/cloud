@@ -5,8 +5,8 @@ name: BYOC Image Release
 # GitHub OIDC (deploy/aws/template.release-account.json): the bake role cannot publish an image,
 # and the publish role cannot launch instances. Each role ARN is a variable of its environment, which
 # only an admin can set, so a job in a missing or unprotected environment gets no role and fails.
-# Updating AWS_EC2_BYOC_RELEASE and AWS_EC2_HOST_AMI_IDS stays an operator step, with the values in
-# the publish job summary.
+# Updating AWS_EC2_HOST_AMI_IDS and then AWS_EC2_BYOC_RELEASE stays an operator step, with the values
+# in the publish job summary.
 
 on:
   workflow_dispatch:
@@ -98,6 +98,9 @@ jobs:
     outputs:
       base_image_id: ${{ steps.base.outputs.image_id }}
       image_id: ${{ steps.release.outputs.image_id }}
+    env:
+      # bake.sh tags its builders with this value; the last step terminates any that remain.
+      KILO_BAKE_RUN_TAG: ${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
         env:
@@ -118,6 +121,7 @@ jobs:
           [[ "$BUNDLE_SHA256" =~ ^[a-f0-9]{64}$ ]]
           printf '%s  %s\n' "$BUNDLE_SHA256" "$RUNNER_TEMP/bundle/$BUNDLE_ARTIFACT" | sha256sum --check --strict
       - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        id: aws
         with:
           aws-region: us-east-1
           role-to-assume: ${{ vars.AWS_BYOC_RELEASE_BAKE_ROLE_ARN }}
@@ -132,7 +136,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ -n "$BASE_AMI" ]; then
-            [[ "$BASE_AMI" =~ ^ami-[0-9a-f]{8,17}$ ]] || { echo '::error::base_ami must be an AMI ID'; exit 1; }
+            [[ "$BASE_AMI" =~ ^ami-([0-9a-f]{8}|[0-9a-f]{17})$ ]] || { echo '::error::base_ami must be an AMI ID'; exit 1; }
             layer=$(aws ec2 describe-images --owners self --image-ids "$BASE_AMI" --output text \
               --query 'Images[0].Tags[?Key==`kilo:image-layer`].Value | [0]')
             [ "$layer" = base ] || { echo "::error::$BASE_AMI is not a base layer baked in this account"; exit 1; }
@@ -143,7 +147,7 @@ jobs:
             sh services/cloud-agent-next/deploy/aws/ec2-image/bake.sh base "$debian" | tee "$RUNNER_TEMP/base.log"
             image=$(sed -n 's/^Image \(ami-[0-9a-f]*\)$/\1/p' "$RUNNER_TEMP/base.log" | tail -1)
           fi
-          [[ "$image" =~ ^ami-[0-9a-f]{8,17}$ ]]
+          [[ "$image" =~ ^ami-([0-9a-f]{8}|[0-9a-f]{17})$ ]]
           echo "image_id=$image" >> "$GITHUB_OUTPUT"
       - name: Bake the release layer
         id: release
@@ -158,7 +162,7 @@ jobs:
           sh services/cloud-agent-next/deploy/aws/ec2-image/bake.sh release "$BASE_IMAGE_ID" \
             "$RUNNER_TEMP/bundle/$BUNDLE_ARTIFACT" | tee "$RUNNER_TEMP/release.log"
           image=$(sed -n 's/^Image \(ami-[0-9a-f]*\)$/\1/p' "$RUNNER_TEMP/release.log" | tail -1)
-          [[ "$image" =~ ^ami-[0-9a-f]{8,17}$ ]]
+          [[ "$image" =~ ^ami-([0-9a-f]{8}|[0-9a-f]{17})$ ]]
           echo "image_id=$image" >> "$GITHUB_OUTPUT"
           {
             echo '### BYOC image baked'
@@ -166,6 +170,19 @@ jobs:
             echo "- Base image: \`$BASE_IMAGE_ID\`"
             echo "- Release image (private): \`$image\`"
           } >> "$GITHUB_STEP_SUMMARY"
+      # bake.sh terminates its builder on exit. This step also covers a cancelled job, a lost
+      # RunInstances response and a failed termination.
+      - name: Terminate this run's builders
+        if: always() && steps.aws.outcome == 'success'
+        run: |
+          set -euo pipefail
+          left=$(aws ec2 describe-instances --output text --query 'Reservations[].Instances[].InstanceId' \
+            --filters "Name=tag:kilo:bake-run,Values=$KILO_BAKE_RUN_TAG" \
+            'Name=instance-state-name,Values=pending,running,stopping,stopped')
+          [ -z "$left" ] && exit 0
+          echo "::warning::Terminating builders that this run left: $left"
+          # shellcheck disable=SC2086 # one argument per instance ID
+          aws ec2 terminate-instances --instance-ids $left > /dev/null
 
   publish:
     needs: bake
@@ -196,17 +213,19 @@ jobs:
         with:
           node-version-file: '.nvmrc'
       - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        id: aws
         with:
           aws-region: us-east-1
           role-to-assume: ${{ vars.AWS_BYOC_RELEASE_PUBLISH_ROLE_ARN }}
           role-session-name: byoc-image-publish-${{ github.run_id }}-${{ github.run_attempt }}
           role-duration-seconds: 3600
       - name: Check the image and the account before publication
+        id: check
         env:
           IMAGE_ID: ${{ needs.bake.outputs.image_id }}
         run: |
           set -euo pipefail
-          [[ "$IMAGE_ID" =~ ^ami-[0-9a-f]{8,17}$ ]]
+          [[ "$IMAGE_ID" =~ ^ami-([0-9a-f]{8}|[0-9a-f]{17})$ ]]
           read -r state layer encrypted <<<"$(aws ec2 describe-images --owners self --image-ids "$IMAGE_ID" --output text \
             --query 'Images[0].[State, Tags[?Key==`kilo:image-layer`].Value | [0], length(BlockDeviceMappings[?Ebs.Encrypted==`true`])]')"
           [ "$state" = available ] || { echo "::error::$IMAGE_ID is $state"; exit 1; }
@@ -232,35 +251,64 @@ jobs:
             --image "$IMAGE_ID" --bucket "$RELEASE_BUCKET" --out "$out" > "$RUNNER_TEMP/release.json"
           key=$(jq -r .key "$RUNNER_TEMP/release.json")
           sha=$(jq -r .sha256 "$RUNNER_TEMP/release.json")
-          aws s3 cp --only-show-errors --content-type application/json "$out" "s3://$RELEASE_BUCKET/$key"
+          # The publish role may only create a key, never replace one that setup may already serve. A
+          # rerun finds the key taken, and the digest check below accepts it only with the same bytes.
+          aws s3api put-object --if-none-match '*' --content-type application/json \
+            --bucket "$RELEASE_BUCKET" --key "$key" --body "$out" > /dev/null ||
+            echo "::warning::The template upload did not complete. The digest check of the public copy decides."
           # Setup reads the template from this URL without credentials and checks its digest.
           curl -fsS --retry 3 "https://$RELEASE_BUCKET.s3.us-east-1.amazonaws.com/$key" -o "$RUNNER_TEMP/public.json"
           printf '%s  %s\n' "$sha" "$RUNNER_TEMP/public.json" | sha256sum --check --strict
       - name: Make the release image public
+        id: public
         env:
           IMAGE_ID: ${{ needs.bake.outputs.image_id }}
         run: |
           set -euo pipefail
           aws ec2 modify-image-attribute --image-id "$IMAGE_ID" --launch-permission 'Add=[{Group=all}]'
-          public=$(aws ec2 describe-image-attribute --image-id "$IMAGE_ID" --attribute launchPermission \
-            --output text --query 'length(LaunchPermissions[?Group==`all`])')
-          [ "$public" = 1 ] || { echo "::error::$IMAGE_ID is not public"; exit 1; }
-      - name: Write the operator values
+          # The launch permission can take a few seconds to show.
+          for _ in $(seq 12); do
+            public=$(aws ec2 describe-image-attribute --image-id "$IMAGE_ID" --attribute launchPermission \
+              --output text --query 'length(LaunchPermissions[?Group==`all`])') || public=error
+            [ "$public" = 1 ] && exit 0
+            sleep 5
+          done
+          echo "::error::$IMAGE_ID is not reported public after 60 seconds ($public)."
+          exit 1
+      # Runs after a failure too, so the summary always says what is public.
+      - name: Write the publication result
+        if: always() && steps.aws.outcome == 'success'
         env:
           IMAGE_ID: ${{ needs.bake.outputs.image_id }}
+          TEMPLATE_OUTCOME: ${{ steps.template.outcome }}
+          PUBLIC_OUTCOME: ${{ steps.public.outcome }}
         run: |
-          set -euo pipefail
+          set -uo pipefail
+          public=$(aws ec2 describe-image-attribute --image-id "$IMAGE_ID" --attribute launchPermission \
+            --output text --query 'length(LaunchPermissions[?Group==`all`])') || public=error
+          case "$public" in
+          0) visibility=private ;;
+          1) visibility=public ;;
+          *) visibility='unknown: describe-image-attribute failed' ;;
+          esac
+          key=$(jq -r .key "$RUNNER_TEMP/release.json" 2> /dev/null) || key='not rendered'
           {
-            echo '### BYOC image published'
-            echo "The release image \`$IMAGE_ID\` is public, and the template is published."
+            echo '### BYOC image publication'
+            echo "- Release image: \`$IMAGE_ID\` ($visibility)"
+            echo "- Template: \`$key\` (upload and digest check: $TEMPLATE_OUTCOME)"
             echo
-            echo 'Set `AWS_EC2_BYOC_RELEASE` to this JSON. Keep `customerAccounts` from the current value while a'
-            echo 'Worker that requires it can still be rolled back to:'
-            echo
-            echo '```json'
-            jq .manifest "$RUNNER_TEMP/release.json"
-            echo '```'
-            echo
-            echo "Add \`$IMAGE_ID\` to \`AWS_EC2_HOST_AMI_IDS\`. Keep the existing IDs: retained workspaces resume"
-            echo 'on the image they were created from.'
+            if [ "$TEMPLATE_OUTCOME" = success ] && [ "$PUBLIC_OUTCOME" = success ]; then
+              echo "1. Add \`$IMAGE_ID\` to \`AWS_EC2_HOST_AMI_IDS\`. Keep the existing IDs: retained workspaces"
+              echo '   resume on the image they were created from. Setup refuses a release image that is not in'
+              echo '   this list, so update it first.'
+              echo '2. Set `AWS_EC2_BYOC_RELEASE` to this JSON. Keep `customerAccounts` from the current value'
+              echo '   while a Worker that requires it can still be rolled back to:'
+              echo
+              echo '```json'
+              jq .manifest "$RUNNER_TEMP/release.json"
+              echo '```'
+            else
+              echo 'Publication did not finish. Do not change `AWS_EC2_HOST_AMI_IDS` or `AWS_EC2_BYOC_RELEASE`.'
+              echo 'A rerun of this job is safe: it accepts a template already uploaded with the same bytes.'
+            fi
           } >> "$GITHUB_STEP_SUMMARY"

@@ -4,7 +4,8 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
-const IMAGE_ID = /^ami-[0-9a-f]{8,17}$/;
+// The Worker's awsEc2ImageIdSchema (packages/worker-utils/src/aws-ec2.ts) accepts only these lengths.
+const IMAGE_ID = /^ami-(?:[0-9a-f]{8}|[0-9a-f]{17})$/;
 // The bucket rule of the release manifest (awsBucketSchema); test/unit checks the whole manifest.
 const BUCKET = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/;
 

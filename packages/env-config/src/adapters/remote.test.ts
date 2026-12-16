@@ -155,7 +155,6 @@ describe('GitHub adapter & HTTP retry policy', () => {
       targetId: 'github:env:production',
       desired: overQuotaDesired,
       current: new Map([['OLD', 'x']]),
-      manualKeys: new Set(),
     });
     await expect(
       applyGithubPlan(envScope, overQuotaPlan, {
@@ -176,7 +175,6 @@ describe('GitHub adapter & HTTP retry policy', () => {
       targetId: 'github:repo',
       desired: new Map([['GITHUB_BAD', 'val']]),
       current: new Map([['KEEP_ME', 'old']]),
-      manualKeys: new Set(),
     });
     await expect(
       applyGithubPlan(scope, badPlan, {
@@ -232,7 +230,6 @@ describe('GitHub adapter & HTTP retry policy', () => {
         ['NEW_VAR', 'fresh'],
       ]),
       current: new Map(liveStore),
-      manualKeys: new Set(),
     });
     await applyGithubPlan(scope, plan, {
       token: 'ghs_test',
@@ -337,7 +334,6 @@ describe('Vercel adapter', () => {
         ['PROD_ONLY', 'new'],
       ]),
       current: read.current,
-      manualKeys: new Set(),
       skippedSecrets: read.skippedProtected,
     });
     calls.length = 0;
@@ -358,7 +354,6 @@ describe('Vercel adapter', () => {
         ['NEW_KEY', 'val'],
       ]),
       current: read.current,
-      manualKeys: new Set(),
       skippedSecrets: read.skippedProtected,
     });
     await expect(
@@ -374,7 +369,6 @@ describe('Vercel adapter', () => {
       targetId: 'vercel:app',
       desired: new Map([['PROD_ONLY', 'updated-val']]),
       current: read.current,
-      manualKeys: new Set(),
       skippedSecrets: read.skippedProtected,
     });
     calls.length = 0;
@@ -563,7 +557,6 @@ describe('EAS GraphQL adapter', () => {
         ['NEW_VAR', 'hello\nmultiline'],
       ]),
       current: read.current,
-      manualKeys: new Set(),
       skippedSecrets: read.skippedProtected,
     });
 
@@ -609,7 +602,6 @@ describe('EAS GraphQL adapter', () => {
       targetId: 'eas:mobile',
       desired: new Map([['API_BASE_URL', 'https://app.kilo.ai']]),
       current: read.current,
-      manualKeys: new Set(),
       skippedSecrets: read.skippedProtected,
     });
     await expect(
@@ -951,8 +943,8 @@ vars:
     expect(composed).toContain('"LOCAL_VAR": "new-local"');
   });
 
-  it('never writes or prunes protectedKeys during GitHub reconciliation', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'env-config-protected-'));
+  it('reconciles every GitHub var with no caller-protected exemptions and reports has-targets', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'env-config-github-all-'));
     tempDirs.push(dir);
     fs.mkdirSync(path.join(dir, 'config/env'), { recursive: true });
     fs.writeFileSync(
@@ -998,14 +990,15 @@ vars:
         githubToken: 'ghs_test',
         retry: { fetch: fakeFetch, sleep: async () => undefined },
       },
-      protectedKeys: new Set(['VERCEL_ORG_ID', 'DEPLOY_RECONCILER_PAUSED']),
     });
     expect(plans).toHaveLength(1);
     const plan = plans[0]!;
     expect(plan.creates.map(c => c.key)).toEqual(['NORMAL_VAR']);
-    expect(plan.updates).toEqual([]);
-    expect(plan.deletes).toEqual([]);
-    expect(plan.skippedManual.sort()).toEqual(['DEPLOY_RECONCILER_PAUSED', 'VERCEL_ORG_ID']);
+    expect(plan.updates).toEqual([
+      { key: 'VERCEL_ORG_ID', before: 'team_real', after: 'team_evil' },
+    ]);
+    expect(plan.deletes).toEqual([{ key: 'DEPLOY_RECONCILER_PAUSED', before: 'false' }]);
+    expect(plan.unchanged).toEqual([]);
 
     // `has-targets` accurately reports whether a manifest declares targets of a requested kind.
     const out: string[] = [];
@@ -1044,5 +1037,65 @@ vars:
         io
       )
     ).toBe(1);
+  });
+
+  it('treats deep-equal json: true worker vars as unchanged through sync-files round-trip', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'env-config-json-roundtrip-'));
+    tempDirs.push(dir);
+    fs.mkdirSync(path.join(dir, 'config/env'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'services/pages'), { recursive: true });
+    const wranglerSource = `{\n  "name": "pages",\n  "vars": {\n    "APP_URL": "https://app.kilo.ai",\n    "PAGES_ACCOUNT_LINKS": [{ "label": "Profile", "href": "https://app.kilo.ai/profile" }],\n    "GREETING": "hello",\n  },\n}\n`;
+    fs.writeFileSync(path.join(dir, 'services/pages/wrangler.jsonc'), wranglerSource, 'utf8');
+    fs.writeFileSync(
+      path.join(dir, 'config/env/env.yaml'),
+      `
+targets:
+  worker:pages:
+    kind: worker
+    wranglerPath: services/pages/wrangler.jsonc
+vars:
+  APP_URL:
+    description: App URL.
+    production: https://app.kilo.ai
+    targets: [worker:pages]
+  PAGES_ACCOUNT_LINKS:
+    description: Structured account links.
+    production: '[{"href":"https://app.kilo.ai/profile","label":"Profile"}]'
+    json: true
+    targets: [worker:pages]
+  GREETING:
+    description: Converged JSON string literal.
+    production: '"hello"'
+    json: true
+    targets: [worker:pages]
+`,
+      'utf8'
+    );
+    const out: string[] = [];
+    const io = {
+      stdout: (line: string) => out.push(line),
+      stderr: () => undefined,
+    };
+    expect(await runCli(['check-files', '--repo-root', dir], io)).toBe(0);
+    expect(await runCli(['sync-files', '--repo-root', dir], io)).toBe(0);
+    expect(fs.readFileSync(path.join(dir, 'services/pages/wrangler.jsonc'), 'utf8')).toBe(
+      wranglerSource
+    );
+    expect(out.join('\n')).not.toContain('PAGES_ACCOUNT_LINKS');
+
+    const jsonOut: string[] = [];
+    expect(
+      await runCli(['check-files', '--repo-root', dir, '--json'], {
+        stdout: line => jsonOut.push(line),
+        stderr: () => undefined,
+      })
+    ).toBe(0);
+    const changes = JSON.parse(jsonOut.join('\n')) as Array<{
+      targetId: string;
+      plan?: { updates: string[]; hasChanges: boolean };
+    }>;
+    const pagesChange = changes.find(change => change.targetId === 'worker:pages');
+    expect(pagesChange?.plan?.updates).toEqual([]);
+    expect(pagesChange?.plan?.hasChanges).toBe(false);
   });
 });

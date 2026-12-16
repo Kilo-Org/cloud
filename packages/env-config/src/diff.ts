@@ -22,7 +22,6 @@ export type ReconcilePlan = {
   /** Desired keys that already exist on the remote target as protected/secret records. */
   conflicts: string[];
   unchanged: string[];
-  skippedManual: string[];
   skippedSecrets: string[];
   hasChanges: boolean;
 };
@@ -35,7 +34,6 @@ export type SafePlanSummary = {
   deletes: string[];
   conflicts: string[];
   unchangedCount: number;
-  skippedManual: string[];
   skippedSecretsCount: number;
   hasChanges: boolean;
 };
@@ -60,7 +58,6 @@ function compareStrings(a: string, b: string): number {
 
 /**
  * Computes a deterministic authoritative reconciliation plan from desired Git state vs current live state.
- * - Keys in `manualKeys` are never created, updated, or deleted.
  * - Keys in `skippedSecrets` (protected remote records) are NEVER scheduled as creates, updates,
  *   or deletes; if desired by the manifest they are recorded in `conflicts` so apply fails closed.
  */
@@ -68,7 +65,6 @@ export function computeReconcilePlan(input: {
   targetId: string;
   desired: ReadonlyMap<string, string>;
   current: ReadonlyMap<string, string>;
-  manualKeys: ReadonlySet<string>;
   skippedSecrets?: readonly string[];
   /** Keys whose existing value matches as stringified text but needs a type normalization update. */
   forceUpdateKeys?: ReadonlySet<string>;
@@ -78,16 +74,11 @@ export function computeReconcilePlan(input: {
   const deletes: DeleteOp[] = [];
   const conflicts: string[] = [];
   const unchanged: string[] = [];
-  const skippedManual: string[] = [];
 
   const protectedSet = new Set(input.skippedSecrets ?? []);
 
   const desiredKeys = [...input.desired.keys()].sort(compareStrings);
   for (const key of desiredKeys) {
-    if (input.manualKeys.has(key)) {
-      skippedManual.push(key);
-      continue;
-    }
     if (protectedSet.has(key)) {
       conflicts.push(key);
       continue;
@@ -107,10 +98,6 @@ export function computeReconcilePlan(input: {
 
   const currentKeys = [...input.current.keys()].sort(compareStrings);
   for (const key of currentKeys) {
-    if (input.manualKeys.has(key)) {
-      if (!skippedManual.includes(key)) skippedManual.push(key);
-      continue;
-    }
     if (protectedSet.has(key)) continue;
     if (!input.desired.has(key)) {
       const before = input.current.get(key);
@@ -121,7 +108,6 @@ export function computeReconcilePlan(input: {
   }
 
   conflicts.sort(compareStrings);
-  skippedManual.sort(compareStrings);
   const skippedSecrets = [...protectedSet].sort(compareStrings);
 
   return {
@@ -131,7 +117,6 @@ export function computeReconcilePlan(input: {
     deletes,
     conflicts,
     unchanged,
-    skippedManual,
     skippedSecrets,
     hasChanges:
       creates.length > 0 || updates.length > 0 || deletes.length > 0 || conflicts.length > 0,
@@ -147,7 +132,6 @@ export function summarizeReconcilePlan(plan: ReconcilePlan): SafePlanSummary {
     deletes: plan.deletes.map(op => op.key),
     conflicts: [...plan.conflicts],
     unchangedCount: plan.unchanged.length,
-    skippedManual: [...plan.skippedManual],
     skippedSecretsCount: plan.skippedSecrets.length,
     hasChanges: plan.hasChanges,
   };
@@ -161,7 +145,7 @@ export function formatReconcilePlan(plan: ReconcilePlan): string {
   const lines: string[] = [`[${plan.targetId}]`];
   if (!plan.hasChanges) {
     lines.push(
-      `  in sync (${String(plan.unchanged.length)} managed, ${String(plan.skippedManual.length)} manual, ${String(plan.skippedSecrets.length)} secret/protected untouched)`
+      `  in sync (${String(plan.unchanged.length)} managed, ${String(plan.skippedSecrets.length)} secret/protected untouched)`
     );
     return lines.join('\n');
   }
@@ -176,9 +160,6 @@ export function formatReconcilePlan(plan: ReconcilePlan): string {
   }
   for (const op of plan.deletes) {
     lines.push(`  - ${op.key} (delete)`);
-  }
-  if (plan.skippedManual.length > 0) {
-    lines.push(`  (manual untouched: ${plan.skippedManual.join(', ')})`);
   }
   if (plan.skippedSecrets.length > 0) {
     lines.push(`  (secrets/protected untouched: ${String(plan.skippedSecrets.length)})`);

@@ -320,7 +320,7 @@ vars:
         only: [dev]
   LEAKED_DESCRIPTION:
     description: "Do not leak ${fakeStripeKey} inside descriptions."
-    manual: true
+    production: benign
     targets: [github:repo]
   LEAKED_PEM:
     description: Accidental private key.
@@ -387,8 +387,8 @@ vars:
     production: benign
     targets: [github:repo]
   MANUAL_SECRET_KEY:
-    description: Manual entries must still pass key-name guard checks.
-    manual: true
+    description: Catalog entries must still pass key-name guard checks.
+    production: benign
     targets: [github:repo]
   LEAKED_PREFIX_BYPASS_DB:
     description: Hostname starting with localhost. must not match dev loopback exemption.
@@ -424,6 +424,55 @@ vars:
       'LEAKED_SPACE_SPLIT_DB:secret_value_pattern',
       'LEAKED_TAB_SPLIT_DB:secret_value_pattern',
       'MANUAL_SECRET_KEY:forbidden_secret_key_name',
+    ]);
+  });
+
+  it('rejects secrets hidden behind JSON escapes in json: true worker values', () => {
+    const dir = writeFiles({
+      'env.yaml': `
+targets:
+  worker:demo:
+    kind: worker
+    wranglerPath: services/demo/wrangler.jsonc
+vars:
+  JSON_NESTED_CONFIG:
+    description: Encoded token inside nested JSON must be caught.
+    production: '{"nested":["\\u0067hp_AAAAAAAAAAAAAAAAAAAA"]}'
+    json: true
+    targets:
+      - worker:demo
+`,
+    });
+    const manifest = loadManifest(path.join(dir, 'env.yaml'));
+    const violations = runSecretGuard(manifest);
+    expect(violations.map(v => `${v.target}:${v.key}:${v.kind}`)).toEqual([
+      'catalog:JSON_NESTED_CONFIG:secret_value_pattern',
+    ]);
+    expect(violations[0]?.message).toContain('GitHub token');
+  });
+
+  it('rejects escaped secrets in catalog-only json: true values excluded by only:', () => {
+    const dir = writeFiles({
+      'env.yaml': `
+targets:
+  worker:demo:
+    kind: worker
+    wranglerPath: services/demo/wrangler.jsonc
+vars:
+  JSON_CATALOG_ONLY_CONFIG:
+    description: Encoded token in dev-only value excluded by only:[production] must still be caught.
+    dev: '{"nested":["\\u0067hp_BBBBBBBBBBBBBBBBBBBB"]}'
+    production: '{"nested":["ok"]}'
+    json: true
+    targets:
+      - target: worker:demo
+        only: [production]
+`,
+    });
+    const manifest = loadManifest(path.join(dir, 'env.yaml'));
+    const violations = runSecretGuard(manifest);
+    expect(violations.map(v => `${v.target}:${v.key}:${v.kind}`)).toEqual([
+      'catalog:JSON_CATALOG_ONLY_CONFIG:secret_value_pattern',
     ]);
   });
 });

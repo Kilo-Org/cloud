@@ -4,7 +4,8 @@ on:
   # A completed main CI run is the normal start: a new deployable candidate can
   # only appear when CI turns a main push green. The 15-minute poll is the
   # auto-reconciler catch-up path when a completion event is missed or a
-  # transient provider outage clears (pauseable via vars.DEPLOY_RECONCILER_PAUSED).
+  # transient provider outage clears (pauseable via vars.DEPLOY_RECONCILER_PAUSED,
+  # managed in Git via config/env/github.yaml as DEPLOY_RECONCILER_PAUSED: 'false').
   workflow_run:
     workflows: [CI]
     types: [completed]
@@ -183,10 +184,11 @@ jobs:
     uses: ./.github/workflows/reconcile-env-vars.yml
     with:
       mode: apply
-      engine_ref: ${{ github.sha }}
+      engine_ref: ${{ needs.check-changes.outputs.target_sha }}
       manifest_path: config/env
       visibility: public
       kind: vercel
+      target: vercel:kilocode-app,vercel:kilocode-ai-gateway
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
       target_environment: production-vercel-env-sync
       vercel_oidc_policy_id: ${{ vars.ENV_SYNC_VERCEL_OIDC_POLICY_ID }}

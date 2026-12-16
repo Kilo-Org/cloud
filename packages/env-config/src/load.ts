@@ -23,13 +23,7 @@ export type ResolvedTargetVar = {
   value: string;
   allowPublicName?: string;
   localDerivation?: LocalDerivation;
-};
-
-export type ResolvedManualVar = {
-  key: string;
-  canonicalKey: string;
-  sourceFile: string;
-  description: string;
+  json: boolean;
 };
 
 export type ResolvedTarget = {
@@ -37,17 +31,16 @@ export type ResolvedTarget = {
   definition: TargetDefinition;
   dev: Map<string, ResolvedTargetVar>;
   production: Map<string, ResolvedTargetVar>;
-  manual: Map<string, ResolvedManualVar>;
 };
 
 export type CatalogEntry = {
   canonicalKey: string;
   sourceFile: string;
   description: string;
-  manual: boolean;
   allowPublicName?: string;
   dev?: string;
   production?: string;
+  json?: boolean;
   bindings: Array<{
     target: TargetId;
     key: string;
@@ -233,7 +226,6 @@ export function loadManifest(manifestPath: string): LoadedManifest {
           definition,
           dev: new Map(),
           production: new Map(),
-          manual: new Map(),
         });
       }
     }
@@ -266,54 +258,6 @@ export function loadManifest(manifestPath: string): LoadedManifest {
       const normalizedBindings = rawBindings.map(normalizeTargetBinding);
       const catalogBindings: CatalogEntry['bindings'] = [];
 
-      if (entry.manual === true) {
-        for (const binding of normalizedBindings) {
-          const target = targets.get(binding.target);
-          if (!target) {
-            issues.push(
-              `${relPath}: variable '${canonicalKey}' references unknown target '${binding.target}'`
-            );
-            continue;
-          }
-          if (binding.localDerivation !== undefined) {
-            issues.push(
-              `${relPath}: manual variable '${canonicalKey}' cannot declare localDerivation`
-            );
-            continue;
-          }
-          if (binding.only !== undefined) {
-            issues.push(
-              `${relPath}: manual variable '${canonicalKey}' cannot declare 'only' (manual exemptions are target-wide)`
-            );
-            continue;
-          }
-          const key = binding.as ?? canonicalKey;
-          if (target.manual.has(key) || target.dev.has(key) || target.production.has(key)) {
-            issues.push(
-              `${relPath}: target '${binding.target}' already defines key '${key}' (from '${canonicalKey}')`
-            );
-            continue;
-          }
-          target.manual.set(key, {
-            key,
-            canonicalKey,
-            sourceFile: relPath,
-            description: entry.description,
-          });
-          catalogBindings.push({ target: binding.target, key, only: binding.only });
-        }
-
-        catalog.push({
-          canonicalKey,
-          sourceFile: relPath,
-          description: entry.description,
-          manual: true,
-          allowPublicName: entry.allowPublicName,
-          bindings: catalogBindings,
-        });
-        continue;
-      }
-
       const devVal = entry.value !== undefined ? entry.value : entry.dev;
       const prodVal = entry.value !== undefined ? entry.value : entry.production;
 
@@ -331,16 +275,15 @@ export function loadManifest(manifestPath: string): LoadedManifest {
           );
           continue;
         }
-
-        const key = binding.as ?? canonicalKey;
-        const allowedEnvs: EnvName[] = binding.only ?? ['dev', 'production'];
-
-        if (target.manual.has(key)) {
+        if (entry.json === true && target.definition.kind !== 'worker') {
           issues.push(
-            `${relPath}: target '${binding.target}' key '${key}' collides with a manual variable`
+            `${relPath}: variable '${canonicalKey}' sets json: true on non-worker target '${binding.target}'`
           );
           continue;
         }
+
+        const key = binding.as ?? canonicalKey;
+        const allowedEnvs: EnvName[] = binding.only ?? ['dev', 'production'];
 
         const assignEnv = (env: EnvName, value: string | undefined): void => {
           if (value === undefined || !allowedEnvs.includes(env)) return;
@@ -386,6 +329,7 @@ export function loadManifest(manifestPath: string): LoadedManifest {
             value,
             allowPublicName: entry.allowPublicName,
             localDerivation: binding.localDerivation,
+            json: entry.json === true,
           });
         };
 
@@ -398,10 +342,10 @@ export function loadManifest(manifestPath: string): LoadedManifest {
         canonicalKey,
         sourceFile: relPath,
         description: entry.description,
-        manual: false,
         allowPublicName: entry.allowPublicName,
         dev: devVal,
         production: prodVal,
+        json: entry.json === true,
         bindings: catalogBindings,
       });
     }

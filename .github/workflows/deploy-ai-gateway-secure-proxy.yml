@@ -38,10 +38,42 @@ jobs:
     permissions: {}
     uses: ./.github/workflows/install-vercel-cli.yml
 
-  stage-secure-proxy:
-    needs: [verify-main, vercel-cli]
+  # Reconcile non-secret Vercel production env vars for kilocode-ai-gateway-secure-proxy
+  # before staging its deployment so committed manifest updates are live during the build.
+  sync-vercel-env:
+    needs: [verify-main]
     # Guard: privileged workflow. Only the canonical repo may run it.
-    if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
+    if: >-
+      github.repository == 'Kilo-Org/cloud' &&
+      github.ref == 'refs/heads/main' &&
+      !cancelled() &&
+      vars.ENV_SYNC_VERCEL_OIDC_POLICY_ID != ''
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/reconcile-env-vars.yml
+    with:
+      mode: apply
+      engine_ref: ${{ github.sha }}
+      source_sha: ${{ github.sha }}
+      manifest_path: config/env
+      visibility: public
+      kind: vercel
+      target: vercel:kilocode-ai-gateway-secure-proxy
+      target_environment: production-vercel-env-sync
+      vercel_oidc_policy_id: ${{ vars.ENV_SYNC_VERCEL_OIDC_POLICY_ID }}
+      vercel_team_id: ${{ vars.VERCEL_ORG_ID }}
+
+  stage-secure-proxy:
+    needs: [verify-main, vercel-cli, sync-vercel-env]
+    # Guard: privileged workflow. Only the canonical repo may run it.
+    if: >-
+      github.repository == 'Kilo-Org/cloud' &&
+      github.ref == 'refs/heads/main' &&
+      !cancelled() &&
+      needs.verify-main.result == 'success' &&
+      needs.vercel-cli.result == 'success' &&
+      (needs.sync-vercel-env.result == 'success' || needs.sync-vercel-env.result == 'skipped')
     permissions:
       contents: read
       id-token: write
@@ -55,7 +87,12 @@ jobs:
   promote-secure-proxy:
     needs: [stage-secure-proxy, vercel-cli]
     # Guard: privileged workflow. Only the canonical repo may run it.
-    if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
+    if: >-
+      github.repository == 'Kilo-Org/cloud' &&
+      github.ref == 'refs/heads/main' &&
+      !cancelled() &&
+      needs.stage-secure-proxy.result == 'success' &&
+      needs.vercel-cli.result == 'success'
     # This caller requests no Axiom dataset or annotation token.
     permissions:
       contents: read

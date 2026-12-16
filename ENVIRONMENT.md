@@ -789,6 +789,15 @@ For the `worker:sts` production target, `STS_BROKER_CALLER_ENFORCE_WORKLOADS` is
 | `AUDIT_DO_JURISDICTION` | `worker:audit-relay` | — | `none` | Cloudflare Worker Wrangler non-secret variable `AUDIT_DO_JURISDICTION`. |
 | `AUDIT_ENVIRONMENT` | `worker:audit-relay-local` | — | `development` | Cloudflare Worker Wrangler non-secret variable `AUDIT_ENVIRONMENT`. |
 | `AUDIT_ENVIRONMENT_AUDIT_RELAY` | `worker:audit-relay` (`AUDIT_ENVIRONMENT`) | — | `production` | Cloudflare Worker Wrangler non-secret variable `AUDIT_ENVIRONMENT`. |
+| `AWS_BYOC_RELEASE_BAKE_SECURITY_GROUP_ID` | `github:repo` | — | `sg-08982d88be617ec6f` | Security group ID used when baking BYOC release images. |
+| `AWS_BYOC_RELEASE_BAKE_SUBNET_ID` | `github:repo` | — | `subnet-01081354c59379bc2` | Subnet ID used when baking BYOC release images. |
+| `AWS_BYOC_RELEASE_BUCKET` | `github:repo` | — | `kilo-byoc-release-481448018896` | S3 bucket for BYOC release image artifacts. |
+| `AWS_BYOC_RELEASE_BUILDER_INSTANCE_PROFILE` | `github:repo` | — | `byoc-release-bootstrap-BuilderInstanceProfile-3iavA7JAXbWK` | IAM instance profile name for the BYOC release image builder. |
+| `AWS_GITHUB_EGRESS_BAKE_BUCKET` | `github:repo` | — | `github-egress-ci-bootstrap-stagingbucket-wji43rxjyvyq` | Staging S3 bucket used when baking the GitHub egress AMI. |
+| `AWS_GITHUB_EGRESS_BAKE_SG_ID` | `github:repo` | — | `sg-0cdde3eb79de0ecf4` | Security group ID used when baking the GitHub egress AMI. |
+| `AWS_GITHUB_EGRESS_BAKE_SUBNET_ID` | `github:repo` | — | `subnet-0955281e67b3cbc51` | Subnet ID used when baking the GitHub egress AMI. |
+| `AWS_GITHUB_EGRESS_BUILDER_INSTANCE_PROFILE_ARN` | `github:repo` | — | `arn:aws:iam::098250135336:instance-profile/github-egress-ci-b…` | IAM instance profile ARN for the GitHub egress AMI builder. |
+| `AWS_GITHUB_EGRESS_DEPLOY_ROLE_ARN` | `github:repo` | — | `arn:aws:iam::098250135336:role/github-egress-ci-bootstrap-CiD…` | IAM deploy role ARN for the GitHub egress CI bootstrap stack. |
 | `AXIOM_AUDIT_DATASET` | `worker:sts-local` | — | `kilo-audit-local` | Cloudflare Worker Wrangler non-secret variable `AXIOM_AUDIT_DATASET`. |
 | `AXIOM_DATASET` | `worker:audit-relay` | — | `kilo-audit` | Cloudflare Worker Wrangler non-secret variable `AXIOM_DATASET`. |
 | `AXIOM_DATASET_AUDIT_RELAY_LOCAL` | `worker:audit-relay-local` (`AXIOM_DATASET`) | — | `kilo-audit-local` | Cloudflare Worker Wrangler non-secret variable `AXIOM_DATASET`. |
@@ -818,6 +827,9 @@ For the `worker:sts` production target, `STS_BROKER_CALLER_ENFORCE_WORKLOADS` is
 | `CF_DEPLOY_ACCOUNT_ID_STS` | `worker:sts` (`CF_DEPLOY_ACCOUNT_ID`) | — | `e115e769bcdd4c3d66af59d3332cb394` | Cloudflare Worker Wrangler non-secret variable `CF_DEPLOY_ACCOUNT_ID`. |
 | `CLI_TIMEOUT_SECONDS` | `worker:cloud-agent-next`, `worker:cloud-agent-next-dev` | — | `900` | Cloudflare Worker Wrangler non-secret variable `CLI_TIMEOUT_SECONDS`. |
 | `CLOUD_AGENT_NEXT_URL` | `worker:code-review-infra` | — | `https://cloud-agent-next.kilosessions.ai` | Cloudflare Worker Wrangler non-secret variable `CLOUD_AGENT_NEXT_URL`. |
+| `CLOUD_AGENT_RUNTIME_ACCOUNT_ID` | `github:repo` | — | `e115e769bcdd4c3d66af59d3332cb394` | Cloudflare account ID hosting the Cloud Agent runtime bucket. |
+| `CLOUD_AGENT_RUNTIME_BUCKET` | `github:repo` | — | `cloud-agent-runtime` | R2 bucket name for Cloud Agent runtime artifacts. |
+| `CLOUD_AGENT_RUNTIME_R2_PARENT_ACCESS_KEY_ID` | `github:repo` | — | `5c09933f46876b026c7cb1e4dd40c7ac` | Public R2 access key identifier for the Cloud Agent runtime parent bucket. |
 | `CLOUD_AGENT_SENTRY_DSN` | `worker:cloud-agent-next` | — | `https://df8ec0d2b1218b4445eabb7c18e14595@o4506633492365312.in…` | Cloudflare Worker Wrangler non-secret variable `CLOUD_AGENT_SENTRY_DSN`. |
 | `CLOUD_WAKEUP_ORG_IDS` | `worker:cloud-agent-next-dev` | — | _empty_ | Cloudflare Worker Wrangler non-secret variable `CLOUD_WAKEUP_ORG_IDS`. |
 | `CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS` | `worker:container-usage-meter` | — | `9d278969-5453-4ae3-a51f-a8d2274a7b56` | Cloudflare Worker Wrangler non-secret variable `CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS`. |
@@ -829,8 +841,10 @@ For the `worker:sts` production target, `STS_BROKER_CALLER_ENFORCE_WORKLOADS` is
 | `CONTAINER_BILLING_WARN_REMAINING_MICRODOLLARS` | `worker:container-usage-meter` | — | `10000000` | Cloudflare Worker Wrangler non-secret variable `CONTAINER_BILLING_WARN_REMAINING_MICRODOLLARS`. |
 | `CRUD_MANAGER_IDENTITY_ID` | `worker:sts-local` | — | _empty_ | Cloudflare Worker Wrangler non-secret variable `CRUD_MANAGER_IDENTITY_ID`. |
 | `CRUD_MANAGER_IDENTITY_ID_STS` | `worker:sts` (`CRUD_MANAGER_IDENTITY_ID`) | — | `f9b0b8c4-63ea-4ccc-90db-399108df97d5` | Cloudflare Worker Wrangler non-secret variable `CRUD_MANAGER_IDENTITY_ID`. |
+| `DATABASE_CA` | `github:repo` | — | `-----BEGIN CERTIFICATE----- MIIDxDCCAqygAwIBAgIUbLxMod62P2ktC…` | Public Supabase PostgreSQL root CA certificate for database TLS verification. |
 | `DB_MIGRATION_LEASE_TARGETS` | `worker:sts-local` | — | _empty_ | Cloudflare Worker Wrangler non-secret variable `DB_MIGRATION_LEASE_TARGETS`. |
 | `DB_MIGRATION_LEASE_TARGETS_STS` | `worker:sts` (`DB_MIGRATION_LEASE_TARGETS`) | — | `{"app":{"mode":"hyperdrive","binding":"DB_MIGRATION_LEASE_APP…` | Cloudflare Worker Wrangler non-secret variable `DB_MIGRATION_LEASE_TARGETS`. |
+| `DEPLOY_RECONCILER_PAUSED` | `github:repo` | — | `false` | Emergency toggle to pause the scheduled deploy reconciler. |
 | `DEV_CRUD_MANAGER_IDENTITY_ID` | `worker:sts-local` | — | _empty_ | Cloudflare Worker Wrangler non-secret variable `DEV_CRUD_MANAGER_IDENTITY_ID`. |
 | `DEV_CRUD_MANAGER_IDENTITY_ID_STS` | `worker:sts` (`DEV_CRUD_MANAGER_IDENTITY_ID`) | — | `02399a45-6ecc-497f-89af-24cf4be0ed68` | Cloudflare Worker Wrangler non-secret variable `DEV_CRUD_MANAGER_IDENTITY_ID`. |
 | `DIRECT_INGEST_MAX_BYTES` | `worker:session-ingest` | — | `4194304` | Cloudflare Worker Wrangler non-secret variable `DIRECT_INGEST_MAX_BYTES`. |
@@ -840,11 +854,15 @@ For the `worker:sts` production target, `STS_BROKER_CALLER_ENFORCE_WORKLOADS` is
 | `DO_JURISDICTION_STS_LOCAL` | `worker:sts-local` (`DO_JURISDICTION`) | — | `none` | Cloudflare Worker Wrangler non-secret variable `DO_JURISDICTION`. |
 | `ENVIRONMENT` | `worker:ai-attribution`, `worker:cloud-agent-next`, `worker:code-review-infra`, `worker:internal-read-proxy`, `worker:kilo-ops`, `worker:model-eval-ingest`, `worker:scim-sync`, `worker:security-auto-analysis`, `worker:security-sync`, `worker:session-sync`, `worker:webhook-agent-ingest` | — | `production` | Cloudflare Worker Wrangler non-secret variable `ENVIRONMENT`. |
 | `ENVIRONMENT_GROUP_2` | `worker:ai-attribution-dev` (`ENVIRONMENT`), `worker:cloud-agent-next-dev` (`ENVIRONMENT`), `worker:kilo-ops-dev` (`ENVIRONMENT`), `worker:model-eval-ingest-dev` (`ENVIRONMENT`), `worker:security-auto-analysis-dev` (`ENVIRONMENT`), `worker:security-sync-dev` (`ENVIRONMENT`), `worker:session-sync-local` (`ENVIRONMENT`), `worker:webhook-agent-ingest-dev` (`ENVIRONMENT`) | — | `development` | Cloudflare Worker Wrangler non-secret variable `ENVIRONMENT`. |
+| `ENV_SYNC_VERCEL_DRIFT_OIDC_POLICY_ID` | `github:repo` | — | `pol_8db3828e-3bb6-4da5-915d-6bd47d5c7af9` | Read-only Vercel OIDC policy ID used by sync-env-vars.yml drift-vercel job. |
+| `ENV_SYNC_VERCEL_OIDC_POLICY_ID` | `github:repo` | — | `pol_313e47d0-dd41-4b77-8cf1-aa1c8413adca` | Production write Vercel OIDC policy ID used by deploy-production.yml sync-vercel-env job. |
 | `FLY_APP_NAME` | `worker:kiloclaw` | — | `kiloclaw-machines` | Cloudflare Worker Wrangler non-secret variable `FLY_APP_NAME`. |
 | `FLY_IMAGE_TAG` | `worker:kiloclaw` | — | `latest` | Cloudflare Worker Wrangler non-secret variable `FLY_IMAGE_TAG`. |
 | `FLY_ORG_SLUG` | `worker:kiloclaw` | — | `kilo-679` | Cloudflare Worker Wrangler non-secret variable `FLY_ORG_SLUG`. |
 | `FLY_REGION` | `worker:kiloclaw` | — | `eu,us` | Cloudflare Worker Wrangler non-secret variable `FLY_REGION`. |
 | `FLY_REGISTRY_APP` | `worker:kiloclaw` | — | `kiloclaw-machines` | Cloudflare Worker Wrangler non-secret variable `FLY_REGISTRY_APP`. |
+| `GCP_GITHUB_APP_RELAY_DEPLOY_SERVICE_ACCOUNT` | `github:repo` | — | `github-relay-deploy@kilocode.iam.gserviceaccount.com` | Google service account used by the GitHub App relay deploy workflow. |
+| `GCP_GITHUB_APP_RELAY_WORKLOAD_IDENTITY_PROVIDER` | `github:repo` | — | `projects/1000529458754/locations/global/workloadIdentityPools…` | Workload Identity Provider resource for GitHub App relay deploys. |
 | `GF_SERVER_ROOT_URL` | `worker:kilo-ops` | — | `https://ops.kiloapps.io/` | Cloudflare Worker Wrangler non-secret variable `GF_SERVER_ROOT_URL`. |
 | `GITHUB_APP_BOT_USER_ID` | `worker:cloud-agent-next`, `worker:git-token-service` | — | `240665456` | Cloudflare Worker Wrangler non-secret variable `GITHUB_APP_BOT_USER_ID`. |
 | `GITHUB_APP_BOT_USER_ID_GROUP_2` | `worker:cloud-agent-next-dev` (`GITHUB_APP_BOT_USER_ID`), `worker:git-token-service-dev` (`GITHUB_APP_BOT_USER_ID`) | — | `367816113` | Cloudflare Worker Wrangler non-secret variable `GITHUB_APP_BOT_USER_ID`. |
@@ -891,6 +909,8 @@ For the `worker:sts` production target, `STS_BROKER_CALLER_ENFORCE_WORKLOADS` is
 | `KILO_SESSION_INGEST_URL_CLOUD_AGENT_NEXT` | `worker:cloud-agent-next` (`KILO_SESSION_INGEST_URL`) | — | `https://ingest.kilosessions.ai` | Cloudflare Worker Wrangler non-secret variable `KILO_SESSION_INGEST_URL`. |
 | `KILO_WEB_API_BASE_URL` | `worker:auto-routing`, `worker:auto-routing-benchmark`, `worker:notifications` | — | `https://app.kilo.ai` | Cloudflare Worker Wrangler non-secret variable `KILO_WEB_API_BASE_URL`. |
 | `KILO_WEB_CLIENT_JWKS` | `worker:uts` | — | `{"keys":[{"kty":"OKP","crv":"Ed25519","alg":"EdDSA","use":"si…` | Cloudflare Worker Wrangler non-secret variable `KILO_WEB_CLIENT_JWKS`. |
+| `KWF_IOS_UPLOAD_SERVICE_ACCOUNT` | `github:repo` | — | `kwf-explorer-ios-upload@kilocode.iam.gserviceaccount.com` | Google service account used by the KWF iOS upload workflow. |
+| `KWF_IOS_WORKLOAD_IDENTITY_PROVIDER` | `github:repo` | — | `projects/1000529458754/locations/global/workloadIdentityPools…` | Workload Identity Provider resource for KWF iOS uploads. |
 | `LOCAL_MOBILE_API_BASE_URL` | `local:mobile` (`API_BASE_URL`) | `http://localhost:3000` | — | Local Next.js API base URL for Expo mobile dev client. |
 | `LOCAL_MOBILE_APPSFLYER_APP_ID` | `local:mobile` (`APPSFLYER_APP_ID`) | `6761193135` | — | Public Apple App Store numeric app ID for AppsFlyer attribution. |
 | `LOCAL_MOBILE_APPSFLYER_DEV_KEY` | `local:mobile` (`APPSFLYER_DEV_KEY`) | `jnoVs6KzXanpbKrqXckPu9` | — | Public client-side AppsFlyer SDK key bundled into the mobile app binary. |
@@ -955,7 +975,9 @@ For the `worker:sts` production target, `STS_BROKER_CALLER_ENFORCE_WORKLOADS` is
 | `MINTING_MANAGER_IDENTITY_ID_STS_LOCAL` | `worker:sts-local` (`MINTING_MANAGER_IDENTITY_ID`) | — | `sts-local-minting` | Cloudflare Worker Wrangler non-secret variable `MINTING_MANAGER_IDENTITY_ID`. |
 | `MIN_APP_VERSION` | `worker:latency-ingest`, `worker:latency-ingest-local` | — | `1.0.11` | Cloudflare Worker Wrangler non-secret variable `MIN_APP_VERSION`. |
 | `MODELS_HEALTH_CHECK_ENABLED` | `worker:models-health-check` | — | `true` | Cloudflare Worker Wrangler non-secret variable `MODELS_HEALTH_CHECK_ENABLED`. |
-| `NEXT_PUBLIC_AXIOM_INGEST_ENDPOINT` | `vercel:kilocode-app`, `vercel:kilocode-ai-gateway`, `vercel:kilocode-ai-gateway-secure-proxy` | _manual_ | _manual_ | Vercel Axiom integration web-vitals ingest endpoint (managed by Vercel Axiom integration). |
+| `NEXT_PUBLIC_AXIOM_INGEST_ENDPOINT_AI_GATEWAY` | `vercel:kilocode-ai-gateway` (`NEXT_PUBLIC_AXIOM_INGEST_ENDPOINT`) | — | `https://us-east-1.aws.edge.axiom.co/v1/integrations/vercel/in…` | Vercel Axiom integration web-vitals ingest endpoint for kilocode-ai-gateway. |
+| `NEXT_PUBLIC_AXIOM_INGEST_ENDPOINT_APP` | `vercel:kilocode-app` (`NEXT_PUBLIC_AXIOM_INGEST_ENDPOINT`) | — | `https://us-east-1.aws.edge.axiom.co/v1/integrations/vercel/in…` | Vercel Axiom integration web-vitals ingest endpoint for kilocode-app. |
+| `NEXT_PUBLIC_AXIOM_INGEST_ENDPOINT_SECURE_PROXY` | `vercel:kilocode-ai-gateway-secure-proxy` (`NEXT_PUBLIC_AXIOM_INGEST_ENDPOINT`) | — | `https://us-east-1.aws.edge.axiom.co/v1/integrations/vercel/in…` | Vercel Axiom integration web-vitals ingest endpoint for kilocode-ai-gateway-secure-proxy. |
 | `NEXT_PUBLIC_POSTHOG_KEY` | `worker:kilo-mcp`, `worker:kiloclaw`, `worker:security-auto-analysis` | — | `phc_GK2Pxl0HPj5ZPfwhLRjXrtdz8eD7e9MKnXiFrOqnB6z` | Cloudflare Worker Wrangler non-secret variable `NEXT_PUBLIC_POSTHOG_KEY`. |
 | `NF_DEPLOYMENT_PLAN` | `worker:kiloclaw` | — | `nf-compute-200` | Cloudflare Worker Wrangler non-secret variable `NF_DEPLOYMENT_PLAN`. |
 | `NF_EDGE_HEADER_NAME` | `worker:kiloclaw` | — | `x-kiloclaw-northflank-edge-prod` | Cloudflare Worker Wrangler non-secret variable `NF_EDGE_HEADER_NAME`. |
@@ -974,7 +996,7 @@ For the `worker:sts` production target, `STS_BROKER_CALLER_ENFORCE_WORKLOADS` is
 | `OPENCLAW_ALLOWED_ORIGINS` | `worker:kiloclaw` | — | `https://claw.kilosessions.ai,https://kilo.ai,https://www.kilo.ai` | Cloudflare Worker Wrangler non-secret variable `OPENCLAW_ALLOWED_ORIGINS`. |
 | `ORGANIZATION_TENANT_BYTES` | `worker:session-sync`, `worker:session-sync-local` | — | `2199023255552` | Cloudflare Worker Wrangler non-secret variable `ORGANIZATION_TENANT_BYTES`. |
 | `ORGANIZATION_TENANT_SESSIONS` | `worker:session-sync`, `worker:session-sync-local` | — | `200000` | Cloudflare Worker Wrangler non-secret variable `ORGANIZATION_TENANT_SESSIONS`. |
-| `PAGES_ACCOUNT_LINKS` | `worker:pages` | _manual_ | _manual_ | Structured non-string Wrangler variable `PAGES_ACCOUNT_LINKS` managed directly in wrangler.jsonc. |
+| `PAGES_ACCOUNT_LINKS` | `worker:pages` | — | `[{"label":"Profile","href":"https://app.kilo.ai/profile"}]` | Structured non-string Wrangler variable `PAGES_ACCOUNT_LINKS`. |
 | `PAGES_CATALOG_INDEX` | `worker:pages` | — | `1` | Cloudflare Worker Wrangler non-secret variable `PAGES_CATALOG_INDEX`. |
 | `PAGES_COMMENT_INBOX` | `worker:pages` | — | `true` | Cloudflare Worker Wrangler non-secret variable `PAGES_COMMENT_INBOX`. |
 | `PAGES_DEFAULT_PAGE_QUOTA` | `worker:pages` | — | `250` | Cloudflare Worker Wrangler non-secret variable `PAGES_DEFAULT_PAGE_QUOTA`. |
@@ -999,6 +1021,9 @@ For the `worker:sts` production target, `STS_BROKER_CALLER_ENFORCE_WORKLOADS` is
 | `REAPER_INTERVAL_MS` | `worker:cloud-agent-next`, `worker:cloud-agent-next-dev` | — | `300000` | Cloudflare Worker Wrangler non-secret variable `REAPER_INTERVAL_MS`. |
 | `RELEASE_SMOKE_PAYER_ORGANIZATION_ID` | `vercel:kilocode-app` | — | `94947e28-8963-4217-9d15-da7c0531023a` | Production non-secret Vercel configuration variable `RELEASE_SMOKE_PAYER_ORGANIZATION_ID` for kilocode-app. |
 | `REQUIRE_PROXY_TOKEN` | `worker:kiloclaw` | — | `true` | Boolean flag enabling proxy token enforcement on the Worker (not a secret token value). |
+| `RUNNER_DEFAULT_LABEL` | `github:repo` | — | `blacksmith-2vcpu-ubuntu-2404` | Default GitHub Actions runner label. |
+| `RUNNER_LARGE_LABEL` | `github:repo` | — | `blacksmith-8vcpu-ubuntu-2404` | Large GitHub Actions runner label. |
+| `RUNNER_MEDIUM_LABEL` | `github:repo` | — | `blacksmith-4vcpu-ubuntu-2404` | Medium GitHub Actions runner label. |
 | `RUNTIME_HANDLE_ISSUER` | `worker:cloud-agent-next` | — | `legacy` | Cloudflare Worker Wrangler non-secret variable `RUNTIME_HANDLE_ISSUER`. |
 | `SANDBOX_GRANT_ISSUER` | `worker:cloud-agent-next` | — | `legacy` | Cloudflare Worker Wrangler non-secret variable `SANDBOX_GRANT_ISSUER`. |
 | `SANDBOX_SELECTION_IDS` | `worker:cloud-agent-next-dev` | — | `*` | Cloudflare Worker Wrangler non-secret variable `SANDBOX_SELECTION_IDS`. |
@@ -1088,6 +1113,13 @@ For the `worker:sts` production target, `STS_BROKER_CALLER_ENFORCE_WORKLOADS` is
 | `UTS_PERSONAL_DOMAIN_SSO_MODE` | `worker:uts` | — | `observe` | Cloudflare Worker Wrangler non-secret variable `UTS_PERSONAL_DOMAIN_SSO_MODE`. |
 | `UTS_STAFF_ACCOUNT_IDS` | `worker:uts` | — | `bdec2a94-2beb-4486-906e-cae1e1c15bec,ce12ef3d-ae95-4d77-b4f0-…` | Cloudflare Worker Wrangler non-secret variable `UTS_STAFF_ACCOUNT_IDS`. |
 | `UTS_TURNSTILE_SITE_KEY` | `worker:uts` | — | `0x4AAAAAAGf6ms6rusQO-TwK` | Cloudflare Worker Wrangler non-secret variable `UTS_TURNSTILE_SITE_KEY`. |
+| `VERCEL_FIREWALL_OIDC_POLICY_ID` | `github:repo` | — | `pol_d0ece356-de3e-496a-8720-1692b9ae8ed3` | Vercel firewall OIDC policy identifier used by deploy workflows. |
+| `VERCEL_ORG_ID` | `github:repo` | — | `team_ItxRShuUkJaEd9GmXMEEgunb` | Vercel team ID for the Kilo organization. |
+| `VERCEL_PROJECT_ID` | `github:repo` | — | `prj_iGmNl2t9tMQbxzsO6beeTn4LLIwg` | Default Vercel project ID used by deployment workflows. |
+| `VERCEL_PROJECT_ID_AI_GATEWAY` | `github:repo` | — | `prj_cFtsRYRBCm4qa8D35LC2j183FohC` | Vercel project ID for kilocode-ai-gateway. |
+| `VERCEL_PROJECT_ID_AI_GATEWAY_SECURE_PROXY` | `github:repo` | — | `prj_7DqM6zcZkUdAwNXLciEtmQBBYjVd` | Vercel project ID for kilocode-ai-gateway-secure-proxy. |
+| `VERCEL_PROJECT_ID_APP` | `github:repo` | — | `prj_AAnAlIuYPrpU0aDbT1kdm0ymL7hR` | Vercel project ID for kilocode-app. |
+| `VERCEL_PROJECT_ID_GLOBAL_APP` | `github:repo` | — | `prj_6fLUNUuIEpERH9Al1V4U17SdHAnK` | Vercel project ID for the global app deployment. |
 | `VERCEL_SANDBOX_EXTEND_DURATION_MS` | `worker:cloud-agent-next`, `worker:cloud-agent-next-dev` | — | `600000` | Cloudflare Worker Wrangler non-secret variable `VERCEL_SANDBOX_EXTEND_DURATION_MS`. |
 | `VERCEL_SANDBOX_INITIAL_TIMEOUT_MS` | `worker:cloud-agent-next`, `worker:cloud-agent-next-dev` | — | `300000` | Cloudflare Worker Wrangler non-secret variable `VERCEL_SANDBOX_INITIAL_TIMEOUT_MS`. |
 | `VERCEL_SANDBOX_RUNTIME` | `worker:cloud-agent-next`, `worker:cloud-agent-next-dev` | — | `node24` | Cloudflare Worker Wrangler non-secret variable `VERCEL_SANDBOX_RUNTIME`. |

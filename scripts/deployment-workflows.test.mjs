@@ -1213,6 +1213,8 @@ test('production Vercel stage calls accept only the canonical main ref', () => {
     'check-changes': { outputs: { should_deploy: 'true' } },
     'decide-apps': { outputs: { app: 'true', ai_gateway: 'true' } },
     'sync-vercel-env': { result: 'success' },
+    'verify-main': { result: 'success' },
+    'vercel-cli': { result: 'success' },
   };
   const stageJobs = [production, redeploy, secureProxy].flatMap(document =>
     Object.entries(document.jobs).filter(([, job]) =>
@@ -1667,47 +1669,102 @@ test('the serving read keeps warnings off stdout', () => {
   }
 });
 
-test('sync-env-vars protects all deployment control-plane variables and isolates Vercel drift policy', () => {
+test('sync-env-vars manages GitHub repo variables from manifest with no protected_keys and isolates Vercel drift policy', () => {
   const syncWf = workflow('sync-env-vars');
   const ghJob = syncWf.jobs['sync-github'];
   assert.equal(ghJob.with.kind, 'github-repo');
-  const protectedKeys = new Set(String(ghJob.with.protected_keys).split(','));
+  assert.equal(ghJob.with.protected_keys, undefined);
+  const githubManifest = load(
+    readFileSync(new URL('../config/env/github.yaml', import.meta.url), 'utf8')
+  );
+  const declaredGithubVars = githubManifest.vars ?? {};
+  const githubRepoProductionBindings = new Map();
+  for (const [canonicalKey, entry] of Object.entries(declaredGithubVars)) {
+    const productionValue = entry.production ?? entry.value;
+    if (productionValue === undefined) continue;
+    const bindings =
+      entry.targets ?? (githubManifest.defaultTarget ? [githubManifest.defaultTarget] : []);
+    for (const binding of bindings) {
+      const target = typeof binding === 'string' ? binding : binding.target;
+      if (target !== 'github:repo') continue;
+      const only = typeof binding === 'string' ? undefined : binding.only;
+      if (only && !only.includes('production')) continue;
+      const resolvedKey =
+        typeof binding === 'object' && binding.as !== undefined ? binding.as : canonicalKey;
+      githubRepoProductionBindings.set(resolvedKey, {
+        canonicalKey,
+        productionValue,
+      });
+    }
+  }
   for (const key of [
+    'AWS_GITHUB_EGRESS_BAKE_BUCKET',
+    'CLOUD_AGENT_RUNTIME_BUCKET',
+    'CLOUD_AGENT_RUNTIME_R2_PARENT_ACCESS_KEY_ID',
+    'DATABASE_CA',
     'DEPLOY_RECONCILER_PAUSED',
-    'ENV_SYNC_GITHUB_ENABLED',
-    'ENV_SYNC_EAS_ENABLED',
-    'ENV_SYNC_VERCEL_OIDC_POLICY_ID',
-    'ENV_SYNC_VERCEL_DRIFT_OIDC_POLICY_ID',
-    'VERCEL_ORG_ID',
-    'VERCEL_PROJECT_ID_APP',
-    'VERCEL_PROJECT_ID_AI_GATEWAY',
-    'VERCEL_FIREWALL_OIDC_POLICY_ID',
+    'GCP_GITHUB_APP_RELAY_DEPLOY_SERVICE_ACCOUNT',
+    'KWF_IOS_UPLOAD_SERVICE_ACCOUNT',
     'RUNNER_DEFAULT_LABEL',
     'RUNNER_MEDIUM_LABEL',
     'RUNNER_LARGE_LABEL',
+    'VERCEL_FIREWALL_OIDC_POLICY_ID',
+    'VERCEL_ORG_ID',
+    'VERCEL_PROJECT_ID',
+    'VERCEL_PROJECT_ID_AI_GATEWAY',
+    'VERCEL_PROJECT_ID_AI_GATEWAY_SECURE_PROXY',
+    'VERCEL_PROJECT_ID_APP',
+    'VERCEL_PROJECT_ID_GLOBAL_APP',
+    'VITE_POSTHOG_API_KEY',
   ]) {
-    assert.ok(protectedKeys.has(key), `sync-github must protect ${key}`);
+    const binding = githubRepoProductionBindings.get(key);
+    assert.ok(
+      binding,
+      `config/env/github.yaml must define a production binding targeting github:repo for ${key}`
+    );
+    assert.equal(declaredGithubVars[binding.canonicalKey].manual, undefined);
+    assert.notEqual(binding.productionValue, undefined);
+  }
+  assert.doesNotMatch(String(ghJob.if), /ENV_SYNC_GITHUB_ENABLED/);
+  assert.doesNotMatch(String(syncWf.jobs['sync-eas'].if), /ENV_SYNC_EAS_ENABLED/);
+  assert.equal(ghJob.if.includes('vars.'), false);
+
+  // Sweep every workflow-consumed repository variable; only explicitly optional/unprovisioned
+  // switches are exempt from being declared in config/env/github.yaml.
+  const unprovisionedWorkflowVars = new Set([
+    'STS_WATCH_ALLOWED_TOKEN_IDS',
+    'STS_WATCH_EXPECTED_SCRIPT_TAG',
+    'STS_WATCH_ROUTES_DOMAINS_ENABLED',
+    'STS_WATCH_ZONE_ID',
+    'VERCEL_FIREWALL_PR_OIDC_POLICY_ID',
+  ]);
+  const workflowDirUrl = new URL('../.github/workflows/', import.meta.url);
+  for (const file of readdirSync(workflowDirUrl).filter(f => /\.ya?ml$/.test(f))) {
+    const raw = readFileSync(new URL(file, workflowDirUrl), 'utf8');
+    for (const match of raw.matchAll(/\bvars\.([A-Z0-9_]+)\b/g)) {
+      const key = match[1];
+      if (unprovisionedWorkflowVars.has(key)) continue;
+      assert.ok(
+        githubRepoProductionBindings.has(key),
+        `${file} variable vars.${key} must have a production binding targeting github:repo in config/env/github.yaml`
+      );
+    }
   }
   const driftJob = syncWf.jobs['drift-vercel'];
   assert.equal(driftJob.with.mode, 'plan');
   assert.equal(driftJob.with.target_environment, 'production-vercel-env-drift');
   assert.match(String(driftJob.with.vercel_oidc_policy_id), /ENV_SYNC_VERCEL_DRIFT_OIDC_POLICY_ID/);
   assert.match(String(production.jobs['sync-vercel-env'].if), /has_env_manifest == 'true'/);
-
-  // Verify every infrastructure/deployment `vars.*` read by ANY workflow in .github/workflows/
-  // (excluding app build variables explicitly managed by config/env) is protected from writes/pruning.
-  const appManagedWorkflowVars = new Set(['VITE_POSTHOG_API_KEY']);
-  const workflowDirUrl = new URL('../.github/workflows/', import.meta.url);
-  for (const file of readdirSync(workflowDirUrl).filter(f => /\.ya?ml$/.test(f))) {
-    const raw = readFileSync(new URL(file, workflowDirUrl), 'utf8');
-    for (const match of raw.matchAll(/\bvars\.([A-Z0-9_]+)\b/g)) {
-      if (appManagedWorkflowVars.has(match[1])) continue;
-      assert.ok(
-        protectedKeys.has(match[1]),
-        `${file} variable vars.${match[1]} must be in sync-github protected_keys`
-      );
-    }
-  }
+  // Secure-proxy manual deploys reconcile their own Vercel target before staging.
+  assert.equal(
+    secureProxy.jobs['sync-vercel-env'].with.target,
+    'vercel:kilocode-ai-gateway-secure-proxy'
+  );
+  assert.equal(
+    secureProxy.jobs['sync-vercel-env'].with.target_environment,
+    'production-vercel-env-sync'
+  );
+  assert.ok(secureProxy.jobs['stage-secure-proxy'].needs.includes('sync-vercel-env'));
   // Dedicated least-privilege EAS reconciliation workload (never reuse ci-kilo-app-release).
   assert.equal(syncWf.jobs['sync-eas'].with.sts_workload, 'ci-eas-env-sync');
 
@@ -4261,7 +4318,11 @@ test('only Vercel stage, promotion, decision, db-gate, Worker deploy and MCP rel
       ['stage-app', 'stage-ai-gateway', 'promote-app', 'promote-ai-gateway'],
     ],
     ['redeploy-web', redeploy, ['stage-app', 'promote-app']],
-    ['deploy-ai-gateway-secure-proxy', secureProxy, ['stage-secure-proxy', 'promote-secure-proxy']],
+    [
+      'deploy-ai-gateway-secure-proxy',
+      secureProxy,
+      ['stage-secure-proxy', 'promote-secure-proxy', 'sync-vercel-env'],
+    ],
   ]) {
     assert.equal(deployment.permissions['id-token'], undefined, `${name} workflow-level block`);
     const minting = Object.entries(deployment.jobs)

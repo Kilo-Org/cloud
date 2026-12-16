@@ -63,7 +63,7 @@ vars:
     );
   });
 
-  it('loads a multi-file config/env directory with shared fan-out, renames, defaultTarget, and manual switches', () => {
+  it('loads a multi-file config/env directory with shared fan-out, renames, and defaultTarget', () => {
     const dir = createTempDir({
       'config/env/targets.yaml': `
 version: 1
@@ -117,7 +117,7 @@ vars:
           service: cloud-agent-next
   DEPLOY_RECONCILER_PAUSED:
     description: Emergency UI toggle to pause the 15-minute deploy reconciler.
-    manual: true
+    production: 'false'
     targets:
       - github:repo
 `,
@@ -145,7 +145,9 @@ vars:
       kind: 'url',
       service: 'cloud-agent-next',
     });
-    expect(manifest.targets.get('github:repo')?.manual.has('DEPLOY_RECONCILER_PAUSED')).toBe(true);
+    expect(
+      manifest.targets.get('github:repo')?.production.get('DEPLOY_RECONCILER_PAUSED')?.value
+    ).toBe('false');
     expect(manifest.targets.get('worker:uts')?.production.get('UTS_ENVIRONMENT')?.value).toBe(
       'production'
     );
@@ -276,23 +278,120 @@ vars:
       expect((error as Error).message).not.toContain('unclosed_super_sensitive_marker_xyz');
     }
 
-    const manualOnlyDir = createTempDir({
+    const manualDir = createTempDir({
       'env.yaml': `
 targets:
   github:repo:
     kind: github-repo
     repository: Kilo-Org/cloud
 vars:
-  PARTIAL_MANUAL:
-    description: Manual var cannot specify only.
+  LEGACY_MANUAL:
+    description: Manual exemption field was removed from the schema.
+    production: 'false'
     manual: true
     targets:
-      - target: github:repo
-        only: [dev]
+      - github:repo
 `,
     });
-    expect(() => loadManifest(path.join(manualOnlyDir, 'env.yaml'))).toThrow(
-      /cannot declare 'only'/
+    expect(() => loadManifest(path.join(manualDir, 'env.yaml'))).toThrow(ManifestLoadError);
+  });
+
+  it('loads json: true worker vars and rejects non-worker targets or invalid JSON values', () => {
+    const validDir = createTempDir({
+      'env.yaml': `
+targets:
+  worker:pages:
+    kind: worker
+    wranglerPath: services/pages/wrangler.jsonc
+vars:
+  PAGES_ACCOUNT_LINKS:
+    description: Structured non-string Wrangler variable.
+    production: '[{"label":"Profile","href":"https://app.kilo.ai/profile"}]'
+    json: true
+    targets:
+      - worker:pages
+`,
+    });
+    const manifest = loadManifest(path.join(validDir, 'env.yaml'));
+    expect(manifest.targets.get('worker:pages')?.production.get('PAGES_ACCOUNT_LINKS')?.json).toBe(
+      true
+    );
+
+    const nonWorkerDir = createTempDir({
+      'env.yaml': `
+targets:
+  vercel:app:
+    kind: vercel
+    projectName: kilocode-app
+    projectId: prj_AAnAlIuYPrpU0aDbT1kdm0ymL7hR
+vars:
+  JSON_ON_VERCEL:
+    description: JSON mode is only valid on worker targets.
+    production: '{}'
+    json: true
+    targets:
+      - vercel:app
+`,
+    });
+    expect(() => loadManifest(path.join(nonWorkerDir, 'env.yaml'))).toThrow(
+      /json: true on non-worker target/
+    );
+
+    const invalidJsonDir = createTempDir({
+      'env.yaml': `
+targets:
+  worker:pages:
+    kind: worker
+    wranglerPath: services/pages/wrangler.jsonc
+vars:
+  BROKEN_JSON:
+    description: JSON mode requires parseable values.
+    production: 'not json'
+    json: true
+    targets:
+      - worker:pages
+`,
+    });
+    expect(() => loadManifest(path.join(invalidJsonDir, 'env.yaml'))).toThrow(
+      /must have valid JSON/
+    );
+
+    const nonFiniteDir = createTempDir({
+      'env.yaml': `
+targets:
+  worker:pages:
+    kind: worker
+    wranglerPath: services/pages/wrangler.jsonc
+vars:
+  NON_FINITE:
+    description: JSON mode rejects non-finite numbers such as 1e309.
+    production: '1e309'
+    json: true
+    targets:
+      - worker:pages
+`,
+    });
+    expect(() => loadManifest(path.join(nonFiniteDir, 'env.yaml'))).toThrow(
+      /must not contain non-finite JSON numbers or -0/
+    );
+
+    const negativeZeroDir = createTempDir({
+      'env.yaml': `
+targets:
+  worker:pages:
+    kind: worker
+    wranglerPath: services/pages/wrangler.jsonc
+vars:
+  NEGATIVE_ZERO:
+    description: JSON mode rejects negative zero.
+    production: '{"nested":[-0]}'
+    json: true
+    targets:
+      - worker:pages
+`,
+    });
+    expect(() => loadManifest(path.join(negativeZeroDir, 'env.yaml'))).toThrow(
+      /must not contain non-finite JSON numbers or -0/
     );
   });
 });

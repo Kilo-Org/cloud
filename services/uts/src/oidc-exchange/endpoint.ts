@@ -1,0 +1,154 @@
+import {
+  UTS_ID_TOKEN_TYPE_URN,
+  UTS_JWT_TOKEN_TYPE_URN,
+  UTS_OIDC_MIN_TTL_SECONDS,
+} from '@kilocode/uts-contracts';
+import type { IdentityStore } from '../db/client';
+import { matchOidcExtraClaims, matchOidcSubject } from './match';
+import { fetchOidcJwks } from './ssrf-jwks';
+import { listActiveOidcPoliciesForBot, touchOidcPolicyLastUsed } from './store';
+import { verifyExternalOidcJwt } from './verify-jwt';
+
+export const WORKLOAD_OIDC_ALLOWED_SCOPE = 'kilo-gateway:inference';
+export const WORKLOAD_OIDC_AUDIENCE = 'kilo-gateway';
+
+export interface WorkloadOidcExchangeRequest {
+  subjectToken: string;
+  subjectTokenType: string;
+  serviceAccountId: string;
+  scope?: string;
+  expiresIn?: number;
+}
+
+export interface WorkloadOidcMintResult {
+  ok: true;
+  accessToken: string;
+  expiresIn: number;
+  scope: string;
+  orgId: string;
+  botUserId: string;
+  policyId: string;
+}
+
+export interface WorkloadOidcMintError {
+  ok: false;
+  status: number;
+  error: 'invalid_request' | 'invalid_grant' | 'invalid_scope';
+  description: string;
+}
+
+export type SignWorkloadInferenceToken = (claims: {
+  sub: string;
+  org: string;
+  aud: string;
+  scope: string;
+  expiresInSeconds: number;
+}) => Promise<string>;
+
+export async function exchangeWorkloadOidcToken(params: {
+  store: IdentityStore;
+  utsIssuer: string;
+  request: WorkloadOidcExchangeRequest;
+  signInferenceToken: SignWorkloadInferenceToken;
+  fetchImpl?: typeof fetch;
+}): Promise<WorkloadOidcMintResult | WorkloadOidcMintError> {
+  const { store, utsIssuer, request, signInferenceToken, fetchImpl } = params;
+
+  if (
+    request.subjectTokenType !== UTS_ID_TOKEN_TYPE_URN &&
+    request.subjectTokenType !== UTS_JWT_TOKEN_TYPE_URN
+  ) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'invalid_request',
+      description: 'Unsupported subject_token_type for workload OIDC exchange',
+    };
+  }
+
+  if (!request.serviceAccountId.startsWith('bot-sa-')) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'invalid_request',
+      description: 'service_account_id must be a managed service account ID',
+    };
+  }
+
+  const requestedScope = request.scope?.trim() || WORKLOAD_OIDC_ALLOWED_SCOPE;
+  if (requestedScope !== WORKLOAD_OIDC_ALLOWED_SCOPE) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'invalid_scope',
+      description: `Workload OIDC tokens are restricted to ${WORKLOAD_OIDC_ALLOWED_SCOPE}`,
+    };
+  }
+
+  const policies = await listActiveOidcPoliciesForBot(store, request.serviceAccountId);
+  if (policies.length === 0) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'invalid_grant',
+      description: 'No active OIDC trust policies found for this service account',
+    };
+  }
+
+  // Always verify against each stored policy's trusted issuer URL (never trusting unverified token iss).
+  for (const policy of policies) {
+    const expectedAudience = policy.audience ?? utsIssuer;
+    try {
+      const jwks = await fetchOidcJwks(policy.issuer, { fetchImpl });
+      const verified = await verifyExternalOidcJwt(request.subjectToken, jwks, {
+        issuer: policy.issuer,
+        audience: expectedAudience,
+      });
+      if (!verified) {
+        continue;
+      }
+
+      if (!matchOidcSubject(policy.subjectPattern, verified.payload.sub)) {
+        continue;
+      }
+      if (!matchOidcExtraClaims(policy.extraClaims, verified.payload)) {
+        continue;
+      }
+
+      const requestedTtl =
+        typeof request.expiresIn === 'number' && Number.isFinite(request.expiresIn)
+          ? Math.floor(request.expiresIn)
+          : policy.maxTtlSeconds;
+      const ttl = Math.min(policy.maxTtlSeconds, Math.max(UTS_OIDC_MIN_TTL_SECONDS, requestedTtl));
+
+      const accessToken = await signInferenceToken({
+        sub: policy.botUserId,
+        org: policy.orgId,
+        aud: WORKLOAD_OIDC_AUDIENCE,
+        scope: WORKLOAD_OIDC_ALLOWED_SCOPE,
+        expiresInSeconds: ttl,
+      });
+
+      await touchOidcPolicyLastUsed(store, policy.id).catch(() => {});
+
+      return {
+        ok: true,
+        accessToken,
+        expiresIn: ttl,
+        scope: WORKLOAD_OIDC_ALLOWED_SCOPE,
+        orgId: policy.orgId,
+        botUserId: policy.botUserId,
+        policyId: policy.id,
+      };
+    } catch {
+      continue;
+    }
+  }
+
+  return {
+    ok: false,
+    status: 400,
+    error: 'invalid_grant',
+    description: 'External OIDC token did not match any active trust policy',
+  };
+}

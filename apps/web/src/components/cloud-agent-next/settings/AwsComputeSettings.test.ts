@@ -69,7 +69,7 @@ const readyStatus = {
     state: 'ready',
     accountId,
     roleArn: `arn:aws:iam::${accountId}:role/kilo-example`,
-    stackId: `arn:aws:cloudformation:us-east-1:${accountId}:stack/${stackName}/example`,
+    stackId: `arn:aws:cloudformation:eu-west-1:${accountId}:stack/${stackName}/example`,
     region: 'eu-west-1',
     templateVersion: 3,
     egressIp: '203.0.113.10',
@@ -307,7 +307,7 @@ describe('AWS compute settings', () => {
     mockData.mockReturnValue(
       data({
         status: readyStatus,
-        validate: mutation({ isSuccess: true }),
+        validate: mutation({ isSuccess: true, data: readyStatus.data }),
       })
     );
     const markup = render();
@@ -317,7 +317,7 @@ describe('AWS compute settings', () => {
     expect(markup).toContain(`arn:aws:iam::${accountId}:role/kilo-example`);
     expect(markup).toContain('203.0.113.10');
     expect(markup).toContain('Check connection');
-    expect(markup).toContain('Update stack');
+    expect(markup).toContain('Check stack for updates');
     expect(markup).toContain('Open AWS stack');
     expect(markup).toContain('Disconnect AWS compute');
     expect(markup).toContain('Connection check passed.');
@@ -344,7 +344,7 @@ describe('AWS compute settings', () => {
           data: {
             stackName,
             stackId: readyStatus.data.stackId,
-            region: 'us-east-1',
+            region: readyStatus.data.region,
             accountId,
             stackStatus: 'UPDATE_ROLLBACK_COMPLETE',
             rolledBack: true,
@@ -360,8 +360,8 @@ describe('AWS compute settings', () => {
             proxy: { connected: true, proxyVersion: '2026.12.08-1' },
             templateUrl: 'https://kilo-releases.s3.us-east-1.amazonaws.com/v2/template.ec2.json',
             changeSetCommand:
-              'aws cloudformation create-change-set --region us-east-1 --stack-name kilo-test',
-            consoleUrl: 'https://us-east-1.console.aws.amazon.com/cloudformation/home',
+              'aws cloudformation create-change-set --region eu-west-1 --stack-name kilo-test',
+            consoleUrl: 'https://eu-west-1.console.aws.amazon.com/cloudformation/home',
           },
         }),
       })
@@ -371,11 +371,47 @@ describe('AWS compute settings', () => {
     expect(markup).toContain('The last CloudFormation update rolled back.');
     expect(markup).toContain('2026.12.08-1');
     expect(markup).toContain('Stack update ready');
-    expect(markup).toContain('aws cloudformation create-change-set --region us-east-1');
-    expect(markup).toContain('Open change sets');
+    expect(markup).toContain('aws cloudformation create-change-set --region eu-west-1');
+    expect(markup).toContain('Review update in AWS');
+    expect(markup).toContain(
+      `https://eu-west-1.console.aws.amazon.com/cloudformation/home?region=eu-west-1#/stacks/stackinfo?stackId=${encodeURIComponent(readyStatus.data.stackId)}`
+    );
+    expect(markup).toContain('CloudFormation template URL');
+    expect(markup).toContain('EgressAllocationId');
+    expect(markup).toContain('ProxyRelease');
+    expect(markup).toContain('baked');
   });
 
-  it('shows no update command for a stack that is on the latest template', () => {
+  it('hides update actions for instructions from a different stack', () => {
+    const otherStackId = readyStatus.data.stackId.replace(stackName, 'other-stack');
+    mockData.mockReturnValue(
+      data({
+        status: readyStatus,
+        validate: mutation({
+          isSuccess: true,
+          data: { ...readyStatus.data, stackId: otherStackId },
+        }),
+        updateInstructions: mutation({
+          isSuccess: true,
+          data: {
+            stackId: otherStackId,
+            region: readyStatus.data.region,
+            accountId,
+            updateAvailable: true,
+            changeSetCommand: 'aws cloudformation create-change-set --stack-name other-stack',
+          },
+        }),
+      })
+    );
+    const markup = render();
+
+    expect(markup).toContain('The connected stack changed.');
+    expect(markup).not.toContain('Review update in AWS');
+    expect(markup).not.toContain('Connection check passed.');
+    expect(markup).not.toContain('other-stack');
+  });
+
+  it('shows no update action when no image or tier update was detected', () => {
     mockData.mockReturnValue(
       data({
         status: readyStatus,
@@ -384,7 +420,7 @@ describe('AWS compute settings', () => {
           data: {
             stackName,
             stackId: readyStatus.data.stackId,
-            region: 'us-east-1',
+            region: readyStatus.data.region,
             accountId,
             stackStatus: 'CREATE_COMPLETE',
             rolledBack: false,
@@ -405,10 +441,10 @@ describe('AWS compute settings', () => {
       })
     );
     const markup = render();
-    expect(markup).toContain('Stack is on the latest template');
-    expect(markup).toContain('No stack update is available.');
-    expect(markup).not.toContain('AWS CLI Change Set command');
-    expect(markup).not.toContain('Open change sets');
+    expect(markup).toContain('No image or tier update detected');
+    expect(markup).toContain('An AMI override can differ');
+    expect(markup).not.toContain('AWS CLI option');
+    expect(markup).not.toContain('Review update in AWS');
     expect(markup).not.toContain('Copy template URL');
   });
 
@@ -421,7 +457,7 @@ describe('AWS compute settings', () => {
           data: {
             stackName,
             stackId: readyStatus.data.stackId,
-            region: 'us-east-1',
+            region: readyStatus.data.region,
             accountId,
             stackStatus: 'CREATE_COMPLETE',
             rolledBack: false,
@@ -463,7 +499,7 @@ describe('AWS compute settings', () => {
           data: {
             stackName,
             stackId: readyStatus.data.stackId,
-            region: 'us-east-1',
+            region: readyStatus.data.region,
             accountId,
             stackStatus: 'CREATE_COMPLETE',
             rolledBack: false,
@@ -490,8 +526,8 @@ describe('AWS compute settings', () => {
     expect(markup).toContain('eipalloc-0123456789abcdef0');
     expect(markup).not.toContain('release the v1 proxy');
     expect(markup).not.toContain('Stack update ready');
-    expect(markup).not.toContain('AWS CLI Change Set command');
-    expect(markup).not.toContain('Open change sets');
+    expect(markup).not.toContain('AWS CLI option');
+    expect(markup).not.toContain('Review update in AWS');
     expect(markup).not.toContain('Copy template URL');
   });
 
@@ -512,7 +548,7 @@ describe('AWS compute settings', () => {
           data: {
             stackName,
             stackId: readyStatus.data.stackId,
-            region: 'us-east-1',
+            region: readyStatus.data.region,
             accountId,
             stackStatus: 'CREATE_COMPLETE',
             rolledBack: false,
@@ -537,8 +573,8 @@ describe('AWS compute settings', () => {
     expect(markup).toContain('In-place updates need Template v2');
     expect(markup).toContain('eipalloc-0123456789abcdef0');
     expect(markup).not.toContain('Stack update ready');
-    expect(markup).not.toContain('AWS CLI Change Set command');
-    expect(markup).not.toContain('Open change sets');
+    expect(markup).not.toContain('AWS CLI option');
+    expect(markup).not.toContain('Review update in AWS');
     expect(markup).not.toContain('Copy template URL');
   });
 

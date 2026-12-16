@@ -1,4 +1,3 @@
-import { isSupportAccessEnabled } from '@kilocode/web-shared/lib/admin/support-access';
 import {
   baseProcedure,
   createTRPCRouter,
@@ -6,11 +5,13 @@ import {
   type StaffAuthorityContext,
   type TRPCContext,
 } from '@kilocode/web-shared/lib/trpc/init';
+
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
-import { code_indexing_search, code_indexing_manifest, organizations } from '@kilocode/db/schema';
+import { code_indexing_search, code_indexing_manifest } from '@kilocode/db/schema';
+
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { eq, getTableName, sql } from 'drizzle-orm';
+import { getTableName, sql } from 'drizzle-orm';
 import {
   resolveOrganizationAccessAndFetchOrg,
   StaffRequestRefusal,
@@ -28,16 +29,12 @@ import {
   ORGANIZATION_MANAGE_ROLES,
   type OrganizationRole,
 } from '@kilocode/app-shared/organizations';
-import {
-  elevateViaKiloAdmin,
-  organizationTarget,
-  userTarget,
-} from '@kilocode/web-shared/lib/admin/admin-access-log';
+
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import { codeIndexingAdminRouter } from './code-indexing-admin-router';
 import { getIndexStorage } from '@/lib/code-indexing/storage';
 import { getUserUUID, requireStaffAuthorityForRequest } from '@kilocode/web-shared/lib/user/server';
-import { findUserByEmail } from '@/lib/user';
+
 import {
   chunkCountToSizeKbSql,
   isManuallyEnabledForUser,
@@ -421,23 +418,7 @@ export async function deleteCodeIndexFiles(
   }
 }
 
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-/**
- * The audit target for an `overrideUser` UUID. The UUID names an index
- * namespace: an organization id, or the id a personal index is stored under
- * (`getUserUUID`). Runs only after staff admission.
- */
-async function overrideIndexTarget(indexId: string): Promise<string> {
-  const [organization] = await db
-    .select({ id: organizations.id })
-    .from(organizations)
-    .where(eq(organizations.id, indexId))
-    .limit(1);
-  return organization ? organizationTarget(organization.id) : userTarget(indexId);
-}
-
-/** Resolves the index a stats query reads, including a staff `overrideUser` read. */
+/** Resolves the index a stats query reads. */
 async function resolveOrganizationIdWithOverride(
   ctx: TRPCContext,
   input: { organizationId?: string | null | undefined; overrideUser?: string }
@@ -449,40 +430,9 @@ async function resolveOrganizationIdWithOverride(
         message: 'Only admins can use overrideUser parameter',
       });
     }
-    if (isSupportAccessEnabled()) {
-      throw new TRPCError({
-        code: 'FORBIDDEN',
-        message: 'overrideUser is disabled while support access is enforced',
-      });
-    }
-
-    // Admitted before any lookup the override names, so a refused caller
-    // learns nothing about which accounts or organizations exist. A support
-    // read is a session-class proof, which binds no target.
-    await requireStaffAuthority(ctx, {
-      actionClass: 'support_read',
-      target: { kind: 'none', id: null },
-    });
-
-    if (UUID_PATTERN.test(input.overrideUser)) {
-      return await elevateViaKiloAdmin(ctx, {
-        reason: 'code_index_user_override',
-        target: await overrideIndexTarget(input.overrideUser),
-        grant: input.overrideUser,
-      });
-    }
-
-    const user = await findUserByEmail(input.overrideUser);
-    if (!user) {
-      throw new TRPCError({
-        code: 'NOT_FOUND',
-        message: `User not found with email: ${input.overrideUser}`,
-      });
-    }
-    return await elevateViaKiloAdmin(ctx, {
-      reason: 'code_index_user_override',
-      target: userTarget(user.id),
-      grant: getUserUUID(user),
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'overrideUser is disabled while support access is enforced',
     });
   }
 

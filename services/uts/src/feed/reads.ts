@@ -12,35 +12,12 @@ import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import type { z } from 'zod';
 import { callerOf } from '../callers';
-import {
-  UTS_FEED_DO_CLASS,
-  doRpcAuthParam,
-  feedRpcIdentity,
-  mintDoRpcAuth,
-  type DoRpcMintResult,
-} from '../dos/rpc-auth';
+import { UTS_FEED_DO_CLASS, doRpcAuthParam, feedRpcIdentity, mintDoRpcAuth } from '../dos/rpc-auth';
 import { getFeedStub } from '../dos/stubs';
 import { FEED_DEPLOYMENTS, readConfig, type Env, type UtsConfig } from '../env';
 import type { UtsFeedDO } from './UtsFeedDO';
 
-/**
- * The object call's own deadline, measured from just after the caller-auth mint, retries
- * included: before the feed Worker gives the object up after 1 second (design 5.6), so a failed
- * call reaches it as an answer. It is the same window the feed read had before the mint existed,
- * so the object keeps its native retries.
- */
-export const FEED_OBJECT_CALL_DEADLINE_MS = 800;
-
-/**
- * The budget the whole read is sized to: the object's own deadline plus the mint's short
- * dual-accept wait, which ends 50 ms inside the 1 s the feed Worker gives the object (design
- * 5.6). No separate timer enforces it; the two parts are chosen from it, and the object deadline
- * keeps the base's native retries.
- */
-export const FEED_CALL_BUDGET_MS = 950;
-
-/** The caller-auth mint's wait in dual-accept: what `FEED_CALL_BUDGET_MS` leaves the object. */
-const FEED_MINT_BUDGET_MS = FEED_CALL_BUDGET_MS - FEED_OBJECT_CALL_DEADLINE_MS;
+const FEED_OBJECT_CALL_DEADLINE_MS = 800;
 
 type Refused = { status: 'refused' };
 
@@ -48,9 +25,7 @@ type Refused = { status: 'refused' };
  * Runs one call on feed object `feed` for the binding whose props are `props`. Only the feed
  * Worker of this environment is answered; a feed index outside the two is the caller's deploy
  * error. The result is validated against its contract and copied out of the RPC result, which is
- * then disposed. A call that fails until its deadline is `unavailable`. `mint` is the caller-auth
- * read, injectable so a test can make it slow; it receives the caller's bundle-wait budget, or
- * `undefined` when the mode requires the token.
+ * then disposed. A call that fails until its deadline is `unavailable`.
  */
 export async function feedCall<Schema extends z.ZodType<FeedReadsHead | FeedReadsList>>(
   env: Env,
@@ -61,8 +36,7 @@ export async function feedCall<Schema extends z.ZodType<FeedReadsHead | FeedRead
   schema: Schema,
   name: string,
   method: 'head' | 'list',
-  call: (stub: DurableObjectStub<UtsFeedDO>, auth: string | undefined) => Promise<unknown>,
-  mint?: (bundleTimeoutMs?: number) => Promise<DoRpcMintResult>
+  call: (stub: DurableObjectStub<UtsFeedDO>, auth: string) => Promise<unknown>
 ): Promise<z.output<Schema> | Refused | { status: 'misconfigured' } | { status: 'unavailable' }> {
   const caller = callerOf(props);
   if (caller !== FEED_DEPLOYMENTS[config.environment]) {
@@ -71,28 +45,14 @@ export async function feedCall<Schema extends z.ZodType<FeedReadsHead | FeedRead
   }
   const index = UtsFeedIndexSchema.safeParse(feed);
   if (!index.success) return { status: 'misconfigured' };
-  // A dual-accept read is admitted without a token, so the mint is optional and may use only
-  // what the object's own deadline leaves of the call: the object keeps its full deadline and
-  // its native retries, and the call still ends inside the feed Worker's window. In enforce the
-  // token is required, so the mint keeps its default cap and the object deadline runs after it,
-  // as it did before.
-  const mintBudget = config.doRpcAuthMode === 'enforce' ? undefined : FEED_MINT_BUDGET_MS;
   try {
-    const minted =
-      mint === undefined
-        ? await mintDoRpcAuth(
-            env,
-            config,
-            ctx,
-            {
-              class: UTS_FEED_DO_CLASS,
-              method,
-              object: feedRpcIdentity(config, index.data),
-            },
-            { bundleTimeoutMs: mintBudget }
-          )
-        : await mint(mintBudget);
-    const auth = doRpcAuthParam(minted);
+    const auth = doRpcAuthParam(
+      await mintDoRpcAuth(env, config, ctx, {
+        class: UTS_FEED_DO_CLASS,
+        method,
+        object: feedRpcIdentity(config, index.data),
+      })
+    );
     if (auth === 'unavailable') return { status: 'unavailable' };
     const deadlineAt = Date.now() + FEED_OBJECT_CALL_DEADLINE_MS;
     return await withCallScope({ deadlineAt }, async () => {

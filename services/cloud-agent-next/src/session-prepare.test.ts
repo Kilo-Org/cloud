@@ -480,7 +480,7 @@ describe('sandbox selection Worker API', () => {
         headers: { [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: service },
       });
       Object.assign(ctx.env, {
-        INTERNAL_CREDENTIAL_ACCEPT: 'sts-only',
+        ENVIRONMENT: 'production',
         STS_ENVIRONMENT: 'production',
         SANDBOX_SELECTION_IDS: orgId,
       });

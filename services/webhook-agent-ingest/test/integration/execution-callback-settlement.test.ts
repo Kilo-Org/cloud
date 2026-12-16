@@ -85,7 +85,6 @@ beforeAll(async () => {
   Object.defineProperties(env, {
     ENVIRONMENT: { configurable: true, value: 'development' },
     STS_ENVIRONMENT: { configurable: true, value: 'production' },
-    EXECUTION_CALLBACK_CREDENTIAL_ACCEPT: { configurable: true, value: 'legacy-and-sts' },
     CALLBACK_TOKEN_SECRET: { configurable: true, value: { get: async () => callbackSecret } },
   });
   vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -117,12 +116,7 @@ beforeAll(async () => {
 
 afterAll(() => {
   vi.unstubAllGlobals();
-  for (const name of [
-    'ENVIRONMENT',
-    'STS_ENVIRONMENT',
-    'EXECUTION_CALLBACK_CREDENTIAL_ACCEPT',
-    'CALLBACK_TOKEN_SECRET',
-  ]) {
+  for (const name of ['ENVIRONMENT', 'STS_ENVIRONMENT', 'CALLBACK_TOKEN_SECRET']) {
     Reflect.deleteProperty(env, name);
   }
 });
@@ -296,9 +290,11 @@ async function rawRow({ trigger, requestId }: Captured) {
 
 async function countSettlementWrites(trigger: TriggerStub) {
   await runInDurableObject(trigger, (_instance, { storage }) => {
-    storage.sql.exec('CREATE TABLE fixture_settlement_writes (request_id TEXT NOT NULL)');
+    storage.sql.exec(
+      'CREATE TABLE IF NOT EXISTS fixture_settlement_writes (request_id TEXT NOT NULL)'
+    );
     storage.sql
-      .exec(`CREATE TRIGGER fixture_count_settlement AFTER UPDATE OF completed_at ON requests
+      .exec(`CREATE TRIGGER IF NOT EXISTS fixture_count_settlement AFTER UPDATE OF completed_at ON requests
       BEGIN INSERT INTO fixture_settlement_writes VALUES (NEW.id); END`);
   });
 }
@@ -320,7 +316,6 @@ async function startMessage(agent: AgentStub, webhookAuth?: 'sts') {
   const messageId = `fixture-${crypto.randomUUID()}`;
   await runInDurableObject(agent, instance => {
     Object.assign(instance.env, FAKE_DOWNLOADED_RUNTIME_ENV);
-    if (webhookAuth) instance.env.CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST = webhookAuth;
     const peer = new FakeSandboxPeer();
     peer.prepareView = peer.view('ready');
     instance.sandboxPeerFor = () => peer;
@@ -338,6 +333,14 @@ async function startMessage(agent: AgentStub, webhookAuth?: 'sts') {
       result: { status: 'running' },
     })
   );
+  if (webhookAuth) {
+    await runInDurableObject(agent, instance => {
+      Object.defineProperty(instance, 'env', {
+        configurable: true,
+        value: { ...instance.env, ENVIRONMENT: 'production' },
+      });
+    });
+  }
   return messageId;
 }
 
@@ -352,7 +355,7 @@ it('redelivers a persisted legacy-compatible target through STS and settles once
   await countSettlementWrites(request.trigger);
   const deliveries = observeCallbackQueue({
     STS: sts,
-    CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST: 'sts',
+    ENVIRONMENT: 'production',
   });
   deliveryFault = { requestId: request.requestId, beforeReceiver: true };
   await abortAllDurableObjects();
@@ -462,7 +465,6 @@ it.each(['legacy', 'sts'] as const)(
 
     const deliveries = observeCallbackQueue({
       STS: sts,
-      CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST: mode,
     });
     await abortAllDurableObjects();
     const agent = agentFor(prepared.sessionId);
@@ -499,7 +501,6 @@ it('settles once when two authenticated callbacks reach the request concurrently
   }
   const routeEnv = {
     ENVIRONMENT: 'development',
-    EXECUTION_CALLBACK_CREDENTIAL_ACCEPT: 'legacy-and-sts',
     CALLBACK_TOKEN_SECRET: { get: async () => callbackSecret },
     TRIGGER_DO: {
       idFromName: () => trigger.id,
@@ -600,7 +601,7 @@ it('rejects another session without changing either row, then settles the live t
 async function completeThroughSts(request: Captured, prepared: Prepared) {
   const deliveries = observeCallbackQueue({
     STS: sts,
-    CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST: 'sts',
+    ENVIRONMENT: 'production',
   });
   const agent = agentFor(prepared.sessionId);
   const lastMessageId = await startMessage(agent, 'sts');

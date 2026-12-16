@@ -101,11 +101,7 @@ describe('session-ingest wrangler.jsonc', () => {
       ...VARS,
       WORKER_ENV: 'production',
       STS_ENVIRONMENT: 'production',
-      SESSION_INGEST_ACCOUNT_ERASURE_ACCEPT: 'sts-only',
-      SESSION_INGEST_CALLER_ACCEPT: 'binding-only',
-      SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: 'sts-only',
       SESSION_INGEST_LIVE_ROSTER: 'on',
-      TRANSCRIPT_AUTH: 'sts',
     });
     expect(boundKinds(production)).toEqual([
       'durable_objects',

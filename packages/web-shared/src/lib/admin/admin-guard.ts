@@ -3,9 +3,11 @@ import { TRPCError } from '@trpc/server';
 import type { User } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
-import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
-import { isWebSessionCurrent } from '@kilocode/web-shared/lib/web-session-revocation';
 import { isAdminStepUpEnabled } from '@kilocode/web-shared/lib/config.server';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
+
+import { isWebSessionCurrent } from '@kilocode/web-shared/lib/web-session-revocation';
+
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { methodFromHeaders } from '@kilocode/web-shared/lib/admin/admin-access-log';
 import {
@@ -181,12 +183,12 @@ function isReadOnlyStaffRequest(request: StaffAdmissionRequest): boolean {
  * allowed, the request must come from a browser session (NextAuth or UTS), the
  * primary row must still be an unblocked admin, the session pepper must match
  * that row, and the proof the request names must hold, bound to that session's
- * own id. The network, browser-session and pepper checks do not depend on
- * `ADMIN_STEP_UP_ENABLED`; only the proof does.
+ * own id.
  *
  * A browser session without a web-session id is refused with `SESSION_UNBOUND`
  * before any action or resolver proof: it can never bind one, so it never holds
- * staff authority, whatever the step-up switch says. A `bootstrap` proof is the
+ * staff authority. A `bootstrap` proof is the
+
  * exception: `stepUp.getStatus` and `POST /api/auth/step-up` exist to report or
  * mint the proof, so they read the session's state and answer `sessionBound:
  * false` rather than refusing an unbound session in a loop.
@@ -280,6 +282,7 @@ export async function admitStaff(request: StaffAdmissionRequest): Promise<StaffA
       actionClass: request.actionClass,
       target,
       enabled: isAdminStepUpEnabled(),
+
       route: request.route,
       method: request.method,
       surface: request.surface,

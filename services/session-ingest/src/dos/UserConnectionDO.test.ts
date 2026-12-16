@@ -12,6 +12,7 @@ import {
 } from '@kilocode/worker-uts-auth/testing';
 import { decodeJwt, decodeProtectedHeader } from 'jose';
 import { MAX_GIT_BRANCH_LENGTH } from '@kilocode/session-ingest-contracts';
+import { STS_WEB_GLANCEABLE_SNAPSHOT_READ } from '@kilocode/sts-contracts';
 import type { RecordCheckResult } from '@kilocode/verify';
 import { drizzle } from 'drizzle-orm/pg-proxy';
 import { NotificationChannelDO, NotificationsService } from '../../../notifications/src/index';
@@ -1123,12 +1124,26 @@ function setupGlanceableDelivery(foreignSessionIds: string[] = []) {
     return { ticketTokenPairs: [], staleTokens: [], ticketErrors: [] };
   });
   const storage = makeStorageFake();
+  const origin = 'https://app.kilo.ai';
+  const token = 'fixture-glanceable-snapshot-token';
   const notificationEnv = {
-    // `development` reads the Secrets Store bindings below, never an STS bundle.
     WORKER_ENV: 'development',
     HYPERDRIVE: { connectionString: 'postgres://unused' },
-    KILO_WEB_API_BASE_URL: 'https://snapshot.test',
-    INTERNAL_API_SECRET: { get: async () => 'test-internal-secret' },
+    KILO_WEB_API_BASE_URL: origin,
+    STS: {
+      mintTokens: async () => ({
+        status: 'ok' as const,
+        tokens: [
+          {
+            ...STS_WEB_GLANCEABLE_SNAPSHOT_READ,
+            status: 'issued' as const,
+            token,
+            jti: 'fixture-glanceable-snapshot-jti',
+            expiresAt: Math.floor(Date.now() / 1000) + 300,
+          },
+        ],
+      }),
+    },
     EXPO_ACCESS_TOKEN: { get: async () => 'test-expo-token' },
     NOTIFICATION_CHANNEL_DO: {
       idFromName: (userId: string) => userId,
@@ -1141,13 +1156,18 @@ function setupGlanceableDelivery(foreignSessionIds: string[] = []) {
         ...storage,
         transaction: async (fn: (tx: typeof storage) => Promise<unknown>) => fn(storage),
       },
+      waitUntil(promise: Promise<unknown>) {
+        void promise.catch(() => undefined);
+      },
     } as never,
     notificationEnv as never
   );
   const service = new NotificationsService({} as never, notificationEnv as never);
   const env: Partial<Env> = { NOTIFICATIONS: service as never };
   const result = setup(env);
-  vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    expect(url).toBe(`${origin}/api/internal/glanceable-agents-snapshot`);
+    expect(new Headers(init.headers).get('authorization')).toBe(`Bearer ${token}`);
     if (typeof init.body !== 'string') throw new Error('Expected a JSON request body');
     const scope = JSON.parse(init.body) as { userId: string; organizationId: string | null };
     return Response.json(
@@ -1158,7 +1178,17 @@ function setupGlanceableDelivery(foreignSessionIds: string[] = []) {
       })
     );
   });
-  return { ...result, env, messages, channel, channelStorage: storage };
+  let drained = 0;
+  async function flushDelivery() {
+    await flushAsync();
+    const calls = result.ctx.waitUntil.mock.calls;
+    while (drained < calls.length) {
+      const pending = calls.slice(drained);
+      drained = calls.length;
+      await Promise.all(pending.map(([promise]) => promise));
+    }
+  }
+  return { ...result, env, messages, channel, channelStorage: storage, flushDelivery };
 }
 
 function connectWebSocket(doInstance: UserConnectionDO, connectionId: string): MockWS {
@@ -2277,13 +2307,13 @@ describe('UserConnectionDO', () => {
 
   describe('glanceable aggregate transitions', () => {
     it('delivers rowless personal busy, retry, attention-clear, and idle heartbeats through the real coordinator', async () => {
-      const { doInstance, mockCtx, messages } = setupGlanceableDelivery();
+      const { doInstance, mockCtx, messages, flushDelivery } = setupGlanceableDelivery();
       const cliWs = addCliSocket(mockCtx, 'cli-1', [], undefined, 'usr_1');
       const clock = useDeliveryWindowClock();
       for (const status of ['busy', 'retry', 'question', 'busy', 'idle']) {
         clock.tick();
         sendHeartbeat(doInstance, cliWs, [makeSession('s1', status)]);
-        await flushAsync();
+        await flushDelivery();
       }
       expect(messages.map(message => message.data)).toMatchObject([
         { status: 'happy', running: 1, needsInput: 0, idle: 0 },
@@ -2308,19 +2338,20 @@ describe('UserConnectionDO', () => {
     });
 
     it('coalesces a permission move inside the short approval floor and delivers it past it', async () => {
-      const { doInstance, mockCtx, messages, channel, channelStorage } = setupGlanceableDelivery();
+      const { doInstance, mockCtx, messages, channel, channelStorage, flushDelivery } =
+        setupGlanceableDelivery();
       const cliWs = addCliSocket(mockCtx, 'cli-1', [], undefined, 'usr_1');
       const clock = useDeliveryWindowClock();
       clock.tick();
       sendHeartbeat(doInstance, cliWs, [makeSession('s1', 'question')]);
-      await flushAsync();
+      await flushDelivery();
       expect(messages).toHaveLength(1);
 
       // No clock advance: inside the short approval floor. The move is
       // coalesced into a pending record that keeps the approval flag, so its
       // trailing delivery cannot be bounced by the floor it was deferred out of.
       sendHeartbeat(doInstance, cliWs, [makeSession('s1', 'permission')]);
-      await flushAsync();
+      await flushDelivery();
       expect(messages).toHaveLength(1);
       const pending = (await channelStorage.get(pendingGlanceableKey('usr_1', null))) as
         | { dueAt: number; approvalChanged?: boolean }
@@ -2343,7 +2374,7 @@ describe('UserConnectionDO', () => {
       // for it: both counts land without the full window elapsing.
       clock.advance(GLANCEABLE_APPROVAL_MIN_INTERVAL_MS + 1);
       await channel.alarm();
-      await flushAsync();
+      await flushDelivery();
       expect(messages.map(message => message.data)).toMatchObject([
         { needsInput: 1, needsApproval: 0 },
         { needsInput: 1, needsApproval: 1 },
@@ -2351,15 +2382,16 @@ describe('UserConnectionDO', () => {
     });
 
     it('defers a counts-only move inside the delivery window and arms the trailing alarm', async () => {
-      const { doInstance, mockCtx, messages, channelStorage } = setupGlanceableDelivery();
+      const { doInstance, mockCtx, messages, channelStorage, flushDelivery } =
+        setupGlanceableDelivery();
       const cliWs = addCliSocket(mockCtx, 'cli-1', [], undefined, 'usr_1');
       const clock = useDeliveryWindowClock();
       clock.tick();
       sendHeartbeat(doInstance, cliWs, [makeSession('s1')]);
-      await flushAsync();
+      await flushDelivery();
       expect(messages).toHaveLength(1);
       sendHeartbeat(doInstance, cliWs, [makeSession('s1', 'idle')]);
-      await flushAsync();
+      await flushDelivery();
       // Deferred to the trailing alarm, not delivered on the spot.
       expect(messages).toHaveLength(1);
       // The deferral is stored and the alarm is armed at its deadline. Without
@@ -2373,16 +2405,16 @@ describe('UserConnectionDO', () => {
     });
 
     it('does not authorize a foreign-owned row from a real authenticated heartbeat', async () => {
-      const { doInstance, mockCtx, messages } = setupGlanceableDelivery(['foreign']);
+      const { doInstance, mockCtx, messages, flushDelivery } = setupGlanceableDelivery(['foreign']);
       const cliWs = addCliSocket(mockCtx, 'cli-1', [], undefined, 'usr_1');
       sendHeartbeat(doInstance, cliWs, [makeSession('foreign')]);
-      await flushAsync();
+      await flushDelivery();
       expect(messages).toEqual([]);
       expect(allSent(cliWs)).toContainEqual({ type: 'heartbeat_ack' });
     });
 
     it('names only the heartbeating connection rows in the glanceable refresh', async () => {
-      const { doInstance, mockCtx, env } = setupGlanceableDelivery();
+      const { doInstance, mockCtx, env, flushDelivery } = setupGlanceableDelivery();
       const service = env.NOTIFICATIONS as unknown as NotificationsService;
       const refreshParams: unknown[] = [];
       service.refreshGlanceableSessions = (async (params: unknown) => {
@@ -2394,12 +2426,12 @@ describe('UserConnectionDO', () => {
       const cliB = addCliSocket(mockCtx, 'cli-b', [], undefined, 'usr_1');
       sendHeartbeat(doInstance, cliA, [makeSession('a1')]);
       sendHeartbeat(doInstance, cliB, [makeSession('b1')]);
-      await flushAsync();
+      await flushDelivery();
       refreshParams.length = 0;
 
       clock.tick();
       sendHeartbeat(doInstance, cliA, [makeSession('a1', 'idle')]);
-      await flushAsync();
+      await flushDelivery();
 
       // Only the row whose status moved is named. The other connection's rows
       // are not part of this heartbeat's diff, so they cannot be named.
@@ -2409,7 +2441,7 @@ describe('UserConnectionDO', () => {
     });
 
     it('requests the approval refresh when a session moves to another connection out of permission', async () => {
-      const { doInstance, mockCtx, env } = setupGlanceableDelivery();
+      const { doInstance, mockCtx, env, flushDelivery } = setupGlanceableDelivery();
       const service = env.NOTIFICATIONS as unknown as NotificationsService;
       const refreshParams: unknown[] = [];
       service.refreshGlanceableSessions = (async (params: unknown) => {
@@ -2418,13 +2450,13 @@ describe('UserConnectionDO', () => {
       const cliA = addCliSocket(mockCtx, 'cli-a', [], undefined, 'usr_1');
       const cliB = addCliSocket(mockCtx, 'cli-b', [], undefined, 'usr_1');
       sendHeartbeat(doInstance, cliA, [makeSession('s1', 'permission')]);
-      await flushAsync();
+      await flushDelivery();
       refreshParams.length = 0;
 
       // The session changes hands while it moves out of `permission`: the
       // previous effective status belongs to the other connection's row.
       sendHeartbeat(doInstance, cliB, [makeSession('s1', 'idle')]);
-      await flushAsync();
+      await flushDelivery();
 
       expect(refreshParams).toEqual([
         { userId: 'usr_1', cliSessionIds: ['s1'], approvalChangedSessionIds: ['s1'] },
@@ -2432,7 +2464,7 @@ describe('UserConnectionDO', () => {
     });
 
     it('requests the approval refresh when a duplicate root row moves into permission', async () => {
-      const { doInstance, mockCtx, env } = setupGlanceableDelivery();
+      const { doInstance, mockCtx, env, flushDelivery } = setupGlanceableDelivery();
       const service = env.NOTIFICATIONS as unknown as NotificationsService;
       const refreshParams: unknown[] = [];
       service.refreshGlanceableSessions = (async (params: unknown) => {
@@ -2440,7 +2472,7 @@ describe('UserConnectionDO', () => {
       }) as never;
       const cliWs = addCliSocket(mockCtx, 'cli-1', [], undefined, 'usr_1');
       sendHeartbeat(doInstance, cliWs, [makeSession('s1', 'idle')]);
-      await flushAsync();
+      await flushDelivery();
       refreshParams.length = 0;
 
       // A CLI can advertise the same session once per viewer plus its own
@@ -2451,7 +2483,7 @@ describe('UserConnectionDO', () => {
         makeSession('s1', 'permission'),
         makeSession('s1', 'idle'),
       ]);
-      await flushAsync();
+      await flushDelivery();
 
       expect(refreshParams).toEqual([
         { userId: 'usr_1', cliSessionIds: ['s1'], approvalChangedSessionIds: ['s1'] },
@@ -2459,7 +2491,7 @@ describe('UserConnectionDO', () => {
     });
 
     it('requests the approval refresh when another connection clears a raise on a permission root', async () => {
-      const { doInstance, mockCtx, env } = setupGlanceableDelivery();
+      const { doInstance, mockCtx, env, flushDelivery } = setupGlanceableDelivery();
       const service = env.NOTIFICATIONS as unknown as NotificationsService;
       const refreshParams: unknown[] = [];
       service.refreshGlanceableSessions = (async (params: unknown) => {
@@ -2469,13 +2501,13 @@ describe('UserConnectionDO', () => {
       const cliB = addCliSocket(mockCtx, 'cli-b', [], undefined, 'usr_1');
       sendHeartbeat(doInstance, cliA, [makeSession('root', 'permission')]);
       sendHeartbeat(doInstance, cliB, [makeSession('child', 'question', 'Child', 'root')]);
-      await flushAsync();
+      await flushDelivery();
       refreshParams.length = 0;
 
       // Clearing the child raise returns the effective status to the root's own
       // `permission`, which the Approve control reads.
       sendHeartbeat(doInstance, cliB, [makeSession('child', 'busy', 'Child', 'root')]);
-      await flushAsync();
+      await flushDelivery();
 
       expect(refreshParams).toEqual([
         { userId: 'usr_1', cliSessionIds: ['root'], approvalChangedSessionIds: ['root'] },
@@ -2483,16 +2515,16 @@ describe('UserConnectionDO', () => {
     });
 
     it('resends only when a reorder, rename, or child attention changes the roots', async () => {
-      const { doInstance, mockCtx, messages } = setupGlanceableDelivery();
+      const { doInstance, mockCtx, messages, flushDelivery } = setupGlanceableDelivery();
       const cliWs = addCliSocket(mockCtx, 'cli-1', [], undefined, 'usr_1');
       const clock = useDeliveryWindowClock();
       clock.tick();
       sendHeartbeat(doInstance, cliWs, [makeSession('s1'), makeSession('s2', 'retry')]);
-      await flushAsync();
+      await flushDelivery();
       // A reorder and a rename leave every root status unchanged: no resend.
       clock.tick();
       sendHeartbeat(doInstance, cliWs, [makeSession('s2', 'retry', 'Renamed'), makeSession('s1')]);
-      await flushAsync();
+      await flushDelivery();
       // A child raise hoists NEEDS INPUT onto its root, so the counts change.
       clock.tick();
       sendHeartbeat(doInstance, cliWs, [
@@ -2500,14 +2532,14 @@ describe('UserConnectionDO', () => {
         makeSession('s2', 'retry'),
         makeSession('child', 'question', 'Child', 's1'),
       ]);
-      await flushAsync();
+      await flushDelivery();
       clock.tick();
       sendHeartbeat(doInstance, cliWs, [
         makeSession('s1'),
         makeSession('s2', 'retry'),
         makeSession('child', 'busy', 'Child', 's1'),
       ]);
-      await flushAsync();
+      await flushDelivery();
       expect(messages.map(message => message.data)).toMatchObject([
         { running: 1, needsInput: 1, idle: 0 },
         { running: 0, needsInput: 2, idle: 0 },
@@ -2516,37 +2548,37 @@ describe('UserConnectionDO', () => {
     });
 
     it('ignores child-only heartbeats and disconnects', async () => {
-      const { doInstance, mockCtx, messages } = setupGlanceableDelivery();
+      const { doInstance, mockCtx, messages, flushDelivery } = setupGlanceableDelivery();
       const cliWs = addCliSocket(mockCtx, 'cli-1', [], undefined, 'usr_1');
       sendHeartbeat(doInstance, cliWs, [makeSession('child', 'busy', 'Child', 'parent')]);
-      await flushAsync();
+      await flushDelivery();
       await disconnectCli(doInstance, cliWs);
-      await flushAsync();
+      await flushDelivery();
       expect(messages).toEqual([]);
     });
 
     it('uses the persisted heartbeat attachment before delivery and after hibernation', async () => {
-      const { doInstance, mockCtx, ctx, env, messages } = setupGlanceableDelivery();
+      const { doInstance, mockCtx, ctx, env, messages, flushDelivery } = setupGlanceableDelivery();
       const cliWs = addCliSocket(mockCtx, 'cli-1', [], undefined, 'usr_1');
       sendHeartbeat(doInstance, cliWs, [makeSession('s1', 'retry')]);
-      await flushAsync();
+      await flushDelivery();
       const restored = new UserConnectionDO(ctx as never, env as Env);
       expect(restored.getActiveSessions()).toMatchObject([{ id: 's1', status: 'retry' }]);
       sendHeartbeat(restored, cliWs, [makeSession('s1', 'retry')]);
-      await flushAsync();
+      await flushDelivery();
       expect(messages.map(message => message.data)).toMatchObject([{ running: 0, needsInput: 1 }]);
     });
 
     it('delivers an empty aggregate when a root disappears from the heartbeat', async () => {
-      const { doInstance, mockCtx, messages } = setupGlanceableDelivery();
+      const { doInstance, mockCtx, messages, flushDelivery } = setupGlanceableDelivery();
       const cliWs = addCliSocket(mockCtx, 'cli-1', [], undefined, 'usr_1');
       const clock = useDeliveryWindowClock();
       clock.tick();
       sendHeartbeat(doInstance, cliWs, [makeSession('s1')]);
-      await flushAsync();
+      await flushDelivery();
       clock.tick();
       sendHeartbeat(doInstance, cliWs, []);
-      await flushAsync();
+      await flushDelivery();
       expect(messages.map(message => message.data)).toMatchObject([
         { running: 1 },
         { status: 'empty', running: 0, needsInput: 0, idle: 0 },
@@ -2556,12 +2588,12 @@ describe('UserConnectionDO', () => {
     it.each([true, false])(
       'delivers disconnect without clearing the raise (socket still listed: %s)',
       async listed => {
-        const { doInstance, mockCtx, ctx, messages } = setupGlanceableDelivery();
+        const { doInstance, mockCtx, ctx, messages, flushDelivery } = setupGlanceableDelivery();
         const cliWs = addCliSocket(mockCtx, 'cli-1', [], undefined, 'usr_1');
         const clock = useDeliveryWindowClock();
         clock.tick();
         sendHeartbeat(doInstance, cliWs, [makeSession('s1', 'question')]);
-        await flushAsync();
+        await flushDelivery();
         messages.length = 0;
         if (!listed) mockCtx.removeSocket(cliWs);
         // The disconnect's empty aggregate is a counts-only change and the
@@ -2569,7 +2601,7 @@ describe('UserConnectionDO', () => {
         // past it; otherwise the refresh is deferred to the alarm.
         clock.tick();
         await disconnectCli(doInstance, cliWs);
-        await flushAsync();
+        await flushDelivery();
         // The raise is held, not cleared: no delegate write happens on the
         // disconnect, so the disconnect broadcast does not wait for one.
         expect(sessionIngestMocks.resetAttentionStatusOnCliDisconnect).not.toHaveBeenCalled();
@@ -2587,7 +2619,7 @@ describe('UserConnectionDO', () => {
       // would be unknown to the server's batch query, which resolves it to the
       // personal scope — the org scope whose permission cleared would lose the
       // delivery-window exemption and the Approve control would lag a window.
-      const { doInstance, mockCtx, env } = setupGlanceableDelivery();
+      const { doInstance, mockCtx, env, flushDelivery } = setupGlanceableDelivery();
       const service = env.NOTIFICATIONS as unknown as NotificationsService;
       const refreshParams: unknown[] = [];
       const spy = async (params: unknown) => {
@@ -2599,10 +2631,10 @@ describe('UserConnectionDO', () => {
         makeSession('root'),
         makeSession('child', 'permission', 'Child', 'root'),
       ]);
-      await flushAsync();
+      await flushDelivery();
       refreshParams.length = 0; // the heartbeat's own refresh is a different case
       await disconnectCli(doInstance, cliWs);
-      await flushAsync();
+      await flushDelivery();
       // The named ids must stay a subset of `cliSessionIds`: the root owns the
       // child's raise, so it is the root's scope that actually moved.
       expect(refreshParams).toEqual([
@@ -2613,16 +2645,16 @@ describe('UserConnectionDO', () => {
     it.each(['cli-1', 'cli-2'])(
       'does not send a stale close after replacement by %s',
       async replacementId => {
-        const { doInstance, mockCtx, messages } = setupGlanceableDelivery();
+        const { doInstance, mockCtx, messages, flushDelivery } = setupGlanceableDelivery();
         const oldCli = addCliSocket(mockCtx, 'cli-1', [], undefined, 'usr_1');
         sendHeartbeat(doInstance, oldCli, [makeSession('s1')]);
-        await flushAsync();
+        await flushDelivery();
         const nextCli = addCliSocket(mockCtx, replacementId, [], undefined, 'usr_1');
         sendHeartbeat(doInstance, nextCli, [makeSession('s1')]);
-        await flushAsync();
+        await flushDelivery();
         mockCtx.removeSocket(oldCli);
         await disconnectCli(doInstance, oldCli);
-        await flushAsync();
+        await flushDelivery();
         expect(messages.map(message => message.data)).toMatchObject([{ running: 1 }]);
         expect(doInstance.getActiveSessions()).toMatchObject([
           { id: 's1', connectionId: replacementId },
@@ -2631,12 +2663,12 @@ describe('UserConnectionDO', () => {
     );
 
     it('never infers user identity for legacy sockets', async () => {
-      const { doInstance, mockCtx, messages } = setupGlanceableDelivery();
+      const { doInstance, mockCtx, messages, flushDelivery } = setupGlanceableDelivery();
       const cliWs = addCliSocket(mockCtx, 'cli-1');
       sendHeartbeat(doInstance, cliWs, [makeSession('s1')]);
-      await flushAsync();
+      await flushDelivery();
       await disconnectCli(doInstance, cliWs);
-      await flushAsync();
+      await flushDelivery();
       expect(messages).toEqual([]);
     });
 

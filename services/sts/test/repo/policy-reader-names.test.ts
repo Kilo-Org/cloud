@@ -74,10 +74,8 @@ const DEPLOYMENT_CONFIGS: Readonly<Record<string, true>> = {
  * `pnpm dev` (`SESSION_INGEST_CALLER_ACCEPT=legacy-only` against the loopback broker), `auto-routing`
  * for its sender switches, `kilo-code-review-worker` for its `legacy` caller arm, `user-data-export`
  * for its `INTERNAL_CREDENTIAL_ACCEPT` shared-key admission arm, `cloud-agent-next` for its
- * local `pnpm dev` and e2e profiles, `auto-routing-benchmark` for its local
- * `BENCHMARK_CASE_GATEWAY_AUTH=legacy` assignment signing, and `git-token-service` for the legacy
- * shared-key git assertion its production pin (`WORKER_ENV=production` reads
- * `INTERNAL_CREDENTIAL_ACCEPT` as `sts-only`) never reaches. Production mints every bot token at UTS
+ * local `pnpm dev` and e2e profiles, `auto-routing-benchmark` for its local assignment signing,
+ * and `git-token-service` for its local shared-key git assertion. Production mints every bot token at UTS
  * and pins the STS sender, so the policy grants none of them.
  */
 const LOCAL_ONLY_READER_NAMES: Readonly<Record<string, readonly string[]>> = {

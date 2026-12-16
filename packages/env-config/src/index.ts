@@ -1,6 +1,6 @@
 export * from './schema';
 export * from './load';
-export * from './secret-guard';
+export * from './guard';
 export * from './diff';
 export * from './reconcile';
 export * from './adapters/http';

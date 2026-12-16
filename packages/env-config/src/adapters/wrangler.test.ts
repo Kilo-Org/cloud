@@ -94,4 +94,11 @@ describe('wrangler JSONC adapter', () => {
     expect(() => parseJsonc('{"name":"bad","vars":{,}}')).toThrow();
     expect(() => parseJsonc('{"name":"bad","arr":[,]}')).toThrow();
   });
+
+  it('rejects reading a missing named Wrangler environment while allowing an existing env without vars', () => {
+    const src = '{"name":"demo","env":{"local":{"name":"demo-local"}}}';
+    expect(readWranglerVars(src, 'local')).toEqual(new Map());
+    expect(() => readWranglerVars(src, 'missing')).toThrow(/does not define env\.missing/);
+    expect(() => readWranglerVars(src, '__proto__')).toThrow(/does not define env\.__proto__/);
+  });
 });

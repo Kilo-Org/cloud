@@ -258,6 +258,7 @@ describe('Vercel adapter', () => {
     let returnPartialFailure = false;
 
     const fakeFetch = async (url: string, init?: RequestInit): Promise<Response> => {
+      expect(init?.redirect).toBe('manual');
       const parsedUrl = new URL(url);
       calls.push({
         method: init?.method ?? 'GET',
@@ -403,6 +404,31 @@ describe('Vercel adapter', () => {
         body: undefined,
       },
     ]);
+
+    // If a plain record is reclassified as encrypted before mutation, pre-mutation re-check MUST abort before PATCH/DELETE.
+    const reclassifiedCalls: string[] = [];
+    await expect(
+      applyVercelPlan(scope, mutatePlan, read.records, {
+        token: 'v_tok',
+        retry: {
+          fetch: async (_url, init) => {
+            reclassifiedCalls.push(init?.method ?? 'GET');
+            return Response.json({
+              envs: [
+                {
+                  id: 'env_exclusive',
+                  key: 'PROD_ONLY',
+                  type: 'encrypted',
+                  target: ['production'],
+                },
+              ],
+            });
+          },
+          sleep: async () => undefined,
+        },
+      })
+    ).rejects.toThrow(/no longer an eligible/);
+    expect(reclassifiedCalls).toEqual(['GET']);
   });
 });
 
@@ -843,10 +869,43 @@ vars:
     // --kind on sync-files / check-files must be rejected cleanly.
     expect(await runCli(['sync-files', '--repo-root', dir, '--kind', 'vercel'], io)).toBe(1);
 
-    // --docs aliasing a managed Wrangler file (even when filtered out by --target) must be rejected.
+    // --docs aliasing a managed Wrangler file (even one filtered out by --target) must be rejected.
+    fs.mkdirSync(path.join(dir, 'services/other'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'services/other/wrangler.jsonc'),
+      '{\n  "name": "other",\n  "vars": {\n    "X": "1",\n  },\n}\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(dir, 'config/env/other.yaml'),
+      `
+targets:
+  worker:other:
+    kind: worker
+    wranglerPath: services/other/wrangler.jsonc
+vars:
+  X:
+    description: Other worker var.
+    production: "1"
+    targets: [worker:other]
+`,
+      'utf8'
+    );
     await expect(
-      runCli(['sync-files', '--repo-root', dir, '--docs', 'services/demo/wrangler.jsonc'], io)
+      runCli(
+        [
+          'sync-files',
+          '--repo-root',
+          dir,
+          '--target',
+          'worker:demo',
+          '--docs',
+          'services/other/wrangler.jsonc',
+        ],
+        io
+      )
     ).rejects.toThrow(/aliases a managed Worker/);
+    fs.rmSync(path.join(dir, 'config/env/other.yaml'));
 
     // Dangling symlink for --docs pointing outside repo must be blocked before write.
     const outsideNewFile = path.join(outsideDir, 'pwned.md');

@@ -23,7 +23,7 @@ import {
  * `INTERNAL_API_SECRET` keeps its two storage forms for the non-production arms: inbound
  * `x-internal-api-key` checks read the plain Worker secret of that name, and outbound requests
  * present the Secrets Store copy `INTERNAL_API_SECRET_PROD`. Production pins every one of those
- * arms to STS (`INTERNAL_CREDENTIAL_ACCEPT`, the `/internal/*` route acceptance, and both web
+ * arms to STS (the `/internal/*` route acceptance and both web
  * senders), so the policy no longer grants the name and no production read asks for it.
  * `readCloudAgentNextStoreSecret` serves the second family.
  *

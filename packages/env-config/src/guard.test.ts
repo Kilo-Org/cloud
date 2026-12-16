@@ -3,7 +3,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadManifest } from './load';
-import { loadStsSecretNames, runSecretGuard } from './secret-guard';
+import { loadStsSecretNames, runSecretGuard } from './guard';
 
 const tempDirs: string[] = [];
 
@@ -181,8 +181,92 @@ vars:
       '://',
       'app',
       ':',
-      "pa'ss",
+      "1234'ss",
       '@',
+      'db.prod.example',
+      ':5432/app',
+    ].join('');
+    const fakeQuotedUserDb = [
+      'postgres',
+      '://',
+      'user',
+      "'name",
+      '@',
+      'db.prod.example',
+      ':5432/app',
+    ].join('');
+    const fakeNewlineSplitDb = [
+      'postgres',
+      '://',
+      'app',
+      ':',
+      '1234',
+      '\\n@',
+      'db.prod.example',
+      ':5432/app',
+    ].join('');
+    const fakeTabSplitDb = [
+      'postgres',
+      '://',
+      'app',
+      ':',
+      '1234',
+      '\\tpass@',
+      'db.prod.example',
+      ':5432/app',
+    ].join('');
+    const fakeSpaceSplitDb = [
+      'postgres',
+      '://',
+      'app',
+      ':',
+      '1234',
+      ' pa ss@',
+      'db.prod.example',
+      ':5432/app',
+    ].join('');
+    const fakeQueryPassDb = [
+      'postgresql',
+      '://',
+      'db.prod.example:5432/app',
+      "?app=it's`tick&%70ass",
+      'word=secret123',
+    ].join('');
+    const fakeDescQuotedSpaceDb = [
+      'postgres',
+      '://',
+      'app',
+      ':',
+      '1234',
+      "' pa ss@",
+      'db.prod.example',
+      ':5432/app',
+    ].join('');
+    const fakeDescQuotedTabDb = [
+      'postgres',
+      '://',
+      'app',
+      ':',
+      '1234',
+      "'\\tpass@",
+      'db.prod.example',
+      ':5432/app',
+    ].join('');
+    const fakeDescSameQuoteDb = [
+      'postgres',
+      '://',
+      'user',
+      "'name@",
+      'db.prod.example',
+      ':5432/app',
+    ].join('');
+    const fakeDescBacktickSpanDb = [
+      'postgres',
+      '://',
+      'app',
+      ':',
+      '1234',
+      '` pa ss@',
       'db.prod.example',
       ':5432/app',
     ].join('');
@@ -250,6 +334,58 @@ vars:
     description: Password containing single quote truncating match before @ must still fail closed.
     production: "${fakeQuotedPassDb}"
     targets: [github:repo]
+  BENIGN_URI_WITH_EMAIL:
+    description: "Connect to \`redis://localhost:6379/\` then contact ops@kilo.ai.\\nEmail support@kilo.ai if down."
+    production: benign
+    targets: [github:repo]
+  LEAKED_DESC_UNQUOTED_SPACE_DB:
+    description: "Avoid leaking ${fakeSpaceSplitDb} in docs."
+    production: benign
+    targets: [github:repo]
+  LEAKED_SPACE_SPLIT_DB:
+    description: "Split DB credentials across spaces."
+    production: "${fakeSpaceSplitDb}"
+    targets: [github:repo]
+  LEAKED_QUERY_PASS_DB:
+    description: "DB URI with password query parameter."
+    production: "${fakeQueryPassDb}"
+    targets: [github:repo]
+  LEAKED_DESC_CODE_SPAN_QUERY_PASS_DB:
+    description: "Avoid leaking \`\`prefix \`${fakeQueryPassDb}\`\` in docs."
+    production: benign
+    targets: [github:repo]
+  LEAKED_DESC_QUOTED_SPACE_DB:
+    description: "Avoid leaking \\"${fakeDescQuotedSpaceDb}\\" in docs."
+    production: benign
+    targets: [github:repo]
+  LEAKED_DESC_QUOTED_TAB_DB:
+    description: "Avoid leaking ${fakeDescQuotedTabDb} in docs."
+    production: benign
+    targets: [github:repo]
+  LEAKED_DESC_SAME_QUOTE_DB:
+    description: "Avoid leaking '${fakeDescSameQuoteDb}' in docs."
+    production: benign
+    targets: [github:repo]
+  LEAKED_DESC_BACKTICK_SPAN_DB:
+    description: "Avoid leaking \`\`${fakeDescBacktickSpanDb}\`\` in docs."
+    production: benign
+    targets: [github:repo]
+  LEAKED_QUOTED_USER_DB:
+    description: "Quoted username before @."
+    production: "${fakeQuotedUserDb}"
+    targets: [github:repo]
+  LEAKED_NEWLINE_SPLIT_DB:
+    description: "Split DB credentials across newline."
+    production: "${fakeNewlineSplitDb}"
+    targets: [github:repo]
+  LEAKED_TAB_SPLIT_DB:
+    description: "Split DB credentials across tab."
+    production: "${fakeTabSplitDb}"
+    targets: [github:repo]
+  LEAKED_SECOND_URI_ON_LINE:
+    description: "Benign postgres://db.local/app followed by ${fakeRemoteDb} on the same line."
+    production: benign
+    targets: [github:repo]
   MANUAL_SECRET_KEY:
     description: Manual entries must still pass key-name guard checks.
     manual: true
@@ -270,11 +406,23 @@ vars:
     expect(violations.map(v => `${v.key}:${v.kind}`).sort()).toEqual([
       'EXCLUDED_PROD_VALUE:secret_value_pattern',
       'LEAKED_DESCRIPTION:secret_value_pattern',
+      'LEAKED_DESC_BACKTICK_SPAN_DB:secret_value_pattern',
+      'LEAKED_DESC_CODE_SPAN_QUERY_PASS_DB:secret_value_pattern',
+      'LEAKED_DESC_QUOTED_SPACE_DB:secret_value_pattern',
+      'LEAKED_DESC_QUOTED_TAB_DB:secret_value_pattern',
+      'LEAKED_DESC_SAME_QUOTE_DB:secret_value_pattern',
+      'LEAKED_DESC_UNQUOTED_SPACE_DB:secret_value_pattern',
+      'LEAKED_NEWLINE_SPLIT_DB:secret_value_pattern',
       'LEAKED_PEM:secret_value_pattern',
       'LEAKED_PREFIX_BYPASS_DB:secret_value_pattern',
       'LEAKED_PROD_DB:secret_value_pattern',
       'LEAKED_PROD_LOOPBACK_DB:secret_value_pattern',
+      'LEAKED_QUERY_PASS_DB:secret_value_pattern',
       'LEAKED_QUOTED_PASS_DB:secret_value_pattern',
+      'LEAKED_QUOTED_USER_DB:secret_value_pattern',
+      'LEAKED_SECOND_URI_ON_LINE:secret_value_pattern',
+      'LEAKED_SPACE_SPLIT_DB:secret_value_pattern',
+      'LEAKED_TAB_SPLIT_DB:secret_value_pattern',
       'MANUAL_SECRET_KEY:forbidden_secret_key_name',
     ]);
   });

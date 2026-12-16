@@ -52,12 +52,6 @@ const EnvVarsSchema = z
       .transform(value => value.split(','))
       .pipe(z.array(z.string().refine(isKiloExtensionRedirect)).min(1).max(2))
       .optional(),
-    /**
-     * Serves the native email sign-in (code send and code settlement). Off unless `on`. A start
-     * sends mail with no Turnstile, so it is admitted only with a verified device attestation over
-     * a single-use `email` challenge and a durable 30-starts-an-hour cap per client network.
-     */
-    UTS_NATIVE_EMAIL_SIGNIN: z.enum(['on', 'off']).optional(),
     /** Each switch reads `on` to serve its route; absent or `off` keeps it off. */
     UTS_MCP_ORG_PENDING_INTERACTIONS_MODE: z.enum(['on', 'off']).optional(),
     UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE: z.enum(['on', 'off']).optional(),
@@ -104,12 +98,6 @@ const EnvVarsSchema = z
       .pipe(z.array(z.string().min(1).max(255)).max(100))
       .optional(),
     LOGIN_ROTATION: z.enum(['on', 'off']).optional(),
-    /**
-     * The DO RPC caller-auth rollout phase (src/dos/rpc-auth.ts): `dual-accept` (the default
-     * when absent) still serves tokenless legacy callers; `enforce` refuses them once Axiom
-     * confirms `legacy = 0`.
-     */
-    UTS_DO_RPC_AUTH_MODE: z.enum(['dual-accept', 'enforce']).optional(),
     /**
      * Emits the SSO sign-in's WorkOS organization as the `sso_org` access-token claim. Off unless
      * `on`, so a rollout never hands an older `@kilocode/verify` a claim it would refuse.
@@ -188,15 +176,8 @@ export type UtsConfig = {
   environment: UtsEnvironment;
   endpoints: UtsEndpoints;
   jurisdiction: 'eu' | 'none';
-  /**
-   * The DO RPC caller-auth rollout phase (src/dos/rpc-auth.ts); `readConfig` always sets it,
-   * and an absent value on a hand-built config reads as `dual-accept`.
-   */
-  doRpcAuthMode?: 'dual-accept' | 'enforce';
   relyingParty: RelyingParty;
   extensionRedirectUris?: readonly string[];
-  /** Serves the native email sign-in; the start proves the app and caps its network (design 5.5). */
-  nativeEmailSignin?: true;
   /** Serves the MCP organization pending-interactions scopes; absent keeps them unserved. */
   mcpOrgPendingInteractions?: true;
   /** Serves the mobile organization pending-interactions scope; absent keeps it unserved. */
@@ -259,16 +240,10 @@ export type Env = {
   UTS_LOCAL_ROTATION_SECRETS?: string;
   /** `on` runs the login rotation job from the cron; absent or `off` keeps it off. */
   LOGIN_ROTATION?: string;
-  /** The DO RPC caller-auth rollout phase; absent means `dual-accept`. */
-  UTS_DO_RPC_AUTH_MODE?: string;
   /** `on` emits the `sso_org` access-token claim; absent or `off` keeps it out. */
   UTS_EMIT_SSO_ORG_CLAIM?: string;
   /** `on` admits the MCP organization pending-interactions scopes; absent keeps them unserved. */
   UTS_MCP_ORG_PENDING_INTERACTIONS_MODE?: string;
-  /** `on` admits third-party device-code grants; absent keeps them refused. */
-  UTS_THIRD_PARTY_DEVICE_GRANTS?: string;
-  /** `on` offers an organization choice on third-party consent; absent keeps the picker off. */
-  UTS_THIRD_PARTY_CONSENT_ORG_PICKER?: string;
   /** `on` admits the mobile organization pending-interactions scope; absent keeps it unserved. */
   UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE?: string;
   /** `observe` (default) logs personal domain-SSO mismatches only; `enforce` refuses them. */
@@ -378,7 +353,6 @@ export function readConfig(env: Env): UtsConfig {
     environment: vars.UTS_ENVIRONMENT,
     endpoints: UTS_ENDPOINTS[vars.UTS_ENVIRONMENT],
     jurisdiction: vars.DO_JURISDICTION,
-    doRpcAuthMode: vars.UTS_DO_RPC_AUTH_MODE ?? 'dual-accept',
     relyingParty: {
       rpId: vars.WEBAUTHN_RP_ID,
       origins: vars.WEBAUTHN_ORIGINS,
@@ -387,7 +361,6 @@ export function readConfig(env: Env): UtsConfig {
     ...(vars.UTS_EXTENSION_REDIRECT_URIS === undefined
       ? {}
       : { extensionRedirectUris: vars.UTS_EXTENSION_REDIRECT_URIS }),
-    ...(vars.UTS_NATIVE_EMAIL_SIGNIN === 'on' ? { nativeEmailSignin: true as const } : {}),
     ...(vars.UTS_MCP_ORG_PENDING_INTERACTIONS_MODE === 'on'
       ? { mcpOrgPendingInteractions: true as const }
       : {}),

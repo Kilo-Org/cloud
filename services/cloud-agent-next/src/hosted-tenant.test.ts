@@ -120,7 +120,6 @@ async function harness() {
   const env = {
     NEXTAUTH_SECRET: { get: async () => 'synthetic-legacy-secret' },
     INTERNAL_API_SECRET: { get: async () => 'synthetic-internal-secret' },
-    PR_REFRESH_SENDER_AUTH: 'legacy',
     KILOCODE_BACKEND_BASE_URL: 'https://web.test',
     HYPERDRIVE: { connectionString: 'postgres://fixture' },
     ENVIRONMENT: 'development',

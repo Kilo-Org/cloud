@@ -4,7 +4,7 @@ import {
   getAuthorizedOrgContextOrSupport,
 } from '@/lib/organizations/organization-auth';
 import { AdminStepUpGate } from '@/lib/admin/require-admin-page';
-import { isSupportAccessEnabled } from '@kilocode/web-shared/lib/admin/support-access';
+
 import { AdminAccessDenied } from '@/app/admin/components/AdminAccessDenied';
 import { adminNetworkRefusalFor } from '@kilocode/web-shared/lib/admin/admin-network';
 import { signInUrlWithCallbackPath } from '@kilocode/web-shared/lib/user/server';
@@ -69,7 +69,6 @@ export async function OrganizationByPageLayout({
     if (
       denial !== undefined &&
       denial.isPlatformAdmin &&
-      isSupportAccessEnabled() &&
       (denial.status === 403 || denial.status === 503)
     ) {
       const organizationName = await getLiveOrganizationName(organizationId);

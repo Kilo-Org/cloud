@@ -1122,7 +1122,7 @@ describe('organization modes tRPC router', () => {
       return { organization, modeId: created.mode.id };
     }
 
-    it('records a platform admin who only holds the member role removing an auto route', async () => {
+    it('refuses a platform admin who only holds the member role removing an auto route', async () => {
       const owner = await insertTestUser({ is_admin: false });
       const platformAdmin = await insertTestUser({ is_admin: true });
       const { organization, modeId } = await routedMode(owner.id);
@@ -1131,13 +1131,9 @@ describe('organization modes tRPC router', () => {
       const caller = await createSessionCallerForUser(platformAdmin.id);
       await expect(
         caller.organizations.modes.delete({ organizationId: organization.id, modeId })
-      ).resolves.toEqual({ success: true });
+      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
 
-      const rows = await elevatedRows(platformAdmin.id, organization.id);
-      expect(rows).toHaveLength(1);
-      expect(rows[0]).toMatchObject({
-        metadata: { path: 'organizations.modes.delete', modeId },
-      });
+      expect(await elevatedRows(platformAdmin.id, organization.id)).toHaveLength(0);
     });
 
     it('records nothing when a real organization admin removes an auto route', async () => {

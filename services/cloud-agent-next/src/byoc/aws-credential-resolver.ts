@@ -61,7 +61,7 @@ export async function fetchAwsByocConnection(
   });
   const url = `${base}/api/internal/byoc/connections?${query.toString()}`;
   const credential = await webInternalCredential({
-    auth: webSenderAuth(env, 'BYOC_LOOKUP_SENDER_AUTH'),
+    auth: webSenderAuth(env),
     sts: env.STS,
     stsIssuer: env.STS_ISSUER,
     production: env.ENVIRONMENT === 'production',

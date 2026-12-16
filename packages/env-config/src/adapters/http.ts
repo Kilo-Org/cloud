@@ -96,10 +96,11 @@ export async function fetchWithRetry(
   const method = (init.method ?? 'GET').toUpperCase();
   const isPost = method === 'POST';
 
+  const safeInit: RequestInit = { ...init, redirect: 'manual' };
   let lastError: unknown;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
-      const response = await fetchFn(url, init);
+      const response = await fetchFn(url, safeInit);
       if (response.ok || !isRetryableResponse(response, method) || attempt === maxAttempts) {
         return response;
       }

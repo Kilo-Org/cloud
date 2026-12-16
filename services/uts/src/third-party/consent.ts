@@ -57,7 +57,6 @@ export type ConsentDeps = {
   config: UtsConfig;
   thirdParty: ThirdPartyAccess;
   scopes: ScopeRegistry;
-  organizationPickerEnabled?: boolean;
   /** The clock the consent screen reads to decide whether the sign-in is recent; tests fix it. */
   now?: () => number;
 };
@@ -133,7 +132,6 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
     }
     const client = pending.client;
     const preregistered = isPreregisteredThirdPartyClientId(client.clientId);
-    const pickerEnabled = preregistered || deps.organizationPickerEnabled === true;
     // Every consent and confirm page is bound to the browser session that rendered it, so a form
     // from another account's tab cannot approve this request under the signed-in account.
     const formBinding = await authorizationFormBinding(session.sessionId, request);
@@ -147,7 +145,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
       checkedScopes?: ReadonlySet<string>
     ): Promise<HandoffResult> => {
       try {
-        const showPicker = pickerEnabled && selected === undefined;
+        const showPicker = selected === undefined;
         const stale = state === 'gate' || needsPasskeyStepUp(session.authTime, now());
         const { picker, sessionNeedsStepUp, hasPasskey, consentedOrgs } =
           showPicker || stale
@@ -383,16 +381,15 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
     if (
       orgField.status === 'repeated' ||
       submittedOrg === undefined ||
-      (orgField.status !== 'absent' && (selected !== undefined || !pickerEnabled))
+      (orgField.status !== 'absent' && selected !== undefined)
     ) {
       return { status: 'denied' };
     }
     const orgId =
       selected?.organizationId ?? (orgField.status === 'present' ? submittedOrg : pending.orgHint);
     if (
-      pickerEnabled &&
-      (accountOnlyRefusal(pending.scopes, orgId, deps.scopes) !== null ||
-        (orgId === null && orgScopeRefusal(pending.scopes, null, null, deps.scopes) !== null))
+      accountOnlyRefusal(pending.scopes, orgId, deps.scopes) !== null ||
+      (orgId === null && orgScopeRefusal(pending.scopes, null, null, deps.scopes) !== null)
     ) {
       return { status: 'denied' };
     }

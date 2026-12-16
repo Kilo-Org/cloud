@@ -21,10 +21,7 @@ export default defineConfig({
         bindings: {
           PUSH_SINK_MODE: '',
           WORKER_ENV: 'development',
-          // Production requires STS without a selector; the unit suite exercises the development
-          // profile, where these switches still admit the shared secret.
           STS_ENVIRONMENT: 'development',
-          INTERNAL_CREDENTIAL_ACCEPT: 'legacy-only',
         },
         secretsStoreSecrets: {
           APNS_PRIVATE_KEY: { store_id: 'test-store', secret_name: 'APNS_PRIVATE_KEY' },

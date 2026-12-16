@@ -45,7 +45,6 @@
     "DO_JURISDICTION": "eu",
     "STS_ISSUER": "https://sts.kilo-sts.dev",
     "WEB_ORIGIN": "https://app.kilo.ai",
-    "IRP_DO_RPC_AUTH_MODE": "enforce",
   },
 
   "ratelimits": [

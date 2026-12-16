@@ -120,62 +120,10 @@ describe('authorizeInternalApiRequest observation (design 9.4 item 9)', () => {
   });
 });
 
-describe('authorizeInternalServiceRequest production pinning', () => {
-  const edges = [['mcp_catalog_token', 'MCP_CATALOG_TOKEN_RECEIVER_AUTH']] as const;
-
-  beforeEach(() => {
-    delete process.env.VERCEL_ENV;
-    delete process.env.VERCEL_TARGET_ENV;
-    for (const [, selector] of edges) delete process.env[selector];
-  });
-
-  afterEach(() => {
-    delete process.env.VERCEL_ENV;
-    delete process.env.VERCEL_TARGET_ENV;
-    for (const [, selector] of edges) delete process.env[selector];
-  });
-
-  it.each(edges)('pins %s to STS on the production target', async (edge, selector) => {
-    process.env.VERCEL_ENV = 'production';
-    process.env.VERCEL_TARGET_ENV = 'production';
-    process.env[selector] = 'dual';
-    const legacy = jest.fn(async () => null);
-
-    const refusal = await authorizeInternalServiceRequest(
-      request({ authorization: 'Bearer legacy-secret' }),
-      edge,
-      edge,
-      legacy
-    );
-
-    // No STS deployment in this fixture, so the pinned edge answers 503 instead of running the
-    // legacy check the switch would still select outside production.
-    expect(refusal).toBeInstanceOf(Response);
-    expect((refusal as Response).status).toBe(503);
-    expect(legacy).not.toHaveBeenCalled();
-  });
-
-  it.each(edges)('keeps %s on its switch outside production', async (edge, selector) => {
-    process.env[selector] = 'legacy';
-    const legacy = jest.fn(async () => null);
-
-    expect(
-      await authorizeInternalServiceRequest(
-        request({ authorization: 'Bearer legacy-secret' }),
-        edge,
-        edge,
-        legacy
-      )
-    ).toEqual({ credential: 'legacy' });
-    expect(legacy).toHaveBeenCalledTimes(1);
-  });
-});
-
 describe('a dual-phase edge keeps its legacy credential in production', () => {
   const edges = [
     ['uptime_probe', 'UPTIME_PROBE_RECEIVER_AUTH'],
     ['code_review_health', 'CODE_REVIEW_HEALTH_RECEIVER_AUTH'],
-    ['dispatch_health', 'DISPATCH_HEALTH_RECEIVER_AUTH'],
   ] as const;
 
   beforeEach(() => {

@@ -1,8 +1,10 @@
 # Centralized production-exclusive PUBLIC EAS project environment variables for `kilo-app`.
 # Secrets, sensitive variables, account-shared variables, and multi-environment variables remain
 # outside this manifest and are skipped as protected by `@kilocode/env-config`.
+
 vars:
   GOOGLE_PLAY_INTEGRITY_PROJECT_NUMBER:
     description: Google Cloud project number used for Android Play Integrity attestation in production EAS builds.
-    values:
-      eas:mobile: '477580011579'
+    production: '477580011579'
+    targets:
+      - eas:mobile

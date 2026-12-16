@@ -41,6 +41,23 @@ test('the build inlines the STS workload of its Vercel identity', async () => {
   assert.equal(nextConfig.env?.KILO_STS_WORKLOAD, 'ai-gateway');
 });
 
+test('refuses the retired staging target in vercel.mjs and next.config.mjs with or without VERCEL', () => {
+  for (const mod of ['./vercel.mjs', './next.config.mjs']) {
+    for (const extra of [{ VERCEL: '1' }, {}]) {
+      assert.throws(
+        () =>
+          execFileSync(process.execPath, ['--input-type=module', '-e', `await import('${mod}');`], {
+            cwd: import.meta.dirname,
+            env: { PATH: process.env.PATH, VERCEL_TARGET_ENV: 'staging', ...extra },
+            encoding: 'utf8',
+            stdio: 'pipe',
+          }),
+        /The staging Vercel target is retired/
+      );
+    }
+  }
+});
+
 test('emits wildcard CORS headers on public gateway routes and excludes internal routes', async () => {
   const require = createRequire(import.meta.url);
   const { pathToRegexp } = require('next/dist/compiled/path-to-regexp');

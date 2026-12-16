@@ -63,7 +63,9 @@ export function NamedPolicyEditorPanel({
     return (
       <p role="alert" className="type-body text-muted-foreground p-5">
         {selected
-          ? `This schema ${selected.schema_version} policy cannot be edited while schema ${list.data.activeSchemaVersion} is active.`
+          ? selected.schema_version === list.data.activeSchemaVersion
+            ? `This schema ${selected.schema_version} policy cannot be edited because its document is invalid.`
+            : `This schema ${selected.schema_version} policy cannot be edited while schema ${list.data.activeSchemaVersion} is active.`
           : 'Policy not found.'}
       </p>
     );

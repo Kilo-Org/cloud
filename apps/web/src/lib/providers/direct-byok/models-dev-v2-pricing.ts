@@ -41,11 +41,21 @@ const context = z
   .transform(({ context }) => ('gt' in context ? context.gt + 1 : context.gte));
 const when = z.union([context, utc]).optional().catch(undefined);
 const price = z.number().nonnegative();
-// As in models.dev's v1 projection, the first TTL is the provider's default write price.
+const secondsPerUnit: Record<string, number> = { s: 1, m: 60, h: 3600, d: 86400 };
+
+function ttlSeconds(ttl: string) {
+  return Number(ttl.slice(0, -1)) * secondsPerUnit[ttl.slice(-1)];
+}
+
+// models.dev lists the default (shortest) TTL first, but the jsonb cache reorders keys.
 const write = z
   .union([
     price,
-    z.record(z.string().regex(/^\d+[smhd]$/), price).transform(ttls => Object.values(ttls)[0]),
+    z
+      .record(z.string().regex(/^\d+[smhd]$/), price)
+      .transform(
+        ttls => Object.entries(ttls).sort(([a], [b]) => ttlSeconds(a) - ttlSeconds(b))[0]?.[1]
+      ),
   ])
   .optional();
 const input = z.object({

@@ -18,6 +18,16 @@ const base = {
 };
 
 describe('modelsDevV2Pricing', () => {
+  test.each([
+    { write: { '1h': 2, '5m': 1.25 }, expected: 1.25 },
+    { write: { '12h': 3, '30m': 0 }, expected: 0 },
+  ])('selects the default cache write rate after jsonb reorders $write', ({ write, expected }) => {
+    const tiers = modelsDevV2Pricing({
+      text: { ...text, input: { price: 1, cache: { write } } },
+    });
+    expect(tiers?.[0].pricing.input_cache_write_per_million).toBe(expected);
+  });
+
   test('imports opencode-go/deepseek-v4-pro weekday surcharges', () => {
     expect(modelsDevV2Pricing({ text, multipliers: [{ when: peak, factor: 2 }] })).toEqual([
       {

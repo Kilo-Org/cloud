@@ -62,7 +62,7 @@ export type GatewayBearer =
        */
       interactiveSso?: GatewayInteractiveSso;
     }
-  | { kind: 'uts-org-bot'; organizationId: string }
+  | { kind: 'uts-org-bot'; organizationId: string; botUserId?: string }
   | {
       kind: 'uts-cimd';
       subject: string;

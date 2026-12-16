@@ -51,6 +51,12 @@ const INTERNAL_BOT_PAYER_ORGANIZATION_ID = '9d278969-5453-4ae3-a51f-a8d2274a7b56
 
 export const KWF_INFERENCE_GRANTS: readonly InternalBotGrant[] = [
   {
+    workload: 'kwf-e2e-runner',
+    organizationId: INTERNAL_BOT_PAYER_ORGANIZATION_ID,
+    subjects: ['bot-internal-kwf-scanner'],
+    maxLifetimeSeconds: 900,
+  },
+  {
     workload: 'kwf-scanner',
     organizationId: INTERNAL_BOT_PAYER_ORGANIZATION_ID,
     subjects: ['bot-internal-kwf-scanner'],

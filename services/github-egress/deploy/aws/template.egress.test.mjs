@@ -165,14 +165,19 @@ test('one Auto Scaling group runs in each private subnet and both roll on an AMI
       },
     });
   }
-  // Fresh stacks must create each AZ's NAT route and subnet association before instances boot and
-  // call cfn-signal, and EgressGroupB rolls only after EgressGroupA proves healthy.
+  // Fresh stacks must create each AZ's full outbound path (public IGW route + NAT subnet
+  // association + private NAT route + private subnet association) before instances boot and call
+  // cfn-signal, and EgressGroupB rolls only after EgressGroupA proves healthy.
   assert.deepEqual(resources.EgressGroupA.DependsOn, [
+    'PublicRoute',
+    'PublicSubnetARouteAssociation',
     'PrivateRouteA',
     'PrivateSubnetARouteAssociation',
   ]);
   assert.deepEqual(resources.EgressGroupB.DependsOn, [
     'EgressGroupA',
+    'PublicRoute',
+    'PublicSubnetBRouteAssociation',
     'PrivateRouteB',
     'PrivateSubnetBRouteAssociation',
   ]);

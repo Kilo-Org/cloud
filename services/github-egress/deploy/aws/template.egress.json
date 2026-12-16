@@ -813,7 +813,12 @@
     },
     "EgressGroupA": {
       "Type": "AWS::AutoScaling::AutoScalingGroup",
-      "DependsOn": ["PrivateRouteA", "PrivateSubnetARouteAssociation"],
+      "DependsOn": [
+        "PublicRoute",
+        "PublicSubnetARouteAssociation",
+        "PrivateRouteA",
+        "PrivateSubnetARouteAssociation"
+      ],
       "CreationPolicy": {
         "ResourceSignal": {
           "Count": 1,
@@ -868,7 +873,13 @@
     },
     "EgressGroupB": {
       "Type": "AWS::AutoScaling::AutoScalingGroup",
-      "DependsOn": ["EgressGroupA", "PrivateRouteB", "PrivateSubnetBRouteAssociation"],
+      "DependsOn": [
+        "EgressGroupA",
+        "PublicRoute",
+        "PublicSubnetBRouteAssociation",
+        "PrivateRouteB",
+        "PrivateSubnetBRouteAssociation"
+      ],
       "CreationPolicy": {
         "ResourceSignal": {
           "Count": 1,

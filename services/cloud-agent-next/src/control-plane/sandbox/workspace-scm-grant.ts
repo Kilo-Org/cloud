@@ -341,6 +341,12 @@ export function workspaceScmIssueFailure(error: unknown): WorkspaceScmIssueFailu
   if (cause instanceof AwsScmContainmentError) return denied(cause.reason);
   if (cause instanceof WorkspaceScmRefusal) return denied(cause.reason);
   if (cause instanceof OrganizationAccessRevokedError) return denied('organization_access_revoked');
+  if (cause instanceof ScmCapabilityIssueError && cause.ambiguousInstallation)
+    return {
+      code: 'repository_credential_unavailable',
+      retryable: true,
+      reason: 'ambiguous_github_installation',
+    };
   if (cause instanceof ScmCapabilityIssueError && cause.kind === 'denied')
     return denied(cause.githubCapabilityDenialReason ?? 'scm_capability_denied');
   if (cause instanceof ScmCapabilityIssueError)

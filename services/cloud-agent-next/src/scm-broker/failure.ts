@@ -94,6 +94,11 @@ export class ScmCapabilityIssueError extends Error {
    * eligible installation, which keeps its existing handling.
    */
   readonly githubCapabilityDenialReason?: GitHubCapabilityDenialReason;
+  /**
+   * GitHub found more than one eligible installation: the account already has access and only
+   * the broker can choose. Its `kind` stays `denied`, but it is no repository-access denial.
+   */
+  readonly ambiguousInstallation: boolean;
 
   constructor(
     platform: ScmPlatform,
@@ -106,9 +111,11 @@ export class ScmCapabilityIssueError extends Error {
     );
     this.name = 'ScmCapabilityIssueError';
     this.kind = kind;
+    this.ambiguousInstallation =
+      platform === 'github' && isAmbiguousInstallation(reason, rejectionProvenance);
     this.githubCapabilityDenialReason =
       platform === 'github' &&
-      !isAmbiguousInstallation(reason, rejectionProvenance) &&
+      !this.ambiguousInstallation &&
       (reason === GITHUB_INSTALLATION_TOKEN_REJECTED ||
         reason === GITHUB_IP_ALLOW_LIST ||
         isGitHubRepositoryAccessDenialReason(reason))

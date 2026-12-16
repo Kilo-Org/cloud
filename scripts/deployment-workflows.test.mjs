@@ -1753,6 +1753,16 @@ test('sync-env-vars manages GitHub repo variables from manifest with no protecte
   assert.equal(driftJob.with.target_environment, 'production-vercel-env-drift');
   assert.match(String(driftJob.with.vercel_oidc_policy_id), /ENV_SYNC_VERCEL_DRIFT_OIDC_POLICY_ID/);
   assert.match(String(production.jobs['sync-vercel-env'].if), /has_env_manifest == 'true'/);
+  // Secure-proxy manual deploys reconcile their own Vercel target before staging.
+  assert.equal(
+    secureProxy.jobs['sync-vercel-env'].with.target,
+    'vercel:kilocode-ai-gateway-secure-proxy'
+  );
+  assert.equal(
+    secureProxy.jobs['sync-vercel-env'].with.target_environment,
+    'production-vercel-env-sync'
+  );
+  assert.ok(secureProxy.jobs['stage-secure-proxy'].needs.includes('sync-vercel-env'));
   // Dedicated least-privilege EAS reconciliation workload (never reuse ci-kilo-app-release).
   assert.equal(syncWf.jobs['sync-eas'].with.sts_workload, 'ci-eas-env-sync');
 
@@ -4306,7 +4316,11 @@ test('only Vercel stage, promotion, decision, db-gate, Worker deploy and MCP rel
       ['stage-app', 'stage-ai-gateway', 'promote-app', 'promote-ai-gateway'],
     ],
     ['redeploy-web', redeploy, ['stage-app', 'promote-app']],
-    ['deploy-ai-gateway-secure-proxy', secureProxy, ['stage-secure-proxy', 'promote-secure-proxy']],
+    [
+      'deploy-ai-gateway-secure-proxy',
+      secureProxy,
+      ['stage-secure-proxy', 'promote-secure-proxy', 'sync-vercel-env'],
+    ],
   ]) {
     assert.equal(deployment.permissions['id-token'], undefined, `${name} workflow-level block`);
     const minting = Object.entries(deployment.jobs)

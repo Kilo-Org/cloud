@@ -5060,6 +5060,52 @@ export const organization_seats_purchases = pgTable(
 
 export type OrganizationSeatsPurchase = typeof organization_seats_purchases.$inferSelect;
 
+export type PaidSeatCoverageStatus = 'active' | 'revoked';
+
+export const organization_paid_seat_coverage = pgTable(
+  'organization_paid_seat_coverage',
+  {
+    id: idPrimaryKeyColumn,
+    organization_id: uuid()
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    subscription_stripe_id: text().notNull(),
+    invoice_stripe_id: text().notNull(),
+    period_start: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+    period_end: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+    paid_seat_quantity: integer().notNull(),
+    net_paid_amount_cents: integer().notNull(),
+    subscription_status: text().notNull(),
+    status: text().$type<PaidSeatCoverageStatus>().notNull(),
+    stripe_event_version: bigint({ mode: 'number' }).notNull(),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+    updated_at: timestamp({ withTimezone: true, mode: 'string' })
+      .defaultNow()
+      .notNull()
+      .$onUpdateFn(() => sql`now()`),
+  },
+  table => [
+    unique('UQ_organization_paid_seat_coverage_invoice').on(table.invoice_stripe_id),
+    index('IDX_organization_paid_seat_coverage_org_subscription').on(
+      table.organization_id,
+      table.subscription_stripe_id
+    ),
+    index('IDX_organization_paid_seat_coverage_lookup').on(
+      table.organization_id,
+      table.status,
+      table.period_start,
+      table.period_end
+    ),
+    check(
+      'CHK_organization_paid_seat_coverage_status',
+      sql`${table.status} IN ('active', 'revoked')`
+    ),
+  ]
+);
+
+export type OrganizationPaidSeatCoverage = typeof organization_paid_seat_coverage.$inferSelect;
+export type NewOrganizationPaidSeatCoverage = typeof organization_paid_seat_coverage.$inferInsert;
+
 export const organization_audit_logs = pgTable(
   'organization_audit_logs',
   {

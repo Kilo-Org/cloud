@@ -77,6 +77,7 @@ it('retains the higher floor from the stored scan state', async () => {
     })
   );
 
+  await expect(stub.legacyFloor()).resolves.toBe(300);
   await stub.check(stream);
 
   const [floor, state] = await runInDurableObject(stub, async (_instance, storage) => [

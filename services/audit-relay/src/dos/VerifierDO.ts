@@ -166,8 +166,11 @@ export class VerifierDO extends DurableObject<Env> {
   }
 
   async legacyFloor(): Promise<number> {
-    const savedFloor = await this.ctx.storage.get<number>(LEGACY_FLOOR);
-    return savedFloor ?? (await this.ctx.storage.get<HoleScanState>(STATE))?.legacyFloor ?? 0;
+    const [stored, savedFloor] = await Promise.all([
+      this.ctx.storage.get<HoleScanState>(STATE),
+      this.ctx.storage.get<number>(LEGACY_FLOOR),
+    ]);
+    return Math.max(savedFloor ?? 0, stored?.legacyFloor ?? 0);
   }
 
   /**

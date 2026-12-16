@@ -235,7 +235,15 @@ export async function decideGatewayUtsAccess(
         reason: 'bot_key_org',
       } as const;
     }
-    return { kind: 'uts-org-bot', organizationId } as const;
+    const botUserId =
+      typeof result.caller.botUserId === 'string' && result.caller.botUserId.length > 0
+        ? result.caller.botUserId
+        : undefined;
+    return {
+      kind: 'uts-org-bot',
+      organizationId,
+      ...(botUserId !== undefined ? { botUserId } : {}),
+    } as const;
   }
   if (result.credential === 'pat') {
     if (result.caller.kind !== 'pat') {

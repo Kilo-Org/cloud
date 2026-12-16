@@ -422,6 +422,9 @@ async function authorizePresentedBearer(
     if (requested !== null && requested.toLowerCase() !== bearer.organizationId) {
       return refuse({ status: 403, error: 'org_mismatch', reason: 'bot_key_org' });
     }
+    if (bearer.botUserId !== undefined) {
+      return getGatewayUtsAccount(bearer.botUserId, bearer.organizationId);
+    }
     return getGatewayUtsOrganizationBot(bearer.organizationId);
   }
   if (bearer.kind === 'uts') {

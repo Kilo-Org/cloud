@@ -58,6 +58,7 @@ import {
 import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organizations/trial-middleware';
 
 import {
+  inviteConsumesSeat,
   ORGANIZATION_BILLING_ROLES,
   ORGANIZATION_INVITE_SEAT_LIMIT_REACHED,
   ORGANIZATION_MANAGE_ROLES,
@@ -473,29 +474,7 @@ export const organizationsMembersRouter = createTRPCRouter({
       // a target promoted to owner before the plan cannot be demoted by an
       // admin who was cleared only for the former role.
       let lockedHeldRoles: OrganizationRole[] | undefined;
-      const authorizeLockedRole = async (
-        lockedRole: OrganizationRole,
-        actorRoles: { role: OrganizationRole }[]
-      ) => {
-        if (lockedRole !== targetMember.role) {
-          throw new TRPCError({
-            code: 'CONFLICT',
-            message: 'Member role changed; retry the operation',
-          });
-        }
-        const lockedAuthority = await requireOwnerAuthority(
-          ctx,
-          organizationId,
-          {
-            currentRole: lockedRole,
-            nextRole: role,
-          },
-          actorRoles
-        );
-        if (lockedAuthority.staffAdmitted) {
-          lockedHeldRoles = [...new Set(actorRoles.map(row => row.role))];
-        }
-      };
+      const addsSeat = !inviteConsumesSeat(targetMember.role) && inviteConsumesSeat(role);
 
       return runElevatedOrganizationWrite(
         ctx,
@@ -515,7 +494,45 @@ export const organizationsMembersRouter = createTRPCRouter({
           const updatedUserEmail = updatedUser?.google_user_email || 'unknown';
 
           const updateResult = await updateUserRoleInOrganization(organizationId, memberId, role, {
-            authorization: { actorId: user.id, check: authorizeLockedRole },
+            authorization: {
+              actorId: user.id,
+              // Invites take this lock before touching organization rows. A stale
+              // target role aborts below, so this decision cannot miss a promotion.
+              beforeLock: addsSeat ? tx => lockOrganizationInvites(tx, organizationId) : undefined,
+              async check(lockedRole, actorRoles, tx) {
+                if (lockedRole !== targetMember.role) {
+                  throw new TRPCError({
+                    code: 'CONFLICT',
+                    message: 'Member role changed; retry the operation',
+                  });
+                }
+                const lockedAuthority = await requireOwnerAuthority(
+                  ctx,
+                  organizationId,
+                  { currentRole: lockedRole, nextRole: role },
+                  actorRoles
+                );
+                if (lockedAuthority.staffAdmitted) {
+                  lockedHeldRoles = [...new Set(actorRoles.map(row => row.role))];
+                }
+                if (addsSeat) {
+                  try {
+                    await assertInviteSeatCapacity(tx, organizationId, role);
+                  } catch (error) {
+                    if (
+                      error instanceof Error &&
+                      error.message === ORGANIZATION_INVITE_SEAT_LIMIT_REACHED
+                    ) {
+                      throw new TRPCError({
+                        code: 'PRECONDITION_FAILED',
+                        message: ORGANIZATION_INVITE_SEAT_LIMIT_REACHED,
+                      });
+                    }
+                    throw error;
+                  }
+                }
+              },
+            },
             async afterUpdate(tx) {
               await createAuditLog({
                 action: 'organization.member.change_role',

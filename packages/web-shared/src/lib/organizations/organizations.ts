@@ -693,9 +693,11 @@ export async function updateUserRoleInOrganization(
     afterUpdate?: (tx: DrizzleTransaction) => Promise<void>;
     authorization?: {
       actorId: string;
+      beforeLock?: (tx: DrizzleTransaction) => Promise<void>;
       check: (
         lockedRole: OrganizationRole,
-        actorRoles: { role: OrganizationRole }[]
+        actorRoles: { role: OrganizationRole }[],
+        tx: DrizzleTransaction
       ) => Promise<void>;
     };
   }
@@ -762,6 +764,7 @@ export async function updateUserRoleInOrganization(
   const readLockedMember = async (tx: DrizzleTransaction) => {
     const authorization = options?.authorization;
     if (authorization) {
+      await authorization.beforeLock?.(tx);
       const id = organizationId.toLowerCase();
       const fields = {
         id: organizations.id,
@@ -801,7 +804,8 @@ export async function updateUserRoleInOrganization(
       if (member) {
         await authorization.check(
           member.role,
-          await loadEffectiveMembershipRows(authorization.actorId, id, tx)
+          await loadEffectiveMembershipRows(authorization.actorId, id, tx),
+          tx
         );
       }
       return member;

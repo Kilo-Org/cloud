@@ -1585,10 +1585,7 @@ describe('Organizations', () => {
 
       test('membership-removed: an authorized demotion names the locked actor', async () => {
         const { owner, member, organization } = await memberWithRole('admin');
-        const check = jest.fn<
-          Promise<void>,
-          [lockedRole: OrganizationRole, actorRoles: { role: OrganizationRole }[]]
-        >(async () => undefined);
+        const check = jest.fn(async () => undefined);
 
         await expect(
           updateUserRoleInOrganization(organization.id, member.id, 'member', {
@@ -1596,7 +1593,7 @@ describe('Organizations', () => {
           })
         ).resolves.toEqual({ success: true, updated: 'membership' });
 
-        expect(check).toHaveBeenCalledWith('admin', expect.any(Array));
+        expect(check).toHaveBeenCalledWith('admin', expect.any(Array), expect.anything());
         await expect(authorityRows(member.id)).resolves.toEqual([
           {
             kind: 'membership-removed',

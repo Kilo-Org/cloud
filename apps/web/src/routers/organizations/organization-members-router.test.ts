@@ -571,6 +571,52 @@ describe('organizations members trpc router', () => {
   });
 
   describe('update procedure', () => {
+    it('requires a free Teams seat to promote a billing manager to member', async () => {
+      const owner = await insertTestUser();
+      const organization = await createOrganization('Billing Manager Promotion', owner.id);
+      await db
+        .update(organizations)
+        .set({ plan: 'teams', require_seats: true, seat_count: 1 })
+        .where(eq(organizations.id, organization.id));
+      await addUserToOrganization(organization.id, billingManagerUser.id, 'billing_manager');
+      const caller = await createCallerForUser(owner.id);
+      const input = { organizationId: organization.id, memberId: billingManagerUser.id };
+      const readRole = async () => {
+        const [membership] = await db
+          .select({ role: organization_memberships.role })
+          .from(organization_memberships)
+          .where(
+            and(
+              eq(organization_memberships.organization_id, input.organizationId),
+              eq(organization_memberships.kilo_user_id, input.memberId)
+            )
+          );
+        return membership?.role;
+      };
+
+      await expect(getOrganizationSeatUsage(organization.id)).resolves.toEqual({
+        used: 1,
+        total: 1,
+      });
+      await expect(
+        caller.organizations.members.update({ ...input, role: 'member' })
+      ).rejects.toMatchObject({
+        code: 'PRECONDITION_FAILED',
+        message: ORGANIZATION_INVITE_SEAT_LIMIT_REACHED,
+      });
+      await expect(readRole()).resolves.toBe('billing_manager');
+
+      await db
+        .update(organizations)
+        .set({ seat_count: 2 })
+        .where(eq(organizations.id, organization.id));
+      await caller.organizations.members.update({ ...input, role: 'member' });
+      await expect(readRole()).resolves.toBe('member');
+
+      await caller.organizations.members.update({ ...input, role: 'billing_manager' });
+      await expect(readRole()).resolves.toBe('billing_manager');
+    });
+
     it('should update member role for organization owner', async () => {
       const targetUser = await insertTestUser({
         google_user_email: `${crypto.randomUUID()}@owner-promote.example.com`,

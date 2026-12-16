@@ -1202,7 +1202,7 @@ vars:
       - worker:sts-local
   STS_BROKER_CALLER_ENFORCE_WORKLOADS_STS:
     description: Cloudflare Worker Wrangler non-secret variable `STS_BROKER_CALLER_ENFORCE_WORKLOADS`.
-    production: audit-relay,auto-routing,auto-routing-benchmark,cloudflare-gmail-push,cloudflare-scim-sync,cloudflare-security-sync,cloudflare-webhook-agent-ingest,container-usage-meter,event-service,git-token-service,internal-read-proxy,kilo-ai-attribution,kilo-chat,kilo-code-review-worker,kilo-mcp,kilo-ops,kiloclaw,kiloclaw-billing,kiloclaw-inbound-email,latency-ingest,models-health-check,notifications,o11y,security-auto-analysis,session-ingest,session-sync,usage-ingest,uts,web-health-check
+    production: ''
     targets:
       - target: worker:sts
         as: STS_BROKER_CALLER_ENFORCE_WORKLOADS

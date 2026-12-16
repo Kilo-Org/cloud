@@ -1941,7 +1941,7 @@ describe('user automatic git settings', () => {
   it('does not apply personal defaults to an automation origin', async () => {
     const resolved = await preflightSessionCreation(
       request({ options: { createdOnPlatform: 'code-review' } }),
-      context,
+      reviewContext,
       'prepareSession'
     );
 

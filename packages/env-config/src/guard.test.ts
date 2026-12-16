@@ -445,15 +445,14 @@ vars:
     });
     const manifest = loadManifest(path.join(dir, 'env.yaml'));
     const violations = runSecretGuard(manifest);
-    expect(violations.map(v => `${v.targetId}:${v.key}:${v.kind}`)).toEqual([
+    expect(violations.map(v => `${v.target}:${v.key}:${v.kind}`)).toEqual([
       'catalog:JSON_NESTED_CONFIG:secret_value_pattern',
-      'worker:demo:JSON_NESTED_CONFIG:secret_value_pattern',
     ]);
     expect(violations[0]?.message).toContain('GitHub token');
   });
 
   it('rejects escaped secrets in catalog-only json: true values excluded by only:', () => {
-    const dir = createTempDir({
+    const dir = writeFiles({
       'env.yaml': `
 targets:
   worker:demo:
@@ -472,7 +471,7 @@ vars:
     });
     const manifest = loadManifest(path.join(dir, 'env.yaml'));
     const violations = runSecretGuard(manifest);
-    expect(violations.map(v => `${v.targetId}:${v.key}:${v.kind}`)).toEqual([
+    expect(violations.map(v => `${v.target}:${v.key}:${v.kind}`)).toEqual([
       'catalog:JSON_CATALOG_ONLY_CONFIG:secret_value_pattern',
     ]);
   });

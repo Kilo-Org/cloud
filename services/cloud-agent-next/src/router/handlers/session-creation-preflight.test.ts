@@ -275,6 +275,123 @@ describe('session creation preflight', () => {
     expect(assertRepositoryAccessMock).not.toHaveBeenCalled();
   });
 
+  it('refuses the review origin from a request label with no verified admission', async () => {
+    const creation = request({ options: { createdOnPlatform: 'code-review' } });
+
+    await expect(
+      preflightSessionCreation(creation, context, 'prepareSession')
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'The code review origin requires the code review service',
+    });
+    expect(assertRepositoryAccessMock).not.toHaveBeenCalled();
+  });
+
+  it('admits a verified development legacy caller and keeps the assignment check', async () => {
+    const creation = request({
+      options: { kilocodeOrganizationId: 'org-1', createdOnPlatform: 'code-review' },
+      repository: {
+        type: 'github',
+        repo: 'acme/repo',
+        githubIntegrationId: '123e4567-e89b-42d3-a456-426614174022',
+        githubAccessPurpose: 'agent',
+        githubRepositoryId: 4242,
+      },
+    });
+
+    await preflightSessionCreation(
+      creation,
+      {
+        ...context,
+        env: { ...context.env, ENVIRONMENT: 'development' },
+        internalCredentialMethod: 'legacy_shared_secret',
+      },
+      'prepareSession'
+    );
+
+    expect(assertRepositoryAccessMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        orgId: 'org-1',
+        delegatedCodeReview: true,
+        repository: expect.objectContaining({ githubRepositoryId: 4242 }),
+      })
+    );
+  });
+
+  it('refuses the development legacy caller when the review assignment is missing', async () => {
+    const creation = request({
+      options: { kilocodeOrganizationId: 'org-1', createdOnPlatform: 'code-review' },
+      repository: {
+        type: 'github',
+        repo: 'acme/repo',
+        githubIntegrationId: '123e4567-e89b-42d3-a456-426614174022',
+        githubAccessPurpose: 'agent',
+        githubRepositoryId: 4242,
+      },
+    });
+    assertRepositoryAccessMock.mockRejectedValueOnce(
+      new TRPCError({
+        code: 'BAD_REQUEST',
+        message: 'GitHub repository authorization failed (review_repository_not_assigned)',
+      })
+    );
+
+    await expect(
+      preflightSessionCreation(
+        creation,
+        {
+          ...context,
+          env: { ...context.env, ENVIRONMENT: 'development' },
+          internalCredentialMethod: 'legacy_shared_secret',
+        },
+        'prepareSession'
+      )
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'GitHub repository authorization failed (review_repository_not_assigned)',
+    });
+  });
+
+  it('refuses the development legacy caller outside prepareSession', async () => {
+    const creation = request({ options: { createdOnPlatform: 'code-review' } });
+
+    await expect(
+      preflightSessionCreation(
+        creation,
+        {
+          ...context,
+          env: { ...context.env, ENVIRONMENT: 'development' },
+          internalCredentialMethod: 'legacy_shared_secret',
+        },
+        'updateSession'
+      )
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'The code review origin requires the code review service',
+    });
+    expect(assertRepositoryAccessMock).not.toHaveBeenCalled();
+  });
+
+  it('refuses a development legacy caller in the e2e environment', async () => {
+    const creation = request({ options: { createdOnPlatform: 'code-review' } });
+
+    await expect(
+      preflightSessionCreation(
+        creation,
+        {
+          ...context,
+          env: { ...context.env, ENVIRONMENT: 'e2e' },
+          internalCredentialMethod: 'legacy_shared_secret',
+        },
+        'prepareSession'
+      )
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'The code review origin requires the code review service',
+    });
+    expect(assertRepositoryAccessMock).not.toHaveBeenCalled();
+  });
+
   it('keeps an interactive create outside the delegated-review check', async () => {
     const creation = request({
       options: { kilocodeOrganizationId: 'org-1', createdOnPlatform: 'cloud-agent-web' },

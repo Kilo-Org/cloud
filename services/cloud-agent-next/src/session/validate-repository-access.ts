@@ -32,8 +32,9 @@ type AccessContext = {
   userId: string;
   orgId?: string;
   /**
-   * Set only by the authenticated Code Reviewer caller. Every GitHub access it
-   * makes to a shared association must also hold a current review repository
+   * Set only for a code-review origin admitted by the authenticated Code Reviewer
+   * caller or by the verified local-development legacy caller. Every GitHub access
+   * it makes to a shared association must also hold a current review repository
    * assignment; a missing one fails the session instead of falling back to
    * ordinary agent access.
    */

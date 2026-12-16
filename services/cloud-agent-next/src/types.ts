@@ -831,6 +831,11 @@ export type TRPCContext = {
    * `internalApiProtectedProcedure`, never from `Authorization` and never a user identity.
    */
   internalServiceWorkload?: string;
+  /**
+   * The verified service credential method that admitted this internal procedure. Set only by
+   * `internalApiProtectedProcedure`, never from a header, so a request label cannot claim it.
+   */
+  internalCredentialMethod?: 'sts' | 'legacy_shared_secret';
 };
 
 export type SystemSandboxUsageEvent = {

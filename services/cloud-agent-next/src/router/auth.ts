@@ -283,12 +283,24 @@ export const internalApiProtectedProcedure = t.procedure.use(
         )
           throw botGrantDenied();
         observeInternalAuth('cloud-agent-next', path, 'sts', callerLabel(workload));
-        return next({ ctx: { ...ctx, internalServiceWorkload: workload } });
+        return next({
+          ctx: {
+            ...ctx,
+            internalServiceWorkload: workload,
+            internalCredentialMethod: 'sts' as const,
+          },
+        });
       }
       if (path !== 'prepareSession' || admission.method !== 'sts' || admission.workload !== 'web')
         throw botGrantDenied();
       observeInternalAuth('cloud-agent-next', path, 'sts', callerLabel(admission.workload));
-      return next({ ctx: { ...ctx, internalServiceWorkload: admission.workload } });
+      return next({
+        ctx: {
+          ...ctx,
+          internalServiceWorkload: admission.workload,
+          internalCredentialMethod: 'sts' as const,
+        },
+      });
     }
     // Security Auto Analysis and Webhook Agent Ingest still send the STS + legacy control bearer
     // pair until they migrate to UTS work grants, so both admissions stay valid here.
@@ -322,9 +334,15 @@ export const internalApiProtectedProcedure = t.procedure.use(
         'legacy_shared_secret',
         callerLabel(ctx.request.headers.get(INTERNAL_CALLER_HEADER) ?? null)
       );
-      return next({ ctx });
+      return next({ ctx: { ...ctx, internalCredentialMethod: 'legacy_shared_secret' as const } });
     }
     observeInternalAuth('cloud-agent-next', path, 'sts', callerLabel(admission.workload));
-    return next({ ctx: { ...ctx, internalServiceWorkload: admission.workload } });
+    return next({
+      ctx: {
+        ...ctx,
+        internalServiceWorkload: admission.workload,
+        internalCredentialMethod: 'sts' as const,
+      },
+    });
   }
 );

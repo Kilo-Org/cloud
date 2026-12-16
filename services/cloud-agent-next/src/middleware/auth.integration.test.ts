@@ -3,6 +3,7 @@ import { trpcServer } from '@hono/trpc-server';
 import jwt from 'jsonwebtoken';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Context } from 'hono';
+import type * as SecretsModule from '../secrets.js';
 import type { Env } from '../types.js';
 import type { HonoContext } from '../hono-context.js';
 
@@ -23,6 +24,20 @@ vi.mock('@kilocode/db/client', () => ({
 }));
 
 const logging = vi.hoisted(() => ({ info: vi.fn(), withFields: vi.fn() }));
+
+vi.mock('../secrets.js', async importOriginal => {
+  const actual = await importOriginal<typeof SecretsModule>();
+  return {
+    ...actual,
+    // Production and the STS profile read a secrets bundle the test Worker does not bind.
+    // Reading the same values from the plain env keeps the credential checks under test.
+    readCloudAgentNextSecret: vi.fn(async (env: unknown, name: unknown) => {
+      const values = env as Record<string, unknown>;
+      const value = typeof name === 'string' ? values[name] : undefined;
+      return typeof value === 'string' ? value : '';
+    }),
+  };
+});
 
 vi.mock('../logger.js', () => {
   const logger = {
@@ -60,7 +75,11 @@ const INTERNAL_API_SECRET = 'internal-api-secret';
 const USER_ID = 'user-1';
 
 const protectedCalls: { userId: string; authToken: string }[] = [];
-const internalCalls: { userId: string; authToken: string }[] = [];
+const internalCalls: {
+  userId: string;
+  authToken: string;
+  method: string | undefined;
+}[] = [];
 
 const testRouter = router({
   start: protectedProcedure.mutation(({ ctx }) => {
@@ -68,7 +87,11 @@ const testRouter = router({
     return { ok: true };
   }),
   internal: internalApiProtectedProcedure.mutation(({ ctx }) => {
-    internalCalls.push({ userId: ctx.userId, authToken: ctx.authToken });
+    internalCalls.push({
+      userId: ctx.userId,
+      authToken: ctx.authToken,
+      method: ctx.internalCredentialMethod,
+    });
     return { ok: true };
   }),
 });
@@ -120,7 +143,11 @@ function signToken(
   );
 }
 
-async function request(procedure: 'start' | 'internal', headers: Record<string, string> = {}) {
+async function request(
+  procedure: 'start' | 'internal',
+  headers: Record<string, string> = {},
+  env: Partial<Env> = {}
+) {
   return createApp().fetch(
     new Request(`https://worker.test/trpc/${procedure}`, {
       method: 'POST',
@@ -135,6 +162,7 @@ async function request(procedure: 'start' | 'internal', headers: Record<string, 
       NEXTAUTH_SECRET: SECRET,
       INTERNAL_API_SECRET,
       HYPERDRIVE: { connectionString: 'postgres://test' },
+      ...env,
     } as Env
   );
 }
@@ -175,7 +203,9 @@ describe('auth middleware with tRPC protected procedures', () => {
     });
 
     expect(response.status).toBe(200);
-    expect(internalCalls).toEqual([{ userId: USER_ID, authToken: token }]);
+    expect(internalCalls).toEqual([
+      { userId: USER_ID, authToken: token, method: 'legacy_shared_secret' },
+    ]);
   });
 
   it.each([
@@ -228,6 +258,29 @@ describe('auth middleware with tRPC protected procedures', () => {
       expect(internalCalls).toEqual([]);
     }
   );
+
+  it.each([
+    ['production', { ENVIRONMENT: 'production' }],
+    ['the local STS profile', { ENVIRONMENT: 'development', SECRETS_SOURCE: 'sts' }],
+  ])('rejects the legacy internal key in %s', async (_name, env) => {
+    const response = await request(
+      'internal',
+      {
+        authorization: `Bearer ${signToken({ tokenSource: 'app-builder' })}`,
+        'x-internal-api-key': INTERNAL_API_SECRET,
+      },
+      env
+    );
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toMatchObject({
+      error: {
+        message: 'Service token refused',
+        data: { code: 'FORBIDDEN', httpStatus: 403 },
+      },
+    });
+    expect(internalCalls).toEqual([]);
+  });
 
   it('rejects an internal API key without a customer JWT', async () => {
     const response = await request('internal', { 'x-internal-api-key': INTERNAL_API_SECRET });

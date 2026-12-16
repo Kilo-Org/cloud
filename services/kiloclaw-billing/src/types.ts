@@ -207,5 +207,4 @@ export type BillingWorkerEnv = BrokerProofEnv & {
   WORKER_ENV?: string;
   WEB_INTERNAL_AUTH?: string;
   KILOCLAW_PLATFORM_AUTH?: string;
-  STS_ISSUER?: string;
 };

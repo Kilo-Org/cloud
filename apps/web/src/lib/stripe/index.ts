@@ -1506,6 +1506,7 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
 
       if (isOrganizationKiloPass) {
         await handleOrganizationKiloPassInvoicePaid({ invoice });
+        await handlePaidSeatCoverageInvoiceEvent({ invoice, eventCreated: event.created });
         break;
       }
 
@@ -1895,6 +1896,10 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
           event.request?.idempotency_key ?? event.id,
           true
         );
+        await handlePaidSeatCoverageSubscriptionEvent({
+          subscription: event.data.object,
+          eventCreated: event.created,
+        });
         break;
       }
       if (createdSubType === 'kilo-pass') {
@@ -1945,6 +1950,10 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
           event.data.object,
           event.request?.idempotency_key ?? event.id
         );
+        await handlePaidSeatCoverageSubscriptionEvent({
+          subscription: event.data.object,
+          eventCreated: event.created,
+        });
         break;
       }
       if (updatedSubType === 'kilo-pass') {

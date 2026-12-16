@@ -11,28 +11,46 @@ export const SEAT_SUBSCRIPTION_METADATA_TYPES: ReadonlySet<string> = new Set([
   'organization_seats',
 ]);
 
+/**
+ * Buying the organization Kilo Pass add-on changes the existing seat
+ * subscription's metadata type to `kilo-pass-org` without replacing the seat
+ * subscription. Its paid seat lines still prove seat coverage.
+ */
+export const ORGANIZATION_KILO_PASS_METADATA_TYPE = 'kilo-pass-org';
+
 export type PaidSeatCoverageStatus = 'active' | 'revoked';
 
 export type PaidSeatCoverageRevokedReason =
   | 'subscription_inactive'
   | 'invoice_not_paid'
   | 'invalid_period'
+  | 'payment_evidence_incomplete'
   | 'unattributed_payment_reduction'
   | 'dispute_open'
   | 'dispute_lost'
+  | 'dispute_funds_withdrawn'
+  | 'no_settled_payment'
   | 'no_paid_seats'
   | 'zero_net_paid_amount';
 
 export type PaidSeatCoverageCreditNoteLine = {
   amount: number;
+  discount_amount?: number | null;
+  discount_amounts?: ReadonlyArray<{ amount: number }> | null;
+  pretax_credit_amounts?: ReadonlyArray<{ amount: number; type: string }> | null;
   invoice_line_item?: string | null;
+};
+
+export type PaidSeatCoverageCreditNoteRefund = {
+  refund: string | { id: string } | null;
+  amount_refunded?: number | null;
 };
 
 export type PaidSeatCoverageCreditNote = {
   id: string;
   status: string;
   amount: number;
-  refunds?: Array<{ refund: string | { id: string } | null }> | null;
+  refunds?: ReadonlyArray<PaidSeatCoverageCreditNoteRefund> | null;
   lines: readonly PaidSeatCoverageCreditNoteLine[];
 };
 
@@ -43,6 +61,7 @@ export type PaidSeatCoverageEvaluationInput = {
   refunds: readonly Stripe.Refund[];
   disputes: readonly Stripe.Dispute[];
   creditNotes: readonly PaidSeatCoverageCreditNote[];
+  paymentEvidenceComplete?: boolean;
 };
 
 export type PaidSeatCoverageEvaluation = {
@@ -59,6 +78,11 @@ export type PaidSeatCoverageEvaluation = {
   revokedReason: PaidSeatCoverageRevokedReason | null;
 };
 
+export type PaidSeatCoverageServicePeriod = {
+  start: number;
+  end: number;
+};
+
 const COUNTED_REFUND_STATUSES: ReadonlySet<string> = new Set(['succeeded', 'pending']);
 const FAVORABLE_DISPUTE_STATUSES: ReadonlySet<string> = new Set([
   'won',
@@ -66,12 +90,19 @@ const FAVORABLE_DISPUTE_STATUSES: ReadonlySet<string> = new Set([
   'warning_closed',
 ]);
 
+function isSeatSubscriptionMetadataType(type: string | undefined): type is string {
+  return (
+    type != null &&
+    (SEAT_SUBSCRIPTION_METADATA_TYPES.has(type) || type === ORGANIZATION_KILO_PASS_METADATA_TYPE)
+  );
+}
+
 export function getSeatSubscriptionOrganizationId(
   subscription: Pick<Stripe.Subscription, 'metadata'>
 ): string | null {
   const type = subscription.metadata?.type;
   const organizationId = subscription.metadata?.organizationId;
-  if (!type || !SEAT_SUBSCRIPTION_METADATA_TYPES.has(type)) return null;
+  if (!isSeatSubscriptionMetadataType(type)) return null;
   if (!organizationId || organizationId.trim() === '') return null;
   return organizationId;
 }
@@ -85,8 +116,37 @@ export function getInvoiceSubscriptionId(invoice: Pick<Stripe.Invoice, 'parent'>
 export function isSeatSubscriptionInvoice(invoice: Pick<Stripe.Invoice, 'parent'>): boolean {
   const subscription = invoice.parent?.subscription_details?.subscription;
   if (!subscription) return false;
-  const type = invoice.parent?.subscription_details?.metadata?.type;
-  return type != null && SEAT_SUBSCRIPTION_METADATA_TYPES.has(type);
+  return isSeatSubscriptionMetadataType(invoice.parent?.subscription_details?.metadata?.type);
+}
+
+/**
+ * Returns the service period of the recognized seat invoice lines. The invoice
+ * header period only bounds where invoice items can attach and is not the paid
+ * service period. Paid seat price lines are preferred over promotional seat
+ * lines, which can carry a different period.
+ */
+export function getSeatServicePeriodSeconds(
+  invoiceLines: readonly Stripe.InvoiceLineItem[]
+): PaidSeatCoverageServicePeriod | null {
+  const seatLines = invoiceLines.filter(isSeatInvoiceLine);
+  if (seatLines.length === 0) return null;
+
+  const paidSeatLines = seatLines.filter(
+    line => isPaidSeatInvoiceLine(line) || (Number.isFinite(line.amount) && line.amount > 0)
+  );
+  const periodLines = paidSeatLines.length > 0 ? paidSeatLines : seatLines;
+
+  let start = Number.POSITIVE_INFINITY;
+  let end = Number.NEGATIVE_INFINITY;
+  for (const line of periodLines) {
+    const period = line.period;
+    if (!period || !Number.isFinite(period.start) || !Number.isFinite(period.end)) continue;
+    if (period.end <= period.start) continue;
+    start = Math.min(start, period.start);
+    end = Math.max(end, period.end);
+  }
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return null;
+  return { start, end };
 }
 
 function getSeatLineNetAmountMinor(line: Stripe.InvoiceLineItem, invoiceCurrency: string): number {
@@ -98,6 +158,49 @@ function getSeatLineNetAmountMinor(line: Stripe.InvoiceLineItem, invoiceCurrency
     .filter(entry => entry.type !== 'discount')
     .reduce((total, entry) => total + entry.amount, 0);
   return afterDiscounts - creditBalanceReduction;
+}
+
+function getNetCreditNoteLineAmount(line: PaidSeatCoverageCreditNoteLine): number {
+  const amount = Number.isFinite(line.amount) ? Math.max(0, line.amount) : 0;
+  const explicitDiscount =
+    typeof line.discount_amount === 'number' && Number.isFinite(line.discount_amount)
+      ? Math.max(0, line.discount_amount)
+      : 0;
+  const discountAmountsTotal = (line.discount_amounts ?? []).reduce(
+    (total, entry) => total + (Number.isFinite(entry.amount) ? Math.max(0, entry.amount) : 0),
+    0
+  );
+  const pretaxDiscountsTotal = (line.pretax_credit_amounts ?? [])
+    .filter(entry => entry.type === 'discount')
+    .reduce(
+      (total, entry) => total + (Number.isFinite(entry.amount) ? Math.max(0, entry.amount) : 0),
+      0
+    );
+  const discountReduction = Math.max(explicitDiscount, discountAmountsTotal, pretaxDiscountsTotal);
+  const otherCreditsTotal = (line.pretax_credit_amounts ?? [])
+    .filter(entry => entry.type !== 'discount')
+    .reduce(
+      (total, entry) => total + (Number.isFinite(entry.amount) ? Math.max(0, entry.amount) : 0),
+      0
+    );
+  return Math.max(0, amount - discountReduction - otherCreditsTotal);
+}
+
+function disputeFundsWithdrawn(dispute: Pick<Stripe.Dispute, 'balance_transactions'>): boolean {
+  const transactions = dispute.balance_transactions ?? [];
+  if (!Array.isArray(transactions) || transactions.length === 0) return false;
+  let netAmount = 0;
+  for (const transaction of transactions) {
+    if (!transaction || typeof transaction !== 'object') return true;
+    const amount =
+      typeof transaction.amount === 'number'
+        ? transaction.amount
+        : typeof transaction.net === 'number'
+          ? transaction.net
+          : 0;
+    netAmount += amount;
+  }
+  return netAmount < 0;
 }
 
 function referenceId(reference: string | { id: string } | null | undefined): string | null {
@@ -132,10 +235,10 @@ export function evaluatePaidSeatCoverage(
       seatLineIds.add(line.id);
       const lineNet = getSeatLineNetAmountMinor(line, invoiceCurrency);
       seatNetAmountCents += lineNet;
-      if (lineNet > 0 || (lineNet === 0 && isPaidSeatInvoiceLine(line))) {
+      if (lineNet > 0) {
         paidSeatQuantity += line.quantity ?? 0;
       }
-    } else if (line.amount !== 0) {
+    } else if ((line.amount ?? 0) !== 0) {
       hasNonSeatLine = true;
     }
   }
@@ -146,13 +249,21 @@ export function evaluatePaidSeatCoverage(
   let unattributedReduction = false;
   let openDispute = false;
   let lostDispute = false;
-  const refundIdsInCreditNotes = new Set<string>();
+  let withdrawnFundsDispute = false;
+  const linkedRefundAmounts = new Map<string, { amount: number; full: boolean }>();
 
   for (const creditNote of creditNotes) {
     if (creditNote.status === 'void') continue;
     for (const refund of creditNote.refunds ?? []) {
       const refundId = referenceId(refund.refund);
-      if (refundId) refundIdsInCreditNotes.add(refundId);
+      if (!refundId) continue;
+      const existing = linkedRefundAmounts.get(refundId) ?? { amount: 0, full: false };
+      if (typeof refund.amount_refunded === 'number' && Number.isFinite(refund.amount_refunded)) {
+        existing.amount += Math.max(0, refund.amount_refunded);
+      } else {
+        existing.full = true;
+      }
+      linkedRefundAmounts.set(refundId, existing);
     }
 
     const lines = creditNote.lines ?? [];
@@ -167,7 +278,7 @@ export function evaluatePaidSeatCoverage(
     }
 
     for (const line of lines) {
-      const amount = line.amount;
+      const amount = getNetCreditNoteLineAmount(line);
       if (amount <= 0) continue;
       const invoiceLineId = line.invoice_line_item ?? null;
       if (invoiceLineId && invoiceLineIds.has(invoiceLineId)) {
@@ -187,8 +298,12 @@ export function evaluatePaidSeatCoverage(
   let standaloneRefundTotalCents = 0;
   for (const refund of refunds) {
     if (!COUNTED_REFUND_STATUSES.has(refund.status ?? '')) continue;
-    if (refundIdsInCreditNotes.has(refund.id)) continue;
-    standaloneRefundTotalCents += refund.amount;
+    const refundAmount = Math.max(0, refund.amount ?? 0);
+    const linked = linkedRefundAmounts.get(refund.id);
+    const linkedAmount = linked?.full
+      ? refundAmount
+      : Math.min(refundAmount, Math.max(0, linked?.amount ?? 0));
+    standaloneRefundTotalCents += Math.max(0, refundAmount - linkedAmount);
   }
   if (standaloneRefundTotalCents > 0) {
     if (!hasNonSeatLine) {
@@ -204,7 +319,14 @@ export function evaluatePaidSeatCoverage(
   }
 
   for (const dispute of disputes) {
-    if (FAVORABLE_DISPUTE_STATUSES.has(dispute.status)) continue;
+    const fundsWithdrawn = disputeFundsWithdrawn(dispute);
+    if (FAVORABLE_DISPUTE_STATUSES.has(dispute.status)) {
+      if (fundsWithdrawn) {
+        withdrawnFundsDispute = true;
+        disputeReductionCents += dispute.amount ?? 0;
+      }
+      continue;
+    }
     if (dispute.status === 'lost') {
       lostDispute = true;
     } else {
@@ -213,17 +335,27 @@ export function evaluatePaidSeatCoverage(
     disputeReductionCents += dispute.amount ?? 0;
   }
 
-  const netPaidAmountCents = Math.max(
+  const paymentEvidenceComplete = input.paymentEvidenceComplete ?? true;
+  const seatNetAfterReductions = Math.max(
     0,
     seatNetAmountCents - creditReductionCents - refundReductionCents - disputeReductionCents
   );
+  const settledPaidCents = Number.isFinite(invoice.amount_paid)
+    ? Math.max(0, invoice.amount_paid)
+    : 0;
+  const netPaidAmountCents = paymentEvidenceComplete
+    ? Math.min(seatNetAfterReductions, settledPaidCents)
+    : 0;
 
-  const periodStartSeconds = Number.isFinite(invoice.period_start)
+  const servicePeriod = getSeatServicePeriodSeconds(invoiceLines);
+  const fallbackStartSeconds = Number.isFinite(invoice.period_start)
     ? invoice.period_start
     : invoice.created;
-  const periodEndSeconds = Number.isFinite(invoice.period_end)
+  const fallbackEndSeconds = Number.isFinite(invoice.period_end)
     ? invoice.period_end
-    : periodStartSeconds;
+    : fallbackStartSeconds;
+  const periodStartSeconds = servicePeriod?.start ?? fallbackStartSeconds;
+  const periodEndSeconds = servicePeriod?.end ?? fallbackEndSeconds;
   const periodValid = Number.isFinite(periodStartSeconds) && periodEndSeconds > periodStartSeconds;
   const periodStart = toIsoTimestamp(Number.isFinite(periodStartSeconds) ? periodStartSeconds : 0);
   const periodEnd = toIsoTimestamp(Number.isFinite(periodEndSeconds) ? periodEndSeconds : 0);
@@ -246,12 +378,18 @@ export function evaluatePaidSeatCoverage(
     revoke('invoice_not_paid');
   } else if (!periodValid) {
     revoke('invalid_period');
+  } else if (!paymentEvidenceComplete) {
+    revoke('payment_evidence_incomplete');
   } else if (unattributedReduction) {
     revoke('unattributed_payment_reduction');
   } else if (lostDispute) {
     revoke('dispute_lost');
   } else if (openDispute) {
     revoke('dispute_open');
+  } else if (withdrawnFundsDispute) {
+    revoke('dispute_funds_withdrawn');
+  } else if (settledPaidCents <= 0) {
+    revoke('no_settled_payment');
   } else if (paidSeatQuantity <= 0) {
     revoke('no_paid_seats');
   } else if (netPaidAmountCents <= 0) {
@@ -264,7 +402,7 @@ export function evaluatePaidSeatCoverage(
     invoiceStripeId: invoice.id,
     periodStart,
     periodEnd,
-    paidSeatQuantity,
+    paidSeatQuantity: netPaidAmountCents > 0 ? paidSeatQuantity : 0,
     netPaidAmountCents,
     subscriptionStatus: subscription.status,
     subscriptionEnded,

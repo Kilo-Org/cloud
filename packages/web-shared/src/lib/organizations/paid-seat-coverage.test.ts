@@ -6,6 +6,7 @@ import {
 } from '@kilocode/web-shared/lib/organizations/stripe-seat-line-items';
 import {
   evaluatePaidSeatCoverage,
+  getSeatServicePeriodSeconds,
   getSeatSubscriptionOrganizationId,
   isSeatSubscriptionInvoice,
   type PaidSeatCoverageCreditNote,
@@ -26,6 +27,7 @@ type LineOptions = {
   productId?: string | null;
   discountAmount?: number;
   pretaxCredits?: Stripe.InvoiceLineItem['pretax_credit_amounts'];
+  period?: { start: number; end: number };
 };
 
 function invoiceLine(options: LineOptions): Stripe.InvoiceLineItem {
@@ -44,7 +46,7 @@ function invoiceLine(options: LineOptions): Stripe.InvoiceLineItem {
     livemode: false,
     metadata: {},
     parent: null,
-    period: { start: periodStart, end: periodEnd },
+    period: options.period ?? { start: periodStart, end: periodEnd },
     pretax_credit_amounts: options.pretaxCredits ?? [],
     pricing:
       options.priceId || options.productId
@@ -77,7 +79,7 @@ function paidSeatLine(overrides: Partial<LineOptions> = {}): Stripe.InvoiceLineI
 
 function addonLine(overrides: Partial<LineOptions> = {}): Stripe.InvoiceLineItem {
   return invoiceLine({
-    id: 'il_addon',
+    id: 'il_pass',
     amount: 2_000,
     quantity: 1,
     priceId: otherPriceId,
@@ -123,8 +125,19 @@ function refund(id: string, amount: number, status = 'succeeded'): Stripe.Refund
   return { id, object: 'refund', amount, status } as unknown as Stripe.Refund;
 }
 
-function dispute(id: string, amount: number, status: Stripe.Dispute.Status): Stripe.Dispute {
-  return { id, object: 'dispute', amount, status } as unknown as Stripe.Dispute;
+function dispute(
+  id: string,
+  amount: number,
+  status: Stripe.Dispute.Status,
+  balanceTransactions: Array<{ amount?: number; net?: number }> = []
+): Stripe.Dispute {
+  return {
+    id,
+    object: 'dispute',
+    amount,
+    status,
+    balance_transactions: balanceTransactions,
+  } as unknown as Stripe.Dispute;
 }
 
 function creditNote(
@@ -147,6 +160,7 @@ function evaluate(input: {
   refunds?: Stripe.Refund[];
   disputes?: Stripe.Dispute[];
   creditNotes?: PaidSeatCoverageCreditNote[];
+  paymentEvidenceComplete?: boolean;
 }) {
   return evaluatePaidSeatCoverage({
     invoice: paidInvoice(input.invoice),
@@ -155,11 +169,12 @@ function evaluate(input: {
     refunds: input.refunds ?? [],
     disputes: input.disputes ?? [],
     creditNotes: input.creditNotes ?? [],
+    paymentEvidenceComplete: input.paymentEvidenceComplete,
   });
 }
 
 describe('seat subscription helpers', () => {
-  test('recognizes seat subscription metadata types', () => {
+  test('recognizes seat subscription metadata types including the organization Kilo Pass add-on', () => {
     expect(
       getSeatSubscriptionOrganizationId(
         seatSubscription({ metadata: { type: 'seats', organizationId: 'org_1' } })
@@ -177,6 +192,11 @@ describe('seat subscription helpers', () => {
     ).toBe('org_1');
     expect(
       getSeatSubscriptionOrganizationId(
+        seatSubscription({ metadata: { type: 'kilo-pass-org', organizationId: 'org_1' } })
+      )
+    ).toBe('org_1');
+    expect(
+      getSeatSubscriptionOrganizationId(
         seatSubscription({ metadata: { type: 'kilo-pass', organizationId: 'org_1' } })
       )
     ).toBeNull();
@@ -187,6 +207,17 @@ describe('seat subscription helpers', () => {
 
   test('recognizes a seat subscription invoice from its parent metadata', () => {
     expect(isSeatSubscriptionInvoice(paidInvoice())).toBe(true);
+    const kiloPassAddOnInvoice = paidInvoice({
+      parent: {
+        type: 'subscription_details',
+        quote_details: null,
+        subscription_details: {
+          subscription: 'sub_seat',
+          metadata: { type: 'kilo-pass-org', organizationId: 'org_seat' },
+        },
+      } as Stripe.Invoice['parent'],
+    });
+    expect(isSeatSubscriptionInvoice(kiloPassAddOnInvoice)).toBe(true);
     expect(
       isSeatSubscriptionInvoice(
         paidInvoice({
@@ -204,9 +235,41 @@ describe('seat subscription helpers', () => {
   });
 });
 
+describe('getSeatServicePeriodSeconds', () => {
+  test('uses the paid seat line service period instead of the invoice header period', () => {
+    const serviceStart = periodStart + 60;
+    const serviceEnd = serviceStart + 30 * 24 * 60 * 60;
+    expect(
+      getSeatServicePeriodSeconds([
+        paidSeatLine({ id: 'il_seat', period: { start: serviceStart, end: serviceEnd } }),
+        addonLine({ id: 'il_pass', period: { start: serviceStart, end: serviceEnd } }),
+      ])
+    ).toEqual({ start: serviceStart, end: serviceEnd });
+  });
+
+  test('ignores promotional seat line periods when paid seat lines exist', () => {
+    const promo = invoiceLine({
+      id: 'il_promo',
+      amount: 0,
+      priceId: 'price_promo',
+      productId: seatProductId,
+      period: { start: periodStart + 1000, end: periodStart + 2000 },
+    });
+    const paidLine = paidSeatLine({
+      id: 'il_seat',
+      period: { start: periodStart, end: periodEnd },
+    });
+    expect(getSeatServicePeriodSeconds([paidLine, promo])).toEqual({
+      start: periodStart,
+      end: periodEnd,
+    });
+  });
+});
+
 describe('evaluatePaidSeatCoverage', () => {
   test('activates coverage for recognized paid seat lines', () => {
     const result = evaluate({
+      invoice: { amount_paid: 6_500 },
       lines: [
         paidSeatLine({ id: 'il_1', amount: 2_900, quantity: 2 }),
         paidSeatLine({ id: 'il_2', amount: 3_600, quantity: 3 }),
@@ -224,6 +287,27 @@ describe('evaluatePaidSeatCoverage', () => {
     });
     expect(result?.periodStart).toBe(new Date(periodStart * 1000).toISOString());
     expect(result?.periodEnd).toBe(new Date(periodEnd * 1000).toISOString());
+  });
+
+  test('uses the paid seat service period when the invoice header period ends at renewal service start', () => {
+    const renewalStart = periodEnd;
+    const renewalEnd = renewalStart + 30 * 24 * 60 * 60;
+    const result = evaluate({
+      invoice: { period_start: periodEnd, period_end: periodEnd },
+      lines: [
+        paidSeatLine({
+          id: 'il_renewal',
+          amount: 4_900,
+          quantity: 5,
+          period: { start: renewalStart, end: renewalEnd },
+        }),
+      ],
+    });
+    expect(result).toMatchObject({
+      status: 'active',
+      periodStart: new Date(renewalStart * 1000).toISOString(),
+      periodEnd: new Date(renewalEnd * 1000).toISOString(),
+    });
   });
 
   test('rejects unrecognized subscriptions and mismatched invoices', () => {
@@ -285,6 +369,54 @@ describe('evaluatePaidSeatCoverage', () => {
     });
   });
 
+  test('accepts mixed Kilo Pass add-on subscriptions and qualifies only paid seat lines', () => {
+    const result = evaluate({
+      subscription: {
+        metadata: { type: 'kilo-pass-org', organizationId: 'org_seat' },
+      },
+      invoice: {
+        parent: {
+          type: 'subscription_details',
+          quote_details: null,
+          subscription_details: {
+            subscription: 'sub_seat',
+            metadata: { type: 'kilo-pass-org', organizationId: 'org_seat' },
+          },
+        } as Stripe.Invoice['parent'],
+        amount_paid: 6_900,
+      },
+      lines: [paidSeatLine({ amount: 4_900, quantity: 5 }), addonLine({ amount: 2_000 })],
+    });
+    expect(result).toMatchObject({
+      status: 'active',
+      paidSeatQuantity: 5,
+      netPaidAmountCents: 4_900,
+    });
+
+    const addOnOnly = evaluate({
+      subscription: {
+        metadata: { type: 'kilo-pass-org', organizationId: 'org_seat' },
+      },
+      invoice: {
+        parent: {
+          type: 'subscription_details',
+          quote_details: null,
+          subscription_details: {
+            subscription: 'sub_seat',
+            metadata: { type: 'kilo-pass-org', organizationId: 'org_seat' },
+          },
+        } as Stripe.Invoice['parent'],
+        amount_paid: 2_000,
+      },
+      lines: [addonLine({ amount: 2_000 })],
+    });
+    expect(addOnOnly).toMatchObject({
+      status: 'revoked',
+      paidSeatQuantity: 0,
+      netPaidAmountCents: 0,
+    });
+  });
+
   test('subtracts seat line discounts and credit grants', () => {
     const result = evaluate({
       lines: [
@@ -315,8 +447,41 @@ describe('evaluatePaidSeatCoverage', () => {
     });
     expect(result).toMatchObject({
       status: 'revoked',
-      revokedReason: 'zero_net_paid_amount',
+      paidSeatQuantity: 0,
       netPaidAmountCents: 0,
+    });
+  });
+
+  test('requires positive settled payment and excludes fully discounted seat quantities', () => {
+    const zeroSettlement = evaluate({
+      invoice: { amount_paid: 0 },
+      lines: [paidSeatLine({ amount: 4_900, quantity: 5 })],
+    });
+    expect(zeroSettlement).toMatchObject({
+      status: 'revoked',
+      revokedReason: 'no_settled_payment',
+      paidSeatQuantity: 0,
+      netPaidAmountCents: 0,
+    });
+
+    const addOnPaymentOnly = evaluate({
+      invoice: { amount_paid: 2_000 },
+      lines: [
+        paidSeatLine({ id: 'il_seat', amount: 4_900, quantity: 5, discountAmount: 4_900 }),
+        addonLine({ amount: 2_000 }),
+      ],
+    });
+    expect(addOnPaymentOnly).toMatchObject({
+      status: 'revoked',
+      paidSeatQuantity: 0,
+      netPaidAmountCents: 0,
+    });
+  });
+
+  test('revokes coverage when payment evidence is incomplete', () => {
+    expect(evaluate({ paymentEvidenceComplete: false })).toMatchObject({
+      status: 'revoked',
+      revokedReason: 'payment_evidence_incomplete',
     });
   });
 
@@ -330,13 +495,14 @@ describe('evaluatePaidSeatCoverage', () => {
     });
     const result = evaluate({
       lines: [paidSeatLine({ amount: 2_900, quantity: 2 }), promotional],
+      invoice: { amount_paid: 2_900 },
     });
     expect(result).toMatchObject({
       status: 'active',
       paidSeatQuantity: 2,
       netPaidAmountCents: 2_900,
     });
-    expect(evaluate({ lines: [promotional] })).toMatchObject({
+    expect(evaluate({ lines: [promotional], invoice: { amount_paid: 0 } })).toMatchObject({
       status: 'revoked',
       paidSeatQuantity: 0,
       netPaidAmountCents: 0,
@@ -375,7 +541,14 @@ describe('evaluatePaidSeatCoverage', () => {
 
   test('revokes invalid periods', () => {
     expect(
-      evaluate({ invoice: { period_start: periodEnd, period_end: periodStart } })
+      evaluate({
+        invoice: { period_start: periodEnd, period_end: periodStart },
+        lines: [
+          paidSeatLine({
+            period: { start: periodEnd, end: periodStart },
+          }),
+        ],
+      })
     ).toMatchObject({
       status: 'revoked',
       revokedReason: 'invalid_period',
@@ -405,6 +578,28 @@ describe('evaluatePaidSeatCoverage', () => {
     expect(result).toMatchObject({
       status: 'active',
       netPaidAmountCents: 3_700,
+    });
+  });
+
+  test('uses discounted credit note line credits', () => {
+    const result = evaluate({
+      creditNotes: [
+        creditNote({
+          id: 'cn_discounted',
+          amount: 1_000,
+          lines: [
+            {
+              amount: 1_000,
+              discount_amount: 300,
+              invoice_line_item: 'il_seat',
+            },
+          ],
+        }),
+      ],
+    });
+    expect(result).toMatchObject({
+      status: 'active',
+      netPaidAmountCents: 4_200,
     });
   });
 
@@ -457,7 +652,6 @@ describe('evaluatePaidSeatCoverage', () => {
     });
     expect(result).toMatchObject({
       status: 'revoked',
-      revokedReason: 'zero_net_paid_amount',
       netPaidAmountCents: 0,
     });
   });
@@ -489,6 +683,39 @@ describe('evaluatePaidSeatCoverage', () => {
       ],
     });
     expect(result).toMatchObject({ status: 'active', netPaidAmountCents: 3_900 });
+  });
+
+  test('applies the unlinked remainder of a partially linked refund', () => {
+    const linkedSeatCredit = creditNote({
+      id: 'cn_partial_link',
+      amount: 400,
+      refunds: [{ refund: 're_1', amount_refunded: 400 }],
+      lines: [{ amount: 400, invoice_line_item: 'il_seat' }],
+    });
+    expect(
+      evaluate({
+        refunds: [refund('re_1', 1_000)],
+        creditNotes: [linkedSeatCredit],
+      })
+    ).toMatchObject({
+      status: 'active',
+      netPaidAmountCents: 3_900,
+    });
+
+    expect(
+      evaluate({
+        lines: [
+          paidSeatLine({ id: 'il_seat', amount: 4_900 }),
+          addonLine({ id: 'il_addon', amount: 2_000 }),
+        ],
+        invoice: { amount_paid: 6_900 },
+        refunds: [refund('re_1', 1_000)],
+        creditNotes: [linkedSeatCredit],
+      })
+    ).toMatchObject({
+      status: 'revoked',
+      revokedReason: 'unattributed_payment_reduction',
+    });
   });
 
   test('allocates partial standalone refunds on pure seat invoices', () => {
@@ -554,6 +781,27 @@ describe('evaluatePaidSeatCoverage', () => {
         netPaidAmountCents: 4_900,
       });
     }
+  });
+
+  test('keeps coverage revoked while disputed funds remain withdrawn after a win', () => {
+    expect(
+      evaluate({
+        disputes: [dispute('dp_1', 4_900, 'won', [{ amount: -4_900 }])],
+      })
+    ).toMatchObject({
+      status: 'revoked',
+      revokedReason: 'dispute_funds_withdrawn',
+      netPaidAmountCents: 0,
+    });
+
+    expect(
+      evaluate({
+        disputes: [dispute('dp_1', 4_900, 'won', [{ amount: -4_900 }, { amount: 4_900 }])],
+      })
+    ).toMatchObject({
+      status: 'active',
+      netPaidAmountCents: 4_900,
+    });
   });
 
   test('restores coverage after a won dispute only when the authoritative invoice is still paid', () => {

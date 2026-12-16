@@ -61,6 +61,14 @@ jest.mock(
 // The webhook's inline bouncer steps are stubbed at the HTTP boundary: delivery fails by default
 // (the row stays queued) and the charge gate answers "unavailable" (fail open). Tests that state an
 // outcome override these.
+jest.mock('@/lib/organizations/paid-seat-coverage', () => ({
+  handlePaidSeatCoverageInvoiceEvent: jest.fn(async () => undefined),
+  handlePaidSeatCoverageChargeRefundEvent: jest.fn(async () => undefined),
+  handlePaidSeatCoverageCreditNoteEvent: jest.fn(async () => undefined),
+  handlePaidSeatCoverageDisputeByIdEvent: jest.fn(async () => undefined),
+  handlePaidSeatCoverageDisputeEvent: jest.fn(async () => undefined),
+  handlePaidSeatCoverageSubscriptionEvent: jest.fn(async () => undefined),
+}));
 jest.mock('@kilocode/web-shared/lib/bouncer/client', () => {
   const actual = jest.requireActual<typeof bouncerClientModule>(
     '@kilocode/web-shared/lib/bouncer/client'

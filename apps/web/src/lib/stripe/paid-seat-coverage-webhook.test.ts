@@ -171,6 +171,64 @@ describe('paid seat coverage webhook dispatch', () => {
     }
   );
 
+  test('invoice.paid for an organization Kilo Pass add-on invoice also reconciles seat coverage', async () => {
+    const invoice = seatInvoice({
+      status: 'paid',
+      parent: {
+        type: 'subscription_details',
+        quote_details: null,
+        subscription_details: {
+          subscription: 'sub_seat_webhook',
+          metadata: {
+            type: 'kilo-pass-org',
+            organizationId: 'org_seat_webhook',
+            kiloUserId: 'user_seat_webhook',
+            tier: 'tier_19',
+            cadence: 'monthly',
+          },
+        },
+      } as Stripe.Invoice['parent'],
+    });
+    await processStripePaymentEventHook({
+      ...organizationEventBase(),
+      type: 'invoice.paid',
+      data: { object: invoice, previous_attributes: {} },
+    } as Stripe.Event);
+
+    expect(handlePaidSeatCoverageInvoiceEvent).toHaveBeenCalledWith({
+      invoice,
+      eventCreated,
+    });
+  });
+
+  test.each([
+    'customer.subscription.created',
+    'customer.subscription.updated',
+    'customer.subscription.deleted',
+  ] as const)(
+    '%s for a Kilo Pass add-on subscription also reconciles seat coverage',
+    async type => {
+      const subscription = seatSubscriptionEventSubscription();
+      subscription.metadata = {
+        type: 'kilo-pass-org',
+        organizationId: 'org_seat_webhook',
+        kiloUserId: 'user_seat_webhook',
+        tier: 'tier_19',
+        cadence: 'monthly',
+      };
+      await processStripePaymentEventHook({
+        ...organizationEventBase(),
+        type,
+        data: { object: subscription, previous_attributes: {} },
+      } as Stripe.Event);
+
+      expect(handlePaidSeatCoverageSubscriptionEvent).toHaveBeenCalledWith({
+        subscription,
+        eventCreated,
+      });
+    }
+  );
+
   test.each(['credit_note.created', 'credit_note.updated', 'credit_note.voided'] as const)(
     '%s dispatches credit notes to the coverage handler',
     async type => {

@@ -4,10 +4,7 @@ import { sql } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { organization_paid_seat_coverage } from '@kilocode/db/schema';
 import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
-import {
-  deletePaidSeatCoverageRowsForOrganization,
-  reconcilePaidSeatCoverageForBackfill,
-} from '@/lib/organizations/paid-seat-coverage';
+import { reconcilePaidSeatCoverageForBackfill } from '@/lib/organizations/paid-seat-coverage';
 
 export type PaidSeatCoverageBackfillSummary = {
   organizations: number;
@@ -63,49 +60,37 @@ export async function runPaidSeatCoverageBackfill(params: {
   }
 
   for (const organizationId of [...organizationIds].sort()) {
-    const latestPurchase = purchaseByOrganization.get(organizationId);
-    const activeSubscriptionId =
-      latestPurchase?.subscription_status === 'active'
-        ? latestPurchase.subscription_stripe_id
-        : null;
-
     if (!params.execute) {
+      const latestPurchase = purchaseByOrganization.get(organizationId);
       log(
-        activeSubscriptionId
-          ? `would reconcile organization ${organizationId} subscription ${activeSubscriptionId}`
-          : `would remove stale coverage rows for organization ${organizationId}`
+        latestPurchase?.subscription_status === 'active'
+          ? `would reconcile organization ${organizationId} subscription ${latestPurchase.subscription_stripe_id}`
+          : `would reconcile and clean up organization ${organizationId}`
       );
       continue;
     }
 
-    if (!activeSubscriptionId || !stripe) {
-      const removed = await deletePaidSeatCoverageRowsForOrganization(organizationId);
-      summary.removedRows += removed;
-      summary.skipped++;
-      log(`removed ${removed} stale coverage rows for organization ${organizationId}`);
-      continue;
+    if (!stripe) {
+      throw new Error('Stripe client is required for an executed backfill');
     }
 
     const result = await reconcilePaidSeatCoverageForBackfill({
       organizationId,
-      subscriptionStripeId: activeSubscriptionId,
       stripe,
       now,
     });
-    if (!result.currentInvoiceId) {
-      const removed = await deletePaidSeatCoverageRowsForOrganization(organizationId);
-      summary.removedRows += removed;
+    summary.removedRows += result.removedRows;
+    if (result.currentInvoiceId) {
+      summary.reconciled++;
+      log(
+        `reconciled organization ${organizationId} invoice ${result.currentInvoiceId} status ${result.row?.status ?? 'ignored'}`
+      );
+    } else {
       summary.skipped++;
       log(
-        `removed ${removed} stale coverage rows for organization ${organizationId} (no active paid invoice)`
+        `no current paid seat invoice for organization ${organizationId}; removed ${result.removedRows} stale coverage rows`
       );
-      continue;
     }
-
-    summary.reconciled++;
-    log(
-      `reconciled organization ${organizationId} invoice ${result.currentInvoiceId} status ${result.row?.status ?? 'ignored'}`
-    );
   }
 
   return summary;

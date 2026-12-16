@@ -9,8 +9,8 @@ import {
 import { eq } from 'drizzle-orm';
 import { getActivePaidSeatCoverage } from '../src/postgres';
 
-const connectionString =
-  process.env.POSTGRES_URL ?? 'postgres://postgres:postgres@localhost:5432/postgres';
+const connectionString = process.env.POSTGRES_URL;
+if (!connectionString) throw new Error('Set POSTGRES_URL to the isolated local test database');
 const suffix = randomUUID();
 let client: ReturnType<typeof createDrizzleClient>;
 const organizationIds: string[] = [];

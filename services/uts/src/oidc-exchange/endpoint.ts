@@ -11,6 +11,7 @@ import { verifyExternalOidcJwt } from './verify-jwt';
 
 export const WORKLOAD_OIDC_ALLOWED_SCOPE = 'kilo-gateway:inference';
 export const WORKLOAD_OIDC_AUDIENCE = 'kilo-gateway';
+export const WORKLOAD_OIDC_GATEWAY_MAX_TTL_SECONDS = 600;
 
 export interface WorkloadOidcExchangeRequest {
   subjectToken: string;
@@ -148,6 +149,7 @@ export async function exchangeWorkloadOidcToken(params: {
       ? Math.floor(request.expiresIn)
       : matchedPolicy.maxTtlSeconds;
   const ttl = Math.min(
+    WORKLOAD_OIDC_GATEWAY_MAX_TTL_SECONDS,
     matchedPolicy.maxTtlSeconds,
     Math.max(UTS_OIDC_MIN_TTL_SECONDS, requestedTtl)
   );

@@ -72,7 +72,8 @@ export async function mutateOrganizationUsage(
   const { cost, kilo_user_id, organization_id, created_at } = usage;
   if (!organization_id) return emptyOrganizationUsageResult();
 
-  const limitType: OrganizationUserLimitType = 'daily';
+  const dailyLimitType: OrganizationUserLimitType = 'daily';
+  const monthlyLimitType: OrganizationUserLimitType = 'monthly';
   type OrganizationBalanceRow = {
     total_microdollars_acquired: bigint | number;
     previous_microdollars_used: bigint | number;
@@ -94,11 +95,19 @@ export async function mutateOrganizationUsage(
       SELECT
         ${organization_id},
         ${kilo_user_id},
-        (${created_at}::timestamptz AT TIME ZONE 'UTC')::date,
-        ${limitType},
+        period.usage_date,
+        period.limit_type,
         ${cost},
         NOW(),
         NOW()
+      FROM (
+        VALUES
+          (${dailyLimitType}, (${created_at}::timestamptz AT TIME ZONE 'UTC')::date),
+          (
+            ${monthlyLimitType},
+            date_trunc('month', ${created_at}::timestamptz AT TIME ZONE 'UTC')::date
+          )
+      ) AS period(limit_type, usage_date)
       WHERE EXISTS (
         SELECT 1
         FROM ${organization_memberships}
@@ -113,6 +122,7 @@ export async function mutateOrganizationUsage(
           WHERE ${organizations.id} = ${organization_id}
             AND ${liveOrganizationCondition(organizations)}
         )
+      ORDER BY period.limit_type, period.usage_date
       ON CONFLICT (organization_id, kilo_user_id, limit_type, usage_date)
       DO UPDATE SET
         microdollar_usage = ${organization_user_usage.microdollar_usage} + ${cost},

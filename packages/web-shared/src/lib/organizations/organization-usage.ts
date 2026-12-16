@@ -180,13 +180,17 @@ export async function getBalanceForOrganizationUser(
     total_microdollars_acquired = expiryResult.total_microdollars_acquired;
   }
 
+  const withinDailyAllowance =
+    microdollar_limit == null || microdollar_limit > (microdollar_usage || 0);
+  const withinMonthlyAllowance =
+    row.monthly_microdollar_limit == null ||
+    row.monthly_microdollar_limit > (row.monthly_microdollar_usage || 0);
   if (
     funding === 'usage' &&
     auto_top_up_enabled &&
-    (require_seats ||
+    ((require_seats && !row.is_bot) ||
       ignoreUserAllowance ||
-      microdollar_limit == null ||
-      microdollar_limit > (microdollar_usage || 0))
+      (withinDailyAllowance && withinMonthlyAllowance))
   ) {
     after(() =>
       maybePerformOrganizationAutoTopUp({
@@ -343,6 +347,11 @@ export async function ingestOrganizationTokenUsage(usage: CoreUsage): Promise<vo
 }
 
 const MAX_DAILY_LIMIT_USD = 2000;
+const MAX_MONTHLY_LIMIT_USD = 100_000;
+
+function maxLimitUsd(limitType: OrganizationUserLimitType): number {
+  return limitType === 'monthly' ? MAX_MONTHLY_LIMIT_USD : MAX_DAILY_LIMIT_USD;
+}
 
 export async function updateOrganizationUserLimit(
   organizationId: Organization['id'],
@@ -365,8 +374,11 @@ export async function updateOrganizationUserLimit(
         )
       );
   } else {
-    if (dailyUsageLimitUsd < 0 || dailyUsageLimitUsd > MAX_DAILY_LIMIT_USD) {
-      throw new Error(`Daily usage limit must be between $0 and $${MAX_DAILY_LIMIT_USD}`);
+    const maxLimit = maxLimitUsd(limitType);
+    if (dailyUsageLimitUsd < 0 || dailyUsageLimitUsd > maxLimit) {
+      throw new Error(
+        `${limitType === 'monthly' ? 'Monthly' : 'Daily'} usage limit must be between $0 and $${maxLimit}`
+      );
     }
 
     // Insert or update limit (including 0 for no usage allowed)
@@ -402,8 +414,11 @@ export async function insertOrganizationUserLimitIfAbsent(
   limitType: OrganizationUserLimitType = 'daily',
   txn?: DrizzleTransaction
 ): Promise<boolean> {
-  if (dailyUsageLimitUsd < 0 || dailyUsageLimitUsd > MAX_DAILY_LIMIT_USD) {
-    throw new Error(`Daily usage limit must be between $0 and $${MAX_DAILY_LIMIT_USD}`);
+  const maxLimit = maxLimitUsd(limitType);
+  if (dailyUsageLimitUsd < 0 || dailyUsageLimitUsd > maxLimit) {
+    throw new Error(
+      `${limitType === 'monthly' ? 'Monthly' : 'Daily'} usage limit must be between $0 and $${maxLimit}`
+    );
   }
   const [inserted] = await (txn || db)
     .insert(organization_user_limits)

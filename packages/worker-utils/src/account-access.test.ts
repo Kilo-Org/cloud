@@ -63,6 +63,56 @@ describe('account access rules', () => {
     ).toEqual({ balanceMicrodollars: -200, limitedByUserAllowance: true });
   });
 
+  it('enforces daily and monthly limits for bot users even on seat-based organizations', () => {
+    expect(
+      organizationMemberBalance({
+        ...organization,
+        require_seats: true,
+        is_bot: true,
+        microdollar_limit: 1_500,
+        microdollar_usage: 500,
+        monthly_microdollar_limit: 3_000,
+        monthly_microdollar_usage: 2_500,
+      })
+    ).toEqual({ balanceMicrodollars: 500, limitedByUserAllowance: false });
+
+    expect(
+      organizationMemberBalance({
+        ...organization,
+        require_seats: true,
+        is_bot: true,
+        microdollar_limit: 1_500,
+        microdollar_usage: 1_500,
+        monthly_microdollar_limit: 10_000,
+        monthly_microdollar_usage: 1_500,
+      })
+    ).toEqual({ balanceMicrodollars: 0, limitedByUserAllowance: true });
+
+    expect(
+      organizationMemberBalance({
+        ...organization,
+        require_seats: true,
+        is_bot: true,
+        microdollar_limit: null,
+        microdollar_usage: null,
+        monthly_microdollar_limit: 2_000,
+        monthly_microdollar_usage: 2_400,
+      })
+    ).toEqual({ balanceMicrodollars: -400, limitedByUserAllowance: true });
+
+    expect(
+      organizationMemberBalance({
+        ...organization,
+        require_seats: true,
+        is_bot: true,
+        microdollar_limit: null,
+        microdollar_usage: null,
+        monthly_microdollar_limit: null,
+        monthly_microdollar_usage: null,
+      })
+    ).toEqual({ balanceMicrodollars: 4_000, limitedByUserAllowance: false });
+  });
+
   it('requires a positive balance for paid usage', () => {
     expect(canSpendPaidUsage(0.000001)).toBe(true);
     expect(canSpendPaidUsage(0)).toBe(false);

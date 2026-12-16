@@ -1,14 +1,22 @@
 import { getWebhookRequestLogs } from './webhook-request-logs';
 import { getWorkerRequest } from '@/lib/webhook-agent/webhook-agent-client';
-import { fetchSessionSnapshot } from '@/lib/session-ingest-client';
+import { fetchSessionMessagesPage, fetchSessionSnapshot } from '@/lib/session-ingest-client';
+import { fetchCloudAgentSessionHistory } from '@/lib/cloud-agent-session-history';
 import { getBlobContent } from '@/lib/r2/cli-sessions';
 import { cliSessions, cli_sessions_v2 } from '@kilocode/db/schema';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { SQL } from 'drizzle-orm';
 
 jest.mock('@/lib/webhook-agent/webhook-agent-client', () => ({ getWorkerRequest: jest.fn() }));
-jest.mock('@/lib/session-ingest-client', () => ({ fetchSessionSnapshot: jest.fn() }));
+jest.mock('@/lib/session-ingest-client', () => ({
+  fetchSessionMessagesPage: jest.fn(),
+  fetchSessionSnapshot: jest.fn(),
+}));
+jest.mock('@/lib/cloud-agent-session-history', () => ({
+  fetchCloudAgentSessionHistory: jest.fn(),
+}));
 jest.mock('@/lib/r2/cli-sessions', () => ({ getBlobContent: jest.fn() }));
+jest.mock('@/lib/web-config.server', () => ({ SESSION_SYNC_WORKER_URL: '' }));
 const mockLimit = jest.fn();
 const mockWhere = jest.fn((_where: SQL) => ({ limit: mockLimit }));
 const mockFrom = jest.fn((_table: typeof cliSessions | typeof cli_sessions_v2) => ({
@@ -28,6 +36,8 @@ beforeEach(() => {
     status: 200,
     data: { id: requestId, processStatus: 'inprogress', cloudAgentSessionId: 'cloud-session' },
   });
+  jest.mocked(fetchSessionMessagesPage).mockResolvedValue(null);
+  jest.mocked(fetchCloudAgentSessionHistory).mockResolvedValue(null);
   mockLimit.mockResolvedValue([]);
 });
 
@@ -542,6 +552,118 @@ it('returns empty when the v2 snapshot is not ready', async () => {
   const result = await readLogs();
   expect(result.logsReady).toBe(false);
   expect(result.transcript).toBeNull();
+});
+
+it('reads a workspace session from the Cloud Agent DO when the session mirrors are empty', async () => {
+  mockLimit.mockResolvedValueOnce([]).mockResolvedValueOnce([
+    {
+      sessionId: 'ses_workspace',
+      userId: 'bot',
+      organizationId: 'org-id',
+      version: 2,
+      cloudAgentSessionId: 'workspace_123',
+    },
+  ]);
+  jest.mocked(fetchSessionSnapshot).mockResolvedValue({ info: {}, messages: [] });
+  jest.mocked(fetchCloudAgentSessionHistory).mockResolvedValue({
+    messages: [
+      {
+        info: {
+          id: 'msg_1',
+          sessionID: 'ses_workspace',
+          role: 'user',
+          time: { created: 1 },
+          agent: 'build',
+          model: { providerID: 'kilo', modelID: 'model' },
+        },
+        parts: [
+          {
+            id: 'part_1',
+            sessionID: 'ses_workspace',
+            messageID: 'msg_1',
+            type: 'text',
+            text: 'Run the webhook review',
+          },
+        ],
+      },
+      {
+        info: {
+          id: 'msg_2',
+          sessionID: 'ses_workspace',
+          parentID: 'msg_1',
+          role: 'assistant',
+          time: { created: 2 },
+          path: { cwd: '/workspace', root: '/workspace' },
+          modelID: 'model',
+          providerID: 'kilo',
+          mode: 'build',
+          agent: 'build',
+          cost: 0,
+          tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+        },
+        parts: [
+          {
+            id: 'part_2',
+            sessionID: 'ses_workspace',
+            messageID: 'msg_2',
+            type: 'text',
+            text: 'Review complete',
+          },
+        ],
+      },
+    ],
+    omittedItemCount: 0,
+  } as never);
+
+  const result = await getWebhookRequestLogs(undefined, 'org-id', 'trigger', requestId);
+
+  expect(fetchCloudAgentSessionHistory).toHaveBeenCalledWith({
+    ownerUserId: 'bot',
+    organizationId: 'org-id',
+    cloudAgentSessionId: 'workspace_123',
+    kiloSessionId: 'ses_workspace',
+  });
+  expect(result.logsReady).toBe(true);
+  expect(result.transcript).toEqual({
+    version: 'v2',
+    messages: [
+      expect.objectContaining({
+        info: expect.objectContaining({ id: 'msg_1', role: 'user' }),
+        parts: [expect.objectContaining({ type: 'text', text: 'Run the webhook review' })],
+      }),
+      expect.objectContaining({
+        info: expect.objectContaining({ id: 'msg_2', role: 'assistant' }),
+        parts: [expect.objectContaining({ type: 'text', text: 'Review complete' })],
+      }),
+    ],
+  });
+  expect(result.logs).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ message: 'Run the webhook review' }),
+      expect.objectContaining({ message: 'Review complete' }),
+    ])
+  );
+});
+
+it('surfaces a transcript read failure instead of an empty run', async () => {
+  mockLimit.mockResolvedValueOnce([]).mockResolvedValueOnce([
+    {
+      sessionId: 'ses_123',
+      userId: 'owner',
+      organizationId: null,
+      version: 2,
+      cloudAgentSessionId: null,
+    },
+  ]);
+  jest.mocked(fetchSessionSnapshot).mockRejectedValue(new Error('Snapshot worker down'));
+  jest
+    .mocked(fetchSessionMessagesPage)
+    .mockRejectedValue(new Error('Session Ingest is unavailable'));
+
+  await expect(readLogs()).rejects.toMatchObject({
+    code: 'BAD_GATEWAY',
+    message: expect.stringContaining('Failed to load the session transcript'),
+  });
 });
 
 it('returns empty when a v1 blob is missing', async () => {

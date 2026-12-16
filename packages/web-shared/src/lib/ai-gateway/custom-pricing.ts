@@ -1,4 +1,5 @@
 import { captureMessage } from '@sentry/nextjs';
+import chineseDays from 'chinese-days/dist/chinese-days.json';
 import type { CustomPricingTiers } from '@kilocode/db/schema-types';
 import type { JustTheCostsUsageStats } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import { claimReportWindow } from '@kilocode/web-shared/lib/ai-gateway/report-window';
@@ -11,14 +12,19 @@ export function resolveRequestPricing(
   if (!tiers.some(tier => tier.time_adjustments?.length)) return tiers;
 
   const day = requestStart.getUTCDay();
-  const time = requestStart.toISOString().slice(11, 16);
+  const iso = requestStart.toISOString();
+  const time = iso.slice(11, 16);
   function resolveTier({
     start_context_length,
     pricing,
     time_adjustments,
   }: CustomPricingTiers[number]) {
     const adjustment = time_adjustments?.find(
-      ({ days, start, end }) => days.includes(day) && start <= time && time < end
+      ({ days, start, end, exclude_holidays }) =>
+        days.includes(day) &&
+        start <= time &&
+        time < end &&
+        !(exclude_holidays === 'CN' && Object.hasOwn(chineseDays.holidays, iso.slice(0, 10)))
     );
     const multiplier = adjustment?.multiplier;
     if (multiplier === undefined) {

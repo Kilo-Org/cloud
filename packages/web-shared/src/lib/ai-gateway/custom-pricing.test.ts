@@ -148,6 +148,24 @@ describe('tiered pricing', () => {
     }
   );
 
+  test('skips a provider’s weekday surcharge on Chinese public holidays only when specified', () => {
+    const base = windowTiers[0];
+    const peak = { days: [5], start: '01:00', end: '04:00', multiplier: 2 };
+    const tiers: CustomPricingTiers = [
+      { ...base, time_adjustments: [{ ...peak, exclude_holidays: 'CN' }] },
+    ];
+    const holiday = new Date('2027-01-01T02:00:00Z');
+    const ordinary = new Date('2027-01-08T02:00:00Z');
+    expect(resolveRequestPricing(tiers, holiday)[0].pricing).toEqual(base.pricing);
+    expect(resolveRequestPricing(tiers, ordinary)[0].pricing.prompt_per_million).toBe(
+      base.pricing.prompt_per_million * 2
+    );
+    expect(
+      resolveRequestPricing([{ ...base, time_adjustments: [peak] }], holiday)[0].pricing
+        .prompt_per_million
+    ).toBe(base.pricing.prompt_per_million * 2);
+  });
+
   test('uses the request UTC day and half-open time window of the reached context tier', () => {
     const tiers: CustomPricingTiers = [
       contextTiers[0],

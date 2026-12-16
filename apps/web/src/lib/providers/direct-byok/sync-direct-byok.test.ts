@@ -511,14 +511,36 @@ describe('syncDirectByokModels database snapshots', () => {
     ]);
   });
 
-  test('fills Synthetic gaps from its own per-token catalog, including free models', async () => {
+  test('prefers Synthetic’s own per-token catalog even when models.dev disagrees', async () => {
     const original = jest.mocked(globalThis.fetch).getMockImplementation();
     if (!original) throw new Error('Expected catalog fetch fixture');
-    jest.mocked(globalThis.fetch).mockImplementation((input, init) =>
-      input === 'https://api.synthetic.new/v1/models'
+    jest.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+      if (input === 'https://models.dev/api.json') {
+        const catalog = await (await original(input, init)).json();
+        return Response.json({
+          ...catalog,
+          synthetic: {
+            models: {
+              qwen: {
+                id: 'hf:Qwen/Qwen3.8-27B',
+                cost: { input: 0.45, output: 3.6, cache_read: 0.45 },
+              },
+            },
+          },
+        });
+      }
+      return input === 'https://api.synthetic.new/v1/models'
         ? Promise.resolve(
             Response.json({
               data: [
+                {
+                  id: 'hf:Qwen/Qwen3.8-27B',
+                  pricing: {
+                    prompt: '$0.00000045',
+                    completion: '$0.0000022',
+                    input_cache_reads: '$0.00000009',
+                  },
+                },
                 {
                   id: 'syn:large:text',
                   pricing: {
@@ -532,14 +554,15 @@ describe('syncDirectByokModels database snapshots', () => {
               ],
             })
           )
-        : original(input, init)
-    );
+        : original(input, init);
+    });
     await syncDirectByokModels();
     const [row] = await db
       .select()
       .from(direct_byok_model_lists)
       .where(eq(direct_byok_model_lists.provider_id, 'synthetic'));
     expect(row.models.map(model => model.pricing?.[0].pricing)).toEqual([
+      expect.objectContaining({ completion_per_million: 2.2, input_cache_read_per_million: 0.09 }),
       {
         prompt_per_million: 0.6,
         completion_per_million: 1.2,

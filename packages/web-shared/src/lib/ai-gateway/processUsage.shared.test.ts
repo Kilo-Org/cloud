@@ -488,6 +488,17 @@ describe('selectUsageCostFields', () => {
       warns: true,
     },
     {
+      name: 'a direct router charge takes precedence over the undiscounted price',
+      usage: {
+        cost: 0.01,
+        is_byok: false,
+        opencode: { list_cost: 0.03 },
+        cost_details: { upstream_inference_cost: 0.02 },
+      },
+      provider: 'direct-byok',
+      expected: { cost_mUsd: 10000, market_cost: 10000, is_byok: false },
+    },
+    {
       name: 'OpenCode Go separates the subscription debit from the list cost',
       usage: { cost: 0, opencode: { list_cost: 0.00001215 } },
       provider: 'direct-byok',

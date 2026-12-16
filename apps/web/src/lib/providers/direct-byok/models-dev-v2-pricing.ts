@@ -55,8 +55,19 @@ const input = z.object({
 });
 const output = z.object({ price, reasoning: price.optional() });
 const unit = z.literal('token').optional();
+// DeepSeek's weekday surcharge excludes Chinese public holidays. Only accept that exact
+// exception; unknown conditions inside a negation must not turn into unconditional charges.
+const exceptHolidays = z
+  .looseObject({
+    not: z.strictObject({ holiday: z.strictObject({ equals: z.literal('CN') }) }),
+  })
+  .transform(({ not, ...when }) => ({ exclude_holidays: not.holiday.equals, matches: when }))
+  .pipe(z.object({ exclude_holidays: z.literal('CN'), matches: utc }));
 const multiplier = z.object({
-  when: utc,
+  when: z.union([
+    utc.transform(matches => ({ matches, exclude_holidays: undefined })),
+    exceptHolidays,
+  ]),
   factor: z.union([price, z.object({ text: price }).transform(f => f.text)]),
 });
 const costSchema = z.object({
@@ -114,7 +125,9 @@ function clock(hour: number) {
 
 // Collapse equal adjacent hours, then group identical windows across days.
 function schedule(
-  adjustmentAt: (time: Time) => Pick<Window, 'multiplier' | 'pricing'> | undefined
+  adjustmentAt: (
+    time: Time
+  ) => Pick<Window, 'multiplier' | 'pricing' | 'exclude_holidays'> | undefined
 ) {
   const windows = new Map<string, Window>();
   for (let day = 0; day < 7; day++) {
@@ -157,9 +170,20 @@ export function modelsDevV2Pricing(cost: unknown): CustomPricingTiers | undefine
       const windows = schedule(time => {
         const replacement = ratesAt(text, start_context_length, time);
         let factor = 1;
-        for (const rule of multipliers) if (rule.when(time)) factor *= rule.factor;
+        let exclude_holidays: Window['exclude_holidays'];
+        for (const rule of multipliers) {
+          if (!rule.when.matches(time)) continue;
+          if (rule.when.exclude_holidays) {
+            // A single window cannot express a second, different holiday rate.
+            if (multipliers.length !== 1 || JSON.stringify(replacement) !== base) continue;
+            exclude_holidays = rule.when.exclude_holidays;
+          }
+          factor *= rule.factor;
+        }
         if (JSON.stringify(replacement) === base) {
-          return factor === 1 ? undefined : { multiplier: factor };
+          return factor === 1
+            ? undefined
+            : { multiplier: factor, ...(exclude_holidays && { exclude_holidays }) };
         }
         // Multipliers apply after overrides. Fold both into a single replacement for this window.
         for (const key of Object.keys(replacement) as (keyof typeof replacement)[]) {

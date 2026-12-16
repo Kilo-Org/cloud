@@ -29,7 +29,7 @@ import { recordSyncCompleted } from '@/lib/providers/sync-state';
 import { captureException } from '@sentry/nextjs';
 import { removeUnsupportedByokKeys } from './remove-unsupported-byok-keys';
 
-// Synthetic also lists models not yet on models.dev, with dollar-prefixed prices per token.
+// Synthetic's own catalog lists USD per token and can be more current than models.dev.
 const syntheticRate = z
   .string()
   .regex(/^\$?\d+(?:\.\d+)?$/)
@@ -303,9 +303,14 @@ async function syncProvider(fetcher: ProviderFetcher, ctx: SyncContext): Promise
   const models: DirectByokModel[] = [];
 
   for (const raw of fetched) {
+    const catalog = metadata.get(raw.id);
     models.push({
       ...normalizeRawModel(raw),
-      ...metadata.get(raw.id),
+      catalog_model_id: catalog?.catalog_model_id,
+      pricing:
+        fetcher.providerId === 'synthetic' && raw.pricing
+          ? raw.pricing
+          : (catalog?.pricing ?? raw.pricing),
     });
   }
 

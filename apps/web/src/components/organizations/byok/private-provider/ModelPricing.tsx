@@ -131,6 +131,7 @@ export function ModelPricing({
                         )
                         .filter(Boolean)
                         .join(', ')}
+                  {window.exclude_holidays === 'CN' && ' · Except Chinese public holidays'}
                 </span>
                 <Button
                   type="button"

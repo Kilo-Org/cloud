@@ -5705,6 +5705,10 @@
                                       "type": "string",
                                       "pattern": "^(?:(?:[01]\\d|2[0-3]):[0-5]\\d|24:00)$"
                                     },
+                                    "exclude_holidays": {
+                                      "type": "string",
+                                      "const": "CN"
+                                    },
                                     "multiplier": {
                                       "type": "number",
                                       "minimum": 0
@@ -5845,6 +5849,10 @@
                                   "end": {
                                     "type": "string",
                                     "pattern": "^(?:(?:[01]\\d|2[0-3]):[0-5]\\d|24:00)$"
+                                  },
+                                  "exclude_holidays": {
+                                    "type": "string",
+                                    "const": "CN"
                                   },
                                   "multiplier": {
                                     "type": "number",
@@ -6282,6 +6290,10 @@
                                       "type": "string",
                                       "pattern": "^(?:(?:[01]\\d|2[0-3]):[0-5]\\d|24:00)$"
                                     },
+                                    "exclude_holidays": {
+                                      "type": "string",
+                                      "const": "CN"
+                                    },
                                     "multiplier": {
                                       "type": "number",
                                       "minimum": 0
@@ -6422,6 +6434,10 @@
                                   "end": {
                                     "type": "string",
                                     "pattern": "^(?:(?:[01]\\d|2[0-3]):[0-5]\\d|24:00)$"
+                                  },
+                                  "exclude_holidays": {
+                                    "type": "string",
+                                    "const": "CN"
                                   },
                                   "multiplier": {
                                     "type": "number",
@@ -6839,6 +6855,10 @@
                                       "type": "string",
                                       "pattern": "^(?:(?:[01]\\d|2[0-3]):[0-5]\\d|24:00)$"
                                     },
+                                    "exclude_holidays": {
+                                      "type": "string",
+                                      "const": "CN"
+                                    },
                                     "multiplier": {
                                       "type": "number",
                                       "minimum": 0
@@ -6979,6 +6999,10 @@
                                   "end": {
                                     "type": "string",
                                     "pattern": "^(?:(?:[01]\\d|2[0-3]):[0-5]\\d|24:00)$"
+                                  },
+                                  "exclude_holidays": {
+                                    "type": "string",
+                                    "const": "CN"
                                   },
                                   "multiplier": {
                                     "type": "number",
@@ -8319,6 +8343,10 @@
                                       "type": "string",
                                       "pattern": "^(?:(?:[01]\\d|2[0-3]):[0-5]\\d|24:00)$"
                                     },
+                                    "exclude_holidays": {
+                                      "type": "string",
+                                      "const": "CN"
+                                    },
                                     "multiplier": {
                                       "type": "number",
                                       "minimum": 0
@@ -8459,6 +8487,10 @@
                                   "end": {
                                     "type": "string",
                                     "pattern": "^(?:(?:[01]\\d|2[0-3]):[0-5]\\d|24:00)$"
+                                  },
+                                  "exclude_holidays": {
+                                    "type": "string",
+                                    "const": "CN"
                                   },
                                   "multiplier": {
                                     "type": "number",
@@ -8896,6 +8928,10 @@
                                       "type": "string",
                                       "pattern": "^(?:(?:[01]\\d|2[0-3]):[0-5]\\d|24:00)$"
                                     },
+                                    "exclude_holidays": {
+                                      "type": "string",
+                                      "const": "CN"
+                                    },
                                     "multiplier": {
                                       "type": "number",
                                       "minimum": 0
@@ -9036,6 +9072,10 @@
                                   "end": {
                                     "type": "string",
                                     "pattern": "^(?:(?:[01]\\d|2[0-3]):[0-5]\\d|24:00)$"
+                                  },
+                                  "exclude_holidays": {
+                                    "type": "string",
+                                    "const": "CN"
                                   },
                                   "multiplier": {
                                     "type": "number",
@@ -9453,6 +9493,10 @@
                                       "type": "string",
                                       "pattern": "^(?:(?:[01]\\d|2[0-3]):[0-5]\\d|24:00)$"
                                     },
+                                    "exclude_holidays": {
+                                      "type": "string",
+                                      "const": "CN"
+                                    },
                                     "multiplier": {
                                       "type": "number",
                                       "minimum": 0
@@ -9593,6 +9637,10 @@
                                   "end": {
                                     "type": "string",
                                     "pattern": "^(?:(?:[01]\\d|2[0-3]):[0-5]\\d|24:00)$"
+                                  },
+                                  "exclude_holidays": {
+                                    "type": "string",
+                                    "const": "CN"
                                   },
                                   "multiplier": {
                                     "type": "number",

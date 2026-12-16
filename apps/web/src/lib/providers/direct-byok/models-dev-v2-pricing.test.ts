@@ -121,6 +121,29 @@ describe('modelsDevV2Pricing', () => {
     ]);
   });
 
+  test('retains the Chinese holiday exception on DeepSeek peak hours', () => {
+    const tiers = modelsDevV2Pricing({
+      text,
+      multipliers: [{ when: { ...peak, not: { holiday: { equals: 'CN' } } }, factor: 2 }],
+    });
+    expect(tiers?.[0].time_adjustments).toEqual([
+      {
+        days: [1, 2, 3, 4, 5],
+        start: '01:00',
+        end: '04:00',
+        multiplier: 2,
+        exclude_holidays: 'CN',
+      },
+      {
+        days: [1, 2, 3, 4, 5],
+        start: '06:00',
+        end: '10:00',
+        multiplier: 2,
+        exclude_holidays: 'CN',
+      },
+    ]);
+  });
+
   test('skips entire unsupported conditions, including nested and mixed predicates', () => {
     const priority = { service_tier: { equals: 'priority' } };
     const pricing = modelsDevV2Pricing({
@@ -132,7 +155,7 @@ describe('modelsDevV2Pricing', () => {
         },
       },
       multipliers: [
-        { when: { ...peak, not: { holiday: { equals: 'CN' } } }, factor: 2 },
+        { when: { ...peak, not: { holiday: { equals: 'US' } } }, factor: 2 },
         { when: { any: [weekdays, priority] }, factor: 2 },
         { when: { utc_hours: { gte: '01:30' } }, factor: 2 },
         { when: weekdays, factor: { audio: 2 } },

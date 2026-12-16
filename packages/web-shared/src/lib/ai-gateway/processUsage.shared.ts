@@ -107,15 +107,17 @@ type OpenRouterCostFields = z.infer<typeof usageCostSchema>;
 export function directInferenceCost(usage: OpenRouterCostFields) {
   if (usage.cost_details?.upstream_inference_cost != null)
     return usage.cost_details.upstream_inference_cost;
+  if (usage.is_byok) return undefined;
   // OpenCode Go reports a zero subscription debit alongside the actual list price.
   const listCost = usage.opencode?.list_cost;
   if (
+    !usage.cost &&
     typeof listCost === 'number' &&
     listCost >= 0 &&
     Number.isSafeInteger(toMicrodollars(listCost))
   )
     return listCost;
-  return !usage.is_byok && typeof usage.cost === 'number' ? usage.cost : undefined;
+  return typeof usage.cost === 'number' ? usage.cost : undefined;
 }
 
 function byokFee_USD(provider: ProviderType, upstreamInferenceCost_USD: number) {
@@ -172,7 +174,8 @@ export function computeOpenRouterCosts(
     // Remember whether a direct provider reported a price before rounding: zero and
     // sub-microdollar charges both take precedence over a models.dev estimate.
     if (provider === 'direct-byok' && reportedInference != null) {
-      const market_cost = toMicrodollars(reportedInference);
+      // A router's price to the key may include a markup or discount on its own upstream cost.
+      const market_cost = toMicrodollars(usage.cost ? usage.cost : reportedInference);
       return { cost_mUsd: market_cost, market_cost };
     }
     return { cost_mUsd: toMicrodollars(cost_USD) };

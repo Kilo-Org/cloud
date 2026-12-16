@@ -284,6 +284,7 @@ export const BotKeyLookupRequestSchema = HashLookupRequestSchema;
 export const UtsBotKeyRecordSchema = z.strictObject({
   botKeyId: z.string().min(1),
   org: z.string().min(1),
+  botUserId: z.string().min(1).nullable().optional(),
   audience: UtsAudienceSchema,
   scope: UtsScopeSchema,
   validUntil: z.number().int().nonnegative(),

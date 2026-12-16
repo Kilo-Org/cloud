@@ -249,14 +249,19 @@ export function prepareRefusal(facts: {
   )
     return { fault: 'The preparation repository does not match the workspace spec' };
   if (workspace.spec.repositories.length) {
+    const admitted = workspace.spec.repositories.map(repo => repo.fullName);
     const names =
       spec.roots?.map(root => root.repoFullName) ??
-      (spec.git === undefined
-        ? []
-        : [new URL(spec.git.url).pathname.slice(1).replace(/\.git$/, '')]);
+      (spec.git === undefined ? [] : [repositoryPath(spec.git.url)]);
+    // The Sandbox DO issues credentials for every URL a preparation clones, so each must name a
+    // repository the workspace admitted, and a root must clone the repository it names.
+    const admittedPaths = new Set(admitted.map(name => name.toLowerCase()));
     if (
-      JSON.stringify(names) !==
-      JSON.stringify(workspace.spec.repositories.map(repo => repo.fullName))
+      JSON.stringify(names) !== JSON.stringify(admitted) ||
+      workspaceGitUrls(spec).some(url => !admittedPaths.has(repositoryPath(url).toLowerCase())) ||
+      spec.roots?.some(
+        root => repositoryPath(root.git.url).toLowerCase() !== root.repoFullName.toLowerCase()
+      )
     )
       return { fault: 'The preparation repository does not match the workspace spec' };
   } else if (workspaceGitUrls(spec).length > 0) {
@@ -265,6 +270,11 @@ export function prepareRefusal(facts: {
   if (allocation.kind === 'stopping' || (facts.v1 && allocation.unconfirmedProviderRef !== null))
     return { error: WORKSPACE_STOPPING };
   return null;
+}
+
+/** The `owner/name` path a clone URL names. */
+function repositoryPath(url: string): string {
+  return new URL(url).pathname.slice(1).replace(/\.git$/, '');
 }
 
 /** The part of a caller's preparation credentials the Sandbox DO keeps: its network secrets. */

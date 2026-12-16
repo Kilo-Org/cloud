@@ -159,12 +159,32 @@ describe('prepareRefusal', () => {
       'fault: The preparation repository does not match the workspace spec',
     ],
     [
-      'reads the admitted repositories from the roots, not git, when a spec has both',
+      'accepts a launch repository that is one of the admitted roots',
+      {
+        spec: { ...rootsSpec('o/r', 'o/s'), git: { url: 'https://github.com/o/r.git' } },
+        workspace: twoRepositories,
+      },
+      null,
+    ],
+    [
+      'faults a launch repository the workspace did not admit next to admitted roots',
       {
         spec: { ...rootsSpec('o/r', 'o/s'), git: { url: 'https://github.com/o/other' } },
         workspace: twoRepositories,
       },
-      null,
+      'fault: The preparation repository does not match the workspace spec',
+    ],
+    [
+      'faults a root whose clone URL names another repository than it admits',
+      {
+        spec: (() => {
+          const spec = rootsSpec('o/r', 'o/s');
+          spec.roots![1]!.git.url = 'https://github.com/o/other';
+          return spec;
+        })(),
+        workspace: twoRepositories,
+      },
+      'fault: The preparation repository does not match the workspace spec',
     ],
     [
       'faults a repository on a workspace with none admitted before a stopping allocation',

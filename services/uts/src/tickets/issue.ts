@@ -5,6 +5,11 @@ import { writeSessionAudit } from '../bff/session-audit';
 import { byteaParameter } from '../bff/session-queries';
 import type { UtsDb } from '../db/client';
 import { accounts, deviceSessions, refreshGrants, tickets } from '../db/schema';
+import {
+  noPersonalGrantSso,
+  personalGrantSsoDecision,
+  type PersonalGrantSso,
+} from '../grants/personal-sso';
 import { consumeProof, roleAllowsScopes } from '../grants/refresh-queries';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 import {
@@ -28,9 +33,10 @@ export const ticketLifetimeInterval = sql`make_interval(secs => ${UTS_TICKET_LIF
 export function issueGrantTicket(
   tx: UtsDb,
   input: IssueTicketInput,
-  authority: OrgAuthorityAnswer | null
+  authority: OrgAuthorityAnswer | null,
+  personal: PersonalGrantSso
 ): Promise<IssueTicketResult> {
-  return issue(tx, input, null, authority);
+  return issue(tx, input, null, authority, personal);
 }
 
 export function issueScopedGrantTicket(
@@ -38,26 +44,29 @@ export function issueScopedGrantTicket(
   input: IssueScopeTicketInput,
   authority: OrgAuthorityAnswer | null
 ): Promise<IssueScopeTicketResult> {
-  return issue(tx, input, input, authority);
+  return issue(tx, input, input, authority, noPersonalGrantSso);
 }
 
 async function issue(
   tx: UtsDb,
   input: IssueTicketInput,
   scoped: IssueScopeTicketInput,
-  authority: OrgAuthorityAnswer | null
+  authority: OrgAuthorityAnswer | null,
+  personal: PersonalGrantSso
 ): Promise<IssueScopeTicketResult>;
 async function issue(
   tx: UtsDb,
   input: IssueTicketInput,
   scoped: null,
-  authority: OrgAuthorityAnswer | null
+  authority: OrgAuthorityAnswer | null,
+  personal: PersonalGrantSso
 ): Promise<IssueTicketResult>;
 async function issue(
   tx: UtsDb,
   input: IssueTicketInput,
   scoped: IssueScopeTicketInput | null,
-  authority: OrgAuthorityAnswer | null
+  authority: OrgAuthorityAnswer | null,
+  personal: PersonalGrantSso
 ): Promise<IssueScopeTicketResult> {
   if (
     scoped &&
@@ -159,6 +168,13 @@ async function issue(
     }
     if (!grant.allowedScopes.some(scope => scope.startsWith(`${input.audience}:`)))
       return { outcome: 'invalid_target' };
+    if (grant.orgId === null) {
+      const decision = personalGrantSsoDecision(personal, proof, {
+        flow: 'ticket',
+        clientKind: 'first_party',
+      });
+      if (!decision.ok) return { outcome: 'invalid_grant' };
+    }
   }
   const hash = byteaParameter(input.ticketHash);
   const maxLifetime = sql`now() + ${ticketLifetimeInterval}`;

@@ -229,43 +229,73 @@ function refreshInput(fixture: CodeFixture) {
   } as const;
 }
 
-describe('personal grants from a verified SSO browser session', () => {
-  it('issues and redeems an unscoped event-service ticket from an SSO-backed personal grant', async () => {
-    const { domain, proof } = ssoDomain();
-    const accountId = await insertAccountWithEmail(`employee@${domain}`);
-    const session = await browserSession(accountId, proof);
-    const fixture = await issuePersonalCode(enforceGrants, accountId, session, [
-      'event-service:events.subscribe',
-    ]);
-    expect(await enforceGrants.exchangeCode(fixture.exchange)).toMatchObject({
-      outcome: 'issued',
-      orgId: null,
-    });
-    const tickets = identityStoreTickets(new IdentityStore(app), authorityFixture.ports);
-    const ticketHash = sha256(token());
-    const audience = 'event-service';
-    const { grantId, refreshTokenHash: tokenHash, clientId } = fixture.exchange;
-    expect(
-      await tickets.issue({
+describe('personal unscoped ticket issuance', () => {
+  it.each(['matching', 'missing', 'foreign'] as const)(
+    'checks %s proof against the primary-email domain',
+    async kind => {
+      const { domain, proof } = ssoDomain();
+      const email = `employee@${domain}`;
+      const accountId = await insertAccountWithEmail(email);
+      const session =
+        kind === 'missing'
+          ? null
+          : await browserSession(accountId, kind === 'matching' ? proof : ssoDomain().proof);
+      const fixture = await issuePersonalCode(observeGrants, accountId, session, [
+        'event-service:events.subscribe',
+      ]);
+      expect(await observeGrants.exchangeCode(fixture.exchange)).toMatchObject({
+        outcome: 'issued',
+        orgId: null,
+      });
+      const identity = new IdentityStore(app);
+      const enforce = identityStoreTickets(identity, authorityFixture.ports, 'enforce');
+      const issue = () => ({
         environment,
-        grantId,
-        tokenHash,
-        clientId,
+        grantId: fixture.exchange.grantId,
+        tokenHash: fixture.exchange.refreshTokenHash,
+        clientId: fixture.exchange.clientId,
         proof: proofOf(fixture.jkt),
-        ticketHash,
-        purpose: 'stream',
-        audience,
+        ticketHash: sha256(token()),
+        purpose: 'stream' as const,
+        audience: 'event-service',
         resource: null,
-      })
-    ).toMatchObject({ outcome: 'issued' });
-    expect(await tickets.redeem(environment, ticketHash, audience, 'stream', null)).toMatchObject({
-      outcome: 'redeemed',
-      accountId,
-      grantId,
-      orgId: null,
-    });
-  });
+      });
+      const request = issue();
+      if (kind === 'matching') {
+        expect(await enforce.issue(request)).toMatchObject({ outcome: 'issued' });
+        expect(
+          await enforce.redeem(environment, request.ticketHash, request.audience, 'stream', null)
+        ).toMatchObject({ outcome: 'redeemed', accountId, grantId: request.grantId, orgId: null });
+        return;
+      }
 
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        expect(await enforce.issue(request)).toEqual({ outcome: 'invalid_grant' });
+        const persisted = await owner.query('SELECT 1 FROM uts.tickets WHERE ticket_hash = $1', [
+          request.ticketHash,
+        ]);
+        expect(persisted.rows).toEqual([]);
+
+        const observe = identityStoreTickets(identity, authorityFixture.ports, 'observe');
+        expect(await observe.issue(issue())).toMatchObject({ outcome: 'issued' });
+        expect(warn).toHaveBeenCalledWith(
+          JSON.stringify({
+            event: 'uts.grant.personal_domain_sso_mismatch',
+            flow: 'ticket',
+            mode: 'observe',
+            hasProof: kind === 'foreign',
+            clientKind: 'first_party',
+          })
+        );
+      } finally {
+        warn.mockRestore();
+      }
+    }
+  );
+});
+
+describe('personal grants from a verified SSO browser session', () => {
   it.each(['authorization_code', 'device_code'] as const)(
     'persists and admits matching SSO proof from a first-party %s under enforce',
     async flow => {

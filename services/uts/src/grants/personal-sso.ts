@@ -50,6 +50,7 @@ export type PersonalGrantFlow =
   | 'first_party_refresh'
   | 'third_party_refresh'
   | 'introspection'
+  | 'ticket'
   | 'home_widget'
   | 'delegated_exchange';
 

@@ -3,14 +3,14 @@ import {
   isValidOidcSubjectPattern,
   matchOidcExtraClaims,
   matchOidcSubject,
-} from '../src/oidc-exchange/match';
+} from '../../src/oidc-exchange/match';
 import {
   clearOidcJwksCache,
   fetchIssuerJwks,
   isAllowedOidcHttpsUrl,
   type JwkKey,
-} from '../src/oidc-exchange/ssrf-jwks';
-import { verifyExternalOidcJwt } from '../src/oidc-exchange/verify-jwt';
+} from '../../src/oidc-exchange/ssrf-jwks';
+import { verifyExternalOidcJwt } from '../../src/oidc-exchange/verify-jwt';
 
 function bytesToBase64Url(bytes: Uint8Array): string {
   let binary = '';

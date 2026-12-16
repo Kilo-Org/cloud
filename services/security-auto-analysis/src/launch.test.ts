@@ -308,6 +308,8 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
       resourceParts: [finding.id, 'manual-claim-token'],
     });
     expect(prepareBody).toMatchObject({
+      createdOnPlatform: 'security-agent',
+      envVars: { GIT_LFS_SKIP_SMUDGE: '1' },
       callbackTarget: {
         headers: { 'X-Callback-Token': expectedCallbackToken },
       },

@@ -400,6 +400,9 @@ export async function startSecurityAnalysis(
       githubToken: params.githubToken,
       kilocodeOrganizationId: finding.owned_by_organization_id ?? undefined,
       createdOnPlatform: 'security-agent',
+      // Security Agent analysis reads source files. Skip large LFS payloads during clone;
+      // `git lfs pull` can still fetch content when needed.
+      envVars: { GIT_LFS_SKIP_SMUDGE: '1' },
       callbackTarget,
       // A finding with a repository ID binds the sandbox credentials to that ID for the whole
       // session, so a later rename or reused name cannot redirect them.

@@ -2107,7 +2107,17 @@ describe('dual-accept grants of the shipped policies', () => {
 
   it('grants exactly the production Web secrets the reader enrolls', () => {
     const granted = policyIndex.get('production', 'web')?.secrets ?? [];
-    expect([...granted].sort()).toEqual([...WEB_PRODUCTION_SECRET_NAMES].sort());
+    // Expand-first rollout: these four secrets are granted in STS ahead of the follow-up PR that
+    // enrolls them in WEB_PRODUCTION_SECRET_NAMES and switches apps/web callers to readServerSecret.
+    const expandingWebSecrets = [
+      'BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID',
+      'CONTRIBUTOR_CHAMPION_TEAM_EMAILS',
+      'IMPACT_ACCOUNT_SID',
+      'IMPACT_ADVOCATE_ACCOUNT_SID',
+    ];
+    expect([...granted].sort()).toEqual(
+      [...WEB_PRODUCTION_SECRET_NAMES, ...expandingWebSecrets].sort()
+    );
   });
 
   it('grants exactly the production Gateway secrets the reader enrolls', () => {

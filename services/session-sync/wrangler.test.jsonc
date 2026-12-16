@@ -14,7 +14,6 @@
   ],
   "vars": {
     "ENVIRONMENT": "development",
-    "UTS_SESSION_SYNC_ENABLED": "true",
   },
   "ratelimits": [
     {

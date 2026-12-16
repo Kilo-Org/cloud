@@ -1291,7 +1291,8 @@
       ]
     },
     "secrets": [
-      "EXPO_TOKEN"
+      "EXPO_TOKEN",
+      "SENTRY_AUTH_TOKEN"
     ]
   },
   "ci-env-sync-github.yaml": {

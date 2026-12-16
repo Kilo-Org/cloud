@@ -1428,13 +1428,10 @@ URL tickets are rejected.
 Production is provisioned and deploys automatically at `https://session-sync.kiloapps.io`.
 The top level of `wrangler.jsonc` holds the production bindings; `pnpm dev` uses `env.local`.
 Production uses the private R2 bucket `session-sync`, the Hyperdrive configuration
-`session-sync-production`, and the Secrets Store entries `NEXTAUTH_SECRET_PROD`,
-`SESSION_SYNC_SECRET_PROD`, and `INTERNAL_API_SECRET_PROD`. Shared secrets live in
-the shared engineering vault.
-`SECRETS_SOURCE` selects where every runtime secret read goes: `secrets-store` (those entries) or
-`sts` (the bundle over the `STS` SecretsBroker binding, granted by
-`services/sts/policy/session-sync.yaml`). An unrecognised value refuses every read, and the `sts`
-source never falls back to the legacy bindings.
+`session-sync-production`, and the STS secret bundle over the `STS` SecretsBroker binding, granted by
+`services/sts/policy/session-sync.yaml`. Shared secrets live in the shared engineering vault.
+Every runtime secret read uses that STS bundle; there is no source selector and no fallback to
+legacy bindings.
 The Hyperdrive configuration connects as `session_sync_reader`, a read-only role with
 column grants on only the account, device-session, and membership columns that exchange reads.
 It also reads `public.organization_local_session_sync_policy`, which exposes only

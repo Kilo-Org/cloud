@@ -455,10 +455,13 @@ export async function startWorkspacePrepare(
       // disk state instead of recording an attempt that the create gate is about to refuse.
       if (owners.teardown.releaseStarted()) return { error: DISK_RECOVERY_PENDING };
       owners.snapshots.fence('preparation');
-      if (credentials !== undefined) {
+      // Credentials replace the network-secret grants even when they carry none: a profile that
+      // dropped its last secret must not leave the previous alias resolvable.
+      if (supplied !== undefined) {
+        const secrets = credentials?.networkSecrets ?? {};
         const now = Date.now();
         const expiresAt = Math.min(
-          credentials.expiresAt ?? Infinity,
+          credentials?.expiresAt ?? Infinity,
           now + platform.timers().credentialGrantMs
         );
         if (expiresAt <= now) return { error: PREPARE_CREDENTIAL_EXPIRED };
@@ -468,9 +471,9 @@ export async function startWorkspacePrepare(
             const grants = replaceWorkspaceNetworkSecretGrants(db, {
               workspaceId: workspace.workspaceId,
               sandboxId: platform.sandboxId,
-              secrets: credentials.networkSecrets,
+              secrets,
               excludedUrls:
-                Object.keys(credentials.networkSecrets ?? {}).length === 0
+                Object.keys(secrets).length === 0
                   ? []
                   : [...networkSecretInfrastructureUrls(platform.env()), ...workspaceGitUrls(spec)],
             });
@@ -491,7 +494,7 @@ export async function startWorkspacePrepare(
             issueWorkspacePrepareGrant(db, {
               workspaceId: workspace.workspaceId,
               gitHost: safeGitHost(spec.git?.url),
-              networkSecretNames: Object.keys(credentials.networkSecrets ?? {}),
+              networkSecretNames: Object.keys(secrets),
               issuedAt: now,
               expiresAt,
             });

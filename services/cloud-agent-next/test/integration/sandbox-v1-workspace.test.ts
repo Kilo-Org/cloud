@@ -4118,6 +4118,64 @@ describe('sandbox v1 workspace credential grant', () => {
     }
   );
 
+  it('clears the network-secret authority when a preparation carries only Git credentials', async () => {
+    const { publicKey, privateKey } = generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    });
+    const { stub, provider } = await adoptedStub({}, { AGENT_ENV_VARS_PRIVATE_KEY: privateKey });
+    await stub.prepareWorkspaceSandbox({
+      spec: prepareSpec,
+      credentials: {
+        sessionId: prepareSpec.sessionId,
+        networkSecrets: {
+          SERVICE_TOKEN: {
+            envelope: encryptWithPublicKey('fixture-value', publicKey),
+            allowedHosts: ['api.example.com'],
+            locations: ['header'],
+          },
+        },
+      },
+    });
+    const { wrapper, allocationId } = await connect(provider);
+    await wrapper.hello({ wrapperId: 'wr_secret_removed', allocationId, sandboxV1: true });
+    async function acknowledgePrepare() {
+      const frame = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
+      if (frame?.type !== 'sandbox.prepare') throw new Error('Expected sandbox preparation');
+      wrapper.send({
+        type: 'sandbox.result',
+        requestId: frame.requestId,
+        ok: true,
+        result: { outcome: 'blank', setupExecuted: false },
+      });
+      await waitFor(async () =>
+        expect((await stub.getWorkspaceSandboxStatus()).workspace?.desiredState).toBe('ready')
+      );
+      return frame.spec.env?.SERVICE_TOKEN;
+    }
+    const resolve = (credential: string) =>
+      stub.resolveCredential({
+        credential,
+        outboundContainerId: fakeOutboundContainerId(SANDBOX_ID),
+        method: 'GET',
+        url: 'https://api.example.com/data',
+      });
+    const alias = await acknowledgePrepare();
+    if (alias === undefined) throw new Error('Expected a workspace network alias');
+    await expect(resolve(alias)).resolves.toMatchObject({ value: 'fixture-value' });
+    // The profile dropped its last network secret: the Worker sends no secrets at all.
+    await stub.prepareWorkspaceSandbox({
+      spec: prepareSpec,
+      credentials: {
+        sessionId: prepareSpec.sessionId,
+        git: { token: 'not-a-real-token', platform: 'github' },
+      },
+    });
+    expect(await acknowledgePrepare()).toBeUndefined();
+    await expect(resolve(alias)).resolves.toBeNull();
+  });
+
   it('renews, replaces, expires and revokes a managed workspace alias without minting a chat grant', async () => {
     const { publicKey, privateKey } = generateKeyPairSync('rsa', {
       modulusLength: 2048,

@@ -30,6 +30,8 @@ import { CONTROL_PLANE_TIMERS } from '../../src/shared/control-plane-timers.js';
 import {
   REVIEW_PUBLICATION_HEADER,
   REVIEW_PUBLICATION_VERSION,
+  REVIEW_EXPECTED_HEAD_HEADER,
+  REVIEW_EXPECTED_HEAD_VERSION,
   WORKTREE_RUNTIME_HEADER,
   WORKTREE_RUNTIME_VERSION,
 } from '../../src/shared/control-plane-runtime-contract.js';
@@ -212,6 +214,7 @@ async function connectWrapper(
         Authorization: `Bearer ${credential}`,
         [WORKTREE_RUNTIME_HEADER]: WORKTREE_RUNTIME_VERSION,
         [REVIEW_PUBLICATION_HEADER]: REVIEW_PUBLICATION_VERSION,
+        [REVIEW_EXPECTED_HEAD_HEADER]: REVIEW_EXPECTED_HEAD_VERSION,
       },
     }
   );

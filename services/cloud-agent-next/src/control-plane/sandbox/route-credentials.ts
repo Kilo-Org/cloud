@@ -538,6 +538,7 @@ function projectRouteSpec(
     ...(spec.branchMode === undefined ? {} : { branchMode: spec.branchMode }),
     ...(spec.baseBranch === undefined ? {} : { baseBranch: spec.baseBranch }),
     ...(spec.baseSha === undefined ? {} : { baseSha: spec.baseSha }),
+    ...(spec.expectedHeadSha === undefined ? {} : { expectedHeadSha: spec.expectedHeadSha }),
     ...(spec.worktreeRecovery === undefined ? {} : { worktreeRecovery: spec.worktreeRecovery }),
     ...projectRuntimeProfileFields(spec),
     ...(spec.permission === undefined ? {} : { permission: spec.permission }),

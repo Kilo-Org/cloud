@@ -2551,6 +2551,7 @@ function repositoryCreateIntent(repository: SessionRepositoryRequest): Record<st
         githubAccessPurpose: repository.githubAccessPurpose === 'agent' ? 'agent' : undefined,
         allowUserAuthorization: repository.allowUserAuthorization === true ? true : undefined,
         pullRequestNumber: repository.pullRequestNumber,
+        expectedHeadSha: repository.expectedHeadSha,
         branch: repository.branch,
       };
     case 'gitlab':

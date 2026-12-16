@@ -493,6 +493,9 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       reviewRefFetchMs: timings.reviewRefFetchMs,
       checkoutMs: timings.checkoutMs,
       ...(timings.checkoutPhase === undefined ? {} : { checkoutPhase: timings.checkoutPhase }),
+      ...(timings.expectedHeadFallback === undefined
+        ? {}
+        : { expectedHeadFallback: timings.expectedHeadFallback }),
     };
   }
   const workspaceHistory = createWorkspaceHistoryPreloader({
@@ -700,8 +703,12 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         : error instanceof WrapperBootstrapError
           ? error.subtype
           : undefined;
-    // The protocol documents the field on failures as checkout-timeout only.
-    const checkoutDiagnostics = subtype === 'git_checkout_timeout' ? reviewCheckout : undefined;
+    // The protocol documents the field on a checkout timeout or expected head verification failure.
+    const checkoutDiagnostics =
+      subtype === 'git_checkout_timeout' ||
+      reviewCheckout?.expectedHeadFallback === 'verification_failed'
+        ? reviewCheckout
+        : undefined;
     // A missing requested branch carries the clone's own ref count; no other
     // failure inspects the clone.
     const remoteBranchRefCount =
@@ -924,6 +931,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         signal,
         redact,
         route: gitRoute,
+        ...(spec.expectedHeadSha === undefined ? {} : { expectedHeadSha: spec.expectedHeadSha }),
         // A restored snapshot already has the working tree's blobs. Only a
         // fresh code-review checkout collects the timings and the probe; neither
         // is awaited before a lifecycle frame.

@@ -170,6 +170,24 @@ describe('session registration repository metadata', () => {
     });
   });
 
+  it('persists the GitHub expected head commit from the registration input', async () => {
+    const expectedHeadSha = '0123456789abcdef0123456789abcdef01234567';
+    const result = await buildSessionMetadataFromRegistration({
+      generatedBranch: GENERATED_BRANCH,
+      identity: { sessionId: 'agent_test', userId: 'user_test' },
+      auth: {},
+      agent: { mode: 'code', model: 'kilo/test-model' },
+      repository: { ...GITHUB_REPOSITORY, expectedHeadSha },
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.metadata.repository).toMatchObject({
+      type: 'github',
+      expectedHeadSha,
+    });
+  });
+
   it('persists the GitHub user authorization decision from the registration input', async () => {
     const result = await buildSessionMetadataFromRegistration({
       generatedBranch: GENERATED_BRANCH,

@@ -82,6 +82,8 @@ export function buildSessionAttachPayload(
         : metadata.workspace?.branchName === branch && requestedBranch === undefined
           ? ('working' as const)
           : undefined;
+  const expectedHeadSha =
+    metadata.repository?.type === 'github' ? metadata.repository.expectedHeadSha : undefined;
   const profile = readProfileBundle(metadata);
   const readOnlyBitbucketReview = isReadOnlyBitbucketReview(metadata);
   validateControlSessionOptions(metadata);
@@ -95,6 +97,7 @@ export function buildSessionAttachPayload(
     ...(branch ? { branch } : {}),
     ...(requestedBranch === undefined ? {} : { requestedBranch }),
     ...(branchMode ? { branchMode } : {}),
+    ...(expectedHeadSha === undefined ? {} : { expectedHeadSha }),
     ...(metadata.repository?.baseBranch === undefined
       ? {}
       : { baseBranch: metadata.repository.baseBranch }),

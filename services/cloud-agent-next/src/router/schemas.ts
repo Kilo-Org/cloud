@@ -551,6 +551,11 @@ const PrepareSessionSharedFields = {
     .safe()
     .optional()
     .describe('GitHub pull request number the code review must publish its summary to'),
+  githubExpectedHeadSha: commitShaSchema
+    .optional()
+    .describe(
+      'Exact GitHub pull request head commit the code review checks out when its pull ref is missing'
+    ),
   gitlabMergeRequestIid: z
     .number()
     .int()
@@ -808,6 +813,14 @@ export const PrepareSessionInput = z
         code: 'custom',
         path: ['allowUserAuthorization'],
         message: 'GitHub user authorization is only valid for GitHub repositories',
+      });
+    }
+
+    if (data.githubExpectedHeadSha !== undefined && data.githubRepo === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['githubExpectedHeadSha'],
+        message: 'GitHub expected head commit is only valid for GitHub repositories',
       });
     }
 

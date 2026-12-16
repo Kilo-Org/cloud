@@ -871,6 +871,7 @@ export async function finishWrapperHello(
       ...(attachment?.runtimeInstructions ? { runtimeInstructions: true } : {}),
       ...(attachment?.runtimeWebSearch ? { runtimeWebSearch: true } : {}),
       ...(attachment?.reviewPublication ? { reviewPublication: true } : {}),
+      ...(attachment?.reviewExpectedHead ? { reviewExpectedHead: true } : {}),
       ...(attachment?.cloudWakeups ? { cloudWakeups: true } : {}),
       ...runtimeHarnessField(attachment?.runtimeHarness),
     },

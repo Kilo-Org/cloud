@@ -1208,6 +1208,10 @@ Delivery is best effort; clients also refetch on view open, focus and reconnect.
   WebSocket upgrade. The Sandbox DO retains this capability in the socket attachment across
   hibernation and omits `runtimeInstructions` from both `session.prepare` and `session.attach` for
   older wrappers, whose strict schemas reject the field. Stored workspace instructions are unchanged.
+- A wrapper that accepts the review expected head commit advertises `x-kilo-review-expected-head: 1`
+  on the WebSocket upgrade. The Sandbox DO retains this capability in the socket attachment across
+  hibernation and omits `expectedHeadSha` from both `session.prepare` and `session.attach` for older
+  wrappers, whose strict schemas reject the field. The stored route spec keeps the expected commit.
 - Profile instruction cleanup removes only files tracked in `$HOME/.kilocode/profile-instructions.json`.
   Invalid entries are skipped individually without losing ownership of valid entries. Restored HOMEs
   from wrappers predating this manifest retain untracked rules, including stale profile rules: their

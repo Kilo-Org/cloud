@@ -55,6 +55,8 @@ export interface SessionInput {
   bitbucketExpectedHeadSha?: string;
   /** GitHub pull request number the review must publish its summary to. */
   githubPullRequestNumber?: number;
+  /** Exact GitHub pull request head commit recorded for the review. */
+  githubExpectedHeadSha?: string;
   /** GitHub integration the session must authorize through (delegated reviews). */
   githubIntegrationId?: string;
   githubAccessPurpose?: 'workflow' | 'agent';

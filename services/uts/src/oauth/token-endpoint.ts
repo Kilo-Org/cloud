@@ -132,7 +132,7 @@ export type TokenDeps = {
   /** The home-widget exchange (a `subject_token_type` of refresh token). */
   homeWidgetGrant: HomeWidgetGrant;
   /** Optional Workload OIDC token exchange handler (RFC 8693 id_token/jwt with service_account_id). */
-  workloadOidcGrant?: (request: Request, params: FormParams) => Promise<Response>;
+  workloadOidcGrant?: HomeWidgetGrant;
   /**
    * Device attestation of a client that needs it (src/attest/gate.ts), read on first use in the
    * request: `verified` runs the attestation step before the exchange statement;

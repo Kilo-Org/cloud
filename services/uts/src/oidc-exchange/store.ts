@@ -119,10 +119,11 @@ export async function createOidcTrustPolicy(
   if (!input.botUserId.startsWith('bot-sa-')) {
     throw new Error('OIDC trust policies can only be attached to managed service accounts');
   }
-  const normalizedIssuer = input.issuer.trim().replace(/\/+$/, '');
-  if (!isAllowedOidcHttpsUrl(normalizedIssuer)) {
+  const rawIssuer = input.issuer.trim();
+  if (!isAllowedOidcHttpsUrl(rawIssuer)) {
     throw new Error('OIDC issuer must be a public HTTPS URL');
   }
+  const normalizedIssuer = new URL(rawIssuer).toString().replace(/\/+$/, '');
   if (!isValidOidcSubjectPattern(input.subjectPattern)) {
     throw new Error('Invalid OIDC subject pattern');
   }

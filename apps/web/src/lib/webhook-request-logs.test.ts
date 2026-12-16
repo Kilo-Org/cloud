@@ -3,9 +3,12 @@ import { getWorkerRequest } from '@/lib/webhook-agent/webhook-agent-client';
 import { fetchSessionMessagesPage, fetchSessionSnapshot } from '@/lib/session-ingest-client';
 import { fetchCloudAgentSessionHistory } from '@/lib/cloud-agent-session-history';
 import { getBlobContent } from '@/lib/r2/cli-sessions';
+import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { cliSessions, cli_sessions_v2 } from '@kilocode/db/schema';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { SQL } from 'drizzle-orm';
+
+let mockSessionSyncWorkerUrl = '';
 
 jest.mock('@/lib/webhook-agent/webhook-agent-client', () => ({ getWorkerRequest: jest.fn() }));
 jest.mock('@/lib/session-ingest-client', () => ({
@@ -16,7 +19,15 @@ jest.mock('@/lib/cloud-agent-session-history', () => ({
   fetchCloudAgentSessionHistory: jest.fn(),
 }));
 jest.mock('@/lib/r2/cli-sessions', () => ({ getBlobContent: jest.fn() }));
-jest.mock('@/lib/web-config.server', () => ({ SESSION_SYNC_WORKER_URL: '' }));
+jest.mock('@/lib/web-config.server', () => ({
+  get SESSION_SYNC_WORKER_URL() {
+    return mockSessionSyncWorkerUrl;
+  },
+}));
+jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/utils.server'),
+  errorExceptInTest: jest.fn(),
+}));
 const mockLimit = jest.fn();
 const mockWhere = jest.fn((_where: SQL) => ({ limit: mockLimit }));
 const mockFrom = jest.fn((_table: typeof cliSessions | typeof cli_sessions_v2) => ({
@@ -31,6 +42,7 @@ const readLogs = () => getWebhookRequestLogs('oauth/owner', undefined, 'trigger'
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockSessionSyncWorkerUrl = '';
   jest.mocked(getWorkerRequest).mockResolvedValue({
     success: true,
     status: 200,
@@ -734,13 +746,16 @@ it('surfaces an allowlisted transcript read failure without leaking source error
       userId: 'owner',
       organizationId: null,
       version: 2,
-      cloudAgentSessionId: null,
+      cloudAgentSessionId: 'workspace_123',
     },
   ]);
   jest.mocked(fetchSessionSnapshot).mockRejectedValue(new Error('Snapshot worker down'));
   jest
+    .mocked(fetchCloudAgentSessionHistory)
+    .mockRejectedValue(new Error('Cloud Agent upstream body secret'));
+  jest
     .mocked(fetchSessionMessagesPage)
-    .mockRejectedValue(new Error('Session Ingest is unavailable'));
+    .mockRejectedValue(new Error('Session ingest messages page failed: 503 Upstream body secret'));
 
   const error = await readLogs().catch((thrown: unknown) => thrown);
 
@@ -749,7 +764,101 @@ it('surfaces an allowlisted transcript read failure without leaking source error
     message: 'Failed to load the session transcript: the transcript source did not answer',
   });
   expect((error as Error).message).not.toContain('Snapshot worker down');
-  expect((error as Error).message).not.toContain('Session Ingest is unavailable');
+  expect((error as Error).message).not.toContain('Cloud Agent upstream body secret');
+  expect((error as Error).message).not.toContain('Upstream body secret');
+  expect(errorExceptInTest).toHaveBeenCalledWith(
+    JSON.stringify({
+      event: 'webhook_request_logs_transcript_source_failed',
+      source: 'transcript',
+      reason: 'the transcript source did not answer',
+    })
+  );
+  expect(errorExceptInTest).toHaveBeenCalledWith(
+    JSON.stringify({
+      event: 'webhook_request_logs_transcript_source_failed',
+      source: 'cloud-agent',
+      reason: 'the transcript source did not answer',
+    })
+  );
+  expect(errorExceptInTest).toHaveBeenCalledWith(
+    JSON.stringify({
+      event: 'webhook_request_logs_transcript_source_failed',
+      source: 'ingest-history',
+      reason: 'Session Ingest messages page failed: 503',
+    })
+  );
+  const logged = JSON.stringify(jest.mocked(errorExceptInTest).mock.calls);
+  expect(logged).not.toContain('Snapshot worker down');
+  expect(logged).not.toContain('Cloud Agent upstream body secret');
+  expect(logged).not.toContain('Upstream body secret');
+});
+
+it('preserves native Session Sync message order in the transcript and flat logs', async () => {
+  mockSessionSyncWorkerUrl = 'https://sync.test';
+  const state = { version: 1, sessionID: 'ses_sync', revision: 1, position: 4 };
+  const fetchMock = jest.fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>();
+  fetchMock
+    .mockResolvedValueOnce(Response.json({ ...state, deleted: false }))
+    .mockResolvedValueOnce(
+      Response.json({
+        ...state,
+        next: null,
+        entities: [
+          {
+            kind: 'session',
+            id: 'ses_sync',
+            revision: 1,
+            value: {
+              id: 'ses_sync',
+              origin: { directory: '/workspace' },
+              title: 'Sync transcript',
+              time: { created: 1, updated: 2 },
+            },
+          },
+          {
+            kind: 'message',
+            id: 'msg_z',
+            revision: 1,
+            value: {
+              seq: 1,
+              message: { id: 'msg_z', type: 'user', time: { created: 2 }, text: 'first native' },
+            },
+          },
+          {
+            kind: 'message',
+            id: 'msg_a',
+            revision: 1,
+            value: {
+              seq: 2,
+              message: { id: 'msg_a', type: 'user', time: { created: 2 }, text: 'second native' },
+            },
+          },
+        ],
+      })
+    );
+  const fetchSpy = jest.spyOn(global, 'fetch').mockImplementation(fetchMock);
+  mockLimit.mockResolvedValueOnce([]).mockResolvedValueOnce([
+    {
+      sessionId: 'ses_sync',
+      userId: 'owner',
+      organizationId: null,
+      version: 2,
+      cloudAgentSessionId: null,
+    },
+  ]);
+
+  try {
+    const result = await readLogs();
+
+    expect(result.logsReady).toBe(true);
+    if (!result.transcript || result.transcript.version !== 'v2') {
+      throw new Error('Expected a v2 transcript');
+    }
+    expect(result.transcript.messages.map(message => message.info.id)).toEqual(['msg_z', 'msg_a']);
+    expect(result.logs.map(entry => entry.message)).toEqual(['first native', 'second native']);
+  } finally {
+    fetchSpy.mockRestore();
+  }
 });
 
 it('returns empty when a v1 blob is missing', async () => {

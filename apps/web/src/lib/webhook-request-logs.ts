@@ -391,11 +391,13 @@ export async function getWebhookRequestLogs(
   if (!v2 || duplicateV2) return empty;
   const read = await readSessionTranscriptForDisplay(v2);
   for (const failure of read.failures) {
-    errorExceptInTest('[WebhookRequestLogs] Session transcript source failed', {
-      sessionId: v2.sessionId,
-      source: failure.source,
-      error: failure.error,
-    });
+    errorExceptInTest(
+      JSON.stringify({
+        event: 'webhook_request_logs_transcript_source_failed',
+        source: failure.source,
+        reason: describeTranscriptFailure(failure.error),
+      })
+    );
   }
   if (read.messages.length === 0 && read.incompleteMessageCount === 0 && read.failures.length > 0) {
     throw new TRPCError({
@@ -406,7 +408,10 @@ export async function getWebhookRequestLogs(
     });
   }
   if (read.messages.length === 0 && read.incompleteMessageCount === 0) return empty;
-  const transcriptMessages = toSharedTranscriptMessages(read.messages);
+  const transcriptMessages: StoredMessage[] =
+    read.source === 'sync'
+      ? (read.messages as unknown as StoredMessage[])
+      : toSharedTranscriptMessages(read.messages);
   return {
     ...empty,
     logs: v2SnapshotToLogEntries({

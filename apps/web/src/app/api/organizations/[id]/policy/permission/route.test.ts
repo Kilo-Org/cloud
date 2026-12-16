@@ -69,6 +69,7 @@ let organizationId: string;
 const userIds: string[] = [];
 const organizationIds: string[] = [];
 let originalGatewayConfig: Record<string, unknown> | null | undefined;
+const originalV2Switch = process.env.ORG_PERMISSION_POLICY_V2;
 
 async function createUser(): Promise<User> {
   const account = await insertTestUser({
@@ -139,6 +140,7 @@ async function link(
 }
 
 beforeEach(async () => {
+  delete process.env.ORG_PERMISSION_POLICY_V2;
   // Discovery now runs on every bearer 401 (no mode gate): an unconfigured verifier is the
   // neutral state for tests that do not exercise UTS.
   mockVerifierState.mockReturnValue({ status: 'unconfigured', reason: 'test' });
@@ -151,6 +153,8 @@ beforeEach(async () => {
 
 afterEach(async () => {
   jest.restoreAllMocks();
+  if (originalV2Switch === undefined) delete process.env.ORG_PERMISSION_POLICY_V2;
+  else process.env.ORG_PERMISSION_POLICY_V2 = originalV2Switch;
   if (originalGatewayConfig === null) {
     await db.delete(ai_gateway_config).where(eq(ai_gateway_config.id, 1));
   } else if (originalGatewayConfig !== undefined) {
@@ -564,7 +568,8 @@ function requestProfile({
   return getProfile(new NextRequest(url, { headers }));
 }
 
-test('returns a disabled envelope and matches only the exact opaque tag', async () => {
+test('keeps the neutral v1 envelope under the v2 switch and matches only the exact opaque tag', async () => {
+  process.env.ORG_PERMISSION_POLICY_V2 = 'on';
   const token = await accountToken(member);
   const headers = { 'Accept-Encoding': 'br' };
   const initial = await request({ token, headers });
@@ -639,6 +644,164 @@ test('selects generic and matching OS layers from named policies', async () => {
       { schema_version: 1, tools: { browser_open: 'ask' } },
     ]);
   }
+});
+
+test('serves managed v2 layers with strong revalidation', async () => {
+  await setAllowlist();
+  process.env.ORG_PERMISSION_POLICY_V2 = 'on';
+  const current = await seed('agent_permissions', 'V2 browser', {
+    tools: { browser_open: 'ask' },
+    shell: {
+      allowed_shells: ['bash', 'zsh'],
+      fallback: 'deny',
+      rules: [{ pattern: 'git status*', action: 'allow' }],
+    },
+    by_os: { windows: { tools: { browser_open: 'deny' } } },
+  });
+  await link({ type: 'default' }, 'agent_permissions', current);
+  const token = await accountToken(member);
+  const query = '?os=windows';
+  const v2 = await request({
+    token,
+    query,
+    headers: { 'Accept-Encoding': 'br' },
+  });
+  expect(v2.status).toBe(200);
+  expect(v2.headers.get('Content-Encoding')).toBeNull();
+  const v2Tag = requireTag(v2);
+  expect(await v2.json()).toMatchObject({
+    schema_version: 2,
+    managed: true,
+    policy: {
+      agent_permissions: {
+        layers: [
+          {
+            schema_version: 2,
+            tools: { browser_open: 'ask' },
+            shell: {
+              allowed_shells: ['bash', 'zsh'],
+              fallback: 'deny',
+              rules: [{ pattern: 'git status*', action: 'allow' }],
+            },
+          },
+          { schema_version: 2, tools: { browser_open: 'deny' } },
+        ],
+      },
+    },
+  });
+  const revalidated = await request({
+    token,
+    query,
+    tag: v2Tag,
+    headers: { 'Accept-Encoding': 'br' },
+  });
+  expect(revalidated.status).toBe(304);
+  expect(await revalidated.text()).toBe('');
+});
+
+test('changes only the managed schema representation when cutting over strong validators', async () => {
+  await setAllowlist();
+  const token = await accountToken(member);
+  const v1 = await request({ token });
+  const v1Tag = requireTag(v1);
+  const v1Body = await v1.json();
+  expect(v1Body).toMatchObject({ schema_version: 1, managed: true, policy: {} });
+
+  process.env.ORG_PERMISSION_POLICY_V2 = 'on';
+  const v2 = await request({ token, tag: v1Tag });
+  expect(v2.status).toBe(200);
+  const v2Tag = requireTag(v2);
+  expect(v2Tag).not.toBe(v1Tag);
+  expect(await v2.json()).toEqual({ ...v1Body, schema_version: 2 });
+  const revalidated = await request({ token, tag: v2Tag });
+  expect(revalidated.status).toBe(304);
+  expect(await revalidated.text()).toBe('');
+});
+
+test('fails closed without an ETag for an attached v1 policy under the v2 switch', async () => {
+  await setAllowlist();
+  const legacy = await seed('agent_permissions', 'Legacy attachment', {
+    tools: { browser_open: 'ask' },
+  });
+  await link({ type: 'default' }, 'agent_permissions', legacy);
+  process.env.ORG_PERMISSION_POLICY_V2 = 'on';
+
+  const response = await request({ token: await accountToken(member) });
+  expect(response.status).toBe(500);
+  expect(response.headers.get('ETag')).toBeNull();
+  expect(await response.json()).toEqual({ error: 'Organization permission policy is unavailable' });
+});
+
+test('resolves organization locks from v2 client configuration records', async () => {
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    ORG_PERMISSION_POLICY_V2: 'on',
+    KILO_ORG_LOCK_ENABLED: 'true',
+  });
+  await setAllowlist();
+  const lock = await seed(
+    'client_configuration',
+    'V2 organization lock',
+    { disable_telemetry: true },
+    organizationId,
+    true
+  );
+  await link({ type: 'default' }, 'client_configuration', lock);
+
+  const profile = await requestProfile({ token: await accountToken(member) });
+  expect(profile.status).toBe(200);
+  expect(await profile.json()).toMatchObject({
+    clientContext: {
+      status: 'available',
+      lockedOrganizationId: organizationId,
+      lockedOrganization: { status: 'available' },
+    },
+  });
+});
+
+test('preserves v1 organization locks and ignores malformed non-lock rows after v2 activation', async () => {
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    KILO_ORG_LOCK_ENABLED: 'true',
+  });
+  await setAllowlist();
+  const lock = await seed(
+    'client_configuration',
+    'Legacy organization lock',
+    { disable_telemetry: true },
+    organizationId,
+    true
+  );
+  const neutral = await seed('client_configuration', 'Legacy non-lock', {});
+  const [{ id: groupId }] = await db
+    .insert(organization_groups)
+    .values({ organization_id: organizationId, name: 'Legacy client configuration' })
+    .returning({ id: organization_groups.id });
+  await db.insert(organization_group_memberships).values({
+    organization_id: organizationId,
+    group_id: groupId,
+    kilo_user_id: member.id,
+    assigned_by_kilo_user_id: owner.id,
+  });
+  await link({ type: 'default' }, 'client_configuration', lock);
+  await link({ type: 'group', groupId }, 'client_configuration', neutral);
+  await db
+    .update(organization_named_policies)
+    .set({ document: { invalid: true } })
+    .where(eq(organization_named_policies.id, neutral));
+  process.env.ORG_PERMISSION_POLICY_V2 = 'on';
+
+  const token = await accountToken(member);
+  expect(await (await requestProfile({ token })).json()).toMatchObject({
+    clientContext: { status: 'available', lockedOrganizationId: organizationId },
+  });
+  await db
+    .update(organization_named_policies)
+    .set({ document: { invalid: true } })
+    .where(eq(organization_named_policies.id, lock));
+  expect(await (await requestProfile({ token })).json()).toMatchObject({
+    clientContext: { status: 'unavailable' },
+  });
 });
 
 test('delivers the client BYOK restriction and changes the ETag when it is cleared', async () => {

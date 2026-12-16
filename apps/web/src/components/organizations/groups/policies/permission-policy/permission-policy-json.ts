@@ -3,11 +3,17 @@ import * as z from 'zod';
 import {
   NamedPolicyDocumentSchema,
   NAMED_POLICY_EXECUTION_OSES,
+  parseNamedPolicyV2DocumentJson,
   type NamedPolicyDocument,
+  type NamedPolicyV2Document,
 } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/named-policy.schema';
 
 export type AgentPermissionsDocument = Extract<
   NamedPolicyDocument,
+  { kind: 'agent_permissions' }
+>['document'];
+export type AgentPermissionsV2Document = Extract<
+  NamedPolicyV2Document,
   { kind: 'agent_permissions' }
 >['document'];
 export type PermissionScope = 'all' | keyof NonNullable<AgentPermissionsDocument['by_os']>;
@@ -293,6 +299,19 @@ export function parseAgentPermissions(
     if (!(error instanceof RangeError)) throw error;
     return { ok: false, error: 'The JSON document is nested too deeply.' };
   }
+}
+
+export function parseAgentPermissionsV2(text: string): Result<AgentPermissionsV2Document> {
+  if (!text.trim()) return { ok: false, error: 'Enter a JSON policy document.' };
+  const parsed = parseNamedPolicyV2DocumentJson('agent_permissions', text);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    return { ok: false, error: `${issue.path.join('.') || 'document'}: ${issue.message}` };
+  }
+  if (parsed.data.kind !== 'agent_permissions') {
+    return { ok: false, error: 'Expected an agent permissions policy.' };
+  }
+  return { ok: true, value: parsed.data.document };
 }
 
 const kiloAction = z.enum(['allow', 'ask', 'deny']);

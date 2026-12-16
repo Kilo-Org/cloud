@@ -32,6 +32,10 @@ export async function isOrganizationPermissionPolicyEnabled(
   );
 }
 
+export function isOrganizationPermissionPolicyV2Enabled(): boolean {
+  return process.env.ORG_PERMISSION_POLICY_V2 === 'on';
+}
+
 async function resolveManaged(
   tx: DrizzleTransaction,
   organization: Organization

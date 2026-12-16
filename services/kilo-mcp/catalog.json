@@ -22751,6 +22751,17 @@
             "name": {
               "type": "string",
               "minLength": 1
+            },
+            "variant": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "required": [

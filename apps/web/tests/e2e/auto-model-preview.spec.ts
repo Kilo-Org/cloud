@@ -71,11 +71,16 @@ const success = (data: unknown) => ({ result: { data } });
 type PreviewScenario = 'live' | 'unavailable' | 'missingAttributes';
 
 function buildLivePreviewFixture(
-  body: { prompt?: string; profile?: 'efficient' | 'frontier' },
+  body: {
+    prompt?: string;
+    profile?: 'efficient' | 'frontier';
+    currentModel?: { id?: string; variant?: string | null };
+  },
   scenario: PreviewScenario
 ) {
   const prompt = (body.prompt ?? '').toLowerCase();
   const profile = body.profile ?? 'efficient';
+  const currentId = body.currentModel?.id;
 
   if (prompt.includes('explain')) {
     return {
@@ -94,9 +99,35 @@ function buildLivePreviewFixture(
       selection: {
         modelID: 'google/gemini-2.5-flash-lite',
         modelName: 'Gemini 2.5 Flash Lite',
+        variant: null,
         rationale: null,
       },
-      candidates: [],
+      candidates: [
+        {
+          modelID: 'google/gemini-2.5-flash-lite',
+          modelName: 'Gemini 2.5 Flash Lite',
+          variant: null,
+          estimatedCostUsd: 0.01,
+          taskFit: 'meets_threshold' as const,
+          benchmarkRuns: 64,
+          predicted: true,
+        },
+        {
+          modelID: 'anthropic/claude-sonnet-4.6',
+          modelName: 'Claude Sonnet 4.6',
+          variant: 'medium',
+          estimatedCostUsd: 0.04,
+          taskFit: 'meets_threshold' as const,
+          benchmarkRuns: 48,
+          predicted: false,
+          ...(currentId === 'anthropic/claude-sonnet-4.6' ? { current: true } : {}),
+        },
+      ],
+      comparisons: {
+        status: 'available' as const,
+        tableVersion: 'rt_2026_12_16',
+        tableGeneratedAt: '2026-12-16T10:00:00.000Z',
+      },
       recommendation: null,
       illustrative: false,
     };
@@ -121,9 +152,53 @@ function buildLivePreviewFixture(
         : {
             modelID: 'anthropic/claude-sonnet-4.6',
             modelName: 'Claude Sonnet 4.6',
+            variant: 'medium',
             rationale: null,
           },
-    candidates: [],
+    candidates:
+      scenario === 'unavailable'
+        ? []
+        : [
+            {
+              modelID: 'anthropic/claude-sonnet-4.6',
+              modelName: 'Claude Sonnet 4.6',
+              variant: 'medium',
+              estimatedCostUsd: 0.04,
+              taskFit: 'meets_threshold' as const,
+              benchmarkRuns: 48,
+              predicted: true,
+            },
+            {
+              modelID: 'anthropic/claude-opus-4.6',
+              modelName: 'Claude Opus 4.6',
+              variant: 'high',
+              estimatedCostUsd: 0.16,
+              taskFit: 'meets_threshold' as const,
+              benchmarkRuns: 36,
+              predicted: false,
+              ...(currentId === 'anthropic/claude-opus-4.6' ? { current: true } : {}),
+            },
+            {
+              modelID: 'google/gemini-2.5-flash',
+              modelName: 'Gemini 2.5 Flash',
+              variant: null,
+              estimatedCostUsd: 0.01,
+              taskFit: 'below_threshold' as const,
+              benchmarkRuns: 52,
+              predicted: false,
+            },
+          ],
+    comparisons:
+      scenario === 'unavailable'
+        ? {
+            status: 'unavailable' as const,
+            reason: 'no_benchmark_numbers' as const,
+          }
+        : {
+            status: 'available' as const,
+            tableVersion: 'rt_2026_12_16',
+            tableGeneratedAt: '2026-12-16T10:00:00.000Z',
+          },
     recommendation: null,
     illustrative: false,
   };
@@ -355,9 +430,16 @@ test('Cloud Chat composer previews live Auto Efficient classification, caches re
   await expect(panel).toContainText('Predicted selection · Auto Efficient');
   await expect(panel).toContainText('Claude Sonnet 4.6');
   await expect(panel).toContainText('Predicted');
-  await expect(panel).toContainText('Missing attributes display as "Not available."');
+  await expect(panel).toContainText('Avg. cost');
+  await expect(panel).toContainText('~$0.04');
+  await expect(panel).toContainText('~$0.16');
+  await expect(panel).toContainText('Meets threshold');
+  await expect(panel).toContainText('Below threshold');
+  await expect(panel).toContainText('48 runs');
+  await expect(panel).toContainText('Routing table built Dec 16, 2026 (UTC)');
+  await expect(panel).toContainText('mean measured USD per benchmark case');
   await expect(panel).not.toContainText('Illustrative classification');
-  await expect(panel.locator('table')).toHaveCount(0);
+  await expect(panel.locator('table')).toHaveCount(1);
   expect(auto.previewRequests()).toBe(1);
 
   const geometry = await page.evaluate(() => {
@@ -437,6 +519,8 @@ test('Cloud Chat composer renders Unavailable when gateway returns model: null a
   await expect(panel).toContainText('Predicted selection · Auto Frontier');
   await expect(panel).toContainText('Unavailable');
   await expect(panel).toContainText('No eligible model is available');
+  await expect(panel).toContainText('Candidate comparisons are unavailable for this preview.');
+  await expect(panel.locator('table')).toHaveCount(0);
   await maybeCapture(page, '05-chat-preview-unavailable-selection.png');
 
   await page.unrouteAll({ behavior: 'ignoreErrors' });

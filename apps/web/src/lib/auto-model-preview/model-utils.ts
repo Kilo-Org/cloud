@@ -17,6 +17,12 @@ export function normalizePreviewModelId(modelId: string | undefined): string {
   return trimmed.startsWith('kilo/') ? trimmed.slice('kilo/'.length) : trimmed;
 }
 
+export function normalizePreviewVariant(variant: string | null | undefined): string | null {
+  if (!variant) return null;
+  const trimmed = variant.trim();
+  return trimmed ? trimmed : null;
+}
+
 export function isAutoModelId(modelId: string | undefined): boolean {
   const normalized = normalizePreviewModelId(modelId);
   if (!normalized) return false;
@@ -74,6 +80,7 @@ function resolveModelName(
 export function buildAutoModelPreviewInput(input: {
   readonly prompt: string;
   readonly model: string | undefined;
+  readonly variant?: string | null;
   readonly models?: readonly PreviewModelOption[];
   readonly agent?: string;
 }): AutoModelPreviewInput {
@@ -83,6 +90,7 @@ export function buildAutoModelPreviewInput(input: {
   const explicitName = explicitId
     ? resolveModelName(input.model ?? explicitId, input.models)
     : undefined;
+  const explicitVariant = explicitId ? normalizePreviewVariant(input.variant) : null;
   const trimmedAgent = input.agent?.trim();
 
   return {
@@ -95,6 +103,7 @@ export function buildAutoModelPreviewInput(input: {
             providerID: 'kilo',
             id: explicitId,
             ...(explicitName ? { name: explicitName } : {}),
+            ...(explicitVariant ? { variant: explicitVariant } : {}),
           },
         }
       : {}),

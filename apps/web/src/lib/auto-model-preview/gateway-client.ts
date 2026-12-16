@@ -2,16 +2,20 @@ import 'server-only';
 import { TRPCError } from '@trpc/server';
 import type * as z from 'zod';
 import {
+  AutoRoutingPreviewComparisonsSchema,
   AutoRoutingPreviewResponseSchema,
+  type AutoModelPreviewCandidate,
+  type AutoModelPreviewComparisonsMeta,
   type AutoModelPreviewProfile,
   type AutoModelPreviewResult,
+  type BenchmarkPair,
   type ClassifierSubtaskType,
   type ClassifierTaskType,
 } from '@kilocode/auto-routing-contracts';
 import { classifierTaxonomy } from '@kilocode/auto-routing-contracts/classifier';
 import type { User } from '@kilocode/db/schema';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
-import { generateWorkflowGatewayToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
+import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 
 const PRODUCTION_AI_GATEWAY_ORIGIN = 'https://ai-gateway.kilo.ai';
 const STAGING_AI_GATEWAY_ORIGIN = 'https://staging-ai-gateway.kilo.ai';
@@ -27,6 +31,9 @@ export const GatewayAutoRoutingPreviewResponseSchema = AutoRoutingPreviewRespons
   taskType: true,
   subtaskType: true,
   classifierAttributes: true,
+}).extend({
+  predictedVariant: AutoRoutingPreviewResponseSchema.shape.predictedVariant.optional(),
+  comparisons: AutoRoutingPreviewComparisonsSchema.optional(),
 });
 export type GatewayAutoRoutingPreviewResponse = z.infer<
   typeof GatewayAutoRoutingPreviewResponseSchema
@@ -98,9 +105,9 @@ export function normalizeGatewayPreviewPrompt(prompt: string): string {
 }
 
 /**
- * Projects the live `POST /api/v1/auto-routing/preview` payload (PR #13808) onto the UI's
- * `AutoModelPreviewResult` contract. Candidate comparisons and profile recommendations remain
- * empty/`null` until benchmark comparison support lands (T26).
+ * Projects the live `POST /api/v1/auto-routing/preview` payload (PRs #13808, #14445, #14942) onto
+ * the UI's `AutoModelPreviewResult` contract, including predicted variant, published benchmark
+ * candidate comparisons, run counts, and table build metadata.
  */
 export function mapGatewayAutoRoutingPreviewToResult(input: {
   readonly profile: AutoModelPreviewProfile;
@@ -108,9 +115,36 @@ export function mapGatewayAutoRoutingPreviewToResult(input: {
   readonly resolveModelName?: (modelId: string) => string | undefined;
 }): AutoModelPreviewResult {
   const { profile, gateway, resolveModelName } = input;
-  const { model, taskType, subtaskType, classifierAttributes } = gateway;
+  const { model, predictedVariant, taskType, subtaskType, classifierAttributes } = gateway;
   const task = lookupTaxonomyTask(taskType, subtaskType);
-  const resolvedName = model ? resolveModelName?.(model)?.trim() || model : null;
+  const resolveDisplayName = (modelId: string): string =>
+    resolveModelName?.(modelId)?.trim() || modelId;
+
+  let candidates: AutoModelPreviewCandidate[] = [];
+  let comparisons: AutoModelPreviewComparisonsMeta | null = null;
+
+  if (gateway.comparisons?.status === 'available') {
+    comparisons = {
+      status: 'available',
+      tableVersion: gateway.comparisons.tableVersion,
+      tableGeneratedAt: gateway.comparisons.tableGeneratedAt,
+    };
+    candidates = gateway.comparisons.candidates.map(candidate => ({
+      modelID: candidate.model,
+      modelName: resolveDisplayName(candidate.model),
+      variant: candidate.variant,
+      estimatedCostUsd: candidate.avgCostUsdPerBenchmarkCase,
+      taskFit: candidate.taskFit,
+      benchmarkRuns: candidate.benchmarkRuns,
+      predicted: candidate.predicted,
+      ...(candidate.current ? { current: true } : {}),
+    }));
+  } else if (gateway.comparisons?.status === 'unavailable') {
+    comparisons = {
+      status: 'unavailable',
+      reason: gateway.comparisons.reason,
+    };
+  }
 
   return {
     profile,
@@ -125,11 +159,13 @@ export function mapGatewayAutoRoutingPreviewToResult(input: {
     selection: model
       ? {
           modelID: model,
-          modelName: resolvedName ?? model,
+          modelName: resolveDisplayName(model),
+          ...(predictedVariant ? { variant: predictedVariant } : {}),
           rationale: null,
         }
       : null,
-    candidates: [],
+    candidates,
+    comparisons,
     recommendation: null,
     illustrative: false,
   };
@@ -178,6 +214,7 @@ export async function fetchGatewayAutoRoutingPreview(input: {
   readonly organizationId?: string;
   readonly prompt: string;
   readonly profile: AutoModelPreviewProfile;
+  readonly currentModel?: BenchmarkPair;
   readonly gatewayOrigin?: string;
   readonly timeoutMs?: number;
   readonly fetchImpl?: typeof fetch;
@@ -192,11 +229,14 @@ export async function fetchGatewayAutoRoutingPreview(input: {
 
   const origin = input.gatewayOrigin ?? resolveAutoRoutingPreviewGatewayOrigin();
   const url = new URL(GATEWAY_AUTO_ROUTING_PREVIEW_PATH, origin);
-  const token = await generateWorkflowGatewayToken(input.user, {
-    organizationId: input.organizationId,
-    tokenSource: 'auto-model-preview',
-    expiresIn: TOKEN_EXPIRY.fiveMinutes,
-  });
+  const token = await generateApiToken(
+    input.user,
+    {
+      internalApiUse: true,
+      ...(input.organizationId ? { organizationId: input.organizationId } : {}),
+    },
+    { expiresIn: TOKEN_EXPIRY.fiveMinutes }
+  );
 
   const headers = new Headers({
     authorization: `Bearer ${token}`,
@@ -212,13 +252,22 @@ export async function fetchGatewayAutoRoutingPreview(input: {
 
   const fetchImpl = input.fetchImpl ?? fetch;
   const signal = AbortSignal.timeout(input.timeoutMs ?? DEFAULT_GATEWAY_PREVIEW_TIMEOUT_MS);
+  const requestBody: {
+    prompt: string;
+    profile: AutoModelPreviewProfile;
+    currentModel?: BenchmarkPair;
+  } = {
+    prompt,
+    profile: input.profile,
+    ...(input.currentModel ? { currentModel: input.currentModel } : {}),
+  };
 
   let response: Response;
   try {
     response = await fetchImpl(url, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ prompt, profile: input.profile }),
+      body: JSON.stringify(requestBody),
       redirect: 'error',
       cache: 'no-store',
       signal,

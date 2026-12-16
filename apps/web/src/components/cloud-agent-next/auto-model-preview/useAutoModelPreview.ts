@@ -8,8 +8,10 @@ import { useTRPC } from '@/lib/trpc/utils';
 import {
   buildAutoModelPreviewInput,
   canPreviewAutoModel,
+  isAutoModelId,
   modelKindOf,
   normalizePreviewModelId,
+  normalizePreviewVariant,
   type PreviewModelOption,
 } from '@/lib/auto-model-preview/model-utils';
 import {
@@ -39,6 +41,7 @@ function errorMessage(error: unknown): string {
 export interface UseAutoModelPreviewOptions {
   readonly prompt: string;
   readonly model: string | undefined;
+  readonly variant?: string | null;
   readonly models?: readonly PreviewModelOption[];
   readonly agent?: string;
   readonly organizationId?: string;
@@ -68,9 +71,18 @@ export interface AutoModelPreviewController {
   readonly recordPromptSubmitted: (submittedModel?: string) => void;
 }
 
+function modelSelectionKey(model: string | undefined, variant: string | null | undefined): string {
+  const normalizedModel = normalizePreviewModelId(model);
+  if (!normalizedModel) return '';
+  if (isAutoModelId(normalizedModel)) return normalizedModel;
+  const normalizedVariant = normalizePreviewVariant(variant);
+  return normalizedVariant ? `${normalizedModel}:${normalizedVariant}` : normalizedModel;
+}
+
 export function useAutoModelPreview({
   prompt,
   model,
+  variant,
   models,
   agent,
   organizationId,
@@ -98,11 +110,12 @@ export function useAutoModelPreview({
   const clicksTotalRef = useRef(0);
   const previewedDraftRef = useRef(false);
   const previousDraftKeyRef = useRef(draftKey);
-  const previousModelRef = useRef(normalizePreviewModelId(model));
+  const previousModelRef = useRef(modelSelectionKey(model, variant));
 
   const latestRef = useRef({
     prompt,
     model,
+    variant,
     models,
     agent,
     organizationId,
@@ -122,6 +135,7 @@ export function useAutoModelPreview({
   latestRef.current = {
     prompt,
     model,
+    variant,
     models,
     agent,
     organizationId,
@@ -164,10 +178,15 @@ export function useAutoModelPreview({
   }, []);
 
   const applySuccess = useCallback(
-    (nextPrompt: string, nextModel: string | undefined, nextResult: AutoModelPreviewResult) => {
+    (
+      nextPrompt: string,
+      nextModel: string | undefined,
+      nextVariant: string | null | undefined,
+      nextResult: AutoModelPreviewResult
+    ) => {
       setResult(nextResult);
       setPreviewedPrompt(nextPrompt);
-      setPreviewedModel(normalizePreviewModelId(nextModel));
+      setPreviewedModel(modelSelectionKey(nextModel, nextVariant));
       previewedDraftRef.current = true;
       setLoading(false);
       setError(undefined);
@@ -189,6 +208,7 @@ export function useAutoModelPreview({
       const payload = buildAutoModelPreviewInput({
         prompt: trimmedPrompt,
         model: current.model,
+        variant: current.variant,
         models: current.models,
         agent: current.agent,
       });
@@ -211,7 +231,7 @@ export function useAutoModelPreview({
       if (isFreshCached && state?.data) {
         tokenRef.current += 1;
         setOpen(true);
-        applySuccess(trimmedPrompt, current.model, state.data);
+        applySuccess(trimmedPrompt, current.model, current.variant, state.data);
         return {
           source: 'cache' as AutoModelPreviewDataSource,
           prompt: trimmedPrompt,
@@ -225,6 +245,7 @@ export function useAutoModelPreview({
       const requestId = ++tokenRef.current;
       const started = current.now();
       const modelAtStart = current.model;
+      const variantAtStart = current.variant;
       const surfaceAtStart = current.surface;
 
       setOpen(true);
@@ -252,7 +273,7 @@ export function useAutoModelPreview({
               });
             }
             if (requestId !== tokenRef.current) return;
-            applySuccess(trimmedPrompt, modelAtStart, next);
+            applySuccess(trimmedPrompt, modelAtStart, variantAtStart, next);
           },
           (err: unknown) => {
             if (source === 'network') {
@@ -401,16 +422,16 @@ export function useAutoModelPreview({
     close();
   }, [close, draftKey]);
 
-  // Automatically update an open preview when the user switches models.
-  const normalizedModel = normalizePreviewModelId(model);
+  // Automatically update an open preview when the user switches models or explicit-model variants.
+  const currentModelKey = modelSelectionKey(model, variant);
   useEffect(() => {
     const prev = previousModelRef.current;
-    previousModelRef.current = normalizedModel;
-    if (prev === normalizedModel) return;
+    previousModelRef.current = currentModelKey;
+    if (prev === currentModelKey) return;
     if (!latestRef.current.open || !enabled) return;
-    if (!normalizedModel || normalizedModel === latestRef.current.previewedModel) return;
+    if (!currentModelKey || currentModelKey === latestRef.current.previewedModel) return;
     execute({ bypassCache: false });
-  }, [enabled, execute, normalizedModel]);
+  }, [currentModelKey, enabled, execute]);
 
   return {
     panelId,

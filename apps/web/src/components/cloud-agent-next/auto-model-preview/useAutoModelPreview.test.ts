@@ -560,8 +560,140 @@ describe('useAutoModelPreview & AutoModelPreview UI', () => {
     expect(text).toContain(
       'No eligible model is available for your current account or organization routing policy.'
     );
-    expect(text).not.toContain('Est. cost');
+    expect(text).not.toContain('Avg. cost');
     expect(text).not.toContain('Illustrative classification');
+    expect(container.querySelector('table')).toBeNull();
+  });
+
+  it('renders live benchmark comparisons (meets/below threshold, runs, variant, table build date) and unavailable comparison fallback', async () => {
+    mockPreviewHandler = async () => ({
+      profile: 'efficient',
+      task: {
+        category: 'Refactoring · Code Cleanup',
+        summary: 'Behavior-preserving code cleanup.',
+      },
+      attributes: {
+        contextComplexity: 'Medium',
+        reasoningComplexity: 'Medium',
+        risk: { level: 'high' },
+        executionMode: 'Code change',
+        toolsRequired: true,
+      },
+      selection: {
+        modelID: 'anthropic/claude-sonnet-4.6',
+        modelName: 'Claude Sonnet 4.6',
+        variant: 'high',
+        rationale: null,
+      },
+      candidates: [
+        {
+          modelID: 'anthropic/claude-sonnet-4.6',
+          modelName: 'Claude Sonnet 4.6',
+          variant: 'high',
+          estimatedCostUsd: 0.04,
+          taskFit: 'meets_threshold',
+          benchmarkRuns: 48,
+          predicted: true,
+        },
+        {
+          modelID: 'anthropic/claude-opus-4.6',
+          modelName: 'Claude Opus 4.6',
+          variant: 'xhigh',
+          estimatedCostUsd: 0.16,
+          taskFit: 'meets_threshold',
+          benchmarkRuns: 32,
+          predicted: false,
+          current: true,
+        },
+        {
+          modelID: 'google/gemini-2.5-flash',
+          modelName: 'Gemini 2.5 Flash',
+          variant: null,
+          estimatedCostUsd: 0,
+          taskFit: 'below_threshold',
+          benchmarkRuns: null,
+          predicted: false,
+        },
+        {
+          modelID: 'openai/gpt-5.4-mini',
+          modelName: 'GPT-5.4 Mini',
+          variant: null,
+          estimatedCostUsd: null,
+          taskFit: null,
+          benchmarkRuns: null,
+          predicted: false,
+        },
+      ],
+      comparisons: {
+        status: 'available',
+        tableVersion: 'rt_2026_12_16',
+        tableGeneratedAt: '2026-12-16T10:00:00.000Z',
+      },
+      recommendation: null,
+      illustrative: false,
+    });
+
+    const harness = mountHook({
+      prompt: 'Refactor the authentication helper to handle expired tokens and add tests.',
+      model: 'anthropic/claude-opus-4.6',
+      variant: 'xhigh',
+      surface: 'cloud_new_session',
+    });
+
+    act(() => harness.controller.toggle());
+    await flush();
+
+    const text = container.textContent ?? '';
+    expect(text).toContain('Claude Sonnet 4.6');
+    expect(text).toContain('High');
+    expect(text).toContain('Extra High');
+    expect(text).toContain('48 runs');
+    expect(text).toContain('32 runs');
+    expect(text).toContain('~$0.04');
+    expect(text).toContain('~$0.16');
+    expect(text).toContain('$0.00');
+    expect(text).toContain('Meets threshold');
+    expect(text).toContain('Below threshold');
+    expect(text).toContain('Current');
+    expect(text).toContain('Not available.');
+    expect(text).toContain('Routing table built Dec 16, 2026 (UTC)');
+    expect(text).toContain('mean measured USD per benchmark case');
+
+    // Switching variant on an explicit model refreshes the preview automatically.
+    mockPreviewHandler = async () => ({
+      profile: 'efficient',
+      task: {
+        category: 'Refactoring · Code Cleanup',
+        summary: 'Behavior-preserving code cleanup.',
+      },
+      attributes: {
+        contextComplexity: 'Medium',
+        reasoningComplexity: 'Medium',
+        risk: { level: 'high' },
+        executionMode: 'Code change',
+        toolsRequired: true,
+      },
+      selection: {
+        modelID: 'anthropic/claude-sonnet-4.6',
+        modelName: 'Claude Sonnet 4.6',
+        variant: null,
+        rationale: null,
+      },
+      candidates: [],
+      comparisons: {
+        status: 'unavailable',
+        reason: 'no_benchmark_numbers',
+      },
+      recommendation: null,
+      illustrative: false,
+    });
+
+    harness.rerender({ variant: 'medium' });
+    await flush();
+
+    expect(container.textContent ?? '').toContain(
+      'Candidate comparisons are unavailable for this preview.'
+    );
     expect(container.querySelector('table')).toBeNull();
   });
 });

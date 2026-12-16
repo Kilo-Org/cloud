@@ -74,8 +74,26 @@ describe('createAutoModelPreviewCache', () => {
       { prompt: 'Refactor auth helper', profile: 'efficient' },
       compute
     );
+    await cache.getOrCompute(
+      'user-1:',
+      {
+        prompt: 'Refactor auth helper',
+        profile: 'efficient',
+        currentModel: { model: 'anthropic/claude-opus-4.6', variant: 'high' },
+      },
+      compute
+    );
+    await cache.getOrCompute(
+      'user-1:',
+      {
+        prompt: 'Refactor auth helper',
+        profile: 'efficient',
+        currentModel: { model: 'anthropic/claude-opus-4.6', variant: 'medium' },
+      },
+      compute
+    );
 
-    // Repeating previous entries hits the cache.
+    // Repeating previous entries hits the cache (including case-insensitive currentModel).
     await cache.getOrCompute(
       'user-1:',
       { prompt: 'Refactor auth helper', profile: 'frontier' },
@@ -86,8 +104,17 @@ describe('createAutoModelPreviewCache', () => {
       { prompt: 'Refactor auth helper', profile: 'efficient' },
       compute
     );
+    await cache.getOrCompute(
+      'user-1:',
+      {
+        prompt: 'Refactor auth helper',
+        profile: 'efficient',
+        currentModel: { model: ' Anthropic/Claude-Opus-4.6 ', variant: ' high ' },
+      },
+      compute
+    );
 
-    expect(calls).toBe(3);
+    expect(calls).toBe(5);
   });
 
   it('expires cached entries after TTL', async () => {

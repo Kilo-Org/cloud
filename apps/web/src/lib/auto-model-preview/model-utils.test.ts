@@ -63,11 +63,12 @@ describe('auto-model-preview model utils', () => {
     expect(formatEstimatedCost(null)).toBe('Not available.');
   });
 
-  it('builds preview payload with explicit model metadata or auto profile', () => {
+  it('builds preview payload with explicit model metadata (including variant) or auto profile', () => {
     expect(
       buildAutoModelPreviewInput({
         prompt: '  Refactor auth helper  ',
         model: 'kilo/anthropic/claude-opus-4.6',
+        variant: 'high',
         models: [{ id: 'anthropic/claude-opus-4.6', name: 'Claude Opus 4.6' }],
         agent: 'code',
       })
@@ -78,6 +79,7 @@ describe('auto-model-preview model utils', () => {
         providerID: 'kilo',
         id: 'anthropic/claude-opus-4.6',
         name: 'Claude Opus 4.6',
+        variant: 'high',
       },
     });
 
@@ -85,6 +87,7 @@ describe('auto-model-preview model utils', () => {
       buildAutoModelPreviewInput({
         prompt: 'Refactor auth helper',
         model: 'kilo-auto/frontier',
+        variant: 'high',
         models: [{ id: 'kilo-auto/frontier', name: 'Auto Frontier' }],
         agent: 'code',
       })

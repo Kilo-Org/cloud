@@ -3,11 +3,11 @@ import type { User } from '@kilocode/db/schema';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import type * as GatewayClientModule from './gateway-client';
 
-const mockGenerateWorkflowGatewayToken = jest.fn<(...args: unknown[]) => Promise<string>>();
+const mockGenerateApiToken = jest.fn<(...args: unknown[]) => Promise<string>>();
 
 jest.mock('@/lib/auth/kilo-token-signing', () => ({
   TOKEN_EXPIRY: { fiveMinutes: 300 },
-  generateWorkflowGatewayToken: (...args: unknown[]) => mockGenerateWorkflowGatewayToken(...args),
+  generateApiToken: (...args: unknown[]) => mockGenerateApiToken(...args),
 }));
 
 let gatewayClient: typeof GatewayClientModule;
@@ -18,13 +18,14 @@ beforeAll(async () => {
 
 beforeEach(() => {
   jest.clearAllMocks();
-  mockGenerateWorkflowGatewayToken.mockResolvedValue('gw-token-123');
+  mockGenerateApiToken.mockResolvedValue('gw-token-123');
 });
 
 const USER = { id: 'user-1', api_token_pepper: 'pepper-1' } as User;
 
 const LIVE_FIXTURE = {
   model: 'google/gemini-2.5-flash-lite',
+  predictedVariant: null,
   taskType: 'implementation' as const,
   subtaskType: 'feature_development' as const,
   classifierAttributes: {
@@ -33,6 +34,40 @@ const LIVE_FIXTURE = {
     riskLevel: 'low' as const,
     executionMode: 'code_change' as const,
     requiresTools: true,
+  },
+  comparisons: {
+    status: 'available' as const,
+    tableVersion: 'rt_2026_12_16',
+    tableGeneratedAt: '2026-12-16T10:00:00.000Z',
+    candidates: [
+      {
+        model: 'google/gemini-2.5-flash-lite',
+        variant: null,
+        avgCostUsdPerBenchmarkCase: 0.01,
+        taskFit: 'meets_threshold' as const,
+        benchmarkRuns: 48,
+        predicted: true,
+        current: false,
+      },
+      {
+        model: 'anthropic/claude-opus-4.6',
+        variant: 'high',
+        avgCostUsdPerBenchmarkCase: 0.16,
+        taskFit: 'meets_threshold' as const,
+        benchmarkRuns: 32,
+        predicted: false,
+        current: true,
+      },
+      {
+        model: 'openai/gpt-5.4-mini',
+        variant: null,
+        avgCostUsdPerBenchmarkCase: null,
+        taskFit: null,
+        benchmarkRuns: null,
+        predicted: false,
+        current: false,
+      },
+    ],
   },
 };
 
@@ -57,12 +92,18 @@ describe('resolveAutoRoutingPreviewGatewayOrigin', () => {
 });
 
 describe('mapGatewayAutoRoutingPreviewToResult', () => {
-  it('maps live gateway classification, taxonomy labels, attributes, and resolved model name', () => {
+  it('maps live gateway classification, taxonomy labels, attributes, comparisons, and resolved model names', () => {
+    const names = new Map([
+      ['google/gemini-2.5-flash-lite', 'Gemini 2.5 Flash Lite'],
+      ['anthropic/claude-opus-4.6', 'Claude Opus 4.6'],
+    ]);
     const result = gatewayClient.mapGatewayAutoRoutingPreviewToResult({
       profile: 'efficient',
-      gateway: LIVE_FIXTURE,
-      resolveModelName: id =>
-        id === 'google/gemini-2.5-flash-lite' ? 'Gemini 2.5 Flash Lite' : undefined,
+      gateway: {
+        ...LIVE_FIXTURE,
+        predictedVariant: 'medium',
+      },
+      resolveModelName: id => names.get(id),
     });
 
     expect(result).toEqual({
@@ -81,19 +122,55 @@ describe('mapGatewayAutoRoutingPreviewToResult', () => {
       selection: {
         modelID: 'google/gemini-2.5-flash-lite',
         modelName: 'Gemini 2.5 Flash Lite',
+        variant: 'medium',
         rationale: null,
       },
-      candidates: [],
+      candidates: [
+        {
+          modelID: 'google/gemini-2.5-flash-lite',
+          modelName: 'Gemini 2.5 Flash Lite',
+          variant: null,
+          estimatedCostUsd: 0.01,
+          taskFit: 'meets_threshold',
+          benchmarkRuns: 48,
+          predicted: true,
+        },
+        {
+          modelID: 'anthropic/claude-opus-4.6',
+          modelName: 'Claude Opus 4.6',
+          variant: 'high',
+          estimatedCostUsd: 0.16,
+          taskFit: 'meets_threshold',
+          benchmarkRuns: 32,
+          predicted: false,
+          current: true,
+        },
+        {
+          modelID: 'openai/gpt-5.4-mini',
+          modelName: 'openai/gpt-5.4-mini',
+          variant: null,
+          estimatedCostUsd: null,
+          taskFit: null,
+          benchmarkRuns: null,
+          predicted: false,
+        },
+      ],
+      comparisons: {
+        status: 'available',
+        tableVersion: 'rt_2026_12_16',
+        tableGeneratedAt: '2026-12-16T10:00:00.000Z',
+      },
       recommendation: null,
       illustrative: false,
     });
   });
 
-  it('maps a null gateway model to selection: null while keeping live classification and attributes', () => {
+  it('maps a null gateway model and unavailable comparisons while keeping live classification and attributes', () => {
     const result = gatewayClient.mapGatewayAutoRoutingPreviewToResult({
       profile: 'frontier',
       gateway: {
         model: null,
+        predictedVariant: null,
         taskType: 'planning_design',
         subtaskType: 'technical_planning',
         classifierAttributes: {
@@ -102,6 +179,10 @@ describe('mapGatewayAutoRoutingPreviewToResult', () => {
           riskLevel: 'high',
           executionMode: 'multi_step_project',
           requiresTools: false,
+        },
+        comparisons: {
+          status: 'unavailable',
+          reason: 'no_benchmark_numbers',
         },
       },
     });
@@ -116,13 +197,17 @@ describe('mapGatewayAutoRoutingPreviewToResult', () => {
       toolsRequired: false,
     });
     expect(result.candidates).toEqual([]);
+    expect(result.comparisons).toEqual({
+      status: 'unavailable',
+      reason: 'no_benchmark_numbers',
+    });
     expect(result.recommendation).toBeNull();
     expect(result.illustrative).toBe(false);
   });
 });
 
 describe('fetchGatewayAutoRoutingPreview', () => {
-  it('posts bearer-authenticated preview payload with org header, client IP, and 8000-char prompt cap', async () => {
+  it('posts bearer-authenticated preview payload with org header, client IP, currentModel, and 8000-char prompt cap', async () => {
     const fetchImpl = jest.fn<typeof fetch>(async () => Response.json(LIVE_FIXTURE));
     const longPrompt = `  ${'a'.repeat(9_000)}  `;
 
@@ -132,16 +217,20 @@ describe('fetchGatewayAutoRoutingPreview', () => {
       organizationId: 'a4f1c2d3-0000-4000-8000-9a1b2c3d4e01',
       prompt: longPrompt,
       profile: 'frontier',
+      currentModel: { model: 'anthropic/claude-opus-4.6', variant: 'high' },
       gatewayOrigin: 'https://ai-gateway.kilo.ai',
       fetchImpl,
     });
 
     expect(result).toEqual(LIVE_FIXTURE);
-    expect(mockGenerateWorkflowGatewayToken).toHaveBeenCalledWith(USER, {
-      organizationId: 'a4f1c2d3-0000-4000-8000-9a1b2c3d4e01',
-      tokenSource: 'auto-model-preview',
-      expiresIn: 300,
-    });
+    expect(mockGenerateApiToken).toHaveBeenCalledWith(
+      USER,
+      {
+        internalApiUse: true,
+        organizationId: 'a4f1c2d3-0000-4000-8000-9a1b2c3d4e01',
+      },
+      { expiresIn: 300 }
+    );
 
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     const [url, init] = fetchImpl.mock.calls[0];
@@ -152,8 +241,16 @@ describe('fetchGatewayAutoRoutingPreview', () => {
     expect(headers.get('authorization')).toBe('Bearer gw-token-123');
     expect(headers.get(ORGANIZATION_ID_HEADER)).toBe('a4f1c2d3-0000-4000-8000-9a1b2c3d4e01');
     expect(headers.get('x-forwarded-for')).toBe('203.0.113.42');
-    const sentBody = JSON.parse(String(init?.body)) as { prompt: string; profile: string };
+    const sentBody = JSON.parse(String(init?.body)) as {
+      prompt: string;
+      profile: string;
+      currentModel?: { model: string; variant: string | null };
+    };
     expect(sentBody.profile).toBe('frontier');
+    expect(sentBody.currentModel).toEqual({
+      model: 'anthropic/claude-opus-4.6',
+      variant: 'high',
+    });
     expect(sentBody.prompt).toHaveLength(
       gatewayClient.GATEWAY_AUTO_ROUTING_PREVIEW_MAX_PROMPT_CHARS
     );

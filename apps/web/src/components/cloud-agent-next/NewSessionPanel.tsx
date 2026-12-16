@@ -1139,6 +1139,7 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
   const autoPreview = useAutoModelPreview({
     prompt,
     model: displayModel,
+    variant: displayVariant,
     models: modelOptions,
     agent: mode,
     organizationId,

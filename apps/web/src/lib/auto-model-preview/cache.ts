@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type {
   AutoModelPreviewProfile,
   AutoModelPreviewResult,
+  BenchmarkPair,
 } from '@kilocode/auto-routing-contracts';
 import { normalizeGatewayPreviewPrompt } from './gateway-client';
 
@@ -11,6 +12,7 @@ export const DEFAULT_AUTO_MODEL_PREVIEW_CACHE_MAX_ENTRIES = 100;
 export interface AutoModelPreviewCacheInput {
   readonly prompt: string;
   readonly profile: AutoModelPreviewProfile;
+  readonly currentModel?: BenchmarkPair;
 }
 
 interface CacheEntry {
@@ -29,12 +31,19 @@ function hashScope(rawScope: string): string {
 }
 
 function buildCacheKey(scopeHash: string, payload: AutoModelPreviewCacheInput): string {
+  const currentModel = payload.currentModel
+    ? {
+        model: payload.currentModel.model.trim().toLowerCase(),
+        variant: payload.currentModel.variant?.trim() || null,
+      }
+    : null;
   return createHash('sha256')
     .update(
       JSON.stringify({
         scope: scopeHash,
         prompt: normalizeGatewayPreviewPrompt(payload.prompt),
         profile: payload.profile,
+        currentModel,
       })
     )
     .digest('hex');

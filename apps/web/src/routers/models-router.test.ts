@@ -289,9 +289,10 @@ describe('modelsRouter.selectorList', () => {
 });
 
 describe('modelsRouter.autoModelPreview', () => {
-  it('returns live gateway classification, attributes, and resolved catalog model name', async () => {
+  it('returns live gateway classification, attributes, comparisons, and resolved catalog model names', async () => {
     mockFetchGatewayAutoRoutingPreview.mockResolvedValueOnce({
       model: 'google/gemini-2.5-flash-lite',
+      predictedVariant: 'medium',
       taskType: 'implementation',
       subtaskType: 'feature_development',
       classifierAttributes: {
@@ -301,9 +302,37 @@ describe('modelsRouter.autoModelPreview', () => {
         executionMode: 'code_change',
         requiresTools: true,
       },
+      comparisons: {
+        status: 'available',
+        tableVersion: 'rt_2026_12_16',
+        tableGeneratedAt: '2026-12-16T10:00:00.000Z',
+        candidates: [
+          {
+            model: 'google/gemini-2.5-flash-lite',
+            variant: 'medium',
+            avgCostUsdPerBenchmarkCase: 0.01,
+            taskFit: 'meets_threshold',
+            benchmarkRuns: 48,
+            predicted: true,
+            current: false,
+          },
+          {
+            model: 'anthropic/claude-opus-4.6',
+            variant: 'high',
+            avgCostUsdPerBenchmarkCase: 0.16,
+            taskFit: 'meets_threshold',
+            benchmarkRuns: 32,
+            predicted: false,
+            current: true,
+          },
+        ],
+      },
     });
     mockGetPersonalModelList.mockResolvedValueOnce({
-      data: [{ id: 'google/gemini-2.5-flash-lite', name: 'Gemini 2.5 Flash Lite' }],
+      data: [
+        { id: 'google/gemini-2.5-flash-lite', name: 'Gemini 2.5 Flash Lite' },
+        { id: 'anthropic/claude-opus-4.6', name: 'Claude Opus 4.6' },
+      ],
     });
 
     const result = await caller().autoModelPreview({
@@ -313,6 +342,7 @@ describe('modelsRouter.autoModelPreview', () => {
         providerID: 'kilo',
         id: 'anthropic/claude-opus-4.6',
         name: 'Claude Opus 4.6',
+        variant: 'high',
       },
     });
 
@@ -320,8 +350,13 @@ describe('modelsRouter.autoModelPreview', () => {
       expect.objectContaining({
         prompt: 'Add a draft routing preview.',
         profile: 'efficient',
+        currentModel: {
+          model: 'anthropic/claude-opus-4.6',
+          variant: 'high',
+        },
       })
     );
+    expect(mockGetPersonalModelList).toHaveBeenCalledTimes(1);
     expect(result).toEqual({
       profile: 'efficient',
       task: {
@@ -338,9 +373,35 @@ describe('modelsRouter.autoModelPreview', () => {
       selection: {
         modelID: 'google/gemini-2.5-flash-lite',
         modelName: 'Gemini 2.5 Flash Lite',
+        variant: 'medium',
         rationale: null,
       },
-      candidates: [],
+      candidates: [
+        {
+          modelID: 'google/gemini-2.5-flash-lite',
+          modelName: 'Gemini 2.5 Flash Lite',
+          variant: 'medium',
+          estimatedCostUsd: 0.01,
+          taskFit: 'meets_threshold',
+          benchmarkRuns: 48,
+          predicted: true,
+        },
+        {
+          modelID: 'anthropic/claude-opus-4.6',
+          modelName: 'Claude Opus 4.6',
+          variant: 'high',
+          estimatedCostUsd: 0.16,
+          taskFit: 'meets_threshold',
+          benchmarkRuns: 32,
+          predicted: false,
+          current: true,
+        },
+      ],
+      comparisons: {
+        status: 'available',
+        tableVersion: 'rt_2026_12_16',
+        tableGeneratedAt: '2026-12-16T10:00:00.000Z',
+      },
       recommendation: null,
       illustrative: false,
     });

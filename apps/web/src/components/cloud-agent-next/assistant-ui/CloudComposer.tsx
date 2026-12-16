@@ -214,6 +214,7 @@ export function CloudComposer({
   const autoPreview = useAutoModelPreview({
     prompt: value,
     model,
+    variant,
     models: previewModelOptions,
     agent: mode,
     organizationId: attachmentUploadOptions.organizationId,

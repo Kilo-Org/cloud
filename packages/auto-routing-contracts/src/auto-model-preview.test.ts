@@ -10,6 +10,7 @@ describe('auto-model-preview contracts', () => {
         providerID: 'kilo',
         id: 'anthropic/claude-opus-4.6',
         name: 'Claude Opus 4.6',
+        variant: 'high',
       },
       profile: 'efficient',
     });
@@ -21,6 +22,7 @@ describe('auto-model-preview contracts', () => {
         providerID: 'kilo',
         id: 'anthropic/claude-opus-4.6',
         name: 'Claude Opus 4.6',
+        variant: 'high',
       },
       profile: 'efficient',
     });
@@ -98,5 +100,90 @@ describe('auto-model-preview contracts', () => {
     expect(parsed.selection).toBeNull();
     expect(parsed.candidates).toEqual([]);
     expect(parsed.illustrative).toBe(false);
+  });
+
+  it('parses live benchmark comparisons metadata, threshold taskFit, variants, and benchmarkRuns', () => {
+    const available = AutoModelPreviewResultSchema.parse({
+      profile: 'efficient',
+      task: {
+        category: 'Refactoring · Code Cleanup',
+        summary: 'Behavior-preserving cleanup.',
+      },
+      attributes: {
+        contextComplexity: 'Medium',
+        reasoningComplexity: 'Medium',
+        risk: { level: 'high' },
+        executionMode: 'Code change',
+        toolsRequired: true,
+      },
+      selection: {
+        modelID: 'anthropic/claude-sonnet-4.6',
+        modelName: 'Claude Sonnet 4.6',
+        variant: 'high',
+        rationale: null,
+      },
+      candidates: [
+        {
+          modelID: 'anthropic/claude-sonnet-4.6',
+          modelName: 'Claude Sonnet 4.6',
+          variant: 'high',
+          estimatedCostUsd: 0.04,
+          taskFit: 'meets_threshold',
+          benchmarkRuns: 48,
+          predicted: true,
+          current: false,
+        },
+        {
+          modelID: 'google/gemini-2.5-flash',
+          modelName: 'Gemini 2.5 Flash',
+          variant: null,
+          estimatedCostUsd: 0,
+          taskFit: 'below_threshold',
+          benchmarkRuns: null,
+          predicted: false,
+          current: true,
+        },
+        {
+          modelID: 'openai/gpt-5.4',
+          modelName: 'GPT-5.4',
+          variant: 'medium',
+          estimatedCostUsd: null,
+          taskFit: null,
+          benchmarkRuns: null,
+          predicted: false,
+          current: false,
+        },
+      ],
+      comparisons: {
+        status: 'available',
+        tableVersion: 'rt_2026_12_16',
+        tableGeneratedAt: '2026-12-16T10:00:00.000Z',
+      },
+      recommendation: null,
+      illustrative: false,
+    });
+
+    expect(available.selection?.variant).toBe('high');
+    expect(available.candidates[0]?.benchmarkRuns).toBe(48);
+    expect(available.candidates[1]?.estimatedCostUsd).toBe(0);
+    expect(available.candidates[2]?.taskFit).toBeNull();
+    expect(available.comparisons).toEqual({
+      status: 'available',
+      tableVersion: 'rt_2026_12_16',
+      tableGeneratedAt: '2026-12-16T10:00:00.000Z',
+    });
+
+    const unavailable = AutoModelPreviewResultSchema.parse({
+      ...available,
+      candidates: [],
+      comparisons: {
+        status: 'unavailable',
+        reason: 'no_benchmark_numbers',
+      },
+    });
+    expect(unavailable.comparisons).toEqual({
+      status: 'unavailable',
+      reason: 'no_benchmark_numbers',
+    });
   });
 });

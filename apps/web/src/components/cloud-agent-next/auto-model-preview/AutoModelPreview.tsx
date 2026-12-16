@@ -5,6 +5,7 @@ import { ChevronDown, LoaderCircle, Sparkle, X } from 'lucide-react';
 import type {
   AutoModelPreviewAttributes,
   AutoModelPreviewCandidate,
+  AutoModelPreviewComparisonsMeta,
   AutoModelPreviewProfile,
   AutoModelPreviewResult,
   AutoModelPreviewRisk,
@@ -23,6 +24,7 @@ import {
 } from '@/components/ui/table';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { formatEstimatedCost } from '@/lib/auto-model-preview/model-utils';
+import { thinkingEffortLabel } from '@/lib/code-reviews/core/model-variants';
 import { cn } from '@/lib/utils';
 import type { AutoModelPreviewController } from './useAutoModelPreview';
 
@@ -32,11 +34,31 @@ function profileLabel(profile: AutoModelPreviewProfile): string {
   return profile === 'frontier' ? 'Auto Frontier' : 'Auto Efficient';
 }
 
-function fitLabel(fit: AutoModelPreviewTaskFit): string {
+function fitLabel(fit: AutoModelPreviewTaskFit | null): string {
+  if (fit === null) return NOT_AVAILABLE;
+  if (fit === 'meets_threshold') return 'Meets threshold';
+  if (fit === 'below_threshold') return 'Below threshold';
   if (fit === 'very_high') return 'Very high';
   if (fit === 'high') return 'High';
   if (fit === 'medium') return 'Medium';
   return 'Low';
+}
+
+function formatTableBuildTime(isoString: string | null | undefined): string | null {
+  if (!isoString) return null;
+  const parsed = new Date(isoString);
+  if (Number.isNaN(parsed.getTime())) return isoString;
+  return new Intl.DateTimeFormat('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    timeZone: 'UTC',
+  }).format(parsed);
+}
+
+function formatBenchmarkRuns(runs: number | null | undefined): string | null {
+  if (runs === null || runs === undefined) return null;
+  return runs === 1 ? '1 run' : `${runs} runs`;
 }
 
 function riskText(risk: AutoModelPreviewRisk | null): string {
@@ -208,55 +230,134 @@ function AttributesSection({
 
 function CandidatesTable({
   candidates,
+  comparisons,
 }: {
   readonly candidates: readonly AutoModelPreviewCandidate[];
+  readonly comparisons?: AutoModelPreviewComparisonsMeta | null;
 }) {
+  const tableBuilt =
+    comparisons?.status === 'available' ? formatTableBuildTime(comparisons.tableGeneratedAt) : null;
+
   return (
-    <Table className="w-full text-xs">
-      <TableHeader>
-        <TableRow className="border-border h-auto hover:bg-transparent">
-          <TableHead className="text-muted-foreground h-auto px-0 pb-1.5 text-[11px] font-medium">
-            Candidate
-          </TableHead>
-          <TableHead className="text-muted-foreground h-auto px-0 pb-1.5 pl-3 text-right text-[11px] font-medium whitespace-nowrap">
-            Est. cost
-          </TableHead>
-          <TableHead className="text-muted-foreground h-auto px-0 pb-1.5 pl-3 text-right text-[11px] font-medium whitespace-nowrap">
-            Task fit
-          </TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {candidates.map(candidate => (
-          <TableRow
-            key={candidate.modelID}
-            data-predicted={candidate.predicted ? 'true' : undefined}
-            data-current={candidate.current ? 'true' : undefined}
-            className={cn(
-              'border-border/60 h-auto last:border-b-0 hover:bg-transparent',
-              candidate.predicted ? 'text-foreground font-medium' : 'text-muted-foreground'
-            )}
-          >
-            <TableCell className="px-0 py-1.5">
-              <div className="flex items-center gap-1.5">
-                <span>{candidate.modelName}</span>
-                {candidate.current && (
-                  <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">
-                    Current
-                  </Badge>
-                )}
-              </div>
-            </TableCell>
-            <TableCell className="px-0 py-1.5 pl-3 text-right font-mono whitespace-nowrap tabular-nums">
-              {formatEstimatedCost(candidate.estimatedCostUsd, NOT_AVAILABLE)}
-            </TableCell>
-            <TableCell className="px-0 py-1.5 pl-3 text-right whitespace-nowrap">
-              {fitLabel(candidate.taskFit)}
-            </TableCell>
+    <div className="flex flex-col gap-1.5" data-testid="auto-model-preview-candidates">
+      <Table className="w-full text-xs">
+        <TableHeader>
+          <TableRow className="border-border h-auto hover:bg-transparent">
+            <TableHead className="text-muted-foreground h-auto px-0 pb-1.5 text-[11px] font-medium">
+              Candidate
+            </TableHead>
+            <TableHead className="text-muted-foreground h-auto px-0 pb-1.5 pl-3 text-right text-[11px] font-medium whitespace-nowrap">
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span className="cursor-help underline decoration-dotted underline-offset-2">
+                    Avg. cost
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent side="top" className="max-w-60 text-xs">
+                  Mean measured USD per benchmark case on this task route, not a prompt or task cost
+                  estimate.
+                </TooltipContent>
+              </Tooltip>
+            </TableHead>
+            <TableHead className="text-muted-foreground h-auto px-0 pb-1.5 pl-3 text-right text-[11px] font-medium whitespace-nowrap">
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span className="cursor-help underline decoration-dotted underline-offset-2">
+                    Task fit
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent side="top" className="max-w-60 text-xs">
+                  Whether published benchmark accuracy meets this route&apos;s quality threshold.
+                </TooltipContent>
+              </Tooltip>
+            </TableHead>
           </TableRow>
-        ))}
-      </TableBody>
-    </Table>
+        </TableHeader>
+        <TableBody>
+          {candidates.map(candidate => {
+            const variantText = candidate.variant ? thinkingEffortLabel(candidate.variant) : null;
+            const runsText = formatBenchmarkRuns(candidate.benchmarkRuns);
+
+            return (
+              <TableRow
+                key={`${candidate.modelID}:${candidate.variant ?? ''}`}
+                data-predicted={candidate.predicted ? 'true' : undefined}
+                data-current={candidate.current ? 'true' : undefined}
+                className={cn(
+                  'border-border/60 h-auto last:border-b-0 hover:bg-transparent',
+                  candidate.predicted ? 'text-foreground font-medium' : 'text-muted-foreground'
+                )}
+              >
+                <TableCell className="px-0 py-1.5 align-top">
+                  <div className="flex flex-col gap-0.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span>{candidate.modelName}</span>
+                      {candidate.current && (
+                        <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">
+                          Current
+                        </Badge>
+                      )}
+                    </div>
+                    {(variantText || runsText) && (
+                      <div className="text-muted-foreground flex flex-wrap items-center gap-1 text-[11px] font-normal">
+                        {variantText && <span>{variantText}</span>}
+                        {variantText && runsText && <span aria-hidden="true">·</span>}
+                        {runsText && (
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <span className="cursor-help font-mono tabular-nums">{runsText}</span>
+                            </TooltipTrigger>
+                            <TooltipContent side="top" className="max-w-64 text-xs">
+                              Graded benchmark runs on this draft route (including repetitions and
+                              errored runs). Efficient and Frontier task fit uses a pooled estimate.
+                            </TooltipContent>
+                          </Tooltip>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </TableCell>
+                <TableCell
+                  data-missing={candidate.estimatedCostUsd === null ? 'true' : undefined}
+                  className={cn(
+                    'px-0 py-1.5 pl-3 text-right align-top whitespace-nowrap',
+                    candidate.estimatedCostUsd === null
+                      ? 'text-muted-foreground font-normal italic'
+                      : 'font-mono tabular-nums'
+                  )}
+                >
+                  {formatEstimatedCost(candidate.estimatedCostUsd, NOT_AVAILABLE)}
+                </TableCell>
+                <TableCell
+                  data-missing={candidate.taskFit === null ? 'true' : undefined}
+                  data-task-fit={candidate.taskFit ?? undefined}
+                  className={cn(
+                    'px-0 py-1.5 pl-3 text-right align-top whitespace-nowrap',
+                    candidate.taskFit === null
+                      ? 'text-muted-foreground font-normal italic'
+                      : candidate.taskFit === 'meets_threshold'
+                        ? 'text-status-success'
+                        : candidate.taskFit === 'below_threshold'
+                          ? 'text-status-warning'
+                          : undefined
+                  )}
+                >
+                  {fitLabel(candidate.taskFit)}
+                </TableCell>
+              </TableRow>
+            );
+          })}
+        </TableBody>
+      </Table>
+      {tableBuilt && (
+        <p
+          className="text-muted-foreground text-[11px]"
+          data-testid="auto-model-preview-table-built"
+        >
+          Routing table built {tableBuilt} (UTC)
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -376,9 +477,20 @@ export function AutoModelPreviewCard({
               {result.selection ? (
                 <>
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-foreground text-[15px] leading-tight font-semibold">
-                      {result.selection.modelName}
-                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-foreground text-[15px] leading-tight font-semibold">
+                        {result.selection.modelName}
+                      </span>
+                      {result.selection.variant && (
+                        <Badge
+                          variant="outline"
+                          className="font-mono text-[10px]"
+                          data-testid="auto-model-preview-selection-variant"
+                        >
+                          {thinkingEffortLabel(result.selection.variant)}
+                        </Badge>
+                      )}
+                    </div>
                     <Badge variant="new">Predicted</Badge>
                   </div>
                   {result.selection.rationale && (
@@ -403,7 +515,23 @@ export function AutoModelPreviewCard({
               )}
             </div>
 
-            {result.candidates.length > 0 && <CandidatesTable candidates={result.candidates} />}
+            {result.candidates.length > 0 ? (
+              <CandidatesTable candidates={result.candidates} comparisons={result.comparisons} />
+            ) : result.comparisons?.status === 'unavailable' ? (
+              <p
+                className="border-border bg-surface-inset/50 text-muted-foreground rounded-md border px-2.5 py-2 text-xs"
+                data-testid="auto-model-preview-comparisons-unavailable"
+              >
+                Candidate comparisons are unavailable for this preview.
+              </p>
+            ) : result.comparisons?.status === 'available' ? (
+              <p
+                className="text-muted-foreground text-xs"
+                data-testid="auto-model-preview-comparisons-empty"
+              >
+                No benchmark candidate comparisons are available for this route.
+              </p>
+            ) : null}
 
             {result.recommendation && (
               <div className="border-border border-l-link bg-surface-inset/70 text-muted-foreground rounded-md border border-l-[3px] px-3 py-2 text-xs leading-relaxed">
@@ -417,7 +545,9 @@ export function AutoModelPreviewCard({
             <p className="text-muted-foreground text-[11px] leading-relaxed">
               {result.illustrative
                 ? 'Illustrative classification, attributes, estimates and model names—not actual routing or pricing. Missing attributes would display as "Not available." Final selection and cost may vary.'
-                : 'Missing attributes display as "Not available." Final selection and cost may vary.'}
+                : result.candidates.length > 0
+                  ? 'Avg. cost reflects mean measured USD per benchmark case on this route, not a prompt or task cost estimate. Missing values display as "Not available." Final selection and cost may vary.'
+                  : 'Missing attributes display as "Not available." Final selection and cost may vary.'}
             </p>
           </>
         )}

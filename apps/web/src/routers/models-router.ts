@@ -26,17 +26,22 @@ import {
   fetchGatewayAutoRoutingPreview,
   mapGatewayAutoRoutingPreviewToResult,
 } from '@/lib/auto-model-preview/gateway-client';
-import { normalizePreviewModelId, profileForAutoModel } from '@/lib/auto-model-preview/model-utils';
+import {
+  isAutoModelId,
+  normalizePreviewModelId,
+  normalizePreviewVariant,
+  profileForAutoModel,
+} from '@/lib/auto-model-preview/model-utils';
 
 const autoModelPreviewCache = createAutoModelPreviewCache();
 
-async function resolveCatalogModelName(
-  modelId: string,
+async function resolveCatalogModelNames(
+  modelIds: readonly string[],
   organizationId: string | undefined,
   ctx: TRPCContext
-): Promise<string | undefined> {
-  const normalizedId = normalizePreviewModelId(modelId);
-  if (!normalizedId) return undefined;
+): Promise<ReadonlyMap<string, string>> {
+  const uniqueIds = [...new Set(modelIds.map(id => id.trim()).filter(Boolean))];
+  if (uniqueIds.length === 0) return new Map();
 
   try {
     const catalog = organizationId
@@ -52,12 +57,24 @@ async function resolveCatalogModelName(
           countryCode: requestCountryCode(ctx.headersList),
           fromDb: ctx.fromDb,
         });
-    const found = catalog.data.find(
-      item => item.id === modelId || normalizePreviewModelId(item.id) === normalizedId
-    );
-    return found?.name?.trim() || undefined;
+    const namesById = new Map<string, string>();
+    for (const item of catalog.data) {
+      const displayName = item.name?.trim();
+      if (!displayName) continue;
+      namesById.set(item.id, displayName);
+      const normalized = normalizePreviewModelId(item.id);
+      if (normalized && !namesById.has(normalized)) {
+        namesById.set(normalized, displayName);
+      }
+    }
+    const resolved = new Map<string, string>();
+    for (const modelId of uniqueIds) {
+      const name = namesById.get(modelId) ?? namesById.get(normalizePreviewModelId(modelId));
+      if (name) resolved.set(modelId, name);
+    }
+    return resolved;
   } catch {
-    return undefined;
+    return new Map();
   }
 }
 
@@ -180,9 +197,9 @@ export const modelsRouter = createTRPCRouter({
     }),
 
   /**
-   * Previews how Auto Model classifies a prompt and which model it would pick
-   * using the live AI gateway draft preview endpoint (`POST /api/v1/auto-routing/preview`).
-   * Candidate cost/fit comparisons remain empty until T26 lands.
+   * Previews how Auto Model classifies a prompt, which model it would pick, and
+   * published benchmark candidate comparisons using the live AI gateway draft
+   * preview endpoint (`POST /api/v1/auto-routing/preview`).
    */
   autoModelPreview: baseProcedure
     .input(
@@ -196,25 +213,46 @@ export const modelsRouter = createTRPCRouter({
         await resolveOrganizationAccess(ctx, input.organizationId);
       }
       const profile = input.profile ?? profileForAutoModel(input.currentModel?.id) ?? 'efficient';
+      const normalizedCurrentId = normalizePreviewModelId(input.currentModel?.id);
+      const gatewayCurrentModel =
+        normalizedCurrentId && !isAutoModelId(normalizedCurrentId)
+          ? {
+              model: normalizedCurrentId,
+              variant: normalizePreviewVariant(input.currentModel?.variant),
+            }
+          : undefined;
       const scope = `${ctx.user.id}:${input.organizationId ?? ''}`;
       return autoModelPreviewCache.getOrCompute(
         scope,
-        { prompt: input.prompt, profile },
-        async ({ prompt, profile: targetProfile }) => {
+        {
+          prompt: input.prompt,
+          profile,
+          ...(gatewayCurrentModel ? { currentModel: gatewayCurrentModel } : {}),
+        },
+        async ({ prompt, profile: targetProfile, currentModel }) => {
           const gateway = await fetchGatewayAutoRoutingPreview({
             user: ctx.user,
             headersList: ctx.headersList,
             organizationId: input.organizationId,
             prompt,
             profile: targetProfile,
+            ...(currentModel ? { currentModel } : {}),
           });
-          const resolvedName = gateway.model
-            ? await resolveCatalogModelName(gateway.model, input.organizationId, ctx)
-            : undefined;
+          const modelIdsToResolve = [
+            ...(gateway.model ? [gateway.model] : []),
+            ...(gateway.comparisons?.status === 'available'
+              ? gateway.comparisons.candidates.map(candidate => candidate.model)
+              : []),
+          ];
+          const resolvedNames = await resolveCatalogModelNames(
+            modelIdsToResolve,
+            input.organizationId,
+            ctx
+          );
           return mapGatewayAutoRoutingPreviewToResult({
             profile: targetProfile,
             gateway,
-            resolveModelName: () => resolvedName,
+            resolveModelName: modelId => resolvedNames.get(modelId),
           });
         }
       );

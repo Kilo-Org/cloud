@@ -191,68 +191,19 @@ function isKnownPublicKeyName(key: string): boolean {
 }
 
 /**
- * Returns the content bounds `[start, end)` of the CommonMark inline code span enclosing `offset`,
- * or `null` if `offset` lies outside any closed code span.
- */
-function findEnclosingCodeSpan(
-  text: string,
-  offset: number
-): { start: number; end: number } | null {
-  let i = 0;
-  while (i < text.length) {
-    if (text[i] !== '`') {
-      i++;
-      continue;
-    }
-    let runLen = 0;
-    while (i + runLen < text.length && text[i + runLen] === '`') {
-      runLen++;
-    }
-    const contentStart = i + runLen;
-    let j = contentStart;
-    let closingStart = -1;
-    while (j < text.length) {
-      if (text[j] !== '`') {
-        j++;
-        continue;
-      }
-      let closeLen = 0;
-      while (j + closeLen < text.length && text[j + closeLen] === '`') {
-        closeLen++;
-      }
-      if (closeLen === runLen) {
-        closingStart = j;
-        break;
-      }
-      j += closeLen;
-    }
-    if (closingStart === -1) {
-      i = contentStart;
-      continue;
-    }
-    if (offset >= contentStart && offset < closingStart) {
-      return { start: contentStart, end: closingStart };
-    }
-    i = closingStart + runLen;
-  }
-  return null;
-}
-
-/**
  * Fail-closed database/cache credential URI detector.
  *
- * For every database/cache URI scheme (`postgres://`, `redis://`, etc.), any `@` appearing before
- * the first path/query/fragment delimiter (`/`, `?`, `#`) is treated as embedded credentials
- * regardless of embedded quotes, backticks, spaces, tabs, or newlines. Only cleanly parsed `dev`
- * loopback/local URLs (`localhost`, `127.0.0.1`, `[::1]`, `::1`, `postgres`, `redis`) with no trailing `@`
- * after the URL token are permitted. Descriptions that mention both a credential-free DB URL and
- * a contact email can terminate the URL with `/` (e.g. `redis://localhost:6379/`).
+ * For every database/cache URI scheme (`postgres://`, `redis://`, etc.):
+ * - Any `@` appearing before the first `/`, `?`, or `#` is treated as embedded credentials
+ *   regardless of quotes, backticks, spaces, tabs, or newlines.
+ * - Any query parameter named `password`, `pwd`, `passfile`, or `sslpassword` (literal or
+ *   percent-encoded) anywhere in the remaining text fails closed before any dev-host exception.
+ * - Only cleanly parsed `dev` loopback/local URLs (`localhost`, `127.0.0.1`, `[::1]`, `::1`,
+ *   `postgres`, `redis`) with no trailing `@` and no password query parameter are permitted.
+ * - Descriptions mentioning a credential-free DB URL alongside a contact email can terminate the
+ *   URL with `/` (e.g. `redis://localhost:6379/`).
  */
-function hasForbiddenDatabaseCredentialUri(
-  value: string,
-  allowDevLoopback: boolean,
-  isProse: boolean
-): boolean {
+function hasForbiddenDatabaseCredentialUri(value: string, allowDevLoopback: boolean): boolean {
   DB_URI_SCHEME_PREFIX.lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = DB_URI_SCHEME_PREFIX.exec(value)) !== null) {
@@ -280,39 +231,26 @@ function hasForbiddenDatabaseCredentialUri(
       return true;
     }
 
-    // Reject database connection URIs carrying password query parameters (e.g. PostgreSQL
-    // `?password=...`, `?passfile=...`, `?sslpassword=...`, `?pwd=...`) before any dev-host
-    // exception.
-    // Standalone env var values inspect the complete query string up to `#` with zero delimiter
-    // truncation. For prose descriptions, parse CommonMark inline code spans from index 0: if the
-    // URI lies inside a closed code span, inspect up to that true span's closing delimiter (so
-    // literal interior backticks before or inside the URI cannot truncate the query); otherwise
-    // stop at whitespace / `"` / `` ` `` / `<` / `>`.
-    let queryToken = tail;
-    if (isProse) {
-      const codeSpan = findEnclosingCodeSpan(value, match.index);
-      if (codeSpan !== null) {
-        queryToken = value.slice(match.index, codeSpan.end);
-      } else {
-        const queryTokenEnd = tail.search(/[\s"`<>]/);
-        queryToken = queryTokenEnd === -1 ? tail : tail.slice(0, queryTokenEnd);
-      }
-    }
-    const rawQueryIdx = queryToken.indexOf('?');
+    // Fail-closed scan of all query substrings after this DB scheme (both raw and decoded via
+    // URLSearchParams, splitting on `#` segments) so quotes, backticks, spaces, or newlines
+    // cannot hide `?password=` / `&%70assword=` parameters in values or published descriptions.
+    const rawQueryIdx = tail.indexOf('?');
     if (rawQueryIdx !== -1) {
-      const rawQuery = queryToken.slice(rawQueryIdx + 1).split('#')[0] ?? '';
-      if (/(?:^|[&;])(?:password|pwd|passfile|sslpassword)\s*=/i.test(rawQuery)) {
+      const rawQuery = tail.slice(rawQueryIdx + 1);
+      if (/(?:^|[?&;\s"'`<>])(?:password|pwd|passfile|sslpassword)\s*=/i.test(rawQuery)) {
         return true;
       }
-      for (const paramKey of new URLSearchParams(rawQuery).keys()) {
-        const lowerKey = paramKey.trim().toLowerCase();
-        if (
-          lowerKey === 'password' ||
-          lowerKey === 'pwd' ||
-          lowerKey === 'passfile' ||
-          lowerKey === 'sslpassword'
-        ) {
-          return true;
+      for (const segment of rawQuery.split(/[?#]/)) {
+        for (const paramKey of new URLSearchParams(segment).keys()) {
+          const lowerKey = paramKey.trim().toLowerCase();
+          if (
+            lowerKey === 'password' ||
+            lowerKey === 'pwd' ||
+            lowerKey === 'passfile' ||
+            lowerKey === 'sslpassword'
+          ) {
+            return true;
+          }
         }
       }
     }
@@ -335,8 +273,7 @@ function checkValueContent(
   sourceFile: string,
   value: string,
   allowDevLoopback: boolean,
-  violations: SecretGuardViolation[],
-  isProse = false
+  violations: SecretGuardViolation[]
 ): void {
   for (const pattern of SECRET_VALUE_PATTERNS) {
     if (pattern.regex.test(value)) {
@@ -350,7 +287,7 @@ function checkValueContent(
       });
     }
   }
-  if (hasForbiddenDatabaseCredentialUri(value, allowDevLoopback, isProse)) {
+  if (hasForbiddenDatabaseCredentialUri(value, allowDevLoopback)) {
     violations.push({
       kind: 'secret_value_pattern',
       target: targetId,
@@ -475,8 +412,7 @@ function checkCatalogEntry(
     entry.sourceFile,
     entry.description,
     false,
-    violations,
-    true
+    violations
   );
 
   const allKeys = new Set<string>([entry.canonicalKey]);

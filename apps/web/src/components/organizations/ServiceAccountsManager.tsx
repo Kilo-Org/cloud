@@ -9,12 +9,18 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
 
-function parseOptionalLimit(raw: string): number | null {
+function parseOptionalLimit(
+  raw: string,
+  label: string,
+  max: number
+): { ok: true; value: number | null } | { ok: false; error: string } {
   const trimmed = raw.trim();
-  if (trimmed === '') return null;
+  if (trimmed === '') return { ok: true, value: null };
   const parsed = Number(trimmed);
-  if (!Number.isFinite(parsed) || parsed < 0) return null;
-  return parsed;
+  if (!Number.isFinite(parsed) || parsed < 0 || parsed > max) {
+    return { ok: false, error: `${label} must be between $0 and $${max}` };
+  }
+  return { ok: true, value: parsed };
 }
 
 function formatUsd(amount: number): string {
@@ -64,8 +70,8 @@ export function ServiceAccountsManager({ organizationId }: { organizationId: str
 
   const updateMutation = useMutation(
     trpc.organizations.serviceAccounts.update.mutationOptions({
-      onSuccess: () => {
-        setEditingId(null);
+      onSuccess: (_data, variables) => {
+        setEditingId(current => (current === variables.serviceAccountId ? null : current));
         setFormError(null);
         void invalidate();
       },
@@ -102,24 +108,44 @@ export function ServiceAccountsManager({ organizationId }: { organizationId: str
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
+    const parsedDaily = parseOptionalLimit(dailyLimit, 'Daily limit', 2000);
+    if (!parsedDaily.ok) {
+      setFormError(parsedDaily.error);
+      return;
+    }
+    const parsedMonthly = parseOptionalLimit(monthlyLimit, 'Monthly limit', 100_000);
+    if (!parsedMonthly.ok) {
+      setFormError(parsedMonthly.error);
+      return;
+    }
     createMutation.mutate({
       organizationId,
       name,
       description: description.trim() || null,
-      dailyLimitUsd: parseOptionalLimit(dailyLimit),
-      monthlyLimitUsd: parseOptionalLimit(monthlyLimit),
+      dailyLimitUsd: parsedDaily.value,
+      monthlyLimitUsd: parsedMonthly.value,
     });
   };
 
   const handleUpdate = (serviceAccountId: string) => {
     setFormError(null);
+    const parsedDaily = parseOptionalLimit(editDailyLimit, 'Daily limit', 2000);
+    if (!parsedDaily.ok) {
+      setFormError(parsedDaily.error);
+      return;
+    }
+    const parsedMonthly = parseOptionalLimit(editMonthlyLimit, 'Monthly limit', 100_000);
+    if (!parsedMonthly.ok) {
+      setFormError(parsedMonthly.error);
+      return;
+    }
     updateMutation.mutate({
       organizationId,
       serviceAccountId,
       name: editName,
       description: editDescription.trim() || null,
-      dailyLimitUsd: parseOptionalLimit(editDailyLimit),
-      monthlyLimitUsd: parseOptionalLimit(editMonthlyLimit),
+      dailyLimitUsd: parsedDaily.value,
+      monthlyLimitUsd: parsedMonthly.value,
     });
   };
 

@@ -3,7 +3,7 @@ import { Label } from '@/components/ui/label';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
 import { KiloPermissionsImport } from './KiloPermissionsImport';
-import { UnifiedShellRulesEditor } from './UnifiedShellRulesEditor';
+import { PermissionRulesEditor } from './PermissionRulesEditor';
 import {
   applyKiloPermissionsV2,
   parseAgentPermissionsV2,
@@ -87,7 +87,7 @@ export function AgentPermissionsEditor({
         />
       </div>
       <TabsContent value="rules" forceMount className="mt-4 data-[state=inactive]:hidden">
-        <UnifiedShellRulesEditor
+        <PermissionRulesEditor
           document={draft.document}
           disabled={busy}
           onChange={document => onChange({ schemaVersion: 2, view: 'rules', document })}

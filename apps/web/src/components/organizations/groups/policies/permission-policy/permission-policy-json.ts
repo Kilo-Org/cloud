@@ -52,7 +52,7 @@ export function getDisplayedV2Shell(
   return getV2PermissionScope(document, scope).shell ?? createV2ShellBlock();
 }
 
-function setV2PermissionScope(
+export function setV2PermissionScope(
   document: AgentPermissionsV2Document,
   scope: PermissionScope,
   value: V2PermissionSet

@@ -1,9 +1,8 @@
-import { useId, useRef, useState } from 'react';
+import { useId, useState } from 'react';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import {
   DefaultRuleRow,
-  OsFilter,
   PermissionPatternRulesTable,
   permissionActions,
   type PermissionPatternRow,
@@ -27,16 +26,20 @@ const shellLabels = { bash: 'Bash', powershell: 'PowerShell', zsh: 'zsh' } as co
 
 export function UnifiedShellRulesEditor({
   document,
+  filter,
   disabled,
+  matchesRule,
+  onMoveOutsideFilter,
   onChange,
 }: {
   document: AgentPermissionsV2Document;
+  filter: PermissionScope;
   disabled: boolean;
+  matchesRule?: (rule: V2ShellRule) => boolean;
+  onMoveOutsideFilter?: () => void;
   onChange: (document: AgentPermissionsV2Document) => void;
 }) {
   const id = useId();
-  const osFilter = useRef<HTMLButtonElement>(null);
-  const [filter, setFilter] = useState<PermissionScope>('all');
   const [patternOrder, setPatternOrder] = useState<V2ShellRule[]>([]);
   const [moveError, setMoveError] = useState<string | null>(null);
   const persistedShell = getV2PermissionScope(document, filter).shell;
@@ -73,38 +76,15 @@ export function UnifiedShellRulesEditor({
     }
     setMoveError(null);
     onChange(moved.value);
-    if (filter !== 'all' && destination !== filter) {
-      requestAnimationFrame(() => osFilter.current?.focus({ preventScroll: true }));
-    }
+    if (filter !== 'all' && destination !== filter) onMoveOutsideFilter?.();
   }
 
   return (
-    <section aria-labelledby={`${id}-title`} className="grid min-w-0 gap-4">
+    <section aria-label="Shell commands" className="grid min-w-0 gap-4 py-4">
       <div className="grid gap-1">
-        <h3 id={`${id}-title`} className="type-body font-medium">
-          Shell commands
-        </h3>
+        <h3 className="type-body font-medium">Shell commands</h3>
         <p className="type-label text-muted-foreground">
           One ordered command list applies to every enabled shell. The last matching rule wins.
-        </p>
-      </div>
-
-      <div className="grid gap-1.5">
-        <Label htmlFor={`${id}-scope`}>Operating system</Label>
-        <OsFilter
-          id={`${id}-scope`}
-          triggerRef={osFilter}
-          value={filter}
-          disabled={disabled}
-          onChange={scope => {
-            setMoveError(null);
-            setFilter(scope);
-          }}
-        />
-        <p className="type-label text-muted-foreground">
-          {persistedShell
-            ? `Editing shell settings for ${permissionScopeLabels[filter]}.`
-            : `Showing defaults for ${permissionScopeLabels[filter]}. The first change adds shell settings to this scope.`}
         </p>
       </div>
 
@@ -147,6 +127,7 @@ export function UnifiedShellRulesEditor({
           order={patternOrder}
           filter={filter}
           addScope={filter}
+          matchesRule={matchesRule}
           disabled={disabled}
           onOrderChange={setPatternOrder}
           onChange={setRules}

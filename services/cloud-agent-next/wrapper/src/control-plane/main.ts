@@ -748,6 +748,7 @@ async function main(
   preparationRef.current = createPreparationManager({
     ...(sandboxWorkload === null ? {} : { sandboxWorkload }),
     timers,
+    onDiagnostic: diagnostics.onDiagnostic,
     onNativeDiagnostic: projector,
     allocationId,
     onPreparedRoute: spec => {

@@ -17,7 +17,13 @@ import type {
   SandboxPrepareSpec,
 } from '../../../src/shared/control-plane-protocol.js';
 import { controlPlaneWrapperFrameSchema } from '../../../src/shared/control-plane-protocol.js';
-import type { ControlDiagnosticFields } from '../../../src/shared/control-diagnostics.js';
+import {
+  controlLogBatchSchema,
+  type ControlDiagnosticFields,
+  type ControlDiagnosticRecord,
+  type ControlDiagnosticReporter,
+} from '../../../src/shared/control-diagnostics.js';
+import { createControlDiagnostics } from '../control/diagnostics.js';
 import {
   SessionRulesetNotAppliedError,
   SessionRulesetUnverifiedError,
@@ -824,6 +830,7 @@ function createHarness(
     beforeInstall?: () => Promise<void>;
     recoverWorktree?: typeof restoreWorktreeRecovery;
     beforeWorkspace?: () => Promise<void>;
+    onDiagnostic?: ControlDiagnosticReporter;
     runSetup?: PrepareDeps['runSetup'];
     releaseCleanupDeadlineMs?: number;
     runtimes?: PrepareRuntimePort;
@@ -1011,12 +1018,16 @@ function createHarness(
   };
   const runtimes = options.runtimes ?? defaultRuntimes;
 
+  const onNativeDiagnostic: ControlDiagnosticReporter = (event, fields) => {
+    nativeDiagnostics.push({ event, fields });
+  };
   const manager = createPreparationManager({
+    onDiagnostic: options.onDiagnostic ?? onNativeDiagnostic,
     timers: activeTimers,
     emit: frame => frames.push(frame),
     supportsGitFailureEvidence: () => options.supportsGitFailureEvidence !== false,
     log: message => logs.push(message),
-    onNativeDiagnostic: (event, fields) => nativeDiagnostics.push({ event, fields }),
+    onNativeDiagnostic,
     onPreparedRoute: spec => preparedRoutes.push(spec),
     runtimes,
     runSkillInstall: options.runSkillInstall,
@@ -6131,9 +6142,21 @@ describe('workspace-first preparation reuse', () => {
       try {
         await fs.mkdir(directory);
         const disk = await fs.stat(directory);
+        const uploadedRecords: ControlDiagnosticRecord[] = [];
+        const diagnostics = createControlDiagnostics({
+          uploadUrl: 'https://example.com/sandbox-logs/a/b/c',
+          uploadGrant: 'test-grant',
+          fetch: async (_url, init) => {
+            if (typeof init.body === 'string') {
+              uploadedRecords.push(...controlLogBatchSchema.parse(JSON.parse(init.body)).records);
+            }
+            return new Response(null, { status: 204 });
+          },
+        });
         const first = createHarness(FAST_TIMERS, {
           homeRoot: root,
           allocationId: 'alloc-initial',
+          onDiagnostic: diagnostics.onDiagnostic,
           realWorkspaceStamps: true,
           sandboxWorkload: testWorkload(root),
           runSetup: async () => {
@@ -6147,6 +6170,18 @@ describe('workspace-first preparation reuse', () => {
           await fs.mkdir(stampPath);
           const failed = await first.manager.prepareSandbox(spec, undefined).catch(error => error);
           expect(failed).toBeInstanceOf(SandboxPrepareError);
+          expect(first.logs).toContainEqual(
+            expect.stringContaining(
+              `control-plane sandbox prepare failed workspace=${workspaceId} step=setup error=`
+            )
+          );
+          await diagnostics.flush();
+          expect(uploadedRecords).toContainEqual(
+            expect.objectContaining({
+              event: 'wrapper.lifecycle',
+              fields: { phase: 'prepare_failed', preparationStep: 'setup' },
+            })
+          );
           await fs.rmdir(stampPath);
           expect(await readWorkspaceStamp(directory)).toBeNull();
         } else {

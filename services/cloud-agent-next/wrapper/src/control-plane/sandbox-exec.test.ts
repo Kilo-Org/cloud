@@ -157,6 +157,31 @@ describe('workload environment', () => {
     expect(env.GIT_CONFIG_GLOBAL).toBeUndefined();
   });
 
+  it('passes the CA trust and only a credential-free proxy', () => {
+    const env = workloadEnvironment(
+      undefined,
+      {
+        PATH: '/usr/bin',
+        SSL_CERT_FILE: '/run/trust/bundle.pem',
+        GIT_SSL_CAINFO: '/run/trust/bundle.pem',
+        NO_PROXY: 'localhost',
+        HTTPS_PROXY: 'http://proxy.test:3128',
+        http_proxy: 'proxy.test:3128',
+        // Built at runtime so a secret scanner does not read it as a credential URL.
+        HTTP_PROXY: `http://${['user-1', 'fixture'].join(':')}@proxy.test:3128`,
+      },
+      '/home/work'
+    );
+    expect(env).toMatchObject({
+      SSL_CERT_FILE: '/run/trust/bundle.pem',
+      GIT_SSL_CAINFO: '/run/trust/bundle.pem',
+      NO_PROXY: 'localhost',
+      HTTPS_PROXY: 'http://proxy.test:3128',
+    });
+    expect(env.HTTP_PROXY).toBeUndefined();
+    expect(env.http_proxy).toBeUndefined();
+  });
+
   it('classifies reserved names', () => {
     expect(isReservedWorkloadEnvVar('HOME')).toBe(true);
     expect(isReservedWorkloadEnvVar('KILO_ANYTHING')).toBe(true);
@@ -179,6 +204,21 @@ describe('processes', () => {
     expect(test.exec.inventory()).toEqual([]);
     expect(test.exec.replayTerminal().map(entry => entry.processId)).toEqual(['p1']);
     await test.exec.abortAll();
+  });
+
+  it('runs a command with the inherited CA trust', async () => {
+    const previous = process.env.SSL_CERT_FILE;
+    process.env.SSL_CERT_FILE = '/run/trust/bundle.pem';
+    try {
+      const test = harness();
+      expect(start(test, ['sh', '-c', 'printf %s "$SSL_CERT_FILE"']).ok).toBe(true);
+      await waitFor(() => test.exits.length === 1);
+      expect(test.text()).toBe('/run/trust/bundle.pem');
+      await test.exec.abortAll();
+    } finally {
+      if (previous === undefined) delete process.env.SSL_CERT_FILE;
+      else process.env.SSL_CERT_FILE = previous;
+    }
   });
 
   it('holds output until credit arrives', async () => {

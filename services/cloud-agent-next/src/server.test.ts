@@ -3359,6 +3359,40 @@ describe('server control log routes', () => {
     expect(loggerWarnMock).not.toHaveBeenCalled();
   });
 
+  it('projects a preparation failure with its step and subtype', async () => {
+    const put = vi.fn().mockResolvedValue({});
+    expect(
+      (
+        await upload(
+          [
+            { timestamp: 100, event: 'wrapper.lifecycle', fields: { phase: 'starting' } },
+            {
+              timestamp: 101,
+              event: 'wrapper.lifecycle',
+              fields: {
+                phase: 'prepare_failed',
+                preparationStep: 'clone',
+                subtype: 'git_authentication_failed',
+              },
+            },
+          ],
+          put
+        )
+      ).status
+    ).toBe(204);
+    expect(loggerWithFieldsMock.mock.calls).toEqual([
+      [
+        {
+          logTag: 'wrapper_prepare_failed',
+          sandboxId: identity.sandboxId,
+          preparationStep: 'clone',
+          subtype: 'git_authentication_failed',
+        },
+      ],
+    ]);
+    expect(loggerWarnMock).toHaveBeenCalledExactlyOnceWith('Wrapper preparation failed');
+  });
+
   it.each([
     { phase: 'failed', boardRead: 'unknown' },
     { phase: 'failed', boardRead: 'retry_failed', rawBody: 'synthetic' },

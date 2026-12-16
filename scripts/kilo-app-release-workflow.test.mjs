@@ -605,33 +605,26 @@ function validate(workflow) {
   );
 
   // KWF's continuous mobile E2E runner consumes the latest universal APK from
-  // GCS. Publication runs after Android submission, before tagging/SBOM, and
-  // is bounded + non-blocking so a GCS blip never delays or fails a release.
-  const sbomIndex = names.indexOf('Publish SBOM release');
-  const apkAuthIndex = names.indexOf('Authenticate KWF E2E mobile APK publisher');
-  const apkPublishIndex = names.indexOf('Publish universal Android APK for KWF E2E');
-  assert.ok(sbomIndex >= 0, 'build-and-submit: Publish SBOM release step is missing');
-  assert.ok(
-    apkAuthIndex > submitAndroidIndex && apkPublishIndex < sbomIndex,
-    'KWF E2E APK publish must run after Submit Android and before Publish SBOM release'
+  // GCS. Publication runs in its own best-effort job after build-and-submit so
+  // conversion or upload stalls never consume the release job's timeout budget.
+  const apkJob = workflow.jobs['publish-kwf-e2e-apk'];
+  assert.ok(apkJob, 'publish-kwf-e2e-apk job must exist');
+  assert.deepEqual(apkJob.needs, ['build-and-submit']);
+  assert.equal(apkJob['continue-on-error'], true, 'publish-kwf-e2e-apk must be best-effort');
+  assert.equal(apkJob['timeout-minutes'], 15);
+  assert.deepEqual(apkJob.permissions, { contents: 'read', 'id-token': 'write' });
+  const apkAuth = step(workflow, 'publish-kwf-e2e-apk', 'kwf-e2e-apk-auth');
+  const apkPublish = apkJob.steps.find(
+    item => item.name === 'Publish universal Android APK for KWF E2E'
   );
-  assert.equal(
-    apkPublishIndex,
-    apkAuthIndex + 1,
-    'KWF E2E APK publish must immediately follow auth'
-  );
-  const apkAuth = buildJob.steps[apkAuthIndex];
-  const apkPublish = buildJob.steps[apkPublishIndex];
-  assert.equal(apkAuth['continue-on-error'], true, 'KWF E2E APK auth must be non-blocking');
-  assert.equal(apkAuth['timeout-minutes'], 2, 'KWF E2E APK auth must have a bounded timeout');
+  assert.ok(apkAuth, 'publish-kwf-e2e-apk: WIF auth step is missing');
+  assert.ok(apkPublish, 'publish-kwf-e2e-apk: publish step is missing');
   assert.equal(apkAuth.with.token_format, 'access_token');
   assert.equal(apkAuth.with.create_credentials_file, false);
   assert.equal(
     apkAuth.with.service_account,
     'kwf-e2e-mobile-apk-publisher@kilocode.iam.gserviceaccount.com'
   );
-  assert.equal(apkPublish['continue-on-error'], true, 'KWF E2E APK publish must be non-blocking');
-  assert.equal(apkPublish['timeout-minutes'], 5, 'KWF E2E APK publish must have a bounded timeout');
   assert.match(apkPublish.env.BUNDLETOOL_SHA256, /^[0-9a-f]{64}$/);
   assert.match(apkPublish.run, /sha256sum -c -/);
   assert.match(apkPublish.run, /--mode=universal/);

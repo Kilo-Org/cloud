@@ -28,10 +28,12 @@ const TEXT_ENCODER = new TextEncoder();
 
 let warnedInvalidConfig = false;
 const warnedMalformedWorkloads = new Set<string>();
+let cacheGeneration = 0;
 let cachedConfigDigest: string | undefined;
 let cachedConfig: Promise<BrokerCallerConfig> | undefined;
 
 function clearCachedConfig(): void {
+  cacheGeneration += 1;
   if (cachedConfigDigest !== undefined || cachedConfig !== undefined) {
     cachedConfigDigest = undefined;
     cachedConfig = undefined;
@@ -108,21 +110,25 @@ async function parseBrokerCallerConfig(rawKeys: string): Promise<BrokerCallerCon
 }
 
 async function brokerCallerConfig(rawKeys: string): Promise<BrokerCallerConfig> {
+  const generation = cacheGeneration;
   const digest = await digestRawKeys(rawKeys);
   if (cachedConfigDigest === digest && cachedConfig !== undefined) {
     return cachedConfig;
   }
   const pending = parseBrokerCallerConfig(rawKeys);
-  cachedConfigDigest = digest;
-  cachedConfig = pending;
-  warnedInvalidConfig = false;
-  warnedMalformedWorkloads.clear();
-  void pending.catch(() => {
-    if (cachedConfig === pending) {
-      cachedConfigDigest = undefined;
-      cachedConfig = undefined;
-    }
-  });
+  if (generation === cacheGeneration) {
+    cacheGeneration += 1;
+    cachedConfigDigest = digest;
+    cachedConfig = pending;
+    warnedInvalidConfig = false;
+    warnedMalformedWorkloads.clear();
+    void pending.catch(() => {
+      if (cachedConfig === pending) {
+        cachedConfigDigest = undefined;
+        cachedConfig = undefined;
+      }
+    });
+  }
   return pending;
 }
 

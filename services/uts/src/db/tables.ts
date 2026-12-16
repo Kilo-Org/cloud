@@ -1109,7 +1109,7 @@ export const orgBotKeys = uts.table(
     ),
     check(
       'org_bot_keys_gate_pass_shape',
-      sql`((gate_pass_id IS NOT NULL) OR (flagged_at IS NOT NULL) OR (revoked_at IS NOT NULL))`
+      sql`((gate_pass_id IS NOT NULL) OR (flagged_at IS NOT NULL) OR (revoked_at IS NOT NULL) OR (bot_user_id IS NOT NULL))`
     ),
     check(
       'org_bot_keys_lifetime',

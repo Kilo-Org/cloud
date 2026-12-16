@@ -36,6 +36,13 @@ ALTER TABLE uts.org_bot_keys
   ADD CONSTRAINT org_bot_keys_bot_user_id_len_check
   CHECK (bot_user_id IS NULL OR (length(bot_user_id) >= 1 AND length(bot_user_id) <= 128)) NOT VALID;
 --> statement-breakpoint
+ALTER TABLE uts.org_bot_keys
+  DROP CONSTRAINT IF EXISTS org_bot_keys_gate_pass_shape;
+--> statement-breakpoint
+ALTER TABLE uts.org_bot_keys
+  ADD CONSTRAINT org_bot_keys_gate_pass_shape
+  CHECK (gate_pass_id IS NOT NULL OR flagged_at IS NOT NULL OR revoked_at IS NOT NULL OR bot_user_id IS NOT NULL) NOT VALID;
+--> statement-breakpoint
 GRANT INSERT (bot_user_id) ON uts.org_bot_keys TO uts_app;
 --> statement-breakpoint
 GRANT SELECT (bot_user_id) ON uts.org_bot_keys TO uts_import;

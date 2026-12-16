@@ -72,7 +72,12 @@ import {
   lockOrganizationGroupPolicy,
 } from '@kilocode/web-shared/lib/organizations/organization-groups';
 import { enforceOrganizationCreationLimit } from '@kilocode/web-shared/lib/organizations/organization-creation-limit';
-import { latestSeatPurchaseStatusSql } from './organization-seat-purchases';
+import {
+  billingOrganization,
+  billingOrganizationEntitlementFields,
+  billingOrganizationJoin,
+  latestBillingOrganizationSeatPurchaseStatus,
+} from '@kilocode/db/organization-entitlement';
 
 /** An invitation is live while it is unaccepted and unexpired. */
 function liveInvitationCondition(organizationId: string) {
@@ -141,12 +146,12 @@ export async function getUserOrganizationsWithSeats(
       role: organization_memberships.role,
       totalMicrodollarsAcquired: organizations.total_microdollars_acquired,
       microdollarsUsed: organizations.microdollars_used,
-      requireSeats: organizations.require_seats,
-      plan: organizations.plan,
       createdAt: organizations.created_at,
-      freeTrialEndAt: organizations.free_trial_end_at,
-      settings: organizations.settings,
-      latestSeatPurchaseStatus: latestSeatPurchaseStatusSql(),
+      billingEntitlement: {
+        ...billingOrganizationEntitlementFields(),
+        plan: billingOrganization.plan,
+      },
+      latestSeatPurchaseStatus: latestBillingOrganizationSeatPurchaseStatus(),
       seatCountTotal: organizations.seat_count,
       total_member_count: sql<number>`(
         SELECT COUNT(*)::int FROM (
@@ -170,22 +175,21 @@ export async function getUserOrganizationsWithSeats(
       organization_memberships,
       eq(organization_memberships.organization_id, organizations.id)
     )
+    .leftJoin(billingOrganization, billingOrganizationJoin())
     .where(userMembershipInLiveOrganization(userId));
 
   const now = new Date();
   return results.map(result => {
     // One classification feeds both the gate verdict and the trial readout, so
     // the two can never disagree about which state the organization is in.
-    const entitlement = classifyOrganizationEntitlement({
-      organization: {
-        created_at: result.createdAt,
-        free_trial_end_at: result.freeTrialEndAt,
-        require_seats: result.requireSeats,
-        settings: result.settings,
-      },
-      latestSeatPurchaseStatus: result.latestSeatPurchaseStatus,
-      now,
-    });
+    const billingEntitlement = result.billingEntitlement;
+    const entitlement = billingEntitlement
+      ? classifyOrganizationEntitlement({
+          organization: billingEntitlement,
+          latestSeatPurchaseStatus: result.latestSeatPurchaseStatus,
+          now,
+        })
+      : null;
     // A bypass (`displayStatus === 'subscribed'`) means the trial is not what
     // governs the organization, and the expired stages are the trial's past, so
     // only the four running stages are published. The guard reads the published
@@ -195,7 +199,9 @@ export async function getUserOrganizationsWithSeats(
     // client renders "trial ends on <date>" from the payload instead of
     // re-deriving `free_trial_end_at ?? created_at + 14d` on the device.
     const trialStatus =
-      entitlement.bypassReason == null && isRunningTrialStage(entitlement.trialStatus)
+      entitlement &&
+      entitlement.bypassReason == null &&
+      isRunningTrialStage(entitlement.trialStatus)
         ? entitlement.trialStatus
         : null;
     return {
@@ -205,16 +211,19 @@ export async function getUserOrganizationsWithSeats(
       role: result.role,
       memberCount: result.total_member_count,
       balance: result.totalMicrodollarsAcquired - result.microdollarsUsed,
-      requireSeats: result.requireSeats,
-      plan: result.plan,
+      requireSeats: billingEntitlement?.require_seats ?? true,
+      plan: billingEntitlement?.plan ?? 'teams',
       created_at: result.createdAt,
       isSalesDemo: result.isSalesDemo,
-      isTrialExpiredForEnforcement: entitlement.isTrialExpiredForEnforcement,
+      isTrialExpiredForEnforcement: entitlement?.isTrialExpiredForEnforcement ?? true,
       trialStatus,
       trialEndsAt:
-        trialStatus == null
-          ? null
-          : getOrganizationTrialEndDate(result.freeTrialEndAt, result.createdAt).toISOString(),
+        trialStatus && billingEntitlement
+          ? getOrganizationTrialEndDate(
+              billingEntitlement.free_trial_end_at,
+              billingEntitlement.created_at
+            ).toISOString()
+          : null,
       seatCount: {
         used: result.total_member_count,
         total: result.seatCountTotal,
@@ -273,6 +282,10 @@ export type ProfileOrganization = {
 type ProfileOrganizationRow = {
   organization: Organization;
   membership: typeof organization_memberships.$inferSelect;
+  billingEntitlement: Pick<
+    Organization,
+    'created_at' | 'free_trial_end_at' | 'require_seats' | 'settings'
+  > | null;
   latestSeatPurchaseStatus: OrganizationSeatsPurchase['subscription_status'] | null;
 };
 
@@ -302,13 +315,14 @@ export async function readProfileOrganizationRows(
   // orgs, so getProfileOrganizations stays a single query for callers that do
   // not need it.
   const latestSeatPurchaseStatus = excludeAccessBlocked
-    ? latestSeatPurchaseStatusSql()
+    ? latestBillingOrganizationSeatPurchaseStatus()
     : sql<OrganizationSeatsPurchase['subscription_status'] | null>`NULL`;
 
   return await fromDb
     .select({
       organization: organizations,
       membership: organization_memberships,
+      billingEntitlement: billingOrganizationEntitlementFields(),
       latestSeatPurchaseStatus,
     })
     .from(organizations)
@@ -316,6 +330,7 @@ export async function readProfileOrganizationRows(
       organization_memberships,
       eq(organization_memberships.organization_id, organizations.id)
     )
+    .leftJoin(billingOrganization, billingOrganizationJoin())
     .where(userMembershipInLiveOrganization(userId))
     // Deterministic order so callers can treat the first element as a stable
     // default selection (e.g. profile `selectedOrganizationId`). Old form was
@@ -332,8 +347,9 @@ export function isProfileOrganizationAccessBlocked(
   row: ProfileOrganizationRow,
   now: Date
 ): boolean {
+  if (!row.billingEntitlement) return true;
   return classifyOrganizationEntitlement({
-    organization: row.organization,
+    organization: row.billingEntitlement,
     latestSeatPurchaseStatus: row.latestSeatPurchaseStatus,
     now,
   }).isTrialExpiredForEnforcement;

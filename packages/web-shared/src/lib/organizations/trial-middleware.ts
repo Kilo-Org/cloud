@@ -1,20 +1,54 @@
 import { TRPCError } from '@trpc/server';
+import type { Organization } from '@kilocode/db/schema';
 import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import { getMostRecentSeatPurchase } from './organization-seat-purchases';
 import { getOrganizationById } from './organizations';
-import { classifyOrganizationEntitlement } from './trial-utils';
+import {
+  classifyOrganizationEntitlement,
+  type OrganizationEntitlementClassification,
+} from './trial-utils';
 
-/** The organization's current classification, or null when no live row exists. */
-async function readOrganizationEntitlementClassification(organizationId: string) {
+type EffectiveOrganizationEntitlement =
+  | (OrganizationEntitlementClassification & { billingOrganization: Organization })
+  | {
+      billingOrganization: null;
+      hasEntitlement: false;
+      isTrialExpiredForEnforcement: true;
+    };
+
+/** The current classification, or null when the organization itself is missing. */
+export async function readOrganizationEntitlementClassification(organizationId: string) {
   const organization = await getOrganizationById(organizationId);
-  if (!organization) return null;
+  return organization ? classifyOrganizationWithBillingParent(organization) : null;
+}
 
-  const latestPurchase = await getMostRecentSeatPurchase(organizationId);
+export async function getBillingOrganization(organization: Organization) {
+  return organization.parent_organization_id
+    ? getOrganizationById(organization.parent_organization_id)
+    : organization;
+}
+
+export async function classifyBillingOrganization(billingOrganization: Organization) {
+  const latestPurchase = await getMostRecentSeatPurchase(billingOrganization.id);
   return classifyOrganizationEntitlement({
-    organization,
+    organization: billingOrganization,
     latestSeatPurchaseStatus: latestPurchase?.subscription_status ?? null,
     now: new Date(),
   });
+}
+
+export async function classifyOrganizationWithBillingParent(
+  organization: Organization
+): Promise<EffectiveOrganizationEntitlement> {
+  const billingOrganization = await getBillingOrganization(organization);
+  if (!billingOrganization) {
+    return {
+      billingOrganization: null,
+      hasEntitlement: false,
+      isTrialExpiredForEnforcement: true,
+    };
+  }
+  return { ...(await classifyBillingOrganization(billingOrganization)), billingOrganization };
 }
 
 async function getOrganizationEntitlementClassification(organizationId: string) {
@@ -53,7 +87,7 @@ export async function requireActiveSubscriptionOrTrial(
 ): Promise<{ isReadOnly: boolean; daysRemaining: number }> {
   const classification = await getOrganizationEntitlementClassification(organizationId);
 
-  if (classification.isTrialExpiredForEnforcement) {
+  if (!classification.billingOrganization || classification.isTrialExpiredForEnforcement) {
     throw new TRPCError({ code: 'FORBIDDEN', message: ORGANIZATION_TRIAL_EXPIRED_MESSAGE });
   }
 

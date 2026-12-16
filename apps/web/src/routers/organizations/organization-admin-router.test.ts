@@ -1626,11 +1626,11 @@ describe('organization admin router', () => {
         expect(result.organization.parent_organization_id).toBe(parentOrganization.id);
         expect(result.organization.require_seats).toBe(false);
         expect(result.organization.free_trial_end_at).toBeNull();
-        expect(result.organization.settings.suppress_trial_messaging).toBe(true);
+        expect(result.organization.settings).not.toHaveProperty('suppress_trial_messaging');
         expect(childOrganization.parent_organization_id).toBe(parentOrganization.id);
         expect(childOrganization.require_seats).toBe(false);
         expect(childOrganization.free_trial_end_at).toBeNull();
-        expect(childOrganization.settings.suppress_trial_messaging).toBe(true);
+        expect(childOrganization.settings).not.toHaveProperty('suppress_trial_messaging');
         expect(childOrganization.member_count).toBe(0);
       } finally {
         await db
@@ -1687,7 +1687,7 @@ describe('organization admin router', () => {
         });
         expect(updatedChildOrganization.require_seats).toBe(false);
         expect(updatedChildOrganization.free_trial_end_at).toBeNull();
-        expect(updatedChildOrganization.settings.suppress_trial_messaging).toBe(true);
+        expect(updatedChildOrganization.settings).not.toHaveProperty('suppress_trial_messaging');
       } finally {
         await db
           .update(organizations)

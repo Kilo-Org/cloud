@@ -1,9 +1,15 @@
 import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import type { WorkerDb } from '@kilocode/db/client';
-import { organization_seats_purchases, organizations } from '@kilocode/db/schema';
+import { organizations } from '@kilocode/db/schema';
+import {
+  billingOrganization,
+  billingOrganizationEntitlementFields,
+  billingOrganizationJoin,
+  latestBillingOrganizationSeatPurchaseStatus,
+} from '@kilocode/db/organization-entitlement';
 import { classifyOrganizationEntitlement } from '@kilocode/organization-entitlement';
 import { TRPCError } from '@trpc/server';
-import { and, desc, eq, isNull } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 
 /**
  * One countable line per automation session creation the Worker refuses before
@@ -88,32 +94,20 @@ export async function readOrganizationTrialBlocked(input: {
 }): Promise<boolean | null> {
   const [organization] = await input.db
     .select({
-      createdAt: organizations.created_at,
-      freeTrialEndAt: organizations.free_trial_end_at,
-      requireSeats: organizations.require_seats,
-      settings: organizations.settings,
+      billingEntitlement: billingOrganizationEntitlementFields(),
+      latestSeatPurchaseStatus: latestBillingOrganizationSeatPurchaseStatus(),
     })
     .from(organizations)
+    .leftJoin(billingOrganization, billingOrganizationJoin())
     .where(and(eq(organizations.id, input.organizationId), isNull(organizations.deleted_at)))
     .limit(1);
 
   if (organization === undefined) return null;
 
-  const [purchase] = await input.db
-    .select({ subscriptionStatus: organization_seats_purchases.subscription_status })
-    .from(organization_seats_purchases)
-    .where(eq(organization_seats_purchases.organization_id, input.organizationId))
-    .orderBy(desc(organization_seats_purchases.created_at))
-    .limit(1);
-
+  if (!organization.billingEntitlement) return true;
   return classifyOrganizationEntitlement({
-    organization: {
-      created_at: organization.createdAt,
-      free_trial_end_at: organization.freeTrialEndAt,
-      require_seats: organization.requireSeats,
-      settings: organization.settings,
-    },
-    latestSeatPurchaseStatus: purchase?.subscriptionStatus ?? null,
+    organization: organization.billingEntitlement,
+    latestSeatPurchaseStatus: organization.latestSeatPurchaseStatus,
     now: input.now ?? new Date(),
   }).isTrialExpiredForEnforcement;
 }

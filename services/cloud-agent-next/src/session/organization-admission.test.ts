@@ -1,5 +1,4 @@
 import type { WorkerDb } from '@kilocode/db/client';
-import { organizations } from '@kilocode/db/schema';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   assertOrganizationAutomationAdmitted,
@@ -12,32 +11,28 @@ const HARD_EXPIRED_TRIAL_END = '2024-02-01T00:00:00.000Z';
 
 type FakeRows = {
   organization?: unknown[];
-  purchase?: unknown[];
+  latestSeatPurchaseStatus?: string;
 };
 
 function fakeDb(rows: FakeRows): WorkerDb {
-  const terminal = (table: unknown) => {
-    const result = {
-      limit: async () =>
-        table === organizations ? (rows.organization ?? []) : (rows.purchase ?? []),
-      orderBy: () => result,
-    };
-    return result;
+  const query = {
+    from: () => query,
+    leftJoin: () => query,
+    where: () => query,
+    limit: async () =>
+      (rows.organization ?? []).map(billingEntitlement => ({
+        billingEntitlement,
+        latestSeatPurchaseStatus: rows.latestSeatPurchaseStatus ?? null,
+      })),
   };
-  return {
-    select: () => ({
-      from: (table: unknown) => ({
-        where: () => terminal(table),
-      }),
-    }),
-  } as unknown as WorkerDb;
+  return { select: () => query } as unknown as WorkerDb;
 }
 
 function organizationRow(overrides: Record<string, unknown> = {}) {
   return {
-    createdAt: '2024-01-01T00:00:00.000Z',
-    freeTrialEndAt: HARD_EXPIRED_TRIAL_END,
-    requireSeats: true,
+    created_at: '2024-01-01T00:00:00.000Z',
+    free_trial_end_at: HARD_EXPIRED_TRIAL_END,
+    require_seats: true,
     settings: {},
     ...overrides,
   };
@@ -61,7 +56,7 @@ describe('readOrganizationTrialBlocked', () => {
   it('passes an active trial through unchanged', async () => {
     await expect(
       readOrganizationTrialBlocked({
-        db: fakeDb({ organization: [organizationRow({ freeTrialEndAt: null })] }),
+        db: fakeDb({ organization: [organizationRow({ free_trial_end_at: null })] }),
         organizationId: 'org-1',
         now: new Date('2024-01-02T00:00:00Z'),
       })
@@ -73,7 +68,7 @@ describe('readOrganizationTrialBlocked', () => {
       readOrganizationTrialBlocked({
         db: fakeDb({
           organization: [organizationRow()],
-          purchase: [{ subscriptionStatus: 'active' }],
+          latestSeatPurchaseStatus: 'active',
         }),
         organizationId: 'org-1',
         now,
@@ -94,7 +89,7 @@ describe('readOrganizationTrialBlocked', () => {
   it('honours the disabled seat requirement bypass', async () => {
     await expect(
       readOrganizationTrialBlocked({
-        db: fakeDb({ organization: [organizationRow({ requireSeats: false })] }),
+        db: fakeDb({ organization: [organizationRow({ require_seats: false })] }),
         organizationId: 'org-1',
         now,
       })
@@ -138,10 +133,12 @@ describe('assertOrganizationAutomationAdmitted', () => {
     const failingDb = {
       select: () => ({
         from: () => ({
-          where: () => ({
-            limit: async () => {
-              throw new Error('query failed for organization org-secret-identifier');
-            },
+          leftJoin: () => ({
+            where: () => ({
+              limit: async () => {
+                throw new Error('query failed for organization org-secret-identifier');
+              },
+            }),
           }),
         }),
       }),
@@ -190,7 +187,7 @@ describe('assertOrganizationAutomationAdmitted', () => {
       message: 'Organization trial has expired.',
     });
 
-    rows.purchase = [{ subscriptionStatus: 'active' }];
+    rows.latestSeatPurchaseStatus = 'active';
 
     await expect(assertOrganizationAutomationAdmitted(input)).resolves.toBeUndefined();
   });
@@ -200,7 +197,7 @@ describe('assertOrganizationAutomationAdmitted', () => {
 
     await expect(
       assertOrganizationAutomationAdmitted({
-        db: fakeDb({ organization: [organizationRow({ freeTrialEndAt: null })] }),
+        db: fakeDb({ organization: [organizationRow({ free_trial_end_at: null })] }),
         organizationId: 'org-1',
         origin: 'webhook',
         procedure: 'prepareSession',

@@ -1,5 +1,6 @@
 import { KILO_API_MCP_CALL_SCOPE, KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { organizationAwsComputeRouter } from '@/routers/aws-compute-router';
+import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations';
 import {
   organization_memberships,
   organization_seats_purchases,
@@ -43,6 +44,8 @@ import {
 import {
   OrganizationIdInputSchema,
   ensureOrganizationAccess,
+  getOrganizationsAccessRoles,
+  assertOrganizationSso,
   requireLiveOrganizationForPlatformAdmin,
   organizationMemberProcedure,
   organizationAdminMutationProcedure,
@@ -99,6 +102,8 @@ import { organizationMcpGuardrailsRouter } from './organization-mcp-guardrails-r
 import { organizationGuardrailsRouter } from '@/routers/organizations/organization-guardrails-router';
 import { bumpOrganizationGroupPolicyRevision } from '@kilocode/web-shared/lib/organizations/organization-groups';
 import { createChildOrganization } from '@/lib/organizations/organization-hierarchy';
+import { readOrganizationEntitlementClassification } from '@kilocode/web-shared/lib/organizations/trial-middleware';
+import { getOrganizationTrialEndDate } from '@kilocode/web-shared/lib/organizations/trial-utils';
 import { runAfterResponse } from '@/lib/after-response';
 import {
   isGitForgeAutoEnrollCandidate,
@@ -155,6 +160,64 @@ function getDateThreshold(period: string): Date | null {
       return daysAgo(365); // Default to year
   }
 }
+
+function organizationTrialStatusProcedure({
+  includeCheckoutTarget,
+}: {
+  includeCheckoutTarget: boolean;
+}) {
+  return organizationMemberProcedure.query(async ({ ctx, input }) => {
+    const entitlement = await readOrganizationEntitlementClassification(input.organizationId);
+    if (!entitlement) {
+      throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization entitlement not found' });
+    }
+
+    const { billingOrganization } = entitlement;
+    if (!billingOrganization) {
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'Billing organization unavailable' });
+    }
+    const isParentManaged = billingOrganization.id !== input.organizationId.toLowerCase();
+    let canCheckout = false;
+    if (includeCheckoutTarget && ctx.organizationAccess.kind === 'member') {
+      if (!isParentManaged) {
+        canCheckout = canManageOrganizationBilling(ctx.organizationAccess.role);
+      } else if (entitlement.displayStatus !== 'subscribed') {
+        try {
+          const roles = await getOrganizationsAccessRoles(ctx, [billingOrganization.id]);
+          if (canManageOrganizationBilling(roles.get(billingOrganization.id))) {
+            await assertOrganizationSso(ctx, billingOrganization.id);
+            canCheckout = true;
+          }
+        } catch (error) {
+          if (!(error instanceof TRPCError) || error.code !== 'FORBIDDEN') throw error;
+        }
+      }
+    }
+
+    return {
+      status: entitlement.displayStatus,
+      daysRemaining: entitlement.daysRemaining,
+      trialEndsAt: getOrganizationTrialEndDate(
+        billingOrganization.free_trial_end_at,
+        billingOrganization.created_at
+      ).toISOString(),
+      plan: billingOrganization.plan,
+      isParentManaged,
+      checkoutOrganization: canCheckout
+        ? {
+            id: billingOrganization.id,
+            name: billingOrganization.name,
+            plan: billingOrganization.plan,
+          }
+        : null,
+    };
+  });
+}
+
+// The shell session carries neither browser SSO provenance nor checkout authority.
+export const appShellOrganizationTrialStatus = organizationTrialStatusProcedure({
+  includeCheckoutTarget: false,
+});
 
 export const organizationsRouter = createTRPCRouter({
   members: organizationsMembersRouter,
@@ -332,6 +395,8 @@ export const organizationsRouter = createTRPCRouter({
         .where(eq(organizations.id, input.organizationId));
       return successResult();
     }),
+
+  trialStatus: organizationTrialStatusProcedure({ includeCheckoutTarget: true }),
 
   withMembers: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })

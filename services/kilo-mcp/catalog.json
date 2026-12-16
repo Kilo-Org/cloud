@@ -37689,6 +37689,31 @@
     ],
     "searchBlob": "organizations.subscription.updateSeatCount Change the number of paid seats on an organization subscription. Use to buy more seats or downgrade to fewer. organizations subscription updateseatcount organizationid newseatcount organizationId newSeatCount"
   },
+  "organizations.trialStatus": {
+    "path": "organizations.trialStatus",
+    "kind": "query",
+    "summary": "Read the effective trial status, timing, and parent checkout target for an organization.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "trialstatus",
+      "organizationid"
+    ],
+    "searchBlob": "organizations.trialStatus Read the effective trial status, timing, and parent checkout target for an organization. organizations trialstatus organizationid organizationId"
+  },
   "organizations.update": {
     "path": "organizations.update",
     "kind": "mutation",

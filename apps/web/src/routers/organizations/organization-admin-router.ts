@@ -95,7 +95,6 @@ import {
 } from '@kilocode/organization-entitlement';
 import { INTEGRATION_STATUS } from '@/lib/integrations/core/constants';
 import {
-  childOrganizationSettings,
   createChildOrganization,
   getParentAnthropicUserProfileId,
   lockCurrentOrganizationHierarchy,
@@ -475,7 +474,6 @@ export const organizationAdminRouter = createTRPCRouter({
                     anthropic_user_profile_id: parentAnthropicUserProfileId,
                     require_seats: false,
                     free_trial_end_at: null,
-                    settings: sql`${organizations.settings} || ${JSON.stringify(childOrganizationSettings)}::jsonb`,
                   }
                 : { parent_organization_id: null, anthropic_user_profile_id: null }
             )

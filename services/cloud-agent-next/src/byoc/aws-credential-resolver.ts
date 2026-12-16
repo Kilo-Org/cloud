@@ -67,7 +67,7 @@ export async function fetchAwsByocConnection(
   const credential = await webInternalCredential({
     auth: webSenderAuth(env),
     sts: env.STS,
-    brokerProof: stsBrokerProof(env),
+    brokerProof: () => stsBrokerProof(env),
     stsIssuer: env.STS_ISSUER,
     production: env.ENVIRONMENT === 'production',
     url,

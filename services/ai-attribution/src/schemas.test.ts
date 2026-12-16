@@ -274,6 +274,7 @@ describe('attribution tracking request validation', () => {
 
   const env = () =>
     ({
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ENVIRONMENT: 'development',
       STS: stsBinding({ NEXTAUTH_SECRET: 'secret' }),
       ATTRIBUTION_TRACK_ORG_RATE_LIMITER: { limit: orgLimit },

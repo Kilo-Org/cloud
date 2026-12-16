@@ -17,11 +17,18 @@ function createApp() {
 }
 
 function mockEnv(overrides: Partial<Env> = {}): Env {
-  return { STS: stsBinding({ GATEWAY_TOKEN_SECRET: SECRET }), ...overrides } as unknown as Env;
+  return {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+    STS: stsBinding({ GATEWAY_TOKEN_SECRET: SECRET }),
+    ...overrides,
+  } as unknown as Env;
 }
 
 function unavailableEnv(): Env {
-  return mockEnv({ STS: stsBinding({ GATEWAY_TOKEN_SECRET: undefined }) });
+  return mockEnv({
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+    STS: stsBinding({ GATEWAY_TOKEN_SECRET: undefined }),
+  });
 }
 
 describe('botAuthMiddleware', () => {

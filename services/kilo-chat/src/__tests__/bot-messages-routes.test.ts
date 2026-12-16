@@ -40,6 +40,7 @@ const SECRET = 'test-gateway-secret';
 /** Build an env that has all DO bindings from the test harness plus the secret. */
 function makeEnv(pushEvent?: ReturnType<typeof vi.fn>): Env {
   const baseEnv = {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     ...env,
     STS: stsBinding({ GATEWAY_TOKEN_SECRET: SECRET }),
   } as unknown as Env;

@@ -33,7 +33,14 @@ describe('readLatencyIngestSecret', () => {
     const sts = stsBinding(async () => okBundle({ [name]: 'bundle-value' }));
 
     expect(
-      await readLatencyIngestSecret({ WORKER_ENV: 'production', STS: sts.binding }, name)
+      await readLatencyIngestSecret(
+        {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          WORKER_ENV: 'production',
+          STS: sts.binding,
+        },
+        name
+      )
     ).toBe('bundle-value');
     expect(sts.getBundle).toHaveBeenCalledOnce();
   });
@@ -42,7 +49,14 @@ describe('readLatencyIngestSecret', () => {
     const sts = stsBinding(async () => okBundle({}, ['NEXTAUTH_SECRET']));
 
     await expect(
-      readLatencyIngestSecret({ WORKER_ENV: 'production', STS: sts.binding }, 'NEXTAUTH_SECRET')
+      readLatencyIngestSecret(
+        {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          WORKER_ENV: 'production',
+          STS: sts.binding,
+        },
+        'NEXTAUTH_SECRET'
+      )
     ).rejects.toBeInstanceOf(SecretUnavailableError);
   });
 
@@ -50,7 +64,14 @@ describe('readLatencyIngestSecret', () => {
     const sts = stsBinding(async () => okBundle({ NEXTAUTH_SECRET: '' }));
 
     await expect(
-      readLatencyIngestSecret({ WORKER_ENV: 'production', STS: sts.binding }, 'NEXTAUTH_SECRET')
+      readLatencyIngestSecret(
+        {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          WORKER_ENV: 'production',
+          STS: sts.binding,
+        },
+        'NEXTAUTH_SECRET'
+      )
     ).rejects.toThrow(/is empty in the STS bundle/);
   });
 
@@ -67,13 +88,21 @@ describe('readLatencyIngestSecret', () => {
     const sts = stsBinding(async () => ({ status: 'denied', reason: 'unknown_workload' }));
 
     await expect(
-      readLatencyIngestSecret({ WORKER_ENV: 'production', STS: sts.binding }, 'NEXTAUTH_SECRET')
+      readLatencyIngestSecret(
+        {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          WORKER_ENV: 'production',
+          STS: sts.binding,
+        },
+        'NEXTAUTH_SECRET'
+      )
     ).rejects.toBeInstanceOf(SecretUnavailableError);
   });
 
   it('reads the plain development value without consulting STS', async () => {
     const sts = stsBinding();
     const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       WORKER_ENV: 'development',
       NEXTAUTH_SECRET: 'dev-plain-value',
       STS: sts.binding,
@@ -97,7 +126,11 @@ describe('readLatencyIngestSecret', () => {
 
   it('serves every read in an isolate from one bundle call', async () => {
     const sts = stsBinding();
-    const env = { WORKER_ENV: 'production', STS: sts.binding };
+    const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      WORKER_ENV: 'production',
+      STS: sts.binding,
+    };
 
     expect(await readLatencyIngestSecret(env, 'NEXTAUTH_SECRET')).toBe('bundle-nextauth');
     expect(await readLatencyIngestSecret(env, 'NEXTAUTH_SECRET')).toBe('bundle-nextauth');

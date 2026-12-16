@@ -1127,6 +1127,7 @@ function setupGlanceableDelivery(foreignSessionIds: string[] = []) {
   const origin = 'https://app.kilo.ai';
   const token = 'fixture-glanceable-snapshot-token';
   const notificationEnv = {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     WORKER_ENV: 'development',
     HYPERDRIVE: { connectionString: 'postgres://unused' },
     KILO_WEB_API_BASE_URL: origin,

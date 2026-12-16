@@ -87,6 +87,7 @@ function makeEnv(options?: {
   });
 
   return {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     GATEWAY_TOKEN_SECRET: options?.gatewayTokenSecret ?? 'gateway-secret',
     WORKER_ENV: options?.workerEnv ?? 'production',
     INTERNAL_API_SECRET: options?.internalApiSecret,
@@ -737,7 +738,8 @@ describe('instance-ready web internal auth', () => {
     expect(mintTokens).toHaveBeenCalledWith(
       expect.objectContaining({
         tokens: [{ audience: 'web', scope: 'web:kiloclaw.instance-ready.write' }],
-      })
+      }),
+      expect.any(String)
     );
   });
 });

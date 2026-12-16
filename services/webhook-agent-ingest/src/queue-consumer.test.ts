@@ -157,6 +157,7 @@ describe('existing Cloud Agent chat delivery', () => {
         : new Response(null, { status });
     });
     const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ...makeEnv(),
       TRIGGER_DO: { idFromName: (name: string) => name, get: () => stub },
       CLOUD_AGENT: { fetch },
@@ -331,6 +332,7 @@ describe('creator Cloud Agent dispatch', () => {
         : Response.json({ result: { data: { status: 'running' } } });
     });
     const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ENVIRONMENT: 'development',
       WEBHOOK_AGENT_URL: 'https://hooks.test',
       WEBHOOK_TOKEN_CACHE: cache,
@@ -812,6 +814,7 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
       ),
     };
     const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ENVIRONMENT: 'development',
       WEBHOOK_AGENT_URL: 'https://hooks.test',
       WEBHOOK_TOKEN_CACHE: {
@@ -909,6 +912,7 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
       claimDispatch: vi.fn(async (): Promise<DispatchClaimResult> => ({ outcome: 'claimed' })),
     };
     const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ENVIRONMENT: 'development',
       WEBHOOK_AGENT_URL: 'https://hooks.test',
       WEBHOOK_TOKEN_CACHE: { get: getCachedToken, put: vi.fn() },
@@ -991,6 +995,8 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
         claimDispatch: vi.fn(async (): Promise<DispatchClaimResult> => ({ outcome: 'claimed' })),
       };
       const env = {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         ENVIRONMENT: 'development',
         WEBHOOK_AGENT_URL: 'https://hooks.test',
         WEBHOOK_TOKEN_CACHE: {
@@ -1083,6 +1089,8 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
         claimDispatch: vi.fn(async (): Promise<DispatchClaimResult> => ({ outcome: 'claimed' })),
       };
       const env = {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         ENVIRONMENT: 'development',
         WEBHOOK_AGENT_URL: 'https://hooks.test',
         WEBHOOK_TOKEN_CACHE: {
@@ -1156,6 +1164,7 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
       };
       const cloudAgentFetch = vi.fn();
       const env = {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         ...makeEnv(),
         TRIGGER_DO: {
           idFromName: vi.fn((name: string) => name),
@@ -1317,6 +1326,7 @@ describe('Cloud Agent dispatch claim', () => {
       return Response.json({ result: { data: { executionId: 'execution-1', status: 'running' } } });
     });
     const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ENVIRONMENT: environment,
       WEBHOOK_AGENT_URL: 'https://hooks.test',
       WEBHOOK_TOKEN_CACHE: { get: vi.fn(async () => 'api-token'), put: vi.fn() },
@@ -1652,6 +1662,7 @@ describe('queue consumer secrets source', () => {
     const callbackGet = vi.fn(async () => STORE_CALLBACK);
     const mintTokens = vi.fn(mintFixtureServiceTokens);
     const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ...makeEnv(),
       ENVIRONMENT: environment,
       WEBHOOK_AGENT_URL: 'https://hooks.test',

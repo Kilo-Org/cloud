@@ -65,7 +65,9 @@ export function subjectSsoAuthority(
 ): SsoAuthority {
   return (
     ssoAuthority ??
-    stsSsoAuthority(env.STS, config, context, brokerProofFromEnv(env, 'uts', config.environment))
+    stsSsoAuthority(env.STS, config, context, () =>
+      brokerProofFromEnv(env, 'uts', config.environment)
+    )
   );
 }
 

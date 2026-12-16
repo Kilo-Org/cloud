@@ -80,7 +80,14 @@ describe('secretConfigured', () => {
     ).toBe(true);
     const sts = stsBinding();
     expect(
-      secretConfigured({ STS: sts.binding, SECRETS_SOURCE: 'sts' }, 'O11Y_CF_AE_API_TOKEN')
+      secretConfigured(
+        {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          STS: sts.binding,
+          SECRETS_SOURCE: 'sts',
+        },
+        'O11Y_CF_AE_API_TOKEN'
+      )
     ).toBe(true);
     expect(sts.getBundle).not.toHaveBeenCalled();
   });
@@ -175,6 +182,8 @@ describe('readKiloOpsSecret', () => {
       const store = storeSecret('legacy-value');
       const sts = stsBinding(okBundle({ [name]: 'bundle-value' }));
       const env = {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         CF_ANALYTICS_API_KEY: store.secret,
         GF_SECRET_KEY: store.secret,
         STS: sts.binding,
@@ -200,6 +209,7 @@ describe('readKiloOpsSecret', () => {
     const store = storeSecret('legacy-value');
     const sts = stsBinding(okBundle({ GF_SECRET_KEY: 'bundle-grafana' }));
     const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       GF_SECRET_KEY: store.secret,
       ENVIRONMENT: 'production',
       SECRETS_SOURCE: 'secrets-store',
@@ -219,7 +229,13 @@ describe('readKiloOpsSecret', () => {
   it('refuses a name the bundle does not serve without reading the legacy binding', async () => {
     const store = storeSecret('legacy-value');
     const sts = stsBinding(okBundle({}, ['GF_SECRET_KEY']));
-    const env = { GF_SECRET_KEY: store.secret, STS: sts.binding, SECRETS_SOURCE: 'sts' };
+    const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      GF_SECRET_KEY: store.secret,
+      STS: sts.binding,
+      SECRETS_SOURCE: 'sts',
+    };
 
     await expect(readKiloOpsSecret(env, 'GF_SECRET_KEY')).rejects.toBeInstanceOf(
       SecretUnavailableError
@@ -229,7 +245,11 @@ describe('readKiloOpsSecret', () => {
 
   it('refuses every read without the STS binding or on an unknown source', async () => {
     const store = storeSecret('legacy-value');
-    const env = { GF_SECRET_KEY: store.secret, SECRETS_SOURCE: 'sts' };
+    const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      GF_SECRET_KEY: store.secret,
+      SECRETS_SOURCE: 'sts',
+    };
 
     await expect(readKiloOpsSecret(env, 'GF_SECRET_KEY')).rejects.toThrow(
       /STS service binding is missing/
@@ -250,7 +270,12 @@ describe('readKiloOpsSecret', () => {
     const sts = stsBinding(
       okBundle({ O11Y_CF_AE_API_TOKEN: 'bundle-token', GF_SECRET_KEY: 'bundle-grafana' })
     );
-    const env = { STS: sts.binding, SECRETS_SOURCE: 'sts' };
+    const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS: sts.binding,
+      SECRETS_SOURCE: 'sts',
+    };
 
     expect(await readKiloOpsSecret(env, 'O11Y_CF_AE_API_TOKEN')).toBe('bundle-token');
     expect(await readKiloOpsSecret(env, 'GF_SECRET_KEY')).toBe('bundle-grafana');

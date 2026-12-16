@@ -910,6 +910,7 @@ describe('dispatchReadyNotifications', () => {
         USER_DATA_EXPORT_WEB_URL: 'https://api.kilo.ai',
         WEB_INTERNAL_AUTH: 'sts',
         STS: sts(minted),
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-user-data-export-test-broker-key',
       },
       pending
     );
@@ -939,6 +940,7 @@ describe('dispatchReadyNotifications', () => {
       {
         USER_DATA_EXPORT_WEB_URL: 'https://api.kilo.ai',
         STS: { ...sts(minted), getBundle },
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-user-data-export-test-broker-key',
       },
       pending
     );
@@ -992,6 +994,7 @@ describe('dispatchReadyNotifications', () => {
         USER_DATA_EXPORT_WEB_URL: 'https://api.kilo.ai',
         WORKER_ENV: 'production',
         STS: sts(minted),
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-user-data-export-test-broker-key',
       },
       state
     );
@@ -1019,6 +1022,7 @@ describe('dispatchReadyNotifications', () => {
         WORKER_ENV: 'production',
         WEB_INTERNAL_AUTH: 'legacy',
         STS: { getBundle, mintTokens },
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-user-data-export-test-broker-key',
       },
       pending
     );

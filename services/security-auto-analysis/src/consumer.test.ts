@@ -311,6 +311,7 @@ describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
     await consumeOwnerBatch(
       { queue: 'security-auto-analysis-owner', messages: [message] } as never,
       {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         HYPERDRIVE: { connectionString: 'postgres://example' },
         ENVIRONMENT: 'production',
         STS: { getBundle },
@@ -785,6 +786,7 @@ function healthyBundle() {
 
 function stsEnv(getBundle: () => Promise<unknown>): CloudflareEnv {
   return {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     HYPERDRIVE: { connectionString: 'postgres://example' },
     ENVIRONMENT: 'production',
     STS: { getBundle },

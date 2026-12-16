@@ -128,8 +128,12 @@ describe('lazy import failures', () => {
   it('logs a missing binding without calling Web', async () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const fetches = standIn(() => Response.json({ outcome: 'missing' }));
-    const resolve = signInResolver(undefined, config, createExecutionContext());
+    const proof = vi.fn(() => {
+      throw new Error('proof is required only with a broker binding');
+    });
+    const resolve = createSignInResolver(undefined, config, createExecutionContext(), proof);
     expect(await resolve(input)).toEqual({ outcome: 'retry' });
+    expect(proof).not.toHaveBeenCalled();
     expect(fetches).toEqual([]);
     const [line] = logged(errors);
     expect(line).toMatchObject({

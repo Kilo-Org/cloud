@@ -32,6 +32,7 @@ const org = DEFAULT_BENCHMARK_ORG_ID;
 function fixture() {
   const binding = mintingStsBinding({});
   const env = {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     KILO_CLI_API_URL: 'http://localhost:3000',
     STS: binding,
   } satisfies BenchmarkBotTokenEnv;
@@ -49,7 +50,7 @@ describe('direct benchmark catalog bot mint', () => {
     expect(await fetchBenchmarkUserToken(env, account, org, audience, wire)).toBe(
       response.access_token
     );
-    expect(mintTokens).toHaveBeenCalledWith({ tokens: [UTS_MINT_STS_REQUEST] });
+    expect(mintTokens).toHaveBeenCalledWith({ tokens: [UTS_MINT_STS_REQUEST] }, expect.any(String));
     expect(wire).toHaveBeenCalledTimes(1);
     const [input, options] = wire.mock.calls[0];
     expect(input).toEqual(new URL(UTS_TEST_MINT_URL));

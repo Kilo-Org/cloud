@@ -94,6 +94,7 @@ describe('kgh2 user-source scoping, GraphQL filtering, and repository-only insta
     return new GitTokenRPCEntrypoint(
       {} as ExecutionContext,
       {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         GITHUB_APP_ID: '12345',
         GITHUB_APP_CLIENT_ID: 'synthetic-client',
         GITHUB_APP_SLUG: 'kilo-code-bot',

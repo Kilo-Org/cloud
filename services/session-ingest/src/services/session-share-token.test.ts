@@ -35,6 +35,7 @@ const FIXED_CLOCK: SessionShareTokenOptions = { now: () => NOW };
 
 function makeEnv(minIat = '0'): SessionShareTokenEnv {
   return {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     STS: testSts({ SESSION_SHARE_JWT_SECRET: SECRET }),
     SESSION_SHARE_TOKEN_MIN_IAT: minIat,
     HYPERDRIVE: { connectionString: 'postgres://test' },

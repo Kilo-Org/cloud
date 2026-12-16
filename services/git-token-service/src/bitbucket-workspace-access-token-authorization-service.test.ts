@@ -141,6 +141,7 @@ function service(
   envOverrides: Partial<TestAuthorizationEnv> = {}
 ) {
   const env: TestAuthorizationEnv = {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     HYPERDRIVE: {
       connectionString: 'postgres://unused',
       host: 'unused',
@@ -389,6 +390,7 @@ describe('BitbucketWorkspaceAccessTokenAuthorizationService', () => {
     const missingKeyStore = new StatefulAuthorizationStore(storedCandidate);
     await expect(
       service(missingKeyStore, {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         STS: testSts({}),
       }).getAuthorization({ userId: 'member-1', orgId: organizationId })
     ).resolves.toEqual({ status: 'temporarily_unavailable' });
@@ -403,6 +405,7 @@ describe('BitbucketWorkspaceAccessTokenAuthorizationService', () => {
     const failedKeyStore = new StatefulAuthorizationStore(storedCandidate);
     await expect(
       service(failedKeyStore, {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         STS: {
           getBundle: async () => ({ status: 'denied', reason: 'identity_rejected' }),
           mintTokens: async () => ({ status: 'identity_rejected' }),

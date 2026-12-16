@@ -363,6 +363,7 @@ describe('dispatchSecurityLifecycleEventForFinding', () => {
 
     await dispatchSecurityLifecycleEventForFinding({
       env: {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.ai',
         ENVIRONMENT: 'development',
         INTERNAL_API_SECRET: { get: secret },
@@ -412,6 +413,7 @@ describe('dispatchSecurityLifecycleEventForFinding', () => {
 
     await dispatchSecurityLifecycleEventForFinding({
       env: {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.ai',
         ENVIRONMENT: 'production',
         INTERNAL_API_SECRET: { get: secret },

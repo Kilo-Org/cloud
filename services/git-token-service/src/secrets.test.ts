@@ -40,14 +40,22 @@ function stsBinding(bundle = okBundle({ NEXTAUTH_SECRET: 'bundle-nexauth' })) {
 describe('readGitTokenServiceSecret', () => {
   it.each(NAMES)('reads %s from the bundle', async name => {
     const sts = stsBinding(okBundle({ [name]: 'bundle-value' }));
-    expect(await readGitTokenServiceSecret({ STS: sts.binding }, name)).toBe('bundle-value');
+    expect(
+      await readGitTokenServiceSecret(
+        { STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', STS: sts.binding },
+        name
+      )
+    ).toBe('bundle-value');
     expect(sts.getBundle).toHaveBeenCalledOnce();
   });
 
   it('refuses a name the bundle does not serve', async () => {
     const sts = stsBinding(okBundle({}, ['NEXTAUTH_SECRET']));
     await expect(
-      readGitTokenServiceSecret({ STS: sts.binding }, 'NEXTAUTH_SECRET')
+      readGitTokenServiceSecret(
+        { STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', STS: sts.binding },
+        'NEXTAUTH_SECRET'
+      )
     ).rejects.toBeInstanceOf(SecretUnavailableError);
   });
 
@@ -60,6 +68,7 @@ describe('readGitTokenServiceSecret', () => {
   it.each(NAMES)('reads %s from the existing dev binding without calling STS', async name => {
     const sts = stsBinding();
     const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       GIT_TOKEN_DEV_SECRET_BINDINGS: 'true',
       WORKER_ENV: 'development',
       [name]: { get: async () => 'dev-value' },
@@ -72,6 +81,7 @@ describe('readGitTokenServiceSecret', () => {
   it('ignores the dev binding flag in production', async () => {
     const sts = stsBinding();
     const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       WORKER_ENV: 'production',
       GIT_TOKEN_DEV_SECRET_BINDINGS: 'true',
       NEXTAUTH_SECRET: 'unused-dev-value',
@@ -82,7 +92,10 @@ describe('readGitTokenServiceSecret', () => {
 
   it('serves every read in an isolate from one bundle call', async () => {
     const sts = stsBinding(okBundle({ NEXTAUTH_SECRET: 'bundle-nexauth' }));
-    const env = { STS: sts.binding };
+    const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS: sts.binding,
+    };
 
     expect(await readGitTokenServiceSecret(env, 'NEXTAUTH_SECRET')).toBe('bundle-nexauth');
     expect(await readGitTokenServiceSecret(env, 'NEXTAUTH_SECRET')).toBe('bundle-nexauth');

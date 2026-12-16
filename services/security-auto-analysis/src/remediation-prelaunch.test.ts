@@ -760,6 +760,7 @@ describe('remediation prelaunch claim recovery', () => {
           env:
             mode === 'binding'
               ? ({
+                  STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
                   ...env,
                   ENVIRONMENT: 'production',
                   STS: {

@@ -257,6 +257,7 @@ const getPlatformMode = vi.fn(async (key: string) => platformModes.get(key) ?? n
 let customTable: RoutingTable | null = rankedTable;
 
 const env = {
+  STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
   INTERNAL_API_SECRET_PROD: { get: async () => 'internal-secret' },
   NEXTAUTH_SECRET: { get: async () => NEXTAUTH_SECRET },
   AUTO_ROUTING_DECISION_SECRET: { get: async () => DECISION_SECRET },
@@ -2388,7 +2389,10 @@ describe('custom router user bearer acceptance', () => {
   });
 
   it('does not verify a legacy token with an empty bundle key', async () => {
-    const target = utsEnv({ STS: stsBinding({ NEXTAUTH_SECRET: '' }) });
+    const target = utsEnv({
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS: stsBinding({ NEXTAUTH_SECRET: '' }),
+    });
     const response = await post(CUSTOM_ROUTER_DECIDE_PATH, decideBody(), {}, target);
     expect(response.status).toBe(500);
     expect(await errorCode(response)).toBe('internal_error');
@@ -2417,7 +2421,10 @@ describe('custom router user bearer acceptance', () => {
       },
     };
     const getBundle = vi.spyOn(broker, 'getBundle');
-    const target = utsEnv({ STS: broker });
+    const target = utsEnv({
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS: broker,
+    });
     const decide = async () =>
       post(
         CUSTOM_ROUTER_DECIDE_PATH,

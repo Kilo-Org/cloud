@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 import { authDir, feedOrigin, managerOrigin, stsOrigin, utsOrigin } from './auth/paths';
-import { localBrokerCallerKey, localDirectBrokerCallers } from './auth/worker';
+import { localBrokerCallerKey, localDirectBrokerCallers } from './auth/broker-keys';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
 

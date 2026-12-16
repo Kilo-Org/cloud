@@ -52,14 +52,14 @@ function unavailableReason(reason: WebInternalCredentialFailure): WebInternalUna
  * The credential of one request to `url` under the edge's switch value `auth`
  * (`@kilocode/worker-utils/web-internal-credential`): an STS token for `token` when the URL is on
  * a web production origin, or the internal API secret that `legacySecret` resolves in
- * `x-internal-api-key`. A failed or empty legacy read is `internal_secret_missing`; nothing here
- * ever throws. `production` fixes the switch to STS and drops the loopback issuer; outside it the
+ * `x-internal-api-key`. A failed or empty legacy read is `internal_secret_missing`.
+ * `production` fixes the switch to STS and drops the loopback issuer; outside it the
  * deployment's `STS_ISSUER` keeps the local development stack's loopback web app reachable.
  */
 export async function webInternalCredential(input: {
   auth: string | undefined;
   sts: MintBinding | undefined;
-  brokerProof: BrokerProofOptions;
+  brokerProof: () => BrokerProofOptions;
   stsIssuer?: string;
   production: boolean;
   url: string;

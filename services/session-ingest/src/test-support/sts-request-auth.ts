@@ -18,7 +18,10 @@ export const STS_ISSUER = STS_ISSUERS.production;
 export const STS_JWKS_URL = `${STS_ISSUER}/.well-known/jwks.json`;
 
 /** A deployment setting that pins the production STS, as production configures it. */
-export const STS_ENV = { STS_ENVIRONMENT: 'production' } as const;
+export const STS_ENV = {
+  STS_ENVIRONMENT: 'production',
+  STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+} as const;
 
 let signerPromise: Promise<TestSigner> | undefined;
 

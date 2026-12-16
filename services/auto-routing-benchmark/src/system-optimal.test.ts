@@ -388,6 +388,7 @@ const baseConfig: BenchmarkConfig = {
 };
 
 const env = {
+  STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
   BENCH_DB: {} as D1Database,
   STS: stsBinding({ INTERNAL_API_SECRET: 'secret' }),
   KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
@@ -687,6 +688,7 @@ describe('fetchProductionAutoMetrics', () => {
 
     await expect(
       fetchProductionAutoMetrics({
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         ...env,
         WEB_INTERNAL_AUTH: 'sts',
         STS: {
@@ -727,6 +729,7 @@ describe('fetchProductionAutoMetrics', () => {
 
     await expect(
       fetchProductionAutoMetrics({
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         ...env,
         STS_ENVIRONMENT: 'production',
         WEB_INTERNAL_AUTH: 'legacy',

@@ -23,6 +23,7 @@ const config = BenchmarkConfigSchema.parse({
   updatedBy: null,
 });
 const env = {
+  STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
   STS: mintingStsBinding({}),
   KILO_CLI_API_URL: 'http://localhost:3000',
 } as unknown as Env;

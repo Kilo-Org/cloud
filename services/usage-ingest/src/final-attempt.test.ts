@@ -9,6 +9,7 @@ import { WRITER_TEST_TOKEN, writerTokenBinding } from './writer-credential.test-
 
 const EVENT = 'usage_ingest_final_attempt_failed';
 const env = {
+  STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
   STS: writerTokenBinding(),
   USAGE_WRITER_URL: 'http://127.0.0.1:8799/api/internal/usage/record',
   USAGE_WRITER_PROTECTION_BYPASS: 'synthetic-bypass',

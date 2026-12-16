@@ -85,6 +85,7 @@ function makeEnv(opts: {
   });
 
   const env: ClassifierEnvStub = {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     AUTO_ROUTING_CONFIG: {
       get: configGet,
       put: configPut,
@@ -126,6 +127,8 @@ describe('classifier config', () => {
       throw new Error('KV unavailable');
     });
     const env: ClassifierEnvStub = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       AUTO_ROUTING_CONFIG: {
         get: configGet,
         put: vi.fn(async () => {}),

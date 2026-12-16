@@ -39,6 +39,7 @@ function benchmarkEnv() {
   const fetch = vi.fn(async () => new Response('{"ok":true}', { status: 200 }));
   return {
     env: {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       BENCHMARK_SERVICE: { fetch } as unknown as Fetcher,
       STS: stsBinding(),
     },
@@ -126,7 +127,11 @@ function routingTablesEnv(sts = stsBinding()) {
     Response.json({ table: null, publishedAt: null, winner: null, epoch: 3 })
   );
   return {
-    env: { BENCHMARK_SERVICE: { fetch } as unknown as Fetcher, STS: sts },
+    env: {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      BENCHMARK_SERVICE: { fetch } as unknown as Fetcher,
+      STS: sts,
+    },
     fetch,
     sts,
   };
@@ -161,9 +166,12 @@ describe('routing-table reads over BENCHMARK_SERVICE', () => {
     await origin.fetchRoutingTableFromOrigin(env);
 
     expect(sts.mintTokens).toHaveBeenCalledTimes(1);
-    expect(sts.mintTokens).toHaveBeenCalledWith({
-      tokens: [STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ],
-    });
+    expect(sts.mintTokens).toHaveBeenCalledWith(
+      {
+        tokens: [STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ],
+      },
+      expect.any(String)
+    );
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(sentAuthorization(fetch)).toBe('Bearer minted-token-1');
     expect(readSecret).not.toHaveBeenCalled();
@@ -259,12 +267,18 @@ describe('routing-table reads over BENCHMARK_SERVICE', () => {
     await origin.forwardClientEval(env, '/v1/eval/plan', { routerId: 'r' });
 
     expect(sts.mintTokens).toHaveBeenCalledTimes(2);
-    expect(sts.mintTokens).toHaveBeenCalledWith({
-      tokens: [STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ],
-    });
-    expect(sts.mintTokens).toHaveBeenCalledWith({
-      tokens: [STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL],
-    });
+    expect(sts.mintTokens).toHaveBeenCalledWith(
+      {
+        tokens: [STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ],
+      },
+      expect.any(String)
+    );
+    expect(sts.mintTokens).toHaveBeenCalledWith(
+      {
+        tokens: [STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL],
+      },
+      expect.any(String)
+    );
     expect(sentAuthorization(fetch)).toBe('Bearer minted-token-1');
     expect(sentAuthorization(fetch, 1)).toBe('Bearer minted-token-2');
     expect(readSecret).not.toHaveBeenCalled();
@@ -290,9 +304,12 @@ describe('routing-table reads over BENCHMARK_SERVICE', () => {
     expect(response.status).toBe(200);
     await origin.forwardClientEval(env, '/v1/eval/case', { routerId: 'r' });
     expect(sts.mintTokens).toHaveBeenCalledTimes(1);
-    expect(sts.mintTokens).toHaveBeenCalledWith({
-      tokens: [STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL],
-    });
+    expect(sts.mintTokens).toHaveBeenCalledWith(
+      {
+        tokens: [STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL],
+      },
+      expect.any(String)
+    );
     expect(fetch.mock.calls[0]?.[0]).toBe('https://auto-routing-benchmark/v1/eval/plan');
     expect(fetch.mock.calls[1]?.[0]).toBe('https://auto-routing-benchmark/v1/eval/case');
     expect(sentAuthorization(fetch)).toBe('Bearer minted-token-1');

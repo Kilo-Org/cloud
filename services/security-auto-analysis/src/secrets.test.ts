@@ -183,6 +183,7 @@ describe('readSecurityAutoAnalysisInternalApiSecret', () => {
     for (const environment of ['production', 'staging', undefined]) {
       await expect(
         readSecurityAutoAnalysisInternalApiSecret({
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           ENVIRONMENT: environment,
           STS: sts.binding,
           INTERNAL_API_SECRET: 'plain',

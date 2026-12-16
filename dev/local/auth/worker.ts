@@ -6,6 +6,7 @@ import { parseArgs, parseEnv } from 'node:util';
 import { z } from 'zod';
 import { parseJsonc } from '../env-sync/parse';
 import { getWranglerRegistryPath } from '../wrangler-registry';
+import { localBrokerCallerKey, localDirectBrokerCallers } from './broker-keys';
 import { localWorkloads } from './local-workloads';
 import { identityDbPort, stsOrigin, utsOrigin } from './paths';
 import {
@@ -40,16 +41,6 @@ type LocalWorker = {
   feed?: boolean;
   useDevVars?: true;
   vars?: Record<string, string | number | boolean>;
-};
-
-export function localBrokerCallerKey(caller: string): string {
-  return `synthetic-local-sts-broker-caller-key-${caller}`;
-}
-
-export const localDirectBrokerCallers: Readonly<Record<string, string>> = {
-  'cloud-agent-next': 'cloud-agent-next',
-  'cloud-agent-next-http': 'cloud-agent-next',
-  'cloudflare-o11y': 'o11y',
 };
 
 export const localWorkers: Readonly<Record<string, LocalWorker>> = {

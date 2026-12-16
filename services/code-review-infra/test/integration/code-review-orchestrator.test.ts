@@ -577,6 +577,7 @@ describe('CodeReviewOrchestrator recovery', () => {
       Object.defineProperty(instance, 'env', {
         configurable: true,
         value: {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           ...doEnv,
           ENVIRONMENT: 'production',
           API_URL: 'https://app.kilo.ai',
@@ -606,9 +607,12 @@ describe('CodeReviewOrchestrator recovery', () => {
       }
     });
 
-    expect(mintTokens).toHaveBeenCalledWith({
-      tokens: [{ audience: 'web', scope: 'web:code-review.status-callback' }],
-    });
+    expect(mintTokens).toHaveBeenCalledWith(
+      {
+        tokens: [{ audience: 'web', scope: 'web:code-review.status-callback' }],
+      },
+      expect.any(String)
+    );
     const statusCalls = fetchCalls(fetchMock, '/api/internal/code-review-status/');
     const resourceParts = [review.reviewId, attemptId];
     const proof = await deriveCallbackToken({

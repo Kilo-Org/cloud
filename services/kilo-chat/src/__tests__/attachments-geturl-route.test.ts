@@ -43,6 +43,7 @@ const R2_SECRET_KEY = 'SECRET-TEST';
 function makeEnv(source: 'sts' | 'local'): Env {
   if (source === 'local') {
     return {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ...env,
       KILO_CHAT_LOCAL_SECRET_BINDINGS: 'true',
       GATEWAY_TOKEN_SECRET: { get: async () => GATEWAY_SECRET },
@@ -51,6 +52,7 @@ function makeEnv(source: 'sts' | 'local'): Env {
     } as Env;
   }
   return {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     ...env,
     STS: stsBinding({
       GATEWAY_TOKEN_SECRET: GATEWAY_SECRET,
@@ -107,7 +109,13 @@ async function setupConversation(suffix: string, source: 'sts' | 'local' = 'sts'
   );
   expect(res.status).toBe(201);
   const { conversationId } = await res.json<{ conversationId: string }>();
-  return { userId, sandboxId, conversationId, testEnv };
+  return {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+    userId,
+    sandboxId,
+    conversationId,
+    testEnv,
+  };
 }
 
 async function seedLinkedAttachment(
@@ -142,7 +150,10 @@ async function seedLinkedAttachment(
     ],
   });
   expect(result.ok).toBe(true);
-  return { attachmentId: init.attachmentId };
+  return {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+    attachmentId: init.attachmentId,
+  };
 }
 
 async function seedPendingAttachment(
@@ -158,7 +169,10 @@ async function seedPendingAttachment(
       filename: 'pending.png',
     })
   );
-  return { attachmentId: init.attachmentId };
+  return {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+    attachmentId: init.attachmentId,
+  };
 }
 
 describe('GET /v1/attachments/:id/url (user)', () => {

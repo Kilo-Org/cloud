@@ -59,6 +59,7 @@ function productionEnv(answer: (request: MintRequest) => MintResult = issue) {
   }));
   const mintTokens = vi.fn(async (request: MintRequest) => answer(request));
   const env = {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     WORKER_ENV: 'production',
     // The legacy switches point at the shared secret; production must ignore both.
     WEB_INTERNAL_AUTH: 'legacy',
@@ -131,7 +132,10 @@ describe('billing senders in production', () => {
   });
 
   it('fails non-retryably without the STS binding', async () => {
-    const env = { WORKER_ENV: 'production' } as unknown as BillingWorkerEnv;
+    const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      WORKER_ENV: 'production',
+    } as unknown as BillingWorkerEnv;
 
     const failure = await kiloclawPlatformCredential(env).catch((error: unknown) => error);
 
@@ -141,7 +145,10 @@ describe('billing senders in production', () => {
   });
 
   it('fails non-retryably without the STS binding on the billing side-effects sender', async () => {
-    const env = { WORKER_ENV: 'production' } as unknown as BillingWorkerEnv;
+    const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      WORKER_ENV: 'production',
+    } as unknown as BillingWorkerEnv;
 
     const failure = await billingSideEffectsCredential(env, WEB_URL).catch(
       (error: unknown) => error
@@ -157,6 +164,7 @@ describe('billing senders in local development', () => {
   it('keeps the legacy shared-secret header for KiloClaw platform routes', async () => {
     const { env, mintTokens } = productionEnv();
     const devEnv = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ...env,
       WORKER_ENV: 'development',
       STS: {

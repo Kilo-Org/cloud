@@ -42,7 +42,11 @@ describe('gitHubEgressFetchForOrganization', () => {
   it('keeps a missing organization direct without reading the database', async () => {
     const onSelect = vi.fn();
     await expect(
-      gitHubEgressFetchForOrganization({ STS }, dbWithSetting(true, onSelect), null)
+      gitHubEgressFetchForOrganization(
+        { STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', STS },
+        dbWithSetting(true, onSelect),
+        null
+      )
     ).resolves.toBeNull();
     expect(onSelect).not.toHaveBeenCalled();
     expect(createWorkerGitHubEgressFetchMock).not.toHaveBeenCalled();
@@ -52,6 +56,7 @@ describe('gitHubEgressFetchForOrganization', () => {
     await expect(
       gitHubEgressFetchForOrganization(
         {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           GITHUB_EGRESS_ORIGIN: 'https://egress.example.com',
           STS,
         },
@@ -80,6 +85,7 @@ describe('gitHubEgressFetchForOrganization', () => {
     ).resolves.toBe(githubFetch);
     expect(createWorkerGitHubEgressFetchMock).toHaveBeenCalledWith(
       expect.objectContaining({
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         GITHUB_EGRESS_ORG_IDS: ` ${ORGANIZATION} `,
         GITHUB_EGRESS_ORIGIN: 'https://egress.example.com',
         STS,
@@ -106,7 +112,11 @@ describe('gitHubEgressFetchForOrganization', () => {
       )
     ).resolves.toBe(githubFetch);
     expect(createWorkerGitHubEgressFetchMock).toHaveBeenCalledWith(
-      expect.objectContaining({ GITHUB_EGRESS_ORIGIN: 'https://egress.example.com', STS }),
+      expect.objectContaining({
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        GITHUB_EGRESS_ORIGIN: 'https://egress.example.com',
+        STS,
+      }),
       'security-auto-analysis',
       ORGANIZATION,
       callerProof
@@ -127,7 +137,10 @@ describe('gitHubEgressFetchForOrganization', () => {
     );
 
     expect(createWorkerGitHubEgressFetchMock).toHaveBeenCalledWith(
-      expect.objectContaining({ STS }),
+      expect.objectContaining({
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        STS,
+      }),
       'security-auto-analysis',
       ORGANIZATION,
       { brokerProof: { key, caller: 'security-auto-analysis', environment: 'development' } }
@@ -144,9 +157,11 @@ describe('gitHubEgressFetchForOrganization', () => {
       },
     } as unknown as GitHubEgressRouteDb;
 
-    const error = await gitHubEgressFetchForOrganization({ STS }, db, ORGANIZATION).catch(
-      (caught: unknown) => caught
-    );
+    const error = await gitHubEgressFetchForOrganization(
+      { STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', STS },
+      db,
+      ORGANIZATION
+    ).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(GitHubEgressRouteError);
     const routeError = error as GitHubEgressRouteError;
     expect(routeError).toMatchObject({

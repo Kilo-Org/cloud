@@ -77,7 +77,10 @@ function subject(overrides: Partial<GitHubSessionCapabilitySubject> = {}) {
 function createEntrypoint(): GitCommitSigningRPCEntrypoint {
   return new GitCommitSigningRPCEntrypoint(
     {} as ExecutionContext,
-    { STS: testSts({ SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: KEY }) } as never
+    {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS: testSts({ SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: KEY }),
+    } as never
   );
 }
 

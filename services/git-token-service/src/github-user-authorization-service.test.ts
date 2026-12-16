@@ -198,6 +198,7 @@ function conditionColumnNames(value: unknown, seen = new Set<object>()): string[
 
 function makeService(extra: Record<string, unknown> = {}) {
   return new GitHubUserAuthorizationService({
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     HYPERDRIVE: { connectionString: 'postgres://test' },
     USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID: 'active',
     USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY: Buffer.from(activePublicKey).toString('base64'),
@@ -479,7 +480,11 @@ describe('GitHubUserAuthorizationService envelope selection', () => {
 
   it('classifies missing private-key configuration separately', async () => {
     await expect(
-      makeService({ STS: testSts({}) }).selectUserAuthorization({
+      makeService({
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        STS: testSts({}),
+      }).selectUserAuthorization({
         userId: 'user_1',
         githubRepo: 'acme/repo',
       })
@@ -494,6 +499,7 @@ describe('GitHubUserAuthorizationService envelope selection', () => {
 
     await expect(
       makeService({
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         STS: testSts({
           USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY: Buffer.from(ecKey).toString('base64'),
         }),

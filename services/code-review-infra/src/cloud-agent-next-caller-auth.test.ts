@@ -37,6 +37,7 @@ function harness(environment?: string, url = environment === 'production' ? PROD
   const mint = vi.fn(async (request: MintRequest) => minted(request));
   vi.stubGlobal('fetch', urlFetch);
   const env = {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     CLOUD_AGENT_NEXT_URL: url,
     ENVIRONMENT: environment,
     STS: { mintTokens: mint },

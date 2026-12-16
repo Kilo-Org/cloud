@@ -97,7 +97,11 @@ describe('classifier usage identity', () => {
     const first = await buildClassifierUsage(payload, identity, costUsd, createdAt);
     const other = await buildClassifierUsage(
       payload,
-      { ...identity, ...change },
+      {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        ...identity,
+        ...change,
+      },
       costUsd,
       createdAt
     );
@@ -108,13 +112,21 @@ describe('classifier usage identity', () => {
     const efficientUsage = await buildClassifierUsage(payload, identity, costUsd, createdAt);
     const frontierUsage = await buildClassifierUsage(
       payload,
-      { ...identity, scope: 'frontier' },
+      {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        ...identity,
+        scope: 'frontier',
+      },
       costUsd,
       createdAt
     );
     const customUsage = await buildClassifierUsage(
       payload,
-      { ...identity, scope: 'custom:router-1' },
+      {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        ...identity,
+        scope: 'custom:router-1',
+      },
       costUsd,
       createdAt
     );
@@ -127,7 +139,12 @@ describe('classifier usage identity', () => {
   it('bills a custom router call under the custom router model ID', async () => {
     const usage = await buildClassifierUsage(
       payload,
-      { ...identity, scope: 'custom:router-1', requestedModel: 'kilo-auto/custom/org/team' },
+      {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        ...identity,
+        scope: 'custom:router-1',
+        requestedModel: 'kilo-auto/custom/org/team',
+      },
       costUsd,
       createdAt
     );
@@ -178,6 +195,7 @@ describe('classifier usage identity', () => {
     const organizationId = '00000000-0000-4000-8000-000000000001';
     const usage = await buildClassifierUsage(
       {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         ...payload,
         organizationId,
         sessionId: 'session\u00001',
@@ -266,7 +284,11 @@ describe('classifier usage delivery', () => {
       await recordClassifierUsage(env, payload, { ...identity, kind }, costUsd, createdAt);
       const expected = await buildClassifierUsage(
         payload,
-        { ...identity, kind },
+        {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          ...identity,
+          kind,
+        },
         costUsd,
         createdAt
       );
@@ -287,7 +309,11 @@ describe('classifier usage delivery', () => {
     await recordClassifierUsage(
       env,
       payload,
-      { ...identity, scope: 'custom:router-1' },
+      {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        ...identity,
+        scope: 'custom:router-1',
+      },
       costUsd,
       createdAt
     );
@@ -309,7 +335,11 @@ describe('classifier usage delivery', () => {
     await expect(
       recordClassifierUsage(
         env,
-        { ...payload, organizationId: 'private-invalid-org-id' },
+        {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          ...payload,
+          organizationId: 'private-invalid-org-id',
+        },
         identity,
         costUsd,
         createdAt
@@ -360,6 +390,7 @@ describe('classifier usage delivery', () => {
     );
     const outcome = await writeClassifierUsage(
       {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         KILO_WEB_API_BASE_URL: 'https://app.kilo.ai' as Env['KILO_WEB_API_BASE_URL'],
         STS: stsBinding({ INTERNAL_API_SECRET: 'test-internal-secret' }),
       },
@@ -384,6 +415,8 @@ describe('classifier usage delivery', () => {
     await expect(
       writeClassifierUsage(
         {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           KILO_WEB_API_BASE_URL: 'https://app.kilo.ai' as Env['KILO_WEB_API_BASE_URL'],
           STS: stsBinding({}),
         },
@@ -405,6 +438,7 @@ describe('classifier usage delivery', () => {
     const minted: unknown[] = [];
     const outcome = await writeClassifierUsage(
       {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         KILO_WEB_API_BASE_URL: 'https://app.kilo.ai' as Env['KILO_WEB_API_BASE_URL'],
         WEB_INTERNAL_AUTH: 'sts',
         STS: {
@@ -435,7 +469,10 @@ describe('classifier usage delivery', () => {
     });
     expect(readBundle).not.toHaveBeenCalled();
     expect(minted).toEqual([
-      { tokens: [{ audience: 'web', scope: 'web:usage.classifier.record' }] },
+      {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        tokens: [{ audience: 'web', scope: 'web:usage.classifier.record' }],
+      },
     ]);
   });
 
@@ -451,6 +488,7 @@ describe('classifier usage delivery', () => {
     const minted: unknown[] = [];
     const outcome = await writeClassifierUsage(
       {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         KILO_WEB_API_BASE_URL: 'https://app.kilo.ai' as Env['KILO_WEB_API_BASE_URL'],
         STS_ENVIRONMENT: 'production',
         WEB_INTERNAL_AUTH: 'legacy',
@@ -481,7 +519,10 @@ describe('classifier usage delivery', () => {
     });
     expect(readBundle).not.toHaveBeenCalled();
     expect(minted).toEqual([
-      { tokens: [{ audience: 'web', scope: 'web:usage.classifier.record' }] },
+      {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        tokens: [{ audience: 'web', scope: 'web:usage.classifier.record' }],
+      },
     ]);
   });
 
@@ -491,6 +532,7 @@ describe('classifier usage delivery', () => {
     await expect(
       writeClassifierUsage(
         {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           KILO_WEB_API_BASE_URL: 'https://app.kilo.ai' as Env['KILO_WEB_API_BASE_URL'],
           WEB_INTERNAL_AUTH: 'sts',
         },

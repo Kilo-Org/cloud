@@ -107,6 +107,7 @@ describe.skipIf(!databaseUrl)(
         stripe_customer_id: 'synthetic',
       });
       const configuration = {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         HYPERDRIVE: { connectionString: databaseUrl },
         GITHUB_APP_SLUG: 'kiloconnect',
         GITHUB_APP_CLIENT_ID: 'synthetic-client',

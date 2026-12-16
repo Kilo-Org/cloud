@@ -271,10 +271,7 @@ function operatorRouteSetup(env: Env, ctx: ExecutionContext, config: UtsConfig, 
       connectionString,
       keys: shardAccessTokenKeys(env, config),
       scope,
-      sso: stsSsoAuthority(
-        env.STS,
-        config,
-        ctx,
+      sso: stsSsoAuthority(env.STS, config, ctx, () =>
         brokerProofFromEnv(env, 'uts', config.environment)
       ),
     }),
@@ -296,10 +293,14 @@ function liveAuthorityPorts(
   return {
     orgs:
       mint?.orgsDirectory ??
-      stsOrgsDirectory(env.STS, config, ctx, brokerProofFromEnv(env, 'uts', config.environment)),
+      stsOrgsDirectory(env.STS, config, ctx, () =>
+        brokerProofFromEnv(env, 'uts', config.environment)
+      ),
     sso:
       mint?.ssoAuthority ??
-      stsSsoAuthority(env.STS, config, ctx, brokerProofFromEnv(env, 'uts', config.environment)),
+      stsSsoAuthority(env.STS, config, ctx, () =>
+        brokerProofFromEnv(env, 'uts', config.environment)
+      ),
   };
 }
 
@@ -434,10 +435,7 @@ function botTokenDeps(
                     binding.connectionString,
                     ctx,
                     mint.orgsDirectory ??
-                      stsOrgsDirectory(
-                        env.STS,
-                        config,
-                        ctx,
+                      stsOrgsDirectory(env.STS, config, ctx, () =>
                         brokerProofFromEnv(env, 'uts', config.environment)
                       )
                   )
@@ -604,10 +602,14 @@ function accountDeps(
   const ports: AccountPorts = {
     orgs:
       mint.orgsDirectory ??
-      stsOrgsDirectory(env.STS, config, ctx, brokerProofFromEnv(env, 'uts', config.environment)),
+      stsOrgsDirectory(env.STS, config, ctx, () =>
+        brokerProofFromEnv(env, 'uts', config.environment)
+      ),
     sso:
       mint.ssoAuthority ??
-      stsSsoAuthority(env.STS, config, ctx, brokerProofFromEnv(env, 'uts', config.environment)),
+      stsSsoAuthority(env.STS, config, ctx, () =>
+        brokerProofFromEnv(env, 'uts', config.environment)
+      ),
   };
   const notices: CredentialNotices = async notice => {
     const email = noticeEmailTransport(await mailSettingsFor(env, secrets, config), platformFetch);
@@ -885,10 +887,7 @@ async function handleMintRequest(
       connectionString,
       ctx,
       mintOf().serviceTokens,
-      botRuntimeLinkValidator(
-        env.STS,
-        config,
-        ctx,
+      botRuntimeLinkValidator(env.STS, config, ctx, () =>
         brokerProofFromEnv(env, 'uts', config.environment)
       ),
       liveAuthorityPorts(env, ctx, config, mintOf())
@@ -911,10 +910,7 @@ async function handleMintRequest(
         ? {
             config,
             store: botRuntimeDelegations(binding.connectionString, ctx, service.deps.ports),
-            validateLink: botRuntimeLinkValidator(
-              env.STS,
-              config,
-              ctx,
+            validateLink: botRuntimeLinkValidator(env.STS, config, ctx, () =>
               brokerProofFromEnv(env, 'uts', config.environment)
             ),
             validateAutomation: automationRuntimeLinkValidator(
@@ -922,7 +918,7 @@ async function handleMintRequest(
               config,
               ctx,
               env.WEBHOOK_RUNTIME_ADMISSION,
-              brokerProofFromEnv(env, 'uts', config.environment)
+              () => brokerProofFromEnv(env, 'uts', config.environment)
             ),
             publish: feedPublisher(env, config, ctx),
             sign: service.deps.sign,
@@ -1158,10 +1154,7 @@ async function handleMintRequest(
       config,
       callers: mintOf().serviceTokens,
       store: workSources(connectionString, ctx, lightPorts()),
-      validateLink: workGrantLinkValidator(
-        env.STS,
-        config,
-        ctx,
+      validateLink: workGrantLinkValidator(env.STS, config, ctx, () =>
         brokerProofFromEnv(env, 'uts', config.environment)
       ),
     });
@@ -1253,10 +1246,7 @@ async function handleMintRequest(
       callers: mintOf().serviceTokens,
       store: workSources(connectionString, ctx, lightPorts()),
       publish: feedPublisher(env, config, ctx),
-      validateWebRevocation: workGrantLinkValidator(
-        env.STS,
-        config,
-        ctx,
+      validateWebRevocation: workGrantLinkValidator(env.STS, config, ctx, () =>
         brokerProofFromEnv(env, 'uts', config.environment)
       ),
       revokeGitForgeGrant: (grantId: string, scope: string) =>

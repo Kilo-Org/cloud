@@ -24,6 +24,8 @@ export type WebPost =
   | { status: 'token_failed'; reason: string; deniedReason?: string }
   | { status: 'request_failed'; reason: 'timeout' | 'network' };
 
+export type WebBrokerProof = BrokerProofOptions | (() => BrokerProofOptions);
+
 export type WebPostCall = {
   /** The STS scope of the token Web's route checks. */
   scope: string;
@@ -34,7 +36,7 @@ export type WebPostCall = {
   /** Defaults to the authority and sign-in calls' 8 seconds. */
   timeoutMs?: number;
   /** The per-workload broker caller proof settings the `mintTokens` call carries. */
-  brokerProof: BrokerProofOptions;
+  brokerProof: WebBrokerProof;
 };
 
 export async function postWeb(
@@ -55,8 +57,9 @@ export async function postWeb(
   if (!canMint(binding)) return { status: 'unavailable', reason: 'no_binding' };
   let read;
   try {
+    const proof = call.brokerProof;
     read = await readStsToken(binding, { audience: 'web', scope: call.scope }, context, {
-      brokerProof: call.brokerProof,
+      brokerProof: typeof proof === 'function' ? proof() : proof,
     });
   } catch {
     return { status: 'token_failed', reason: 'threw' };

@@ -33,6 +33,7 @@ import {
 
 type MockEnv = {
   STS: Env['STS'];
+  STS_BROKER_CALLER_HMAC_KEY?: string;
   HYPERDRIVE: { connectionString: string };
   WORKER_ENV: string;
 };
@@ -70,6 +71,7 @@ vi.mock('@kilocode/db/client', () => ({
 }));
 
 const defaultEnv: MockEnv = {
+  STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
   STS: stsBinding({ NEXTAUTH_SECRET: TEST_JWT_SECRET }),
   HYPERDRIVE: { connectionString: 'postgres://test' },
   WORKER_ENV: 'production',
@@ -399,6 +401,7 @@ describe('UTS bearer on the chat routes', () => {
     });
     const ctx = createExecutionContext();
     const testEnv: Env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ...workerEnv,
       STS: defaultEnv.STS,
       WORKER_ENV: options.workerEnv ?? 'development',
@@ -645,6 +648,7 @@ describe('UTS bearer on the chat routes', () => {
     const { feed } = await fixture;
     const ctx = createExecutionContext();
     const worker = new KiloChatService(ctx, {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ...workerEnv,
       STS: stsBinding({ NEXTAUTH_SECRET: TEST_JWT_SECRET, GATEWAY_TOKEN_SECRET: TEST_JWT_SECRET }),
       WORKER_ENV: 'development',

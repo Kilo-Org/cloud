@@ -16,10 +16,10 @@ import {
   type UtsSignInResolveRequest,
   type UtsSignInResolveResponse,
 } from '@kilocode/uts-contracts';
-import type { BrokerProofOptions } from '@kilocode/sts-contracts';
+
 import { Buffer } from 'node:buffer';
 import type { Env, UtsConfig } from '../env';
-import { postWeb } from '../web-internal';
+import { postWeb, type WebBrokerProof } from '../web-internal';
 
 /** Web's resolve and create answers are small documents, never held whole beyond this. */
 const WEB_RESPONSE_MAX_BYTES = 64 * 1024;
@@ -122,7 +122,7 @@ export function signInResolver(
   binding: Env['STS'],
   config: UtsConfig,
   context: ExecutionContext,
-  brokerProof: BrokerProofOptions
+  brokerProof: WebBrokerProof
 ): SignInResolver {
   return async (input, signIn) => {
     const startedAt = Date.now();
@@ -248,7 +248,7 @@ export function signUpCreator(
   binding: Env['STS'],
   config: UtsConfig,
   context: ExecutionContext,
-  brokerProof: BrokerProofOptions
+  brokerProof: WebBrokerProof
 ): SignInCreator {
   return async input => {
     const startedAt = Date.now();

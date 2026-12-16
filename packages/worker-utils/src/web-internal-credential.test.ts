@@ -184,7 +184,17 @@ describe('webInternalCredential', () => {
     const binding = issuing();
     const legacy = legacySecret('shared-secret');
 
-    const credential = await webInternalCredential({ STS: binding }, STS_WEB_SCIM_SYNC, legacy);
+    const brokerProof = vi.fn(() => {
+      throw new Error('proof is required only for STS');
+    });
+    const credential = await webInternalCredential(
+      { STS: binding },
+      STS_WEB_SCIM_SYNC,
+      legacy,
+      undefined,
+      { brokerProof }
+    );
+    expect(brokerProof).not.toHaveBeenCalled();
 
     expect(credential).toEqual({
       kind: 'ready',

@@ -23,6 +23,7 @@ const currentPepperByUserId = new Map<string, KiloUserPepperResult>();
 /** A fresh STS binding whose bundle serves `value` as NEXTAUTH_SECRET. */
 function stsServing(value: string): BundleBinding {
   return {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     getBundle: async () => ({
       status: 'ok',
       workload: 'event-service',
@@ -46,6 +47,7 @@ const STS_DENIED = {
  */
 function makeEnv(): AuthEnv {
   return {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     STS: stsServing(TEST_JWT_SECRET),
     NEXTAUTH_SECRET: { get: async () => 'legacy-signer-production-never-reads' },
     HYPERDRIVE: { connectionString: 'postgres://test' },
@@ -470,6 +472,7 @@ describe('authenticateToken signer-read labels', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     return {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       unavailable: () =>
         error.mock.calls.filter(call => call[0] === SECRET_UNAVAILABLE_EVENT).map(call => call[1]),
       markers: () => log.mock.calls.filter(call => call[0] === STS_SOURCE_READ_EVENT),
@@ -508,7 +511,11 @@ describe('authenticateToken signer-read labels', () => {
 
   it.each<[string, Partial<AuthEnv>, string | RegExp]>([
     ['binding_missing', { STS: undefined }, /STS service binding is missing/],
-    ['empty', { STS: stsServing('') }, /not configured/],
+    [
+      'empty',
+      { STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', STS: stsServing('') },
+      /not configured/,
+    ],
   ])('labels a %s signer read and keeps its error', async (reason, override, error) => {
     const logs = captureLabels();
     const { token } = await signEventServiceToken({ pepper: 'pepper-current', env: 'production' });

@@ -28,6 +28,7 @@ class TestLifecycle extends GitHubAppCredentialLifecycle {
 
 function lifecycle(): TestLifecycle {
   return new TestLifecycle({
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     GITHUB_APP_CLIENT_ID: 'synthetic-client',
     STS: testSts({ GITHUB_APP_CLIENT_SECRET: 'synthetic-secret' }),
     GITHUB_EGRESS_ORIGIN: EGRESS_ORIGIN,

@@ -13,11 +13,11 @@ import {
   UtsSsoResolveResponseSchema,
   signInAdmissionOf,
 } from '@kilocode/uts-contracts';
-import type { BrokerProofOptions } from '@kilocode/sts-contracts';
+
 import type { WaitUntil } from '../db/client';
 import type { Env, UtsConfig } from '../env';
 import { readBoundedText } from '../request-body';
-import { postWeb } from '../web-internal';
+import { postWeb, type WebBrokerProof } from '../web-internal';
 import type { OrgsDirectory, SignInOrgAdmission, SsoAuthority } from './ports';
 
 /** The step of the call that refused it; ids and outcomes only, never a token or an input. */
@@ -65,7 +65,7 @@ async function readWebAnswer(
   context: WaitUntil,
   call: { scope: string; path: string; body: unknown; headers?: Record<string, string> },
   event: 'uts.sso_authority.failed' | 'uts.orgs_directory.failed',
-  brokerProof: BrokerProofOptions
+  brokerProof: WebBrokerProof
 ): Promise<{ body: unknown; headers: Headers } | null> {
   const startedAt = Date.now();
   const elapsed = () => Date.now() - startedAt;
@@ -136,7 +136,7 @@ export function stsSsoAuthority(
   binding: Env['STS'],
   config: UtsConfig,
   context: WaitUntil,
-  brokerProof: BrokerProofOptions
+  brokerProof: WebBrokerProof
 ): SsoAuthority {
   return async input => {
     const answer = await readWebAnswer(
@@ -171,7 +171,7 @@ export function stsOrgsDirectory(
   binding: Env['STS'],
   config: UtsConfig,
   context: WaitUntil,
-  brokerProof: BrokerProofOptions
+  brokerProof: WebBrokerProof
 ): OrgsDirectory {
   return async input => {
     const answer = await readWebAnswer(
@@ -206,7 +206,7 @@ export function stsSignInOrgAdmission(
   binding: Env['STS'],
   config: UtsConfig,
   context: WaitUntil,
-  brokerProof: BrokerProofOptions
+  brokerProof: WebBrokerProof
 ): SignInOrgAdmission {
   return async input => {
     const answer = await readWebAnswer(

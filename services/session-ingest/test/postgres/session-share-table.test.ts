@@ -4,7 +4,11 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 
 vi.mock('@kilocode/db/client', async importOriginal => {
   const actual = await importOriginal<typeof DbClient>();
-  return { ...actual, getWorkerDb: vi.fn() };
+  return {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+    ...actual,
+    getWorkerDb: vi.fn(),
+  };
 });
 
 import { createDrizzleClient, getWorkerDb } from '@kilocode/db/client';
@@ -28,6 +32,7 @@ let client: ReturnType<typeof createDrizzleClient>;
 
 function makeEnv(): SessionShareTokenEnv {
   return {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     STS: testSts({ SESSION_SHARE_JWT_SECRET: SECRET, NEXTAUTH_SECRET: SECRET }),
     SESSION_SHARE_TOKEN_MIN_IAT: '0',
     HYPERDRIVE: { connectionString: process.env.POSTGRES_URL ?? '' },

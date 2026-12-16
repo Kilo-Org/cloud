@@ -37,14 +37,22 @@ function stsBinding(bundle = okBundle({ INTERNAL_API_SECRET: 'bundle-internal' }
 describe('readAutoRoutingSecret', () => {
   it.each(NAMES)('reads %s from the bundle', async name => {
     const sts = stsBinding(okBundle({ [name]: 'bundle-value' }));
-    expect(await readAutoRoutingSecret({ STS: sts.binding }, name)).toBe('bundle-value');
+    expect(
+      await readAutoRoutingSecret(
+        { STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', STS: sts.binding },
+        name
+      )
+    ).toBe('bundle-value');
     expect(sts.getBundle).toHaveBeenCalledOnce();
   });
 
   it('refuses a name the bundle does not serve', async () => {
     const sts = stsBinding(okBundle({}, ['OPENROUTER_API_KEY']));
     await expect(
-      readAutoRoutingSecret({ STS: sts.binding }, 'OPENROUTER_API_KEY')
+      readAutoRoutingSecret(
+        { STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', STS: sts.binding },
+        'OPENROUTER_API_KEY'
+      )
     ).rejects.toBeInstanceOf(SecretUnavailableError);
   });
 
@@ -56,7 +64,10 @@ describe('readAutoRoutingSecret', () => {
 
   it('serves every read in an isolate from one bundle call', async () => {
     const sts = stsBinding(okBundle({ INTERNAL_API_SECRET: 'bundle-internal' }));
-    const env = { STS: sts.binding };
+    const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS: sts.binding,
+    };
 
     expect(await readAutoRoutingSecret(env, 'INTERNAL_API_SECRET')).toBe('bundle-internal');
     expect(await readAutoRoutingSecret(env, 'INTERNAL_API_SECRET')).toBe('bundle-internal');

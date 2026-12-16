@@ -133,6 +133,7 @@ function installFetch(): void {
 /** The bindings the paid worker reads; a test needs no other Env field. */
 const paidBindings = (database: D1Database = db) =>
   ({
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     BENCH_DB: database,
     KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
     INTERNAL_API_SECRET_PROD: { get: async () => 'secret' },
@@ -1395,6 +1396,7 @@ describe('receipt reconciliation', () => {
       const minted: unknown[] = [];
       const summary = await reconcilePaidUsageReceipts(
         {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           ...paidBindings(db),
           WEB_INTERNAL_AUTH: 'sts',
           STS: {
@@ -1433,6 +1435,7 @@ describe('receipt reconciliation', () => {
       const minted: unknown[] = [];
       const summary = await reconcilePaidUsageReceipts(
         {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           ...paidBindings(db),
           STS_ENVIRONMENT: 'production',
           WEB_INTERNAL_AUTH: 'legacy',
@@ -3609,6 +3612,7 @@ describe('paid request staging liveness', () => {
       );
 
     const summary = await reconcilePaidBenchmarkRequests({
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       BENCH_DB: faulty,
       KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
       INTERNAL_API_SECRET_PROD: { get: async () => 'secret' },

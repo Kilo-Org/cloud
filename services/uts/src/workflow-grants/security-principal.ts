@@ -1,4 +1,4 @@
-import type { BrokerProofOptions, MintRequest, MintResult } from '@kilocode/sts-contracts';
+import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
 import {
   BotRuntimeLinkResultSchema,
   UTS_AUTOMATION_RUNTIME_ADMISSION_PATH,
@@ -14,7 +14,7 @@ import {
 } from '@kilocode/uts-contracts';
 import type { UtsConfig } from '../env';
 import type { BotRuntime, ValidateBotRuntimeLink } from '../exchange/bot-runtime';
-import { postWeb } from '../web-internal';
+import { postWeb, type WebBrokerProof } from '../web-internal';
 import type {
   SecurityPrincipalResolver,
   WorkGrantLinkValidator,
@@ -30,7 +30,7 @@ async function requestWorkGrantWeb(
   path: string,
   scope: string,
   input: unknown,
-  brokerProof: BrokerProofOptions
+  brokerProof: WebBrokerProof
 ): Promise<Response | null> {
   const posted = await postWeb(binding, config, context, {
     scope,
@@ -46,7 +46,7 @@ export function securityPrincipalResolver(
   binding: Partial<PrincipalMintBinding> | undefined,
   config: UtsConfig,
   ctx: ExecutionContext,
-  brokerProof: BrokerProofOptions
+  brokerProof: WebBrokerProof
 ): SecurityPrincipalResolver {
   return async input => {
     try {
@@ -78,7 +78,7 @@ export function workGrantLinkValidator(
   binding: Partial<PrincipalMintBinding> | undefined,
   config: UtsConfig,
   ctx: ExecutionContext,
-  brokerProof: BrokerProofOptions
+  brokerProof: WebBrokerProof
 ): WorkGrantLinkValidator & WebWorkGrantRevokeValidator {
   return async (input: Parameters<WorkGrantLinkValidator | WebWorkGrantRevokeValidator>[0]) => {
     try {
@@ -105,7 +105,7 @@ export function botRuntimeLinkValidator(
   binding: Partial<PrincipalMintBinding> | undefined,
   config: UtsConfig,
   ctx: ExecutionContext,
-  brokerProof: BrokerProofOptions
+  brokerProof: WebBrokerProof
 ): ValidateBotRuntimeLink {
   return async input => {
     try {
@@ -137,7 +137,7 @@ export function automationRuntimeLinkValidator(
   config: UtsConfig,
   ctx: ExecutionContext,
   webhook: WebhookRuntimeAdmissionBinding | undefined,
-  brokerProof: BrokerProofOptions
+  brokerProof: WebBrokerProof
 ): NonNullable<BotRuntime['validateAutomation']> {
   return async (source, cloudAgentSessionId, phase) => {
     try {

@@ -33,6 +33,7 @@ function fixture(
   }));
   return {
     env: {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       KILOCODE_BACKEND_BASE_URL: baseUrl ?? 'https://api.kilo.ai',
       INTERNAL_API_SECRET_PROD: { get: store },
       WORKER_ENV: 'production',

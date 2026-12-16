@@ -211,7 +211,7 @@ type WebStsEnv = Pick<WebInternalAuthEnv, 'STS' | 'STS_ISSUER'>;
 type WebCredentialOptions = {
   ctx?: ServiceTokensExecutionContext;
   signal?: AbortSignal;
-  brokerProof: BrokerProofOptions;
+  brokerProof: BrokerProofOptions | (() => BrokerProofOptions);
 };
 
 async function resolveWebStsCredential(
@@ -226,9 +226,11 @@ async function resolveWebStsCredential(
     const local = env.STS_ISSUER === LOCAL_STS_ISSUER && isLocalWebOrigin(url);
     if (!local) return unavailable(target, 'origin_mismatch');
   }
+  if (env.STS === undefined) return unavailable(target, 'sts_binding_missing');
+  const proof = options.brokerProof;
   const read = await readStsToken(env.STS, target, options.ctx, {
     signal: options.signal,
-    brokerProof: options.brokerProof,
+    brokerProof: typeof proof === 'function' ? proof() : proof,
   });
   if (read.kind === 'token') return { kind: 'sts', token: read.token };
   switch (read.reason) {

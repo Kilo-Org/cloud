@@ -133,6 +133,7 @@ function refusedPins(
 
 function env() {
   return {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     BENCH_DB: db,
     KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
     STS: stsBinding({ INTERNAL_API_SECRET: 'secret' }),
@@ -381,6 +382,7 @@ describe('paid billing outbox', () => {
       const minted: unknown[] = [];
       const summary = await drainPaidBillingOutbox(
         {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           ...env(),
           WEB_INTERNAL_AUTH: 'sts',
           STS: {
@@ -388,6 +390,7 @@ describe('paid billing outbox', () => {
             async mintTokens(request) {
               minted.push(request);
               return {
+                STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
                 status: 'ok',
                 tokens: request.tokens.map(({ audience, scope }) => ({
                   status: 'issued',
@@ -420,6 +423,7 @@ describe('paid billing outbox', () => {
       const minted: unknown[] = [];
       const summary = await drainPaidBillingOutbox(
         {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           ...env(),
           STS_ENVIRONMENT: 'production',
           WEB_INTERNAL_AUTH: 'legacy',
@@ -428,6 +432,7 @@ describe('paid billing outbox', () => {
             async mintTokens(request) {
               minted.push(request);
               return {
+                STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
                 status: 'ok',
                 tokens: request.tokens.map(({ audience, scope }) => ({
                   status: 'issued',

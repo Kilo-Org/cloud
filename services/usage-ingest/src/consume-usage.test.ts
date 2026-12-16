@@ -9,6 +9,7 @@ import { exaMessage, exaRecord } from './exa-usage.test-fixture';
 import { WRITER_TEST_TOKEN, writerTokenBinding } from './writer-credential.test-fixture';
 
 const env = {
+  STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
   STS: writerTokenBinding(),
   USAGE_WRITER_URL: 'http://127.0.0.1:8799/api/internal/usage/record',
   USAGE_WRITER_PROTECTION_BYPASS: 'synthetic-bypass',
@@ -384,6 +385,7 @@ describe('usage consumer', () => {
       const { fetch, logs, processingLogs } = setup();
       const msg = message(failure === 'invalid' ? { core: { id: 'sensitive-invalid-id' } } : usage);
       await worker.queue(batch([msg]), {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         ...env,
         ...(failure === 'missing_url' ? { USAGE_WRITER_URL: undefined } : {}),
         ...(failure === 'missing_sts' ? { STS: undefined } : {}),
@@ -1246,7 +1248,11 @@ describe('tagged Enkrypt usage messages', () => {
   ])('retries without network I/O when the writer URL is %s', async (_label, url) => {
     const { fetch, processingLogs } = setup();
     const msg = message(enkryptMessage);
-    await worker.queue(batch([msg]), { ...env, USAGE_WRITER_URL: url });
+    await worker.queue(batch([msg]), {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      ...env,
+      USAGE_WRITER_URL: url,
+    });
     expect(fetch).not.toHaveBeenCalled();
     expect(msg.retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 60 });
     expect(outcomes(processingLogs)).toEqual([
@@ -1474,7 +1480,11 @@ describe('tagged Exa usage messages', () => {
   ])('retries without network I/O when the writer URL is %s', async (_label, url) => {
     const { fetch, processingLogs } = setup();
     const msg = message(exaMessage);
-    await worker.queue(batch([msg]), { ...env, USAGE_WRITER_URL: url });
+    await worker.queue(batch([msg]), {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      ...env,
+      USAGE_WRITER_URL: url,
+    });
     expect(fetch).not.toHaveBeenCalled();
     expect(msg.retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 60 });
     expect(outcomes(processingLogs)).toEqual([
@@ -1525,6 +1535,7 @@ describe('writer destination pin', () => {
     const mintTokens = vi.fn();
     const msg = message();
     await worker.queue(batch([msg]), {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ...env,
       STS_ENVIRONMENT: 'production',
       USAGE_WRITER_URL: url,

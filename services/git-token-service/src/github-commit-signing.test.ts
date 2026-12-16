@@ -99,7 +99,11 @@ function encryptFixture(value: string, aad: string): string {
   return encryptKeyedEnvelope(
     value,
     SCHEME,
-    { keyId: 'active', publicKeyPem: activePublicKey },
+    {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      keyId: 'active',
+      publicKeyPem: activePublicKey,
+    },
     aad
   );
 }
@@ -124,7 +128,11 @@ function makeRow(overrides: Record<string, unknown> = {}) {
     signing_key_encrypted: encryptKeyedEnvelope(
       signingKey.privateKeyPem,
       SCHEME,
-      { keyId: 'active', publicKeyPem: activePublicKey },
+      {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        keyId: 'active',
+        publicKeyPem: activePublicKey,
+      },
       signingKeyAad()
     ),
     signing_public_key: signingKey.publicKey,
@@ -155,6 +163,7 @@ function createService(
 ) {
   return new GitHubUserAuthorizationService(
     {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       HYPERDRIVE: { connectionString: 'postgres://unused' },
       USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID: 'active',
       USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY: Buffer.from(activePublicKey).toString('base64'),
@@ -166,7 +175,9 @@ function createService(
         ...values,
       }),
     } as never,
-    {} as ExecutionContext
+    {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+    } as ExecutionContext
   );
 }
 
@@ -181,7 +192,11 @@ function verifySignature(signature: string, commit: Uint8Array) {
       execFileSync(
         'ssh-keygen',
         ['-Y', 'verify', '-f', allowedPath, '-I', EMAIL, '-n', 'git', '-s', signaturePath],
-        { input: Buffer.from(commit), stdio: ['pipe', 'pipe', 'pipe'] }
+        {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          input: Buffer.from(commit),
+          stdio: ['pipe', 'pipe', 'pipe'],
+        }
       );
     } catch (error) {
       // Some environments (minimal CI containers) lack OpenSSH and cannot
@@ -252,8 +267,13 @@ describe('GitHubUserAuthorizationService.signCommitForUser', () => {
 
   it('refuses a delisted user even with a matching stored key and tuple', async () => {
     const result = await createService(
-      {},
-      { GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS: 'another-user' }
+      {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      },
+      {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS: 'another-user',
+      }
     ).signCommitForUser({
       kiloUserId: KILO_USER_ID,
       githubUserId: GITHUB_USER_ID,
@@ -268,8 +288,11 @@ describe('GitHubUserAuthorizationService.signCommitForUser', () => {
   it('signs for a member of an enrolled organization when no user id is listed', async () => {
     database.organizationMembership = true;
     const result = await createService(
-      {},
       {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      },
+      {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS: 'another-user',
         GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS: ORGANIZATION_ID,
       }
@@ -287,8 +310,11 @@ describe('GitHubUserAuthorizationService.signCommitForUser', () => {
 
   it('refuses an account with no membership in an enrolled organization', async () => {
     const result = await createService(
-      {},
       {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      },
+      {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS: 'another-user',
         GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS: ORGANIZATION_ID,
       }
@@ -306,8 +332,11 @@ describe('GitHubUserAuthorizationService.signCommitForUser', () => {
 
   it('stops signing as soon as the organization membership is gone', async () => {
     const service = createService(
-      {},
       {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      },
+      {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS: 'another-user',
         GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS: ORGANIZATION_ID,
       }
@@ -332,8 +361,11 @@ describe('GitHubUserAuthorizationService.signCommitForUser', () => {
 
   it('ignores malformed and wildcard organization ids without a query', async () => {
     const result = await createService(
-      {},
       {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      },
+      {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS: 'another-user',
         GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS: '*, not-a-uuid',
       }
@@ -351,8 +383,13 @@ describe('GitHubUserAuthorizationService.signCommitForUser', () => {
 
   it('enables a listed user id without reading membership', async () => {
     const result = await createService(
-      {},
-      { GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS: ORGANIZATION_ID }
+      {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      },
+      {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS: ORGANIZATION_ID,
+      }
     ).signCommitForUser({
       kiloUserId: KILO_USER_ID,
       githubUserId: GITHUB_USER_ID,
@@ -369,8 +406,11 @@ describe('GitHubUserAuthorizationService.signCommitForUser', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     database.membershipQueryError = true;
     const result = await createService(
-      {},
       {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      },
+      {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS: 'another-user',
         GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS: ORGANIZATION_ID,
       }
@@ -398,8 +438,11 @@ describe('GitHubUserAuthorizationService.signCommitForUser', () => {
   it('fails closed and logs a structured warning without a database binding', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const result = await createService(
-      {},
       {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      },
+      {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         HYPERDRIVE: undefined,
         GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS: 'another-user',
         GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS: ORGANIZATION_ID,
@@ -431,6 +474,7 @@ describe('GitHubUserAuthorizationService.signCommitForUser', () => {
         signingKey.privateKeyPem,
         SCHEME,
         {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           keyId: 'retired',
           publicKeyPem: retired.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
         },
@@ -440,6 +484,7 @@ describe('GitHubUserAuthorizationService.signCommitForUser', () => {
     const result = await createService({
       USER_GITHUB_APP_TOKEN_DECRYPT_PRIVATE_KEYS: JSON.stringify([
         {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           keyId: 'retired',
           privateKey: Buffer.from(
             retired.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
@@ -534,6 +579,7 @@ describe('terminal revocation', () => {
       }
     ).revokeCurrentGeneration(
       {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         update: () => ({
           set: (values: Record<string, unknown>) => {
             database.updates.push(values);
@@ -567,8 +613,11 @@ describe('GitHubUserAuthorizationService.selectUserAuthorization', () => {
 
   function enroll(envOverrides: Record<string, unknown> = {}) {
     return createService(
-      {},
       {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      },
+      {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS: 'another-user',
         GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS: ORGANIZATION_ID,
         ...envOverrides,
@@ -640,8 +689,13 @@ describe('GitHubUserAuthorizationService.selectUserAuthorization', () => {
   it('grants signing to a listed user id without reading membership', async () => {
     database.organizationMembership = false;
     const selection = await createService(
-      {},
-      { GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS: ORGANIZATION_ID }
+      {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      },
+      {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS: ORGANIZATION_ID,
+      }
     ).selectUserAuthorization({
       userId: KILO_USER_ID,
       githubRepo: 'acme/repo',

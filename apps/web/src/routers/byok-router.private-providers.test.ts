@@ -1503,11 +1503,10 @@ describe('BYOK private providers', () => {
           expect(body).not.toHaveProperty('model');
           expect(body).toMatchObject({ anthropic_version: 'vertex-2023-10-16', max_tokens: 256 });
         } else {
-          // The temperature Mistral recommends, which gateway requests to Mistral models get too.
+          // The requested id `vertex-model` does not trigger Mistral's default temperature.
           expect(body).toEqual({
             model: 'mistral-medium-3',
             messages: [{ role: 'user', content: 'Say hi' }],
-            temperature: 0.2,
             max_tokens: 256,
           });
         }

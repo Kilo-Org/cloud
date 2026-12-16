@@ -365,7 +365,7 @@ const ProviderRoutingDecisionSchema = z.object({
 
 export type ProviderRoutingDecision = z.infer<typeof ProviderRoutingDecisionSchema>;
 
-const ByokFailoverAttemptSchema = z.object({
+const RouteFailoverAttemptSchema = z.object({
   provider_type: ProviderTypeSchema,
   byok_provider_ids: z.array(UserByokProviderIdSchema),
   status: z.number().int(),
@@ -373,12 +373,11 @@ const ByokFailoverAttemptSchema = z.object({
   error_code: z.string().optional(),
   /** Until the attempt returned, including any bounded check for a streamed refusal. */
   duration_ms: z.number().int().nonnegative(),
-  /** `failed-over`: the next BYOK key took the request. The last attempt is `served` or `failed`. */
+  /** `failed-over`: another route was tried. The last attempt is `served` or `failed`. */
   outcome: z.enum(['failed-over', 'served', 'failed']),
   /**
-   * On a final `failed` attempt, why no further key was tried: none of the remaining keys could take
-   * the request, the shared upstream budget ran out, the client went away, or the gateway the key
-   * routes through does not list the model.
+   * On a final `failed` attempt, why no further route was tried. `no-keys-left` means no
+   * remaining route could serve the request.
    */
   stop_reason: z
     .enum(['no-keys-left', 'budget-exhausted', 'client-disconnected', 'model-unavailable'])
@@ -390,7 +389,7 @@ const ByokFailoverAttemptSchema = z.object({
   kilo_credits_fallback: z.literal(true).optional(),
 });
 
-export type ByokFailoverAttempt = z.infer<typeof ByokFailoverAttemptSchema>;
+export type RouteFailoverAttempt = z.infer<typeof RouteFailoverAttemptSchema>;
 
 /** A `<usage_id>.json` object in the AI provider metadata bucket. */
 export const KiloRoutingDecisionRecordSchema = ProviderRoutingDecisionSchema.extend({
@@ -411,8 +410,8 @@ export const KiloRoutingDecisionRecordSchema = ProviderRoutingDecisionSchema.ext
    * carry it, and support may be re-added in the future.
    */
   enkrypt_output: EnkryptOutputGuardrailReportSchema.optional(),
-  /** Every upstream attempt, in order, when a failing BYOK key failed over to the owner's next key. */
-  byok_failover_attempts: z.array(ByokFailoverAttemptSchema).optional(),
+  /** Ordered attempts for all route failovers, including partner fallback. The v1 field name predates partner routes. */
+  byok_failover_attempts: z.array(RouteFailoverAttemptSchema).optional(),
   /** Allowlisted error from the final response. Recovered errors belong only to their attempt. */
   upstream_error_code: ChatGptSharingLimitCodeSchema.optional(),
   /** Kilo's own facts about the request, such as the upstream response id. Absent on older records. */

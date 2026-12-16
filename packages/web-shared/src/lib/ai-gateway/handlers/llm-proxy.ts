@@ -11,7 +11,7 @@ import { determineFallbackFeature } from '@kilocode/web-shared/lib/ai-gateway/de
 import { validateFeatureHeader, FEATURE_HEADER } from '@kilocode/web-shared/lib/feature-detection';
 import { BRIEFING_SETTLEMENT_HEADER } from '@kilocode/web-shared/lib/agent-briefing-usage';
 import { getEffectiveProviderPrivacy } from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
-import { sendUpstreamAttemptWithByokFailover } from '@kilocode/web-shared/lib/ai-gateway/providers/byok-failover';
+import { sendUpstreamWithFailover } from '@kilocode/web-shared/lib/ai-gateway/providers/route-failover';
 import type { SendUpstreamAttemptResult } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-attempt';
 import { debugSaveProxyRequest } from '@kilocode/web-shared/lib/debugUtils';
 import { setTag, startInactiveSpan } from '@sentry/nextjs';
@@ -702,7 +702,7 @@ export async function handleLlmProxyRequest(
     providerContext,
     request: sentRequest,
     failoverAttempts,
-  } = await sendUpstreamAttemptWithByokFailover(
+  } = await sendUpstreamWithFailover(
     {
       providerContext: route,
       request: requestBodyParsed,
@@ -732,7 +732,7 @@ export async function handleLlmProxyRequest(
     // fixed at admission, and a key failover would change it and bill a different account.
     benchmark ? [] : failoverRoutes
   );
-  if (failoverAttempts) providerMetadataCapture?.captureByokFailoverAttempts(failoverAttempts);
+  if (failoverAttempts) providerMetadataCapture?.captureRouteFailoverAttempts(failoverAttempts);
   const terminalStatus = benchmarkTerminalNoChargeStatus(benchmark, attempt);
   if (terminalStatus !== null) {
     recordTerminalNoChargeReceipt(usageContext, terminalStatus, logMicrodollarUsage, after);

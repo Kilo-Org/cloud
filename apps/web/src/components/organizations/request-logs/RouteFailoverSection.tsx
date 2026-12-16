@@ -1,5 +1,5 @@
 import { getByokProviderDisplayName } from '@/lib/byok/provider-names';
-import type { RequestLogByokFailoverAttempt } from '@/lib/request-logs/routing-details';
+import type { RequestLogRouteFailoverAttempt } from '@/lib/request-logs/routing-details';
 import { capitalize } from '@/lib/utils';
 import { DetailSection, ToneBadge } from './detail-primitives';
 import { formatDurationMs } from './format';
@@ -37,7 +37,7 @@ function partnerOutcomeOf(outcome: string) {
 }
 
 function partnerAttemptName(
-  attempt: RequestLogByokFailoverAttempt,
+  attempt: RequestLogRouteFailoverAttempt,
   partnerInferenceProvider: string | undefined
 ): string {
   if (attempt.provider_type === 'partner') {
@@ -46,7 +46,7 @@ function partnerAttemptName(
   return (attempt.provider_type && gatewayName(attempt.provider_type)) ?? 'Kilo gateway';
 }
 
-function keyName(attempt: RequestLogByokFailoverAttempt): string {
+function keyName(attempt: RequestLogRouteFailoverAttempt): string {
   if (isKiloCreditsFallbackAttempt(attempt)) return 'Kilo credits fallback';
   if (attempt.provider_type === 'openai-chatgpt') return 'ChatGPT connection';
   if (attempt.provider_type === 'claude-billing') return 'Claude organization';
@@ -56,7 +56,7 @@ function keyName(attempt: RequestLogByokFailoverAttempt): string {
 }
 
 /** A provider key sent through Kilo's Vercel AI Gateway route; the user's own gateway key is the gateway. */
-function isThroughVercel(attempt: RequestLogByokFailoverAttempt): boolean {
+function isThroughVercel(attempt: RequestLogRouteFailoverAttempt): boolean {
   if (isKiloCreditsFallbackAttempt(attempt)) return false;
   return (
     attempt.provider_type === 'vercel' && !attempt.byok_provider_ids.includes('vercel-ai-gateway')
@@ -70,7 +70,7 @@ const ROUTE_DESCRIPTION =
   'The upstream provider returned an error, so Kilo retried with the next route in order.';
 
 function byokFailoverDescription(
-  attempts: RequestLogByokFailoverAttempt[],
+  attempts: RequestLogRouteFailoverAttempt[],
   kiloCreditsFallback: boolean | undefined,
   fallbackSource: string | undefined,
   ownerType: string | null | undefined
@@ -96,7 +96,7 @@ function byokFailoverDescription(
 }
 
 function partnerFallbackDescription(
-  attempts: RequestLogByokFailoverAttempt[],
+  attempts: RequestLogRouteFailoverAttempt[],
   partnerInferenceProvider: string | undefined
 ): string {
   const intro = `${capitalize(partnerName(partnerInferenceProvider))} returned an error, so Kilo sent the request through its own gateway instead. Both are paid with Kilo credits;`;
@@ -105,14 +105,14 @@ function partnerFallbackDescription(
     : `${intro} the gateway failed too, so nothing was served.`;
 }
 
-export function ByokFailoverSection({
+export function RouteFailoverSection({
   attempts,
   partnerInferenceProvider,
   kiloCreditsFallback,
   kiloCreditsFallbackSource,
   ownerType,
 }: {
-  attempts: RequestLogByokFailoverAttempt[];
+  attempts: RequestLogRouteFailoverAttempt[];
   /** The partner a partner-first Kilo route tried first, when the routing record names it. */
   partnerInferenceProvider?: string;
   /** The owner's fall-back-to-Kilo-credits setting as the request applied it. */

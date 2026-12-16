@@ -10,15 +10,16 @@ export interface GmailPushQueueMessage {
 }
 
 // Extend `wrangler types` with typed queue messages and runtime bindings.
-export type AppEnv = Env & BrokerProofEnv & {
-  GMAIL_PUSH_QUEUE: Queue<GmailPushQueueMessage>;
-  IDEMPOTENCY: DurableObjectNamespace<GmailPushIdempotency>;
-  // `wrangler types` has not run for the SecretsBroker binding yet; this is its RPC shape: the
-  // bundle reader and the token minter of the same `SecretsBroker` entrypoint.
-  STS?: StsBinding;
-  WORKER_ENV?: string;
-  KILOCLAW_PLATFORM_AUTH?: string;
-};
+export type AppEnv = Env &
+  BrokerProofEnv & {
+    GMAIL_PUSH_QUEUE: Queue<GmailPushQueueMessage>;
+    IDEMPOTENCY: DurableObjectNamespace<GmailPushIdempotency>;
+    // `wrangler types` has not run for the SecretsBroker binding yet; this is its RPC shape: the
+    // bundle reader and the token minter of the same `SecretsBroker` entrypoint.
+    STS?: StsBinding;
+    WORKER_ENV?: string;
+    KILOCLAW_PLATFORM_AUTH?: string;
+  };
 
 export type HonoContext = {
   Bindings: AppEnv;

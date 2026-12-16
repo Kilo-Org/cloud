@@ -31,10 +31,11 @@ type LegacyBindings = Partial<Record<BindingName, LegacySecretValue>>;
  * `wrangler dev`, which `.dev.vars` sets) reads the Secrets Store binding, a `.dev.vars` string
  * included. Any other value, an absent one included, reads neither and refuses.
  */
-export type GmailPushSecretsEnv = BrokerProofEnv & LegacyBindings & {
-  WORKER_ENV?: string;
-  STS?: BundleBinding;
-};
+export type GmailPushSecretsEnv = BrokerProofEnv &
+  LegacyBindings & {
+    WORKER_ENV?: string;
+    STS?: BundleBinding;
+  };
 
 export type SecretsSource = 'secrets-store' | 'sts';
 

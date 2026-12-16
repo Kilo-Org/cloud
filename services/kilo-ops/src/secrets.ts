@@ -31,12 +31,13 @@ type BindingName = (typeof BINDINGS)[KiloOpsSecretName];
  * deployment holds, `sts` reads the bundle. An absent selector means `secrets-store`; any other
  * value refuses every read. A failed bundle read fails the read; it never falls back.
  */
-export type KiloOpsSecretsEnv = BrokerProofEnv & Partial<Record<BindingName, LegacySecretValue>> & {
-  SECRETS_SOURCE?: string;
-  STS?: BundleBinding;
-  /** `production` or `development`: only a production deployment gets logged for a missing source. */
-  ENVIRONMENT?: string;
-};
+export type KiloOpsSecretsEnv = BrokerProofEnv &
+  Partial<Record<BindingName, LegacySecretValue>> & {
+    SECRETS_SOURCE?: string;
+    STS?: BundleBinding;
+    /** `production` or `development`: only a production deployment gets logged for a missing source. */
+    ENVIRONMENT?: string;
+  };
 
 type SecretsSource = 'secrets-store' | 'sts';
 

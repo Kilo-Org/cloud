@@ -1411,7 +1411,7 @@ describe('SandboxControlV2 credentials (B3)', () => {
 
   it('sends the expected review head commit to a capable wrapper and keeps it stored', async () => {
     const provider = createFakeProvider();
-    const { stub } = await setupSyntheticVercel(provider);
+    const stub = await setup(provider, createScmBroker());
     const expectedHeadSha = '0123456789abcdef0123456789abcdef01234567';
     const input = prepareInput(
       SESSION,
@@ -1434,7 +1434,7 @@ describe('SandboxControlV2 credentials (B3)', () => {
 
   it('omits the expected review head commit from a pre-deploy wrapper but keeps it stored', async () => {
     const provider = createFakeProvider();
-    const { stub } = await setupSyntheticVercel(provider);
+    const stub = await setup(provider, createScmBroker());
     const expectedHeadSha = '0123456789abcdef0123456789abcdef01234567';
     const input = prepareInput(
       SESSION,
@@ -1460,7 +1460,7 @@ describe('SandboxControlV2 credentials (B3)', () => {
     'projects the expected review head commit on session.attach only for a %s wrapper',
     async (_label, capable) => {
       const provider = createFakeProvider();
-      const { stub } = await setupSyntheticVercel(provider);
+      const stub = await setup(provider, createScmBroker());
       const expectedHeadSha = '0123456789abcdef0123456789abcdef01234567';
       const input = prepareInput(
         SESSION,

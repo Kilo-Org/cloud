@@ -262,9 +262,7 @@ export async function findOrganizationMemberBalanceRow(
         eq(organization_user_usage.limit_type, limitType),
         eq(
           organization_user_usage.usage_date,
-          limitType === 'monthly'
-            ? sql`date_trunc('month', CURRENT_DATE)::date`
-            : sql`CURRENT_DATE`
+          limitType === 'monthly' ? sql`date_trunc('month', CURRENT_DATE)::date` : sql`CURRENT_DATE`
         )
       )
     )

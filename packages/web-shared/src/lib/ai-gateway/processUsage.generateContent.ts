@@ -111,7 +111,7 @@ export function getGenerateContentTokens(
   return {
     inputTokens: (usage?.promptTokenCount ?? 0) + (usage?.toolUsePromptTokenCount ?? 0),
     outputTokens: (usage?.candidatesTokenCount ?? 0) + (usage?.thoughtsTokenCount ?? 0),
-    reasoningTokens: usage?.thoughtsTokenCount || undefined,
+    reasoningTokens: usage?.thoughtsTokenCount ?? undefined,
     cacheHitTokens: usage?.cachedContentTokenCount ?? 0,
     cacheWriteTokens: 0,
   };

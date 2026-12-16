@@ -1522,7 +1522,7 @@ export function processOpenRouterUsage(
       usage?.prompt_tokens_details?.cache_creation_input_tokens ??
       0,
     outputTokens: usage?.completion_tokens ?? 0,
-    reasoningTokens: usage?.completion_tokens_details?.reasoning_tokens || undefined,
+    reasoningTokens: usage?.completion_tokens_details?.reasoning_tokens ?? undefined,
     ...costs,
     is_byok: costs.is_byok ?? extractVercelIsByok(vercelProviderMetadata?.gateway),
   };

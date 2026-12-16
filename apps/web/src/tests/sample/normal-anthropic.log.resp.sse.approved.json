@@ -15,6 +15,7 @@
   "cacheHitTokens": 31429,
   "cacheWriteTokens": 0,
   "outputTokens": 49,
+  "reasoningTokens": 0,
   "cost_mUsd": 14132,
   "is_byok": null
 }

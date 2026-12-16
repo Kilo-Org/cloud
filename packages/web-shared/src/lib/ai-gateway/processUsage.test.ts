@@ -1484,6 +1484,7 @@ describe('logMicrodollarUsage', () => {
 
   test.each([
     { reasoningTokens: undefined, expectedCost: 120 },
+    { reasoningTokens: 0, expectedCost: 100 },
     { reasoningTokens: 5, expectedCost: 110 },
   ])(
     'prices Vercel generation usage with response reasoning count $reasoningTokens',
@@ -1507,14 +1508,20 @@ describe('logMicrodollarUsage', () => {
         },
       });
 
-      await processTokenData(
+      const response = { ...BASE_USAGE_STATS, messageId, inference_provider: null };
+      const usage = processOpenRouterUsage(
         {
-          ...BASE_USAGE_STATS,
-          messageId,
-          inference_provider: null,
+          prompt_tokens: 100,
+          completion_tokens: 50,
+          completion_tokens_details: { reasoning_tokens: reasoningTokens },
           is_byok: false,
-          reasoningTokens,
+          cost: 0.0005,
         },
+        response,
+        'vercel'
+      );
+      await processTokenData(
+        { ...response, ...usage },
         {
           ...context,
           provider: 'vercel',

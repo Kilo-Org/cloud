@@ -3361,6 +3361,13 @@
       "when": 1797354274511,
       "tag": "0479_anonymous_safety_identifiers",
       "breakpoints": true
+    },
+    {
+      "idx": 480,
+      "version": "7",
+      "when": 1797370699108,
+      "tag": "0480_session_closed_turns",
+      "breakpoints": true
     }
   ]
 }

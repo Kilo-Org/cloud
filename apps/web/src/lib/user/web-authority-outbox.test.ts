@@ -423,7 +423,11 @@ describe('Web lifecycle authority outbox', () => {
     ).resolves.toEqual([
       expect.objectContaining({
         kind: 'email',
-        body: { primary_email: 'fixture@example.invalid', move: { kind: 'unconfirmed' } },
+        body: {
+          actor,
+          primary_email: 'fixture@example.invalid',
+          move: { kind: 'unconfirmed' },
+        },
       }),
     ]);
   });

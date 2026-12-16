@@ -3084,8 +3084,14 @@ export async function softDeleteUser(userId: string) {
   if (!user) return;
 
   await assertUserCanBeSoftDeleted(userId);
+  const holdRequired = await requiresWebAuthorityHold(userId);
+  if (!webAuthorityEnabled() && holdRequired) {
+    throw new WebAuthorityHoldUnavailable(
+      'Hold-enrolled authority deletion requires active copy transport'
+    );
+  }
   let erasedDeviceSessionIds: string[] = [];
-  if (webAuthorityEnabled() && (await requiresWebAuthorityHold(userId))) {
+  if (holdRequired) {
     const effects = [
       { kind: 'revoke', body: { actor: 'system:account-deletion', reason: 'account_deleted' } },
     ] as const;
@@ -3115,11 +3121,6 @@ export async function softDeleteUser(userId: string) {
     });
     await releaseErasedDeviceSessions(userId, erasedDeviceSessionIds);
     return;
-  }
-  if (!webAuthorityEnabled() && (await requiresWebAuthorityHold(userId))) {
-    throw new WebAuthorityHoldUnavailable(
-      'Hold-enrolled authority deletion requires active copy transport'
-    );
   }
 
   await deleteUserClaudeProfiles(userId);

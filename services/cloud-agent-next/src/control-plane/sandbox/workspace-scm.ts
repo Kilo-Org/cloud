@@ -19,6 +19,7 @@ import {
   workspaceScmGrantCurrent,
   workspaceScmIssueFailure,
   workspaceScmTargets,
+  WorkspaceScmIssueTimeout,
   WorkspaceScmRefusal,
   writeWorkspaceScmGrant,
   type WorkspaceScmDatabase,
@@ -78,6 +79,26 @@ export function revokeStaleWorkspaceScmGrant(
 }
 
 type ScmEnv = Partial<Pick<Env, 'GIT_TOKEN_SERVICE'>>;
+
+/**
+ * Settles with `work`, or rejects with a timeout once `deadlineAt` passes. A membership read or a
+ * broker call that never answers then cannot hold the work that waits on it; its late answer is
+ * ignored.
+ */
+async function beforeDeadline<T>(work: Promise<T>, deadlineAt: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(
+      () => reject(new WorkspaceScmIssueTimeout()),
+      Math.max(0, deadlineAt - Date.now())
+    );
+  });
+  try {
+    return await Promise.race([work, expired]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /** Issuance attempts for one preparation; a refusal is never retried. */
 const ISSUE_ATTEMPTS = 3;
@@ -194,7 +215,10 @@ export function createWorkspaceScm(
         if (workspace === null || workspace.workspaceId !== input.workspaceId)
           throw new Error('The workspace changed during preparation');
         return {
-          grant: await issue(workspace, input.allocationId, targets, readWorkspaceScmGrant(db)),
+          grant: await beforeDeadline(
+            issue(workspace, input.allocationId, targets, readWorkspaceScmGrant(db)),
+            input.deadlineAt
+          ),
         };
       } catch (error) {
         failure = workspaceScmIssueFailure(error);

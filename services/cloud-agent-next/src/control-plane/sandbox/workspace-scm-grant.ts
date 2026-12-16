@@ -99,6 +99,14 @@ export const workspaceScmGrantSchema = workspaceScmShape.superRefine((grant, ctx
 export type WorkspaceScmGrant = z.infer<typeof workspaceScmGrantSchema>;
 
 /** The workspace names a repository the platform cannot issue a contained capability for. */
+/** Issuance did not answer before the deadline of the work that needed it. */
+export class WorkspaceScmIssueTimeout extends Error {
+  constructor() {
+    super('Workspace SCM issuance did not answer in time');
+    this.name = 'WorkspaceScmIssueTimeout';
+  }
+}
+
 export class WorkspaceScmRefusal extends Error {
   constructor(readonly reason: 'unsupported_repository_platform' | 'unsupported_repository_host') {
     super('The workspace repository cannot use a contained credential');
@@ -341,6 +349,12 @@ export function workspaceScmIssueFailure(error: unknown): WorkspaceScmIssueFailu
   if (cause instanceof AwsScmContainmentError) return denied(cause.reason);
   if (cause instanceof WorkspaceScmRefusal) return denied(cause.reason);
   if (cause instanceof OrganizationAccessRevokedError) return denied('organization_access_revoked');
+  if (cause instanceof WorkspaceScmIssueTimeout)
+    return {
+      code: 'repository_credential_unavailable',
+      retryable: true,
+      reason: 'scm_capability_timeout',
+    };
   if (cause instanceof ScmCapabilityIssueError && cause.ambiguousInstallation)
     return {
       code: 'repository_credential_unavailable',

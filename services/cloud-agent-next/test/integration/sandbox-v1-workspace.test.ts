@@ -4396,6 +4396,30 @@ describe('sandbox v1 workspace credential grant', () => {
     expect(provider.launchEnvs).toHaveLength(0);
   });
 
+  it('fails a preparation whose credential broker never answers by its deadline', async () => {
+    const { stub, provider } = await adoptedStub(
+      { mode: 'repository', repositories: [{ fullName: 'o/r' }] },
+      { GIT_TOKEN_SERVICE: { issueGitHubSessionCapability: () => new Promise(() => {}) } }
+    );
+    await runInDurableObject(stub, async instance => {
+      setTimers(instance, { routePreparationMs: 3_000 });
+    });
+    await stub.prepareWorkspaceSandbox({
+      spec: { ...prepareSpec, mode: 'repository', git: { url: 'https://github.com/o/r' } },
+    });
+    const { wrapper, allocationId } = await connect(provider);
+    await wrapper.hello({ wrapperId: 'wr_broker_stalled', allocationId, sandboxV1: true });
+    await waitFor(
+      async () =>
+        expect((await stub.getWorkspaceSandboxStatus()).workspace?.lastError).toBe(
+          'repository_credential_unavailable'
+        ),
+      { timeout: 8_000 }
+    );
+    const frame = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit'], 200);
+    expect(frame?.type).not.toBe('sandbox.prepare');
+  });
+
   it('revokes the grant of a ready repository workspace when it stops', async () => {
     const { stub, provider } = await adoptedStub({
       mode: 'repository',

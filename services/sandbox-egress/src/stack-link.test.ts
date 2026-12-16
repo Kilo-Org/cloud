@@ -13,7 +13,12 @@ import {
 } from '@kilocode/worker-utils/aws-stack-proxy';
 import { buildEgressAuditRequest } from '@kilocode/worker-utils/egress-audit';
 import { createHostCertificates, createProxyAuthority } from './host-certificates.js';
-import { createStackLink, MAX_BODY_CARRYING_DECISIONS, type LinkSocket } from './stack-link.js';
+import {
+  createStackLink,
+  MAX_BODY_CARRYING_DECISIONS,
+  MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX,
+  type LinkSocket,
+} from './stack-link.js';
 import { createOwnershipMonitor } from './stack-proxy.js';
 import { createTransparentTlsServer } from './transparent-tls.js';
 const installationId = '00000000-0000-4000-8000-000000000000';
@@ -35,6 +40,77 @@ const proof = {
   sessionToken: 'dG9rZW4=',
   authorization: 'signed',
 };
+const grantFor = (n: number): AwsStackProxyGrant => ({
+  ...grant,
+  address: `10.0.1.2${n}`,
+  sandboxId: `sbx_${n}`,
+  allocationId: `11111111-1111-4111-8111-${String(n).padStart(12, '0')}`,
+  allocationRef: `allocation-${n}`,
+});
+const graphqlRequest = () =>
+  new Request('https://api.github.com/graphql', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${githubAlias}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ query: 'query { viewer { login } }' }),
+  });
+/** A GraphQL POST whose body stalls in `pull` until the reader cancels it. */
+function stalledGraphqlRequest(): Request {
+  let release = () => {};
+  const pending = new Promise<void>(resolve => {
+    release = resolve;
+  });
+  const body = new ReadableStream<Uint8Array>({
+    async pull() {
+      await pending;
+    },
+    cancel() {
+      release();
+    },
+  });
+  const init: RequestInit & { duplex: 'half' } = {
+    method: 'POST',
+    headers: { authorization: `Bearer ${githubAlias}`, 'content-type': 'application/json' },
+    body,
+    duplex: 'half',
+  };
+  return new Request('https://api.github.com/graphql', init);
+}
+/** Fails fast when a request that should be refused instead waits for a Worker reply. */
+async function refusedResponse(
+  call: (signal: AbortSignal) => Promise<Response>
+): Promise<Response> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 100);
+  try {
+    return await call(controller.signal);
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+/** Answers SCM decisions with a forward and signs commit requests. */
+function authorizeScmAndSign(socket: FakeSocket) {
+  const send = socket.send.bind(socket);
+  socket.send = data => {
+    send(data);
+    const message = JSON.parse(data) as AwsStackProxyMessage;
+    if (message.type === 'scm')
+      queueMicrotask(() =>
+        socket.receive({
+          type: 'scm_result',
+          id: message.id,
+          result: { kind: 'forward', headers: [] },
+        })
+      );
+    if (message.type === 'git_sign')
+      queueMicrotask(() =>
+        socket.receive({
+          type: 'git_sign_result',
+          id: message.id,
+          result: { kind: 'signed', signature: 'armor' },
+        })
+      );
+  };
+}
 const row = () =>
   buildEgressAuditRequest({
     requestId: crypto.randomUUID(),
@@ -576,7 +652,7 @@ describe('stack proxy link', () => {
     await f.stop();
   });
 
-  it('refuses a carried body over the in-flight limit and frees its slot after the decision', async () => {
+  it('refuses a carried body over the per-sandbox in-flight limit and frees its slot after the decision', async () => {
     const f = link();
     const [socket] = f.sockets;
     await handshake(socket);
@@ -594,23 +670,14 @@ describe('stack proxy link', () => {
       () => {},
       new AbortController().signal
     );
-    const call = () =>
-      lease.forwardScm(
-        new Request('https://api.github.com/graphql', {
-          method: 'POST',
-          headers: {
-            authorization: `Bearer ${githubAlias}`,
-            'content-type': 'application/json',
-          },
-          body: JSON.stringify({ query: 'query { viewer { login } }' }),
-        }),
-        new AbortController().signal
-      );
-    const held = Array.from({ length: MAX_BODY_CARRYING_DECISIONS }, call);
-    await vi.waitFor(() => expect(sent).toHaveLength(MAX_BODY_CARRYING_DECISIONS));
-    const refused = await call();
+    const call = (signal: AbortSignal) => lease.forwardScm(graphqlRequest(), signal);
+    const held = Array.from({ length: MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX }, () =>
+      call(new AbortController().signal)
+    );
+    await vi.waitFor(() => expect(sent).toHaveLength(MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX));
+    const refused = await refusedResponse(call);
     expect(refused.status).toBe(503);
-    expect(sent).toHaveLength(MAX_BODY_CARRYING_DECISIONS);
+    expect(sent).toHaveLength(MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX);
     expect(warn).toHaveBeenCalledWith(
       JSON.stringify({ event: 'aws_stack_proxy_graphql_body_refused', reason: 'in_flight_limit' })
     );
@@ -621,15 +688,17 @@ describe('stack proxy link', () => {
       result: { kind: 'forward', headers: [] },
     });
     await expect(held[0].then(response => response.text())).resolves.toBe('git-response');
-    const retried = call();
-    await vi.waitFor(() => expect(sent).toHaveLength(MAX_BODY_CARRYING_DECISIONS + 1));
+    const retried = call(new AbortController().signal);
+    await vi.waitFor(() =>
+      expect(sent).toHaveLength(MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX + 1)
+    );
     socket.receive({
       type: 'scm_result',
-      id: sent[MAX_BODY_CARRYING_DECISIONS].id,
+      id: sent[MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX].id,
       result: { kind: 'deny', status: 403 },
     });
     expect((await retried).status).toBe(403);
-    for (const message of sent.slice(1, MAX_BODY_CARRYING_DECISIONS)) {
+    for (const message of sent.slice(1, MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX)) {
       socket.receive({
         type: 'scm_result',
         id: message.id,
@@ -639,6 +708,198 @@ describe('stack proxy link', () => {
     await Promise.all(held.slice(1));
     lease.release();
     await f.stop();
+  });
+
+  it('keeps body-carrying slots available for other sandboxes when one stalls GraphQL bodies', async () => {
+    const f = link();
+    const [socket] = f.sockets;
+    const [firstGrant, secondGrant] = [grantFor(0), grantFor(1)];
+    await handshake(socket, [firstGrant, secondGrant]);
+    authorizeScmAndSign(socket);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const first = await f.stack.grants.acquire(
+      firstGrant.address,
+      'api.github.com',
+      () => {},
+      new AbortController().signal
+    );
+    const second = await f.stack.grants.acquire(
+      secondGrant.address,
+      'api.github.com',
+      () => {},
+      new AbortController().signal
+    );
+    const stalled: Array<{ controller: AbortController; promise: Promise<Response> }> = [];
+    try {
+      for (let i = 0; i < MAX_BODY_CARRYING_DECISIONS; i += 1) {
+        const controller = new AbortController();
+        stalled.push({
+          controller,
+          promise: first.forwardScm(stalledGraphqlRequest(), controller.signal),
+        });
+      }
+      // Another sandbox still gets both a GraphQL decision and a commit-signing decision.
+      const otherGraphql = await second.forwardScm(graphqlRequest(), new AbortController().signal);
+      expect(otherGraphql.status).toBe(200);
+      expect(await otherGraphql.text()).toBe('git-response');
+      const otherSign = await f.stack.gitSign(
+        secondGrant,
+        'handle-token',
+        new TextEncoder().encode('commit'),
+        new AbortController().signal
+      );
+      expect(otherSign.status).toBe(200);
+      // The first sandbox can hold only its per-sandbox share; its excess requests fail fast.
+      const excess = await Promise.all(
+        stalled.slice(MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX).map(item => item.promise)
+      );
+      expect(excess.map(response => response.status)).toEqual([503, 503]);
+      expect(warn).toHaveBeenCalledWith(
+        JSON.stringify({ event: 'aws_stack_proxy_graphql_body_refused', reason: 'in_flight_limit' })
+      );
+    } finally {
+      for (const item of stalled) item.controller.abort();
+      await Promise.allSettled(stalled.map(item => item.promise));
+      first.release();
+      second.release();
+      await f.stop();
+    }
+  });
+
+  it('shares a sandbox cap across GraphQL bodies and commit signing', async () => {
+    const f = link();
+    const [socket] = f.sockets;
+    await handshake(socket);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const sentSign: Array<Extract<AwsStackProxyMessage, { type: 'git_sign' }>> = [];
+    const send = socket.send.bind(socket);
+    socket.send = data => {
+      send(data);
+      const message = JSON.parse(data) as AwsStackProxyMessage;
+      if (message.type === 'git_sign') sentSign.push(message);
+      if (message.type === 'scm')
+        queueMicrotask(() =>
+          socket.receive({
+            type: 'scm_result',
+            id: message.id,
+            result: { kind: 'forward', headers: [] },
+          })
+        );
+    };
+    const lease = await f.stack.grants.acquire(
+      grant.address,
+      'api.github.com',
+      () => {},
+      new AbortController().signal
+    );
+    const stallController = new AbortController();
+    const signController = new AbortController();
+    const stalled = lease.forwardScm(stalledGraphqlRequest(), stallController.signal);
+    const heldSign = f.stack.gitSign(
+      grant,
+      'handle-token',
+      new TextEncoder().encode('commit'),
+      signController.signal
+    );
+    try {
+      await vi.waitFor(() => expect(sentSign).toHaveLength(1));
+      const refusedSign = await refusedResponse(signal =>
+        f.stack.gitSign(grant, 'handle-token', new TextEncoder().encode('commit'), signal)
+      );
+      expect(refusedSign.status).toBe(503);
+      const refusedGraphql = await refusedResponse(signal =>
+        lease.forwardScm(graphqlRequest(), signal)
+      );
+      expect(refusedGraphql.status).toBe(503);
+      expect(warn).toHaveBeenCalledWith(
+        JSON.stringify({ event: 'aws_stack_proxy_git_sign_refused', reason: 'in_flight_limit' })
+      );
+      expect(warn).toHaveBeenCalledWith(
+        JSON.stringify({ event: 'aws_stack_proxy_graphql_body_refused', reason: 'in_flight_limit' })
+      );
+    } finally {
+      socket.receive({
+        type: 'git_sign_result',
+        id: sentSign[0].id,
+        result: { kind: 'deny', status: 403 },
+      });
+      await heldSign;
+      stallController.abort();
+      await stalled;
+      lease.release();
+      await f.stop();
+    }
+  });
+
+  it('releases a per-sandbox body slot immediately when the request aborts', async () => {
+    const f = link();
+    const [socket] = f.sockets;
+    await handshake(socket);
+    authorizeScmAndSign(socket);
+    const lease = await f.stack.grants.acquire(
+      grant.address,
+      'api.github.com',
+      () => {},
+      new AbortController().signal
+    );
+    const controllers = Array.from(
+      { length: MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX },
+      () => new AbortController()
+    );
+    const stalled = controllers.map(controller =>
+      lease.forwardScm(stalledGraphqlRequest(), controller.signal)
+    );
+    try {
+      const filled = await refusedResponse(signal => lease.forwardScm(graphqlRequest(), signal));
+      expect(filled.status).toBe(503);
+      controllers[0].abort();
+      await Promise.allSettled([stalled[0]]);
+      const freed = await lease.forwardScm(graphqlRequest(), new AbortController().signal);
+      expect(freed.status).toBe(200);
+      expect(await freed.text()).toBe('git-response');
+    } finally {
+      for (const controller of controllers) controller.abort();
+      await Promise.allSettled(stalled);
+      lease.release();
+      await f.stop();
+    }
+  });
+
+  it('caps body-carrying decisions process-wide across sandboxes', async () => {
+    const f = link();
+    const [socket] = f.sockets;
+    const [firstGrant, secondGrant, thirdGrant] = [grantFor(1), grantFor(2), grantFor(3)];
+    await handshake(socket, [firstGrant, secondGrant, thirdGrant]);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const acquire = (address: string) =>
+      f.stack.grants.acquire(address, 'api.github.com', () => {}, new AbortController().signal);
+    const first = await acquire(firstGrant.address);
+    const second = await acquire(secondGrant.address);
+    const third = await acquire(thirdGrant.address);
+    const stalled: Array<{ controller: AbortController; promise: Promise<Response> }> = [];
+    try {
+      for (const lease of [first, second]) {
+        for (let i = 0; i < MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX; i += 1) {
+          const controller = new AbortController();
+          stalled.push({
+            controller,
+            promise: lease.forwardScm(stalledGraphqlRequest(), controller.signal),
+          });
+        }
+      }
+      const refused = await refusedResponse(signal => third.forwardScm(graphqlRequest(), signal));
+      expect(refused.status).toBe(503);
+      expect(warn).toHaveBeenCalledWith(
+        JSON.stringify({ event: 'aws_stack_proxy_graphql_body_refused', reason: 'in_flight_limit' })
+      );
+    } finally {
+      for (const item of stalled) item.controller.abort();
+      await Promise.allSettled(stalled.map(item => item.promise));
+      first.release();
+      second.release();
+      third.release();
+      await f.stop();
+    }
   });
 
   it('sends one commit with its handle and returns the Worker signature armor', async () => {
@@ -704,7 +965,7 @@ describe('stack proxy link', () => {
     await f.stop();
   });
 
-  it('refuses a signing request over the in-flight body limit and frees its slot', async () => {
+  it('refuses a signing request over the per-sandbox in-flight limit and frees its slot', async () => {
     const f = link();
     const [socket] = f.sockets;
     await handshake(socket);
@@ -717,15 +978,12 @@ describe('stack proxy link', () => {
       if (message.type === 'git_sign') sent.push(message);
     };
     const commit = new TextEncoder().encode('commit');
-    const held = Array.from({ length: MAX_BODY_CARRYING_DECISIONS }, () =>
+    const held = Array.from({ length: MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX }, () =>
       f.stack.gitSign(grant, 'handle-token', commit, new AbortController().signal)
     );
-    await vi.waitFor(() => expect(sent).toHaveLength(MAX_BODY_CARRYING_DECISIONS));
-    const refused = await f.stack.gitSign(
-      grant,
-      'handle-token',
-      commit,
-      new AbortController().signal
+    await vi.waitFor(() => expect(sent).toHaveLength(MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX));
+    const refused = await refusedResponse(signal =>
+      f.stack.gitSign(grant, 'handle-token', commit, signal)
     );
     expect(refused.status).toBe(503);
     expect(warn).toHaveBeenCalledWith(
@@ -738,14 +996,16 @@ describe('stack proxy link', () => {
     });
     expect((await held[0]).status).toBe(403);
     const retried = f.stack.gitSign(grant, 'handle-token', commit, new AbortController().signal);
-    await vi.waitFor(() => expect(sent).toHaveLength(MAX_BODY_CARRYING_DECISIONS + 1));
+    await vi.waitFor(() =>
+      expect(sent).toHaveLength(MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX + 1)
+    );
     socket.receive({
       type: 'git_sign_result',
-      id: sent[MAX_BODY_CARRYING_DECISIONS].id,
+      id: sent[MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX].id,
       result: { kind: 'signed', signature: 'armor' },
     });
     expect((await retried).status).toBe(200);
-    for (const message of sent.slice(1, MAX_BODY_CARRYING_DECISIONS)) {
+    for (const message of sent.slice(1, MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX)) {
       socket.receive({
         type: 'git_sign_result',
         id: message.id,

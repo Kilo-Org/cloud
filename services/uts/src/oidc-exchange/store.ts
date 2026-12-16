@@ -1,4 +1,4 @@
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, sql } from 'drizzle-orm';
 import {
   UTS_OIDC_DEFAULT_TTL_SECONDS,
   UTS_OIDC_MAX_TTL_SECONDS,
@@ -157,29 +157,43 @@ export async function createOidcTrustPolicy(
       'Multi-tenant OIDC issuer requires a tenant-pinned subject pattern and immutable repository/project owner ID claims'
     );
   }
-  const existing = await listActiveOidcPoliciesForBot(store, input.botUserId);
-  if (existing.length >= 10) {
-    throw new Error('Maximum of 10 active OIDC trust policies per service account reached');
-  }
   const maxTtlSeconds = Math.min(
     UTS_OIDC_MAX_TTL_SECONDS,
     Math.max(UTS_OIDC_MIN_TTL_SECONDS, input.maxTtlSeconds ?? UTS_OIDC_DEFAULT_TTL_SECONDS)
   );
-  const [inserted] = await store.drizzle(db =>
-    db
-      .insert(oidcTrustPolicies)
-      .values({
-        orgId: input.orgId,
-        botUserId: input.botUserId,
-        name: input.name.trim(),
-        issuer: normalizedIssuer,
-        audience: input.audience?.trim() || null,
-        subjectPattern: input.subjectPattern,
-        extraClaims: input.extraClaims ?? {},
-        maxTtlSeconds,
-        createdBy: input.createdBy,
-      })
-      .returning()
+  const inserted = await store.drizzle(db =>
+    db.transaction(async tx => {
+      await tx.execute(
+        sql`SELECT pg_advisory_xact_lock(hashtext('oidc_policy:' || ${input.botUserId}))`
+      );
+      const existing = await tx
+        .select({ id: oidcTrustPolicies.id })
+        .from(oidcTrustPolicies)
+        .where(
+          and(
+            eq(oidcTrustPolicies.botUserId, input.botUserId),
+            eq(oidcTrustPolicies.status, 'active')
+          )
+        );
+      if (existing.length >= 10) {
+        throw new Error('Maximum of 10 active OIDC trust policies per service account reached');
+      }
+      const [row] = await tx
+        .insert(oidcTrustPolicies)
+        .values({
+          orgId: input.orgId,
+          botUserId: input.botUserId,
+          name: input.name.trim(),
+          issuer: normalizedIssuer,
+          audience: input.audience?.trim() || null,
+          subjectPattern: input.subjectPattern,
+          extraClaims: input.extraClaims ?? {},
+          maxTtlSeconds,
+          createdBy: input.createdBy,
+        })
+        .returning();
+      return row;
+    })
   );
   if (!inserted) {
     throw new Error('Failed to create OIDC trust policy');

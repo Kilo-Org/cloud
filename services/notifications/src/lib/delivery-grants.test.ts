@@ -228,6 +228,60 @@ describe('delivery grant liveness', () => {
     expect(kept).toEqual({ rows: [legacy], unknown: false, held: false });
   });
 
+  it('clears the UTS request timer after the answer settles', async () => {
+    const timerIds: Array<ReturnType<typeof setTimeout>> = [];
+    const realSetTimeout = globalThis.setTimeout;
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation((handler, ms, ...args) => {
+      const id = realSetTimeout(handler, ms, ...args);
+      if (ms === 5_000) timerIds.push(id);
+      return id;
+    });
+    const clear = vi.spyOn(globalThis, 'clearTimeout');
+    utsAnswers(pairs =>
+      Response.json({
+        live: pairs.filter(pair => pair.sid === LIVE_SID && pair.user_id === 'user-a'),
+      })
+    );
+    const liveness = utsGrantLiveness({ STS: mintBinding(true), WORKER_ENV: 'production' }, ctx);
+
+    const kept = await deliverableRows(rows(), liveness);
+
+    expect(kept.rows.map(row => row.token)).toEqual(['legacy', 'live']);
+    expect(timerIds.length).toBeGreaterThan(0);
+    for (const id of timerIds) {
+      expect(clear).toHaveBeenCalledWith(id);
+    }
+  });
+
+  it('cancels a non-200 answer body so a discarded answer does not keep its timer', async () => {
+    const cancelled: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(
+      async () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode('unavailable'));
+            },
+            cancel() {
+              cancelled.push('uts');
+            },
+          }),
+          { status: 503 }
+        )
+    );
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const liveness = utsGrantLiveness({ STS: mintBinding(true), WORKER_ENV: 'production' }, ctx);
+
+    const kept = await deliverableRows(rows(), liveness);
+
+    expect(kept.rows.map(row => row.token)).toEqual(['legacy']);
+    expect(cancelled).toEqual(['uts']);
+    expect(warn).toHaveBeenCalledWith('delivery_grants_unavailable', {
+      reason: 'status',
+      status: 503,
+    });
+  });
+
   it('skips a held grant and reports it, and retries when a producer omits held', async () => {
     let heldReported = true;
     utsAnswers(pairs =>

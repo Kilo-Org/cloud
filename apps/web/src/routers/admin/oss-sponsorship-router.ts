@@ -33,8 +33,7 @@ import { TRPCError } from '@trpc/server';
 import { getPrimaryGitHubIntegrationForOrganization } from '@/lib/integrations/db/platform-integrations';
 import { getAgentConfig } from '@/lib/agent-config/db/agent-configs';
 import { creditManagerProcedure } from '@/lib/trpc/admin-procedures';
-
-const MAX_OSS_MONTHLY_CREDITS_DOLLARS = 10_000;
+import { MAX_OSS_MONTHLY_CREDITS_DOLLARS } from '@/lib/oss-sponsorship/constants';
 
 const OssCsvRowSchema = z.object({
   githubUrl: z.string().url(),

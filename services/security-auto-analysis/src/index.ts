@@ -20,7 +20,7 @@ import {
 } from '@kilocode/worker-utils/scheduled-job-observability';
 import { consumeOwnerBatch } from './consumer.js';
 import { dispatchDueOwners } from './dispatcher.js';
-import { readSecurityAutoAnalysisSecret } from './secrets';
+import { type Env, readSecurityAutoAnalysisSecret } from './secrets';
 import {
   consumeAnalysisCallbackBatch,
   SecurityAnalysisCallbackPayloadSchema,
@@ -81,7 +81,7 @@ const CALLBACK_HEADER = 'x-callback-token';
 
 async function admitCallback(
   request: Request,
-  env: CloudflareEnv,
+  env: Env,
   ctx: ExecutionContext | undefined,
   kind: keyof typeof CALLBACK_LABELS,
   resourceId: string,
@@ -109,7 +109,7 @@ async function admitCallback(
 /** Web controls require STS; callbacks keep their independent check. */
 function webInternalRefusal(
   request: Request,
-  env: CloudflareEnv,
+  env: Env,
   ctx: ExecutionContext | undefined,
   route: InternalRouteContract
 ): Promise<Response | null> {
@@ -118,11 +118,7 @@ function webInternalRefusal(
   });
 }
 
-async function handleFetch(
-  request: Request,
-  env: CloudflareEnv,
-  ctx?: ExecutionContext
-): Promise<Response> {
+async function handleFetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
   const url = new URL(request.url);
 
   if (request.method === 'POST' && url.pathname === SECURITY_CALLBACK_BINDING_PATH) {
@@ -392,13 +388,13 @@ async function handleFetch(
 }
 
 export default {
-  async fetch(request: Request, env: CloudflareEnv, ctx?: ExecutionContext): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
     return handleFetch(request, env, ctx);
   },
 
   async scheduled(
     controller: ScheduledController,
-    env: CloudflareEnv,
+    env: Env,
     ctx?: ExecutionContext
   ): Promise<void> {
     const dispatchId = randomUUID();
@@ -433,11 +429,7 @@ export default {
     }
   },
 
-  async queue(
-    batch: MessageBatch<unknown>,
-    env: CloudflareEnv,
-    ctx?: ExecutionContext
-  ): Promise<void> {
+  async queue(batch: MessageBatch<unknown>, env: Env, ctx?: ExecutionContext): Promise<void> {
     if (batch.queue.startsWith('security-remediation-attempt-queue')) {
       await consumeRemediationAttemptBatch(batch, env, ctx);
       return;

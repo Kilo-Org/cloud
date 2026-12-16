@@ -1,3 +1,4 @@
+import { type StsBrokerEnv } from './secrets';
 import {
   AUTO_ROUTING_DENIED_MODELS_PATH,
   AutoRoutingDeniedModelsResponseSchema,
@@ -18,10 +19,8 @@ const DENIED_MODELS_TOKEN_WAIT_MS = 750;
 const DENIED_MODELS_ATTEMPTS = 2;
 const DENIED_MODELS_STS_ORIGIN = 'https://ai-gateway.kilo.ai';
 
-type GatewayPolicyEnv = Pick<Env, 'KILO_AI_GATEWAY_BASE_URL'> & {
-  STS_ENVIRONMENT?: string;
-  STS?: MintBinding & BundleBinding;
-};
+type GatewayPolicyEnv = Pick<Env, 'KILO_AI_GATEWAY_BASE_URL'> &
+  StsBrokerEnv & { STS?: MintBinding & BundleBinding };
 
 type PolicyCacheEntry = {
   expiresAt: number;

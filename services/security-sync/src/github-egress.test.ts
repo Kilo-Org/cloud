@@ -58,6 +58,27 @@ describe('gitHubEgressFetchForOrganization', () => {
     );
   });
 
+  it('passes the configured proof to the egress client', () => {
+    const key = 'security-sync-test-broker-key-0123456789';
+    gitHubEgressFetchForOrganization(
+      {
+        ENVIRONMENT: 'production',
+        GITHUB_EGRESS_ORG_IDS: ORGANIZATION,
+        GITHUB_EGRESS_ORIGIN: 'https://egress.example.com',
+        STS,
+        STS_BROKER_CALLER_HMAC_KEY: key,
+      },
+      ORGANIZATION
+    );
+
+    expect(createWorkerGitHubEgressFetchMock).toHaveBeenCalledWith(
+      expect.objectContaining({ STS }),
+      'cloudflare-security-sync',
+      ORGANIZATION,
+      { brokerProof: { key, caller: 'cloudflare-security-sync', environment: 'production' } }
+    );
+  });
+
   it('fails closed for an enrolled organization with no usable configuration', () => {
     createWorkerGitHubEgressFetchMock.mockImplementation(() => {
       throw new TypeError('egressOrigin must be an https origin');

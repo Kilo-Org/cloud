@@ -36,7 +36,7 @@ import {
   resolveNotificationRecipientUserIds,
   type SecurityNotificationOwner,
 } from './recipients';
-import { secretsSource, type SecuritySyncSecretsEnv } from '../secrets';
+import { stsBrokerProof, secretsSource, type SecuritySyncSecretsEnv } from '../secrets';
 
 const STUCK_CLAIM_RECOVERY_MINUTES = 5;
 const MAX_SLA_MATERIALIZATION_PER_TICK = 1000;
@@ -1218,7 +1218,8 @@ export async function runSecurityNotificationSweep(
             header: 'X-Internal-Secret',
             secret: () => readInternalSecret(env),
           },
-          `${backendUrl}/api/internal/security-agent/notifications`
+          `${backendUrl}/api/internal/security-agent/notifications`,
+          { brokerProof: stsBrokerProof(env) }
         )
       : undefined;
     if (!backendUrl || credential?.kind !== 'ready') {

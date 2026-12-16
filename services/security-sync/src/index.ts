@@ -1,3 +1,4 @@
+import { type Env } from './secrets';
 import {
   STS_SECURITY_SYNC_DISMISS_FINDING,
   STS_SECURITY_SYNC_MANUAL_SYNC,
@@ -184,7 +185,7 @@ function isStrictTrueRolloutFlag(value: string | undefined, name: string): boole
   return false;
 }
 
-function getEnvironment(env: CloudflareEnv): string | undefined {
+function getEnvironment(env: Env): string | undefined {
   if ('ENVIRONMENT' in env && typeof env.ENVIRONMENT === 'string') {
     return env.ENVIRONMENT;
   }
@@ -548,7 +549,7 @@ async function settleSecurityLedgerForTerminalCommand(
 
 async function processSecurityDismissMessage(
   message: Message<SecuritySyncQueueMessage>,
-  env: CloudflareEnv
+  env: Env
 ): Promise<boolean> {
   const parsed = SecurityDismissMessageSchema.safeParse(message.body);
   if (!parsed.success) return false;
@@ -608,7 +609,7 @@ async function processSecurityDismissMessage(
 
 async function processSecuritySyncMessage(
   message: Message<SecuritySyncQueueMessage>,
-  env: CloudflareEnv
+  env: Env
 ): Promise<void> {
   const parsed = SecuritySyncMessageSchema.safeParse(message.body);
   if (!parsed.success) {
@@ -837,7 +838,7 @@ const receiver = createInternalServiceReceiver({
 
 function webInternalRefusal(
   request: Request,
-  env: CloudflareEnv,
+  env: Env,
   ctx: ExecutionContext | undefined,
   route: WebRoute
 ): Promise<Response | null> {
@@ -847,7 +848,7 @@ function webInternalRefusal(
 }
 
 export default {
-  async fetch(request: Request, env: CloudflareEnv, ctx?: ExecutionContext): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
 
     if (request.method === 'GET' && url.pathname === '/health') {
@@ -930,7 +931,7 @@ export default {
     return jsonResponse({ success: false, error: 'Not found' }, 404);
   },
 
-  async scheduled(controller: ScheduledController, env: CloudflareEnv) {
+  async scheduled(controller: ScheduledController, env: Env) {
     const environment = getEnvironment(env);
     if (controller.cron === '15 * * * *') {
       const run = createScheduledJobRun({
@@ -1035,7 +1036,7 @@ export default {
     }
   },
 
-  async queue(batch: MessageBatch<SecuritySyncQueueMessage>, env: CloudflareEnv): Promise<void> {
+  async queue(batch: MessageBatch<SecuritySyncQueueMessage>, env: Env): Promise<void> {
     const dismissOnly = (batch.queue ?? '').startsWith('security-dismiss-jobs');
     for (const message of batch.messages) {
       try {

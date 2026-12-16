@@ -11,7 +11,7 @@ import { and, desc, eq, gt, inArray, isNotNull, isNull, or, sql } from 'drizzle-
 import { z } from 'zod';
 
 import { checkWidgetGrantRevocations } from '../auth';
-import { readNotificationsSecret, secretsSource } from '../secrets';
+import { stsBrokerProof, readNotificationsSecret, secretsSource } from '../secrets';
 import { withDiagnosticStage } from './diagnostic-error';
 import { sendLiveActivityApns, type ApnsCredentials } from './apns-live-activity';
 import { sendWidgetApns } from './apns-widget';
@@ -155,7 +155,7 @@ export function glanceableDeliveryDeps(
         { STS: env.STS, STS_ISSUER: env.WORKER_ENV === 'production' ? undefined : env.STS_ISSUER },
         STS_WEB_GLANCEABLE_SNAPSHOT_READ,
         baseUrl,
-        { ctx }
+        { ctx, brokerProof: stsBrokerProof(env) }
       );
       if (credential.kind === 'unavailable') {
         console.warn('Glanceable snapshot credential unavailable; skipping aggregate delivery', {

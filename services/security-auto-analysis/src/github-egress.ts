@@ -1,3 +1,4 @@
+import { stsBrokerProof, type StsBrokerEnv } from './secrets';
 import type { GitHubEgressFetch } from '@kilocode/github-egress-client';
 import { createWorkerGitHubEgressFetch } from '@kilocode/github-egress-client/worker';
 import { resolveGitHubEgressRouteForOrganization } from '@kilocode/worker-utils/github-egress-route';
@@ -6,7 +7,7 @@ import { resolveGitHubEgressRouteForOrganization } from '@kilocode/worker-utils/
 export const GITHUB_EGRESS_CALLER = 'security-auto-analysis';
 
 /** The bindings the egress client needs. `STS` mints the service token. */
-export type GitHubEgressEnv = {
+export type GitHubEgressEnv = StsBrokerEnv & {
   GITHUB_EGRESS_ORG_IDS?: string;
   GITHUB_EGRESS_ORIGIN?: string;
   STS?: CloudflareEnv['STS'];
@@ -29,5 +30,8 @@ export function gitHubEgressFetchForOrganization(
     organizationIds: env.GITHUB_EGRESS_ORG_IDS,
   });
   if (route === 'direct') return null;
-  return createWorkerGitHubEgressFetch(env, GITHUB_EGRESS_CALLER, organizationId);
+  const brokerProof = stsBrokerProof(env);
+  return brokerProof === undefined
+    ? createWorkerGitHubEgressFetch(env, GITHUB_EGRESS_CALLER, organizationId)
+    : createWorkerGitHubEgressFetch(env, GITHUB_EGRESS_CALLER, organizationId, { brokerProof });
 }

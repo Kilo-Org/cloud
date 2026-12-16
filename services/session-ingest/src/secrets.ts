@@ -1,8 +1,16 @@
 import {
+  brokerProofFromEnv,
   workerSecretsFor,
   type BundleBinding,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
+
+export type StsBrokerEnv = { STS_BROKER_CALLER_HMAC_KEY?: string; STS_ENVIRONMENT?: string };
+
+export function stsBrokerProof(env: StsBrokerEnv) {
+  const environment = env.STS_ENVIRONMENT === 'development' ? 'development' : 'production';
+  return brokerProofFromEnv(env, 'session-ingest', environment);
+}
 
 /**
  * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no
@@ -19,7 +27,7 @@ export const BINDINGS = {
 
 export type SessionIngestSecretName = keyof typeof BINDINGS;
 
-export type SessionIngestSecretsEnv = {
+export type SessionIngestSecretsEnv = StsBrokerEnv & {
   STS?: BundleBinding;
 };
 
@@ -48,7 +56,8 @@ export async function readSessionIngestSecret(
   name: SessionIngestSecretName,
   ctx?: SecretsExecutionContext
 ): Promise<string> {
-  const value = await workerSecretsFor(env.STS).get(name, ctx);
+  const secrets = workerSecretsFor(env.STS, { brokerProof: stsBrokerProof(env) });
+  const value = await secrets.get(name, ctx);
   logStsReadOnce(value);
   return value;
 }

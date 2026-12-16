@@ -23,7 +23,7 @@ import type { HonoExecutionContext } from '@kilocode/worker-utils/sts-sender';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import { signModernKiloToken } from '@kilocode/worker-utils/kilo-token-policy';
 import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
-import { readCloudAgentNextSecret } from '../secrets.js';
+import { stsBrokerProof, readCloudAgentNextSecret } from '../secrets.js';
 import { logControlDiagnostic } from '../sandbox-control/diagnostics.js';
 import type { Env } from '../types.js';
 import { V1Failure, authenticationUnavailable, forbidden, unauthorized } from './errors.js';
@@ -138,7 +138,9 @@ async function lookupPatAtUts(
 ): Promise<unknown> {
   const environment = utsEnvironment(gateEnv.workerEnv);
   if (environment === null) return { status: 'unavailable', retryAfterSeconds: 2 };
-  const caller = await readStsToken(gateEnv.workerEnv.STS, STS_UTS_PAT_LOOKUP, gateEnv.ctx);
+  const caller = await readStsToken(gateEnv.workerEnv.STS, STS_UTS_PAT_LOOKUP, gateEnv.ctx, {
+    brokerProof: stsBrokerProof(gateEnv.workerEnv),
+  });
   if (caller.kind !== 'token') return { status: 'unavailable', retryAfterSeconds: 2 };
   const issuer = UTS_ENDPOINTS[environment].issuer;
   const timeout = AbortSignal.timeout(4_500);

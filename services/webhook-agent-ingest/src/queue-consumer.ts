@@ -551,7 +551,7 @@ async function processWebhookMessage(
       let prepareResponse: Response;
       try {
         const serviceBearer = await cloudAgentServiceBearer(
-          env.STS,
+          env,
           STS_CLOUD_AGENT_NEXT_SESSION_PREPARE
         );
         prepareResponse = await env.CLOUD_AGENT.fetch(
@@ -668,10 +668,7 @@ async function processWebhookMessage(
 
     let initiateResponse: Response;
     try {
-      const bypassBearer = await cloudAgentServiceBearer(
-        env.STS,
-        STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS
-      );
+      const bypassBearer = await cloudAgentServiceBearer(env, STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS);
       initiateResponse = await env.CLOUD_AGENT.fetch(
         new Request('https://cloud-agent/trpc/initiateFromKilocodeSessionV2', {
           method: 'POST',

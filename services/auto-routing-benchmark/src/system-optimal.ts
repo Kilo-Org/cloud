@@ -38,7 +38,7 @@ import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { ACTIVE_MEASUREMENT_REVISION, PROBE_REVISION } from './measurement-revision';
 import { dropIneligibleAgenticResults, pairsMissingProbeResults } from './probe/eligibility';
 import { shrinkRouteAccuracy } from './routing-table-builder';
-import { readAutoRoutingBenchmarkSecret } from './secrets';
+import { stsBrokerProof, readAutoRoutingBenchmarkSecret } from './secrets';
 
 export const MIN_ACCURACY_GRID = [0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9] as const;
 export const ACCURACY_NOISE_BAND_GRID = [0, 0.02, 0.05, 0.08, 0.1] as const;
@@ -304,7 +304,8 @@ export async function fetchProductionAutoMetrics(
         secret: () => readAutoRoutingBenchmarkSecret(env, 'INTERNAL_API_SECRET', ctx),
         format: secret => `Bearer ${secret}`,
       },
-      url
+      url,
+      { brokerProof: stsBrokerProof(env) }
     );
     if (credential.kind === 'unavailable') return null;
     const response = await fetch(url, {

@@ -24,6 +24,7 @@ export type KiloClawEnv = {
   BACKEND_API_URL?: string;
 
   // STS SecretsBroker binding (caller `kiloclaw`): mints scoped tokens for web internal calls.
+  STS_BROKER_CALLER_HMAC_KEY?: string;
   STS?: StsBinding;
 
   // Auth secrets

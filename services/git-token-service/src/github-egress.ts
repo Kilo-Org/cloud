@@ -1,3 +1,4 @@
+import { stsBrokerProof, type StsBrokerEnv } from './secrets';
 import { getWorkerDb } from '@kilocode/db/client';
 import {
   createGitHubEgressFetch,
@@ -30,7 +31,7 @@ export type GitHubEgressRouteFailureCode =
  * `GITHUB_EGRESS_ORIGIN` is the egress HTTPS origin and is required once an organization is
  * enrolled. `STS` mints the service token; `HYPERDRIVE` maps an installation to its organization.
  */
-export type GitHubEgressEnv = {
+export type GitHubEgressEnv = StsBrokerEnv & {
   GITHUB_EGRESS_ORG_IDS?: string;
   GITHUB_EGRESS_ORIGIN?: string;
   HYPERDRIVE?: { connectionString: string };
@@ -111,7 +112,7 @@ export function createGitHubEgressRoutes(
     if (options.serviceTokens !== undefined) return options.serviceTokens;
     const binding = env.STS;
     if (!binding) throw new Error('The STS service binding is missing');
-    return workerServiceTokensFor(binding);
+    return workerServiceTokensFor(binding, { brokerProof: stsBrokerProof(env) });
   }
 
   function logRouteFailure(code: GitHubEgressRouteFailureCode): void {

@@ -321,7 +321,7 @@ describe('refreshHostedWorkspacePullRequest', () => {
         STS,
         STS_WEB_HOSTED_WORKSPACE_PULL_REQUESTS_REFRESH,
         executionCtx,
-        { signal: undefined }
+        { signal: undefined, brokerProof: undefined }
       );
       expect(fetchMock.mock.calls[0]?.[1]?.headers).toEqual({
         'content-type': 'application/json',

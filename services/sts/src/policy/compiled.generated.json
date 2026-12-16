@@ -2954,6 +2954,7 @@
       "subject": "100757197578204354553"
     },
     "secrets": [
+      "KWF_EVGENY_REVIEW_SECRET",
       "KWF_SLACK_ALERT_WEBHOOK_URL"
     ],
     "scopes": [],
@@ -3029,7 +3030,6 @@
           "Kilo-Org/cloud"
         ],
         "permissions": {
-          "actions": "read",
           "contents": "read",
           "pull_requests": "read",
           "checks": "read",
@@ -3044,7 +3044,6 @@
           "Kilo-Org/bouncer"
         ],
         "permissions": {
-          "actions": "read",
           "contents": "read",
           "pull_requests": "read",
           "checks": "read",
@@ -3098,8 +3097,7 @@
           "pull_requests": "write",
           "issues": "write",
           "checks": "read",
-          "statuses": "read",
-          "workflows": "write"
+          "statuses": "read"
         },
         "maxPerHour": 30
       },
@@ -3114,8 +3112,7 @@
           "pull_requests": "write",
           "issues": "write",
           "checks": "read",
-          "statuses": "read",
-          "workflows": "write"
+          "statuses": "read"
         },
         "maxPerHour": 30
       },
@@ -3163,7 +3160,6 @@
           "Kilo-Org/cloud"
         ],
         "permissions": {
-          "actions": "read",
           "contents": "read",
           "pull_requests": "read"
         },
@@ -3176,7 +3172,6 @@
           "Kilo-Org/bouncer"
         ],
         "permissions": {
-          "actions": "read",
           "contents": "read",
           "pull_requests": "read"
         },

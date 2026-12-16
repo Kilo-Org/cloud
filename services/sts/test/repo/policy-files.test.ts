@@ -216,13 +216,23 @@ describe('policy files', () => {
       'KWF_SLACK_ALERT_WEBHOOK_URL',
     ]);
     expect(secretsOf('kwf-publisher')).not.toContain('KWF_GITHUB_PAT');
-    for (const workload of [
-      'kwf-scanner',
-      'kwf-fixer',
-      'kwf-fixer-launcher',
-      'ci-kwf-infra-drift',
-    ]) {
+    expect(secretsOf('kwf-fixer-launcher')).toEqual([
+      'KWF_EVGENY_REVIEW_SECRET',
+      'KWF_SLACK_ALERT_WEBHOOK_URL',
+    ]);
+    for (const workload of ['kwf-scanner', 'kwf-fixer', 'ci-kwf-infra-drift']) {
       expect(secretsOf(workload)).toEqual(slackOnly);
+      for (const forbidden of [
+        'KWF_GITHUB_PAT',
+        'KWF_GPG_SIGNING_KEY',
+        'KWF_GITHUB_WEBHOOK_SECRET',
+      ]) {
+        expect(secretsOf(workload), `${workload} must not hold ${forbidden}`).not.toContain(
+          forbidden
+        );
+      }
+    }
+    for (const workload of ['kwf-fixer-launcher']) {
       for (const forbidden of [
         'KWF_GITHUB_PAT',
         'KWF_GPG_SIGNING_KEY',

@@ -164,6 +164,7 @@ export function createByocAwsEc2ProviderAdapter(input: {
       stopVerified: async ref =>
         (await controller.stopVerified(ref)) === 'ready' ? 'terminal' : 'retryable',
       target: () => controller.retainedDisk(),
+      verifyInstallation: disk => controller.verifyInstallation(disk),
       destroy: async disk => {
         const result = await controller.destroy(disk);
         return result === 'pending' ? 'retryable' : result;

@@ -75,6 +75,7 @@ import { registerStartupFailureRoute } from './sandbox-control/startup-failure.j
 import { registerControlLogRoutes } from './sandbox-control/log-routes.js';
 import { registerWorkspaceArtifactRoutes } from './sandbox-control/workspace-artifact-routes.js';
 import { registerEnvironmentBuildRoutes } from './environment-build/routes.js';
+import { registerRetainedDiskBackfillRoutes } from './operator/retained-disk-backfill-routes.js';
 import {
   runtimeCredentialProxyFacadeBaseUrl,
   runtimeCredentialProxyUpstream,
@@ -351,6 +352,7 @@ app.get('/health', (c: Context<HonoContext>) => {
 app.all('/api/runtime-credential-proxy/:route/*', routeRuntimeCredentialProxy);
 
 registerAwsSetupRoutes(app);
+registerRetainedDiskBackfillRoutes(app);
 
 registerControlLogRoutes(app);
 registerWorkspaceArtifactRoutes(app);

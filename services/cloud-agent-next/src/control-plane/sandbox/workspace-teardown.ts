@@ -57,7 +57,7 @@ const WORKSPACE_INTERACTIVE_KEY = 'workspace_interactive';
 const WORKSPACE_RESET_KEY = 'workspace_reset';
 const WORKSPACE_DELETION_RETRY_AT_KEY = 'workspace_deletion_retry_at';
 /** Bounded retry of an unattended release: 15 s, doubling to 5 minutes. */
-const RETAINED_WORKSPACE_RELEASE_RETRY_BASE_MS = 15_000;
+export const RETAINED_WORKSPACE_RELEASE_RETRY_BASE_MS = 15_000;
 const RETAINED_WORKSPACE_RELEASE_RETRY_MAX_MS = 5 * 60_000;
 const retainedWorkspaceDeletionSchema = z.object({
   generation: z.string(),
@@ -91,6 +91,8 @@ const retainedWorkspaceReleaseSchema = z.object({
    * older record derives it from `dueAt - scheduledAt`.
    */
   graceMs: z.number().int().nonnegative().optional(),
+  /** The provider installation fence carried by an explicit operator release. */
+  installation: z.uuid().optional(),
 });
 /**
  * A confirmed release of an interactive workspace's disk, kept until the first
@@ -99,7 +101,7 @@ const retainedWorkspaceReleaseSchema = z.object({
  */
 const workspaceResetSchema = z.object({ graceMs: z.number().int().nonnegative() });
 type WorkspaceResetMarker = z.infer<typeof workspaceResetSchema>;
-type RetainedWorkspaceRelease = z.infer<typeof retainedWorkspaceReleaseSchema>;
+export type RetainedWorkspaceRelease = z.infer<typeof retainedWorkspaceReleaseSchema>;
 
 /**
  * The workspace teardown: the one deletion in flight, when a deletion that has not finished is
@@ -871,6 +873,7 @@ export async function reconcileRetainedWorkspaceRelease(
     const destroyed = await provider.destroy({
       generation: claimed.generation,
       allocationId: claimed.allocationId,
+      ...(claimed.installation === undefined ? {} : { installation: claimed.installation }),
     });
     if (destroyed !== 'retryable') {
       await platform.enqueue(async () =>
@@ -911,7 +914,7 @@ export async function reconcileRetainedWorkspaceRelease(
  * teardown the provider confirmed writes the reset notice: a refusal means a
  * newer allocation owns the disk, so nothing was deleted and nothing was reset.
  */
-function finishRetainedWorkspaceRelease(
+export function finishRetainedWorkspaceRelease(
   platform: Platform,
   owners: RetainedWorkspaceReleaseOwners,
   release: RetainedWorkspaceRelease,

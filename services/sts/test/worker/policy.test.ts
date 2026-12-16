@@ -2230,6 +2230,8 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'cloud-agent-next:byoc-snapshot-build.start': ['web'],
     'cloud-agent-next:byoc-snapshot-build.cleanup': ['web'],
     'cloud-agent-next:byoc.aws-setup': ['web'],
+    'cloud-agent-next:retained-disk-backfill.dry-run': ['ci-prod-operator-backfill-dry-run'],
+    'cloud-agent-next:retained-disk-backfill.apply': ['ci-prod-operator-backfill-apply'],
     'cloud-agent-next:streams.close': ['web'],
     'cloud-agent-next:widget-approval-key.read': ['web'],
     'code-review:review.dispatch': ['web'],

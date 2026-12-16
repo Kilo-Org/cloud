@@ -834,6 +834,28 @@ export const STS_CLOUD_AGENT_NEXT_ORG_PENDING_INTERACTIONS_FORWARD = stsScope(
 );
 
 /**
+ * Runs the read-only dry run of the retained BYOC disk backfill for explicit candidates
+ * (`POST /internal/operator/retained-disk-backfill/dry-run`). Only the `ci-prod-operator-backfill-dry-run`
+ * workload policy grants it, from the manual `retained-disk-backfill.yml` workflow in the
+ * read-only operator environment. It performs no mutations.
+ */
+export const STS_CLOUD_AGENT_NEXT_RETAINED_DISK_BACKFILL_DRY_RUN = stsScope(
+  'cloud-agent-next',
+  'retained-disk-backfill.dry-run'
+);
+
+/**
+ * Applies the fenced retained BYOC disk backfill for explicit candidates
+ * (`POST /internal/operator/retained-disk-backfill/apply`). Only the
+ * `ci-prod-operator-backfill-apply` workload policy grants it, from the manual
+ * `retained-disk-backfill.yml` workflow in the peer-reviewed write operator environment.
+ */
+export const STS_CLOUD_AGENT_NEXT_RETAINED_DISK_BACKFILL_APPLY = stsScope(
+  'cloud-agent-next',
+  'retained-disk-backfill.apply'
+);
+
+/**
  * A GitHub Actions job asks the web app to mint the one-hour catalog API token
  * (`POST /api/internal/mcp-catalog/token`): the MCP catalog dump and the kilo-app changelog jobs.
  */
@@ -1065,6 +1087,8 @@ const REGISTERED_SCOPES: readonly { audience: string; scope: string }[] = [
   STS_CLOUD_AGENT_NEXT_STREAMS_CLOSE,
   STS_CLOUD_AGENT_NEXT_WIDGET_APPROVAL_KEY_READ,
   STS_CLOUD_AGENT_NEXT_ORG_PENDING_INTERACTIONS_FORWARD,
+  STS_CLOUD_AGENT_NEXT_RETAINED_DISK_BACKFILL_DRY_RUN,
+  STS_CLOUD_AGENT_NEXT_RETAINED_DISK_BACKFILL_APPLY,
   // STS's own internal secret-CRUD routes (`secret-crud.ts`); only the `web` workload's
   // production grant may mint it, and STS verifies the token on those routes itself.
   STS_SECRET_CRUD,

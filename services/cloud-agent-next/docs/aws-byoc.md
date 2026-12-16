@@ -88,6 +88,10 @@ Each release is logged as `retained_workspace_release_scheduled`, `_cancelled`, 
   `reason: 'retryable'` or `errorName`. The alarm catch logs only `errorName`.
 - `retained_workspace_release_schedule_failed` logs only `errorName`.
 
+An operator-invoked backfill exists for old retained disks of finished code
+reviews; see [retained-disk-backfill.md](../../../docs/retained-disk-backfill.md).
+It is manual only and never runs on deploy.
+
 ## Stack proxy
 
 One proxy VM per stack applies the egress policy of every sandbox in the stack. It proves its

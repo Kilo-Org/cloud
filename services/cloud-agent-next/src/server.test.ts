@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import jwt from 'jsonwebtoken';
 import { TRPCError } from '@trpc/server';
 import type { Env } from './types.js';
@@ -23,6 +23,13 @@ import {
   RUNTIME_PROXY_ATTESTATION_HEADER,
   verifyRuntimeProxyAttestation,
 } from '@kilocode/worker-utils/runtime-proxy-attestation';
+import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
+import {
+  serviceToken,
+  stubKeySet,
+  testSigner,
+  type TestSigner,
+} from './internal-service-auth.test-fixture.js';
 
 const {
   getRunningTerminalClientMock,
@@ -2344,6 +2351,8 @@ describe('server /internal/* credential mode', () => {
     ['GET', '/internal/byoc/vercel-runtime-identity'],
     ['POST', '/internal/byoc/vercel-snapshot-build/start'],
     ['POST', '/internal/byoc/vercel-snapshot-build/cleanup'],
+    ['POST', '/internal/operator/retained-disk-backfill/dry-run'],
+    ['POST', '/internal/operator/retained-disk-backfill/apply'],
     ['POST', '/internal/streams/close'],
     ['POST', '/internal/widgets/approval-key'],
   ];
@@ -2404,6 +2413,8 @@ describe('server /internal/* credential mode', () => {
         'cloud-agent-next:byoc-snapshot-build.start',
         'cloud-agent-next:byoc-snapshot-build.cleanup',
         'cloud-agent-next:byoc.aws-setup',
+        'cloud-agent-next:retained-disk-backfill.dry-run',
+        'cloud-agent-next:retained-disk-backfill.apply',
         'cloud-agent-next:streams.close',
         'cloud-agent-next:widget-approval-key.read',
         'cloud-agent-next:session.prepare',
@@ -2437,6 +2448,199 @@ describe('server /internal/* credential mode', () => {
       STS_ENVIRONMENT: 'production',
     });
     expect(root.status).toBe(404);
+  });
+});
+
+describe('server /internal/operator/retained-disk-backfill', () => {
+  let signer: TestSigner;
+  const candidate = {
+    sandboxId: `sbx-${'a'.repeat(48)}`,
+    sessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+    generation: '22222222-2222-4222-8222-222222222222',
+    allocationId: '33333333-3333-4333-8333-333333333333',
+  };
+  const disk = {
+    generation: candidate.generation,
+    allocationId: candidate.allocationId,
+    installation: '44444444-4444-4444-8444-444444444444',
+    retained: true,
+    generationMatches: true,
+    allocationMatches: true,
+    installationCheck: 'verified' as const,
+  };
+
+  beforeAll(async () => {
+    signer = await testSigner();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  const backfillEnv = (): MockEnv => ({
+    ...createEnv(),
+    ENVIRONMENT: 'production',
+    STS_ENVIRONMENT: 'production',
+  });
+
+  const operatorToken = (
+    mode: 'dry-run' | 'apply',
+    overrides: Parameters<typeof serviceToken>[1] = {}
+  ) =>
+    serviceToken(signer, {
+      workload: `ci-prod-operator-backfill-${mode}`,
+      scope: `cloud-agent-next:retained-disk-backfill.${mode}`,
+      ...overrides,
+    });
+
+  const request = async (
+    mode: 'dry-run' | 'apply',
+    body: unknown,
+    options: { env?: MockEnv; token?: Promise<string>; rawBody?: string } = {}
+  ) => {
+    const env = options.env ?? backfillEnv();
+    stubKeySet(signer);
+    const response = await fetchWorker(
+      new Request(`http://worker.test/internal/operator/retained-disk-backfill/${mode}`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await (options.token ?? operatorToken(mode)),
+        },
+        body: options.rawBody ?? JSON.stringify(body),
+      }),
+      env
+    );
+    return { env, response };
+  };
+
+  it('runs a dry run through the authorized operator route and reports the decision', async () => {
+    const env = backfillEnv();
+    const stub = {
+      backfillRetainedWorkspace: vi.fn().mockResolvedValue({ decision: 'eligible', disk }),
+    };
+    env.SANDBOX_CONTROL.getByName.mockReturnValue(stub);
+    const { response } = await request('dry-run', { candidates: [candidate] }, { env });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(stub.backfillRetainedWorkspace).toHaveBeenCalledExactlyOnceWith({
+      mode: 'dry-run',
+      candidate,
+    });
+    expect(env.SANDBOX_CONTROL.getByName).toHaveBeenCalledWith(candidate.sandboxId);
+    await expect(response.json()).resolves.toEqual({
+      mode: 'dry-run',
+      results: [{ index: 0, decision: 'eligible', disk }],
+      counts: { total: 1, eligible: 1, skipped: 0, destroyed: 0, refused: 0, retryable: 0 },
+    });
+  });
+
+  it('admits only the apply workload and scope on the apply route', async () => {
+    const env = backfillEnv();
+    const stub = {
+      backfillRetainedWorkspace: vi.fn().mockResolvedValue({ decision: 'destroyed', disk }),
+    };
+    env.SANDBOX_CONTROL.getByName.mockReturnValue(stub);
+    const { response } = await request('apply', { candidates: [candidate] }, { env });
+    expect(response.status).toBe(200);
+    expect(stub.backfillRetainedWorkspace).toHaveBeenCalledWith({ mode: 'apply', candidate });
+    await expect(response.json()).resolves.toMatchObject({
+      mode: 'apply',
+      counts: { total: 1, destroyed: 1 },
+    });
+
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const wrong = await request(
+      'apply',
+      { candidates: [candidate] },
+      { env, token: operatorToken('dry-run') }
+    );
+    expect(wrong.response.status).toBe(403);
+    const wrongScope = await request(
+      'apply',
+      { candidates: [candidate] },
+      {
+        env,
+        token: operatorToken('apply', { scope: 'cloud-agent-next:retained-disk-backfill.dry-run' }),
+      }
+    );
+    expect(wrongScope.response.status).toBe(403);
+  });
+
+  it('refuses legacy credentials and requires STS in every environment', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const env = backfillEnv();
+    stubKeySet(signer);
+    for (const mode of ['dry-run', 'apply'] as const) {
+      const response = await fetchWorker(
+        new Request(`http://worker.test/internal/operator/retained-disk-backfill/${mode}`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-internal-api-key': 'test-internal-secret',
+          },
+          body: JSON.stringify({ candidates: [candidate] }),
+        }),
+        env
+      );
+      expect(response.status).toBe(401);
+    }
+  });
+
+  it('rejects malformed or out-of-bound candidate batches before any DO call', async () => {
+    const env = backfillEnv();
+    const stub = { backfillRetainedWorkspace: vi.fn() };
+    env.SANDBOX_CONTROL.getByName.mockReturnValue(stub);
+    const bodies: Array<{ body: unknown; rawBody?: string }> = [
+      { body: {} },
+      { body: { candidates: [] } },
+      { body: { candidates: [candidate, candidate] } },
+      { body: { candidates: [{ ...candidate, extra: 'x' }] } },
+      { body: { candidates: [{ ...candidate, generation: 'bad' }] } },
+      { body: { candidates: [{ ...candidate, sessionId: 'ses_1' }] } },
+      {
+        body: {
+          candidates: Array.from({ length: 26 }, (_, index) => ({
+            ...candidate,
+            sandboxId: `sbx-${index.toString(16).padStart(48, '0')}`,
+          })),
+        },
+      },
+      { body: null, rawBody: '{' },
+    ];
+    for (const { body, rawBody } of bodies) {
+      const { response } = await request('dry-run', body, { env, rawBody });
+      expect(response.status).toBe(400);
+      await expect(response.json()).resolves.toEqual({ error: 'invalid_request' });
+    }
+    expect(stub.backfillRetainedWorkspace).not.toHaveBeenCalled();
+  });
+
+  it('keeps a bounded batch going when one sandbox call fails', async () => {
+    const env = backfillEnv();
+    const second = {
+      ...candidate,
+      sandboxId: `sbx-${'b'.repeat(48)}`,
+      sessionId: 'workspace_55555555-5555-4555-8555-555555555555',
+    };
+    const ok = {
+      backfillRetainedWorkspace: vi.fn().mockResolvedValue({ decision: 'eligible', disk }),
+    };
+    env.SANDBOX_CONTROL.getByName
+      .mockReturnValueOnce({
+        backfillRetainedWorkspace: vi.fn().mockRejectedValue(new Error('DO unavailable')),
+      })
+      .mockReturnValueOnce(ok);
+    const { response } = await request('dry-run', { candidates: [candidate, second] }, { env });
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      results: [
+        { index: 0, decision: 'skipped', blocker: 'sandbox_call_failed' },
+        { index: 1, decision: 'eligible', disk },
+      ],
+      counts: { total: 2, eligible: 1, skipped: 1 },
+    });
   });
 });
 

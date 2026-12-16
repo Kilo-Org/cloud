@@ -1,4 +1,8 @@
-import { STS_WEB_MCP_CATALOG_TOKEN_MINT } from '@kilocode/sts-contracts';
+import {
+  STS_CLOUD_AGENT_NEXT_RETAINED_DISK_BACKFILL_APPLY,
+  STS_CLOUD_AGENT_NEXT_RETAINED_DISK_BACKFILL_DRY_RUN,
+  STS_WEB_MCP_CATALOG_TOKEN_MINT,
+} from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
 import { IdentityVerifier, type VerifyOutcome } from '../../src/identity/verify';
 import { policyIndex } from '../../src/policy';
@@ -534,6 +538,26 @@ const EXPECTED: Expected[] = [
         maxStatementTimeoutMs: 1800000,
       },
     ],
+    carveOut: false,
+  },
+  {
+    workload: 'ci-prod-operator-backfill-dry-run',
+    stsEnvironment: 'production',
+    environment: 'production-operator-scripts-read',
+    workflow: 'retained-disk-backfill.yml',
+    events: ['workflow_dispatch'],
+    secrets: [],
+    mint: STS_CLOUD_AGENT_NEXT_RETAINED_DISK_BACKFILL_DRY_RUN,
+    carveOut: false,
+  },
+  {
+    workload: 'ci-prod-operator-backfill-apply',
+    stsEnvironment: 'production',
+    environment: 'production-operator-scripts-write',
+    workflow: 'retained-disk-backfill.yml',
+    events: ['workflow_dispatch'],
+    secrets: [],
+    mint: STS_CLOUD_AGENT_NEXT_RETAINED_DISK_BACKFILL_APPLY,
     carveOut: false,
   },
   {

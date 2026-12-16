@@ -71,7 +71,10 @@ import {
   parseSandboxLaunchBearer,
   verifySandboxLaunchCredential,
 } from '../../sandbox-control/credential.js';
-import { type ProviderAdapter } from '../../sandbox-control/provider.js';
+import {
+  type ProviderAdapter,
+  type RetainedWorkspaceTarget,
+} from '../../sandbox-control/provider.js';
 import {
   type StartupFailureCode,
   type StartupFailureDiagnostic,
@@ -305,9 +308,25 @@ import {
   createWorkspaceTeardownState,
   deleteWorkspace,
   deleteWorktree,
+  finishRetainedWorkspaceRelease,
+  RETAINED_WORKSPACE_RELEASE_RETRY_BASE_MS,
+  retainedWorkspaceReleaseBlockerFor,
   scheduleRetainedWorkspaceDeletion,
   scheduleRetainedWorkspaceRelease,
+  type RetainedWorkspaceRelease,
 } from './workspace-teardown.js';
+import {
+  readRetainedDiskBackfillEvidence,
+  readRetainedWorkspaceTarget,
+  retainedDiskBackfillInputSchema,
+  retainedDiskBackfillPolicy,
+  sessionMatchesSandbox,
+  type RetainedDiskBackfillCandidate,
+  type RetainedDiskBackfillEvidence,
+  type RetainedDiskBackfillInput,
+  type RetainedDiskBackfillResult,
+} from './retained-disk-backfill.js';
+import { getPgDb } from '../../db/pg.js';
 import {
   createSharedWorktreeChanges,
   worktreeSubscriberKey,
@@ -473,6 +492,16 @@ export class SandboxControlV2 extends DurableObject<Env> {
   organizationMembershipFor: OrganizationMembershipReader = workerOrganizationMembershipReader(
     this.env
   );
+
+  /**
+   * The code-review ownership evidence reader for the operator retained-disk
+   * backfill. Tests inject a synthetic reader; the default reads the Worker's
+   * Postgres database, inside the same serial queue as the DO state reads.
+   */
+  retainedDiskBackfillEvidence: (input: {
+    candidate: RetainedDiskBackfillCandidate;
+  }) => Promise<RetainedDiskBackfillEvidence> = input =>
+    readRetainedDiskBackfillEvidence(getPgDb(this.env), input.candidate);
 
   /**
    * Builds the adapter for a provider pin. Tests install a fake through `installFakeProvider`,
@@ -2567,6 +2596,248 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }): Promise<{ generation: string; preparing: boolean; error?: ControlPlaneRequestError }> {
     await this.initialized;
     return wakeWorkspace(this.platform, this.db, this.owners, input);
+  }
+
+  /**
+   * The operator-invoked retained-disk backfill for one explicit candidate.
+   * Dry run reads the same policy, evidence, provider target and installation
+   * fence as apply and writes nothing. Apply commits the existing release
+   * record with its retry obligation, destroys through the provider lock and
+   * finishes through the existing release completion and log path.
+   */
+  async backfillRetainedWorkspace(
+    input: RetainedDiskBackfillInput
+  ): Promise<RetainedDiskBackfillResult> {
+    await this.initialized;
+    const parsed = retainedDiskBackfillInputSchema.parse(input);
+    const candidate = parsed.candidate;
+    if (parsed.mode === 'dry-run') {
+      return this.platform.enqueue(
+        async () => (await this.inspectRetainedDiskBackfill(candidate)).result
+      );
+    }
+
+    const phase1 = await this.platform.enqueue(
+      async (): Promise<
+        | { blocked: RetainedDiskBackfillResult }
+        | { claimed: RetainedWorkspaceRelease; disk?: RetainedDiskBackfillResult['disk'] }
+      > => {
+        const inspection = await this.inspectRetainedDiskBackfill(candidate);
+        if (inspection.result.decision !== 'eligible' || inspection.result.blocker !== undefined) {
+          return { blocked: inspection.result };
+        }
+        const target = inspection.target;
+        if (target?.installation === undefined) {
+          return {
+            blocked: {
+              decision: 'skipped' as const,
+              blocker: 'aws_installation_mismatch' as const,
+              ...(inspection.result.disk === undefined ? {} : { disk: inspection.result.disk }),
+            },
+          };
+        }
+        const now = Date.now();
+        const retryAt = now + RETAINED_WORKSPACE_RELEASE_RETRY_BASE_MS;
+        const claimed: RetainedWorkspaceRelease = {
+          generation: target.generation,
+          allocationId: target.allocationId,
+          installation: target.installation,
+          scheduledAt: now,
+          dueAt: now,
+          retryAt,
+          startedAt: now,
+          attempts: 1,
+          graceKind: 'unattended',
+          graceMs: 0,
+        };
+        // Persist the retry deadline before the record so an eviction after the
+        // record is written still has the existing alarm obligation retry it.
+        await this.platform.armBy(retryAt);
+        this.owners.teardown.putRelease(claimed);
+        return {
+          claimed,
+          ...(inspection.result.disk === undefined ? {} : { disk: inspection.result.disk }),
+        };
+      }
+    );
+    if ('blocked' in phase1) return phase1.blocked;
+    const { claimed, disk } = phase1;
+
+    const provider = this.owners.provider.adapter().retainedWorkspace;
+    let outcome: 'destroyed' | 'refused' | 'retryable' = 'retryable';
+    let loggedFailure = false;
+    if (provider === undefined) {
+      logControlDiagnostic(
+        'retained_workspace_release_failed',
+        {
+          sandboxId: this.sandboxId,
+          idleMs: Math.max(0, Date.now() - claimed.scheduledAt),
+          reason: 'provider_unavailable',
+        },
+        'error'
+      );
+      loggedFailure = true;
+    } else {
+      try {
+        outcome = await withTimeout(
+          provider.destroy({
+            generation: claimed.generation,
+            allocationId: claimed.allocationId,
+            ...(claimed.installation === undefined ? {} : { installation: claimed.installation }),
+          }),
+          this.platform.timers().providerStopAttemptMs,
+          'Retained workspace backfill timed out'
+        );
+      } catch (error) {
+        logControlDiagnostic(
+          'retained_workspace_release_failed',
+          {
+            sandboxId: this.sandboxId,
+            idleMs: Math.max(0, Date.now() - claimed.scheduledAt),
+            diskSizeGiB: provider.diskSizeGiB,
+            errorName: error instanceof Error ? error.name : 'unknown',
+          },
+          'error'
+        );
+        loggedFailure = true;
+        outcome = 'retryable';
+      }
+    }
+
+    if (outcome === 'retryable') {
+      if (!loggedFailure) {
+        logControlDiagnostic(
+          'retained_workspace_release_failed',
+          {
+            sandboxId: this.sandboxId,
+            idleMs: Math.max(0, Date.now() - claimed.scheduledAt),
+            diskSizeGiB: provider?.diskSizeGiB,
+            reason: 'retryable',
+          },
+          'warn'
+        );
+      }
+      return { decision: 'retryable', ...(disk === undefined ? {} : { disk }) };
+    }
+
+    await this.platform.enqueue(async () => {
+      finishRetainedWorkspaceRelease(this.platform, this.owners, claimed, outcome);
+      await this.platform.reschedule().catch(error => {
+        logControlDiagnostic(
+          'retained_workspace_release_schedule_failed',
+          {
+            sandboxId: this.sandboxId,
+            errorName: error instanceof Error ? error.name : 'unknown',
+          },
+          'warn'
+        );
+      });
+    });
+    return { decision: outcome, ...(disk === undefined ? {} : { disk }) };
+  }
+
+  /** The read-only inspection shared by the dry run and the apply pre-check. */
+  private async inspectRetainedDiskBackfill(candidate: RetainedDiskBackfillCandidate): Promise<{
+    result: RetainedDiskBackfillResult;
+    target?: RetainedWorkspaceTarget;
+  }> {
+    const state = await this.owners.allocation.read();
+    const workspace = readWorkspaceSpec(this.db);
+    const routes = await listRoutes(this.db);
+    const existingBlocker = await retainedWorkspaceReleaseBlockerFor(this.db, state);
+    const deletionPending = this.owners.teardown.retained() !== undefined;
+    const release = this.owners.teardown.release();
+    const managedRelease =
+      release === undefined
+        ? 'none'
+        : release.startedAt === undefined
+          ? 'scheduled'
+          : 'in_progress';
+    const pin = this.owners.provider.pin();
+    const providerKind = this.owners.provider.kind();
+    const adapter = this.owners.provider.adapter();
+    const retainedWorkspace = adapter.retainedWorkspace;
+    const byoc =
+      pin?.provider === 'aws-ec2' && pin.byoc !== undefined
+        ? pin.byoc.organizationId !== undefined
+          ? { organizationId: pin.byoc.organizationId }
+          : { userId: pin.byoc.userId }
+        : null;
+    const hasRetainedCapability =
+      providerKind === 'aws-ec2' &&
+      retainedWorkspace !== undefined &&
+      retainedWorkspace.verifyInstallation !== undefined;
+
+    let evidence: RetainedDiskBackfillEvidence | { kind: 'unavailable' };
+    try {
+      evidence = await this.retainedDiskBackfillEvidence({ candidate });
+    } catch {
+      evidence = { kind: 'unavailable' };
+    }
+
+    const targetRead: { target?: RetainedWorkspaceTarget; error: boolean } =
+      providerKind === 'aws-ec2' && retainedWorkspace !== undefined
+        ? await readRetainedWorkspaceTarget(adapter)
+        : { error: false };
+    let installationCheck: 'verified' | 'mismatch' | 'unavailable' | 'not_checked' = 'not_checked';
+    if (
+      hasRetainedCapability &&
+      targetRead.target !== undefined &&
+      retainedWorkspace?.verifyInstallation !== undefined &&
+      targetRead.target.generation === candidate.generation &&
+      targetRead.target.allocationId === candidate.allocationId &&
+      targetRead.target.retained &&
+      targetRead.target.installation !== undefined
+    ) {
+      try {
+        installationCheck = await retainedWorkspace.verifyInstallation({
+          generation: targetRead.target.generation,
+          allocationId: targetRead.target.allocationId,
+          installation: targetRead.target.installation,
+        });
+      } catch {
+        installationCheck = 'unavailable';
+      }
+    }
+    const sessionBound = await sessionMatchesSandbox(candidate.sessionId, candidate.sandboxId);
+    const decision = retainedDiskBackfillPolicy({
+      candidate,
+      managedRelease,
+      deletionPending,
+      existingBlocker,
+      providerKind,
+      hasRetainedCapability,
+      interactive: this.owners.teardown.interactive(),
+      routes: routes.map(route => ({
+        sessionId: route.spec.sessionId,
+        createdOnPlatform: route.credentialSource?.createdOnPlatform,
+        userId: route.credentialSource?.userId,
+        orgId: route.credentialSource === null ? undefined : (route.credentialSource.orgId ?? null),
+      })),
+      workspaceOwner:
+        workspace === null
+          ? null
+          : { userId: workspace.spec.owner.userId, orgId: workspace.spec.owner.orgId },
+      storedOwner: await this.owners.sessions.owner(),
+      byoc,
+      sessionBound,
+      evidence,
+      target: targetRead.target,
+      targetError: targetRead.error,
+      installationCheck,
+    });
+    const result: RetainedDiskBackfillResult =
+      decision.blocker === undefined
+        ? { decision: 'eligible', ...(decision.disk === undefined ? {} : { disk: decision.disk }) }
+        : {
+            decision: 'skipped',
+            blocker: decision.blocker,
+            ...(decision.disk === undefined ? {} : { disk: decision.disk }),
+          };
+    return {
+      result,
+      ...(targetRead.target === undefined ? {} : { target: targetRead.target }),
+    };
   }
 
   /**

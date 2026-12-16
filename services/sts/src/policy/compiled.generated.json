@@ -2415,6 +2415,58 @@
       }
     ]
   },
+  "ci-prod-operator-backfill-apply.yaml": {
+    "workload": "ci-prod-operator-backfill-apply",
+    "environments": [
+      "production"
+    ],
+    "identity": {
+      "kind": "github-oidc",
+      "repository": "Kilo-Org/cloud",
+      "repositoryId": "1145038391",
+      "repositoryOwnerId": "201822503",
+      "environment": "production-operator-scripts-write",
+      "refs": [
+        "refs/heads/main"
+      ],
+      "jobWorkflowRefs": [
+        "Kilo-Org/cloud/.github/workflows/retained-disk-backfill.yml@refs/heads/main"
+      ],
+      "events": [
+        "workflow_dispatch"
+      ]
+    },
+    "scopes": [
+      "cloud-agent-next:retained-disk-backfill.apply"
+    ],
+    "secrets": []
+  },
+  "ci-prod-operator-backfill-dry-run.yaml": {
+    "workload": "ci-prod-operator-backfill-dry-run",
+    "environments": [
+      "production"
+    ],
+    "identity": {
+      "kind": "github-oidc",
+      "repository": "Kilo-Org/cloud",
+      "repositoryId": "1145038391",
+      "repositoryOwnerId": "201822503",
+      "environment": "production-operator-scripts-read",
+      "refs": [
+        "refs/heads/main"
+      ],
+      "jobWorkflowRefs": [
+        "Kilo-Org/cloud/.github/workflows/retained-disk-backfill.yml@refs/heads/main"
+      ],
+      "events": [
+        "workflow_dispatch"
+      ]
+    },
+    "scopes": [
+      "cloud-agent-next:retained-disk-backfill.dry-run"
+    ],
+    "secrets": []
+  },
   "ci-prod-operator-read.yaml": {
     "workload": "ci-prod-operator-read",
     "environments": [

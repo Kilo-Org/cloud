@@ -115,13 +115,23 @@ export type RetainedWorkspaceTarget = {
   allocationId: string;
   /** True only while the provider holds the disk for a resume. */
   retained: boolean;
+  /** The provider installation that owns the disk, when the provider pins one. */
+  installation?: string;
 };
 
-/** A teardown request. A caller that already owns the disk names only its generation. */
+/**
+ * A teardown request. A caller that already owns the disk names only its generation.
+ * `installation` adds the provider's installation/stack-identity fence for an explicit
+ * operator release.
+ */
 export type RetainedWorkspaceTeardown = {
   generation: string;
   allocationId?: string;
+  installation?: string;
 };
+
+/** The answer to a read-only installation/stack-identity fence check for one retained disk. */
+export type RetainedWorkspaceInstallationCheck = 'verified' | 'mismatch' | 'unavailable';
 
 /**
  * One retained-disk teardown. `refused` means the provider no longer holds the
@@ -278,13 +288,23 @@ export type ProviderAdapter = {
     available(verifiedRef?: string): Promise<boolean>;
     /** The retained disk and the allocation that used it, or undefined. */
     target(): Promise<RetainedWorkspaceTarget | undefined>;
+    /**
+     * Verify the named retained disk's installation and live stack identity under the
+     * provider's workspace lock. Read-only.
+     */
+    verifyInstallation?(
+      disk: RetainedWorkspaceTeardown & {
+        installation: string;
+      }
+    ): Promise<RetainedWorkspaceInstallationCheck>;
     /** Verify the current allocation has a recoverable retained disk. */
     verifyCurrentDisk?(ref: string): Promise<boolean>;
     /** Stop only the admitted instance with the verified retained root. */
     stopVerified?(ref: string): Promise<StopResult>;
     /**
      * Destroy the named disk. A named allocation is verified in the same
-     * provider lock as the teardown, so another allocation keeps the disk.
+     * provider lock as the teardown, so another allocation keeps the disk. A
+     * named installation also verifies the stored and live stack identity.
      */
     destroy(disk: RetainedWorkspaceTeardown): Promise<RetainedWorkspaceDestroyResult>;
   };

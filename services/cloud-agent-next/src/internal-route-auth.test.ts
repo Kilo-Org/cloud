@@ -84,18 +84,23 @@ function observed(): unknown[] {
 const STS = { ENVIRONMENT: 'production', STS_ENVIRONMENT: 'production' };
 const DUAL = { STS_ENVIRONMENT: 'production' };
 
+const OPERATOR_ROUTES: Readonly<Record<string, readonly string[]>> = {
+  retainedDiskBackfillDryRun: ['ci-prod-operator-backfill-dry-run'],
+  retainedDiskBackfillApply: ['ci-prod-operator-backfill-apply'],
+};
+
 describe('INTERNAL_ROUTES', () => {
-  it('gives every route one scope of the cloud-agent-next audience and admits only web', () => {
-    for (const contract of Object.values(INTERNAL_ROUTES)) {
+  it('gives every route one scope of the cloud-agent-next audience and only its admitted workloads', () => {
+    for (const [name, contract] of Object.entries(INTERNAL_ROUTES)) {
       expect(contract.scope.startsWith('cloud-agent-next:')).toBe(true);
-      expect(contract.workloads).toEqual(['web']);
+      expect(contract.workloads).toEqual(OPERATOR_ROUTES[name] ?? ['web']);
     }
   });
 
   it('gives each HTTP route its own STS label', () => {
     const labels = Object.values(INTERNAL_ROUTES).map(route => route.label);
-    expect(labels).toHaveLength(10);
-    expect(new Set(labels).size).toBe(10);
+    expect(labels).toHaveLength(12);
+    expect(new Set(labels).size).toBe(12);
   });
 });
 
@@ -217,6 +222,42 @@ describe('requireInternalApi, STS', () => {
       { route: 'byoc_enrollment_organization_read', auth: 'sts', caller: 'web' },
       { route: 'byoc_enrollment_user_read', auth: 'sts', caller: 'web' },
     ]);
+  });
+
+  it('refuses the legacy shared secret on operator backfill routes even outside sts-only mode', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    stubKeySet(signer);
+    for (const route of ['retainedDiskBackfillDryRun', 'retainedDiskBackfillApply'] as const) {
+      const response = await call(route, { 'x-internal-api-key': SECRET }, DUAL);
+      expect(response.status).toBe(401);
+    }
+  });
+
+  it('admits each operator backfill route only its workload token and scope', async () => {
+    vi.spyOn(console, 'log');
+    stubKeySet(signer);
+    for (const [route, contract] of Object.entries(INTERNAL_ROUTES).filter(
+      ([name]) => OPERATOR_ROUTES[name] !== undefined
+    )) {
+      const workload = OPERATOR_ROUTES[route]![0]!;
+      const credential = await token({ workload, scope: contract.scope });
+      const response = await call(
+        route as InternalRoute,
+        { [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: credential },
+        STS
+      );
+      expect(response.status).toBe(200);
+      for (const other of ['retainedDiskBackfillDryRun', 'retainedDiskBackfillApply'] as const) {
+        if (other === route) continue;
+        vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const refused = await call(
+          other,
+          { [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: credential },
+          STS
+        );
+        expect(refused.status).toBe(403);
+      }
+    }
   });
 
   it('refuses another route scope, another audience or a non-web workload with 403', async () => {

@@ -40,6 +40,7 @@ export const CLOUD_WORKFLOW_FILES = [
   'promote-vercel-deployment.yml',
   'reconcile-env-vars.yml',
   'redeploy-web.yml',
+  'retained-disk-backfill.yml',
   'sbom.yml',
   'setup-smoke.yml',
   'stage-vercel-deployment.yml',

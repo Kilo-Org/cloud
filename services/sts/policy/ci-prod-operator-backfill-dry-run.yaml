@@ -1,0 +1,19 @@
+# Read-only one-time production operator dry run of the retained AWS BYOC disk
+# backfill: the dry-run job of retained-disk-backfill.yml in GitHub environment
+# production-operator-scripts-read (main-only, workflow_dispatch-only). It mints
+# only the cloud-agent-next dry-run scope and performs no mutations.
+# See docs/retained-disk-backfill.md.
+workload: ci-prod-operator-backfill-dry-run
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/cloud
+  repositoryId: '1145038391'
+  repositoryOwnerId: '201822503'
+  environment: production-operator-scripts-read
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/retained-disk-backfill.yml@refs/heads/main]
+  events: [workflow_dispatch]
+scopes:
+  - cloud-agent-next:retained-disk-backfill.dry-run
+secrets: []

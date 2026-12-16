@@ -155,6 +155,7 @@ function fixture(
       throw new ProviderLifecycleError('byoc_aws_stack_outdated');
   });
   let currentConfig = config;
+  let configurationError: Error | undefined;
   const deps = {
     sandboxId: 'sbx_test',
     assertLaunchActive,
@@ -171,7 +172,10 @@ function fixture(
         if (workspace && awsEc2Ref(workspace) === ref) workspace = undefined;
       },
     },
-    configuration: async () => currentConfig,
+    configuration: async () => {
+      if (configurationError) throw configurationError;
+      return currentConfig;
+    },
     runtime: async () => ({ ec2, objects, assertTierSupport }),
     ...(options.instanceType === undefined ? {} : { instanceType: options.instanceType }),
     ...(options.serialize === undefined ? {} : { serialize: options.serialize }),
@@ -211,6 +215,9 @@ function fixture(
     },
     setConfig(next: typeof config) {
       currentConfig = next;
+    },
+    failConfiguration(error: Error | undefined) {
+      configurationError = error;
     },
   };
 
@@ -621,6 +628,7 @@ describe('EC2 retained workspace lifecycle', () => {
       generation: workspace.generation,
       allocationId: workspace.allocation.id,
       retained: true,
+      installation: config.installation,
     });
 
     // A newer allocation reserved the same generation: the old fence must not
@@ -639,6 +647,54 @@ describe('EC2 retained workspace lifecycle', () => {
         allocationId: workspace.allocation.id,
       })
     ).toBe('pending');
+    expect(f.ec2.terminate).toHaveBeenCalledTimes(1);
+  });
+
+  it('verifies the installation and live stack identity before an explicit teardown', async () => {
+    const f = fixture();
+    const ref = await f.controller.reserve(firstAllocation);
+    await f.controller.launch(ref, startup, 5000);
+    await f.controller.confirmAdmission(ref);
+    f.state('stopped');
+    expect(await f.controller.stopVerified(ref)).toBe('ready');
+    const workspace = f.workspace();
+    const disk = {
+      generation: workspace.generation,
+      allocationId: workspace.allocation.id,
+      installation: config.installation,
+    };
+
+    await expect(f.controller.verifyInstallation(disk)).resolves.toBe('verified');
+    await expect(
+      f.controller.verifyInstallation({
+        ...disk,
+        installation: '00000000-0000-4000-8000-000000000000',
+      })
+    ).resolves.toBe('mismatch');
+    await expect(
+      f.controller.verifyInstallation({ ...disk, allocationId: nextAllocation })
+    ).resolves.toBe('mismatch');
+
+    f.setConfig(
+      awsEc2ByocConfigurationSchema.parse({
+        ...config,
+        externalId: '00000000000000000000000000000002',
+      })
+    );
+    await expect(f.controller.verifyInstallation(disk)).resolves.toBe('mismatch');
+    expect(await f.controller.destroy(disk)).toBe('refused');
+    expect(f.ec2.terminate).not.toHaveBeenCalled();
+    expect(f.workspace().phase).toBe('retained');
+
+    f.failConfiguration(new Error('credential lookup unavailable'));
+    await expect(f.controller.verifyInstallation(disk)).resolves.toBe('unavailable');
+    expect(await f.controller.destroy(disk)).toBe('pending');
+    expect(f.ec2.terminate).not.toHaveBeenCalled();
+
+    f.failConfiguration(undefined);
+    f.setConfig(config);
+    await expect(f.controller.verifyInstallation(disk)).resolves.toBe('verified');
+    expect(await f.controller.destroy(disk)).toBe('pending');
     expect(f.ec2.terminate).toHaveBeenCalledTimes(1);
   });
 

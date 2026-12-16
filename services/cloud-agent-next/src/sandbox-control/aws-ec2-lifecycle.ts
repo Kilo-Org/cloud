@@ -29,6 +29,7 @@ import {
   type ProviderLaunchResult,
   type ProviderObservation,
   type ProviderStartup,
+  type RetainedWorkspaceInstallationCheck,
   type RetainedWorkspaceTeardown,
   type RetainedWorkspaceDestroyResult,
 } from './provider.js';
@@ -664,6 +665,25 @@ export function createAwsEc2Lifecycle(deps: {
     return 'ready';
   }
 
+  /**
+   * The stored workspace stack must carry the requested installation and match
+   * the live BYOC stack identity. A live lookup failure stays retryable and
+   * never falls back to the stored record alone.
+   */
+  async function installationCheck(
+    workspace: AwsEc2Workspace,
+    installation: string
+  ): Promise<RetainedWorkspaceInstallationCheck> {
+    if (workspace.config.installation !== installation) return 'mismatch';
+    let live: AwsEc2ByocConfiguration;
+    try {
+      live = await deps.configuration();
+    } catch {
+      return 'unavailable';
+    }
+    return sameAwsEc2StackIdentity(workspace.config, live) ? 'verified' : 'mismatch';
+  }
+
   return {
     read,
     captureStopped<T>(ref: string, capture: (workspace: AwsEc2Workspace) => Promise<T>) {
@@ -907,7 +927,21 @@ export function createAwsEc2Lifecycle(deps: {
           generation: workspace.generation,
           allocationId: workspace.allocation.id,
           retained: workspace.phase === 'retained',
+          installation: workspace.config.installation,
         };
+      });
+    },
+    verifyInstallation(disk: RetainedWorkspaceTeardown & { installation: string }) {
+      return serialized(async () => {
+        const workspace = await read();
+        if (
+          !workspace ||
+          workspace.generation !== disk.generation ||
+          (disk.allocationId !== undefined && workspace.allocation.id !== disk.allocationId) ||
+          (workspace.phase !== 'retained' && workspace.phase !== 'destroying')
+        )
+          return 'mismatch' as const;
+        return installationCheck(workspace, disk.installation);
       });
     },
     destroy(disk: RetainedWorkspaceTeardown): Promise<RetainedWorkspaceDestroyResult | 'pending'> {
@@ -921,6 +955,11 @@ export function createAwsEc2Lifecycle(deps: {
           // teardown continues from `destroying`. A live allocation keeps its disk.
           if (workspace.phase !== 'retained' && workspace.phase !== 'destroying') return 'refused';
           if (workspace.allocation.id !== disk.allocationId) return 'refused';
+        }
+        if (disk.installation !== undefined) {
+          const verification = await installationCheck(workspace, disk.installation);
+          if (verification === 'mismatch') return 'refused';
+          if (verification === 'unavailable') return 'pending';
         }
         return (await destroy(workspace)) === 'ready' ? 'destroyed' : 'pending';
       });

@@ -6,6 +6,8 @@ import {
   STS_CLOUD_AGENT_NEXT_BYOC_SNAPSHOT_BUILD_START,
   STS_CLOUD_AGENT_NEXT_CODE_REVIEW_BILLING_READ,
   STS_CLOUD_AGENT_NEXT_CONTAINER_BILLING_READ,
+  STS_CLOUD_AGENT_NEXT_RETAINED_DISK_BACKFILL_APPLY,
+  STS_CLOUD_AGENT_NEXT_RETAINED_DISK_BACKFILL_DRY_RUN,
   STS_CLOUD_AGENT_NEXT_STREAMS_CLOSE,
   STS_CLOUD_AGENT_NEXT_WIDGET_APPROVAL_KEY_READ,
 } from '@kilocode/sts-contracts';
@@ -38,10 +40,12 @@ import type { Env } from './types.js';
  * derived from the request.
  */
 type InternalRouteContract = ServiceContract & {
-  family: 'byoc' | 'code-review' | 'containers' | 'streams' | 'widgets';
+  family: 'byoc' | 'code-review' | 'containers' | 'operator' | 'streams' | 'widgets';
   label: string;
   /** The header the legacy check reads, so the receiver refuses a request carrying both. */
   legacyHeader: string;
+  /** An operator mutation or preview never admits the legacy shared key, in any environment. */
+  stsOnly?: true;
 };
 
 /**
@@ -113,6 +117,24 @@ export const INTERNAL_ROUTES = {
     family: 'byoc',
     label: 'byoc_aws_setup',
   },
+  /** `POST /internal/operator/retained-disk-backfill/dry-run` */
+  retainedDiskBackfillDryRun: {
+    scope: STS_CLOUD_AGENT_NEXT_RETAINED_DISK_BACKFILL_DRY_RUN.scope,
+    workloads: ['ci-prod-operator-backfill-dry-run'],
+    legacyHeader: 'x-internal-api-key',
+    stsOnly: true,
+    family: 'operator',
+    label: 'retained_disk_backfill_dry_run',
+  },
+  /** `POST /internal/operator/retained-disk-backfill/apply` */
+  retainedDiskBackfillApply: {
+    scope: STS_CLOUD_AGENT_NEXT_RETAINED_DISK_BACKFILL_APPLY.scope,
+    workloads: ['ci-prod-operator-backfill-apply'],
+    legacyHeader: 'x-internal-api-key',
+    stsOnly: true,
+    family: 'operator',
+    label: 'retained_disk_backfill_apply',
+  },
   /** `POST /internal/streams/close` */
   streamsClose: {
     scope: STS_CLOUD_AGENT_NEXT_STREAMS_CLOSE.scope,
@@ -177,7 +199,9 @@ export async function requireInternalApi(
   c: Context<HonoContext>,
   route: InternalRoute
 ): Promise<Response | null> {
+  const contract: InternalRouteContract = INTERNAL_ROUTES[route];
   if (
+    !contract.stsOnly &&
     !requiresInternalSts(c.env) &&
     !c.req.raw.headers.has(INTERNAL_SERVICE_AUTHORIZATION_HEADER)
   ) {

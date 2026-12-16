@@ -1,0 +1,109 @@
+# Runs one explicit operator invocation of the retained AWS BYOC disk backfill
+# for finished code-review workspaces. The dry-run job gets the read-only
+# `production-operator-scripts-read` environment and the read-scoped STS token;
+# the apply job gets the peer-reviewed `production-operator-scripts-write`
+# environment and the apply-scoped STS token. Both jobs run only on a manual
+# workflow_dispatch from main, and merge or deployment alone has no cleanup side
+# effect. See docs/retained-disk-backfill.md.
+name: Backfill retained BYOC disks
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'dry-run (read-only lane) or apply (write lane)'
+        type: choice
+        required: true
+        default: dry-run
+        options: [dry-run, apply]
+      candidates_json:
+        description: 'JSON array of explicit candidates: sandboxId, sessionId, generation, allocationId and optional installation'
+        type: string
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: retained-disk-backfill
+  cancel-in-progress: false
+
+jobs:
+  dry-run:
+    if: >-
+      github.repository == 'Kilo-Org/cloud' &&
+      github.ref == 'refs/heads/main' &&
+      inputs.mode == 'dry-run'
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 30
+    environment: production-operator-scripts-read
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Checkout code
+        timeout-minutes: 5
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: '.nvmrc'
+
+      - name: Run retained disk backfill dry run
+        env:
+          CANDIDATES_JSON: ${{ inputs.candidates_json }}
+        run: node scripts/ci/retained-disk-backfill.mjs --mode dry-run
+
+      - name: Upload backfill summary
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: retained-disk-backfill-summary-dry-run
+          path: retained-disk-backfill-summary.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  apply:
+    if: >-
+      github.repository == 'Kilo-Org/cloud' &&
+      github.ref == 'refs/heads/main' &&
+      inputs.mode == 'apply'
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 30
+    environment: production-operator-scripts-write
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Checkout code
+        timeout-minutes: 5
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: '.nvmrc'
+
+      - name: Run retained disk backfill apply
+        env:
+          CANDIDATES_JSON: ${{ inputs.candidates_json }}
+        run: node scripts/ci/retained-disk-backfill.mjs --mode apply
+
+      - name: Upload backfill summary
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: retained-disk-backfill-summary-apply
+          path: retained-disk-backfill-summary.json
+          if-no-files-found: ignore
+          retention-days: 14

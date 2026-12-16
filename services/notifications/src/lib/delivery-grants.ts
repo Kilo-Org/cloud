@@ -10,6 +10,7 @@ import {
   UTS_GRANTS_LIVE_SCOPE,
   type GrantPair,
 } from '@kilocode/uts-contracts';
+import { fetchWithTimeout } from '@kilocode/worker-utils';
 import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import { z } from 'zod';
 
@@ -95,13 +96,17 @@ export function utsGrantLiveness(
         return null;
       }
       const send = (body: unknown) =>
-        fetch(url, {
-          method: 'POST',
-          headers: { authorization: `Bearer ${read.token}`, 'content-type': 'application/json' },
-          body: JSON.stringify(body),
-          redirect: 'manual',
-          signal: AbortSignal.timeout(GRANTS_LIVE_TIMEOUT_MS),
-        });
+        fetchWithTimeout(
+          fetch,
+          url,
+          {
+            method: 'POST',
+            headers: { authorization: `Bearer ${read.token}`, 'content-type': 'application/json' },
+            body: JSON.stringify(body),
+            redirect: 'manual',
+          },
+          GRANTS_LIVE_TIMEOUT_MS
+        );
       // Ask for the hold separation so a prepared credential removal suppresses delivery
       // instead of retiring a registration that resumes when the hold aborts. A UTS of an
       // earlier release parses its body strictly and rejects the unknown field with 400, so ask
@@ -109,10 +114,11 @@ export function utsGrantLiveness(
       // row retryable rather than retired.
       let response = await send({ pairs, held: true });
       if (response.status === 400) {
-        await response.body?.cancel();
+        void response.body?.cancel().catch(() => undefined);
         response = await send({ pairs });
       }
       if (response.status !== 200) {
+        void response.body?.cancel().catch(() => undefined);
         console.warn('delivery_grants_unavailable', { reason: 'status', status: response.status });
         return null;
       }

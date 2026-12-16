@@ -1923,8 +1923,8 @@ const OrganizationSettingsSchema = z.object({
 
   // The sorted, normalized ids of the current models catalog an enterprise organization may use,
   // independent of `provider_allow_list`. It is authoritative: model access is enforced from it,
-  // whatever `disable_new_models` says. An empty list admits no catalog models. Only a missing
-  // list is uninitialized and falls back to `model_deny_list`. See
+  // whatever `disable_new_models` says. An empty list admits no catalog models. Unrestricted
+  // organizations omit the list; a legacy `model_deny_list` still applies when it is absent. See
   // `packages/web-shared/src/lib/organizations/organization-model-allow-list.ts` and
   // `apps/web/src/lib/organizations/model-allow-list.ts`.
   model_allow_list: z.array(z.string()).optional(),
@@ -1988,8 +1988,8 @@ const OrganizationSettingsSchema = z.object({
   allow_non_sso_sign_in_methods: z.boolean().optional(),
   // Set by Kilo admins: routes the organization's GitHub App installation calls through Kilo's shared GitHub egress.
   github_egress_enabled: z.boolean().optional(),
-  // Enterprise-only advanced policy. Models new to the catalog
-  // are added to `model_allow_list` unless this is true; then they are put on `model_deny_list`
+  // Enterprise-only advanced policy. Models new to the catalog are allowed by default
+  // unless this is true; then they are put on `model_deny_list`
   // instead, and the ones that become available to the organization are recorded in the audit log.
   // See `apps/web/src/lib/organizations/auto-model-change-log.ts`.
   disable_new_models: z.boolean().optional(),

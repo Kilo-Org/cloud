@@ -20,31 +20,11 @@ vars:
     targets:
       - target: vercel:kilocode-ai-gateway-secure-proxy
         as: NEXT_PUBLIC_AXIOM_INGEST_ENDPOINT
-  AI_ATTRIBUTION_ADMIN_SENDER_AUTH:
-    description: Production non-secret Vercel configuration variable `AI_ATTRIBUTION_ADMIN_SENDER_AUTH` for kilocode-app.
-    production: sts
-    targets:
-      - vercel:kilocode-app
-  AUTO_ROUTING_ADMIN_SENDER_AUTH:
-    description: Production non-secret Vercel configuration variable `AUTO_ROUTING_ADMIN_SENDER_AUTH` for kilocode-app.
-    production: sts
-    targets:
-      - vercel:kilocode-app
-  AUTO_ROUTING_BENCHMARK_ADMIN_SENDER_AUTH:
-    description: Production non-secret Vercel configuration variable `AUTO_ROUTING_BENCHMARK_ADMIN_SENDER_AUTH` for kilocode-app.
-    production: sts
-    targets:
-      - vercel:kilocode-app
   BENCHMARK_CATALOG_BEARER_ACCEPT:
     description: Production non-secret Vercel configuration variable `BENCHMARK_CATALOG_BEARER_ACCEPT` for kilocode-ai-gateway.
     production: legacy-and-uts
     targets:
       - vercel:kilocode-ai-gateway
-  BOT_SESSION_CALLBACK_RECEIVER_AUTH:
-    description: Production non-secret Vercel configuration variable `BOT_SESSION_CALLBACK_RECEIVER_AUTH` for kilocode-app.
-    production: dual
-    targets:
-      - vercel:kilocode-app
   BYOK_KMS_EXPECTED_ORIGIN:
     description:
       Production non-secret Vercel configuration variable `BYOK_KMS_EXPECTED_ORIGIN` shared by kilocode-app and
@@ -53,119 +33,8 @@ vars:
     targets:
       - vercel:kilocode-app
       - vercel:kilocode-ai-gateway
-  BYOK_KMS_SENDER_AUTH:
-    description: Production non-secret Vercel configuration variable `BYOK_KMS_SENDER_AUTH` shared by kilocode-app and kilocode-ai-gateway.
-    production: sts
-    targets:
-      - vercel:kilocode-app
-      - vercel:kilocode-ai-gateway
-  CLOUD_AGENT_NEXT_INTERNAL_SENDER_AUTH:
-    description: Production non-secret Vercel configuration variable `CLOUD_AGENT_NEXT_INTERNAL_SENDER_AUTH` for kilocode-app.
-    production: sts
-    targets:
-      - vercel:kilocode-app
-  CLOUD_AGENT_NEXT_TRPC_SENDER_AUTH:
-    description: Production non-secret Vercel configuration variable `CLOUD_AGENT_NEXT_TRPC_SENDER_AUTH` for kilocode-app.
-    production: sts
-    targets:
-      - vercel:kilocode-app
-  CODE_REVIEW_STATUS_RECEIVER_AUTH:
-    description: Production non-secret Vercel configuration variable `CODE_REVIEW_STATUS_RECEIVER_AUTH` for kilocode-app.
-    production: dual
-    targets:
-      - vercel:kilocode-app
-  CODE_REVIEW_WORKER_SENDER_AUTH:
-    description: Production non-secret Vercel configuration variable `CODE_REVIEW_WORKER_SENDER_AUTH` for kilocode-app.
-    production: sts
-    targets:
-      - vercel:kilocode-app
-  GIT_TOKEN_SERVICE_SENDER_AUTH:
-    description: Production non-secret Vercel configuration variable `GIT_TOKEN_SERVICE_SENDER_AUTH` for kilocode-app.
-    production: sts
-    targets:
-      - vercel:kilocode-app
-  KILO_CHAT_SENDER_AUTH:
-    description: Production non-secret Vercel configuration variable `KILO_CHAT_SENDER_AUTH` for kilocode-app.
-    production: sts
-    targets:
-      - vercel:kilocode-app
-  MODEL_EVAL_INGEST_SENDER_AUTH:
-    description: Production non-secret Vercel configuration variable `MODEL_EVAL_INGEST_SENDER_AUTH` for kilocode-app.
-    production: sts
-    targets:
-      - vercel:kilocode-app
-  NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH:
-    description: Production non-secret Vercel configuration variable `NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH` for kilocode-ai-gateway.
-    production: sts
-    targets:
-      - vercel:kilocode-ai-gateway
-  O11Y_ALERTING_SENDER_AUTH:
-    description: Production non-secret Vercel configuration variable `O11Y_ALERTING_SENDER_AUTH` for kilocode-app.
-    production: sts
-    targets:
-      - vercel:kilocode-app
-  O11Y_API_METRICS_SENDER_AUTH:
-    description: Production non-secret Vercel configuration variable `O11Y_API_METRICS_SENDER_AUTH` for kilocode-app.
-    production: sts
-    targets:
-      - vercel:kilocode-app
-  PROFILE_PAT_ISSUER:
-    description: Production non-secret Vercel configuration variable `PROFILE_PAT_ISSUER` for kilocode-app.
-    production: uts
-    targets:
-      - vercel:kilocode-app
   RELEASE_SMOKE_PAYER_ORGANIZATION_ID:
     description: Production non-secret Vercel configuration variable `RELEASE_SMOKE_PAYER_ORGANIZATION_ID` for kilocode-app.
     production: 94947e28-8963-4217-9d15-da7c0531023a
-    targets:
-      - vercel:kilocode-app
-  SECURITY_ANALYSIS_CALLBACK_RECEIVER_AUTH:
-    description: Production non-secret Vercel configuration variable `SECURITY_ANALYSIS_CALLBACK_RECEIVER_AUTH` for kilocode-app.
-    production: dual
-    targets:
-      - vercel:kilocode-app
-  SECURITY_AUTO_ANALYSIS_SENDER_AUTH:
-    description: Production non-secret Vercel configuration variable `SECURITY_AUTO_ANALYSIS_SENDER_AUTH` for kilocode-app.
-    production: sts
-    targets:
-      - vercel:kilocode-app
-  SESSION_INGEST_SENDER_AUTH:
-    description: Production non-secret Vercel configuration variable `SESSION_INGEST_SENDER_AUTH` for kilocode-app.
-    production: sts
-    targets:
-      - vercel:kilocode-app
-  SESSION_INGEST_WEB_ROUTES_SENDER_AUTH:
-    description: Production non-secret Vercel configuration variable `SESSION_INGEST_WEB_ROUTES_SENDER_AUTH` for kilocode-app.
-    production: sts
-    targets:
-      - vercel:kilocode-app
-  SESSION_SYNC_SENDER_AUTH:
-    description: Production non-secret Vercel configuration variable `SESSION_SYNC_SENDER_AUTH` for kilocode-app.
-    production: sts
-    targets:
-      - vercel:kilocode-app
-  USAGE_PUBLISHER_AUTH:
-    description: Production non-secret Vercel configuration variable `USAGE_PUBLISHER_AUTH` for kilocode-app.
-    production: sts
-    targets:
-      - vercel:kilocode-app
-  USER_DATA_EXPORT_SENDER_AUTH:
-    description: Production non-secret Vercel configuration variable `USER_DATA_EXPORT_SENDER_AUTH` for kilocode-app.
-    production: sts
-    targets:
-      - vercel:kilocode-app
-  UTS_SSO_IDP_INITIATE:
-    description: Production non-secret Vercel configuration variable `UTS_SSO_IDP_INITIATE` for kilocode-app.
-    production: 'on'
-    targets:
-      - vercel:kilocode-app
-  WEBHOOK_AGENT_INGEST_SENDER_AUTH:
-    description: Production non-secret Vercel configuration variable `WEBHOOK_AGENT_INGEST_SENDER_AUTH` for kilocode-app.
-    production: sts
-    targets:
-      - vercel:kilocode-app
-  WEB_ROUTING_TABLES_SENDER_AUTH:
-    description: Production non-secret Vercel configuration variable `WEB_ROUTING_TABLES_SENDER_AUTH` for kilocode-app.
-    production: sts
     targets:
       - vercel:kilocode-app

@@ -47,9 +47,7 @@ export function createUtsAccountImportCron({
     const deadline = AbortSignal.timeout(WORK_BUDGET_MS);
     try {
       const allowed =
-        drain.mode === 'canary' ||
-        webAccountCopyEnabled() ||
-        (await authorityReady(deadline));
+        drain.mode === 'canary' || webAccountCopyEnabled() || (await authorityReady(deadline));
       if (drain.mode === 'all') metadata.drain_authority_ready = allowed;
       if (allowed) {
         const { refusals, ...counts } = await drainUtsAccounts(drain, send, deadline);

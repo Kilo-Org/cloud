@@ -272,6 +272,11 @@ export const SANDBOX_ERROR_CODES = [
 ] as const;
 export type SandboxErrorCode = (typeof SANDBOX_ERROR_CODES)[number];
 
+/** Failure reasons a new start cannot clear: the caller must change something first. */
+export const FINAL_SANDBOX_ERROR_CODES: ReadonlySet<SandboxErrorCode> = new Set([
+  'repository_access_denied',
+]);
+
 export const sandboxInfoSchema = z
   .strictObject({
     id: z.string().min(1),

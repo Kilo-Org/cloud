@@ -54,7 +54,12 @@ import {
 import { V1Failure, conflict, forbidden, invalid, notFound, unavailable } from './errors.js';
 import { readCloudAgentNextSecret } from '../secrets.js';
 import { mergeEnvVarsWithSecrets, type EncryptedSecrets } from '../utils/encryption.js';
-import { SANDBOX_ERROR_CODES, type SandboxErrorCode, type SandboxInfo } from './schemas.js';
+import {
+  FINAL_SANDBOX_ERROR_CODES,
+  SANDBOX_ERROR_CODES,
+  type SandboxErrorCode,
+  type SandboxInfo,
+} from './schemas.js';
 import type { V1WorkspaceControl, V1WorkspaceSummary } from './workspace-peer.js';
 
 /**
@@ -222,13 +227,12 @@ export function requireRunning(handle: SandboxHandle, code = 'sandbox_not_runnin
 export function startOutcome(handle: SandboxHandle): SandboxHandle | null {
   if (handle.status === 'running') return handle;
   if (handle.status === 'failed') {
+    const reason = publicErrorCode(handle.runtime?.workspace?.lastError ?? null);
+    const final = reason !== null && FINAL_SANDBOX_ERROR_CODES.has(reason);
     throw new V1Failure(409, 'sandbox_start_failed', 'The sandbox did not start', {
-      retryable: true,
-      retryAfterSeconds: 2,
-      details: {
-        reason: publicErrorCode(handle.runtime?.workspace?.lastError ?? null),
-        sandbox: sandboxInfo(handle.row, handle.runtime),
-      },
+      retryable: !final,
+      ...(final ? {} : { retryAfterSeconds: 2 }),
+      details: { reason, sandbox: sandboxInfo(handle.row, handle.runtime) },
     });
   }
   if (handle.runtime?.workspace?.lastError === 'quota_exceeded') requireRunning(handle);

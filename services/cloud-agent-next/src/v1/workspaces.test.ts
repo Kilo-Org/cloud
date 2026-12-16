@@ -143,6 +143,16 @@ describe('the one readiness outcome of a start attempt', () => {
     });
   });
 
+  it('reports a repository access refusal as final, with no retry delay', () => {
+    const error = refusal(handle('failed', 'repository_access_denied'));
+    expect(error).toMatchObject({
+      status: 409,
+      code: 'sandbox_start_failed',
+      options: { retryable: false, details: { reason: 'repository_access_denied' } },
+    });
+    expect(error).not.toHaveProperty('options.retryAfterSeconds');
+  });
+
   it('publishes a reason outside the known codes as prepare_failed, in the reason and the sandbox', () => {
     expect(refusal(handle('failed', 'clone refused: see https://example.test/x'))).toMatchObject({
       options: {

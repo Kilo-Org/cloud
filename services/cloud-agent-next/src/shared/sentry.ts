@@ -346,6 +346,7 @@ export function confirmedTransientCloudflareErrorKind(error: unknown) {
   ) {
     return kind;
   }
+  if (kind === 'storage_internal_reset') return kind;
   return undefined;
 }
 

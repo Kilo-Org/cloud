@@ -928,7 +928,6 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `LOCAL_WEB_BITBUCKET_CODE_REVIEW_WEBHOOK_BASE_URL` | `local:web` (`BITBUCKET_CODE_REVIEW_WEBHOOK_BASE_URL`) | _empty_ | — | Optional public HTTPS tunnel origin for local Bitbucket Code Reviewer webhooks. |
 | `LOCAL_WEB_CLOUD_AGENT_NEXT_API_URL` | `local:web` (`CLOUD_AGENT_NEXT_API_URL`) | `http://localhost:8794` | — | Local Cloud Agent Next Worker URL for Next.js dev server. |
 | `LOCAL_WEB_CLOUD_AGENT_R2_ATTACHMENTS_BUCKET_NAME` | `local:web` (`CLOUD_AGENT_R2_ATTACHMENTS_BUCKET_NAME`) | `cloud-agent-attachments-dev` | — | Local dev R2 attachments bucket override for Cloud Agent. |
-| `LOCAL_WEB_CLOUD_AGENT_RESOURCE_TOKENS_ENABLED` | `local:web` (`CLOUD_AGENT_RESOURCE_TOKENS_ENABLED`) | `true` | — | Enable Cloud Agent resource tokens for local subagent sessions. |
 | `LOCAL_WEB_CODE_REVIEW_WORKER_URL` | `local:web` (`CODE_REVIEW_WORKER_URL`) | `http://localhost:8789` | — | Local Code Review Infra Worker URL for Next.js dev server. |
 | `LOCAL_WEB_FAKE_LLM_URL` | `local:web` (`FAKE_LLM_URL`) | `http://localhost:8811` | — | Local fake LLM stand-in URL for Next.js dev server. |
 | `LOCAL_WEB_GIT_TOKEN_SERVICE_API_URL` | `local:web` (`GIT_TOKEN_SERVICE_API_URL`) | `http://localhost:8802` | — | Local Git Token Service Worker URL for Next.js dev server. |
@@ -950,7 +949,6 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `LOCAL_WEB_SECURITY_SYNC_WORKER_URL` | `local:web` (`SECURITY_SYNC_WORKER_URL`) | `http://localhost:8812` | — | Local Security Sync Worker URL for Next.js dev server. |
 | `LOCAL_WEB_SESSION_INGEST_WORKER_URL` | `local:web` (`SESSION_INGEST_WORKER_URL`) | `http://localhost:8821` | — | Local Session Ingest Worker URL for Next.js dev server. |
 | `LOCAL_WEB_SESSION_SYNC_WORKER_URL` | `local:web` (`SESSION_SYNC_WORKER_URL`) | `http://localhost:8817` | — | Local Session Sync Worker URL for Next.js dev server. |
-| `LOCAL_WEB_SHARED_RESOURCE_TOKENS_ENABLED` | `local:web` (`SHARED_RESOURCE_TOKENS_ENABLED`) | `true` | — | Enable modern shared resource control tokens for local Cloud Agent sessions. |
 | `LOCAL_WEB_STRIPE_KILOCLAW_2026_03_19_COMMIT_PRICE_ID` | `local:web` (`STRIPE_KILOCLAW_2026_03_19_COMMIT_PRICE_ID`) | `price_test_kiloclaw_2026_03_19_commit` | — | Local test Stripe price ID for legacy KiloClaw 2026-03-19 Commit tier. |
 | `LOCAL_WEB_STRIPE_KILOCLAW_2026_03_19_STANDARD_INTRO_PRICE_ID` | `local:web` (`STRIPE_KILOCLAW_2026_03_19_STANDARD_INTRO_PRICE_ID`) | `price_test_kiloclaw_2026_03_19_standard_intro` | — | Local test Stripe price ID for legacy KiloClaw 2026-03-19 Standard Intro tier. |
 | `LOCAL_WEB_STRIPE_KILOCLAW_2026_03_19_STANDARD_PRICE_ID` | `local:web` (`STRIPE_KILOCLAW_2026_03_19_STANDARD_PRICE_ID`) | `price_test_kiloclaw_2026_03_19_standard` | — | Local test Stripe price ID for legacy KiloClaw 2026-03-19 Standard tier. |

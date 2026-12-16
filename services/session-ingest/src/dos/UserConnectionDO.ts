@@ -8,6 +8,7 @@ import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
 import { and, eq, isNull } from 'drizzle-orm';
 import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils';
+import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import { z } from 'zod';
 
 import type { Env } from '../env';
@@ -998,14 +999,50 @@ export class UserConnectionDO extends DurableObject<Env> {
   }
 
   private async runAlarmPhase(name: string, phase: () => void | Promise<void>): Promise<void> {
+    const startedAt = Date.now();
     try {
       await phase();
     } catch (error) {
+      const durationMs = Date.now() - startedAt;
+      const objectFingerprint = (await sha256Hex(this.ctx.id.toString())).slice(0, 16);
       console.error('User connection alarm phase failed', {
         phase: name,
+        durationMs,
         errorClass: errorClass(error),
+        objectFingerprint,
+        ...this.alarmStateCounters(),
       });
     }
+  }
+
+  /**
+   * In-memory state sizes for alarm failure attribution. It reads only the
+   * retained maps and socket tag counts: no storage scan, no attachment
+   * deserialization, and no raw ids.
+   */
+  private alarmStateCounters() {
+    let connectionSessionsRowCount = 0;
+    for (const sessions of this.connectionSessions.values()) {
+      connectionSessionsRowCount += sessions.length;
+    }
+    return {
+      socketsByTag: {
+        cli: this.ctx.getWebSockets('cli').length,
+        'uts-cli': this.ctx.getWebSockets('uts-cli').length,
+        web: this.ctx.getWebSockets('web').length,
+      },
+      liveCliSockets: this.liveCliSockets.size,
+      connectionSessions: this.connectionSessions.size,
+      connectionSessionsRowCount,
+      sessionOwners: this.sessionOwners.size,
+      readyPushFireAt: this.readyPushFireAt.size,
+      pendingAttentionResetAt: this.pendingAttentionResetAt.size,
+      pendingCommands: this.pendingCommands.size,
+      completedCorrelationIds: this.completedCorrelationIds.size,
+      pendingInitialCommandWrites: this.pendingInitialCommandWrites.size,
+      terminalDuringInitialWrite: this.terminalDuringInitialWrite.size,
+      webSubscriptions: this.webSubscriptions.size,
+    };
   }
 
   private closeExpiredRelayGrants(): void {

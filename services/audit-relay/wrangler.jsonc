@@ -44,7 +44,6 @@
     // Durable Object jurisdiction plumbing: 'none' keeps the base namespaces (zero change).
     // Flipping to 'eu' must wait for the eu-sub-namespace cutover; see src/env.ts helpers.
     "AUDIT_DO_JURISDICTION": "none",
-    "CREDENTIAL_ISSUANCE_RECEIPTS": "false",
     // The Infisical EU organization audit log exporter (IMP-04). The read-only token
     // `INFISICAL_EU_AUDIT_READ_TOKEN` arrives through STS; until it is provisioned the
     // scheduled run logs a skip and writes nothing.
@@ -164,17 +163,10 @@
         "AXIOM_DATASET": "kilo-audit-local",
         "AXIOM_URL": "https://api.axiom.co",
         "AUDIT_ENVIRONMENT": "development",
-        "CREDENTIAL_ISSUANCE_RECEIPTS": "false",
         "INFISICAL_AUDIT_URL": "https://eu.infisical.com",
         "INFISICAL_AUDIT_EXPORT_ENABLED": "false",
       },
       "queues": {
-        "producers": [
-          {
-            "binding": "CREDENTIAL_ISSUANCE_WEB_QUEUE",
-            "queue": "kilo-audit-credential-issuance-web-local",
-          },
-        ],
         "consumers": [
           {
             "queue": "kilo-audit-local",

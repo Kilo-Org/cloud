@@ -1844,10 +1844,11 @@ the statement's baseline providers; add an approved UTS provider only after conf
 registration, method and authority continuity. A request whose `IDENTITY_STORE_IMPORT` binding is
 missing answers `503 temporarily_unavailable` before the bulk check, not `bulk_import_not_ready`.
 
-**Web account mirror.** `webAccountCopyEnabled()` selects the mirror on its own: it is true
-because UTS always serves `kilo-web` (production and local development). The on-demand sign-in copy
-(`POST /api/internal/uts/sign-in/resolve`) and the drain (`account-import-drain.ts`) both branch on
-it, so `mode: "web_mirror"` snapshots go out whether or not the legacy sender is on. The snapshot's
+**Web account mirror.** `webAccountCopyEnabled()` selects the mirror in production even when Web
+rolls back to NextAuth. Outside production, mirroring requires UTS browser sessions. The on-demand
+sign-in copy (`POST /api/internal/uts/sign-in/resolve`) and the drain (`account-import-drain.ts`)
+both branch on it, so `mode: "web_mirror"` snapshots go out whether or not the legacy sender is on.
+The snapshot's
 `source_version` is `web_uts_authority.uts_web_authority_versions.source_version` when that row
 exists, a deletion snapshot included, and only falls back to the Web `updated_at` in epoch
 milliseconds when it does not. The drain loads each claimed snapshot and, before sending, checks

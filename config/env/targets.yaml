@@ -10,14 +10,17 @@ targets:
     kind: vercel
     projectName: kilocode-app
     projectId: prj_AAnAlIuYPrpU0aDbT1kdm0ymL7hR
+    teamId: team_ItxRShuUkJaEd9GmXMEEgunb
   vercel:kilocode-ai-gateway:
     kind: vercel
     projectName: kilocode-ai-gateway
     projectId: prj_cFtsRYRBCm4qa8D35LC2j183FohC
+    teamId: team_ItxRShuUkJaEd9GmXMEEgunb
   vercel:kilocode-ai-gateway-secure-proxy:
     kind: vercel
     projectName: kilocode-ai-gateway-secure-proxy
     projectId: prj_7DqM6zcZkUdAwNXLciEtmQBBYjVd
+    teamId: team_ItxRShuUkJaEd9GmXMEEgunb
   worker:ai-attribution:
     kind: worker
     wranglerPath: services/ai-attribution/wrangler.jsonc

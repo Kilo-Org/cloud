@@ -78,10 +78,15 @@ function renderStrictWorker(relDir: string): RenderedLocalWorker {
   ) as RenderedLocalWorker;
 }
 
-test('local Code Review uses the loopback Cloud Agent URL instead of the production binding', () => {
+test('local Code Review uses the loopback Cloud Agent URL and its STS caller', () => {
   const { vars } = renderStrictWorker('services/code-review-infra');
   const port = getService('cloud-agent-next').port;
   assert.equal(vars.CLOUD_AGENT_NEXT_URL, `http://localhost:${port}`);
+  assert.equal(
+    vars.CLOUD_AGENT_NEXT_CALLER_AUTH,
+    'sts',
+    'the review origin gate refuses a legacy caller, so the local worker sends its STS workload'
+  );
 });
 
 test('local webhook dispatch mints only against the loopback broker and calls the dev Cloud Agent', () => {

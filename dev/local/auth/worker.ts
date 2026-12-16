@@ -59,9 +59,12 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
   'code-review-infra': {
     caller: 'kilo-code-review-worker',
     vars: {
-      // wrangler.jsonc declares production at the top level; the local profile must not pin the
-      // caller credential to STS (`cloud-agent-next-caller-auth.ts` pins on this value).
+      // wrangler.jsonc declares production at the top level; the local profile must not run as
+      // production. The review worker calls Cloud Agent Next with its STS workload because the
+      // receiver treats the `code-review` session origin as worker-owned and refuses a legacy
+      // shared-key caller (`session-creation-preflight.ts`).
       ENVIRONMENT: 'development',
+      CLOUD_AGENT_NEXT_CALLER_AUTH: 'sts',
     },
   },
   'webhook-agent-ingest': {

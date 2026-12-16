@@ -9,12 +9,21 @@ import { localWorkers, renderLocalWorker } from './worker.js';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 
-void test('local Code Review keeps the legacy Cloud Agent Next sender', () => {
+void test('local Code Review calls Cloud Agent Next with its authenticated workload', () => {
   const config = renderLocalWorker(path.join(repoRoot, 'services/code-review-infra'), 0);
   assert.equal(
     config.vars?.ENVIRONMENT,
     'development',
-    'the local profile must not inherit production and pin the caller to STS'
+    'the local profile must not inherit production'
+  );
+  assert.equal(
+    config.vars?.CLOUD_AGENT_NEXT_CALLER_AUTH,
+    'sts',
+    'the review origin gate refuses a legacy caller, so the local worker sends its STS workload'
+  );
+  assert.ok(
+    config.services?.some(binding => binding.binding === 'STS'),
+    'sts mode mints the caller token over the STS binding'
   );
 });
 

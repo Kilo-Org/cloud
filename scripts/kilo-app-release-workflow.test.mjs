@@ -605,17 +605,25 @@ function validate(workflow) {
   );
 
   // KWF's continuous mobile E2E runner consumes the latest universal APK from
-  // GCS. Publication runs after store submission and SBOM publication and must
-  // stay non-blocking so a GCS or bundletool blip never fails a release.
+  // GCS. Publication runs after Android submission, before tagging/SBOM, and
+  // is bounded + non-blocking so a GCS blip never delays or fails a release.
   const sbomIndex = names.indexOf('Publish SBOM release');
   const apkAuthIndex = names.indexOf('Authenticate KWF E2E mobile APK publisher');
   const apkPublishIndex = names.indexOf('Publish universal Android APK for KWF E2E');
   assert.ok(sbomIndex >= 0, 'build-and-submit: Publish SBOM release step is missing');
-  assert.ok(apkAuthIndex > sbomIndex, 'KWF E2E APK auth must run after Publish SBOM release');
-  assert.equal(apkPublishIndex, apkAuthIndex + 1, 'KWF E2E APK publish must immediately follow auth');
+  assert.ok(
+    apkAuthIndex > submitAndroidIndex && apkPublishIndex < sbomIndex,
+    'KWF E2E APK publish must run after Submit Android and before Publish SBOM release'
+  );
+  assert.equal(
+    apkPublishIndex,
+    apkAuthIndex + 1,
+    'KWF E2E APK publish must immediately follow auth'
+  );
   const apkAuth = buildJob.steps[apkAuthIndex];
   const apkPublish = buildJob.steps[apkPublishIndex];
   assert.equal(apkAuth['continue-on-error'], true, 'KWF E2E APK auth must be non-blocking');
+  assert.equal(apkAuth['timeout-minutes'], 2, 'KWF E2E APK auth must have a bounded timeout');
   assert.equal(apkAuth.with.token_format, 'access_token');
   assert.equal(apkAuth.with.create_credentials_file, false);
   assert.equal(
@@ -623,6 +631,7 @@ function validate(workflow) {
     'kwf-e2e-mobile-apk-publisher@kilocode.iam.gserviceaccount.com'
   );
   assert.equal(apkPublish['continue-on-error'], true, 'KWF E2E APK publish must be non-blocking');
+  assert.equal(apkPublish['timeout-minutes'], 5, 'KWF E2E APK publish must have a bounded timeout');
   assert.match(apkPublish.env.BUNDLETOOL_SHA256, /^[0-9a-f]{64}$/);
   assert.match(apkPublish.run, /sha256sum -c -/);
   assert.match(apkPublish.run, /--mode=universal/);

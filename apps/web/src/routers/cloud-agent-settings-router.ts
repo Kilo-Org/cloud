@@ -69,8 +69,8 @@ const CloudAgentSettingsSchema = z.object({
   autoGit: autoGitSettingsSchema,
   repositories: z.array(RepositorySettingsRowSchema),
   capabilities: sandboxSelectionCapabilitiesSchema.nullable(),
-  // Repository-scoped capability views so a GitLab row never offers a
-  // GitHub-only allocation such as Vercel.
+  // Repository-scoped capability views, so a row never offers an allocation
+  // that cannot serve its git platform.
   capabilitiesByPlatform: z.object({
     github: sandboxSelectionCapabilitiesSchema.nullable(),
     gitlab: sandboxSelectionCapabilitiesSchema.nullable(),

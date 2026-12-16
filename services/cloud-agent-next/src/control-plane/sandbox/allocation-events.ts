@@ -227,7 +227,7 @@ export async function applyAllocationEvent(
     pinned !== null &&
     PROVIDER_DESCRIPTORS[pinned.provider].uniqueAllocationName
   ) {
-    // Vercel retains stopped names. Pin a unique physical name before create,
+    // Some providers retain stopped names. Pin a unique physical name before create,
     // so retries and reconstruction address this allocation's exact resource.
     await owners.provider.bind({
       ...pinned,

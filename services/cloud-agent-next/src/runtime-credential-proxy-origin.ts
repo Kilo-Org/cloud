@@ -16,9 +16,8 @@ import { runtimeCredentialProxyFacadeBaseUrl } from './runtime-credential-proxy.
 /**
  * Proof that a runtime credential proxy request left through the egress of the
  * sandbox that owns its handle. The platform adds it outside the sandbox: the
- * Cloudflare Containers outbound handler sets it, and on Vercel the network
- * policy injects it. Sandbox processes never see the value, so a handle copied
- * out of a sandbox cannot be used from elsewhere.
+ * Cloudflare Containers outbound handler sets it. Sandbox processes never see
+ * the value, so a handle copied out of a sandbox cannot be used from elsewhere.
  */
 export { RUNTIME_PROXY_ORIGIN_HEADER };
 
@@ -39,7 +38,7 @@ type OriginEnv = CloudAgentNextSecretsEnv;
 
 /**
  * The proof for one sandbox egress: a keyed MAC over its outbound id (the
- * Containers outbound container id, or the logical sandbox id on Vercel). The
+ * Containers outbound container id). The
  * id alone is derivable from the sandbox id, so it is never the proof itself.
  */
 export async function runtimeProxyOriginProof(

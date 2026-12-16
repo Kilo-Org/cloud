@@ -847,7 +847,14 @@ ${permissions}
       checks: read
       statuses: read`;
     expect(problems(kwfPolicy('kwf-readonly', readAll, '[]'))).toEqual([]);
-    for (const name of ['actions', 'contents', 'pull_requests', 'checks', 'statuses', 'workflows']) {
+    for (const name of [
+      'actions',
+      'contents',
+      'pull_requests',
+      'checks',
+      'statuses',
+      'workflows',
+    ]) {
       expect(problems(kwfPolicy('kwf-readonly', `      ${name}: write`, '[]')), name).toContain(
         `dynamic ${GITHUB_APP_TOKEN_GRANT}: a gcp-oidc policy holds ${name} at read only`
       );

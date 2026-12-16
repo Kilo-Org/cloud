@@ -1998,7 +1998,12 @@ dynamic:
       caller,
       grant: pubGrant,
       repositories: ['Kilo-Org/bouncer'],
-      permissions: { contents: 'write', pull_requests: 'write', workflows: 'write', checks: 'read' },
+      permissions: {
+        contents: 'write',
+        pull_requests: 'write',
+        workflows: 'write',
+        checks: 'read',
+      },
       requestedAt: Date.now(),
     });
     expect(result.status).toBe('minted');
@@ -2010,7 +2015,12 @@ dynamic:
     expect(create?.path).toBe(`/app/installations/${PUB_INSTALLATION_ID}/access_tokens`);
     expect(create?.body).toEqual({
       repositories: ['bouncer'],
-      permissions: { contents: 'write', pull_requests: 'write', workflows: 'write', checks: 'read' },
+      permissions: {
+        contents: 'write',
+        pull_requests: 'write',
+        workflows: 'write',
+        checks: 'read',
+      },
     });
     expect(
       await getGithubAppTokenStub(env, config).mint({

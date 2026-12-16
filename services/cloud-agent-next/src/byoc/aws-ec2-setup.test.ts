@@ -170,6 +170,7 @@ describe('awsEc2StackVerificationFailure', () => {
     const bundle = (secret?: string) =>
       ({
         ENVIRONMENT: 'production',
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
         STS: {
           getBundle: async () => ({
             status: 'ok',

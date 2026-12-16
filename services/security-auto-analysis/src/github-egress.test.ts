@@ -56,7 +56,7 @@ describe('gitHubEgressFetchForOrganization', () => {
     await expect(
       gitHubEgressFetchForOrganization(
         {
-          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          STS_BROKER_CALLER_HMAC_KEY: key,
           GITHUB_EGRESS_ORIGIN: 'https://egress.example.com',
           STS,
         },
@@ -85,7 +85,7 @@ describe('gitHubEgressFetchForOrganization', () => {
     ).resolves.toBe(githubFetch);
     expect(createWorkerGitHubEgressFetchMock).toHaveBeenCalledWith(
       expect.objectContaining({
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        STS_BROKER_CALLER_HMAC_KEY: key,
         GITHUB_EGRESS_ORG_IDS: ` ${ORGANIZATION} `,
         GITHUB_EGRESS_ORIGIN: 'https://egress.example.com',
         STS,
@@ -113,7 +113,7 @@ describe('gitHubEgressFetchForOrganization', () => {
     ).resolves.toBe(githubFetch);
     expect(createWorkerGitHubEgressFetchMock).toHaveBeenCalledWith(
       expect.objectContaining({
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        STS_BROKER_CALLER_HMAC_KEY: key,
         GITHUB_EGRESS_ORIGIN: 'https://egress.example.com',
         STS,
       }),
@@ -138,7 +138,7 @@ describe('gitHubEgressFetchForOrganization', () => {
 
     expect(createWorkerGitHubEgressFetchMock).toHaveBeenCalledWith(
       expect.objectContaining({
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        STS_BROKER_CALLER_HMAC_KEY: key,
         STS,
       }),
       'security-auto-analysis',

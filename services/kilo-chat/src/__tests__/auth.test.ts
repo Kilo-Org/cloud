@@ -387,6 +387,8 @@ describe('UTS bearer on the chat routes', () => {
     userRow.exists = true;
   });
 
+  const developmentSts = stsBinding({ NEXTAUTH_SECRET: TEST_JWT_SECRET });
+
   async function utsRequest(
     token: string,
     options: { feed?: Env['UTS_FEED'] | null; workerEnv?: string } = {}
@@ -403,7 +405,7 @@ describe('UTS bearer on the chat routes', () => {
     const testEnv: Env = {
       STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ...workerEnv,
-      STS: defaultEnv.STS,
+      STS: developmentSts,
       WORKER_ENV: options.workerEnv ?? 'development',
       UTS_FEED: feed ?? undefined,
     };

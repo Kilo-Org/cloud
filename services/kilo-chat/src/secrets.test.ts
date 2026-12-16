@@ -71,15 +71,15 @@ describe('readKiloChatSecret', () => {
     }
   );
 
-  it.each([undefined, ''])('reads the local broker unsigned with key %j', async key => {
+  it.each([undefined, ''])('refuses the local broker read with no key (%j)', async key => {
     const sts = stsBinding();
     await expect(
       readKiloChatSecret(
         { STS: sts.binding, WORKER_ENV: 'development', STS_BROKER_CALLER_HMAC_KEY: key },
         'NEXTAUTH_SECRET'
       )
-    ).resolves.toBe('bundle-nexauth');
-    expect(sts.getBundle.mock.calls[0]).toHaveLength(1);
+    ).rejects.toThrow('STS_BROKER_CALLER_HMAC_KEY is missing');
+    expect(sts.getBundle).not.toHaveBeenCalled();
   });
 
   it('refuses a name the bundle does not serve', async () => {
@@ -94,7 +94,13 @@ describe('readKiloChatSecret', () => {
 
   it('fails closed without the STS binding', async () => {
     await expect(
-      readKiloChatSecret({ NEXTAUTH_SECRET: 'unused-local-value' }, 'NEXTAUTH_SECRET')
+      readKiloChatSecret(
+        {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          NEXTAUTH_SECRET: 'unused-local-value',
+        },
+        'NEXTAUTH_SECRET'
+      )
     ).rejects.toThrow(/STS service binding is missing/);
   });
 

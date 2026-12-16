@@ -116,7 +116,11 @@ describe('readEventServiceSecret', () => {
 
     await expect(
       readEventServiceSecret(
-        { NEXTAUTH_SECRET: store.secret, WORKER_ENV: 'production' },
+        {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          NEXTAUTH_SECRET: store.secret,
+          WORKER_ENV: 'production',
+        },
         'NEXTAUTH_SECRET'
       )
     ).rejects.toThrow(/STS service binding is missing/);

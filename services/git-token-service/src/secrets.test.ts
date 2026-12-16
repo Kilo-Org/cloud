@@ -61,7 +61,13 @@ describe('readGitTokenServiceSecret', () => {
 
   it('fails closed without the STS binding', async () => {
     await expect(
-      readGitTokenServiceSecret({ NEXTAUTH_SECRET: 'unused-dev-value' }, 'NEXTAUTH_SECRET')
+      readGitTokenServiceSecret(
+        {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          NEXTAUTH_SECRET: 'unused-dev-value',
+        },
+        'NEXTAUTH_SECRET'
+      )
     ).rejects.toThrow(/STS service binding is missing/);
   });
 

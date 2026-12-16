@@ -297,6 +297,7 @@ describe('readCloudAgentNextStoreSecret', () => {
     const env: CloudAgentNextSecretsEnv = {
       INTERNAL_API_SECRET: inbound.secret,
       INTERNAL_API_SECRET_PROD: store.secret,
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
       STS: sts.binding,
       SECRETS_SOURCE: 'sts',
     };

@@ -51,7 +51,11 @@ describe('readScimSyncSecret', () => {
   it('fails closed without the STS binding', async () => {
     await expect(
       readScimSyncSecret(
-        { ENVIRONMENT: 'production', WORKOS_API_KEY: 'unused-staging-value' },
+        {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          ENVIRONMENT: 'production',
+          WORKOS_API_KEY: 'unused-staging-value',
+        },
         'WORKOS_API_KEY'
       )
     ).rejects.toThrow(/STS service binding is missing/);

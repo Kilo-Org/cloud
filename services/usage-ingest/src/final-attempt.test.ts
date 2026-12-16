@@ -13,7 +13,7 @@ const env = {
   STS: writerTokenBinding(),
   USAGE_WRITER_URL: 'http://127.0.0.1:8799/api/internal/usage/record',
   USAGE_WRITER_PROTECTION_BYPASS: 'synthetic-bypass',
-} as Env;
+} as unknown as Env;
 const enkryptRecord = {
   id: '3f2504e0-4f89-41d3-9a0c-0305e82c3309',
   occurredAt: '2026-11-06T12:00:00.000Z',

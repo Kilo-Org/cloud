@@ -200,6 +200,7 @@ type MockEnv = {
 };
 
 type DiscordTestEnv = MockEnv & {
+  STS_BROKER_CALLER_HMAC_KEY: string;
   ENVIRONMENT: string;
   STS: MintBinding;
 };
@@ -359,6 +360,7 @@ describe('server /stream', () => {
     const ticket = `ds1.${'a'.repeat(43)}`;
     const fixture: DiscordTestEnv = {
       ...createEnv(),
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
       ENVIRONMENT: 'development',
       STS: {
         async mintTokens({ tokens }) {

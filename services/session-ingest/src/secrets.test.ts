@@ -58,9 +58,12 @@ describe('readSessionIngestSecret', () => {
   });
 
   it('fails closed without STS', async () => {
-    await expect(readSessionIngestSecret({}, 'INTERNAL_API_SECRET')).rejects.toThrow(
-      /STS service binding is missing/
-    );
+    await expect(
+      readSessionIngestSecret(
+        { STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key' },
+        'INTERNAL_API_SECRET'
+      )
+    ).rejects.toThrow(/STS service binding is missing/);
   });
 
   it('serves every read in an isolate from one bundle call', async () => {

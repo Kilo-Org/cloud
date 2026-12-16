@@ -454,7 +454,7 @@ describe('callbackAuth', () => {
   });
 
   it('reports a missing binding and a denial without a token', async () => {
-    expect(await callbackAuth({ ENVIRONMENT: 'production' }, { url: REVIEW_URL })).toEqual({
+    expect(await callbackAuth(PRODUCTION, { url: REVIEW_URL })).toEqual({
       kind: 'unavailable',
       reason: 'sts_binding_missing',
     });

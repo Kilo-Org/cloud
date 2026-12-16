@@ -50,7 +50,11 @@ describe('readAiAttributionSecret', () => {
   it('fails closed without the STS binding', async () => {
     await expect(
       readAiAttributionSecret(
-        { ENVIRONMENT: 'production', NEXTAUTH_SECRET: 'unused-dev-value' },
+        {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          ENVIRONMENT: 'production',
+          NEXTAUTH_SECRET: 'unused-dev-value',
+        },
         'NEXTAUTH_SECRET'
       )
     ).rejects.toThrow(/STS service binding is missing/);

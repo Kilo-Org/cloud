@@ -47,6 +47,7 @@ function storeSecret(value: string) {
 /** Every binding this deployment holds, all from one store value. */
 function legacyEnv(secret: { get(): Promise<string> }) {
   return {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     INTERNAL_API_SECRET: secret,
     CALLBACK_TOKEN_SECRET: secret,
   };

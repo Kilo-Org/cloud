@@ -39,6 +39,7 @@ function stsEnv() {
   const env = {
     KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.ai',
     ENVIRONMENT: 'production',
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
     STS,
   } as unknown as Env;
   return { env, STS };

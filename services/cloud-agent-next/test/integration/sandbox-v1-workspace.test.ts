@@ -48,7 +48,15 @@ import {
 import { awsEgressFixture } from '../fixtures/aws-egress.js';
 import { awsEc2Ref } from '../../src/sandbox-control/aws-ec2-lifecycle.js';
 import { parseControlPlaneCredential } from '../../src/sandbox-control/managed-credential.js';
-import { readWorkspaceScmGrant } from '../../src/control-plane/sandbox/workspace-scm-grant.js';
+import {
+  readWorkspaceScmGrant,
+  writeWorkspaceScmGrant,
+  type WorkspaceScmGrant,
+} from '../../src/control-plane/sandbox/workspace-scm-grant.js';
+import { awsEc2WorkspaceStorage } from '../../src/control-plane/sandbox/aws-ec2-storage.js';
+import type { AwsEc2Workspace } from '../../src/sandbox-control/aws-ec2-lifecycle.js';
+import { createControlPlaneCredential } from '../../src/sandbox-control/managed-credential.js';
+import { EC2_TEST_CONFIG } from '../fixtures/aws-ec2.js';
 import { writeRoute, type RouteRecord } from '../../src/control-plane/sandbox/routes.js';
 import {
   reconcileRetainedWorkspaceRelease,
@@ -3871,6 +3879,175 @@ describe('sandbox v1 process and prepare fencing', () => {
     const status = await stub.getWorkspaceSandboxStatus();
     expect(status.workspace?.desiredState).not.toBe('ready');
     expect(status.workspace?.readyGeneration).toBeNull();
+  });
+});
+
+describe('sandbox v1 workspace SCM admission', () => {
+  const TARGET = 'https://github.com/o/r.git/info/refs?service=git-upload-pack';
+  const INSTANCE_ID = 'i-0123456789abcdef0';
+  type Kind = 'kilo-managed' | 'aws-ec2';
+
+  /**
+   * A ready repository sandbox on `kind` with no chat, admitted through the DO's own SCM
+   * admission. On EC2 only the BYOC stack lookup is replaced; the instance record is stored as
+   * the EC2 provider stores it.
+   */
+  async function readySandbox(kind: Kind) {
+    const { stub, provider } = await adoptedStub({
+      mode: 'repository',
+      repositories: [{ fullName: 'o/r' }],
+      ...(kind === 'aws-ec2' ? ec2Placement : {}),
+    });
+    if (kind === 'aws-ec2')
+      await runInDurableObject(stub, async (instance, state) => {
+        Reflect.set(instance, 'resolveAwsEc2Configuration', async () => EC2_TEST_CONFIG);
+        const storage = awsEc2WorkspaceStorage(state.storage);
+        provider.adapter.create = async intent => {
+          const workspace: AwsEc2Workspace = {
+            sandboxId: SANDBOX_ID,
+            config: { ...EC2_TEST_CONFIG },
+            generation: crypto.randomUUID(),
+            phase: 'active',
+            instanceId: INSTANCE_ID,
+            createdForAllocation: intent.intentId,
+            allocation: { id: intent.intentId, startedAt: Date.now(), granted: true },
+          };
+          await storage.put(workspace);
+          return { providerRef: awsEc2Ref(workspace) };
+        };
+      });
+    await stub.prepareWorkspaceSandbox({
+      spec: { ...prepareSpec, mode: 'repository', git: { url: 'https://github.com/o/r' } },
+    });
+    const { wrapper, allocationId } = await connect(provider);
+    await wrapper.hello({ wrapperId: 'wr_scm', allocationId, sandboxV1: true });
+    const frame = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
+    if (frame?.type !== 'sandbox.prepare') throw new Error('Expected sandbox preparation');
+    const alias = frame.credentials?.git?.token;
+    if (alias === undefined) throw new Error('Expected a workspace alias');
+    wrapper.send({
+      type: 'sandbox.result',
+      requestId: frame.requestId,
+      ok: true,
+      result: { outcome: 'blank', setupExecuted: false },
+    });
+    await waitFor(async () =>
+      expect((await stub.getWorkspaceSandboxStatus()).workspace?.desiredState).toBe('ready')
+    );
+    const admit = (credential: string, elsewhere = false) =>
+      kind === 'aws-ec2'
+        ? stub.admitAwsScm(
+            { instanceId: elsewhere ? 'i-0fffffffffffffff0' : INSTANCE_ID, allocationId },
+            {
+              target: { url: TARGET, method: 'GET' },
+              authorization: { authorization: `Bearer ${credential}` },
+            }
+          )
+        : stub.resolveCredential({
+            credential,
+            outboundContainerId: elsewhere ? 'oc_other' : fakeOutboundContainerId(SANDBOX_ID),
+            url: TARGET,
+            method: 'GET',
+          });
+    const admitted =
+      kind === 'aws-ec2'
+        ? {
+            ok: true,
+            authority: {
+              type: 'managed',
+              provider: 'github',
+              capability: expect.stringMatching(/^kgh2\./),
+              outboundContainerId: SANDBOX_ID,
+            },
+          }
+        : { credential: expect.stringMatching(/^kgh2\./) };
+    const refused = kind === 'aws-ec2' ? expect.objectContaining({ ok: false }) : null;
+    return { stub, alias, admit, admitted, refused };
+  }
+
+  async function changeGrant(
+    stub: Awaited<ReturnType<typeof adoptedStub>>['stub'],
+    change: (grant: WorkspaceScmGrant) => WorkspaceScmGrant
+  ) {
+    await runInDurableObject(stub, async (_instance, state) => {
+      const db = drizzle(state.storage, { logger: false });
+      const grant = readWorkspaceScmGrant(db);
+      if (grant === null) throw new Error('Expected a workspace grant');
+      writeWorkspaceScmGrant(db, change(grant));
+    });
+  }
+
+  type Sandbox = Awaited<ReturnType<typeof readySandbox>>;
+  const refusals: Array<[string, (sandbox: Sandbox) => Promise<unknown>]> = [
+    [
+      'an alias the grant does not hold',
+      ({ admit }) => admit(createControlPlaneCredential(SANDBOX_ID, 'github')),
+    ],
+    [
+      'an alias for another sandbox',
+      ({ admit }) => admit(createControlPlaneCredential('sbx_other_sandbox', 'github')),
+    ],
+    ['the alias presented from another machine', ({ admit, alias }) => admit(alias, true)],
+    [
+      'a grant for another user',
+      async ({ stub, admit, alias }) => {
+        await changeGrant(stub, grant => ({ ...grant, userId: 'user-2' }));
+        return admit(alias);
+      },
+    ],
+    [
+      'a grant for another organization',
+      async ({ stub, admit, alias }) => {
+        await changeGrant(stub, grant => ({
+          ...grant,
+          orgId: '99999999-9999-4999-8999-999999999999',
+        }));
+        return admit(alias);
+      },
+    ],
+    [
+      'an expired grant',
+      async ({ stub, admit, alias }) => {
+        await changeGrant(stub, grant => ({ ...grant, expiresAt: Date.now() - 1 }));
+        return admit(alias);
+      },
+    ],
+    [
+      'a grant issued to a replaced allocation',
+      async ({ stub, admit, alias }) => {
+        await changeGrant(stub, grant => ({ ...grant, allocationId: crypto.randomUUID() }));
+        return admit(alias);
+      },
+    ],
+    [
+      'the alias after a stop',
+      async ({ stub, admit, alias }) => {
+        await expect(stub.stopWorkspaceSandbox()).resolves.toMatchObject({ stopRequested: true });
+        await waitFor(async () => expect((await stub.getAllocationState()).kind).toBe('stopped'));
+        return admit(alias);
+      },
+    ],
+    [
+      'the alias after a delete',
+      async ({ stub, admit, alias }) => {
+        await stub.deleteWorkspaceSandbox({ workspaceId: WORKSPACE_ID, kiloUserId: USER_ID });
+        return admit(alias);
+      },
+    ],
+  ];
+
+  describe.each(['kilo-managed', 'aws-ec2'] as const)('on %s', kind => {
+    it('admits the workspace alias with no chat, twice', async () => {
+      const { admit, alias, admitted } = await readySandbox(kind);
+      await expect(admit(alias)).resolves.toEqual(admitted);
+      await expect(admit(alias)).resolves.toEqual(admitted);
+    });
+
+    it.each(refusals)('refuses %s', async (_case, attempt) => {
+      const sandbox = await readySandbox(kind);
+      await expect(sandbox.admit(sandbox.alias)).resolves.toEqual(sandbox.admitted);
+      await expect(attempt(sandbox)).resolves.toEqual(sandbox.refused);
+    });
   });
 });
 

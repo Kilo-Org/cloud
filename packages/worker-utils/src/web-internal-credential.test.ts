@@ -213,11 +213,11 @@ describe('webInternalCredential', () => {
   });
 
   it('formats the legacy value when the route expects a bearer secret', async () => {
-    const credential = await webInternalCredential(
-      { auth: 'legacy' },
-      STS_WEB_SCIM_SYNC,
-      { header: 'authorization', secret: async () => 'shared', format: s => `Bearer ${s}` }
-    );
+    const credential = await webInternalCredential({ auth: 'legacy' }, STS_WEB_SCIM_SYNC, {
+      header: 'authorization',
+      secret: async () => 'shared',
+      format: s => `Bearer ${s}`,
+    });
 
     expect(credential).toEqual({ kind: 'ready', header: 'authorization', value: 'Bearer shared' });
   });

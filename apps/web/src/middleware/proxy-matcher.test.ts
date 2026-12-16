@@ -75,6 +75,28 @@ const MATCHER_CASES = [
   ['/api/organizations/org-1/user-tokens', true],
   ['/api/organizations/org-1/models-other', true],
   ['/api/organizations/org-1/models/extra', true],
+  // PostHog analytics ingest rewrites (next.config.mjs `afterFiles`).
+  ['/ingest', false],
+  ['/ingest/', false],
+  ['/ingest/v1/i', false],
+  ['/ingest/static/entry.js', false],
+  ['/ingest/e', false],
+  // Strict boundaries for ingest.
+  ['/ingest-other', true],
+  ['/ingestion', true],
+  ['/ingest-other/v1/i', true],
+  // Any %-encoded path still runs the proxy, under every excluded prefix.
+  ['/ingest/%2e%2e/admin', true],
+  ['/ingest/foo%20bar', true],
+  ['/api/gateway/%2e%2e/admin', true],
+  ['/api/gateway/v1/models%2f..%2fadmin', true],
+  ['/api/openrouter/%2e%2e/admin', true],
+  ['/api/organizations/%2e%2e/models', true],
+  ['/api/organizations/org%2f1/models', true],
+  ['/api/organizations/org-1/models%2fvalidate', true],
+  ['/api/internal/%2e%2e/admin', true],
+  ['/api/cron/%2e%2e/admin', true],
+  ['/api/webhooks/%2e%2e/admin', true],
 ] as const;
 
 /**
@@ -122,19 +144,28 @@ describe('proxy matcher', () => {
   test('AI Gateway and M2M exclusions appear in both matcher entries', () => {
     const [apiEntry, , catchAllEntry] = PROXY_MATCHER;
     for (const fragment of [
-      'gateway(?:/|$)',
-      'openrouter(?:/|$)',
+      'gateway(?:/[^%]*)?$',
+      'openrouter(?:/[^%]*)?$',
       'fim/completions/?$',
-      'organizations/[^/]+/models(?:/validate)?/?$',
-      'internal(?:/|$)',
-      'cron(?:/|$)',
-      'webhooks(?:/|$)',
+      'organizations/[^/%]+/models(?:/validate)?/?$',
+      'internal(?:/[^%]*)?$',
+      'cron(?:/[^%]*)?$',
+      'webhooks(?:/[^%]*)?$',
       'stripe/webhook/?$',
       'up/?$',
     ]) {
       expect(apiEntry).toContain(fragment);
       expect(catchAllEntry).toContain(`api/${fragment}`);
     }
+    expect(catchAllEntry).toContain('ingest(?:/[^%]*)?$');
+  });
+
+  test('non-percent-encoded excluded routes invoke the proxy zero times', () => {
+    let invocations = 0;
+    for (const [pathname, expected] of MATCHER_CASES) {
+      if (!expected && proxyMatcherMatches(pathname)) invocations += 1;
+    }
+    expect(invocations).toBe(0);
   });
 });
 

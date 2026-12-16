@@ -35,12 +35,6 @@ export interface SessionInput {
   upstreamBranch: string;
   /** GitHub installation token (for GitHub platform) */
   githubToken?: string;
-  /** GitHub association that must authorize the session (shared associations). */
-  githubIntegrationId?: string;
-  /** GitHub authorization purpose the session asks for; Cloud Agent work is `agent`. */
-  githubAccessPurpose?: 'agent' | 'workflow';
-  /** Immutable GitHub repository ID a delegated review is bound to. */
-  githubRepositoryId?: number;
   /** Generic git token for authentication (for GitLab and other platforms) */
   gitToken?: string;
   /** Git platform type for correct token/env var handling */
@@ -66,6 +60,8 @@ export interface SessionInput {
   /** GitHub integration the session must authorize through (delegated reviews). */
   githubIntegrationId?: string;
   githubAccessPurpose?: 'workflow' | 'agent';
+  /** Immutable GitHub repository ID a delegated review is bound to. */
+  githubRepositoryId?: number;
   /** GitLab merge request IID the review must publish its summary to. */
   gitlabMergeRequestIid?: number;
   envVars?: Record<string, string>;

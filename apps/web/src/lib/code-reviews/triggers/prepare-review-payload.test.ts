@@ -1163,6 +1163,7 @@ describe('prepareReviewPayload', () => {
           defineReview(testUser.id, delegatedIntegration.id, {
             owned_by_user_id: null,
             owned_by_organization_id: testOrganizationId,
+            provider_repository_id: '424242',
           })
         )
         .returning();
@@ -1178,6 +1179,7 @@ describe('prepareReviewPayload', () => {
         githubRepo: REPO,
         githubIntegrationId: delegatedIntegration.id,
         githubAccessPurpose: 'agent',
+        githubRepositoryId: 424242,
         kilocodeOrganizationId: testOrganizationId,
       });
     } finally {
@@ -1626,6 +1628,8 @@ describe('prepareReviewPayload', () => {
       platform: 'github',
     });
     expect(invalidPayload.sessionInput).not.toHaveProperty('githubExpectedHeadSha');
+  });
+
   it('pins the shared GitHub association a review session must authorize with', async () => {
     const [installation] = await db
       .insert(github_app_installations)

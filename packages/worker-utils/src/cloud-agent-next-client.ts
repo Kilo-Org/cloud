@@ -109,9 +109,6 @@ export type CloudAgentPrepareSessionInput = {
   variant?: string;
   githubRepo?: string;
   githubToken?: string;
-  githubIntegrationId?: string;
-  githubAccessPurpose?: 'workflow' | 'agent';
-  githubRepositoryId?: number;
   gitUrl?: string;
   gitToken?: string;
   platform?: 'github' | 'gitlab' | 'bitbucket';
@@ -126,6 +123,7 @@ export type CloudAgentPrepareSessionInput = {
   githubExpectedHeadSha?: string;
   githubIntegrationId?: string;
   githubAccessPurpose?: 'workflow' | 'agent';
+  githubRepositoryId?: number;
   gitlabMergeRequestIid?: number;
   kilocodeOrganizationId?: string;
   envVars?: Record<string, string>;

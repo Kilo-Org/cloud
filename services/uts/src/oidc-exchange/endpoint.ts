@@ -101,10 +101,21 @@ export async function exchangeWorkloadOidcToken(params: {
     const expectedAudience = policy.audience ?? utsIssuer;
     try {
       const jwks = await fetchIssuerJwks(policy.issuer, { fetcher: fetchImpl });
-      const verified = await verifyExternalOidcJwt(request.subjectToken, jwks, {
+      let verified = await verifyExternalOidcJwt(request.subjectToken, jwks, {
         issuer: policy.issuer,
         audience: expectedAudience,
       });
+      if (!verified) {
+        // Retry once with cooldown-throttled forceRefresh in case the issuer rotated its JWKS.
+        const refreshedJwks = await fetchIssuerJwks(policy.issuer, {
+          fetcher: fetchImpl,
+          forceRefresh: true,
+        });
+        verified = await verifyExternalOidcJwt(request.subjectToken, refreshedJwks, {
+          issuer: policy.issuer,
+          audience: expectedAudience,
+        });
+      }
       if (!verified) {
         continue;
       }

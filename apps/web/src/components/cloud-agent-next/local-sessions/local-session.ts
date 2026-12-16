@@ -59,6 +59,38 @@ export type LocalSession = LocalSessionAttempt & {
   sync: LocalSessionSync;
 };
 
+/**
+ * A retry that starts a new session attempt must use a new initial message id:
+ * the server keeps a failed attempt's id in its session report row, and the
+ * unique initial-message claim blocks a second session with the same id. The
+ * optimistic transcript row carries the same id as the create request.
+ */
+export function renewLocalSessionInitialMessage(
+  session: LocalSession,
+  initialMessageId: string
+): LocalSession {
+  const { request } = session;
+  if (request.kind === 'worktree-chat' || session.firstMessage === null) return session;
+  const firstMessage = { ...session.firstMessage, id: initialMessageId };
+  switch (request.kind) {
+    case 'new-session':
+      return {
+        ...session,
+        request: { kind: 'new-session', input: { ...request.input, initialMessageId } },
+        firstMessage,
+      };
+    case 'new-organization-session':
+      return {
+        ...session,
+        request: {
+          kind: 'new-organization-session',
+          input: { ...request.input, initialMessageId },
+        },
+        firstMessage,
+      };
+  }
+}
+
 /** The chat the server copies a new chat's setup from; null for a new session. */
 export function localSessionSourceId(session: LocalSession): string | null {
   return session.request.kind === 'worktree-chat' ? session.request.sourceKiloSessionId : null;

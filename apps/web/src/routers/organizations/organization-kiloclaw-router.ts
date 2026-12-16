@@ -1022,11 +1022,12 @@ export const organizationKiloclawRouter = createTRPCRouter({
   // ── Gateway ───────────────────────────────────────────────────
 
   gatewayStatus: organizationMemberProcedure.query(async ({ ctx, input }) => {
-    const instance = await requireOrgInstance(ctx.user.id, input.organizationId);
     try {
+      const instance = await requireOrgInstance(ctx.user.id, input.organizationId);
       const client = new KiloClawInternalClient();
       return await client.getGatewayStatus(ctx.user.id, workerInstanceId(instance));
     } catch (err) {
+      if (err instanceof TRPCError) throw err;
       if (err instanceof KiloClawApiError && (err.statusCode === 404 || err.statusCode === 409)) {
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Gateway control unavailable' });
       }
@@ -1038,11 +1039,12 @@ export const organizationKiloclawRouter = createTRPCRouter({
   }),
 
   gatewayReady: organizationMemberProcedure.query(async ({ ctx, input }) => {
-    const instance = await requireOrgInstance(ctx.user.id, input.organizationId);
     try {
+      const instance = await requireOrgInstance(ctx.user.id, input.organizationId);
       const client = new KiloClawInternalClient();
       return await client.getGatewayReady(ctx.user.id, workerInstanceId(instance));
     } catch (err) {
+      if (err instanceof TRPCError) throw err;
       if (err instanceof KiloClawApiError && (err.statusCode === 404 || err.statusCode === 409)) {
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Gateway ready check unavailable' });
       }

@@ -21,6 +21,12 @@ const storageStartupReset = new Error(
 const storageInternalReset = new Error(
   'Internal error in Durable Object storage caused object to be reset'
 );
+const storageWriteReset = new Error(
+  'Internal error in Durable Object storage write caused object to be reset; reference = example'
+);
+const storageDeleteAllReset = new Error(
+  'Internal error in Durable Object storage deleteAll() caused object to be reset; reference = example'
+);
 
 function setup(...reads: Array<() => Promise<null>>) {
   const id = {};
@@ -58,6 +64,8 @@ describe('scoped session read', () => {
     [reset, 'code_updated_reset'],
     [storageStartupReset, 'storage_internal_reset'],
     [storageInternalReset, 'storage_internal_reset'],
+    [storageWriteReset, 'storage_internal_reset'],
+    [storageDeleteAllReset, 'storage_internal_reset'],
   ] as const)('recovers with a fresh stub for the same object: %s', async (error, cfKind) => {
     const { read, get, id, idFromName, stubs } = setup(
       async () => {
@@ -102,6 +110,19 @@ describe('scoped session read', () => {
     ),
     new Error(
       'Internal error in Durable Object storage read caused object to be reset; reference = example'
+    ),
+    new Error('Internal error while starting up Durable Object storage'),
+    new Error(
+      'Internal error while starting up Durable Object storage caused object to be reset. Application note'
+    ),
+    new Error(
+      'Internal error in Durable Object storage caused object to be reset. Application note'
+    ),
+    new Error(
+      'Internal error in Durable Object storage write caused object to be reset; reference = '
+    ),
+    new Error(
+      'Internal error in Durable Object storage deleteAll() caused object to be reset; reference = '
     ),
     new TypeError('The RPC receiver does not implement the method getMetadata'),
   ])('does not replay an excluded error: %s', async error => {

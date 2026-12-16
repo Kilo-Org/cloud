@@ -86,4 +86,22 @@ describe('initial admission replay', () => {
     });
     expect(warn).toHaveBeenCalledOnce();
   });
+
+  it('does not replay an incomplete storage startup reset', async () => {
+    const incomplete = new Error('Internal error while starting up Durable Object storage');
+    const { getStub, createSessionWithInitialAdmission } = setup(async () => {
+      throw incomplete;
+    });
+    await expect(createWithInitialAdmissionReplay(getStub, input)).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Initial session admission could not be confirmed',
+    });
+    expect(createSessionWithInitialAdmission).toHaveBeenCalledOnce();
+    expect(logFields).toHaveBeenCalledWith({
+      event: 'initial_admission_rpc',
+      cfKind: undefined,
+      outcome: 'not_replayed',
+    });
+    expect(warn).toHaveBeenCalledOnce();
+  });
 });

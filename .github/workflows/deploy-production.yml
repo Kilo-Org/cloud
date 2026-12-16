@@ -250,6 +250,7 @@ jobs:
         needs.stage-app.result == 'success' &&
         needs.db-gate.result == 'success' &&
         needs.firewall-gate.result == 'success' &&
+        needs.vercel-cli.result == 'success' &&
         (
           (needs.stage-ai-gateway.result == 'success' && needs.promote-ai-gateway.result == 'success') ||
           (needs.stage-ai-gateway.result == 'skipped' && needs.promote-ai-gateway.result == 'skipped')
@@ -267,9 +268,21 @@ jobs:
 
   promote-ai-gateway:
     needs: [stage-ai-gateway, db-gate, firewall-gate, vercel-cli]
-    # stage-ai-gateway skips when there is nothing to deploy, which skips this job too.
     # Guard: privileged workflow — only the canonical repo may run it.
-    if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
+    # Names `!cancelled()` and every direct dependency explicitly so a skipped
+    # `sync-vercel-env` or failed advisory `decide-apps` upstream of
+    # `stage-ai-gateway` cannot trip GitHub Actions' implicit transitive
+    # `success()` check and skip promotion (actions/runner#2205).
+    if: >-
+      ${{
+        github.repository == 'Kilo-Org/cloud' &&
+        github.ref == 'refs/heads/main' &&
+        !cancelled() &&
+        needs.stage-ai-gateway.result == 'success' &&
+        needs.db-gate.result == 'success' &&
+        needs.firewall-gate.result == 'success' &&
+        needs.vercel-cli.result == 'success'
+      }}
     permissions:
       contents: read
       id-token: write
@@ -434,10 +447,14 @@ jobs:
           (needs.stage-app.result == 'skipped' && needs.stage-ai-gateway.result == 'skipped') ||
           needs.firewall-gate.result == 'success'
         ) &&
-        (needs.stage-app.result == 'success' || needs.stage-app.result == 'skipped') &&
-        (needs.stage-ai-gateway.result == 'success' || needs.stage-ai-gateway.result == 'skipped') &&
-        (needs.promote-app.result == 'success' || needs.promote-app.result == 'skipped') &&
-        (needs.promote-ai-gateway.result == 'success' || needs.promote-ai-gateway.result == 'skipped') &&
+        (
+          (needs.stage-app.result == 'success' && needs.promote-app.result == 'success') ||
+          (needs.stage-app.result == 'skipped' && needs.promote-app.result == 'skipped')
+        ) &&
+        (
+          (needs.stage-ai-gateway.result == 'success' && needs.promote-ai-gateway.result == 'success') ||
+          (needs.stage-ai-gateway.result == 'skipped' && needs.promote-ai-gateway.result == 'skipped')
+        ) &&
         (needs.deploy-github-app-relay.result == 'success' || needs.deploy-github-app-relay.result == 'skipped') &&
         needs.deploy-workers.result == 'success'
       }}

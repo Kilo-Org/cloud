@@ -2,10 +2,8 @@ import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/provide
 import { getReasoningEffortTimeoutSuggestion } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/request-helpers';
 import { UpstreamTimeoutError } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
 import {
-  computeOpenRouterCosts,
-  computeVercelCostFields,
-  directInferenceCost,
-  extractVercelIsByok,
+  computeUsageQuote,
+  vercelUsageQuote,
   getUpstreamBodyTermination,
   parseJson,
   type ReadResponseBody,
@@ -546,38 +544,12 @@ export async function rewriteSseStream(
  */
 function rewriteUsageCost(
   usage: ResponseUsage,
-  costs: Pick<JustTheCostsUsageStats, 'cost_mUsd' | 'market_cost' | 'nonInferenceCost_mUsd'>,
+  costs: Pick<JustTheCostsUsageStats, 'cost_mUsd'>,
   context: ResponseUsageContext,
-  gateway: NonNullable<VercelProviderMetaData['gateway']> | undefined,
-  vercelCosts: ReturnType<typeof computeVercelCostFields> | undefined
+  upstreamInferenceCost?: number | null
 ) {
-  if (context.provider === 'direct-byok' || usage.cost_details?.upstream_inference_cost == null) {
-    let upstreamInferenceCost: number | undefined;
-    if (context.provider === 'direct-byok') {
-      upstreamInferenceCost = directInferenceCost(usage);
-      if (
-        upstreamInferenceCost == null &&
-        context.direct_byok_pricing &&
-        costs.market_cost != null
-      ) {
-        upstreamInferenceCost =
-          (costs.market_cost - (costs.nonInferenceCost_mUsd ?? 0)) / 1_000_000;
-      }
-    }
-    if (
-      upstreamInferenceCost == null &&
-      gateway &&
-      (gateway.marketCost != null || gateway.cost != null)
-    ) {
-      upstreamInferenceCost =
-        ((vercelCosts?.cost_mUsd ?? 0) - (vercelCosts?.nonInferenceCost_mUsd ?? 0)) / 1_000_000;
-    }
-    if (upstreamInferenceCost != null) {
-      usage.cost_details = {
-        ...usage.cost_details,
-        upstream_inference_cost: upstreamInferenceCost,
-      };
-    }
+  if (upstreamInferenceCost != null) {
+    usage.cost_details = { ...usage.cost_details, upstream_inference_cost: upstreamInferenceCost };
   }
   usage.cost = costs.cost_mUsd / 1_000_000;
   usage.is_byok = context.user_byok || isDelegatedBillingProvider(context.provider);
@@ -606,17 +578,23 @@ export function rewriteUsageFromTokens({
   >;
   preferVercelCost: boolean;
 }): JustTheCostsUsageStats {
-  const gateway = providerMetadata?.gateway;
-  const vercelCosts = gateway && computeVercelCostFields(gateway, extractVercelIsByok(gateway));
-  const costs: JustTheCostsUsageStats = {
-    ...(preferVercelCost && usage.cost == null && usage.is_byok == null && vercelCosts
-      ? vercelCosts
-      : computeOpenRouterCosts(usage, context.provider)),
-    ...tokens,
-    is_byok: usage.is_byok ?? null,
-  };
-  applyUsagePricing(costs, context);
-  rewriteUsageCost(usage, costs, context, gateway, vercelCosts);
+  const metadataQuote = vercelUsageQuote(providerMetadata?.gateway);
+  const quote = computeUsageQuote(
+    usage,
+    context.provider,
+    preferVercelCost ? metadataQuote : undefined
+  );
+  const costs = { ...quote.costs, ...tokens };
+  const estimate = applyUsagePricing(costs, context);
+  rewriteUsageCost(
+    usage,
+    costs,
+    context,
+    quote.upstreamInferenceCost_USD ??
+      estimate ??
+      usage.cost_details?.upstream_inference_cost ??
+      metadataQuote?.upstreamInferenceCost_USD
+  );
   return costs;
 }
 
@@ -630,9 +608,13 @@ export function rewriteBilledUsage(
   context: ResponseUsageContext,
   providerMetadata: VercelProviderMetaData | undefined
 ) {
-  const gateway = providerMetadata?.gateway;
-  const vercelCosts = gateway && computeVercelCostFields(gateway, extractVercelIsByok(gateway));
-  rewriteUsageCost(usage, billed, context, gateway, vercelCosts);
+  rewriteUsageCost(
+    usage,
+    billed,
+    context,
+    usage.cost_details?.upstream_inference_cost ??
+      vercelUsageQuote(providerMetadata?.gateway)?.upstreamInferenceCost_USD
+  );
 }
 
 export function rewriteUsage(

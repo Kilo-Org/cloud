@@ -2445,6 +2445,60 @@ describe.each(usageShapes)('$kind billed usage normalization', shape => {
       });
     });
 
+    test('prefers a precise direct quote over both metadata and token estimates', async () => {
+      const { payload } = await rewriteUsageFixture(
+        shape,
+        stream,
+        {
+          requested_model: 'provider/model',
+          provider: 'direct-byok',
+          is_free: false,
+          user_byok: true,
+          api_kind: shape.kind,
+          custom_llm_pricing: null,
+          direct_byok_pricing: CUSTOM_LLM_TIERS,
+        },
+        { ...shape.tokens, opencode: { list_cost: 0.0000001 } },
+        { provider_metadata: { gateway: { marketCost: '0.5' } } }
+      );
+      expect(payload.usage).toMatchObject({
+        cost: 0,
+        is_byok: true,
+        cost_details: { upstream_inference_cost: 0.0000001 },
+      });
+    });
+
+    test('estimates direct inference independently of nested BYOK gateway extras', async () => {
+      const gateway = {
+        cost: '0.002',
+        routing: {
+          modelAttempts: [
+            { success: true, providerAttempts: [{ success: true, credentialType: 'byok' }] },
+          ],
+        },
+      };
+      const { payload } = await rewriteUsageFixture(
+        shape,
+        stream,
+        {
+          requested_model: 'provider/model',
+          provider: 'direct-byok',
+          is_free: false,
+          user_byok: true,
+          api_kind: shape.kind,
+          custom_llm_pricing: null,
+          direct_byok_pricing: CUSTOM_LLM_TIERS,
+        },
+        { ...shape.tokens },
+        { provider_metadata: { gateway } }
+      );
+      expect(payload.usage).toMatchObject({
+        cost: 0,
+        is_byok: true,
+        cost_details: { upstream_inference_cost: 2.419167 },
+      });
+    });
+
     test.each([
       { upstreamByok: false, expected: 0.01 },
       { upstreamByok: true, expected: 0.02 },

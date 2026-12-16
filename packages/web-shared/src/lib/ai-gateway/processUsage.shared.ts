@@ -104,7 +104,7 @@ export const openRouterUsageSchema = usageCostSchema.extend({
 
 type OpenRouterCostFields = z.infer<typeof usageCostSchema>;
 
-export function directInferenceCost(usage: OpenRouterCostFields) {
+function directInferenceCost(usage: OpenRouterCostFields) {
   // A router's price to the key can differ from its own upstream cost. With
   // nested BYOK, though, the router charge covers only extras, not inference.
   if (!usage.is_byok && typeof usage.cost === 'number' && usage.cost !== 0) return usage.cost;
@@ -123,10 +123,9 @@ export function directInferenceCost(usage: OpenRouterCostFields) {
 }
 
 function byokFee_USD(provider: ProviderType, upstreamInferenceCost_USD: number) {
-  // A direct key may point at any gateway. Kilo has no OpenRouter fee to waive on that route.
-  return provider === 'vercel' || provider === 'direct-byok'
-    ? 0
-    : upstreamInferenceCost_USD / OPENROUTER_BYOK_COST_MULTIPLIER;
+  return provider === 'openrouter'
+    ? upstreamInferenceCost_USD / OPENROUTER_BYOK_COST_MULTIPLIER
+    : 0;
 }
 
 /**
@@ -144,7 +143,7 @@ export function providerReportsIsByok(provider: ProviderType): boolean {
  * plus OpenRouter's BYOK fee of 5% of the upstream cost. The fee is not passed
  * on. OpenRouter does not report it separately and waives it for the first
  * requests of a month, so these charges are undercharged by up to the fee then.
- * Vercel charges no fee.
+ * Never assume another provider includes OpenRouter's fee.
  */
 export function byokNonInferenceCost_mUsd(
   provider: ProviderType,
@@ -162,35 +161,53 @@ type UsageCosts = Pick<
   'cost_mUsd' | 'nonInferenceCost_mUsd' | 'market_cost'
 >;
 
+type UsageQuote = {
+  costs: UsageCosts & Pick<JustTheCostsUsageStats, 'is_byok'>;
+  /** Preserve the provider's precision for the response, even below one microdollar. */
+  upstreamInferenceCost_USD?: number;
+};
+
+/** A direct key, including a private provider, pays its router's full price. */
+function directByokQuote(usage: OpenRouterCostFields, fallback?: UsageQuote): UsageQuote {
+  const upstreamInferenceCost_USD = directInferenceCost(usage);
+  if (upstreamInferenceCost_USD == null && fallback) {
+    if (fallback.upstreamInferenceCost_USD == null) return fallback;
+    return { ...fallback, costs: { ...fallback.costs, market_cost: fallback.costs.cost_mUsd } };
+  }
+
+  const nonInferenceCost_mUsd = usage.is_byok
+    ? Math.max(0, toMicrodollars(usage.cost ?? 0))
+    : undefined;
+  const cost_mUsd = toMicrodollars(upstreamInferenceCost_USD ?? 0) + (nonInferenceCost_mUsd ?? 0);
+  return {
+    costs: {
+      is_byok: usage.is_byok ?? null,
+      cost_mUsd,
+      nonInferenceCost_mUsd,
+      // Only missing prices may be estimated. A reported zero is authoritative.
+      market_cost: upstreamInferenceCost_USD == null ? undefined : cost_mUsd,
+    },
+    upstreamInferenceCost_USD,
+  };
+}
+
 /** The billed cost of OpenRouter-style usage cost fields, which Vercel also returns. */
 export function computeOpenRouterCosts(
   usage: OpenRouterCostFields,
   provider: ProviderType
 ): UsageCosts {
   const cost_USD = usage.cost ?? 0;
-  const reportedInference =
-    provider === 'direct-byok'
-      ? directInferenceCost(usage)
-      : usage.cost_details?.upstream_inference_cost;
   if (!usage.is_byok) {
-    // Remember whether a direct provider reported a price before rounding: zero and
-    // sub-microdollar charges both take precedence over a models.dev estimate.
-    if (provider === 'direct-byok' && reportedInference != null) {
-      const market_cost = toMicrodollars(reportedInference);
-      return { cost_mUsd: market_cost, market_cost };
-    }
     return { cost_mUsd: toMicrodollars(cost_USD) };
   }
-  const upstreamInferenceCost_USD = reportedInference ?? 0;
+  const upstreamInferenceCost_USD = usage.cost_details?.upstream_inference_cost ?? 0;
   const nonInferenceCost_mUsd = byokNonInferenceCost_mUsd(
     provider,
     cost_USD,
     upstreamInferenceCost_USD
   );
-  const cost_mUsd = toMicrodollars(upstreamInferenceCost_USD) + nonInferenceCost_mUsd;
   return {
-    cost_mUsd,
-    ...(provider === 'direct-byok' && reportedInference != null && { market_cost: cost_mUsd }),
+    cost_mUsd: toMicrodollars(upstreamInferenceCost_USD) + nonInferenceCost_mUsd,
     nonInferenceCost_mUsd,
   };
 }
@@ -253,7 +270,7 @@ export function computeVercelCostFields(
   vercelGateway: NonNullable<VercelProviderMetaData['gateway']>,
   isByok: boolean | null
 ): Pick<JustTheCostsUsageStats, 'cost_mUsd' | 'nonInferenceCost_mUsd'> {
-  if (isByok && vercelGateway.marketCost != null) {
+  if (isByok) {
     const marketCost_USD = parseUsd(vercelGateway.marketCost);
     const nonInferenceCost_mUsd = byokNonInferenceCost_mUsd(
       'vercel',
@@ -268,39 +285,55 @@ export function computeVercelCostFields(
   return { cost_mUsd: toMicrodollars(parseUsd(vercelGateway.marketCost ?? vercelGateway.cost)) };
 }
 
-/**
- * Selects the cost source for a Messages or Responses usage payload: OpenRouter
- * `usage.cost`/`usage.is_byok` first, then Vercel `provider_metadata.gateway`
- * `marketCost`/`cost`, else zero cost with unknown BYOK status.
- */
+export function vercelUsageQuote(
+  gateway: VercelProviderMetaData['gateway']
+): UsageQuote | undefined {
+  if (gateway?.marketCost == null && gateway?.cost == null) return undefined;
+  const is_byok = extractVercelIsByok(gateway);
+  const costs = computeVercelCostFields(gateway, is_byok);
+  const inference = gateway.marketCost ?? (is_byok ? undefined : gateway.cost);
+  return {
+    costs: { ...costs, is_byok },
+    upstreamInferenceCost_USD:
+      inference != null && Number.isFinite(parseFloat(inference))
+        ? (costs.cost_mUsd - (costs.nonInferenceCost_mUsd ?? 0)) / 1_000_000
+        : undefined,
+  };
+}
+
+/** Select the same quote for response rewriting and accounting. Only accounting reports anomalies. */
+export function computeUsageQuote(
+  usage: OpenRouterCostFields,
+  provider: ProviderType,
+  metadataQuote?: UsageQuote,
+  report?: { coreProps: NotYetCostedUsageStats; source: string }
+): UsageQuote {
+  const fallback = usage.cost == null && usage.is_byok == null ? metadataQuote : undefined;
+  if (provider === 'direct-byok') return directByokQuote(usage, fallback);
+  if (fallback) return { costs: fallback.costs };
+  const costs = report
+    ? computeOpenRouterCostFields(
+        usage,
+        report.coreProps,
+        report.source,
+        providerReportsIsByok(provider),
+        provider
+      )
+    : { ...computeOpenRouterCosts(usage, provider), is_byok: usage.is_byok ?? null };
+  return { costs };
+}
+
 export function selectUsageCostFields(
   usage: OpenRouterCostFields | null | undefined,
   providerMetadata: VercelProviderMetaData | null | undefined,
   coreProps: NotYetCostedUsageStats,
   source: string,
   provider: ProviderType
-): UsageCosts & Pick<JustTheCostsUsageStats, 'is_byok'> {
-  if (
-    usage?.cost != null ||
-    usage?.is_byok != null ||
-    (provider === 'direct-byok' && usage && directInferenceCost(usage) != null)
-  ) {
-    return computeOpenRouterCostFields(
-      usage,
-      coreProps,
-      source,
-      providerReportsIsByok(provider),
-      provider
-    );
-  }
-
-  const vercelGateway = providerMetadata?.gateway;
-  if (vercelGateway?.marketCost != null || vercelGateway?.cost != null) {
-    const is_byok = extractVercelIsByok(vercelGateway);
-    return { ...computeVercelCostFields(vercelGateway, is_byok), is_byok };
-  }
-
-  return { cost_mUsd: 0, is_byok: null };
+): UsageQuote['costs'] {
+  return computeUsageQuote(usage ?? {}, provider, vercelUsageQuote(providerMetadata?.gateway), {
+    coreProps,
+    source,
+  }).costs;
 }
 
 /**

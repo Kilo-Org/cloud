@@ -447,6 +447,12 @@ describe('selectUsageCostFields', () => {
   };
 
   const cases: Case[] = [
+    ...(['partner', 'custom', 'custom-public', 'vercel'] as const).map(provider => ({
+      name: `${provider} keeps the full gateway charge without an OpenRouter fee`,
+      provider,
+      usage: { cost: 0.002, is_byok: true, cost_details: { upstream_inference_cost: 0.02 } },
+      expected: { cost_mUsd: 22000, nonInferenceCost_mUsd: 2000, is_byok: true },
+    })),
     {
       name: 'OpenRouter non-BYOK uses usage.cost',
       usage: { cost: 0.001, is_byok: false, cost_details: { upstream_inference_cost: 0.7 } },
@@ -507,8 +513,30 @@ describe('selectUsageCostFields', () => {
     {
       name: 'direct BYOK upstream inference without a gateway cost is authoritative',
       usage: { cost_details: { upstream_inference_cost: 0.0025 } },
+      providerMetadata: vercelGateway({ marketCost: '0.5' }),
       provider: 'direct-byok',
       expected: { cost_mUsd: 2500, market_cost: 2500, is_byok: null },
+    },
+    {
+      name: 'a private gateway BYOK charge without marketCost is extras only',
+      usage: {},
+      providerMetadata: vercelGateway({ cost: '0.002' }, 'byok'),
+      provider: 'direct-byok',
+      expected: { cost_mUsd: 2000, nonInferenceCost_mUsd: 2000, is_byok: true },
+    },
+    {
+      name: 'a malformed private gateway quote is not a reported zero',
+      usage: {},
+      providerMetadata: vercelGateway({ marketCost: 'not-a-number' }, 'system'),
+      provider: 'direct-byok',
+      expected: { cost_mUsd: 0, is_byok: false },
+    },
+    {
+      name: 'a private gateway reporting zero market cost suppresses estimation',
+      usage: {},
+      providerMetadata: vercelGateway({ marketCost: '0' }, 'system'),
+      provider: 'direct-byok',
+      expected: { cost_mUsd: 0, market_cost: 0, is_byok: false },
     },
     {
       name: 'direct BYOK preserves an explicit zero upstream inference cost',

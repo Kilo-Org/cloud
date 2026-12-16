@@ -1146,30 +1146,32 @@ describe('toMicrodollars', () => {
 });
 
 describe('mapToUsageStats', () => {
-  test('applies BYOK multiplier when is_byok is true', () => {
-    // Create a sample OpenRouterGeneration with is_byok set to true
-    const byokGeneration: OpenRouterGeneration = {
-      data: {
-        id: 'test-byok-id',
-        total_cost: 0.1,
-        upstream_inference_cost: 2.0, // Example cost for BYOK
-        is_byok: true,
-        created_at: '2025-05-14T00:00:00Z',
-        model: 'test-model',
-        origin: 'test-origin',
-        usage: 0.1,
-        native_tokens_prompt: 100,
-        native_tokens_completion: 50,
-        native_tokens_cached: 0,
-      },
-    };
+  test.each([
+    { provider: 'openrouter', expected: 2_000_000 },
+    { provider: 'vercel', expected: 100_000 },
+  ] as const)(
+    'only reverses a missing inference quote from an OpenRouter fee: $provider',
+    ({ provider, expected }) => {
+      // Create a sample OpenRouterGeneration with is_byok set to true
+      const byokGeneration: OpenRouterGeneration = {
+        data: {
+          id: 'test-byok-id',
+          total_cost: 0.1,
+          is_byok: true,
+          created_at: '2025-05-14T00:00:00Z',
+          model: 'test-model',
+          origin: 'test-origin',
+          usage: 0.1,
+          native_tokens_prompt: 100,
+          native_tokens_completion: 50,
+          native_tokens_cached: 0,
+        },
+      };
 
-    // Call mapToUsageStats with the BYOK generation
-    const result = mapToUsageStats(byokGeneration, 'test response', 'fake-user-id', 'openrouter');
-
-    // Verify that the cost is multiplied by OPENROUTER_BYOK_COST_MULTIPLIER
-    expect(result.cost_mUsd).toBe(toMicrodollars(0.1 * 20.0)); // 0.1 * 20 = 2, then convert to microdollars
-  });
+      const result = mapToUsageStats(byokGeneration, 'test response', 'fake-user-id', provider);
+      expect(result.cost_mUsd).toBe(expected);
+    }
+  );
 
   test('does not apply BYOK multiplier when is_byok is false', () => {
     // Create a sample OpenRouterGeneration with is_byok set to false
@@ -3171,58 +3173,78 @@ describe('logMicrodollarUsage', () => {
     expect((await findUserById(user.id))?.microdollars_used).toBe(1000 + pricedCost);
   });
 
-  test('bills partner usage at the partner pricing and keeps the upstream model', async () => {
-    const user = await insertTestUser({
-      id: 'test-partner-priced-user',
-      microdollars_used: 1000,
-      google_user_email: 'partner-priced@example.com',
-    });
+  test.each([
+    { usage: { cost: 0.0003 }, market: 300, extras: null },
+    {
+      usage: { cost: 0.002, is_byok: true, cost_details: { upstream_inference_cost: 0.02 } },
+      market: 22_000,
+      extras: 2_000,
+    },
+  ])(
+    'bills partner pricing with $extras in extras and keeps the upstream model',
+    async ({ usage, market, extras }) => {
+      const user = await insertTestUser({ microdollars_used: 1000 });
 
-    const result = await processTokenData(
-      {
-        ...BASE_USAGE_STATS,
-        model: 'partner-upstream-model',
-        messageId: null,
-        cost_mUsd: 300,
-        is_byok: null,
-      },
-      {
-        ...createBaseUsageContext(user),
-        provider: 'partner',
-        requested_model: 'moonshotai/kimi-k2.6',
-        is_free: false,
-        custom_llm_pricing: [
-          {
-            start_context_length: 0,
-            pricing: {
-              prompt_per_million: 2,
-              completion_per_million: 10,
-              input_cache_read_per_million: 1,
-              input_cache_write_per_million: 3,
+      const costs = processOpenRouterUsage(
+        {
+          ...usage,
+          prompt_tokens: 100,
+          completion_tokens: 50,
+          prompt_tokens_details: { cached_tokens: 5, cache_write_tokens: 10 },
+        },
+        BASE_USAGE_STATS,
+        'partner'
+      );
+      const result = await processTokenData(
+        {
+          ...BASE_USAGE_STATS,
+          ...costs,
+          model: 'partner-upstream-model',
+          messageId: null,
+        },
+        {
+          ...createBaseUsageContext(user),
+          provider: 'partner',
+          requested_model: 'moonshotai/kimi-k2.6',
+          is_free: false,
+          custom_llm_pricing: [
+            {
+              start_context_length: 0,
+              pricing: {
+                prompt_per_million: 2,
+                completion_per_million: 10,
+                input_cache_read_per_million: 1,
+                input_cache_write_per_million: 3,
+              },
             },
-          },
-        ],
-      }
-    );
+          ],
+        }
+      );
 
-    // 85 uncached * 2 + 10 cache writes * 3 + 5 cache reads * 1 + 50 output * 10
-    const pricedCost = 705;
-    assert(result);
-    const usageRecord = await db.query.microdollar_usage.findFirst({
-      where: eq(microdollar_usage.id, result.usageId),
-    });
-    expect(usageRecord).toMatchObject({
-      provider: 'partner',
-      model: 'partner-upstream-model',
-      requested_model: 'moonshotai/kimi-k2.6',
-      cost: pricedCost,
-    });
-    const metadataRecord = await db.query.microdollar_usage_metadata.findFirst({
-      where: eq(microdollar_usage_metadata.id, result.usageId),
-    });
-    expect(metadataRecord).toMatchObject({ is_byok: true, is_user_byok: false });
-    expect((await findUserById(user.id))?.microdollars_used).toBe(1000 + pricedCost);
-  });
+      // 85 uncached * 2 + 10 cache writes * 3 + 5 cache reads * 1 + 50 output * 10
+      const pricedCost = 705 + (extras ?? 0);
+      assert(result);
+      const usageRecord = await db.query.microdollar_usage.findFirst({
+        where: eq(microdollar_usage.id, result.usageId),
+      });
+      expect(usageRecord).toMatchObject({
+        provider: 'partner',
+        model: 'partner-upstream-model',
+        requested_model: 'moonshotai/kimi-k2.6',
+        cost: pricedCost,
+      });
+      const metadataRecord = await db.query.microdollar_usage_metadata.findFirst({
+        where: eq(microdollar_usage_metadata.id, result.usageId),
+      });
+      expect(metadataRecord).toMatchObject({
+        is_byok: true,
+        is_user_byok: false,
+        market_cost: market,
+        non_inference_cost: extras,
+      });
+      expect((await findUserById(user.id))?.microdollars_used).toBe(1000 + pricedCost);
+    }
+  );
 
   test.each([
     ['custom', 'deleted'],

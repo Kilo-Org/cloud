@@ -1,6 +1,7 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ContainerBillingStatusRpcMethods } from '@kilocode/container-usage';
 import {
+  getSandboxAllocation,
   getSandboxAllocationRequest,
   isSandboxAllocationAvailable,
 } from '@kilocode/worker-utils/sandbox-allocation';
@@ -8,8 +9,30 @@ import {
   assertSandboxAllocationAvailable,
   getSandboxSelectionCapabilities,
 } from './sandbox-selection.js';
+import { ALL_ORGANIZATIONS } from './byoc/owner.js';
+import { ByocAwsProviderError } from './byoc/aws-credential-resolver.js';
+import type * as AwsCredentialResolverModule from './byoc/aws-credential-resolver.js';
 import { appRouter } from './router.js';
 import type { Env, TRPCContext } from './types.js';
+
+const { fetchAwsByocConnectionMock } = vi.hoisted(() => ({
+  fetchAwsByocConnectionMock: vi.fn(),
+}));
+vi.mock('./byoc/aws-credential-resolver.js', async importActual => {
+  const actual = await importActual<typeof AwsCredentialResolverModule>();
+  return { ...actual, fetchAwsByocConnection: fetchAwsByocConnectionMock };
+});
+
+const availableAllocations = (
+  capabilities: Awaited<ReturnType<typeof getSandboxSelectionCapabilities>>
+) =>
+  capabilities.options
+    .filter(option => option.unavailableReason === undefined)
+    .map(option => getSandboxAllocation(option.allocation));
+
+beforeEach(() => {
+  fetchAwsByocConnectionMock.mockReset();
+});
 
 describe('billing enrollment sandbox selection', () => {
   it.each([{ userId: 'oauth/billing-user' }, { userId: 'oauth/member', orgId: 'billing-org' }])(
@@ -178,4 +201,126 @@ describe('billing enrollment sandbox selection', () => {
       expect(getBillingMode).not.toHaveBeenCalled();
     }
   );
+});
+
+/**
+ * Enrollment can be `org:*`, which enrolls every organization. Enrollment alone
+ * must never replace the per-size container billing check, and a connection that
+ * is not ready must not make the picker look available.
+ */
+describe('AWS BYOC enrollment and paid container billing', () => {
+  const owner = { userId: 'oauth/org-member', orgId: 'org-aws' };
+  const awsAllocations = ['aws-ec2-4g', 'aws-ec2-8g', 'aws-ec2-8g-4vcpu', 'aws-ec2-16g'];
+  const awsEnv = (getBillingMode: unknown) =>
+    ({
+      BYOC_AWS_IDS: ALL_ORGANIZATIONS,
+      CONTAINER_USAGE_METER: { getBillingMode },
+    }) as unknown as Env;
+  const connectionMissing = () =>
+    fetchAwsByocConnectionMock.mockRejectedValue(
+      new ByocAwsProviderError('byoc_credential_missing')
+    );
+
+  it('does not enable or unbill an unconnected organization from the enrollment', async () => {
+    connectionMissing();
+    const getBillingMode = vi.fn().mockResolvedValue('shadow');
+    const env = awsEnv(getBillingMode);
+
+    await expect(getSandboxSelectionCapabilities(env, owner)).resolves.toMatchObject({
+      enabled: false,
+      options: [],
+    });
+    expect(getBillingMode.mock.calls.map(([input]) => input)).toEqual(
+      ['3', '4'].map(size => ({
+        service: `cloud-agent-next-sandbox-containers-standard${size}`,
+        subject: { type: 'org', id: owner.orgId },
+      }))
+    );
+    await expect(
+      assertSandboxAllocationAvailable(env, owner, 'cloudflare-containers-standard-3')
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Sandbox selection is not enabled for this owner',
+    });
+  });
+
+  it('keeps the paid container sizes of an unconnected organization and refuses AWS', async () => {
+    connectionMissing();
+    const getBillingMode = vi.fn(
+      async (input: Parameters<ContainerBillingStatusRpcMethods['getBillingMode']>[0]) =>
+        input.service === 'cloud-agent-next-sandbox-containers-standard3' ? 'paid' : 'shadow'
+    );
+    const env = awsEnv(getBillingMode);
+
+    const capabilities = await getSandboxSelectionCapabilities(env, owner);
+    expect(capabilities.enabled).toBe(true);
+    expect(availableAllocations(capabilities)).toEqual(['cloudflare-containers-standard-3']);
+    const awsOptions = capabilities.options.filter(
+      option => option.allocation.provider.id === 'aws-ec2'
+    );
+    expect(awsOptions).toHaveLength(4);
+    expect(
+      awsOptions.every(option => option.unavailableReason === 'AWS compute setup is not ready')
+    ).toBe(true);
+
+    await expect(
+      assertSandboxAllocationAvailable(env, owner, 'cloudflare-containers-standard-4')
+    ).rejects.toMatchObject({
+      message: 'Paid compute billing is not enabled for this sandbox size',
+    });
+    await expect(assertSandboxAllocationAvailable(env, owner, 'aws-ec2-8g')).rejects.toMatchObject({
+      message: 'AWS compute setup is not ready',
+    });
+  });
+
+  it('enables a connected organization for sessions and reviews without unbilling containers', async () => {
+    fetchAwsByocConnectionMock.mockResolvedValue({
+      organizationId: owner.orgId,
+      credentialId: '11111111-1111-4111-8111-111111111111',
+      setupStatus: 'ready',
+      credentialsEncrypted: {},
+    });
+    const getBillingMode = vi.fn().mockResolvedValue('shadow');
+    const env = awsEnv(getBillingMode);
+
+    const capabilities = await getSandboxSelectionCapabilities(env, owner);
+    expect(capabilities.enabled).toBe(true);
+    expect(availableAllocations(capabilities)).toEqual(awsAllocations);
+    expect(getBillingMode).toHaveBeenCalledTimes(2);
+    await expect(
+      assertSandboxAllocationAvailable(env, owner, 'aws-ec2-8g')
+    ).resolves.toBeUndefined();
+    await expect(
+      assertSandboxAllocationAvailable(env, owner, 'cloudflare-containers-standard-3')
+    ).rejects.toMatchObject({
+      message: 'Paid compute billing is not enabled for this sandbox size',
+    });
+
+    getBillingMode.mockClear();
+    const review = await getSandboxSelectionCapabilities(env, owner, { capability: 'review' });
+    expect(review.enabled).toBe(true);
+    expect(availableAllocations(review)).toEqual(awsAllocations);
+    expect(getBillingMode).not.toHaveBeenCalled();
+    await expect(
+      assertSandboxAllocationAvailable(env, owner, 'aws-ec2-16g', 'github', 'review')
+    ).resolves.toBeUndefined();
+  });
+
+  it('keeps a personal account out of an organization-only enrollment', async () => {
+    const getBillingMode = vi.fn().mockResolvedValue('paid');
+    const env = awsEnv(getBillingMode);
+    const personal = { userId: 'oauth/personal-user' };
+
+    const capabilities = await getSandboxSelectionCapabilities(env, personal);
+    expect(capabilities.enabled).toBe(true);
+    expect(capabilities.options.every(option => option.allocation.provider.id !== 'aws-ec2')).toBe(
+      true
+    );
+    expect(fetchAwsByocConnectionMock).not.toHaveBeenCalled();
+    await expect(
+      assertSandboxAllocationAvailable(env, personal, 'aws-ec2-4g')
+    ).rejects.toMatchObject({
+      message: 'Configure AWS BYOC in Cloud Agent settings to use AWS compute',
+    });
+  });
 });

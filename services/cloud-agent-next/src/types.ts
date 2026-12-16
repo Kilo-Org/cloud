@@ -707,7 +707,7 @@ export type Env = {
   CLOUD_AGENT_CONTAINER_CONCURRENCY_DISABLED?: string;
   /** User or organization IDs enrolled in customer-paid Vercel compute. */
   BYOC_VERCEL_IDS?: string;
-  /** User or organization IDs enrolled in the AWS BYOC MVP. */
+  /** User or organization IDs enrolled in the AWS BYOC MVP. `org:*` enrolls every organization. */
   BYOC_AWS_IDS?: string;
   /**
    * How long a stopped BYOC EC2 workspace with no interactive session keeps its

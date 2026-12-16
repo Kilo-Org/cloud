@@ -177,7 +177,9 @@ export async function getSandboxSelectionCapabilities(
     };
   }
   const eligibility = eligibilityOwnerFor(owner, capability);
-  const selectionAllowed = selectionAllowedFor(env, eligibility);
+  // An owner in this set keeps Kilo-hosted container sizes without a per-size
+  // billing check; the set never carries AWS BYOC enrollment (see the helper).
+  const billingExemptFromContainers = selectionExemptFromContainerBilling(env, eligibility);
 
   // Report every selectable allocation with its unavailability reasons so the
   // picker can show disabled entries; a reason-bearing option is unavailable.
@@ -216,7 +218,7 @@ export async function getSandboxSelectionCapabilities(
       // Billing enrollment is service-scoped; use the same identity as usage recording.
       if (
         capability !== 'review' &&
-        !selectionAllowed &&
+        !billingExemptFromContainers &&
         instance !== undefined &&
         (await billingModeForOwner(env, owner, containersBillingIdentity(instance).service)) !==
           'paid'
@@ -229,7 +231,8 @@ export async function getSandboxSelectionCapabilities(
       };
     })
   );
-  const enabled = selectionAllowed || candidates.some(candidate => !candidate.unavailableReason);
+  const enabled =
+    billingExemptFromContainers || candidates.some(candidate => !candidate.unavailableReason);
   return {
     enabled,
     defaultDestination: getDefaultSandboxDestination(env, owner),
@@ -238,16 +241,22 @@ export async function getSandboxSelectionCapabilities(
 }
 
 /**
- * Whether the owner has sandbox selection at all. A review passes only the
- * organization here (see `eligibilityOwnerFor`); other offers keep the personal
- * allowlist and BYOC rule.
+ * Whether the owner may use Kilo-hosted container sizes without the per-size
+ * billing check: an explicit selection allowlist entry or a Vercel BYOC
+ * enrollment. A review passes only the organization here (see
+ * `eligibilityOwnerFor`); other offers keep the personal rule.
+ *
+ * AWS BYOC enrollment is deliberately absent. Enrollment means the owner may
+ * connect its own EC2 account, never that Kilo stops billing its hosted
+ * containers to that owner's account or to nobody. A ready AWS connection
+ * enables its own EC2 options through `awsReady`, and an unready one enables
+ * nothing.
  */
-function selectionAllowedFor(env: Env, eligibility: EligibilityOwner): boolean {
+function selectionExemptFromContainerBilling(env: Env, eligibility: EligibilityOwner): boolean {
   return (
     isOrgInList(env.SANDBOX_SELECTION_IDS, eligibility.userId) ||
     isOrgInList(env.SANDBOX_SELECTION_IDS, eligibility.orgId) ||
-    enrolledByocVercelOwner(env, eligibility) !== undefined ||
-    enrolledByocOwner(env.BYOC_AWS_IDS, eligibility) !== undefined
+    enrolledByocVercelOwner(env, eligibility) !== undefined
   );
 }
 

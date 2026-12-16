@@ -20,7 +20,8 @@ callback, and polling projection classify it as the user compute account limit
 classification. See [runtime-rollout.md](runtime-rollout.md#compute-account-limit-failure-code-rollout).
 A capacity error such as `InsufficientInstanceCapacity` keeps the retry.
 
-The image has cloud-init off. At boot, `kilo-role` chooses the VM's role. A sandbox has IMDS
+The image has cloud-init off, no SSH server, and no SSH host keys; the stack exposes no SSH port.
+At boot, `kilo-role` chooses the VM's role. A sandbox has IMDS
 off, so the token request fails with 403 at once. The proxy reads its settings from its user data,
 a `#kilo-proxy-env v1` or `#kilo-proxy-env v2` file. Any other answer fails the boot, so a proxy
 never starts as a sandbox.
@@ -163,21 +164,78 @@ for 60 seconds.
    `kilo-proxy-updater.timer` rejects every signed release. Use the same key set that signs the
    manifests with `deploy/aws/ec2-image/sign-proxy-release.mjs`.
 3. Bake the release image: `deploy/aws/ec2-image/bake.sh release <base-ami> <bundle>`.
-   The builder powers off only after every step and check passed.
-4. Share the approved AMI and its encrypted root snapshot with the authorized customer accounts.
+   Set `KILO_BAKE_INSTANCE_PROFILE` to an instance profile whose role can read
+   `s3://<KILO_BAKE_BUCKET>/ec2-image/*` in the bake account. The builder reads the private bundle
+   with that instance role, so no download credential is written to the image volume. The builder
+   powers off only after every step and check passed.
+4. Verify both images before making the approved host and proxy AMIs public in the release account.
+   The images must be unencrypted: AWS cannot make an AMI with encrypted snapshots public, and
+   `CopyImage` cannot decrypt an encrypted AMI. The customer disks stay encrypted because the
+   template sets `Encrypted: true` on both root volumes, so EC2 encrypts each new volume with the
+   customer's EBS key. `bake.sh` prevents cloud-init from generating SSH host keys on the builder.
+   Before any package update, the base toolset disables and purges `openssh-server` and
+   `openssh-sftp-server`, removes `/etc/ssh/ssh_host_*` immediately after, and asserts the server
+   is absent at the end, so no server upgrade can generate host keys. `bake.sh` fails when EBS
+   encryption by default is on in the bake account and Region, when the new image has an encrypted
+   EBS mapping, when signed-URL data remains in cloud-init metadata or logs, or when SSH host
+   keys, the SSH server, or private key material remains on the image volume. Confirm with the
+   output of each bake that the image passed those checks before you share it.
+
+   Inspect both images before publishing either one. Image block public access blocks public AMIs
+   by default for each Region. Check it and disable it for `us-east-1`, and check the image
+   mappings:
+
+   ```sh
+   aws ec2 get-image-block-public-access-state --region us-east-1
+   aws ec2 disable-image-block-public-access --region us-east-1
+   aws ec2 describe-images --region us-east-1 \
+     --image-ids <host-ami> <proxy-ami> \
+     --query 'Images[].[ImageId,BlockDeviceMappings[].Ebs.Encrypted]'
+   ```
+
+   The `describe-images` check only verifies the EBS mapping encryption. Also verify the image
+   content by mounting its root snapshot on a helper instance or booting a temporary instance
+   from it: confirm that no `/etc/ssh/ssh_host_*` file exists and that `/usr/sbin/sshd` does not
+   exist.
+
+   Do not run the publication commands until every listed mapping is `false` and the
+   snapshot-content check passed for both images:
+
+   ```sh
+   aws ec2 modify-image-attribute --region us-east-1 --image-id <host-ami> \
+     --launch-permission 'Add=[{Group=all}]'
+   aws ec2 modify-image-attribute --region us-east-1 --image-id <proxy-ami> \
+     --launch-permission 'Add=[{Group=all}]'
+   ```
 5. Publish `deploy/aws/template.ec2.json` in the release bucket, and set the EC2 release manifest
    and AMI allowlist. CloudFormation reads the template with the customer's console session, so
    allow public `s3:GetObject` on the template prefix only. Keep all other release objects private.
    The proxy artifact objects that the manifest URL points to are the exception: the updater
    downloads them without AWS credentials, so they must also be publicly readable.
    Setup reads the template without credentials and checks its SHA-256 before it offers the link.
-6. Enable the owner in `BYOC_AWS_IDS`. In Cloud Agent Compute settings, launch and verify the
-   customer CloudFormation stack.
-Set `AWS_EC2_BYOC_RELEASE` to JSON with `format`, `templateVersion`, `template`, `imageId`,
-`proxyImageId`, and `customerAccounts`. The `template` field contains `bucket`, `key`, and
-`sha256`. `proxyImageId` is required when `templateVersion` is 2; the legacy Template v1 manifest
-has no proxy fields. Populate `Mappings.KiloRelease` in `deploy/aws/template.ec2.json` with the
-published `HostAmiId` and `ProxyAmiId` before uploading the template, and add the `HostAmiId` to
+   Keep the existing `customerAccounts` list in `AWS_EC2_BYOC_RELEASE` through the Worker rollout.
+   The previous Worker rejects a manifest without it, so removing the field before the new Worker
+   is live and rollback to the previous Worker is no longer possible disables setup for existing
+   organizations.
+6. Deploy the Worker and Web build that parse setup intents with `customerAccounts` optional and
+   ignored. While Vercel promotion finishes, the previous Web build still parses the prepare
+   response with the old schema, so the Worker sets `customerAccounts` to `[accountId]` in that
+   response; the compatible Web build accepts a missing field and a new account.
+7. Enroll more owners in `BYOC_AWS_IDS` only after the public images and release manifest from
+   steps 4-5 are published and the Kilo role can assume new customer controller roles. An owner
+   enrolled earlier can start setup, and its CloudFormation stack fails on the private images.
+   `org:*` enrolls every organization while keeping personal accounts gated; list a user ID to
+   enable that personal account. Verify that a new organization can create a draft through Web with
+   no `customerAccounts` field, then launch and verify its CloudFormation stack from Cloud Agent
+   Compute settings.
+Set `AWS_EC2_BYOC_RELEASE` to JSON with `format`, `templateVersion`, `template`, `imageId`, and
+`proxyImageId`. The `template` field contains `bucket`, `key`, and `sha256`. `proxyImageId` is
+required when `templateVersion` is 2; the legacy Template v1 manifest has no proxy fields.
+`customerAccounts` is optional and ignored by this Worker, and existing manifests that include it
+still parse. Keep the existing list in the manifest until the new Worker is live and rollback to a
+Worker that requires it is no longer possible; the previous Worker rejects a manifest without it.
+Populate `Mappings.KiloRelease` in `deploy/aws/template.ec2.json` with the published
+`HostAmiId` and `ProxyAmiId` before uploading the template, and add the `HostAmiId` to
 `AWS_EC2_HOST_AMI_IDS`. The controller resolves live `HostAmiId` and numbered
 `LaunchTemplateVersion` from settled `DescribeStacks` outputs on every launch.
 

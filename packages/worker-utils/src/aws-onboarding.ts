@@ -58,7 +58,8 @@ export const awsEc2ByocReleaseSchema = z
       .array(accountId)
       .min(1)
       .max(500)
-      .refine(value => new Set(value).size === value.length),
+      .refine(value => new Set(value).size === value.length)
+      .optional(),
   })
   .strict()
   // A v2 template keeps the proxy AMI as a mapping, so the release must name it: a proxy-only
@@ -74,8 +75,7 @@ export const awsEc2SetupIntentSchema = z
     installation: z.uuid(),
     release: awsEc2ByocReleaseSchema,
   })
-  .strict()
-  .refine(intent => intent.release.customerAccounts.includes(intent.accountId));
+  .strict();
 export type AwsEc2SetupIntent = z.infer<typeof awsEc2SetupIntentSchema>;
 
 function ownerKey(owner: AwsSetupOwner): string {
@@ -102,7 +102,6 @@ export function awsEc2ConfigurationEnvelope(owner: AwsSetupOwner, credentialId: 
 
 export const AWS_SETUP_ERRORS = {
   byoc_aws_setup_unavailable: 'AWS setup is unavailable. Try again later.',
-  byoc_aws_account_not_enabled: 'This AWS account is not enabled for setup.',
   byoc_aws_role_unavailable:
     'Kilo could not assume this AWS role. Check the role ARN and trust policy.',
   byoc_aws_external_id_not_enforced:

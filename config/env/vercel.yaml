@@ -686,7 +686,7 @@ vars:
       - vercel:kilocode-app
   ORG_PERMISSION_POLICY_V2:
     description: Selects schema v2 reads, writes, and editing for enrolled organizations only when set to exact `on`; every other value keeps schema v1 without migrating stored policies.
-    production: "off"
+    production: 'off'
     targets:
       - vercel:kilocode-app
   PAID_CREDIT_EXPIRATION_EFFECTIVE_AT:

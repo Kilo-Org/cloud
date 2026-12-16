@@ -21,10 +21,7 @@ import { buildModernKiloTokenPayload } from '@kilocode/worker-utils/kilo-token-p
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { readNextAuthSecret, type JWTTokenExtraPayload } from '@kilocode/web-shared/lib/tokens';
 import jwt from 'jsonwebtoken';
-import {
-  isBoundedInternalServiceTokenIssuanceEnabled,
-  isResourceTokenIssuanceEnabled,
-} from '@kilocode/web-shared/lib/config.server';
+import { isBoundedInternalServiceTokenIssuanceEnabled } from '@kilocode/web-shared/lib/config.server';
 
 export { BITBUCKET_REPOSITORY_LIST_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 
@@ -300,20 +297,6 @@ export async function generateCloudAgentWorkflowToken(
   const expiresIn = Math.min(options.expiresIn, ONE_HOUR_IN_SECONDS);
   if (expiresIn <= 0) {
     throw new Error('Workflow control token expiry must be positive');
-  }
-  if (!isResourceTokenIssuanceEnabled('cloud-agent-next')) {
-    // The audience-less payload keeps its compatibility shape. The one-hour
-    // bound and the positive-lifetime refusal apply to both payloads.
-    return await generateApiToken(
-      user,
-      {
-        organizationId: options.organizationId,
-        tokenSource: options.tokenSource,
-        botId: options.botId,
-        createdOnPlatform: options.createdOnPlatform,
-      },
-      { expiresIn }
-    );
   }
   assertMintablePepper(
     user.api_token_pepper,

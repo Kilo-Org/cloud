@@ -43,12 +43,11 @@ import {
   type VerifiedKiloAuthContext,
 } from '@kilocode/worker-utils/kilo-token-policy';
 import type { RuntimeAdmission } from '@kilocode/worker-utils/runtime-authorization-contract';
-import { isResourceTokenIssuanceEnabled } from '@kilocode/web-shared/lib/config.server';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
-import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
+import { TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
 
 const ONE_HOUR_SECONDS = 60 * 60;
@@ -108,7 +107,6 @@ export type ResourceDelegationAuthority = {
   audience?: string | string[];
   tokenSource?: string;
   deviceSessionId?: string;
-  isModern: boolean;
   runtimeAdmission: RuntimeAdmission;
 };
 
@@ -138,7 +136,6 @@ export type CreateControlTokenOptions = {
   organizationId?: string;
   tokenSource?: string;
   expiresIn?: number;
-  legacyExpiresIn?: number;
   extra?: {
     botId?: string;
     createdOnPlatform?: string;
@@ -339,7 +336,6 @@ export async function getResourceDelegationAuthority(
     return {
       user,
       credentialKind: 'human-api',
-      isModern: false,
       runtimeAdmission: userAdmission(user),
     };
   }
@@ -383,7 +379,6 @@ export async function getResourceDelegationAuthority(
       audience: claims.aud,
       tokenSource: claims.tokenSource,
       deviceSessionId: claims.deviceSessionId,
-      isModern: true,
       runtimeAdmission: userAdmission(user),
     };
   }
@@ -406,17 +401,9 @@ export async function getResourceDelegationAuthority(
     user,
     credentialKind: isLegacyDevice ? 'device-access' : 'human-api',
     expiresAt: claims.exp,
-    isModern: false,
     deviceSessionId: claims.deviceSessionId,
     runtimeAdmission: userAdmission(user),
   };
-}
-
-export async function isModernResourceDelegationRequest(requestHeaders: Headers): Promise<boolean> {
-  const bearer = tokenFromHeaders(requestHeaders);
-  if (!bearer) return false;
-  const verified = await verifyApiBearer(bearer);
-  return verified.claims.tokenPurpose !== undefined;
 }
 
 async function createModernControlToken(
@@ -620,42 +607,6 @@ export async function createControlTokenForRequest(
   });
   if (authority.organizationId) {
     forbidden('Organization-scoped credentials cannot mint resource control tokens');
-  }
-  if (!isResourceTokenIssuanceEnabled(resource)) {
-    if (authority.isModern) {
-      if (authority.credentialKind === 'device-access' && authority.deviceSessionId) {
-        return await createModernControlToken(authority, options);
-      }
-      throw new TypedResourceDelegationError(
-        503,
-        'MIGRATION_UNAVAILABLE',
-        'Shared resource token migration is unavailable'
-      );
-    }
-    const legacyExpiresIn = options?.legacyExpiresIn ?? TOKEN_EXPIRY.thirtyDays;
-    const nowSeconds = Math.floor(Date.now() / 1000);
-    const expiresIn =
-      authority.expiresAt !== undefined
-        ? Math.min(legacyExpiresIn, authority.expiresAt - nowSeconds)
-        : legacyExpiresIn;
-    if (expiresIn <= 0) unauthorized();
-    const token = await generateApiToken(
-      authority.user,
-      {
-        ...options?.extra,
-        // The rollback mint keeps the device authority it was given: the
-        // session binding and its expiry clamp travel with the token.
-        ...(authority.deviceSessionId ? { deviceSessionId: authority.deviceSessionId } : {}),
-        tokenSource: options?.tokenSource,
-      },
-      { expiresIn }
-    );
-    return {
-      token,
-      expiresAt: new Date(Date.now() + expiresIn * 1000).toISOString(),
-      user: authority.user,
-      tokenSource: options?.tokenSource,
-    };
   }
   return await createModernControlToken(authority, options);
 }

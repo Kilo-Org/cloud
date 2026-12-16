@@ -1219,47 +1219,32 @@ describe('webhook trigger variant inputs', () => {
     ) as { verifyKiloTokenForResource: typeof verifyKiloTokenForResource };
     const secret = getEnvVariable('NEXTAUTH_SECRET');
 
-    const saved = new Map(
-      ['SHARED_RESOURCE_TOKENS_ENABLED', 'CLOUD_AGENT_RESOURCE_TOKENS_ENABLED'].map(key => [
-        key,
-        process.env[key],
-      ])
-    );
-    process.env.SHARED_RESOURCE_TOKENS_ENABLED = 'true';
-    process.env.CLOUD_AGENT_RESOURCE_TOKENS_ENABLED = 'true';
-    try {
-      const pepperedUser = { ...user, api_token_pepper: 'webhook-trigger-pepper' } as User;
-      const token = await tokens.generateCloudAgentWorkflowToken(pepperedUser, {
-        tokenSource: 'webhook-trigger',
-        expiresIn: tokens.TOKEN_EXPIRY.oneHour,
-      });
-      await expect(
-        verifyForResource(token, secret, {
-          audience: CLOUD_AGENT_NEXT_AUDIENCE,
-          mode: 'allow-legacy',
-        })
-      ).resolves.toMatchObject({
-        kiloUserId: user.id,
-        tokenSource: 'webhook-trigger',
-        runtimeAdmission: { source: 'automation' },
-      });
-      const claims = jwt.decode(token) as unknown as {
-        aud: string;
-        tokenPurpose: string;
-        credentialExchange: boolean;
-        iat: number;
-        exp: number;
-      };
-      expect(claims.aud).toBe(CLOUD_AGENT_NEXT_AUDIENCE);
-      expect(claims.tokenPurpose).toBe('internal-service');
-      expect(claims.credentialExchange).toBe(false);
-      expect(claims.exp - claims.iat).toBe(3600);
-    } finally {
-      for (const [key, value] of saved) {
-        if (value === undefined) delete process.env[key];
-        else process.env[key] = value;
-      }
-    }
+    const pepperedUser = { ...user, api_token_pepper: 'webhook-trigger-pepper' } as User;
+    const token = await tokens.generateCloudAgentWorkflowToken(pepperedUser, {
+      tokenSource: 'webhook-trigger',
+      expiresIn: tokens.TOKEN_EXPIRY.oneHour,
+    });
+    await expect(
+      verifyForResource(token, secret, {
+        audience: CLOUD_AGENT_NEXT_AUDIENCE,
+        mode: 'allow-legacy',
+      })
+    ).resolves.toMatchObject({
+      kiloUserId: user.id,
+      tokenSource: 'webhook-trigger',
+      runtimeAdmission: { source: 'automation' },
+    });
+    const claims = jwt.decode(token) as unknown as {
+      aud: string;
+      tokenPurpose: string;
+      credentialExchange: boolean;
+      iat: number;
+      exp: number;
+    };
+    expect(claims.aud).toBe(CLOUD_AGENT_NEXT_AUDIENCE);
+    expect(claims.tokenPurpose).toBe('internal-service');
+    expect(claims.credentialExchange).toBe(false);
+    expect(claims.exp - claims.iat).toBe(3600);
   });
 
   it.each(['webhook', 'scheduled'] as const)(

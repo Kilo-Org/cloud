@@ -25,10 +25,6 @@ jest.mock('next/headers', () => ({
   headers: () => mockHeaders(),
   cookies: jest.fn(),
 }));
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  ...jest.requireActual('@kilocode/web-shared/lib/config.server'),
-  isResourceTokenIssuanceEnabled: () => true,
-}));
 
 test('preparing modern workflows preserves authentication for an existing null-pepper CLI token', async () => {
   const user = await insertTestUser({ api_token_pepper: null });

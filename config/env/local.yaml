@@ -15,22 +15,6 @@ vars:
           kind: url
           service: cloud-agent-next
 
-  LOCAL_WEB_SHARED_RESOURCE_TOKENS_ENABLED:
-    description: Enable modern shared resource control tokens for local Cloud Agent sessions.
-    dev: 'true'
-    targets:
-      - target: local:web
-        as: SHARED_RESOURCE_TOKENS_ENABLED
-        only: [dev]
-
-  LOCAL_WEB_CLOUD_AGENT_RESOURCE_TOKENS_ENABLED:
-    description: Enable Cloud Agent resource tokens for local subagent sessions.
-    dev: 'true'
-    targets:
-      - target: local:web
-        as: CLOUD_AGENT_RESOURCE_TOKENS_ENABLED
-        only: [dev]
-
   LOCAL_WEB_FAKE_LLM_URL:
     description: Local fake LLM stand-in URL for Next.js dev server.
     dev: http://localhost:8811

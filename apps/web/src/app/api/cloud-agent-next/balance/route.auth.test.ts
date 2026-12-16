@@ -36,9 +36,6 @@ jest.mock('@kilocode/worker-utils/organization-membership', () => ({
 jest.mock('@kilocode/web-shared/lib/organizations/organization-usage', () => ({
   getBalanceAndOrgSettings: (...args: unknown[]) => mockBalance(...args),
 }));
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  isResourceTokenIssuanceEnabled: () => true,
-}));
 jest.mock('@kilocode/web-shared/lib/constants', () => ({
   ORGANIZATION_ID_HEADER: 'X-KiloCode-OrganizationId',
 }));

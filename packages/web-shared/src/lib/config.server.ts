@@ -78,21 +78,6 @@ export const STS_URL = getEnvVariable('STS_URL') || '';
 export function isBoundedInternalServiceTokenIssuanceEnabled(): boolean {
   return getEnvVariable('BOUNDED_INTERNAL_SERVICE_TOKENS_ENABLED') === 'true';
 }
-export function isSharedResourceTokenIssuanceEnabled(): boolean {
-  return getEnvVariable('SHARED_RESOURCE_TOKENS_ENABLED') === 'true';
-}
-const resourceTokenFamilyFlags = {
-  'cloud-agent-next': 'CLOUD_AGENT_RESOURCE_TOKENS_ENABLED',
-} as const;
-
-export type ResourceTokenFamily = keyof typeof resourceTokenFamilyFlags;
-
-export function isResourceTokenIssuanceEnabled(family: ResourceTokenFamily): boolean {
-  return (
-    isSharedResourceTokenIssuanceEnabled() &&
-    getEnvVariable(resourceTokenFamilyFlags[family]) === 'true'
-  );
-}
 
 export const USER_DATA_EXPORT_WORKER_URL =
   getEnvVariable('USER_DATA_EXPORT_WORKER_URL') ||

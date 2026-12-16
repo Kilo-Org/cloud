@@ -1147,11 +1147,11 @@ describe('toMicrodollars', () => {
 
 describe('mapToUsageStats', () => {
   test.each([
-    { provider: 'openrouter', expected: 2_000_000 },
-    { provider: 'vercel', expected: 100_000 },
+    { provider: 'openrouter', expected: 2_000_000, extras: undefined },
+    { provider: 'vercel', expected: 100_000, extras: 100_000 },
   ] as const)(
     'only reverses a missing inference quote from an OpenRouter fee: $provider',
-    ({ provider, expected }) => {
+    ({ provider, expected, extras }) => {
       // Create a sample OpenRouterGeneration with is_byok set to true
       const byokGeneration: OpenRouterGeneration = {
         data: {
@@ -1170,6 +1170,7 @@ describe('mapToUsageStats', () => {
 
       const result = mapToUsageStats(byokGeneration, 'test response', 'fake-user-id', provider);
       expect(result.cost_mUsd).toBe(expected);
+      expect(result.nonInferenceCost_mUsd).toBe(extras);
     }
   );
 

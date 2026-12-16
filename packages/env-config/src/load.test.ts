@@ -1,0 +1,298 @@
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { loadManifest, ManifestLoadError } from './load';
+
+const tempDirs: string[] = [];
+
+function createTempDir(files: Record<string, string>): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'env-config-load-'));
+  tempDirs.push(dir);
+  for (const [relPath, content] of Object.entries(files)) {
+    const absPath = path.join(dir, relPath);
+    fs.mkdirSync(path.dirname(absPath), { recursive: true });
+    fs.writeFileSync(absPath, content, 'utf8');
+  }
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe('loadManifest', () => {
+  it('loads a single env.yaml file for small repositories', () => {
+    const dir = createTempDir({
+      'env.yaml': `
+version: 1
+visibility: private
+targets:
+  github:repo:
+    kind: github-repo
+    repository: Kilo-Org/bouncer
+  worker:bouncer:
+    kind: worker
+    wranglerPath: wrangler.jsonc
+vars:
+  BOUNCER_MODE:
+    description: Enforcement mode for bouncer.
+    dev: shadow
+    production: enforce
+    targets:
+      - worker:bouncer
+  RUNNER_LABEL:
+    description: Default CI runner.
+    value: blacksmith-4vcpu-ubuntu-2404
+    targets:
+      - github:repo
+`,
+    });
+
+    const manifest = loadManifest(path.join(dir, 'env.yaml'));
+    expect(manifest.visibility).toBe('private');
+    expect(manifest.targets.get('worker:bouncer')?.dev.get('BOUNCER_MODE')?.value).toBe('shadow');
+    expect(manifest.targets.get('worker:bouncer')?.production.get('BOUNCER_MODE')?.value).toBe(
+      'enforce'
+    );
+    expect(manifest.targets.get('github:repo')?.production.get('RUNNER_LABEL')?.value).toBe(
+      'blacksmith-4vcpu-ubuntu-2404'
+    );
+  });
+
+  it('loads a multi-file config/env directory with shared fan-out, renames, defaultTarget, and manual switches', () => {
+    const dir = createTempDir({
+      'config/env/targets.yaml': `
+version: 1
+visibility: public
+targets:
+  vercel:app:
+    kind: vercel
+    projectName: kilocode-app
+    projectId: prj_AAnAlIuYPrpU0aDbT1kdm0ymL7hR
+    teamId: team_ItxRShuUkJaEd9GmXMEEgunb
+  eas:mobile:
+    kind: eas
+    projectId: 2cf05e39-90b5-48a5-a8a5-e0b3423cf3f4
+  github:repo:
+    kind: github-repo
+    repository: Kilo-Org/cloud
+  worker:uts:
+    kind: worker
+    wranglerPath: services/uts/wrangler.jsonc
+  worker:uts-local:
+    kind: worker
+    wranglerPath: services/uts/wrangler.jsonc
+    wranglerEnv: local
+  local:web:
+    kind: local
+    file: apps/web/.env.development.local
+`,
+      'config/env/shared.yaml': `
+vars:
+  POSTHOG_KEY:
+    description: PostHog public project key.
+    dev: phc_dev_key
+    production: phc_prod_key
+    allowPublicName: Public PostHog analytics project key bundled in client apps.
+    targets:
+      - target: vercel:app
+        as: NEXT_PUBLIC_POSTHOG_KEY
+        only: [production]
+      - target: eas:mobile
+        as: POSTHOG_API_KEY
+  CLOUD_AGENT_NEXT_API_URL:
+    description: Cloud Agent Next base URL.
+    dev: http://localhost:8794
+    production: https://cloud-agent.kiloapps.io
+    targets:
+      - vercel:app
+      - target: local:web
+        only: [dev]
+        localDerivation:
+          kind: url
+          service: cloud-agent-next
+  DEPLOY_RECONCILER_PAUSED:
+    description: Emergency UI toggle to pause the 15-minute deploy reconciler.
+    manual: true
+    targets:
+      - github:repo
+`,
+      'config/env/workers/uts.yaml': `
+defaultTarget: worker:uts
+vars:
+  UTS_ENVIRONMENT:
+    description: UTS runtime environment label.
+    production: production
+`,
+    });
+
+    const manifest = loadManifest(path.join(dir, 'config/env'));
+    expect(manifest.visibility).toBe('public');
+    expect(
+      manifest.targets.get('vercel:app')?.production.get('NEXT_PUBLIC_POSTHOG_KEY')?.value
+    ).toBe('phc_prod_key');
+    expect(manifest.targets.get('vercel:app')?.dev.has('NEXT_PUBLIC_POSTHOG_KEY')).toBe(false);
+    expect(manifest.targets.get('eas:mobile')?.production.get('POSTHOG_API_KEY')?.value).toBe(
+      'phc_prod_key'
+    );
+    expect(
+      manifest.targets.get('local:web')?.dev.get('CLOUD_AGENT_NEXT_API_URL')?.localDerivation
+    ).toEqual({
+      kind: 'url',
+      service: 'cloud-agent-next',
+    });
+    expect(manifest.targets.get('github:repo')?.manual.has('DEPLOY_RECONCILER_PAUSED')).toBe(true);
+    expect(manifest.targets.get('worker:uts')?.production.get('UTS_ENVIRONMENT')?.value).toBe(
+      'production'
+    );
+  });
+
+  it('rejects duplicate physical destinations across distinct target IDs', () => {
+    const dupWrangler = createTempDir({
+      'env.yaml': `
+targets:
+  worker:a:
+    kind: worker
+    wranglerPath: services/uts/wrangler.jsonc
+  worker:b:
+    kind: worker
+    wranglerPath: ./services/uts/wrangler.jsonc
+vars:
+  FOO:
+    description: Demo.
+    production: one
+    targets: [worker:a]
+`,
+    });
+    expect(() => loadManifest(path.join(dupWrangler, 'env.yaml'))).toThrow(
+      /shares physical destination/
+    );
+
+    const dupGithubCase = createTempDir({
+      'env.yaml': `
+targets:
+  gh:a:
+    kind: github-repo
+    repository: Kilo-Org/Cloud
+  gh:b:
+    kind: github-repo
+    repository: kilo-org/cloud
+vars:
+  FOO:
+    description: Demo.
+    production: one
+    targets: [gh:a]
+`,
+    });
+    expect(() => loadManifest(path.join(dupGithubCase, 'env.yaml'))).toThrow(
+      /shares physical destination/
+    );
+
+    const dupGithubEnvCase = createTempDir({
+      'env.yaml': `
+targets:
+  gh:a:
+    kind: github-env
+    repository: Kilo-Org/cloud
+    environment: Production
+  gh:b:
+    kind: github-env
+    repository: Kilo-Org/cloud
+    environment: production
+vars:
+  FOO:
+    description: Demo.
+    production: one
+    targets: [gh:a]
+`,
+    });
+    expect(() => loadManifest(path.join(dupGithubEnvCase, 'env.yaml'))).toThrow(
+      /shares physical destination/
+    );
+  });
+
+  it('rejects path traversal, GITHUB_ prefix, empty EAS values, and redacts YAML source errors', () => {
+    const escapeDir = createTempDir({
+      'env.yaml': `
+targets:
+  worker:bad:
+    kind: worker
+    wranglerPath: ../outside/wrangler.jsonc
+vars:
+  FOO:
+    description: Demo.
+    production: one
+    targets: [worker:bad]
+`,
+    });
+    expect(() => loadManifest(path.join(escapeDir, 'env.yaml'))).toThrow(ManifestLoadError);
+
+    const ghReservedDir = createTempDir({
+      'env.yaml': `
+targets:
+  github:repo:
+    kind: github-repo
+    repository: Kilo-Org/cloud
+vars:
+  GITHUB_CUSTOM:
+    description: Reserved GitHub prefix.
+    production: nope
+    targets: [github:repo]
+`,
+    });
+    expect(() => loadManifest(path.join(ghReservedDir, 'env.yaml'))).toThrow(
+      /cannot start with 'GITHUB_'/
+    );
+
+    const emptyEasDir = createTempDir({
+      'env.yaml': `
+targets:
+  eas:mobile:
+    kind: eas
+    projectId: 2cf05e39-90b5-48a5-a8a5-e0b3423cf3f4
+vars:
+  EMPTY_EAS:
+    description: Empty EAS value.
+    production: ""
+    targets: [eas:mobile]
+`,
+    });
+    expect(() => loadManifest(path.join(emptyEasDir, 'env.yaml'))).toThrow(
+      /cannot have an empty string value/
+    );
+
+    const badYamlDir = createTempDir({
+      'env.yaml': 'vars:\n  SECRET_TEXT: [unclosed_super_sensitive_marker_xyz\n',
+    });
+    try {
+      loadManifest(path.join(badYamlDir, 'env.yaml'));
+      expect.unreachable('should have thrown');
+    } catch (error) {
+      expect(error).toBeInstanceOf(ManifestLoadError);
+      expect((error as Error).message).not.toContain('unclosed_super_sensitive_marker_xyz');
+    }
+
+    const manualOnlyDir = createTempDir({
+      'env.yaml': `
+targets:
+  github:repo:
+    kind: github-repo
+    repository: Kilo-Org/cloud
+vars:
+  PARTIAL_MANUAL:
+    description: Manual var cannot specify only.
+    manual: true
+    targets:
+      - target: github:repo
+        only: [dev]
+`,
+    });
+    expect(() => loadManifest(path.join(manualOnlyDir, 'env.yaml'))).toThrow(
+      /cannot declare 'only'/
+    );
+  });
+});

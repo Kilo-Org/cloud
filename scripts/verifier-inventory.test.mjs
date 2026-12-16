@@ -492,16 +492,6 @@ const EXCEPTIONS = {
     signals: { 'verify-library': 1 },
     pins: ["'@kilocode/verify'", 'issuer: UTS_ENDPOINTS[environment].issuer'],
   },
-  'services/audit-relay/src/credential-issuance-ingress.ts': {
-    reason: 'C4 receipt ingress: STS service tokens only, for the Web workload; no user verifier',
-    signals: { 'verify-library': 1 },
-    pins: [
-      "'@kilocode/verify'",
-      'const { audience, scope } = STS_CREDENTIAL_ISSUANCE_PUBLISH;',
-      "{ issuer: 'sts', scope }",
-      "result.caller.kind !== 'service' || result.caller.workload !== 'web'",
-    ],
-  },
   'services/code-review-infra/src/backend-auth.ts': {
     reason:
       'The review routes take a scoped STS service token for the code-review audience through the shared receiver (`.admitSts`); `/health` and unmatched paths are public and carry no credential, so no shared secret is compared',

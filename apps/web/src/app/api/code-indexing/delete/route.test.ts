@@ -241,7 +241,7 @@ describe('POST /api/code-indexing/delete', () => {
     expect(await manifestFiles(organization.id)).toEqual(['src/old.ts']);
   });
 
-  test('lets an organization member delete files through its membership', async () => {
+  test('returns 403 when a member requests a delete across branches', async () => {
     signInWithSession(member);
 
     const response = await POST(
@@ -250,6 +250,25 @@ describe('POST /api/code-indexing/delete', () => {
           organizationId: organization.id,
           projectId: 'acme/app',
           filePaths: ['src/old.ts'],
+        })
+      )
+    );
+
+    expect(response.status).toBe(403);
+    expect(await manifestFiles(organization.id)).toEqual(['src/old.ts']);
+    expect(milvusDeletes()).toHaveLength(0);
+  });
+
+  test('lets an organization member delete files through its membership', async () => {
+    signInWithSession(member);
+
+    const response = await POST(
+      createRequest(
+        JSON.stringify({
+          organizationId: organization.id,
+          projectId: 'acme/app',
+          gitBranch: 'main',
+          filePaths: ['src/old.ts', 'src/missing.ts'],
         })
       )
     );
@@ -333,6 +352,7 @@ describe('POST /api/code-indexing/delete', () => {
       JSON.stringify({
         organizationId: organization.id,
         projectId: 'acme/app',
+        gitBranch: 'main',
         filePaths: ['src/old.ts'],
       });
 

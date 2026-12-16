@@ -1,8 +1,13 @@
 import { workerServiceTokensFor, type MintBinding } from '@kilocode/service-token-client';
-import { MODELS_HEALTH_OUTCOME_HEADER, STS_WEB_MODELS_HEALTH_READ } from '@kilocode/sts-contracts';
+import {
+  MODELS_HEALTH_OUTCOME_HEADER,
+  STS_WEB_MODELS_HEALTH_READ,
+  brokerProofFromEnv,
+  type BrokerProofEnv,
+} from '@kilocode/sts-contracts';
 import { isWebProductionOrigin } from '@kilocode/worker-utils/web-internal-credential';
 
-type Env = {
+type Env = BrokerProofEnv & {
   STS: MintBinding;
   MODELS_HEALTH_CHECK_ENABLED: string;
   WEB_APP_ORIGIN: string;
@@ -21,7 +26,9 @@ export default {
     let stage: 'mint' | 'fetch' = 'mint';
     let response: Response;
     try {
-      const token = await workerServiceTokensFor(env.STS).get(STS_WEB_MODELS_HEALTH_READ, ctx);
+      const token = await workerServiceTokensFor(env.STS, {
+        brokerProof: brokerProofFromEnv(env, 'models-health-check', 'production'),
+      }).get(STS_WEB_MODELS_HEALTH_READ, ctx);
       stage = 'fetch';
       response = await fetch(new URL('/api/models/up', env.WEB_APP_ORIGIN), {
         headers: { Authorization: `Bearer ${token}` },

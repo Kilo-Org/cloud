@@ -4,7 +4,7 @@ import {
   senderAuth,
   type StsTokenUnavailableReason,
 } from '@kilocode/worker-utils/sts-sender';
-import { readGmailPushSecret } from './secrets';
+import { gmailPushBrokerProof, readGmailPushSecret } from './secrets';
 import type { AppEnv } from './types';
 
 /** The resolved credential as the header a request carries. */
@@ -48,7 +48,7 @@ export async function kiloclawPlatformCredential(
     if (!secret) throw new PlatformCredentialError('secret_missing', false);
     return { header: 'x-internal-api-key', value: secret };
   }
-  const read = await readStsToken(env.STS, target, ctx);
+  const read = await readStsToken(env.STS, target, ctx, { brokerProof: gmailPushBrokerProof(env) });
   if (read.kind === 'unavailable') {
     throw new PlatformCredentialError(read.reason, read.reason === 'token_unavailable');
   }

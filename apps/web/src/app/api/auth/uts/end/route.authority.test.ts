@@ -550,11 +550,9 @@ test('an unconfirmed initial-binding rollback keeps the pepper and every cookie 
   );
 });
 
-test('a rollback initial binding always confirms UTS, even with the account copy off', async () => {
+test('a rollback initial binding still requires UTS confirmation', async () => {
   const savedSessions = process.env.UTS_BROWSER_SESSIONS;
-  const savedCopy = process.env.UTS_WEB_ACCOUNT_COPY;
   delete process.env.UTS_BROWSER_SESSIONS;
-  delete process.env.UTS_WEB_ACCOUNT_COPY;
   try {
     mockSwitchOff = true;
     const legacy =
@@ -573,8 +571,6 @@ test('a rollback initial binding always confirms UTS, even with the account copy
     } as never);
     jest.mocked(endUtsBrowserSessionsOf).mockResolvedValueOnce(false);
 
-    // A rollback deployment serves no local UTS copy, but its registered deployment can still
-    // hold live UTS sessions: the sign-out may not report success before that end is confirmed.
     const unconfirmed = await call({ action: 'prepare', revokeAllBrowsers: true }, cookie);
     expect(unconfirmed.status).toBe(503);
     expect(await unconfirmed.json()).toEqual({ status: 'retry' });
@@ -596,8 +592,6 @@ test('a rollback initial binding always confirms UTS, even with the account copy
   } finally {
     if (savedSessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
     else process.env.UTS_BROWSER_SESSIONS = savedSessions;
-    if (savedCopy === undefined) delete process.env.UTS_WEB_ACCOUNT_COPY;
-    else process.env.UTS_WEB_ACCOUNT_COPY = savedCopy;
   }
 });
 

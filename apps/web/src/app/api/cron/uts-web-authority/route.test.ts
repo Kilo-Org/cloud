@@ -22,10 +22,9 @@ beforeEach(() => {
     CRON_SECRET: 'fixture-cron-secret',
     VERCEL_ENV: 'production',
     VERCEL_TARGET_ENV: 'production',
-    UTS_WEB_ACCOUNT_COPY: 'on',
     UTS_WEB_AUTHORITY_OUTBOX: undefined,
     UTS_WEB_AUTHORITY_HEARTBEAT: undefined,
-    UTS_BROWSER_SESSIONS: 'off',
+    UTS_BROWSER_SESSIONS: 'on',
   });
   jest.mocked(drainWebAuthority).mockResolvedValue(counts);
   jest.mocked(drainWebAuthorityHold).mockResolvedValue('idle');
@@ -39,30 +38,20 @@ function request(authorization = 'Bearer fixture-cron-secret') {
   });
 }
 
-it.each([['production', 'production']])(
-  'drains Web authority in %s/%s without browser sessions',
-  async (environment, target) => {
-    process.env.VERCEL_ENV = environment;
-    process.env.VERCEL_TARGET_ENV = target;
-    const response = await GET(request());
-    expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toEqual({
-      ...counts,
-      holds: 'idle',
-      ready: false,
-    });
-  }
-);
-
+it('drains Web authority in production with browser sessions off', async () => {
+  process.env.UTS_BROWSER_SESSIONS = 'off';
+  const response = await GET(request());
+  expect(response.status).toBe(200);
+  await expect(response.json()).resolves.toEqual({ ...counts, holds: 'idle', ready: false });
+});
 it.each([
   ['preview', 'preview', 'on'],
   ['preview', 'staging', 'on'],
   ['development', 'development', 'on'],
-  ['production', 'production', 'off'],
-])('does not drain in %s/%s with copy %s', async (environment, target, copy) => {
+])('skips %s/%s with UTS sessions %s', async (environment, target, browserSessions) => {
   process.env.VERCEL_ENV = environment;
   process.env.VERCEL_TARGET_ENV = target;
-  process.env.UTS_WEB_ACCOUNT_COPY = copy;
+  process.env.UTS_BROWSER_SESSIONS = browserSessions;
   const response = await GET(request());
   await expect(response.json()).resolves.toEqual({ enabled: false });
   expect(drainWebAuthority).not.toHaveBeenCalled();

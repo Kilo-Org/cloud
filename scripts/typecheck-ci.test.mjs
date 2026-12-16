@@ -2083,7 +2083,7 @@ test('the STS db-lease job runs psql through the already-pulled Postgres image',
 // second install step would resolve and link the same lockfile again on the
 // same runner.
 const wiringInstall =
-  'pnpm install --frozen-lockfile --ignore-scripts --filter cloudflare-usage-ingest --filter kilocode-monorepo';
+  'pnpm install --frozen-lockfile --ignore-scripts --filter cloudflare-usage-ingest --filter @kilocode/env-config --filter kilocode-monorepo';
 
 test('the ci-wiring job installs its closure in one pass', () => {
   const steps = ciJobs['ci-wiring'].steps;

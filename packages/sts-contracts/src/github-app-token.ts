@@ -111,6 +111,7 @@ export const GithubRepositoryNameSchema = z
  */
 export const GITHUB_APP_PERMISSION_NAMES = [
   'actions',
+  'actions_variables',
   'administration',
   'artifact_metadata',
   'attestations',

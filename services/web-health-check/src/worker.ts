@@ -9,11 +9,13 @@ import {
   STS_WEB_DISPATCH_HEALTH_READ,
   STS_WEB_UPTIME_READ,
   WEB_HEALTH_OUTCOME_HEADER,
+  brokerProofFromEnv,
+  type BrokerProofEnv,
   type WebHealthOutcome,
 } from '@kilocode/sts-contracts';
 import { isWebProductionOrigin } from '@kilocode/worker-utils/web-internal-credential';
 
-type Env = {
+type Env = BrokerProofEnv & {
   STS: MintBinding;
   WEB_HEALTH_CHECK_ENABLED: string;
   WEB_APP_ORIGIN: string;
@@ -65,7 +67,9 @@ async function probe(
   let stage: 'mint' | 'fetch' = 'mint';
   let response: Response;
   try {
-    const bearer = await workerServiceTokensFor(env.STS).get(token, ctx);
+    const bearer = await workerServiceTokensFor(env.STS, {
+      brokerProof: brokerProofFromEnv(env, 'web-health-check', 'production'),
+    }).get(token, ctx);
     stage = 'fetch';
     response = await fetch(new URL(path, env.WEB_APP_ORIGIN), {
       headers: { Authorization: `Bearer ${bearer}` },

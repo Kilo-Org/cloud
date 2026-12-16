@@ -1,5 +1,7 @@
 import {
+  brokerProofFromEnv,
   workerSecretsFor,
+  type BrokerProofEnv,
   type BundleBinding,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
@@ -19,7 +21,7 @@ export type AiAttributionSecretName = keyof typeof BINDINGS;
 
 type DevSecretBinding = string | { get(): Promise<string> };
 
-export type AiAttributionSecretsEnv = {
+export type AiAttributionSecretsEnv = BrokerProofEnv & {
   ENVIRONMENT?: string;
   NEXTAUTH_SECRET?: DevSecretBinding;
   ADMIN_SECRET?: DevSecretBinding;
@@ -42,6 +44,7 @@ export async function readAiAttributionSecret(
     return typeof value === 'string' ? value : value.get();
   }
 
-  const binding = env.STS;
-  return workerSecretsFor(binding).get(name, ctx);
+  return workerSecretsFor(env.STS, {
+    brokerProof: brokerProofFromEnv(env, 'kilo-ai-attribution', 'production'),
+  }).get(name, ctx);
 }

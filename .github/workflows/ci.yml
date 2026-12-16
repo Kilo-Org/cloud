@@ -295,7 +295,7 @@ jobs:
       # Lifecycle scripts stay suppressed, as both installs suppressed them
       # before.
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile --ignore-scripts --filter cloudflare-usage-ingest --filter kilocode-monorepo
+        run: pnpm install --frozen-lockfile --ignore-scripts --filter cloudflare-usage-ingest --filter @kilocode/env-config --filter kilocode-monorepo
 
       - name: Check runtime publication workflow admission
         run: pnpm --filter cloud-agent-next test:runtime-ci

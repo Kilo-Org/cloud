@@ -150,3 +150,10 @@ apps/web/src/scripts/enkrypt-guardrail-e2e\.ts
 # userinfo is refused. An earlier branch commit held a literal synthetic URI that is now built
 # from parts, so exclude this test file so history does not fail the scan.
 ^services/uts/test/runtime/third-party\.test\.ts$
+
+# Deleted pre-rename paths from earlier commits on the env-config PR branch that held synthetic
+# Postgres URIs in a test fixture and doc comment. The live files were renamed to
+# `packages/env-config/src/guard.ts` and `packages/env-config/src/guard.test.ts`, which remain
+# fully scanned by TruffleHog on this PR, on main, and on every future PR.
+^packages/env-config/src/secret-guard\.test\.ts$
+^packages/env-config/src/secret-guard\.ts$

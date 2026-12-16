@@ -99,8 +99,7 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/account-operator', () => ({
 
 const users: string[] = [];
 const organizationIds: string[] = [];
-const initialSwitch = process.env.UTS_WEB_ACCOUNT_COPY;
-const initialBrowser = process.env.UTS_BROWSER_SESSIONS;
+const initialBrowserSessions = process.env.UTS_BROWSER_SESSIONS;
 const initialEmailSignups = process.env.EMAIL_SIGNUPS_ENABLED;
 const development = {
   environment: 'development',
@@ -150,7 +149,7 @@ const continuityReader = jest.mocked(createUtsImportContinuityReader);
 const admission = jest.mocked(verifyInternalServiceCall);
 
 beforeEach(() => {
-  process.env.UTS_WEB_ACCOUNT_COPY = 'on';
+  process.env.UTS_BROWSER_SESSIONS = 'on';
   process.env.EMAIL_SIGNUPS_ENABLED = 'true';
   admission.mockReset().mockResolvedValue({ ok: true, deployment: development });
   const actual = jest.requireActual<typeof AccountSnapshotModule>(
@@ -182,10 +181,8 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  if (initialSwitch === undefined) delete process.env.UTS_WEB_ACCOUNT_COPY;
-  else process.env.UTS_WEB_ACCOUNT_COPY = initialSwitch;
-  if (initialBrowser === undefined) delete process.env.UTS_BROWSER_SESSIONS;
-  else process.env.UTS_BROWSER_SESSIONS = initialBrowser;
+  if (initialBrowserSessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
+  else process.env.UTS_BROWSER_SESSIONS = initialBrowserSessions;
   if (initialEmailSignups === undefined) delete process.env.EMAIL_SIGNUPS_ENABLED;
   else process.env.EMAIL_SIGNUPS_ENABLED = initialEmailSignups;
   if (organizationIds.length > 0) {
@@ -1116,18 +1113,19 @@ it('keeps the email and account id out of every log on the transactional collisi
   }
 });
 
-it('requires the STS create scope and the copy switch, and rejects a malformed body', async () => {
+it('checks STS scope, deployment, and request shape', async () => {
   admission.mockResolvedValueOnce({
     ok: false,
     response: new Response(null, { status: 403 }),
   });
   expect((await call(oauthCreate(uniqueEmail('gmail.com')))).status).toBe(403);
 
-  delete process.env.UTS_WEB_ACCOUNT_COPY;
-  process.env.UTS_BROWSER_SESSIONS = 'off';
-  expect((await call(oauthCreate(uniqueEmail('gmail.com')))).status).toBe(404);
-
-  process.env.UTS_BROWSER_SESSIONS = 'on';
+  const env = jest.replaceProperty(process, 'env', { ...process.env, VERCEL_ENV: 'preview' });
+  try {
+    expect((await call(oauthCreate(uniqueEmail('gmail.com')))).status).toBe(404);
+  } finally {
+    env.restore();
+  }
   const malformed = await call({ provider: 'google' });
   expect(malformed.status).toBe(400);
   expect(await malformed.json()).toEqual({ error: 'invalid_request' });

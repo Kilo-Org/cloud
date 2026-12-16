@@ -162,20 +162,51 @@ jobs:
     permissions: {}
     uses: ./.github/workflows/install-vercel-cli.yml
 
+  # Sync centralized non-secret Vercel plain production vars BEFORE staging
+  # kilocode-app or kilocode-ai-gateway so build-time and runtime vars match the
+  # exact candidate commit. Skips cleanly when ENV_SYNC_VERCEL_OIDC_POLICY_ID is
+  # unset or neither app stages.
+  sync-vercel-env:
+    needs: [check-changes, decide-apps]
+    # Guard: privileged workflow — only the canonical repo on main may run it.
+    if: >-
+      github.repository == 'Kilo-Org/cloud' &&
+      github.ref == 'refs/heads/main' &&
+      !cancelled() &&
+      needs.check-changes.outputs.should_deploy == 'true' &&
+      needs.check-changes.outputs.has_env_manifest == 'true' &&
+      vars.ENV_SYNC_VERCEL_OIDC_POLICY_ID != '' &&
+      (needs.decide-apps.outputs.app != 'false' || needs.decide-apps.outputs.ai_gateway != 'false')
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/reconcile-env-vars.yml
+    with:
+      mode: apply
+      engine_ref: ${{ github.sha }}
+      manifest_path: config/env
+      visibility: public
+      kind: vercel
+      source_sha: ${{ needs.check-changes.outputs.target_sha }}
+      target_environment: production-vercel-env-sync
+      vercel_oidc_policy_id: ${{ vars.ENV_SYNC_VERCEL_OIDC_POLICY_ID }}
+      vercel_team_id: ${{ vars.VERCEL_ORG_ID }}
+
   # Each app stages only when its own build inputs changed (the `app` /
   # `ai_gateway` outputs of decide-vercel-apps.yml): a Worker-only or other-app
   # merge leaves the live deployment in place instead of rebuilding an identical
   # one. The condition names `!cancelled()` so a failed decision job (empty
   # output, never `false`) still stages the app.
   stage-app:
-    needs: [check-changes, decide-apps, vercel-cli]
+    needs: [check-changes, decide-apps, vercel-cli, sync-vercel-env]
     # Guard: privileged workflow — only the canonical repo may run it.
     if: >-
       github.repository == 'Kilo-Org/cloud' &&
       github.ref == 'refs/heads/main' &&
       !cancelled() &&
       needs.check-changes.outputs.should_deploy == 'true' &&
-      needs.decide-apps.outputs.app != 'false'
+      needs.decide-apps.outputs.app != 'false' &&
+      (needs.sync-vercel-env.result == 'success' || needs.sync-vercel-env.result == 'skipped')
     permissions:
       contents: read
       id-token: write
@@ -188,14 +219,15 @@ jobs:
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
 
   stage-ai-gateway:
-    needs: [check-changes, decide-apps, vercel-cli]
+    needs: [check-changes, decide-apps, vercel-cli, sync-vercel-env]
     # Guard: privileged workflow — only the canonical repo may run it.
     if: >-
       github.repository == 'Kilo-Org/cloud' &&
       github.ref == 'refs/heads/main' &&
       !cancelled() &&
       needs.check-changes.outputs.should_deploy == 'true' &&
-      needs.decide-apps.outputs.ai_gateway != 'false'
+      needs.decide-apps.outputs.ai_gateway != 'false' &&
+      (needs.sync-vercel-env.result == 'success' || needs.sync-vercel-env.result == 'skipped')
     permissions:
       contents: read
       id-token: write
@@ -383,6 +415,7 @@ jobs:
         decide-apps,
         db-gate,
         firewall-gate,
+        sync-vercel-env,
         stage-app,
         stage-ai-gateway,
         promote-app,
@@ -396,6 +429,7 @@ jobs:
         !cancelled() &&
         needs.check-changes.outputs.should_deploy == 'true' &&
         needs.db-gate.result == 'success' &&
+        (needs.sync-vercel-env.result == 'success' || needs.sync-vercel-env.result == 'skipped') &&
         (
           (needs.stage-app.result == 'skipped' && needs.stage-ai-gateway.result == 'skipped') ||
           needs.firewall-gate.result == 'success'

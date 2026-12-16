@@ -46,7 +46,11 @@ import {
 import { sendOrganizationInviteEmail } from '@kilocode/web-shared/lib/email';
 import { dispatchQueuedInviteEmails } from '@/lib/organizations/dispatch-invite-email-outbox';
 import { resetInviteEmailForResend } from '@kilocode/db/external-side-effect-outbox';
-import { getOrganizationSeatUsage } from '@/lib/organizations/organization-seats';
+import {
+  assertInviteSeatCapacity,
+  getOrganizationSeatUsage,
+  lockOrganizationInvites,
+} from '@/lib/organizations/organization-seats';
 import { ORGANIZATION_INVITE_SEAT_LIMIT_REACHED } from '@kilocode/app-shared/organizations';
 
 /**
@@ -571,6 +575,131 @@ describe('organizations members trpc router', () => {
   });
 
   describe('update procedure', () => {
+    it('requires a free Teams seat to promote a billing manager to member', async () => {
+      const owner = await insertTestUser();
+      const organization = await createOrganization('Billing Manager Promotion', owner.id);
+      await db
+        .update(organizations)
+        .set({ plan: 'teams', require_seats: true, seat_count: 1 })
+        .where(eq(organizations.id, organization.id));
+      await addUserToOrganization(organization.id, billingManagerUser.id, 'billing_manager');
+      const caller = await createCallerForUser(owner.id);
+      const input = { organizationId: organization.id, memberId: billingManagerUser.id };
+      const readRole = async (memberId = input.memberId) => {
+        const [membership] = await db
+          .select({ role: organization_memberships.role })
+          .from(organization_memberships)
+          .where(
+            and(
+              eq(organization_memberships.organization_id, input.organizationId),
+              eq(organization_memberships.kilo_user_id, memberId)
+            )
+          );
+        return membership?.role;
+      };
+
+      await expect(getOrganizationSeatUsage(organization.id)).resolves.toEqual({
+        used: 1,
+        total: 1,
+      });
+      await expect(
+        caller.organizations.members.update({ ...input, role: 'member' })
+      ).rejects.toMatchObject({
+        code: 'PRECONDITION_FAILED',
+        message: ORGANIZATION_INVITE_SEAT_LIMIT_REACHED,
+      });
+      await expect(readRole()).resolves.toBe('billing_manager');
+
+      const bot = await insertTestUser({ is_bot: true });
+      await addUserToOrganization(organization.id, bot.id, 'billing_manager');
+      await caller.organizations.members.update({ ...input, memberId: bot.id, role: 'member' });
+      await expect(readRole(bot.id)).resolves.toBe('member');
+      await expect(getOrganizationSeatUsage(organization.id)).resolves.toEqual({
+        used: 1,
+        total: 1,
+      });
+
+      await db
+        .update(organizations)
+        .set({ seat_count: 2 })
+        .where(eq(organizations.id, organization.id));
+      await caller.organizations.members.update({ ...input, role: 'member' });
+      await expect(readRole()).resolves.toBe('member');
+
+      await caller.organizations.members.update({ ...input, role: 'billing_manager' });
+      await expect(readRole()).resolves.toBe('billing_manager');
+    });
+
+    it('waits for a concurrent invitation before trying to take the last Teams seat', async () => {
+      const owner = await insertTestUser();
+      const organization = await createOrganization('Concurrent Seat Claims', owner.id);
+      const organizationId = organization.id;
+      await db
+        .update(organizations)
+        .set({ plan: 'teams', require_seats: true, seat_count: 2 })
+        .where(eq(organizations.id, organizationId));
+      const memberId = billingManagerUser.id;
+      await addUserToOrganization(organizationId, memberId, 'billing_manager');
+      const caller = await createCallerForUser(owner.id);
+      const email = `${crypto.randomUUID()}@last-seat.example.com`;
+      const { promise: lockHeld, resolve: signalLockHeld } = Promise.withResolvers<number>();
+      const { promise: releaseGate, resolve: finishInvite } = Promise.withResolvers<void>();
+      const invitation = db.transaction(async tx => {
+        await lockOrganizationInvites(tx, organizationId);
+        const backend = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid()::int AS pid`);
+        const pid = backend.rows[0]?.pid;
+        if (pid === undefined) throw new Error('PostgreSQL backend pid unavailable');
+        signalLockHeld(pid);
+        await releaseGate;
+        await assertInviteSeatCapacity(tx, organizationId, 'member');
+        return inviteUserToOrganization(organizationId, owner.id, email, 'member', tx);
+      });
+
+      const holderPid = await Promise.race([
+        lockHeld,
+        invitation.then(() => {
+          throw new Error('Invitation committed before releasing the lock gate');
+        }),
+      ]);
+      const promotion = caller.organizations.members.update({
+        organizationId,
+        memberId,
+        role: 'member',
+      });
+      const outcomes = Promise.allSettled([invitation, promotion]);
+      try {
+        let blocked = false;
+        for (let attempt = 0; attempt < 2000 && !blocked; attempt += 1) {
+          const waiting = await db.execute(sql`
+            SELECT 1 FROM pg_stat_activity
+            WHERE datname = current_database()
+              AND wait_event_type = 'Lock'
+              AND wait_event = 'advisory'
+              AND ${holderPid} = ANY(pg_blocking_pids(pid))
+          `);
+          blocked = waiting.rows.length > 0;
+        }
+        expect(blocked).toBe(true);
+      } finally {
+        finishInvite();
+        await outcomes;
+      }
+
+      const [inviteOutcome, promotionOutcome] = await outcomes;
+      expect(inviteOutcome).toMatchObject({ status: 'fulfilled', value: { email } });
+      expect(promotionOutcome).toMatchObject({
+        status: 'rejected',
+        reason: {
+          code: 'PRECONDITION_FAILED',
+          message: ORGANIZATION_INVITE_SEAT_LIMIT_REACHED,
+        },
+      });
+      await expect(getOrganizationSeatUsage(organizationId)).resolves.toEqual({
+        used: 2,
+        total: 2,
+      });
+    }, 20000);
+
     it('should update member role for organization owner', async () => {
       const targetUser = await insertTestUser({
         google_user_email: `${crypto.randomUUID()}@owner-promote.example.com`,
@@ -2430,7 +2559,8 @@ describe('organizations members trpc router', () => {
       });
       expect(invalidateOrganizationSessionAccess).toHaveBeenCalledWith(
         testMemberUser.id,
-        testOrganization.id
+        testOrganization.id,
+        { allSessions: true }
       );
 
       await addUserToOrganization(testOrganization.id, testMemberUser.id, 'member');
@@ -2464,7 +2594,8 @@ describe('organizations members trpc router', () => {
       expect(remainingMembership).toBeUndefined();
       expect(invalidateOrganizationSessionAccess).toHaveBeenCalledWith(
         user.id,
-        testOrganization.id
+        testOrganization.id,
+        { allSessions: true }
       );
     });
 

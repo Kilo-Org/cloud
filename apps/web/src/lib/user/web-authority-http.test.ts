@@ -147,10 +147,8 @@ proof('Web primary to local UTS receiver', () => {
   const flag = process.env.UTS_WEB_AUTHORITY_OUTBOX;
   const scrub = process.env.UTS_WEB_AUTHORITY_SCRUB;
   const browser = process.env.UTS_BROWSER_SESSIONS;
-  const copy = process.env.UTS_WEB_ACCOUNT_COPY;
   beforeEach(() => {
     process.env.UTS_WEB_AUTHORITY_SCRUB = 'on';
-    process.env.UTS_WEB_ACCOUNT_COPY = 'off';
     process.env.UTS_BROWSER_SESSIONS = 'off';
   });
   afterEach(async () => {
@@ -160,8 +158,6 @@ proof('Web primary to local UTS receiver', () => {
     else process.env.UTS_WEB_AUTHORITY_SCRUB = scrub;
     if (browser === undefined) delete process.env.UTS_BROWSER_SESSIONS;
     else process.env.UTS_BROWSER_SESSIONS = browser;
-    if (copy === undefined) delete process.env.UTS_WEB_ACCOUNT_COPY;
-    else process.env.UTS_WEB_ACCOUNT_COPY = copy;
     const ids = fixtureIds.splice(0);
     if (ids.length === 0) return;
     await db.delete(uts_web_authority_outbox).where(inArray(uts_web_authority_outbox.subject, ids));

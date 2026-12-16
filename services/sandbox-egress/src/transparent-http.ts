@@ -43,8 +43,7 @@ export function createTransparentHttpServer(input: {
     maxConnections,
     Math.max(
       1,
-      input.maxConnectionsPerSource ??
-        Math.min(16, Math.max(1, Math.floor(maxConnections / 2)))
+      input.maxConnectionsPerSource ?? Math.min(16, Math.max(1, Math.floor(maxConnections / 2)))
     )
   );
   const server = createServer({ maxHeaderSize: 16_384 }, (request, response) => {

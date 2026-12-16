@@ -200,10 +200,9 @@ Cutover, in the order that keeps every caller working:
 3. Dual admission has to be explicit. `internalCredentialAcceptance` reads every accept mode but
    `disabled` as `sts-only` when the receiver is built with `production: true`, so setting
    `INTERNAL_CREDENTIAL_ACCEPT=legacy-and-sts` on the production deployment does NOT create a dual
-   window. For the cutover release, build the receiver without the production pin (or with a
-   temporary `KILOCLAW_PLATFORM_DUAL_ACCEPT=1` that bypasses it), deploy it, and prove every
-   sender's call and the STS proof route; then redeploy with the production pin and `sts-only`.
-   Remove the temporary switch in the same PR that removes the legacy compare.
+   window. For the cutover release, build the receiver without the production pin, deploy it, and
+   prove every sender's call and the STS proof route; then redeploy with the production pin and
+   `sts-only`. Remove the production pin in the same PR that removes the legacy compare.
 4. `validateRequiredEnv` (`src/index.ts:126-138`) and the platform branch of `requireEnvVars`
    (`src/index.ts:327-353`) must check the STS binding instead of the plain variables at that
    point, and rotating either core value in `/shared` no longer requires touching `kiloclaw`.

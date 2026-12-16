@@ -1,17 +1,38 @@
 SET LOCAL ROLE uts_owner;
 --> statement-breakpoint
 
+-- Acquire ACCESS EXCLUSIVE on org_bot_keys with bounded NOWAIT retries so live bot-key lookups
+-- never queue behind DDL. Plain `text` avoids a PG 17 domain-coercion heap rewrite.
+DO $$
+DECLARE
+  attempt integer := 0;
+BEGIN
+  LOOP
+    attempt := attempt + 1;
+    BEGIN
+      LOCK TABLE uts.org_bot_keys IN ACCESS EXCLUSIVE MODE NOWAIT;
+      EXIT;
+    EXCEPTION WHEN lock_not_available THEN
+      IF attempt >= 60 THEN
+        RAISE;
+      END IF;
+      PERFORM pg_sleep(0.05);
+    END;
+  END LOOP;
+END
+$$;
+--> statement-breakpoint
+SET LOCAL lock_timeout = '5s';
+--> statement-breakpoint
+
 -- Add nullable bot_user_id to uts.org_bot_keys for zero-downtime expand-and-contract binding to
 -- organization service accounts (`bot-sa-<uuid>`).
-ALTER TABLE uts.org_bot_keys ADD COLUMN bot_user_id uts.account_id;
+ALTER TABLE uts.org_bot_keys ADD COLUMN bot_user_id text;
 --> statement-breakpoint
 
-CREATE INDEX org_bot_keys_org_bot_user_idx
-  ON uts.org_bot_keys (org_id, bot_user_id)
-  WHERE bot_user_id IS NOT NULL;
+GRANT SELECT (bot_user_id) ON uts.org_bot_keys TO uts_app, uts_import;
 --> statement-breakpoint
-
-GRANT SELECT (bot_user_id), INSERT (bot_user_id) ON uts.org_bot_keys TO uts_app;
+GRANT INSERT (bot_user_id) ON uts.org_bot_keys TO uts_app;
 --> statement-breakpoint
 
 -- Expanded bot-key lookup returning `bot_user_id` alongside existing fields.
@@ -65,17 +86,17 @@ REVOKE ALL ON FUNCTION uts.lookup_bot_key_v2(bytea) FROM PUBLIC;
 CREATE TABLE uts.oidc_trust_policies (
   id uuid PRIMARY KEY NOT NULL DEFAULT gen_random_uuid(),
   org_id uuid NOT NULL,
-  bot_user_id uts.account_id NOT NULL,
+  bot_user_id text NOT NULL,
   name text NOT NULL CHECK (length(name) >= 1 AND length(name) <= 100),
   issuer text NOT NULL CHECK (length(issuer) >= 8 AND length(issuer) <= 512),
   audience text CHECK (audience IS NULL OR (length(audience) >= 1 AND length(audience) <= 255)),
   subject_pattern text NOT NULL CHECK (length(subject_pattern) >= 1 AND length(subject_pattern) <= 255),
   extra_claims jsonb NOT NULL DEFAULT '{}'::jsonb,
   max_ttl_seconds integer NOT NULL DEFAULT 600 CHECK (max_ttl_seconds >= 60 AND max_ttl_seconds <= 3600),
-  created_by uts.account_id NOT NULL,
+  created_by text NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
   revoked_at timestamptz,
-  revoked_by uts.account_id,
+  revoked_by text,
   last_used_at timestamptz,
   status text NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'revoked'))
 );

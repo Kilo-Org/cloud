@@ -1061,7 +1061,6 @@ export const orgBotKeys = uts.table(
   {
     id: uuid().primaryKey().notNull().defaultRandom(),
     orgId: uuid('org_id').notNull(),
-    botUserId: accountId('bot_user_id'),
     createdBy: accountId('created_by').notNull(),
     name: text().notNull(),
     tokenHash: sha256('token_hash').notNull(),
@@ -1085,6 +1084,7 @@ export const orgBotKeys = uts.table(
     keptAt: timestamp('kept_at', { withTimezone: true, mode: 'string' }),
     revokedAt: timestamp('revoked_at', { withTimezone: true, mode: 'string' }),
     revokedBy: accountId('revoked_by'),
+    botUserId: text('bot_user_id'),
   },
   table => [
     index('org_bot_keys_active_creator_idx')

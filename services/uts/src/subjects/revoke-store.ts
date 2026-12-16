@@ -1,5 +1,5 @@
 import { reasonAllowed, UTS_BOT_KEY_FLAGGED_GRACE_HOURS } from '@kilocode/uts-contracts';
-import { and, eq, gt, inArray, isNull, sql, type SQLWrapper } from 'drizzle-orm';
+import { and, eq, gt, inArray, sql, type SQLWrapper } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
 import {
   endBrowserSessionsOf,
@@ -167,8 +167,6 @@ export async function flagBotKeys(
     .where(
       and(
         eq(keys.createdBy, subject),
-        // Org-owned service-account bot keys survive creator departure without flagging.
-        isNull(keys.botUserId),
         // A key an admin kept after an earlier flag still authenticates, so a later removal,
         // block or demotion of its creator re-flags it for a fresh review window.
         inArray(keys.status, ['active', 'kept']),

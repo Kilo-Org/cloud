@@ -177,6 +177,14 @@ export type RetryCodeReviewOutcome =
   /** The reviewer configuration cannot run this review, so nothing was reset. */
   | { outcome: 'refused'; reason: CodeReviewRetryRefusalReason };
 
+/** Atomic guard for an unattended restart claim. */
+export type CodeReviewRetryClaim = {
+  /** Latest attempt the caller checked; when set, a newer attempt refuses the reset. */
+  expectedLatestAttemptId?: string;
+  /** Attempt count must be below this before the restart creates another. */
+  attemptLimit: number;
+};
+
 export type CodeReviewRetryRefusalReason =
   /** The Code Reviewer configuration needs attention before it can run. */
   | 'action_required'
@@ -263,9 +271,10 @@ export async function retryFailedCodeReview(params: {
   owner: Owner;
   retryReason: string;
   agentConfig?: ReviewerConfigRow;
+  claim?: CodeReviewRetryClaim;
 }): Promise<RetryCodeReviewOutcome> {
   let review = params.review;
-  const { owner, retryReason, agentConfig } = params;
+  const { owner, retryReason, agentConfig, claim } = params;
 
   const refusal = await getRetryRefusal(review, owner, agentConfig);
   if (refusal !== null) {
@@ -283,7 +292,9 @@ export async function retryFailedCodeReview(params: {
 
   const currentAttempt = await ensureCurrentCodeReviewAttemptFromReview(review);
 
-  const reset = await resetCodeReviewForRetry(review.id);
+  const reset = claim
+    ? await resetCodeReviewForRetry(review.id, claim)
+    : await resetCodeReviewForRetry(review.id);
   if (reset.outcome === 'active_publisher_conflict') {
     return { outcome: 'active_review' };
   }

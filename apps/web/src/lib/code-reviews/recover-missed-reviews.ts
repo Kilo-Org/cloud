@@ -29,7 +29,7 @@
 
 import * as z from 'zod';
 import pLimit from 'p-limit';
-import { inArray, sql, type SQL } from 'drizzle-orm';
+import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -40,6 +40,7 @@ import {
   type PlatformIntegration,
 } from '@kilocode/db/schema';
 import {
+  fetchOpenPullRequestByNumber,
   fetchOpenPullRequests,
   type OpenPullRequest,
 } from '@/lib/integrations/platforms/github/adapter';
@@ -176,6 +177,12 @@ type RecoverableRepository = {
 type RecoveryRun = {
   cutoffMs: number;
   summary: RecoverMissedReviewsSummary;
+  /**
+   * Slots of the per-run start budget that produced work: a new review handed
+   * to the handler or a retry whose attempt was created, even when dispatch
+   * then failed. A reservation is released only when nothing started.
+   */
+  startsReserved: number;
 };
 
 function summaryWith(counts: Partial<RecoverMissedReviewsSummary>): RecoverMissedReviewsSummary {
@@ -399,6 +406,31 @@ async function readCandidateIntegrations(
     .from(platform_integrations)
     .where(inArray(platform_integrations.id, integrationIds));
   return new Map(integrations.map(integration => [integration.id, integration]));
+}
+
+/**
+ * The workflow holder whose routing and readiness the targeted pass starts
+ * from. A delegated review stores its assigned organization's agent-only
+ * integration; workflow authorization must run on the current holder before
+ * routing resolves back to the stored integration.
+ */
+async function resolveWorkflowIntegration(
+  storedIntegration: PlatformIntegration
+): Promise<PlatformIntegration | null> {
+  if (storedIntegration.github_connection_role !== 'agent_only') return storedIntegration;
+  if (!storedIntegration.github_installation_id) return null;
+  const [workflow] = await db
+    .select()
+    .from(platform_integrations)
+    .where(
+      and(
+        eq(platform_integrations.platform, PLATFORM.GITHUB),
+        eq(platform_integrations.github_installation_id, storedIntegration.github_installation_id),
+        eq(platform_integrations.github_connection_role, 'workflow')
+      )
+    )
+    .limit(1);
+  return workflow ?? null;
 }
 
 /**
@@ -913,18 +945,19 @@ async function restartFailedReview(params: {
     return;
   }
   // A new review and a restart each cost one agent run, so both draw on the
-  // same per-run budget: the two counters are added, and neither alone is the
-  // budget.
-  if (summary.reviewsStarted + summary.reviewsRetried >= RECOVER_MISSED_REVIEWS_START_LIMIT) {
+  // same per-run start budget.
+  if (run.startsReserved >= RECOVER_MISSED_REVIEWS_START_LIMIT) {
     summary.skippedStartLimit += 1;
     return;
   }
   // Reserve the slot synchronously, before any await, as the start path does:
   // several repositories sweep at once, and a retry starts a review, so it
-  // spends the same per-run budget. The reservation is released below when
-  // this row does not restart.
+  // spends the same per-run budget. The reservation is released below only
+  // when no attempt was created.
+  run.startsReserved += 1;
   summary.reviewsRetried += 1;
   let retried = false;
+  let attemptCreated = false;
   try {
     const admission = await admitRestart({ owner, review, pull });
     if (!admission.admitted) {
@@ -942,18 +975,24 @@ async function restartFailedReview(params: {
       }
       return;
     }
+    const latestAttempt = attempts[attempts.length - 1];
     const retry = await retryFailedCodeReview({
       review,
       owner,
       retryReason: 'automatic_recovery',
       agentConfig: admission.agentConfig,
+      claim: {
+        ...(latestAttempt === undefined ? {} : { expectedLatestAttemptId: latestAttempt.id }),
+        attemptLimit: AUTOMATIC_RETRY_ATTEMPT_LIMIT,
+      },
     });
     if (retry.outcome === 'retried') {
+      attemptCreated = true;
       retried = true;
       return;
     }
     if (retry.outcome === 'already_in_flight') {
-      // Another caller reset this review first, so nothing was dispatched.
+      // Another caller reset this review or used its last attempt first.
       summary.skippedExisting += 1;
       return;
     }
@@ -968,7 +1007,9 @@ async function restartFailedReview(params: {
       summary.skippedRetryRefused += 1;
       return;
     }
-    // Dispatch refused the retried attempt, so the row is failed again.
+    // Dispatch refused the retried attempt, so the row is failed again. The
+    // attempt row was created, so the shared budget stays charged.
+    attemptCreated = true;
     summary.providerFailures += 1;
     warnExceptInTest('[recoverMissedReviews] Retried review failed again', {
       reviewId: review.id,
@@ -976,6 +1017,7 @@ async function restartFailedReview(params: {
     return;
   } finally {
     if (!retried) summary.reviewsRetried -= 1;
+    if (!attemptCreated) run.startsReserved -= 1;
   }
 }
 
@@ -990,11 +1032,13 @@ async function recoverFailedReviewCandidate(params: {
   integration: PlatformIntegration | undefined;
   run: RecoveryRun;
 }): Promise<void> {
-  const { candidate, integration, run } = params;
+  const { candidate, integration: storedIntegration, run } = params;
   const { summary } = run;
 
-  if (integration === undefined) return;
-  const entry = failedReviewRepository(candidate, integration);
+  if (storedIntegration === undefined) return;
+  const workflowIntegration = await resolveWorkflowIntegration(storedIntegration);
+  if (workflowIntegration === null) return;
+  const entry = failedReviewRepository(candidate, workflowIntegration);
   if (entry === null) return;
 
   if (candidate.failedCliSessionId === null || candidate.failedCliSessionId === '') {
@@ -1029,7 +1073,7 @@ async function recoverFailedReviewCandidate(params: {
     return;
   }
 
-  const readiness = await readIntegrationReadiness(integration);
+  const readiness = await readIntegrationReadiness(workflowIntegration);
   if (readiness.status === 'without_owner') {
     summary.skippedWithoutOwner += 1;
     return;
@@ -1043,25 +1087,25 @@ async function recoverFailedReviewCandidate(params: {
     return;
   }
 
-  if (summary.reviewsStarted + summary.reviewsRetried >= RECOVER_MISSED_REVIEWS_START_LIMIT) {
+  if (run.startsReserved >= RECOVER_MISSED_REVIEWS_START_LIMIT) {
     summary.skippedStartLimit += 1;
     return;
   }
 
-  let pulls: OpenPullRequest[];
+  let pull: OpenPullRequest | null;
   try {
-    pulls = await fetchOpenPullRequests({
+    pull = await fetchOpenPullRequestByNumber({
       installationId: String(readiness.installationId),
       owner: entry.ownerLogin,
       repo: entry.repoName,
-      limit: RECOVER_MISSED_REVIEWS_PR_LIMIT,
-      appType: integration.github_app_type ?? 'standard',
+      number: candidate.prNumber,
+      appType: workflowIntegration.github_app_type ?? 'standard',
     });
   } catch (error) {
     if (isGitHubRepositoryAccessBlockedError(error)) {
       summary.blockedRepositories += 1;
       logExceptInTest('[recoverMissedReviews] Repository access blocked by GitHub; skipped', {
-        integrationId: integration.id,
+        integrationId: workflowIntegration.id,
         repository: entry.fullName,
       });
       return;
@@ -1070,16 +1114,18 @@ async function recoverFailedReviewCandidate(params: {
     return;
   }
 
-  if (!isKnownRepositoryName(pulls, entry)) {
+  if (pull === null) {
+    summary.skippedStale += 1;
+    return;
+  }
+  if (!isKnownRepositoryName([pull], entry)) {
     warnExceptInTest('[recoverMissedReviews] Installed repository renamed on GitHub', {
-      integrationId: integration.id,
+      integrationId: workflowIntegration.id,
       repository: entry.fullName,
     });
     return;
   }
-
-  const pull = pulls.find(entryPull => entryPull.number === candidate.prNumber);
-  if (pull === undefined || pull.headSha !== candidate.headSha) {
+  if (pull.headSha !== candidate.headSha) {
     summary.skippedStale += 1;
     return;
   }
@@ -1100,6 +1146,15 @@ async function recoverFailedReviewCandidate(params: {
   });
   if (target.kind !== 'ready') {
     recordReviewTargetSkip(target, summary);
+    return;
+  }
+  if (target.reviewIntegration.id !== candidate.integrationId) {
+    logExceptInTest('[recoverMissedReviews] Failed review assignment changed', {
+      reviewId: candidate.reviewId,
+      integrationId: candidate.integrationId,
+      routedIntegrationId: target.reviewIntegration.id,
+    });
+    summary.skippedExisting += 1;
     return;
   }
 
@@ -1168,15 +1223,15 @@ async function recoverPullRequest(params: {
     summary.skippedActiveReview += 1;
     return;
   }
-  // A restart spends the same per-run budget as a new review, so the two
-  // counters are added here: neither alone is the budget.
-  if (summary.reviewsStarted + summary.reviewsRetried >= RECOVER_MISSED_REVIEWS_START_LIMIT) {
+  // A restart spends the same per-run start budget as a new review.
+  if (run.startsReserved >= RECOVER_MISSED_REVIEWS_START_LIMIT) {
     summary.skippedStartLimit += 1;
     return;
   }
 
   // Reserve the slot synchronously: several repositories sweep at once, and an
   // awaited handler call must not let a sibling start past the run's limit.
+  run.startsReserved += 1;
   summary.reviewsStarted += 1;
   let started = false;
   try {
@@ -1198,7 +1253,10 @@ async function recoverPullRequest(params: {
     }
     summary.refusedByHandler += 1;
   } finally {
-    if (!started) summary.reviewsStarted -= 1;
+    if (!started) {
+      summary.reviewsStarted -= 1;
+      run.startsReserved -= 1;
+    }
   }
 }
 
@@ -1265,14 +1323,31 @@ export async function recoverMissedReviews(
   const run: RecoveryRun = {
     cutoffMs: now.getTime() - RECOVER_MISSED_REVIEWS_LOOKBACK_HOURS * 60 * 60 * 1000,
     summary,
+    startsReserved: 0,
   };
   const limit = pLimit(RECOVER_CONCURRENCY);
 
   // The targeted pass runs first so the shared start budget reaches recently
   // failed reviews before new reviews, and the slice path keeps its behavior
-  // for everything else.
-  const candidates = await readFailedReviewCandidates(now);
-  const candidateIntegrations = await readCandidateIntegrations(candidates);
+  // for everything else. A discovery failure is isolated so the repository
+  // slice still runs.
+  let candidates: FailedReviewCandidate[] = [];
+  let candidateIntegrations = new Map<string, PlatformIntegration>();
+  try {
+    candidates = await readFailedReviewCandidates(now);
+    candidateIntegrations = await readCandidateIntegrations(candidates);
+  } catch (error) {
+    candidates = [];
+    candidateIntegrations = new Map();
+    captureException(error, {
+      tags: { operation: 'recoverMissedReviews', stage: 'failedReviewDiscovery' },
+    });
+    logExceptInTest(
+      JSON.stringify({
+        event: 'code_review.recover_failed_reviews_discovery_failed',
+      })
+    );
+  }
   await Promise.all(
     candidates.map(candidate =>
       limit(async () => {

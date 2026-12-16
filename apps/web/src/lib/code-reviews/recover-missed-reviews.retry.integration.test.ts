@@ -14,6 +14,7 @@ jest.mock('@/lib/integrations/github/runtime-authorization', () => ({
 }));
 
 const mockFetchOpenPullRequests = jest.fn();
+const mockFetchOpenPullRequestByNumber = jest.fn();
 const mockCreateCheckRun = jest.fn();
 const mockUpdateCheckRun = jest.fn();
 const mockDispatchReview = jest.fn();
@@ -23,6 +24,7 @@ const mockHandlePullRequestCodeReview = jest.fn();
 
 jest.mock('@/lib/integrations/platforms/github/adapter', () => ({
   fetchOpenPullRequests: (...args: unknown[]) => mockFetchOpenPullRequests(...args),
+  fetchOpenPullRequestByNumber: (...args: unknown[]) => mockFetchOpenPullRequestByNumber(...args),
   createCheckRun: (...args: unknown[]) => mockCreateCheckRun(...args),
   updateCheckRun: (...args: unknown[]) => mockUpdateCheckRun(...args),
 }));
@@ -62,13 +64,17 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   cloud_agent_code_review_attempts,
   cloud_agent_code_reviews,
+  github_app_installations,
+  github_review_repository_assignments,
   kilocode_users,
   microdollar_usage,
   microdollar_usage_metadata,
+  organizations,
   platform_integrations,
   type User,
 } from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import type { OpenPullRequest } from '@/lib/integrations/platforms/github/adapter';
 import {
   recoverMissedReviews,
@@ -131,6 +137,8 @@ describe('recoverMissedReviews restart against the database', () => {
   let reviewSequence = 0;
   const usageIds: string[] = [];
   const fillerIntegrationIds: string[] = [];
+  const delegatedInstallationIds: string[] = [];
+  const delegatedOrganizationIds: string[] = [];
 
   beforeAll(async () => {
     user = await insertTestUser();
@@ -161,6 +169,9 @@ describe('recoverMissedReviews restart against the database', () => {
 
   beforeEach(() => {
     mockFetchOpenPullRequests.mockResolvedValue([openPullRequest()]);
+    mockFetchOpenPullRequestByNumber.mockImplementation(async (params: { number: number }) =>
+      openPullRequest({ number: params.number })
+    );
     mockCreateCheckRun.mockResolvedValue(555);
     mockUpdateCheckRun.mockResolvedValue(undefined);
     mockDispatchReview.mockResolvedValue(undefined);
@@ -206,6 +217,18 @@ describe('recoverMissedReviews restart against the database', () => {
     }
     for (const id of fillerIntegrationIds.splice(0)) {
       await db.delete(platform_integrations).where(eq(platform_integrations.id, id));
+    }
+    for (const id of delegatedInstallationIds.splice(0)) {
+      await db
+        .delete(github_review_repository_assignments)
+        .where(eq(github_review_repository_assignments.github_installation_id, id));
+      await db
+        .delete(platform_integrations)
+        .where(eq(platform_integrations.github_installation_id, id));
+      await db.delete(github_app_installations).where(eq(github_app_installations.id, id));
+    }
+    for (const id of delegatedOrganizationIds.splice(0).reverse()) {
+      await db.delete(organizations).where(eq(organizations.id, id));
     }
   });
 
@@ -309,11 +332,100 @@ describe('recoverMissedReviews restart against the database', () => {
     fillerIntegrationIds.push(filler.id);
   }
 
+  async function insertAgentOnlyIntegration(
+    canonicalInstallationId: string,
+    organizationId: string,
+    installationId: number
+  ): Promise<{ id: string; canonicalInstallationId: string }> {
+    const [assigned] = await db
+      .insert(platform_integrations)
+      .values({
+        owned_by_organization_id: organizationId,
+        kilo_requester_user_id: user.id,
+        platform: 'github',
+        integration_type: 'app',
+        platform_installation_id: String(installationId),
+        github_installation_id: canonicalInstallationId,
+        github_connection_role: 'agent_only',
+        github_app_type: 'standard',
+        platform_account_id: `delegated-${organizationId}`,
+        platform_account_login: `delegated-${organizationId}`,
+        integration_status: 'active',
+      })
+      .returning({ id: platform_integrations.id });
+    if (!assigned) throw new Error('Expected the delegated integration');
+    return { id: assigned.id, canonicalInstallationId };
+  }
+
+  async function installDelegatedRepository(): Promise<{
+    installationId: number;
+    canonicalInstallationId: string;
+    assignedIntegrationId: string;
+    holderOrganizationId: string;
+    childOrganizationId: string;
+  }> {
+    const holder = await createTestOrganization(`holder-${RUN_SLUG}`, user.id, 0);
+    delegatedOrganizationIds.push(holder.id);
+    const child = await createTestOrganization(`child-${RUN_SLUG}`, user.id, 0);
+    delegatedOrganizationIds.push(child.id);
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: holder.id })
+      .where(eq(organizations.id, child.id));
+
+    const installationId = INSTALLATION_ID + 2 + delegatedInstallationIds.length;
+    const [installation] = await db
+      .insert(github_app_installations)
+      .values({
+        github_app_type: 'standard',
+        installation_id: String(installationId),
+        account_login: `holder-${RUN_SLUG}`,
+        lifecycle_state: 'active',
+        sharing_mode: 'web_cloud_agent',
+        repository_access: 'all',
+      })
+      .returning({ id: github_app_installations.id });
+    if (!installation) throw new Error('Expected the canonical installation');
+    delegatedInstallationIds.push(installation.id);
+
+    await db.insert(platform_integrations).values({
+      owned_by_organization_id: holder.id,
+      kilo_requester_user_id: user.id,
+      platform: 'github',
+      integration_type: 'app',
+      platform_installation_id: String(installationId),
+      github_installation_id: installation.id,
+      github_connection_role: 'workflow',
+      github_app_type: 'standard',
+      platform_account_id: `holder-${RUN_SLUG}`,
+      platform_account_login: `holder-${RUN_SLUG}`,
+      repository_access: 'all',
+      integration_status: 'active',
+      repositories: [{ id: 501, name: 'widgets', full_name: REPO, private: false }],
+    });
+    const assigned = await insertAgentOnlyIntegration(installation.id, child.id, installationId);
+    await db.insert(github_review_repository_assignments).values({
+      github_installation_id: installation.id,
+      repository_id: 501,
+      organization_id: child.id,
+      created_by: user.id,
+    });
+    return {
+      installationId,
+      canonicalInstallationId: installation.id,
+      assignedIntegrationId: assigned.id,
+      holderOrganizationId: holder.id,
+      childOrganizationId: child.id,
+    };
+  }
+
   async function insertFailedRetryReview(params: {
     completedAt: Date;
     createdAt?: Date;
     prNumber?: number;
     headSha?: string;
+    ownedByOrganizationId?: string;
+    platformIntegrationId?: string;
     terminalReason?:
       | 'assistant_timeout'
       | 'assistant_unavailable'
@@ -339,8 +451,9 @@ describe('recoverMissedReviews restart against the database', () => {
     const [review] = await db
       .insert(cloud_agent_code_reviews)
       .values({
-        owned_by_user_id: user.id,
-        platform_integration_id: integrationId,
+        owned_by_user_id: params.ownedByOrganizationId ? null : user.id,
+        owned_by_organization_id: params.ownedByOrganizationId ?? null,
+        platform_integration_id: params.platformIntegrationId ?? integrationId,
         repo_full_name: REPO,
         pr_number: prNumber,
         pr_url: `https://github.com/${REPO}/pull/${prNumber}`,
@@ -481,6 +594,26 @@ describe('recoverMissedReviews restart against the database', () => {
     );
     expect(mockDispatchReview).toHaveBeenCalledWith(
       expect.objectContaining({ reviewId, skipBalanceCheck: true })
+    );
+  });
+
+  it('restarts a failed review that has no attempt rows yet', async () => {
+    const { reviewId } = await insertReview({
+      status: 'failed',
+      terminalReason: 'assistant_timeout',
+      attemptCount: 0,
+    });
+
+    const summary = await recoverMissedReviews({ now: new Date() });
+
+    expect(summary.reviewsRetried).toBeGreaterThanOrEqual(1);
+    expect(await storedReview(reviewId)).toEqual(
+      expect.objectContaining({ status: 'queued', terminalReason: null })
+    );
+    expect(await storedAttempts(reviewId)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ retryReason: 'automatic_recovery', status: 'queued' }),
+      ])
     );
   });
 
@@ -662,12 +795,18 @@ describe('recoverMissedReviews restart against the database', () => {
     expect(mockDispatchReview).toHaveBeenCalledWith(
       expect.objectContaining({ reviewId, skipBalanceCheck: true })
     );
-    // The candidate pass read the repository once; the slice did not include it.
+    // The candidate pass fetched the pull request by number; the slice did not
+    // include the repository, so its list call never saw it.
+    expect(
+      mockFetchOpenPullRequestByNumber.mock.calls.filter(
+        call => (call[0] as { repo: string }).repo === 'widgets'
+      )
+    ).toHaveLength(1);
     expect(
       mockFetchOpenPullRequests.mock.calls.filter(
         call => (call[0] as { repo: string }).repo === 'widgets'
       )
-    ).toHaveLength(1);
+    ).toHaveLength(0);
   });
 
   it('waits until the automatic retry is sixty minutes old before restarting', async () => {
@@ -803,6 +942,10 @@ describe('recoverMissedReviews restart against the database', () => {
       })
     );
     mockFetchOpenPullRequests.mockResolvedValue(pulls);
+    mockFetchOpenPullRequestByNumber.mockImplementation(async (params: { number: number }) => {
+      const index = params.number - 100;
+      return index >= 0 && index < candidateCount ? pulls[index] : null;
+    });
     const reviewIds: string[] = [];
     for (let index = 0; index < candidateCount; index += 1) {
       const { reviewId } = await insertFailedRetryReview({
@@ -828,6 +971,158 @@ describe('recoverMissedReviews restart against the database', () => {
       candidateCount - RECOVER_MISSED_REVIEWS_START_LIMIT
     );
     expect(mockDispatchReview).toHaveBeenCalled();
+  });
+
+  it('fetches the failed review pull request by number instead of its repository list', async () => {
+    await installFillerRepositories();
+    const now = sliceZeroNow();
+    // The repository list does not include the pull request (as in a busy repo),
+    // but the exact number lookup still finds it.
+    mockFetchOpenPullRequests.mockResolvedValue([]);
+    const { reviewId } = await insertFailedRetryReview({
+      completedAt: new Date(now.getTime() - 90 * 60 * 1000),
+      prNumber: 77,
+    });
+
+    const summary = await recoverMissedReviews({ now });
+
+    expect(summary.reviewsRetried).toBe(1);
+    expect(mockFetchOpenPullRequestByNumber).toHaveBeenCalledWith(
+      expect.objectContaining({
+        number: 77,
+        owner: `sweep-retry-${RUN_SLUG}`,
+        repo: 'widgets',
+      })
+    );
+    expect(
+      mockFetchOpenPullRequests.mock.calls.filter(
+        call => (call[0] as { repo: string }).repo === 'widgets'
+      )
+    ).toHaveLength(0);
+    expect(await storedReview(reviewId)).toEqual(expect.objectContaining({ status: 'queued' }));
+    expect(await storedAttempts(reviewId)).toHaveLength(3);
+  });
+
+  it('starts from the workflow holder and restarts an eligible delegated review', async () => {
+    await installFillerRepositories();
+    const delegated = await installDelegatedRepository();
+    const now = sliceZeroNow();
+    const { reviewId } = await insertFailedRetryReview({
+      completedAt: new Date(now.getTime() - 90 * 60 * 1000),
+      ownedByOrganizationId: delegated.childOrganizationId,
+      platformIntegrationId: delegated.assignedIntegrationId,
+    });
+
+    const summary = await recoverMissedReviews({ now });
+
+    expect(summary.reviewsRetried).toBe(1);
+    expect(summary.integrationsUnavailable).toBe(0);
+    expect(summary.providerFailures).toBe(0);
+    expect(await storedReview(reviewId)).toEqual(expect.objectContaining({ status: 'queued' }));
+    expect(await storedAttempts(reviewId)).toHaveLength(3);
+    expect(mockDispatchReview).toHaveBeenCalledWith(expect.objectContaining({ reviewId }));
+  });
+
+  it('does not restart when the repository assignment resolves to another integration', async () => {
+    await installFillerRepositories();
+    const delegated = await installDelegatedRepository();
+    const now = sliceZeroNow();
+    const { reviewId } = await insertFailedRetryReview({
+      completedAt: new Date(now.getTime() - 90 * 60 * 1000),
+      ownedByOrganizationId: delegated.childOrganizationId,
+      platformIntegrationId: delegated.assignedIntegrationId,
+    });
+    const otherChild = await createTestOrganization(`other-${RUN_SLUG}`, user.id, 0);
+    delegatedOrganizationIds.push(otherChild.id);
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: delegated.holderOrganizationId })
+      .where(eq(organizations.id, otherChild.id));
+    await insertAgentOnlyIntegration(
+      delegated.canonicalInstallationId,
+      otherChild.id,
+      delegated.installationId
+    );
+    await db
+      .update(github_review_repository_assignments)
+      .set({ organization_id: otherChild.id })
+      .where(
+        and(
+          eq(
+            github_review_repository_assignments.github_installation_id,
+            delegated.canonicalInstallationId
+          ),
+          eq(github_review_repository_assignments.repository_id, 501)
+        )
+      );
+
+    const summary = await recoverMissedReviews({ now });
+
+    expect(summary.reviewsRetried).toBe(0);
+    expect(await storedReview(reviewId)).toEqual(
+      expect.objectContaining({ status: 'failed', terminalReason: 'assistant_timeout' })
+    );
+    expect(await storedAttempts(reviewId)).toHaveLength(2);
+    expect(mockDispatchReview).not.toHaveBeenCalled();
+  });
+
+  it('reports a targeted retry whose dispatch fails as a provider failure', async () => {
+    await installFillerRepositories();
+    const now = sliceZeroNow();
+    const { reviewId } = await insertFailedRetryReview({
+      completedAt: new Date(now.getTime() - 90 * 60 * 1000),
+    });
+    mockPrepareReviewPayload.mockRejectedValue(new Error('payload preparation failed'));
+
+    const summary = await recoverMissedReviews({ now });
+
+    expect(summary.reviewsRetried).toBe(0);
+    expect(summary.providerFailures).toBe(1);
+    expect(await storedAttempts(reviewId)).toHaveLength(AUTOMATIC_RETRY_ATTEMPT_LIMIT);
+    expect(mockDispatchReview).not.toHaveBeenCalled();
+  });
+
+  it('refuses a restart claim after another caller creates and fails attempt three', async () => {
+    await installFillerRepositories();
+    const now = sliceZeroNow();
+    const completedAt = new Date(now.getTime() - 90 * 60 * 1000);
+    const { reviewId } = await insertFailedRetryReview({ completedAt });
+    let injectedThirdAttempt = false;
+    mockGetAgentConfigForOwner.mockImplementation(async () => {
+      if (!injectedThirdAttempt) {
+        injectedThirdAttempt = true;
+        await db.insert(cloud_agent_code_review_attempts).values({
+          code_review_id: reviewId,
+          attempt_number: 3,
+          retry_reason: 'manual_retrigger',
+          status: 'failed',
+          terminal_reason: 'assistant_timeout',
+          error_message: 'Assistant request timed out',
+          created_at: completedAt.toISOString(),
+          updated_at: completedAt.toISOString(),
+          completed_at: completedAt.toISOString(),
+        });
+      }
+      return {
+        id: 'sweep-retry-config',
+        config: {},
+        is_enabled: true,
+        runtime_state: {},
+      };
+    });
+
+    const summary = await recoverMissedReviews({ now });
+
+    expect(summary.reviewsRetried).toBe(0);
+    expect(await storedReview(reviewId)).toEqual(
+      expect.objectContaining({ status: 'failed', terminalReason: 'assistant_timeout' })
+    );
+    const attempts = await storedAttempts(reviewId);
+    expect(attempts).toHaveLength(AUTOMATIC_RETRY_ATTEMPT_LIMIT);
+    expect(attempts.filter(attempt => attempt.retryReason === 'automatic_recovery')).toHaveLength(
+      0
+    );
+    expect(mockDispatchReview).not.toHaveBeenCalled();
   });
 
   it('creates only one attempt when two sweeps race for the same failed review', async () => {

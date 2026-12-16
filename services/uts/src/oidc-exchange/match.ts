@@ -1,10 +1,12 @@
 /**
- * Linear-time bounded glob matcher for Workload OIDC `subject_pattern` claims.
+ * Bounded glob matcher for Workload OIDC `subject_pattern` claims.
  * Supports `*` wildcards (at most 4 per pattern) with no regex backtracking (ReDoS-safe).
+ * Worst-case time is O(|pattern| * |subject|), bounded by 255 * 1024 operations.
  */
 
 export const MAX_OIDC_SUBJECT_WILDCARDS = 4;
 export const MAX_OIDC_SUBJECT_PATTERN_LENGTH = 255;
+export const MAX_OIDC_SUBJECT_LENGTH = 1024;
 
 export function isValidOidcSubjectPattern(pattern: string): boolean {
   if (pattern.length < 1 || pattern.length > MAX_OIDC_SUBJECT_PATTERN_LENGTH) return false;
@@ -22,10 +24,11 @@ export function isValidOidcSubjectPattern(pattern: string): boolean {
 
 /**
  * Matches `subject` against `pattern` where `*` matches zero or more arbitrary characters.
- * Runs in O(pattern.length + subject.length) time using two-pointer backtracking-free scan.
+ * Rejects subjects longer than `MAX_OIDC_SUBJECT_LENGTH` to keep worst-case scan bounded.
  */
 export function matchOidcSubject(pattern: string, subject: string): boolean {
   if (!isValidOidcSubjectPattern(pattern)) return false;
+  if (subject.length > MAX_OIDC_SUBJECT_LENGTH) return false;
   let pi = 0;
   let si = 0;
   let starIdx = -1;

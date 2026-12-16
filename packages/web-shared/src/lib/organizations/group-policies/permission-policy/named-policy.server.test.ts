@@ -711,26 +711,39 @@ describe('named organization policy storage', () => {
     const access = await createOrganization();
     const { organizationId } = access;
     await enableFor(organizationId);
-    const { result: legacyAgent } = await createNamedOrganizationPolicy(access, {
-      ...agentPermissions,
-      name: 'Legacy active resolver policy',
-    });
-    await setNamedOrganizationPolicyLink(access, {
-      scope: defaultScope,
-      kind: 'agent_permissions',
-      policyId: legacyAgent.id,
-    });
-    process.env.ORG_PERMISSION_POLICY_V2 = 'on';
-    const { result: v2 } = await createNamedOrganizationPolicy(access, {
-      ...clientConfiguration,
-      name: 'Future v2 policy',
-    });
-    await setNamedOrganizationPolicyLink(access, {
-      scope: defaultScope,
-      kind: 'client_configuration',
-      policyId: v2.id,
-    });
+    const previous = process.env.ORG_PERMISSION_POLICY_V2;
     try {
+      delete process.env.ORG_PERMISSION_POLICY_V2;
+      const { result: legacyAgent } = await createNamedOrganizationPolicy(access, {
+        ...agentPermissions,
+        name: 'Legacy active resolver policy',
+      });
+      await setNamedOrganizationPolicyLink(access, {
+        scope: defaultScope,
+        kind: 'agent_permissions',
+        policyId: legacyAgent.id,
+      });
+      process.env.ORG_PERMISSION_POLICY_V2 = 'on';
+      await expect(
+        getNamedPolicyMemberSnapshot({ organizationId, kiloUserId: member })
+      ).resolves.toMatchObject({
+        managed: true,
+        policy: {
+          agent_permissions: {
+            layers: [{ schema_version: 1, ...agentPermissions.document }],
+          },
+        },
+      });
+
+      const { result: v2 } = await createNamedOrganizationPolicy(access, {
+        ...clientConfiguration,
+        name: 'Future v2 policy',
+      });
+      await setNamedOrganizationPolicyLink(access, {
+        scope: defaultScope,
+        kind: 'client_configuration',
+        policyId: v2.id,
+      });
       await expect(
         getNamedPolicyMemberSnapshot({ organizationId, kiloUserId: member })
       ).rejects.toMatchObject({
@@ -738,7 +751,8 @@ describe('named organization policy storage', () => {
         message: 'Stored named policy is invalid or incompatible with the requested schema.',
       });
     } finally {
-      delete process.env.ORG_PERMISSION_POLICY_V2;
+      if (previous === undefined) delete process.env.ORG_PERMISSION_POLICY_V2;
+      else process.env.ORG_PERMISSION_POLICY_V2 = previous;
     }
   });
 

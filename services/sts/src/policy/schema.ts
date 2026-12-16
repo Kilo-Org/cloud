@@ -638,10 +638,11 @@ export const GITHUB_APP_INSTALLATION_NAMES = Object.keys(GITHUB_APP_INSTALLATION
 
 /**
  * The one GCP workload that may hold a write `github-app-token` grant, and the only installation
- * it may write through. The live `kilo-kwf-publisher` App holds no `workflows` permission; this
- * cap mirrors its installed permissions, so a policy cannot widen the grant past the App (any
- * other name, `checks`/`statuses` at write, or `workflows`/`administration` at any level, is
- * refused). `metadata: read` is implicit on every GitHub installation token and never listed.
+ * it may write through. This cap mirrors the live `kilo-kwf-publisher` App's installed permissions
+ * (including `workflows: write` for guarded CI-domain workflow PRs on cloud and bouncer), so a
+ * policy cannot widen the grant past the App (any other name, `checks`/`statuses` at write, or
+ * `administration` at any level, is refused). `metadata: read` is implicit on every GitHub
+ * installation token and never listed.
  */
 export const KWF_PUBLISHER_WORKLOAD = 'kwf-publisher';
 /** The exact GCP identity the one write grant is pinned to: a workload merely named `kwf-publisher` never qualifies. */
@@ -651,6 +652,7 @@ export const KWF_PUBLISHER_PERMISSION_CAPS: Readonly<Record<string, 'read' | 'wr
   contents: 'write',
   pull_requests: 'write',
   issues: 'write',
+  workflows: 'write',
   checks: 'read',
   statuses: 'read',
 };
@@ -658,6 +660,11 @@ export const KWF_PUBLISHER_WRITE_PERMISSIONS: readonly string[] = [
   'contents',
   'pull_requests',
   'issues',
+  'workflows',
+];
+export const KWF_PUBLISHER_WORKFLOWS_WRITE_REPOS: readonly string[] = [
+  'Kilo-Org/cloud',
+  'Kilo-Org/bouncer',
 ];
 
 /**
@@ -1195,6 +1202,15 @@ function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): str
         problems.push(
           `dynamic ${GITHUB_APP_TOKEN_GRANT}: kwf-publisher holds ${name} at ${cap ?? 'no access'} only`
         );
+      }
+    }
+    if (entry.permissions.workflows === 'write') {
+      for (const repository of entry.repositories) {
+        if (!KWF_PUBLISHER_WORKFLOWS_WRITE_REPOS.includes(repository)) {
+          problems.push(
+            `dynamic ${GITHUB_APP_TOKEN_GRANT}: kwf-publisher holds workflows at write only on ${KWF_PUBLISHER_WORKFLOWS_WRITE_REPOS.join(', ')}`
+          );
+        }
       }
     }
   }

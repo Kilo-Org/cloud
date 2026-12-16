@@ -2549,12 +2549,16 @@ describe('Bouncer Watch credentials', () => {
 });
 
 describe('the shipped KWF security workload policies', () => {
+  const ciRepos: Record<string, true> = {
+    'Kilo-Org/cloud': true,
+    'Kilo-Org/bouncer': true,
+  };
   const kwfReadonlyGrants = (permissions: Record<string, 'read'>) =>
     ['Kilo-Org/cloud', 'Kilo-Org/bouncer', 'Kilo-Org/kilocode'].map(repository => ({
       grant: 'github-app-token',
       installation: 'kwf-readonly',
       repositories: [repository],
-      permissions,
+      permissions: ciRepos[repository] ? { actions: 'read', ...permissions } : permissions,
       maxPerHour: 30,
     }));
   const scannerGrants = kwfReadonlyGrants({ contents: 'read', pull_requests: 'read' });
@@ -2569,13 +2573,22 @@ describe('the shipped KWF security workload policies', () => {
       grant: 'github-app-token',
       installation: 'kwf-publisher',
       repositories: [repository],
-      permissions: {
-        contents: 'write',
-        pull_requests: 'write',
-        issues: 'write',
-        checks: 'read',
-        statuses: 'read',
-      },
+      permissions: ciRepos[repository]
+        ? {
+            contents: 'write',
+            pull_requests: 'write',
+            issues: 'write',
+            checks: 'read',
+            statuses: 'read',
+            workflows: 'write',
+          }
+        : {
+            contents: 'write',
+            pull_requests: 'write',
+            issues: 'write',
+            checks: 'read',
+            statuses: 'read',
+          },
       maxPerHour: 30,
     })
   );

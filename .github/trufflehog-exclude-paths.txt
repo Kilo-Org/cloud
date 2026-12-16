@@ -1,3 +1,8 @@
+# Permission policy v2 URL validation tests list a synthetic credential URL to
+# assert that embedded userinfo is rejected. Exclude the test fixture path so
+# the historical commit does not fail the scan.
+^packages/web-shared/src/lib/organizations/group-policies/permission-policy/permission-policy-v2\.schema\.test\.ts$
+
 # Synthetic-credential fixtures. security.test.ts builds a credential URL from
 # the literal "user:private-key@provider.example"; a later commit replaced it
 # with a constructed value, but the commit that added it stays in branch history.

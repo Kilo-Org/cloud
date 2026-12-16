@@ -3,6 +3,11 @@ import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { promisify } from 'node:util';
+import {
+  exportLocalTargetVars,
+  loadManifest,
+  type LocalVarExport,
+} from '../../../packages/env-config/src/index';
 import { localWorkers } from '../auth/worker';
 import { detectLanIp } from '../lan-ip';
 import { services } from '../services';
@@ -162,6 +167,36 @@ function getWranglerEnvConfig(
   if (!isJsonObject(envSection)) return undefined;
   const envConfig = envSection[envName];
   return isJsonObject(envConfig) ? envConfig : undefined;
+}
+
+function toEnvSyncAnnotation(entry: LocalVarExport): Annotation {
+  const derivation = entry.localDerivation;
+  if (!derivation) return { type: 'passthrough' };
+  switch (derivation.kind) {
+    case 'url':
+      return {
+        type: 'url',
+        services: [{ name: derivation.service, path: derivation.path }],
+      };
+    case 'override':
+      return { type: 'override' };
+    case 'from':
+      return { type: 'from', envLocalKey: derivation.sourceKey };
+    case 'exec':
+      return { type: 'exec', command: derivation.command, args: [...derivation.args] };
+  }
+}
+
+function loadManifestLocalEntries(repoRoot: string, targetId: string): ExampleEntry[] {
+  const manifestDir = path.join(repoRoot, 'config/env');
+  if (!fs.existsSync(manifestDir)) return [];
+  const manifest = loadManifest(manifestDir);
+  if (!manifest.targets.has(targetId)) return [];
+  return exportLocalTargetVars(manifest, targetId).map(entry => ({
+    key: entry.key,
+    defaultValue: entry.value,
+    annotation: toEnvSyncAnnotation(entry),
+  }));
 }
 
 function hasOwnKey(obj: JsonObject, key: string): boolean {
@@ -732,11 +767,20 @@ function computePlan(
     !serviceFilter || serviceFilter.has('nextjs') || serviceFilter.has('ai-gateway');
 
   const envDevLocalExamplePath = path.join(repoRoot, 'apps/web/.env.development.local.example');
-  if (processEnvDevLocal && fs.existsSync(envDevLocalExamplePath)) {
+  const manifestWebEntries = processEnvDevLocal
+    ? loadManifestLocalEntries(repoRoot, 'local:web')
+    : [];
+  if (
+    processEnvDevLocal &&
+    (manifestWebEntries.length > 0 || fs.existsSync(envDevLocalExamplePath))
+  ) {
     const envDevLocalPath = path.join(repoRoot, 'apps/web/.env.development.local');
     const envDevLocal = readEnvFile(envDevLocalPath);
-    const exampleContent = fs.readFileSync(envDevLocalExamplePath, 'utf-8');
-    const entries = parseExampleFile(exampleContent);
+    const exampleEntries = fs.existsSync(envDevLocalExamplePath)
+      ? parseExampleFile(fs.readFileSync(envDevLocalExamplePath, 'utf-8'))
+      : [];
+    const seenKeys = new Set(manifestWebEntries.map(e => e.key));
+    const entries = [...manifestWebEntries, ...exampleEntries.filter(e => !seenKeys.has(e.key))];
 
     for (const entry of entries) {
       const envLocalSourceKey = getEnvLocalSourceKey(entry.key, entry.annotation);

@@ -911,6 +911,55 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `KILO_SESSION_INGEST_URL_CLOUD_AGENT_NEXT` | `worker:cloud-agent-next` (`KILO_SESSION_INGEST_URL`) | — | `https://ingest.kilosessions.ai` | Cloudflare Worker Wrangler non-secret variable `KILO_SESSION_INGEST_URL`. |
 | `KILO_WEB_API_BASE_URL` | `worker:auto-routing`, `worker:auto-routing-benchmark`, `worker:notifications` | — | `https://app.kilo.ai` | Cloudflare Worker Wrangler non-secret variable `KILO_WEB_API_BASE_URL`. |
 | `KILO_WEB_CLIENT_JWKS` | `worker:uts` | — | `{"keys":[{"kty":"OKP","crv":"Ed25519","alg":"EdDSA","use":"si…` | Cloudflare Worker Wrangler non-secret variable `KILO_WEB_CLIENT_JWKS`. |
+| `LOCAL_MOBILE_API_BASE_URL` | `local:mobile` (`API_BASE_URL`) | `http://localhost:3000` | — | Local Next.js API base URL for Expo mobile dev client. |
+| `LOCAL_MOBILE_APPSFLYER_APP_ID` | `local:mobile` (`APPSFLYER_APP_ID`) | `6761193135` | — | Public Apple App Store numeric app ID for AppsFlyer attribution. |
+| `LOCAL_MOBILE_APPSFLYER_DEV_KEY` | `local:mobile` (`APPSFLYER_DEV_KEY`) | `jnoVs6KzXanpbKrqXckPu9` | — | Public client-side AppsFlyer SDK key bundled into the mobile app binary. |
+| `LOCAL_MOBILE_CLOUD_AGENT_WS_URL` | `local:mobile` (`CLOUD_AGENT_WS_URL`) | `ws://localhost:8794` | — | Local Cloud Agent Next WebSocket URL for Expo mobile dev client. |
+| `LOCAL_MOBILE_EVENT_SERVICE_URL` | `local:mobile` (`EVENT_SERVICE_URL`) | `ws://localhost:8809` | — | Local Event Service WebSocket URL for Expo mobile dev client. |
+| `LOCAL_MOBILE_EXPO_PUBLIC_SESSION_SYNC_URL` | `local:mobile` (`EXPO_PUBLIC_SESSION_SYNC_URL`) | `http://localhost:8817` | — | Local Session Sync Worker URL for dev-only mobile remote preview relay. |
+| `LOCAL_MOBILE_KILO_MCP_URL` | `local:mobile` (`KILO_MCP_URL`) | `http://localhost:8815` | — | Local Kilo MCP Worker URL for Expo mobile dev client. |
+| `LOCAL_MOBILE_LATENCY_INGEST_URL` | `local:mobile` (`LATENCY_INGEST_URL`) | `http://localhost:8816` | — | Local Latency Ingest Worker URL for Expo mobile dev client. |
+| `LOCAL_MOBILE_NATIVE_ADMISSION_DEV_SENTINEL` | `local:mobile` (`NATIVE_ADMISSION_DEV_SENTINEL`) | `true` | — | Local dev-only admission sentinel accepted by non-production servers for simulators/emulators. |
+| `LOCAL_MOBILE_NOTIFICATIONS_URL` | `local:mobile` (`NOTIFICATIONS_URL`) | `http://localhost:8804` | — | Local Notifications Worker URL for Expo mobile dev client. |
+| `LOCAL_MOBILE_POSTHOG_API_KEY` | `local:mobile` (`POSTHOG_API_KEY`) | `phc_GK2Pxl0HPj5ZPfwhLRjXrtdz8eD7e9MKnXiFrOqnB6z` | — | Public client-side PostHog project key bundled into mobile app builds. |
+| `LOCAL_MOBILE_SESSION_INGEST_WS_URL` | `local:mobile` (`SESSION_INGEST_WS_URL`) | `ws://localhost:8821` | — | Local Session Ingest WebSocket URL for Expo mobile dev client. |
+| `LOCAL_MOBILE_WEB_BASE_URL` | `local:mobile` (`WEB_BASE_URL`) | `http://localhost:3000` | — | Local Next.js web origin for Expo mobile dev client. |
+| `LOCAL_WEB_AUTO_ROUTING_BENCHMARK_WORKER_URL` | `local:web` (`AUTO_ROUTING_BENCHMARK_WORKER_URL`) | `http://localhost:8814` | — | Local Auto-Routing Benchmark Worker URL for Next.js dev server. |
+| `LOCAL_WEB_AUTO_ROUTING_WORKER_URL` | `local:web` (`AUTO_ROUTING_WORKER_URL`) | `http://localhost:8810` | — | Local Auto-Routing Worker URL for Next.js dev server. |
+| `LOCAL_WEB_BENCHMARK_CATALOG_BEARER_ACCEPT` | `local:web` (`BENCHMARK_CATALOG_BEARER_ACCEPT`) | `legacy-and-uts` | — | Local benchmark catalog bearer acceptance mode for AI Gateway. |
+| `LOCAL_WEB_BITBUCKET_CODE_REVIEW_WEBHOOK_BASE_URL` | `local:web` (`BITBUCKET_CODE_REVIEW_WEBHOOK_BASE_URL`) | _empty_ | — | Optional public HTTPS tunnel origin for local Bitbucket Code Reviewer webhooks. |
+| `LOCAL_WEB_CLOUD_AGENT_NEXT_API_URL` | `local:web` (`CLOUD_AGENT_NEXT_API_URL`) | `http://localhost:8794` | — | Local Cloud Agent Next Worker URL for Next.js dev server. |
+| `LOCAL_WEB_CLOUD_AGENT_R2_ATTACHMENTS_BUCKET_NAME` | `local:web` (`CLOUD_AGENT_R2_ATTACHMENTS_BUCKET_NAME`) | `cloud-agent-attachments-dev` | — | Local dev R2 attachments bucket override for Cloud Agent. |
+| `LOCAL_WEB_CLOUD_AGENT_RESOURCE_TOKENS_ENABLED` | `local:web` (`CLOUD_AGENT_RESOURCE_TOKENS_ENABLED`) | `true` | — | Enable Cloud Agent resource tokens for local subagent sessions. |
+| `LOCAL_WEB_CODE_REVIEW_WORKER_URL` | `local:web` (`CODE_REVIEW_WORKER_URL`) | `http://localhost:8789` | — | Local Code Review Infra Worker URL for Next.js dev server. |
+| `LOCAL_WEB_FAKE_LLM_URL` | `local:web` (`FAKE_LLM_URL`) | `http://localhost:8811` | — | Local fake LLM stand-in URL for Next.js dev server. |
+| `LOCAL_WEB_GIT_TOKEN_SERVICE_API_URL` | `local:web` (`GIT_TOKEN_SERVICE_API_URL`) | `http://localhost:8802` | — | Local Git Token Service Worker URL for Next.js dev server. |
+| `LOCAL_WEB_KILOCLAW_API_URL` | `local:web` (`KILOCLAW_API_URL`) | `http://localhost:8795` | — | Local KiloClaw Worker API URL for Next.js dev server. |
+| `LOCAL_WEB_KILOCLAW_INSTANCE_URL_TEMPLATE` | `local:web` (`KILOCLAW_INSTANCE_URL_TEMPLATE`) | `http://{label}.kiloclaw.localhost:8795` | — | Local per-instance KiloClaw host template. |
+| `LOCAL_WEB_KILO_API_BEARER_ACCEPT` | `local:web` (`KILO_API_BEARER_ACCEPT`) | `legacy-and-uts-additive` | — | Local Kilo API bearer acceptance mode for Next.js dev server. |
+| `LOCAL_WEB_KILO_CHAT_INTERNAL_URL` | `local:web` (`KILO_CHAT_INTERNAL_URL`) | `http://localhost:8808` | — | Local server-side Kilo Chat Worker URL for Next.js dev server. |
+| `LOCAL_WEB_KILO_GATEWAY_BEARER_ACCEPT` | `local:web` (`KILO_GATEWAY_BEARER_ACCEPT`) | `legacy-and-uts-additive` | — | Local split inference bearer acceptance mode for AI Gateway. |
+| `LOCAL_WEB_MODEL_EVAL_INGEST_URL` | `local:web` (`MODEL_EVAL_INGEST_URL`) | `http://localhost:8798` | — | Local Model Eval Ingest Worker URL for Next.js dev server. |
+| `LOCAL_WEB_NEXT_PUBLIC_CLOUD_AGENT_NEXT_WS_URL` | `local:web` (`NEXT_PUBLIC_CLOUD_AGENT_NEXT_WS_URL`) | `ws://localhost:8794` | — | Local Cloud Agent Next WebSocket URL for Next.js browser clients. |
+| `LOCAL_WEB_NEXT_PUBLIC_EVENT_SERVICE_URL` | `local:web` (`NEXT_PUBLIC_EVENT_SERVICE_URL`) | `ws://localhost:8809` | — | Local Event Service WebSocket URL for Next.js browser clients. |
+| `LOCAL_WEB_NEXT_PUBLIC_KILO_CHAT_URL` | `local:web` (`NEXT_PUBLIC_KILO_CHAT_URL`) | `http://localhost:8808` | — | Local Kilo Chat Worker URL for Next.js browser clients. |
+| `LOCAL_WEB_NEXT_PUBLIC_SESSION_INGEST_WS_URL` | `local:web` (`NEXT_PUBLIC_SESSION_INGEST_WS_URL`) | `ws://localhost:8821` | — | Local Session Ingest WebSocket URL for Next.js browser clients. |
+| `LOCAL_WEB_NOTIFICATIONS_WORKER_URL` | `local:web` (`NOTIFICATIONS_WORKER_URL`) | `http://localhost:8804` | — | Local Notifications Worker URL for Next.js dev server. |
+| `LOCAL_WEB_O11Y_SERVICE_URL` | `local:web` (`O11Y_SERVICE_URL`) | `http://localhost:8829` | — | Local Observability Worker URL for Next.js dev server. |
+| `LOCAL_WEB_SANDBOX_V1_ENABLED_IDS` | `local:web` (`SANDBOX_V1_ENABLED_IDS`) | `*` | — | Local wildcard override enabling /v1 Sandbox API PAT minting for QA. |
+| `LOCAL_WEB_SECURITY_AGENT_AUDIT_RELIABLE_COVERAGE_START` | `local:web` (`SECURITY_AGENT_AUDIT_RELIABLE_COVERAGE_START`) | `2026-06-17T00:00:00.000Z` | — | Earliest timestamp from which Security Agent Audit Report activity coverage is reliable. |
+| `LOCAL_WEB_SECURITY_AUTO_ANALYSIS_WORKER_URL` | `local:web` (`SECURITY_AUTO_ANALYSIS_WORKER_URL`) | `http://localhost:8797` | — | Local Security Auto-Analysis Worker URL for Next.js dev server. |
+| `LOCAL_WEB_SECURITY_SYNC_WORKER_URL` | `local:web` (`SECURITY_SYNC_WORKER_URL`) | `http://localhost:8812` | — | Local Security Sync Worker URL for Next.js dev server. |
+| `LOCAL_WEB_SESSION_INGEST_WORKER_URL` | `local:web` (`SESSION_INGEST_WORKER_URL`) | `http://localhost:8821` | — | Local Session Ingest Worker URL for Next.js dev server. |
+| `LOCAL_WEB_SESSION_SYNC_WORKER_URL` | `local:web` (`SESSION_SYNC_WORKER_URL`) | `http://localhost:8817` | — | Local Session Sync Worker URL for Next.js dev server. |
+| `LOCAL_WEB_SHARED_RESOURCE_TOKENS_ENABLED` | `local:web` (`SHARED_RESOURCE_TOKENS_ENABLED`) | `true` | — | Enable modern shared resource control tokens for local Cloud Agent sessions. |
+| `LOCAL_WEB_STRIPE_KILOCLAW_2026_03_19_COMMIT_PRICE_ID` | `local:web` (`STRIPE_KILOCLAW_2026_03_19_COMMIT_PRICE_ID`) | `price_test_kiloclaw_2026_03_19_commit` | — | Local test Stripe price ID for legacy KiloClaw 2026-03-19 Commit tier. |
+| `LOCAL_WEB_STRIPE_KILOCLAW_2026_03_19_STANDARD_INTRO_PRICE_ID` | `local:web` (`STRIPE_KILOCLAW_2026_03_19_STANDARD_INTRO_PRICE_ID`) | `price_test_kiloclaw_2026_03_19_standard_intro` | — | Local test Stripe price ID for legacy KiloClaw 2026-03-19 Standard Intro tier. |
+| `LOCAL_WEB_STRIPE_KILOCLAW_2026_03_19_STANDARD_PRICE_ID` | `local:web` (`STRIPE_KILOCLAW_2026_03_19_STANDARD_PRICE_ID`) | `price_test_kiloclaw_2026_03_19_standard` | — | Local test Stripe price ID for legacy KiloClaw 2026-03-19 Standard tier. |
+| `LOCAL_WEB_STRIPE_KILOCLAW_2026_05_10_COMMIT_PRICE_ID` | `local:web` (`STRIPE_KILOCLAW_2026_05_10_COMMIT_PRICE_ID`) | `price_test_kiloclaw_2026_05_10_COMMIT_PRICE_ID` | — | Local test Stripe price ID for current KiloClaw 2026-05-10 Commit tier. |
+| `LOCAL_WEB_STRIPE_KILOCLAW_2026_05_10_STANDARD_PRICE_ID` | `local:web` (`STRIPE_KILOCLAW_2026_05_10_STANDARD_PRICE_ID`) | `price_test_kiloclaw_2026_05_10_standard` | — | Local test Stripe price ID for current KiloClaw 2026-05-10 Standard tier. |
+| `LOCAL_WEB_USER_DATA_EXPORT_WORKER_URL` | `local:web` (`USER_DATA_EXPORT_WORKER_URL`) | `http://localhost:8818` | — | Local User Data Export Worker URL for Next.js dev server. |
+| `LOCAL_WEB_WEBHOOK_AGENT_URL` | `local:web` (`WEBHOOK_AGENT_URL`) | `http://localhost:8793` | — | Local Webhook Agent Ingest Worker URL for Next.js dev server. |
 | `LOGIN_ROTATION` | `worker:uts` | — | `off` | Cloudflare Worker Wrangler non-secret variable `LOGIN_ROTATION`. |
 | `MANAGER_BASE_URL` | `worker:sts-local` | — | `http://localhost:8826` | Cloudflare Worker Wrangler non-secret variable `MANAGER_BASE_URL`. |
 | `MANAGER_BASE_URL_STS` | `worker:sts` (`MANAGER_BASE_URL`) | — | `https://eu.infisical.com` | Cloudflare Worker Wrangler non-secret variable `MANAGER_BASE_URL`. |

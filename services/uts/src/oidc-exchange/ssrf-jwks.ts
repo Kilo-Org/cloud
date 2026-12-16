@@ -60,9 +60,11 @@ type CacheEntry = {
 };
 
 const jwksCache = new Map<string, CacheEntry>();
+const inFlightJwks = new Map<string, Promise<JwksDocument>>();
 
 export function clearOidcJwksCache(): void {
   jwksCache.clear();
+  inFlightJwks.clear();
 }
 
 async function fetchBoundedJson(
@@ -73,15 +75,20 @@ async function fetchBoundedJson(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
+    // Cloudflare Workers without `fetch_redirect_error` throws on `redirect: 'error'`,
+    // so use `redirect: 'manual'` and explicitly refuse any 3xx response.
     const response = await fetcher(url, {
       method: 'GET',
-      redirect: 'error',
+      redirect: 'manual',
       headers: {
         Accept: 'application/json',
         'User-Agent': 'Kilo-UTS-OIDC/1.0',
       },
       signal: controller.signal,
     });
+    if (response.status >= 300 && response.status < 400) {
+      throw new Error(`OIDC fetch refused redirect HTTP ${response.status}`);
+    }
     if (!response.ok) {
       throw new Error(`OIDC fetch failed with HTTP ${response.status}`);
     }
@@ -135,36 +142,49 @@ export async function fetchIssuerJwks(
     if (cached && cached.expiresAt > now()) {
       return cached.jwks;
     }
+    const existing = inFlightJwks.get(normalizedIssuer);
+    if (existing) return existing;
   }
 
-  const discoveryUrl = `${normalizedIssuer}/.well-known/openid-configuration`;
-  const discovery = (await fetchBoundedJson(discoveryUrl, fetcher)) as Record<string, unknown>;
-  if (typeof discovery?.jwks_uri !== 'string') {
-    throw new Error('OIDC discovery document missing jwks_uri');
-  }
-  const parsedJwksUri = isAllowedOidcHttpsUrl(discovery.jwks_uri);
-  if (!parsedJwksUri) {
-    throw new Error('OIDC jwks_uri must be a public HTTPS URL');
-  }
+  const load = (async (): Promise<JwksDocument> => {
+    const discoveryUrl = `${normalizedIssuer}/.well-known/openid-configuration`;
+    const discovery = (await fetchBoundedJson(discoveryUrl, fetcher)) as Record<string, unknown>;
+    if (typeof discovery?.jwks_uri !== 'string') {
+      throw new Error('OIDC discovery document missing jwks_uri');
+    }
+    const parsedJwksUri = isAllowedOidcHttpsUrl(discovery.jwks_uri);
+    if (!parsedJwksUri) {
+      throw new Error('OIDC jwks_uri must be a public HTTPS URL');
+    }
 
-  const rawJwks = (await fetchBoundedJson(parsedJwksUri.toString(), fetcher)) as Record<
-    string,
-    unknown
-  >;
-  if (!Array.isArray(rawJwks?.keys)) {
-    throw new Error('OIDC JWKS document missing keys array');
-  }
-  const jwks: JwksDocument = {
-    keys: rawJwks.keys.filter(
-      (k): k is JwkKey =>
-        typeof k === 'object' && k !== null && typeof (k as JwkKey).kty === 'string'
-    ),
-  };
+    const rawJwks = (await fetchBoundedJson(parsedJwksUri.toString(), fetcher)) as Record<
+      string,
+      unknown
+    >;
+    if (!Array.isArray(rawJwks?.keys)) {
+      throw new Error('OIDC JWKS document missing keys array');
+    }
+    const jwks: JwksDocument = {
+      keys: rawJwks.keys.filter(
+        (k): k is JwkKey =>
+          typeof k === 'object' && k !== null && typeof (k as JwkKey).kty === 'string'
+      ),
+    };
 
-  if (jwksCache.size >= JWKS_CACHE_MAX_ENTRIES) {
-    const oldestKey = jwksCache.keys().next().value;
-    if (oldestKey !== undefined) jwksCache.delete(oldestKey);
+    if (jwksCache.size >= JWKS_CACHE_MAX_ENTRIES) {
+      const oldestKey = jwksCache.keys().next().value;
+      if (oldestKey !== undefined) jwksCache.delete(oldestKey);
+    }
+    jwksCache.set(normalizedIssuer, { jwks, expiresAt: now() + JWKS_CACHE_TTL_MS });
+    return jwks;
+  })();
+
+  inFlightJwks.set(normalizedIssuer, load);
+  try {
+    return await load;
+  } finally {
+    if (inFlightJwks.get(normalizedIssuer) === load) {
+      inFlightJwks.delete(normalizedIssuer);
+    }
   }
-  jwksCache.set(normalizedIssuer, { jwks, expiresAt: now() + JWKS_CACHE_TTL_MS });
-  return jwks;
 }

@@ -108,6 +108,18 @@ describe('SSRF-safe OIDC URL validation and JWKS fetching', () => {
       /public HTTPS URL/
     );
   });
+
+  it('refuses HTTP 3xx redirects on discovery or JWKS fetch', async () => {
+    const fetcher = (async () =>
+      new Response(null, {
+        status: 302,
+        headers: { location: 'https://169.254.169.254/latest/meta-data' },
+      })) as typeof fetch;
+
+    await expect(fetchIssuerJwks('https://redirect.example.com', { fetcher })).rejects.toThrow(
+      /refused redirect HTTP 302/
+    );
+  });
 });
 
 describe('External OIDC JWT verification (ES256)', () => {

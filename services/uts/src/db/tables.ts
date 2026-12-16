@@ -1061,6 +1061,7 @@ export const orgBotKeys = uts.table(
   {
     id: uuid().primaryKey().notNull().defaultRandom(),
     orgId: uuid('org_id').notNull(),
+    botUserId: accountId('bot_user_id'),
     createdBy: accountId('created_by').notNull(),
     name: text().notNull(),
     tokenHash: sha256('token_hash').notNull(),

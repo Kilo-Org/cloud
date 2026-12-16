@@ -7,6 +7,7 @@ import {
   CustomLlmApiConfigSchema,
   CustomLlmDefinitionSchema,
   ModelPricingSchema,
+  MAX_MODEL_PRICING_TIERS,
   EnkryptInputGuardrailSettingsSchema,
   ModelsSchema,
   VercelModelsSchema,
@@ -1285,6 +1286,17 @@ describe('ModelPricingSchema', () => {
   test('allows omitted rates and preserves explicit zeroes', () => {
     const tiers = [tier, { ...tier, start_context_length: 100, cache_read: 0, reasoning: 0 }];
     expect(ModelPricingSchema.parse(tiers)).toEqual(tiers);
+  });
+
+  test('bounds context tiers independently of their token thresholds', () => {
+    const tiers = Array.from({ length: MAX_MODEL_PRICING_TIERS }, (_, start_context_length) => ({
+      ...tier,
+      start_context_length,
+    }));
+    expect(ModelPricingSchema.safeParse(tiers).success).toBe(true);
+    expect(
+      ModelPricingSchema.safeParse([...tiers, { ...tier, start_context_length: 1_000_000 }]).success
+    ).toBe(false);
   });
 
   test.each([

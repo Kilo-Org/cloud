@@ -125,7 +125,8 @@
       "web:usage.classifier.record",
       "auto-routing-benchmark:routing-tables.read",
       "auto-routing-benchmark:client-eval.execute",
-      "ai-gateway:auto-routing.denied-models.read"
+      "ai-gateway:auto-routing.denied-models.read",
+      "uts-feed:revocation.read"
     ]
   },
   "bouncer-watch.yaml": {
@@ -2601,7 +2602,13 @@
       "uts:delegation-renew",
       "uts:work-grant.runtime",
       "uts:discord-stream.register",
-      "uts:discord-stream.redeem"
+      "uts:discord-stream.redeem",
+      "uts-feed:revocation.read",
+      "git-token-service:rpc.tokens.read",
+      "git-token-service:rpc.cloud-agent",
+      "session-ingest:rpc.cloud-agent",
+      "uts:tickets.redeem",
+      "webhook-agent-ingest:runtime-admission.authorize"
     ]
   },
   "cloudflare-gmail-push.yaml": {
@@ -2650,7 +2657,8 @@
     "scopes": [
       "web:security-notifications.dispatch",
       "github-egress-rest:cloudflare-security-sync",
-      "github-egress-git:cloudflare-security-sync"
+      "github-egress-git:cloudflare-security-sync",
+      "git-token-service:rpc.tokens.read"
     ]
   },
   "cloudflare-webhook-agent-ingest.yaml": {
@@ -2669,7 +2677,8 @@
       "cloud-agent-next:session.prepare",
       "cloud-agent-next:balance.bypass",
       "uts:token-exchange",
-      "uts:work-grant.revoke"
+      "uts:work-grant.revoke",
+      "kilo-chat:messages.post-as-user"
     ]
   },
   "community-contributions-dashboard.yaml": {
@@ -2732,6 +2741,9 @@
     },
     "secrets": [
       "NEXTAUTH_SECRET"
+    ],
+    "scopes": [
+      "uts-feed:revocation.read"
     ]
   },
   "factory-vault.yaml": {
@@ -2779,7 +2791,8 @@
     ],
     "scopes": [
       "github-egress-rest:git-token-service",
-      "github-egress-git:git-token-service"
+      "github-egress-git:git-token-service",
+      "uts-feed:revocation.read"
     ]
   },
   "internal-read-proxy.yaml": {
@@ -2800,7 +2813,8 @@
       "IRP_DO_RPC_HMAC_KEY_PREVIOUS"
     ],
     "scopes": [
-      "web:internal-read-proxy.eligibility.read"
+      "web:internal-read-proxy.eligibility.read",
+      "uts-feed:revocation.read"
     ]
   },
   "kilo-ai-attribution.yaml": {
@@ -2813,6 +2827,9 @@
     },
     "secrets": [
       "NEXTAUTH_SECRET"
+    ],
+    "scopes": [
+      "uts-feed:revocation.read"
     ]
   },
   "kilo-chat.yaml": {
@@ -2833,6 +2850,9 @@
       "R2_ACCESS_KEY_ID",
       "R2_SECRET_ACCESS_KEY",
       "GATEWAY_TOKEN_SECRET"
+    ],
+    "scopes": [
+      "uts-feed:revocation.read"
     ]
   },
   "kilo-code-review-worker.yaml": {
@@ -2866,7 +2886,8 @@
     },
     "secrets": [],
     "scopes": [
-      "uts:token-exchange"
+      "uts:token-exchange",
+      "uts-feed:revocation.read"
     ]
   },
   "kilo-ops.yaml": {
@@ -2920,7 +2941,8 @@
     "secrets": [],
     "scopes": [
       "web:kiloclaw.instance-ready.write",
-      "web:kiloclaw.scheduled-actions.write"
+      "web:kiloclaw.scheduled-actions.write",
+      "kilo-chat:sandbox.destroy"
     ]
   },
   "kilocode-landing.yaml": {
@@ -3268,6 +3290,9 @@
     },
     "secrets": [
       "NEXTAUTH_SECRET"
+    ],
+    "scopes": [
+      "uts-feed:revocation.read"
     ]
   },
   "models-health-check.yaml": {
@@ -3298,7 +3323,9 @@
     ],
     "scopes": [
       "web:glanceable-snapshot.read",
-      "uts:grants.live.read"
+      "uts:grants.live.read",
+      "uts-feed:revocation.read",
+      "uts-feed:widget-revocations.read"
     ]
   },
   "o11y.yaml": {
@@ -3360,7 +3387,8 @@
       "github-egress-git:security-auto-analysis",
       "uts:token-exchange",
       "uts:work-grant.revoke",
-      "uts:work-grant.derive"
+      "uts:work-grant.derive",
+      "git-token-service:rpc.tokens.read"
     ]
   },
   "session-ingest.yaml": {
@@ -3378,7 +3406,8 @@
     "scopes": [
       "session-sync:hosted-lifecycle.write",
       "session-sync:summaries.read",
-      "session-sync:transcript.read"
+      "session-sync:transcript.read",
+      "uts-feed:revocation.read"
     ]
   },
   "session-sync.yaml": {
@@ -3393,6 +3422,10 @@
       "NEXTAUTH_SECRET",
       "SESSION_SYNC_SECRET",
       "CLIENT_GEO_HASH_KEY"
+    ],
+    "scopes": [
+      "uts-feed:revocation.read",
+      "uts:tickets.redeem"
     ]
   },
   "usage-ingest.yaml": {
@@ -3429,7 +3462,8 @@
       "R2_SECRET_ACCESS_KEY"
     ],
     "scopes": [
-      "web:user-data-exports.ready"
+      "web:user-data-exports.ready",
+      "uts-feed:revocation.read"
     ]
   },
   "uts.yaml": {
@@ -3469,7 +3503,8 @@
           "web:uts-sign-in.resolve",
           "web:uts-sign-in.create",
           "web:uts-sso.resolve",
-          "web:uts-orgs.list"
+          "web:uts-orgs.list",
+          "webhook-agent-ingest:runtime-admission.authorize"
         ],
         "secrets": [
           "UTS_RUNTIME_DELEGATION_PEPPER"

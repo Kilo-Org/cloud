@@ -2040,8 +2040,30 @@ secrets: [APP_TWO_SECRET]
     const policies = policyIndex.forEnvironment('production');
     const audiences = policies.filter(policy => policy.audiences.includes('uts-feed'));
     const scopes = policies.filter(policy => policy.scopes.includes('uts-feed:revocation.read'));
-    expect(audiences.map(policy => policy.workload).sort()).toEqual(['ai-gateway', 'web']);
-    expect(scopes.map(policy => policy.workload).sort()).toEqual(['ai-gateway', 'web']);
+    const callers = [
+      'ai-gateway',
+      'auto-routing',
+      'cloud-agent-next',
+      'event-service',
+      'git-token-service',
+      'internal-read-proxy',
+      'kilo-ai-attribution',
+      'kilo-chat',
+      'kilo-mcp',
+      'latency-ingest',
+      'notifications',
+      'session-ingest',
+      'session-sync',
+      'user-data-export',
+      'web',
+    ];
+    expect(audiences.map(policy => policy.workload).sort()).toEqual(callers);
+    expect(scopes.map(policy => policy.workload).sort()).toEqual(callers);
+    expect(
+      policies
+        .filter(policy => policy.scopes.includes('uts-feed:widget-revocations.read'))
+        .map(policy => policy.workload)
+    ).toEqual(['notifications']);
   });
 
   it('grants unified PAT lookup to Gateway and Cloud Agent, and bot key lookup only to Gateway in production', () => {
@@ -2253,7 +2275,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'session-sync:internal.call': ['web'],
     'notifications:internal.call': ['web'],
     'notifications:low-balance.dispatch': ['ai-gateway'],
-    'kilo-chat:messages.post-as-user': ['web'],
+    'kilo-chat:messages.post-as-user': ['cloudflare-webhook-agent-ingest', 'web'],
     'auto-routing:admin.read': ['web'],
     'auto-routing:admin.write': ['web'],
     'auto-routing:decide': ['ai-gateway'],
@@ -2311,6 +2333,12 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'usage-ingest:sts.canary': 'canary',
     'uts-feed:revocation.read': 'UTS',
     'uts-feed:widget-revocations.read': 'UTS',
+    'git-token-service:rpc.tokens.read': 'Worker RPC authentication',
+    'git-token-service:rpc.cloud-agent': 'Worker RPC authentication',
+    'session-ingest:rpc.cloud-agent': 'Worker RPC authentication',
+    'uts:tickets.redeem': 'Worker RPC authentication',
+    'webhook-agent-ingest:runtime-admission.authorize': 'Worker RPC authentication',
+    'kilo-chat:sandbox.destroy': 'Worker RPC authentication',
     [STS_UTS_PAT_LOOKUP.scope]: 'UTS Gateway PAT lookup',
     [STS_UTS_BOT_KEY_LOOKUP.scope]: 'UTS Gateway org bot key lookup',
     'uts:subjects.revoke': 'UTS',
@@ -2393,9 +2421,14 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'uts:selected-organization-grants.current': 'dormant organization grant lookup',
   };
 
-  it('grants Security Sync the Web dispatch audience and the two egress audiences', () => {
+  it('grants Security Sync Web dispatch, GitHub egress, and Git Token Service audiences', () => {
     const policy = policyIndex.get('production', 'cloudflare-security-sync');
-    expect(policy?.audiences).toEqual(['web', 'github-egress-rest', 'github-egress-git']);
+    expect(policy?.audiences).toEqual([
+      'web',
+      'github-egress-rest',
+      'github-egress-git',
+      'git-token-service',
+    ]);
     expect(policy?.scopes).toContain('web:security-notifications.dispatch');
   });
 
@@ -2463,7 +2496,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     expect(policyIndex.get('development', workload)).toBeNull();
   });
 
-  it('grants each activated Worker only its own C1 and Cloud Agent runtime scopes', () => {
+  it('grants each activated Worker only its expected production scopes', () => {
     for (const workload of ACTIVATED) {
       const own = Object.entries(SENDERS)
         .filter(([, senders]) => senders.includes(workload))
@@ -2483,8 +2516,20 @@ describe('phase 2 C1 grants of the shipped policies', () => {
           'uts:delegation-renew',
           'uts:work-grant.runtime',
           'uts:discord-stream.register',
-          'uts:discord-stream.redeem'
+          'uts:discord-stream.redeem',
+          'uts-feed:revocation.read',
+          'git-token-service:rpc.tokens.read',
+          'git-token-service:rpc.cloud-agent',
+          'session-ingest:rpc.cloud-agent',
+          'uts:tickets.redeem',
+          'webhook-agent-ingest:runtime-admission.authorize'
         );
+      }
+      if (workload === 'auto-routing' || workload === 'user-data-export') {
+        own.push('uts-feed:revocation.read');
+      }
+      if (workload === 'cloudflare-security-sync' || workload === 'security-auto-analysis') {
+        own.push('git-token-service:rpc.tokens.read');
       }
       expect(policyIndex.get('production', workload)?.scopes).toEqual(own);
     }
@@ -2704,14 +2749,14 @@ describe('the shipped KWF security workload policies', () => {
 });
 
 describe('the shipped kilo-mcp policy', () => {
-  it('grants exactly the broker exchange in production: no secret, no dynamic grant, no development', () => {
+  it('grants exactly the broker exchange and uts-feed read in production: no secret, no dynamic grant, no development', () => {
     expect(policyIndex.get('production', 'kilo-mcp')).toEqual({
       workload: 'kilo-mcp',
       environments: ['production'],
       identity: { kind: 'worker-binding' },
       secrets: [],
-      audiences: ['uts'],
-      scopes: ['uts:token-exchange'],
+      audiences: ['uts', 'uts-feed'],
+      scopes: ['uts:token-exchange', 'uts-feed:revocation.read'],
       dynamic: [],
       environmentGrants: {},
     });
@@ -2894,8 +2939,9 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
   it('grants internal-read-proxy only its read-only upstream credentials, in production only', () => {
     const production = policyIndex.get('production', 'internal-read-proxy');
     expect(production?.identity).toEqual({ kind: 'worker-binding' });
-    expect([...(production?.audiences ?? [])].sort()).toEqual(['web']);
+    expect([...(production?.audiences ?? [])].sort()).toEqual(['uts-feed', 'web']);
     expect([...(production?.scopes ?? [])].sort()).toEqual([
+      'uts-feed:revocation.read',
       STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ.scope,
     ]);
     expect([...(production?.secrets ?? [])].sort()).toEqual([

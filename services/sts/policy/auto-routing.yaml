@@ -24,3 +24,4 @@ scopes:
   - auto-routing-benchmark:routing-tables.read
   - auto-routing-benchmark:client-eval.execute
   - ai-gateway:auto-routing.denied-models.read
+  - uts-feed:revocation.read

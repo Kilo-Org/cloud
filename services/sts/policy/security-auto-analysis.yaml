@@ -27,3 +27,4 @@ scopes:
   - uts:token-exchange
   - uts:work-grant.revoke
   - uts:work-grant.derive
+  - git-token-service:rpc.tokens.read

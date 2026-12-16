@@ -1506,7 +1506,7 @@ export function processOpenRouterUsage(
   vercelProviderMetadata?: VercelProviderMetaData | null
 ): JustTheCostsUsageStats {
   // usage may be null when there's no response (e.g. error), so default to empty object
-  const { cost_mUsd, nonInferenceCost_mUsd, is_byok } = computeOpenRouterCostFields(
+  const costs = computeOpenRouterCostFields(
     usage ?? {},
     coreProps,
     'sse_processing',
@@ -1522,9 +1522,8 @@ export function processOpenRouterUsage(
       usage?.prompt_tokens_details?.cache_creation_input_tokens ??
       0,
     outputTokens: usage?.completion_tokens ?? 0,
-    cost_mUsd,
-    nonInferenceCost_mUsd,
-    is_byok: is_byok ?? extractVercelIsByok(vercelProviderMetadata?.gateway),
+    ...costs,
+    is_byok: costs.is_byok ?? extractVercelIsByok(vercelProviderMetadata?.gateway),
   };
 }
 

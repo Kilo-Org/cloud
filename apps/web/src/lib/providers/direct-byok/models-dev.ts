@@ -4,6 +4,7 @@ import type {
   DirectByokModelFlag,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/types';
 import {
+  CustomPricingTiersSchema,
   ReasoningOptionSchema,
   type DirectByokModelEndpoint,
   type ReasoningOption,
@@ -20,8 +21,52 @@ export const ModalitySchema = z
   .enum(['text', 'image', 'video', 'pdf', 'audio', 'unknown'])
   .catch('unknown');
 
+const tokenRates = z.object({
+  input: z.number().nonnegative(),
+  output: z.number().nonnegative(),
+  cache_read: z.number().nonnegative().optional(),
+  cache_write: z.number().nonnegative().optional(),
+});
+
+function pricingTier(rates: z.infer<typeof tokenRates>, start_context_length: number) {
+  return {
+    start_context_length,
+    pricing: {
+      prompt_per_million: rates.input,
+      completion_per_million: rates.output,
+      input_cache_read_per_million: rates.cache_read ?? null,
+      input_cache_write_per_million: rates.cache_write ?? null,
+    },
+  };
+}
+
+const modelsDevPricing = tokenRates
+  .extend({
+    tiers: z
+      .array(
+        tokenRates.extend({
+          tier: z.object({ type: z.literal('context'), size: z.number().int().positive() }),
+        })
+      )
+      .optional(),
+    context_over_200k: tokenRates.optional().catch(undefined),
+  })
+  .transform(cost => {
+    // The legacy field can mirror a tier whose actual threshold isn't 200k.
+    const tiers = cost.tiers?.length
+      ? cost.tiers
+          .map(rate => pricingTier(rate, rate.tier.size))
+          .sort((a, b) => a.start_context_length - b.start_context_length)
+      : cost.context_over_200k
+        ? [pricingTier(cost.context_over_200k, 200_001)]
+        : [];
+    return [pricingTier(cost, 0), ...tiers];
+  })
+  .pipe(CustomPricingTiersSchema);
+
 export const ModelsDevModelSchema = z.object({
   id: z.string(),
+  cost: modelsDevPricing.optional().catch(undefined),
   name: z.string().optional(),
   reasoning: z.boolean().optional(),
   reasoning_options: z.array(ReasoningOptionSchema).optional().catch(undefined),
@@ -80,6 +125,7 @@ export function loadModelsDevCatalog(): Promise<ModelsDevCatalog> {
 
 export type RawModel = {
   id: string;
+  pricing?: DirectByokModel['pricing'];
   name?: string;
   context_length?: number;
   max_completion_tokens?: number;
@@ -107,6 +153,7 @@ export function normalizeRawModel(raw: RawModel): Omit<DirectByokModel, 'catalog
   );
   return {
     id: raw.id,
+    pricing: raw.pricing,
     name,
     flags: flags.size > 0 ? [...flags] : undefined,
     context_length,
@@ -144,6 +191,7 @@ export function isUsableModelsDevModel(model: ModelsDevModel) {
 export function toRawModel(model: ModelsDevModel): RawModel {
   return {
     id: model.id,
+    pricing: model.cost,
     name: shortenDisplayName(model.name),
     context_length: model.limit?.context,
     max_completion_tokens: model.limit?.output,

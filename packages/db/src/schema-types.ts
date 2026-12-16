@@ -3397,6 +3397,43 @@ export const DirectByokModelEndpointSchema = z.enum([
 
 export type DirectByokModelEndpoint = z.infer<typeof DirectByokModelEndpointSchema>;
 
+const PricePerMillionSchema = z.number().finite().nonnegative();
+
+const CustomPricingTierSchema = z.object({
+  start_context_length: z.number().int().nonnegative(),
+  pricing: z.object({
+    prompt_per_million: PricePerMillionSchema,
+    completion_per_million: PricePerMillionSchema,
+    input_cache_read_per_million: PricePerMillionSchema.nullable(),
+    input_cache_write_per_million: PricePerMillionSchema.nullable(),
+  }),
+});
+
+export const CustomPricingTiersSchema = z
+  .tuple([CustomPricingTierSchema], CustomPricingTierSchema)
+  .superRefine((tiers, ctx) => {
+    if (tiers[0].start_context_length !== 0) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'The first pricing tier must start at context length 0',
+        path: [0, 'start_context_length'],
+      });
+    }
+    let previousStart = tiers[0].start_context_length;
+    for (const [index, { start_context_length }] of tiers.entries()) {
+      if (index > 0 && start_context_length <= previousStart) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'Pricing tiers must be ordered by ascending start context length',
+          path: [index, 'start_context_length'],
+        });
+      }
+      previousStart = start_context_length;
+    }
+  });
+
+export type CustomPricingTiers = z.infer<typeof CustomPricingTiersSchema>;
+
 export const DirectByokModelSchema = z.object({
   id: z.string(),
   name: z.string(),
@@ -3407,6 +3444,8 @@ export const DirectByokModelSchema = z.object({
   reasoning_options: z.array(ReasoningOptionSchema).optional(),
   /** The OpenRouter catalog model ID that models.dev identifies as the same model. */
   catalog_model_id: z.string().optional(),
+  /** Estimated upstream rates, never charged to Kilo credits. */
+  pricing: CustomPricingTiersSchema.optional(),
   /**
    * Provider-specific upstream endpoint for providers whose models are served
    * by different endpoints, such as Amazon Bedrock runtime versus mantle.
@@ -3924,7 +3963,10 @@ export const ByokPrivateVertexLocationSchema = z
   .regex(/^(global|[a-z]+-[a-z]+\d+)$/, 'must be global or a region such as us-central1');
 
 /** The settings every model has, whatever the private provider's type. */
-export const ByokPrivateModelBaseSchema = DirectByokModelSchema.pick({ flags: true }).extend({
+export const ByokPrivateModelBaseSchema = DirectByokModelSchema.pick({
+  flags: true,
+  pricing: true,
+}).extend({
   /** The id clients use after the provider id; in catalog mode, the Kilo catalog id it serves. */
   id: ByokPrivateModelIdSchema,
   /** The id the upstream knows the model by, such as an Azure deployment name. */
@@ -4267,43 +4309,6 @@ export type CustomLlmPartner = z.infer<typeof CustomLlmPartnerSchema>;
 export const VercelCountryCodeSchema = z
   .string()
   .regex(/^[A-Z]{2}$/, 'must be an uppercase two-letter country code such as "US"');
-
-const PricePerMillionSchema = z.number().finite().nonnegative();
-
-const CustomPricingTierSchema = z.object({
-  start_context_length: z.number().int().nonnegative(),
-  pricing: z.object({
-    prompt_per_million: PricePerMillionSchema,
-    completion_per_million: PricePerMillionSchema,
-    input_cache_read_per_million: PricePerMillionSchema.nullable(),
-    input_cache_write_per_million: PricePerMillionSchema.nullable(),
-  }),
-});
-
-export const CustomPricingTiersSchema = z
-  .tuple([CustomPricingTierSchema], CustomPricingTierSchema)
-  .superRefine((tiers, ctx) => {
-    if (tiers[0].start_context_length !== 0) {
-      ctx.addIssue({
-        code: 'custom',
-        message: 'The first pricing tier must start at context length 0',
-        path: [0, 'start_context_length'],
-      });
-    }
-    let previousStart = tiers[0].start_context_length;
-    for (const [index, { start_context_length }] of tiers.entries()) {
-      if (index > 0 && start_context_length <= previousStart) {
-        ctx.addIssue({
-          code: 'custom',
-          message: 'Pricing tiers must be ordered by ascending start context length',
-          path: [index, 'start_context_length'],
-        });
-      }
-      previousStart = start_context_length;
-    }
-  });
-
-export type CustomPricingTiers = z.infer<typeof CustomPricingTiersSchema>;
 
 export const CustomLlmDefinitionSchema = z
   .object({

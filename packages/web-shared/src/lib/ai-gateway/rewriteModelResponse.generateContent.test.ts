@@ -161,6 +161,50 @@ describe('rewriteModelResponse_GenerateContent JSON', () => {
     expect(json.usageMetadata.promptTokenCount).toBe(40);
   });
 
+  test.each([
+    { cost: 0.3, priced: false, expected: 0.3 },
+    { cost: 0, priced: true, expected: 0 },
+    { cost: undefined, priced: true, expected: 0.00024 },
+  ])(
+    'reports direct BYOK cost $expected with upstream cost $cost',
+    async ({ cost, priced, expected }) => {
+      const response = jsonResponse({
+        ...upstreamBody,
+        usageMetadata: {
+          ...upstreamBody.usageMetadata,
+          cachedContentTokenCount: 8,
+          cost,
+        },
+      });
+      const result = await rewrite(response, {
+        usageContext: {
+          ...freeUsageContext,
+          is_free: false,
+          provider: 'direct-byok',
+          user_byok: true,
+          direct_byok_pricing: priced
+            ? [
+                {
+                  start_context_length: 0,
+                  pricing: {
+                    prompt_per_million: 1,
+                    completion_per_million: 2,
+                    input_cache_read_per_million: 0.5,
+                    input_cache_write_per_million: null,
+                  },
+                },
+              ]
+            : undefined,
+        },
+      });
+      expect((await result.json()).usageMetadata).toMatchObject({
+        cost: 0,
+        is_byok: true,
+        cost_details: { upstream_inference_cost: expected },
+      });
+    }
+  );
+
   test('passes an error body through unchanged', async () => {
     const error = { error: { code: 429, message: 'Quota exceeded', status: 'RESOURCE_EXHAUSTED' } };
 

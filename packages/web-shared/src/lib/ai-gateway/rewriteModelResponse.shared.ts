@@ -126,7 +126,13 @@ export type RewriteResponseParams = {
 
 export type ResponseUsageContext = Pick<
   MicrodollarUsageContext,
-  'requested_model' | 'provider' | 'is_free' | 'user_byok' | 'api_kind' | 'custom_llm_pricing'
+  | 'requested_model'
+  | 'provider'
+  | 'is_free'
+  | 'user_byok'
+  | 'api_kind'
+  | 'custom_llm_pricing'
+  | 'direct_byok_pricing'
 >;
 
 export type ResponseUsage = {
@@ -537,24 +543,34 @@ export async function rewriteSseStream(
  */
 function rewriteUsageCost(
   usage: ResponseUsage,
-  costs: Pick<JustTheCostsUsageStats, 'cost_mUsd'>,
+  costs: Pick<JustTheCostsUsageStats, 'cost_mUsd' | 'market_cost' | 'nonInferenceCost_mUsd'>,
   context: ResponseUsageContext,
   gateway: NonNullable<VercelProviderMetaData['gateway']> | undefined,
   vercelCosts: ReturnType<typeof computeVercelCostFields> | undefined
 ) {
+  if (usage.cost_details?.upstream_inference_cost == null) {
+    let upstreamInferenceCost: number | undefined;
+    if (context.provider === 'direct-byok' && !usage.is_byok && typeof usage.cost === 'number') {
+      upstreamInferenceCost = usage.cost;
+    } else if (
+      context.provider === 'direct-byok' &&
+      context.direct_byok_pricing &&
+      costs.market_cost != null
+    ) {
+      upstreamInferenceCost = (costs.market_cost - (costs.nonInferenceCost_mUsd ?? 0)) / 1_000_000;
+    } else if (gateway && (gateway.marketCost != null || gateway.cost != null)) {
+      upstreamInferenceCost =
+        ((vercelCosts?.cost_mUsd ?? 0) - (vercelCosts?.nonInferenceCost_mUsd ?? 0)) / 1_000_000;
+    }
+    if (upstreamInferenceCost != null) {
+      usage.cost_details = {
+        ...usage.cost_details,
+        upstream_inference_cost: upstreamInferenceCost,
+      };
+    }
+  }
   usage.cost = costs.cost_mUsd / 1_000_000;
   usage.is_byok = context.user_byok || isDelegatedBillingProvider(context.provider);
-  if (
-    usage.cost_details?.upstream_inference_cost == null &&
-    gateway &&
-    (gateway.marketCost != null || gateway.cost != null)
-  ) {
-    usage.cost_details = {
-      ...usage.cost_details,
-      upstream_inference_cost:
-        ((vercelCosts?.cost_mUsd ?? 0) - (vercelCosts?.nonInferenceCost_mUsd ?? 0)) / 1_000_000,
-    };
-  }
   delete usage.market_cost;
   delete usage.gateway_cost;
 }

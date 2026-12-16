@@ -12193,6 +12193,17 @@ describe('BYOK failover', () => {
         kind: 'provider',
         providerSlug: 'z-ai',
       });
+      failoverRoute.directByokPricing = [
+        {
+          start_context_length: 0,
+          pricing: {
+            prompt_per_million: 1,
+            completion_per_million: 2,
+            input_cache_read_per_million: null,
+            input_cache_write_per_million: null,
+          },
+        },
+      ];
       const { result, failovers } = withFailover(
         byokRoute('openai', primaryProvider),
         failoverRoute
@@ -12228,9 +12239,17 @@ describe('BYOK failover', () => {
       expect(mockedAccountForMicrodollarUsage).toHaveBeenCalledTimes(1);
       expect(mockedAccountForMicrodollarUsage).toHaveBeenCalledWith(
         expect.anything(),
-        expect.objectContaining({ provider: 'direct-byok', user_byok: true, status_code: 200 }),
+        expect.objectContaining({
+          provider: 'direct-byok',
+          user_byok: true,
+          status_code: 200,
+          direct_byok_pricing: failoverRoute.directByokPricing,
+        }),
         expect.anything(),
         failoverProvider
+      );
+      expect(mockedRewriteModelResponse).toHaveBeenCalledWith(
+        expect.objectContaining({ directByokPricing: failoverRoute.directByokPricing })
       );
     }
   );

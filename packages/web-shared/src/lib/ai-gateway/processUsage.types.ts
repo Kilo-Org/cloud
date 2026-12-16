@@ -94,7 +94,7 @@ export type NotYetCostedUsageStats = {
 export type JustTheCostsUsageStats = {
   cost_mUsd: number;
   /**
-   * The real cost before any free/BYOK/promo zeroing. Set by processTokenData.
+   * The upstream cost before any free/BYOK/promo zeroing, estimated for direct keys without a reported cost.
    * In microdollars, the same unit as `cost_mUsd`; the row stores it in `market_cost`.
    */
   market_cost?: number;
@@ -151,6 +151,8 @@ export type MicrodollarUsageContext = SharedUsageRecordFields & {
   readonly is_free: boolean;
   /** The requested custom LLM's pricing, which takes precedence over custom pricing. */
   custom_llm_pricing: CustomPricingTiers | null;
+  /** Estimated market rates for a direct BYOK route, never billing overrides. */
+  direct_byok_pricing?: CustomPricingTiers;
   promptInfo: PromptInfo;
   /** The row stores the same fact as `streamed`. */
   isStreaming: boolean;

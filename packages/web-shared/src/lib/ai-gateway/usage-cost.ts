@@ -9,13 +9,33 @@ export function applyUsagePricing(
   usage: JustTheCostsUsageStats,
   context: Pick<
     MicrodollarUsageContext,
-    'requested_model' | 'is_free' | 'user_byok' | 'provider' | 'custom_llm_pricing'
+    | 'requested_model'
+    | 'is_free'
+    | 'user_byok'
+    | 'provider'
+    | 'custom_llm_pricing'
+    | 'direct_byok_pricing'
   >
 ): void {
   // Custom LLM pricing replaces the inference cost; non-inference costs stay charged on top.
   const nonInferenceCost_mUsd = usage.nonInferenceCost_mUsd ?? 0;
   const inferenceUsage = { ...usage, cost_mUsd: usage.cost_mUsd - nonInferenceCost_mUsd };
 
+  if (
+    context.provider === 'direct-byok' &&
+    context.direct_byok_pricing &&
+    usage.market_cost == null &&
+    inferenceUsage.cost_mUsd === 0
+  ) {
+    const estimate =
+      calculateTieredCost_mUsd(
+        context.direct_byok_pricing,
+        context.requested_model,
+        inferenceUsage
+      ) + nonInferenceCost_mUsd;
+    // A private provider's rates must not invalidate an otherwise recordable usage row.
+    if (Number.isSafeInteger(estimate) && estimate >= 0) usage.market_cost = estimate;
+  }
   usage.market_cost ??= usage.cost_mUsd;
   if (context.custom_llm_pricing) {
     usage.cost_mUsd =

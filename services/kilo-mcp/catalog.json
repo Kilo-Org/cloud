@@ -5625,6 +5625,122 @@
                           ]
                         }
                       },
+                      "pricing": {
+                        "type": "array",
+                        "prefixItems": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "start_context_length": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              },
+                              "pricing": {
+                                "type": "object",
+                                "properties": {
+                                  "prompt_per_million": {
+                                    "type": "number",
+                                    "minimum": 0
+                                  },
+                                  "completion_per_million": {
+                                    "type": "number",
+                                    "minimum": 0
+                                  },
+                                  "input_cache_read_per_million": {
+                                    "anyOf": [
+                                      {
+                                        "type": "number",
+                                        "minimum": 0
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "input_cache_write_per_million": {
+                                    "anyOf": [
+                                      {
+                                        "type": "number",
+                                        "minimum": 0
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "prompt_per_million",
+                                  "completion_per_million",
+                                  "input_cache_read_per_million",
+                                  "input_cache_write_per_million"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "start_context_length",
+                              "pricing"
+                            ]
+                          }
+                        ],
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "start_context_length": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "pricing": {
+                              "type": "object",
+                              "properties": {
+                                "prompt_per_million": {
+                                  "type": "number",
+                                  "minimum": 0
+                                },
+                                "completion_per_million": {
+                                  "type": "number",
+                                  "minimum": 0
+                                },
+                                "input_cache_read_per_million": {
+                                  "anyOf": [
+                                    {
+                                      "type": "number",
+                                      "minimum": 0
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "input_cache_write_per_million": {
+                                  "anyOf": [
+                                    {
+                                      "type": "number",
+                                      "minimum": 0
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "prompt_per_million",
+                                "completion_per_million",
+                                "input_cache_read_per_million",
+                                "input_cache_write_per_million"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "start_context_length",
+                            "pricing"
+                          ]
+                        },
+                        "minItems": 1
+                      },
                       "id": {
                         "type": "string",
                         "minLength": 1,
@@ -5916,6 +6032,122 @@
                           ]
                         }
                       },
+                      "pricing": {
+                        "type": "array",
+                        "prefixItems": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "start_context_length": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              },
+                              "pricing": {
+                                "type": "object",
+                                "properties": {
+                                  "prompt_per_million": {
+                                    "type": "number",
+                                    "minimum": 0
+                                  },
+                                  "completion_per_million": {
+                                    "type": "number",
+                                    "minimum": 0
+                                  },
+                                  "input_cache_read_per_million": {
+                                    "anyOf": [
+                                      {
+                                        "type": "number",
+                                        "minimum": 0
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "input_cache_write_per_million": {
+                                    "anyOf": [
+                                      {
+                                        "type": "number",
+                                        "minimum": 0
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "prompt_per_million",
+                                  "completion_per_million",
+                                  "input_cache_read_per_million",
+                                  "input_cache_write_per_million"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "start_context_length",
+                              "pricing"
+                            ]
+                          }
+                        ],
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "start_context_length": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "pricing": {
+                              "type": "object",
+                              "properties": {
+                                "prompt_per_million": {
+                                  "type": "number",
+                                  "minimum": 0
+                                },
+                                "completion_per_million": {
+                                  "type": "number",
+                                  "minimum": 0
+                                },
+                                "input_cache_read_per_million": {
+                                  "anyOf": [
+                                    {
+                                      "type": "number",
+                                      "minimum": 0
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "input_cache_write_per_million": {
+                                  "anyOf": [
+                                    {
+                                      "type": "number",
+                                      "minimum": 0
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "prompt_per_million",
+                                "completion_per_million",
+                                "input_cache_read_per_million",
+                                "input_cache_write_per_million"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "start_context_length",
+                            "pricing"
+                          ]
+                        },
+                        "minItems": 1
+                      },
                       "id": {
                         "type": "string",
                         "minLength": 1,
@@ -6186,6 +6418,122 @@
                             "reasoning"
                           ]
                         }
+                      },
+                      "pricing": {
+                        "type": "array",
+                        "prefixItems": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "start_context_length": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              },
+                              "pricing": {
+                                "type": "object",
+                                "properties": {
+                                  "prompt_per_million": {
+                                    "type": "number",
+                                    "minimum": 0
+                                  },
+                                  "completion_per_million": {
+                                    "type": "number",
+                                    "minimum": 0
+                                  },
+                                  "input_cache_read_per_million": {
+                                    "anyOf": [
+                                      {
+                                        "type": "number",
+                                        "minimum": 0
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "input_cache_write_per_million": {
+                                    "anyOf": [
+                                      {
+                                        "type": "number",
+                                        "minimum": 0
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "prompt_per_million",
+                                  "completion_per_million",
+                                  "input_cache_read_per_million",
+                                  "input_cache_write_per_million"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "start_context_length",
+                              "pricing"
+                            ]
+                          }
+                        ],
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "start_context_length": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "pricing": {
+                              "type": "object",
+                              "properties": {
+                                "prompt_per_million": {
+                                  "type": "number",
+                                  "minimum": 0
+                                },
+                                "completion_per_million": {
+                                  "type": "number",
+                                  "minimum": 0
+                                },
+                                "input_cache_read_per_million": {
+                                  "anyOf": [
+                                    {
+                                      "type": "number",
+                                      "minimum": 0
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "input_cache_write_per_million": {
+                                  "anyOf": [
+                                    {
+                                      "type": "number",
+                                      "minimum": 0
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "prompt_per_million",
+                                "completion_per_million",
+                                "input_cache_read_per_million",
+                                "input_cache_write_per_million"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "start_context_length",
+                            "pricing"
+                          ]
+                        },
+                        "minItems": 1
                       },
                       "id": {
                         "type": "string",
@@ -7381,6 +7729,122 @@
                           ]
                         }
                       },
+                      "pricing": {
+                        "type": "array",
+                        "prefixItems": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "start_context_length": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              },
+                              "pricing": {
+                                "type": "object",
+                                "properties": {
+                                  "prompt_per_million": {
+                                    "type": "number",
+                                    "minimum": 0
+                                  },
+                                  "completion_per_million": {
+                                    "type": "number",
+                                    "minimum": 0
+                                  },
+                                  "input_cache_read_per_million": {
+                                    "anyOf": [
+                                      {
+                                        "type": "number",
+                                        "minimum": 0
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "input_cache_write_per_million": {
+                                    "anyOf": [
+                                      {
+                                        "type": "number",
+                                        "minimum": 0
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "prompt_per_million",
+                                  "completion_per_million",
+                                  "input_cache_read_per_million",
+                                  "input_cache_write_per_million"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "start_context_length",
+                              "pricing"
+                            ]
+                          }
+                        ],
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "start_context_length": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "pricing": {
+                              "type": "object",
+                              "properties": {
+                                "prompt_per_million": {
+                                  "type": "number",
+                                  "minimum": 0
+                                },
+                                "completion_per_million": {
+                                  "type": "number",
+                                  "minimum": 0
+                                },
+                                "input_cache_read_per_million": {
+                                  "anyOf": [
+                                    {
+                                      "type": "number",
+                                      "minimum": 0
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "input_cache_write_per_million": {
+                                  "anyOf": [
+                                    {
+                                      "type": "number",
+                                      "minimum": 0
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "prompt_per_million",
+                                "completion_per_million",
+                                "input_cache_read_per_million",
+                                "input_cache_write_per_million"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "start_context_length",
+                            "pricing"
+                          ]
+                        },
+                        "minItems": 1
+                      },
                       "id": {
                         "type": "string",
                         "minLength": 1,
@@ -7672,6 +8136,122 @@
                           ]
                         }
                       },
+                      "pricing": {
+                        "type": "array",
+                        "prefixItems": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "start_context_length": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              },
+                              "pricing": {
+                                "type": "object",
+                                "properties": {
+                                  "prompt_per_million": {
+                                    "type": "number",
+                                    "minimum": 0
+                                  },
+                                  "completion_per_million": {
+                                    "type": "number",
+                                    "minimum": 0
+                                  },
+                                  "input_cache_read_per_million": {
+                                    "anyOf": [
+                                      {
+                                        "type": "number",
+                                        "minimum": 0
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "input_cache_write_per_million": {
+                                    "anyOf": [
+                                      {
+                                        "type": "number",
+                                        "minimum": 0
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "prompt_per_million",
+                                  "completion_per_million",
+                                  "input_cache_read_per_million",
+                                  "input_cache_write_per_million"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "start_context_length",
+                              "pricing"
+                            ]
+                          }
+                        ],
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "start_context_length": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "pricing": {
+                              "type": "object",
+                              "properties": {
+                                "prompt_per_million": {
+                                  "type": "number",
+                                  "minimum": 0
+                                },
+                                "completion_per_million": {
+                                  "type": "number",
+                                  "minimum": 0
+                                },
+                                "input_cache_read_per_million": {
+                                  "anyOf": [
+                                    {
+                                      "type": "number",
+                                      "minimum": 0
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "input_cache_write_per_million": {
+                                  "anyOf": [
+                                    {
+                                      "type": "number",
+                                      "minimum": 0
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "prompt_per_million",
+                                "completion_per_million",
+                                "input_cache_read_per_million",
+                                "input_cache_write_per_million"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "start_context_length",
+                            "pricing"
+                          ]
+                        },
+                        "minItems": 1
+                      },
                       "id": {
                         "type": "string",
                         "minLength": 1,
@@ -7942,6 +8522,122 @@
                             "reasoning"
                           ]
                         }
+                      },
+                      "pricing": {
+                        "type": "array",
+                        "prefixItems": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "start_context_length": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              },
+                              "pricing": {
+                                "type": "object",
+                                "properties": {
+                                  "prompt_per_million": {
+                                    "type": "number",
+                                    "minimum": 0
+                                  },
+                                  "completion_per_million": {
+                                    "type": "number",
+                                    "minimum": 0
+                                  },
+                                  "input_cache_read_per_million": {
+                                    "anyOf": [
+                                      {
+                                        "type": "number",
+                                        "minimum": 0
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "input_cache_write_per_million": {
+                                    "anyOf": [
+                                      {
+                                        "type": "number",
+                                        "minimum": 0
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "prompt_per_million",
+                                  "completion_per_million",
+                                  "input_cache_read_per_million",
+                                  "input_cache_write_per_million"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "start_context_length",
+                              "pricing"
+                            ]
+                          }
+                        ],
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "start_context_length": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "pricing": {
+                              "type": "object",
+                              "properties": {
+                                "prompt_per_million": {
+                                  "type": "number",
+                                  "minimum": 0
+                                },
+                                "completion_per_million": {
+                                  "type": "number",
+                                  "minimum": 0
+                                },
+                                "input_cache_read_per_million": {
+                                  "anyOf": [
+                                    {
+                                      "type": "number",
+                                      "minimum": 0
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "input_cache_write_per_million": {
+                                  "anyOf": [
+                                    {
+                                      "type": "number",
+                                      "minimum": 0
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "prompt_per_million",
+                                "completion_per_million",
+                                "input_cache_read_per_million",
+                                "input_cache_write_per_million"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "start_context_length",
+                            "pricing"
+                          ]
+                        },
+                        "minItems": 1
                       },
                       "id": {
                         "type": "string",

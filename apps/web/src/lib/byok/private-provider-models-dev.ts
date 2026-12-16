@@ -425,6 +425,7 @@ export async function proposeByokPrivateProviderFromModelsDev(
         internal_id: internalId,
         ...(name && { name }),
         ...(normalized.flags && { flags: normalized.flags }),
+        ...(normalized.pricing && { pricing: normalized.pricing }),
         context_length: normalized.context_length,
         max_completion_tokens: normalized.max_completion_tokens,
         ...(guessed.length > 0 && { guessed }),

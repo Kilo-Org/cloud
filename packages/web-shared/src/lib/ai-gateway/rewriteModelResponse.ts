@@ -57,6 +57,7 @@ export type RewriteModelResponseParams = {
   isFree: boolean;
   userByok: boolean;
   customLlmPricing: CustomPricingTiers | null;
+  directByokPricing?: CustomPricingTiers;
   logging: RequestLoggingParams;
   responseTransforms: ProviderResponseTransforms | null;
   providerMetadataCapture?: Pick<
@@ -209,6 +210,7 @@ export async function rewriteModelResponse({
   isFree,
   userByok,
   customLlmPricing,
+  directByokPricing,
   logging,
   responseTransforms,
   providerMetadataCapture,
@@ -223,6 +225,7 @@ export async function rewriteModelResponse({
     is_free: isFree,
     user_byok: userByok,
     custom_llm_pricing: customLlmPricing,
+    direct_byok_pricing: directByokPricing,
   };
   const responseIds: ResponseIdRewrite = {
     usageId: logging.usage_id,

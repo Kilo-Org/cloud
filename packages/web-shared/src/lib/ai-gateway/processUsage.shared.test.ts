@@ -488,10 +488,39 @@ describe('selectUsageCostFields', () => {
       warns: true,
     },
     {
+      name: 'direct BYOK upstream inference without a gateway cost is authoritative',
+      usage: { cost_details: { upstream_inference_cost: 0.0025 } },
+      provider: 'direct-byok',
+      expected: { cost_mUsd: 2500, market_cost: 2500, is_byok: null },
+    },
+    {
+      name: 'direct BYOK preserves an explicit zero upstream inference cost',
+      usage: { cost_details: { upstream_inference_cost: 0 }, is_byok: true },
+      provider: 'direct-byok',
+      expected: { cost_mUsd: 0, market_cost: 0, nonInferenceCost_mUsd: 0, is_byok: true },
+    },
+    {
+      name: 'direct BYOK keeps gateway extras without deducting an assumed OpenRouter fee',
+      usage: { cost: 0.025, cost_details: { upstream_inference_cost: 0.041388 }, is_byok: true },
+      provider: 'direct-byok',
+      expected: {
+        cost_mUsd: 66388,
+        market_cost: 66388,
+        nonInferenceCost_mUsd: 25000,
+        is_byok: true,
+      },
+    },
+    {
+      name: 'a reported sub-microdollar direct cost is not an absent estimate',
+      usage: { cost: 0.0000001 },
+      provider: 'direct-byok',
+      expected: { cost_mUsd: 0, market_cost: 0, is_byok: null },
+    },
+    {
       name: 'missing is_byok with non-zero cost does not warn for providers that never report it',
       usage: { cost: 0.001 },
       provider: 'direct-byok',
-      expected: { cost_mUsd: 1000, is_byok: null },
+      expected: { cost_mUsd: 1000, market_cost: 1000, is_byok: null },
     },
     {
       name: 'BYOK cost below the 5% fee warns',

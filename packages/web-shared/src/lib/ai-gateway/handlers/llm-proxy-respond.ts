@@ -185,6 +185,7 @@ export async function respondToUpstream(input: RespondInput): Promise<NextRespon
         isFree: usageContext.is_free,
         userByok: usageContext.user_byok,
         customLlmPricing: usageContext.custom_llm_pricing,
+        directByokPricing: usageContext.direct_byok_pricing,
         logging: input.logging,
         responseTransforms: provider.responseTransforms,
         providerMetadataCapture: usageContext.providerMetadataCapture,

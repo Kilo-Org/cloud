@@ -2412,6 +2412,28 @@ const CUSTOM_LLM_TIERS: CustomPricingTiers = [
 
 describe.each(usageShapes)('$kind billed usage normalization', shape => {
   describe.each([false, true])('stream=%s', stream => {
+    test('reports direct BYOK inference in dollars without charging credits', async () => {
+      const { payload } = await rewriteUsageFixture(
+        shape,
+        stream,
+        {
+          requested_model: 'provider/model',
+          provider: 'direct-byok',
+          is_free: false,
+          user_byok: true,
+          api_kind: shape.kind,
+          custom_llm_pricing: null,
+          direct_byok_pricing: CUSTOM_LLM_TIERS,
+        },
+        shape.tokens
+      );
+      expect(payload.usage).toMatchObject({
+        cost: 0,
+        is_byok: true,
+        cost_details: { upstream_inference_cost: 2.419167 },
+      });
+    });
+
     describe.each(['openrouter', 'vercel'] as const)('%s', provider => {
       describe.each([false, true])('upstream BYOK=%s', upstreamByok => {
         test.each([

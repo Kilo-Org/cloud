@@ -3299,7 +3299,7 @@ describe('logMicrodollarUsage', () => {
     },
   ] as const)('direct BYOK $apiKind usage', ({ apiKind, response }) => {
     test.each([false, true])(
-      'persists the serving inference provider with streaming=%s',
+      'persists the serving provider and estimated microdollars without billing, streaming=%s',
       async isStreaming => {
         const user = await insertTestUser();
         const events =
@@ -3328,6 +3328,17 @@ describe('logMicrodollarUsage', () => {
             user_byok: true,
             isStreaming,
             requested_model: 'neuralwatt/upstream-model',
+            direct_byok_pricing: [
+              {
+                start_context_length: 0,
+                pricing: {
+                  prompt_per_million: 0.75,
+                  completion_per_million: 3,
+                  input_cache_read_per_million: null,
+                  input_cache_write_per_million: null,
+                },
+              },
+            ],
           },
           undefined,
           { ...OPENROUTER, type: 'direct-byok', inferenceProviderId: 'neuralwatt' }
@@ -3342,10 +3353,15 @@ describe('logMicrodollarUsage', () => {
         expect(usageRecord).toMatchObject({
           provider: 'direct-byok',
           inference_provider: 'neuralwatt',
+          cost: 0,
           input_tokens: 10,
           output_tokens: 2,
           has_error: false,
         });
+        const metadata = await db.query.microdollar_usage_metadata.findFirst({
+          where: eq(microdollar_usage_metadata.id, result.usageId),
+        });
+        expect(metadata).toMatchObject({ is_user_byok: true, market_cost: 14 });
       }
     );
   });

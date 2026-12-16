@@ -101,7 +101,10 @@ type OpenRouterCostFields = {
 };
 
 function byokFee_USD(provider: ProviderType, upstreamInferenceCost_USD: number) {
-  return provider === 'vercel' ? 0 : upstreamInferenceCost_USD / OPENROUTER_BYOK_COST_MULTIPLIER;
+  // A direct key may point at any gateway. Kilo has no OpenRouter fee to waive on that route.
+  return provider === 'vercel' || provider === 'direct-byok'
+    ? 0
+    : upstreamInferenceCost_USD / OPENROUTER_BYOK_COST_MULTIPLIER;
 }
 
 /**
@@ -132,23 +135,38 @@ export function byokNonInferenceCost_mUsd(
   );
 }
 
+type UsageCosts = Pick<
+  JustTheCostsUsageStats,
+  'cost_mUsd' | 'nonInferenceCost_mUsd' | 'market_cost'
+>;
+
 /** The billed cost of OpenRouter-style usage cost fields, which Vercel also returns. */
 export function computeOpenRouterCosts(
   usage: OpenRouterCostFields,
   provider: ProviderType
-): Pick<JustTheCostsUsageStats, 'cost_mUsd' | 'nonInferenceCost_mUsd'> {
+): UsageCosts {
   const cost_USD = usage.cost ?? 0;
+  const reportedInference = usage.cost_details?.upstream_inference_cost;
   if (!usage.is_byok) {
+    // Remember whether a direct provider reported a price before rounding: zero and
+    // sub-microdollar charges both take precedence over a models.dev estimate.
+    const directCost = reportedInference ?? usage.cost;
+    if (provider === 'direct-byok' && directCost != null) {
+      const market_cost = toMicrodollars(directCost);
+      return { cost_mUsd: market_cost, market_cost };
+    }
     return { cost_mUsd: toMicrodollars(cost_USD) };
   }
-  const upstreamInferenceCost_USD = usage.cost_details?.upstream_inference_cost ?? 0;
+  const upstreamInferenceCost_USD = reportedInference ?? 0;
   const nonInferenceCost_mUsd = byokNonInferenceCost_mUsd(
     provider,
     cost_USD,
     upstreamInferenceCost_USD
   );
+  const cost_mUsd = toMicrodollars(upstreamInferenceCost_USD) + nonInferenceCost_mUsd;
   return {
-    cost_mUsd: toMicrodollars(upstreamInferenceCost_USD) + nonInferenceCost_mUsd,
+    cost_mUsd,
+    ...(provider === 'direct-byok' && reportedInference != null && { market_cost: cost_mUsd }),
     nonInferenceCost_mUsd,
   };
 }
@@ -165,11 +183,11 @@ export function computeOpenRouterCostFields(
   source: string,
   requireIsByok: boolean,
   provider: ProviderType
-): Pick<JustTheCostsUsageStats, 'cost_mUsd' | 'nonInferenceCost_mUsd' | 'is_byok'> {
+): UsageCosts & Pick<JustTheCostsUsageStats, 'is_byok'> {
   const is_byok = usage.is_byok ?? null;
   const openrouterCost_USD = usage.cost ?? 0;
   const upstream_inference_cost_USD = usage.cost_details?.upstream_inference_cost ?? 0;
-  const { cost_mUsd, nonInferenceCost_mUsd } = computeOpenRouterCosts(usage, provider);
+  const costs = computeOpenRouterCosts(usage, provider);
   const fee_USD = byokFee_USD(provider, upstream_inference_cost_USD);
   if (
     (requireIsByok && is_byok == null && (openrouterCost_USD || upstream_inference_cost_USD)) || // unknown byok status but known non-zero costs? We're borked!
@@ -185,8 +203,7 @@ export function computeOpenRouterCostFields(
       extra: {
         ...corePropsCopy,
         provider,
-        cost_mUsd,
-        nonInferenceCost_mUsd,
+        ...costs,
         is_byok,
         openrouterCost_USD,
         upstream_inference_cost_USD,
@@ -194,7 +211,7 @@ export function computeOpenRouterCostFields(
       },
     });
   }
-  return { cost_mUsd, nonInferenceCost_mUsd, is_byok };
+  return { ...costs, is_byok };
 }
 
 function parseUsd(value: string | undefined): number {
@@ -238,8 +255,12 @@ export function selectUsageCostFields(
   coreProps: NotYetCostedUsageStats,
   source: string,
   provider: ProviderType
-): Pick<JustTheCostsUsageStats, 'cost_mUsd' | 'nonInferenceCost_mUsd' | 'is_byok'> {
-  if (usage?.cost != null || usage?.is_byok != null) {
+): UsageCosts & Pick<JustTheCostsUsageStats, 'is_byok'> {
+  if (
+    usage?.cost != null ||
+    usage?.is_byok != null ||
+    (provider === 'direct-byok' && usage?.cost_details?.upstream_inference_cost != null)
+  ) {
     return computeOpenRouterCostFields(
       usage,
       coreProps,

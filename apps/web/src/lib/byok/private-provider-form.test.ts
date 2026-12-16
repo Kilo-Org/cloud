@@ -3,6 +3,7 @@ import {
   BYOK_PRIVATE_PROVIDER_MAX_MODELS,
   ByokPrivateProviderTypeSchema,
   type ByokPrivateProviderDefinition,
+  type CustomPricingTiers,
 } from '@kilocode/db/schema-types';
 import {
   EMPTY_PRIVATE_PROVIDER_CREDENTIALS_FORM,
@@ -803,6 +804,43 @@ describe('mergeImportedModels', () => {
 });
 
 describe('updating models with an import', () => {
+  const pricing: CustomPricingTiers = [
+    {
+      start_context_length: 0,
+      pricing: {
+        prompt_per_million: 2,
+        completion_per_million: 8,
+        input_cache_read_per_million: null,
+        input_cache_write_per_million: null,
+      },
+    },
+  ];
+
+  test('keeps stored prices for a renamed public id but drops them for a different upstream model', () => {
+    const form = toPrivateProviderForm({ ...STANDARD, models: [{ ...MODEL, pricing }] });
+    const row = form.models[0];
+    row.id = 'renamed';
+    row.internal_id = ` ${MODEL.internal_id} `;
+    const renamed = build(form);
+    expect(renamed.success && renamed.data.models[0]).toMatchObject({ id: 'renamed', pricing });
+
+    row.internal_id = 'different';
+    const changed = build(form);
+    expect(changed.success && changed.data.models[0]).toEqual({
+      ...MODEL,
+      id: 'renamed',
+      internal_id: 'different',
+    });
+  });
+
+  test('refreshes prices for selected upstream ids and keeps them on a subsequent unpriced import', () => {
+    const form = toPrivateProviderForm(STANDARD);
+    form.models = mergeImportedModels(form.models, [{ ...MODEL, id: 'alias', pricing }]);
+    form.models = mergeImportedModels(form.models, [MODEL]);
+    const saved = build(form);
+    expect(saved.success && saved.data.models).toEqual([{ ...MODEL, pricing }]);
+  });
+
   const stored = {
     ...MODEL,
     name: 'Old name',

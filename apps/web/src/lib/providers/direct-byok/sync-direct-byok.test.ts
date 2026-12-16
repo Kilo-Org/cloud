@@ -78,6 +78,69 @@ describe('parseOpenAICompatibleProviderModels', () => {
 });
 
 describe('parseModelsDevProviderModels', () => {
+  test('keeps context thresholds and zero cache rates, ignoring the duplicate legacy tier', () => {
+    const [model] = parseModelsDevProviderModels({
+      models: {
+        model: {
+          id: 'model',
+          cost: {
+            input: 1,
+            output: 3,
+            cache_read: 0,
+            tiers: [
+              {
+                tier: { type: 'context', size: 256_000 },
+                input: 2,
+                output: 6,
+                cache_read: 0.2,
+                cache_write: 2.5,
+              },
+            ],
+            context_over_200k: { input: 2, output: 6 },
+          },
+        },
+      },
+    });
+    expect(model.pricing).toEqual([
+      {
+        start_context_length: 0,
+        pricing: {
+          prompt_per_million: 1,
+          completion_per_million: 3,
+          input_cache_read_per_million: 0,
+          input_cache_write_per_million: null,
+        },
+      },
+      {
+        start_context_length: 256_000,
+        pricing: {
+          prompt_per_million: 2,
+          completion_per_million: 6,
+          input_cache_read_per_million: 0.2,
+          input_cache_write_per_million: 2.5,
+        },
+      },
+    ]);
+  });
+
+  test('keeps usable models even when a provider publishes invalid pricing', () => {
+    const models = parseModelsDevProviderModels({
+      models: {
+        missing: { id: 'missing', cost: { input: 1 } },
+        negative: { id: 'negative', cost: { input: -1, output: 4 } },
+        legacy: {
+          id: 'legacy',
+          cost: { input: 1, output: 2, context_over_200k: { input: 2, output: 4 } },
+        },
+      },
+    });
+    expect(models.map(model => model.pricing?.map(tier => tier.start_context_length))).toEqual([
+      undefined,
+      undefined,
+      [0, 200_001],
+    ]);
+  });
+
   test('excludes deprecated and non-text-output models while retaining other statuses', () => {
     const models = parseModelsDevProviderModels({
       models: {
@@ -311,6 +374,7 @@ describe('syncDirectByokModels database snapshots', () => {
     reasoner: {
       id: 'nvidia/reasoner',
       name: 'NVIDIA / Vision Reasoner ',
+      cost: { input: 0.25, output: 1 },
       reasoning: true,
       reasoning_options: [{ type: 'toggle' }, { type: 'effort', values: ['high', 'max'] }],
       limit: { context: 16_000, output: 64_000 },
@@ -324,6 +388,17 @@ describe('syncDirectByokModels database snapshots', () => {
     {
       id: 'nvidia/reasoner',
       name: 'Vision Reasoner',
+      pricing: [
+        {
+          start_context_length: 0,
+          pricing: {
+            prompt_per_million: 0.25,
+            completion_per_million: 1,
+            input_cache_read_per_million: null,
+            input_cache_write_per_million: null,
+          },
+        },
+      ],
       flags: ['reasoning', 'vision'],
       context_length: 16_000,
       max_completion_tokens: 16_000,
@@ -420,6 +495,20 @@ describe('syncDirectByokModels database snapshots', () => {
     expect(counts[providerId]).toBe(normalizedModels.length);
     const snapshots = await db.select().from(direct_byok_model_lists);
     expect(snapshots.map(row => row.provider_id).sort()).toEqual(Object.keys(counts).sort());
+  });
+
+  test('uses models.dev provider prices even for models listed by the provider API', async () => {
+    chutesModels = [{ id: 'provider-model' }, { id: 'unmatched' }];
+    chutesModelsDevModels = { entry: { id: 'provider-model', cost: { input: 2, output: 8 } } };
+    await syncDirectByokModels();
+    const [row] = await db
+      .select()
+      .from(direct_byok_model_lists)
+      .where(eq(direct_byok_model_lists.provider_id, 'chutes-byok'));
+    expect(row.models.map(model => model.pricing?.[0].pricing.prompt_per_million)).toEqual([
+      2,
+      undefined,
+    ]);
   });
 
   test('persists the OpenRouter catalog model ID that models.dev identifies', async () => {

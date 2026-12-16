@@ -142,6 +142,8 @@ export type ProviderRoute = {
   skipBalanceCheck?: boolean;
   /** What Kilo bills for the route instead of the model's own pricing. Set on partner routes. */
   customLlmPricing?: CustomPricingTiers;
+  /** The serving key's upstream rates, for reporting only. */
+  directByokPricing?: CustomPricingTiers;
   /** What the organization policy checks when a direct BYOK key serves a catalog id. */
   directByokPolicyTarget?: DirectByokPolicyTarget;
   /** Called when the route's upstream answers with a failure the client did not cause by leaving. */
@@ -290,6 +292,7 @@ async function directByokRoute(
   });
   return {
     provider: createDirectByokGatewayProvider(directByok, directByokModel, upstream),
+    directByokPricing: directByokModel.pricing,
     userByok: [{ decryptedAPIKey: credential.decryptedAPIKey, providerId: credential.providerId }],
     // The key's owner pays its upstream, never Kilo, whatever the id looks like: a bespoke id is
     // named by its provider or organization, and catalog-mode keys never serve free models.

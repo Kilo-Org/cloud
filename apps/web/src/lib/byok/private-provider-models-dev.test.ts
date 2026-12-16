@@ -1,7 +1,16 @@
 import { describe, expect, test } from '@jest/globals';
 import { ByokPrivateProviderDefinitionSchema } from '@kilocode/db/schema-types';
+import { createByokPrivateProviderDirectProvider } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider/direct-provider';
 import { getByokPrivateModelRoute } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider/route';
-import type { ImportedByokPrivateModel } from '@/lib/byok/types';
+import {
+  ByokPrivateProviderModelsDevProposalSchema,
+  type ImportedByokPrivateModel,
+} from '@/lib/byok/types';
+import {
+  applyModelsDevProposal,
+  buildPrivateProviderDefinition,
+  toPrivateProviderForm,
+} from './private-provider-form';
 import {
   listModelsDevProvidersForPrivateProvider,
   proposeByokPrivateProviderFromModelsDev,
@@ -285,6 +294,48 @@ describe('listModelsDevProvidersForPrivateProvider', () => {
 });
 
 describe('proposeByokPrivateProviderFromModelsDev', () => {
+  test.each([
+    ['openai', 'gpt-6', 'gpt-6'],
+    ['amazon-bedrock', 'qwen.qwen3-32b-v1:0', 'qwen.qwen3-32b'],
+    ['google-vertex', 'gemma-4', 'google/gemma-4'],
+    ['google-vertex-anthropic', 'claude-sonnet-4-5@20250929', 'claude-sonnet-4-5@20250929'],
+  ])(
+    'carries %s pricing through the proposal, saved form and gateway model',
+    async (providerId, id, internalId) => {
+      const catalog = {
+        [providerId]: {
+          api: 'https://api.example.com/v1',
+          models: { [id]: { id, cost: { input: 2, output: 8, cache_read: 0.5, cache_write: 3 } } },
+        },
+      };
+      const proposal = ByokPrivateProviderModelsDevProposalSchema.parse(
+        await proposeByokPrivateProviderFromModelsDev(catalog, providerId, noCatalogIds)
+      );
+      const form = applyModelsDevProposal(
+        { ...toPrivateProviderForm(null), region: 'us-east-1', project: 'my-project' },
+        proposal.definition,
+        proposal.definition.models
+      );
+      const saved = buildPrivateProviderDefinition(form, proposal.credentials_type);
+      if (!saved.success) throw new Error(saved.errors.join(', '));
+
+      expect(saved.data.models[0].internal_id).toBe(internalId);
+      const provider = createByokPrivateProviderDirectProvider('private-a1b2c3d4e5', saved.data);
+      const [model] = await provider.models();
+      expect(model.pricing).toEqual([
+        {
+          start_context_length: 0,
+          pricing: {
+            prompt_per_million: 2,
+            completion_per_million: 8,
+            input_cache_read_per_million: 0.5,
+            input_cache_write_per_million: 3,
+          },
+        },
+      ]);
+    }
+  );
+
   test('returns null for an unknown provider, a provider without importable models and Gemini', async () => {
     for (const id of ['unknown', 'empty', 'gemini', '__proto__', 'constructor']) {
       expect(await proposeByokPrivateProviderFromModelsDev(CATALOG, id, noCatalogIds)).toBeNull();

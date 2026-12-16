@@ -213,11 +213,7 @@ it('rejects manual all-session org settings in Wrangler vars', () => {
     })
   ).toThrow('configuration drift');
 });
-it('rejects manual cohort settings and secondary image drift', () => {
-  const scopedVars = { ...baseline(), vars: { RUNTIME_INTERACTIVE_ORG_IDS: '*' } };
-  expect(() =>
-    renderRuntimeTarget({ config: scopedVars, environment: 'production', startup, release })
-  ).toThrow('configuration drift');
+it('rejects secondary image drift', () => {
   const imageDrift = baseline();
   Object.assign(imageDrift.containers[0].images, { 'runtime-free': { image: release.baseImage } });
   expect(() =>

@@ -32,7 +32,7 @@ Production reads runtime secrets only from STS.
 ## Session access invalidation credentials
 
 Web calls `POST /internal/session-access/invalidate` with an STS service token in
-`Authorization: Bearer` (`SESSION_INGEST_SENDER_AUTH=sts`, `src/session-access-invalidate-auth.ts`).
+`Authorization: Bearer` (`src/session-access-invalidate-auth.ts`).
 The shared `X-Internal-Secret` is no longer accepted on this route; the cloud-agent session routes
 authenticate the Cloud Agent Next service binding in production.
 

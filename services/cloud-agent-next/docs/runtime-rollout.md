@@ -74,8 +74,8 @@ live qualification, verify the credential's account, team/project and billing sc
 fixtures do not prove acceptance by Vercel or activation for a real owner.
 
 All new native and BYOC Vercel allocations download the runtime, including organization and personal
-accounts and code reviews. The old `interactiveOrgIds` / `RUNTIME_INTERACTIVE_ORG_IDS` rollout gate
-is rejected, not a path back to preinstalled startup. The renderer emits only the `runtime-free` image.
+accounts and code reviews. The `interactiveOrgIds` / `RUNTIME_INTERACTIVE_ORG_IDS` rollout gate is
+retired. The renderer emits only the `runtime-free` image.
 
 ### Kilo v2 harness
 

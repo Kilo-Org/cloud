@@ -91,7 +91,6 @@ type StartupEnv = Pick<
   | 'RUNTIME_STARTUP_MODE'
   | 'NATIVE_RUNTIME_IMAGE'
   | 'RUNTIME_RELEASE_DESCRIPTOR'
-  | 'RUNTIME_INTERACTIVE_ORG_IDS'
   | 'RUNTIME_RELEASE_DESCRIPTOR_KILO2'
   | 'RUNTIME_KILO2_ORG_IDS'
   | 'RUNTIME_KILO2_ALL_SESSION_ORG_IDS'
@@ -104,8 +103,6 @@ function startupTarget(
   if (PROVIDER_DESCRIPTORS[provider].retired) throw new RetiredSandboxProviderError('create');
   if (PROVIDER_DESCRIPTORS[provider].requiresCustomerCredential)
     return { mode: 'downloaded', image: 'runtime-free' };
-  if (env.RUNTIME_INTERACTIVE_ORG_IDS !== undefined)
-    throw new ProviderCreationError('invalid_configuration');
   const selected = runtimeStartupConfigSchema.safeParse({
     mode: env.RUNTIME_STARTUP_MODE ?? 'downloaded',
     image: env.NATIVE_RUNTIME_IMAGE ?? 'runtime-free',

@@ -62,8 +62,6 @@ const SYNC_PRODUCTION_ORIGIN = 'https://session-sync.kiloapps.io';
 const syncBase = () =>
   `${process.env.SESSION_SYNC_WORKER_URL_FOR_TEST ?? 'http://127.0.0.1:8820'}/internal/users/`;
 const SYNC_ERASURE_PROGRESS = { provider_ref: 'session-sync:accepted' };
-const boundedTokenFlag = 'BOUNDED_INTERNAL_SERVICE_TOKENS_ENABLED';
-const originalBoundedTokenFlag = process.env[boundedTokenFlag];
 
 const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
 
@@ -92,13 +90,7 @@ describe('handleCliV2Sessions', () => {
   });
 
   afterEach(() => {
-    jest.restoreAllMocks();
-    if (originalBoundedTokenFlag === undefined) {
-      delete process.env[boundedTokenFlag];
-    } else {
-      process.env[boundedTokenFlag] = originalBoundedTokenFlag;
-    }
-  });
+    jest.restoreAllMocks();  });
 
   it.each(['empty', 'mint-failed', 'authorized'] as const)(
     'handles %s in workload-only leaf erasure',
@@ -254,70 +246,50 @@ describe('handleCliV2Sessions', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  describe.each([
-    { name: 'disabled', enabled: false },
-    { name: 'enabled', enabled: true },
-  ])('bounded deletion assertions when issuance is $name', ({ enabled }) => {
-    beforeEach(() => {
-      if (enabled) {
-        process.env[boundedTokenFlag] = 'true';
-      } else {
-        delete process.env[boundedTokenFlag];
-      }
+  it('signs a leaf DELETE and preserves confirmed 404 cleanup semantics', async () => {
+    const user = await insertTestUser();
+    const sessionId = newSessionId('cleanup404');
+    await insertSession(user.id, sessionId);
+    const fetchSpy = mockDeletionFetch(async (_input, init) => {
+      await deleteSessionRow(user.id, sessionId);
+      const authorization = new Headers(init?.headers).get('authorization');
+      expect(authorization).toMatch(/^Bearer .+$/);
+      if (!authorization) throw new Error('expected authorization header');
+      const token = authorization.slice('Bearer '.length);
+      const claims = jwt.verify(token, getEnvVariable('NEXTAUTH_SECRET'), {
+        algorithms: ['HS256'],
+      });
+      if (typeof claims === 'string') throw new Error('expected JWT claims');
+
+      expect(claims).toMatchObject({
+        aud: 'session-ingest:user-deletion',
+        kiloUserId: user.id,
+        tokenPurpose: 'internal-service',
+        credentialExchange: false,
+      });
+      expect(claims.exp! - claims.iat!).toBe(5 * 60);
+      expect(claims.organizationId).toBeUndefined();
+      expect(claims.apiTokenPepper).toBeUndefined();
+      expect(claims.env).toBeUndefined();
+      return new Response(JSON.stringify({ cleanup: 'done' }), { status: 404 });
     });
 
-    it('signs a leaf DELETE and preserves confirmed 404 cleanup semantics', async () => {
-      const user = await insertTestUser();
-      const sessionId = newSessionId('cleanup404');
-      await insertSession(user.id, sessionId);
-      const fetchSpy = mockDeletionFetch(async (_input, init) => {
-        await deleteSessionRow(user.id, sessionId);
-        const authorization = new Headers(init?.headers).get('authorization');
-        expect(authorization).toMatch(/^Bearer .+$/);
-        if (!authorization) throw new Error('expected authorization header');
-        const token = authorization.slice('Bearer '.length);
-        const claims = jwt.verify(token, getEnvVariable('NEXTAUTH_SECRET'), {
-          algorithms: ['HS256'],
-        });
-        if (typeof claims === 'string') throw new Error('expected JWT claims');
-
-        expect(claims).toMatchObject({
-          aud: 'session-ingest:user-deletion',
-          kiloUserId: user.id,
-        });
-        expect(claims.exp! - claims.iat!).toBe(5 * 60);
-        expect(claims.organizationId).toBeUndefined();
-        expect(claims.apiTokenPepper).toBeUndefined();
-        expect(claims.env).toBeUndefined();
-        if (enabled) {
-          expect(claims).toMatchObject({
-            tokenPurpose: 'internal-service',
-            credentialExchange: false,
-          });
-        } else {
-          expect(claims.tokenPurpose).toBeUndefined();
-          expect(claims.credentialExchange).toBeUndefined();
-        }
-        return new Response(JSON.stringify({ cleanup: 'done' }), { status: 404 });
-      });
-
-      await expect(
-        handleCliV2Sessions({
-          request: { user_id: user.id } as UserDeletionRequest,
-          step: runningStep(),
-          context: handlerContext(),
-        })
-      ).resolves.toEqual({
-        kind: 'succeeded',
-        progress: { ...SYNC_ERASURE_PROGRESS, processed_count: 1 },
-      });
-
-      expect(fetchSpy).toHaveBeenCalledWith(
-        `${INGEST_BASE}${encodeURIComponent(sessionId)}`,
-        expect.objectContaining({ method: 'DELETE' })
-      );
-      expect(await remainingSessionIds(user.id)).toEqual([]);
+    await expect(
+      handleCliV2Sessions({
+        request: { user_id: user.id } as UserDeletionRequest,
+        step: runningStep(),
+        context: handlerContext(),
+      })
+    ).resolves.toEqual({
+      kind: 'succeeded',
+      progress: { ...SYNC_ERASURE_PROGRESS, processed_count: 1 },
     });
+
+    expect(fetchSpy).toHaveBeenCalledWith(
+      `${INGEST_BASE}${encodeURIComponent(sessionId)}`,
+      expect.objectContaining({ method: 'DELETE' })
+    );
+    expect(await remainingSessionIds(user.id)).toEqual([]);
   });
 
   it('requests erasure when the user has no CLI v2 sessions', async () => {

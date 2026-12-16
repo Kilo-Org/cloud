@@ -72,16 +72,7 @@ let createSessionCallerForUser: typeof CreateSessionCallerForUser;
 let regularUser: User;
 let testOrganization: Organization;
 
-const boundedTokenFlag = 'BOUNDED_INTERNAL_SERVICE_TOKENS_ENABLED';
-const originalBoundedTokenFlag = process.env[boundedTokenFlag];
 
-function restoreBoundedTokenFlag() {
-  if (originalBoundedTokenFlag === undefined) {
-    delete process.env[boundedTokenFlag];
-  } else {
-    process.env[boundedTokenFlag] = originalBoundedTokenFlag;
-  }
-}
 
 function authorizationToken(fetchSpy: jest.SpiedFunction<typeof fetch>): string {
   const init = fetchSpy.mock.calls[0]?.[1];
@@ -104,11 +95,7 @@ async function expectMintFailure(
   expect(error).toMatchObject({ code, message });
 }
 
-function expectSessionIngestAssertion(
-  token: string,
-  secret: string,
-  enabled: boolean
-): jwt.JwtPayload {
+function expectSessionIngestAssertion(token: string, secret: string): void {
   const claims = jwt.verify(token, secret, { algorithms: ['HS256'] });
   if (typeof claims === 'string') throw new Error('expected JWT claims');
 
@@ -116,18 +103,11 @@ function expectSessionIngestAssertion(
   expect(claims.organizationId).toBeUndefined();
   expect(claims.apiTokenPepper).toBeUndefined();
   expect(claims.env).toBeUndefined();
-  if (enabled) {
-    expect(claims).toMatchObject({
-      aud: 'session-ingest',
-      tokenPurpose: 'internal-service',
-      credentialExchange: false,
-    });
-  } else {
-    expect(claims.aud).toBeUndefined();
-    expect(claims.tokenPurpose).toBeUndefined();
-    expect(claims.credentialExchange).toBeUndefined();
-  }
-  return claims;
+  expect(claims).toMatchObject({
+    aud: 'session-ingest',
+    tokenPurpose: 'internal-service',
+    credentialExchange: false,
+  });
 }
 
 describe('active-sessions-router', () => {
@@ -166,21 +146,9 @@ describe('active-sessions-router', () => {
 
   afterEach(() => {
     jest.restoreAllMocks();
-    restoreBoundedTokenFlag();
   });
 
-  describe.each([
-    { name: 'disabled', enabled: false },
-    { name: 'enabled', enabled: true },
-  ])('bounded Session Ingest assertions when issuance is $name', ({ enabled }) => {
-    beforeEach(() => {
-      if (enabled) {
-        process.env[boundedTokenFlag] = 'true';
-      } else {
-        delete process.env[boundedTokenFlag];
-      }
-    });
-
+  describe('bounded Session Ingest assertions', () => {
     it.each([
       {
         name: 'mintWebTicket',
@@ -217,7 +185,7 @@ describe('active-sessions-router', () => {
 
       expect(fetchSpy.mock.calls[0]?.[0]).toBe(`http://localhost:8821${path}`);
       const token = authorizationToken(fetchSpy);
-      expectSessionIngestAssertion(token, secret, enabled);
+      expectSessionIngestAssertion(token, secret);
       if (path === '/api/user/web-ticket') {
         expect(result).toEqual({ token: 'opaque-web-ticket', expiresAt: 1_700_000_060 });
         expect(() => jwt.verify('opaque-web-ticket', secret)).toThrow();

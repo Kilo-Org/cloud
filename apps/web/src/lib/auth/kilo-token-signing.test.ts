@@ -1,5 +1,5 @@
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
-import { afterEach, describe, it, expect } from '@jest/globals';
+import { describe, it, expect } from '@jest/globals';
 import jwt from 'jsonwebtoken';
 import type { User } from '@kilocode/db/schema';
 import {
@@ -28,7 +28,6 @@ import {
   generateInternalServiceToken,
   generateOrganizationApiToken,
   TOKEN_EXPIRY,
-  type BoundedInternalServiceAudience,
 } from './kilo-token-signing';
 
 // Test fixtures
@@ -88,89 +87,23 @@ const mockUser: User = {
 
 describe('Token Functions', () => {
   describe('generatePurposeLabelledInternalServiceToken', () => {
-    const boundedTokenFlag = 'BOUNDED_INTERNAL_SERVICE_TOKENS_ENABLED';
-    const originalBoundedTokenFlag = process.env[boundedTokenFlag];
+    it('names internal-service provenance', async () => {
+      const token = await generatePurposeLabelledInternalServiceToken(mockUser.id, {
+        audience: SESSION_INGEST_AUDIENCE,
+        expiresIn: 60 * 60,
+      });
+      const claims = jwt.decode(token) as jwt.JwtPayload;
 
-    afterEach(() => {
-      if (originalBoundedTokenFlag === undefined) {
-        delete process.env[boundedTokenFlag];
-      } else {
-        process.env[boundedTokenFlag] = originalBoundedTokenFlag;
-      }
+      expect(claims.tokenPurpose).toBe('internal-service');
+      expect(claims.credentialExchange).toBe(false);
+      expect(claims.aud).toBe(SESSION_INGEST_AUDIENCE);
+      expect(claims.apiTokenPepper).toBeUndefined();
+      expect(claims.exp! - claims.iat!).toBe(60 * 60);
     });
-
-    it.each([undefined, 'false'])(
-      'names internal-service provenance with the flag %s',
-      async value => {
-        if (value === undefined) {
-          delete process.env[boundedTokenFlag];
-        } else {
-          process.env[boundedTokenFlag] = value;
-        }
-
-        const token = await generatePurposeLabelledInternalServiceToken(mockUser.id, {
-          audience: SESSION_INGEST_AUDIENCE,
-          expiresIn: 60 * 60,
-        });
-        const claims = jwt.decode(token) as jwt.JwtPayload;
-
-        expect(claims.tokenPurpose).toBe('internal-service');
-        expect(claims.credentialExchange).toBe(false);
-        expect(claims.aud).toBe(SESSION_INGEST_AUDIENCE);
-        expect(claims.apiTokenPepper).toBeUndefined();
-        expect(claims.exp! - claims.iat!).toBe(60 * 60);
-      }
-    );
   });
 
   describe('generateBoundedInternalServiceToken', () => {
-    const boundedTokenFlag = 'BOUNDED_INTERNAL_SERVICE_TOKENS_ENABLED';
-    const originalBoundedTokenFlag = process.env[boundedTokenFlag];
-
-    afterEach(() => {
-      if (originalBoundedTokenFlag === undefined) {
-        delete process.env[boundedTokenFlag];
-      } else {
-        process.env[boundedTokenFlag] = originalBoundedTokenFlag;
-      }
-    });
-
-    async function claimsFor(
-      audience: BoundedInternalServiceAudience = BITBUCKET_REPOSITORY_LIST_AUDIENCE,
-      expiresIn = 300,
-      organizationId?: string
-    ) {
-      const token = await generateBoundedInternalServiceToken(mockUser.id, {
-        audience,
-        expiresIn,
-        organizationId,
-      });
-      return jwt.decode(token) as jwt.JwtPayload;
-    }
-
-    it.each([undefined, 'false', 'unexpected'])(
-      'uses legacy claims when the flag is %s',
-      async value => {
-        if (value === undefined) {
-          delete process.env[boundedTokenFlag];
-        } else {
-          process.env[boundedTokenFlag] = value;
-        }
-
-        const claims = await claimsFor();
-
-        expect(claims.aud).toBe(BITBUCKET_REPOSITORY_LIST_AUDIENCE);
-        expect(claims.tokenPurpose).toBeUndefined();
-        expect(claims.credentialExchange).toBeUndefined();
-        expect(claims.apiTokenPepper).toBeUndefined();
-        expect(claims.env).toBeUndefined();
-        expect(claims.exp! - claims.iat!).toBe(300);
-      }
-    );
-
-    it('uses bounded modern claims only when enabled', async () => {
-      process.env[boundedTokenFlag] = 'true';
-
+    it('uses bounded modern claims', async () => {
       const token = await generateBoundedInternalServiceToken(mockUser.id, {
         audience: BITBUCKET_REPOSITORY_LIST_AUDIENCE,
         expiresIn: 300,
@@ -202,21 +135,18 @@ describe('Token Functions', () => {
       expect(isKiloCredentialExchangeEligible(auth, { legacy: 'five-year-api' })).toBe(false);
     });
 
-    it('omits an audience only for legacy-compatible generic service routes', async () => {
-      delete process.env[boundedTokenFlag];
+    it.each([SESSION_INGEST_AUDIENCE, GITHUB_USER_AUTHORIZATION_DISCONNECT_AUDIENCE])(
+      'uses the exact audience %s',
+      async audience => {
+        const token = await generateBoundedInternalServiceToken(mockUser.id, {
+          audience,
+          expiresIn: 300,
+        });
+        expect(jwt.decode(token)).toMatchObject({ aud: audience });
+      }
+    );
 
-      expect((await claimsFor(SESSION_INGEST_AUDIENCE)).aud).toBeUndefined();
-      expect((await claimsFor(GITHUB_USER_AUTHORIZATION_DISCONNECT_AUDIENCE)).aud).toBeUndefined();
-
-      process.env[boundedTokenFlag] = 'true';
-      expect((await claimsFor(GITHUB_USER_AUTHORIZATION_DISCONNECT_AUDIENCE)).aud).toBe(
-        GITHUB_USER_AUTHORIZATION_DISCONNECT_AUDIENCE
-      );
-    });
-
-    it('rejects invalid inputs rather than falling back to legacy signing', async () => {
-      delete process.env[boundedTokenFlag];
-
+    it('rejects invalid inputs', async () => {
       await expect(
         generateBoundedInternalServiceToken(mockUser.id, {
           audience: KILO_API_AUDIENCE as never,
@@ -237,36 +167,30 @@ describe('Token Functions', () => {
       ).rejects.toThrow();
     });
 
-    it.each(['false', 'true'])(
-      'enforces audience lifetime ceilings when enabled=%s',
-      async enabled => {
-        process.env[boundedTokenFlag] = enabled;
-        await expect(
-          generateBoundedInternalServiceToken(mockUser.id, {
-            audience: BITBUCKET_REPOSITORY_LIST_AUDIENCE,
-            expiresIn: 301,
-          })
-        ).rejects.toThrow('lifetime exceeds');
+    it('enforces audience lifetime ceilings', async () => {
+      await expect(
+        generateBoundedInternalServiceToken(mockUser.id, {
+          audience: BITBUCKET_REPOSITORY_LIST_AUDIENCE,
+          expiresIn: 301,
+        })
+      ).rejects.toThrow('lifetime exceeds');
+      await expect(
+        generateBoundedInternalServiceToken(mockUser.id, {
+          audience: SESSION_INGEST_AUDIENCE,
+          expiresIn: 3601,
+        })
+      ).rejects.toThrow('lifetime exceeds');
+      for (const expiresIn of [undefined, 0, -1, 0.5, NaN, Infinity]) {
         await expect(
           generateBoundedInternalServiceToken(mockUser.id, {
             audience: SESSION_INGEST_AUDIENCE,
-            expiresIn: 3601,
-          })
-        ).rejects.toThrow('lifetime exceeds');
-        for (const expiresIn of [undefined, 0, -1, 0.5, NaN, Infinity]) {
-          await expect(
-            generateBoundedInternalServiceToken(mockUser.id, {
-              audience: SESSION_INGEST_AUDIENCE,
-              expiresIn,
-            } as never)
-          ).rejects.toThrow();
-        }
+            expiresIn,
+          } as never)
+        ).rejects.toThrow();
       }
-    );
+    });
 
     it('does not permit callers to add arbitrary bounded-token claims', async () => {
-      process.env[boundedTokenFlag] = 'true';
-
       const claims = jwt.decode(
         await generateBoundedInternalServiceToken(mockUser.id, {
           audience: BITBUCKET_REPOSITORY_LIST_AUDIENCE,

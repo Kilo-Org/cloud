@@ -75,10 +75,6 @@ export const USAGE_INGEST_URL = getEnvVariable('USAGE_INGEST_URL');
 // issuer in local development.
 export const STS_URL = getEnvVariable('STS_URL') || '';
 
-export function isBoundedInternalServiceTokenIssuanceEnabled(): boolean {
-  return getEnvVariable('BOUNDED_INTERNAL_SERVICE_TOKENS_ENABLED') === 'true';
-}
-
 export const USER_DATA_EXPORT_WORKER_URL =
   getEnvVariable('USER_DATA_EXPORT_WORKER_URL') ||
   (process.env.NODE_ENV === 'development' ? 'http://127.0.0.1:8818' : '');

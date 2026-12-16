@@ -26,8 +26,6 @@ beforeEach(() => {
   global.fetch = mockFetch;
 });
 
-const boundedTokenFlag = 'BOUNDED_INTERNAL_SERVICE_TOKENS_ENABLED';
-const originalBoundedTokenFlag = process.env[boundedTokenFlag];
 const userId = 'user_session_ingest_test';
 const sessionId = 'ses_12345678901234567890123456';
 
@@ -89,25 +87,10 @@ function verifiedClaims(token: string): jwt.JwtPayload {
 
 afterEach(() => {
   global.fetch = originalFetch;
-  mockFetch.mockReset();
-  if (originalBoundedTokenFlag === undefined) {
-    delete process.env[boundedTokenFlag];
-  } else {
-    process.env[boundedTokenFlag] = originalBoundedTokenFlag;
-  }
-});
+  mockFetch.mockReset();});
 
 describe('session-ingest client token issuance', () => {
-  it.each([
-    ['bounded issuance disabled', false],
-    ['bounded issuance enabled', true],
-  ])('uses real bounded tokens for every session-ingest flow when %s', async (_name, enabled) => {
-    if (enabled) {
-      process.env[boundedTokenFlag] = 'true';
-    } else {
-      delete process.env[boundedTokenFlag];
-    }
-
+  it('uses real bounded tokens for every session-ingest flow', async () => {
     const snapshot = snapshotFixture();
     const messagesPage = messagesPageFixture();
     mockFetch
@@ -140,11 +123,7 @@ describe('session-ingest client token issuance', () => {
 
     expect(mockFetch).toHaveBeenCalledTimes(6);
     const tokens = mockFetch.mock.calls.map(([, init]) => bearerToken(init));
-    expect(tokens).toHaveLength(6);
-    const renameToken = tokens[5]!;
-
-    // The five non-rename flows keep the existing issuance contract under the flag.
-    for (const token of tokens.slice(0, 5)) {
+    for (const token of tokens) {
       const claims = verifiedClaims(token);
       expect(claims.version).toBe(3);
       expect(claims.kiloUserId).toBe(userId);
@@ -159,53 +138,28 @@ describe('session-ingest client token issuance', () => {
       await expect(
         verifyKiloTokenForResource(token, getEnvVariable('NEXTAUTH_SECRET'), {
           audience: SESSION_INGEST_AUDIENCE,
-          mode: 'allow-legacy',
+          mode: 'required',
         })
       ).resolves.toMatchObject({ kiloUserId: userId });
 
       const policyAuth = await verifyKiloTokenForPolicy(token, getEnvVariable('NEXTAUTH_SECRET'), {
         audience: SESSION_INGEST_AUDIENCE,
-        mode: 'allow-legacy',
+        mode: 'required',
       });
       expect(isKiloCredentialExchangeEligible(policyAuth, { legacy: 'five-year-api' })).toBe(false);
 
-      if (enabled) {
-        expect(claims).toMatchObject({
-          aud: SESSION_INGEST_AUDIENCE,
-          tokenPurpose: 'internal-service',
-          credentialExchange: false,
-        });
-        await expect(
-          verifyKiloTokenForResource(token, getEnvVariable('NEXTAUTH_SECRET'), {
-            audience: 'session-ingest:user-deletion',
-            mode: 'required',
-          })
-        ).rejects.toThrow();
-      } else {
-        expect(claims.aud).toBeUndefined();
-        expect(claims.tokenPurpose).toBeUndefined();
-        expect(claims.credentialExchange).toBeUndefined();
-      }
+      expect(claims).toMatchObject({
+        aud: SESSION_INGEST_AUDIENCE,
+        tokenPurpose: 'internal-service',
+        credentialExchange: false,
+      });
+      await expect(
+        verifyKiloTokenForResource(token, getEnvVariable('NEXTAUTH_SECRET'), {
+          audience: 'session-ingest:user-deletion',
+          mode: 'required',
+        })
+      ).rejects.toThrow();
     }
-
-    // The rename relay is purpose-labelled on its own path whatever the global flag is.
-    const renameClaims = verifiedClaims(renameToken);
-    expect(renameClaims).toMatchObject({
-      version: 3,
-      kiloUserId: userId,
-      aud: SESSION_INGEST_AUDIENCE,
-      tokenPurpose: 'internal-service',
-      credentialExchange: false,
-    });
-    expect(renameClaims.exp! - renameClaims.iat!).toBe(60 * 60);
-    expect(renameClaims.env).toBeUndefined();
-    expect(renameClaims.apiTokenPepper).toBeUndefined();
-    await expect(
-      verifyKiloTokenForResource(renameToken, getEnvVariable('NEXTAUTH_SECRET'), {
-        audience: SESSION_INGEST_AUDIENCE,
-        mode: 'allow-legacy',
-      })
-    ).resolves.toMatchObject({ kiloUserId: userId });
 
     expect(mockFetch.mock.calls.map(([url]) => url)).toEqual([
       `https://session-ingest.test.invalid/api/session/${sessionId}/export`,

@@ -15,8 +15,21 @@ import {
 import { createHmac, generateKeyPairSync } from 'node:crypto';
 import { STS_GIT_TOKEN_SERVICE_ROUTES } from '@kilocode/sts-contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as GitHubEgressModule from './github-egress.js';
 import type * as GitHubTokenServiceModule from './github-token-service.js';
 import type * as InstallationLookupModule from './installation-lookup-service.js';
+
+vi.mock('./github-egress.js', async importOriginal => {
+  const actual = await importOriginal<typeof GitHubEgressModule>();
+  const directRoutes = { forInstallation: async () => null };
+  return {
+    ...actual,
+    createGitHubEgressRoutes: ((env, ctx, options) => {
+      if (options === undefined && env.HYPERDRIVE === undefined) return directRoutes;
+      return actual.createGitHubEgressRoutes(env, ctx, options);
+    }) satisfies typeof actual.createGitHubEgressRoutes,
+  };
+});
 
 const serviceMocks = vi.hoisted(() => ({
   findManagedInstallationForRepo: vi.fn(),

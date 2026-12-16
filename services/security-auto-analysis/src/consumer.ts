@@ -3,6 +3,7 @@ import {
   resolveFindingRepository,
   type FindingRepositoryResolution,
 } from './repository-identity.js';
+import { GitHubEgressRouteError } from './github-egress.js';
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import { decideAutoAnalysisEligibility } from '@kilocode/worker-utils/security-auto-analysis-policy';
 import { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE } from '@kilocode/worker-utils/cloud-agent-next-client';
@@ -520,12 +521,44 @@ async function processOwnerMessage(params: {
       try {
         repository = await resolveFindingRepository({
           env: params.env,
+          db,
           providerRepositoryId: finding.provider_repository_id,
           userId: actorResolution.user.id,
           orgId: launchOwner.type === 'org' ? launchOwner.id : undefined,
           expectedIntegrationId: finding.platform_integration_id,
         });
       } catch (error) {
+        if (error instanceof GitHubEgressRouteError) {
+          const nextAttemptCount = row.attempt_count + 1;
+          const terminal = nextAttemptCount >= AUTO_ANALYSIS_MAX_ATTEMPTS;
+          if (
+            (await markQueuePendingState({
+              db,
+              rowId: row.id,
+              claimToken: row.claim_token,
+              status: terminal ? 'failed' : 'queued',
+              failureCode: 'TEMP_TOKEN_FAILURE',
+              errorMessage: error.message,
+              incrementAttempt: true,
+              nextRetryAt: terminal ? undefined : nextRetryAt(nextAttemptCount),
+              logContext: {
+                jobId,
+                owner: launchOwner,
+                findingId: row.finding_id,
+                attemptCount: nextAttemptCount,
+                actorUserId: actorResolution.user.id,
+                actorResolutionMode: actorResolution.mode,
+              },
+            })) === 'applied'
+          ) {
+            if (terminal) {
+              counters.failed += 1;
+            } else {
+              counters.requeued += 1;
+            }
+          }
+          continue;
+        }
         if (
           (await markQueuePendingState({
             db,

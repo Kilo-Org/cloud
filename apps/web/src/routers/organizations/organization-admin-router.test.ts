@@ -143,6 +143,55 @@ describe('organization admin router', () => {
       ).toMatchObject({ freeTrialEndAt: '2099-01-01T00:00:00.000Z' });
     });
 
+    it('toggles GitHub Egress only for Kilo admins and audits both values', async () => {
+      await expect(
+        (
+          await createSessionCallerForUser(nonAdminUser.id)
+        ).organizations.admin.updateGitHubEgressEnabled({
+          organizationId: testOrganization.id,
+          github_egress_enabled: true,
+        })
+      ).rejects.toThrow();
+
+      const adminCaller = await createSessionCallerForUser(adminUser.id);
+      await adminCaller.organizations.admin.updateGitHubEgressEnabled({
+        organizationId: testOrganization.id,
+        github_egress_enabled: true,
+      });
+      const [enabled] = await db
+        .select({ settings: organizations.settings })
+        .from(organizations)
+        .where(eq(organizations.id, testOrganization.id));
+      expect(enabled?.settings.github_egress_enabled).toBe(true);
+
+      await adminCaller.organizations.admin.updateGitHubEgressEnabled({
+        organizationId: testOrganization.id,
+        github_egress_enabled: false,
+      });
+      const [disabled] = await db
+        .select({ settings: organizations.settings })
+        .from(organizations)
+        .where(eq(organizations.id, testOrganization.id));
+      expect(disabled?.settings.github_egress_enabled).toBe(false);
+
+      const audits = await db
+        .select()
+        .from(admin_action_audit_logs)
+        .where(
+          and(
+            eq(admin_action_audit_logs.action, 'organization.github_egress.set'),
+            eq(admin_action_audit_logs.target_id, testOrganization.id)
+          )
+        );
+      expect(audits).toHaveLength(2);
+      expect(audits.map(audit => audit.metadata)).toEqual(
+        expect.arrayContaining([
+          { previousGitHubEgressEnabled: null, githubEgressEnabled: true },
+          { previousGitHubEgressEnabled: true, githubEgressEnabled: false },
+        ])
+      );
+    });
+
     it('revokes organization shares and invalidates every affected member on delete', async () => {
       const member = await insertTestUser();
       const otherUser = await insertTestUser();

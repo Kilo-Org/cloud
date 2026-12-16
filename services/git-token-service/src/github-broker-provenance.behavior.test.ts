@@ -1,6 +1,7 @@
 import { testSts } from './sts-test-fixture';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getWorkerDb } from '@kilocode/db/client';
+import { clearGitHubEgressRouteCacheForTest } from '@kilocode/worker-utils/github-egress-route';
 import { createAppAuth } from '@octokit/auth-app';
 import { GitTokenRPCEntrypoint } from './index.js';
 import { InstallationLookupService } from './installation-lookup-service.js';
@@ -26,6 +27,7 @@ const installation = {
   permissions: { contents: 'write', pull_requests: 'write' },
 };
 
+beforeEach(() => clearGitHubEgressRouteCacheForTest());
 afterEach(() => vi.restoreAllMocks());
 
 describe('final GitHub broker provenance with real lookup and token issuance', () => {
@@ -66,16 +68,24 @@ describe('final GitHub broker provenance with real lookup and token issuance', (
     async ({ scenario, rows, provenance, repairs, tokens }) => {
       const batches = [...rows];
       const read = vi.fn(async () => batches.shift() ?? []);
-      const query = {
-        from: () => query,
-        leftJoin: () => query,
-        innerJoin: () => query,
-        where: () => query,
-        orderBy: () => query,
-        limit: () => query,
-        then: (resolve: (rows: unknown[]) => unknown) => read().then(resolve),
+      const query = (selection: unknown) => {
+        const isRouteLookup =
+          typeof selection === 'object' && selection !== null && 'readAt' in selection;
+        const builder = {
+          from: () => builder,
+          leftJoin: () => builder,
+          innerJoin: () => builder,
+          where: () => builder,
+          orderBy: () => builder,
+          limit: () => builder,
+          then: (resolve: (rows: unknown[]) => unknown) =>
+            (isRouteLookup ? Promise.resolve([]) : read()).then(resolve),
+        };
+        return builder;
       };
-      vi.mocked(getWorkerDb).mockReturnValue({ select: () => query } as never);
+      vi.mocked(getWorkerDb).mockReturnValue({
+        select: (selection: unknown) => query(selection),
+      } as never);
       const repair = vi
         .spyOn(InstallationLookupService.prototype, 'findRefreshCandidates')
         .mockResolvedValue({ success: true, candidates: [] });

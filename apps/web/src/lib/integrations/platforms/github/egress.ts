@@ -9,7 +9,7 @@ import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/con
 import { stsIssuerOfDeployment } from '@kilocode/web-shared/lib/sts-deployment';
 import {
   resolveGitHubEgressInstallationRoute,
-  type GitHubEgressInstallationDb,
+  type GitHubEgressRouteDb,
 } from '@kilocode/worker-utils/github-egress-route';
 
 /** The caller slug the egress path prefix and the STS scope use. */
@@ -41,8 +41,8 @@ export type GitHubEgressWebOptions = {
   env?: GitHubEgressWebEnv;
   /** Defaults to `process.env`; tests pass values. */
   runtime?: GitHubEgressWebRuntime;
-  /** Reads the installation-to-organization mapping; defaults to the web database. */
-  db?: GitHubEgressInstallationDb;
+  /** Reads the organization setting and installation mapping; defaults to the web database. */
+  db?: GitHubEgressRouteDb;
   /** Mints the STS service token; defaults to the web app's STS client. */
   serviceTokens?: ServiceTokens;
   /** The network transport under the client; tests pass a fake. */
@@ -53,7 +53,7 @@ export type GitHubEgressWebOptions = {
 export type GitHubEgressWeb = {
   /**
    * The `fetch` that sends this installation's GitHub requests through the shared egress, or
-   * `null` to keep the direct path. A call for an enrolled installation with no usable origin or
+   * `null` to keep the direct path. A call for an enabled installation with no usable origin or
    * STS issuer fails closed: it throws instead of sending the request direct.
    */
   forInstallation(installationId: string | null | undefined): Promise<GitHubEgressFetch | null>;
@@ -77,10 +77,10 @@ function logRouteFailure(code: GitHubEgressRouteFailureCode): void {
 }
 
 /**
- * Builds the web app's egress route resolver. With no enrollment every installation stays direct
- * and neither the database nor STS is touched, so the default deployment keeps the direct path
- * at no cost. The installation mapping uses the same trusted resolver as the Workers, and the
- * enrollment decision and its cache have one owner there.
+ * Builds the web app's egress route resolver. The organization's GitHub egress admin setting
+ * selects the shared route; it is read from the database on a cache miss and defaults to direct.
+ * The shared resolver caches route decisions per process for up to 60 seconds. The installation
+ * mapping uses the same trusted resolver as the Workers, so the route decision has one owner.
  */
 export function createGitHubEgressWeb(options: GitHubEgressWebOptions = {}): GitHubEgressWeb {
   let db = options.db ?? null;
@@ -90,12 +90,12 @@ export function createGitHubEgressWeb(options: GitHubEgressWebOptions = {}): Git
     return options.env ?? (process.env as GitHubEgressWebEnv);
   }
 
-  async function database(): Promise<GitHubEgressInstallationDb> {
+  async function database(): Promise<GitHubEgressRouteDb> {
     if (db !== null) return db;
-    // Loaded on first use: a deployment that enrolls no organization never loads the database
+    // Loaded on first use: a deployment with no GitHub egress call never loads the database
     // client for the egress.
     const { db: webDb } = await import('@kilocode/web-shared/lib/drizzle');
-    db = webDb as unknown as GitHubEgressInstallationDb;
+    db = webDb as unknown as GitHubEgressRouteDb;
     return db;
   }
 
@@ -110,9 +110,7 @@ export function createGitHubEgressWeb(options: GitHubEgressWebOptions = {}): Git
     const issuer = stsIssuerOfDeployment(runtime, values.STS_URL ?? '');
     if (issuer === null) {
       logRouteFailure('egress_route_invalid_configuration');
-      throw new Error(
-        'GITHUB_EGRESS_ORG_IDS is set but STS_URL is not the STS issuer of this deployment'
-      );
+      throw new Error('GitHub egress requires STS_URL to be the STS issuer of this deployment');
     }
     const { stsServiceTokenFrom } = await import('@kilocode/web-shared/lib/sts-service-tokens');
     serviceTokens = { get: request => stsServiceTokenFrom(issuer, request) };
@@ -130,10 +128,6 @@ export function createGitHubEgressWeb(options: GitHubEgressWebOptions = {}): Git
     });
   }
 
-  function enrollment(): string | undefined {
-    return env().GITHUB_EGRESS_ORG_IDS;
-  }
-
   return {
     async forKiloOrganization() {
       // Only an unset origin keeps the direct path. A defined origin, even a blank value, is a
@@ -149,8 +143,8 @@ export function createGitHubEgressWeb(options: GitHubEgressWebOptions = {}): Git
       return client(KILO_ORGANIZATION_ID, await tokens());
     },
     async forInstallation(installationId) {
-      if (isBlank(enrollment())) return null;
-      let databaseHandle: GitHubEgressInstallationDb;
+      if (isBlank(installationId ?? undefined)) return null;
+      let databaseHandle: GitHubEgressRouteDb;
       try {
         databaseHandle = await database();
       } catch (error) {
@@ -161,7 +155,7 @@ export function createGitHubEgressWeb(options: GitHubEgressWebOptions = {}): Git
       try {
         resolution = await resolveGitHubEgressInstallationRoute({
           installationId,
-          organizationIds: enrollment(),
+          legacyOrganizationIds: env().GITHUB_EGRESS_ORG_IDS,
           db: databaseHandle,
         });
       } catch (error) {

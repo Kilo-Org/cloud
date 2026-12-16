@@ -576,6 +576,33 @@ export async function transitionManualAnalysisQueueFromStart(
   `);
 }
 
+/**
+ * Settles a `pending` queue row previously prepared by `prepareActiveAnalysisRestart` for this
+ * command. Leaves an active `running` run and any other command's claim untouched.
+ */
+export async function settlePreparedActiveRestartClaim(
+  db: WorkerDb,
+  params: {
+    findingId: string;
+    commandId: string;
+    failureCode: string | null;
+    errorMessage: string | null;
+  }
+): Promise<void> {
+  const jobId = `manual-restart:${params.commandId}`;
+  await db.execute(sql`
+    UPDATE security_analysis_queue
+    SET
+      queue_status = 'failed',
+      failure_code = ${params.failureCode},
+      last_error_redacted = ${params.errorMessage},
+      updated_at = now()
+    WHERE finding_id = ${params.findingId}::uuid
+      AND queue_status = 'pending'
+      AND (claimed_by_job_id = ${jobId} OR claim_token = ${jobId})
+  `);
+}
+
 export async function getAnalysisActorById(
   db: WorkerDb,
   userId: string

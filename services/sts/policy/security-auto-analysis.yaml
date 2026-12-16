@@ -8,8 +8,8 @@
 # development Secrets Store binding serves the legacy lifecycle push.
 #
 # Over the same binding it mints the two GitHub egress service tokens. Its repository lookup, PR
-# validation and auto-dismiss writeback use them only for an organization in
-# GITHUB_EGRESS_ORG_IDS; a user-owned analysis stays direct.
+# validation and auto-dismiss writeback use them only for an organization with the GitHub egress
+# admin setting enabled; a user-owned analysis stays direct.
 workload: security-auto-analysis
 environments:
   - production

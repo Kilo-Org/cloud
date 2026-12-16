@@ -152,6 +152,16 @@ export async function exchangeWorkloadOidcToken(params: {
     Math.max(UTS_OIDC_MIN_TTL_SECONDS, requestedTtl)
   );
 
+  const stillActive = await touchOidcPolicyLastUsed(store, matchedPolicy.id);
+  if (!stillActive) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'invalid_grant',
+      description: 'OIDC trust policy is no longer active',
+    };
+  }
+
   const accessToken = await signInferenceToken({
     sub: matchedPolicy.botUserId,
     org: matchedPolicy.orgId,
@@ -159,8 +169,6 @@ export async function exchangeWorkloadOidcToken(params: {
     scope: WORKLOAD_OIDC_ALLOWED_SCOPE,
     expiresInSeconds: ttl,
   });
-
-  await touchOidcPolicyLastUsed(store, matchedPolicy.id).catch(() => {});
 
   return {
     ok: true,

@@ -186,11 +186,13 @@ export async function revokeOidcTrustPolicy(
 export async function touchOidcPolicyLastUsed(
   store: IdentityStore,
   policyId: string
-): Promise<void> {
-  await store.drizzle(db =>
+): Promise<boolean> {
+  const updated = await store.drizzle(db =>
     db
       .update(oidcTrustPolicies)
       .set({ lastUsedAt: new Date().toISOString() })
       .where(and(eq(oidcTrustPolicies.id, policyId), eq(oidcTrustPolicies.status, 'active')))
+      .returning({ id: oidcTrustPolicies.id })
   );
+  return updated.length > 0;
 }

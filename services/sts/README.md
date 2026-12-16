@@ -568,7 +568,7 @@ stage both keys and wait for each phase:
    configuration appears, roll back with both keys accepted as below rather than reverting the
    caller against a map that lacks its live key.
 
-**First-time provisioning.** Production always requires a proof, and a new workload has no
+**First-time provisioning.** STS requires a proof in every environment, and a new workload has no
 previous key or existing-session traffic, so the rotation phase checks above do not apply
 (`previous_get_bundle` and existing-session `getBundle` checks cannot pass). Use this gate:
 
@@ -579,13 +579,16 @@ previous key or existing-session traffic, so the rotation phase checks above do 
    Workers.
 3. Send controlled `getBundle` calls (a canary or test session of that workload, with no live
    user traffic): require `sts.broker.caller_verified` with `keySlot: current`, `refused == 0`,
-   and `key_invalid == 0`. Only then enable live traffic, and keep the rollout failure check
-   (`refused == 0`, `key_invalid == 0`) for a bounded window after enabling live traffic.
+   `key_invalid == 0`, and the same call returning `status: ok` with every required secret of
+   that workload present (including `NEXTAUTH_SECRET` for cloud-agent-next). Record only the
+   outcome (status and which required names were present), never secret values. Only then
+   enable live traffic, and keep the rollout failure check (`refused == 0`, `key_invalid == 0`)
+   for a bounded window after enabling live traffic.
 
-If only one side was written, calls are refused (`caller_unconfigured` when the map lacks the
-caller's entry, `missing_proof` when the caller has no key yet, `invalid_proof` when its proof
-does not match the map): do not enable live traffic; finish the missing side and repeat the gate,
-or apply the rollback rules below.
+A `denied` or `unavailable` bundle, a missing required secret, or a refused or one-sided sync
+(`caller_unconfigured` when the map lacks the caller's entry, `missing_proof` when the caller
+has no key yet, `invalid_proof` when its proof does not match the map) keeps live traffic
+disabled; finish the missing side and repeat the gate, or apply the rollback rules below.
 
 **Rollback when refusals or malformed configuration appear.** Recovery is judged only in a
 bounded window after the target STS version is the only version serving; the map must accept

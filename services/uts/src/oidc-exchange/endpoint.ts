@@ -34,7 +34,7 @@ export interface WorkloadOidcMintResult {
 export interface WorkloadOidcMintError {
   ok: false;
   status: number;
-  error: 'invalid_request' | 'invalid_grant' | 'invalid_scope';
+  error: 'invalid_request' | 'invalid_grant' | 'invalid_scope' | 'temporarily_unavailable';
   description: string;
 }
 
@@ -98,6 +98,7 @@ export async function exchangeWorkloadOidcToken(params: {
 
   // Always verify against each stored policy's trusted issuer URL (never trusting unverified token iss).
   let matchedPolicy: (typeof policies)[number] | null = null;
+  let issuerUnavailable = false;
   for (const policy of policies) {
     const expectedAudience = policy.audience ?? utsIssuer;
     try {
@@ -131,11 +132,20 @@ export async function exchangeWorkloadOidcToken(params: {
       matchedPolicy = policy;
       break;
     } catch {
+      issuerUnavailable = true;
       continue;
     }
   }
 
   if (!matchedPolicy) {
+    if (issuerUnavailable) {
+      return {
+        ok: false,
+        status: 503,
+        error: 'temporarily_unavailable',
+        description: 'OIDC issuer JWKS temporarily unavailable',
+      };
+    }
     return {
       ok: false,
       status: 400,

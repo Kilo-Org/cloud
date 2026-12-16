@@ -3447,10 +3447,16 @@ describe('UserConnectionDO', () => {
       internal.terminalDuringInitialWrite.set('terminal-secret-correlation', {});
 
       const proto = UserConnectionDO.prototype as unknown as {
+        rebuildQueueMirrors(): Promise<unknown>;
         recheckWebGrants(now: number): Promise<void>;
         fireReadyPushes(now: number): Promise<void>;
         firePendingAttentionResets(now: number): Promise<void>;
       };
+      const events: string[] = [];
+      vi.spyOn(proto, 'rebuildQueueMirrors').mockImplementation(async () => {
+        events.push('phase:queue_mirrors');
+        return undefined;
+      });
       vi.spyOn(proto, 'recheckWebGrants').mockImplementation(async () => {
         currentTime += 1_234;
         throw new Error('phase down');
@@ -3458,7 +3464,11 @@ describe('UserConnectionDO', () => {
       vi.spyOn(proto, 'fireReadyPushes').mockResolvedValue(undefined);
       vi.spyOn(proto, 'firePendingAttentionResets').mockResolvedValue(undefined);
       const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-      const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      const logCalls: Array<{ message: unknown; fields: unknown }> = [];
+      const log = vi.spyOn(console, 'log').mockImplementation((message, fields) => {
+        logCalls.push({ message, fields });
+        events.push(`log:${String(message)}`);
+      });
 
       await doInstance.alarm();
 
@@ -3480,10 +3490,25 @@ describe('UserConnectionDO', () => {
         terminalDuringInitialWrite: 1,
         webSubscriptions: 1,
       };
-      const started = log.mock.calls.find(
-        ([message]) => message === 'User connection alarm started'
+      const reconstruction = logCalls.find(
+        call => call.message === 'User connection alarm reconstruction started'
       );
-      expect(started?.[1]).toEqual({
+      expect(reconstruction?.fields).toEqual({
+        stage: 'state_reconstruction',
+        objectFingerprint: expectedFingerprint,
+      });
+      const reconstructionIndex = events.indexOf(
+        'log:User connection alarm reconstruction started'
+      );
+      const reconstructedIndex = events.indexOf('log:State reconstructed after hibernation');
+      const startedIndex = events.indexOf('log:User connection alarm started');
+      const firstPhaseIndex = events.indexOf('phase:queue_mirrors');
+      expect(reconstructionIndex).toBeGreaterThanOrEqual(0);
+      expect(reconstructionIndex).toBeLessThan(reconstructedIndex);
+      expect(reconstructedIndex).toBeLessThan(startedIndex);
+      expect(startedIndex).toBeLessThan(firstPhaseIndex);
+      const started = logCalls.find(call => call.message === 'User connection alarm started');
+      expect(started?.fields).toEqual({
         objectFingerprint: expectedFingerprint,
         ...expectedCounters,
       });
@@ -3498,7 +3523,7 @@ describe('UserConnectionDO', () => {
         objectFingerprint: expectedFingerprint,
         ...expectedCounters,
       });
-      for (const logged of [started, failure]) {
+      for (const logged of [reconstruction?.fields, started?.fields, failure?.[1]]) {
         const serialized = JSON.stringify(logged);
         for (const raw of [
           'do-id-legacy',
@@ -3522,6 +3547,82 @@ describe('UserConnectionDO', () => {
       log.mockRestore();
       error.mockRestore();
       clock.mockRestore();
+    });
+
+    it('tracks warm socket accepts, heartbeat replacements, and disconnects in alarm logs', async () => {
+      const { doInstance } = setup();
+      expect(doInstance.getActiveSessions()).toEqual([]);
+      const startedLogs: Array<Record<string, unknown>> = [];
+      const log = vi.spyOn(console, 'log').mockImplementation((message, fields) => {
+        if (message === 'User connection alarm started' && typeof fields === 'object' && fields) {
+          startedLogs.push(fields as Record<string, unknown>);
+        }
+      });
+      try {
+        const cli = connectCliSocket(doInstance, 'cli-1');
+        const web = connectWebSocket(doInstance, 'web-1');
+        await flushAsync();
+
+        await doInstance.alarm();
+        expect(startedLogs.at(-1)).toMatchObject({
+          socketsByTag: { cli: 1, 'uts-cli': 0, web: 1 },
+          liveCliSockets: 1,
+          connectionSessions: 0,
+          connectionSessionsRowCount: 0,
+          sessionOwners: 0,
+          webSubscriptions: 0,
+        });
+
+        sendHeartbeat(doInstance, cli, [
+          makeSession('ses_one', 'busy', 'One'),
+          makeSession('ses_two', 'busy', 'Two'),
+        ]);
+        await flushAsync();
+        await doInstance.alarm();
+        expect(startedLogs.at(-1)).toMatchObject({
+          socketsByTag: { cli: 1, 'uts-cli': 0, web: 1 },
+          liveCliSockets: 1,
+          connectionSessions: 1,
+          connectionSessionsRowCount: 2,
+          sessionOwners: 2,
+        });
+
+        sendHeartbeat(doInstance, cli, [makeSession('ses_two', 'busy', 'Two')]);
+        await flushAsync();
+        await doInstance.alarm();
+        expect(startedLogs.at(-1)).toMatchObject({
+          socketsByTag: { cli: 1, 'uts-cli': 0, web: 1 },
+          liveCliSockets: 1,
+          connectionSessions: 1,
+          connectionSessionsRowCount: 1,
+          sessionOwners: 1,
+        });
+
+        await sendSubscribe(doInstance, web, 'ses_two');
+        await disconnectCli(doInstance, cli);
+        await doInstance.alarm();
+        expect(startedLogs.at(-1)).toMatchObject({
+          socketsByTag: { cli: 0, 'uts-cli': 0, web: 1 },
+          liveCliSockets: 0,
+          connectionSessions: 0,
+          connectionSessionsRowCount: 0,
+          sessionOwners: 0,
+          webSubscriptions: 1,
+        });
+
+        await doInstance.webSocketClose(web as never, 1000, 'done', true);
+        await doInstance.alarm();
+        expect(startedLogs.at(-1)).toMatchObject({
+          socketsByTag: { cli: 0, 'uts-cli': 0, web: 0 },
+          liveCliSockets: 0,
+          connectionSessions: 0,
+          connectionSessionsRowCount: 0,
+          sessionOwners: 0,
+          webSubscriptions: 0,
+        });
+      } finally {
+        log.mockRestore();
+      }
     });
 
     it('logs a failed queue read as its alarm phase and still runs the later phases', async () => {

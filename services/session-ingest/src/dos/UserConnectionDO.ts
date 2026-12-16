@@ -1009,11 +1009,18 @@ export class UserConnectionDO extends DurableObject<Env> {
   }
 
   async alarm(): Promise<void> {
+    const objectFingerprint = await this.getObjectFingerprint();
+    if (!this.stateReconstructed) {
+      console.log('User connection alarm reconstruction started', {
+        stage: 'state_reconstruction',
+        objectFingerprint,
+      });
+    }
     this.ensureState();
 
     const now = Date.now();
     console.log('User connection alarm started', {
-      objectFingerprint: await this.getObjectFingerprint(),
+      objectFingerprint,
       ...this.alarmStateCounters(),
     });
     let schedulingError: unknown;

@@ -4,7 +4,7 @@ import { capitalize, cn } from '@/lib/utils';
 import {
   requestNotSentReason,
   type RequestLogByokCandidate,
-  type RequestLogByokFailoverAttempt,
+  type RequestLogRouteFailoverAttempt,
   type RequestLogRoutingDetails,
 } from '@/lib/request-logs/routing-details';
 import { TONE_CLASSNAMES, ToneBadge } from './detail-primitives';
@@ -54,7 +54,7 @@ function byokOutcomeTone(outcome: string): StepTone {
 /** The routing decision predates failover, so the attempts decide which keys failed or served. */
 function withFailoverOutcomes(
   candidates: RequestLogByokCandidate[],
-  attempts: RequestLogByokFailoverAttempt[]
+  attempts: RequestLogRouteFailoverAttempt[]
 ): RequestLogByokCandidate[] {
   if (attempts.length === 0) return candidates;
   const outcomes = new Map<string, string>();
@@ -160,7 +160,7 @@ function FailoverNote({
   fallbackSource,
   ownerType,
 }: {
-  attempts: RequestLogByokFailoverAttempt[];
+  attempts: RequestLogRouteFailoverAttempt[];
   partnerInferenceProvider: string | undefined;
   fallbackSource: string | undefined;
   ownerType: string | null;

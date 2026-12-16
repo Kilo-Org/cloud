@@ -22,9 +22,9 @@ import type { ProviderRoute } from './get-provider';
 import type { UserByokProviderId } from './openrouter/inference-provider-id';
 import type { GatewayRequest } from './openrouter/types';
 import { GatewayRoutingConfigUnavailableError } from './routing-config';
-import type { ByokFailoverAttempt } from './routing-decision';
+import type { RouteFailoverAttempt } from './routing-decision';
 import type { Provider, ProviderType } from './types';
-import { sendUpstreamAttemptWithByokFailover } from './byok-failover';
+import { sendUpstreamWithFailover } from './route-failover';
 import type * as upstreamAttemptModule from './upstream-attempt';
 import {
   sendUpstreamAttempt,
@@ -83,8 +83,8 @@ function failoverTo(...routes: (ProviderRoute | null)[]) {
 }
 
 async function failoverAttemptsOf(result: {
-  failoverAttempts: Promise<ByokFailoverAttempt[]> | null;
-}): Promise<ByokFailoverAttempt[]> {
+  failoverAttempts: Promise<RouteFailoverAttempt[]> | null;
+}): Promise<RouteFailoverAttempt[]> {
   if (!result.failoverAttempts) throw new Error('Expected failover attempts');
   return result.failoverAttempts;
 }
@@ -108,7 +108,7 @@ function input(
   };
 }
 
-describe('sendUpstreamAttemptWithByokFailover upstream budget', () => {
+describe('sendUpstreamWithFailover upstream budget', () => {
   let now = 0;
 
   beforeEach(() => {
@@ -130,10 +130,7 @@ describe('sendUpstreamAttemptWithByokFailover upstream budget', () => {
     });
     mockedSendUpstreamAttempt.mockResolvedValueOnce(failedAttempt(500));
 
-    const result = await sendUpstreamAttemptWithByokFailover(
-      input(route('primary-key')),
-      failoverTo(next)
-    );
+    const result = await sendUpstreamWithFailover(input(route('primary-key')), failoverTo(next));
 
     expect(result.providerContext).toBe(next);
     expect(mockedSendUpstreamAttempt).toHaveBeenCalledTimes(2);
@@ -148,7 +145,7 @@ describe('sendUpstreamAttemptWithByokFailover upstream budget', () => {
   it('gives a route without failover keys the whole budget', async () => {
     mockedSendUpstreamAttempt.mockResolvedValueOnce(failedAttempt(503));
 
-    await sendUpstreamAttemptWithByokFailover(input(route('primary-key')), []);
+    await sendUpstreamWithFailover(input(route('primary-key')), []);
 
     expect(mockedSendUpstreamAttempt).toHaveBeenCalledTimes(1);
     expect(mockedSendUpstreamAttempt.mock.calls[0]?.[0].upstreamDurationBudgetMs).toBe(
@@ -164,7 +161,7 @@ describe('sendUpstreamAttemptWithByokFailover upstream budget', () => {
       return failedAttempt(503);
     });
 
-    const result = await sendUpstreamAttemptWithByokFailover(input(primary), [failover]);
+    const result = await sendUpstreamWithFailover(input(primary), [failover]);
 
     expect(result.providerContext).toBe(primary);
     expect(result.attempt.type === 'error' && result.attempt.response.status).toBe(503);
@@ -184,7 +181,7 @@ describe('sendUpstreamAttemptWithByokFailover upstream budget', () => {
       return failedAttempt(503);
     });
 
-    const result = await sendUpstreamAttemptWithByokFailover(input(primary), [failover]);
+    const result = await sendUpstreamWithFailover(input(primary), [failover]);
 
     expect(failover).toHaveBeenCalledTimes(1);
     expect(mockedSendUpstreamAttempt).toHaveBeenCalledTimes(1);
@@ -204,7 +201,7 @@ describe('sendUpstreamAttemptWithByokFailover upstream budget', () => {
       return route('failover-key');
     });
 
-    await sendUpstreamAttemptWithByokFailover(input(route('primary-key')), [failover]);
+    await sendUpstreamWithFailover(input(route('primary-key')), [failover]);
 
     expect(mockedSendUpstreamAttempt).toHaveBeenCalledTimes(2);
     expect(mockedSendUpstreamAttempt.mock.calls[1]?.[0].upstreamDurationBudgetMs).toBe(
@@ -213,7 +210,7 @@ describe('sendUpstreamAttemptWithByokFailover upstream budget', () => {
   });
 });
 
-describe('sendUpstreamAttemptWithByokFailover attempts', () => {
+describe('sendUpstreamWithFailover attempts', () => {
   let now = 0;
 
   beforeEach(() => {
@@ -270,7 +267,7 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
     );
     answerAfter(845.5, servedAttempt());
 
-    const result = await sendUpstreamAttemptWithByokFailover(
+    const result = await sendUpstreamWithFailover(
       input(route('openai-key', 'openai', 'vercel')),
       failoverTo(anthropic, bedrock, openrouter)
     );
@@ -405,10 +402,7 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
         });
         const final = streamAttempt('data: [DONE]\n\n');
         const second = route('second');
-        const result = await sendUpstreamAttemptWithByokFailover(
-          encryptedInput(),
-          failoverTo(second)
-        );
+        const result = await sendUpstreamWithFailover(encryptedInput(), failoverTo(second));
         expect(result.providerContext).toBe(second);
         expect(upstreamRequest).toHaveBeenCalledTimes(3);
         const [[first], [retry], [fallback]] = jest.mocked(upstreamRequest).mock.calls;
@@ -433,7 +427,7 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
           });
         const response = streamAttempt(body);
         const routes = failoverTo(route('second'));
-        await sendUpstreamAttemptWithByokFailover(encryptedInput(), routes);
+        await sendUpstreamWithFailover(encryptedInput(), routes);
         expect(upstreamRequest).toHaveBeenCalledTimes(1);
         expect(routes[0]).not.toHaveBeenCalled();
         expect(await response.text()).toBe(body);
@@ -486,7 +480,7 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
         streamAttempt(body.replaceAll(sharingLimit.code, code));
         const kilo = kiloRoute();
         answerAfter(10, servedAttempt());
-        const result = await sendUpstreamAttemptWithByokFailover(requestInput, failoverTo(kilo));
+        const result = await sendUpstreamWithFailover(requestInput, failoverTo(kilo));
         expect(result.providerContext).toBe(kilo);
         expect(await failoverAttemptsOf(result)).toMatchObject([
           {
@@ -518,7 +512,7 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
         );
         answerAfter(10, servedAttempt());
         const kilo = kiloRoute();
-        const result = await sendUpstreamAttemptWithByokFailover(
+        const result = await sendUpstreamWithFailover(
           { ...input(primary), userId: user.id, request: messages },
           failoverTo(kilo)
         );
@@ -632,7 +626,7 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
           const key = route('next-key', 'openrouter', 'openrouter');
           streamAttempt(body);
           answerAfter(10, servedAttempt());
-          const result = await sendUpstreamAttemptWithByokFailover(
+          const result = await sendUpstreamWithFailover(
             { ...input(primary), request },
             failoverTo(key)
           );
@@ -688,10 +682,7 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
         async (request, body) => {
           const response = streamAttempt(body);
           const routes = failoverTo(kiloRoute());
-          await sendUpstreamAttemptWithByokFailover(
-            { ...input(route('primary')), request },
-            routes
-          );
+          await sendUpstreamWithFailover({ ...input(route('primary')), request }, routes);
           expect(routes[0]).not.toHaveBeenCalled();
           expect(await response.text()).toBe(body);
         }
@@ -701,10 +692,7 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
         answerAfter(10, failedAttempt(503));
         const response = streamAttempt(rejected);
         const key = route('second');
-        const result = await sendUpstreamAttemptWithByokFailover(
-          requestInput,
-          failoverTo(key, null)
-        );
+        const result = await sendUpstreamWithFailover(requestInput, failoverTo(key, null));
         expect(result.providerContext).toBe(key);
         expect(await failoverAttemptsOf(result)).toMatchObject([
           { status: 503, outcome: 'failed-over' },
@@ -722,7 +710,7 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
         const response = streamAttempt(rejected);
         const reader = response.body?.getReader();
         const routes = failoverTo(kiloRoute());
-        const result = await sendUpstreamAttemptWithByokFailover(requestInput, routes);
+        const result = await sendUpstreamWithFailover(requestInput, routes);
         expect(result.providerContext).toBe(chatGpt);
         expect(routes[0]).not.toHaveBeenCalled();
         reader?.releaseLock();
@@ -733,10 +721,7 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
         streamAttempt(rejected);
         const response = streamAttempt('data: ok\n\n');
         const clone = jest.spyOn(response, 'clone');
-        const result = await sendUpstreamAttemptWithByokFailover(
-          requestInput,
-          failoverTo(kiloRoute())
-        );
+        const result = await sendUpstreamWithFailover(requestInput, failoverTo(kiloRoute()));
         expect(clone).not.toHaveBeenCalled();
         const attempts = await failoverAttemptsOf(result);
         expect(attempts[1].outcome).toBe('served');
@@ -759,7 +744,7 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
           const kilo = kiloRoute();
           const served = servedAttempt();
           answerAfter(10, served);
-          const result = await sendUpstreamAttemptWithByokFailover(requestInput, failoverTo(kilo));
+          const result = await sendUpstreamWithFailover(requestInput, failoverTo(kilo));
           expect(result.attempt).toBe(served);
           expect(result.providerContext).toBe(kilo);
           expect(await failoverAttemptsOf(result)).toMatchObject([
@@ -878,7 +863,7 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
       ])('passes through %s byte-for-byte without another attempt', async (_, body) => {
         const response = streamAttempt(body);
         const routes = failoverTo(kiloRoute());
-        const result = await sendUpstreamAttemptWithByokFailover(requestInput, routes);
+        const result = await sendUpstreamWithFailover(requestInput, routes);
         expect(result.providerContext).toBe(chatGpt);
         expect(routes[0]).not.toHaveBeenCalled();
         expect(mockedSendUpstreamAttempt).toHaveBeenCalledTimes(1);
@@ -888,7 +873,7 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
       it('does not inspect or retry a quota refusal when fallback is disabled', async () => {
         const response = streamAttempt(quotaRefusal);
         const clone = jest.spyOn(response, 'clone');
-        const result = await sendUpstreamAttemptWithByokFailover(requestInput, []);
+        const result = await sendUpstreamWithFailover(requestInput, []);
         expect(result.providerContext).toBe(chatGpt);
         expect(mockedSendUpstreamAttempt).toHaveBeenCalledTimes(1);
         expect(clone).not.toHaveBeenCalled();
@@ -897,7 +882,7 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
 
       it('preserves the original rejection if the next route is unavailable', async () => {
         const response = streamAttempt(rejected);
-        const result = await sendUpstreamAttemptWithByokFailover(requestInput, failoverTo(null));
+        const result = await sendUpstreamWithFailover(requestInput, failoverTo(null));
         expect(result.providerContext).toBe(chatGpt);
         expect(await response.text()).toBe(rejected);
       });
@@ -909,7 +894,7 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
           controller.abort();
           return kiloRoute();
         });
-        const result = await sendUpstreamAttemptWithByokFailover(
+        const result = await sendUpstreamWithFailover(
           { ...requestInput, signal: controller.signal },
           [next]
         );
@@ -924,7 +909,7 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
         const writer = writable.getWriter();
         const response = streamAttempt(readable);
         const routes = failoverTo(kiloRoute());
-        const pending = sendUpstreamAttemptWithByokFailover(requestInput, routes);
+        const pending = sendUpstreamWithFailover(requestInput, routes);
         const prefix = created + progress + frame('response.output_text.delta', 2, { delta: 'a' });
         await writer.write(new TextEncoder().encode(prefix));
         expect((await pending).providerContext).toBe(chatGpt);
@@ -943,7 +928,7 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
           const writer = writable.getWriter();
           const response = streamAttempt(readable);
           const routes = failoverTo(kiloRoute());
-          const pending = sendUpstreamAttemptWithByokFailover(requestInput, routes);
+          const pending = sendUpstreamWithFailover(requestInput, routes);
           await writer.write(new TextEncoder().encode(prefix));
           await jest.advanceTimersByTimeAsync(250);
           expect((await pending).providerContext).toBe(chatGpt);
@@ -960,7 +945,7 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
       answerAfter(200, upstreamJsonFailure(401, { error: { code: 'invalid_api_key' } }));
       answerAfter(300, servedAttempt());
 
-      const result = await sendUpstreamAttemptWithByokFailover(
+      const result = await sendUpstreamWithFailover(
         input(route('openai-key', 'openai', 'vercel')),
         failoverTo(route('anthropic-key', 'anthropic', 'vercel'), kilo)
       );
@@ -998,7 +983,7 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
       answerAfter(100, upstreamJsonFailure(503, { error: { code: 'unavailable' } }));
       answerAfter(100, upstreamJsonFailure(502, { error: { code: 'bad_gateway' } }));
 
-      const result = await sendUpstreamAttemptWithByokFailover(
+      const result = await sendUpstreamWithFailover(
         input(route('openai-key', 'openai', 'vercel')),
         failoverTo(kiloRoute('openrouter'))
       );
@@ -1021,7 +1006,7 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
       answerAfter(100, servedAttempt());
       const failoverRoutes = failoverTo(kiloRoute());
 
-      const result = await sendUpstreamAttemptWithByokFailover(
+      const result = await sendUpstreamWithFailover(
         input(route('openai-key', 'openai', 'vercel')),
         failoverRoutes
       );
@@ -1034,7 +1019,7 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
       answerAfter(100, upstreamJsonFailure(429, { error: { code: 'insufficient_quota' } }));
       answerAfter(100, upstreamJsonFailure(429, { error: { code: 'rate_limit_error' } }));
 
-      const result = await sendUpstreamAttemptWithByokFailover(
+      const result = await sendUpstreamWithFailover(
         input(route('openai-key', 'openai', 'vercel')),
         failoverTo(route('anthropic-key', 'anthropic', 'vercel'))
       );
@@ -1058,7 +1043,7 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
       const key = route('openrouter-key', 'openrouter', 'openrouter');
       const failoverRoutes = failoverTo(key, kiloRoute());
 
-      const result = await sendUpstreamAttemptWithByokFailover(input(chatGpt), failoverRoutes);
+      const result = await sendUpstreamWithFailover(input(chatGpt), failoverRoutes);
 
       expect(result.providerContext).toBe(key);
       expect(failoverRoutes[0]).toHaveBeenCalledTimes(1);
@@ -1096,7 +1081,7 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
       };
       const kilo = kiloRoute();
 
-      const result = await sendUpstreamAttemptWithByokFailover(
+      const result = await sendUpstreamWithFailover(
         input(chatGpt),
         failoverTo(route('openrouter-key', 'openrouter', 'openrouter'), kilo)
       );
@@ -1122,10 +1107,7 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
         skipBalanceCheck: true,
       };
 
-      const result = await sendUpstreamAttemptWithByokFailover(
-        input(chatGpt),
-        failoverTo(kiloRoute())
-      );
+      const result = await sendUpstreamWithFailover(input(chatGpt), failoverTo(kiloRoute()));
 
       expect(await failoverAttemptsOf(result)).toEqual([
         {
@@ -1158,7 +1140,7 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
     });
     answerAfter(60, servedAttempt());
 
-    const result = await sendUpstreamAttemptWithByokFailover(
+    const result = await sendUpstreamWithFailover(
       input(route('primary-key')),
       failoverTo(route('failover-key', 'anthropic'))
     );
@@ -1179,7 +1161,7 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
     answerAfter(100, upstreamJsonFailure(500, { error: { code: 'server_error' } }));
     answerAfter(200, upstreamJsonFailure(429, lastBody));
 
-    const result = await sendUpstreamAttemptWithByokFailover(
+    const result = await sendUpstreamWithFailover(
       input(route('primary-key')),
       failoverTo(route('failover-key', 'anthropic', 'vercel'))
     );
@@ -1218,7 +1200,7 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
       ),
     });
 
-    const result = await sendUpstreamAttemptWithByokFailover(
+    const result = await sendUpstreamWithFailover(
       input(route('primary-key')),
       failoverTo(route('failover-key', 'anthropic'))
     );
@@ -1243,10 +1225,7 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
       route('third-key', 'anthropic')
     );
 
-    const result = await sendUpstreamAttemptWithByokFailover(input(route('primary-key')), [
-      failover,
-      third,
-    ]);
+    const result = await sendUpstreamWithFailover(input(route('primary-key')), [failover, third]);
 
     expect(failover).toHaveBeenCalledTimes(1);
     expect(third).not.toHaveBeenCalled();
@@ -1272,10 +1251,7 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
       route('third-key', 'openrouter', 'openrouter')
     );
 
-    const result = await sendUpstreamAttemptWithByokFailover(input(route('primary-key')), [
-      failover,
-      third,
-    ]);
+    const result = await sendUpstreamWithFailover(input(route('primary-key')), [failover, third]);
 
     expect(failover).toHaveBeenCalledTimes(1);
     expect(third).not.toHaveBeenCalled();
@@ -1298,7 +1274,7 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
       route('third-key', 'openrouter', 'openrouter')
     );
 
-    const result = await sendUpstreamAttemptWithByokFailover(
+    const result = await sendUpstreamWithFailover(
       { ...input(route('primary-key')), signal: controller.signal },
       [failover, third]
     );
@@ -1317,7 +1293,7 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
     answerAfter(100, upstreamJsonFailure(503, {}));
     answerAfter(100, failedAttempt(500));
 
-    await sendUpstreamAttemptWithByokFailover(
+    await sendUpstreamWithFailover(
       input({ ...route('primary-key'), onUpstreamFailure: onPrimaryFailure }),
       failoverTo(
         { ...route('failover-key', 'anthropic'), onUpstreamFailure: onFailoverFailure },
@@ -1332,7 +1308,7 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
   it('does not report a failure to a route that served or whose client disconnected', async () => {
     const onServed = jest.fn();
     answerAfter(100, servedAttempt());
-    await sendUpstreamAttemptWithByokFailover(
+    await sendUpstreamWithFailover(
       input({ ...route('primary-key'), onUpstreamFailure: onServed }),
       failoverTo(route('failover-key', 'anthropic'))
     );
@@ -1344,7 +1320,7 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
       controller.abort();
       return upstreamJsonFailure(500, {});
     });
-    await sendUpstreamAttemptWithByokFailover(
+    await sendUpstreamWithFailover(
       {
         ...input({ ...route('primary-key'), onUpstreamFailure: onDisconnected }),
         signal: controller.signal,
@@ -1358,10 +1334,7 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
     answerAfter(100, servedAttempt());
     const failoverRoutes = failoverTo(route('failover-key', 'anthropic'));
 
-    const result = await sendUpstreamAttemptWithByokFailover(
-      input(route('primary-key')),
-      failoverRoutes
-    );
+    const result = await sendUpstreamWithFailover(input(route('primary-key')), failoverRoutes);
 
     expect(result.failoverAttempts).toBeNull();
     expect(failoverRoutes[0]).not.toHaveBeenCalled();
@@ -1371,10 +1344,7 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
     answerAfter(100, upstreamJsonFailure(429, { error: { code: 'insufficient_quota' } }));
     const failoverRoutes = failoverTo(null, null);
 
-    const result = await sendUpstreamAttemptWithByokFailover(
-      input(route('primary-key')),
-      failoverRoutes
-    );
+    const result = await sendUpstreamWithFailover(input(route('primary-key')), failoverRoutes);
 
     expect(result.failoverAttempts).toBeNull();
     expect(failoverRoutes[0]).toHaveBeenCalledTimes(1);
@@ -1389,7 +1359,7 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
   it('records nothing for a route without failover keys', async () => {
     answerAfter(100, upstreamJsonFailure(429, { error: { code: 'insufficient_quota' } }));
 
-    const result = await sendUpstreamAttemptWithByokFailover(input(route('primary-key')), []);
+    const result = await sendUpstreamWithFailover(input(route('primary-key')), []);
 
     expect(result.failoverAttempts).toBeNull();
   });
@@ -1400,10 +1370,7 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
     const anthropic = route('anthropic-key', 'anthropic', 'vercel');
     const failoverRoutes = failoverTo(null, anthropic, route('third-key', 'openrouter'));
 
-    const result = await sendUpstreamAttemptWithByokFailover(
-      input(route('primary-key')),
-      failoverRoutes
-    );
+    const result = await sendUpstreamWithFailover(input(route('primary-key')), failoverRoutes);
 
     expect(result.providerContext).toBe(anthropic);
     expect(mockedSendUpstreamAttempt.mock.calls[1]?.[0].providerContext).toBe(anthropic);
@@ -1425,10 +1392,7 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
     const anthropic = route('anthropic-key', 'anthropic', 'vercel');
     const failoverRoutes = failoverTo(anthropic, null, null);
 
-    const result = await sendUpstreamAttemptWithByokFailover(
-      input(route('primary-key')),
-      failoverRoutes
-    );
+    const result = await sendUpstreamWithFailover(input(route('primary-key')), failoverRoutes);
 
     expect(result.providerContext).toBe(anthropic);
     expect(mockedSendUpstreamAttempt).toHaveBeenCalledTimes(2);
@@ -1458,7 +1422,7 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
     answerAfter(100, upstreamFailure(429, body));
     answerAfter(100, servedAttempt());
 
-    const result = await sendUpstreamAttemptWithByokFailover(
+    const result = await sendUpstreamWithFailover(
       input(route('primary-key')),
       failoverTo(route('failover-key', 'anthropic'))
     );
@@ -1499,7 +1463,7 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
     answerAfter(100, upstreamJsonFailure(429, body));
     answerAfter(100, servedAttempt());
 
-    const result = await sendUpstreamAttemptWithByokFailover(
+    const result = await sendUpstreamWithFailover(
       input(route('primary-key')),
       failoverTo(route('failover-key', 'anthropic'))
     );
@@ -1515,7 +1479,7 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
     answerAfter(100, upstreamFailure(429, body));
     answerAfter(100, servedAttempt());
 
-    const result = await sendUpstreamAttemptWithByokFailover(
+    const result = await sendUpstreamWithFailover(
       input(route('primary-key')),
       failoverTo(route('failover-key', 'anthropic'))
     );
@@ -1537,7 +1501,7 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
     answerAfter(100, upstreamFailure(429, stalled));
     answerAfter(100, servedAttempt());
 
-    const result = await sendUpstreamAttemptWithByokFailover(
+    const result = await sendUpstreamWithFailover(
       input(route('primary-key')),
       failoverTo(route('failover-key', 'anthropic'))
     );
@@ -1579,7 +1543,7 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
       return servedAttempt();
     });
 
-    const result = await sendUpstreamAttemptWithByokFailover(
+    const result = await sendUpstreamWithFailover(
       input(route('primary-key')),
       failoverTo(route('failover-key', 'anthropic'))
     );
@@ -1603,9 +1567,7 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
       return route('failover-key', 'anthropic');
     });
 
-    const result = await sendUpstreamAttemptWithByokFailover(input(route('primary-key')), [
-      failover,
-    ]);
+    const result = await sendUpstreamWithFailover(input(route('primary-key')), [failover]);
 
     expect((await failoverAttemptsOf(result)).map(attempt => attempt.duration_ms)).toEqual([
       250, 751,
@@ -1618,9 +1580,7 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
       throw new GatewayRoutingConfigUnavailableError('gatewayModels[vercel]');
     });
 
-    const result = await sendUpstreamAttemptWithByokFailover(input(route('primary-key')), [
-      failover,
-    ]);
+    const result = await sendUpstreamWithFailover(input(route('primary-key')), [failover]);
 
     expect(result.attempt.type).toBe('error');
     if (result.attempt.type === 'error') {
@@ -1638,7 +1598,7 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
       throw new GatewayRoutingConfigUnavailableError('gatewayModels[vercel]');
     });
 
-    const result = await sendUpstreamAttemptWithByokFailover(input(route('primary-key')), [
+    const result = await sendUpstreamWithFailover(input(route('primary-key')), [
       async () => route('second-key', 'anthropic'),
       failover,
     ]);

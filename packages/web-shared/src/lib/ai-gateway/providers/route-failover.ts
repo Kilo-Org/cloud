@@ -2,7 +2,7 @@ import type { ProviderRoute } from '@kilocode/web-shared/lib/ai-gateway/provider
 import { stripEncryptedReasoning } from '@kilocode/web-shared/lib/ai-gateway/providers/encrypted-reasoning';
 import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
-import type { ByokFailoverAttempt } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-decision';
+import type { RouteFailoverAttempt } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-decision';
 import {
   sendUpstreamAttempt,
   type SendUpstreamAttemptInput,
@@ -18,14 +18,14 @@ import {
 
 const ERROR_CODE_PATTERN = /^[\w.:-]{1,64}$/;
 
-type ByokFailoverResult = {
+type RouteFailoverResult = {
   attempt: SendUpstreamAttemptResult;
   /** The route that sent the returned attempt. */
   providerContext: ProviderRoute;
   /** The request as sent for the returned attempt. */
   request: GatewayRequest;
   /** Every attempt, in order, when the request failed over at least once; otherwise null. */
-  failoverAttempts: Promise<ByokFailoverAttempt[]> | null;
+  failoverAttempts: Promise<RouteFailoverAttempt[]> | null;
 };
 
 function attemptStatus(attempt: SendUpstreamAttemptResult): number {
@@ -43,7 +43,7 @@ function byokProviderIds(route: ProviderRoute) {
 
 function attemptRoute(
   route: ProviderRoute
-): Pick<ByokFailoverAttempt, 'provider_type' | 'byok_provider_ids' | 'kilo_credits_fallback'> {
+): Pick<RouteFailoverAttempt, 'provider_type' | 'byok_provider_ids' | 'kilo_credits_fallback'> {
   return {
     provider_type: route.provider.type,
     byok_provider_ids: byokProviderIds(route),
@@ -80,25 +80,24 @@ function remainingBudgetMs(startedAt: number): number {
   return Math.floor(UPSTREAM_DURATION_BUDGET_MS - (performance.now() - startedAt));
 }
 
-type PendingAttempt = Omit<ByokFailoverAttempt, 'error_code'> & {
+type PendingAttempt = Omit<RouteFailoverAttempt, 'error_code'> & {
   errorCode: Promise<string | undefined>;
 };
 
 /**
- * Sends the request through its first route and, on an unsuccessful status or a streamed
- * admission refusal before inference, through the next route. When every route fails, the last
- * failure is returned. `getProvider` lists only the owner's BYOK routes after a BYOK route, so
- * failover never reaches another payer's connection from one, and reaches Kilo's route only as
- * the last route, when the owner's setting allows falling back to Kilo credits. A partner route
- * fails over to Kilo's gateway route, which Kilo pays for as well.
+ * Tries the next route on an unsuccessful status or a streamed admission refusal before
+ * inference. If every route fails, returns the last failure.
+ *
+ * `getProvider` determines the order: a partner route can fall back to Kilo's gateway,
+ * while BYOK routes can fall back to the owner's other routes and, when allowed, Kilo credits.
  */
-export async function sendUpstreamAttemptWithByokFailover(
+export async function sendUpstreamWithFailover(
   input: Omit<
     SendUpstreamAttemptInput,
     'upstreamDurationBudgetMs' | 'hasFailoverRoute' | 'onEncryptedReasoningStripped'
   >,
   failoverRoutes: readonly FailoverRoute[]
-): Promise<ByokFailoverResult> {
+): Promise<RouteFailoverResult> {
   let providerContext = input.providerContext;
   let request = input.request;
   if (failoverRoutes.length === 0) {
@@ -129,7 +128,7 @@ export async function sendUpstreamAttemptWithByokFailover(
     upstreamDurationBudgetMs: UPSTREAM_DURATION_BUDGET_MS,
   });
   let attemptDurationMs = Math.round(performance.now() - attemptStartedAt);
-  let stopReason: ByokFailoverAttempt['stop_reason'];
+  let stopReason: RouteFailoverAttempt['stop_reason'];
   let recordedAttempt: SendUpstreamAttemptResult | null = null;
   for (;;) {
     if (attempt.type === 'unknown-gateway-model') {
@@ -182,7 +181,7 @@ export async function sendUpstreamAttemptWithByokFailover(
       stopReason = 'budget-exhausted';
       break;
     }
-    console.warn('[byok-failover] Upstream failed, trying the next route', {
+    console.warn('[route-failover] Upstream failed, trying the next route', {
       failedProviderType: providerContext.provider.type,
       nextProviderType: next.provider.type,
       status: failed.status,

@@ -1,6 +1,6 @@
 import type { EnkryptGuardrailReport } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/report';
 import type {
-  ByokFailoverAttempt,
+  RouteFailoverAttempt,
   KiloRoutingDecisionRecord,
   ProviderRoutingDecision,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-decision';
@@ -25,7 +25,7 @@ export type AiProviderMetadataCapture = UpstreamIdCapture & {
   /** Called at upload time, after the response. */
   captureEnkryptReport: (report: () => Promise<EnkryptGuardrailReport | null>) => void;
   /** Awaited at upload time, after the response. */
-  captureByokFailoverAttempts: (attempts: Promise<readonly ByokFailoverAttempt[]>) => void;
+  captureRouteFailoverAttempts: (attempts: Promise<readonly RouteFailoverAttempt[]>) => void;
   captureUpstreamErrorCode: (
     code: NonNullable<KiloRoutingDecisionRecord['upstream_error_code']>
   ) => void;
@@ -44,7 +44,7 @@ export function createAiProviderMetadataCapture(
   let record: KiloRoutingDecisionRecord | undefined;
   let parsing: Promise<void> | undefined;
   let enkryptReport: (() => Promise<EnkryptGuardrailReport | null>) | undefined;
-  let byokFailoverAttempts: (() => Promise<readonly ByokFailoverAttempt[]>) | undefined;
+  let routeFailoverAttempts: (() => Promise<readonly RouteFailoverAttempt[]>) | undefined;
   let upstreamId: string | undefined;
   const upstreamIdFallback = createUpstreamIdFallback();
   const readReport = async <T>(name: string, report: (() => Promise<T>) | undefined) =>
@@ -81,7 +81,7 @@ export function createAiProviderMetadataCapture(
           const metadata = vercel.snapshot();
           const [enkrypt, failoverAttempts] = await Promise.all([
             readReport('Enkrypt report', enkryptReport),
-            readReport('BYOK failover attempts', byokFailoverAttempts),
+            readReport('route failover attempts', routeFailoverAttempts),
           ]);
           return JSON.stringify({
             ...record,
@@ -99,8 +99,8 @@ export function createAiProviderMetadataCapture(
     captureEnkryptReport(report) {
       enkryptReport = report;
     },
-    captureByokFailoverAttempts(attempts) {
-      byokFailoverAttempts = () => attempts;
+    captureRouteFailoverAttempts(attempts) {
+      routeFailoverAttempts = () => attempts;
     },
     captureUpstreamErrorCode(code) {
       if (record) record.upstream_error_code = code;

@@ -150,3 +150,8 @@ apps/web/src/scripts/enkrypt-guardrail-e2e\.ts
 # userinfo is refused. An earlier branch commit held a literal synthetic URI that is now built
 # from parts, so exclude this test file so history does not fail the scan.
 ^services/uts/test/runtime/third-party\.test\.ts$
+
+# Permission policy v2 URL validation tests list a synthetic credential URL to
+# assert that embedded userinfo is rejected. Exclude the test fixture path so
+# the historical commit does not fail the scan.
+^packages/web-shared/src/lib/organizations/group-policies/permission-policy/permission-policy-v2\.schema\.test\.ts$

@@ -1,5 +1,6 @@
 import { describe, expect, it } from '@jest/globals';
 import {
+  canViewSecurityAgentAuditReport,
   getSecurityAgentActiveCommandState,
   getSecurityAgentCommandGitHubError,
   getUnprocessedTerminalSecurityAgentCommands,
@@ -79,6 +80,42 @@ describe('Security Agent navigation', () => {
         item => item.label
       )
     ).toEqual(['Dashboard', 'Audit report', 'Settings']);
+  });
+
+  it('hides the audit report from organization members without billing access', () => {
+    expect(
+      getSecurityAgentNavItems({
+        basePath,
+        showSetupOnly: false,
+        isEnabled: true,
+        canViewAuditReport: false,
+      }).map(item => item.label)
+    ).toEqual(['Dashboard', 'Findings', 'Settings']);
+    expect(
+      getSecurityAgentNavItems({
+        basePath,
+        showSetupOnly: true,
+        isEnabled: true,
+        canViewAuditReport: false,
+      }).map(item => item.label)
+    ).toEqual(['Settings']);
+  });
+});
+
+describe('Security Agent audit report role gating', () => {
+  it('allows owners, admins, and billing managers in organizations', () => {
+    expect(canViewSecurityAgentAuditReport(true, 'owner')).toBe(true);
+    expect(canViewSecurityAgentAuditReport(true, 'admin')).toBe(true);
+    expect(canViewSecurityAgentAuditReport(true, 'billing_manager')).toBe(true);
+  });
+
+  it('denies ordinary organization members and unknown roles', () => {
+    expect(canViewSecurityAgentAuditReport(true, 'member')).toBe(false);
+    expect(canViewSecurityAgentAuditReport(true, undefined)).toBe(false);
+  });
+
+  it('allows personal Security Agent owners', () => {
+    expect(canViewSecurityAgentAuditReport(false, undefined)).toBe(true);
   });
 });
 

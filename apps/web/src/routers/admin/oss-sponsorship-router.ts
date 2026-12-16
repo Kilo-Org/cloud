@@ -32,11 +32,14 @@ import {
 import { TRPCError } from '@trpc/server';
 import { getPrimaryGitHubIntegrationForOrganization } from '@/lib/integrations/db/platform-integrations';
 import { getAgentConfig } from '@/lib/agent-config/db/agent-configs';
+import { creditManagerProcedure } from '@/lib/trpc/admin-procedures';
+
+const MAX_OSS_MONTHLY_CREDITS_DOLLARS = 10_000;
 
 const OssCsvRowSchema = z.object({
   githubUrl: z.string().url(),
   email: z.string().email(),
-  creditsDollars: z.number().nonnegative(),
+  creditsDollars: z.number().nonnegative().max(MAX_OSS_MONTHLY_CREDITS_DOLLARS),
   tier: z.union([z.literal(1), z.literal(2), z.literal(3)]),
 });
 
@@ -211,7 +214,7 @@ async function processOssRow(
 }
 
 export const ossSponsorshipRouter = createTRPCRouter({
-  processOssCsv: adminProcedure
+  processOssCsv: creditManagerProcedure
     .meta({ adminAudit: { kind: 'handler', actions: ['oss_sponsorship.enroll'] } })
     .input(ProcessOssCsvInputSchema)
     .mutation(async ({ input, ctx }): Promise<ProcessOssCsvResult[]> => {
@@ -427,13 +430,13 @@ export const ossSponsorshipRouter = createTRPCRouter({
       }));
     }),
 
-  addExistingOrgToOss: adminProcedure
+  addExistingOrgToOss: creditManagerProcedure
     .meta({ adminAudit: { kind: 'handler', actions: ['oss_sponsorship.enroll'] } })
     .input(
       z.object({
         organizationId: z.string().uuid(),
         tier: z.union([z.literal(1), z.literal(2), z.literal(3)]),
-        monthlyTopUpDollars: z.number().nonnegative(),
+        monthlyTopUpDollars: z.number().nonnegative().max(MAX_OSS_MONTHLY_CREDITS_DOLLARS),
         addInitialGrant: z.boolean(),
         sendEmail: z.boolean().default(false),
       })

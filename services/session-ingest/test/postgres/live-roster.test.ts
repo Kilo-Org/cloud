@@ -356,9 +356,9 @@ describe('live roster correctness invariants', () => {
     await expect(read(organizationA)).resolves.toEqual([]);
     await expect(read(childOrganization)).resolves.toEqual([]);
     expect((await read(null)).map(row => row.sessionId)).toContain(personalSession);
-    expect((await read(organizationB)).map(({ sessionId, fence }) => ({ sessionId, fence }))).toEqual(
-      unrelated.claimed
-    );
+    expect(
+      (await read(organizationB)).map(({ sessionId, fence }) => ({ sessionId, fence }))
+    ).toEqual(unrelated.claimed);
     await expect(claim([orgBSession], organizationB, incarnation)).resolves.toEqual(unrelated);
   });
 

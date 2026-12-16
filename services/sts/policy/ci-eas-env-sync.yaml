@@ -1,5 +1,7 @@
-# Kilo-Org/cloud EAS configuration reconciler: the `reconcile` job of `reconcile-env-vars.yml`
-# called by `sync-env-vars.yml` in GitHub environment `production-eas-env-sync`.
+# Kilo-Org/cloud EAS plaintext environment variable reconciler: the `reconcile` job of
+# `reconcile-env-vars.yml` called by `sync-env-vars.yml` in GitHub environment
+# `production-eas-env-sync`. Reads `EXPO_TOKEN` and `SENTRY_AUTH_TOKEN` from `/shared` to reconcile
+# EAS plaintext variables declared in `config/env/eas.yaml` and the Sentry build secret.
 workload: ci-eas-env-sync
 environments: [production]
 identity:

@@ -265,9 +265,17 @@ export async function readEasPlainVars(
   const current = new Map<string, string>();
   const recordIds = new Map<string, string>();
   const skippedProtected: string[] = [];
+  const targetScope = scope.scope.toUpperCase();
+  const targetEnvironments = new Set<string>(scope.environments);
 
   for (const item of variables) {
-    if (!matchesTarget(item, scope)) continue;
+    if (item.scope !== targetScope) continue;
+    if (!matchesTarget(item, scope)) {
+      if (item.environments?.some(env => targetEnvironments.has(env.toLowerCase()))) {
+        skippedProtected.push(item.name);
+      }
+      continue;
+    }
     if (!isPublicString(item) || typeof item.value !== 'string') {
       skippedProtected.push(item.name);
       continue;

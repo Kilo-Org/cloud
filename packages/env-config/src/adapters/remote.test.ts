@@ -554,7 +554,11 @@ describe('EAS GraphQL adapter', () => {
 
     // Preserves exact leading/trailing spaces and treats null visibility as protected.
     expect(read.current.get('STALE_VAR')).toBe('  padded value  ');
-    expect(read.skippedProtected.sort()).toEqual(['NULL_VISIBILITY_VAR', 'SENTRY_AUTH_TOKEN']);
+    expect(read.skippedProtected.sort()).toEqual([
+      'NULL_VISIBILITY_VAR',
+      'SENTRY_AUTH_TOKEN',
+      'SHARED_PREVIEW_VAR',
+    ]);
     expect(read.current.has('SHARED_PREVIEW_VAR')).toBe(false);
 
     const plan = computeReconcilePlan({
@@ -696,7 +700,7 @@ describe('EAS GraphQL adapter', () => {
       const protectedKeys = ['SENSITIVE_VAR', 'SECRET_VAR', 'FILE_VAR'];
       const variables = [
         { ...record, id: 'wrong-scope', scope: otherScope },
-        { ...record, id: 'wrong-environment', environments: ['production'] },
+        { ...record, id: 'wrong-environment', environments: ['staging'] },
         {
           ...record,
           id: 'other-protected',
@@ -708,7 +712,7 @@ describe('EAS GraphQL adapter', () => {
           ...record,
           id: 'other-env-protected',
           name: 'OTHER_SENSITIVE',
-          environments: ['preview'],
+          environments: ['staging'],
           visibility: 'SENSITIVE',
         },
         { ...record, id: 'sensitive-id', name: 'SENSITIVE_VAR', visibility: 'SENSITIVE' },
@@ -814,6 +818,90 @@ describe('EAS GraphQL adapter', () => {
       expect(writes).toHaveLength(2);
     }
   );
+
+  it('preflights overlapping EAS bindings before writing and ignores disjoint bindings', async () => {
+    const projectId = '2cf05e39-90b5-48a5-a8a5-e0b3423cf3f4';
+    const target: EasTargetScope = {
+      projectId,
+      scope: 'project',
+      environments: ['production', 'preview', 'development'],
+    };
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'env-config-eas-preflight-'));
+    tempDirs.push(dir);
+    const manifestPath = path.join(dir, 'env.yaml');
+    fs.writeFileSync(
+      manifestPath,
+      `
+targets:
+  eas:mobile:
+    kind: eas
+    projectId: ${projectId}
+  eas:mobile-all:
+    kind: eas
+    projectId: ${projectId}
+    environments: [production, preview, development]
+vars:
+  BUILD_LABEL:
+    description: Production build label.
+    production: production
+    targets: [eas:mobile]
+  CI:
+    description: CI mode for all builds.
+    production: '1'
+    targets: [eas:mobile-all]
+  DISJOINT:
+    description: Can coexist with a custom environment.
+    production: '1'
+    targets: [eas:mobile-all]
+`
+    );
+    const writes: string[] = [];
+    const liveRecord = { scope: 'PROJECT', visibility: 'PUBLIC', type: 'STRING', value: 'old' };
+    const retry = {
+      fetch: async (_url: string, init?: RequestInit) => {
+        const { query } = JSON.parse(typeof init?.body === 'string' ? init.body : '');
+        if (!query.includes('query EnvironmentVariablesByAppId')) writes.push(query);
+        return Response.json({
+          data: {
+            app: {
+              byId: {
+                id: projectId,
+                environmentVariables: [
+                  { ...liveRecord, id: 'preview-id', name: 'CI', environments: ['PREVIEW'] },
+                  {
+                    ...liveRecord,
+                    id: 'custom-id',
+                    name: 'DISJOINT',
+                    environments: ['staging'],
+                  },
+                ],
+              },
+            },
+          },
+        });
+      },
+    };
+    const read = await readEasPlainVars(target, { expoToken: 'expo_tok', retry });
+    expect(read.skippedProtected).toEqual(['CI']);
+    expect([...read.current]).toEqual([]);
+
+    const options = {
+      manifest: loadManifest(manifestPath),
+      repoRoot: dir,
+      auth: { expoToken: 'expo_tok', retry },
+    };
+    const plans = await reconcileRemoteTargets({ ...options, apply: false });
+    expect(plans.map(plan => plan.creates.map(op => op.key))).toEqual([
+      ['BUILD_LABEL'],
+      ['DISJOINT'],
+    ]);
+    await expect(reconcileRemoteTargets({ ...options, apply: true })).rejects.toMatchObject({
+      name: 'ProtectedVarConflictError',
+      targetId: 'eas:mobile-all',
+      conflicts: ['CI'],
+    });
+    expect(writes).toEqual([]);
+  });
 
   it('does not trust shared records from an unexpected account', async () => {
     const projectId = '2cf05e39-90b5-48a5-a8a5-e0b3423cf3f4';

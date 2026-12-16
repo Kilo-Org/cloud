@@ -10,7 +10,6 @@ import {
   Clock,
   Shield,
   ShieldCheck,
-  Ban,
   DatabaseBackup,
   BarChart,
   Bot,
@@ -73,9 +72,9 @@ const userManagementItems: MenuItem[] = [
     icon: () => <Users />,
   },
   {
-    title: () => 'Safety Identifiers',
-    url: '/admin/safety-identifiers',
-    icon: () => <FileSearch />,
+    title: () => 'Abuse Prevention',
+    url: '/admin/abuse',
+    icon: () => <Shield />,
   },
   {
     title: () => 'Deletion queue',
@@ -111,16 +110,6 @@ const userManagementItems: MenuItem[] = [
     title: () => 'Internal Bot Users',
     url: '/admin/internal-bot-users',
     icon: () => <Bot />,
-  },
-  {
-    title: () => 'Bulk Block',
-    url: '/admin/bulk-block',
-    icon: () => <Ban />,
-  },
-  {
-    title: () => 'Blacklisted Domains',
-    url: '/admin/blacklisted-domains',
-    icon: () => <Shield />,
   },
   {
     title: () => 'Maintenance',

@@ -1,5 +1,5 @@
 import { reasonAllowed, UTS_BOT_KEY_FLAGGED_GRACE_HOURS } from '@kilocode/uts-contracts';
-import { and, eq, gt, inArray, sql, type SQLWrapper } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNull, sql, type SQLWrapper } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
 import {
   endBrowserSessionsOf,

@@ -1,169 +1,171 @@
-# Centralized non-secret Vercel production environment variables.
-
 vars:
   AGENT_ENV_VARS_PUBLIC_KEY:
     description: Production non-secret Vercel config for AGENT_ENV_VARS_PUBLIC_KEY.
     production: LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUlJQklqQU5CZ2txaGtpRzl3MEJBUUVGQUFPQ0FROEFNSUlCQ2dLQ0FRRUF4WjlYWEhwQXZURlhPa3BCUG9LUgpqQVZtL2N0WGw1OWNiZmkzUGpDUFdmY3NjV21jVExnSlBJNFExaExoS1kvR0t2Lzh1RkloV00wRytrQUEyQTc3CnNDcmNncWhkNnFTUWtCcURoUDJlRVJwL3poTDRhSGZUZlZScm1sN1FEd09JZmI5K1Jzcnc5cjFDQ1dqTWZNL1MKNGcyVDVSMWNDRkFuTDJNNkJsQTFkSmlhaDljaG0zTXkvQlVRK0hmcVl4SWZDdVVBVmNvYjdCTUh5ZnUvUmtBeAp4T2hjajhlYzVGNUtmR0U5clM0QUFvQU1kekFvQytvMElMNVFuclZBM0xpamxzV2VTQ28zZy9JWkx0M2pzUHNZCm50ckRLTXN4NG54OS92elV0OEZRWlhrUktSTFdjMTlNUHM0WVRSOUhWOVFjMUJ5QVRUVm1nWDhQRXVieW5HMjIKc3dJREFRQUIKLS0tLS1FTkQgUFVCTElDIEtFWS0tLS0tCg==
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
     allowPublicName: Public non-secret Vercel configuration (AGENT_ENV_VARS_PUBLIC_KEY); verified not a secret.
   APPLE_APP_APPLE_ID:
     description: Production non-secret Vercel config for APPLE_APP_APPLE_ID.
     production: '6761193135'
     targets:
-      - vercel:kilocode-ai-gateway
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   APPLE_APP_BUNDLE_ID:
     description: Production non-secret Vercel config for APPLE_APP_BUNDLE_ID.
     production: com.kilocode.kiloapp
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   APPLE_IAP_ENVIRONMENT:
     description: Production non-secret Vercel config for APPLE_IAP_ENVIRONMENT.
     production: Production
     targets:
-      - vercel:kilocode-ai-gateway
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   APPLE_IAP_ISSUER_ID:
     description: Production non-secret Vercel config for APPLE_IAP_ISSUER_ID.
     production: cb10bd2a-79e4-4162-8485-241b42909f42
     targets:
-      - vercel:kilocode-ai-gateway
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   APPLE_IAP_KEY_ID:
     description: Production non-secret Vercel config for APPLE_IAP_KEY_ID.
     production: KG897NQTQV
     targets:
-      - vercel:kilocode-ai-gateway
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
     allowPublicName: Public non-secret Vercel configuration (APPLE_IAP_KEY_ID); verified not a secret.
   APPLE_TEAM_ID:
     description: Production non-secret Vercel config for APPLE_TEAM_ID.
     production: X96D76J65Z
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   BENCHMARK_CATALOG_BEARER_ACCEPT:
     description: Production non-secret Vercel configuration variable `BENCHMARK_CATALOG_BEARER_ACCEPT` for kilocode-ai-gateway.
     production: legacy-and-uts
     targets:
-      - vercel:kilocode-ai-gateway
+    - vercel:kilocode-ai-gateway
   BITBUCKET_CLIENT_ID:
     description: Production non-secret Vercel config for BITBUCKET_CLIENT_ID.
     production: Jc3XkYW8EsEw8wGIu5j8CE3J0HjFN2V5
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID:
     description: Production non-secret Vercel config for BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID.
     production: bitbucket-oauth-prod-2026-06
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
     allowPublicName: Public non-secret Vercel configuration (BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID); verified not a secret.
   BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY:
     description: Production non-secret Vercel config for BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY.
     production: LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUlJQ0lqQU5CZ2txaGtpRzl3MEJBUUVGQUFPQ0FnOEFNSUlDQ2dLQ0FnRUFwdmhOMFZLbmFhOHB2ZERuSExDdQpMOW4xZi9vT0ZYUm9acXlNMXNvK2p4U0dJMjRRS1RMUW5kOHpscGFUTHpnejIyZ3U0N2dBUFdpQmFWYnpydm00CkZ4MFoxRWtuTXlXanIveEVQYjlQOEppN0VjWVlYc0N3QTZTU2M1WHF5WmttR0RmSkhWVjhCT2NBelFrcGVnNFcKNDR1WGFlMHhWWk1PWSs4dzUweFY0a2hDa2ZaR0l0TVhCOWppREhOTjFlZk9obDJMN2F4d3lsejJQL0Z5K3dpLwo3MS9oUkdzUUFZd1hEUmJEVVlCQzI1eWVTK2c0RXVaMnFlYjB4Z0p2cnpFRVFmcmJraVU0STdoUWJXM20yNENkCkwvNEJnM1RyNkZqNmZLbXI4SUVRdVF3aTkyWGlFdHVJWTFRaDNMWDd6ZUZaWVFhZCtkdUtobHBvWWVsdk1QcVAKR3M5WXJGQmR3cm9lUWI3c3l3UXhGUkZBUUgwK2N3WnRLbE00ZVE5QVc3Zzd2TGpvRm01enJOVmFqalorZjZOKwpHU25LUTdzYzRRT0FyWkh2NVNaRzJ0eE82NTVLQ0RJL09FajljOWJ2dlZTdHo4L1JHeml5aE9NM0t4c1BnSFgwCm9SM1d2MS9RSHV0WFI0UVYyZkQ2eVFmak1vOWRMeGREYzhFR0xsS3ZaT2Q1U2N0a21MUEN4a0w0bXNVbnBISEcKL240eCtkM20yVTU5SG9ZWUE2cFlYaG5uN25pZFovV1NlVEpZb1BHc1VsUEUrdU5vQzJXSkllVUZIcGtuVXUxQQpqT21tTXpWTS8xeUNBRUNzTWNsajFsck4zeEFtOFhYNXR3Zmdrb25mM3hhenp0bkQvaFBwOFVSZENTQnJBOW5WCk1HUFZPek1MZ3pzc2hZRTRoMzYzbHdVQ0F3RUFBUT09Ci0tLS0tRU5EIFBVQkxJQyBLRVktLS0tLQo=
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
     allowPublicName: Public non-secret Vercel configuration (BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY); verified not a secret.
   BLACKLIST_DOMAINS_AI_GATEWAY:
     description: Production non-secret Vercel config for BLACKLIST_DOMAINS (kilocode-ai-gateway).
     production: hotanmi.com|wangzhoxia.org|dugi.tokyo|soraka.edu.kg|krystalyte.org|haoyuno.org|j7z.org|bakethong.us|edu.pl|baofule.org|duattrr.us|olthedro.us|navynatathog.us|vipropp.us|ctb.baofule.org|tuongtac9999.us|adkhunh.us|rymtoti.us|ppnhansu.us|ablecharterschool.us|bbuupp.us|lafadyv.us|balodep.us|bbphutsg.us|atpm.us|hendiao.org|phuctnd1.us|ancd.us|anythingthat.org|tantabount.com|6tws.us|yah.edu.kg|phctool.com|grup.us|aizf.uk|kuns.edu.rs|yah.edu.kg|g.brandnewp.cc|i.arrangeej.com|c.daughteru.com|bb.edu.kg|donganh.bh.edu.vn|theba.us|ector.us|duckduckweb.me|dogego.me|comewithme.me|duckducknotion.com|duckduckcity.com|bubugo.me|ggff.net|englavera.com
     targets:
-      - target: vercel:kilocode-ai-gateway
-        as: BLACKLIST_DOMAINS
+    - target: vercel:kilocode-ai-gateway
+      as: BLACKLIST_DOMAINS
   BLACKLIST_DOMAINS_APP:
     description: Production non-secret Vercel config for BLACKLIST_DOMAINS (kilocode-app).
     production: hotanmi.com|wangzhoxia.org|dugi.tokyo|soraka.edu.kg|krystalyte.org|haoyuno.org|j7z.org|bakethong.us|edu.pl|baofule.org|duattrr.us|olthedro.us|navynatathog.us|vipropp.us|ctb.baofule.org|tuongtac9999.us|adkhunh.us|rymtoti.us|ppnhansu.us|ablecharterschool.us|bbuupp.us|lafadyv.us|balodep.us|bbphutsg.us|atpm.us|hendiao.org|phuctnd1.us|ancd.us|anythingthat.org|tantabount.com|6tws.us|yah.edu.kg|phctool.com|grup.us|aizf.uk|kuns.edu.rs|yah.edu.kg|g.brandnewp.cc|i.arrangeej.com|c.daughteru.com|bb.edu.kg|donganh.bh.edu.vn|theba.us|ector.us|duckduckweb.me|dogego.me|comewithme.me|duckducknotion.com|duckduckcity.com|bubugo.me|ggff.net|englavera.com|sixthirtydance.org|accesswiki.net|shopsprint.org|tohal.org|hush2u.com|cloudvxz.com|ccwu.cc|de5.net|moonairse.com|leadharbor.org
     targets:
-      - target: vercel:kilocode-app
-        as: BLACKLIST_DOMAINS
+    - target: vercel:kilocode-app
+      as: BLACKLIST_DOMAINS
   BYOK_KMS_EXPECTED_ORIGIN:
     description: Production non-secret Vercel configuration variable `BYOK_KMS_EXPECTED_ORIGIN` shared by kilocode-app and kilocode-ai-gateway.
     production: https://3zd10mddkwkcfp6y.lambda-web.global.on.aws
     targets:
-      - vercel:kilocode-app
-      - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
   BYOK_KMS_SERVICE_URL:
     description: Production non-secret Vercel config for BYOK_KMS_SERVICE_URL.
     production: https://3zd10mddkwkcfp6y.lambda-web.global.on.aws
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   CLAUDE_BILLING_ASSERTION_AUDIENCE:
     description: Production non-secret Vercel config for CLAUDE_BILLING_ASSERTION_AUDIENCE.
     production: https://auth.claude.com
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   CLAUDE_BILLING_CLIENT_ID:
     description: Production non-secret Vercel config for CLAUDE_BILLING_CLIENT_ID.
     production: clid_01BrGh9dj8XafvpnfX21Zysy
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   CLAUDE_FEDERATION_ISSUER:
     description: Production non-secret Vercel config for CLAUDE_FEDERATION_ISSUER.
     production: https://app.kilo.ai
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   CLAUDE_FEDERATION_KEY_ID:
     description: Production non-secret Vercel config for CLAUDE_FEDERATION_KEY_ID.
     production: kilo-production-b7c961a25957
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
     allowPublicName: Public non-secret Vercel configuration (CLAUDE_FEDERATION_KEY_ID); verified not a secret.
   CLAUDE_FEDERATION_SUBJECT:
     description: Production non-secret Vercel config for CLAUDE_FEDERATION_SUBJECT.
     production: kilo-production
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   CLAUDE_OPERATOR_FEDERATION_RULE_ID:
     description: Production non-secret Vercel config for CLAUDE_OPERATOR_FEDERATION_RULE_ID.
     production: fdrl_018wzsRGWYKjhMTUrqietxhm
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   CLAUDE_OPERATOR_ORGANIZATION_ID:
     description: Production non-secret Vercel config for CLAUDE_OPERATOR_ORGANIZATION_ID.
     production: b74c782a-5b6c-4961-b612-175417155b71
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   CLAUDE_OPERATOR_SERVICE_ACCOUNT_ID:
     description: Production non-secret Vercel config for CLAUDE_OPERATOR_SERVICE_ACCOUNT_ID.
     production: svac_015ccrSYZrSUvqb5XsUzD56U
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   CLAUDE_OPERATOR_TOKEN_AUDIENCE:
     description: Production non-secret Vercel config for CLAUDE_OPERATOR_TOKEN_AUDIENCE.
     production: https://api.anthropic.com
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
     allowPublicName: Public non-secret Vercel configuration (CLAUDE_OPERATOR_TOKEN_AUDIENCE); verified not a secret.
   CLAUDE_OPERATOR_WORKSPACE_ID:
     description: Production non-secret Vercel config for CLAUDE_OPERATOR_WORKSPACE_ID.
     production: wrkspc_01Go9QJXRf6wTHaSDjyjumqa
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   CLAUDE_SIGN_IN_ASSERTION_AUDIENCE:
     description: Production non-secret Vercel config for CLAUDE_SIGN_IN_ASSERTION_AUDIENCE.
     production: https://auth.claude.com
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   CLAUDE_SIGN_IN_CLIENT_ID:
     description: Production non-secret Vercel config for CLAUDE_SIGN_IN_CLIENT_ID.
     production: clid_01BXo7qdGuYMJ9nmxaJLSj7c
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   CLAWBYTE_SIGNING_PUBLIC_KEY:
     description: Production non-secret Vercel config for CLAWBYTE_SIGNING_PUBLIC_KEY.
     production: '-----BEGIN PUBLIC KEY-----
@@ -172,43 +174,45 @@ vars:
 
       -----END PUBLIC KEY-----'
     targets:
-      - vercel:kilocode-ai-gateway
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
     allowPublicName: Public non-secret Vercel configuration (CLAWBYTE_SIGNING_PUBLIC_KEY); verified not a secret.
   CLOUDFLARE_ACCOUNT_ID:
     description: Production non-secret Vercel config for CLOUDFLARE_ACCOUNT_ID.
     production: e115e769bcdd4c3d66af59d3332cb394
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   CLOUD_AGENT_NEXT_API_URL:
     description: Production non-secret Vercel config for CLOUD_AGENT_NEXT_API_URL.
     production: https://cloud-agent-next.kilosessions.ai
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   CLOUD_AGENT_R2_ATTACHMENTS_BUCKET_NAME:
     description: Production non-secret Vercel config for CLOUD_AGENT_R2_ATTACHMENTS_BUCKET_NAME.
     production: cloud-agent-attachments
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   CODE_REVIEW_WORKER_URL:
     description: Production non-secret Vercel config for CODE_REVIEW_WORKER_URL.
     production: https://kilo-code-review-worker.engineering-e11.workers.dev
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   CODING_PLANS_PURCHASE_ENABLED:
     description: Production non-secret Vercel config for CODING_PLANS_PURCHASE_ENABLED.
     production: 'true'
     targets:
-      - vercel:kilocode-ai-gateway
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   CUSTOMERIO_SITE_ID:
     description: Production non-secret Vercel config for CUSTOMERIO_SITE_ID.
     production: df4352aa36a2ec607b81
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   DATABASE_CA:
     description: Production non-secret Vercel config for DATABASE_CA.
     production: '-----BEGIN CERTIFICATE-----
@@ -257,695 +261,743 @@ vars:
 
       -----END CERTIFICATE-----'
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   DEVICE_AUTH_POLL_SECRET_STORAGE:
     description: Production non-secret Vercel config for DEVICE_AUTH_POLL_SECRET_STORAGE.
     production: hash_only
     targets:
-      - vercel:kilocode-app
+    - vercel:kilocode-app
     allowPublicName: Public non-secret Vercel configuration (DEVICE_AUTH_POLL_SECRET_STORAGE); verified not a secret.
   DISCORD_CLIENT_ID:
     description: Production non-secret Vercel config for DISCORD_CLIENT_ID.
     production: '1476197785752698901'
     targets:
-      - vercel:kilocode-ai-gateway
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   DISCORD_OAUTH_CLIENT_ID:
     description: Production non-secret Vercel config for DISCORD_OAUTH_CLIENT_ID.
     production: '1484640207750824058'
     targets:
-      - vercel:kilocode-ai-gateway
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
     allowPublicName: Public non-secret Vercel configuration (DISCORD_OAUTH_CLIENT_ID); verified not a secret.
   DISCORD_PUBLIC_KEY:
     description: Production non-secret Vercel config for DISCORD_PUBLIC_KEY.
     production: 187dcb945aa74a3fc2faa54e7a005a29054014eabf0d95bdd825276bef34e346
     targets:
-      - vercel:kilocode-ai-gateway
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
     allowPublicName: Public non-secret Vercel configuration (DISCORD_PUBLIC_KEY); verified not a secret.
   DISCORD_SERVER_ID:
     description: Production non-secret Vercel config for DISCORD_SERVER_ID.
     production: '1349288496988160052'
     targets:
-      - vercel:kilocode-ai-gateway
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   EMAIL_SIGNUPS_ENABLED:
     description: Production non-secret Vercel config for EMAIL_SIGNUPS_ENABLED.
     production: 'true'
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   ENKRYPT_PUBLICATION_ENABLED:
     description: Production non-secret Vercel config for ENKRYPT_PUBLICATION_ENABLED.
     production: 'true'
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   ENKRYPT_SYNC_ENABLED:
     description: Production non-secret Vercel config for ENKRYPT_SYNC_ENABLED.
     production: 'true'
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   ENKRYPT_USAGE_QUEUE_ENABLED:
     description: Production non-secret Vercel config for ENKRYPT_USAGE_QUEUE_ENABLED.
     production: 'true'
     targets:
-      - vercel:kilocode-ai-gateway
+    - vercel:kilocode-ai-gateway
   EXA_USAGE_QUEUE_FALLBACK_ENABLED:
     description: Production non-secret Vercel config for EXA_USAGE_QUEUE_FALLBACK_ENABLED.
     production: 'true'
     targets:
-      - vercel:kilocode-ai-gateway
+    - vercel:kilocode-ai-gateway
   GITHUB_APP_CLIENT_ID:
     description: Production non-secret Vercel config for GITHUB_APP_CLIENT_ID.
     production: Iv23liqBUYl6hSadD9Us
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   GITHUB_APP_ID:
     description: Production non-secret Vercel config for GITHUB_APP_ID.
     production: '2193792'
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   GITHUB_CLIENT_ID:
     description: Production non-secret Vercel config for GITHUB_CLIENT_ID.
     production: Ov23liYC9Sh2k5RDeOML
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   GITHUB_EGRESS_ORG_IDS:
     description: Production non-secret Vercel config for GITHUB_EGRESS_ORG_IDS.
     production: 9d278969-5453-4ae3-a51f-a8d2274a7b56
     targets:
-      - vercel:kilocode-app
+    - vercel:kilocode-app
   GITHUB_EGRESS_ORIGIN:
     description: Production non-secret Vercel config for GITHUB_EGRESS_ORIGIN.
     production: https://ghe.kiloapps.io
     targets:
-      - vercel:kilocode-app
+    - vercel:kilocode-app
   GITHUB_LITE_APP_CLIENT_ID:
     description: Production non-secret Vercel config for GITHUB_LITE_APP_CLIENT_ID.
     production: Iv23li5Qie6kZDXWtiiN
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   GITHUB_LITE_APP_ID:
     description: Production non-secret Vercel config for GITHUB_LITE_APP_ID.
     production: '2745442'
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   GITHUB_MULTIPLE_INSTALLATION_ORGANIZATION_IDS:
     description: Production non-secret Vercel config for GITHUB_MULTIPLE_INSTALLATION_ORGANIZATION_IDS.
     production: 9d278969-5453-4ae3-a51f-a8d2274a7b56,30f1620a-4aad-4456-bf4d-550f335e6f55
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS:
     description: Production non-secret Vercel config for GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS.
     production: 9d278969-5453-4ae3-a51f-a8d2274a7b56,30f1620a-4aad-4456-bf4d-550f335e6f55
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   GITLAB_CLIENT_ID:
     description: Production non-secret Vercel config for GITLAB_CLIENT_ID.
     production: 1af99d7521316c04e99f06aceac76b6c7fe062825472ff336feccbf08cefe6ed
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   GIT_TOKEN_SERVICE_API_URL:
     description: Production non-secret Vercel config for GIT_TOKEN_SERVICE_API_URL.
     production: https://git-token-service.kilosessions.ai
     targets:
-      - vercel:kilocode-ai-gateway
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
     allowPublicName: Public non-secret Vercel configuration (GIT_TOKEN_SERVICE_API_URL); verified not a secret.
   GOOGLE_CLIENT_ID:
     description: Production non-secret Vercel config for GOOGLE_CLIENT_ID.
     production: 1000529458754-rg853b6veuhcgfqqoqbh2gktpltljn5l.apps.googleusercontent.com
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   GOOGLE_IOS_CLIENT_ID:
     description: Production non-secret Vercel config for GOOGLE_IOS_CLIENT_ID.
     production: 1000529458754-ofunjsefso5g50pp7kifn8kif9mjrqq4.apps.googleusercontent.com
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   GOOGLE_PLAY_INTEGRITY_CERT_DIGESTS:
     description: Production non-secret Vercel config for GOOGLE_PLAY_INTEGRITY_CERT_DIGESTS.
     production: iY7SytoBDXbRzrSYoUAN5FFC0-BHBwzOtg7L53M4nWs,OYcNOQ5FiE-4sC2lDOSXm-xnss9fadmohHleZf24hec
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   GOOGLE_PLAY_INTEGRITY_PACKAGE_NAME:
     description: Production non-secret Vercel config for GOOGLE_PLAY_INTEGRITY_PACKAGE_NAME.
     production: com.kilocode.kiloapp
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   GOOGLE_PLAY_INTEGRITY_PROJECT_NUMBER:
     description: Production non-secret Vercel config for GOOGLE_PLAY_INTEGRITY_PROJECT_NUMBER.
     production: '477580011579'
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   GOOGLE_PLAY_RTDN_PUSH_AUDIENCE:
     description: Production non-secret Vercel config for GOOGLE_PLAY_RTDN_PUSH_AUDIENCE.
     production: https://app.kilo.ai/api/kilo-pass/play/notifications
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   GOOGLE_PLAY_RTDN_PUSH_SERVICE_ACCOUNT_EMAIL:
     description: Production non-secret Vercel config for GOOGLE_PLAY_RTDN_PUSH_SERVICE_ACCOUNT_EMAIL.
     production: kilo-pass-rtdn-push@kilo-app-expo.iam.gserviceaccount.com
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   GOOGLE_WORKSPACE_OAUTH_CLIENT_ID:
     description: Production non-secret Vercel config for GOOGLE_WORKSPACE_OAUTH_CLIENT_ID.
     production: 187877862470-2bd82fhsarsuehminjqnt6cqepv02268.apps.googleusercontent.com
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
     allowPublicName: Public non-secret Vercel configuration (GOOGLE_WORKSPACE_OAUTH_CLIENT_ID); verified not a secret.
   GOOGLE_WORKSPACE_OAUTH_REDIRECT_URI:
     description: Production non-secret Vercel config for GOOGLE_WORKSPACE_OAUTH_REDIRECT_URI.
     production: https://app.kilo.ai/api/integrations/google/callback
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
     allowPublicName: Public non-secret Vercel configuration (GOOGLE_WORKSPACE_OAUTH_REDIRECT_URI); verified not a secret.
   IMPACT_ADVOCATE_API_BASE_URL:
     description: Production non-secret Vercel config for IMPACT_ADVOCATE_API_BASE_URL.
     production: https://app.referralsaasquatch.com
     targets:
-      - vercel:kilocode-ai-gateway
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   IMPACT_ADVOCATE_DEBUG_LOGGING:
     description: Production non-secret Vercel config for IMPACT_ADVOCATE_DEBUG_LOGGING.
     production: 'false'
     targets:
-      - vercel:kilocode-ai-gateway
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   IMPACT_ADVOCATE_KILO_PASS_PROGRAM_ID:
     description: Production non-secret Vercel config for IMPACT_ADVOCATE_KILO_PASS_PROGRAM_ID.
     production: '52766'
     targets:
-      - vercel:kilocode-ai-gateway
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   IMPACT_ADVOCATE_KILO_PASS_WIDGET_ID:
     description: Production non-secret Vercel config for IMPACT_ADVOCATE_KILO_PASS_WIDGET_ID.
     production: p/52766/w/referrerWidget
     targets:
-      - vercel:kilocode-ai-gateway
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   IMPACT_ADVOCATE_PROGRAM_ID:
     description: Production non-secret Vercel config for IMPACT_ADVOCATE_PROGRAM_ID.
     production: '51699'
     targets:
-      - vercel:kilocode-ai-gateway
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   IMPACT_ADVOCATE_TENANT_ALIAS:
     description: Production non-secret Vercel config for IMPACT_ADVOCATE_TENANT_ALIAS.
     production: auwqe12ietr6q
     targets:
-      - vercel:kilocode-ai-gateway
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   IMPACT_ADVOCATE_WIDGET_ID:
     description: Production non-secret Vercel config for IMPACT_ADVOCATE_WIDGET_ID.
     production: '51699'
     targets:
-      - vercel:kilocode-ai-gateway
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   IMPACT_CAMPAIGN_ID:
     description: Production non-secret Vercel config for IMPACT_CAMPAIGN_ID.
     production: '50754'
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   KILOCLAW_API_URL:
     description: Production non-secret Vercel config for KILOCLAW_API_URL.
     production: https://claw.kilosessions.ai
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   KILO_AI_GATEWAY_SECURE_PROXY_ORIGIN:
     description: Production non-secret Vercel config for KILO_AI_GATEWAY_SECURE_PROXY_ORIGIN.
     production: https://kilocode-ai-gateway-secure-proxy.vercel.app
     targets:
-      - vercel:kilocode-ai-gateway-secure-proxy
+    - vercel:kilocode-ai-gateway-secure-proxy
   KILO_API_BEARER_ACCEPT:
     description: Production non-secret Vercel config for KILO_API_BEARER_ACCEPT.
     production: legacy-and-uts-additive
     targets:
-      - vercel:kilocode-app
+    - vercel:kilocode-app
   KILO_CHAT_INTERNAL_URL:
     description: Production non-secret Vercel config for KILO_CHAT_INTERNAL_URL.
     production: https://chat.kiloapps.io
     targets:
-      - vercel:kilocode-ai-gateway
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   KILO_GATEWAY_BEARER_ACCEPT:
     description: Production non-secret Vercel config for KILO_GATEWAY_BEARER_ACCEPT.
     production: legacy-and-uts-additive
     targets:
-      - vercel:kilocode-ai-gateway
+    - vercel:kilocode-ai-gateway
   KILO_ORG_LOCK_ENABLED:
     description: Production non-secret Vercel config for KILO_ORG_LOCK_ENABLED.
     production: 'true'
     targets:
-      - vercel:kilocode-app
+    - vercel:kilocode-app
   LINEAR_CLIENT_ID:
     description: Production non-secret Vercel config for LINEAR_CLIENT_ID.
     production: 2862ce1d510393e7b853f24d11cc12ec
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   LINKEDIN_CLIENT_ID:
     description: Production non-secret Vercel config for LINKEDIN_CLIENT_ID.
     production: 78089xi7ptev4z
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   MAILGUN_DOMAIN:
     description: Production non-secret Vercel config for MAILGUN_DOMAIN.
     production: app.kilocode.ai
     targets:
-      - vercel:kilocode-ai-gateway
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   MILVUS_ADDRESS:
     description: Production non-secret Vercel config for MILVUS_ADDRESS.
     production: https://in01-5be7061c9f50e21.aws-eu-central-1.vectordb.zillizcloud.com:19534
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   NEXTAUTH_URL:
     description: Production non-secret Vercel config for NEXTAUTH_URL.
     production: https://app.kilo.ai
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
     allowPublicName: Public non-secret Vercel configuration (NEXTAUTH_URL); verified not a secret.
   NEXT_PUBLIC_AXIOM_INGEST_ENDPOINT_AI_GATEWAY:
     description: Vercel Axiom integration web-vitals ingest endpoint for kilocode-ai-gateway.
     production: https://us-east-1.aws.edge.axiom.co/v1/integrations/vercel/ingest?configurationId=icfg_ONtsxHa52UW4ItaWLUzsvR5a&projectId=be7542df-2f4c-4baf-870f-269cd288a780&type=web-vitals
     targets:
-      - target: vercel:kilocode-ai-gateway
-        as: NEXT_PUBLIC_AXIOM_INGEST_ENDPOINT
+    - target: vercel:kilocode-ai-gateway
+      as: NEXT_PUBLIC_AXIOM_INGEST_ENDPOINT
   NEXT_PUBLIC_AXIOM_INGEST_ENDPOINT_APP:
     description: Vercel Axiom integration web-vitals ingest endpoint for kilocode-app.
     production: https://us-east-1.aws.edge.axiom.co/v1/integrations/vercel/ingest?configurationId=icfg_ONtsxHa52UW4ItaWLUzsvR5a&projectId=c86a9b69-d0da-4c2e-a52f-9f0177fe4f4e&type=web-vitals
     targets:
-      - target: vercel:kilocode-app
-        as: NEXT_PUBLIC_AXIOM_INGEST_ENDPOINT
+    - target: vercel:kilocode-app
+      as: NEXT_PUBLIC_AXIOM_INGEST_ENDPOINT
   NEXT_PUBLIC_AXIOM_INGEST_ENDPOINT_SECURE_PROXY:
     description: Vercel Axiom integration web-vitals ingest endpoint for kilocode-ai-gateway-secure-proxy.
     production: https://us-east-1.aws.edge.axiom.co/v1/integrations/vercel/ingest?configurationId=icfg_ONtsxHa52UW4ItaWLUzsvR5a&projectId=4929437e-33bc-4a23-94ba-60b3b4b90402&type=web-vitals
     targets:
-      - target: vercel:kilocode-ai-gateway-secure-proxy
-        as: NEXT_PUBLIC_AXIOM_INGEST_ENDPOINT
+    - target: vercel:kilocode-ai-gateway-secure-proxy
+      as: NEXT_PUBLIC_AXIOM_INGEST_ENDPOINT
   NEXT_PUBLIC_CLOUD_AGENT_NEXT_WS_URL:
     description: Production non-secret Vercel config for NEXT_PUBLIC_CLOUD_AGENT_NEXT_WS_URL.
     production: wss://cloud-agent-next.kilosessions.ai
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   NEXT_PUBLIC_GITHUB_APP_NAME:
     description: Production non-secret Vercel config for NEXT_PUBLIC_GITHUB_APP_NAME.
     production: kilo-code-bot
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   NEXT_PUBLIC_GITHUB_LITE_APP_NAME:
     description: Production non-secret Vercel config for NEXT_PUBLIC_GITHUB_LITE_APP_NAME.
     production: KiloConnect-Lite
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   NEXT_PUBLIC_GTM_ID:
     description: Production non-secret Vercel config for NEXT_PUBLIC_GTM_ID.
     production: GTM-MDRNZRFX
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   NEXT_PUBLIC_IMPACT_UTT_ID:
     description: Production non-secret Vercel config for NEXT_PUBLIC_IMPACT_UTT_ID.
     production: A7138521-9724-4b8f-95f4-1db2fbae81141
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   NEXT_PUBLIC_POSTHOG_KEY:
     description: Production non-secret Vercel config for NEXT_PUBLIC_POSTHOG_KEY.
     production: phc_GK2Pxl0HPj5ZPfwhLRjXrtdz8eD7e9MKnXiFrOqnB6z
     targets:
-      - vercel:kilocode-ai-gateway
+    - vercel:kilocode-ai-gateway
     allowPublicName: Public non-secret Vercel configuration (NEXT_PUBLIC_POSTHOG_KEY); verified not a secret.
   NEXT_PUBLIC_PYLON_APP_ID:
     description: Production non-secret Vercel config for NEXT_PUBLIC_PYLON_APP_ID.
     production: 19cc3f23-67b7-4da5-b496-a8fa26adf313
     targets:
-      - vercel:kilocode-ai-gateway
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   NEXT_PUBLIC_SENTRY_DSN:
     description: Production non-secret Vercel config for NEXT_PUBLIC_SENTRY_DSN.
-    production: https://27ef80847dcd5e044283c8f88d95ffc9@o4509356317474816.ingest.us.sentry.io/4509565130637312
+    production: https://27ef80847dcd5e044283c8f88d95ffc9@o4506633492365312.ingest.us.sentry.io/4509565130637312
     targets:
-      - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   NEXT_PUBLIC_SESSION_INGEST_WS_URL:
     description: Production non-secret Vercel config for NEXT_PUBLIC_SESSION_INGEST_WS_URL.
     production: wss://ingest.kilosessions.ai
     targets:
-      - vercel:kilocode-ai-gateway
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY:
     description: Production non-secret Vercel config for NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY.
     production: pk_live_51R1ePOJ7A6SsvrfSK6C0EYj96njppEmkd7sm3thgLiLunhxo7kAqPoqQucJONZ0GOQnjISnNgN89fFyhvprBzxVB00dExsPSb4
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
     allowPublicName: Public non-secret Vercel configuration (NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY); verified not a secret.
   NEXT_PUBLIC_STYTCH_PROJECT_ENV:
     description: Production non-secret Vercel config for NEXT_PUBLIC_STYTCH_PROJECT_ENV.
     production: live
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   NEXT_PUBLIC_STYTCH_PUBLIC_TOKEN:
     description: Production non-secret Vercel config for NEXT_PUBLIC_STYTCH_PUBLIC_TOKEN.
     production: public-token-live-6ab193e7-c5b6-49a7-b782-d2fd729298e1
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
     allowPublicName: Public non-secret Vercel configuration (NEXT_PUBLIC_STYTCH_PUBLIC_TOKEN); verified not a secret.
   NEXT_PUBLIC_TURNSTILE_SITE_KEY:
     description: Production non-secret Vercel config for NEXT_PUBLIC_TURNSTILE_SITE_KEY.
     production: 0x4AAAAAAB1etOa0J3__watr
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
     allowPublicName: Public non-secret Vercel configuration (NEXT_PUBLIC_TURNSTILE_SITE_KEY); verified not a secret.
   NODE_ENV:
     description: Production non-secret Vercel config for NODE_ENV.
     production: production
     targets:
-      - vercel:kilocode-ai-gateway
+    - vercel:kilocode-ai-gateway
   NOTIFICATIONS_WORKER_URL:
     description: Production non-secret Vercel config for NOTIFICATIONS_WORKER_URL.
     production: https://notifications.kiloapps.io
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   O11Y_SERVICE_URL_AI_GATEWAY:
     description: Production non-secret Vercel config for O11Y_SERVICE_URL (kilocode-ai-gateway).
     production: https://o11y.kiloapps.io
     targets:
-      - target: vercel:kilocode-ai-gateway
-        as: O11Y_SERVICE_URL
+    - target: vercel:kilocode-ai-gateway
+      as: O11Y_SERVICE_URL
   O11Y_SERVICE_URL_APP:
     description: Production non-secret Vercel config for O11Y_SERVICE_URL (kilocode-app).
     production: 'https://o11y.kiloapps.io
 
       '
     targets:
-      - target: vercel:kilocode-app
-        as: O11Y_SERVICE_URL
+    - target: vercel:kilocode-app
+      as: O11Y_SERVICE_URL
   OPENROUTER_ORG_ID:
     description: Production non-secret Vercel config for OPENROUTER_ORG_ID.
     production: org_2uwFc1szZKyZweUX7pX97kXQf2O
     targets:
-      - vercel:kilocode-ai-gateway
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   PAID_CREDIT_EXPIRATION_EFFECTIVE_AT:
     description: Production non-secret Vercel config for PAID_CREDIT_EXPIRATION_EFFECTIVE_AT.
     production: '2026-10-27T12:00:00Z'
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
+  POSTGRES_CONNECT_TIMEOUT:
+    description: Production non-secret Vercel config for POSTGRES_CONNECT_TIMEOUT.
+    production: '10000'
+    targets:
+    - vercel:kilocode-ai-gateway
   POSTHOG_ENVIRONMENT_ID:
     description: Production non-secret Vercel config for POSTHOG_ENVIRONMENT_ID.
     production: '141915'
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   R2_ACCOUNT_ID:
     description: Production non-secret Vercel config for R2_ACCOUNT_ID.
     production: e115e769bcdd4c3d66af59d3332cb394
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   R2_AI_PROVIDER_METADATA_BUCKET_NAME:
     description: Production non-secret Vercel config for R2_AI_PROVIDER_METADATA_BUCKET_NAME.
     production: ai-gateway-provider-metadata
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   R2_API_REQUEST_LOG_BUCKET_NAME:
     description: Production non-secret Vercel config for R2_API_REQUEST_LOG_BUCKET_NAME.
     production: ai-gateway-api-request-log
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   R2_CLI_SESSIONS_BUCKET_NAME:
     description: Production non-secret Vercel config for R2_CLI_SESSIONS_BUCKET_NAME.
     production: kilocode-cli-sessions
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   R2_WEBHOOK_EVENTS_BUCKET_NAME:
     description: Production non-secret Vercel config for R2_WEBHOOK_EVENTS_BUCKET_NAME.
     production: webhook-events
     targets:
-      - vercel:kilocode-app
+    - vercel:kilocode-app
   RELEASE_SMOKE_PAYER_ORGANIZATION_ID:
     description: Production non-secret Vercel configuration variable `RELEASE_SMOKE_PAYER_ORGANIZATION_ID` for kilocode-app.
     production: 94947e28-8963-4217-9d15-da7c0531023a
     targets:
-      - vercel:kilocode-app
+    - vercel:kilocode-app
   SANDBOX_V1_ENABLED_IDS:
     description: Production non-secret Vercel config for SANDBOX_V1_ENABLED_IDS.
     production: 9d278969-5453-4ae3-a51f-a8d2274a7b56
     targets:
-      - vercel:kilocode-app
+    - vercel:kilocode-app
   SECURE_PROXY_EXPECTED_ORIGIN:
     description: Production non-secret Vercel config for SECURE_PROXY_EXPECTED_ORIGIN.
     production: https://kilocode-ai-gateway-secure-proxy.vercel.app
     targets:
-      - vercel:kilocode-ai-gateway
+    - vercel:kilocode-ai-gateway
+  SECURITY_AGENT_AUDIT_RELIABLE_COVERAGE_START:
+    description: Production non-secret Vercel config for SECURITY_AGENT_AUDIT_RELIABLE_COVERAGE_START.
+    production: '2026-06-22T00:00:00.000Z'
+    targets:
+    - vercel:kilocode-app
   SECURITY_AUTO_ANALYSIS_WORKER_URL:
     description: Production non-secret Vercel config for SECURITY_AUTO_ANALYSIS_WORKER_URL.
     production: https://security-auto-analysis.kilosessions.ai
     targets:
-      - vercel:kilocode-ai-gateway
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   SECURITY_SYNC_WORKER_URL:
     description: Production non-secret Vercel config for SECURITY_SYNC_WORKER_URL.
     production: https://security-sync.kilosessions.ai
     targets:
-      - vercel:kilocode-ai-gateway
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
+  SENTRY_ORG:
+    description: Production non-secret Vercel config for SENTRY_ORG.
+    production: anaconda-nq
+    targets:
+    - vercel:kilocode-app
+  SENTRY_PROJECT:
+    description: Production non-secret Vercel config for SENTRY_PROJECT.
+    production: kilocode-web
+    targets:
+    - vercel:kilocode-app
   SESSION_INGEST_LIVE_ROSTER:
     description: Production non-secret Vercel config for SESSION_INGEST_LIVE_ROSTER.
     production: 'on'
     targets:
-      - vercel:kilocode-app
+    - vercel:kilocode-app
   SESSION_INGEST_WORKER_URL:
     description: Production non-secret Vercel config for SESSION_INGEST_WORKER_URL.
     production: https://ingest.kilosessions.ai
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   SLACK_CLIENT_ID:
     description: Production non-secret Vercel config for SLACK_CLIENT_ID.
     production: '8567408556726.10024151689174'
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   STRIPE_ENTERPRISE_ANNUAL_PRICE_ID:
     description: Production non-secret Vercel config for STRIPE_ENTERPRISE_ANNUAL_PRICE_ID.
     production: price_1Tc45WJ7A6SsvrfSO9wRaG1z
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   STRIPE_ENTERPRISE_MONTHLY_PRICE_ID:
     description: Production non-secret Vercel config for STRIPE_ENTERPRISE_MONTHLY_PRICE_ID.
     production: price_1TGcUnJ7A6SsvrfS7RMU7f9q
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   STRIPE_ENTERPRISE_SUBSCRIPTION_PRODUCT_ID:
     description: Production non-secret Vercel config for STRIPE_ENTERPRISE_SUBSCRIPTION_PRODUCT_ID.
     production: prod_TRmUL3j8pp95i9
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   STRIPE_KILOCLAW_2026_03_19_COMMIT_PRICE_ID:
     description: Production non-secret Vercel config for STRIPE_KILOCLAW_2026_03_19_COMMIT_PRICE_ID.
     production: price_1TCzaOJ7A6SsvrfSUxJtVRzj
     targets:
-      - vercel:kilocode-ai-gateway
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   STRIPE_KILOCLAW_2026_03_19_STANDARD_INTRO_PRICE_ID:
     description: Production non-secret Vercel config for STRIPE_KILOCLAW_2026_03_19_STANDARD_INTRO_PRICE_ID.
     production: price_1TE1qrJ7A6SsvrfSRcJySbHR
     targets:
-      - vercel:kilocode-ai-gateway
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   STRIPE_KILOCLAW_2026_03_19_STANDARD_PRICE_ID:
     description: Production non-secret Vercel config for STRIPE_KILOCLAW_2026_03_19_STANDARD_PRICE_ID.
     production: price_1TCzZKJ7A6SsvrfSCCw5IOyF
     targets:
-      - vercel:kilocode-ai-gateway
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   STRIPE_KILOCLAW_2026_05_10_COMMIT_PRICE_ID:
     description: Production non-secret Vercel config for STRIPE_KILOCLAW_2026_05_10_COMMIT_PRICE_ID.
     production: price_1TWfWJJ7A6SsvrfSbhpxhK5E
     targets:
-      - vercel:kilocode-ai-gateway
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   STRIPE_KILOCLAW_2026_05_10_STANDARD_PRICE_ID:
     description: Production non-secret Vercel config for STRIPE_KILOCLAW_2026_05_10_STANDARD_PRICE_ID.
     production: price_1TWfZaJ7A6SsvrfSVHYKKf9W
     targets:
-      - vercel:kilocode-ai-gateway
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   STRIPE_KILOCLAW_EARLYBIRD_COUPON_ID:
     description: Production non-secret Vercel config for STRIPE_KILOCLAW_EARLYBIRD_COUPON_ID.
     production: 9t4tl1Iv
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   STRIPE_KILOCLAW_EARLYBIRD_PRICE_ID:
     description: Production non-secret Vercel config for STRIPE_KILOCLAW_EARLYBIRD_PRICE_ID.
     production: price_1T6anPJ7A6SsvrfSTYG1S1Ru
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   STRIPE_KILO_PASS_TIER_199_MONTHLY_PRICE_ID:
     description: Production non-secret Vercel config for STRIPE_KILO_PASS_TIER_199_MONTHLY_PRICE_ID.
     production: price_1SndudJ7A6SsvrfSO6kovxjG
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   STRIPE_KILO_PASS_TIER_199_YEARLY_PRICE_ID:
     description: Production non-secret Vercel config for STRIPE_KILO_PASS_TIER_199_YEARLY_PRICE_ID.
     production: price_1SndueJ7A6SsvrfSUWOd2qfb
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   STRIPE_KILO_PASS_TIER_19_MONTHLY_PRICE_ID:
     description: Production non-secret Vercel config for STRIPE_KILO_PASS_TIER_19_MONTHLY_PRICE_ID.
     production: price_1SnduXJ7A6SsvrfSqtzdngea
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   STRIPE_KILO_PASS_TIER_19_YEARLY_PRICE_ID:
     description: Production non-secret Vercel config for STRIPE_KILO_PASS_TIER_19_YEARLY_PRICE_ID.
     production: price_1SnduYJ7A6SsvrfSgFygGrjP
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   STRIPE_KILO_PASS_TIER_49_MONTHLY_PRICE_ID:
     description: Production non-secret Vercel config for STRIPE_KILO_PASS_TIER_49_MONTHLY_PRICE_ID.
     production: price_1SnduaJ7A6SsvrfSDDCMjiQv
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   STRIPE_KILO_PASS_TIER_49_YEARLY_PRICE_ID:
     description: Production non-secret Vercel config for STRIPE_KILO_PASS_TIER_49_YEARLY_PRICE_ID.
     production: price_1SndubJ7A6SsvrfS9SfoGVxk
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   STRIPE_TEAMS_ANNUAL_PRICE_ID:
     description: Production non-secret Vercel config for STRIPE_TEAMS_ANNUAL_PRICE_ID.
     production: price_1ST6x4J7A6SsvrfSS2YvUAXT
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   STRIPE_TEAMS_MONTHLY_PRICE_ID:
     description: Production non-secret Vercel config for STRIPE_TEAMS_MONTHLY_PRICE_ID.
     production: price_1TGcWBJ7A6SsvrfSCp5UHOOG
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   STRIPE_TEAMS_SUBSCRIPTION_PRODUCT_ID:
     description: Production non-secret Vercel config for STRIPE_TEAMS_SUBSCRIPTION_PRODUCT_ID.
     production: prod_TPwq581Bd634jF
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   STRIPE_TOP_UP_PRICE_ID:
     description: Production non-secret Vercel config for STRIPE_TOP_UP_PRICE_ID.
     production: price_1RnCCOJ7A6SsvrfSd4kZhb2j
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   STS_URL:
     description: Production non-secret Vercel config for STS_URL.
     production: https://sts.kilo-sts.dev
     targets:
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   STYTCH_PROJECT_ID:
     description: Production non-secret Vercel config for STYTCH_PROJECT_ID.
     production: project-live-bdf52f59-22b0-4c78-b241-c7ae9feb5e6e
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   SUPABASE_DATABASE_REFS:
     description: Production non-secret Vercel config for SUPABASE_DATABASE_REFS.
     production: nfgbhsncmleckmvzblyn,nfgbhsncmleckmvzblyn-rr-us-west-1-drobh,nfgbhsncmleckmvzblyn-rr-eu-central-1-cdhuu,nfgbhsncmleckmvzblyn-rr-eu-central-1-zoxpu
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   TRPC_TIMING_LOGGING:
     description: Production non-secret Vercel config for TRPC_TIMING_LOGGING.
     production: '1'
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   USAGE_INGEST_URL:
     description: Production non-secret Vercel config for USAGE_INGEST_URL.
     production: https://usage-ingest.engineering-e11.workers.dev/usage
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   USAGE_QUEUE_ONLY_ENABLED:
     description: Production non-secret Vercel config for USAGE_QUEUE_ONLY_ENABLED.
     production: 'true'
     targets:
-      - vercel:kilocode-ai-gateway
+    - vercel:kilocode-ai-gateway
   USAGE_RECORD_COMPLETION_SAMPLE_RATE:
     description: Production non-secret Vercel config for USAGE_RECORD_COMPLETION_SAMPLE_RATE.
     production: '1'
     targets:
-      - vercel:kilocode-ai-gateway
+    - vercel:kilocode-ai-gateway
   USER_DATA_EXPORT_WORKER_URL:
     description: Production non-secret Vercel config for USER_DATA_EXPORT_WORKER_URL.
     production: https://user-data-export.kilosessions.ai
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
   USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID:
     description: Production non-secret Vercel config for USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID.
     production: github-user-token-prod-v1
     targets:
-      - vercel:kilocode-ai-gateway
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
     allowPublicName: Public non-secret Vercel configuration (USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID); verified not a secret.
   USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY:
     description: Production non-secret Vercel config for USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY.
     production: LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUlJQ0lqQU5CZ2txaGtpRzl3MEJBUUVGQUFPQ0FnOEFNSUlDQ2dLQ0FnRUFpbmRPOVowTzY0R3VvK3ZPRkphMQpuKzVSUzJFOWRVUS9wNlB3Q0ZkcXljQ3FWRWpoQXZQK0tFOG00UHkrTlVjNCtJZDgxV2NhMDczYUkvV0lJVG9yCmMzQWRoa0xDKzR1MDVoMEhBM09HejVkS3RYcFlnM202NUF2N2N6aU5EUHBqSFZLUXZPVnQ0VldsTUYrV2p0TmIKNVRkVy8ycjFtcVJQMUVrWmcxaGo4Nm45NWFicmswL1U2NHRJNjM4M0ZjRUUwOWF3NHJHMXBCK1BVNEJURFkxLwprYWU2NktpQS8rOGIvTFVqcytlaXkzSlJUbzQzdjkwL2ZhZmVhMWE2UTk4ZWtKa1k4MkZ6VWZQT0NXejdxNzU2CndDNEZBL3p5dW9zNGJHQldzTEI1bEh6LzBEUElBVWNRYlRhRTRCbGVmeHhiV2V2a1M1TXZKMEs4UVZZVGJPSEoKQy92Smt6VURPQnh0UkIxNEMzYmVvdStsVXJ6cGtxT3RwaXRRMGR1c3IvMDZUamthVXFBb3lPOXRSczJyTjg1Vgo4M0g4bUdtVUI0aWFDU2wrVy9jcWNMODU1K2ZmWnB5ZnRwNk5MWE92K1JJQ2tpTHo2VldrN3pzSzQrVERMdlhxCmQvT1U0US9kaEhjZ1hKVG1Sa1ZMMmFVU1hiaDlnOGhUcjJFQy9FbkVya0FGOUR3UXVkNUU0Q3dWRUwvQlRFK00KUzhUL05kcnpTQ0tzZWEzSGgwN2ZGbThXd2twK3N0WTYvR2lGaER5Mlg3aHBibllVVlBXQm1Vd2dPa3RHdlN2VgpwVXEzeDJrNlAxTnNqUHQrcm5uSUJBNEpmalBUeklXTWJ5ak85UVl1UndocEJRaHRkSGhOa3orNE9CdCtSY2N0CklaTTFxTCtNMlRsdjRtZHl4MG92dWpFQ0F3RUFBUT09Ci0tLS0tRU5EIFBVQkxJQyBLRVktLS0tLQo=
     targets:
-      - vercel:kilocode-ai-gateway
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app
     allowPublicName: Public non-secret Vercel configuration (USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY); verified not a secret.
   UTS_ACCOUNT_IMPORT_PROVIDERS:
     description: Production non-secret Vercel config for UTS_ACCOUNT_IMPORT_PROVIDERS.
     production: apple,claude,openai,anaconda,linkedin
     targets:
-      - vercel:kilocode-app
+    - vercel:kilocode-app
   UTS_ACCOUNT_IMPORT_SCRUB:
     description: Production non-secret Vercel config for UTS_ACCOUNT_IMPORT_SCRUB.
     production: 'on'
     targets:
-      - vercel:kilocode-app
+    - vercel:kilocode-app
   UTS_BROWSER_SESSIONS:
     description: Production non-secret Vercel config for UTS_BROWSER_SESSIONS.
     production: 'on'
     targets:
-      - vercel:kilocode-app
+    - vercel:kilocode-app
   UTS_SIGNUP_JA4_FORWARDING:
     description: Production non-secret Vercel config for UTS_SIGNUP_JA4_FORWARDING.
     production: 'on'
     targets:
-      - vercel:kilocode-app
+    - vercel:kilocode-app
   VERCEL_SUPPORT_LARGE_REQUEST_BODY:
     description: Production non-secret Vercel config for VERCEL_SUPPORT_LARGE_REQUEST_BODY.
     production: '1'
     targets:
-      - vercel:kilocode-ai-gateway-secure-proxy
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-ai-gateway-secure-proxy
   WORKOS_CLIENT_ID:
     description: Production non-secret Vercel config for WORKOS_CLIENT_ID.
     production: client_01K1V7KF5MXBPGS665QA5JRXSX
     targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
+    - vercel:kilocode-ai-gateway
+    - vercel:kilocode-app

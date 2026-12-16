@@ -131,6 +131,20 @@ describe('invalidateOrganizationSessionAccess, sts', () => {
     }
   );
 
+  test('sends user-wide invalidation with the legacy organization field', async () => {
+    mockFetch.mockResolvedValue(new Response(null, { status: 204 }));
+    mockTokenGet.mockResolvedValue(TOKEN);
+    const client = await loadClient({ url: INGEST_URL });
+
+    await client.invalidateOrganizationSessionAccess(USER_ID, ORGANIZATION_ID, {
+      allSessions: true,
+    });
+
+    expect(mockFetch.mock.calls[0]?.[1]?.body).toBe(
+      JSON.stringify({ kiloUserId: USER_ID, organizationId: ORGANIZATION_ID, allSessions: true })
+    );
+  });
+
   test('local sts mints from the loopback issuer for a loopback worker', async () => {
     const url = 'http://127.0.0.1:8781';
     jest.replaceProperty(process, 'env', {

@@ -237,7 +237,8 @@ export async function invalidateMemberSessionAccess(
   userId: User['id']
 ): Promise<void> {
   try {
-    await invalidateOrganizationSessionAccess(userId, organizationId);
+    // The parent membership can also authorize sessions cached under child organizations.
+    await invalidateOrganizationSessionAccess(userId, organizationId, { allSessions: true });
   } catch (error) {
     errorExceptInTest('Failed to invalidate cached session access for organization member', {
       organizationId,

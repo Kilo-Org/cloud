@@ -23,13 +23,16 @@ const COMMIT_CLOCK_SKEW_MS = 600_000;
 const ED25519_SEED_BYTES = 32;
 const ED25519_PUBLIC_KEY_BYTES = 32;
 const ED25519_PRIVATE_KEY_BYTES = 64;
+const ED25519_SIGNATURE_BYTES = 64;
 const ED25519_PKCS8_PREFIX = Uint8Array.from([
   0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20,
 ]);
 
 export type SshSigningFailureReason =
   | 'invalid_private_key'
+  | 'invalid_public_key'
   | 'key_generation_failed'
+  | 'key_mismatch'
   | 'signing_failed';
 
 /** Carries a fixed reason only; never key bytes or the submitted text. */
@@ -39,6 +42,15 @@ export class SshSigningError extends Error {
     this.name = 'SshSigningError';
   }
 }
+
+export type ParsedOpenSshEd25519PublicKey = {
+  /** `ssh-ed25519 <base64>` with no comment. */
+  publicKey: string;
+  /** The complete `ssh-ed25519` wire blob, as SSHSIG embeds it. */
+  publicKeyBlob: Uint8Array;
+  /** The 32-byte Ed25519 public key. */
+  pub32: Uint8Array;
+};
 
 export type ParsedOpenSshEd25519PrivateKey = {
   /** `ssh-ed25519 <base64>` with no comment. */
@@ -50,6 +62,10 @@ export type ParsedOpenSshEd25519PrivateKey = {
   /** The 32-byte Ed25519 private seed. */
   seed32: Uint8Array;
 };
+
+/** Signs raw messages with pure Ed25519 (no external prehash), as AWS KMS does with
+ * `ED25519_SHA_512` and `MessageType: RAW`. */
+export type RawEd25519Signer = (message: Uint8Array) => Promise<Uint8Array>;
 
 export type GitCommitValidationFailureReason =
   | 'payload_too_large'
@@ -94,6 +110,10 @@ async function exportJwk(key: CryptoKeyLike): Promise<Ed25519Jwk> {
 
 function failKey(): SshSigningError {
   return new SshSigningError('invalid_private_key');
+}
+
+function failPublicKey(): SshSigningError {
+  return new SshSigningError('invalid_public_key');
 }
 
 function concatBytes(...parts: Uint8Array[]): Uint8Array {
@@ -271,6 +291,63 @@ async function deriveEd25519PublicKey(seed32: Uint8Array): Promise<Uint8Array> {
   const jwk = await exportJwk(privateKey);
   if (jwk.kty !== 'OKP' || jwk.crv !== 'Ed25519' || typeof jwk.x !== 'string') throw failKey();
   return base64UrlDecode(jwk.x);
+}
+
+/**
+ * Parses the stored `ssh-ed25519 <base64>` public key form. Only the exact wire
+ * blob is accepted; comments and trailing whitespace are rejected so the bytes
+ * embedded in SSHSIG are the same bytes a caller displays and registers.
+ */
+export function parseOpenSshEd25519PublicKey(publicKey: string): ParsedOpenSshEd25519PublicKey {
+  if (typeof publicKey !== 'string' || publicKey.length === 0 || publicKey.length > 1024) {
+    throw failPublicKey();
+  }
+  const match = /^ssh-ed25519 ([A-Za-z0-9+/]+={0,2})$/.exec(publicKey);
+  if (!match) throw failPublicKey();
+  let blob: Uint8Array;
+  try {
+    blob = base64Decode(match[1]);
+  } catch {
+    throw failPublicKey();
+  }
+  if (base64Encode(blob) !== match[1]) throw failPublicKey();
+  const reader = new SshReader(blob);
+  if (reader.text() !== SSH_ED25519_KEY_TYPE) throw failPublicKey();
+  const pub32 = reader.string();
+  if (pub32.length !== ED25519_PUBLIC_KEY_BYTES || !reader.done) throw failPublicKey();
+  return {
+    publicKey: `${SSH_ED25519_KEY_TYPE} ${base64Encode(blob)}`,
+    publicKeyBlob: blob,
+    pub32,
+  };
+}
+
+/**
+ * Converts an Ed25519 DER SubjectPublicKeyInfo from AWS KMS GetPublicKey into
+ * the `ssh-ed25519 <base64>` public key form.
+ */
+export async function sshEd25519PublicKeyFromSpkiDer(der: Uint8Array): Promise<string> {
+  if (!(der instanceof Uint8Array) || der.length === 0 || der.length > 128) throw failPublicKey();
+  try {
+    const key = await crypto.subtle.importKey(
+      'spki',
+      copyForCrypto(der),
+      { name: 'Ed25519' },
+      true,
+      ['verify']
+    );
+    const jwk = await exportJwk(key);
+    if (jwk.kty !== 'OKP' || jwk.crv !== 'Ed25519' || typeof jwk.x !== 'string') {
+      throw failPublicKey();
+    }
+    const pub32 = base64UrlDecode(jwk.x);
+    if (pub32.length !== ED25519_PUBLIC_KEY_BYTES) throw failPublicKey();
+    const publicKeyBlob = concatBytes(sshString(SSH_ED25519_KEY_TYPE), sshString(pub32));
+    return `${SSH_ED25519_KEY_TYPE} ${base64Encode(publicKeyBlob)}`;
+  } catch (error) {
+    if (error instanceof SshSigningError) throw error;
+    throw failPublicKey();
+  }
 }
 
 async function importEd25519Seed(seed32: Uint8Array) {
@@ -514,40 +591,68 @@ export function validateGitCommitForSigning(
 }
 
 /**
- * Signs untouched raw commit bytes as an OpenSSH SSHSIG in the `git` namespace
- * with SHA-512, the format `gpg.ssh` and `ssh-keygen -Y sign` produce.
+ * Builds the signed-data blob for an SSHSIG over raw Git commit bytes: the
+ * constant `SSHSIG` header, `git` namespace, empty reserved field, SHA-512 hash
+ * name, and the SHA-512 digest of the commit. This 95-byte preimage is the
+ * exact message given to a raw Ed25519 signer, including AWS KMS
+ * (`ED25519_SHA_512`, `MessageType: RAW`), which requires a message below 4096
+ * bytes.
  */
-export async function signGitCommitSshSig(
-  privateKey: ParsedOpenSshEd25519PrivateKey,
-  commitBytes: Uint8Array
-): Promise<string> {
-  let signature: ArrayBuffer;
+export async function buildGitCommitSshSigPreimage(commitBytes: Uint8Array): Promise<Uint8Array> {
   try {
-    const key = await importEd25519Seed(privateKey.seed32);
     const digest = new Uint8Array(
       await crypto.subtle.digest('SHA-512', copyForCrypto(commitBytes))
     );
-    const preimage = concatBytes(
+    return concatBytes(
       textEncoder.encode(SSHSIG_MAGIC),
       sshString(SSHSIG_NAMESPACE),
       sshString(''),
       sshString(SSHSIG_HASH_ALGORITHM),
       sshString(digest)
     );
-    signature = await crypto.subtle.sign('Ed25519', key, copyForCrypto(preimage));
-  } catch (error) {
-    if (error instanceof SshSigningError) throw error;
+  } catch {
     throw new SshSigningError('signing_failed');
   }
+}
 
-  const signatureBlob = concatBytes(
-    sshString(SSH_ED25519_KEY_TYPE),
-    sshString(new Uint8Array(signature))
-  );
+/** Verifies a raw 64-byte Ed25519 signature over the exact SSHSIG signed-data message. */
+export async function verifyGitCommitSshSigRawSignature(
+  publicKey: string,
+  message: Uint8Array,
+  signature: Uint8Array
+): Promise<boolean> {
+  if (signature.length !== ED25519_SIGNATURE_BYTES) return false;
+  let parsed: ParsedOpenSshEd25519PublicKey;
+  try {
+    parsed = parseOpenSshEd25519PublicKey(publicKey);
+  } catch {
+    return false;
+  }
+  try {
+    const key = await crypto.subtle.importKey(
+      'raw',
+      copyForCrypto(parsed.pub32),
+      { name: 'Ed25519' },
+      false,
+      ['verify']
+    );
+    return await crypto.subtle.verify(
+      'Ed25519',
+      key,
+      copyForCrypto(signature),
+      copyForCrypto(message)
+    );
+  } catch {
+    return false;
+  }
+}
+
+function armorSshSig(publicKeyBlob: Uint8Array, signature: Uint8Array): string {
+  const signatureBlob = concatBytes(sshString(SSH_ED25519_KEY_TYPE), sshString(signature));
   const blob = concatBytes(
     textEncoder.encode(SSHSIG_MAGIC),
     u32(1),
-    sshString(privateKey.publicKeyBlob),
+    sshString(publicKeyBlob),
     sshString(SSHSIG_NAMESPACE),
     sshString(''),
     sshString(SSHSIG_HASH_ALGORITHM),
@@ -559,4 +664,77 @@ export async function signGitCommitSshSig(
     lines.push(encoded.slice(index, index + 70));
   }
   return `${SSHSIG_ARMOR_BEGIN}\n${lines.join('\n')}\n${SSHSIG_ARMOR_END}\n`;
+}
+
+/**
+ * Signs untouched raw commit bytes through a raw Ed25519 signer and returns
+ * OpenSSH SSHSIG armor. The returned signature is verified against the public
+ * key over the same preimage before it is formatted, so a KMS key that does not
+ * match the stored account record never yields a returned signature.
+ */
+export async function signGitCommitSshSigWithRawSigner(
+  publicKey: string,
+  commitBytes: Uint8Array,
+  signRaw: RawEd25519Signer
+): Promise<string> {
+  const parsed = parseOpenSshEd25519PublicKey(publicKey);
+  const preimage = await buildGitCommitSshSigPreimage(commitBytes);
+  const signature = await signRaw(preimage);
+  if (!(signature instanceof Uint8Array) || signature.length !== ED25519_SIGNATURE_BYTES) {
+    throw new SshSigningError('signing_failed');
+  }
+  let valid: boolean;
+  try {
+    const key = await crypto.subtle.importKey(
+      'raw',
+      copyForCrypto(parsed.pub32),
+      { name: 'Ed25519' },
+      false,
+      ['verify']
+    );
+    valid = await crypto.subtle.verify(
+      'Ed25519',
+      key,
+      copyForCrypto(signature),
+      copyForCrypto(preimage)
+    );
+  } catch {
+    valid = false;
+  }
+  if (!valid) throw new SshSigningError('key_mismatch');
+  return armorSshSig(parsed.publicKeyBlob, signature);
+}
+
+/**
+ * Signs untouched raw commit bytes as an OpenSSH SSHSIG in the `git` namespace
+ * with SHA-512, the format `gpg.ssh` and `ssh-keygen -Y sign` produce. This is
+ * the legacy path for an uploaded OpenSSH private key; Kilo-managed KMS keys
+ * use `signGitCommitSshSigWithRawSigner` with a KMS signer.
+ */
+export async function signGitCommitSshSig(
+  privateKey: ParsedOpenSshEd25519PrivateKey,
+  commitBytes: Uint8Array
+): Promise<string> {
+  try {
+    return await signGitCommitSshSigWithRawSigner(
+      privateKey.publicKey,
+      commitBytes,
+      async preimage => {
+        try {
+          const key = await importEd25519Seed(privateKey.seed32);
+          const signature = await crypto.subtle.sign('Ed25519', key, copyForCrypto(preimage));
+          return new Uint8Array(signature);
+        } catch (error) {
+          if (error instanceof SshSigningError) throw error;
+          throw new SshSigningError('signing_failed');
+        }
+      }
+    );
+  } catch (error) {
+    if (error instanceof SshSigningError) {
+      if (error.reason === 'key_mismatch') throw new SshSigningError('signing_failed');
+      throw error;
+    }
+    throw new SshSigningError('signing_failed');
+  }
 }

@@ -89,6 +89,7 @@
     "./scheduled-job-observability": "./src/scheduled-job-observability.ts",
     "./r2-client": "./src/r2-client.ts",
     "./aws-client": "./src/aws-client.ts",
+    "./aws-kms": "./src/aws-kms.ts",
     "./aws-query-xml": "./src/aws-query-xml.ts",
     "./aws-cloudformation": "./src/aws-cloudformation.ts",
     "./aws-byoc": "./src/aws-byoc.ts",

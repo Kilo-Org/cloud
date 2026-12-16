@@ -306,6 +306,11 @@
       "schedule": "*/5 * * * *",
       "path": "/api/cron/drain-read-proxy-revocations",
       "requestMethod": "GET"
+    },
+    "cleanup-github-signing-keys": {
+      "schedule": "43 * * * *",
+      "path": "/api/cron/cleanup-github-signing-keys",
+      "requestMethod": "GET"
     }
   },
   "build": {

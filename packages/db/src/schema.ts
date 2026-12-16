@@ -5699,9 +5699,12 @@ export const user_github_app_tokens = pgTable(
     revoked_at: timestamp({ withTimezone: true, mode: 'string' }),
     revocation_reason: text(),
     last_used_at: timestamp({ withTimezone: true, mode: 'string' }),
-    // Optional personal SSH commit signing key, encrypted only for git-token-service. The
-    // private key never leaves Web's write path and the token service's read path.
+    // Legacy personal SSH commit signing key uploaded by a user, encrypted only for
+    // git-token-service. New and replacement keys use signing_key_kms_key_arn instead.
     signing_key_encrypted: text(),
+    // Exact Kilo-managed AWS KMS key ARN. The private key never leaves KMS; this reference is
+    // resolved only from trusted authorization rows by git-token-service.
+    signing_key_kms_key_arn: text(),
     signing_public_key: text(),
     signing_key_updated_at: timestamp({ withTimezone: true, mode: 'string' }),
     // Optimistic-lock and grant-binding revision for signing-key writes. It is deliberately
@@ -5738,19 +5741,39 @@ export const user_github_app_tokens = pgTable(
     check(
       'user_github_app_tokens_signing_key_check',
       sql`(${table.signing_key_encrypted} IS NULL
+        AND ${table.signing_key_kms_key_arn} IS NULL
         AND ${table.signing_public_key} IS NULL
         AND ${table.signing_key_updated_at} IS NULL)
         OR (${table.github_app_type} = 'standard'
-        AND ${table.signing_key_encrypted} IS NOT NULL
         AND ${table.signing_public_key} IS NOT NULL
         AND ${table.signing_key_updated_at} IS NOT NULL
-        AND ${table.signing_key_version} > 0)`
+        AND ${table.signing_key_version} > 0
+        AND ((${table.signing_key_encrypted} IS NOT NULL
+          AND ${table.signing_key_kms_key_arn} IS NULL)
+          OR (${table.signing_key_encrypted} IS NULL
+          AND ${table.signing_key_kms_key_arn} IS NOT NULL)))`
     ),
   ]
 );
 
 export type UserGitHubAppToken = typeof user_github_app_tokens.$inferSelect;
 export type NewUserGitHubAppToken = typeof user_github_app_tokens.$inferInsert;
+
+// Retired Kilo-managed signing keys awaiting AWS KMS deletion. Deliberately holds no user
+// identity: deletion needs only the exact key ARN, and rows must outlive account deletion.
+export const github_signing_key_cleanups = pgTable(
+  'github_signing_key_cleanups',
+  {
+    kms_key_arn: text().primaryKey(),
+    reason: text()
+      .$type<'replaced' | 'removed' | 'revoked' | 'disconnected' | 'user_deleted' | 'abandoned'>()
+      .notNull(),
+    attempts: integer().notNull().default(0),
+    next_attempt_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+  },
+  table => [index('IDX_github_signing_key_cleanups_next_attempt_at').on(table.next_attempt_at)]
+);
 
 // Keep retired bindings until UTS acknowledges revocation. A reconnect always advances the
 // connection generation; an OAuth refresh changes only credential_version.

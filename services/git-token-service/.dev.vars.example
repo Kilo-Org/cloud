@@ -30,6 +30,12 @@ NEXTAUTH_SECRET=
 # Local dev Secrets Store seed for short-lived SCM session capabilities.
 SCM_SESSION_CAPABILITY_ENCRYPTION_KEY_DEV=MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
 
+# Kilo-managed AWS KMS GitHub commit signing (optional locally; signing routes fail closed
+# with key_unavailable until an isolated test signing account/role is configured).
+# JSON AWS bootstrap credentials that can only assume GITHUB_COMMIT_SIGNING_KMS_SIGNER_ROLE_ARN.
+GITHUB_COMMIT_SIGNING_KMS_SIGNER_CREDENTIALS=
+GITHUB_COMMIT_SIGNING_KMS_SIGNER_ROLE_ARN=
+
 # GitHub Lite App credentials (for OSS organizations with read-only permissions)
 # Same format as standard app credentials above
 GITHUB_LITE_APP_ID=

@@ -135,6 +135,7 @@ import {
   code_review_feedback_events,
   code_review_memory_proposals,
   user_github_app_tokens,
+  github_signing_key_cleanups,
   platform_oauth_credentials,
   platform_access_token_credentials,
   platform_integrations,
@@ -4413,6 +4414,51 @@ describe('User', () => {
         });
       } finally {
         await db.delete(platform_bot_grants).where(eq(platform_bot_grants.grant_id, grantId));
+      }
+    });
+
+    it('enqueues KMS signing key cleanup when deleting an account', async () => {
+      const user = await insertTestUser();
+      const kmsKeyArn =
+        'arn:aws:kms:us-east-1:111122223333:key/11111111-2222-4333-8444-555555555555';
+      const expiresAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+      await db.insert(user_github_app_tokens).values({
+        kilo_user_id: user.id,
+        github_app_type: 'standard',
+        credential_source: 'github_app',
+        github_user_id: '42',
+        github_login: 'octocat',
+        access_token_encrypted: 'encrypted-access',
+        access_token_expires_at: expiresAt,
+        refresh_token_encrypted: 'encrypted-refresh',
+        refresh_token_expires_at: expiresAt,
+        connection_generation: randomUUID(),
+        signing_key_kms_key_arn: kmsKeyArn,
+        signing_public_key: 'ssh-ed25519 AAAA',
+        signing_key_updated_at: new Date().toISOString(),
+        signing_key_version: 1,
+      });
+      try {
+        await softDeleteUser(user.id);
+        await expect(
+          db
+            .select({
+              kmsKeyArn: github_signing_key_cleanups.kms_key_arn,
+              reason: github_signing_key_cleanups.reason,
+            })
+            .from(github_signing_key_cleanups)
+            .where(eq(github_signing_key_cleanups.kms_key_arn, kmsKeyArn))
+        ).resolves.toEqual([{ kmsKeyArn, reason: 'user_deleted' }]);
+        await expect(
+          db
+            .select()
+            .from(user_github_app_tokens)
+            .where(eq(user_github_app_tokens.kilo_user_id, user.id))
+        ).resolves.toEqual([]);
+      } finally {
+        await db
+          .delete(github_signing_key_cleanups)
+          .where(eq(github_signing_key_cleanups.kms_key_arn, kmsKeyArn));
       }
     });
 

@@ -1320,9 +1320,7 @@ export async function unsuspendIntegrationForOwner(
 ) {
   const conditions = [
     ...ownerIntegrationScope(owner, platform, githubAppType, installationId),
-    ...(platform === PLATFORM.GITHUB
-      ? [isNull(platform_integrations.github_disconnected_at)]
-      : []),
+    ...(platform === PLATFORM.GITHUB ? [isNull(platform_integrations.github_disconnected_at)] : []),
   ];
 
   await db

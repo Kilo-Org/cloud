@@ -409,9 +409,7 @@ export async function deleteOrganizationServiceAccount(input: {
         blocked_at: nowIso,
         blocked_reason: SERVICE_ACCOUNT_DELETED_REASON,
       })
-      .where(
-        and(eq(kilocode_users.id, existing.kilo_user_id), isNull(kilocode_users.blocked_at))
-      );
+      .where(and(eq(kilocode_users.id, existing.kilo_user_id), isNull(kilocode_users.blocked_at)));
 
     await tx
       .delete(organization_memberships)

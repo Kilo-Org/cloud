@@ -61,7 +61,10 @@ esac
 	case "$layer" in
 	base)
 		sha=$(shasum -a 256 "$here/toolset.sh" | cut -d' ' -f1)
+		# Keep the toolset cleanup trap inside the subshell.
+		printf '(\n'
 		sed '1d' "$here/toolset.sh"
+		printf ')\n'
 		;;
 	release)
 		bundle=${3:?bundle}
@@ -129,11 +132,12 @@ EOF
 	printf 'write_files:\n'
 	printf '  - path: /run/kilo-bake.sh\n'
 	printf '    owner: root:root\n'
-	printf "    permissions: '0755'\n"
+	printf "    permissions: '0600'\n"
 	printf '    content: |\n'
 	expand -t 4 "$work/script" | sed 's/^/      /'
 	printf 'runcmd:\n'
-	printf '  - /run/kilo-bake.sh\n'
+	# The builder can read the script even when /run disallows direct execution.
+	printf '  - [/bin/sh, /run/kilo-bake.sh]\n'
 } >"$work/user-data"
 test "$(wc -c <"$work/user-data")" -lt 16000
 if grep -Eq 'X-Amz-(Signature|Credential)=|AWSAccessKeyId=' "$work/user-data"; then

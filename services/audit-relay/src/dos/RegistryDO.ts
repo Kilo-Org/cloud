@@ -1,8 +1,9 @@
 import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
 import type { Env } from '../env';
-import { auditRegistryNs, auditStreamNs, auditVerifierNs } from '../env';
+import { auditRegistryNs, auditStreamNs } from '../env';
 import { ARCHIVE_PREFIX } from '../relay/archive';
+import { getVerifierDOStub } from './VerifierDO';
 
 /** One exact hourly part of a day, checkpointed before its Axiom forward. */
 export type DailyPartEntry = { key: string; digest: string; events: number; posted: boolean };
@@ -191,7 +192,11 @@ export class RegistryDO extends DurableObject<Env> {
   }
 
   async legacyFloor(stream: string): Promise<number> {
-    return (await this.legacyHead(stream)) ?? getVerifierDOStub(this.env, stream).legacyFloor();
+    const [head, verifierFloor] = await Promise.all([
+      this.legacyHead(stream),
+      getVerifierDOStub(this.env, stream).legacyFloor(),
+    ]);
+    return Math.max(head ?? 0, verifierFloor);
   }
 
   /** Adds `stream` to the durable custody inventory the delete-gate sweep enumerates. */
@@ -503,7 +508,7 @@ export class RegistryDO extends DurableObject<Env> {
       const wave = ordered.slice(at, at + 8);
       const results = await Promise.all(
         wave.map(async stream => {
-          const verifier = auditVerifierNs(this.env).getByName(`holes:${stream}`);
+          const verifier = getVerifierDOStub(this.env, stream);
           await verifier.check(stream);
           const [counts, holes] = await Promise.all([
             auditStreamNs(this.env).getByName(stream).custodyCounts(),

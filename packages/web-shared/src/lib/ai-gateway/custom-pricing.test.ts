@@ -131,41 +131,6 @@ describe('tiered pricing', () => {
     }
   );
 
-  test('skips a provider’s weekday surcharge on Chinese public holidays only when specified', () => {
-    const base = windowTiers[0];
-    const peak = { days: [5], start: '01:00', end: '04:00', multiplier: 2 };
-    const tiers: ModelPricing = [
-      { ...base, time_adjustments: [{ ...peak, exclude_holidays: 'CN' }] },
-    ];
-    const holiday = new Date('2027-01-01T02:00:00Z');
-    const ordinary = new Date('2027-01-08T02:00:00Z');
-    expect(resolveRequestPricing(tiers, holiday)[0]).toEqual(base);
-    expect(resolveRequestPricing(tiers, ordinary)[0].input).toBe(base.input * 2);
-    expect(resolveRequestPricing([{ ...base, time_adjustments: [peak] }], holiday)[0].input).toBe(
-      base.input * 2
-    );
-  });
-
-  test.each([
-    ['2026-12-31T15:59:59Z', 2],
-    ['2026-12-31T16:00:00Z', 1],
-    ['2027-01-03T15:59:59Z', 1],
-    ['2027-01-03T16:00:00Z', 2],
-  ] as const)(
-    'uses China midnight for holiday exclusions within UTC windows at %s',
-    (iso, input) => {
-      const tiers: ModelPricing = [
-        {
-          ...windowTiers[0],
-          time_adjustments: [
-            { days: [4, 0], start: '15:00', end: '17:00', multiplier: 2, exclude_holidays: 'CN' },
-          ],
-        },
-      ];
-      expect(resolveRequestPricing(tiers, new Date(iso))[0].input).toBe(input);
-    }
-  );
-
   test('uses the request UTC day and half-open time window of the reached context tier', () => {
     const tiers: ModelPricing = [
       contextTiers[0],

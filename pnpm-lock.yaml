@@ -2414,9 +2414,6 @@ importers:
       aws4fetch:
         specifier: 'catalog:'
         version: 1.0.20
-      chinese-days:
-        specifier: 2.0.0
-        version: 2.0.0
       date-fns:
         specifier: 4.1.0
         version: 4.1.0
@@ -14565,9 +14562,6 @@ packages:
   cheerio@1.2.0:
     resolution: {integrity: sha512-WDrybc/gKFpTYQutKIK6UvfcuxijIZfMfXaYm8NMsPQxSYvf+13fXUJ4rztGGbJcBQ/GF55gvrZ0Bc0bj/mqvg==}
     engines: {node: '>=20.18.1'}
-
-  chinese-days@2.0.0:
-    resolution: {integrity: sha512-ZeCh4gOEaPKYVPv+qIer4Ehi4gqqyVMW6Js8ZJ3/tLDLlV+vVR6SqqL/xpwZYXWFjbJk4IUtAvYhPgjjxwSoog==}
 
   chokidar@3.6.0:
     resolution: {integrity: sha512-7VT13fmjotKpGipCW9JEQAusEPE+Ei8nl6/g4FBAmIm0GOOLMua9NDDo/DWp0ZAxCr3cPq5ZpBqmPAQgDda2Pw==}
@@ -34411,8 +34405,6 @@ snapshots:
       parse5-parser-stream: 7.1.2
       undici: 7.30.1
       whatwg-mimetype: 4.0.0
-
-  chinese-days@2.0.0: {}
 
   chokidar@3.6.0:
     dependencies:

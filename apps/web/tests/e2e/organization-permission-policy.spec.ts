@@ -556,8 +556,14 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
       await button(canceledEditor, 'Ask default for shell commands in All OS').click();
       await expect(
         button(canceledEditor, 'Reset default for shell commands in All OS')
-      ).toBeDisabled();
-      expect(JSON.parse(await (await openPolicyJson(canceledEditor)).inputValue())).toEqual({});
+      ).toBeEnabled();
+      expect(JSON.parse(await (await openPolicyJson(canceledEditor)).inputValue())).toEqual({
+        shell: {
+          allowed_shells: ['bash', 'powershell', 'zsh'],
+          fallback: 'ask',
+          rules: [],
+        },
+      });
       await canceledEditor.getByRole('tab', { name: 'Rules', exact: true }).click();
       const canceledOsFilter = canceledEditor.getByLabel('Operating system', { exact: true });
       await canceledOsFilter.click();

@@ -12,17 +12,29 @@ import {
 import { newNamedPolicy } from './named-policy-ui';
 
 describe('schema v2 authoring defaults', () => {
-  it.each(['agent_permissions', 'client_configuration'] as const)(
-    'creates a minimal schema v2 %s draft',
-    kind => {
-      expect(newNamedPolicy(kind, [])).toEqual({
-        kind,
-        name: kind === 'agent_permissions' ? 'Agent permissions' : 'Client configuration',
-        schema_version: 2,
-        document: {},
-      });
-    }
-  );
+  it('creates an agent permissions draft with every supported shell enabled', () => {
+    expect(newNamedPolicy('agent_permissions', [])).toEqual({
+      kind: 'agent_permissions',
+      name: 'Agent permissions',
+      schema_version: 2,
+      document: {
+        shell: {
+          allowed_shells: ['bash', 'powershell', 'zsh'],
+          fallback: 'ask',
+          rules: [],
+        },
+      },
+    });
+  });
+
+  it('creates a minimal client configuration draft', () => {
+    expect(newNamedPolicy('client_configuration', [])).toEqual({
+      kind: 'client_configuration',
+      name: 'Client configuration',
+      schema_version: 2,
+      document: {},
+    });
+  });
 
   it('projects omitted shell settings without materializing them', () => {
     const document: AgentPermissionsV2Document = {};

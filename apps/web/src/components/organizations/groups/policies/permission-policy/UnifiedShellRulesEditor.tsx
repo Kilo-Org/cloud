@@ -1,9 +1,8 @@
-import { useId, useState } from 'react';
-import { Label } from '@/components/ui/label';
-import { Switch } from '@/components/ui/switch';
+import { useState } from 'react';
 import {
   DefaultRuleRow,
   PermissionPatternRulesTable,
+  PermissionTable,
   permissionActions,
   type PermissionPatternRow,
 } from './PermissionPatternRulesTable';
@@ -23,6 +22,7 @@ import {
 } from './permission-policy-json';
 
 const shellLabels = { bash: 'Bash', powershell: 'PowerShell', zsh: 'zsh' } as const;
+const shellAvailabilityActions = ['allow', 'deny'] as const;
 
 export function UnifiedShellRulesEditor({
   document,
@@ -39,7 +39,6 @@ export function UnifiedShellRulesEditor({
   onMoveOutsideFilter?: () => void;
   onChange: (document: AgentPermissionsV2Document) => void;
 }) {
-  const id = useId();
   const [patternOrder, setPatternOrder] = useState<V2ShellRule[]>([]);
   const [moveError, setMoveError] = useState<string | null>(null);
   const persistedShell = getV2PermissionScope(document, filter).shell;
@@ -88,30 +87,26 @@ export function UnifiedShellRulesEditor({
         </p>
       </div>
 
-      <fieldset className="grid gap-3">
-        <legend className="type-label mb-1 font-medium">Enabled shells</legend>
-        <p className="type-label text-muted-foreground">
-          A disabled shell is denied even when its command matches a rule.
-        </p>
-        <div className="grid gap-3 sm:grid-cols-3">
+      <div className="grid gap-2">
+        <h4 className="type-label font-medium">Enabled shells</h4>
+        <PermissionTable name="Enabled shells">
           {v2ShellIdentifiers.map(identifier => {
-            const switchId = `${id}-${filter}-${identifier}`;
+            const enabled = displayedShell.allowed_shells.includes(identifier);
             return (
-              <div key={identifier} className="flex items-center justify-between gap-3">
-                <Label htmlFor={switchId} className="type-body font-medium">
-                  {shellLabels[identifier]}
-                </Label>
-                <Switch
-                  id={switchId}
-                  checked={displayedShell.allowed_shells.includes(identifier)}
-                  disabled={disabled}
-                  onCheckedChange={checked => toggleShell(identifier, checked)}
-                />
-              </div>
+              <DefaultRuleRow
+                key={identifier}
+                label={shellLabels[identifier]}
+                description="Allow this shell to use the shared command rules."
+                target={`${shellLabels[identifier]} shell`}
+                value={enabled ? 'allow' : 'deny'}
+                options={shellAvailabilityActions}
+                disabled={disabled}
+                onChange={action => toggleShell(identifier, action === 'allow')}
+              />
             );
           })}
-        </div>
-      </fieldset>
+        </PermissionTable>
+      </div>
 
       <div className="grid gap-1">
         <div className="flex items-center justify-between gap-3">

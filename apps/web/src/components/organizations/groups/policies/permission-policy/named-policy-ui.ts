@@ -22,7 +22,13 @@ export function newNamedPolicy(
         kind,
         name,
         schema_version: 2,
-        document: {},
+        document: {
+          shell: {
+            allowed_shells: ['bash', 'powershell', 'zsh'],
+            fallback: 'ask',
+            rules: [],
+          },
+        },
       }
     : {
         kind,

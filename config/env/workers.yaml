@@ -290,17 +290,6 @@ vars:
     production: '4194304'
     targets:
       - worker:session-ingest
-  DIRECT_INGEST_PERCENT:
-    description: Cloudflare Worker Wrangler non-secret variable `DIRECT_INGEST_PERCENT`.
-    production: '100'
-    targets:
-      - worker:session-ingest
-  DISMISS_FINDING_COMMAND_ROUTING_ENABLED:
-    description: Cloudflare Worker Wrangler non-secret variable `DISMISS_FINDING_COMMAND_ROUTING_ENABLED`.
-    production: 'true'
-    targets:
-      - worker:security-sync
-      - worker:security-sync-dev
   DO_JURISDICTION:
     description: Cloudflare Worker Wrangler non-secret variable `DO_JURISDICTION`.
     production: eu
@@ -693,12 +682,6 @@ vars:
     targets:
       - worker:security-auto-analysis
       - worker:security-auto-analysis-dev
-  MANUAL_SYNC_COMMAND_ROUTING_ENABLED:
-    description: Cloudflare Worker Wrangler non-secret variable `MANUAL_SYNC_COMMAND_ROUTING_ENABLED`.
-    production: 'true'
-    targets:
-      - worker:security-sync
-      - worker:security-sync-dev
   MAX_EMAIL_RAW_BYTES:
     description: Cloudflare Worker Wrangler non-secret variable `MAX_EMAIL_RAW_BYTES`.
     production: '1048576'
@@ -1066,29 +1049,6 @@ vars:
     targets:
       - target: worker:security-auto-analysis
         as: SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL
-  SECURITY_ANALYSIS_CALLBACK_WORKER_INGRESS_ENABLED:
-    description: Cloudflare Worker Wrangler non-secret variable `SECURITY_ANALYSIS_CALLBACK_WORKER_INGRESS_ENABLED`.
-    production: 'true'
-    targets:
-      - worker:security-auto-analysis
-      - worker:security-auto-analysis-dev
-  SECURITY_NOTIFICATION_DISPATCH_ENABLED:
-    description: Cloudflare Worker Wrangler non-secret variable `SECURITY_NOTIFICATION_DISPATCH_ENABLED`.
-    production: 'true'
-    targets:
-      - worker:security-sync
-      - worker:security-sync-dev
-  SECURITY_NOTIFICATION_MATERIALIZATION_ENABLED:
-    description: Cloudflare Worker Wrangler non-secret variable `SECURITY_NOTIFICATION_MATERIALIZATION_ENABLED`.
-    production: 'true'
-    targets:
-      - worker:security-sync
-      - worker:security-sync-dev
-  SESSION_INGEST_LIVE_ROSTER:
-    description: Cloudflare Worker Wrangler non-secret variable `SESSION_INGEST_LIVE_ROSTER`.
-    production: 'on'
-    targets:
-      - worker:session-ingest
   SESSION_INGEST_WORKER_URL:
     description: Cloudflare Worker Wrangler non-secret variable `SESSION_INGEST_WORKER_URL`.
     production: http://localhost:8821
@@ -1594,17 +1554,6 @@ vars:
     targets:
       - target: worker:cloud-agent-next-dev
         as: WORKSPACE_ARTIFACTS_BUCKET_NAME
-  WORKSPACE_SNAPSHOT_IDS:
-    description: Cloudflare Worker Wrangler non-secret variable `WORKSPACE_SNAPSHOT_IDS`.
-    production: ''
-    targets:
-      - worker:cloud-agent-next-dev
-  WORKSPACE_SNAPSHOT_IDS_CLOUD_AGENT_NEXT:
-    description: Cloudflare Worker Wrangler non-secret variable `WORKSPACE_SNAPSHOT_IDS`.
-    production: '*'
-    targets:
-      - target: worker:cloud-agent-next
-        as: WORKSPACE_SNAPSHOT_IDS
   WS_ALLOWED_ORIGINS:
     description: Cloudflare Worker Wrangler non-secret variable `WS_ALLOWED_ORIGINS`.
     production: http://localhost:3000,http://host.docker.internal:3000

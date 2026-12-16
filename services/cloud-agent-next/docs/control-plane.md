@@ -905,7 +905,7 @@ snapshot (`src/environment-build/`); see `.specs/cloud-agent-session.md` "Enviro
 - **Lifetime.** The platform keeps an unused snapshot for 30 days and has no list or delete API in
   this release, so a superseded snapshot is unreferenced rather than deleted.
 - **Runtime selection.** Environment builders always use the `runtime-free` image and downloaded
-  startup. Snapshot enrollment controls builder access independently of session startup selection.
+  startup. Builder access is independent of session startup selection.
   Builds are unsupported without a downloaded runtime-free deployment and a published runtime release.
   Existing all-in-one snapshots are incompatible and trigger replacement builds. Already-running
   allocations retain their recorded startup identity until replacement.
@@ -949,9 +949,7 @@ snapshot (`src/environment-build/`); see `.specs/cloud-agent-session.md` "Enviro
 
 Workspace snapshots are private filesystem checkpoints for trusted registered `worktree_*`
 workspaces. `workspace_*` identifies a Cloud Agent session, not the workspace.
-`WORKSPACE_SNAPSHOT_IDS` is a comma-separated allowlist of user or organization IDs;
-matching either enrolls the owner. `*` enrolls everyone; empty or unset enrolls no owners.
-Production sets it to `*` to enable snapshots for everyone eligible below.
+Any owner may use workspace snapshots for a registered workspace.
 Standalone sessions never capture or restore tail snapshots.
 
 `src/control-plane/sandbox/workspace-snapshot.ts` owns identity, publication and selection.
@@ -979,7 +977,7 @@ A workspace can contain several sibling sessions with one shared runtime and HOM
   snapshot. Current credential grants and native request authorization exclude deleted members
   after restore.
 - **Cold startup.** When a descriptor exists, the workspace tail is the only startup source.
-  Selection validates ownership, enrollment, provider, startup mode, image class and the 30-day
+  Selection validates ownership, provider, startup mode, image class and the 30-day
   lifetime. Cloudflare requests a restore with the captured handle and current image identity.
   The published Cloudflare snapshot contract binds a snapshot to its image.
   EC2 validates the connection and storage layout. The host mounts the restored EBS volume before the wrapper starts.
@@ -1120,7 +1118,7 @@ A workspace can contain several sibling sessions with one shared runtime and HOM
   credentials or file contents. Replacing a descriptor makes the previous artifact unselectable;
   it does not delete the provider artifact. Cloudflare retains snapshots for 30 days after creation
   or their last restore, and each restore resets this TTL. Disk snapshots do not preserve running
-  processes, terminals or memory. Ship compatible wrapper and Worker before enrollment.
+  processes, terminals or memory. Ship compatible wrapper and Worker before deploying.
 
 ### Workspace artifacts
 

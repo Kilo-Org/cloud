@@ -756,11 +756,6 @@ vars:
     production: kilocode-web
     targets:
       - vercel:kilocode-app
-  SESSION_INGEST_LIVE_ROSTER:
-    description: Production non-secret Vercel config for SESSION_INGEST_LIVE_ROSTER.
-    production: 'on'
-    targets:
-      - vercel:kilocode-app
   SESSION_INGEST_WORKER_URL:
     description: Production non-secret Vercel config for SESSION_INGEST_WORKER_URL.
     production: https://ingest.kilosessions.ai

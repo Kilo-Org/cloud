@@ -8,21 +8,6 @@ import { dispatchNotification, runSecurityNotificationSweep } from './sweep.js';
 vi.mock('@kilocode/db/client', () => ({ getWorkerDb: vi.fn() }));
 vi.mock('cloudflare:workers', () => ({ waitUntil: vi.fn() }));
 
-function createRecoveryOnlyDb() {
-  return {
-    update: () => ({
-      set: () => ({
-        where: () => ({
-          returning: async () => [],
-        }),
-      }),
-    }),
-    select: () => {
-      throw new Error('select should not run when notification rollout flags are disabled');
-    },
-  };
-}
-
 function createStagedRecoveryDb(
   config: Record<string, unknown> = { new_finding_notifications_enabled: true }
 ) {
@@ -183,34 +168,6 @@ describe('runSecurityNotificationSweep', () => {
     expect(warn).toHaveBeenCalledWith('[security-notifications] HYPERDRIVE not bound; skipping');
   });
 
-  it('treats malformed rollout flags as disabled', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-    vi.spyOn(console, 'info').mockImplementation(() => undefined);
-    vi.mocked(getWorkerDb).mockReturnValue(createRecoveryOnlyDb() as never);
-
-    const result = await runSecurityNotificationSweep({
-      HYPERDRIVE: { connectionString: 'postgres://worker' },
-      SECURITY_NOTIFICATION_MATERIALIZATION_ENABLED: 'TRUE',
-      SECURITY_NOTIFICATION_DISPATCH_ENABLED: 'yes',
-    });
-
-    expect(result).toMatchObject({
-      recovered: 0,
-      stagedRecovered: 0,
-      cancelled: 0,
-      materialized: 0,
-      processed: 0,
-    });
-    expect(warn).toHaveBeenCalledWith(
-      '[security-notifications] malformed rollout flag; treating as disabled',
-      { name: 'SECURITY_NOTIFICATION_MATERIALIZATION_ENABLED' }
-    );
-    expect(warn).toHaveBeenCalledWith(
-      '[security-notifications] malformed rollout flag; treating as disabled',
-      { name: 'SECURITY_NOTIFICATION_DISPATCH_ENABLED' }
-    );
-  });
-
   it('cancels staged New-finding Notifications when they are disabled by default', async () => {
     vi.spyOn(console, 'info').mockImplementation(() => undefined);
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
@@ -219,7 +176,6 @@ describe('runSecurityNotificationSweep', () => {
 
     const result = await runSecurityNotificationSweep({
       HYPERDRIVE: { connectionString: 'postgres://worker' },
-      SECURITY_NOTIFICATION_DISPATCH_ENABLED: 'true',
     });
 
     expect(result).toMatchObject({ stagedRecovered: 0, cancelled: 1 });
@@ -239,7 +195,6 @@ describe('runSecurityNotificationSweep', () => {
 
     const result = await runSecurityNotificationSweep({
       HYPERDRIVE: { connectionString: 'postgres://worker' },
-      SECURITY_NOTIFICATION_DISPATCH_ENABLED: 'true',
     });
 
     expect(result).toMatchObject({ stagedRecovered: 1, cancelled: 0 });
@@ -359,7 +314,6 @@ function sourceDispatchEnv(source: string | undefined, getBundle?: BundleBinding
     ...(source === undefined ? {} : { SECRETS_SOURCE: source }),
     HYPERDRIVE: { connectionString: 'postgres://worker' },
     BACKEND_API_URL: 'https://web.test',
-    SECURITY_NOTIFICATION_DISPATCH_ENABLED: 'true',
     INTERNAL_API_SECRET: { get: storeGet },
     ...(getBundle === undefined ? {} : { STS: { getBundle, mintTokens } }),
   };
@@ -445,7 +399,6 @@ describe('runSecurityNotificationSweep secrets source', () => {
     const result = await runSecurityNotificationSweep({
       HYPERDRIVE: { connectionString: 'postgres://worker' },
       BACKEND_API_URL: 'https://app.kilo.ai',
-      SECURITY_NOTIFICATION_DISPATCH_ENABLED: 'true',
       SECRETS_SOURCE: 'secrets-store',
       ENVIRONMENT: 'production',
       WEB_INTERNAL_AUTH: 'legacy',
@@ -477,18 +430,6 @@ describe('runSecurityNotificationSweep secrets source', () => {
     expect(warn).toHaveBeenCalledWith(
       '[security-notifications] SECRETS_SOURCE is malformed; skipping dispatch read'
     );
-  });
-
-  it('reads no secret under sts when dispatch is disabled', async () => {
-    vi.mocked(getWorkerDb).mockReturnValue(createRecoveryOnlyDb() as never);
-    const getBundle = vi.fn<BundleBinding['getBundle']>();
-    const { env, storeGet } = sourceDispatchEnv('sts', getBundle);
-
-    await runSecurityNotificationSweep({ ...env, SECURITY_NOTIFICATION_DISPATCH_ENABLED: 'false' });
-
-    expect(getBundle).not.toHaveBeenCalled();
-    expect(storeGet).not.toHaveBeenCalled();
-    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
 
@@ -598,7 +539,6 @@ describe('runSecurityNotificationSweep dispatch credential', () => {
   const dispatchEnv = {
     HYPERDRIVE: { connectionString: 'postgres://worker' },
     BACKEND_API_URL: 'https://app.kilo.ai',
-    SECURITY_NOTIFICATION_DISPATCH_ENABLED: 'true',
   };
 
   beforeEach(() => {

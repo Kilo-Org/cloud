@@ -21,7 +21,6 @@ const rosterMocks = vi.hoisted(() => ({
 
 vi.mock('../services/live-roster', () => ({
   claimLiveRoster: rosterMocks.claimLiveRoster,
-  liveRosterEnabled: vi.fn(() => true),
   readInterruptFence: vi.fn(),
   releaseLiveRoster: rosterMocks.releaseLiveRoster,
 }));

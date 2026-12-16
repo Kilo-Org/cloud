@@ -299,7 +299,7 @@ const AUTHORITY_COLUMN_GRANTS = {
       'credential_recovery_required',
     ],
   },
-  org_bot_keys: { SELECT: ['bot_user_id'], UPDATE: ['flagged_at'] },
+  org_bot_keys: { UPDATE: ['flagged_at'] },
   subject_tombstones: {
     SELECT: ['id', 'subject', 'operation', 'reason', 'source_version', 'created_at'],
     INSERT: ['subject', 'operation', 'reason', 'source_version', 'operation_id'],

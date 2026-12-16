@@ -111,11 +111,14 @@ export const CreateBotKeyRequestSchema = z.strictObject({
   name: CredentialNameSchema,
   scope: UtsScopeSchema,
   expires_in_days: LifetimeDaysSchema.optional(),
+  /** Service account bot user id (`bot-sa-<uuid>`), when bound to a formal Service Account. */
+  bot_user_id: z.string().min(1).max(128).optional(),
 });
 
 const BotKeyFieldsSchema = z.strictObject({
   id: z.uuid(),
   org: z.uuid(),
+  bot_user_id: z.string().min(1).nullable().optional(),
   name: z.string().min(1),
   audience: UtsAudienceSchema,
   scope: UtsScopeSchema,
@@ -125,6 +128,49 @@ const BotKeyFieldsSchema = z.strictObject({
   created_at: TimeSchema,
   expires_at: TimeSchema,
 });
+
+export const UTS_OIDC_MIN_TTL_SECONDS = 60;
+export const UTS_OIDC_MAX_TTL_SECONDS = 3600;
+export const UTS_OIDC_DEFAULT_TTL_SECONDS = 600;
+export const UTS_ID_TOKEN_TYPE_URN = 'urn:ietf:params:oauth:token-type:id_token';
+export const UTS_JWT_TOKEN_TYPE_URN = 'urn:ietf:params:oauth:token-type:jwt';
+
+export const CreateOidcTrustPolicyRequestSchema = z.strictObject({
+  name: CredentialNameSchema,
+  bot_user_id: z.string().min(1).max(128),
+  issuer: z.string().url().max(512),
+  audience: z.string().min(1).max(512).optional(),
+  subject_pattern: z.string().min(1).max(255),
+  extra_claims: z.record(z.string().min(1).max(64), z.string().min(1).max(255)).optional(),
+  max_ttl_seconds: z
+    .number()
+    .int()
+    .min(UTS_OIDC_MIN_TTL_SECONDS)
+    .max(UTS_OIDC_MAX_TTL_SECONDS)
+    .optional(),
+});
+export type CreateOidcTrustPolicyRequest = z.infer<typeof CreateOidcTrustPolicyRequestSchema>;
+
+export const OidcTrustPolicySummarySchema = z.strictObject({
+  id: z.uuid(),
+  org: z.uuid(),
+  bot_user_id: z.string().min(1),
+  name: z.string().min(1),
+  issuer: z.string().min(1),
+  audience: z.string().min(1),
+  subject_pattern: z.string().min(1),
+  extra_claims: z.record(z.string(), z.string()).nullable(),
+  max_ttl_seconds: z.number().int(),
+  created_by: z.string().min(1),
+  created_at: TimeSchema,
+  last_used_at: TimeSchema.nullable(),
+});
+export type OidcTrustPolicySummary = z.infer<typeof OidcTrustPolicySummarySchema>;
+
+export const OidcTrustPolicyListSchema = z.strictObject({
+  policies: z.array(OidcTrustPolicySummarySchema),
+});
+export type OidcTrustPolicyList = z.infer<typeof OidcTrustPolicyListSchema>;
 
 export const CreatedBotKeySchema = BotKeyFieldsSchema.extend({ token: z.string().min(1) });
 export type CreatedBotKey = z.infer<typeof CreatedBotKeySchema>;

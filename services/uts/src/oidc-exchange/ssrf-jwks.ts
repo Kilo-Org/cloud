@@ -1,0 +1,166 @@
+/**
+ * SSRF-safe HTTPS URL validation and cached OIDC discovery / JWKS fetching for Workload OIDC
+ * token exchange.
+ *
+ * Security invariants:
+ * - HTTPS only, no embedded credentials, no non-default ports except 443.
+ * - Rejects IP literals, localhost, `.local`, `.internal`, `.localhost`, and single-label hosts.
+ * - Refuses HTTP redirects (`redirect: 'error'`), enforces 5s timeout and 256 KiB response cap.
+ * - Caches JWKS per issuer for 5 minutes to prevent amplification against external IdPs.
+ */
+
+const JWKS_FETCH_TIMEOUT_MS = 5_000;
+const JWKS_MAX_BODY_BYTES = 256 * 1024;
+const JWKS_CACHE_TTL_MS = 5 * 60 * 1000;
+const JWKS_CACHE_MAX_ENTRIES = 256;
+
+const BLOCKED_HOST_SUFFIXES = ['.localhost', '.local', '.internal', '.arpa'] as const;
+
+export function isAllowedOidcHttpsUrl(raw: string): URL | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'https:') return null;
+  if (parsed.username !== '' || parsed.password !== '') return null;
+  if (parsed.port !== '' && parsed.port !== '443') return null;
+  if (parsed.search !== '' || parsed.hash !== '') return null;
+
+  const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
+  if (!host || host === 'localhost') return null;
+  // Reject IPv4 and IPv6 literals outright so callers cannot target private/metadata IPs.
+  if (host.startsWith('[') || host.includes(':') || /^\d+(\.\d+){0,3}$/.test(host)) return null;
+  if (!host.includes('.')) return null;
+  if (BLOCKED_HOST_SUFFIXES.some(suffix => host.endsWith(suffix))) return null;
+
+  return parsed;
+}
+
+export type JwkKey = {
+  kty: string;
+  kid?: string;
+  alg?: string;
+  use?: string;
+  n?: string;
+  e?: string;
+  crv?: string;
+  x?: string;
+  y?: string;
+};
+
+export type JwksDocument = {
+  keys: JwkKey[];
+};
+
+type CacheEntry = {
+  jwks: JwksDocument;
+  expiresAt: number;
+};
+
+const jwksCache = new Map<string, CacheEntry>();
+
+export function clearOidcJwksCache(): void {
+  jwksCache.clear();
+}
+
+async function fetchBoundedJson(
+  url: string,
+  fetcher: typeof fetch,
+  timeoutMs = JWKS_FETCH_TIMEOUT_MS
+): Promise<unknown> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetcher(url, {
+      method: 'GET',
+      redirect: 'error',
+      headers: {
+        Accept: 'application/json',
+        'User-Agent': 'Kilo-UTS-OIDC/1.0',
+      },
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      throw new Error(`OIDC fetch failed with HTTP ${response.status}`);
+    }
+    const reader = response.body?.getReader();
+    if (!reader) {
+      const text = await response.text();
+      if (text.length > JWKS_MAX_BODY_BYTES) throw new Error('OIDC response too large');
+      return JSON.parse(text);
+    }
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > JWKS_MAX_BODY_BYTES) {
+        await reader.cancel();
+        throw new Error('OIDC response too large');
+      }
+      chunks.push(value);
+    }
+    const merged = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return JSON.parse(new TextDecoder().decode(merged));
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function fetchIssuerJwks(
+  issuer: string,
+  options: { fetcher?: typeof fetch; now?: () => number; forceRefresh?: boolean } = {}
+): Promise<JwksDocument> {
+  const parsedIssuer = isAllowedOidcHttpsUrl(issuer);
+  if (!parsedIssuer) {
+    throw new Error('OIDC issuer must be a public HTTPS URL');
+  }
+  const normalizedIssuer = parsedIssuer.toString().replace(/\/+$/, '');
+  const now = options.now ?? Date.now;
+  const fetcher = options.fetcher ?? fetch;
+
+  if (!options.forceRefresh) {
+    const cached = jwksCache.get(normalizedIssuer);
+    if (cached && cached.expiresAt > now()) {
+      return cached.jwks;
+    }
+  }
+
+  const discoveryUrl = `${normalizedIssuer}/.well-known/openid-configuration`;
+  const discovery = (await fetchBoundedJson(discoveryUrl, fetcher)) as Record<string, unknown>;
+  if (typeof discovery?.jwks_uri !== 'string') {
+    throw new Error('OIDC discovery document missing jwks_uri');
+  }
+  const parsedJwksUri = isAllowedOidcHttpsUrl(discovery.jwks_uri);
+  if (!parsedJwksUri) {
+    throw new Error('OIDC jwks_uri must be a public HTTPS URL');
+  }
+
+  const rawJwks = (await fetchBoundedJson(parsedJwksUri.toString(), fetcher)) as Record<
+    string,
+    unknown
+  >;
+  if (!Array.isArray(rawJwks?.keys)) {
+    throw new Error('OIDC JWKS document missing keys array');
+  }
+  const jwks: JwksDocument = {
+    keys: rawJwks.keys.filter(
+      (k): k is JwkKey => typeof k === 'object' && k !== null && typeof (k as JwkKey).kty === 'string'
+    ),
+  };
+
+  if (jwksCache.size >= JWKS_CACHE_MAX_ENTRIES) {
+    const oldestKey = jwksCache.keys().next().value;
+    if (oldestKey !== undefined) jwksCache.delete(oldestKey);
+  }
+  jwksCache.set(normalizedIssuer, { jwks, expiresAt: now() + JWKS_CACHE_TTL_MS });
+  return jwks;
+}

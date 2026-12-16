@@ -144,7 +144,7 @@ export async function startEmail(tx: UtsDb, input: StartEmailInput): Promise<Sta
 
 /**
  * Settles one start after its mailer answered. The start itself no longer exhausts the
- * address's earlier codes: only a delivered replacement supersedes them, so a failed resend
+ * address's earlier codes: only a delivered replacement of the same purpose supersedes them, so a failed resend
  * leaves the code already in the user's inbox valid. An undelivered start exhausts only its
  * own row. The limit row lock `startEmail` and `verifyEmailCode` take first keeps this ordered
  * against a concurrent start or entry for the same address.
@@ -178,7 +178,7 @@ export async function settleEmailStart(
     return;
   }
   const [settled] = await tx
-    .select({ createdAt: c.createdAt, id: c.id })
+    .select({ createdAt: c.createdAt, id: c.id, purpose: c.purpose })
     .from(c)
     .where(eq(c.id, input.id));
   if (!settled) return;
@@ -189,7 +189,7 @@ export async function settleEmailStart(
     .set({ status: 'exhausted', attempts: 5 })
     .where(
       and(
-        inArray(c.purpose, EMAIL_SIGN_IN_PURPOSES),
+        eq(c.purpose, settled.purpose),
         eq(c.emailHash, hash),
         eq(c.status, 'pending'),
         sql`${c.codeHash} is not null`,
@@ -268,9 +268,13 @@ export async function verifyEmailCode(
     .where(
       and(
         eq(c.emailHash, hash),
-        input.redeemOnly && input.binderHashes.length > 0
-          ? inArray(c.purpose, EMAIL_SIGN_IN_PURPOSES)
-          : eq(c.purpose, 'sign_in'),
+        eq(c.purpose, input.purpose ?? 'sign_in'),
+        input.purpose === 'mailbox_recovery'
+          ? inArray(
+              c.binderHash,
+              input.binderHashes.map(hash => bytes(hash))
+            )
+          : undefined,
         eq(c.status, 'pending'),
         // A link-only row (no code) never counts as the pending code a wrong guess is charged
         // against: it would swallow the attempt accounting of an older live code.

@@ -656,6 +656,7 @@ export function messagePage(
 export const EMAIL_ROUTE_FIELD = 'route';
 export const EMAIL_ROUTE = 'email';
 export const EMAIL_RECOVERY_START_PATH = '/signin/email/recovery/start';
+export const EMAIL_RECOVERY_CODE_PATH = '/signin/email/recovery/code';
 export const EMAIL_RECOVERY_FIELD = 'mailbox_recovery';
 
 /**

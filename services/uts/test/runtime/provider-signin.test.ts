@@ -4357,20 +4357,22 @@ describe('email routes', () => {
     expect(input).toMatchObject({
       binderHashes: [await sha256(binder)],
       unboundReturnTo: '/device',
+      purpose: 'sign_in',
     });
   });
 
   it.each(['12-34', '123456'])(
     'shows recovery timing only to the bound browser after code %s',
     async code => {
-      const path = '/signin/email/code';
+      const path = '/signin/email/recovery/code';
       const expiresAt = new Date('2026-12-16T13:42:35.000Z');
       const binder = 'B'.repeat(43);
       const binderHash = Buffer.from(await sha256(binder));
       const { methods, calls } = methodsWith({
         readRecoveryDeadline: async ({ binderHashes }) =>
           binderHashes.some(hash => binderHash.equals(hash)) ? expiresAt : undefined,
-        verifyEmailCode: async ({ binderHashes }) => {
+        verifyEmailCode: async ({ binderHashes, purpose }) => {
+          expect(purpose).toBe('mailbox_recovery');
           const bound = binderHashes.some(hash => binderHash.equals(hash));
           return {
             outcome: 'invalid_code',
@@ -4391,6 +4393,7 @@ describe('email routes', () => {
         const response = await handleEmailRequest(request, path, methods);
         expect(response?.status).toBe(400);
         const html = await response?.text();
+        expect(html).toContain(`action="${path}" id="email-code-form"`);
         if (cookie === binder) {
           expect(html).toContain('Both work in this browser until 13:42:35 UTC');
           expect(html).not.toContain('Both work for 10 minutes');

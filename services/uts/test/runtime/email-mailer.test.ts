@@ -222,6 +222,7 @@ describe('email start with Turnstile and Mailgun', () => {
             `__Host-uts_recovery_${recovery.selector}=; Path=/; Max-Age=0`
           );
           if (pageStatus === 200) {
+            expect(html).toContain('action="/signin/email/recovery/code" id="email-code-form"');
             expect(html).toContain(
               `in this browser until ${deadline.toISOString().slice(11, 19)} UTC`
             );

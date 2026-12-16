@@ -228,7 +228,7 @@ async function sessionSso(tokenValue: string) {
   return result.rows[0];
 }
 
-it('transfers one OAuth flow and returns proof only to the email-start browser', async () => {
+it('transfers one OAuth flow and keeps its challenge separate from ordinary email', async () => {
   const { flow } = await startFlow('linkedin');
   const email = address();
   const links = [token(), token()];
@@ -301,6 +301,7 @@ it('transfers one OAuth flow and returns proof only to the email-start browser',
       emailHash,
       sendLimitHash,
       codeHash,
+      purpose: 'mailbox_recovery' as const,
       unboundReturnTo: '/signin/done',
     };
     const follow = { ...challenge, linkHash: sha256(link), otherBrowser: true };
@@ -331,6 +332,33 @@ it('transfers one OAuth flow and returns proof only to the email-start browser',
     expect(await store.completeEmailLink({ ...follow, binderHash: null })).toEqual({
       outcome: 'invalid_link',
     });
+    const ordinaryHash = keyed('kilo-uts-email-code', `${email}:654321`);
+    const ordinaryBinder = sha256(token());
+    const ordinary = await store.startEmail({
+      ...start,
+      recovery: undefined,
+      codeHash: ordinaryHash,
+      binderHash: ordinaryBinder,
+      linkHash: sha256(token()),
+    });
+    if (ordinary.outcome !== 'stored') throw new Error('ordinary challenge was not stored');
+    await store.settleEmailStart({ emailHash, sendLimitHash, id: ordinary.id, delivered: true });
+
+    const binderHashes = [binderHash, ordinaryBinder];
+    expect(
+      await store.verifyEmailCode({ ...code, binderHashes, codeHash: ordinaryHash })
+    ).toMatchObject({ outcome: 'invalid_code', bound: true });
+    expect(
+      await store.verifyEmailCode({ ...code, binderHashes, purpose: 'sign_in' })
+    ).toMatchObject({ outcome: 'invalid_code', bound: true });
+    expect(
+      await store.verifyEmailCode({
+        ...code,
+        binderHashes,
+        purpose: 'sign_in',
+        codeHash: ordinaryHash,
+      })
+    ).toEqual({ outcome: 'redeemed_email', email, returnTo, turnstilePassed: true });
     const redeemed = await Promise.all([
       one.verifyEmailCode({ ...code, binderHashes: [binderHash] }),
       two.completeEmailLink({ ...follow, binderHash }),

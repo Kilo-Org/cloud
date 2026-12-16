@@ -28,6 +28,7 @@ import {
   upstreamFailurePage,
 } from '../flows';
 import {
+  EMAIL_RECOVERY_CODE_PATH,
   EMAIL_RECOVERY_FIELD,
   EMAIL_RECOVERY_START_PATH,
   EMAIL_ROUTE,
@@ -156,18 +157,21 @@ export function codeEntryPage(
   status = 200,
   nextHref: string | null = null,
   returnTo: string | null = null,
-  recoveryDeadline?: Date
+  recovery?: { deadline?: Date }
 ) {
   const address = maskedAddress(email);
   const duration =
-    recoveryDeadline === undefined
+    recovery?.deadline === undefined
       ? `for ${EMAIL_CHALLENGE_MINUTES} minutes`
-      : `in this browser until ${recoveryDeadline.toISOString().slice(11, 19)} UTC`;
-  const intro = withCode
-    ? `We sent a sign-in link and a six-digit code to ${address}. Open the link, or enter the code here. Both work ${duration}.`
-    : `We sent a sign-in link to ${address}. It works ${duration}.`;
+      : `in this browser until ${recovery.deadline.toISOString().slice(11, 19)} UTC`;
+  const intro =
+    recovery !== undefined && recovery.deadline === undefined
+      ? 'Enter the code from your email.'
+      : withCode
+        ? `We sent a sign-in link and a six-digit code to ${address}. Open the link, or enter the code here. Both work ${duration}.`
+        : `We sent a sign-in link to ${address}. It works ${duration}.`;
   const form = withCode
-    ? `<form method="post" action="${UTS_EMAIL_CODE_PATH}" id="email-code-form">
+    ? `<form method="post" action="${recovery === undefined ? UTS_EMAIL_CODE_PATH : EMAIL_RECOVERY_CODE_PATH}" id="email-code-form">
 <input type="hidden" name="email" value="${escapeHtml(email)}">
 ${returnTo === null ? '' : `<input type="hidden" name="return_to" value="${escapeHtml(returnTo)}">\n`}<div class="field">
 <label for="email-code">Code</label>
@@ -250,8 +254,10 @@ export async function handleEmailRequest(
   methods: SignInMethods
 ): Promise<Response | null> {
   const recoveryStart = pathname === EMAIL_RECOVERY_START_PATH;
+  const recoveryCode = pathname === EMAIL_RECOVERY_CODE_PATH;
   if (
     !recoveryStart &&
+    !recoveryCode &&
     pathname !== UTS_EMAIL_START_PATH &&
     pathname !== UTS_EMAIL_CODE_PATH &&
     pathname !== UTS_EMAIL_LINK_PATH
@@ -434,7 +440,7 @@ export async function handleEmailRequest(
       200,
       changeMethodHref(plainReturn),
       plainReturn,
-      recovery.kind === 'bound' ? stored.expiresAt : undefined
+      recovery.kind === 'bound' ? { deadline: stored.expiresAt } : undefined
     );
     if (recovery.kind === 'bound') response.headers.append('Set-Cookie', recovery.clearCookie);
     // Ties the email to this browser: its link signs in here without the other-browser warning.
@@ -445,7 +451,7 @@ export async function handleEmailRequest(
     return response;
   }
 
-  if (pathname === UTS_EMAIL_CODE_PATH) {
+  if (recoveryCode || pathname === UTS_EMAIL_CODE_PATH) {
     // Every entry reaches the primary and can compare a guess: the entry window bounds it per
     // writer, before the network's durable hourly cap the statement charges.
     const entryRetryAfter = anonymousWriteRetryAfter(network.clientIp, 'email_code_entry');
@@ -469,7 +475,7 @@ export async function handleEmailRequest(
       // the form's validated return path keeps its client origin and its way back.
       const returnTo = returnPathOf(form.get('return_to'));
       const plainReturn = plainReturnPath(returnTo);
-      const binderHashes = await emailBinderHashes(request);
+      const binderHashes = recoveryCode ? await emailBinderHashes(request) : [];
       let recoveryDeadline: Date | undefined;
       if (binderHashes.length > 0) {
         try {
@@ -492,7 +498,7 @@ export async function handleEmailRequest(
         400,
         changeMethodHref(plainReturn),
         plainReturn,
-        recoveryDeadline
+        recoveryCode ? { deadline: recoveryDeadline } : undefined
       );
     }
     const rawFormReturn = form.get('return_to');
@@ -513,6 +519,7 @@ export async function handleEmailRequest(
           sessionTokenHash,
           network,
           binderHashes,
+          purpose: recoveryCode ? 'mailbox_recovery' : 'sign_in',
           // A code typed in a browser that did not start its email returns to this form's own
           // path: the start's stored path may name another browser's authorization request.
           unboundReturnTo: formReturn ?? UTS_SIGNED_IN_PATH,
@@ -572,7 +579,7 @@ export async function handleEmailRequest(
         400,
         formReturn === null ? null : changeMethodHref(formReturn),
         formReturn,
-        result.bound ? result.recoveryDeadline : undefined
+        recoveryCode ? { deadline: result.bound ? result.recoveryDeadline : undefined } : undefined
       );
     }
     // A caller without the start's binder reads a stopped or locked code exactly like an
@@ -588,7 +595,8 @@ export async function handleEmailRequest(
         'That code is not right. If no code is waiting, request a new email.',
         400,
         formReturn === null ? null : changeMethodHref(formReturn),
-        formReturn
+        formReturn,
+        recoveryCode ? {} : undefined
       );
     }
     if (result.outcome === 'codes_stopped')

@@ -251,6 +251,7 @@ export type ResolvedEmailSignIn = Pick<
 export type VerifyCodeInput = {
   environment: UtsEnvironment;
   emailHash: Uint8Array;
+  purpose?: 'sign_in' | 'mailbox_recovery';
   /** The send-limit hash of the address (`StartEmailInput.sendLimitHash`). */
   sendLimitHash: Uint8Array;
   codeHash: Uint8Array;

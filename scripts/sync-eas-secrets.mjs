@@ -5,7 +5,7 @@ const APP_ID = '2cf05e39-90b5-48a5-a8a5-e0b3423cf3f4';
 const ACCOUNT_NAME = 'kilocode';
 const NAME = 'SENTRY_AUTH_TOKEN';
 const VISIBILITY = 'SECRET';
-const ENVIRONMENTS = ['production', 'preview', 'development'];
+const ENVIRONMENTS = ['production'];
 const FIELDS = 'id name scope visibility environments type';
 const LIST = `
 query KiloBuildSecrets($appId: String!) {

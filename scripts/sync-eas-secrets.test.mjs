@@ -10,7 +10,7 @@ const sentry = {
   scope: 'PROJECT',
   visibility: 'SECRET',
   type: 'STRING',
-  environments: ['preview', 'development', 'production'],
+  environments: ['PRODUCTION'],
 };
 
 function standIn({ project = [sentry], accountName = 'kilocode' } = {}) {
@@ -85,15 +85,17 @@ test('plan reports a missing project secret even if a same-named shared record e
   assert.deepEqual(messages, ['SENTRY_AUTH_TOKEN: missing']);
 });
 
-test('apply creates a missing secret with exact bindings and a subsequent plan sees it', async () => {
-  const { options, records, writes, messages } = standIn({ project: [] });
+test('apply creates a production-only secret without updating a preview-only record', async () => {
+  const preview = { ...sentry, id: 'preview-sentry', environments: ['preview'] };
+  const { options, records, writes, messages } = standIn({ project: [preview] });
   assert.equal(await syncEasSecrets({ ...options, mode: 'apply' }), 0);
   assert.deepEqual(records.get('new-sentry'), {
     ...sentry,
     id: 'new-sentry',
-    environments: ['production', 'preview', 'development'],
+    environments: ['production'],
     value: env.SENTRY_AUTH_TOKEN,
   });
+  assert.deepEqual(records.get(preview.id), preview);
   assert.deepEqual(messages, ['SENTRY_AUTH_TOKEN: created']);
   assert.equal(await syncEasSecrets({ ...options, mode: 'plan', failOnDiff: true }), 0);
   assert.equal(writes.length, 1);
@@ -111,7 +113,7 @@ test('apply updates an existing ID in place, pinning its visibility', async () =
 test('invalid existing metadata fails preflight without writing', async () => {
   for (const project of [
     [{ ...sentry, visibility: 'PUBLIC' }],
-    [{ ...sentry, environments: ['production'] }],
+    [{ ...sentry, environments: ['production', 'preview', 'development'] }],
     [{ ...sentry, environments: null }],
     [{ ...sentry, type: 'FILE' }],
     [sentry, { ...sentry, id: 'duplicate' }],

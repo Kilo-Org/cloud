@@ -266,7 +266,8 @@ describe('impact advocate', () => {
     expect(loggedData).toContain('[omitted: email identity is PII]');
     expect(loggedData).not.toContain('referee@example.com');
     expect(loggedData).not.toContain('referrer@example.com');
-    expect(loggedData).toContain('impact-account-sid');
+    expect(loggedData).not.toContain('impact-account-sid');
+    expect(loggedData).toContain('"kid":"omitted"');
     expect(loggedData).toContain('segmentLengths');
     expect(loggedData).toContain('[omitted: cookie value is sensitive]');
     expect(loggedData).not.toContain('opaque-cookie-value');

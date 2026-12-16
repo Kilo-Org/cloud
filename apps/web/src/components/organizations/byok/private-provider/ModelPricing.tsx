@@ -1,6 +1,7 @@
 'use client';
 
 import { Plus, Trash2 } from 'lucide-react';
+import { MAX_MODEL_PRICING_TIERS } from '@kilocode/db/schema-types';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -42,6 +43,7 @@ export function ModelPricing({
           type="button"
           size="sm"
           variant="outline"
+          disabled={tiers.length >= MAX_MODEL_PRICING_TIERS}
           onClick={() => onChange([...tiers, { ...editTier(), start: tiers.length ? '' : '0' }])}
         >
           <Plus />
@@ -50,6 +52,8 @@ export function ModelPricing({
       </div>
       <FieldHint>
         Optional. Estimates what you pay the provider. Kilo credits are not charged.
+        {tiers.length >= MAX_MODEL_PRICING_TIERS &&
+          ` Maximum of ${MAX_MODEL_PRICING_TIERS} tiers reached.`}
       </FieldHint>
       {tiers.map((tier, index) => {
         const prefix = `${id}-${index}`;

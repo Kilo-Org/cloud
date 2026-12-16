@@ -17,6 +17,56 @@ const base = {
 };
 
 describe('modelsDevV2Pricing', () => {
+  test('snapshots date overrides before multipliers without applying other service tiers', () => {
+    const date = '2027-01-12';
+    const effective = { date: { gte: date } };
+    const cost = {
+      text: {
+        input: {
+          price: 1,
+          cache: { read: 0.1 },
+          overrides: [
+            {
+              when: { ...effective, not: { batch: { equals: true } } },
+              price: 3,
+              cache: { read: 0.25, write: 2 },
+            },
+          ],
+        },
+        output: { price: 4, overrides: [{ when: effective, price: 6 }] },
+      },
+      multipliers: [
+        { when: { date: { lt: date } }, factor: 0.5 },
+        { when: effective, factor: { text: 2 } },
+        { when: { ...effective, service_tier: { equals: 'priority' } }, factor: 10 },
+      ],
+    };
+    expect(modelsDevV2Pricing(cost, new Date('2027-01-11T23:59:59Z'))).toEqual([
+      { start_context_length: 0, input: 0.5, output: 2, cache_read: 0.05 },
+    ]);
+    expect(modelsDevV2Pricing(cost, new Date('2027-01-12T00:00:00Z'))).toEqual([
+      { start_context_length: 0, input: 6, output: 12, cache_read: 0.5, cache_write: 4 },
+    ]);
+  });
+
+  test('applies Vertex dated text factors without changing unrelated cache write prices', () => {
+    const cost = {
+      text: { input: { price: 0.75, cache: { read: 0.075, write: 1 } }, output: { price: 3.75 } },
+      multipliers: [
+        {
+          when: { date: { gte: '2027-01-01' } },
+          factor: {
+            text: { input: { price: 2, cache: { read: 2 } }, output: 2 },
+            audio: { output: 3 },
+          },
+        },
+      ],
+    };
+    expect(modelsDevV2Pricing(cost, new Date('2027-01-01T08:00:00Z'))).toEqual([
+      { start_context_length: 0, input: 1.5, output: 7.5, cache_read: 0.15, cache_write: 1 },
+    ]);
+  });
+
   test.each([
     { write: { '1h': 2, '5m': 1.25 }, expected: 1.25 },
     { write: { '12h': 3, '30m': 0 }, expected: 0 },

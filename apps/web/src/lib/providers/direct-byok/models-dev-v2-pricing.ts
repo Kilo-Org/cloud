@@ -43,7 +43,19 @@ const context = z
     context: z.union([z.strictObject({ gt: length }), z.strictObject({ gte: length })]),
   })
   .transform(({ context }) => ('gt' in context ? context.gt + 1 : context.gte));
-const when = z.union([context, utc]).optional().catch(undefined);
+// A sync or private import snapshots the effective standard (non-batch) price.
+const dated = z
+  .strictObject({
+    date: z.union([z.strictObject({ gte: z.iso.date() }), z.strictObject({ lt: z.iso.date() })]),
+    not: z.strictObject({ batch: z.strictObject({ equals: z.literal(true) }) }).optional(),
+  })
+  .transform(({ date }) => date);
+
+function effectiveOn(condition: z.infer<typeof dated>, date: string) {
+  return 'gte' in condition ? date >= condition.gte : date < condition.lt;
+}
+
+const when = z.union([context, utc, dated]).optional().catch(undefined);
 const price = z.number().nonnegative();
 const secondsPerUnit: Record<string, number> = { s: 1, m: 60, h: 3600, d: 86400 };
 
@@ -78,13 +90,29 @@ const exceptHolidays = z
   })
   .transform(({ not, ...when }) => ({ exclude_holidays: not.holiday.equals, matches: when }))
   .pipe(z.object({ exclude_holidays: z.literal('CN'), matches: utc }));
-const multiplier = z.object({
+const scalarFactor = z.union([price, z.object({ text: price }).transform(f => f.text)]);
+const timedMultiplier = z.object({
   when: z.union([
     utc.transform(matches => ({ matches, exclude_holidays: undefined })),
     exceptHolidays,
   ]),
-  factor: z.union([price, z.object({ text: price }).transform(f => f.text)]),
+  factor: scalarFactor,
 });
+const datedMultiplier = z.object({
+  when: dated,
+  factor: z.union([
+    scalarFactor,
+    z
+      .object({
+        text: z.strictObject({
+          input: z.strictObject({ price, cache: z.strictObject({ read: price }) }),
+          output: price,
+        }),
+      })
+      .transform(f => f.text),
+  ]),
+});
+const multiplier = z.union([timedMultiplier, datedMultiplier]);
 const costSchema = z.object({
   text: z.object({
     input: input.extend({ unit, overrides: z.array(input.partial().extend({ when })).default([]) }),
@@ -103,10 +131,15 @@ const costSchema = z.object({
 function ratesAt(
   { input, output }: z.infer<typeof costSchema>['text'],
   start: number,
+  date: string,
+  factors: z.infer<typeof datedMultiplier>['factor'][],
   time?: Time
 ): ModelTokenRates {
-  const matches = (when: number | Predicate | undefined) =>
-    typeof when === 'number' ? start >= when : time && when?.(time);
+  const matches = (condition: z.infer<typeof when>) => {
+    if (typeof condition === 'number') return start >= condition;
+    if (typeof condition === 'function') return time && condition(time);
+    return condition && effectiveOn(condition, date);
+  };
   let prompt = input.price;
   let read = input.cache?.read;
   let write = input.cache?.write;
@@ -125,11 +158,20 @@ function ratesAt(
     completion = override.price ?? completion;
     reasoning = override.reasoning ?? reasoning;
   }
+  write ??= explicitWrite;
+  for (const factor of factors) {
+    const scalar = typeof factor === 'number';
+    prompt *= scalar ? factor : factor.input.price;
+    if (read !== undefined) read *= scalar ? factor : factor.input.cache.read;
+    if (write !== undefined && scalar) write *= factor;
+    completion *= scalar ? factor : factor.output;
+    if (reasoning !== undefined) reasoning *= scalar ? factor : factor.output;
+  }
   return {
     input: prompt,
     output: completion,
     cache_read: read,
-    cache_write: write ?? explicitWrite,
+    cache_write: write,
     reasoning,
   };
 }
@@ -161,10 +203,18 @@ function schedule(adjustmentsAt: (time: Time) => Adjustment[]) {
   return [...windows.values()];
 }
 
-export function modelsDevV2Pricing(cost: unknown): ModelPricing | undefined {
+export function modelsDevV2Pricing(cost: unknown, asOf = new Date()): ModelPricing | undefined {
   const parsed = costSchema.safeParse(cost);
   if (!parsed.success) return undefined;
-  const { text, multipliers } = parsed.data;
+  const date = asOf.toISOString().slice(0, 10);
+  const { text } = parsed.data;
+  const multipliers: z.infer<typeof timedMultiplier>[] = [];
+  const factors: z.infer<typeof datedMultiplier>['factor'][] = [];
+  for (const { when, factor } of parsed.data.multipliers) {
+    if ('matches' in when) {
+      if (typeof factor === 'number') multipliers.push({ when, factor });
+    } else if (effectiveOn(when, date)) factors.push(factor);
+  }
   const starts = new Set([0]);
   let timed = multipliers.length > 0;
   for (const { when } of [...text.input.overrides, ...text.output.overrides]) {
@@ -175,12 +225,12 @@ export function modelsDevV2Pricing(cost: unknown): ModelPricing | undefined {
   const tiers = [...starts]
     .sort((a, b) => a - b)
     .map(start_context_length => {
-      const pricing = ratesAt(text, start_context_length);
+      const pricing = ratesAt(text, start_context_length, date, factors);
       const tier: Tier = { start_context_length, ...pricing };
       if (!timed) return tier;
       const base = JSON.stringify(pricing);
       const windows = schedule(time => {
-        const replacement = ratesAt(text, start_context_length, time);
+        const replacement = ratesAt(text, start_context_length, date, factors, time);
         let ordinaryFactor = 1;
         let holidayFactor = 1;
         for (const { when, factor } of multipliers) {

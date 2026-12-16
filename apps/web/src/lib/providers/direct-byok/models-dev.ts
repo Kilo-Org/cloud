@@ -141,9 +141,10 @@ export function applyModelsDevPricing(
         : providerId;
   const entry = v2Provider.safeParse(catalog?.[pricingProviderId]);
   if (!entry.success) return;
+  const asOf = new Date();
   for (const model of Object.values(provider.models)) {
     const v2 = v2Model.safeParse(entry.data.models[model.id]);
-    if (v2.success) model.cost = modelsDevV2Pricing(v2.data.cost) ?? model.cost;
+    if (v2.success) model.cost = modelsDevV2Pricing(v2.data.cost, asOf) ?? model.cost;
   }
 }
 

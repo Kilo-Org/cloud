@@ -6052,7 +6052,8 @@
                             "start_context_length"
                           ]
                         },
-                        "minItems": 1
+                        "minItems": 1,
+                        "maxItems": 16
                       },
                       "id": {
                         "type": "string",
@@ -6557,7 +6558,8 @@
                             "start_context_length"
                           ]
                         },
-                        "minItems": 1
+                        "minItems": 1,
+                        "maxItems": 16
                       },
                       "id": {
                         "type": "string",
@@ -7042,7 +7044,8 @@
                             "start_context_length"
                           ]
                         },
-                        "minItems": 1
+                        "minItems": 1,
+                        "maxItems": 16
                       },
                       "id": {
                         "type": "string",
@@ -8450,7 +8453,8 @@
                             "start_context_length"
                           ]
                         },
-                        "minItems": 1
+                        "minItems": 1,
+                        "maxItems": 16
                       },
                       "id": {
                         "type": "string",
@@ -8955,7 +8959,8 @@
                             "start_context_length"
                           ]
                         },
-                        "minItems": 1
+                        "minItems": 1,
+                        "maxItems": 16
                       },
                       "id": {
                         "type": "string",
@@ -9440,7 +9445,8 @@
                             "start_context_length"
                           ]
                         },
-                        "minItems": 1
+                        "minItems": 1,
+                        "maxItems": 16
                       },
                       "id": {
                         "type": "string",

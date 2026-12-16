@@ -168,6 +168,23 @@ generation (its creating allocation differs), a reserved or non-retained disk,
 live stack or instance drift, and installation mismatches or unavailable checks
 all skip without a provider destroy.
 
+Apply persists the existing `retained_workspace_release` record, and persists a
+`retainedRelease: { installation, rootVolume }` marker on the AWS workspace
+record with the first `destroying` write. Every destroy entry (alarm,
+`hasRetainedWorkspace`, stop and provider destroy with or without an
+installation) derives the backfill restrictions from that marker: uncached
+live stack/installation check, stopped-instance and exact-root fence before
+any termination, and cleanup of only the marker's root volume ID. A fence
+mismatch before EC2 accepts termination restores the record to `retained` and
+removes the marker before the provider returns `refused`; a fence
+`unavailable` keeps the marker and stays pending/retryable. The marker and
+`destroying` phase are written before EC2 termination, so a lost termination
+response resumes root-only cleanup under the marker when the instance is
+`shutting-down`, `terminated` or absent. If a marker-bearing record is still
+`retained` while termination is already in progress, the destroy path
+normalizes it to `destroying` and continues root-only cleanup. Records without
+the existing teardown behavior and parse as before.
+
 Apply preserves the Sandbox workspace record, routes, workspace snapshot
 records and every Postgres session, worktree and review record. It reuses the
 existing `retained_workspace_release` record, provider destroy and
@@ -189,6 +206,12 @@ existing `retained_workspace_release` record, provider destroy and
   the disk, or the live stack, stopped instance or root drifted. A retry after
   a failed termination checks the live stopped instance and root again before
   another termination attempt.
+- Backfill cleanup deletes only the verified root volume ID; another detached
+  volume with the same installation and generation tags survives. A refused
+  backfill restores the provider record to `retained` without the marker, so
+  later resume lookups and alarm passes do not terminate or delete volumes.
+  A lost accepted-termination response resumes root-only cleanup under the
+  marker instead of refusing and stranding the disk.
 - An EC2 termination accepted asynchronously is reported as `accepted`; the
   deletion is confirmed only by the read-only completion check above.
 - A failed Durable Object call in a batch preserves the other row outcomes in

@@ -559,6 +559,8 @@ describe('operator retained-disk backfill through the Sandbox DO', () => {
       installation: INSTALLATION,
     });
     await waitFor(async () => expect(await releaseRecord(stub)).toBeUndefined());
+    await runInDurableObject(stub, instance => instance.alarm());
+    expect(destroyCalls).toHaveLength(1);
   });
 
   it('keeps the installation fence on the existing alarm retry after a retryable destroy', async () => {

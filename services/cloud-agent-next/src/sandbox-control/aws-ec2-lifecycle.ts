@@ -49,6 +49,12 @@ const allocationSchema = z.object({
   granted: z.literal(true).optional(),
 });
 
+const retainedReleaseSchema = z.object({
+  installation: z.uuid(),
+  rootVolume: awsEc2VolumeIdSchema,
+});
+export type AwsEc2RetainedRelease = z.infer<typeof retainedReleaseSchema>;
+
 export const awsEc2WorkspaceSchema = z.object({
   sandboxId: z.string().regex(/^[A-Za-z0-9_-]{1,256}$/),
   config: awsEc2ByocConfigurationSchema,
@@ -56,7 +62,7 @@ export const awsEc2WorkspaceSchema = z.object({
   createdForAllocation: z.uuid(),
   phase: z.enum(['reserved', 'starting', 'active', 'stopping', 'retained', 'destroying']),
   allocation: allocationSchema,
-  /** An environment image of this installation. Without one the VM starts from the stack image. */
+  /** The environment image of this installation. Without one the VM starts from the stack image. */
   imageId: awsEc2ImageIdSchema.optional(),
   instanceId: awsEc2InstanceIdSchema.optional(),
   /** The sandbox's identity at the stack proxy. It stays the same across stop and start. */
@@ -65,6 +71,8 @@ export const awsEc2WorkspaceSchema = z.object({
   instanceMissingSince: z.number().int().nonnegative().optional(),
   admitted: z.literal(true).optional(),
   submittedAt: z.number().int().nonnegative().optional(),
+  /** Backfill-owned teardown restrictions; old records without it keep normal teardown. */
+  retainedRelease: retainedReleaseSchema.optional(),
 });
 export type AwsEc2Workspace = z.infer<typeof awsEc2WorkspaceSchema>;
 
@@ -109,8 +117,8 @@ type DestroyProgress = {
 };
 type DestroyOptions = {
   progress?: DestroyProgress;
-  requireStoppedRoot?: boolean;
-  volumeCleanup?: 'generation' | 'verified_root';
+  /** The backfill marker to persist with the first `destroying` write. */
+  retainedRelease?: AwsEc2RetainedRelease;
 };
 
 const SAFE_ERROR_CLASS = /^[A-Za-z][A-Za-z0-9_.:-]{0,63}$/;
@@ -584,7 +592,12 @@ export function createAwsEc2Lifecycle(deps: {
 
   async function destroy(workspace: AwsEc2Workspace, options?: DestroyOptions): Promise<Readiness> {
     const progress = options?.progress;
-    workspace = await write({ ...workspace, phase: 'destroying' });
+    const retainedRelease = workspace.retainedRelease ?? options?.retainedRelease;
+    workspace = await write(
+      retainedRelease === undefined
+        ? { ...workspace, phase: 'destroying' }
+        : { ...workspace, phase: 'destroying', retainedRelease }
+    );
     if (!workspace.instanceId && workspace.submittedAt === undefined) {
       await deps.storage.delete(awsEc2Ref(workspace));
       reportTeardown({
@@ -597,6 +610,28 @@ export function createAwsEc2Lifecycle(deps: {
       return 'ready';
     }
     const { ec2, objects } = await deps.runtime(workspace.config);
+    if (retainedRelease !== undefined) {
+      const live = await classifyRetainedTarget(workspace, ec2, retainedRelease.rootVolume);
+      if (live === 'unavailable') {
+        if (progress) progress.fence = 'unavailable';
+        return 'pending';
+      }
+      if (live === 'mismatch') {
+        await restoreRetainedAfterRefusedBackfill(workspace);
+        if (progress) progress.fence = 'mismatch';
+        return 'pending';
+      }
+      const verification = await installationCheck(workspace, retainedRelease.installation);
+      if (verification === 'unavailable') {
+        if (progress) progress.fence = 'unavailable';
+        return 'pending';
+      }
+      if (verification === 'mismatch' && live === 'stopped_root') {
+        await restoreRetainedAfterRefusedBackfill(workspace);
+        if (progress) progress.fence = 'mismatch';
+        return 'pending';
+      }
+    }
     // A terminated VM's address can go to the next sandbox, so its grant must end first.
     const released = await releaseEgress(workspace);
     if (!released) return pendingStep(workspace, 'egress_revoke');
@@ -607,9 +642,12 @@ export function createAwsEc2Lifecycle(deps: {
       if (!workspace.instanceId) workspace = await write({ ...workspace, instanceId: vm.id });
       if (vm.state !== 'terminated') {
         if (vm.state !== 'shutting-down') {
-          if (options?.requireStoppedRoot) {
-            const live = await checkStoppedRoot(workspace, vm, ec2);
+          if (retainedRelease !== undefined) {
+            const live = await checkStoppedRoot(workspace, vm, ec2, retainedRelease.rootVolume);
             if (live !== 'stopped_root') {
+              if (live === 'mismatch') {
+                await restoreRetainedAfterRefusedBackfill(workspace);
+              }
               if (progress) progress.fence = live;
               return 'pending';
             }
@@ -656,9 +694,8 @@ export function createAwsEc2Lifecycle(deps: {
       () => ec2.generationVolumes(workspace.config, workspace.generation),
       observed
     );
-    if (options?.volumeCleanup === 'verified_root') {
-      const rootVolumeId = workspace.rootVolume;
-      if (!rootVolumeId) throw new ProviderCreationError('invalid_configuration');
+    if (retainedRelease !== undefined) {
+      const rootVolumeId = retainedRelease.rootVolume;
       const rootCandidate = volumes.find(volume => volume.id === rootVolumeId);
       if (rootCandidate) {
         if (
@@ -732,7 +769,7 @@ export function createAwsEc2Lifecycle(deps: {
       }
       return pendingStep(workspace, 'volume_delete', disk);
     }
-    const rootVolume = workspace.rootVolume;
+    const rootVolume = retainedRelease?.rootVolume ?? workspace.rootVolume;
     if (
       rootVolume &&
       (await awsStep(workspace, 'root_volume', () => ec2.describeVolume(rootVolume), {
@@ -752,12 +789,25 @@ export function createAwsEc2Lifecycle(deps: {
     return 'ready';
   }
 
+  async function restoreRetainedAfterRefusedBackfill(workspace: AwsEc2Workspace): Promise<void> {
+    const restored: AwsEc2Workspace = { ...workspace, phase: 'retained' };
+    delete restored.retainedRelease;
+    await write(restored);
+  }
+
   async function checkStoppedRoot(
     workspace: AwsEc2Workspace,
     vm: AwsEc2Instance,
-    ec2: LifecycleEc2Client
+    ec2: LifecycleEc2Client,
+    expectedRoot: string | undefined = workspace.rootVolume
   ): Promise<'stopped_root' | 'mismatch' | 'unavailable'> {
-    if (!workspace.rootVolume || !workspace.instanceId || vm.state !== 'stopped') return 'mismatch';
+    if (
+      !expectedRoot ||
+      workspace.rootVolume !== expectedRoot ||
+      !workspace.instanceId ||
+      vm.state !== 'stopped'
+    )
+      return 'mismatch';
     try {
       assertAwsEc2Instance(
         vm,
@@ -779,7 +829,7 @@ export function createAwsEc2Lifecycle(deps: {
     }
     try {
       const root = await checkedRoot(workspace, vm, ec2);
-      return root === workspace.rootVolume ? 'stopped_root' : 'mismatch';
+      return root === expectedRoot ? 'stopped_root' : 'mismatch';
     } catch (error) {
       const errorCode =
         error instanceof ProviderCreationError ||
@@ -789,6 +839,28 @@ export function createAwsEc2Lifecycle(deps: {
       logCheckFailure('aws_ec2_retained_target_check_failed', 'root_read', errorCode, error);
       return errorCode;
     }
+  }
+
+  async function classifyRetainedTarget(
+    workspace: AwsEc2Workspace,
+    ec2: LifecycleEc2Client,
+    expectedRoot: string | undefined
+  ): Promise<RetainedTargetState> {
+    if (!expectedRoot || workspace.rootVolume !== expectedRoot || !workspace.instanceId) {
+      return 'mismatch';
+    }
+    let vm: AwsEc2Instance | null;
+    try {
+      vm = await findVm(workspace, ec2);
+    } catch (error) {
+      const errorCode =
+        error instanceof AwsRequestError && error.status === 422 ? 'mismatch' : 'unavailable';
+      logCheckFailure('aws_ec2_retained_target_check_failed', 'instance_read', errorCode, error);
+      return errorCode;
+    }
+    if (!vm) return 'instance_absent';
+    if (vm.state === 'shutting-down' || vm.state === 'terminated') return 'termination_in_progress';
+    return checkStoppedRoot(workspace, vm, ec2, expectedRoot);
   }
 
   /**
@@ -848,18 +920,7 @@ export function createAwsEc2Lifecycle(deps: {
       logCheckFailure('aws_ec2_retained_target_check_failed', 'runtime', 'unavailable', error);
       return 'unavailable';
     }
-    let vm: AwsEc2Instance | null;
-    try {
-      vm = await findVm(workspace, runtime.ec2);
-    } catch (error) {
-      const errorCode =
-        error instanceof AwsRequestError && error.status === 422 ? 'mismatch' : 'unavailable';
-      logCheckFailure('aws_ec2_retained_target_check_failed', 'instance_read', errorCode, error);
-      return errorCode;
-    }
-    if (!vm) return 'instance_absent';
-    if (vm.state === 'shutting-down' || vm.state === 'terminated') return 'termination_in_progress';
-    return checkStoppedRoot(workspace, vm, runtime.ec2);
+    return classifyRetainedTarget(workspace, runtime.ec2, workspace.rootVolume);
   }
 
   return {
@@ -1144,25 +1205,26 @@ export function createAwsEc2Lifecycle(deps: {
           if (workspace.phase !== 'retained' && workspace.phase !== 'destroying') return 'refused';
           if (workspace.allocation.id !== disk.allocationId) return 'refused';
         }
+        let retainedRelease = workspace.retainedRelease;
         if (disk.installation !== undefined) {
           if (
             disk.allocationId === undefined ||
             workspace.createdForAllocation !== disk.allocationId
           )
             return 'refused';
-          const verification = await installationCheck(workspace, disk.installation);
-          if (verification === 'mismatch') return 'refused';
-          if (verification === 'unavailable') return 'pending';
-          const live = await liveRetainedTargetCheck(workspace);
-          if (live === 'mismatch') return 'refused';
-          if (live === 'unavailable') return 'pending';
-          if (workspace.phase === 'retained' && live !== 'stopped_root') return 'refused';
+          if (retainedRelease !== undefined) {
+            if (retainedRelease.installation !== disk.installation) return 'refused';
+          } else {
+            if (workspace.rootVolume === undefined) return 'refused';
+            retainedRelease = {
+              installation: disk.installation,
+              rootVolume: workspace.rootVolume,
+            };
+          }
+        }
+        if (retainedRelease !== undefined) {
           const progress: DestroyProgress = {};
-          const readiness = await destroy(workspace, {
-            progress,
-            requireStoppedRoot: true,
-            volumeCleanup: 'verified_root',
-          });
+          const readiness = await destroy(workspace, { progress, retainedRelease });
           if (readiness === 'ready') return 'destroyed';
           if (progress.fence === 'mismatch') return 'refused';
           if (progress.fence === 'unavailable') return 'pending';

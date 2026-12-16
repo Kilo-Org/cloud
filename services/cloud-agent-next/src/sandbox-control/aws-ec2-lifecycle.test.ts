@@ -730,6 +730,10 @@ describe('EC2 retained workspace lifecycle', () => {
     await expect(f.controller.verifyInstallation(disk)).resolves.toBe('unavailable');
     expect(await f.controller.destroy(disk)).toBe('pending');
     expect(f.ec2.terminate).not.toHaveBeenCalled();
+    expect(f.workspace()).toMatchObject({
+      phase: 'destroying',
+      retainedRelease: { installation: config.installation, rootVolume: root.id },
+    });
 
     f.failConfiguration(undefined);
     f.setConfig(config);
@@ -792,6 +796,8 @@ describe('EC2 retained workspace lifecycle', () => {
     expect(await f.controller.destroy(disk)).toBe('refused');
     expect(f.cachedStackReads()).toBe(0);
     expect(f.ec2.terminate).not.toHaveBeenCalled();
+    expect(f.workspace().phase).toBe('retained');
+    expect(f.workspace().retainedRelease).toBeUndefined();
   });
 
   it.each([
@@ -819,15 +825,26 @@ describe('EC2 retained workspace lifecycle', () => {
       f.ec2.terminate.mockRejectedValueOnce(new Error('terminate failed'));
       await expect(f.controller.destroy(disk)).rejects.toThrow('terminate failed');
       expect(f.ec2.terminate).toHaveBeenCalledTimes(1);
-      expect(f.workspace().phase).toBe('destroying');
+      expect(f.workspace()).toMatchObject({
+        phase: 'destroying',
+        retainedRelease: { installation: config.installation, rootVolume: root.id },
+      });
 
       drift(f);
       expect(await f.controller.destroy(disk)).toBe('refused');
       expect(f.ec2.terminate).toHaveBeenCalledTimes(1);
+      expect(f.ec2.deleteVolume).not.toHaveBeenCalled();
+      expect(f.workspace().phase).toBe('retained');
+      expect(f.workspace().retainedRelease).toBeUndefined();
+
+      await expect(f.controller.hasRetainedWorkspace()).rejects.toThrow();
+      await expect(f.restartController().hasRetainedWorkspace()).rejects.toThrow();
+      expect(f.ec2.terminate).toHaveBeenCalledTimes(1);
+      expect(f.ec2.deleteVolume).not.toHaveBeenCalled();
     }
   );
 
-  it('restricts explicit backfill cleanup to the verified root volume and leaves another tagged volume', async () => {
+  it('restricts generic resume cleanup after accepted termination to the verified root volume', async () => {
     const f = fixture();
     const ref = await f.controller.reserve(firstAllocation);
     await f.controller.launch(ref, startup, 5000);
@@ -841,6 +858,10 @@ describe('EC2 retained workspace lifecycle', () => {
       installation: config.installation,
     };
     expect(await f.controller.destroy(disk)).toBe('accepted');
+    expect(f.workspace()).toMatchObject({
+      phase: 'destroying',
+      retainedRelease: { installation: config.installation, rootVolume: root.id },
+    });
     f.state('terminated');
 
     const rootVolume = await f.ec2.describeVolume(root.id);
@@ -859,13 +880,123 @@ describe('EC2 retained workspace lifecycle', () => {
       { ...rootVolume, state: 'available', attachments: [] },
       extraVolume,
     ]);
-    expect(await f.controller.destroy(disk)).toBe('pending');
+    await expect(f.controller.hasRetainedWorkspace()).rejects.toMatchObject({ code: 'stopping' });
     expect(f.ec2.deleteVolume).toHaveBeenCalledExactlyOnceWith(root.id);
     expect(f.ec2.deleteVolume).not.toHaveBeenCalledWith(extraVolume.id);
 
     f.ec2.generationVolumes.mockResolvedValueOnce([extraVolume]);
     f.ec2.describeVolume.mockResolvedValueOnce(null);
-    expect(await f.controller.destroy(disk)).toBe('destroyed');
+    await expect(f.controller.hasRetainedWorkspace()).resolves.toBe(false);
+    expect(f.ec2.deleteVolume).toHaveBeenCalledTimes(1);
+    expect(f.ec2.deleteVolume).not.toHaveBeenCalledWith(extraVolume.id);
+  });
+
+  it('continues root-only cleanup when an accepted termination response is lost', async () => {
+    const f = fixture();
+    const ref = await f.controller.reserve(firstAllocation);
+    await f.controller.launch(ref, startup, 5000);
+    await f.controller.confirmAdmission(ref);
+    f.state('stopped');
+    expect(await f.controller.stopVerified(ref)).toBe('ready');
+    const workspace = f.workspace();
+    const disk = {
+      generation: workspace.generation,
+      allocationId: workspace.allocation.id,
+      installation: config.installation,
+    };
+    f.ec2.terminate.mockImplementationOnce(async () => {
+      f.state('shutting-down');
+      throw new Error('terminate response lost');
+    });
+    await expect(f.controller.destroy(disk)).rejects.toThrow('terminate response lost');
+    expect(f.workspace().phase).toBe('destroying');
+    expect(f.workspace().retainedRelease).toEqual({
+      installation: config.installation,
+      rootVolume: root.id,
+    });
+    await expect(f.controller.hasRetainedWorkspace()).rejects.toMatchObject({ code: 'stopping' });
+    expect(f.ec2.terminate).toHaveBeenCalledTimes(1);
+
+    f.state('terminated');
+    const rootVolume = await f.ec2.describeVolume(root.id);
+    if (!rootVolume) throw new Error('Test volume missing');
+    const extraVolume = {
+      id: 'vol-0123456789abcdef2',
+      encrypted: true,
+      state: 'available' as const,
+      attachments: [],
+      tags: new Map([
+        [AWS_EC2_TAGS.installation, config.installation],
+        [AWS_EC2_TAGS.generation, workspace.generation],
+      ]),
+    };
+    f.ec2.generationVolumes.mockResolvedValueOnce([
+      { ...rootVolume, state: 'available', attachments: [] },
+      extraVolume,
+    ]);
+    await expect(f.controller.hasRetainedWorkspace()).rejects.toMatchObject({ code: 'stopping' });
+    expect(f.ec2.deleteVolume).toHaveBeenCalledExactlyOnceWith(root.id);
+    expect(f.ec2.deleteVolume).not.toHaveBeenCalledWith(extraVolume.id);
+
+    f.ec2.generationVolumes.mockResolvedValueOnce([extraVolume]);
+    f.ec2.describeVolume.mockResolvedValueOnce(null);
+    await expect(f.controller.hasRetainedWorkspace()).resolves.toBe(false);
+    expect(f.ec2.deleteVolume).toHaveBeenCalledTimes(1);
+    expect(f.ec2.deleteVolume).not.toHaveBeenCalledWith(extraVolume.id);
+  });
+
+  it('continues root-only cleanup for a retained marker record after accepted termination', async () => {
+    const f = fixture();
+    const ref = await f.controller.reserve(firstAllocation);
+    await f.controller.launch(ref, startup, 5000);
+    await f.controller.confirmAdmission(ref);
+    f.state('stopped');
+    expect(await f.controller.stopVerified(ref)).toBe('ready');
+    const workspace = f.workspace();
+    const disk = {
+      generation: workspace.generation,
+      allocationId: workspace.allocation.id,
+      installation: config.installation,
+    };
+    f.ec2.terminate.mockImplementationOnce(async () => {
+      f.state('shutting-down');
+      throw new Error('terminate response lost');
+    });
+    await expect(f.controller.destroy(disk)).rejects.toThrow('terminate response lost');
+    expect(f.workspace().retainedRelease).toEqual({
+      installation: config.installation,
+      rootVolume: root.id,
+    });
+    f.workspace().phase = 'retained';
+    expect(await f.controller.destroy(disk)).toBe('pending');
+    expect(f.ec2.terminate).toHaveBeenCalledTimes(1);
+    expect(f.workspace().phase).toBe('destroying');
+    expect(f.workspace().retainedRelease).toBeDefined();
+    f.state('terminated');
+
+    const rootVolume = await f.ec2.describeVolume(root.id);
+    if (!rootVolume) throw new Error('Test volume missing');
+    const extraVolume = {
+      id: 'vol-0123456789abcdef2',
+      encrypted: true,
+      state: 'available' as const,
+      attachments: [],
+      tags: new Map([
+        [AWS_EC2_TAGS.installation, config.installation],
+        [AWS_EC2_TAGS.generation, workspace.generation],
+      ]),
+    };
+    f.ec2.generationVolumes.mockResolvedValueOnce([
+      { ...rootVolume, state: 'available', attachments: [] },
+      extraVolume,
+    ]);
+    await expect(f.controller.hasRetainedWorkspace()).rejects.toMatchObject({ code: 'stopping' });
+    expect(f.ec2.deleteVolume).toHaveBeenCalledExactlyOnceWith(root.id);
+    expect(f.ec2.deleteVolume).not.toHaveBeenCalledWith(extraVolume.id);
+
+    f.ec2.generationVolumes.mockResolvedValueOnce([extraVolume]);
+    f.ec2.describeVolume.mockResolvedValueOnce(null);
+    await expect(f.controller.hasRetainedWorkspace()).resolves.toBe(false);
     expect(f.ec2.deleteVolume).toHaveBeenCalledTimes(1);
     expect(f.ec2.deleteVolume).not.toHaveBeenCalledWith(extraVolume.id);
   });

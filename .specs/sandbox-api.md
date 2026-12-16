@@ -118,23 +118,24 @@ the existing Cloud Agent lifecycle, including deletion with the last chat.
    - Passive environment, profile, and current-build reads MUST accept
      `sandboxes.v1.read`, `sandboxes.v1.use`, or `sandboxes.v1.config`.
    - `GET /v1/me` MUST accept any of the three scopes.
-   - Files, previews, exec, processes, sandbox lifecycle and mutations, and chat
-     mutations and interactions MUST accept ONLY `sandboxes.v1.use`.
+   - Files, previews, exec, processes, terminals, sandbox lifecycle and
+     mutations, and chat mutations and interactions MUST accept ONLY
+     `sandboxes.v1.use`.
    - Environment and profile create, update, and delete, builds, build logs, and
      build cancel MUST accept ONLY `sandboxes.v1.config`.
 3. `sandboxes.v1.read` MUST be the passive-only grant: sandbox, chat, event,
    digest, tool, interaction, options, environment, profile, and current-build
    reads. It MUST NOT allow any `/files` operation, any mutation, previews,
-   exec, or processes.
+   exec, processes, or terminals.
 4. `sandboxes.v1.use` MUST be the composite headless workflow grant: create,
-   files, exec and spawn, previews, sandbox lifecycle and mutations, chat
+   files, exec and spawn, terminals, previews, sandbox lifecycle and mutations, chat
    mutations and interactions, delete, and the passive reads in the route table.
    It MUST NOT allow environment or profile configuration mutations, builds,
    build logs, or build cancellation.
 5. `sandboxes.v1.config` MUST allow environment and profile create, update, and
    delete, builds, build logs, build cancellation, and the passive reads in the
    route table, including current-build and `GET /v1/me`. It MUST NOT allow
-   sandbox, exec, files, previews, processes, or chat operations.
+   sandbox, exec, files, previews, processes, terminals, or chat operations.
 6. The three scopes MUST be PAT-eligible, MUST NOT require an interactive
    session, and MUST declare no delegation to another scope. Existing Cloud
    Agent and Kilo API tokens MUST NOT receive them implicitly.
@@ -197,6 +198,34 @@ allocation:
    confirmation and workspace deletion behavior unchanged.
 5. A workspace whose deletion has started MUST refuse new chats and new work.
    Stop, interrupt, and delete MUST remain allowed.
+
+### Terminals
+
+1. A terminal MUST be an interactive login shell on a pseudo-terminal. It MUST
+   run as the workload user, with the same isolation and environment as exec.
+2. A terminal MUST outlive its connection. It MUST keep the newest 64 KiB of
+   output written while no client is attached and send it first on the next
+   connect.
+3. A terminal with no client for 10 minutes, or open for 24 hours, MUST be
+   closed. A sandbox MUST refuse a fifth live terminal.
+4. At most one client MAY be attached. A newer connection MUST replace the
+   older one, which closes with code 4000.
+5. A connection MUST close with code 4001 when its credential expires or is
+   revoked. The terminal MUST keep running, so the client can reconnect with a
+   new credential.
+6. When the shell exits, the server MUST send one exit frame with the exit code
+   and signal, then close with code 1000. A connect to a terminal that does not
+   exist MUST close with code 4004. A client MAY reconnect after any other close
+   without an exit frame.
+7. Creating a terminal is an active mutation and MAY wake compute. A connect
+   MUST NOT wake compute.
+8. Terminal input or output in the last 30 seconds MUST count as workspace
+   activity for the idle stop. An open terminal without input or output MUST
+   NOT keep the sandbox running. A stop, for any reason, MUST end every live
+   terminal before it captures the disk; an attached client gets the exit
+   message.
+9. A sandbox whose runtime cannot run terminals MUST refuse terminal requests
+   with `409 terminal_unsupported` until it restarts.
 
 ### Listing
 
@@ -284,6 +313,11 @@ allocation:
 3. The public SDK and CLI ship after the HTTP surface.
 
 ## Changelog
+
+### 2026-12-14 -- Terminals
+
+- Added interactive terminals under `sandboxes.v1.use`, their reconnect and
+  close-code contract, and the terminal activity rule.
 
 ### 2026-12-08 -- Initial spec
 

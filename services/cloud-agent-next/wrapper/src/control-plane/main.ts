@@ -663,7 +663,7 @@ async function main(
       const heartbeat = host.getHeartbeat();
       return {
         ...heartbeat,
-        active: heartbeat.active || sandboxRef.current?.busy() === true,
+        active: heartbeat.active || sandboxRef.current?.active() === true,
         ...(connection.supportsSandboxV1()
           ? { processes: sandboxRef.current?.inventory() ?? [] }
           : {}),
@@ -789,6 +789,9 @@ async function main(
     workload: sandboxWorkload,
     send: frame => connection.send(frame),
     log: logToFile,
+    controlUrl: url,
+    credential,
+    ...(proxyUrl === undefined ? {} : { proxyUrl }),
   });
   // The runtime holds the exact prepared environment: per-worktree HOME, the
   // pinned credential helper and the profile values. Never the raw wrapper env.

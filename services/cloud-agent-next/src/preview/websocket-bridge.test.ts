@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { bridgeSockets } from './websocket-bridge.js';
+import { bridgeSockets, relaySockets } from './websocket-bridge.js';
 import { UTS_SOCKET_RECHECK_INTERVAL_MS } from '../uts-socket-revocation.js';
 
 type Listener = (event: unknown) => void;
@@ -175,6 +175,63 @@ describe('bridgeSockets', () => {
       expect(browser.sent).toEqual([]);
       expect(browser.closes).toEqual([{ code: 1013, reason: 'Session revalidation required' }]);
       expect(check).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('relaySockets', () => {
+  it('keeps a relay open when its deadline is beyond the longest timer', async () => {
+    vi.useFakeTimers();
+    try {
+      const client = new FakeSocket();
+      const upstream = new FakeSocket();
+      const ninetyDays = 90 * 24 * 60 * 60 * 1000;
+      relaySockets(client as unknown as WebSocket, upstream as unknown as WebSocket, {
+        deadline: { atMs: Date.now() + ninetyDays, closeCode: 4001, reason: 'Credential expired' },
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(client.closes).toEqual([]);
+      expect(upstream.closes).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('closes both sockets with 1009 when a frame exceeds the relay frame limit', async () => {
+    const client = new FakeSocket();
+    const upstream = new FakeSocket();
+    relaySockets(client as unknown as WebSocket, upstream as unknown as WebSocket, {
+      maxFrameBytes: { bytes: 4, reason: 'Terminal frame too large' },
+    });
+    client.emit('message', { data: 'hello' });
+    await settle();
+    expect(client.closes).toEqual([{ code: 1009, reason: 'Terminal frame too large' }]);
+    expect(upstream.closes).toEqual([{ code: 1009, reason: 'Terminal frame too large' }]);
+    expect(upstream.sent).toEqual([]);
+    client.emit('message', { data: 'ok' });
+    await settle();
+    expect(upstream.sent).toEqual([]);
+  });
+
+  it('bounds a deferred upstream close when a queued frame gate never settles', async () => {
+    vi.useFakeTimers();
+    try {
+      const client = new FakeSocket();
+      const upstream = new FakeSocket();
+      const check = vi.fn(() => new Promise<never>(() => {}));
+      relaySockets(client as unknown as WebSocket, upstream as unknown as WebSocket, {
+        gate: { intervalMs: 60_000, check },
+      });
+      upstream.emit('message', { data: 'exit' });
+      upstream.receiveClose(1000, 'Terminal exited');
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(check).toHaveBeenCalledTimes(1);
+      expect(client.closes).toEqual([]);
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(client.closes).toEqual([{ code: 1000, reason: 'Terminal exited' }]);
     } finally {
       vi.useRealTimers();
     }

@@ -11,6 +11,7 @@ import {
   SANDBOX_FILE_MODE_MAX,
   sandboxCommandFields,
 } from '../shared/control-plane-protocol.js';
+import { sandboxTerminalSizeSchema } from '../shared/sandbox-terminal-protocol.js';
 
 /** The clean public vocabulary of the `/v1` API. No internal provider or harness names leak. */
 export const sandboxProviderSchema = z.enum(['aws-ec2', 'vercel', 'kilo-managed']);
@@ -168,6 +169,20 @@ export const processStartSchema = z.strictObject({
   pid: z.uuid(),
   status: z.enum(['starting', 'running']),
   replayed: z.boolean(),
+});
+
+export const terminalCreateSchema = z
+  .strictObject({
+    cols: sandboxTerminalSizeSchema.shape.cols,
+    rows: sandboxTerminalSizeSchema.shape.rows,
+    cwd: sandboxCommandFields.cwd,
+  })
+  .describe('Open one interactive login shell on a pseudo-terminal');
+
+export const terminalInfoSchema = z.strictObject({
+  terminalId: z.uuid(),
+  /** The WebSocket path that attaches a client; it carries the same credential. */
+  connectPath: z.string(),
 });
 
 export const processOutputQuerySchema = z.strictObject({

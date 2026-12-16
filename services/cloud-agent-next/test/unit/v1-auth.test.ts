@@ -221,6 +221,45 @@ it.each(['UTS', 'organization PAT'] as const)(
   }
 );
 
+it.each(['UTS', 'PAT'] as const)(
+  'reports %s revalidation as unavailable while the revocation feed is down',
+  async kind => {
+    // A separate feed binding isolates the unavailable cooldown from the shared development feed.
+    const outage = await createUtsFixture('production');
+    const outageEnv = { ...env, ENVIRONMENT: 'production', UTS_FEED: outage.feed } as Env;
+    const bearer =
+      kind === 'UTS'
+        ? await outage.mint({
+            sub: USER,
+            aud: 'cloud-agent-next',
+            scope: SANDBOX_V1_SCOPES.use,
+          })
+        : (await personalAccessToken()).token;
+    const admitted = await authenticateV1(outageEnv, request(bearer), 'POST /v1/sandboxes', ctx);
+    outage.setAvailable(false);
+    await expect(admitted?.revalidate()).rejects.toMatchObject({
+      status: 503,
+      code: 'authentication_unavailable',
+    });
+  }
+);
+
+it.each(['UTS', 'organization PAT'] as const)(
+  'reports %s revalidation as unavailable while organization policy cannot be read',
+  async kind => {
+    const bearer =
+      kind === 'UTS'
+        ? await interactive(ORG_ID)
+        : (await personalAccessToken({ org: ORG_ID, ssoOrg: 'workos-own' })).token;
+    const admitted = await admit(bearer, ORG_ID);
+    mocks.access.mockRejectedValue(new Error('database unavailable'));
+    await expect(admitted?.revalidate()).rejects.toMatchObject({
+      status: 503,
+      code: 'authentication_unavailable',
+    });
+  }
+);
+
 it('refuses a personal PAT when an organization header is sent', async () => {
   const { token } = await personalAccessToken({ org: null });
   await expect(admit(token, ORG_ID)).rejects.toMatchObject({
@@ -429,6 +468,8 @@ function installWorkspace() {
     writeWorkspaceFile: vi.fn().mockResolvedValue({ ok: true, value: { size: 4 } }),
     removeWorkspacePath: vi.fn().mockResolvedValue({ ok: true }),
     signalWorkspaceProcess: vi.fn().mockResolvedValue({ ok: true }),
+    createWorkspaceTerminal: vi.fn().mockResolvedValue({ ok: true, result: {} }),
+    closeWorkspaceTerminal: vi.fn().mockResolvedValue({ ok: true, result: {} }),
     execWorkspaceCommand: vi.fn(async (input: { processId: string }) => ({
       ok: true,
       processId: input.processId,
@@ -496,6 +537,44 @@ it('uses one real sandbox use PAT for HTTP create, files, exec, chat and delete'
   expect((await http(token, 'POST', `${SANDBOX}/chats`, TURN)).status).toBe(201);
   expect((await http(token, 'DELETE', SANDBOX)).status).toBe(202);
   expect((await http(token, 'GET', SANDBOX)).status).toBe(404);
+});
+
+it('refuses terminal create and delete on an older wrapper with 409 terminal_unsupported', async () => {
+  const { token } = await personalAccessToken();
+  const { control } = installWorkspace();
+  const unsupported = {
+    ok: false,
+    error: {
+      code: 'terminal_unsupported',
+      message: 'This sandbox runs an older runtime without terminals.',
+      retryable: false,
+    },
+  };
+  control.createWorkspaceTerminal.mockResolvedValue(unsupported);
+  control.closeWorkspaceTerminal.mockResolvedValue(unsupported);
+  const terminalId = '00000000-0000-4000-8000-000000000001';
+
+  const create = await http(token, 'POST', `${SANDBOX}/terminals`, { cols: 80, rows: 24 });
+  expect(create.status).toBe(409);
+  expect(await create.json()).toMatchObject({ error: { code: 'terminal_unsupported' } });
+
+  const remove = await http(token, 'DELETE', `${SANDBOX}/terminals/${terminalId}`);
+  expect(remove.status).toBe(409);
+  expect(await remove.json()).toMatchObject({ error: { code: 'terminal_unsupported' } });
+  expect(control.closeWorkspaceTerminal).toHaveBeenCalledWith(terminalId);
+});
+
+it('answers terminal delete on a stopped sandbox with not_found', async () => {
+  const { token } = await personalAccessToken();
+  const { handle } = installWorkspace();
+  mocks.requireSandbox.mockResolvedValue({
+    ...handle,
+    status: 'stopped',
+  } as unknown as SandboxHandle);
+  const terminalId = '00000000-0000-4000-8000-000000000001';
+  const remove = await http(token, 'DELETE', `${SANDBOX}/terminals/${terminalId}`);
+  expect(remove.status).toBe(404);
+  expect(await remove.json()).toMatchObject({ error: { code: 'not_found' } });
 });
 
 it('replays a settled chat turn without re-running the balance or compute gates', async () => {

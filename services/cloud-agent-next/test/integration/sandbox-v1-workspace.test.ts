@@ -76,7 +76,7 @@ import {
   FAKE_DOWNLOADED_RUNTIME_ENV,
   installFakeSandboxEnv,
 } from './helpers/fake-credentials.js';
-import { FakeWrapper } from './helpers/fake-wrapper.js';
+import { FakeWrapper, type FakeWrapperHelloInput } from './helpers/fake-wrapper.js';
 import { createRuntimeProxyMintingPeer } from './helpers/fake-session-peer.js';
 import { waitFor } from './wait-for.js';
 import { DEADLINE_MS } from '../../src/sandbox-control/deadlines.js';
@@ -91,6 +91,7 @@ import {
   holdQueue,
   installUtsFixture,
   maintenanceAlarmAt,
+  readWorkspaceDeletionRetry,
   seedAlarm,
   sandboxDb,
   seedAllocation,
@@ -326,14 +327,15 @@ async function prepareToReady(
   } = prepareSpec,
   credentials?: Parameters<
     Awaited<ReturnType<typeof adoptedStub>>['stub']['prepareWorkspaceSandbox']
-  >[0]['credentials']
+  >[0]['credentials'],
+  hello: Partial<FakeWrapperHelloInput> = {}
 ) {
   await stub.prepareWorkspaceSandbox({
     spec: preparation,
     ...(credentials === undefined ? {} : { credentials }),
   });
   const { wrapper, allocationId } = await connect(provider);
-  await wrapper.hello({ wrapperId, allocationId, sandboxV1: true, workspaceSnapshots });
+  await wrapper.hello({ wrapperId, allocationId, sandboxV1: true, workspaceSnapshots, ...hello });
   const frame = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
   if (frame?.type !== 'sandbox.prepare') throw new Error('expected sandbox.prepare');
   wrapper.send({
@@ -2690,6 +2692,242 @@ describe('sandbox v1 lifecycle and eviction', () => {
     });
     expect(provider.launchEnvs).toHaveLength(launches);
   });
+
+  it.each(['explicit', 'idle'] as const)(
+    'ends open terminals before a %s stop captures the durable disk',
+    async kind => {
+      const idleTimeoutMs = 1_800_000;
+      const { stub, provider } = await adoptedStub({ idleTimeoutMs });
+      const actions: string[] = [];
+      Object.assign(provider.adapter, {
+        workspaceSnapshots: {
+          provider: 'cloudflare-containers',
+          compatibleBase: async () => ({ currentBaseImage: 'image-test' }),
+          capture: async () => {
+            actions.push('capture');
+            return {
+              status: 'stored',
+              snapshotId: 'fixture-terminal-snapshot',
+              capturedAt: Date.now(),
+              baseImage: 'image-test',
+              durationMs: 1,
+            };
+          },
+        },
+        stop: async () => {
+          actions.push('stop');
+          return 'terminal';
+        },
+      });
+      const { wrapper } = await prepareToReady(
+        stub,
+        provider,
+        'wr_terminal_stop',
+        true,
+        prepareSpec,
+        undefined,
+        { sandboxTerminals: true }
+      );
+      // An open terminal with no input or output: the wrapper fences capture but is not active.
+      wrapper.send({ type: 'heartbeat', active: false, degraded: false, workspaceBusy: true });
+      await waitFor(async () =>
+        runInDurableObject(stub, (_instance, state) => {
+          const disk = readWorkspaceSnapshotAllocation(drizzle(state.storage, { logger: false }));
+          expect(disk).toMatchObject({ prepared: true });
+          expect(disk?.idleConnectionId).toBeUndefined();
+        })
+      );
+      const ignored = ['heartbeat_ack', 'sandbox.process.credit'] as const;
+      let explicit: Promise<{ stopRequested: boolean }> | undefined;
+      if (kind === 'explicit') {
+        explicit = stub.stopWorkspaceSandbox();
+      } else {
+        const idle = await stub.getAllocationState();
+        await runInDurableObject(stub, (_instance, ctx) => {
+          seedAllocation(ctx, { ...idle, lastActivityAt: Date.now() - idleTimeoutMs - 5000 });
+        });
+        await alarmAt(stub);
+      }
+      const close = await wrapper.nextSkipping(ignored);
+      expect(close).toMatchObject({ type: 'sandbox.terminal.close_all' });
+      expect(actions).toEqual([]);
+      if (close?.type !== 'sandbox.terminal.close_all') throw new Error('expected close_all');
+      wrapper.send({ type: 'sandbox.result', requestId: close.requestId, ok: true, result: {} });
+      wrapper.heartbeat(false, false, []);
+      await waitFor(() => expect(actions).toEqual(['capture', 'stop']));
+      if (explicit !== undefined) {
+        await expect(explicit).resolves.toMatchObject({ stopRequested: true });
+      }
+      await waitFor(async () => expect((await stub.getAllocationState()).kind).toBe('stopped'));
+      wrapper.close();
+    }
+  );
+
+  it.each(['explicit', 'idle'] as const)(
+    'ends terminals before an ephemeral %s stop releases compute',
+    async kind => {
+      const idleTimeoutMs = 1_800_000;
+      const { stub, provider } = await adoptedStub({ idleTimeoutMs });
+      const actions: string[] = [];
+      const stop = provider.adapter.stop.bind(provider.adapter);
+      provider.adapter.stop = async (...args) => {
+        actions.push('provider_stop');
+        return stop(...args);
+      };
+      const { wrapper } = await prepareToReady(
+        stub,
+        provider,
+        'wr_ephemeral_terminal_stop',
+        false,
+        prepareSpec,
+        undefined,
+        { sandboxTerminals: true }
+      );
+      wrapper.heartbeat(false, false, []);
+      const ignored = ['heartbeat_ack', 'sandbox.process.credit'] as const;
+      let explicit: Promise<{ stopRequested: boolean }> | undefined;
+      if (kind === 'explicit') {
+        explicit = stub.stopWorkspaceSandbox();
+      } else {
+        const idle = await stub.getAllocationState();
+        await runInDurableObject(stub, (_instance, ctx) => {
+          seedAllocation(ctx, { ...idle, lastActivityAt: Date.now() - idleTimeoutMs - 5000 });
+        });
+        await runInDurableObject(stub, instance => instance.alarm());
+      }
+      const close = await wrapper.nextSkipping(ignored);
+      expect(close).toMatchObject({ type: 'sandbox.terminal.close_all' });
+      if (close?.type !== 'sandbox.terminal.close_all') throw new Error('expected close_all');
+      // The provider stop waits for the wrapper to finish ending every shell and delivering the exit.
+      await new Promise(resolve => setTimeout(resolve, 50));
+      expect(actions).toEqual([]);
+      wrapper.send({ type: 'sandbox.result', requestId: close.requestId, ok: true, result: {} });
+      if (explicit !== undefined) {
+        await expect(explicit).resolves.toMatchObject({ stopRequested: true });
+      }
+      await waitFor(() => expect(actions).toEqual(['provider_stop']));
+      await waitFor(async () => expect((await stub.getAllocationState()).kind).toBe('stopped'));
+      wrapper.close();
+    }
+  );
+
+  it('does not commit an ephemeral stop when the wrapper reconnects while terminals close', async () => {
+    const { stub, provider } = await adoptedStub();
+    let providerStops = 0;
+    provider.adapter.stop = async () => {
+      providerStops += 1;
+      return 'terminal';
+    };
+    const { wrapper, allocationId } = await prepareToReady(
+      stub,
+      provider,
+      'wr_ephemeral_terminal_reconnect',
+      false,
+      prepareSpec,
+      undefined,
+      { sandboxTerminals: true }
+    );
+    wrapper.heartbeat(false, false, []);
+    const ignored = ['heartbeat_ack', 'sandbox.process.credit'] as const;
+    const explicit = stub.stopWorkspaceSandbox();
+    const close = await wrapper.nextSkipping(ignored);
+    expect(close).toMatchObject({ type: 'sandbox.terminal.close_all' });
+
+    const reconnect = trackWrapper(
+      await FakeWrapper.connect({
+        sandboxId: SANDBOX_ID,
+        credential: provider.launchEnvs[0]?.SANDBOX_CONTROL_CREDENTIAL ?? '',
+      })
+    );
+    await reconnect.hello({
+      wrapperId: 'wr_ephemeral_terminal_reconnect_new',
+      allocationId,
+      sandboxV1: true,
+      sandboxTerminals: true,
+    });
+
+    await expect(explicit).resolves.toMatchObject({
+      stopRequested: false,
+      error: { code: 'capture_failed' },
+    });
+    expect(providerStops).toBe(0);
+    expect((await stub.getAllocationState()).kind).toBe('connected');
+    wrapper.close();
+    reconnect.close();
+  });
+
+  it.each(['explicit', 'idle'] as const)(
+    'keeps the delete tombstone and cleanup retry while an ephemeral %s terminal stop waits',
+    async kind => {
+      const idleTimeoutMs = 1_800_000;
+      const { stub, provider } = await adoptedStub({ idleTimeoutMs });
+      let stopResult: 'retryable' | 'terminal' = 'retryable';
+      provider.adapter.stop = async () => stopResult;
+      const { wrapper } = await prepareToReady(
+        stub,
+        provider,
+        'wr_ephemeral_terminal_delete',
+        false,
+        prepareSpec,
+        undefined,
+        { sandboxTerminals: true }
+      );
+      wrapper.heartbeat(false, false, []);
+      const ignored = ['heartbeat_ack', 'sandbox.process.credit'] as const;
+      let explicit: Promise<{ stopRequested: boolean }> | undefined;
+      if (kind === 'explicit') {
+        explicit = stub.stopWorkspaceSandbox();
+      } else {
+        const idle = await stub.getAllocationState();
+        await runInDurableObject(stub, (_instance, ctx) => {
+          seedAllocation(ctx, { ...idle, lastActivityAt: Date.now() - idleTimeoutMs - 5000 });
+        });
+        await runInDurableObject(stub, instance => instance.alarm());
+      }
+      const close = await wrapper.nextSkipping(ignored);
+      expect(close).toMatchObject({ type: 'sandbox.terminal.close_all' });
+      if (close?.type !== 'sandbox.terminal.close_all') throw new Error('expected close_all');
+
+      await expect(
+        stub.deleteWorkspaceSandbox({ workspaceId: WORKSPACE_ID, kiloUserId: USER_ID })
+      ).resolves.toEqual({ deleted: true, cleanup: 'pending' });
+      expect((await stub.getWorkspaceSandboxStatus()).workspace?.desiredState).toBe('deleted');
+      // An idle stop seeded old activity; once the tombstone is written, the allocation's
+      // fallback idle candidate is already due, so the runtime delivers that alarm at once and
+      // the handler re-arms the deletion retry. Wait for that exact retry alarm.
+      const waitForRetryAlarm = () =>
+        waitFor(async () => {
+          const { alarm, retryAt } = await runInDurableObject(stub, async (_instance, state) => ({
+            alarm: await state.storage.getAlarm(),
+            retryAt: readWorkspaceDeletionRetry(state),
+          }));
+          expect(retryAt).toBeDefined();
+          expect(alarm).toBe(retryAt);
+          expect(alarm!).toBeGreaterThan(Date.now());
+        });
+      await waitForRetryAlarm();
+
+      wrapper.send({ type: 'sandbox.result', requestId: close.requestId, ok: true, result: {} });
+      if (explicit !== undefined) {
+        await expect(explicit).resolves.toMatchObject({ stopRequested: false });
+      } else {
+        await stub.stopWorkspaceSandbox();
+      }
+      expect((await stub.getWorkspaceSandboxStatus()).workspace?.desiredState).toBe('deleted');
+      await waitForRetryAlarm();
+
+      stopResult = 'terminal';
+      await alarmAt(stub);
+      await waitFor(async () => {
+        const journal = await runInDurableObject(stub, (_instance, state) =>
+          loadWorktreeDeletionJournal(state.storage, WORKSPACE_ID)
+        );
+        expect(journal).toMatchObject({ resourcesCleaned: true, destroyed: true });
+      });
+      expect((await stub.getWorkspaceSandboxStatus()).workspace?.desiredState).toBe('deleted');
+      wrapper.close();
+    }
+  );
 
   it('captures before Stop and restores the saved disk on Wake despite a failed chat route', async () => {
     const idleTimeoutMs = 1_800_000;

@@ -67,7 +67,11 @@ import { withoutPreviewMarkers } from './shared/preview-headers.js';
 import { redeemDiscordRunStream } from './bot-work-grant.js';
 import type { DiscordStreamTarget } from '@kilocode/uts-contracts';
 import { parseBearerCredential } from './sandbox-control/credential.js';
-import { admitSandboxWrapperUpgrade } from './sandbox-control/socket-admission.js';
+import { SANDBOX_TERMINAL_PATH_PREFIX } from './shared/sandbox-terminal-protocol.js';
+import {
+  admitSandboxTerminalUpgrade,
+  admitSandboxWrapperUpgrade,
+} from './sandbox-control/socket-admission.js';
 import { admitPreviewTunnelUpgrade } from './preview-tunnel/tunnel-admission.js';
 import { PtyIdSchema, sessionIdSchema } from './router/schemas.js';
 import { registerRuntimeArtifactRoutes } from './sandbox-control/runtime-artifact-routes.js';
@@ -476,6 +480,20 @@ app.get('/sandbox-preview-tunnel/:sandboxId', async (c: Context<HonoContext>) =>
     requestContext(c)
   );
 });
+
+// The wrapper's dial-back for one sandbox v1 terminal.
+app.get(
+  `${SANDBOX_TERMINAL_PATH_PREFIX}:sandboxId/:terminalId`,
+  async (c: Context<HonoContext>) => {
+    return admitSandboxTerminalUpgrade(
+      c.req.raw,
+      c.env,
+      c.req.param('sandboxId') ?? '',
+      c.req.param('terminalId') ?? '',
+      requestContext(c)
+    );
+  }
+);
 
 app.get('/sandbox-terminal/:ownerId/:sessionId/:ptyId', async (c: Context<HonoContext>) => {
   if (c.req.header('Upgrade')?.toLowerCase() !== 'websocket') {

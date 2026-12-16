@@ -286,9 +286,6 @@ export async function applyProviderSpecificLogic({
   // request rewrite read that id.
   const servedModel = await resolveOpenRouterModelAlias(requestedModel);
 
-  // The model-specific fixes below classify the served model, which a private provider model's own
-  // id does not name.
-  const modelFamilyId = provider.modelFamilyId ?? requestedModel;
   // Set when a Muse request's client asked for no tool call. A provider transform can add tools
   // from its own configuration, so the final body is checked again below.
   let clientAskedForNoMuseTools = false;
@@ -304,27 +301,27 @@ export async function applyProviderSpecificLogic({
 
   sanitizeBinaryToolResults(requestToMutate);
 
-  if (isGeminiModel(modelFamilyId)) {
+  if (isGeminiModel(requestedModel)) {
     sanitizeJsonRefToolResults(requestToMutate);
     // Gemini rejects tools with "schema specified other fields alongside any_of. When using any_of, it must be the only field set."
     repairGeminiToolSchemas(requestToMutate);
   }
 
-  if (isMuseModel(modelFamilyId)) {
+  if (isMuseModel(requestedModel)) {
     // Meta rejects tools with "Recursive JSON schemas are not currently supported"
     removeRecursiveToolSchemaRefs(requestToMutate);
     // Meta accepts only "auto" for tool_choice, and a client that sends "none" asks for no tool.
     clientAskedForNoMuseTools = normalizeMuseToolChoice(requestToMutate);
   }
 
-  if (isClaudeModel(modelFamilyId)) {
+  if (isClaudeModel(requestedModel)) {
     // Anthropic rejects tools with "input_schema does not support oneOf, allOf, or anyOf at the top level"
     removeTopLevelToolSchemaCombinators(requestToMutate);
     // Anthropic rejects tools with "input_schema.properties: Property keys should match pattern '^[a-zA-Z0-9_.-]{1,64}$'"
     moveInvalidToolPropertyKeys(requestToMutate);
   }
 
-  if (isKimiModel(modelFamilyId)) {
+  if (isKimiModel(requestedModel)) {
     // Moonshot rejects tools with "tools.function.parameters is not a valid moonshot flavored json schema, details: <At path '...': type is not defined>"
     addMissingToolSchemaEnumTypes(requestToMutate);
   }
@@ -339,11 +336,11 @@ export async function applyProviderSpecificLogic({
       stripOpenRouterGeminiSignatureSuffixes(requestToMutate.body, provider.type);
     }
 
-    if (isClaudeModel(modelFamilyId)) {
+    if (isClaudeModel(requestedModel)) {
       // Workaround for older clients corrupting Claude reasoning, resulting in:
       // `thinking` or `redacted_thinking` blocks in the latest assistant message cannot be modified
       // It also drops reasoning other models produced, which Claude rejects as an invalid signature.
-      fixOpenCodeDuplicateReasoning(modelFamilyId, requestToMutate.body, taskId ?? undefined);
+      fixOpenCodeDuplicateReasoning(requestedModel, requestToMutate.body, taskId ?? undefined);
     }
   }
 
@@ -368,11 +365,11 @@ export async function applyProviderSpecificLogic({
     requestToMutate.body.model = servedModel;
   }
 
-  if (isClaudeModel(modelFamilyId)) {
+  if (isClaudeModel(requestedModel)) {
     applyAnthropicModelSettings(requestToMutate, extraHeaders);
   }
 
-  if (isOpenAiModel(modelFamilyId)) {
+  if (isOpenAiModel(requestedModel)) {
     applyOpenAiModelSettings(requestToMutate);
   }
 
@@ -397,20 +394,20 @@ export async function applyProviderSpecificLogic({
     );
   }
 
-  if (isKimiModel(modelFamilyId)) {
+  if (isKimiModel(requestedModel)) {
     applyMoonshotModelSettings(requestToMutate);
   }
 
-  if (isMistralModel(modelFamilyId)) {
+  if (isMistralModel(requestedModel)) {
     applyMistralModelSettings(requestToMutate);
   }
 
-  if (isQwenExplicitCacheModel(modelFamilyId)) {
+  if (isQwenExplicitCacheModel(requestedModel)) {
     addCacheBreakpoints(requestToMutate);
   }
 
-  if (isReflectionModel(modelFamilyId)) {
-    addReflectionReasoningPlaceholders(modelFamilyId, requestToMutate);
+  if (isReflectionModel(requestedModel)) {
+    addReflectionReasoningPlaceholders(requestedModel, requestToMutate);
   }
 
   if (provider.type === 'vercel') {

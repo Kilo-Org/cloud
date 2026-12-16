@@ -296,8 +296,8 @@ describe('applyProviderSpecificLogic OpenAI function tools', () => {
     }
   );
 
-  it('uses the private provider’s served model and the nested Chat Completions function', async () => {
-    const model = 'vendor/private-model';
+  it('defaults omitted strict flags on nested Chat Completions functions', async () => {
+    const model = 'private-a1b2c3d4e5/gpt-5.5';
     const request = makeRequest(model);
     request.body.tools = [
       { type: 'function', function: { name: 'search' } },
@@ -305,11 +305,7 @@ describe('applyProviderSpecificLogic OpenAI function tools', () => {
       { type: 'function', function: { name: 'list', strict: null } },
     ];
 
-    await applyRequest(
-      { ...makeProvider(null), type: 'direct-byok', modelFamilyId: 'gpt-5.5' },
-      model,
-      request
-    );
+    await applyRequest({ ...makeProvider(null), type: 'direct-byok' }, model, request);
 
     expect(request.body.tools).toEqual([
       { type: 'function', function: { name: 'search', strict: false } },
@@ -414,7 +410,7 @@ describe('applyProviderSpecificLogic recursive tool schemas', () => {
 });
 
 describe('applyProviderSpecificLogic top-level tool schema combinators', () => {
-  async function applyToTool(model: string, modelFamilyId?: string) {
+  async function applyToTool(model: string) {
     const request = makeMessagesRequest(model);
     request.body.tools = [
       {
@@ -428,32 +424,10 @@ describe('applyProviderSpecificLogic top-level tool schema combinators', () => {
       },
     ];
 
-    await applyProviderSpecificLogic({
-      provider: { ...makeProvider(null), ...(modelFamilyId !== undefined && { modelFamilyId }) },
-      requestedModel: model,
-      requestToMutate: request,
-      extraHeaders: {},
-      userByok: null,
-      originalHeaders: EmptyFraudDetectionHeaders,
-      userId: 'user-1',
-      organizationId: null,
-      sessionId: null,
-      taskId: null,
-      isNonTrialEnterprise: false,
-      dataRegion: null,
-    });
+    await applyRequest(makeProvider(null), model, request);
 
     return request.body.tools[0];
   }
-
-  it('classifies a private provider model by the model family id its provider names', async () => {
-    const claude = await applyToTool('private-a1b2c3d4e5/prod-sonnet', 'claude-sonnet-5-5@default');
-    const other = await applyToTool('private-a1b2c3d4e5/claude-lookalike', 'vendor/model');
-
-    expect(claude).toMatchObject({ input_schema: { required: ['notebook_id'] } });
-    expect(claude).not.toHaveProperty('input_schema.oneOf');
-    expect(other).toHaveProperty('input_schema.oneOf');
-  });
 
   it('removes top-level combinators for Claude models', async () => {
     const tool = await applyToTool('anthropic/claude-opus-5.5');
@@ -2419,18 +2393,6 @@ describe('applyProviderSpecificLogic Muse tool_choice', () => {
     request.body.tool_choice = 'none';
 
     const body = await apply(request, provider);
-
-    expect(body).not.toHaveProperty('tool_choice');
-    expect(body).not.toHaveProperty('tools');
-    expect(body.messages).toEqual(toolHistory);
-  });
-
-  it('drops a none choice when the provider names the Muse family for another model id', async () => {
-    const request = makeMuseRequest('vendor/private-model');
-    request.body.tool_choice = 'none';
-    const provider = { ...makeProvider(null), type: 'custom' as const, modelFamilyId: model };
-
-    const body = await apply(request, provider, 'vendor/private-model');
 
     expect(body).not.toHaveProperty('tool_choice');
     expect(body).not.toHaveProperty('tools');

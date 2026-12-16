@@ -87,6 +87,7 @@ import { bulkUserCreditsRouter } from '@/routers/admin/bulk-user-credits-router'
 import { creditCampaignsRouter } from '@/routers/admin/credit-campaigns-router';
 import { pullAnthropicUserProfileStatus } from '@/lib/admin/anthropic-user-profile-status';
 import { adminInternalBotUsersRouter } from '@/routers/admin/internal-bot-users-router';
+import { adminServiceAccountsRouter } from '@/routers/admin/service-accounts-router';
 import { cloudBillingSkusRouter } from '@/routers/admin/cloud-billing-skus-router';
 import { emailTestingRouter } from '@/routers/admin/email-testing-router';
 import { extendClawTrialRouter } from '@/routers/admin/extend-claw-trial-router';
@@ -3561,6 +3562,7 @@ export const adminRouter = createTRPCRouter({
   bulkUserCredits: bulkUserCreditsRouter,
   creditCampaigns: creditCampaignsRouter,
   internalBotUsers: adminInternalBotUsersRouter,
+  serviceAccounts: adminServiceAccountsRouter,
   cloudBillingSkus: cloudBillingSkusRouter,
   emailTesting: emailTestingRouter,
   botRequests: adminBotRequestsRouter,

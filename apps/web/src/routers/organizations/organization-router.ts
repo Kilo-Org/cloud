@@ -57,6 +57,7 @@ import { organizationsSubscriptionRouter } from '@/routers/organizations/organiz
 import { organizationsSettingsRouter } from '@/routers/organizations/organization-settings-router';
 import { organizationsUsageDetailsRouter } from '@/routers/organizations/organization-usage-details-router';
 import { organizationRequestLogsRouter } from '@/routers/organizations/organization-request-logs-router';
+import { organizationServiceAccountsRouter } from '@/routers/organizations/organization-service-accounts-router';
 import { TRPCError } from '@trpc/server';
 import {
   addAdminAuditMetadata,
@@ -809,4 +810,6 @@ export const organizationsRouter = createTRPCRouter({
 
       return await getStripeInvoicesPage(stripeId, dateThreshold, opts.input.cursor);
     }),
+
+  serviceAccounts: organizationServiceAccountsRouter,
 });

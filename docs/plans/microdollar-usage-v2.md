@@ -248,9 +248,11 @@ rebuilt from both sources and compared.
 ## Dual write
 
 - **One statement.** The writer adds the v2 insert to today's statement,
-  gated on the old insert, so both rows commit or neither does, in one round
-  trip. Lookup ids are resolved before the statement, in a fixed order, as
-  `recordEnkryptUsageLocally` does.
+  gated on the old insert, so both rows commit or neither does. Today the
+  metadata lookups are upserted inside that statement. The new model, provider
+  and project lookups can be resolved there too, or in separate statements
+  before it, as `recordEnkryptUsageLocally` does, if lock order requires it,
+  at the cost of extra round trips. Phase 2 settles this and measures it.
 - **Deduplication.** The old table's id-only primary key keeps deciding
   duplicates, exactly as today. A duplicate writes neither row.
 - **Every month has a partition.** v2 has partitions for all of history, so a
@@ -268,7 +270,8 @@ rebuilt from both sources and compared.
   is idempotent, and is verified again before any reader uses v2.
 - **Reconciliation.** A daily check compares the previous day's counts and sums
   in both tables, so divergence shows up while readers still read the old
-  tables.
+  tables. It starts once old-release writers, which write only the old tables,
+  are gone; the backfill covers the days before.
 
 ## Backfill
 
@@ -424,7 +427,8 @@ Every writer writes both tables, behind a flag; the sales demo reset deletes
 from both; the daily reconciliation check.
 
 - **Verification.** Write latency and WAL stay acceptable; the reconciliation
-  check shows both tables agree for every day since the dual write started.
+  check shows both tables agree for every day since old-release writers are
+  gone.
 - **Rollback.** Turn the flag off (see [Dual write](#dual-write) for resuming).
 
 ### Phase 3: backfill
@@ -451,7 +455,7 @@ and remove old-table code.
 - **Verification.** The old tables' write counters stop changing; duplicate
   rates are unchanged.
 - **Rollback.** Before this phase ships, none is needed. After it, only by
-  copying rows back into the old tables.
+  reconciling the old tables with v2, deletes included.
 
 ## Open questions
 

@@ -27,8 +27,8 @@ describe('computeReconcilePlan', () => {
       { key: 'B_UPDATE', before: 'sensitive-live-before-value', after: 'v2-val' },
     ]);
     expect(plan.deletes).toEqual([
-      { key: 'D_STRAY', before: 'sensitive-stray-before-value' },
       { key: 'DEPLOY_RECONCILER_PAUSED', before: 'true' },
+      { key: 'D_STRAY', before: 'sensitive-stray-before-value' },
     ]);
     expect(plan.unchanged).toEqual(['A_SAME']);
 

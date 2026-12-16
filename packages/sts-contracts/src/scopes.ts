@@ -1081,7 +1081,6 @@ const REGISTERED_SCOPES: readonly { audience: string; scope: string }[] = [
   STS_INTERNAL_READ_PROXY_DB_EXPLAIN,
 ];
 
-
 export const STS_SCOPE_REGISTRY: StsScopeRegistry = Object.fromEntries(
   [
     ...REGISTERED_SCOPES.reduce<Map<string, string[]>>((byAudience, { audience, scope }) => {

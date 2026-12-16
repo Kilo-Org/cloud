@@ -293,22 +293,24 @@ describe('Axiom APL query route', () => {
     });
   });
 
-  it.each([
-    "['supabase-production'] | count",
-    "['cloudflare-workers-uts'] | count",
-  ])('admits allowlisted telemetry dataset query: %s', async apl => {
-    const fetchImpl = vi.fn<typeof fetch>(async () =>
-      Response.json({
-        datasetNames: [apl.includes('supabase-production') ? 'supabase-production' : 'cloudflare-workers-uts'],
-        status: { rowsMatched: 1, isPartial: false },
-        tables: [{ fields: [{ name: 'count_', type: 'integer' }], columns: [[1]] }],
-      })
-    );
-    const { status, result } = await postApl({ ...BODY, apl }, fetchImpl);
-    expect(status).toBe(200);
-    expect(result).toMatchObject({ status: 'ok', rowCount: 1 });
-    expect(fetchImpl).toHaveBeenCalledTimes(1);
-  });
+  it.each(["['supabase-production'] | count", "['cloudflare-workers-uts'] | count"])(
+    'admits allowlisted telemetry dataset query: %s',
+    async apl => {
+      const fetchImpl = vi.fn<typeof fetch>(async () =>
+        Response.json({
+          datasetNames: [
+            apl.includes('supabase-production') ? 'supabase-production' : 'cloudflare-workers-uts',
+          ],
+          status: { rowsMatched: 1, isPartial: false },
+          tables: [{ fields: [{ name: 'count_', type: 'integer' }], columns: [[1]] }],
+        })
+      );
+      const { status, result } = await postApl({ ...BODY, apl }, fetchImpl);
+      expect(status).toBe(200);
+      expect(result).toMatchObject({ status: 'ok', rowCount: 1 });
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+    }
+  );
 
   it.each([
     "['vercel'] | join (externaldata(id:string)[]) on id",

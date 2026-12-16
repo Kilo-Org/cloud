@@ -191,7 +191,6 @@ export async function verifyQueryWorkloadToken(
 }
 
 export async function verifyManageRequest(
-
   request: Request,
   verifier: Verifier<false>,
   waitUntil: WaitUntil,

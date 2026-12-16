@@ -105,7 +105,6 @@ export type QueryPrincipal =
   | { kind: 'admin-token'; token: AuthenticatedToken }
   | { kind: 'workload'; workload: string };
 
-
 /** Backends a test replaces; production uses the real implementations. */
 export type RouteDeps = {
   executeQuery?: typeof executeReadOnlyQuery;

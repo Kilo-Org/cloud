@@ -55,4 +55,17 @@ runs:
       shell: bash
       env:
         GOMEMLIMIT: 'off'
-      run: pnpm --filter @kilocode/trpc run build
+      run: |
+        set -euo pipefail
+        rm -rf packages/trpc/dist
+        cd packages/trpc
+        pnpm exec tsgo -p tsconfig.build.json
+        TRPC_ROLLUP_ENTRY=index pnpm exec rollup -c rollup.config.mjs &
+        index_pid=$!
+        TRPC_ROLLUP_ENTRY=mobile pnpm exec rollup -c rollup.config.mjs &
+        mobile_pid=$!
+        status=0
+        wait "$index_pid" || status=1
+        wait "$mobile_pid" || status=1
+        if [ "$status" -ne 0 ]; then exit "$status"; fi
+        rm -rf dist/tsc

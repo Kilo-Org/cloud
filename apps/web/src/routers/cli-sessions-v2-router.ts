@@ -1683,7 +1683,7 @@ export const cliSessionsV2Router = createTRPCRouter({
    * List sessions for the current user with cursor-based pagination.
    */
   list: baseProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, utsOrganizationBound: true })
     .input(ListSessionsInputSchema)
     .query(async ({ ctx, input }) => {
       const {
@@ -2236,7 +2236,7 @@ export const cliSessionsV2Router = createTRPCRouter({
    * Get snapshot metadata and messages for a V2 session from the session ingest worker.
    */
   getSessionMessages: baseProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, utsOrganizationBound: true })
     .input(z.object({ session_id: sessionIdField }))
     .query(async ({ ctx, input }) => {
       const session = await getSessionWithAccessCheck(input.session_id, ctx);
@@ -2417,7 +2417,7 @@ export const cliSessionsV2Router = createTRPCRouter({
    * oversized diff is a typed `too_large` result.
    */
   getSessionDiff: baseProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, utsOrganizationBound: true })
     .input(z.object({ session_id: sessionIdField }))
     .query(async ({ ctx, input }) => {
       await getSessionWithAccessCheck(input.session_id, ctx);

@@ -2568,6 +2568,100 @@ describe('cli-sessions-v2-router', () => {
       }
     );
 
+    it('isolates CLI session list, messages and diff by signed tenant', async () => {
+      const [otherOrg] = await db
+        .insert(organizations)
+        .values({ name: 'Other CLI Session Tenant', created_by_kilo_user_id: regularUser.id })
+        .returning();
+      const personalSessionId = 'ses_cli_signed_personal';
+      const otherOrgSessionId = 'ses_cli_signed_other_org';
+      const { fetchSessionDiff } = jest.requireMock('@/lib/session-ingest-client') as {
+        fetchSessionDiff: jest.MockedFunction<typeof FetchSessionDiffType>;
+      };
+      const fetchSpy = jest.spyOn(global, 'fetch');
+      try {
+        await db.insert(organization_memberships).values({
+          organization_id: otherOrg.id,
+          kilo_user_id: regularUser.id,
+          role: 'member',
+        });
+        await db.insert(cli_sessions_v2).values([
+          {
+            session_id: personalSessionId,
+            kilo_user_id: regularUser.id,
+            created_on_platform: 'cloud-agent',
+          },
+          {
+            session_id: otherOrgSessionId,
+            kilo_user_id: regularUser.id,
+            organization_id: otherOrg.id,
+            created_on_platform: 'cloud-agent',
+          },
+        ]);
+
+        const signed = signedCaller();
+        const personal = cliSessionsV2Router.createCaller({
+          user: regularUser,
+          userBearerFamily: 'uts',
+        });
+
+        for (const [caller, ownSessionId, deniedSessions, deniedOrgs] of [
+          [
+            signed,
+            organizationSessionId,
+            [otherOrgSessionId, personalSessionId],
+            [otherOrg.id, null],
+          ],
+          [
+            personal,
+            personalSessionId,
+            [organizationSessionId, otherOrgSessionId],
+            [testOrganization.id, otherOrg.id],
+          ],
+        ] as const) {
+          expect((await caller.list({})).cliSessions.map(row => row.session_id)).toEqual([
+            ownSessionId,
+          ]);
+          const snapshot = {
+            info: { id: ownSessionId },
+            messages: [{ info: { id: 'msg_1', role: 'user' }, parts: [] }],
+          };
+          fetchSpy.mockResolvedValueOnce(Response.json(snapshot));
+          fetchSessionDiff.mockResolvedValueOnce({ kind: 'value', files: [] });
+          await expect(caller.getSessionMessages({ session_id: ownSessionId })).resolves.toEqual(
+            snapshot
+          );
+          await expect(caller.getSessionDiff({ session_id: ownSessionId })).resolves.toEqual({
+            kind: 'files',
+            files: [],
+          });
+          for (const organizationId of deniedOrgs) {
+            await expect(caller.list({ organizationId })).rejects.toMatchObject({
+              code: 'FORBIDDEN',
+            });
+          }
+          for (const session_id of deniedSessions) {
+            await expect(caller.getSessionMessages({ session_id })).rejects.toMatchObject({
+              code: 'FORBIDDEN',
+            });
+            await expect(caller.getSessionDiff({ session_id })).rejects.toMatchObject({
+              code: 'FORBIDDEN',
+            });
+          }
+        }
+      } finally {
+        fetchSpy.mockRestore();
+        fetchSessionDiff.mockReset();
+        await db
+          .delete(cli_sessions_v2)
+          .where(inArray(cli_sessions_v2.session_id, [personalSessionId, otherOrgSessionId]));
+        await db
+          .delete(organization_memberships)
+          .where(eq(organization_memberships.organization_id, otherOrg.id));
+        await db.delete(organizations).where(eq(organizations.id, otherOrg.id));
+      }
+    });
+
     it('refuses cross-tenant worktree reads and writes before choosing a workspace', async () => {
       const caller = signedCaller();
       const worktreeId = 'worktree_12345678-1234-4234-9234-123456789abc' as const;

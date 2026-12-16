@@ -56,8 +56,8 @@ const SESSION_SYNC_EXCHANGE_SCOPE = 'session-sync:grants.exchange';
  *   grant directly because it is an `org_member` scope.
  * - `kilo-api:profile.read`: read-only org balance/profile scope, already held by the primary grant
  *   (no RFC 6749 §6 scope widening).
- * - `session-sync:grants.exchange`: admitted ONLY when the primary grant already holds
- *   `session-sync:grants.exchange` (no RFC 6749 §6 scope widening).
+ * - `session-sync:grants.exchange` and `kilo-api:cloud-agent.sessions.read`: admitted only
+ *   when the primary grant already holds the requested scope (no RFC 6749 §6 scope widening).
  * Enterprise SSO-enforced organizations always return `interaction_required` so strict
  * single-connection WorkOS proof is never bypassed.
  */
@@ -65,6 +65,7 @@ const CLI_SILENT_ORG_SCOPES: ReadonlyArray<string> = [
   KILO_API_UTS_SCOPES.permissionPolicyRead,
   KILO_API_PROFILE_READ_SCOPE,
   SESSION_SYNC_EXCHANGE_SCOPE,
+  KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
 ];
 
 /**
@@ -252,6 +253,9 @@ export async function refreshFirstParty(
       KILO_API_UTS_SCOPES.permissionPolicyRead,
       KILO_API_PROFILE_READ_SCOPE,
       ...(grant.scopes.includes(SESSION_SYNC_EXCHANGE_SCOPE) ? [SESSION_SYNC_EXCHANGE_SCOPE] : []),
+      ...(grant.scopes.includes(KILO_API_UTS_SCOPES.cloudAgentSessionsRead)
+        ? [KILO_API_UTS_SCOPES.cloudAgentSessionsRead]
+        : []),
     ];
     if (
       input.scopes === null ||

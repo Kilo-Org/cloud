@@ -2884,6 +2884,57 @@ describe('refused grants', () => {
 });
 
 describe('kilo-cli silent org mint on refreshFirstParty', () => {
+  const { cloudAgentSessionsRead, cloudAgentSessionsWrite } = KILO_API_UTS_SCOPES;
+
+  it.each([
+    ['consented read', true, cloudAgentSessionsRead, 'open', 'issued'],
+    ['old grant', false, cloudAgentSessionsRead, 'open', 'invalid_scope'],
+    ['non-member', true, cloudAgentSessionsRead, 'other', 'org_denied'],
+    ['enforced SSO', true, cloudAgentSessionsRead, 'sso', 'interaction_required'],
+    ['consented write', true, cloudAgentSessionsWrite, 'open', 'invalid_scope'],
+  ] as const)('Cloud Agent sessions: %s', async (_label, consented, scope, org, outcome) => {
+    const accountId = await insertAccount(owner);
+    const orgId = randomUUID();
+    authorityFixture.organization(orgId).policy(orgId, org === 'sso' ? 'required' : 'off');
+    if (org !== 'other') authorityFixture.member(accountId, orgId, 'member');
+    if (org === 'sso') {
+      authorityFixture.domain(orgId, 'sso.example.test', 'verified').connection(orgId, {
+        workosConnectionId: `conn_${randomUUID().slice(0, 8)}`,
+        workosOrganizationId: `org_${randomUUID().slice(0, 8)}`,
+      });
+    }
+    const code = await issueFirstPartyCode(accountId, {}, [
+      ...(consented ? [cloudAgentSessionsRead] : []),
+      ...(scope === cloudAgentSessionsWrite ? [scope] : []),
+      KILO_API_PROFILE_READ_SCOPE,
+      'kilo-gateway:inference',
+    ]);
+    const exchanged = exchangeInput(code);
+    expect(await grants.exchangeCode(exchanged)).toMatchObject({ outcome: 'issued' });
+
+    const refreshed = await grants.refreshFirstParty({
+      environment,
+      tokenHash: sha256(exchanged.refreshToken),
+      grantId: exchanged.grantId,
+      clientId: 'kilo-cli',
+      proof: proofOf(code.jkt),
+      requestedOrgId: orgId.toUpperCase(),
+      scopes: [scope],
+      resources: ['kilo-api'],
+    });
+    if (outcome === 'issued') {
+      expect(refreshed).toMatchObject({
+        outcome,
+        orgId,
+        orgRole: 'member',
+        ssoOrganizationId: null,
+        scopes: [scope],
+      });
+    } else {
+      expect(refreshed).toEqual({ outcome });
+    }
+  });
+
   it('mints org-scoped permission-policy and session-sync tokens for non-SSO orgs, and requires SSO for enforced orgs', async () => {
     const accountId = await insertAccount(owner);
     const openOrg = randomUUID();

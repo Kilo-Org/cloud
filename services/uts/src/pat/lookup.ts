@@ -39,6 +39,7 @@ export type PatLookupStore = (hash: Uint8Array) => Promise<PatRow | null>;
 export type BotKeyRow = {
   botKeyId: string;
   orgId: string;
+  botUserId?: string;
   audience: string;
   scope: string;
   validUntil: Date;

@@ -3227,8 +3227,24 @@ export const oidcTrustPolicies = uts.table(
       sql`((max_ttl_seconds >= 60) AND (max_ttl_seconds <= 3600))`
     ),
     check(
+      'oidc_trust_policies_bot_user_id_check',
+      sql`((length(bot_user_id) >= 1) AND (length(bot_user_id) <= 128))`
+    ),
+    check(
+      'oidc_trust_policies_created_by_check',
+      sql`((length(created_by) >= 1) AND (length(created_by) <= 128))`
+    ),
+    check(
+      'oidc_trust_policies_revoked_by_check',
+      sql`((revoked_by IS NULL) OR ((length(revoked_by) >= 1) AND (length(revoked_by) <= 128)))`
+    ),
+    check(
       'oidc_trust_policies_status_check',
       sql`(status = ANY (ARRAY['active'::text, 'revoked'::text]))`
+    ),
+    check(
+      'oidc_trust_policies_revocation_shape_check',
+      sql`(((status = 'active'::text) AND (revoked_at IS NULL) AND (revoked_by IS NULL)) OR ((status = 'revoked'::text) AND (revoked_at IS NOT NULL) AND (revoked_by IS NOT NULL)))`
     ),
   ]
 );

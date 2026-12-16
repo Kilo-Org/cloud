@@ -389,15 +389,15 @@ export type ReconcileModelAllowListsResult = {
  * transaction per chunk, each with an `UPDATE` that computes the lists in SQL and only writes rows
  * that still differ. Under READ COMMITTED, a row that changed after the chunk was selected is
  * re-checked and recomputed from its committed settings, so a concurrent `updateAllowLists` change
- * is kept. A chunk writes nothing once a newer snapshot than `snapshotId` is visible, and the pass
- * then stops. Each chunk holds the snapshot publication lock shared (`lockSnapshotPublication`),
- * so a newer snapshot is either visible to its whole `UPDATE`, which then writes nothing, or
- * published only after it commits. It starts no new batch or chunk after `deadline` (epoch
- * milliseconds), but always runs the first chunk, so every cycle makes progress. A chunk waits at
- * most `RECONCILE_LOCK_TIMEOUT` for row locks and runs each statement for at most
+ * is kept. Each chunk holds the snapshot publication lock shared (`lockSnapshotPublication`),
+ * checks for a newer snapshot than `snapshotId` before locking any organization row, and stops the
+ * pass if one is visible. It starts no new batch or chunk after `deadline` (epoch milliseconds),
+ * but always runs the first chunk, so every cycle makes progress. A chunk waits at most
+ * `RECONCILE_LOCK_TIMEOUT` for row locks and runs each statement for at most
  * `RECONCILE_STATEMENT_TIMEOUT`, so it holds organization rows for less than the session writers'
- * lock timeout. Whatever it does not reach, including a chunk that timed out, is picked up by the
- * next cycle.
+ * lock timeout. Each chunk timeout logs a structured event naming the timeout; the pass reports
+ * the first timeout status. Whatever it does not reach, including a chunk that timed out, is
+ * picked up by the next cycle.
  */
 export async function reconcileModelAllowLists(params: {
   snapshotId: number;
@@ -464,29 +464,38 @@ export async function reconcileModelAllowLists(params: {
         offset + MODEL_ALLOW_LIST_RECONCILE_WRITE_CHUNK_SIZE
       );
       try {
-        updatedCount += await updateModelAllowListChunk({
+        const result = await updateModelAllowListChunk({
           chunkIds,
           paramsCte,
           update,
           cleanup,
           snapshotId,
         });
+        if (result.superseded) return { updatedCount, status: 'superseded' };
+        updatedCount += result.updated;
       } catch (err) {
-        const code = getPostgresErrorCode(err);
-        if (code === LOCK_NOT_AVAILABLE) {
-          timeoutStatus ??= 'lock_timeout';
-          continue;
-        }
-        if (code === QUERY_CANCELED) {
-          timeoutStatus ??= 'statement_timeout';
-          continue;
-        }
-        throw err;
+        const timeout = reconcileTimeoutStatus(getPostgresErrorCode(err));
+        if (timeout === null) throw err;
+        console.warn(
+          JSON.stringify({
+            event: 'model_allow_list_reconcile_chunk_timeout',
+            timeout,
+            organizations: chunkIds.length,
+          })
+        );
+        timeoutStatus ??= timeout;
+        continue;
       }
     }
     if (timeoutStatus !== null) return { updatedCount, status: timeoutStatus };
     if (candidates.length < batchSize) return { updatedCount, status: 'complete' };
   }
+}
+
+function reconcileTimeoutStatus(code: string | null): 'lock_timeout' | 'statement_timeout' | null {
+  if (code === LOCK_NOT_AVAILABLE) return 'lock_timeout';
+  if (code === QUERY_CANCELED) return 'statement_timeout';
+  return null;
 }
 
 async function updateModelAllowListChunk(params: {
@@ -495,18 +504,26 @@ async function updateModelAllowListChunk(params: {
   update: ReturnType<typeof reconcileSql>;
   cleanup: boolean;
   snapshotId: number;
-}): Promise<number> {
+}): Promise<{ updated: number; superseded: boolean }> {
   const { chunkIds, paramsCte, update, cleanup, snapshotId } = params;
-  const updated = await db.transaction(async tx => {
+  return db.transaction(async tx => {
     await tx.execute(sql.raw(`SET LOCAL lock_timeout = '${RECONCILE_LOCK_TIMEOUT}'`));
     await tx.execute(sql.raw(`SET LOCAL statement_timeout = '${RECONCILE_STATEMENT_TIMEOUT}'`));
-    // No snapshot can be published while the chunk writes, so the newer-snapshot check below
-    // stays true until it commits. Without it, a chunk whose statement started before a newer
-    // snapshot committed could recompute a row a newer writer just updated against its older
-    // catalog, and deny a model the newer catalog dropped, which would then stay denied.
+    // No snapshot can be published while the chunk holds the shared publication lock. Check for
+    // one that published before this chunk took the lock before taking any organization row locks:
+    // an UPDATE with the stale snapshot writes nothing, and locking organization rows for it
+    // would hold session writers behind this pass.
     await tx.execute(
       sql`SELECT pg_advisory_xact_lock_shared(hashtext(${SNAPSHOT_PUBLICATION_LOCK_KEY}))`
     );
+    const { rows: newerSnapshots } = await tx.execute<{ id: number }>(sql`
+      SELECT ${modelsByProvider.id} AS id
+      FROM ${modelsByProvider}
+      WHERE ${modelsByProvider.id} > ${snapshotId}
+      LIMIT 1
+    `);
+    if (newerSnapshots.length > 0) return { updated: 0, superseded: true };
+
     // Take the chunk's row locks in organization UUID order before the UPDATE writes. The
     // gateway profile publisher and directory disconnect lock the same rows in this order, and
     // an UPDATE acquiring them in plan order could hold a higher id while waiting for a lower
@@ -530,7 +547,6 @@ async function updateModelAllowListChunk(params: {
         AND NOT EXISTS (SELECT 1 FROM ${modelsByProvider} WHERE ${modelsByProvider.id} > ${snapshotId})
       RETURNING ${organizations.id} AS id
     `);
-    return rows;
+    return { updated: rows.length, superseded: false };
   });
-  return updated.length;
 }

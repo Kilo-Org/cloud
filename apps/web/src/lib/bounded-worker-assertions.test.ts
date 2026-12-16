@@ -402,8 +402,12 @@ describe('bounded Worker assertions', () => {
   afterEach(async () => {
     jest.restoreAllMocks();
     await __resetGitHubUserAccessTokenClientForTests();
+  });
+
   it.each(operations)('$name sends the expected request and assertion', async operation => {
-    const fetchMock = jest.spyOn(global, 'fetch').mockImplementation(async () => operation.response());
+    const fetchMock = jest
+      .spyOn(global, 'fetch')
+      .mockImplementation(async () => operation.response());
 
     const result = await operation.invoke();
     expect(result).toEqual(operation.expectedResult);

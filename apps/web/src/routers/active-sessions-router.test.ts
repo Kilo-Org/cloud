@@ -72,8 +72,6 @@ let createSessionCallerForUser: typeof CreateSessionCallerForUser;
 let regularUser: User;
 let testOrganization: Organization;
 
-
-
 function authorizationToken(fetchSpy: jest.SpiedFunction<typeof fetch>): string {
   const init = fetchSpy.mock.calls[0]?.[1];
   const authorization = new Headers(init?.headers).get('authorization');

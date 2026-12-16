@@ -90,7 +90,8 @@ describe('handleCliV2Sessions', () => {
   });
 
   afterEach(() => {
-    jest.restoreAllMocks();  });
+    jest.restoreAllMocks();
+  });
 
   it.each(['empty', 'mint-failed', 'authorized'] as const)(
     'handles %s in workload-only leaf erasure',

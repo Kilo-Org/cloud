@@ -87,7 +87,8 @@ function verifiedClaims(token: string): jwt.JwtPayload {
 
 afterEach(() => {
   global.fetch = originalFetch;
-  mockFetch.mockReset();});
+  mockFetch.mockReset();
+});
 
 describe('session-ingest client token issuance', () => {
   it('uses real bounded tokens for every session-ingest flow', async () => {

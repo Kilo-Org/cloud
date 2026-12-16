@@ -1146,30 +1146,32 @@ describe('toMicrodollars', () => {
 });
 
 describe('mapToUsageStats', () => {
-  test('applies BYOK multiplier when is_byok is true', () => {
-    // Create a sample OpenRouterGeneration with is_byok set to true
-    const byokGeneration: OpenRouterGeneration = {
-      data: {
-        id: 'test-byok-id',
-        total_cost: 0.1,
-        upstream_inference_cost: 2.0, // Example cost for BYOK
-        is_byok: true,
-        created_at: '2025-05-14T00:00:00Z',
-        model: 'test-model',
-        origin: 'test-origin',
-        usage: 0.1,
-        native_tokens_prompt: 100,
-        native_tokens_completion: 50,
-        native_tokens_cached: 0,
-      },
-    };
+  test.each([
+    { provider: 'openrouter', expected: 2_000_000 },
+    { provider: 'vercel', expected: 100_000 },
+  ] as const)(
+    'only reverses a missing inference quote from an OpenRouter fee: $provider',
+    ({ provider, expected }) => {
+      // Create a sample OpenRouterGeneration with is_byok set to true
+      const byokGeneration: OpenRouterGeneration = {
+        data: {
+          id: 'test-byok-id',
+          total_cost: 0.1,
+          is_byok: true,
+          created_at: '2025-05-14T00:00:00Z',
+          model: 'test-model',
+          origin: 'test-origin',
+          usage: 0.1,
+          native_tokens_prompt: 100,
+          native_tokens_completion: 50,
+          native_tokens_cached: 0,
+        },
+      };
 
-    // Call mapToUsageStats with the BYOK generation
-    const result = mapToUsageStats(byokGeneration, 'test response', 'fake-user-id', 'openrouter');
-
-    // Verify that the cost is multiplied by OPENROUTER_BYOK_COST_MULTIPLIER
-    expect(result.cost_mUsd).toBe(toMicrodollars(0.1 * 20.0)); // 0.1 * 20 = 2, then convert to microdollars
-  });
+      const result = mapToUsageStats(byokGeneration, 'test response', 'fake-user-id', provider);
+      expect(result.cost_mUsd).toBe(expected);
+    }
+  );
 
   test('does not apply BYOK multiplier when is_byok is false', () => {
     // Create a sample OpenRouterGeneration with is_byok set to false

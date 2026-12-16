@@ -84,9 +84,7 @@ export async function listActiveOidcPoliciesForBot(
   const rows = await store.drizzle
     .select()
     .from(oidcTrustPolicies)
-    .where(
-      and(eq(oidcTrustPolicies.botUserId, botUserId), eq(oidcTrustPolicies.status, 'active'))
-    );
+    .where(and(eq(oidcTrustPolicies.botUserId, botUserId), eq(oidcTrustPolicies.status, 'active')));
   return rows.map(toStoredPolicy);
 }
 

@@ -198,7 +198,9 @@ export async function getUserOrganizationsWithSeats(
     // client renders "trial ends on <date>" from the payload instead of
     // re-deriving `free_trial_end_at ?? created_at + 14d` on the device.
     const trialStatus =
-      entitlement && entitlement.bypassReason == null && isRunningTrialStage(entitlement.trialStatus)
+      entitlement &&
+      entitlement.bypassReason == null &&
+      isRunningTrialStage(entitlement.trialStatus)
         ? entitlement.trialStatus
         : null;
     return {

@@ -3030,6 +3030,7 @@
           "Kilo-Org/cloud"
         ],
         "permissions": {
+          "actions": "read",
           "contents": "read",
           "pull_requests": "read",
           "checks": "read",
@@ -3044,6 +3045,7 @@
           "Kilo-Org/bouncer"
         ],
         "permissions": {
+          "actions": "read",
           "contents": "read",
           "pull_requests": "read",
           "checks": "read",
@@ -3097,7 +3099,8 @@
           "pull_requests": "write",
           "issues": "write",
           "checks": "read",
-          "statuses": "read"
+          "statuses": "read",
+          "workflows": "write"
         },
         "maxPerHour": 30
       },
@@ -3112,7 +3115,8 @@
           "pull_requests": "write",
           "issues": "write",
           "checks": "read",
-          "statuses": "read"
+          "statuses": "read",
+          "workflows": "write"
         },
         "maxPerHour": 30
       },
@@ -3160,6 +3164,7 @@
           "Kilo-Org/cloud"
         ],
         "permissions": {
+          "actions": "read",
           "contents": "read",
           "pull_requests": "read"
         },
@@ -3172,6 +3177,7 @@
           "Kilo-Org/bouncer"
         ],
         "permissions": {
+          "actions": "read",
           "contents": "read",
           "pull_requests": "read"
         },

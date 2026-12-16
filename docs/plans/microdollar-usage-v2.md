@@ -29,8 +29,8 @@ suggests:
 5. **Stop writing the old tables** once every reader runs on v2. From then on
    v2 is the only ledger.
 
-The old tables are never deleted from. After step 5 they stay in place,
-read-only.
+After step 5 the old tables stay in place, read-only; no rows are removed from
+them.
 
 An [alternative](#alternative-hard-coded-cutover) is a hard-coded cutover date
 followed by a history copy. It is worth revisiting if the storage taken by
@@ -96,8 +96,9 @@ A change is in only if its value is clear.
 | `session_id` and `parent_session_id` as `usage_session` ids | **Yes** | A large minority of rows carry a session id of about 30 bytes. Same convention as `enkrypt_usage_v2`. |
 | Merge the metadata columns into the same row | **Yes** | See [One table](#one-table-for-usage-and-metadata). |
 | Keep the auto-routing decision columns in the row | **Yes** | See [Auto-routing decision columns](#auto-routing-decision-columns). |
-| Keep `machine_id`, the abuse-investigation signals (IP, location, JA4, user agent, request shape) and `client_request_id` in the row | **Yes** | They stay available beyond the 30-day R2 retention. The admin raw-usage view returns them today. |
-| Leave out `cache_discount` | **Yes** | Obsolete and never written. The old table keeps it because objects outside the migrations depend on it. |
+| Keep `machine_id` and the abuse-investigation signals (IP, location, JA4, user agent, request shape) in the row | **Yes** | They stay available beyond the 30-day R2 retention. The admin raw-usage view returns them today. |
+| Keep `client_request_id` | **Yes** | Reserved for turn matching (T12; see `apps/web/src/lib/usage-analytics/README.md`). Null on almost every row, so nearly free. |
+| Leave out `cache_discount` | **Yes** | Obsolete and never written. The old table keeps it because objects outside the migrations depend on it. The admin raw-usage view's replacement returns null for it. |
 | Token columns as `integer` | **No** | The wire contract allows any safe integer, so a malformed provider report would make a billable row fail to insert. |
 | Foreign keys from or to the ledger | **No** | Ids are logical references, as in `usage_hourly` and `enkrypt_usage_v2`, so an insert does no extra lookups. |
 
@@ -254,12 +255,17 @@ rebuilt from both sources and compared.
   duplicates, exactly as today. A duplicate writes neither row.
 - **Every month has a partition.** v2 has partitions for all of history, so a
   redelivery or a backdated sales demo row is written to v2 like any other.
-- **Deletes.** The sales demo reset deletes from both tables in one
-  transaction.
+- **Deletes.** The sales demo reset deletes the same rows from both tables in
+  one transaction: the v2 delete removes exactly the ids the old delete
+  removed, so a concurrent write between the two statements cannot leave them
+  different.
 - **Load.** The second insert adds WAL, index maintenance and latency to every
   billed request until the old writes stop. Measure it with the dual write
-  behind a flag before relying on it. If the flag is turned off, the backfill
-  covers the gap again.
+  behind a flag before relying on it.
+- **Pausing.** If the flag is turned off, readers must be on the old tables
+  while it is off. Late redeliveries keep their old `created_at`, so after the
+  dual write is back on everywhere, the backfill reruns over every month, which
+  is idempotent, and is verified again before any reader uses v2.
 - **Reconciliation.** A daily check compares the previous day's counts and sums
   in both tables, so divergence shows up while readers still read the old
   tables.
@@ -291,15 +297,17 @@ A scheduled job copies the rows that predate the dual write into v2:
   values.
 - Historic partitions are frozen and analyzed once their month is complete.
 
-**Verification.** Each month is compared with the old tables, excluding the
-skipped sales demo organizations: row counts, cost and token sums, checksums over ids and
-over resolved lookup values, and sample per-owner sums. Any difference blocks
-the readers' switch until the month is reloaded.
+**Verification.** Each month is compared with the old tables: row counts, cost
+and token sums, checksums over ids and over resolved lookup values, and sample
+per-owner sums. The skipped sales demo organizations are compared once each has
+been reset successfully under dual write; the reset cron can skip or fail an
+organization. Any difference blocks the readers' switch until the month is
+reloaded.
 
 ## Switching readers
 
-Once the backfill is verified, each reader switches to v2 behind its own flag,
-in its own PR:
+Once the backfill is verified, and every replica that serves reads has replayed
+it, each reader switches to v2 behind its own flag, in its own PR:
 
 - Recent and bounded readers first, then full-history readers.
 - Where practical, a reader runs on both tables for a while and logs
@@ -310,23 +318,30 @@ in its own PR:
 
 Once every reader, the rollup builders and the external consumers run on v2,
 the writers stop writing the old tables. This is the point of no return: from
-here on, the old tables fall behind, and rolling back means copying rows back.
+here on, the old tables fall behind, and rolling back means reconciling them
+with v2, deletes included.
 
-From then on the v2 write path deduplicates on its own:
+The v2 deduplication ships first, while every writer still dual writes, so that
+web and gateway releases promoted at different times never disagree about a
+duplicate. Only then do the old writes stop. From then on the v2 write path
+deduplicates on its own:
 
 - `ON CONFLICT (id, created_at) DO NOTHING` catches redeliveries, which carry
   their original `created_at`. v2 holds the full history, so this needs no
   age bound.
 - A per-id advisory lock and a pre-check for the same id within a window `W`
-  of the row's `created_at`, counted as a duplicate only when the owner
-  matches, catch reused ids with a new `created_at`.
+  of the row's `created_at` catch reused ids with a new `created_at`. A match
+  counts as a duplicate only when the owner matches; a match with another owner
+  fails the write, as the id-only key makes it fail today.
 - Every effect after the insert (balance, outbox, organization usage) runs only
   when a row was inserted.
 
 Grader regrades can come more than `W` after the original, with the current
 time and the same derived id, and would be billed again. Options are a stable
-timestamp per case, or an unbounded id probe for grader records, which are rare
-([open question 1](#open-questions)).
+timestamp per case, which only helps cases graded after the change, or an
+unbounded id probe for grader records, which are rare and which also covers
+older cases ([open question 1](#open-questions)). By-id readers, such as request
+log details and benchmark receipts, should not assume one row per id.
 
 The old tables then stop changing, which their write counters and row counts on
 the primary confirm. Old-table code is removed, and `packages/db/AGENTS.md`
@@ -340,8 +355,9 @@ code: rows before `C` to the old tables, rows from `C` to v2. Readers read both
 tables until a scheduled job had copied the history into v2, with a boundary in
 code telling them which table to read for each time range.
 
-It writes each row once, and the old tables stop growing at `C`, so the only
-duplicated data is the history copy. Dual write also stores every row written
+It writes each row once, and the old tables stop growing once records stamped
+before `C` can no longer arrive, so the main duplicated data is the history
+copy. Dual write also stores every row written
 during the dual write and backfill twice, and keeps the old tables' indexes and
 write-heavy vacuum settings busy until the old writes stop. If that storage or
 write load is a concern, the cutover is the alternative.
@@ -409,7 +425,7 @@ from both; the daily reconciliation check.
 
 - **Verification.** Write latency and WAL stay acceptable; the reconciliation
   check shows both tables agree for every day since the dual write started.
-- **Rollback.** Turn the flag off; the backfill later covers the gap.
+- **Rollback.** Turn the flag off (see [Dual write](#dual-write) for resuming).
 
 ### Phase 3: backfill
 

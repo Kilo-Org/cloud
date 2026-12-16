@@ -352,7 +352,7 @@ jobs:
           --cursor="$OPERATOR_CURSOR"
           --reason "$OPERATOR_REASON"
           --job-deadline-ms "$JOB_DEADLINE_MS"
-          --sts-url https://sts.kiloapps.io
+          --sts-url https://sts.kilo-sts.dev
           --app-url https://app.kilo.ai
 
       - name: Upload operator run summary
@@ -411,7 +411,7 @@ jobs:
           --cursor="$OPERATOR_CURSOR"
           --reason "$OPERATOR_REASON"
           --job-deadline-ms "$JOB_DEADLINE_MS"
-          --sts-url https://sts.kiloapps.io
+          --sts-url https://sts.kilo-sts.dev
           --app-url https://app.kilo.ai
 
       - name: Upload operator run summary

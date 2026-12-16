@@ -102,10 +102,10 @@ test('parseHttpLoopCli validates op, mode/lane, args, urls, flags, and reason', 
   assert.deepEqual(parsed.args, {});
   assert.equal(parsed.jobDeadlineMs, 1900000000000);
   for (const badUrl of [
-    'https://sts.kiloapps.io/extra',
-    ['https://', 'u', ':', 'p', '@sts.kiloapps.io'].join(''),
-    'http://sts.kiloapps.io',
-    'https://sts.kiloapps.io?a=1',
+    'https://sts.kilo-sts.dev/extra',
+    ['https://', 'u', ':', 'p', '@sts.kilo-sts.dev'].join(''),
+    'http://sts.kilo-sts.dev',
+    'https://sts.kilo-sts.dev?a=1',
   ]) {
     assert.throws(
       () =>
@@ -203,6 +203,86 @@ test('runHttpOperatorLoop rejects cursor cycles (A->B->A) and preserves progress
     assert.deepEqual(progress.counts, { ok: 5 });
   } finally {
     await Promise.all([oidcServer.close(), stsServer.close(), webServer.close()]);
+  }
+});
+
+test('runHttpOperatorLoop fails closed with checkpoint before exceeding cursor history limit', async () => {
+  const oidcServer = await startJsonServer(() => ({ body: { value: 'oidc-jwt' } }));
+  const stsServer = await startJsonServer(() => ({
+    body: {
+      tokens: [{ status: 'issued', audience: 'web', scope: 'web:operator.read', token: 'sts-jwt' }],
+    },
+  }));
+  let call = 0;
+  const webServer = await startJsonServer(() => {
+    call += 1;
+    return { body: { nextCursor: `cur-${call}`, counts: { ok: 1 } } };
+  });
+
+  try {
+    const progress = { batches: 0, lastCursor: null, counts: {} };
+    await assert.rejects(
+      () =>
+        runHttpOperatorLoop(
+          {
+            op: 'health-check',
+            mode: 'dry-run',
+            lane: 'read',
+            args: {},
+            cursor: null,
+            reason: 'cursor cap test',
+            stsUrl: stsServer.url,
+            appUrl: webServer.url,
+            summaryFile: 'unused.json',
+          },
+          {
+            env: {
+              ACTIONS_ID_TOKEN_REQUEST_URL: `${oidcServer.url}/oidc`,
+              ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'gh-oidc-req-token',
+            },
+            maxTrackedCursors: 2,
+            progress,
+          }
+        ),
+      err => err instanceof HttpOperatorError && err.code === 'cursor_history_limit_reached'
+    );
+    assert.equal(progress.batches, 2);
+    assert.equal(progress.lastCursor, 'cur-2');
+    assert.deepEqual(progress.counts, { ok: 2 });
+  } finally {
+    await Promise.all([oidcServer.close(), stsServer.close(), webServer.close()]);
+  }
+});
+
+test('HTTP operator workflow and default STS URL match services/sts canonical production issuer', () => {
+  const wrangler = readFileSync(
+    new URL('../services/sts/wrangler.jsonc', import.meta.url),
+    'utf8'
+  );
+  const issuerMatch = wrangler.match(/"STS_ISSUER":\s*"([^"]+)"/);
+  assert.ok(issuerMatch, 'STS_ISSUER must exist in services/sts/wrangler.jsonc');
+  const canonicalIssuer = issuerMatch[1];
+
+  const parsed = parseHttpLoopCli([
+    '--op',
+    'health-check',
+    '--mode',
+    'dry-run',
+    '--lane',
+    'read',
+    '--reason',
+    'issuer check',
+  ]);
+  assert.equal(parsed.stsUrl, canonicalIssuer);
+
+  const workflow = readFileSync(
+    new URL('../.github/workflows/prod-operator-script.yml', import.meta.url),
+    'utf8'
+  );
+  const matches = [...workflow.matchAll(/--sts-url\s+(\S+)/g)].map(m => m[1]);
+  assert.equal(matches.length, 2);
+  for (const url of matches) {
+    assert.equal(url, canonicalIssuer);
   }
 });
 

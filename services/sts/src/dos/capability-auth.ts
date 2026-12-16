@@ -1,3 +1,4 @@
+import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import { base64urlToBytes, bytesToBase64url } from '@kilocode/worker-utils/base64url';
 import { z } from 'zod';
 
@@ -16,8 +17,8 @@ import { z } from 'zod';
  * A secret write ships a new Worker version, but callers and object instances can run
  * different versions for minutes, so a key change is zero-downtime only through the staged
  * steps in the STS README ("Internal Durable Objects").
- * - Without a key, local and test calls can run unauthenticated.
- * - A malformed current or previous key refuses every call and prevents minting.
+ * - Only the local and test issuers can run without keys. A deployed issuer without
+ *   keys, or with a malformed current or previous key, refuses every call.
  * - With a configured key, absent and invalid tokens are refused.
  * - `STS_DO_CAPABILITY_KEY_PREVIOUS` is verify-only: new tokens are only ever minted under
  *   the current key. A rotation first stages the new key as the previous key, so every
@@ -26,6 +27,8 @@ import { z } from 'zod';
  */
 
 export type DoCapabilityEnv = {
+  STS_ENVIRONMENT?: string;
+  STS_ISSUER?: string;
   STS_DO_CAPABILITY_KEY?: string;
   STS_DO_CAPABILITY_KEY_PREVIOUS?: string;
 };
@@ -68,14 +71,19 @@ function capabilityConfig(env: DoCapabilityEnv): CapabilityConfig {
     secrets.push(parsed.data);
     if (index === 0) current = parsed.data;
   }
-  if (secrets.length === 0) return { kind: 'unconfigured' };
+  if (secrets.length === 0) {
+    return env.STS_ENVIRONMENT === 'development' &&
+      (env.STS_ISSUER === LOCAL_STS_ISSUER || env.STS_ISSUER === 'https://sts.sts-test.invalid')
+      ? { kind: 'unconfigured' }
+      : { kind: 'malformed' };
+  }
   return { kind: 'configured', current, secrets };
 }
 
 function logMalformedConfig(): void {
   if (!warnedInvalidKey) {
     warnedInvalidKey = true;
-    console.error('sts: DO capability key is set but unusable; refusing every call', {
+    console.error('sts: DO capability key is missing or unusable; refusing every call', {
       event: 'sts.do_rpc.capability_key_invalid',
     });
   }
@@ -115,9 +123,8 @@ async function capabilityMac(
 
 /**
  * The capability token one internal RPC call carries, or `undefined` when no key is
- * configured on the caller's env.
- * A malformed configured key throws: minting nothing would let the call run
- * unauthenticated exactly when the operator believes it is authenticated.
+ * configured on a local/test caller or the caller has only a verify-only key.
+ * Missing keys on deployed issuers and malformed keys prevent minting.
  */
 export async function mintDoCapability(
   env: DoCapabilityEnv,
@@ -129,7 +136,7 @@ export async function mintDoCapability(
   const config = capabilityConfig(env);
   if (config.kind === 'malformed') {
     logMalformedConfig();
-    throw new Error('sts do capability key is malformed');
+    throw new Error('sts do capability key is missing or malformed');
   }
   if (config.kind === 'unconfigured' || config.current === null) return undefined;
   const bucket = Math.floor(nowMs / DO_CAPABILITY_BUCKET_MS);

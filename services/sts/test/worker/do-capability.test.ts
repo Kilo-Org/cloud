@@ -62,23 +62,31 @@ async function forged(doClass: string, method: string, objectName: string): Prom
 describe('capability verdicts', () => {
   const now = 1_700_000_100_000;
 
-  it('mints nothing and allows everything while no key is configured', async () => {
+  it.each(['http://localhost:8825', 'https://sts.sts-test.invalid'])(
+    'allows absent capability keys for %s in development',
+    async issuer => {
+      const unkeyed = { STS_ENVIRONMENT: 'development', STS_ISSUER: issuer };
+      await expect(
+        mintDoCapability(unkeyed, 'BundleDO', 'getBundle', 'development:o11y', now)
+      ).resolves.toBeUndefined();
+      await expect(
+        verifyDoCapability(unkeyed, 'BundleDO', 'getBundle', 'development:o11y', undefined, now)
+      ).resolves.toEqual({ mode: 'legacy', reason: 'unconfigured' });
+    }
+  );
+
+  it.each([
+    {},
+    { STS_ENVIRONMENT: 'production', STS_ISSUER: 'https://sts.kilo-sts.dev' },
+    { STS_ENVIRONMENT: 'production', STS_ISSUER: 'http://localhost:8825' },
+    { STS_ENVIRONMENT: 'development', STS_ISSUER: 'https://sts.example.test' },
+  ])('refuses absent capability keys outside local/test development: %j', async unkeyed => {
     await expect(
-      mintDoCapability({}, 'BundleDO', 'getBundle', 'development:o11y', now)
-    ).resolves.toBeUndefined();
+      mintDoCapability(unkeyed, 'BundleDO', 'getBundle', 'production:o11y', now)
+    ).rejects.toThrow('missing');
     await expect(
-      verifyDoCapability({}, 'BundleDO', 'getBundle', 'development:o11y', undefined, now)
-    ).resolves.toEqual({ mode: 'legacy', reason: 'unconfigured' });
-    const token = await mintDoCapability(
-      configured,
-      'BundleDO',
-      'getBundle',
-      'development:o11y',
-      now
-    );
-    await expect(
-      verifyDoCapability({}, 'BundleDO', 'getBundle', 'development:o11y', token, now)
-    ).resolves.toEqual({ mode: 'legacy', reason: 'unconfigured' });
+      verifyDoCapability(unkeyed, 'BundleDO', 'getBundle', 'production:o11y', undefined, now)
+    ).resolves.toEqual({ mode: 'refused' });
   });
 
   it('refuses an absent token when either key is configured', async () => {
@@ -440,7 +448,12 @@ describe('throwing capability refusals', () => {
         await forged('TokenKeySetDO', 'invalidate', config.environment)
       )
     ).resolves.toEqual({ ok: false, reason: 'capability_refused' });
-    const valid = await mintDoCapability(configured, 'TokenKeySetDO', 'invalidate', config.environment);
+    const valid = await mintDoCapability(
+      configured,
+      'TokenKeySetDO',
+      'invalidate',
+      config.environment
+    );
     await expect(getTokenKeySetStub(env, config).invalidate(0, valid)).resolves.toEqual({
       ok: true,
     });

@@ -436,8 +436,8 @@ Worker's own `STS_DO_CAPABILITY_KEY` secret, over the object class, the method, 
 and a 30-second bucket. STS's own call sites mint one token per call. The key is a plain Worker
 secret, never an Infisical bundle value, so no workload can read it. Configure it before serving
 traffic in a new deployment. With a key configured, absent and invalid tokens are refused before
-any state mutation, fetch or signing. A malformed key refuses every call. Local development and
-tests can omit the key to run without capability authentication.
+any state mutation, fetch or signing. A malformed key refuses every call. Missing keys also refuse
+every call except on the local development and test issuers.
 
 A secret write is not atomic across isolates. Each write ships a new Worker version, and for
 several minutes callers and Durable Object instances can run different versions. A caller can then

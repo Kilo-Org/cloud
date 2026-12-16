@@ -408,6 +408,22 @@ it('an ack before the first sweep seeds above the legacy registry head', async (
   await expect(registry.legacyFloor(stream)).resolves.toBe(50913);
 });
 
+it('an ack without a legacy registry head advances above the saved verifier floor', async () => {
+  const stream = uniqueStream('custody-verifier-floor-ack');
+  const verifier = getVerifierDOStub(env, stream);
+  await runInDurableObject(verifier, (_instance, state) =>
+    state.storage.put('legacy_floor', 50913)
+  );
+
+  const registry = getRegistryDOStub(env);
+  await registry.noteAxiomAcked(stream, 50914, 50916);
+
+  const ack = await runInDurableObject(registry, (_instance, state) =>
+    state.storage.get<{ through: number; ahead: [number, number][] }>(`axiom_acked:${stream}`)
+  );
+  expect(ack).toMatchObject({ through: 50916, ahead: [] });
+});
+
 it('an ack row below the persisted verifier floor folds on the first sweep', async () => {
   const stream = uniqueStream('custody-persisted-floor');
   await writeDirectBatch(env.AUDIT_ARCHIVE, auditBatch(50914, 50914, stream));

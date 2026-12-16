@@ -178,6 +178,7 @@ export class RegistryDO extends DurableObject<Env> {
   static {
     /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
     retryable(this.prototype.legacyFloor);
+    retryable(this.prototype.legacyHead);
     retryable(this.prototype.stsBundleCustody);
     retryable(this.prototype.noteCustodyStream);
     retryable(this.prototype.noteAxiomAcked);
@@ -185,8 +186,12 @@ export class RegistryDO extends DurableObject<Env> {
     /* oxlint-enable typescript/unbound-method */
   }
 
+  async legacyHead(stream: string): Promise<number | undefined> {
+    return (await this.ctx.storage.get<{ seq: number }>(`head:${stream}`))?.seq;
+  }
+
   async legacyFloor(stream: string): Promise<number> {
-    return (await this.ctx.storage.get<{ seq: number }>(`head:${stream}`))?.seq ?? 0;
+    return (await this.legacyHead(stream)) ?? getVerifierDOStub(this.env, stream).legacyFloor();
   }
 
   /** Adds `stream` to the durable custody inventory the delete-gate sweep enumerates. */
@@ -315,8 +320,8 @@ export class RegistryDO extends DurableObject<Env> {
         baselineAt: 0,
         baselineSeeded: false,
       };
-      // A row written before the override floor was honored can sit below it: the floor
-      // raises the fold start, so contiguous ahead ranges fold in instead of trapping.
+      // A row written before the floor was recorded can sit below it. Start at the floor
+      // so contiguous ahead ranges can fold in.
       const startThrough = Math.max(current.through, floor);
       if (toSeq <= startThrough && current.ahead.length === 0) {
         if (receipt !== undefined && receiptKey !== null && existingReceipt === undefined) {

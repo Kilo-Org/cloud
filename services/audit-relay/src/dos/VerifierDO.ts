@@ -41,6 +41,7 @@ export class VerifierDO extends DurableObject<Env> {
   static {
     /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
     retryable(this.prototype.readSweepCursor);
+    retryable(this.prototype.legacyFloor);
     /* oxlint-enable typescript/unbound-method */
   }
 
@@ -76,7 +77,8 @@ export class VerifierDO extends DurableObject<Env> {
       // Existing counters are the migration inventory. A new archive writes no custody rows.
       await getStreamDOStub(this.env, stream).resumeLegacyDrain(stream);
       if (savedFloor === undefined) {
-        legacyFloor = Math.max(legacyFloor, await getRegistryDOStub(this.env).legacyFloor(stream));
+        const legacyHead = await getRegistryDOStub(this.env).legacyHead(stream);
+        legacyFloor = Math.max(legacyFloor, legacyHead ?? 0);
       }
       const seed = await this.completeLegacyFloor(stream, legacyFloor);
       // The registry floor was read before this listing. A truncated listing keeps its progress
@@ -161,6 +163,14 @@ export class VerifierDO extends DurableObject<Env> {
     }
     await this.ctx.storage.put(LEGACY_FLOOR, floor);
     return null;
+  }
+
+  async legacyFloor(): Promise<number> {
+    const [savedFloor, state] = await Promise.all([
+      this.ctx.storage.get<number>(LEGACY_FLOOR),
+      this.ctx.storage.get<HoleScanState>(STATE),
+    ]);
+    return Math.max(savedFloor ?? 0, state?.legacyFloor ?? 0);
   }
 
   /**

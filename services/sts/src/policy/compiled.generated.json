@@ -2954,6 +2954,7 @@
       "subject": "100757197578204354553"
     },
     "secrets": [
+      "KWF_EVGENY_REVIEW_SECRET",
       "KWF_SLACK_ALERT_WEBHOOK_URL"
     ],
     "scopes": [],

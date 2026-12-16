@@ -2613,7 +2613,7 @@ describe('the shipped KWF security workload policies', () => {
       '100757197578204354553',
       [],
       fixerGrants,
-      ['KWF_SLACK_ALERT_WEBHOOK_URL'],
+      ['KWF_EVGENY_REVIEW_SECRET', 'KWF_SLACK_ALERT_WEBHOOK_URL'],
     ],
     [
       'kwf-scanner',

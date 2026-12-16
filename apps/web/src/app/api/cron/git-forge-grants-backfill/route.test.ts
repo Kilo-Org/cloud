@@ -55,7 +55,9 @@ it('drains Bitbucket auto-enroll orphans and returns its summary', async () => {
 });
 
 it('reports a failed drain without leaking the error', async () => {
-  jest.mocked(drainBitbucketAutoEnrollOrphans).mockRejectedValue(new Error('synthetic-secret-detail'));
+  jest
+    .mocked(drainBitbucketAutoEnrollOrphans)
+    .mockRejectedValue(new Error('synthetic-secret-detail'));
 
   const response = await GET(request(validAuthorization));
 

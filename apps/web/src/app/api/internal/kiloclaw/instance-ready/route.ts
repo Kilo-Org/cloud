@@ -6,8 +6,8 @@
  * transactional email to the user and finalizes any pending async auto-resume.
  *
  * URL: POST /api/internal/kiloclaw/instance-ready
- * Auth: STS bearer (`web:kiloclaw.instance-ready.write`, workload `kiloclaw`) or the legacy
- * X-Internal-Secret header (dual-accept, expand phase).
+ * Auth: STS bearer (`web:kiloclaw.instance-ready.write`, workload `kiloclaw`) in production.
+ * Outside production, use the internal API secret.
  */
 
 import { authorizeInternalRouteRequest } from '@/lib/internal-api-auth';
@@ -86,9 +86,6 @@ async function hasSentCompatibleInstanceReadyEmail(
 }
 
 export async function POST(req: NextRequest) {
-  // Dual-accept (expand phase): a scoped STS token from `kiloclaw`
-  // (`web:kiloclaw.instance-ready.write`, wrong workload 403, bad token 401, verifier
-  // unavailable 503) or the legacy shared secret.
   const admitted = await authorizeInternalRouteRequest(
     req,
     'kiloclaw_instance_ready',

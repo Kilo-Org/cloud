@@ -85,7 +85,9 @@ async function fetchBoundedJson(
     if (!response.ok) {
       throw new Error(`OIDC fetch failed with HTTP ${response.status}`);
     }
-    const reader = response.body?.getReader();
+    const reader = response.body?.getReader() as
+      | ReadableStreamDefaultReader<Uint8Array>
+      | undefined;
     if (!reader) {
       const text = await response.text();
       if (text.length > JWKS_MAX_BODY_BYTES) throw new Error('OIDC response too large');
@@ -94,14 +96,15 @@ async function fetchBoundedJson(
     const chunks: Uint8Array[] = [];
     let total = 0;
     while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
+      const step = await reader.read();
+      if (step.done) break;
+      const chunk = step.value;
+      total += chunk.byteLength;
       if (total > JWKS_MAX_BODY_BYTES) {
         await reader.cancel();
         throw new Error('OIDC response too large');
       }
-      chunks.push(value);
+      chunks.push(chunk);
     }
     const merged = new Uint8Array(total);
     let offset = 0;

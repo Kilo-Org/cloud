@@ -63,7 +63,7 @@ describe('SSRF-safe OIDC URL validation and JWKS fetching', () => {
     let calls = 0;
     const fetcher = (async (url: string | URL | Request) => {
       calls += 1;
-      const s = String(url);
+      const s = typeof url === 'string' ? url : url instanceof URL ? url.toString() : url.url;
       if (s.endsWith('/.well-known/openid-configuration')) {
         return new Response(JSON.stringify({ jwks_uri: 'https://idp.example.com/jwks.json' }), {
           status: 200,

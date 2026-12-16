@@ -109,11 +109,12 @@ function hashEnvConfigTargetAtRev(cwd, rev, targetId) {
 
     const manifestDir = join(tmp, 'config', 'env');
     if (!existsSync(manifestDir)) return null;
-    return execFileSync(
+    const digest = execFileSync(
       TSX_BIN,
       [
         ENV_CONFIG_CLI,
         'hash-target',
+        '--allow-missing',
         '--repo-root',
         tmp,
         '--manifest',
@@ -123,6 +124,7 @@ function hashEnvConfigTargetAtRev(cwd, rev, targetId) {
       ],
       { encoding: 'utf8', maxBuffer: 1024 * 1024 }
     ).trim();
+    return digest === 'absent' ? null : digest;
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }

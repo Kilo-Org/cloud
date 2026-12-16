@@ -371,3 +371,37 @@ vars:
     const gwDecision = decide('ai_gateway', live);
     assert.equal(gwDecision.deploy, false, gwDecision.reason);
   }));
+
+test('a GitHub-only manifest change without Vercel targets stages neither Vercel app', () =>
+  withFixture(({ write, commit, decide }) => {
+    write(
+      'config/env/env.yaml',
+      `targets:
+  github:repo:
+    kind: github-repo
+    repository: Kilo-Org/cloud
+vars:
+  GH_ONLY_VAR:
+    description: GitHub var v1.
+    production: one
+    targets: [github:repo]
+`
+    );
+    const live = commit('add github-only manifest');
+    write(
+      'config/env/env.yaml',
+      `targets:
+  github:repo:
+    kind: github-repo
+    repository: Kilo-Org/cloud
+vars:
+  GH_ONLY_VAR:
+    description: GitHub var v2.
+    production: two
+    targets: [github:repo]
+`
+    );
+    commit('update github-only manifest');
+    assert.equal(decide('app', live).deploy, false);
+    assert.equal(decide('ai_gateway', live).deploy, false);
+  }));

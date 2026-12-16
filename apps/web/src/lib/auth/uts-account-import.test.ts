@@ -776,6 +776,7 @@ it('rotates expired accepted receipts past a subsequently blocked owner without 
     expect(await readBlockedEvidence()).toHaveLength(0);
   } finally {
     await db.delete(uts_auth_import_handoffs).where(receipts);
+    await clearUtsCopyFixtures(owners);
     await db.delete(user_auth_provider).where(inArray(user_auth_provider.kilo_user_id, owners));
     await db.delete(kilocode_users).where(inArray(kilocode_users.id, owners));
   }

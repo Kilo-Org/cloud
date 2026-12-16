@@ -129,6 +129,8 @@ export type TokenDeps = {
   exchange: ExchangeService | null;
   /** The home-widget exchange (a `subject_token_type` of refresh token). */
   homeWidgetGrant: HomeWidgetGrant;
+  /** Optional Workload OIDC token exchange handler (RFC 8693 id_token/jwt with service_account_id). */
+  workloadOidcGrant?: (request: Request, params: FormParams) => Promise<Response>;
   /**
    * Device attestation of a client that needs it (src/attest/gate.ts), read on first use in the
    * request: `verified` runs the attestation step before the exchange statement;
@@ -774,11 +776,20 @@ export async function handleToken(request: Request, deps: TokenDeps): Promise<Re
           // The mobile app's refresh token is the home-widget exchange's subject, and a UTS access
           // token the broker's.
           const subjectType = form.params.one('subject_token_type');
+          const serviceAccountId = form.params.one('service_account_id');
           if (
             subjectType.status === 'present' &&
             subjectType.value === UTS_REFRESH_TOKEN_TYPE_URN
           ) {
             response = await deps.homeWidgetGrant(request, form.params);
+          } else if (
+            deps.workloadOidcGrant &&
+            serviceAccountId.status === 'present' &&
+            subjectType.status === 'present' &&
+            (subjectType.value === UTS_ID_TOKEN_TYPE_URN ||
+              subjectType.value === UTS_JWT_TOKEN_TYPE_URN)
+          ) {
+            response = await deps.workloadOidcGrant(request, form.params);
           } else if (deps.exchange === null) {
             response = oauthError('unsupported_grant_type', 400);
           } else {

@@ -19,8 +19,8 @@ function capabilities(): SandboxSelectionCapabilities {
     enabled: true,
     options: [
       {
-        allocation: getSandboxAllocationRequest('vercel-small'),
-        repositoryUnavailableReason: 'Vercel sandboxes support GitHub repositories only',
+        allocation: getSandboxAllocationRequest('aws-ec2-4g'),
+        repositoryUnavailableReason: 'AWS sandboxes support GitHub repositories only',
       },
       {
         allocation: getSandboxAllocationRequest('cloudflare-containers-standard-4'),
@@ -82,14 +82,14 @@ describe('settings-options', () => {
         enabled: true,
         options: [
           { allocation: getSandboxAllocationRequest('cloudflare-containers-standard-3') },
-          { allocation: getSandboxAllocationRequest('vercel-large') },
+          { allocation: getSandboxAllocationRequest('aws-ec2-8g') },
         ],
       })
     );
     expect(
       groups.map(group => [group.provider, group.choices.map(choice => choice.allocation)])
     ).toEqual([
-      ['Vercel', ['vercel-large']],
+      ['AWS EC2', ['aws-ec2-8g']],
       ['Cloudflare Containers', ['cloudflare-containers-standard-3']],
     ]);
   });
@@ -100,22 +100,19 @@ describe('settings-options', () => {
     expect(withSavedChoice(choices, null, undefined)).toBe(choices);
     expect(withSavedChoice(choices, 'not-an-allocation', undefined)).toBe(choices);
     expect(withSavedChoice(choices, 'cloudflare-shared', 'retired')).toBe(choices);
+    expect(withSavedChoice(choices, 'vercel-large', 'retired')).toBe(choices);
   });
 
   test('adds a saved allocation that is no longer offered as an unavailable choice', () => {
     const choices = getEligibleAllocationChoices(capabilities());
-    const withSaved = withSavedChoice(
-      choices,
-      'vercel-large',
-      'Vercel sandboxes support GitHub repositories only'
-    );
+    const withSaved = withSavedChoice(choices, 'aws-ec2-8g', 'AWS compute is not connected');
     expect(withSaved).toHaveLength(choices.length + 1);
     expect(withSaved.at(-1)).toMatchObject({
-      allocation: 'vercel-large',
-      provider: 'Vercel',
-      unavailableReason: 'Vercel sandboxes support GitHub repositories only',
+      allocation: 'aws-ec2-8g',
+      provider: 'AWS EC2',
+      unavailableReason: 'AWS compute is not connected',
     });
-    expect(withSavedChoice(choices, 'vercel-large', undefined).at(-1)?.unavailableReason).toBe(
+    expect(withSavedChoice(choices, 'aws-ec2-8g', undefined).at(-1)?.unavailableReason).toBe(
       'This sandbox is unavailable'
     );
   });

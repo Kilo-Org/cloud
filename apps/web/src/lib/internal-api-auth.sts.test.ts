@@ -68,7 +68,6 @@ jest.mock('@kilocode/sts-contracts', () => {
           'web:usage.benchmark-grader.record',
           'web:usage.region-handoff.record',
           'web:byoc-credentials.read',
-          'web:byoc-credentials.write',
           'web:hosted-workspace-pull-requests.refresh',
           'web:glanceable-snapshot.read',
           'web:code-review.agent-callback',
@@ -280,12 +279,6 @@ describe('strict internal service edges', () => {
 
   const cases = [
     ['byoc_credentials_read', 'web:byoc-credentials.read', 'cloud-agent-next', 'cloud-agent-next'],
-    [
-      'byoc_credentials_write',
-      'web:byoc-credentials.write',
-      'cloud-agent-next',
-      'cloud-agent-next',
-    ],
     [
       'hosted_workspace_refresh',
       'web:hosted-workspace-pull-requests.refresh',
@@ -823,15 +816,6 @@ describe('the legacy secret as a bearer (production profile)', () => {
 });
 
 describe('per-edge scopes and workloads', () => {
-  it('keeps BYOC reads and writes apart', async () => {
-    const read = { workload: 'cloud-agent-next', scope: 'web:byoc-credentials.read' };
-    expect((await authorize('byoc_credentials_read', await bearer(read))).result).toEqual({
-      credential: 'sts',
-      scope: read.scope,
-    });
-    await expectRefused(await authorize('byoc_credentials_write', await bearer(read)), 403);
-  });
-
   it('restricts production model health to the dedicated workload without reading the old key', async () => {
     process.env.VERCEL_ENV = 'production';
     process.env.VERCEL_TARGET_ENV = 'production';

@@ -44,7 +44,7 @@ import {
   defaultCouncilSelections,
   type CouncilSpecialistSelection,
 } from '@/lib/code-reviews/core/council-selection';
-import type { CodeReviewSandboxAllocation } from '@kilocode/db/schema-types';
+import type { StoredCodeReviewSandboxAllocation } from '@kilocode/db/schema-types';
 import {
   COUNCIL_AGGREGATION_STRATEGIES,
   COUNCIL_MAX_REQUIRED_LABELS,
@@ -311,9 +311,8 @@ export function ReviewConfigForm({
   // Default off. Only offered on a platform whose adapter can prove thread ownership.
   const [autoResolveFixedThreads, setAutoResolveFixedThreads] = useState(false);
   // Organization compute choice; null keeps the dedicated Kilo review container.
-  const [sandboxAllocation, setSandboxAllocation] = useState<CodeReviewSandboxAllocation | null>(
-    null
-  );
+  const [sandboxAllocation, setSandboxAllocation] =
+    useState<StoredCodeReviewSandboxAllocation | null>(null);
   // GitLab-specific: auto-configure webhooks
   const [autoConfigureWebhooks, setAutoConfigureWebhooks] = useState(true);
   // Webhook sync result from last save or explicit setup
@@ -480,7 +479,7 @@ export function ReviewConfigForm({
       guidelineSourcesInput: string;
       skipBotPullRequests: boolean;
       autoResolveFixedThreads: boolean;
-      sandboxAllocation: CodeReviewSandboxAllocation | null;
+      sandboxAllocation: StoredCodeReviewSandboxAllocation | null;
     }) =>
       JSON.stringify({
         reviewStyle: state.reviewStyle,

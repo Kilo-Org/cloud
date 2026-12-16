@@ -59,11 +59,9 @@ import { factoryRouter } from '@/routers/factory-router';
 import { spendAlertRouter } from '@/routers/spend-alert-router';
 import { customRouterBenchmarksRouter } from '@/routers/custom-router-benchmarks-router';
 import { agentBriefingRouter } from '@/routers/agent-briefing-router';
-import { personalVercelComputeRouter } from '@/routers/organizations/organization-vercel-compute-router';
 import { computeBillingRouter } from '@/routers/compute-billing-router';
 import { customLlmDataConsentRouter } from '@/routers/custom-llm-data-consent-router';
 export const rootRouter = createTRPCRouter({
-  vercelCompute: personalVercelComputeRouter,
   awsCompute: personalAwsComputeRouter,
   test: testRouter,
   organizations: organizationsRouter,

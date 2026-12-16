@@ -1218,13 +1218,13 @@ describe('prepareReviewPayload', () => {
     const payload = await prepareReviewPayload({
       reviewId: review.id,
       owner: { type: 'org', id: testOrganizationId, userId: testUser.id },
-      agentConfig: { config: { ...baseAgentConfig, sandbox_allocation: 'vercel-large' } },
+      agentConfig: { config: { ...baseAgentConfig, sandbox_allocation: 'aws-ec2-8g' } },
       platform: 'gitlab',
     });
 
     expect(payload.sessionInput).toMatchObject({
       platform: 'gitlab',
-      sandboxAllocation: 'vercel-large',
+      sandboxAllocation: 'aws-ec2-8g',
     });
   });
 

@@ -1004,8 +1004,6 @@ describe('prepare session sandbox selection', () => {
   const allocations = SELECTABLE_SANDBOX_ALLOCATIONS;
   const requests: SelectableSandboxAllocationRequest[] = [
     ...allocations.map(allocation => getSandboxAllocationRequest(allocation)),
-    { provider: { id: 'vercel', account: 'byoc' }, instanceType: 'small' },
-    { provider: { id: 'vercel', account: 'byoc' }, instanceType: 'large' },
   ];
 
   it.each(['isolated-standard', getSandboxAllocationRequest('isolated-standard')])(
@@ -1047,6 +1045,11 @@ describe('prepare session sandbox selection', () => {
   it.each([
     'default',
     'vercel-medium',
+    // Retired Vercel compute is not selectable.
+    'vercel-small',
+    'vercel-large',
+    { provider: { id: 'vercel', account: 'byoc' }, instanceType: 'small' },
+    { provider: { id: 'vercel', account: 'byoc' }, instanceType: 'large' },
     '',
     null,
     2,

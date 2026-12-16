@@ -2770,10 +2770,6 @@ export const CODE_REVIEW_SANDBOX_ALLOCATIONS = [
   'aws-ec2-16g',
 ] as const;
 
-export const CodeReviewSandboxAllocationSchema = z.enum(CODE_REVIEW_SANDBOX_ALLOCATIONS);
-
-export type CodeReviewSandboxAllocation = z.infer<typeof CodeReviewSandboxAllocationSchema>;
-
 /**
  * A stored code-review compute choice. Retired Vercel allocations still decode;
  * a review with one falls back to the default compute.
@@ -2783,6 +2779,10 @@ export const StoredCodeReviewSandboxAllocationSchema = z.enum([
   'vercel-small',
   'vercel-large',
 ]);
+
+export type StoredCodeReviewSandboxAllocation = z.infer<
+  typeof StoredCodeReviewSandboxAllocationSchema
+>;
 
 export const CodeReviewAgentConfigSchema = z.object({
   review_style: z.enum(REVIEW_STYLES),

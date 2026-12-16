@@ -3399,14 +3399,33 @@ export type DirectByokModelEndpoint = z.infer<typeof DirectByokModelEndpointSche
 
 const PricePerMillionSchema = z.number().finite().nonnegative();
 
+const TokenPricingSchema = z.object({
+  prompt_per_million: PricePerMillionSchema,
+  completion_per_million: PricePerMillionSchema,
+  input_cache_read_per_million: PricePerMillionSchema.nullable(),
+  input_cache_write_per_million: PricePerMillionSchema.nullable(),
+  reasoning_per_million: PricePerMillionSchema.optional(),
+});
+
+/** Half-open UTC windows. Sunday is 0, matching Date.getUTCDay(). */
+const PricingWindowSchema = z
+  .object({
+    days: z.array(z.number().int().min(0).max(6)).min(1).max(7),
+    start: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/),
+    end: z.string().regex(/^(?:(?:[01]\d|2[0-3]):[0-5]\d|24:00)$/),
+    multiplier: PricePerMillionSchema.optional(),
+    pricing: TokenPricingSchema.optional(),
+  })
+  .refine(window => window.start < window.end, 'End time must be after start time')
+  .refine(
+    window => (window.multiplier === undefined) !== (window.pricing === undefined),
+    'Specify either a multiplier or replacement rates'
+  );
+
 const CustomPricingTierSchema = z.object({
   start_context_length: z.number().int().nonnegative(),
-  pricing: z.object({
-    prompt_per_million: PricePerMillionSchema,
-    completion_per_million: PricePerMillionSchema,
-    input_cache_read_per_million: PricePerMillionSchema.nullable(),
-    input_cache_write_per_million: PricePerMillionSchema.nullable(),
-  }),
+  pricing: TokenPricingSchema,
+  time_adjustments: z.array(PricingWindowSchema).max(168).optional(),
 });
 
 export const CustomPricingTiersSchema = z

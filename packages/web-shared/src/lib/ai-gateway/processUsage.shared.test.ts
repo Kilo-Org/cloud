@@ -488,6 +488,12 @@ describe('selectUsageCostFields', () => {
       warns: true,
     },
     {
+      name: 'OpenCode Go separates the subscription debit from the list cost',
+      usage: { cost: 0, opencode: { list_cost: 0.00001215 } },
+      provider: 'direct-byok',
+      expected: { cost_mUsd: 12, market_cost: 12, is_byok: null },
+    },
+    {
       name: 'direct BYOK upstream inference without a gateway cost is authoritative',
       usage: { cost_details: { upstream_inference_cost: 0.0025 } },
       provider: 'direct-byok',

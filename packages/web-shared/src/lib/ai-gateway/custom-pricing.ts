@@ -1,15 +1,57 @@
 import { captureMessage } from '@sentry/nextjs';
 import type { CustomPricingTiers } from '@kilocode/db/schema-types';
-import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import type { JustTheCostsUsageStats } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
-import { formatPricePerToken } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing.constants';
 import { claimReportWindow } from '@kilocode/web-shared/lib/ai-gateway/report-window';
 
-type Pricing = CustomPricingTiers[number]['pricing'];
+/** Freeze the active UTC rates before the response and accounting streams diverge. */
+export function resolveRequestPricing(
+  tiers: CustomPricingTiers,
+  requestStart: Date
+): CustomPricingTiers {
+  if (!tiers.some(tier => tier.time_adjustments?.length)) return tiers;
+
+  const day = requestStart.getUTCDay();
+  const time = requestStart.toISOString().slice(11, 16);
+  function resolveTier({
+    start_context_length,
+    pricing,
+    time_adjustments,
+  }: CustomPricingTiers[number]) {
+    const adjustment = time_adjustments?.find(
+      ({ days, start, end }) => days.includes(day) && start <= time && time < end
+    );
+    const multiplier = adjustment?.multiplier;
+    if (multiplier === undefined) {
+      return { start_context_length, pricing: adjustment?.pricing ?? pricing };
+    }
+    return {
+      start_context_length,
+      pricing: {
+        prompt_per_million: pricing.prompt_per_million * multiplier,
+        completion_per_million: pricing.completion_per_million * multiplier,
+        reasoning_per_million:
+          pricing.reasoning_per_million === undefined
+            ? undefined
+            : pricing.reasoning_per_million * multiplier,
+        input_cache_read_per_million:
+          pricing.input_cache_read_per_million === null
+            ? null
+            : pricing.input_cache_read_per_million * multiplier,
+        input_cache_write_per_million:
+          pricing.input_cache_write_per_million === null
+            ? null
+            : pricing.input_cache_write_per_million * multiplier,
+      },
+    };
+  }
+
+  return [resolveTier(tiers[0]), ...tiers.slice(1).map(resolveTier)];
+}
 
 type Usage = {
   uncachedInputTokens: number;
   totalOutputTokens: number;
+  reasoningTokens: number;
   cacheWriteTokens: number;
   cacheHitTokens: number;
 };
@@ -34,36 +76,18 @@ function calculateCost_mUsd(usage: Usage, pricingTiers: CustomPricingTiers): num
   }
 
   const pricing = selectedTier.pricing;
+  // Reasoning is a subset of output, even if a provider reports an inconsistent breakdown.
+  const reasoningTokens =
+    pricing.reasoning_per_million !== undefined && Number.isSafeInteger(usage.reasoningTokens)
+      ? Math.max(0, Math.min(usage.reasoningTokens, usage.totalOutputTokens))
+      : 0;
   return (
     usage.uncachedInputTokens * pricing.prompt_per_million +
     usage.cacheWriteTokens * (pricing.input_cache_write_per_million ?? pricing.prompt_per_million) +
     usage.cacheHitTokens * (pricing.input_cache_read_per_million ?? pricing.prompt_per_million) +
-    usage.totalOutputTokens * pricing.completion_per_million
+    (usage.totalOutputTokens - reasoningTokens) * pricing.completion_per_million +
+    reasoningTokens * (pricing.reasoning_per_million ?? pricing.completion_per_million)
   );
-}
-
-function applyPricing(pricing: OpenRouterCatalogModel['pricing'], customPricing: Pricing) {
-  return {
-    ...pricing,
-    prompt: formatPricePerToken(customPricing.prompt_per_million),
-    completion: formatPricePerToken(customPricing.completion_per_million),
-    input_cache_read:
-      customPricing.input_cache_read_per_million === null
-        ? undefined
-        : formatPricePerToken(customPricing.input_cache_read_per_million),
-    input_cache_write:
-      customPricing.input_cache_write_per_million === null
-        ? undefined
-        : formatPricePerToken(customPricing.input_cache_write_per_million),
-  };
-}
-
-/** Model lists show the first tier, the price of a short request. */
-export function applyPricingTiers(
-  pricing: OpenRouterCatalogModel['pricing'],
-  pricingTiers: CustomPricingTiers
-): OpenRouterCatalogModel['pricing'] {
-  return applyPricing(pricing, pricingTiers[0].pricing);
 }
 
 export function calculateTieredCost_mUsd(
@@ -90,6 +114,7 @@ export function calculateTieredCost_mUsd(
       {
         uncachedInputTokens: Math.max(0, uncachedInputTokens),
         totalOutputTokens: usage.outputTokens,
+        reasoningTokens: usage.reasoningTokens ?? 0,
         cacheHitTokens: usage.cacheHitTokens,
         cacheWriteTokens: usage.cacheWriteTokens,
       },

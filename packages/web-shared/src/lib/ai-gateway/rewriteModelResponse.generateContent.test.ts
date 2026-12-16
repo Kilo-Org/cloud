@@ -164,7 +164,7 @@ describe('rewriteModelResponse_GenerateContent JSON', () => {
   test.each([
     { cost: 0.3, priced: false, expected: 0.3 },
     { cost: 0, priced: true, expected: 0 },
-    { cost: undefined, priced: true, expected: 0.00024 },
+    { cost: undefined, priced: true, expected: 0.000432 },
   ])(
     'reports direct BYOK cost $expected with upstream cost $cost',
     async ({ cost, priced, expected }) => {
@@ -189,6 +189,7 @@ describe('rewriteModelResponse_GenerateContent JSON', () => {
                   pricing: {
                     prompt_per_million: 1,
                     completion_per_million: 2,
+                    reasoning_per_million: 4,
                     input_cache_read_per_million: 0.5,
                     input_cache_write_per_million: null,
                   },

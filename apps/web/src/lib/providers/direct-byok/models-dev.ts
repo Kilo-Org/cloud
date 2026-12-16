@@ -13,9 +13,11 @@ import { toLegacyVariants } from '@kilocode/web-shared/lib/ai-gateway/providers/
 import {
   assertMinimumCount,
   getMetadata,
+  readStoredMetadata,
   type MetadataSource,
 } from '@kilocode/web-shared/lib/ai-gateway/metadata-cache';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
+import { modelsDevV2Pricing } from './models-dev-v2-pricing';
 
 export const ModalitySchema = z
   .enum(['text', 'image', 'video', 'pdf', 'audio', 'unknown'])
@@ -24,6 +26,7 @@ export const ModalitySchema = z
 const tokenRates = z.object({
   input: z.number().nonnegative(),
   output: z.number().nonnegative(),
+  reasoning: z.number().nonnegative().optional(),
   cache_read: z.number().nonnegative().optional(),
   cache_write: z.number().nonnegative().optional(),
 });
@@ -34,6 +37,7 @@ function pricingTier(rates: z.infer<typeof tokenRates>, start_context_length: nu
     pricing: {
       prompt_per_million: rates.input,
       completion_per_million: rates.output,
+      ...(rates.reasoning !== undefined && { reasoning_per_million: rates.reasoning }),
       input_cache_read_per_million: rates.cache_read ?? null,
       input_cache_write_per_million: rates.cache_write ?? null,
     },
@@ -55,10 +59,10 @@ const modelsDevPricing = tokenRates
     // The legacy field can mirror a tier whose actual threshold isn't 200k.
     const tiers = cost.tiers?.length
       ? cost.tiers
-          .map(rate => pricingTier(rate, rate.tier.size))
+          .map(rate => pricingTier({ ...cost, ...rate }, rate.tier.size))
           .sort((a, b) => a.start_context_length - b.start_context_length)
       : cost.context_over_200k
-        ? [pricingTier(cost.context_over_200k, 200_001)]
+        ? [pricingTier({ ...cost, ...cost.context_over_200k }, 200_001)]
         : [];
     return [pricingTier(cost, 0), ...tiers];
   })
@@ -121,6 +125,45 @@ export const modelsDevCatalogSource: MetadataSource<ModelsDevCatalog> = {
 
 export function loadModelsDevCatalog(): Promise<ModelsDevCatalog> {
   return getMetadata(modelsDevCatalogSource, readDb);
+}
+
+// The stable catalog owns discovery. Its v2 counterpart retains time-of-day rules and the
+// distinction between exclusive and inclusive context thresholds that v1 flattens away.
+export const modelsDevPricingSource: MetadataSource<ModelsDevCatalog> = {
+  url: 'https://models.dev/experimental/v2.0/api.json',
+  parse: raw => {
+    const catalog = ModelsDevCatalogSchema.parse(raw);
+    assertMinimumCount(modelsDevPricingSource.url, Object.keys(catalog).length, 10);
+    return catalog;
+  },
+};
+
+export function loadModelsDevPricingCatalog() {
+  // An experimental catalog outage must never prevent an import or add a live fetch to it.
+  return readStoredMetadata(modelsDevPricingSource, readDb);
+}
+
+const v2Provider = z.object({ models: z.record(z.string(), z.unknown()) });
+const v2Model = z.object({ cost: z.unknown() });
+
+/** Enrich a freshly parsed provider before changing model ids for Bedrock or Vertex. */
+export function applyModelsDevPricing(
+  provider: ModelsDevProvider,
+  providerId: string,
+  catalog: ModelsDevCatalog | null | undefined
+) {
+  const id =
+    providerId === 'google-vertex-anthropic'
+      ? 'google-vertex'
+      : providerId === 'azure-cognitive-services'
+        ? 'azure'
+        : providerId;
+  const entry = v2Provider.safeParse(catalog?.[id]);
+  if (!entry.success) return;
+  for (const model of Object.values(provider.models)) {
+    const v2 = v2Model.safeParse(entry.data.models[model.id]);
+    if (v2.success) model.cost = modelsDevV2Pricing(v2.data.cost) ?? model.cost;
+  }
 }
 
 export type RawModel = {

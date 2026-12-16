@@ -20,7 +20,10 @@ import { providerModelsWithLatestAliases } from '@/tests/fixtures/openrouter-pro
 import { openRouterProvidersSource } from '@/lib/providers/openrouter/sync-providers';
 import { openRouterZdrSource } from '@/lib/providers/openrouter/endpoint-retention';
 import { openRouterProviderModelsSource } from '@/lib/providers/openrouter/fetch-provider-models';
-import { modelsDevCatalogSource } from '@/lib/providers/direct-byok/models-dev';
+import {
+  modelsDevCatalogSource,
+  modelsDevPricingSource,
+} from '@/lib/providers/direct-byok/models-dev';
 import {
   findStaleMetadataCacheSources,
   METADATA_CACHE_STALE_AFTER_MS,
@@ -147,6 +150,7 @@ beforeEach(async () => {
         }),
     ],
     [modelsDevCatalogSource.url, () => Response.json(modelsDevCatalog())],
+    [modelsDevPricingSource.url, () => Response.json(modelsDevCatalog())],
   ]);
   fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation(async input => {
     const url = String(input);

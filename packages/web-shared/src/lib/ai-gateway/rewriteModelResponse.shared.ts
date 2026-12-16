@@ -4,6 +4,7 @@ import { UpstreamTimeoutError } from '@kilocode/web-shared/lib/ai-gateway/provid
 import {
   computeOpenRouterCosts,
   computeVercelCostFields,
+  directInferenceCost,
   extractVercelIsByok,
   getUpstreamBodyTermination,
   parseJson,
@@ -137,6 +138,7 @@ export type ResponseUsageContext = Pick<
 
 export type ResponseUsage = {
   cost?: number;
+  opencode?: { list_cost: number };
   is_byok?: boolean | null;
   cost_details?: { upstream_inference_cost?: number | null };
   market_cost?: number;
@@ -151,6 +153,7 @@ export type ResponseUsage = {
   completion_tokens_details?: { reasoning_tokens?: number };
   input_tokens?: number | null;
   output_tokens?: number;
+  output_tokens_details?: { reasoning_tokens?: number };
   input_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number };
   cache_read_input_tokens?: number | null;
   cache_creation_input_tokens?: number | null;
@@ -550,15 +553,22 @@ function rewriteUsageCost(
 ) {
   if (usage.cost_details?.upstream_inference_cost == null) {
     let upstreamInferenceCost: number | undefined;
-    if (context.provider === 'direct-byok' && !usage.is_byok && typeof usage.cost === 'number') {
-      upstreamInferenceCost = usage.cost;
-    } else if (
-      context.provider === 'direct-byok' &&
-      context.direct_byok_pricing &&
-      costs.market_cost != null
+    if (context.provider === 'direct-byok') {
+      upstreamInferenceCost = directInferenceCost(usage);
+      if (
+        upstreamInferenceCost == null &&
+        context.direct_byok_pricing &&
+        costs.market_cost != null
+      ) {
+        upstreamInferenceCost =
+          (costs.market_cost - (costs.nonInferenceCost_mUsd ?? 0)) / 1_000_000;
+      }
+    }
+    if (
+      upstreamInferenceCost == null &&
+      gateway &&
+      (gateway.marketCost != null || gateway.cost != null)
     ) {
-      upstreamInferenceCost = (costs.market_cost - (costs.nonInferenceCost_mUsd ?? 0)) / 1_000_000;
-    } else if (gateway && (gateway.marketCost != null || gateway.cost != null)) {
       upstreamInferenceCost =
         ((vercelCosts?.cost_mUsd ?? 0) - (vercelCosts?.nonInferenceCost_mUsd ?? 0)) / 1_000_000;
     }
@@ -592,7 +602,7 @@ export function rewriteUsageFromTokens({
   providerMetadata: VercelProviderMetaData | undefined;
   tokens: Pick<
     JustTheCostsUsageStats,
-    'inputTokens' | 'outputTokens' | 'cacheHitTokens' | 'cacheWriteTokens'
+    'inputTokens' | 'outputTokens' | 'reasoningTokens' | 'cacheHitTokens' | 'cacheWriteTokens'
   >;
   preferVercelCost: boolean;
 }): JustTheCostsUsageStats {
@@ -658,6 +668,11 @@ export function rewriteUsage(
             cacheWriteTokens
           : (usage.input_tokens ?? 0),
       outputTokens: isChat ? (usage.completion_tokens ?? 0) : (usage.output_tokens ?? 0),
+      reasoningTokens: isChat
+        ? usage.completion_tokens_details?.reasoning_tokens
+        : context.api_kind === 'responses'
+          ? usage.output_tokens_details?.reasoning_tokens
+          : undefined,
       cacheHitTokens,
       cacheWriteTokens,
     },

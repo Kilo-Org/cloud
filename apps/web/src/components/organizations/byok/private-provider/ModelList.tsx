@@ -109,6 +109,7 @@ function ModelRow({
   const label = id || `model ${index + 1}`;
   const context = formatTokenCount(row.context_length);
   const output = formatTokenCount(row.max_completion_tokens);
+  const rates = row.pricing?.internalId === upstream ? row.pricing.tiers[0].pricing : null;
   const overrides = countModelOverrides(row, form);
   const endpoint = getModelEndpoint(row, form.type);
   return (
@@ -119,6 +120,11 @@ function ModelRow({
           {id || '—'}
           {upstream && upstream !== id ? ` → ${upstream}` : ''}
         </div>
+        {rates && (
+          <div className="text-muted-foreground text-xs tabular-nums">
+            ${rates.prompt_per_million} input · ${rates.completion_per_million} output / 1M tokens
+          </div>
+        )}
         {catalogWarning ? (
           <p className="text-status-warning text-xs">
             Not a Kilo catalog model ID, so it is not served in catalog mode

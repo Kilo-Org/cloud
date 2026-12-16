@@ -2,7 +2,8 @@ import { describe, expect, test } from '@jest/globals';
 import { captureMessage } from '@sentry/nextjs';
 import type { CustomPricingTiers } from '@kilocode/db/schema-types';
 import type { JustTheCostsUsageStats } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
-import { applyPricingTiers, calculateTieredCost_mUsd } from './custom-pricing';
+import { applyPricingTiers } from './custom-pricing.constants';
+import { calculateTieredCost_mUsd, resolveRequestPricing } from './custom-pricing';
 import { REPORT_WINDOW_MS } from './report-window';
 
 jest.mock('@sentry/nextjs', () => ({ captureMessage: jest.fn() }));
@@ -125,6 +126,60 @@ describe('tiered pricing', () => {
         makeUsage({ inputTokens: 1_000, outputTokens: 10 })
       )
     ).toBe(10_000 + 200);
+  });
+
+  test.each([
+    { reasoningRate: undefined, reasoningTokens: 6, cost: 20 },
+    { reasoningRate: 0, reasoningTokens: 6, cost: 8 },
+    { reasoningRate: 5, reasoningTokens: 6, cost: 38 },
+    { reasoningRate: 5, reasoningTokens: 11, cost: 50 },
+    { reasoningRate: 5, reasoningTokens: -1, cost: 20 },
+  ])(
+    'prices $reasoningTokens reasoning tokens within 10 output tokens at $reasoningRate',
+    ({ reasoningRate, reasoningTokens, cost }) => {
+      const pricing = { ...windowTiers[0].pricing, reasoning_per_million: reasoningRate };
+      expect(
+        calculateTieredCost_mUsd(
+          [{ start_context_length: 0, pricing }],
+          'vendor/model',
+          makeUsage({ outputTokens: 10, reasoningTokens })
+        )
+      ).toBe(cost);
+    }
+  );
+
+  test('uses the request UTC day and half-open time window of the reached context tier', () => {
+    const tiers: CustomPricingTiers = [
+      contextTiers[0],
+      {
+        start_context_length: 10,
+        pricing: { ...windowTiers[0].pricing, reasoning_per_million: 6 },
+        time_adjustments: [
+          { days: [0], start: '12:30', end: '18:00', multiplier: 2 },
+          {
+            days: [0],
+            start: '18:00',
+            end: '24:00',
+            pricing: { ...promptPricing(3), completion_per_million: 4 },
+          },
+        ],
+      },
+    ];
+    const usage = makeUsage({
+      inputTokens: 10,
+      cacheHitTokens: 2,
+      cacheWriteTokens: 2,
+      outputTokens: 10,
+      reasoningTokens: 6,
+    });
+    const costAt = (time: string) =>
+      calculateTieredCost_mUsd(resolveRequestPricing(tiers, new Date(time)), 'vendor/model', usage);
+    // Base: 6 uncached + 2 reads × 0.5 + 2 writes × 1.5 + 4 visible × 2 + 6 reasoning × 6.
+    expect(costAt('2026-12-13T12:29:59Z')).toBe(54);
+    expect(costAt('2026-12-13T12:30:00Z')).toBe(108);
+    expect(costAt('2026-12-13T18:00:00Z')).toBe(70);
+    expect(costAt('2026-12-14T00:59:59+01:00')).toBe(70);
+    expect(costAt('2026-12-14T12:30:00Z')).toBe(54);
   });
 
   test('reports invalid negative uncached token counts', () => {

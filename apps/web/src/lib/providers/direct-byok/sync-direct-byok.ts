@@ -11,6 +11,9 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/metadata-cache';
 import {
   ModalitySchema,
+  applyModelsDevPricing,
+  loadModelsDevPricingCatalog,
+  modelsDevPricingSource,
   ModelsDevProviderSchema,
   loadModelsDevCatalog,
   modelsDevCatalogSource,
@@ -26,6 +29,19 @@ import { recordSyncCompleted } from '@/lib/providers/sync-state';
 import { captureException } from '@sentry/nextjs';
 import { removeUnsupportedByokKeys } from './remove-unsupported-byok-keys';
 
+// Synthetic also lists models not yet on models.dev, with dollar-prefixed prices per token.
+const syntheticRate = z
+  .string()
+  .regex(/^\$?\d+(?:\.\d+)?$/)
+  .transform(value => Number(value.replace(/^\$/, '')) * 1_000_000)
+  .pipe(z.number());
+const syntheticPricing = z.object({
+  prompt: syntheticRate,
+  completion: syntheticRate,
+  input_cache_reads: syntheticRate.optional(),
+  input_cache_writes: syntheticRate.optional(),
+});
+
 const OpenAICompatibleModelsResponseSchema = z.object({
   data: z.array(
     z.object({
@@ -36,6 +52,7 @@ const OpenAICompatibleModelsResponseSchema = z.object({
       max_output_length: z.number().optional(),
       input_modalities: z.array(ModalitySchema).optional(),
       supported_features: z.array(z.string()).optional(),
+      pricing: syntheticPricing.optional().catch(undefined),
     })
   ),
 });
@@ -57,6 +74,7 @@ const MODELS_DEV_OPENROUTER_ID = 'openrouter';
 
 type SyncContext = {
   getModelsDevCatalog(): Promise<ModelsDevCatalog>;
+  pricingCatalog: Promise<ModelsDevCatalog | null>;
   getCatalogModelIdsByCanonicalId(): Promise<ReadonlyMap<string, string>>;
 };
 
@@ -75,7 +93,10 @@ function openAICompatibleFetcher(options: {
     providerId: options.providerId,
     metadataSources: [metadataSource],
     async fetch() {
-      return toOpenAICompatibleRawModels(await getMetadata(metadataSource, readDb));
+      return toOpenAICompatibleRawModels(
+        await getMetadata(metadataSource, readDb),
+        options.providerId
+      );
     },
   };
 }
@@ -84,11 +105,28 @@ export function parseOpenAICompatibleProviderModels(entry: unknown): RawModel[] 
   return toOpenAICompatibleRawModels(OpenAICompatibleModelsResponseSchema.parse(entry));
 }
 
-function toOpenAICompatibleRawModels(parsed: OpenAICompatibleModelsResponse): RawModel[] {
+function toOpenAICompatibleRawModels(
+  parsed: OpenAICompatibleModelsResponse,
+  providerId?: DirectUserByokInferenceProviderId
+): RawModel[] {
   return parsed.data
     .filter(model => !model.supported_features || model.supported_features.includes('tools'))
-    .map(model => ({
+    .map((model): RawModel => ({
       id: model.id,
+      ...(providerId === 'synthetic' &&
+        model.pricing && {
+          pricing: [
+            {
+              start_context_length: 0,
+              pricing: {
+                prompt_per_million: model.pricing.prompt,
+                completion_per_million: model.pricing.completion,
+                input_cache_read_per_million: model.pricing.input_cache_reads ?? null,
+                input_cache_write_per_million: model.pricing.input_cache_writes ?? null,
+              },
+            },
+          ],
+        }),
       name: shortenDisplayName(model.name),
       context_length: model.context_length ?? model.max_model_len,
       max_completion_tokens: model.max_output_length,
@@ -164,13 +202,14 @@ async function getModelsDevMetadata(
   const entry = (await ctx.getModelsDevCatalog())[modelsDevId];
   if (!entry) return new Map();
   const provider = ModelsDevProviderSchema.parse(entry);
+  applyModelsDevPricing(provider, modelsDevId, await ctx.pricingCatalog);
   const ids = mapModelsDevModelsToCatalogIds(provider, await ctx.getCatalogModelIdsByCanonicalId());
   // Some providers list available models via their own API. Match their prices by upstream id,
   // even when the model has no corresponding OpenRouter catalog entry.
   return new Map(
     Object.values(provider.models).map(model => [
       model.id,
-      { catalog_model_id: ids.get(model.id), pricing: model.cost },
+      { catalog_model_id: ids.get(model.id), ...(model.cost && { pricing: model.cost }) },
     ])
   );
 }
@@ -250,6 +289,7 @@ const FETCHERS: ReadonlyArray<ProviderFetcher> = [
 ];
 
 export const directByokMetadataSources: ReadonlyArray<MetadataSource<unknown>> = [
+  modelsDevPricingSource,
   ...new Map(
     FETCHERS.flatMap(fetcher => fetcher.metadataSources).map(source => [source.url, source])
   ).values(),
@@ -289,6 +329,7 @@ export async function syncDirectByokModels(): Promise<
   const getModelsDevCatalog = () => (catalogPromise ??= loadModelsDevCatalog());
   const ctx: SyncContext = {
     getModelsDevCatalog,
+    pricingCatalog: loadModelsDevPricingCatalog(),
     getCatalogModelIdsByCanonicalId() {
       catalogModelIdsPromise ??= getModelsDevCatalog().then(indexCatalogModelIdsByCanonicalId);
       return catalogModelIdsPromise;

@@ -12180,6 +12180,46 @@ describe('BYOK failover', () => {
     }
   });
 
+  it('uses the final key’s request-start rates for both accounting and the response', async () => {
+    const direct = byokRoute('zai-coding', byokProvider('second-key', { type: 'direct-byok' }), {
+      kind: 'provider',
+      providerSlug: 'z-ai',
+    });
+    direct.directByokPricing = [
+      {
+        start_context_length: 0,
+        pricing: {
+          prompt_per_million: 1,
+          completion_per_million: 2,
+          input_cache_read_per_million: null,
+          input_cache_write_per_million: null,
+        },
+        time_adjustments: [{ days: [0], start: '00:00', end: '12:00', multiplier: 2 }],
+      },
+    ];
+    mockedGetProvider.mockResolvedValue(
+      withFailover(byokRoute('openai', byokProvider('first-key')), direct).result
+    );
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-13T11:59:59Z'));
+    try {
+      mockedUpstreamRequest
+        .mockImplementationOnce(async () => {
+          clock.mockReturnValue(Date.parse('2026-12-13T12:00:01Z'));
+          return upstreamWithStatus(429);
+        })
+        .mockResolvedValueOnce(upstreamWithStatus(200));
+      const response = await handleLlmProxyRequest(makeRequest(makeBody()));
+      expect(response.status).toBe(200);
+      const rates = mockedAccountForMicrodollarUsage.mock.calls[0]?.[1].direct_byok_pricing;
+      expect(rates).toMatchObject([
+        { pricing: { prompt_per_million: 2, completion_per_million: 4 } },
+      ]);
+      expect(mockedRewriteModelResponse.mock.calls[0]?.[0].directByokPricing).toBe(rates);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it.each([401, 429, 500])(
     'serves the request with the next BYOK key when the first key answers %s',
     async status => {

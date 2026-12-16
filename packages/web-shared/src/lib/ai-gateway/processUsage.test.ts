@@ -3274,7 +3274,12 @@ describe('logMicrodollarUsage', () => {
         choices: [
           { index: 0, message: { content: 'hi' }, delta: { content: 'hi' }, finish_reason: 'stop' },
         ],
-        usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 },
+        usage: {
+          prompt_tokens: 10,
+          completion_tokens: 2,
+          completion_tokens_details: { reasoning_tokens: 1 },
+          total_tokens: 12,
+        },
       },
     },
     {
@@ -3294,7 +3299,21 @@ describe('logMicrodollarUsage', () => {
         model: 'upstream-model',
         status: 'completed',
         output: [],
-        usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12 },
+        usage: {
+          input_tokens: 10,
+          output_tokens: 2,
+          output_tokens_details: { reasoning_tokens: 1 },
+          total_tokens: 12,
+        },
+      },
+    },
+    {
+      apiKind: 'generate_content',
+      response: {
+        responseId: 'direct-gemini',
+        modelVersion: 'upstream-model',
+        candidates: [{ finishReason: 'STOP', content: { parts: [{ text: 'hi' }] } }],
+        usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 1, thoughtsTokenCount: 1 },
       },
     },
   ] as const)('direct BYOK $apiKind usage', ({ apiKind, response }) => {
@@ -3334,6 +3353,7 @@ describe('logMicrodollarUsage', () => {
                 pricing: {
                   prompt_per_million: 0.75,
                   completion_per_million: 3,
+                  reasoning_per_million: 9,
                   input_cache_read_per_million: null,
                   input_cache_write_per_million: null,
                 },
@@ -3361,7 +3381,10 @@ describe('logMicrodollarUsage', () => {
         const metadata = await db.query.microdollar_usage_metadata.findFirst({
           where: eq(microdollar_usage_metadata.id, result.usageId),
         });
-        expect(metadata).toMatchObject({ is_user_byok: true, market_cost: 14 });
+        expect(metadata).toMatchObject({
+          is_user_byok: true,
+          market_cost: apiKind === 'messages' ? 14 : 20,
+        });
       }
     );
   });

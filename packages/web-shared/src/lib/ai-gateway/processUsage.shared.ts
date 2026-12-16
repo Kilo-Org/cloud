@@ -54,6 +54,7 @@ export const usageCostSchema = z.object({
   cost: z.number().nullish(),
   is_byok: z.boolean().nullish(),
   cost_details: z.object({ upstream_inference_cost: z.number().nullish() }).nullish(),
+  opencode: z.object({ list_cost: z.number().nonnegative() }).optional().catch(undefined),
 });
 
 /** A typed content part, such as a text block or delta, whose `textType` parts must carry text. */
@@ -82,9 +83,16 @@ export const upstreamStreamErrorSchema = z.object({
 
 export type UpstreamStreamError = z.infer<typeof upstreamStreamErrorSchema>;
 
+// An unusable optional breakdown must not discard an otherwise billable response.
+export const reasoningTokenDetailsSchema = z
+  .object({ reasoning_tokens: z.number().nullish() })
+  .nullish()
+  .catch(undefined);
+
 export const openRouterUsageSchema = usageCostSchema.extend({
   prompt_tokens: z.number().nullish(),
   completion_tokens: z.number().nullish(),
+  completion_tokens_details: reasoningTokenDetailsSchema,
   prompt_tokens_details: z
     .object({
       cached_tokens: z.number().nullish(),
@@ -94,11 +102,21 @@ export const openRouterUsageSchema = usageCostSchema.extend({
     .nullish(),
 });
 
-type OpenRouterCostFields = {
-  cost?: number | null;
-  is_byok?: boolean | null;
-  cost_details?: { upstream_inference_cost?: number | null } | null;
-};
+type OpenRouterCostFields = z.infer<typeof usageCostSchema>;
+
+export function directInferenceCost(usage: OpenRouterCostFields) {
+  if (usage.cost_details?.upstream_inference_cost != null)
+    return usage.cost_details.upstream_inference_cost;
+  // OpenCode Go reports a zero subscription debit alongside the actual list price.
+  const listCost = usage.opencode?.list_cost;
+  if (
+    typeof listCost === 'number' &&
+    listCost >= 0 &&
+    Number.isSafeInteger(toMicrodollars(listCost))
+  )
+    return listCost;
+  return !usage.is_byok && typeof usage.cost === 'number' ? usage.cost : undefined;
+}
 
 function byokFee_USD(provider: ProviderType, upstreamInferenceCost_USD: number) {
   // A direct key may point at any gateway. Kilo has no OpenRouter fee to waive on that route.
@@ -146,13 +164,15 @@ export function computeOpenRouterCosts(
   provider: ProviderType
 ): UsageCosts {
   const cost_USD = usage.cost ?? 0;
-  const reportedInference = usage.cost_details?.upstream_inference_cost;
+  const reportedInference =
+    provider === 'direct-byok'
+      ? directInferenceCost(usage)
+      : usage.cost_details?.upstream_inference_cost;
   if (!usage.is_byok) {
     // Remember whether a direct provider reported a price before rounding: zero and
     // sub-microdollar charges both take precedence over a models.dev estimate.
-    const directCost = reportedInference ?? usage.cost;
-    if (provider === 'direct-byok' && directCost != null) {
-      const market_cost = toMicrodollars(directCost);
+    if (provider === 'direct-byok' && reportedInference != null) {
+      const market_cost = toMicrodollars(reportedInference);
       return { cost_mUsd: market_cost, market_cost };
     }
     return { cost_mUsd: toMicrodollars(cost_USD) };
@@ -259,7 +279,7 @@ export function selectUsageCostFields(
   if (
     usage?.cost != null ||
     usage?.is_byok != null ||
-    (provider === 'direct-byok' && usage?.cost_details?.upstream_inference_cost != null)
+    (provider === 'direct-byok' && usage && directInferenceCost(usage) != null)
   ) {
     return computeOpenRouterCostFields(
       usage,

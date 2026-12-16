@@ -15,6 +15,7 @@
   "cacheHitTokens": 3456,
   "cacheWriteTokens": 0,
   "outputTokens": 328,
+  "reasoningTokens": 259,
   "cost_mUsd": 16908,
   "nonInferenceCost_mUsd": 7000,
   "is_byok": true

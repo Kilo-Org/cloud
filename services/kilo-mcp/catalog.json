@@ -5668,6 +5668,10 @@
                                         "type": "null"
                                       }
                                     ]
+                                  },
+                                  "reasoning_per_million": {
+                                    "type": "number",
+                                    "minimum": 0
                                   }
                                 },
                                 "required": [
@@ -5676,6 +5680,87 @@
                                   "input_cache_read_per_million",
                                   "input_cache_write_per_million"
                                 ]
+                              },
+                              "time_adjustments": {
+                                "maxItems": 168,
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "days": {
+                                      "minItems": 1,
+                                      "maxItems": 7,
+                                      "type": "array",
+                                      "items": {
+                                        "type": "integer",
+                                        "minimum": 0,
+                                        "maximum": 6
+                                      }
+                                    },
+                                    "start": {
+                                      "type": "string",
+                                      "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$"
+                                    },
+                                    "end": {
+                                      "type": "string",
+                                      "pattern": "^(?:(?:[01]\\d|2[0-3]):[0-5]\\d|24:00)$"
+                                    },
+                                    "multiplier": {
+                                      "type": "number",
+                                      "minimum": 0
+                                    },
+                                    "pricing": {
+                                      "type": "object",
+                                      "properties": {
+                                        "prompt_per_million": {
+                                          "type": "number",
+                                          "minimum": 0
+                                        },
+                                        "completion_per_million": {
+                                          "type": "number",
+                                          "minimum": 0
+                                        },
+                                        "input_cache_read_per_million": {
+                                          "anyOf": [
+                                            {
+                                              "type": "number",
+                                              "minimum": 0
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        },
+                                        "input_cache_write_per_million": {
+                                          "anyOf": [
+                                            {
+                                              "type": "number",
+                                              "minimum": 0
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        },
+                                        "reasoning_per_million": {
+                                          "type": "number",
+                                          "minimum": 0
+                                        }
+                                      },
+                                      "required": [
+                                        "prompt_per_million",
+                                        "completion_per_million",
+                                        "input_cache_read_per_million",
+                                        "input_cache_write_per_million"
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "days",
+                                    "start",
+                                    "end"
+                                  ]
+                                }
                               }
                             },
                             "required": [
@@ -5724,6 +5809,10 @@
                                       "type": "null"
                                     }
                                   ]
+                                },
+                                "reasoning_per_million": {
+                                  "type": "number",
+                                  "minimum": 0
                                 }
                               },
                               "required": [
@@ -5732,6 +5821,87 @@
                                 "input_cache_read_per_million",
                                 "input_cache_write_per_million"
                               ]
+                            },
+                            "time_adjustments": {
+                              "maxItems": 168,
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "days": {
+                                    "minItems": 1,
+                                    "maxItems": 7,
+                                    "type": "array",
+                                    "items": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 6
+                                    }
+                                  },
+                                  "start": {
+                                    "type": "string",
+                                    "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$"
+                                  },
+                                  "end": {
+                                    "type": "string",
+                                    "pattern": "^(?:(?:[01]\\d|2[0-3]):[0-5]\\d|24:00)$"
+                                  },
+                                  "multiplier": {
+                                    "type": "number",
+                                    "minimum": 0
+                                  },
+                                  "pricing": {
+                                    "type": "object",
+                                    "properties": {
+                                      "prompt_per_million": {
+                                        "type": "number",
+                                        "minimum": 0
+                                      },
+                                      "completion_per_million": {
+                                        "type": "number",
+                                        "minimum": 0
+                                      },
+                                      "input_cache_read_per_million": {
+                                        "anyOf": [
+                                          {
+                                            "type": "number",
+                                            "minimum": 0
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      },
+                                      "input_cache_write_per_million": {
+                                        "anyOf": [
+                                          {
+                                            "type": "number",
+                                            "minimum": 0
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      },
+                                      "reasoning_per_million": {
+                                        "type": "number",
+                                        "minimum": 0
+                                      }
+                                    },
+                                    "required": [
+                                      "prompt_per_million",
+                                      "completion_per_million",
+                                      "input_cache_read_per_million",
+                                      "input_cache_write_per_million"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "days",
+                                  "start",
+                                  "end"
+                                ]
+                              }
                             }
                           },
                           "required": [
@@ -6075,6 +6245,10 @@
                                         "type": "null"
                                       }
                                     ]
+                                  },
+                                  "reasoning_per_million": {
+                                    "type": "number",
+                                    "minimum": 0
                                   }
                                 },
                                 "required": [
@@ -6083,6 +6257,87 @@
                                   "input_cache_read_per_million",
                                   "input_cache_write_per_million"
                                 ]
+                              },
+                              "time_adjustments": {
+                                "maxItems": 168,
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "days": {
+                                      "minItems": 1,
+                                      "maxItems": 7,
+                                      "type": "array",
+                                      "items": {
+                                        "type": "integer",
+                                        "minimum": 0,
+                                        "maximum": 6
+                                      }
+                                    },
+                                    "start": {
+                                      "type": "string",
+                                      "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$"
+                                    },
+                                    "end": {
+                                      "type": "string",
+                                      "pattern": "^(?:(?:[01]\\d|2[0-3]):[0-5]\\d|24:00)$"
+                                    },
+                                    "multiplier": {
+                                      "type": "number",
+                                      "minimum": 0
+                                    },
+                                    "pricing": {
+                                      "type": "object",
+                                      "properties": {
+                                        "prompt_per_million": {
+                                          "type": "number",
+                                          "minimum": 0
+                                        },
+                                        "completion_per_million": {
+                                          "type": "number",
+                                          "minimum": 0
+                                        },
+                                        "input_cache_read_per_million": {
+                                          "anyOf": [
+                                            {
+                                              "type": "number",
+                                              "minimum": 0
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        },
+                                        "input_cache_write_per_million": {
+                                          "anyOf": [
+                                            {
+                                              "type": "number",
+                                              "minimum": 0
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        },
+                                        "reasoning_per_million": {
+                                          "type": "number",
+                                          "minimum": 0
+                                        }
+                                      },
+                                      "required": [
+                                        "prompt_per_million",
+                                        "completion_per_million",
+                                        "input_cache_read_per_million",
+                                        "input_cache_write_per_million"
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "days",
+                                    "start",
+                                    "end"
+                                  ]
+                                }
                               }
                             },
                             "required": [
@@ -6131,6 +6386,10 @@
                                       "type": "null"
                                     }
                                   ]
+                                },
+                                "reasoning_per_million": {
+                                  "type": "number",
+                                  "minimum": 0
                                 }
                               },
                               "required": [
@@ -6139,6 +6398,87 @@
                                 "input_cache_read_per_million",
                                 "input_cache_write_per_million"
                               ]
+                            },
+                            "time_adjustments": {
+                              "maxItems": 168,
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "days": {
+                                    "minItems": 1,
+                                    "maxItems": 7,
+                                    "type": "array",
+                                    "items": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 6
+                                    }
+                                  },
+                                  "start": {
+                                    "type": "string",
+                                    "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$"
+                                  },
+                                  "end": {
+                                    "type": "string",
+                                    "pattern": "^(?:(?:[01]\\d|2[0-3]):[0-5]\\d|24:00)$"
+                                  },
+                                  "multiplier": {
+                                    "type": "number",
+                                    "minimum": 0
+                                  },
+                                  "pricing": {
+                                    "type": "object",
+                                    "properties": {
+                                      "prompt_per_million": {
+                                        "type": "number",
+                                        "minimum": 0
+                                      },
+                                      "completion_per_million": {
+                                        "type": "number",
+                                        "minimum": 0
+                                      },
+                                      "input_cache_read_per_million": {
+                                        "anyOf": [
+                                          {
+                                            "type": "number",
+                                            "minimum": 0
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      },
+                                      "input_cache_write_per_million": {
+                                        "anyOf": [
+                                          {
+                                            "type": "number",
+                                            "minimum": 0
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      },
+                                      "reasoning_per_million": {
+                                        "type": "number",
+                                        "minimum": 0
+                                      }
+                                    },
+                                    "required": [
+                                      "prompt_per_million",
+                                      "completion_per_million",
+                                      "input_cache_read_per_million",
+                                      "input_cache_write_per_million"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "days",
+                                  "start",
+                                  "end"
+                                ]
+                              }
                             }
                           },
                           "required": [
@@ -6462,6 +6802,10 @@
                                         "type": "null"
                                       }
                                     ]
+                                  },
+                                  "reasoning_per_million": {
+                                    "type": "number",
+                                    "minimum": 0
                                   }
                                 },
                                 "required": [
@@ -6470,6 +6814,87 @@
                                   "input_cache_read_per_million",
                                   "input_cache_write_per_million"
                                 ]
+                              },
+                              "time_adjustments": {
+                                "maxItems": 168,
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "days": {
+                                      "minItems": 1,
+                                      "maxItems": 7,
+                                      "type": "array",
+                                      "items": {
+                                        "type": "integer",
+                                        "minimum": 0,
+                                        "maximum": 6
+                                      }
+                                    },
+                                    "start": {
+                                      "type": "string",
+                                      "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$"
+                                    },
+                                    "end": {
+                                      "type": "string",
+                                      "pattern": "^(?:(?:[01]\\d|2[0-3]):[0-5]\\d|24:00)$"
+                                    },
+                                    "multiplier": {
+                                      "type": "number",
+                                      "minimum": 0
+                                    },
+                                    "pricing": {
+                                      "type": "object",
+                                      "properties": {
+                                        "prompt_per_million": {
+                                          "type": "number",
+                                          "minimum": 0
+                                        },
+                                        "completion_per_million": {
+                                          "type": "number",
+                                          "minimum": 0
+                                        },
+                                        "input_cache_read_per_million": {
+                                          "anyOf": [
+                                            {
+                                              "type": "number",
+                                              "minimum": 0
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        },
+                                        "input_cache_write_per_million": {
+                                          "anyOf": [
+                                            {
+                                              "type": "number",
+                                              "minimum": 0
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        },
+                                        "reasoning_per_million": {
+                                          "type": "number",
+                                          "minimum": 0
+                                        }
+                                      },
+                                      "required": [
+                                        "prompt_per_million",
+                                        "completion_per_million",
+                                        "input_cache_read_per_million",
+                                        "input_cache_write_per_million"
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "days",
+                                    "start",
+                                    "end"
+                                  ]
+                                }
                               }
                             },
                             "required": [
@@ -6518,6 +6943,10 @@
                                       "type": "null"
                                     }
                                   ]
+                                },
+                                "reasoning_per_million": {
+                                  "type": "number",
+                                  "minimum": 0
                                 }
                               },
                               "required": [
@@ -6526,6 +6955,87 @@
                                 "input_cache_read_per_million",
                                 "input_cache_write_per_million"
                               ]
+                            },
+                            "time_adjustments": {
+                              "maxItems": 168,
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "days": {
+                                    "minItems": 1,
+                                    "maxItems": 7,
+                                    "type": "array",
+                                    "items": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 6
+                                    }
+                                  },
+                                  "start": {
+                                    "type": "string",
+                                    "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$"
+                                  },
+                                  "end": {
+                                    "type": "string",
+                                    "pattern": "^(?:(?:[01]\\d|2[0-3]):[0-5]\\d|24:00)$"
+                                  },
+                                  "multiplier": {
+                                    "type": "number",
+                                    "minimum": 0
+                                  },
+                                  "pricing": {
+                                    "type": "object",
+                                    "properties": {
+                                      "prompt_per_million": {
+                                        "type": "number",
+                                        "minimum": 0
+                                      },
+                                      "completion_per_million": {
+                                        "type": "number",
+                                        "minimum": 0
+                                      },
+                                      "input_cache_read_per_million": {
+                                        "anyOf": [
+                                          {
+                                            "type": "number",
+                                            "minimum": 0
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      },
+                                      "input_cache_write_per_million": {
+                                        "anyOf": [
+                                          {
+                                            "type": "number",
+                                            "minimum": 0
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      },
+                                      "reasoning_per_million": {
+                                        "type": "number",
+                                        "minimum": 0
+                                      }
+                                    },
+                                    "required": [
+                                      "prompt_per_million",
+                                      "completion_per_million",
+                                      "input_cache_read_per_million",
+                                      "input_cache_write_per_million"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "days",
+                                  "start",
+                                  "end"
+                                ]
+                              }
                             }
                           },
                           "required": [
@@ -7772,6 +8282,10 @@
                                         "type": "null"
                                       }
                                     ]
+                                  },
+                                  "reasoning_per_million": {
+                                    "type": "number",
+                                    "minimum": 0
                                   }
                                 },
                                 "required": [
@@ -7780,6 +8294,87 @@
                                   "input_cache_read_per_million",
                                   "input_cache_write_per_million"
                                 ]
+                              },
+                              "time_adjustments": {
+                                "maxItems": 168,
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "days": {
+                                      "minItems": 1,
+                                      "maxItems": 7,
+                                      "type": "array",
+                                      "items": {
+                                        "type": "integer",
+                                        "minimum": 0,
+                                        "maximum": 6
+                                      }
+                                    },
+                                    "start": {
+                                      "type": "string",
+                                      "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$"
+                                    },
+                                    "end": {
+                                      "type": "string",
+                                      "pattern": "^(?:(?:[01]\\d|2[0-3]):[0-5]\\d|24:00)$"
+                                    },
+                                    "multiplier": {
+                                      "type": "number",
+                                      "minimum": 0
+                                    },
+                                    "pricing": {
+                                      "type": "object",
+                                      "properties": {
+                                        "prompt_per_million": {
+                                          "type": "number",
+                                          "minimum": 0
+                                        },
+                                        "completion_per_million": {
+                                          "type": "number",
+                                          "minimum": 0
+                                        },
+                                        "input_cache_read_per_million": {
+                                          "anyOf": [
+                                            {
+                                              "type": "number",
+                                              "minimum": 0
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        },
+                                        "input_cache_write_per_million": {
+                                          "anyOf": [
+                                            {
+                                              "type": "number",
+                                              "minimum": 0
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        },
+                                        "reasoning_per_million": {
+                                          "type": "number",
+                                          "minimum": 0
+                                        }
+                                      },
+                                      "required": [
+                                        "prompt_per_million",
+                                        "completion_per_million",
+                                        "input_cache_read_per_million",
+                                        "input_cache_write_per_million"
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "days",
+                                    "start",
+                                    "end"
+                                  ]
+                                }
                               }
                             },
                             "required": [
@@ -7828,6 +8423,10 @@
                                       "type": "null"
                                     }
                                   ]
+                                },
+                                "reasoning_per_million": {
+                                  "type": "number",
+                                  "minimum": 0
                                 }
                               },
                               "required": [
@@ -7836,6 +8435,87 @@
                                 "input_cache_read_per_million",
                                 "input_cache_write_per_million"
                               ]
+                            },
+                            "time_adjustments": {
+                              "maxItems": 168,
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "days": {
+                                    "minItems": 1,
+                                    "maxItems": 7,
+                                    "type": "array",
+                                    "items": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 6
+                                    }
+                                  },
+                                  "start": {
+                                    "type": "string",
+                                    "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$"
+                                  },
+                                  "end": {
+                                    "type": "string",
+                                    "pattern": "^(?:(?:[01]\\d|2[0-3]):[0-5]\\d|24:00)$"
+                                  },
+                                  "multiplier": {
+                                    "type": "number",
+                                    "minimum": 0
+                                  },
+                                  "pricing": {
+                                    "type": "object",
+                                    "properties": {
+                                      "prompt_per_million": {
+                                        "type": "number",
+                                        "minimum": 0
+                                      },
+                                      "completion_per_million": {
+                                        "type": "number",
+                                        "minimum": 0
+                                      },
+                                      "input_cache_read_per_million": {
+                                        "anyOf": [
+                                          {
+                                            "type": "number",
+                                            "minimum": 0
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      },
+                                      "input_cache_write_per_million": {
+                                        "anyOf": [
+                                          {
+                                            "type": "number",
+                                            "minimum": 0
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      },
+                                      "reasoning_per_million": {
+                                        "type": "number",
+                                        "minimum": 0
+                                      }
+                                    },
+                                    "required": [
+                                      "prompt_per_million",
+                                      "completion_per_million",
+                                      "input_cache_read_per_million",
+                                      "input_cache_write_per_million"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "days",
+                                  "start",
+                                  "end"
+                                ]
+                              }
                             }
                           },
                           "required": [
@@ -8179,6 +8859,10 @@
                                         "type": "null"
                                       }
                                     ]
+                                  },
+                                  "reasoning_per_million": {
+                                    "type": "number",
+                                    "minimum": 0
                                   }
                                 },
                                 "required": [
@@ -8187,6 +8871,87 @@
                                   "input_cache_read_per_million",
                                   "input_cache_write_per_million"
                                 ]
+                              },
+                              "time_adjustments": {
+                                "maxItems": 168,
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "days": {
+                                      "minItems": 1,
+                                      "maxItems": 7,
+                                      "type": "array",
+                                      "items": {
+                                        "type": "integer",
+                                        "minimum": 0,
+                                        "maximum": 6
+                                      }
+                                    },
+                                    "start": {
+                                      "type": "string",
+                                      "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$"
+                                    },
+                                    "end": {
+                                      "type": "string",
+                                      "pattern": "^(?:(?:[01]\\d|2[0-3]):[0-5]\\d|24:00)$"
+                                    },
+                                    "multiplier": {
+                                      "type": "number",
+                                      "minimum": 0
+                                    },
+                                    "pricing": {
+                                      "type": "object",
+                                      "properties": {
+                                        "prompt_per_million": {
+                                          "type": "number",
+                                          "minimum": 0
+                                        },
+                                        "completion_per_million": {
+                                          "type": "number",
+                                          "minimum": 0
+                                        },
+                                        "input_cache_read_per_million": {
+                                          "anyOf": [
+                                            {
+                                              "type": "number",
+                                              "minimum": 0
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        },
+                                        "input_cache_write_per_million": {
+                                          "anyOf": [
+                                            {
+                                              "type": "number",
+                                              "minimum": 0
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        },
+                                        "reasoning_per_million": {
+                                          "type": "number",
+                                          "minimum": 0
+                                        }
+                                      },
+                                      "required": [
+                                        "prompt_per_million",
+                                        "completion_per_million",
+                                        "input_cache_read_per_million",
+                                        "input_cache_write_per_million"
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "days",
+                                    "start",
+                                    "end"
+                                  ]
+                                }
                               }
                             },
                             "required": [
@@ -8235,6 +9000,10 @@
                                       "type": "null"
                                     }
                                   ]
+                                },
+                                "reasoning_per_million": {
+                                  "type": "number",
+                                  "minimum": 0
                                 }
                               },
                               "required": [
@@ -8243,6 +9012,87 @@
                                 "input_cache_read_per_million",
                                 "input_cache_write_per_million"
                               ]
+                            },
+                            "time_adjustments": {
+                              "maxItems": 168,
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "days": {
+                                    "minItems": 1,
+                                    "maxItems": 7,
+                                    "type": "array",
+                                    "items": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 6
+                                    }
+                                  },
+                                  "start": {
+                                    "type": "string",
+                                    "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$"
+                                  },
+                                  "end": {
+                                    "type": "string",
+                                    "pattern": "^(?:(?:[01]\\d|2[0-3]):[0-5]\\d|24:00)$"
+                                  },
+                                  "multiplier": {
+                                    "type": "number",
+                                    "minimum": 0
+                                  },
+                                  "pricing": {
+                                    "type": "object",
+                                    "properties": {
+                                      "prompt_per_million": {
+                                        "type": "number",
+                                        "minimum": 0
+                                      },
+                                      "completion_per_million": {
+                                        "type": "number",
+                                        "minimum": 0
+                                      },
+                                      "input_cache_read_per_million": {
+                                        "anyOf": [
+                                          {
+                                            "type": "number",
+                                            "minimum": 0
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      },
+                                      "input_cache_write_per_million": {
+                                        "anyOf": [
+                                          {
+                                            "type": "number",
+                                            "minimum": 0
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      },
+                                      "reasoning_per_million": {
+                                        "type": "number",
+                                        "minimum": 0
+                                      }
+                                    },
+                                    "required": [
+                                      "prompt_per_million",
+                                      "completion_per_million",
+                                      "input_cache_read_per_million",
+                                      "input_cache_write_per_million"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "days",
+                                  "start",
+                                  "end"
+                                ]
+                              }
                             }
                           },
                           "required": [
@@ -8566,6 +9416,10 @@
                                         "type": "null"
                                       }
                                     ]
+                                  },
+                                  "reasoning_per_million": {
+                                    "type": "number",
+                                    "minimum": 0
                                   }
                                 },
                                 "required": [
@@ -8574,6 +9428,87 @@
                                   "input_cache_read_per_million",
                                   "input_cache_write_per_million"
                                 ]
+                              },
+                              "time_adjustments": {
+                                "maxItems": 168,
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "days": {
+                                      "minItems": 1,
+                                      "maxItems": 7,
+                                      "type": "array",
+                                      "items": {
+                                        "type": "integer",
+                                        "minimum": 0,
+                                        "maximum": 6
+                                      }
+                                    },
+                                    "start": {
+                                      "type": "string",
+                                      "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$"
+                                    },
+                                    "end": {
+                                      "type": "string",
+                                      "pattern": "^(?:(?:[01]\\d|2[0-3]):[0-5]\\d|24:00)$"
+                                    },
+                                    "multiplier": {
+                                      "type": "number",
+                                      "minimum": 0
+                                    },
+                                    "pricing": {
+                                      "type": "object",
+                                      "properties": {
+                                        "prompt_per_million": {
+                                          "type": "number",
+                                          "minimum": 0
+                                        },
+                                        "completion_per_million": {
+                                          "type": "number",
+                                          "minimum": 0
+                                        },
+                                        "input_cache_read_per_million": {
+                                          "anyOf": [
+                                            {
+                                              "type": "number",
+                                              "minimum": 0
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        },
+                                        "input_cache_write_per_million": {
+                                          "anyOf": [
+                                            {
+                                              "type": "number",
+                                              "minimum": 0
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        },
+                                        "reasoning_per_million": {
+                                          "type": "number",
+                                          "minimum": 0
+                                        }
+                                      },
+                                      "required": [
+                                        "prompt_per_million",
+                                        "completion_per_million",
+                                        "input_cache_read_per_million",
+                                        "input_cache_write_per_million"
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "days",
+                                    "start",
+                                    "end"
+                                  ]
+                                }
                               }
                             },
                             "required": [
@@ -8622,6 +9557,10 @@
                                       "type": "null"
                                     }
                                   ]
+                                },
+                                "reasoning_per_million": {
+                                  "type": "number",
+                                  "minimum": 0
                                 }
                               },
                               "required": [
@@ -8630,6 +9569,87 @@
                                 "input_cache_read_per_million",
                                 "input_cache_write_per_million"
                               ]
+                            },
+                            "time_adjustments": {
+                              "maxItems": 168,
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "days": {
+                                    "minItems": 1,
+                                    "maxItems": 7,
+                                    "type": "array",
+                                    "items": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 6
+                                    }
+                                  },
+                                  "start": {
+                                    "type": "string",
+                                    "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$"
+                                  },
+                                  "end": {
+                                    "type": "string",
+                                    "pattern": "^(?:(?:[01]\\d|2[0-3]):[0-5]\\d|24:00)$"
+                                  },
+                                  "multiplier": {
+                                    "type": "number",
+                                    "minimum": 0
+                                  },
+                                  "pricing": {
+                                    "type": "object",
+                                    "properties": {
+                                      "prompt_per_million": {
+                                        "type": "number",
+                                        "minimum": 0
+                                      },
+                                      "completion_per_million": {
+                                        "type": "number",
+                                        "minimum": 0
+                                      },
+                                      "input_cache_read_per_million": {
+                                        "anyOf": [
+                                          {
+                                            "type": "number",
+                                            "minimum": 0
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      },
+                                      "input_cache_write_per_million": {
+                                        "anyOf": [
+                                          {
+                                            "type": "number",
+                                            "minimum": 0
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      },
+                                      "reasoning_per_million": {
+                                        "type": "number",
+                                        "minimum": 0
+                                      }
+                                    },
+                                    "required": [
+                                      "prompt_per_million",
+                                      "completion_per_million",
+                                      "input_cache_read_per_million",
+                                      "input_cache_write_per_million"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "days",
+                                  "start",
+                                  "end"
+                                ]
+                              }
                             }
                           },
                           "required": [

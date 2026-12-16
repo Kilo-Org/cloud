@@ -511,6 +511,46 @@ describe('syncDirectByokModels database snapshots', () => {
     ]);
   });
 
+  test('fills Synthetic gaps from its own per-token catalog, including free models', async () => {
+    const original = jest.mocked(globalThis.fetch).getMockImplementation();
+    if (!original) throw new Error('Expected catalog fetch fixture');
+    jest.mocked(globalThis.fetch).mockImplementation((input, init) =>
+      input === 'https://api.synthetic.new/v1/models'
+        ? Promise.resolve(
+            Response.json({
+              data: [
+                {
+                  id: 'syn:large:text',
+                  pricing: {
+                    prompt: '$0.0000006',
+                    completion: '$0.0000012',
+                    input_cache_reads: '$0.00000003',
+                  },
+                },
+                { id: 'infinite:small:vision', pricing: { prompt: '0', completion: '0' } },
+                { id: 'unknown', pricing: { prompt: 'missing', completion: '0' } },
+              ],
+            })
+          )
+        : original(input, init)
+    );
+    await syncDirectByokModels();
+    const [row] = await db
+      .select()
+      .from(direct_byok_model_lists)
+      .where(eq(direct_byok_model_lists.provider_id, 'synthetic'));
+    expect(row.models.map(model => model.pricing?.[0].pricing)).toEqual([
+      {
+        prompt_per_million: 0.6,
+        completion_per_million: 1.2,
+        input_cache_read_per_million: 0.03,
+        input_cache_write_per_million: null,
+      },
+      expect.objectContaining({ prompt_per_million: 0, completion_per_million: 0 }),
+      undefined,
+    ]);
+  });
+
   test('persists the OpenRouter catalog model ID that models.dev identifies', async () => {
     openRouterModels = {
       'nvidia/reasoner-catalog': {

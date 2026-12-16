@@ -106,6 +106,8 @@ export type JustTheCostsUsageStats = {
   nonInferenceCost_mUsd?: number;
   inputTokens: number;
   outputTokens: number;
+  /** Subset of outputTokens used for pricing only. */
+  reasoningTokens?: number;
   cacheWriteTokens: number;
   cacheHitTokens: number;
   is_byok: boolean | null;

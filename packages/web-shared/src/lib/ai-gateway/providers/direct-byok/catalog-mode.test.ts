@@ -47,7 +47,7 @@ function mockProvider(
     id,
     models_dev_id,
     openrouter_inference_provider_id,
-    models: async () => models,
+    models: jest.fn(async () => models),
     ...jest.requireActual<typeof DirectByokTypes>('./types').apiKeyUpstream({
       apiUrl: `https://${id}.example.com/v1`,
       supportedChatApis: ['chat_completions'],
@@ -58,6 +58,23 @@ function mockProvider(
 
 function mockModel(id: string, catalog_model_id?: string): DirectByokTypes.DirectByokModel {
   return { id, name: id, context_length: 4096, max_completion_tokens: 1024, catalog_model_id };
+}
+
+function mockTier(
+  start_context_length: number,
+  prompt_per_million: number,
+  completion_per_million: number,
+  cache: { read?: number; write?: number }
+) {
+  return {
+    start_context_length,
+    pricing: {
+      prompt_per_million,
+      completion_per_million,
+      input_cache_read_per_million: cache.read ?? null,
+      input_cache_write_per_million: cache.write ?? null,
+    },
+  };
 }
 
 const FREE_CATALOG_MODEL_ID = 'vendor/free-model:free';
@@ -180,6 +197,50 @@ describe('free models in catalog mode', () => {
 });
 
 describe('direct BYOK model lists in catalog mode', () => {
+  test('publishes Synthetic rates per token for bespoke ids and keeps unpriced models listed', async () => {
+    mockedKeys.mockResolvedValueOnce(keys({ synthetic: false }));
+    jest.mocked(provider('synthetic').models).mockResolvedValueOnce([
+      {
+        ...mockModel('hf:deepseek-ai/deepseek-v4.1-flash-1017'),
+        pricing: [mockTier(0, 0.6, 1.2, { read: 0.03 })],
+      },
+      {
+        ...mockModel('infinite:small:vision'),
+        pricing: [mockTier(0, 0, 0, { read: 0 })],
+      },
+      mockModel('unpriced'),
+    ]);
+
+    const models = await getDirectByokModelsForUser('user-id');
+
+    expect(models).toMatchObject([
+      {
+        id: 'synthetic/hf:deepseek-ai/deepseek-v4.1-flash-1017',
+        isFree: false,
+        pricing: {
+          prompt: '0.000000600000',
+          completion: '0.000001200000',
+          input_cache_read: '0.000000030000',
+        },
+      },
+      {
+        id: 'synthetic/infinite:small:vision',
+        isFree: false,
+        pricing: {
+          prompt: '0.000000000000',
+          completion: '0.000000000000',
+          input_cache_read: '0.000000000000',
+        },
+      },
+      {
+        id: 'synthetic/unpriced',
+        isFree: false,
+        pricing: { prompt: '0.0000000', completion: '0.0000000', input_cache_read: '0.00000000' },
+      },
+    ]);
+    expect(models[0].pricing.input_cache_write).toBeUndefined();
+  });
+
   test('omits bespoke entries of catalog-mode keys', async () => {
     mockedKeys.mockResolvedValueOnce(
       keys({ synthetic: true, 'zai-coding': false, 'kimi-coding': true })
@@ -348,7 +409,13 @@ describe('private provider models with their own catalog mode', () => {
       models: [
         model('moonshotai/kimi-k2.6', true),
         model('z-ai/glm-5.2'),
-        model('acme/coder', false),
+        {
+          ...model('acme/coder', false),
+          pricing: [
+            mockTier(0, 1, 2, { write: 1.25 }),
+            mockTier(2048, 3, 4, { read: 0.5, write: 3.75 }),
+          ],
+        },
       ],
     },
   });
@@ -382,11 +449,17 @@ describe('private provider models with their own catalog mode', () => {
     );
   });
 
-  test('list the other models under their bespoke ids', async () => {
+  test('list the other models under their bespoke ids with first-tier private pricing', async () => {
     mockedKeys.mockResolvedValueOnce([privateKey(true)]);
 
     const models = await getDirectByokModelsForUser('user-id');
 
     expect(models.map(entry => entry.id)).toEqual([`${PRIVATE_PROVIDER_ID}/acme/coder`]);
+    expect(models[0].pricing).toMatchObject({
+      prompt: '0.000001000000',
+      completion: '0.000002000000',
+      input_cache_write: '0.000001250000',
+    });
+    expect(models[0].pricing.input_cache_read).toBeUndefined();
   });
 });

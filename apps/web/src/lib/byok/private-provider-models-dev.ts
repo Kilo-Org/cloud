@@ -15,6 +15,7 @@ import { toGcpVertexOpenApiModelId } from '@kilocode/web-shared/lib/ai-gateway/b
 import { parseAwsBedrockModelsDevModels } from '@/lib/byok/private-provider-bedrock-models';
 import {
   isUsableModelsDevModel,
+  applyModelsDevPricing,
   normalizeRawModel,
   toRawModel,
   ModelsDevProviderSchema,
@@ -390,10 +391,14 @@ function storableReasoningOptions(
 export async function proposeByokPrivateProviderFromModelsDev(
   catalog: ModelsDevCatalog,
   providerId: string,
-  options: { isServableCatalogModelId: (id: string) => Promise<boolean> }
+  options: {
+    isServableCatalogModelId: (id: string) => Promise<boolean>;
+    pricingCatalog?: ModelsDevCatalog | null;
+  }
 ): Promise<ByokPrivateProviderModelsDevProposal | null> {
   if (!Object.hasOwn(catalog, providerId)) return null;
   const provider = parseProvider(catalog[providerId]);
+  if (provider) applyModelsDevPricing(provider, providerId, options.pricingCatalog);
   const collected = provider && collectCandidates(providerId, provider);
   if (!provider || !collected) return null;
   const { connection, candidates } = collected;

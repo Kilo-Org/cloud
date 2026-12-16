@@ -1,4 +1,5 @@
 import { captureException } from '@sentry/nextjs';
+import { formatPricePerToken } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing.constants';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import {
   getDirectByokProviderListings,
@@ -82,17 +83,23 @@ export async function injectDirectByokProviders(
       continue;
     }
     const models: OpenRouterModel[] = [];
-    for (const { catalogModelId } of catalogModels) {
+    for (const { catalogModelId, model: byokModel } of catalogModels) {
       const model = findSnapshotModel(providers, catalogModelId);
       if (!model) continue;
+      const shortRequestPricing = byokModel.pricing?.[0].pricing;
       models.push({
         ...model,
-        // The organization pays the provider directly, so Kilo bills nothing for these requests.
+        // These rates estimate what the key owner pays the provider directly.
         endpoint: {
           provider_display_name: listing.displayName,
           variant: null,
           is_free: false,
-          pricing: { prompt: '0', completion: '0' },
+          pricing: shortRequestPricing
+            ? {
+                prompt: formatPricePerToken(shortRequestPricing.prompt_per_million),
+                completion: formatPricePerToken(shortRequestPricing.completion_per_million),
+              }
+            : { prompt: '0', completion: '0' },
           data_policy: null,
         },
       });

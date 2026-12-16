@@ -2413,6 +2413,7 @@ const CUSTOM_LLM_TIERS: CustomPricingTiers = [
 describe.each(usageShapes)('$kind billed usage normalization', shape => {
   describe.each([false, true])('stream=%s', stream => {
     test('reports direct BYOK inference in dollars without charging credits', async () => {
+      const reasoning = { reasoning_tokens: 100_000 };
       const { payload } = await rewriteUsageFixture(
         shape,
         stream,
@@ -2423,14 +2424,23 @@ describe.each(usageShapes)('$kind billed usage normalization', shape => {
           user_byok: true,
           api_kind: shape.kind,
           custom_llm_pricing: null,
-          direct_byok_pricing: CUSTOM_LLM_TIERS,
+          direct_byok_pricing: [
+            {
+              start_context_length: 0,
+              pricing: { ...CUSTOM_LLM_TIERS[0].pricing, reasoning_per_million: 4.75 },
+            },
+          ],
         },
-        shape.tokens
+        {
+          ...shape.tokens,
+          ...(shape.kind === 'chat_completions' && { completion_tokens_details: reasoning }),
+          ...(shape.kind === 'responses' && { output_tokens_details: reasoning }),
+        }
       );
       expect(payload.usage).toMatchObject({
         cost: 0,
         is_byok: true,
-        cost_details: { upstream_inference_cost: 2.419167 },
+        cost_details: { upstream_inference_cost: shape.kind === 'messages' ? 2.419167 : 2.519167 },
       });
     });
 

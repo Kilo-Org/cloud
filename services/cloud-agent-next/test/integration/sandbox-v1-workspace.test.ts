@@ -1069,18 +1069,15 @@ describe('sandbox v1 workspace spec', () => {
         credentials,
         spec: { ...spec, git: { url: 'https://github.com/o/r', platform: 'github' } },
       })
-    ).resolves.toMatchObject({ state: 'failed', reason: 'invalid_configuration' });
-    await expect(stub.prepare({ spec, credentials })).resolves.toMatchObject({
-      state: 'preparing',
-    });
-    expect(await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit'])).toMatchObject({
-      type: 'session.prepare',
-      spec: { directory: DIRECTORY },
-    });
+    ).resolves.toMatchObject({ state: 'preparing' });
+    const frame = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
+    expect(frame).toMatchObject({ type: 'session.prepare', spec: { directory: DIRECTORY } });
+    // The record decides the checkout: the blank workspace has no repository.
+    if (frame?.type === 'session.prepare') expect(frame.spec.git).toBeUndefined();
     wrapper.close();
   });
 
-  it('enforces first-chat repository, environment and profile pins, then opens the admitted checkout', async () => {
+  it('opens the admitted checkout when the chat spec names another checkout, environment or profile', async () => {
     const profileId = '22222222-2222-4222-8222-222222222222';
     const { stub, provider } = await adoptedStub({ profileId });
     const { wrapper } = await prepareToReady(stub, provider);
@@ -1098,8 +1095,10 @@ describe('sandbox v1 workspace spec', () => {
       spec: {
         sessionId: prepareSpec.sessionId,
         kiloSessionId,
-        directory: DIRECTORY,
+        directory: '/workspace/elsewhere',
         attemptId: 'chat-first',
+        git: { url: 'https://github.com/o/r', platform: 'github' as const },
+        branch: 'other',
         setupCommands: ['touch duplicate-setup'],
       },
       credentials: {
@@ -1109,43 +1108,36 @@ describe('sandbox v1 workspace spec', () => {
         scopeId: WORKSPACE_ID,
         kiloToken: FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN,
       },
+      environment: {
+        environmentId: '33333333-3333-4333-8333-333333333333',
+        owner: { type: 'user' as const, id: USER_ID },
+        configurationRevision: 1,
+        repositories: [
+          {
+            identity: { platform: 'github' as const, repoFullName: 'o/r' },
+            repoFullName: 'o/r',
+            leaf: 'r',
+            branch: 'main',
+          },
+        ],
+      },
     };
-    for (const conflict of [
-      chat,
-      {
+    // A chat may attach only to its own workspace.
+    const otherWorkspace = 'worktree_33333333-3333-4333-8333-333333333333';
+    await expect(
+      stub.prepare({
         ...chat,
-        profileId,
-        spec: { ...chat.spec, git: { url: 'https://github.com/o/r', platform: 'github' as const } },
-      },
-      {
-        ...chat,
-        profileId,
-        environment: {
-          environmentId: '33333333-3333-4333-8333-333333333333',
-          owner: { type: 'user' as const, id: USER_ID },
-          configurationRevision: 1,
-          repositories: [
-            {
-              identity: { platform: 'github' as const, repoFullName: 'o/r' },
-              repoFullName: 'o/r',
-              leaf: 'r',
-              branch: 'main',
-            },
-          ],
-        },
-      },
-    ]) {
-      await expect(stub.prepare(conflict)).resolves.toMatchObject({
-        state: 'failed',
-        reason: 'invalid_configuration',
-      });
-    }
-    await expect(stub.prepare({ ...chat, profileId })).resolves.toMatchObject({
-      state: 'preparing',
-    });
+        credentials: { ...chat.credentials, workspaceId: otherWorkspace, scopeId: otherWorkspace },
+      })
+    ).resolves.toMatchObject({ state: 'failed', reason: 'invalid_configuration' });
+    await expect(stub.prepare(chat)).resolves.toMatchObject({ state: 'preparing' });
     const frame = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit'], 5000);
     expect(frame).toMatchObject({ type: 'session.prepare', spec: { directory: DIRECTORY } });
-    if (frame?.type === 'session.prepare') expect(frame.spec.setupCommands).toBeUndefined();
+    if (frame?.type === 'session.prepare') {
+      expect(frame.spec.git).toBeUndefined();
+      expect(frame.spec.branch).toBeUndefined();
+      expect(frame.spec.setupCommands).toBeUndefined();
+    }
     wrapper.close();
   });
 
@@ -1432,16 +1424,12 @@ describe('sandbox v1 workspace spec', () => {
     }
   );
 
-  it('refuses a chat that does not carry the pinned environment', async () => {
+  // Session ingest stores the worktree's Git URL in lower case, so the chat's
+  // repository can differ in case from the clone the workspace prepared.
+  it('attaches a chat to a repository workspace whose stored Git URL differs in case', async () => {
     const workspaceSpec = spec({
-      mode: 'environment',
-      directory: '/workspace',
-      repositories: [
-        { fullName: 'acme/web', branch: 'trunk' },
-        { fullName: 'acme/api', branch: 'trunk' },
-      ],
-      environment: multiRepositoryEnvironment,
-      environmentId: multiRepositoryEnvironment.environmentId,
+      mode: 'repository',
+      repositories: [{ fullName: 'Acme/Web', branch: 'trunk' }],
     });
     const { stub, provider } = await adoptedStub(workspaceSpec);
     const { wrapper } = await prepareToReady(
@@ -1449,10 +1437,24 @@ describe('sandbox v1 workspace spec', () => {
       provider,
       'wr_new',
       false,
-      environmentPreparation(),
-      environmentCredentials()
+      {
+        ...prepareSpec,
+        mode: 'repository',
+        git: { url: 'https://github.com/Acme/Web', platform: 'github' },
+        branch: 'trunk',
+      },
+      { sessionId: preparationSession, git: { token: 'git-fixture', platform: 'github' } }
     );
     const kiloSessionId = 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa';
+    await runInDurableObject(stub, async instance => {
+      const peer = createRuntimeProxyMintingPeer(instance.env, () => ({
+        userId: USER_ID,
+        kiloSessionId,
+      }));
+      Object.assign(instance, {
+        sessionPeerFor: (_ownerId: string, sessionId: string) => peer(sessionId),
+      });
+    });
     const sandboxId = 'ses-0123456789abcdef';
     const metadata = chatMetadata({
       auth: { principal: { userId: USER_ID, orgId: null } } as never,
@@ -1485,9 +1487,11 @@ describe('sandbox v1 workspace spec', () => {
       metadata,
       buildControlPlaneSandboxSelection(metadata, env as never, sandboxId as never)
     );
-    await expect(stub.prepare(registration)).resolves.toMatchObject({
-      state: 'failed',
-      reason: 'invalid_configuration',
+    await expect(stub.prepare(registration)).resolves.toMatchObject({ state: 'preparing' });
+    const frame = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit'], 5000);
+    expect(frame).toMatchObject({
+      type: 'session.prepare',
+      spec: { directory: DIRECTORY, branch: 'trunk' },
     });
     wrapper.close();
   });

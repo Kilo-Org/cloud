@@ -387,10 +387,42 @@ describe('Web lifecycle authority outbox', () => {
     }
   );
 
+  it('scrubs pending lifecycle payloads on deletion while copy is paused', async () => {
+    const user = await insertTestUser();
+    await withWebAuthorityWriter(tx =>
+      enqueueUserAuthority(
+        tx,
+        user.id,
+        primaryEmailAuthorityEvent('fixture@example.invalid', actor)
+      )
+    );
+    process.env.UTS_BROWSER_SESSIONS = 'off';
+    await db.transaction(tx => captureDeletedUserAuthority(tx, user.id, actor));
+    await expect(
+      drainWebAuthority({
+        send: async () => {
+          throw new Error('must not send while paused');
+        },
+      })
+    ).resolves.toEqual({ enabled: false });
+    await expect(
+      db
+        .select()
+        .from(uts_web_authority_outbox)
+        .where(eq(uts_web_authority_outbox.subject, user.id))
+    ).resolves.toEqual([
+      expect.objectContaining({ kind: 'revoke', body: { actor, reason: 'account_deleted' } }),
+    ]);
+    process.env.UTS_BROWSER_SESSIONS = 'on';
+    await expect(
+      drainWebAuthority({ send: async () => ({ state: 'done' }) })
+    ).resolves.toMatchObject({ done: 1 });
+  });
+
   it('rolls back the account write when authority capture cannot reach an existing authority table', async () => {
     const user = await insertTestUser();
     await expect(
-      db.transaction(async tx => {
+      withWebAuthorityWriter(async tx => {
         await tx.execute(
           sql`ALTER TABLE web_uts_authority.uts_web_authority_outbox RENAME TO unavailable_outbox_fixture`
         );
@@ -400,7 +432,7 @@ describe('Web lifecycle authority outbox', () => {
           .where(eq(kilocode_users.id, user.id));
         await captureDeletedUserAuthority(tx, user.id, actor);
       })
-    ).rejects.toThrow();
+    ).rejects.toThrow(/relation "web_uts_authority\.uts_web_authority_outbox" does not exist/);
     await expect(
       db.query.kilocode_users.findFirst({ where: eq(kilocode_users.id, user.id) })
     ).resolves.toMatchObject({ google_user_name: user.google_user_name });

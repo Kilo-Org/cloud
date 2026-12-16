@@ -247,7 +247,7 @@ proof('Web primary to local UTS receiver', () => {
       hosted_domain: null,
       display_name: null,
     };
-    await expect(linkAuthProviderToUser(linking)).resolves.toMatchObject({ success: true });
+    await db.insert(user_auth_provider).values(linking);
     const old = await snapshot(user.id);
     await expect(unlinkAuthProviderFromUser(user.id, 'github')).resolves.toMatchObject({
       success: true,

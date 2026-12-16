@@ -354,6 +354,22 @@ function maxLimitUsd(limitType: OrganizationUserLimitType): number {
   return limitType === 'monthly' ? MAX_MONTHLY_LIMIT_USD : MAX_DAILY_LIMIT_USD;
 }
 
+async function assertMonthlyLimitBotUser(
+  dbInstance: DrizzleConnection | DrizzleTransaction,
+  userId: User['id'],
+  limitType: OrganizationUserLimitType
+): Promise<void> {
+  if (limitType !== 'monthly') return;
+  const [user] = await dbInstance
+    .select({ is_bot: kilocode_users.is_bot })
+    .from(kilocode_users)
+    .where(eq(kilocode_users.id, userId))
+    .limit(1);
+  if (!user?.is_bot) {
+    throw new Error('Monthly usage limits are only supported for bot users');
+  }
+}
+
 export async function updateOrganizationUserLimit(
   organizationId: Organization['id'],
   userId: User['id'],
@@ -375,6 +391,7 @@ export async function updateOrganizationUserLimit(
         )
       );
   } else {
+    await assertMonthlyLimitBotUser(dbInstance, userId, limitType);
     const maxLimit = maxLimitUsd(limitType);
     if (dailyUsageLimitUsd < 0 || dailyUsageLimitUsd > maxLimit) {
       throw new Error(
@@ -415,13 +432,15 @@ export async function insertOrganizationUserLimitIfAbsent(
   limitType: OrganizationUserLimitType = 'daily',
   txn?: DrizzleTransaction
 ): Promise<boolean> {
+  const dbInstance = txn || db;
+  await assertMonthlyLimitBotUser(dbInstance, userId, limitType);
   const maxLimit = maxLimitUsd(limitType);
   if (dailyUsageLimitUsd < 0 || dailyUsageLimitUsd > maxLimit) {
     throw new Error(
       `${limitType === 'monthly' ? 'Monthly' : 'Daily'} usage limit must be between $0 and $${maxLimit}`
     );
   }
-  const [inserted] = await (txn || db)
+  const [inserted] = await dbInstance
     .insert(organization_user_limits)
     .values({
       organization_id: organizationId,

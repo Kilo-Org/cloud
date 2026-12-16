@@ -78,6 +78,7 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-authority-hold', () => {
 
 const authorityEnv = {
   UTS_BROWSER_SESSIONS: 'on',
+  UTS_WEB_AUTHORITY_HOLD: 'on',
 };
 const authoritySubjects: string[] = [];
 

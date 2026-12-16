@@ -25,6 +25,7 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-authority-transport', () => ({
 }));
 
 const browserSessions = process.env.UTS_BROWSER_SESSIONS;
+const hold = process.env.UTS_WEB_AUTHORITY_HOLD;
 const actor = 'system:fixture';
 const subjects: string[] = [];
 
@@ -35,11 +36,13 @@ function restore(name: string, value: string | undefined) {
 
 beforeEach(() => {
   process.env.UTS_BROWSER_SESSIONS = 'on';
+  process.env.UTS_WEB_AUTHORITY_HOLD = 'on';
 });
 
 afterEach(async () => {
   jest.restoreAllMocks();
   restore('UTS_BROWSER_SESSIONS', browserSessions);
+  restore('UTS_WEB_AUTHORITY_HOLD', hold);
   await db.execute(sql`DELETE FROM ${uts_web_authority_sender_fences}`);
   const ids = subjects.splice(0);
   if (ids.length === 0) return;

@@ -2401,6 +2401,7 @@ describe('revokeAllDirectoryMemberships', () => {
   describe('membership-removed authority events', () => {
     const authorityEnv = {
       UTS_BROWSER_SESSIONS: 'on',
+      UTS_WEB_AUTHORITY_HOLD: 'on',
     };
 
     async function offboardTwoSiblings() {

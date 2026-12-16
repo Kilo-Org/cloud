@@ -114,11 +114,13 @@ function expireHeartbeat() {
 }
 const previous = {
   browserSessions: process.env.UTS_BROWSER_SESSIONS,
+  hold: process.env.UTS_WEB_AUTHORITY_HOLD,
 };
 let fixture: string | undefined;
 
 async function setup(addGithub?: string, passkeys: string[] = []) {
   process.env.UTS_BROWSER_SESSIONS = 'on';
+  process.env.UTS_WEB_AUTHORITY_HOLD = 'on';
   expect(await heartbeat(AbortSignal.timeout(5000))).toBe(true);
   const user = await insertTestUserAndGoogleAuth({
     google_user_email: `${randomUUID()}@gmail.com`,
@@ -356,6 +358,8 @@ proof('Web hold source adapters with a real UTS receiver', () => {
     afterPrepare = undefined;
     if (previous.browserSessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
     else process.env.UTS_BROWSER_SESSIONS = previous.browserSessions;
+    if (previous.hold === undefined) delete process.env.UTS_WEB_AUTHORITY_HOLD;
+    else process.env.UTS_WEB_AUTHORITY_HOLD = previous.hold;
     if (fixture) {
       await db
         .delete(uts_web_authority_intents)

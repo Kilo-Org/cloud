@@ -50,16 +50,16 @@ export function webAuthorityEnabled(): boolean {
 }
 
 export function webAuthorityHoldEnabled(): boolean {
-  return webAuthorityEnabled();
+  return webAuthorityEnabled() && process.env.UTS_WEB_AUTHORITY_HOLD === 'on';
 }
 
 /**
  * Whether authority writers wait out the sender fence. Readiness arms that fence whenever a hold
- * may prepare, so a copy-mode writer must honor it too, or it could land between the settled
+ * may prepare, so a copy-mode writer must honor it then too, or it could land between the settled
  * read and the prepare it guards.
  */
 export function fencedWebAuthorityWriters(): boolean {
-  return webAuthorityEnabled();
+  return webAuthorityHoldEnabled();
 }
 
 export function isSubjectOperation(kind: string): kind is SubjectOperation {

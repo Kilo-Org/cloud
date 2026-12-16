@@ -29,6 +29,7 @@ import {
 import { blockUser } from './block';
 
 const browserSessions = process.env.UTS_BROWSER_SESSIONS;
+const hold = process.env.UTS_WEB_AUTHORITY_HOLD;
 const digest = 'b'.repeat(64);
 const actor = 'system:fixture';
 const effects = [
@@ -39,6 +40,7 @@ let fixture: string | undefined;
 
 async function setup() {
   process.env.UTS_BROWSER_SESSIONS = 'on';
+  process.env.UTS_WEB_AUTHORITY_HOLD = 'on';
   const user = await insertTestUser();
   fixture = user.id;
   await db
@@ -81,6 +83,8 @@ function mutationFor(subject: string) {
 afterEach(async () => {
   if (browserSessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
   else process.env.UTS_BROWSER_SESSIONS = browserSessions;
+  if (hold === undefined) delete process.env.UTS_WEB_AUTHORITY_HOLD;
+  else process.env.UTS_WEB_AUTHORITY_HOLD = hold;
   if (fixture) {
     await db.delete(uts_web_authority_outbox).where(eq(uts_web_authority_outbox.subject, fixture));
     await db

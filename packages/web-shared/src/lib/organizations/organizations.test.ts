@@ -1455,6 +1455,7 @@ describe('Organizations', () => {
         process.env = {
           ...previousEnv,
           UTS_BROWSER_SESSIONS: 'on',
+          UTS_WEB_AUTHORITY_HOLD: 'on',
         };
       });
 

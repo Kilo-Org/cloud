@@ -29,6 +29,7 @@ import {
 import { blockUser } from './block';
 
 const browserSessions = process.env.UTS_BROWSER_SESSIONS;
+const hold = process.env.UTS_WEB_AUTHORITY_HOLD;
 const actor = 'system:proof';
 const fixtureIds: string[] = [];
 
@@ -40,11 +41,14 @@ async function insertTestUser() {
 
 beforeEach(() => {
   process.env.UTS_BROWSER_SESSIONS = 'on';
+  process.env.UTS_WEB_AUTHORITY_HOLD = 'on';
 });
 
 afterEach(async () => {
   if (browserSessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
   else process.env.UTS_BROWSER_SESSIONS = browserSessions;
+  if (hold === undefined) delete process.env.UTS_WEB_AUTHORITY_HOLD;
+  else process.env.UTS_WEB_AUTHORITY_HOLD = hold;
   const ids = fixtureIds.splice(0);
   if (ids.length === 0) return;
   await db.delete(uts_account_import_outbox).where(inArray(uts_account_import_outbox.user_id, ids));

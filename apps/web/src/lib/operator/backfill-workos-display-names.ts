@@ -13,8 +13,10 @@ import {
 } from '@/lib/user/profile-image-url';
 import { getWorkOsClient } from '@/lib/workos';
 
-const WORKOS_TIMEOUT_MS = 20_000;
-const WORKOS_MAX_RETRIES = 2;
+const WORKOS_TIMEOUT_MS = 10_000;
+const WORKOS_MAX_RETRIES = 1;
+const MAX_DIRECTORY_LIST_PAGES = 10;
+const DIRECTORY_LIST_PAGE_LIMIT = 100;
 
 export const BackfillWorkosDisplayNamesArgsSchema = z.strictObject({
   organizationId: z.string().uuid(),
@@ -30,6 +32,8 @@ export type WorkosDirectoryUserRecord = {
   lastName: string | null;
   name: string | null;
   email: string | null;
+  emails?: readonly { value?: string | null }[] | null;
+  username?: string | null;
   state: 'active' | 'suspended' | 'inactive';
   rawAttributes?: unknown;
 };
@@ -71,8 +75,12 @@ export type BackfillBatchPlan = {
 export type WorkosDirectorySyncClient = {
   listDirectories: (options: {
     organizationId: string;
+    after?: string;
     limit?: number;
-  }) => Promise<{ data: readonly { id: string }[] }>;
+  }) => Promise<{
+    data: readonly { id: string }[];
+    listMetadata?: { after?: string | null };
+  }>;
   listUsers: (options: { directory: string; after?: string; limit?: number }) => Promise<{
     data: readonly WorkosDirectoryUserRecord[];
     listMetadata: { after?: string | null };
@@ -100,6 +108,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+function normalizeCursor(after: string | null | undefined): string | null {
+  return typeof after === 'string' && after.length > 0 ? after : null;
+}
+
 export function directoryUserEmails(user: WorkosDirectoryUserRecord): string[] {
   const seen = new Set<string>();
   const add = (value: unknown) => {
@@ -109,6 +121,11 @@ export function directoryUserEmails(user: WorkosDirectoryUserRecord): string[] {
   };
 
   add(user.email);
+  if (Array.isArray(user.emails)) {
+    for (const entry of user.emails) {
+      if (isRecord(entry)) add(entry.value);
+    }
+  }
   if (isRecord(user.rawAttributes) && Array.isArray(user.rawAttributes.emails)) {
     for (const entry of user.rawAttributes.emails) {
       if (isRecord(entry)) add(entry.value);
@@ -118,6 +135,9 @@ export function directoryUserEmails(user: WorkosDirectoryUserRecord): string[] {
 }
 
 export function directoryUserHandle(user: WorkosDirectoryUserRecord): string | null {
+  if (typeof user.username === 'string' && user.username.trim().length > 0) {
+    return user.username.trim();
+  }
   if (!isRecord(user.rawAttributes)) return null;
   for (const key of ['userName', 'username'] as const) {
     const raw = user.rawAttributes[key];
@@ -137,7 +157,7 @@ export function directoryUserCandidateName(
     .filter(Boolean)
     .join(' ')
     .trim();
-  return preferredProfileDisplayName(firstLast, user.name, emails);
+  return preferredProfileDisplayName(user.name, firstLast, emails);
 }
 
 export function planWorkosDisplayNameBatch(
@@ -176,7 +196,7 @@ export function planWorkosDisplayNameBatch(
     skipped_concurrent_change: 0,
   };
   const updates: PlannedDisplayNameUpdate[] = [];
-  const seenMatchedUserIds = new Set<string>();
+  const plannedUserIds = new Set<string>();
 
   for (const dirUser of directoryUsers) {
     counts.scanned += 1;
@@ -237,11 +257,10 @@ export function planWorkosDisplayNameBatch(
       continue;
     }
 
-    if (seenMatchedUserIds.has(matched.id)) {
+    if (plannedUserIds.has(matched.id)) {
       counts.skipped_duplicate_match += 1;
       continue;
     }
-    seenMatchedUserIds.add(matched.id);
 
     if (matchedBy === 'external_id') {
       counts.matched_external_id += 1;
@@ -260,6 +279,7 @@ export function planWorkosDisplayNameBatch(
       continue;
     }
 
+    plannedUserIds.add(matched.id);
     counts.eligible += 1;
     updates.push({
       userId: matched.id,
@@ -288,29 +308,47 @@ export async function resolveOrganizationDirectoryId(
     throw new Error('organization_has_no_workos_directory');
   }
 
-  const directories = await directorySync.listDirectories({
-    organizationId: organization.externalOrgId,
-    limit: 10,
-  });
+  const directoryIds = new Set<string>();
+  const seenCursors = new Set<string>();
+  let after: string | null = null;
+
+  for (let pageIndex = 0; pageIndex < MAX_DIRECTORY_LIST_PAGES; pageIndex += 1) {
+    const page = await directorySync.listDirectories({
+      organizationId: organization.externalOrgId,
+      ...(after !== null ? { after } : {}),
+      limit: DIRECTORY_LIST_PAGE_LIMIT,
+    });
+    for (const entry of page.data) {
+      directoryIds.add(entry.id);
+      if (requestedDirectoryId !== undefined && entry.id === requestedDirectoryId) {
+        return requestedDirectoryId;
+      }
+      if (requestedDirectoryId === undefined && directoryIds.size > 1) {
+        throw new Error('directory_ambiguous');
+      }
+    }
+
+    const nextAfter = page.data.length === 0 ? null : normalizeCursor(page.listMetadata?.after);
+    if (nextAfter === null) break;
+    if (nextAfter === after || seenCursors.has(nextAfter)) {
+      throw new Error('workos_pagination_stalled');
+    }
+    seenCursors.add(nextAfter);
+    after = nextAfter;
+  }
 
   if (requestedDirectoryId !== undefined) {
-    if (!directories.data.some(entry => entry.id === requestedDirectoryId)) {
-      throw new Error('directory_mismatch');
-    }
-    return requestedDirectoryId;
+    throw new Error('directory_mismatch');
   }
 
-  if (directories.data.length === 0) {
+  if (directoryIds.size === 0) {
     throw new Error('directory_not_found');
   }
-  if (directories.data.length > 1) {
-    throw new Error('directory_ambiguous');
-  }
-  const [directory] = directories.data;
-  if (!directory) {
+  const [directoryId] = directoryIds;
+  if (!directoryId) {
     throw new Error('directory_not_found');
   }
-  return directory.id;
+  return directoryId;
 }
 
 const defaultDeps: BackfillWorkosDisplayNamesDeps = {
@@ -425,7 +463,7 @@ export async function runWorkosDisplayNameBackfillBatch(
     }
   }
 
-  const rawAfter = page.listMetadata.after ?? null;
+  const rawAfter = normalizeCursor(page.listMetadata.after);
   if (page.data.length > 0 && rawAfter !== null && rawAfter === context.cursor) {
     throw new Error('workos_pagination_stalled');
   }

@@ -36,7 +36,7 @@ function makeDirUser(
     id: 'directory_user_1',
     firstName: 'Denis',
     lastName: 'Dupeyron',
-    name: 'Denis Dupeyron',
+    name: null,
     email: 'ddupeyron@anaconda.com',
     state: 'active',
     ...overrides,
@@ -44,9 +44,11 @@ function makeDirUser(
 }
 
 describe('backfill-workos-display-names helpers', () => {
-  it('extracts deduplicated lowercased emails and handles from rawAttributes', () => {
+  it('extracts deduplicated lowercased emails and handles from top-level fields and rawAttributes', () => {
     const user = makeDirUser({
       email: ' DDUPEYRON@anaconda.com ',
+      emails: [{ value: 'alias@anaconda.com' }],
+      username: 'denis_handle',
       rawAttributes: {
         userName: 'ddupeyron',
         emails: [
@@ -58,12 +60,27 @@ describe('backfill-workos-display-names helpers', () => {
     });
     expect(directoryUserEmails(user)).toEqual([
       'ddupeyron@anaconda.com',
+      'alias@anaconda.com',
       'denis.dupeyron@anaconda.com',
     ]);
-    expect(directoryUserHandle(user)).toBe('ddupeyron');
+    expect(directoryUserHandle(user)).toBe('denis_handle');
+
+    const rawOnly = makeDirUser({
+      email: null,
+      rawAttributes: { userName: 'ddupeyron', emails: [{ value: 'ddupeyron@anaconda.com' }] },
+    });
+    expect(directoryUserEmails(rawOnly)).toEqual(['ddupeyron@anaconda.com']);
+    expect(directoryUserHandle(rawOnly)).toBe('ddupeyron');
   });
 
-  it('prefers firstName + lastName over local-part name and falls back to name when split fields are absent', () => {
+  it('prefers full name over partial split fields and falls back to firstName + lastName when name is a local-part fallback', () => {
+    expect(
+      directoryUserCandidateName(
+        makeDirUser({ firstName: 'Denis', lastName: null, name: 'Denis Dupeyron' }),
+        ['ddupeyron@anaconda.com']
+      )
+    ).toBe('Denis Dupeyron');
+
     expect(
       directoryUserCandidateName(
         makeDirUser({ firstName: 'Denis', lastName: 'Dupeyron', name: 'ddupeyron' }),
@@ -266,6 +283,47 @@ describe('backfill-workos-display-names helpers', () => {
     expect(plan.counts.skipped_duplicate_match).toBe(1);
     expect(plan.updates).toHaveLength(1);
   });
+
+  it('allows a later duplicate directory record with a real name to upgrade after an earlier handle-only match', () => {
+    const existing: ExistingOrgMember[] = [
+      {
+        id: 'user-owen',
+        externalId: null,
+        googleUserEmail: 'oprice@anaconda.com',
+        googleUserName: 'oprice',
+      },
+    ];
+    const directoryUsers = [
+      makeDirUser({
+        id: 'directory_user_1',
+        firstName: 'oprice_handle',
+        lastName: null,
+        name: null,
+        username: 'oprice_handle',
+        email: 'oprice@anaconda.com',
+      }),
+      makeDirUser({
+        id: 'directory_user_2',
+        firstName: 'Owen',
+        lastName: 'Price',
+        name: 'Owen Price',
+        email: 'oprice@anaconda.com',
+      }),
+    ];
+
+    const plan = planWorkosDisplayNameBatch(directoryUsers, existing);
+    expect(plan.counts.eligible).toBe(1);
+    expect(plan.counts.skipped_already_named).toBe(1);
+    expect(plan.counts.skipped_duplicate_match).toBe(0);
+    expect(plan.updates).toEqual<PlannedDisplayNameUpdate[]>([
+      {
+        userId: 'user-owen',
+        previousName: 'oprice',
+        nextName: 'Owen Price',
+        matchedBy: 'email',
+      },
+    ]);
+  });
 });
 
 describe('resolveOrganizationDirectoryId', () => {
@@ -326,6 +384,22 @@ describe('resolveOrganizationDirectoryId', () => {
         multi
       )
     ).rejects.toThrow('directory_mismatch');
+
+    const paginated: WorkosDirectorySyncClient = {
+      listDirectories: jest.fn(async ({ after }) =>
+        after === undefined
+          ? { data: [{ id: 'directory_p1' }], listMetadata: { after: 'dir_page_2' } }
+          : { data: [{ id: 'directory_p2' }], listMetadata: { after: '' } }
+      ),
+      listUsers: jest.fn(),
+    };
+    await expect(
+      resolveOrganizationDirectoryId(
+        { id: ORG_ID, directoryId: null, externalOrgId: 'org_123' },
+        'directory_p2',
+        paginated
+      )
+    ).resolves.toBe('directory_p2');
   });
 
   it('fails closed when organization has neither directory_id nor external_org_id', async () => {
@@ -466,6 +540,25 @@ describe('runWorkosDisplayNameBackfillBatch', () => {
     expect(result.counts.eligible).toBe(2);
     expect(result.counts.updated).toBe(1);
     expect(result.counts.skipped_concurrent_change).toBe(1);
+  });
+
+  it('normalizes an empty-string WorkOS after cursor on the final page to null', async () => {
+    const { deps } = makeDeps({
+      pageData: [makeDirUser()],
+      after: '',
+      members: [],
+    });
+
+    const result = await runWorkosDisplayNameBackfillBatch(
+      {
+        mode: 'dry-run',
+        args: BackfillWorkosDisplayNamesArgsSchema.parse({ organizationId: ORG_ID }),
+        cursor: 'cursor_last',
+      },
+      deps
+    );
+
+    expect(result.nextCursor).toBeNull();
   });
 
   it('rejects a stalled WorkOS pagination cursor on a non-empty page', async () => {

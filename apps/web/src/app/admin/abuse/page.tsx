@@ -10,9 +10,9 @@ import { BlacklistedDomains } from '../components/BlacklistedDomains';
 import { SafetyIdentifiers } from '../components/SafetyIdentifiers';
 
 const tools = [
-  { value: 'safety-identifiers', label: 'Safety Identifiers', Content: SafetyIdentifiers },
   { value: 'bulk-block', label: 'Bulk Block', Content: AbuseBulkBlock },
   { value: 'blacklisted-domains', label: 'Blacklisted Domains', Content: BlacklistedDomains },
+  { value: 'safety-identifiers', label: 'Safety Identifiers', Content: SafetyIdentifiers },
 ];
 
 function AbuseTools() {

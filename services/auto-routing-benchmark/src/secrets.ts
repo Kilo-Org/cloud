@@ -14,7 +14,7 @@ import { honoExecutionCtx, type StsBinding } from '@kilocode/worker-utils/sts-se
  * both.
  *
  * `INTERNAL_API_SECRET` has no production read: the non-production legacy gateway arm
- * (`BENCHMARK_CASE_GATEWAY_AUTH=legacy`, local `pnpm dev`) reads it from its local STS bundle and
+ * reads it from its local STS bundle and
  * signs the gateway assignment with it. It never verifies a case capability; only
  * `BENCHMARK_CASE_CAPABILITY_SECRET` does. Production pins the gateway arm to STS, so the policy
  * no longer grants the name.

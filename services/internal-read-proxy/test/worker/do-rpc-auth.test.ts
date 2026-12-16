@@ -1,16 +1,11 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
-import {
-  createDoRpcAuthToken,
-  doRpcAuthMode,
-  signDoRpcCall,
-  verifyDoRpcAuth,
-} from '../../src/do-rpc-auth';
+import { createDoRpcAuthToken, signDoRpcCall, verifyDoRpcAuth } from '../../src/do-rpc-auth';
 import type { Env } from '../../src/env';
 import { sha256Hex } from '../../src/token-ledger';
 import { readDoRpcHmacSecrets } from '../../src/upstream';
 
-// Mirrors the `IRP_DO_RPC_HMAC_KEY` / `_PREVIOUS` vars in wrangler.test.jsonc.
+// Mirrors the keys of the rpc-auth test project.
 const TEST_KEY = 'irp-do-rpc-test-hmac-key-0123456789';
 const PREVIOUS_KEY = 'irp-do-rpc-prev-hmac-key-0123456789';
 const WRONG_KEY = 'irp-do-rpc-wrong-hmac-key-9876543210';
@@ -20,7 +15,6 @@ const keylessEnv: Env = {
   STS: undefined,
   IRP_DO_RPC_HMAC_KEY: undefined,
   IRP_DO_RPC_HMAC_KEY_PREVIOUS: undefined,
-  IRP_DO_RPC_AUTH_MODE: 'dual-accept',
 };
 const keyedEnv: Env = { ...keylessEnv, IRP_DO_RPC_HMAC_KEY: TEST_KEY };
 
@@ -55,15 +49,16 @@ const MINT = {
   permissionGeneration: 1,
 };
 
-describe('DO RPC HMAC caller authentication (dual-accept)', () => {
-  it('accepts a valid HMAC token and an absent token on TokenLedgerDO', async () => {
+describe('DO RPC HMAC caller authentication', () => {
+  it('requires a valid HMAC token on TokenLedgerDO', async () => {
     const stub = ledgerStub('rpc-auth-valid');
     const minted = await stub.mint({ ...MINT, nowMs: Date.now() }, await ledgerToken(stub, 'mint'));
     expect(minted.status).toBe('minted');
 
-    // Dual-accept: an un-updated caller presenting no token still works.
-    const legacy = await stub.list({ subject: MINT.subject, service: 'db' });
-    expect(legacy.status).toBe('listed');
+    expect(await stub.list({ subject: MINT.subject, service: 'db' })).toEqual({
+      status: 'forbidden',
+      reason: 'do_rpc_auth_refused',
+    });
     const signed = await stub.list(
       { subject: MINT.subject, service: 'db' },
       await ledgerToken(stub, 'list')
@@ -321,14 +316,18 @@ describe('verifyDoRpcAuth / signDoRpcCall units', () => {
     });
   });
 
-  it('refuses an absent token in enforce mode once keyed, accepts it in dual-accept', async () => {
-    expect(await verifyDoRpcAuth(keyedEnv, { ...input })).toEqual({
-      mode: 'legacy',
-      reason: 'absent',
-    });
-    const enforceEnv: Env = { ...keyedEnv, IRP_DO_RPC_AUTH_MODE: 'enforce' };
-    expect(await verifyDoRpcAuth(enforceEnv, { ...input })).toEqual({ mode: 'refused' });
+  it('refuses an absent token once keyed', async () => {
+    expect(await verifyDoRpcAuth(keyedEnv, input)).toEqual({ mode: 'refused' });
   });
+
+  it.each(['production', 'staging', ''])(
+    'reports unavailable when there is no key in %j',
+    async ENVIRONMENT => {
+      expect(await verifyDoRpcAuth({ ...keylessEnv, ENVIRONMENT }, input)).toEqual({
+        mode: 'unavailable',
+      });
+    }
+  );
 
   it('fails closed as unavailable on a present-but-malformed key (incl. the old 16-char floor)', async () => {
     for (const bad of ['short', '0123456789abcdef', ' '.repeat(40)]) {
@@ -402,15 +401,5 @@ describe('verifyDoRpcAuth / signDoRpcCall units', () => {
       mode: 'unavailable',
     });
     expect(Date.now() - started).toBeLessThan(1_500);
-  });
-
-  it('fails closed on an unknown IRP_DO_RPC_AUTH_MODE value instead of silently falling back to dual-accept', async () => {
-    expect(() => doRpcAuthMode({ ...keylessEnv, IRP_DO_RPC_AUTH_MODE: 'enforced' })).toThrow();
-    expect(() => doRpcAuthMode({ ...keylessEnv, IRP_DO_RPC_AUTH_MODE: 'Enforce' })).toThrow();
-    expect(doRpcAuthMode({ ...keylessEnv, IRP_DO_RPC_AUTH_MODE: undefined })).toBe('dual-accept');
-    expect(doRpcAuthMode({ ...keylessEnv, IRP_DO_RPC_AUTH_MODE: 'enforce' })).toBe('enforce');
-    await expect(
-      verifyDoRpcAuth({ ...keyedEnv, IRP_DO_RPC_AUTH_MODE: 'enforced' }, input)
-    ).resolves.toEqual({ mode: 'unavailable' });
   });
 });

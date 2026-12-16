@@ -12,11 +12,12 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { availableParallelism, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import test from 'node:test';
+import { after, describe, test as nodeTest } from 'node:test';
 import { runInNewContext } from 'node:vm';
+import { isMainThread, parentPort, Worker } from 'node:worker_threads';
 
 import { load } from 'js-yaml';
 
@@ -42,6 +43,14 @@ const blacksmithCheckout = 'useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd
 const mirrorCheckout = 'useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8';
 const blacksmithRunner =
   /^(?:blacksmith-[a-z0-9-]+|\$\{\{ (?:matrix\.workspace\.runner \|\| )?vars\.RUNNER_(?:DEFAULT|MEDIUM|LARGE)_LABEL \|\| 'blacksmith-[a-z0-9-]+' \}\})$/;
+
+// The tests run synchronously (spawnSync, git, files), so concurrent node:test callbacks
+// cannot overlap them in one thread. Collect each registration and run the tests on a
+// worker-thread pool; the tests are independent and create unique temporary fixtures.
+const tests = [];
+function test(name, fn) {
+  tests.push({ name, fn });
+}
 
 test('either manual Worker deploy refuses UTS without the exact SHA migration result', () => {
   const cwd = fileURLToPath(new URL('../', import.meta.url));
@@ -6911,3 +6920,116 @@ fi
     rmSync(fixture, { recursive: true, force: true });
   }
 });
+
+if (!isMainThread) {
+  parentPort.on('message', async index => {
+    const cleanups = [];
+    let failure;
+    try {
+      await tests[index].fn({ after: cleanup => cleanups.push(cleanup) });
+    } catch (error) {
+      failure = error;
+    }
+    for (const cleanup of cleanups.reverse()) {
+      try {
+        cleanup();
+      } catch (error) {
+        failure ??= error;
+      }
+    }
+    if (failure === undefined) {
+      parentPort.postMessage({ ok: true });
+    } else {
+      parentPort.postMessage({
+        ok: false,
+        error: {
+          name: failure instanceof Error ? failure.name : 'Error',
+          message: failure instanceof Error ? failure.message : String(failure),
+          stack: failure instanceof Error ? failure.stack : undefined,
+        },
+      });
+    }
+  });
+} else {
+  const workerConcurrency = Math.max(1, Math.min(tests.length, availableParallelism()));
+  const workers = [];
+  const queue = [];
+
+  function spawnWorker() {
+    const state = { worker: null, job: null, exited: false };
+    state.worker = new Worker(new URL(import.meta.url));
+    state.worker.on('message', message => {
+      const job = state.job;
+      state.job = null;
+      if (!job) return;
+      if (message.ok) {
+        job.resolve();
+      } else {
+        const error = new Error(message.error.message);
+        error.name = message.error.name;
+        if (message.error.stack) error.stack = message.error.stack;
+        job.reject(error);
+      }
+      dispatch();
+    });
+    const fail = error => {
+      if (state.exited) return;
+      state.exited = true;
+      const index = workers.indexOf(state);
+      if (index !== -1) workers.splice(index, 1);
+      const job = state.job;
+      state.job = null;
+      job?.reject(error instanceof Error ? error : new Error(String(error)));
+      dispatch();
+    };
+    state.worker.on('error', fail);
+    state.worker.on('exit', code => {
+      fail(new Error(`deployment workflow test worker exited with code ${code}`));
+    });
+    workers.push(state);
+    return state;
+  }
+
+  function dispatch() {
+    while (queue.length > 0) {
+      let state = workers.find(candidate => candidate.job === null && !candidate.exited);
+      if (!state) {
+        if (workers.length >= workerConcurrency) return;
+        const job = queue.shift();
+        try {
+          state = spawnWorker();
+        } catch (error) {
+          job.reject(error instanceof Error ? error : new Error(String(error)));
+          continue;
+        }
+        state.job = job;
+        state.worker.postMessage(job.index);
+        continue;
+      }
+      const job = queue.shift();
+      state.job = job;
+      state.worker.postMessage(job.index);
+    }
+  }
+
+  function runTest(index) {
+    return new Promise((resolve, reject) => {
+      queue.push({ index, resolve, reject });
+      dispatch();
+    });
+  }
+
+  async function closeWorkers() {
+    for (const state of workers.splice(0)) {
+      state.exited = true;
+      await state.worker.terminate();
+    }
+  }
+
+  describe('deployment workflows', { concurrency: true }, () => {
+    tests.forEach(({ name }, index) => {
+      nodeTest(name, () => runTest(index));
+    });
+    after(closeWorkers);
+  });
+}

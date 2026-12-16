@@ -3073,7 +3073,9 @@
       "KWF_SLACK_ALERT_WEBHOOK_URL"
     ],
     "scopes": [
-      "uts:bot-token.mint"
+      "uts:bot-token.mint",
+      "internal-read-proxy:axiom.read",
+      "internal-read-proxy:db.explain"
     ],
     "dynamic": [
       {

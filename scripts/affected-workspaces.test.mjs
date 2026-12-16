@@ -4,8 +4,10 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import {
+  LINT_GROUPS,
   isModuleSpecifier,
   isNeutral,
+  lintGroupForWorkspace,
   packageTypecheckGroups,
   packageTypecheckGroupsForRepository,
   selectAffected,
@@ -220,10 +222,10 @@ test('a single-package build action selects its package and that package readers
     assert.deepEqual(select([file]).dirs, ['apps/mobile', 'packages/harness-sdk'], file);
   }
   // The trpc rows run only on a full check, so the key change starts no
-  // typecheck row; the rest lint group still covers every workspace it lints.
+  // typecheck row; the packages lint group still covers every workspace it lints.
   assert.deepEqual(selectGroups(select(['scripts/trpc-declaration-key.mjs'])), {
     typecheck_groups: [],
-    lint_groups: ['rest'],
+    lint_groups: ['packages'],
   });
 });
 
@@ -285,7 +287,7 @@ test('a lint-only input lints every workspace and typechecks none', () => {
     );
     assert.deepEqual(
       selectGroups(result),
-      { typecheck_groups: [], lint_groups: ['trpc', 'web', 'rest'] },
+      { typecheck_groups: [], lint_groups: ['trpc', 'web', 'packages', 'services'] },
       file
     );
   }
@@ -334,14 +336,14 @@ test('a selection that affects the extension leaves both trpc rows out', () => {
   };
   assert.deepEqual(groups(reachedFromMobile), {
     typecheck_groups: ['web'],
-    lint_groups: ['web', 'rest'],
+    lint_groups: ['web', 'packages'],
   });
   assert.deepEqual(
     groups({
       dirs: ['apps/extension', 'packages/trpc'],
       packages: ['@kilocode/trpc', 'kilo-extension'],
     }),
-    { typecheck_groups: [], lint_groups: ['rest'] }
+    { typecheck_groups: [], lint_groups: ['packages'] }
   );
 });
 
@@ -354,7 +356,7 @@ test('a full check keeps every group, including both trpc rows', () => {
     }),
     {
       typecheck_groups: ['web', 'trpc', 'packages-1', 'packages-2'],
-      lint_groups: ['trpc', 'web', 'rest'],
+      lint_groups: ['trpc', 'web', 'packages', 'services'],
     }
   );
 });
@@ -366,7 +368,7 @@ test('a check-script change keeps that check full and leaves the other quiet', (
   });
   assert.deepEqual(groups({ full_checks: ['lint'] }), {
     typecheck_groups: [],
-    lint_groups: ['trpc', 'web', 'rest'],
+    lint_groups: ['trpc', 'web', 'packages', 'services'],
   });
 });
 
@@ -377,26 +379,56 @@ test('a partial selection keeps only the groups its workspaces need', () => {
   });
   assert.deepEqual(groups({ packages: ['@kilocode/storybook'], dirs: ['apps/storybook'] }), {
     typecheck_groups: ['web'],
-    lint_groups: ['rest'],
+    lint_groups: ['packages'],
   });
   const dbGroup = packageTypecheckGroupsForRepository()['packages-1'].includes('@kilocode/db')
     ? 'packages-1'
     : 'packages-2';
   assert.deepEqual(groups({ packages: ['@kilocode/db'], dirs: ['packages/db'] }), {
     typecheck_groups: [dbGroup],
-    lint_groups: ['rest'],
+    lint_groups: ['packages'],
   });
   // @kilocode/trpc is built by the trpc-declarations producer, and kilo-app
   // typechecks and lints in kilo-app CI: neither selects a typecheck row, and
-  // only the trpc package's own sources reach the rest lint group.
+  // only the trpc package's own sources reach the packages lint group.
   assert.deepEqual(groups({ packages: ['@kilocode/trpc'], dirs: ['packages/trpc'] }), {
     typecheck_groups: [],
-    lint_groups: ['rest'],
+    lint_groups: ['packages'],
   });
   assert.deepEqual(groups({ packages: ['kilo-app'], dirs: ['apps/mobile'] }), {
     typecheck_groups: [],
     lint_groups: [],
   });
+  assert.deepEqual(groups({ dirs: ['services/leaf'] }), {
+    typecheck_groups: [],
+    lint_groups: ['services'],
+  });
+  assert.deepEqual(groups({ dirs: ['services/leaf', 'packages/db'] }), {
+    typecheck_groups: [],
+    lint_groups: ['packages', 'services'],
+  });
+});
+
+test('the lint groups cover every workspace exactly once', () => {
+  assert.deepEqual(LINT_GROUPS, ['trpc', 'web', 'packages', 'services']);
+  const dirs = [...items.map(item => item.dir), 'apps/extension', 'apps/storybook'];
+  const byGroup = new Map(LINT_GROUPS.map(group => [group, []]));
+  for (const dir of dirs) {
+    const group = lintGroupForWorkspace(dir);
+    assert.ok(LINT_GROUPS.includes(group), `${dir} belongs to a lint group`);
+    byGroup.get(group).push(dir);
+  }
+  assert.deepEqual(
+    [...byGroup.values()].flat().sort(),
+    [...dirs].sort(),
+    'the groups cover every workspace once with no gap'
+  );
+  assert.deepEqual(byGroup.get('trpc'), ['apps/mobile', 'apps/extension']);
+  assert.deepEqual(byGroup.get('web'), ['apps/web']);
+  assert.ok(byGroup.get('packages').every(dir => !dir.startsWith('services/')));
+  assert.ok(byGroup.get('services').every(dir => dir.startsWith('services/')));
+  assert.ok(byGroup.get('services').includes('services/agent/wrapper'));
+  assert.deepEqual(groups({ full_checks: ['lint'] }).lint_groups, LINT_GROUPS);
 });
 
 test('the groups mode prints the groups for a selection on standard input', () => {
@@ -416,7 +448,7 @@ test('the groups mode prints the groups for a selection on standard input', () =
   });
   assert.deepEqual(JSON.parse(full), {
     typecheck_groups: ['web', 'trpc', 'packages-1', 'packages-2'],
-    lint_groups: ['trpc', 'web', 'rest'],
+    lint_groups: ['trpc', 'web', 'packages', 'services'],
   });
 });
 

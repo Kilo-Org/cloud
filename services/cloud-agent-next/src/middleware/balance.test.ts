@@ -352,7 +352,6 @@ describe('balanceMiddleware', () => {
         }),
       };
       const requestEnv = {
-        INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
         STS_ENVIRONMENT: 'production',
       } as Env;
       const valid = await postTrpcApp(app, '/trpc/prepareSession', {}, { headers, requestEnv });

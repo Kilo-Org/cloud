@@ -409,7 +409,6 @@ it('authorizes only the claimed erasure subject and cleans up an absent owned le
   try {
     const token = await mint(STS_SESSION_INGEST_ACCOUNT_ERASURE.scope);
     const call = ({
-      enabled = true,
       sessionId = rootLeafSessionId,
       claim = claimToken,
       bearer = token,
@@ -425,10 +424,8 @@ it('authorizes only the claimed erasure subject and cleans up an absent owned le
         {
           ...boundEnv(),
           STS_ENVIRONMENT: 'production',
-          SESSION_INGEST_ACCOUNT_ERASURE_ACCEPT: enabled ? 'sts-only' : undefined,
         }
       );
-    expect((await call({ enabled: false })).status).toBe(404);
     expect(
       (await call({ bearer: await mint(STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE.scope) }))
         .status

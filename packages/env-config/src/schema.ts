@@ -177,6 +177,7 @@ const ManualVarEntrySchema = z.strictObject({
    */
   manual: z.literal(true),
   targets: z.array(TargetBindingSchema).min(1).optional(),
+  allowPublicName: z.string().min(8).max(300).optional(),
 });
 
 export const VarEntrySchema = z.union([ManualVarEntrySchema, ManagedVarEntrySchema]);

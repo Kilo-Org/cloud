@@ -163,13 +163,12 @@ describe('Sentry STS workload authentication', () => {
     const proxy = await setup(fetchUpstream, verifier);
     const cases: [string, unknown][] = [
       [PATHS.dbQuery, { sql: 'SELECT 1' }],
-      [PATHS.dbExplain, { sql: 'SELECT 1' }],
-      [PATHS.axiomApl, { apl: "['kilo-gateway'] | take 1" }],
       [PATHS.r2List, { bucket: 'cloud-agent-runtime' }],
       [PATHS.r2Head, { bucket: 'cloud-agent-runtime', key: 'object-key' }],
       [PATHS.r2Get, { bucket: 'cloud-agent-runtime', key: 'object-key' }],
       [PATHS.analyticsEngineSql, { sql: 'SELECT 1' }],
     ];
+
     const rateRowsBefore = await runInDurableObject(
       tokenLedgerStub(env, CONFIG, 'sentry'),
       (_instance, state) =>

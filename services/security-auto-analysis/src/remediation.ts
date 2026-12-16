@@ -1350,16 +1350,9 @@ function buildRemediationCallbackTarget(
   url: string;
   headers: { 'X-Callback-Token': string };
 } {
-  const baseUrl =
-    env.SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE === 'web'
-      ? env.SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL.replace(/\/$/, '')
-      : env.SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL.replace(/\/$/, '');
-  const path =
-    env.SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE === 'web'
-      ? `/api/internal/security-remediation-callback/${attemptId}`
-      : `/internal/security-remediation-callback/${attemptId}`;
+  const baseUrl = env.SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL.replace(/\/$/, '');
   return {
-    url: `${baseUrl}${path}?attempt=${encodeURIComponent(attemptToken)}`,
+    url: `${baseUrl}/internal/security-remediation-callback/${attemptId}?attempt=${encodeURIComponent(attemptToken)}`,
     headers: { 'X-Callback-Token': callbackToken },
   };
 }
@@ -1398,15 +1391,15 @@ async function launchAttempt(params: {
     }
     repoFullName = resolved.fullName;
   }
-  const [nextAuthSecret, callbackTokenSecret] = await Promise.all([
-    readSecurityAutoAnalysisSecret(params.env, 'NEXTAUTH_SECRET', params.ctx),
-    readSecurityAutoAnalysisSecret(params.env, 'CALLBACK_TOKEN_SECRET', params.ctx),
-  ]);
+  const nextAuthSecret = await readSecurityAutoAnalysisSecret(
+    params.env,
+    'NEXTAUTH_SECRET',
+    params.ctx
+  );
   const authToken = await generateControlToken(
     params.actor,
     nextAuthSecret,
     resolveRuntimeEnvironment(params.env.ENVIRONMENT),
-    params.env.SHARED_RESOURCE_TOKENS_ENABLED,
     params.owner.type === 'org' ? params.owner.id : undefined
   );
   const attemptToken = randomUUID();
@@ -1416,7 +1409,11 @@ async function launchAttempt(params: {
       params.env,
       params.attempt.id,
       await deriveCallbackToken({
-        secret: callbackTokenSecret,
+        secret: await readSecurityAutoAnalysisSecret(
+          params.env,
+          'CALLBACK_TOKEN_SECRET',
+          params.ctx
+        ),
         scope: 'security-remediation-callback',
         resourceParts: [params.attempt.id, attemptToken],
       }),
@@ -3008,7 +3005,6 @@ export async function cancelRemediation(params: {
       actor,
       nextAuthSecret,
       resolveRuntimeEnvironment(params.env.ENVIRONMENT),
-      params.env.SHARED_RESOURCE_TOKENS_ENABLED,
       owner.type === 'org' ? owner.id : undefined
     );
     await interruptCloudAgentSession({

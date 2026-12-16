@@ -53,7 +53,7 @@ function stsEnv() {
   // Only the fields these requests read; the cast stands in for the rest of the Worker env.
   const env = {
     KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.ai',
-    BYOC_LOOKUP_SENDER_AUTH: 'sts',
+    ENVIRONMENT: 'production',
     STS,
   } as unknown as Env;
   return { env, STS };
@@ -96,7 +96,7 @@ afterEach(() => {
   vi.mocked(stsSender.readStsToken).mockClear();
 });
 
-describe('BYOC requests under BYOC_LOOKUP_SENDER_AUTH=sts', () => {
+describe('BYOC requests using production STS', () => {
   it('hands every token read the invocation context', async () => {
     const ctx = { waitUntil: vi.fn() };
     const fetchMock = vi.fn(async (url: string) =>
@@ -175,7 +175,7 @@ describe('BYOC requests under BYOC_LOOKUP_SENDER_AUTH=sts', () => {
       projectByocVercelSnapshotMissing(
         {
           ...env,
-          BYOC_LOOKUP_SENDER_AUTH: undefined,
+          ENVIRONMENT: undefined,
           INTERNAL_API_SECRET_PROD: { get: async () => 'internal-secret' },
         },
         snapshot

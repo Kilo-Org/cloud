@@ -352,36 +352,19 @@ describe('internal web credentials', () => {
 });
 
 describe('security analysis callback ingress', () => {
-  it('does not admit an HTTP HMAC or caller props in binding-only mode', async () => {
+  it('does not admit an HTTP HMAC or caller props in production', async () => {
     const get = vi.fn(async () => CALLBACK_SECRET);
     const response = await worker.fetch(
       callbackRequest({ 'X-Callback-Token': await callbackTokenFor() }),
       {
         CALLBACK_TOKEN_SECRET: { get },
-        SECURITY_CALLBACK_CREDENTIAL_ACCEPT: 'binding-only',
+        ENVIRONMENT: 'production',
       } as unknown as CloudflareEnv,
       { props: { caller: 'cloud-agent-next' } } as unknown as ExecutionContext
     );
     expect(response.status).toBe(401);
     expect(get).not.toHaveBeenCalled();
   });
-
-  it.each([undefined, 'legacy-only', 'legacy-and-binding'] as const)(
-    'pins production to binding-only when the switch is %j',
-    async mode => {
-      const get = vi.fn(async () => CALLBACK_SECRET);
-      const response = await worker.fetch(
-        callbackRequest({ 'X-Callback-Token': await callbackTokenFor() }),
-        {
-          ENVIRONMENT: 'production',
-          ...(mode === undefined ? {} : { SECURITY_CALLBACK_CREDENTIAL_ACCEPT: mode }),
-          CALLBACK_TOKEN_SECRET: { get },
-        } as unknown as CloudflareEnv
-      );
-      expect(response.status).toBe(401);
-      expect(get).not.toHaveBeenCalled();
-    }
-  );
 
   it('rejects callback traffic without a scoped callback token', async () => {
     const response = await worker.fetch(callbackRequest(), {

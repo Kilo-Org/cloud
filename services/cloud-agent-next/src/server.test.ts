@@ -203,8 +203,7 @@ type MockEnv = {
     idFromName: ReturnType<typeof vi.fn>;
     get: ReturnType<typeof vi.fn>;
   };
-  INTERNAL_CREDENTIAL_ACCEPT?: Env['INTERNAL_CREDENTIAL_ACCEPT'];
-  INTERNAL_ROUTES_CREDENTIAL_ACCEPT?: Env['INTERNAL_ROUTES_CREDENTIAL_ACCEPT'];
+  ENVIRONMENT?: Env['ENVIRONMENT'];
   STS_ENVIRONMENT?: Env['STS_ENVIRONMENT'];
   STS_ISSUER?: Env['STS_ISSUER'];
   UTS_TICKET_REDEEMER?: Env['UTS_TICKET_REDEEMER'];
@@ -2353,7 +2352,7 @@ describe('server /internal/* credential mode', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const env = {
       ...createEnv(),
-      INTERNAL_ROUTES_CREDENTIAL_ACCEPT: 'sts-only',
+      ENVIRONMENT: 'production',
       STS_ENVIRONMENT: 'production',
     };
     const response = await fetchWorker(
@@ -2375,7 +2374,6 @@ describe('server /internal/* credential mode', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const env = {
       ...createEnv(),
-      INTERNAL_ROUTES_CREDENTIAL_ACCEPT: 'legacy-and-sts',
       STS_ENVIRONMENT: 'production',
     };
     const challenge = await fetchWorker(
@@ -2392,10 +2390,10 @@ describe('server /internal/* credential mode', () => {
       'https://cloud-agent-next.kilosessions.ai/.well-known/oauth-protected-resource/internal'
     );
 
-    const routesOnly = await fetchWorker(new Request(metadataUrl ?? ''), env);
-    expect(routesOnly.status).toBe(200);
-    expect(routesOnly.headers.get('cache-control')).toBe('public, max-age=300');
-    await expect(routesOnly.json()).resolves.toEqual({
+    const metadata = await fetchWorker(new Request(metadataUrl ?? ''), env);
+    expect(metadata.status).toBe(200);
+    expect(metadata.headers.get('cache-control')).toBe('public, max-age=300');
+    await expect(metadata.json()).resolves.toEqual({
       resource: 'https://cloud-agent-next.kilosessions.ai/internal',
       authorization_servers: ['https://sts.kilo-sts.dev'],
       scopes_supported: [
@@ -2408,23 +2406,12 @@ describe('server /internal/* credential mode', () => {
         'cloud-agent-next:byoc.aws-setup',
         'cloud-agent-next:streams.close',
         'cloud-agent-next:widget-approval-key.read',
-      ],
-    });
-
-    const both = await fetchWorker(new Request(metadataUrl ?? ''), {
-      ...env,
-      INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
-    });
-    const body = (await both.json()) as { scopes_supported: string[] };
-    expect(body.scopes_supported).toHaveLength(13);
-    expect(body.scopes_supported).toEqual(
-      expect.arrayContaining([
         'cloud-agent-next:session.prepare',
         'cloud-agent-next:session.update',
         'cloud-agent-next:session.cleanup',
         'cloud-agent-next:balance.bypass',
-      ])
-    );
+      ],
+    });
   });
 
   it('serves STS metadata only for a configured environment, and never at the root user-metadata path', async () => {
@@ -2435,7 +2422,7 @@ describe('server /internal/* credential mode', () => {
     // An explicit local issuer opens the loopback resource and names that same issuer.
     const local = await fetchWorker(new Request(`${metadata}/internal`), {
       ...createEnv(),
-      INTERNAL_ROUTES_CREDENTIAL_ACCEPT: 'sts-only',
+      ENVIRONMENT: 'development',
       STS_ENVIRONMENT: 'development',
       STS_ISSUER: 'http://localhost:8825',
     });
@@ -2446,8 +2433,7 @@ describe('server /internal/* credential mode', () => {
     });
     const root = await fetchWorker(new Request(metadata), {
       ...createEnv(),
-      INTERNAL_ROUTES_CREDENTIAL_ACCEPT: 'sts-only',
-      INTERNAL_CREDENTIAL_ACCEPT: 'sts-only',
+      ENVIRONMENT: 'production',
       STS_ENVIRONMENT: 'production',
     });
     expect(root.status).toBe(404);
@@ -2788,7 +2774,7 @@ describe('server /internal/widgets/approval-key', () => {
       const { env, getPendingInteractions } = envWithPending([{ id: 'per_widget_1' }]);
       const response = await worker.fetch(
         approvalKeyRequest(body, null),
-        { ...env, INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts' } as unknown as Env,
+        env as unknown as Env,
         { props } as ExecutionContext
       );
       expect(response.status).toBe(401);

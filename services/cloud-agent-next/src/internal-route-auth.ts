@@ -15,7 +15,6 @@ import {
   callerLabel,
   observeInternalAuth,
 } from '@kilocode/worker-utils/internal-auth-observation';
-import { internalCredentialAcceptance } from '@kilocode/worker-utils/internal-service-receiver';
 import type { Context } from 'hono';
 import type { HonoContext } from './hono-context.js';
 import {
@@ -25,8 +24,8 @@ import {
   ORG_PENDING_INTERACTIONS_FORWARD,
   checkInternalApiKey,
   internalServiceReceiver,
-  logMisconfigured,
   logStsRefusal,
+  requiresInternalSts,
   type ServiceContract,
 } from './internal-service-auth.js';
 import { requestContext } from './request-context.js';
@@ -133,8 +132,6 @@ export const INTERNAL_ROUTES = {
 } as const satisfies Record<string, InternalRouteContract>;
 export type InternalRoute = keyof typeof INTERNAL_ROUTES;
 
-const NO_STORE = { 'cache-control': 'no-store' };
-
 /** The pre-phase-4 check, unchanged: `INTERNAL_API_SECRET` in `x-internal-api-key`. */
 async function legacyCheck(
   c: Context<HonoContext>,
@@ -175,61 +172,34 @@ async function stsCheck(c: Context<HonoContext>, route: InternalRoute): Promise<
   });
 }
 
-/** Production admits only STS on every route; other environments read their own selector. */
-function internalRoutesAcceptance(env: Env) {
-  return internalCredentialAcceptance(env.INTERNAL_ROUTES_CREDENTIAL_ACCEPT, {
-    production: env.ENVIRONMENT === 'production',
-  });
-}
-
-/**
- * The guard of one `/internal/*` route: null admits, a response refuses. `legacy-only` builds no
- * verifier and reads no new header.
- */
+/** Only local profiles that use the legacy secret source can admit the shared key. */
 export async function requireInternalApi(
   c: Context<HonoContext>,
   route: InternalRoute
 ): Promise<Response | null> {
-  const acceptance = internalRoutesAcceptance(c.env);
-  if (acceptance === null) {
-    logMisconfigured('accept_mode');
-    return Response.json({ error: 'server_misconfigured' }, { status: 500, headers: NO_STORE });
+  if (
+    !requiresInternalSts(c.env) &&
+    !c.req.raw.headers.has(INTERNAL_SERVICE_AUTHORIZATION_HEADER)
+  ) {
+    return legacyCheck(c, route);
   }
-  const credential = acceptance.sts
-    ? (c.req.header(INTERNAL_SERVICE_AUTHORIZATION_HEADER) ?? null)
-    : null;
-  // Without a service token, `legacy-and-sts` runs the legacy path; `sts-only` never reads the
-  // secret.
-  if (credential === null && acceptance.legacy) return legacyCheck(c, route);
-  if (!acceptance.sts) return c.text('Invalid or missing internal API key', 401);
   return stsCheck(c, route);
 }
 
 /**
  * `GET /.well-known/oauth-protected-resource/internal` (RFC 9728): the metadata every STS challenge
- * names. It answers only while some guard admits STS and `STS_ENVIRONMENT` resolves; otherwise
- * null, and the route answers the Worker's ordinary 404, so the legacy default serves nothing.
- * Everything comes from configuration and code: the fixed canonical resource, the STS issuer of
- * the configured environment, and the scopes of exactly the guards whose mode admits STS. Service
+ * names. It answers when the STS issuer and resource origin are configured. Service
  * tokens ride in `x-kilo-service-authorization` and `x-kilo-balance-bypass-authorization`, not
  * `Authorization`, so no `bearer_methods_supported` is claimed.
  */
 export function internalResourceMetadata(env: Env): Response | null {
-  const scopes = new Set<string>();
-  if (internalRoutesAcceptance(env)?.sts) {
-    for (const route of Object.values(INTERNAL_ROUTES)) scopes.add(route.scope);
-  }
-  if (
-    internalCredentialAcceptance(env.INTERNAL_CREDENTIAL_ACCEPT, {
-      production: env.ENVIRONMENT === 'production',
-    })?.sts
-  ) {
-    for (const procedure of Object.values(INTERNAL_PROCEDURES)) scopes.add(procedure.scope);
-    scopes.add(BALANCE_BYPASS.scope);
-  }
+  const scopes = new Set<string>([
+    ...Object.values(INTERNAL_ROUTES).map(route => route.scope),
+    ...Object.values(INTERNAL_PROCEDURES).map(procedure => procedure.scope),
+    BALANCE_BYPASS.scope,
+  ]);
   if (env.UTS_FEED !== undefined) {
     scopes.add(ORG_PENDING_INTERACTIONS_FORWARD.scope);
   }
-  if (scopes.size === 0) return null;
   return internalServiceReceiver.stsProtectedResourceMetadata(env, { scopes: [...scopes] });
 }

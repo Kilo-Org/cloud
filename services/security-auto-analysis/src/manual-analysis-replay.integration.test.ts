@@ -221,7 +221,6 @@ function analysisEnv(): CloudflareEnv {
     CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
     CLOUD_AGENT_NEXT: { fetch: cloudAgentFetch },
     KILOCODE_BACKEND_BASE_URL: backendUrl,
-    SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE: 'worker',
     SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL: 'https://security-analysis.test',
     ENVIRONMENT: 'development',
   } as unknown as CloudflareEnv;

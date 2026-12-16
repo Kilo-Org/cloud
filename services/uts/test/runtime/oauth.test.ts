@@ -70,7 +70,7 @@ import {
   storeFailure,
   testScopes,
 } from './oauth-support';
-import { deviceDeps, fakeSignIn } from './signin-support';
+import { deviceDeps, fakeSignIn, unexpectedDeviceClient } from './signin-support';
 import { config, env, noSignInMethods } from './test-env';
 
 const THIRD_PARTY = 'https://client.example.com/oauth/metadata.json';
@@ -875,13 +875,7 @@ describe('token endpoint: request shape', () => {
         device: {
           status: 'served',
           grant: async () => new Response('hook', { status: 418 }),
-          pages: {
-            config,
-            signIn: unexpectedStore,
-            methods: noSignInMethods,
-            userCodeSecret: 'A'.repeat(43),
-            scopes: testScopes,
-          },
+          pages: deviceDeps({ config, signIn: unexpectedStore, methods: noSignInMethods }),
         },
       })
     );
@@ -2258,7 +2252,8 @@ describe('token endpoint: refused grants', () => {
         publish: recordingPublisher().publish,
         refusals: recorder.refusals,
       },
-      store.deps.signIn
+      store.deps.signIn,
+      unexpectedDeviceClient
     );
     const key = await dpopKey();
     return call(

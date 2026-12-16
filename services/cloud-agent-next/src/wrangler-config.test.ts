@@ -17,7 +17,6 @@ describe('cloud-agent-next wrangler.jsonc', () => {
 
     for (const name of [
       'RUNTIME_TOKEN_AUDIENCE_MODE',
-      'SESSION_INGEST_CALLER_AUTH',
       'UTS_WORKTREE_CHAT_ACCEPT',
       'UTS_ENTRY_TICKET_ACCEPT',
       'PREVIEW_SESSION_ISSUER',
@@ -27,15 +26,5 @@ describe('cloud-agent-next wrangler.jsonc', () => {
     // The handle and grant paths stay Worker-signed until the STS scopes and UTS routes deploy.
     expect(production.vars?.RUNTIME_HANDLE_ISSUER).toBe('legacy');
     expect(production.vars?.SANDBOX_GRANT_ISSUER).toBe('legacy');
-  });
-
-  it('sends code review status callbacks with STS and Security Auto Analysis over the binding', () => {
-    const production = unstable_readConfig({ config });
-    const development = unstable_readConfig({ config, env: 'dev' });
-
-    expect(production.vars?.CALLBACK_SENDER_AUTH_CODE_REVIEW).toBe('sts');
-    expect(production.vars?.CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS).toBe('binding');
-    expect(development.vars?.CALLBACK_SENDER_AUTH_CODE_REVIEW).toBeUndefined();
-    expect(development.vars?.CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS).toBeUndefined();
   });
 });

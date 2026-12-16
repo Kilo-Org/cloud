@@ -108,8 +108,8 @@ const SECRET_VALUE_PATTERNS: readonly ValuePattern[] = [
   },
 ];
 
-const DB_CREDENTIAL_URI_CANDIDATE =
-  /\b(?:postgres|postgresql|mysql|redis|rediss|mongodb|mongodb\+srv|amqp|amqps):\/\/[^\s"'<>]+/gi;
+const DB_URI_SCHEME_PREFIX =
+  /\b(?:postgres|postgresql|mysql|redis|rediss|mongodb|mongodb\+srv|amqp|amqps):\/\//gi;
 
 const StsPolicySubsetSchema = z.object({
   secrets: z.array(z.string()).optional(),
@@ -190,20 +190,73 @@ function isKnownPublicKeyName(key: string): boolean {
   return false;
 }
 
+/**
+ * Fail-closed database/cache credential URI detector.
+ *
+ * For every database/cache URI scheme (`postgres://`, `redis://`, etc.):
+ * - Any `@` appearing before the first `/`, `?`, or `#` is treated as embedded credentials
+ *   regardless of quotes, backticks, spaces, tabs, or newlines.
+ * - Any query parameter named `password`, `pwd`, `passfile`, or `sslpassword` (literal or
+ *   percent-encoded) anywhere in the remaining text fails closed before any dev-host exception.
+ * - Only cleanly parsed `dev` loopback/local URLs (`localhost`, `127.0.0.1`, `[::1]`, `::1`,
+ *   `postgres`, `redis`) with no trailing `@` and no password query parameter are permitted.
+ * - Descriptions mentioning a credential-free DB URL alongside a contact email can terminate the
+ *   URL with `/` (e.g. `redis://localhost:6379/`).
+ */
 function hasForbiddenDatabaseCredentialUri(value: string, allowDevLoopback: boolean): boolean {
-  DB_CREDENTIAL_URI_CANDIDATE.lastIndex = 0;
+  DB_URI_SCHEME_PREFIX.lastIndex = 0;
   let match: RegExpExecArray | null;
-  while ((match = DB_CREDENTIAL_URI_CANDIDATE.exec(value)) !== null) {
-    const candidate = match[0];
+  while ((match = DB_URI_SCHEME_PREFIX.exec(value)) !== null) {
+    const tail = value.slice(match.index);
+    const afterScheme = tail.slice(match[0].length);
+    const firstDelim = afterScheme.search(/[/?#]/);
+    const rawAuthority = firstDelim === -1 ? afterScheme : afterScheme.slice(0, firstDelim);
+
+    const tokenEnd = tail.search(/[\s"'`<>]/);
+    const candidate = tokenEnd === -1 ? tail : tail.slice(0, tokenEnd);
+
     let parsed: URL;
     try {
       parsed = new URL(candidate);
     } catch {
-      // Fail closed on unparseable DB/cache URIs (e.g. passwords containing quotes or spaces
-      // that truncated the regex match before `@`).
       return true;
     }
-    if (parsed.username === '' && parsed.password === '') continue;
+
+    const candidateAuthorityLen = Math.min(
+      rawAuthority.length,
+      Math.max(0, candidate.length - match[0].length)
+    );
+    const truncatedRemainder = rawAuthority.slice(candidateAuthorityLen);
+    if (truncatedRemainder.includes('@')) {
+      return true;
+    }
+
+    // Fail-closed scan of all query substrings after this DB scheme (both raw and decoded via
+    // URLSearchParams, splitting on `#` segments) so quotes, backticks, spaces, or newlines
+    // cannot hide `?password=` / `&%70assword=` parameters in values or published descriptions.
+    const rawQueryIdx = tail.indexOf('?');
+    if (rawQueryIdx !== -1) {
+      const rawQuery = tail.slice(rawQueryIdx + 1);
+      if (/(?:^|[?&;\s"'`<>])(?:password|pwd|passfile|sslpassword)\s*=/i.test(rawQuery)) {
+        return true;
+      }
+      for (const segment of rawQuery.split(/[?#]/)) {
+        for (const paramKey of new URLSearchParams(segment).keys()) {
+          const lowerKey = paramKey.trim().toLowerCase();
+          if (
+            lowerKey === 'password' ||
+            lowerKey === 'pwd' ||
+            lowerKey === 'passfile' ||
+            lowerKey === 'sslpassword'
+          ) {
+            return true;
+          }
+        }
+      }
+    }
+
+    const hasCreds = parsed.username !== '' || parsed.password !== '';
+    if (!hasCreds) continue;
     const host = parsed.hostname.toLowerCase();
     if (allowDevLoopback && Object.hasOwn(ALLOWED_DEV_DB_HOSTS, host)) {
       continue;

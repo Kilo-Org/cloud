@@ -1688,7 +1688,8 @@ describe('privileged inventory covers every staff role reference', () => {
   test('a grant fails once its guard is removed, unawaited or outside its block', () => {
     const guarded = [
       'async function list(ctx) {',
-      '  if (ctx.user.is_admin && !isSupportAccessEnabled()) {',
+      '  if (ctx.user.is_admin && !isReadOnlyStaffRequest(ctx)) {',
+
       "    await requireStaffAuthority(ctx, { actionClass: 'support_read' });",
       '    return everything();',
       '  }',

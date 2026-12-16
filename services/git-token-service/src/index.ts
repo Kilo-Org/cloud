@@ -2133,9 +2133,7 @@ export default {
     if (admission.kind === 'sts' || admission.kind === 'uts') {
       authorization = admission.actor;
     } else {
-      // The legacy shared-key arm: `admitGitAssertion` returns it only outside production, whose
-      // `INTERNAL_CREDENTIAL_ACCEPT` reads as `sts-only` and never re-admits the shared key. That
-      // is why services/sts/policy/git-token-service.yaml grants no NEXTAUTH_SECRET.
+      // The legacy shared-key arm is only for local development.
       const token = extractBearerToken(request.headers.get('Authorization'));
       if (!token) {
         return Response.json(

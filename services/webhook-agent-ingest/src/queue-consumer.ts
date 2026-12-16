@@ -42,7 +42,6 @@ import {
   CloudAgentCredentialUnavailableError,
   cloudAgentServiceBearer,
 } from './cloud-agent-service-token';
-import { executionCallbackAcceptance } from './util/callback-sts';
 
 async function rejectCloudAgentRedirect(response: Response): Promise<void> {
   if (response.status < 300 || response.status >= 400) return;
@@ -69,16 +68,9 @@ const TOKEN_CACHE_TTL_SECONDS = 30 * 60;
 
 const MAX_RETRY_ATTEMPTS = 3;
 
-function tokenCacheKey(
-  triggerConfig: TriggerConfig,
-  sharedResourceTokensEnabled: string | boolean | undefined
-): string {
+function tokenCacheKey(triggerConfig: TriggerConfig): string {
   const principal = triggerConfig.userId ?? triggerConfig.orgId;
-  const format =
-    sharedResourceTokensEnabled === true || sharedResourceTokensEnabled === 'true'
-      ? 'modern'
-      : 'legacy';
-  return `webhook-token:${format}:${principal}`;
+  return `webhook-token:modern:${principal}`;
 }
 
 const PrepareSessionResponseSchema = z.object({
@@ -149,7 +141,7 @@ async function getOrMintToken(
     });
     return { token: result.token, cached: false };
   }
-  const cacheKey = tokenCacheKey(triggerConfig, env.SHARED_RESOURCE_TOKENS_ENABLED);
+  const cacheKey = tokenCacheKey(triggerConfig);
 
   const cachedToken = await env.WEBHOOK_TOKEN_CACHE.get(cacheKey);
   if (cachedToken) {
@@ -457,14 +449,14 @@ async function processWebhookMessage(
       // The receiver's legacy check is the only consumer of this HMAC. A deployment that admits
       // STS only (production) proves every callback with the per-request capability, so reading
       // the secret and shipping an X-Callback-Token there would send a credential nothing checks.
-      const legacyCallbackAccepted = executionCallbackAcceptance(env)?.legacy === true;
-      const callbackToken = legacyCallbackAccepted
-        ? await deriveCallbackToken({
-            secret: await readSecret(env, 'CALLBACK_TOKEN_SECRET'),
-            scope: 'webhook-execution-callback',
-            resourceParts: [webhook.namespace, webhook.triggerId, webhook.requestId],
-          })
-        : null;
+      const callbackToken =
+        env.ENVIRONMENT !== 'production'
+          ? await deriveCallbackToken({
+              secret: await readSecret(env, 'CALLBACK_TOKEN_SECRET'),
+              scope: 'webhook-execution-callback',
+              resourceParts: [webhook.namespace, webhook.triggerId, webhook.requestId],
+            })
+          : null;
       const callbackCapability = await issueCallbackCapability();
       const callbackTarget = {
         url: callbackUrl,

@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { computeReconcilePlan, ProtectedVarConflictError, type ReconcilePlan } from './diff';
 import { loadManifest, type LoadedManifest, type ResolvedTarget } from './load';
-import { loadStsSecretNames, runSecretGuard, type SecretGuardViolation } from './secret-guard';
+import { loadStsSecretNames, runSecretGuard, type SecretGuardViolation } from './guard';
 import { spliceEnvironmentCatalog } from './adapters/docs';
 import { applyEasPlan, readEasProductionPlainVars, type EasManagedRecord } from './adapters/eas';
 import { applyGithubPlan, readGithubVariables, validateGithubPlan } from './adapters/github';

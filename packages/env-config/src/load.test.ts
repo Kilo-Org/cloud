@@ -275,5 +275,24 @@ vars:
       expect(error).toBeInstanceOf(ManifestLoadError);
       expect((error as Error).message).not.toContain('unclosed_super_sensitive_marker_xyz');
     }
+
+    const manualOnlyDir = createTempDir({
+      'env.yaml': `
+targets:
+  github:repo:
+    kind: github-repo
+    repository: Kilo-Org/cloud
+vars:
+  PARTIAL_MANUAL:
+    description: Manual var cannot specify only.
+    manual: true
+    targets:
+      - target: github:repo
+        only: [dev]
+`,
+    });
+    expect(() => loadManifest(path.join(manualOnlyDir, 'env.yaml'))).toThrow(
+      /cannot declare 'only'/
+    );
   });
 });

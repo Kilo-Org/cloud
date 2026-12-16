@@ -571,7 +571,10 @@ describe('GitTokenRPCEntrypoint.getCloudAgentAuthForRepo', () => {
 describe('Git broker HTTP route boundaries', () => {
   const origin = 'https://git-token-service.example.test';
   const secret = 'fixture-git-token-route-signing';
-  const env = { STS: testSts({ NEXTAUTH_SECRET: secret }) } as CloudflareEnv;
+  const env = {
+    WORKER_ENV: 'development',
+    STS: testSts({ NEXTAUTH_SECRET: secret }),
+  } as CloudflareEnv;
 
   it.each(Object.keys(STS_GIT_TOKEN_SERVICE_ROUTES))('%s refuses non-POST requests', async path => {
     const response = await handler.fetch(new Request(`${origin}${path}`), env);
@@ -786,6 +789,7 @@ describe('Cloud Agent create authorization parity with capability issuance', () 
 describe('fetch disconnect endpoint', () => {
   const jwtSecret = 'test-secret-that-is-at-least-32-characters';
   const env = {
+    WORKER_ENV: 'development',
     STS: testSts({ NEXTAUTH_SECRET: jwtSecret }),
   } as CloudflareEnv;
   const authorizationHeader = async (userId: string, audience?: string): Promise<string> => {
@@ -1066,8 +1070,9 @@ describe('fetch disconnect endpoint', () => {
 
   it('returns a sanitized availability error when JWT secret resolution fails', async () => {
     const unavailableEnv = {
+      ...env,
       STS: testSts({}),
-    } as unknown as CloudflareEnv;
+    } as CloudflareEnv;
     const response = await handler.fetch(
       new Request(
         'https://git-token-service.kilosessions.ai/internal/github-user-authorizations/disconnect',
@@ -1194,6 +1199,7 @@ describe('fetch disconnect endpoint', () => {
 describe('fetch user-access-token endpoint', () => {
   const jwtSecret = 'test-secret-that-is-at-least-32-characters';
   const env = {
+    WORKER_ENV: 'development',
     STS: testSts({ NEXTAUTH_SECRET: jwtSecret }),
   } as CloudflareEnv;
   const tokenFor = async (userId: string, audience?: string): Promise<string> => {

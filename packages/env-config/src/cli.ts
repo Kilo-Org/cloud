@@ -27,6 +27,7 @@ type ParsedArgs = {
   kindFlagProvided: boolean;
   protectedKeys: string[];
   allowEasPrune: boolean;
+  allowMissing: boolean;
   failOnDiff: boolean;
   json: boolean;
 };
@@ -52,6 +53,7 @@ function parseArgs(argv: readonly string[]): ParsedArgs {
   let kindFlagProvided = false;
   const protectedKeys: string[] = [];
   let allowEasPrune = false;
+  let allowMissing = false;
   let failOnDiff = false;
   let json = false;
 
@@ -116,6 +118,8 @@ function parseArgs(argv: readonly string[]): ParsedArgs {
       protectedKeys.push(...items);
     } else if (arg === '--allow-eas-prune') {
       allowEasPrune = true;
+    } else if (arg === '--allow-missing') {
+      allowMissing = true;
     } else if (arg === '--fail-on-diff') {
       failOnDiff = true;
     } else if (arg === '--json') {
@@ -138,6 +142,7 @@ function parseArgs(argv: readonly string[]): ParsedArgs {
     kindFlagProvided,
     protectedKeys,
     allowEasPrune,
+    allowMissing,
     failOnDiff,
     json,
   };
@@ -224,11 +229,14 @@ export async function runCli(
 
   const { manifest } = validation;
 
-  // Fail closed on any unknown --target ID.
-  for (const targetId of args.targets) {
-    if (!manifest.targets.has(targetId)) {
-      io.stderr(`Unknown --target '${targetId}' (not declared in manifest)`);
-      return 1;
+  // Fail closed on any unknown --target ID (except `hash-target --allow-missing`, which reports
+  // an undeclared target as absent after validating the manifest).
+  if (!(args.command === 'hash-target' && args.allowMissing)) {
+    for (const targetId of args.targets) {
+      if (!manifest.targets.has(targetId)) {
+        io.stderr(`Unknown --target '${targetId}' (not declared in manifest)`);
+        return 1;
+      }
     }
   }
 
@@ -379,6 +387,10 @@ export async function runCli(
     if (!targetId) {
       io.stderr('hash-target requires --target <target-id>');
       return 1;
+    }
+    if (args.allowMissing && !manifest.targets.has(targetId)) {
+      io.stdout(args.json ? JSON.stringify({ targetId, sha256: null }) : 'absent');
+      return 0;
     }
     const hash = hashTargetProductionVars(manifest, targetId);
     io.stdout(args.json ? JSON.stringify({ targetId, sha256: hash }) : hash);

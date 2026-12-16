@@ -4,6 +4,7 @@ import { useState, useCallback, useMemo } from 'react';
 import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
+import { MAX_OSS_MONTHLY_CREDITS_DOLLARS } from '@/lib/oss-sponsorship/constants';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -165,6 +166,14 @@ function parseCsv(text: string): { rows: CsvRow[]; skippedRows: SkippedRow[] } {
         lineNumber: i + 1,
         rawLine: line,
         reason: `Invalid credits value "${creditsStr}"`,
+      });
+      continue;
+    }
+    if (creditsDollars > MAX_OSS_MONTHLY_CREDITS_DOLLARS) {
+      skippedRows.push({
+        lineNumber: i + 1,
+        rawLine: line,
+        reason: `Credits must be at most $${MAX_OSS_MONTHLY_CREDITS_DOLLARS.toLocaleString('en-US')}, got "${creditsStr}"`,
       });
       continue;
     }

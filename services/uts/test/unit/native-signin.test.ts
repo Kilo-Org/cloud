@@ -106,7 +106,6 @@ function fakeProviderStore(implementation: Partial<ProviderSignInStore> = {}): {
 const settings = readSignInConfig(signInInput({}), config);
 
 /** The config a deployment that serves native email sign-in runs with. */
-const EMAIL_CONFIG: UtsConfig = { ...config, nativeEmailSignin: true };
 
 /** Email sign-in as a deployment wires it: on, with a hash key and a recording mailer. */
 const EMAIL_METHOD: SignInMethods['email'] = {
@@ -302,7 +301,6 @@ function emailStartDeps(options: {
       hashKey: new Uint8Array(32),
       delivery: { kind: 'recording', mailer: options.mailer ?? (async () => 'sent') },
     },
-    config: EMAIL_CONFIG,
     attestation: options.attestation,
   });
   return { deps, signIn, provider };
@@ -404,7 +402,6 @@ function settlingEmailDeps() {
     signIn,
     providerStore: provider.store,
     email: EMAIL_METHOD,
-    config: EMAIL_CONFIG,
   });
   return { grants, deps };
 }
@@ -1099,7 +1096,6 @@ describe('native sign-in token', () => {
         signIn,
         providerStore: provider.store,
         email: EMAIL_METHOD,
-        config: EMAIL_CONFIG,
       }),
       UTS_NATIVE_SIGNIN_TOKEN_PATH,
       {
@@ -1182,7 +1178,6 @@ describe('native sign-in token', () => {
         signIn,
         providerStore: provider.store,
         email: EMAIL_METHOD,
-        config: EMAIL_CONFIG,
       }),
       UTS_NATIVE_SIGNIN_TOKEN_PATH,
       {
@@ -1219,7 +1214,6 @@ describe('native sign-in token', () => {
           grants,
           providerStore: provider.store,
           email: EMAIL_METHOD,
-          config: EMAIL_CONFIG,
         }),
         UTS_NATIVE_SIGNIN_TOKEN_PATH,
         tokenBody({ method: 'email_otp', email: EMAIL, code: '000000' })
@@ -1321,7 +1315,6 @@ describe('native sign-in token', () => {
           grants: fakeGrants(),
           providerStore: provider.store,
           email: EMAIL_METHOD,
-          config: EMAIL_CONFIG,
         }),
         UTS_NATIVE_SIGNIN_TOKEN_PATH,
         tokenBody({ method: 'email_otp', email: EMAIL, code: '000000' })
@@ -1341,7 +1334,7 @@ describe('native sign-in token', () => {
       }),
     });
     const result = await call(
-      nativeDeps({ providerStore: provider.store, email: EMAIL_METHOD, config: EMAIL_CONFIG }),
+      nativeDeps({ providerStore: provider.store, email: EMAIL_METHOD }),
       UTS_NATIVE_SIGNIN_TOKEN_PATH,
       tokenBody({ method: 'email_otp', email: EMAIL, code: '123456' })
     );

@@ -5,7 +5,11 @@ import {
   type ServiceSenderCredentialFailure,
 } from './service-credential-failure';
 import type { StsTokenFailure } from './sts-service-tokens';
-import { stsEnvironmentOfRuntime, type StsDeploymentRuntime } from './sts-deployment';
+import {
+  isLocalStsIssuer,
+  stsEnvironmentOfRuntime,
+  type StsDeploymentRuntime,
+} from './sts-deployment';
 
 /**
  * The credential switch of a web sender to a Kilo service (D59). Exact lowercase values:
@@ -117,14 +121,22 @@ function isProductionOriginUrl(url: string, origin: string): boolean {
  * for a scope STS grants only to the `web` workload.
  */
 export function resolveServiceSenderAuth(config: {
-  auth: string | undefined;
+  auth?: string;
+  /** Select development STS when the local deployment names the registered issuer. */
+  localSts?: boolean;
   url: string;
   productionOrigin?: string;
   runtime: VercelRuntime;
   webOnly?: boolean;
 }): ServiceSenderAuth {
   const environment = stsEnvironmentOfRuntime(config.runtime);
-  const auth = SenderAuthSchema.safeParse(environment === 'production' ? 'sts' : config.auth);
+  const localSts =
+    config.localSts === true &&
+    environment === 'development' &&
+    isLocalStsIssuer(config.runtime.STS_URL);
+  const auth = SenderAuthSchema.safeParse(
+    environment === 'production' || localSts ? 'sts' : config.auth
+  );
   if (!auth.success) return { kind: 'refused', reason: 'invalid_auth' };
   if (auth.data === 'legacy') return { kind: 'legacy' };
   if (environment === null) return { kind: 'refused', reason: 'sts_production_only' };

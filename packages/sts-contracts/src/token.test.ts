@@ -450,8 +450,11 @@ describe('STS scope registry', () => {
           'internal-read-proxy:tokens.manage',
           'internal-read-proxy:subjects.revoke',
           'internal-read-proxy:sentry.read',
+          'internal-read-proxy:axiom.read',
+          'internal-read-proxy:db.explain',
         ],
       },
+
       kiloclaw: {
         scopes: [
           'kiloclaw:platform.status.read',

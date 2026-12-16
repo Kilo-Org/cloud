@@ -389,7 +389,7 @@ describe('Web lifecycle authority outbox', () => {
     }
   );
 
-  it('scrubs stale payloads for a hold-enrolled subject while copy is paused', async () => {
+  it('fails closed on deletion for a hold-enrolled subject while copy is paused', async () => {
     const user = await insertTestUser();
     await withWebAuthorityWriter(tx =>
       enqueueUserAuthority(
@@ -402,19 +402,10 @@ describe('Web lifecycle authority outbox', () => {
       .update(uts_web_authority_versions)
       .set({ hold_required: true })
       .where(eq(uts_web_authority_versions.subject, user.id));
-    const queued = () =>
-      db
-        .select()
-        .from(uts_web_authority_outbox)
-        .where(eq(uts_web_authority_outbox.subject, user.id));
     process.env.UTS_BROWSER_SESSIONS = 'off';
-    await db.transaction(tx => captureDeletedUserAuthority(tx, user.id, actor));
-    await expect(queued()).resolves.toEqual([
-      expect.objectContaining({
-        kind: 'revoke',
-        body: { actor, reason: 'account_deleted' },
-      }),
-    ]);
+    await expect(
+      db.transaction(tx => captureDeletedUserAuthority(tx, user.id, actor))
+    ).rejects.toThrow('Hold-enrolled authority deletion requires active copy transport');
     await expect(
       db
         .select({
@@ -423,15 +414,16 @@ describe('Web lifecycle authority outbox', () => {
         })
         .from(uts_web_authority_versions)
         .where(eq(uts_web_authority_versions.subject, user.id))
-    ).resolves.toEqual([{ holdRequired: true, deleted: true }]);
-    process.env.UTS_BROWSER_SESSIONS = 'on';
+    ).resolves.toEqual([{ holdRequired: true, deleted: false }]);
     await expect(
-      withWebAuthorityWriter(tx => captureDeletedUserAuthority(tx, user.id, actor))
-    ).resolves.toBeUndefined();
-    await expect(queued()).resolves.toEqual([
+      db
+        .select()
+        .from(uts_web_authority_outbox)
+        .where(eq(uts_web_authority_outbox.subject, user.id))
+    ).resolves.toEqual([
       expect.objectContaining({
-        kind: 'revoke',
-        body: { actor, reason: 'account_deleted' },
+        kind: 'email',
+        body: { primary_email: 'fixture@example.invalid', move: { kind: 'unconfirmed' } },
       }),
     ]);
   });

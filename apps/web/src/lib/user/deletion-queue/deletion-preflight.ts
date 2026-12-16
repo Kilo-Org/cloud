@@ -114,6 +114,10 @@ export async function runDeletionPreflight(requestId: string): Promise<Preflight
     );
   } catch (error) {
     if (!(error instanceof WebAuthorityHoldUnavailable)) throw error;
+    await db
+      .update(user_deletion_requests)
+      .set({ last_progress_at: sql`now()` })
+      .where(eq(user_deletion_requests.id, requestId));
     return { kind: 'skipped', reason: 'retryable' };
   }
   if (result.kind !== 'hold') {
@@ -173,6 +177,10 @@ export async function runDeletionPreflight(requestId: string): Promise<Preflight
     return heldResult;
   } catch (error) {
     if (!(error instanceof WebAuthorityHoldUnavailable)) throw error;
+    await db
+      .update(user_deletion_requests)
+      .set({ last_progress_at: sql`now()` })
+      .where(eq(user_deletion_requests.id, requestId));
     return { kind: 'skipped', reason: 'retryable' };
   }
 }

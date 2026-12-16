@@ -277,10 +277,7 @@ export async function findOrganizationMemberBalanceRow(
         eq(monthlyUserUsage.organization_id, organizations.id),
         eq(monthlyUserUsage.kilo_user_id, userId),
         eq(monthlyUserUsage.limit_type, 'monthly'),
-        eq(
-          monthlyUserUsage.usage_date,
-          sql`date_trunc('month', now() AT TIME ZONE 'UTC')::date`
-        )
+        eq(monthlyUserUsage.usage_date, sql`date_trunc('month', now() AT TIME ZONE 'UTC')::date`)
       )
     )
     .where(

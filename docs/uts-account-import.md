@@ -64,8 +64,8 @@ readiness not established, the run answers `503` with `ready: false`: without
 `UTS_WEB_AUTHORITY_HOLD=on` it returns before attempting a renewal, and with it on it also fails on
 a disabled drain, a dead, retry or expired row.
 
-With scrub enabled (`UTS_ACCOUNT_IMPORT_SCRUB=on`), confirmed deletion erases the raw queue ID if a
-row exists and leaves a keyed fence, even after producers are paused. Only a genuinely absent
-import table permits deletion to continue without cleanup. A failure to erase an existing row rolls
-back account deletion so it can be retried without retaining the queue ID of an account marked
-deleted. Keep the Web deletion digest key and scrub flag stable.
+Confirmed deletion erases the raw queue ID if a row exists and leaves a keyed fence, even after
+producers are paused. Only a genuinely absent import table permits deletion to continue without
+cleanup. A failure to erase an existing row rolls back account deletion so it can be retried
+without retaining the queue ID of an account marked deleted. Keep the Web deletion digest key
+stable.

@@ -263,12 +263,6 @@ vars:
     targets:
       - vercel:kilocode-ai-gateway
       - vercel:kilocode-app
-  DEVICE_AUTH_POLL_SECRET_STORAGE:
-    description: Production non-secret Vercel config for DEVICE_AUTH_POLL_SECRET_STORAGE.
-    production: hash_only
-    targets:
-      - vercel:kilocode-app
-    allowPublicName: Public non-secret Vercel configuration (DEVICE_AUTH_POLL_SECRET_STORAGE); verified not a secret.
   DISCORD_CLIENT_ID:
     description: Production non-secret Vercel config for DISCORD_CLIENT_ID.
     production: '1476197785752698901'
@@ -313,16 +307,6 @@ vars:
     targets:
       - vercel:kilocode-ai-gateway
       - vercel:kilocode-app
-  ENKRYPT_USAGE_QUEUE_ENABLED:
-    description: Production non-secret Vercel config for ENKRYPT_USAGE_QUEUE_ENABLED.
-    production: 'true'
-    targets:
-      - vercel:kilocode-ai-gateway
-  EXA_USAGE_QUEUE_FALLBACK_ENABLED:
-    description: Production non-secret Vercel config for EXA_USAGE_QUEUE_FALLBACK_ENABLED.
-    production: 'true'
-    targets:
-      - vercel:kilocode-ai-gateway
   GITHUB_APP_CLIENT_ID:
     description: Production non-secret Vercel config for GITHUB_APP_CLIENT_ID.
     production: Iv23liqBUYl6hSadD9Us
@@ -942,11 +926,6 @@ vars:
     targets:
       - vercel:kilocode-ai-gateway
       - vercel:kilocode-app
-  USAGE_QUEUE_ONLY_ENABLED:
-    description: Production non-secret Vercel config for USAGE_QUEUE_ONLY_ENABLED.
-    production: 'true'
-    targets:
-      - vercel:kilocode-ai-gateway
   USAGE_RECORD_COMPLETION_SAMPLE_RATE:
     description: Production non-secret Vercel config for USAGE_RECORD_COMPLETION_SAMPLE_RATE.
     production: '1'
@@ -977,18 +956,8 @@ vars:
     production: apple,claude,openai,anaconda,linkedin
     targets:
       - vercel:kilocode-app
-  UTS_ACCOUNT_IMPORT_SCRUB:
-    description: Production non-secret Vercel config for UTS_ACCOUNT_IMPORT_SCRUB.
-    production: 'on'
-    targets:
-      - vercel:kilocode-app
   UTS_BROWSER_SESSIONS:
     description: Production non-secret Vercel config for UTS_BROWSER_SESSIONS.
-    production: 'on'
-    targets:
-      - vercel:kilocode-app
-  UTS_SIGNUP_JA4_FORWARDING:
-    description: Production non-secret Vercel config for UTS_SIGNUP_JA4_FORWARDING.
     production: 'on'
     targets:
       - vercel:kilocode-app

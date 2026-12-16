@@ -269,9 +269,17 @@ export async function readEasPlainVars(
   const targetEnvironments = new Set<string>(scope.environments);
 
   for (const item of variables) {
+    if (!item.scope) {
+      skippedProtected.push(item.name);
+      continue;
+    }
     if (item.scope !== targetScope) continue;
     if (!matchesTarget(item, scope)) {
-      if (item.environments?.some(env => targetEnvironments.has(env.toLowerCase()))) {
+      if (
+        !item.environments ||
+        item.environments.length === 0 ||
+        item.environments.some(env => targetEnvironments.has(env.toLowerCase()))
+      ) {
         skippedProtected.push(item.name);
       }
       continue;

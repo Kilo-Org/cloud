@@ -114,7 +114,6 @@ function fixture(worktreeId: string | null = target.worktreeId) {
       },
       {
         ENVIRONMENT: 'development',
-        USER_BEARER_ACCEPT: 'legacy-and-uts',
         UTS_FEED: signed.feed,
         NEXTAUTH_SECRET: { get: legacySecret },
         KILOCODE_BACKEND_BASE_URL: 'http://127.0.0.1:3000',

@@ -5,6 +5,10 @@ import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organ
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { eq, sql } from 'drizzle-orm';
 
+jest.mock('@/lib/organizations/local-session-sync-policy', () => ({
+  isLocalSessionSyncPolicyAvailable: () => true,
+}));
+
 async function waitForBlockedWriter(blocker: number, write: Promise<unknown>): Promise<number> {
   const finishedBeforeLock = write.then(() => {
     throw new Error(`Writer finished without queuing behind backend ${blocker}`);
@@ -53,14 +57,12 @@ async function queueOrganizationWrites(organizationId: string, writes: (() => Pr
 }
 
 describe('admin organization settings writers', () => {
-  const originalFlag = process.env.ORG_LOCAL_SESSION_SYNC_POLICY_ENABLED;
   let admin: Awaited<ReturnType<typeof createSessionCallerForUser>>;
   let owner: typeof admin;
   let ownerId: string;
   let organizationId: string;
 
   beforeAll(async () => {
-    process.env.ORG_LOCAL_SESSION_SYNC_POLICY_ENABLED = 'true';
     const staff = await insertTestUser({
       is_admin: true,
       can_manage_credits: true,
@@ -87,11 +89,6 @@ describe('admin organization settings writers', () => {
       .delete(credit_transactions)
       .where(eq(credit_transactions.organization_id, organizationId));
     await db.delete(organizations).where(eq(organizations.id, organizationId));
-  });
-
-  afterAll(() => {
-    if (originalFlag === undefined) delete process.env.ORG_LOCAL_SESSION_SYNC_POLICY_ENABLED;
-    else process.env.ORG_LOCAL_SESSION_SYNC_POLICY_ENABLED = originalFlag;
   });
 
   function denySync() {

@@ -28,7 +28,7 @@ import {
   SCRIPT_IDS,
   SCRIPTS,
 } from './prod-operator/registry.mjs';
-import { HTTP_OP_IDS } from './prod-operator/http-ops.mjs';
+import { HTTP_OP_IDS, HTTP_OPS } from './prod-operator/http-ops.mjs';
 
 const runner = fileURLToPath(new URL('./prod-operator/run.mjs', import.meta.url));
 const workflow = load(
@@ -150,6 +150,26 @@ test('the workflow choices are the registry ids, in order', () => {
     ...HTTP_OP_IDS,
   ]);
   assert.deepEqual(Object.keys(SCRIPTS), SCRIPT_IDS);
+  const allHttpOpsJson = JSON.stringify(HTTP_OP_IDS);
+  const applyHttpOpsJson = JSON.stringify(HTTP_OP_IDS.filter(id => HTTP_OPS[id].allowApply));
+  for (const jobName of ['run-read-only', 'run-write']) {
+    assert.ok(
+      workflow.jobs[jobName].if.includes(
+        `!contains(fromJSON('${allHttpOpsJson}'), inputs.script_id)`
+      ),
+      jobName
+    );
+  }
+  assert.ok(
+    workflow.jobs['run-http-read'].if.includes(
+      `contains(fromJSON('${allHttpOpsJson}'), inputs.script_id)`
+    )
+  );
+  assert.ok(
+    workflow.jobs['run-http-write'].if.includes(
+      `contains(fromJSON('${applyHttpOpsJson}'), inputs.script_id)`
+    )
+  );
 });
 
 test('the workflow records the deadline first, preflights before the lease, and uploads strictly', () => {

@@ -771,8 +771,6 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 
 ## Centralized Non-Secret Environment Variables
 
-For the `worker:sts` production target, `STS_BROKER_CALLER_ENFORCE_WORKLOADS` is temporarily empty (`""`) during the zero-downtime migration of all 32 broker caller HMAC keys to Infisical-synced Cloudflare Worker secrets.
-
 <!-- BEGIN GENERATED NON-SECRET ENV CATALOG -->
 <!-- Auto-generated from config/env/ by @kilocode/env-config. Do not edit manually. -->
 
@@ -1203,8 +1201,6 @@ For the `worker:sts` production target, `STS_BROKER_CALLER_ENFORCE_WORKLOADS` is
 | `STRIPE_TEAMS_MONTHLY_PRICE_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `price_1TGcWBJ7A6SsvrfSCp5UHOOG` | Production non-secret Vercel config for STRIPE_TEAMS_MONTHLY_PRICE_ID. |
 | `STRIPE_TEAMS_SUBSCRIPTION_PRODUCT_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `prod_TPwq581Bd634jF` | Production non-secret Vercel config for STRIPE_TEAMS_SUBSCRIPTION_PRODUCT_ID. |
 | `STRIPE_TOP_UP_PRICE_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `price_1RnCCOJ7A6SsvrfSd4kZhb2j` | Production non-secret Vercel config for STRIPE_TOP_UP_PRICE_ID. |
-| `STS_BROKER_CALLER_ENFORCE_WORKLOADS` | `worker:sts-local` | — | _empty_ | Cloudflare Worker Wrangler non-secret variable `STS_BROKER_CALLER_ENFORCE_WORKLOADS`. |
-| `STS_BROKER_CALLER_ENFORCE_WORKLOADS_STS` | `worker:sts` (`STS_BROKER_CALLER_ENFORCE_WORKLOADS`) | — | _empty_ | Cloudflare Worker Wrangler non-secret variable `STS_BROKER_CALLER_ENFORCE_WORKLOADS`. |
 | `STS_CANARY_ENABLED` | `worker:usage-ingest` | — | `true` | Cloudflare Worker Wrangler non-secret variable `STS_CANARY_ENABLED`. |
 | `STS_ENVIRONMENT` | `worker:ai-attribution`, `worker:auto-routing`, `worker:auto-routing-benchmark`, `worker:cloud-agent-next`, `worker:code-review-infra`, `worker:event-service`, `worker:git-token-service`, `worker:kilo-chat`, `worker:kiloclaw`, `worker:model-eval-ingest`, `worker:notifications`, `worker:o11y`, `worker:security-auto-analysis`, `worker:security-sync`, `worker:session-ingest`, `worker:session-sync`, `worker:sts`, `worker:usage-ingest`, `worker:user-data-export`, `worker:webhook-agent-ingest` | — | `production` | Cloudflare Worker Wrangler non-secret variable `STS_ENVIRONMENT`. |
 | `STS_ENVIRONMENT_GROUP_2` | `worker:cloud-agent-next-dev` (`STS_ENVIRONMENT`), `worker:o11y-local` (`STS_ENVIRONMENT`), `worker:sts-local` (`STS_ENVIRONMENT`) | — | `development` | Cloudflare Worker Wrangler non-secret variable `STS_ENVIRONMENT`. |

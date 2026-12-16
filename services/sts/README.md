@@ -14,8 +14,8 @@ Worker.
 
 - A Worker in the account binds `SecretsBroker`
   (`services: [{ binding, service: "sts", entrypoint: "SecretsBroker", props: { caller: "<own worker name>" } }]`)
-  and STS authorizes on `props.caller` against `policy/*.yaml`. This is deploy-level trust: only a
-  deploy right in this Cloudflare account can set `props`. The Durable Object classes
+  and STS verifies its caller proof before authorizing `props.caller` against `policy/*.yaml`.
+  The Durable Object classes
   (`BundleDO`, `RefresherDO`, `SignerDO`, `DenialDO`, `TokenSignerDO`) are internal: no other
   Worker may bind them, and the repo check in `test/repo/` fails a config that does.
 - A caller outside the account posts a provider OIDC token to `POST /v1/bundle`. STS verifies the
@@ -457,40 +457,25 @@ steps. Do the swap only with a tool that writes both secrets in one version.
 
 ### Broker caller proofs
 
-A `SecretsBroker` binding's `props.caller` is deploy-level trust, so each broker RPC
-(`getBundle`, `mintTokens`, `secretCrudChallenge`) can carry a per-workload caller proof
-(`src/broker-auth.ts`, format in `@kilocode/sts-contracts`): a base64url HMAC-SHA256 over the
-method, the STS environment, the caller name and a 30-second bucket, sent as a trailing RPC
-argument an older STS ignores. The caller holds its key as its own Worker secret
-`STS_BROKER_CALLER_HMAC_KEY`; STS holds every workload's key in its own Worker secret
-`STS_BROKER_CALLER_HMAC_KEYS`, JSON `{"<workload>": "<key>" | ["<current>", "<previous>"]}`.
-Both are plain Worker secrets, never Infisical bundle values, and neither a proof nor a key is
-ever logged (`sts.broker.caller_verified`, `sts.broker.caller_legacy` and
-`sts.broker.caller_refused` carry only the event, caller, method and environment, plus the fixed
-`reason` enum on `sts.broker.caller_legacy`: `absent` or `unconfigured_with_token`).
+Production STS unconditionally requires a per-workload caller proof for every `SecretsBroker`
+RPC (`getBundle`, `mintTokens`, `secretCrudChallenge`). The trailing RPC argument carries a
+base64url HMAC-SHA256 over the method, STS environment, caller name and a 30-second bucket.
+Cloudflare Workers Secret Syncs (`cloudflare-workers`) sync both Worker secrets from Infisical
+`/sts-broker-callers`: `STS_BROKER_CALLER_HMAC_KEY` for each caller and
+`STS_BROKER_CALLER_HMAC_KEYS` for STS. The STS secret is a JSON map
+`{"<workload>": "<key>" | ["<current>", "<previous>"]}`. STS never delivers these keys in a bundle
+or logs them or the proofs.
 
-Rollout is zero-downtime in any order, and this code change alone provisions nothing:
+STS refuses a missing or invalid proof, a caller without a usable key, or a missing or malformed
+key map before any bundle, signer or ledger hop. A malformed map refuses all callers; a malformed
+key entry refuses only that workload. A development STS with an HTTP loopback issuer
+(`localhost` or `127.0.0.1`) or the dedicated test issuer can run without proofs only when
+`STS_BROKER_CALLER_HMAC_KEYS` is unset. A configured key map requires a valid proof in every
+environment.
 
-1. Deploy STS and the callers. With nothing configured every call runs the legacy path, and a
-   caller that already sends a proof still runs (`sts.broker.caller_legacy`,
-   `reason: unconfigured_with_token`), so either side can go first.
-2. Canary one workload (o11y is wired first): generate 32+ random characters, set it as that
-   workload's `STS_BROKER_CALLER_HMAC_KEY` and as its entry in STS's
-   `STS_BROKER_CALLER_HMAC_KEYS`. Its calls now verify (`sts.broker.caller_verified`); an
-   absent proof still runs under the default `dual-accept`, a present-but-invalid proof is
-   always refused (`identity_rejected`, audited, before any bundle, signer or ledger hop).
-3. Soak per workload with `STS_BROKER_CALLER_ENFORCE_WORKLOADS` (a comma list): a named
-   workload's absent proof is refused, others stay dual-accept. Naming a workload that has no
-   valid key in the map refuses it fail-closed, so add its key first.
-4. When every caller verifies, set `STS_BROKER_CALLER_AUTH_MODE=enforce`; remove the enforce
-   list. Roll back at any step by removing the mode or the workload from the list — never by
-   deleting a caller's key while it is enforced.
-
-To rotate one workload's key: set its map entry to `["<new>", "<old>"]`, replace the workload's
-`STS_BROKER_CALLER_HMAC_KEY` with the new key, wait until its isolates mint under the new key,
-then drop the old entry. A malformed top-level map or mode refuses every broker call
-(`sts.broker.caller_key_invalid`); one workload's malformed entry refuses only that workload,
-so a typo on a canary cannot knock out unrelated workloads.
+To rotate one workload's key, sync its map entry to `["<new>", "<old>"]` on STS first. Then sync
+the new `STS_BROKER_CALLER_HMAC_KEY` to the caller. Wait for old caller isolates to drain before
+removing the previous key from the STS map.
 
 ## Configuration
 

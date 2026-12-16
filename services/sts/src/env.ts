@@ -337,14 +337,10 @@ export type Env = z.input<typeof EnvVarsSchema> & {
   STS_DO_CAPABILITY_KEY_PREVIOUS?: string;
   /**
    * Per-workload `SecretsBroker` caller HMAC keys (`src/broker-auth.ts`) as JSON
-   * `{"<workload>": "<key>" | ["<current>", "<previous>"]}`. A plain Worker secret, never an
-   * Infisical bundle value. Absent until provisioned; calls then run the legacy path.
+   * `{"<workload>": "<key>" | ["<current>", "<previous>"]}`. A Worker secret, never an
+   * Infisical bundle value. Required except for unkeyed local development and tests.
    */
   STS_BROKER_CALLER_HMAC_KEYS?: string;
-  /** Broker caller-auth rollout mode: `dual-accept` (absent/empty default) or `enforce`. */
-  STS_BROKER_CALLER_AUTH_MODE?: string;
-  /** CSV of workloads to enforce during an incremental per-workload soak. */
-  STS_BROKER_CALLER_ENFORCE_WORKLOADS?: string;
   STS_BUNDLE_DO: DurableObjectNamespace<BundleDO>;
   STS_REFRESHER_DO: DurableObjectNamespace<RefresherDO>;
   STS_SIGNER_DO: DurableObjectNamespace<SignerDO>;

@@ -14,16 +14,11 @@ import type { Env } from '../../src/env';
 
 const O11Y_BROKER_KEY = 'o11y-broker-key-that-is-long-enough-0123456789';
 
-function brokerEnv(overrides: Partial<Env>): Env {
+function callerKeysEnv(keys: Record<string, string>): Env {
   // Copy through descriptors so a non-enumerable binding of the runtime env survives.
-  return Object.assign(
-    Object.defineProperties({}, Object.getOwnPropertyDescriptors(env)),
-    overrides
-  ) as Env;
-}
-
-function callerKeysEnv(keys: Record<string, string>, overrides: Partial<Env> = {}): Env {
-  return brokerEnv({ STS_BROKER_CALLER_HMAC_KEYS: JSON.stringify(keys), ...overrides });
+  return Object.assign(Object.defineProperties({}, Object.getOwnPropertyDescriptors(env)), {
+    STS_BROKER_CALLER_HMAC_KEYS: JSON.stringify(keys),
+  }) as Env;
 }
 
 beforeEach(async () => {
@@ -271,25 +266,19 @@ describe('SecretsBroker caller proof', () => {
     );
   });
 
-  it('admits a valid proof and, in dual-accept, an absent one to the bundle hop', async () => {
+  it('admits a valid proof to the bundle hop', async () => {
     standInBundleObject(async () => OK_BUNDLE);
     const brokerCallerEnv = callerKeysEnv({ o11y: O11Y_BROKER_KEY });
     const proof = await mintBrokerCallerProof(O11Y_BROKER_KEY, 'getBundle', 'development', 'o11y');
     await expect(
       new SecretsBroker(bindingContext('o11y'), brokerCallerEnv).getBundle({}, proof)
     ).resolves.toEqual(OK_BUNDLE);
-    await expect(
-      new SecretsBroker(bindingContext('o11y'), brokerCallerEnv).getBundle({})
-    ).resolves.toEqual(OK_BUNDLE);
   });
 
-  it('refuses an absent proof under enforce without a bundle hop', async () => {
+  it('refuses an unsigned call with configured keys before the bundle hop', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const getByName = vi.spyOn(env.STS_BUNDLE_DO, 'getByName');
-    const brokerCallerEnv = callerKeysEnv(
-      { o11y: O11Y_BROKER_KEY },
-      { STS_BROKER_CALLER_AUTH_MODE: 'enforce' }
-    );
+    const brokerCallerEnv = callerKeysEnv({ o11y: O11Y_BROKER_KEY });
     await expect(
       new SecretsBroker(bindingContext('o11y'), brokerCallerEnv).getBundle({})
     ).resolves.toEqual({

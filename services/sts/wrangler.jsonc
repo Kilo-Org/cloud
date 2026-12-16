@@ -52,9 +52,6 @@
   "vars": {
     "STS_ENVIRONMENT": "production",
     "STS_ISSUER": "https://sts.kilo-sts.dev",
-    // Per-workload broker caller-proof soak (src/broker-auth.ts): named workloads must present
-    // a verified caller HMAC; unlisted workloads keep the dual-accept legacy path.
-    "STS_BROKER_CALLER_ENFORCE_WORKLOADS": "",
     "JWKS_SNAPSHOT_KEY_VERSION": "d133-20261201-v1",
     // The public half of the snapshot key: the key-set object pins its bootstrap secret to it,
     // and the verifier pins the same key (README "Signed JWKS snapshot").
@@ -145,7 +142,6 @@
         "STS_ENVIRONMENT": "development",
         // Its own loopback issuer: the local run signs with its own keys, never the hosted ones.
         "STS_ISSUER": "http://localhost:8825",
-        "STS_BROKER_CALLER_ENFORCE_WORKLOADS": "",
         "MANAGER_BASE_URL": "http://localhost:8826",
         "MANAGER_PROJECT_ID": "kilo-local",
         "MANAGER_ENVIRONMENT_SLUG": "local",

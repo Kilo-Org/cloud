@@ -1195,17 +1195,6 @@ vars:
     production: client_01K1V7KF5MXBPGS665QA5JRXSX
     targets:
       - worker:uts
-  STS_BROKER_CALLER_ENFORCE_WORKLOADS:
-    description: Cloudflare Worker Wrangler non-secret variable `STS_BROKER_CALLER_ENFORCE_WORKLOADS`.
-    production: ''
-    targets:
-      - worker:sts-local
-  STS_BROKER_CALLER_ENFORCE_WORKLOADS_STS:
-    description: Cloudflare Worker Wrangler non-secret variable `STS_BROKER_CALLER_ENFORCE_WORKLOADS`.
-    production: ''
-    targets:
-      - target: worker:sts
-        as: STS_BROKER_CALLER_ENFORCE_WORKLOADS
   STS_CANARY_ENABLED:
     description: Cloudflare Worker Wrangler non-secret variable `STS_CANARY_ENABLED`.
     production: 'true'

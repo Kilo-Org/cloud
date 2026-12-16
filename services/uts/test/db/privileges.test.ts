@@ -1074,6 +1074,7 @@ describe('relation privileges', () => {
           'return_to',
           'expires_at',
           'turnstile_passed',
+          'mailbox_recovery',
         ],
         sign_in_methods: [
           'account_id',

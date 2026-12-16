@@ -11,6 +11,7 @@ export type SignInEmail = {
   /** Six digits, or null while sign-in codes are stopped for the address. */
   code: string | null;
   expiresAt: Date;
+  recovery?: true;
 };
 
 /** `retryable`: the sender did not take the message now; `failed`: it never will. */

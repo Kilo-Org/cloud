@@ -50,6 +50,7 @@ export async function sendSignInEmail(
     issuer: string;
     linkToken: string;
     code: string;
+    recovery?: true;
   }
 ): Promise<MailResult> {
   const sent = await mailer({
@@ -57,6 +58,7 @@ export async function sendSignInEmail(
     link: `${input.issuer}${UTS_EMAIL_LINK_PATH}#t=${input.linkToken}`,
     code: stored.withCode ? input.code : null,
     expiresAt: stored.expiresAt,
+    ...(input.recovery ? { recovery: true } : {}),
   });
   // Only a delivered start supersedes the code already in the inbox. If settlement fails,
   // both codes remain valid; do not fail a send the user already received.
@@ -67,9 +69,7 @@ export async function sendSignInEmail(
       id: stored.id,
       delivered: sent === 'sent',
     })
-  ).catch((error: unknown) =>
-    console.error(JSON.stringify({ event: 'uts.signin.mail_settle_failed', error: String(error) }))
-  );
+  ).catch(() => console.error(JSON.stringify({ event: 'uts.signin.mail_settle_failed' })));
   return sent;
 }
 
@@ -132,8 +132,9 @@ export function signInEmail(message: SignInEmail): Omit<EmailMessage, 'to'> {
   const until = `${message.expiresAt.toISOString().slice(11, 16)} UTC`;
   const lead = 'Open this link to sign in to Kilo:';
   const codeLead = 'Or enter this code on the sign-in page:';
-  const expiry =
-    message.code === null
+  const expiry = message.recovery
+    ? `${message.code === null ? 'The link works' : 'The link and the code work'} only in the browser where you started, until ${message.expiresAt.toISOString().slice(11, 19)} UTC.`
+    : message.code === null
       ? `The link works for 10 minutes, until ${until}.`
       : `The link and the code work for 10 minutes, until ${until}.`;
   const text = [lead, '', message.link, ''];

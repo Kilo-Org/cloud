@@ -15,6 +15,7 @@ import {
   credentialRemovalFences,
   deviceSessions,
   emailCodes,
+  EMAIL_SIGN_IN_PURPOSES,
   gatePasses,
   orgBotKeys,
   personalAccessTokens,
@@ -276,7 +277,7 @@ export async function consumeSignInEmailCodesForAddresses(tx: UtsDb, addresses: 
     .set({ status: 'consumed', consumedAt: now })
     .where(
       and(
-        eq(c.purpose, 'sign_in'),
+        inArray(c.purpose, EMAIL_SIGN_IN_PURPOSES),
         inArray(c.status, ['pending', 'exhausted']),
         inArray(c.email, [...addresses])
       )
@@ -311,7 +312,7 @@ async function consumeSignInEmailCodes(tx: UtsDb, subject: string) {
     .set({ status: 'consumed', consumedAt: now })
     .where(
       and(
-        eq(c.purpose, 'sign_in'),
+        inArray(c.purpose, EMAIL_SIGN_IN_PURPOSES),
         inArray(c.status, ['pending', 'exhausted']),
         sql`${c.email} IN (
           SELECT ${m.verifiedEmail} FROM ${m}

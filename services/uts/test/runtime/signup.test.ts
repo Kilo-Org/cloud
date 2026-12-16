@@ -96,6 +96,7 @@ function methodsWith(
     localSignInOwner: implementation.localSignInOwner ?? unexpected,
     startEmail: unexpected,
     verifyEmailCode: implementation.verifyEmailCode ?? unexpected,
+    readRecoveryDeadline: unexpected,
     completeEmailLink: implementation.completeEmailLink ?? unexpected,
     finishResolvedEmail: unexpected,
     readEmailLink: unexpected,

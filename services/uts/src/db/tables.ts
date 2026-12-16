@@ -72,7 +72,12 @@ export const deviceCodeStatus = uts.enum('device_code_status', [
 ]);
 export const emailCodeAddress = uts.enum('email_code_address', ['current', 'new']);
 export const emailCodeLimitStatus = uts.enum('email_code_limit_status', ['open', 'stopped']);
-export const emailCodePurpose = uts.enum('email_code_purpose', ['sign_in', 'tier_a']);
+export const EMAIL_SIGN_IN_PURPOSES = ['sign_in', 'mailbox_recovery'] as const;
+export const emailCodePurpose = uts.enum('email_code_purpose', [
+  'sign_in',
+  'tier_a',
+  'mailbox_recovery',
+]);
 export const emailCodeStatus = uts.enum('email_code_status', ['pending', 'consumed', 'exhausted']);
 export const gateCheck = uts.enum('gate_check', [
   'recent_sign_in',
@@ -996,6 +1001,7 @@ export const emailCodes = uts.table(
     returnTo: text('return_to'),
     binderHash: sha256('binder_hash'),
     turnstilePassed: boolean('turnstile_passed').notNull().default(false),
+    mailboxRecovery: text('mailbox_recovery'),
   },
   table => [
     index('email_codes_expires_idx').using('btree', table.expiresAt),
@@ -1015,7 +1021,7 @@ export const emailCodes = uts.table(
     ),
     check(
       'email_codes_account_shape',
-      sql`((purpose = 'sign_in'::uts.email_code_purpose) OR (account_id IS NOT NULL))`
+      sql`((purpose <> 'tier_a'::uts.email_code_purpose) OR (account_id IS NOT NULL))`
     ),
     check(
       'email_codes_status_shape',
@@ -1038,9 +1044,13 @@ END`
       'email_codes_purpose_shape',
       sql`
 CASE purpose
-    WHEN 'sign_in'::uts.email_code_purpose THEN ((email IS NOT NULL) AND (link_hash IS NOT NULL) AND (return_to IS NOT NULL) AND (binder_hash IS NOT NULL))
-    ELSE ((email IS NULL) AND (link_hash IS NULL) AND (return_to IS NULL) AND (binder_hash IS NULL) AND (code_hash IS NOT NULL))
+    WHEN 'tier_a'::uts.email_code_purpose THEN ((email IS NULL) AND (link_hash IS NULL) AND (return_to IS NULL) AND (binder_hash IS NULL) AND (code_hash IS NOT NULL))
+    ELSE ((email IS NOT NULL) AND (link_hash IS NOT NULL) AND (return_to IS NOT NULL) AND (binder_hash IS NOT NULL))
 END`
+    ),
+    check(
+      'email_codes_mailbox_recovery_shape',
+      sql`((purpose = 'mailbox_recovery'::uts.email_code_purpose) = (mailbox_recovery IS NOT NULL))`
     ),
   ]
 );

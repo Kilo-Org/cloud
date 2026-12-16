@@ -114,6 +114,8 @@ export const UTS_SIGN_IN_RESOLVE_PATH = '/api/internal/uts/sign-in/resolve';
  */
 export const UTS_SIGN_IN_RESOLVE_CAPABILITIES_HEADER = 'x-uts-resolve-capabilities';
 export const UTS_SIGN_IN_RESOLVE_CAPABILITY_MAILBOX_UNVERIFIED = 'mailbox_unverified';
+export const UTS_SIGN_IN_RESOLVE_CAPABILITY_BOUND_MAILBOX_RECOVERY = 'bound_mailbox_recovery_v1';
+export const UTS_MAILBOX_RECOVERY_HEADER = 'x-uts-mailbox-recovery';
 export const UTS_PROVIDER_CLIENT_HEADER = 'x-uts-provider-client';
 export const UTS_PROVIDER_OBSERVED_AT_HEADER = 'x-uts-provider-observed-at';
 
@@ -124,6 +126,12 @@ export const UTS_SIGN_IN_CREATE_PATH = '/api/internal/uts/sign-in/create';
 export const UTS_WEB_EMAIL_MAX_LENGTH = 254;
 const WebEmail = z.email().max(UTS_WEB_EMAIL_MAX_LENGTH);
 const ExactSubject = z.string().min(1).max(1024);
+const AccountId = z.string().min(1).max(256);
+export const UtsMailboxRecoveryHeaderSchema = z.base64url().min(1).max(4096);
+export const UtsMailboxRecoveryClaimsSchema = z.strictObject({
+  accountId: AccountId,
+  email: WebEmail,
+});
 export const UtsSignInResolveRequestSchema = z.union([
   z.strictObject({
     provider: UtsOAuthProviderSchema,
@@ -162,11 +170,15 @@ export const UtsSignInResolveResponseSchema = z.discriminatedUnion('outcome', [
    * private or different provider address). Confirming the address once through the email sign-in
    * finishes the move, so this is a step and not a refusal.
    */
-  z.object({ outcome: z.literal('mailbox_unverified') }),
+  z.object({ outcome: z.literal('mailbox_unverified'), accountId: AccountId.optional() }),
   /** The proven method belongs to an account whose organization requires SSO sign-in. */
   z.object({ outcome: z.literal('sso_required') }),
   z.object({ outcome: z.literal('retry') }),
-  z.object({ outcome: z.literal('ready'), accountId: z.string().min(1) }),
+  z.object({
+    outcome: z.literal('ready'),
+    accountId: z.string().min(1),
+    mailboxRecovery: z.literal(true).optional(),
+  }),
   z.object({
     outcome: z.literal('credential'),
     accountId: z.string().min(1),

@@ -1051,21 +1051,22 @@ test('web promotion waits for a completed or deliberately skipped gateway rollou
   const expression = /\b(always|cancelled|failure|success)\(/.test(condition)
     ? condition
     : `success() && (${condition})`;
-  for (const [stage, promotion, app, database, firewall, cancelled, expected] of [
-    ['success', 'success', 'success', 'success', 'success', false, true],
-    ['skipped', 'skipped', 'success', 'success', 'success', false, true],
-    ['success', 'success', 'success', 'success', 'failure', false, false],
-    ['success', 'success', 'success', 'success', 'skipped', false, false],
-    ['success', 'failure', 'success', 'success', 'success', false, false],
-    ['failure', 'skipped', 'success', 'success', 'success', false, false],
-    ['cancelled', 'skipped', 'success', 'success', 'success', false, false],
-    ['success', 'cancelled', 'success', 'success', 'success', false, false],
-    ['success', 'skipped', 'success', 'success', 'success', false, false],
-    ['skipped', 'success', 'success', 'success', 'success', false, false],
-    ['skipped', 'skipped', 'failure', 'success', 'success', false, false],
-    ['success', 'success', 'success', 'failure', 'success', false, false],
-    ['skipped', 'skipped', 'success', 'skipped', 'success', false, false],
-    ['success', 'success', 'success', 'success', 'success', true, false],
+  for (const [stage, promotion, app, database, firewall, cli, cancelled, expected] of [
+    ['success', 'success', 'success', 'success', 'success', 'success', false, true],
+    ['skipped', 'skipped', 'success', 'success', 'success', 'success', false, true],
+    ['success', 'success', 'success', 'success', 'failure', 'success', false, false],
+    ['success', 'success', 'success', 'success', 'skipped', 'success', false, false],
+    ['success', 'success', 'success', 'success', 'success', 'failure', false, false],
+    ['success', 'failure', 'success', 'success', 'success', 'success', false, false],
+    ['failure', 'skipped', 'success', 'success', 'success', 'success', false, false],
+    ['cancelled', 'skipped', 'success', 'success', 'success', 'success', false, false],
+    ['success', 'cancelled', 'success', 'success', 'success', 'success', false, false],
+    ['success', 'skipped', 'success', 'success', 'success', 'success', false, false],
+    ['skipped', 'success', 'success', 'success', 'success', 'success', false, false],
+    ['skipped', 'skipped', 'failure', 'success', 'success', 'success', false, false],
+    ['success', 'success', 'success', 'failure', 'success', 'success', false, false],
+    ['skipped', 'skipped', 'success', 'skipped', 'success', 'success', false, false],
+    ['success', 'success', 'success', 'success', 'success', 'success', true, false],
   ]) {
     const results = {
       'stage-app': app,
@@ -1073,6 +1074,7 @@ test('web promotion waits for a completed or deliberately skipped gateway rollou
       'firewall-gate': firewall,
       'stage-ai-gateway': stage,
       'promote-ai-gateway': promotion,
+      'vercel-cli': cli,
     };
     const needs = Object.fromEntries(job.needs.map(name => [name, { result: results[name] }]));
     assert.equal(
@@ -1083,7 +1085,100 @@ test('web promotion waits for a completed or deliberately skipped gateway rollou
         success: () => Object.values(needs).every(dependency => dependency.result === 'success'),
       }),
       expected,
-      JSON.stringify({ stage, promotion, app, database, cancelled })
+      JSON.stringify({ stage, promotion, app, database, firewall, cli, cancelled })
+    );
+  }
+});
+
+test('gateway promotion ignores transitive skipped ancestors and requires every direct gate', () => {
+  const job = production.jobs['promote-ai-gateway'];
+  const condition = (job.if ?? 'success()')
+    .replace(/^\$\{\{|\}\}$/g, '')
+    .replace(/needs\.([\w-]+)\.result/g, 'needs["$1"].result');
+  const expression = /\b(always|cancelled|failure|success)\(/.test(condition)
+    ? condition
+    : `success() && (${condition})`;
+
+  // GitHub Actions evaluates implicit `success()` across transitive ancestors
+  // (actions/runner#2205), so a skipped `sync-vercel-env` or failed advisory
+  // `decide-apps` makes `success()` false even when every direct `needs` entry
+  // succeeded. Passing `success: () => false` proves `promote-ai-gateway` does
+  // not rely on implicit `success()`.
+  for (const [stage, database, firewall, cli, repository, ref, cancelled, expected] of [
+    ['success', 'success', 'success', 'success', 'Kilo-Org/cloud', 'refs/heads/main', false, true],
+    ['skipped', 'success', 'success', 'success', 'Kilo-Org/cloud', 'refs/heads/main', false, false],
+    ['failure', 'success', 'success', 'success', 'Kilo-Org/cloud', 'refs/heads/main', false, false],
+    ['success', 'failure', 'success', 'success', 'Kilo-Org/cloud', 'refs/heads/main', false, false],
+    ['success', 'skipped', 'success', 'success', 'Kilo-Org/cloud', 'refs/heads/main', false, false],
+    ['success', 'success', 'failure', 'success', 'Kilo-Org/cloud', 'refs/heads/main', false, false],
+    ['success', 'success', 'skipped', 'success', 'Kilo-Org/cloud', 'refs/heads/main', false, false],
+    ['success', 'success', 'success', 'failure', 'Kilo-Org/cloud', 'refs/heads/main', false, false],
+    ['success', 'success', 'success', 'skipped', 'Kilo-Org/cloud', 'refs/heads/main', false, false],
+    ['success', 'success', 'success', 'success', 'Kilo-Org/cloud', 'refs/heads/main', true, false],
+    ['success', 'success', 'success', 'success', 'fork/cloud', 'refs/heads/main', false, false],
+    [
+      'success',
+      'success',
+      'success',
+      'success',
+      'Kilo-Org/cloud',
+      'refs/heads/feature',
+      false,
+      false,
+    ],
+  ]) {
+    const results = {
+      'stage-ai-gateway': stage,
+      'db-gate': database,
+      'firewall-gate': firewall,
+      'vercel-cli': cli,
+    };
+    const needs = Object.fromEntries(job.needs.map(name => [name, { result: results[name] }]));
+    assert.equal(
+      runInNewContext(expression, {
+        needs,
+        github: { repository, ref },
+        cancelled: () => cancelled,
+        success: () => false,
+      }),
+      expected,
+      JSON.stringify({ stage, database, firewall, cli, repository, ref, cancelled })
+    );
+  }
+});
+
+test('every deploy-production job downstream of a skippable or advisory ancestor guards with !cancelled()', () => {
+  const skippableOrAdvisory = new Set([
+    'decide-apps',
+    'firewall-gate',
+    'sync-vercel-env',
+    'stage-app',
+    'stage-ai-gateway',
+    'promote-app',
+    'promote-ai-gateway',
+    'deploy-github-app-relay',
+  ]);
+  const ancestorsOf = jobId => {
+    const visited = new Set();
+    const stack = [production.jobs[jobId]?.needs ?? []].flat();
+    while (stack.length > 0) {
+      const id = stack.pop();
+      if (visited.has(id)) continue;
+      visited.add(id);
+      for (const parent of [production.jobs[id]?.needs ?? []].flat()) {
+        stack.push(parent);
+      }
+    }
+    return visited;
+  };
+
+  for (const [id, job] of Object.entries(production.jobs)) {
+    const ancestors = ancestorsOf(id);
+    if (![...ancestors].some(ancestor => skippableOrAdvisory.has(ancestor))) continue;
+    assert.match(
+      String(job.if ?? ''),
+      /!cancelled\(\)/,
+      `${id} sits downstream of a skippable/advisory job and must not inherit implicit success() (actions/runner#2205)`
     );
   }
 });
@@ -1756,8 +1851,12 @@ test('a skipped Vercel leg still records the release and a failed one does not',
   for (const failure of [
     { 'stage-app': 'failure' },
     { 'promote-app': 'failure' },
+    { 'stage-app': 'success', 'promote-app': 'skipped' },
+    { 'stage-app': 'skipped', 'promote-app': 'success' },
     { 'stage-ai-gateway': 'failure' },
     { 'promote-ai-gateway': 'failure' },
+    { 'stage-ai-gateway': 'success', 'promote-ai-gateway': 'skipped' },
+    { 'stage-ai-gateway': 'skipped', 'promote-ai-gateway': 'success' },
     { 'deploy-workers': 'failure' },
     { 'deploy-github-app-relay': 'failure' },
     { 'db-gate': 'failure' },
@@ -1766,7 +1865,7 @@ test('a skipped Vercel leg still records the release and a failed one does not',
     assert.equal(
       run(productionRecord, failure),
       false,
-      `a failed leg must not record the release: ${JSON.stringify(failure)}`
+      `a failed or unpromoted leg must not record the release: ${JSON.stringify(failure)}`
     );
   }
   assert.equal(run(productionRecord, {}, true), false, 'a cancelled run');

@@ -355,33 +355,8 @@ export async function setOrganizationServiceAccountStatus(input: {
       )
       .returning();
 
-    // Sync to kilocode_users.blocked_at for immediate gateway cutoff on suspend, without
-    // overwriting or clearing any staff/platform abuse block owned by another flow.
-    if (input.status === 'suspended') {
-      await tx
-        .update(kilocode_users)
-        .set({
-          blocked_at: new Date().toISOString(),
-          blocked_reason: SERVICE_ACCOUNT_SUSPENDED_REASON,
-        })
-        .where(
-          and(eq(kilocode_users.id, existing.kilo_user_id), isNull(kilocode_users.blocked_at))
-        );
-    } else {
-      await tx
-        .update(kilocode_users)
-        .set({
-          blocked_at: null,
-          blocked_reason: null,
-        })
-        .where(
-          and(
-            eq(kilocode_users.id, existing.kilo_user_id),
-            eq(kilocode_users.blocked_reason, SERVICE_ACCOUNT_SUSPENDED_REASON)
-          )
-        );
-    }
-
+    // Keep organization suspension solely on `organization_service_accounts.status` so it stays
+    // completely independent of staff/platform abuse blocks on `kilocode_users.blocked_at`.
     return updated ?? existing;
   });
 }

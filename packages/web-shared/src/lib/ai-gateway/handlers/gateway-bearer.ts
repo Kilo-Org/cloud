@@ -2,7 +2,12 @@ import 'server-only';
 import { after, NextResponse } from 'next/server';
 import { and, asc, eq, isNull } from 'drizzle-orm';
 import { z } from 'zod';
-import { kilocode_users, organization_memberships, organizations } from '@kilocode/db/schema';
+import {
+  kilocode_users,
+  organization_memberships,
+  organization_service_accounts,
+  organizations,
+} from '@kilocode/db/schema';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { ORGANIZATION_BOT_ID } from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
@@ -257,6 +262,26 @@ async function getGatewayUtsAccount(
         !(await hasEffectiveOrganizationAccess(readDb, { kiloUserId: subject, organizationId }))
       ) {
         return refuse({ status: 403, error: 'org_mismatch', reason: 'organization_membership' });
+      }
+      if (user.is_bot && subject.startsWith('bot-sa-')) {
+        const [sa] = await readDb
+          .select({ status: organization_service_accounts.status })
+          .from(organization_service_accounts)
+          .where(
+            and(
+              eq(organization_service_accounts.kilo_user_id, subject),
+              eq(organization_service_accounts.organization_id, organizationId),
+              isNull(organization_service_accounts.deleted_at)
+            )
+          )
+          .limit(1);
+        if (!sa || sa.status !== 'active') {
+          return refuse({
+            status: 403,
+            error: 'access_denied',
+            reason: 'service_account_suspended',
+          });
+        }
       }
     }
     return {

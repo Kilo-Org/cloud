@@ -71,6 +71,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/google-reasoning';
 import { sanitizeJsonRefToolResults } from '@kilocode/web-shared/lib/ai-gateway/providers/sanitize-json-ref-tool-results';
 import {
+  dropMuseReasoningDisable,
   dropMuseTools,
   isMuseModel,
   normalizeMuseToolChoice,
@@ -286,10 +287,6 @@ export async function applyProviderSpecificLogic({
   // request rewrite read that id.
   const servedModel = await resolveOpenRouterModelAlias(requestedModel);
 
-  // Set when a Muse request's client asked for no tool call. A provider transform can add tools
-  // from its own configuration, so the final body is checked again below.
-  let clientAskedForNoMuseTools = false;
-
   removeModelsFallback(requestedModel, requestToMutate);
   // Kilo's paid server features are removed for a free model, and for a user BYOK
   // key that is not a gateway key. A user gateway key keeps them: the gateway
@@ -307,7 +304,10 @@ export async function applyProviderSpecificLogic({
     repairGeminiToolSchemas(requestToMutate);
   }
 
-  if (isMuseModel(requestedModel)) {
+  const isMuse = isMuseModel(servedModel.toLowerCase());
+  let clientAskedForNoMuseTools = false;
+  if (isMuse) {
+    dropMuseReasoningDisable(requestToMutate);
     // Meta rejects tools with "Recursive JSON schemas are not currently supported"
     removeRecursiveToolSchemaRefs(requestToMutate);
     // Meta accepts only "auto" for tool_choice, and a client that sends "none" asks for no tool.
@@ -434,11 +434,11 @@ export async function applyProviderSpecificLogic({
     session_id: sessionId,
   });
 
-  if (clientAskedForNoMuseTools) {
-    // A provider's configured body can add tools after the Muse block, for example `extra_body` on
-    // a private provider. The client asked for no tool call, so the upstream body has none.
-    dropMuseTools(requestToMutate);
-  }
-
   applyReasoningDetailsTransform(provider, requestToMutate);
+
+  if (isMuse) {
+    // Provider transforms such as `extra_body` can reintroduce disabled reasoning or tools.
+    dropMuseReasoningDisable(requestToMutate);
+    if (clientAskedForNoMuseTools) dropMuseTools(requestToMutate);
+  }
 }

@@ -305,6 +305,11 @@ describe('kwf-scanner STS workload authentication', () => {
     expect(res.status).toBe(401);
     expect(res.body).toEqual({ status: 'unauthorized' });
     expect(fetchUpstream).not.toHaveBeenCalled();
+    const events = await queryAudit('axiom', proxy.jti);
+    expect(events.map(e => e.type)).toEqual([
+      'ai.kilo.internal_read_proxy.query.admitted',
+      'ai.kilo.internal_read_proxy.query.denied',
+    ]);
   });
 
   it('enforces the per-workload per-minute rate limit on the service ledger', async () => {

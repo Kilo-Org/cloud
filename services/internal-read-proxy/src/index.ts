@@ -655,15 +655,58 @@ export async function handleRequest(
       }
       // Fence execution at the earlier of the DO concurrency lease and the STS JWT expiry so a
       // token expiring after admission cannot start or outlive its lifetime on the backend.
+      const dispatchNowMs = deps.nowMs?.() ?? Date.now();
+      if (dispatchNowMs >= workloadAuth.expiresAtMs) {
+        const deniedEvent = buildQueryAuditEvent(
+          config,
+          'ai.kilo.internal_read_proxy.query.denied',
+          'denied',
+          workloadActor,
+          {
+            service: workloadService,
+            tokenId: workloadTokenId,
+            operation,
+            reason: 'credential_expired',
+          }
+        );
+        const released = await plainRpcResult(
+          workloadLedger.releaseWorkloadLease(
+            {
+              workload: workloadAuth.workload,
+              leaseId: admission.leaseId,
+              service: workloadService,
+              outcomeEvent: deniedEvent,
+              ...workloadClock,
+            },
+            await ledgerAuth(env, workloadLedger, 'releaseWorkloadLease')
+          )
+        ).catch(() => undefined);
+        let deniedRecorded = released?.outcomeRecorded === true;
+        if (!deniedRecorded) {
+          const shard = queryAuditShard(workloadTokenId);
+          const auditStub = auditShardStub(env, config, shard);
+          const fallback = await plainRpcResult(
+            auditStub.record(shard, deniedEvent, await auditAuth(env, auditStub))
+          ).catch(() => undefined);
+          deniedRecorded = fallback?.ok === true;
+          if (deniedRecorded) {
+            await plainRpcResult(
+              workloadLedger.releaseWorkloadLease(
+                { workload: workloadAuth.workload, leaseId: admission.leaseId },
+                await ledgerAuth(env, workloadLedger, 'releaseWorkloadLease')
+              )
+            ).catch(() => undefined);
+          }
+        }
+        if (!deniedRecorded) {
+          return jsonResponse({ status: 'unavailable', retryAfterSeconds: 10 }, 503, 10);
+        }
+        return jsonResponse({ status: 'unauthorized' }, 401);
+      }
       const fencedLease = {
         ...admission,
         expiresAtMs: Math.min(admission.expiresAtMs, workloadAuth.expiresAtMs),
       };
-      const dispatchNowMs = deps.nowMs?.() ?? Date.now();
-      const effectiveDispatch: PreparedDispatch =
-        dispatchNowMs >= workloadAuth.expiresAtMs
-          ? { kind: 'refused', refusal: { status: 'unauthorized' } }
-          : dispatch;
       return await runAdmittedQuery({
         config,
         service: workloadService,
@@ -671,8 +714,7 @@ export async function handleRequest(
         actor: workloadActor,
         auditTokenId: workloadTokenId,
         lease: fencedLease,
-        dispatch: effectiveDispatch,
-
+        dispatch,
         recordAudit: async event => {
           const shard = queryAuditShard(workloadTokenId);
           const auditStub = auditShardStub(env, config, shard);

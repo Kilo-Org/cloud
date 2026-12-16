@@ -1,0 +1,1779 @@
+# Centralized Cloudflare Worker non-secret Wrangler variables across services/*/wrangler.jsonc.
+# Grouped by value so shared values are defined once; verified byte-equivalent via `pnpm env:check`.
+
+vars:
+  API_URL:
+    description: Cloudflare Worker Wrangler non-secret variable `API_URL`.
+    production: https://app.kilo.ai
+    targets:
+      - worker:code-review-infra
+  APNS_KEY_ID:
+    description: Cloudflare Worker Wrangler non-secret variable `APNS_KEY_ID`.
+    production: KRYMZL626P
+    targets:
+      - worker:notifications
+  APNS_TEAM_ID:
+    description: Cloudflare Worker Wrangler non-secret variable `APNS_TEAM_ID`.
+    production: X96D76J65Z
+    targets:
+      - worker:notifications
+  APNS_TOPIC:
+    description: Cloudflare Worker Wrangler non-secret variable `APNS_TOPIC`.
+    production: com.kilocode.kiloapp
+    targets:
+      - worker:notifications
+  ATTEST_APPLE_BUNDLE_ID:
+    description: Cloudflare Worker Wrangler non-secret variable `ATTEST_APPLE_BUNDLE_ID`.
+    production: com.kilocode.kiloapp
+    targets:
+      - worker:uts
+  ATTEST_APPLE_TEAM_ID:
+    description: Cloudflare Worker Wrangler non-secret variable `ATTEST_APPLE_TEAM_ID`.
+    production: X96D76J65Z
+    targets:
+      - worker:uts
+  ATTEST_PLAY_INTEGRITY_CERT_DIGESTS:
+    description: Cloudflare Worker Wrangler non-secret variable `ATTEST_PLAY_INTEGRITY_CERT_DIGESTS`.
+    production: 89:8E:D2:CA:DA:01:0D:76:D1:CE:B4:98:A1:40:0D:E4:51:42:D3:E0:47:07:0C:CE:B6:0E:CB:E7:73:38:9D:6B
+    targets:
+      - worker:uts
+  ATTEST_PLAY_INTEGRITY_PACKAGE_NAME:
+    description: Cloudflare Worker Wrangler non-secret variable `ATTEST_PLAY_INTEGRITY_PACKAGE_NAME`.
+    production: com.kilocode.kiloapp
+    targets:
+      - worker:uts
+  AUDIT_DO_JURISDICTION:
+    description: Cloudflare Worker Wrangler non-secret variable `AUDIT_DO_JURISDICTION`.
+    production: none
+    targets:
+      - worker:audit-relay
+  AUDIT_ENVIRONMENT:
+    description: Cloudflare Worker Wrangler non-secret variable `AUDIT_ENVIRONMENT`.
+    production: development
+    targets:
+      - worker:audit-relay-local
+  AUDIT_ENVIRONMENT_AUDIT_RELAY:
+    description: Cloudflare Worker Wrangler non-secret variable `AUDIT_ENVIRONMENT`.
+    production: production
+    targets:
+      - target: worker:audit-relay
+        as: AUDIT_ENVIRONMENT
+  AUDIT_LEGACY_FLOOR_OVERRIDES:
+    description: Cloudflare Worker Wrangler non-secret variable `AUDIT_LEGACY_FLOOR_OVERRIDES`.
+    production: '{"sts:production:bundle:event-service":50913,"sts:production:bundle:notifications":56447}'
+    targets:
+      - worker:audit-relay
+  AUTO_ROUTING_DENIED_MODELS_SENDER_AUTH:
+    description: Cloudflare Worker Wrangler non-secret variable `AUTO_ROUTING_DENIED_MODELS_SENDER_AUTH`.
+    production: sts
+    targets:
+      - worker:auto-routing
+  AXIOM_AUDIT_DATASET:
+    description: Cloudflare Worker Wrangler non-secret variable `AXIOM_AUDIT_DATASET`.
+    production: kilo-audit-local
+    targets:
+      - worker:sts-local
+  AXIOM_DATASET:
+    description: Cloudflare Worker Wrangler non-secret variable `AXIOM_DATASET`.
+    production: kilo-audit
+    targets:
+      - worker:audit-relay
+  AXIOM_DATASET_AUDIT_RELAY_LOCAL:
+    description: Cloudflare Worker Wrangler non-secret variable `AXIOM_DATASET`.
+    production: kilo-audit-local
+    targets:
+      - target: worker:audit-relay-local
+        as: AXIOM_DATASET
+  AXIOM_EDGE_URL:
+    description: Cloudflare Worker Wrangler non-secret variable `AXIOM_EDGE_URL`.
+    production: https://us-east-1.aws.edge.axiom.co/v1/query/_apl
+    targets:
+      - worker:sts
+  AXIOM_RELAY_SCRIPT:
+    description: Cloudflare Worker Wrangler non-secret variable `AXIOM_RELAY_SCRIPT`.
+    production: audit-relay-local
+    targets:
+      - worker:sts-local
+  AXIOM_URL:
+    description: Cloudflare Worker Wrangler non-secret variable `AXIOM_URL`.
+    production: https://api.axiom.co
+    targets:
+      - worker:audit-relay
+      - worker:audit-relay-local
+  BACKEND_API_URL:
+    description: Cloudflare Worker Wrangler non-secret variable `BACKEND_API_URL`.
+    production: https://app.kilo.ai
+    targets:
+      - worker:kiloclaw
+      - worker:scim-sync
+      - worker:security-sync
+  BACKEND_API_URL_SECURITY_SYNC_DEV:
+    description: Cloudflare Worker Wrangler non-secret variable `BACKEND_API_URL`.
+    production: http://localhost:3000
+    targets:
+      - target: worker:security-sync-dev
+        as: BACKEND_API_URL
+  BENCHMARK_CASE_GATEWAY_AUTH:
+    description: Cloudflare Worker Wrangler non-secret variable `BENCHMARK_CASE_GATEWAY_AUTH`.
+    production: sts
+    targets:
+      - worker:auto-routing-benchmark
+  BENCHMARK_SCHEDULER_CONFIG:
+    description: Cloudflare Worker Wrangler non-secret variable `BENCHMARK_SCHEDULER_CONFIG`.
+    production: '{}'
+    targets:
+      - worker:auto-routing-benchmark
+  BENCH_RESULT_URL:
+    description: Cloudflare Worker Wrangler non-secret variable `BENCH_RESULT_URL`.
+    production: https://auto-routing-benchmark.kiloapps.io/container/case-result
+    targets:
+      - worker:auto-routing-benchmark
+  BITBUCKET_CLIENT_ID:
+    description: Cloudflare Worker Wrangler non-secret variable `BITBUCKET_CLIENT_ID`.
+    production: Jc3XkYW8EsEw8wGIu5j8CE3J0HjFN2V5
+    targets:
+      - worker:git-token-service
+  BITBUCKET_CLIENT_ID_GIT_TOKEN_SERVICE_DEV:
+    description: Cloudflare Worker Wrangler non-secret variable `BITBUCKET_CLIENT_ID`.
+    production: local-bitbucket-client-id
+    targets:
+      - target: worker:git-token-service-dev
+        as: BITBUCKET_CLIENT_ID
+  BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID:
+    description: Cloudflare Worker Wrangler non-secret variable `BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID`.
+    production: bitbucket-oauth-prod-2026-06
+    targets:
+      - worker:git-token-service
+  BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY:
+    description: Cloudflare Worker Wrangler non-secret variable `BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY`.
+    production: LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUlJQ0lqQU5CZ2txaGtpRzl3MEJBUUVGQUFPQ0FnOEFNSUlDQ2dLQ0FnRUFwdmhOMFZLbmFhOHB2ZERuSExDdQpMOW4xZi9vT0ZYUm9acXlNMXNvK2p4U0dJMjRRS1RMUW5kOHpscGFUTHpnejIyZ3U0N2dBUFdpQmFWYnpydm00CkZ4MFoxRWtuTXlXanIveEVQYjlQOEppN0VjWVlYc0N3QTZTU2M1WHF5WmttR0RmSkhWVjhCT2NBelFrcGVnNFcKNDR1WGFlMHhWWk1PWSs4dzUweFY0a2hDa2ZaR0l0TVhCOWppREhOTjFlZk9obDJMN2F4d3lsejJQL0Z5K3dpLwo3MS9oUkdzUUFZd1hEUmJEVVlCQzI1eWVTK2c0RXVaMnFlYjB4Z0p2cnpFRVFmcmJraVU0STdoUWJXM20yNENkCkwvNEJnM1RyNkZqNmZLbXI4SUVRdVF3aTkyWGlFdHVJWTFRaDNMWDd6ZUZaWVFhZCtkdUtobHBvWWVsdk1QcVAKR3M5WXJGQmR3cm9lUWI3c3l3UXhGUkZBUUgwK2N3WnRLbE00ZVE5QVc3Zzd2TGpvRm01enJOVmFqalorZjZOKwpHU25LUTdzYzRRT0FyWkh2NVNaRzJ0eE82NTVLQ0RJL09FajljOWJ2dlZTdHo4L1JHeml5aE9NM0t4c1BnSFgwCm9SM1d2MS9RSHV0WFI0UVYyZkQ2eVFmak1vOWRMeGREYzhFR0xsS3ZaT2Q1U2N0a21MUEN4a0w0bXNVbnBISEcKL240eCtkM20yVTU5SG9ZWUE2cFlYaG5uN25pZFovV1NlVEpZb1BHc1VsUEUrdU5vQzJXSkllVUZIcGtuVXUxQQpqT21tTXpWTS8xeUNBRUNzTWNsajFsck4zeEFtOFhYNXR3Zmdrb25mM3hhenp0bkQvaFBwOFVSZENTQnJBOW5WCk1HUFZPek1MZ3pzc2hZRTRoMzYzbHdVQ0F3RUFBUT09Ci0tLS0tRU5EIFBVQkxJQyBLRVktLS0tLQo=
+    targets:
+      - worker:git-token-service
+  BOT_TOKEN_POLICIES:
+    description: Cloudflare Worker Wrangler non-secret variable `BOT_TOKEN_POLICIES`.
+    production: bundled:production
+    targets:
+      - worker:uts
+  BYOC_AWS_IDS:
+    description: Cloudflare Worker Wrangler non-secret variable `BYOC_AWS_IDS`.
+    production: 9d278969-5453-4ae3-a51f-a8d2274a7b56
+    targets:
+      - worker:cloud-agent-next
+  BYOC_VERCEL_IDS:
+    description: Cloudflare Worker Wrangler non-secret variable `BYOC_VERCEL_IDS`.
+    production: ''
+    targets:
+      - worker:cloud-agent-next-dev
+  BYOC_VERCEL_IDS_CLOUD_AGENT_NEXT:
+    description: Cloudflare Worker Wrangler non-secret variable `BYOC_VERCEL_IDS`.
+    production: 9d278969-5453-4ae3-a51f-a8d2274a7b56
+    targets:
+      - target: worker:cloud-agent-next
+        as: BYOC_VERCEL_IDS
+  CALLBACK_SENDER_AUTH_CODE_REVIEW:
+    description: Cloudflare Worker Wrangler non-secret variable `CALLBACK_SENDER_AUTH_CODE_REVIEW`.
+    production: sts
+    targets:
+      - worker:cloud-agent-next
+  CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS:
+    description: Cloudflare Worker Wrangler non-secret variable `CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS`.
+    production: binding
+    targets:
+      - worker:cloud-agent-next
+  CALLBACK_SENDER_AUTH_WEB:
+    description: Cloudflare Worker Wrangler non-secret variable `CALLBACK_SENDER_AUTH_WEB`.
+    production: sts
+    targets:
+      - worker:cloud-agent-next
+  CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST:
+    description: Cloudflare Worker Wrangler non-secret variable `CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST`.
+    production: sts
+    targets:
+      - worker:cloud-agent-next
+  CF_ACCESS_AUD:
+    description: Cloudflare Worker Wrangler non-secret variable `CF_ACCESS_AUD`.
+    production: 7f6eda4c0714f6ea2afb74a3f055db65659b67571a913eab42468636a9b8c8be
+    targets:
+      - worker:kilo-ops-dev
+  CF_ACCESS_AUD_KILO_OPS:
+    description: Cloudflare Worker Wrangler non-secret variable `CF_ACCESS_AUD`.
+    production: ff0440ec2c45e7188331f1430ddf35d2b11fa408ca9b3a58068b80816a0e1d80
+    targets:
+      - target: worker:kilo-ops
+        as: CF_ACCESS_AUD
+  CF_ACCESS_TEAM:
+    description: Cloudflare Worker Wrangler non-secret variable `CF_ACCESS_TEAM`.
+    production: engineering-e11
+    targets:
+      - worker:kilo-ops
+      - worker:kilo-ops-dev
+  CF_ACCOUNT_ID:
+    description: Cloudflare Worker Wrangler non-secret variable `CF_ACCOUNT_ID`.
+    production: e115e769bcdd4c3d66af59d3332cb394
+    targets:
+      - worker:kilo-ops
+      - worker:kilo-ops-dev
+  CF_CLICKHOUSE_URL:
+    description: Cloudflare Worker Wrangler non-secret variable `CF_CLICKHOUSE_URL`.
+    production: https://api.cloudflare.com/client/v4/accounts/e115e769bcdd4c3d66af59d3332cb394/analytics_engine/sql
+    targets:
+      - worker:kilo-ops
+      - worker:kilo-ops-dev
+  CF_DEPLOY_ACCOUNT_ID:
+    description: Cloudflare Worker Wrangler non-secret variable `CF_DEPLOY_ACCOUNT_ID`.
+    production: ''
+    targets:
+      - worker:sts-local
+  CF_DEPLOY_ACCOUNT_ID_STS:
+    description: Cloudflare Worker Wrangler non-secret variable `CF_DEPLOY_ACCOUNT_ID`.
+    production: e115e769bcdd4c3d66af59d3332cb394
+    targets:
+      - target: worker:sts
+        as: CF_DEPLOY_ACCOUNT_ID
+  CLI_TIMEOUT_SECONDS:
+    description: Cloudflare Worker Wrangler non-secret variable `CLI_TIMEOUT_SECONDS`.
+    production: '900'
+    targets:
+      - worker:cloud-agent-next
+      - worker:cloud-agent-next-dev
+  CLOUD_AGENT_NEXT_CALLER_AUTH:
+    description: Cloudflare Worker Wrangler non-secret variable `CLOUD_AGENT_NEXT_CALLER_AUTH`.
+    production: sts
+    targets:
+      - worker:code-review-infra
+  CLOUD_AGENT_NEXT_URL:
+    description: Cloudflare Worker Wrangler non-secret variable `CLOUD_AGENT_NEXT_URL`.
+    production: https://cloud-agent-next.kilosessions.ai
+    targets:
+      - worker:code-review-infra
+  CLOUD_AGENT_SENTRY_DSN:
+    description: Cloudflare Worker Wrangler non-secret variable `CLOUD_AGENT_SENTRY_DSN`.
+    production: https://df8ec0d2b1218b4445eabb7c18e14595@o4506633492365312.ingest.us.sentry.io/4512260752146432
+    targets:
+      - worker:cloud-agent-next
+  CLOUD_WAKEUP_ORG_IDS:
+    description: Cloudflare Worker Wrangler non-secret variable `CLOUD_WAKEUP_ORG_IDS`.
+    production: ''
+    targets:
+      - worker:cloud-agent-next-dev
+  CODE_REVIEW_STATUS_CALLBACK_AUTH:
+    description: Cloudflare Worker Wrangler non-secret variable `CODE_REVIEW_STATUS_CALLBACK_AUTH`.
+    production: sts
+    targets:
+      - worker:code-review-infra
+  CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS:
+    description: Cloudflare Worker Wrangler non-secret variable `CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS`.
+    production: 9d278969-5453-4ae3-a51f-a8d2274a7b56
+    targets:
+      - worker:container-usage-meter
+  CONTAINER_BILLING_HEARTBEAT_SECONDS:
+    description: Cloudflare Worker Wrangler non-secret variable `CONTAINER_BILLING_HEARTBEAT_SECONDS`.
+    production: '300'
+    targets:
+      - worker:cloud-agent-next
+  CONTAINER_BILLING_HEARTBEAT_SECONDS_CLOUD_AGENT_NEXT_DEV:
+    description: Cloudflare Worker Wrangler non-secret variable `CONTAINER_BILLING_HEARTBEAT_SECONDS`.
+    production: '60'
+    targets:
+      - target: worker:cloud-agent-next-dev
+        as: CONTAINER_BILLING_HEARTBEAT_SECONDS
+  CONTAINER_BILLING_ORG_IDS:
+    description: Cloudflare Worker Wrangler non-secret variable `CONTAINER_BILLING_ORG_IDS`.
+    production: ''
+    targets:
+      - worker:container-usage-meter
+  CONTAINER_BILLING_SERVICES:
+    description: Cloudflare Worker Wrangler non-secret variable `CONTAINER_BILLING_SERVICES`.
+    production: cloud-agent-next
+    targets:
+      - worker:container-usage-meter
+  CONTAINER_BILLING_USER_IDS:
+    description: Cloudflare Worker Wrangler non-secret variable `CONTAINER_BILLING_USER_IDS`.
+    production: ''
+    targets:
+      - worker:container-usage-meter
+  CONTAINER_BILLING_WARN_REMAINING_MICRODOLLARS:
+    description: Cloudflare Worker Wrangler non-secret variable `CONTAINER_BILLING_WARN_REMAINING_MICRODOLLARS`.
+    production: '10000000'
+    targets:
+      - worker:container-usage-meter
+  CREDENTIAL_ISSUANCE_RECEIPTS:
+    description: Cloudflare Worker Wrangler non-secret variable `CREDENTIAL_ISSUANCE_RECEIPTS`.
+    production: 'false'
+    targets:
+      - worker:audit-relay
+      - worker:audit-relay-local
+  CRUD_MANAGER_IDENTITY_ID:
+    description: Cloudflare Worker Wrangler non-secret variable `CRUD_MANAGER_IDENTITY_ID`.
+    production: ''
+    targets:
+      - worker:sts-local
+  CRUD_MANAGER_IDENTITY_ID_STS:
+    description: Cloudflare Worker Wrangler non-secret variable `CRUD_MANAGER_IDENTITY_ID`.
+    production: f9b0b8c4-63ea-4ccc-90db-399108df97d5
+    targets:
+      - target: worker:sts
+        as: CRUD_MANAGER_IDENTITY_ID
+  DB_MIGRATION_LEASE_TARGETS:
+    description: Cloudflare Worker Wrangler non-secret variable `DB_MIGRATION_LEASE_TARGETS`.
+    production: ''
+    targets:
+      - worker:sts-local
+  DB_MIGRATION_LEASE_TARGETS_STS:
+    description: Cloudflare Worker Wrangler non-secret variable `DB_MIGRATION_LEASE_TARGETS`.
+    production: '{"app":{"mode":"hyperdrive","binding":"DB_MIGRATION_LEASE_APP","clientHost":"db.nfgbhsncmleckmvzblyn.supabase.co","clientPort":5432,"clientDatabase":"postgres","sslMode":"verify-full"},"uts":{"mode":"hyperdrive","binding":"DB_MIGRATION_LEASE_UTS","clientHost":"db.ngggrkxdmuyzmfcuopql.supabase.co","clientPort":5432,"clientDatabase":"postgres","sslMode":"verify-full"},"app-readonly":{"mode":"hyperdrive","binding":"DB_MIGRATION_LEASE_APP","clientHost":"db.nfgbhsncmleckmvzblyn.supabase.co","clientPort":5432,"clientDatabase":"postgres","sslMode":"verify-full"},"app-dml":{"mode":"hyperdrive","binding":"DB_MIGRATION_LEASE_APP","clientHost":"db.nfgbhsncmleckmvzblyn.supabase.co","clientPort":5432,"clientDatabase":"postgres","sslMode":"verify-full"}}'
+    targets:
+      - target: worker:sts
+        as: DB_MIGRATION_LEASE_TARGETS
+  DEV_CRUD_MANAGER_IDENTITY_ID:
+    description: Cloudflare Worker Wrangler non-secret variable `DEV_CRUD_MANAGER_IDENTITY_ID`.
+    production: ''
+    targets:
+      - worker:sts-local
+  DEV_CRUD_MANAGER_IDENTITY_ID_STS:
+    description: Cloudflare Worker Wrangler non-secret variable `DEV_CRUD_MANAGER_IDENTITY_ID`.
+    production: 02399a45-6ecc-497f-89af-24cf4be0ed68
+    targets:
+      - target: worker:sts
+        as: DEV_CRUD_MANAGER_IDENTITY_ID
+  DIRECT_INGEST_MAX_BYTES:
+    description: Cloudflare Worker Wrangler non-secret variable `DIRECT_INGEST_MAX_BYTES`.
+    production: '4194304'
+    targets:
+      - worker:session-ingest
+  DIRECT_INGEST_PERCENT:
+    description: Cloudflare Worker Wrangler non-secret variable `DIRECT_INGEST_PERCENT`.
+    production: '100'
+    targets:
+      - worker:session-ingest
+  DISMISS_FINDING_COMMAND_ROUTING_ENABLED:
+    description: Cloudflare Worker Wrangler non-secret variable `DISMISS_FINDING_COMMAND_ROUTING_ENABLED`.
+    production: 'true'
+    targets:
+      - worker:security-sync
+      - worker:security-sync-dev
+  DO_JURISDICTION:
+    description: Cloudflare Worker Wrangler non-secret variable `DO_JURISDICTION`.
+    production: eu
+    targets:
+      - worker:internal-read-proxy
+      - worker:sts
+      - worker:uts
+  DO_JURISDICTION_STS_LOCAL:
+    description: Cloudflare Worker Wrangler non-secret variable `DO_JURISDICTION`.
+    production: none
+    targets:
+      - target: worker:sts-local
+        as: DO_JURISDICTION
+  ENVIRONMENT:
+    description: Cloudflare Worker Wrangler non-secret variable `ENVIRONMENT`.
+    production: production
+    targets:
+      - worker:ai-attribution
+      - worker:cloud-agent-next
+      - worker:code-review-infra
+      - worker:internal-read-proxy
+      - worker:kilo-ops
+      - worker:model-eval-ingest
+      - worker:scim-sync
+      - worker:security-auto-analysis
+      - worker:security-sync
+      - worker:session-sync
+      - worker:webhook-agent-ingest
+  ENVIRONMENT_GROUP_2:
+    description: Cloudflare Worker Wrangler non-secret variable `ENVIRONMENT`.
+    production: development
+    targets:
+      - target: worker:ai-attribution-dev
+        as: ENVIRONMENT
+      - target: worker:cloud-agent-next-dev
+        as: ENVIRONMENT
+      - target: worker:kilo-ops-dev
+        as: ENVIRONMENT
+      - target: worker:model-eval-ingest-dev
+        as: ENVIRONMENT
+      - target: worker:security-auto-analysis-dev
+        as: ENVIRONMENT
+      - target: worker:security-sync-dev
+        as: ENVIRONMENT
+      - target: worker:session-sync-local
+        as: ENVIRONMENT
+      - target: worker:webhook-agent-ingest-dev
+        as: ENVIRONMENT
+  EXECUTION_CALLBACK_CREDENTIAL_ACCEPT:
+    description: Cloudflare Worker Wrangler non-secret variable `EXECUTION_CALLBACK_CREDENTIAL_ACCEPT`.
+    production: sts-only
+    targets:
+      - worker:webhook-agent-ingest
+  FLY_APP_NAME:
+    description: Cloudflare Worker Wrangler non-secret variable `FLY_APP_NAME`.
+    production: kiloclaw-machines
+    targets:
+      - worker:kiloclaw
+  FLY_IMAGE_TAG:
+    description: Cloudflare Worker Wrangler non-secret variable `FLY_IMAGE_TAG`.
+    production: latest
+    targets:
+      - worker:kiloclaw
+  FLY_ORG_SLUG:
+    description: Cloudflare Worker Wrangler non-secret variable `FLY_ORG_SLUG`.
+    production: kilo-679
+    targets:
+      - worker:kiloclaw
+  FLY_REGION:
+    description: Cloudflare Worker Wrangler non-secret variable `FLY_REGION`.
+    production: eu,us
+    targets:
+      - worker:kiloclaw
+  FLY_REGISTRY_APP:
+    description: Cloudflare Worker Wrangler non-secret variable `FLY_REGISTRY_APP`.
+    production: kiloclaw-machines
+    targets:
+      - worker:kiloclaw
+  GF_SERVER_ROOT_URL:
+    description: Cloudflare Worker Wrangler non-secret variable `GF_SERVER_ROOT_URL`.
+    production: https://ops.kiloapps.io/
+    targets:
+      - worker:kilo-ops
+  GITHUB_APP_BOT_USER_ID:
+    description: Cloudflare Worker Wrangler non-secret variable `GITHUB_APP_BOT_USER_ID`.
+    production: '240665456'
+    targets:
+      - worker:cloud-agent-next
+      - worker:git-token-service
+  GITHUB_APP_BOT_USER_ID_GROUP_2:
+    description: Cloudflare Worker Wrangler non-secret variable `GITHUB_APP_BOT_USER_ID`.
+    production: '367816113'
+    targets:
+      - target: worker:cloud-agent-next-dev
+        as: GITHUB_APP_BOT_USER_ID
+      - target: worker:git-token-service-dev
+        as: GITHUB_APP_BOT_USER_ID
+  GITHUB_APP_CLIENT_ID:
+    description: Cloudflare Worker Wrangler non-secret variable `GITHUB_APP_CLIENT_ID`.
+    production: Iv23liqBUYl6hSadD9Us
+    targets:
+      - worker:git-token-service
+  GITHUB_APP_ID:
+    description: Cloudflare Worker Wrangler non-secret variable `GITHUB_APP_ID`.
+    production: '2193792'
+    targets:
+      - worker:git-token-service
+  GITHUB_APP_RELAY_URL:
+    description: Cloudflare Worker Wrangler non-secret variable `GITHUB_APP_RELAY_URL`.
+    production: ''
+    targets:
+      - worker:sts-local
+  GITHUB_APP_RELAY_URL_STS:
+    description: Cloudflare Worker Wrangler non-secret variable `GITHUB_APP_RELAY_URL`.
+    production: https://github-app-relay.kiloapps.io/sts-github-app
+    targets:
+      - target: worker:sts
+        as: GITHUB_APP_RELAY_URL
+  GITHUB_APP_SLUG:
+    description: Cloudflare Worker Wrangler non-secret variable `GITHUB_APP_SLUG`.
+    production: kilo-code-local-dev
+    targets:
+      - worker:cloud-agent-next-dev
+      - worker:git-token-service-dev
+  GITHUB_APP_SLUG_GROUP_2:
+    description: Cloudflare Worker Wrangler non-secret variable `GITHUB_APP_SLUG`.
+    production: kiloconnect
+    targets:
+      - target: worker:cloud-agent-next
+        as: GITHUB_APP_SLUG
+      - target: worker:git-token-service
+        as: GITHUB_APP_SLUG
+  GITHUB_EGRESS_ORG_IDS:
+    description: Cloudflare Worker Wrangler non-secret variable `GITHUB_EGRESS_ORG_IDS`.
+    production: 9d278969-5453-4ae3-a51f-a8d2274a7b56
+    targets:
+      - worker:cloud-agent-next
+      - worker:git-token-service
+      - worker:security-auto-analysis
+      - worker:security-sync
+  GITHUB_EGRESS_ORIGIN:
+    description: Cloudflare Worker Wrangler non-secret variable `GITHUB_EGRESS_ORIGIN`.
+    production: https://ghe.kiloapps.io
+    targets:
+      - worker:cloud-agent-next
+      - worker:git-token-service
+      - worker:security-auto-analysis
+      - worker:security-sync
+  GITHUB_LITE_APP_BOT_USER_ID:
+    description: Cloudflare Worker Wrangler non-secret variable `GITHUB_LITE_APP_BOT_USER_ID`.
+    production: ''
+    targets:
+      - worker:cloud-agent-next-dev
+      - worker:git-token-service-dev
+  GITHUB_LITE_APP_BOT_USER_ID_GROUP_2:
+    description: Cloudflare Worker Wrangler non-secret variable `GITHUB_LITE_APP_BOT_USER_ID`.
+    production: '257753004'
+    targets:
+      - target: worker:cloud-agent-next
+        as: GITHUB_LITE_APP_BOT_USER_ID
+      - target: worker:git-token-service
+        as: GITHUB_LITE_APP_BOT_USER_ID
+  GITHUB_LITE_APP_ID:
+    description: Cloudflare Worker Wrangler non-secret variable `GITHUB_LITE_APP_ID`.
+    production: '2745442'
+    targets:
+      - worker:git-token-service
+  GITHUB_LITE_APP_SLUG:
+    description: Cloudflare Worker Wrangler non-secret variable `GITHUB_LITE_APP_SLUG`.
+    production: ''
+    targets:
+      - worker:cloud-agent-next-dev
+      - worker:git-token-service-dev
+  GITHUB_LITE_APP_SLUG_GROUP_2:
+    description: Cloudflare Worker Wrangler non-secret variable `GITHUB_LITE_APP_SLUG`.
+    production: kiloconnect-lite
+    targets:
+      - target: worker:cloud-agent-next
+        as: GITHUB_LITE_APP_SLUG
+      - target: worker:git-token-service
+        as: GITHUB_LITE_APP_SLUG
+  GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS:
+    description: Cloudflare Worker Wrangler non-secret variable `GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS`.
+    production: 9d278969-5453-4ae3-a51f-a8d2274a7b56
+    targets:
+      - worker:git-token-service
+  GITLAB_CLIENT_ID:
+    description: Cloudflare Worker Wrangler non-secret variable `GITLAB_CLIENT_ID`.
+    production: 1af99d7521316c04e99f06aceac76b6c7fe062825472ff336feccbf08cefe6ed
+    targets:
+      - worker:git-token-service
+  GIT_TOKEN_DEV_SECRET_BINDINGS:
+    description: Cloudflare Worker Wrangler non-secret variable `GIT_TOKEN_DEV_SECRET_BINDINGS`.
+    production: 'true'
+    targets:
+      - worker:git-token-service-dev
+  GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS:
+    description: Cloudflare Worker Wrangler non-secret variable `GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS`.
+    production: '{"keys":[{"kty":"OKP","crv":"Ed25519","kid":"kilo-web-gts-20261204","x":"dVPEPvd9LF2ErDlvlOzcOll6icVmYXl-wAbTY47wYbs"}]}'
+    targets:
+      - worker:git-token-service
+  INBOUND_EMAIL_DOMAIN:
+    description: Cloudflare Worker Wrangler non-secret variable `INBOUND_EMAIL_DOMAIN`.
+    production: kiloclaw.ai
+    targets:
+      - worker:kiloclaw-inbound-email
+  INFISICAL_AUDIT_EXPORT_ENABLED:
+    description: Cloudflare Worker Wrangler non-secret variable `INFISICAL_AUDIT_EXPORT_ENABLED`.
+    production: 'false'
+    targets:
+      - worker:audit-relay-local
+  INFISICAL_AUDIT_EXPORT_ENABLED_AUDIT_RELAY:
+    description: Cloudflare Worker Wrangler non-secret variable `INFISICAL_AUDIT_EXPORT_ENABLED`.
+    production: 'true'
+    targets:
+      - target: worker:audit-relay
+        as: INFISICAL_AUDIT_EXPORT_ENABLED
+  INFISICAL_AUDIT_URL:
+    description: Cloudflare Worker Wrangler non-secret variable `INFISICAL_AUDIT_URL`.
+    production: https://eu.infisical.com
+    targets:
+      - worker:audit-relay
+      - worker:audit-relay-local
+  INTERNAL_CREDENTIAL_ACCEPT:
+    description: Cloudflare Worker Wrangler non-secret variable `INTERNAL_CREDENTIAL_ACCEPT`.
+    production: sts-only
+    targets:
+      - worker:cloud-agent-next
+      - worker:git-token-service
+      - worker:notifications
+  INTERNAL_CREDENTIAL_ACCEPT_GROUP_2:
+    description: Cloudflare Worker Wrangler non-secret variable `INTERNAL_CREDENTIAL_ACCEPT`.
+    production: legacy-and-sts
+    targets:
+      - target: worker:cloud-agent-next-dev
+        as: INTERNAL_CREDENTIAL_ACCEPT
+      - target: worker:kiloclaw
+        as: INTERNAL_CREDENTIAL_ACCEPT
+  IRP_DO_RPC_AUTH_MODE:
+    description: Cloudflare Worker Wrangler non-secret variable `IRP_DO_RPC_AUTH_MODE`.
+    production: enforce
+    targets:
+      - worker:internal-read-proxy
+  JWKS_SNAPSHOT_KEY_VERSION:
+    description: Cloudflare Worker Wrangler non-secret variable `JWKS_SNAPSHOT_KEY_VERSION`.
+    production: d133-20261201-v1
+    targets:
+      - worker:sts
+  JWKS_SNAPSHOT_PUBLIC_KEY:
+    description: Cloudflare Worker Wrangler non-secret variable `JWKS_SNAPSHOT_PUBLIC_KEY`.
+    production: m20vha3SLAx_AW3SjzwVCKhX3oVX8a0SnVllDnibn4M
+    targets:
+      - worker:sts
+  KEY_PREFIX:
+    description: Cloudflare Worker Wrangler non-secret variable `KEY_PREFIX`.
+    production: ''
+    targets:
+      - worker:kilo-chat
+      - worker:kilo-chat-local
+  KILOCHAT_BASE_URL:
+    description: Cloudflare Worker Wrangler non-secret variable `KILOCHAT_BASE_URL`.
+    production: https://chat.kiloapps.io
+    targets:
+      - worker:kiloclaw
+  KILOCLAW_API_URL:
+    description: Cloudflare Worker Wrangler non-secret variable `KILOCLAW_API_URL`.
+    production: http://localhost:8795
+    targets:
+      - worker:webhook-agent-ingest-dev
+  KILOCLAW_API_URL_WEBHOOK_AGENT_INGEST:
+    description: Cloudflare Worker Wrangler non-secret variable `KILOCLAW_API_URL`.
+    production: https://claw.kilosessions.ai
+    targets:
+      - target: worker:webhook-agent-ingest
+        as: KILOCLAW_API_URL
+  KILOCLAW_CHECKIN_URL:
+    description: Cloudflare Worker Wrangler non-secret variable `KILOCLAW_CHECKIN_URL`.
+    production: https://claw.kiloclaw.ai/api/controller/checkin
+    targets:
+      - worker:kiloclaw
+  KILOCLAW_INSTANCE_HOST_SUFFIX:
+    description: Cloudflare Worker Wrangler non-secret variable `KILOCLAW_INSTANCE_HOST_SUFFIX`.
+    production: .kiloclaw.ai
+    targets:
+      - worker:kiloclaw
+  KILOCLAW_INSTANCE_URL_SCHEME:
+    description: Cloudflare Worker Wrangler non-secret variable `KILOCLAW_INSTANCE_URL_SCHEME`.
+    production: https
+    targets:
+      - worker:kiloclaw
+  KILOCODE_BACKEND_BASE_URL:
+    description: Cloudflare Worker Wrangler non-secret variable `KILOCODE_BACKEND_BASE_URL`.
+    production: https://api.kilo.ai
+    targets:
+      - worker:cloud-agent-next
+      - worker:container-usage-meter
+      - worker:security-auto-analysis
+      - worker:webhook-agent-ingest
+  KILOCODE_BACKEND_BASE_URL_GROUP_2:
+    description: Cloudflare Worker Wrangler non-secret variable `KILOCODE_BACKEND_BASE_URL`.
+    production: http://localhost:3000
+    targets:
+      - target: worker:cloud-agent-next-dev
+        as: KILOCODE_BACKEND_BASE_URL
+      - target: worker:security-auto-analysis-dev
+        as: KILOCODE_BACKEND_BASE_URL
+      - target: worker:webhook-agent-ingest-dev
+        as: KILOCODE_BACKEND_BASE_URL
+  KILOCODE_BACKEND_BASE_URL_KILOCLAW_BILLING:
+    description: Cloudflare Worker Wrangler non-secret variable `KILOCODE_BACKEND_BASE_URL`.
+    production: https://app.kilo.ai
+    targets:
+      - target: worker:kiloclaw-billing
+        as: KILOCODE_BACKEND_BASE_URL
+  KILO_AI_GATEWAY_BASE_URL:
+    description: Cloudflare Worker Wrangler non-secret variable `KILO_AI_GATEWAY_BASE_URL`.
+    production: https://ai-gateway.kilo.ai
+    targets:
+      - worker:auto-routing
+  KILO_CHAT_LOCAL_SECRET_BINDINGS:
+    description: Cloudflare Worker Wrangler non-secret variable `KILO_CHAT_LOCAL_SECRET_BINDINGS`.
+    production: 'true'
+    targets:
+      - worker:kilo-chat-local
+  KILO_CLI_API_URL:
+    description: Cloudflare Worker Wrangler non-secret variable `KILO_CLI_API_URL`.
+    production: https://api.kilo.ai
+    targets:
+      - worker:auto-routing-benchmark
+  KILO_OPENROUTER_BASE:
+    description: Cloudflare Worker Wrangler non-secret variable `KILO_OPENROUTER_BASE`.
+    production: http://localhost:3000/api
+    targets:
+      - worker:cloud-agent-next-dev
+  KILO_SESSION_INGEST_URL:
+    description: Cloudflare Worker Wrangler non-secret variable `KILO_SESSION_INGEST_URL`.
+    production: http://localhost:8821
+    targets:
+      - worker:cloud-agent-next-dev
+  KILO_SESSION_INGEST_URL_CLOUD_AGENT_NEXT:
+    description: Cloudflare Worker Wrangler non-secret variable `KILO_SESSION_INGEST_URL`.
+    production: https://ingest.kilosessions.ai
+    targets:
+      - target: worker:cloud-agent-next
+        as: KILO_SESSION_INGEST_URL
+  KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED:
+    description: Cloudflare Worker Wrangler non-secret variable `KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED`.
+    production: 'true'
+    targets:
+      - worker:cloud-agent-next
+  KILO_WEB_API_BASE_URL:
+    description: Cloudflare Worker Wrangler non-secret variable `KILO_WEB_API_BASE_URL`.
+    production: https://app.kilo.ai
+    targets:
+      - worker:auto-routing
+      - worker:auto-routing-benchmark
+      - worker:notifications
+  KILO_WEB_CLIENT_JWKS:
+    description: Cloudflare Worker Wrangler non-secret variable `KILO_WEB_CLIENT_JWKS`.
+    production: '{"keys":[{"kty":"OKP","crv":"Ed25519","alg":"EdDSA","use":"sig","kid":"kilo-web-VxOQKGx5ma7ih9e_ATbc8U1rHgqroo8pdJfmPzdPrUA","x":"sGtfyyVQeLYMFxvC-UIVXEicNMX8wwYUXdvpV-IxpbA"}]}'
+    targets:
+      - worker:uts
+  LOGIN_ROTATION:
+    description: Cloudflare Worker Wrangler non-secret variable `LOGIN_ROTATION`.
+    production: 'off'
+    targets:
+      - worker:uts
+  MANAGER_BASE_URL:
+    description: Cloudflare Worker Wrangler non-secret variable `MANAGER_BASE_URL`.
+    production: http://localhost:8826
+    targets:
+      - worker:sts-local
+  MANAGER_BASE_URL_STS:
+    description: Cloudflare Worker Wrangler non-secret variable `MANAGER_BASE_URL`.
+    production: https://eu.infisical.com
+    targets:
+      - target: worker:sts
+        as: MANAGER_BASE_URL
+  MANAGER_ENVIRONMENT_SLUG:
+    description: Cloudflare Worker Wrangler non-secret variable `MANAGER_ENVIRONMENT_SLUG`.
+    production: local
+    targets:
+      - worker:sts-local
+  MANAGER_ENVIRONMENT_SLUG_STS:
+    description: Cloudflare Worker Wrangler non-secret variable `MANAGER_ENVIRONMENT_SLUG`.
+    production: production
+    targets:
+      - target: worker:sts
+        as: MANAGER_ENVIRONMENT_SLUG
+  MANAGER_IDENTITY_ID:
+    description: Cloudflare Worker Wrangler non-secret variable `MANAGER_IDENTITY_ID`.
+    production: c531ad9b-eec9-4f93-b173-e14d3d94f6ef
+    targets:
+      - worker:sts
+  MANAGER_IDENTITY_ID_STS_LOCAL:
+    description: Cloudflare Worker Wrangler non-secret variable `MANAGER_IDENTITY_ID`.
+    production: sts-local
+    targets:
+      - target: worker:sts-local
+        as: MANAGER_IDENTITY_ID
+  MANAGER_PROJECT_ID:
+    description: Cloudflare Worker Wrangler non-secret variable `MANAGER_PROJECT_ID`.
+    production: 8cf601df-1c5a-4c8f-9e21-7e9af6728b06
+    targets:
+      - worker:sts
+  MANAGER_PROJECT_ID_STS_LOCAL:
+    description: Cloudflare Worker Wrangler non-secret variable `MANAGER_PROJECT_ID`.
+    production: kilo-local
+    targets:
+      - target: worker:sts-local
+        as: MANAGER_PROJECT_ID
+  MANUAL_ANALYSIS_COMMAND_ROUTING_ENABLED:
+    description: Cloudflare Worker Wrangler non-secret variable `MANUAL_ANALYSIS_COMMAND_ROUTING_ENABLED`.
+    production: 'true'
+    targets:
+      - worker:security-auto-analysis
+      - worker:security-auto-analysis-dev
+  MANUAL_SYNC_COMMAND_ROUTING_ENABLED:
+    description: Cloudflare Worker Wrangler non-secret variable `MANUAL_SYNC_COMMAND_ROUTING_ENABLED`.
+    production: 'true'
+    targets:
+      - worker:security-sync
+      - worker:security-sync-dev
+  MAX_EMAIL_RAW_BYTES:
+    description: Cloudflare Worker Wrangler non-secret variable `MAX_EMAIL_RAW_BYTES`.
+    production: '1048576'
+    targets:
+      - worker:kiloclaw-inbound-email
+  MAX_EMAIL_TEXT_CHARS:
+    description: Cloudflare Worker Wrangler non-secret variable `MAX_EMAIL_TEXT_CHARS`.
+    production: '32000'
+    targets:
+      - worker:kiloclaw-inbound-email
+  MINTING_MANAGER_IDENTITY_ID:
+    description: Cloudflare Worker Wrangler non-secret variable `MINTING_MANAGER_IDENTITY_ID`.
+    production: 8b68c33e-49fe-4588-9fe8-9c4242337b42
+    targets:
+      - worker:sts
+  MINTING_MANAGER_IDENTITY_ID_STS_LOCAL:
+    description: Cloudflare Worker Wrangler non-secret variable `MINTING_MANAGER_IDENTITY_ID`.
+    production: sts-local-minting
+    targets:
+      - target: worker:sts-local
+        as: MINTING_MANAGER_IDENTITY_ID
+  MIN_APP_VERSION:
+    description: Cloudflare Worker Wrangler non-secret variable `MIN_APP_VERSION`.
+    production: 1.0.11
+    targets:
+      - worker:latency-ingest
+      - worker:latency-ingest-local
+  MODELS_HEALTH_CHECK_ENABLED:
+    description: Cloudflare Worker Wrangler non-secret variable `MODELS_HEALTH_CHECK_ENABLED`.
+    production: 'true'
+    targets:
+      - worker:models-health-check
+  NEXT_PUBLIC_POSTHOG_KEY:
+    description: Cloudflare Worker Wrangler non-secret variable `NEXT_PUBLIC_POSTHOG_KEY`.
+    production: phc_GK2Pxl0HPj5ZPfwhLRjXrtdz8eD7e9MKnXiFrOqnB6z
+    targets:
+      - worker:kilo-mcp
+      - worker:kiloclaw
+      - worker:security-auto-analysis
+  NF_DEPLOYMENT_PLAN:
+    description: Cloudflare Worker Wrangler non-secret variable `NF_DEPLOYMENT_PLAN`.
+    production: nf-compute-200
+    targets:
+      - worker:kiloclaw
+  NF_EDGE_HEADER_NAME:
+    description: Cloudflare Worker Wrangler non-secret variable `NF_EDGE_HEADER_NAME`.
+    production: x-kiloclaw-northflank-edge-prod
+    targets:
+      - worker:kiloclaw
+  NF_IMAGE_CREDENTIALS_ID:
+    description: Cloudflare Worker Wrangler non-secret variable `NF_IMAGE_CREDENTIALS_ID`.
+    production: kiloclaw
+    targets:
+      - worker:kiloclaw
+  NF_IMAGE_PATH_TEMPLATE:
+    description: Cloudflare Worker Wrangler non-secret variable `NF_IMAGE_PATH_TEMPLATE`.
+    production: ghcr.io/kilo-org/kiloclaw:{tag}
+    targets:
+      - worker:kiloclaw
+  NF_REGION:
+    description: Cloudflare Worker Wrangler non-secret variable `NF_REGION`.
+    production: us-central
+    targets:
+      - worker:kiloclaw
+  NF_TEAM_ID:
+    description: Cloudflare Worker Wrangler non-secret variable `NF_TEAM_ID`.
+    production: kilo-prod
+    targets:
+      - worker:kiloclaw
+  NOTEBOOK_CLOUD_ANACONDA_API_KEY_PRINCIPAL_NAMESPACE:
+    description: Cloudflare Worker Wrangler non-secret variable `NOTEBOOK_CLOUD_ANACONDA_API_KEY_PRINCIPAL_NAMESPACE`.
+    production: kilo-pages-dev-anaconda
+    targets:
+      - worker:pages
+  NOTEBOOK_CLOUD_ANACONDA_API_KEY_USERINFO_URL:
+    description: Cloudflare Worker Wrangler non-secret variable `NOTEBOOK_CLOUD_ANACONDA_API_KEY_USERINFO_URL`.
+    production: https://anaconda.com/api/auth/sessions/whoami
+    targets:
+      - worker:pages
+  NOTEBOOK_CLOUD_OIDC_FLOW:
+    description: Cloudflare Worker Wrangler non-secret variable `NOTEBOOK_CLOUD_OIDC_FLOW`.
+    production: server
+    targets:
+      - worker:pages
+  NOTEBOOK_CLOUD_PUBLIC_ORIGIN:
+    description: Cloudflare Worker Wrangler non-secret variable `NOTEBOOK_CLOUD_PUBLIC_ORIGIN`.
+    production: https://pages-dev.kiloapps.io
+    targets:
+      - worker:pages
+  O11Y_API_BASE_URL:
+    description: Cloudflare Worker Wrangler non-secret variable `O11Y_API_BASE_URL`.
+    production: https://api.kilo.ai
+    targets:
+      - worker:o11y
+      - worker:o11y-local
+  O11Y_CF_ACCOUNT_ID:
+    description: Cloudflare Worker Wrangler non-secret variable `O11Y_CF_ACCOUNT_ID`.
+    production: e115e769bcdd4c3d66af59d3332cb394
+    targets:
+      - worker:auto-routing
+      - worker:o11y
+      - worker:o11y-local
+  O11Y_ENVIRONMENT:
+    description: Cloudflare Worker Wrangler non-secret variable `O11Y_ENVIRONMENT`.
+    production: local
+    targets:
+      - worker:o11y-local
+  OIDC_AUDIENCE_BASE:
+    description: Cloudflare Worker Wrangler non-secret variable `OIDC_AUDIENCE_BASE`.
+    production: https://kiloclaw-gmail.kiloapps.io
+    targets:
+      - worker:gmail-push
+  OPENCLAW_ALLOWED_ORIGINS:
+    description: Cloudflare Worker Wrangler non-secret variable `OPENCLAW_ALLOWED_ORIGINS`.
+    production: https://claw.kilosessions.ai,https://kilo.ai,https://www.kilo.ai
+    targets:
+      - worker:kiloclaw
+  ORGANIZATION_TENANT_BYTES:
+    description: Cloudflare Worker Wrangler non-secret variable `ORGANIZATION_TENANT_BYTES`.
+    production: '2199023255552'
+    targets:
+      - worker:session-sync
+      - worker:session-sync-local
+  ORGANIZATION_TENANT_SESSIONS:
+    description: Cloudflare Worker Wrangler non-secret variable `ORGANIZATION_TENANT_SESSIONS`.
+    production: '200000'
+    targets:
+      - worker:session-sync
+      - worker:session-sync-local
+  PAGES_ACCOUNT_LINKS:
+    description: Structured non-string Wrangler variable `PAGES_ACCOUNT_LINKS` managed directly in wrangler.jsonc.
+    manual: true
+    targets:
+      - worker:pages
+  PAGES_CATALOG_INDEX:
+    description: Cloudflare Worker Wrangler non-secret variable `PAGES_CATALOG_INDEX`.
+    production: '1'
+    targets:
+      - worker:pages
+  PAGES_COMMENT_INBOX:
+    description: Cloudflare Worker Wrangler non-secret variable `PAGES_COMMENT_INBOX`.
+    production: 'true'
+    targets:
+      - worker:pages
+  PAGES_DEFAULT_PAGE_QUOTA:
+    description: Cloudflare Worker Wrangler non-secret variable `PAGES_DEFAULT_PAGE_QUOTA`.
+    production: '250'
+    targets:
+      - worker:pages
+  PAGES_KILO_APP_URL:
+    description: Cloudflare Worker Wrangler non-secret variable `PAGES_KILO_APP_URL`.
+    production: https://app.kilo.ai
+    targets:
+      - worker:pages
+  PAGES_KILO_AUDIENCE:
+    description: Cloudflare Worker Wrangler non-secret variable `PAGES_KILO_AUDIENCE`.
+    production: pages-dev
+    targets:
+      - worker:pages
+  PAGES_KILO_SCOPED_DIRECTORY:
+    description: Cloudflare Worker Wrangler non-secret variable `PAGES_KILO_SCOPED_DIRECTORY`.
+    production: 'true'
+    targets:
+      - worker:pages
+  PAGES_KILO_SCOPED_EXCHANGE:
+    description: Cloudflare Worker Wrangler non-secret variable `PAGES_KILO_SCOPED_EXCHANGE`.
+    production: 'true'
+    targets:
+      - worker:pages
+  PAGES_OAUTH_METADATA_EGRESS:
+    description: Cloudflare Worker Wrangler non-secret variable `PAGES_OAUTH_METADATA_EGRESS`.
+    production: public-https
+    targets:
+      - worker:pages
+  PAGES_RENDER_LINKS:
+    description: Cloudflare Worker Wrangler non-secret variable `PAGES_RENDER_LINKS`.
+    production: 'true'
+    targets:
+      - worker:pages
+  PAGES_SEARCH_INDEX:
+    description: Cloudflare Worker Wrangler non-secret variable `PAGES_SEARCH_INDEX`.
+    production: '1'
+    targets:
+      - worker:pages
+  PAGES_SLACK_TEAM_ID:
+    description: Cloudflare Worker Wrangler non-secret variable `PAGES_SLACK_TEAM_ID`.
+    production: TB84ZLMDM
+    targets:
+      - worker:pages
+  PAGES_SOCIAL_CARD:
+    description: Cloudflare Worker Wrangler non-secret variable `PAGES_SOCIAL_CARD`.
+    production: brand/social-card-bd333d89160d.png
+    targets:
+      - worker:pages
+  PAT_LOOKUP_CONNECTIONS:
+    description: Cloudflare Worker Wrangler non-secret variable `PAT_LOOKUP_CONNECTIONS`.
+    production: '32'
+    targets:
+      - worker:uts
+  PREVIEW_HOST_SUFFIX:
+    description: Cloudflare Worker Wrangler non-secret variable `PREVIEW_HOST_SUFFIX`.
+    production: cloud-agent.kiloapps.ai
+    targets:
+      - worker:cloud-agent-next
+  PROACTIVE_REFRESH_THRESHOLD_HOURS:
+    description: Cloudflare Worker Wrangler non-secret variable `PROACTIVE_REFRESH_THRESHOLD_HOURS`.
+    production: '72'
+    targets:
+      - worker:kiloclaw
+  R2_ACCOUNT_ID:
+    description: Cloudflare Worker Wrangler non-secret variable `R2_ACCOUNT_ID`.
+    production: e115e769bcdd4c3d66af59d3332cb394
+    targets:
+      - worker:kilo-chat
+      - worker:kilo-chat-local
+      - worker:user-data-export
+  R2_ATTACHMENTS_BUCKET:
+    description: Cloudflare Worker Wrangler non-secret variable `R2_ATTACHMENTS_BUCKET`.
+    production: cloud-agent-attachments
+    targets:
+      - worker:cloud-agent-next
+  R2_ATTACHMENTS_BUCKET_CLOUD_AGENT_NEXT_DEV:
+    description: Cloudflare Worker Wrangler non-secret variable `R2_ATTACHMENTS_BUCKET`.
+    production: cloud-agent-attachments-dev
+    targets:
+      - target: worker:cloud-agent-next-dev
+        as: R2_ATTACHMENTS_BUCKET
+  R2_BUCKET_NAME:
+    description: Cloudflare Worker Wrangler non-secret variable `R2_BUCKET_NAME`.
+    production: kilo-chat-media
+    targets:
+      - worker:kilo-chat
+      - worker:kilo-chat-local
+  R2_BUCKET_NAME_USER_DATA_EXPORT:
+    description: Cloudflare Worker Wrangler non-secret variable `R2_BUCKET_NAME`.
+    production: user-data-export
+    targets:
+      - target: worker:user-data-export
+        as: R2_BUCKET_NAME
+  R2_ENDPOINT:
+    description: Cloudflare Worker Wrangler non-secret variable `R2_ENDPOINT`.
+    production: https://e115e769bcdd4c3d66af59d3332cb394.r2.cloudflarestorage.com
+    targets:
+      - worker:cloud-agent-next
+  REAPER_INTERVAL_MS:
+    description: Cloudflare Worker Wrangler non-secret variable `REAPER_INTERVAL_MS`.
+    production: '300000'
+    targets:
+      - worker:cloud-agent-next
+      - worker:cloud-agent-next-dev
+  REQUIRE_PROXY_TOKEN:
+    description: Boolean flag enabling proxy token enforcement on the Worker (not a secret token value).
+    allowPublicName: Boolean enforcement toggle (`true`/`false`), not a credential or secret token value.
+    production: 'true'
+    targets:
+      - worker:kiloclaw
+  RUNTIME_HANDLE_ISSUER:
+    description: Cloudflare Worker Wrangler non-secret variable `RUNTIME_HANDLE_ISSUER`.
+    production: legacy
+    targets:
+      - worker:cloud-agent-next
+  SANDBOX_GRANT_ISSUER:
+    description: Cloudflare Worker Wrangler non-secret variable `SANDBOX_GRANT_ISSUER`.
+    production: legacy
+    targets:
+      - worker:cloud-agent-next
+  SANDBOX_SELECTION_IDS:
+    description: Cloudflare Worker Wrangler non-secret variable `SANDBOX_SELECTION_IDS`.
+    production: '*'
+    targets:
+      - worker:cloud-agent-next-dev
+  SANDBOX_SELECTION_IDS_CLOUD_AGENT_NEXT:
+    description: Cloudflare Worker Wrangler non-secret variable `SANDBOX_SELECTION_IDS`.
+    production: 9d278969-5453-4ae3-a51f-a8d2274a7b56,30f1620a-4aad-4456-bf4d-550f335e6f55
+    targets:
+      - target: worker:cloud-agent-next
+        as: SANDBOX_SELECTION_IDS
+  SANDBOX_TRANSPORT:
+    description: Cloudflare Worker Wrangler non-secret variable `SANDBOX_TRANSPORT`.
+    production: rpc
+    targets:
+      - worker:cloud-agent-next-dev
+  SANDBOX_V1_ENABLED_IDS:
+    description: Cloudflare Worker Wrangler non-secret variable `SANDBOX_V1_ENABLED_IDS`.
+    production: 9d278969-5453-4ae3-a51f-a8d2274a7b56
+    targets:
+      - worker:cloud-agent-next
+      - worker:uts
+  SANDBOX_V1_ENABLED_IDS_CLOUD_AGENT_NEXT_DEV:
+    description: Cloudflare Worker Wrangler non-secret variable `SANDBOX_V1_ENABLED_IDS`.
+    production: '*'
+    targets:
+      - target: worker:cloud-agent-next-dev
+        as: SANDBOX_V1_ENABLED_IDS
+  SANDBOX_V1_MANAGED_COMPUTE_IDS:
+    description: Cloudflare Worker Wrangler non-secret variable `SANDBOX_V1_MANAGED_COMPUTE_IDS`.
+    production: '*'
+    targets:
+      - worker:cloud-agent-next-dev
+  SCIM_POLL_INTERVAL_SECONDS:
+    description: Cloudflare Worker Wrangler non-secret variable `SCIM_POLL_INTERVAL_SECONDS`.
+    production: '60'
+    targets:
+      - worker:scim-sync
+  SECRET_CRUD_STAFF:
+    description: Cloudflare Worker Wrangler non-secret variable `SECRET_CRUD_STAFF`.
+    production: ''
+    targets:
+      - worker:sts-local
+  SECRET_CRUD_STAFF_STS:
+    description: Cloudflare Worker Wrangler non-secret variable `SECRET_CRUD_STAFF`.
+    production: f255e8f9-4073-4cf9-917a-3222ed53d299,3ddeda1e-f1fe-497a-8d0e-5808160073b0,01ff4a6c-94ad-4262-8294-e36f03a7f3d4,oauth/google:110119083409020777232,2bbc9955-5dc2-428c-a353-be59d89a8130,e3719637-c3de-4fed-9418-3d6e6bf83e1c,2d28a93d-85d4-48bf-94a8-963a02da25fa,1a69559e-029c-48f3-bffc-8a5c5c05efe3,99895b37-9d98-4480-81b1-0575ed4d85ab,2c954f49-b030-4426-9863-5eacff6de078,f630cb28-efe9-45bd-900a-c1a4eae5e78e
+    targets:
+      - target: worker:sts
+        as: SECRET_CRUD_STAFF
+  SECRET_CRUD_SUPER_ADMINS:
+    description: Cloudflare Worker Wrangler non-secret variable `SECRET_CRUD_SUPER_ADMINS`.
+    production: ''
+    targets:
+      - worker:sts-local
+  SECRET_CRUD_SUPER_ADMINS_STS:
+    description: Cloudflare Worker Wrangler non-secret variable `SECRET_CRUD_SUPER_ADMINS`.
+    production: bdec2a94-2beb-4486-906e-cae1e1c15bec,ce12ef3d-ae95-4d77-b4f0-23735f0a0591,60451e07-3108-4946-9194-a77a601d0048
+    targets:
+      - target: worker:sts
+        as: SECRET_CRUD_SUPER_ADMINS
+  SECURITY_AGENT_COMMAND_ACCEPTED_TIMEOUT_MS:
+    description: Cloudflare Worker Wrangler non-secret variable `SECURITY_AGENT_COMMAND_ACCEPTED_TIMEOUT_MS`.
+    production: '300000'
+    targets:
+      - worker:security-auto-analysis
+      - worker:security-auto-analysis-dev
+  SECURITY_AGENT_COMMAND_RETENTION_DAYS:
+    description: Cloudflare Worker Wrangler non-secret variable `SECURITY_AGENT_COMMAND_RETENTION_DAYS`.
+    production: '30'
+    targets:
+      - worker:security-auto-analysis
+      - worker:security-auto-analysis-dev
+  SECURITY_AGENT_COMMAND_RUNNING_TIMEOUT_MS:
+    description: Cloudflare Worker Wrangler non-secret variable `SECURITY_AGENT_COMMAND_RUNNING_TIMEOUT_MS`.
+    production: '1800000'
+    targets:
+      - worker:security-auto-analysis
+      - worker:security-auto-analysis-dev
+  SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE:
+    description: Cloudflare Worker Wrangler non-secret variable `SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE`.
+    production: worker
+    targets:
+      - worker:security-auto-analysis
+      - worker:security-auto-analysis-dev
+  SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL:
+    description: Cloudflare Worker Wrangler non-secret variable `SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL`.
+    production: http://localhost:3000
+    targets:
+      - worker:security-auto-analysis-dev
+  SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL_SECURITY_AUTO_ANALYSIS:
+    description: Cloudflare Worker Wrangler non-secret variable `SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL`.
+    production: https://app.kilo.ai
+    targets:
+      - target: worker:security-auto-analysis
+        as: SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL
+  SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL:
+    description: Cloudflare Worker Wrangler non-secret variable `SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL`.
+    production: http://localhost:8797
+    targets:
+      - worker:security-auto-analysis-dev
+  SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL_SECURITY_AUTO_ANALYSIS:
+    description: Cloudflare Worker Wrangler non-secret variable `SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL`.
+    production: https://security-auto-analysis.kilosessions.ai
+    targets:
+      - target: worker:security-auto-analysis
+        as: SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL
+  SECURITY_ANALYSIS_CALLBACK_WORKER_INGRESS_ENABLED:
+    description: Cloudflare Worker Wrangler non-secret variable `SECURITY_ANALYSIS_CALLBACK_WORKER_INGRESS_ENABLED`.
+    production: 'true'
+    targets:
+      - worker:security-auto-analysis
+      - worker:security-auto-analysis-dev
+  SECURITY_CALLBACK_CREDENTIAL_ACCEPT:
+    description: Cloudflare Worker Wrangler non-secret variable `SECURITY_CALLBACK_CREDENTIAL_ACCEPT`.
+    production: binding-only
+    targets:
+      - worker:security-auto-analysis
+  SECURITY_CALLBACK_TARGET_AUTH:
+    description: Cloudflare Worker Wrangler non-secret variable `SECURITY_CALLBACK_TARGET_AUTH`.
+    production: binding
+    targets:
+      - worker:security-auto-analysis
+  SECURITY_NOTIFICATION_DISPATCH_ENABLED:
+    description: Cloudflare Worker Wrangler non-secret variable `SECURITY_NOTIFICATION_DISPATCH_ENABLED`.
+    production: 'true'
+    targets:
+      - worker:security-sync
+      - worker:security-sync-dev
+  SECURITY_NOTIFICATION_MATERIALIZATION_ENABLED:
+    description: Cloudflare Worker Wrangler non-secret variable `SECURITY_NOTIFICATION_MATERIALIZATION_ENABLED`.
+    production: 'true'
+    targets:
+      - worker:security-sync
+      - worker:security-sync-dev
+  SESSION_INGEST_ACCOUNT_ERASURE_ACCEPT:
+    description: Cloudflare Worker Wrangler non-secret variable `SESSION_INGEST_ACCOUNT_ERASURE_ACCEPT`.
+    production: sts-only
+    targets:
+      - worker:session-ingest
+  SESSION_INGEST_CALLER_ACCEPT:
+    description: Cloudflare Worker Wrangler non-secret variable `SESSION_INGEST_CALLER_ACCEPT`.
+    production: binding-only
+    targets:
+      - worker:session-ingest
+  SESSION_INGEST_LIVE_ROSTER:
+    description: Cloudflare Worker Wrangler non-secret variable `SESSION_INGEST_LIVE_ROSTER`.
+    production: 'on'
+    targets:
+      - worker:session-ingest
+  SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT:
+    description: Cloudflare Worker Wrangler non-secret variable `SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT`.
+    production: sts-only
+    targets:
+      - worker:session-ingest
+  SESSION_INGEST_WORKER_URL:
+    description: Cloudflare Worker Wrangler non-secret variable `SESSION_INGEST_WORKER_URL`.
+    production: http://localhost:8821
+    targets:
+      - worker:security-auto-analysis-dev
+  SESSION_INGEST_WORKER_URL_SECURITY_AUTO_ANALYSIS:
+    description: Cloudflare Worker Wrangler non-secret variable `SESSION_INGEST_WORKER_URL`.
+    production: https://ingest.kilosessions.ai
+    targets:
+      - target: worker:security-auto-analysis
+        as: SESSION_INGEST_WORKER_URL
+  SESSION_SHARE_TOKEN_MIN_IAT:
+    description: Cloudflare Worker Wrangler non-secret variable `SESSION_SHARE_TOKEN_MIN_IAT`.
+    production: '0'
+    targets:
+      - worker:session-ingest
+  SESSION_SYNC_LOCAL_SECRET_BINDINGS:
+    description: Cloudflare Worker Wrangler non-secret variable `SESSION_SYNC_LOCAL_SECRET_BINDINGS`.
+    production: 'true'
+    targets:
+      - worker:session-sync-local
+  SHARED_RESOURCE_TOKENS_ENABLED:
+    description: Cloudflare Worker Wrangler non-secret variable `SHARED_RESOURCE_TOKENS_ENABLED`.
+    production: 'true'
+    targets:
+      - worker:security-auto-analysis
+      - worker:security-auto-analysis-dev
+      - worker:webhook-agent-ingest
+      - worker:webhook-agent-ingest-dev
+  SIGNIN_ANACONDA_CLIENT_ID:
+    description: Cloudflare Worker Wrangler non-secret variable `SIGNIN_ANACONDA_CLIENT_ID`.
+    production: e71c4d81-129a-483b-aacc-706bfa923035
+    targets:
+      - worker:uts
+  SIGNIN_ANTHROPIC_ASSERTION_AUDIENCE:
+    description: Cloudflare Worker Wrangler non-secret variable `SIGNIN_ANTHROPIC_ASSERTION_AUDIENCE`.
+    production: https://auth.claude.com
+    targets:
+      - worker:uts
+  SIGNIN_ANTHROPIC_ASSERTION_ISSUER:
+    description: Cloudflare Worker Wrangler non-secret variable `SIGNIN_ANTHROPIC_ASSERTION_ISSUER`.
+    production: https://app.kilo.ai
+    targets:
+      - worker:uts
+  SIGNIN_ANTHROPIC_ASSERTION_KEY_ID:
+    description: Cloudflare Worker Wrangler non-secret variable `SIGNIN_ANTHROPIC_ASSERTION_KEY_ID`.
+    production: kilo-production-b7c961a25957
+    targets:
+      - worker:uts
+  SIGNIN_ANTHROPIC_ASSERTION_SUBJECT:
+    description: Cloudflare Worker Wrangler non-secret variable `SIGNIN_ANTHROPIC_ASSERTION_SUBJECT`.
+    production: kilo-production
+    targets:
+      - worker:uts
+  SIGNIN_ANTHROPIC_CLIENT_ID:
+    description: Cloudflare Worker Wrangler non-secret variable `SIGNIN_ANTHROPIC_CLIENT_ID`.
+    production: clid_01BXo7qdGuYMJ9nmxaJLSj7c
+    targets:
+      - worker:uts
+  SIGNIN_APPLE_CLIENT_ID:
+    description: Cloudflare Worker Wrangler non-secret variable `SIGNIN_APPLE_CLIENT_ID`.
+    production: ai.kilo.web
+    targets:
+      - worker:uts
+  SIGNIN_APPLE_ENABLED:
+    description: Cloudflare Worker Wrangler non-secret variable `SIGNIN_APPLE_ENABLED`.
+    production: 'true'
+    targets:
+      - worker:uts
+  SIGNIN_APPLE_KEY_ID:
+    description: Cloudflare Worker Wrangler non-secret variable `SIGNIN_APPLE_KEY_ID`.
+    production: H8XABLNQ68
+    targets:
+      - worker:uts
+  SIGNIN_APPLE_TEAM_ID:
+    description: Cloudflare Worker Wrangler non-secret variable `SIGNIN_APPLE_TEAM_ID`.
+    production: X96D76J65Z
+    targets:
+      - worker:uts
+  SIGNIN_DISCORD_CLIENT_ID:
+    description: Cloudflare Worker Wrangler non-secret variable `SIGNIN_DISCORD_CLIENT_ID`.
+    production: '1576007028156006440'
+    targets:
+      - worker:uts
+  SIGNIN_GITHUB_CLIENT_ID:
+    description: Cloudflare Worker Wrangler non-secret variable `SIGNIN_GITHUB_CLIENT_ID`.
+    production: Ov23lie6u5czgxYlcfcO
+    targets:
+      - worker:uts
+  SIGNIN_GITLAB_CLIENT_ID:
+    description: Cloudflare Worker Wrangler non-secret variable `SIGNIN_GITLAB_CLIENT_ID`.
+    production: 1d7b8acf64d4298f8438f0d7019e91c17c205832c19151f73460fc224e1d3f56
+    targets:
+      - worker:uts
+  SIGNIN_GOOGLE_CLIENT_ID:
+    description: Cloudflare Worker Wrangler non-secret variable `SIGNIN_GOOGLE_CLIENT_ID`.
+    production: 1000529458754-3qjv67tvqek9r5q1u8ico35mng699t96.apps.googleusercontent.com
+    targets:
+      - worker:uts
+  SIGNIN_LINKEDIN_CLIENT_ID:
+    description: Cloudflare Worker Wrangler non-secret variable `SIGNIN_LINKEDIN_CLIENT_ID`.
+    production: 78089xi7ptev4z
+    targets:
+      - worker:uts
+  SIGNIN_OPENAI_CLIENT_ID:
+    description: Cloudflare Worker Wrangler non-secret variable `SIGNIN_OPENAI_CLIENT_ID`.
+    production: oaiapp_Abz1xcqSQAvvIwtxyemZbXBJ
+    targets:
+      - worker:uts
+  SIGNIN_WORKOS_CLIENT_ID:
+    description: Cloudflare Worker Wrangler non-secret variable `SIGNIN_WORKOS_CLIENT_ID`.
+    production: client_01K1V7KF5MXBPGS665QA5JRXSX
+    targets:
+      - worker:uts
+  STS_BROKER_CALLER_ENFORCE_WORKLOADS:
+    description: Cloudflare Worker Wrangler non-secret variable `STS_BROKER_CALLER_ENFORCE_WORKLOADS`.
+    production: ''
+    targets:
+      - worker:sts-local
+  STS_BROKER_CALLER_ENFORCE_WORKLOADS_STS:
+    description: Cloudflare Worker Wrangler non-secret variable `STS_BROKER_CALLER_ENFORCE_WORKLOADS`.
+    production: o11y,uts
+    targets:
+      - target: worker:sts
+        as: STS_BROKER_CALLER_ENFORCE_WORKLOADS
+  STS_CANARY_ENABLED:
+    description: Cloudflare Worker Wrangler non-secret variable `STS_CANARY_ENABLED`.
+    production: 'true'
+    targets:
+      - worker:usage-ingest
+  STS_ENVIRONMENT:
+    description: Cloudflare Worker Wrangler non-secret variable `STS_ENVIRONMENT`.
+    production: production
+    targets:
+      - worker:ai-attribution
+      - worker:auto-routing
+      - worker:auto-routing-benchmark
+      - worker:cloud-agent-next
+      - worker:code-review-infra
+      - worker:event-service
+      - worker:git-token-service
+      - worker:kilo-chat
+      - worker:kiloclaw
+      - worker:model-eval-ingest
+      - worker:notifications
+      - worker:o11y
+      - worker:security-auto-analysis
+      - worker:security-sync
+      - worker:session-ingest
+      - worker:session-sync
+      - worker:sts
+      - worker:usage-ingest
+      - worker:user-data-export
+      - worker:webhook-agent-ingest
+  STS_ENVIRONMENT_GROUP_2:
+    description: Cloudflare Worker Wrangler non-secret variable `STS_ENVIRONMENT`.
+    production: development
+    targets:
+      - target: worker:cloud-agent-next-dev
+        as: STS_ENVIRONMENT
+      - target: worker:o11y-local
+        as: STS_ENVIRONMENT
+      - target: worker:sts-local
+        as: STS_ENVIRONMENT
+  STS_ISSUER:
+    description: Cloudflare Worker Wrangler non-secret variable `STS_ISSUER`.
+    production: http://localhost:8825
+    targets:
+      - worker:cloud-agent-next-dev
+      - worker:o11y-local
+      - worker:sts-local
+  STS_ISSUER_GROUP_2:
+    description: Cloudflare Worker Wrangler non-secret variable `STS_ISSUER`.
+    production: https://sts.kilo-sts.dev
+    targets:
+      - target: worker:internal-read-proxy
+        as: STS_ISSUER
+      - target: worker:sts
+        as: STS_ISSUER
+  STS_RESOURCE_ORIGIN:
+    description: Cloudflare Worker Wrangler non-secret variable `STS_RESOURCE_ORIGIN`.
+    production: https://ai-attribution.kiloapps.io
+    targets:
+      - worker:ai-attribution
+  STS_RESOURCE_ORIGIN_KILOCLAW:
+    description: Cloudflare Worker Wrangler non-secret variable `STS_RESOURCE_ORIGIN`.
+    production: https://claw.kilosessions.ai
+    targets:
+      - target: worker:kiloclaw
+        as: STS_RESOURCE_ORIGIN
+  STS_RESOURCE_ORIGIN_EVENT_SERVICE:
+    description: Cloudflare Worker Wrangler non-secret variable `STS_RESOURCE_ORIGIN`.
+    production: https://events.kiloapps.io
+    targets:
+      - target: worker:event-service
+        as: STS_RESOURCE_ORIGIN
+  STS_RESOURCE_ORIGIN_GIT_TOKEN_SERVICE:
+    description: Cloudflare Worker Wrangler non-secret variable `STS_RESOURCE_ORIGIN`.
+    production: https://git-token-service.kilosessions.ai
+    targets:
+      - target: worker:git-token-service
+        as: STS_RESOURCE_ORIGIN
+  STS_RESOURCE_ORIGIN_WEBHOOK_AGENT_INGEST:
+    description: Cloudflare Worker Wrangler non-secret variable `STS_RESOURCE_ORIGIN`.
+    production: https://hooks.kilosessions.ai
+    targets:
+      - target: worker:webhook-agent-ingest
+        as: STS_RESOURCE_ORIGIN
+  STS_RESOURCE_ORIGIN_MODEL_EVAL_INGEST:
+    description: Cloudflare Worker Wrangler non-secret variable `STS_RESOURCE_ORIGIN`.
+    production: https://model-eval-ingest.engineering-e11.workers.dev
+    targets:
+      - target: worker:model-eval-ingest
+        as: STS_RESOURCE_ORIGIN
+  STS_RESOURCE_ORIGIN_NOTIFICATIONS:
+    description: Cloudflare Worker Wrangler non-secret variable `STS_RESOURCE_ORIGIN`.
+    production: https://notifications.kiloapps.io
+    targets:
+      - target: worker:notifications
+        as: STS_RESOURCE_ORIGIN
+  STS_RESOURCE_ORIGIN_SECURITY_AUTO_ANALYSIS:
+    description: Cloudflare Worker Wrangler non-secret variable `STS_RESOURCE_ORIGIN`.
+    production: https://security-auto-analysis.kilosessions.ai
+    targets:
+      - target: worker:security-auto-analysis
+        as: STS_RESOURCE_ORIGIN
+  STS_RESOURCE_ORIGIN_SECURITY_SYNC:
+    description: Cloudflare Worker Wrangler non-secret variable `STS_RESOURCE_ORIGIN`.
+    production: https://security-sync.kilosessions.ai
+    targets:
+      - target: worker:security-sync
+        as: STS_RESOURCE_ORIGIN
+  STS_RESOURCE_ORIGIN_SESSION_SYNC:
+    description: Cloudflare Worker Wrangler non-secret variable `STS_RESOURCE_ORIGIN`.
+    production: https://session-sync.kiloapps.io
+    targets:
+      - target: worker:session-sync
+        as: STS_RESOURCE_ORIGIN
+  STS_RESOURCE_ORIGIN_USER_DATA_EXPORT:
+    description: Cloudflare Worker Wrangler non-secret variable `STS_RESOURCE_ORIGIN`.
+    production: https://user-data-export.kilosessions.ai
+    targets:
+      - target: worker:user-data-export
+        as: STS_RESOURCE_ORIGIN
+  STS_URL:
+    description: Cloudflare Worker Wrangler non-secret variable `STS_URL`.
+    production: https://sts.kilo-sts.dev
+    targets:
+      - worker:usage-ingest
+      - worker:uts-feed
+  STS_URL_UTS_FEED_LOCAL:
+    description: Cloudflare Worker Wrangler non-secret variable `STS_URL`.
+    production: http://localhost:8825
+    targets:
+      - target: worker:uts-feed-local
+        as: STS_URL
+  TOKEN_SIGNING_KIDS_REVOKED:
+    description: Cloudflare Worker Wrangler non-secret variable `TOKEN_SIGNING_KIDS_REVOKED`.
+    production: ''
+    targets:
+      - worker:sts
+      - worker:sts-local
+  TOOL_CGROUP_CPU_WEIGHT:
+    description: Cloudflare Worker Wrangler non-secret variable `TOOL_CGROUP_CPU_WEIGHT`.
+    production: '50'
+    targets:
+      - worker:cloud-agent-next
+  TOOL_CGROUP_RESERVE_MB:
+    description: Cloudflare Worker Wrangler non-secret variable `TOOL_CGROUP_RESERVE_MB`.
+    production: '2048'
+    targets:
+      - worker:cloud-agent-next
+  TOOL_CGROUP_SERVER_CPU_WEIGHT:
+    description: Cloudflare Worker Wrangler non-secret variable `TOOL_CGROUP_SERVER_CPU_WEIGHT`.
+    production: '75'
+    targets:
+      - worker:cloud-agent-next
+  TRANSCRIPT_AUTH:
+    description: Cloudflare Worker Wrangler non-secret variable `TRANSCRIPT_AUTH`.
+    production: sts
+    targets:
+      - worker:session-ingest
+  USAGE_INGEST_HEDGE_DELAY_MS:
+    description: Cloudflare Worker Wrangler non-secret variable `USAGE_INGEST_HEDGE_DELAY_MS`.
+    production: '1000'
+    targets:
+      - worker:usage-ingest
+  USAGE_INGEST_HEDGE_MODE:
+    description: Cloudflare Worker Wrangler non-secret variable `USAGE_INGEST_HEDGE_MODE`.
+    production: 'on'
+    targets:
+      - worker:usage-ingest
+  USAGE_INGEST_HEDGE_PERCENT:
+    description: Cloudflare Worker Wrangler non-secret variable `USAGE_INGEST_HEDGE_PERCENT`.
+    production: '100'
+    targets:
+      - worker:usage-ingest
+  USAGE_INGEST_PARALLELISM:
+    description: Cloudflare Worker Wrangler non-secret variable `USAGE_INGEST_PARALLELISM`.
+    production: '2'
+    targets:
+      - worker:usage-ingest
+  USAGE_WRITER_URL:
+    description: Cloudflare Worker Wrangler non-secret variable `USAGE_WRITER_URL`.
+    production: https://app.kilo.ai/api/internal/usage/record
+    targets:
+      - worker:usage-ingest
+  USER_BEARER_ACCEPT:
+    description: Cloudflare Worker Wrangler non-secret variable `USER_BEARER_ACCEPT`.
+    production: legacy-and-uts
+    targets:
+      - worker:cloud-agent-next
+  USER_DATA_EXPORT_WEB_URL:
+    description: Cloudflare Worker Wrangler non-secret variable `USER_DATA_EXPORT_WEB_URL`.
+    production: https://api.kilo.ai
+    targets:
+      - worker:user-data-export
+  USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID:
+    description: Cloudflare Worker Wrangler non-secret variable `USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID`.
+    production: github-user-token-prod-v1
+    targets:
+      - worker:git-token-service
+  USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY:
+    description: Cloudflare Worker Wrangler non-secret variable `USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY`.
+    production: LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUlJQ0lqQU5CZ2txaGtpRzl3MEJBUUVGQUFPQ0FnOEFNSUlDQ2dLQ0FnRUFpbmRPOVowTzY0R3VvK3ZPRkphMQpuKzVSUzJFOWRVUS9wNlB3Q0ZkcXljQ3FWRWpoQXZQK0tFOG00UHkrTlVjNCtJZDgxV2NhMDczYUkvV0lJVG9yCmMzQWRoa0xDKzR1MDVoMEhBM09HejVkS3RYcFlnM202NUF2N2N6aU5EUHBqSFZLUXZPVnQ0VldsTUYrV2p0TmIKNVRkVy8ycjFtcVJQMUVrWmcxaGo4Nm45NWFicmswL1U2NHRJNjM4M0ZjRUUwOWF3NHJHMXBCK1BVNEJURFkxLwprYWU2NktpQS8rOGIvTFVqcytlaXkzSlJUbzQzdjkwL2ZhZmVhMWE2UTk4ZWtKa1k4MkZ6VWZQT0NXejdxNzU2CndDNEZBL3p5dW9zNGJHQldzTEI1bEh6LzBEUElBVWNRYlRhRTRCbGVmeHhiV2V2a1M1TXZKMEs4UVZZVGJPSEoKQy92Smt6VURPQnh0UkIxNEMzYmVvdStsVXJ6cGtxT3RwaXRRMGR1c3IvMDZUamthVXFBb3lPOXRSczJyTjg1Vgo4M0g4bUdtVUI0aWFDU2wrVy9jcWNMODU1K2ZmWnB5ZnRwNk5MWE92K1JJQ2tpTHo2VldrN3pzSzQrVERMdlhxCmQvT1U0US9kaEhjZ1hKVG1Sa1ZMMmFVU1hiaDlnOGhUcjJFQy9FbkVya0FGOUR3UXVkNUU0Q3dWRUwvQlRFK00KUzhUL05kcnpTQ0tzZWEzSGgwN2ZGbThXd2twK3N0WTYvR2lGaER5Mlg3aHBibllVVlBXQm1Vd2dPa3RHdlN2VgpwVXEzeDJrNlAxTnNqUHQrcm5uSUJBNEpmalBUeklXTWJ5ak85UVl1UndocEJRaHRkSGhOa3orNE9CdCtSY2N0CklaTTFxTCtNMlRsdjRtZHl4MG92dWpFQ0F3RUFBUT09Ci0tLS0tRU5EIFBVQkxJQyBLRVktLS0tLQo=
+    targets:
+      - worker:git-token-service
+  USER_TENANT_BYTES:
+    description: Cloudflare Worker Wrangler non-secret variable `USER_TENANT_BYTES`.
+    production: '107374182400'
+    targets:
+      - worker:session-sync
+      - worker:session-sync-local
+  USER_TENANT_SESSIONS:
+    description: Cloudflare Worker Wrangler non-secret variable `USER_TENANT_SESSIONS`.
+    production: '10000'
+    targets:
+      - worker:session-sync
+      - worker:session-sync-local
+  UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS:
+    description: Cloudflare Worker Wrangler non-secret variable `UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS`.
+    production: '{"apple":{"sourceEnvironment":"production","basis":"same_registration","legacy":{"issuer":"https://appleid.apple.com","clientId":"ai.kilo.web","teamId":"X96D76J65Z"},"uts":{"issuer":"https://appleid.apple.com","clientId":"ai.kilo.web","teamId":"X96D76J65Z"},"utsRegistrationVersion":"sha256:2ad932c7c220f3d6c0a8b0a743f2f0cb0ae2c74fb70f70cd52426f8084038280","evidence":"cloud-pr-13939"},"anthropic":{"sourceEnvironment":"production","basis":"same_registration","legacy":{"issuer":"https://identity.anthropic.com/users","clientId":"clid_01BXo7qdGuYMJ9nmxaJLSj7c","teamId":null},"uts":{"issuer":"https://identity.anthropic.com/users","clientId":"clid_01BXo7qdGuYMJ9nmxaJLSj7c","teamId":null},"utsRegistrationVersion":"sha256:fda4abadd1d6101eb0f7c0b48fbbccefb9f1d063e7b2f08176c2d5c7e9af49b9","evidence":"cloud-pr-13939"},"openai":{"sourceEnvironment":"production","basis":"same_registration","legacy":{"issuer":"https://auth.openai.com","clientId":"oaiapp_Abz1xcqSQAvvIwtxyemZbXBJ","teamId":null},"uts":{"issuer":"https://auth.openai.com","clientId":"oaiapp_Abz1xcqSQAvvIwtxyemZbXBJ","teamId":null},"utsRegistrationVersion":"sha256:1a6bdbff1d72ea0ef7f44f46b70b1ec0ddeded3c6acaa8f2ae9323318896af24","evidence":"cloud-pr-13939"},"anaconda":{"sourceEnvironment":"production","basis":"public_oidc_subject","legacy":{"issuer":"https://auth.anaconda.com/api/auth","clientId":"8272288e-e862-4a1d-b31f-f06974b24c3f","teamId":null},"uts":{"issuer":"https://auth.anaconda.com/api/auth","clientId":"e71c4d81-129a-483b-aacc-706bfa923035","teamId":null},"utsRegistrationVersion":"sha256:746b836a3e13a545d51f4127463fd3c4764119c31289f21e51501644b181e701","evidence":"cloud-uts-anaconda-own-client"},"linkedin":{"sourceEnvironment":"production","basis":"same_registration","legacy":{"issuer":"https://www.linkedin.com/oauth","clientId":"78089xi7ptev4z","teamId":null},"uts":{"issuer":"https://www.linkedin.com/oauth","clientId":"78089xi7ptev4z","teamId":null},"utsRegistrationVersion":"sha256:3ee7f70b22a0d1034143f08c9bc5e7aa55673e7ce4c0a1df893ea824e35df20d","evidence":"web-linkedin-authorize-20261204"}}'
+    targets:
+      - worker:uts
+  UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS:
+    description: Cloudflare Worker Wrangler non-secret variable `UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS`.
+    production: '{"apple":"sha256:2ad932c7c220f3d6c0a8b0a743f2f0cb0ae2c74fb70f70cd52426f8084038280","anthropic":"sha256:fda4abadd1d6101eb0f7c0b48fbbccefb9f1d063e7b2f08176c2d5c7e9af49b9","openai":"sha256:1a6bdbff1d72ea0ef7f44f46b70b1ec0ddeded3c6acaa8f2ae9323318896af24","anaconda":"sha256:746b836a3e13a545d51f4127463fd3c4764119c31289f21e51501644b181e701","linkedin":"sha256:3ee7f70b22a0d1034143f08c9bc5e7aa55673e7ce4c0a1df893ea824e35df20d"}'
+    targets:
+      - worker:uts
+  UTS_DO_RPC_AUTH_MODE:
+    description: Cloudflare Worker Wrangler non-secret variable `UTS_DO_RPC_AUTH_MODE`.
+    production: enforce
+    targets:
+      - worker:uts
+  UTS_ENVIRONMENT:
+    description: Cloudflare Worker Wrangler non-secret variable `UTS_ENVIRONMENT`.
+    production: production
+    targets:
+      - worker:uts
+      - worker:uts-feed
+  UTS_ENVIRONMENT_UTS_FEED_LOCAL:
+    description: Cloudflare Worker Wrangler non-secret variable `UTS_ENVIRONMENT`.
+    production: development
+    targets:
+      - target: worker:uts-feed-local
+        as: UTS_ENVIRONMENT
+  UTS_MAILGUN_DOMAIN:
+    description: Cloudflare Worker Wrangler non-secret variable `UTS_MAILGUN_DOMAIN`.
+    production: app.kilocode.ai
+    targets:
+      - worker:uts
+  UTS_MAIL_FROM:
+    description: Cloudflare Worker Wrangler non-secret variable `UTS_MAIL_FROM`.
+    production: Kilo Code <hi@app.kilocode.ai>
+    targets:
+      - worker:uts
+  UTS_NATIVE_EMAIL_SIGNIN:
+    description: Cloudflare Worker Wrangler non-secret variable `UTS_NATIVE_EMAIL_SIGNIN`.
+    production: 'on'
+    targets:
+      - worker:uts
+  UTS_PERSONAL_DOMAIN_SSO_MODE:
+    description: Cloudflare Worker Wrangler non-secret variable `UTS_PERSONAL_DOMAIN_SSO_MODE`.
+    production: observe
+    targets:
+      - worker:uts
+  UTS_STAFF_ACCOUNT_IDS:
+    description: Cloudflare Worker Wrangler non-secret variable `UTS_STAFF_ACCOUNT_IDS`.
+    production: bdec2a94-2beb-4486-906e-cae1e1c15bec,ce12ef3d-ae95-4d77-b4f0-23735f0a0591,60451e07-3108-4946-9194-a77a601d0048
+    targets:
+      - worker:uts
+  UTS_THIRD_PARTY_CONSENT_ORG_PICKER:
+    description: Cloudflare Worker Wrangler non-secret variable `UTS_THIRD_PARTY_CONSENT_ORG_PICKER`.
+    production: 'on'
+    targets:
+      - worker:uts
+  UTS_THIRD_PARTY_DEVICE_GRANTS:
+    description: Cloudflare Worker Wrangler non-secret variable `UTS_THIRD_PARTY_DEVICE_GRANTS`.
+    production: 'on'
+    targets:
+      - worker:uts
+  UTS_TURNSTILE_SITE_KEY:
+    description: Cloudflare Worker Wrangler non-secret variable `UTS_TURNSTILE_SITE_KEY`.
+    production: 0x4AAAAAAGf6ms6rusQO-TwK
+    targets:
+      - worker:uts
+  VERCEL_SANDBOX_EXTEND_DURATION_MS:
+    description: Cloudflare Worker Wrangler non-secret variable `VERCEL_SANDBOX_EXTEND_DURATION_MS`.
+    production: '600000'
+    targets:
+      - worker:cloud-agent-next
+      - worker:cloud-agent-next-dev
+  VERCEL_SANDBOX_INITIAL_TIMEOUT_MS:
+    description: Cloudflare Worker Wrangler non-secret variable `VERCEL_SANDBOX_INITIAL_TIMEOUT_MS`.
+    production: '300000'
+    targets:
+      - worker:cloud-agent-next
+      - worker:cloud-agent-next-dev
+  VERCEL_SANDBOX_RUNTIME:
+    description: Cloudflare Worker Wrangler non-secret variable `VERCEL_SANDBOX_RUNTIME`.
+    production: node24
+    targets:
+      - worker:cloud-agent-next
+      - worker:cloud-agent-next-dev
+  WEBAUTHN_ANDROID_ORIGINS:
+    description: Cloudflare Worker Wrangler non-secret variable `WEBAUTHN_ANDROID_ORIGINS`.
+    production: android:apk-key-hash:OYcNOQ5FiE-4sC2lDOSXm-xnss9fadmohHleZf24hec,android:apk-key-hash:iY7SytoBDXbRzrSYoUAN5FFC0-BHBwzOtg7L53M4nWs
+    targets:
+      - worker:uts
+  WEBAUTHN_ORIGINS:
+    description: Cloudflare Worker Wrangler non-secret variable `WEBAUTHN_ORIGINS`.
+    production: https://uts.kiloapps.io
+    targets:
+      - worker:uts
+  WEBAUTHN_RP_ID:
+    description: Cloudflare Worker Wrangler non-secret variable `WEBAUTHN_RP_ID`.
+    production: app.kilo.ai
+    targets:
+      - worker:uts
+  WEBHOOK_AGENT_URL:
+    description: Cloudflare Worker Wrangler non-secret variable `WEBHOOK_AGENT_URL`.
+    production: http://localhost:8793
+    targets:
+      - worker:webhook-agent-ingest-dev
+  WEBHOOK_AGENT_URL_WEBHOOK_AGENT_INGEST:
+    description: Cloudflare Worker Wrangler non-secret variable `WEBHOOK_AGENT_URL`.
+    production: https://hooks.kilosessions.ai
+    targets:
+      - target: worker:webhook-agent-ingest
+        as: WEBHOOK_AGENT_URL
+  WEB_APP_ORIGIN:
+    description: Cloudflare Worker Wrangler non-secret variable `WEB_APP_ORIGIN`.
+    production: https://app.kilo.ai
+    targets:
+      - worker:models-health-check
+      - worker:web-health-check
+  WEB_BASE_URL:
+    description: Cloudflare Worker Wrangler non-secret variable `WEB_BASE_URL`.
+    production: http://localhost:3000
+    targets:
+      - worker:kilo-mcp-dev
+  WEB_BASE_URL_KILO_MCP:
+    description: Cloudflare Worker Wrangler non-secret variable `WEB_BASE_URL`.
+    production: https://app.kilo.ai
+    targets:
+      - target: worker:kilo-mcp
+        as: WEB_BASE_URL
+  WEB_HEALTH_CHECK_ENABLED:
+    description: Cloudflare Worker Wrangler non-secret variable `WEB_HEALTH_CHECK_ENABLED`.
+    production: 'true'
+    targets:
+      - worker:web-health-check
+  WEB_INTERNAL_AUTH:
+    description: Cloudflare Worker Wrangler non-secret variable `WEB_INTERNAL_AUTH`.
+    production: legacy
+    targets:
+      - worker:security-auto-analysis-dev
+      - worker:security-sync-dev
+  WEB_INTERNAL_AUTH_KILOCLAW:
+    description: Cloudflare Worker Wrangler non-secret variable `WEB_INTERNAL_AUTH`.
+    production: sts
+    targets:
+      - target: worker:kiloclaw
+        as: WEB_INTERNAL_AUTH
+  WEB_ORIGIN:
+    description: Cloudflare Worker Wrangler non-secret variable `WEB_ORIGIN`.
+    production: https://app.kilo.ai
+    targets:
+      - worker:internal-read-proxy
+  WEB_STS_CANARY_URL:
+    description: Cloudflare Worker Wrangler non-secret variable `WEB_STS_CANARY_URL`.
+    production: https://app.kilo.ai/api/internal/sts-canary
+    targets:
+      - worker:usage-ingest
+  WORKER_ENV:
+    description: Cloudflare Worker Wrangler non-secret variable `WORKER_ENV`.
+    production: production
+    targets:
+      - worker:auto-routing
+      - worker:container-usage-meter
+      - worker:event-service
+      - worker:git-token-service
+      - worker:gmail-push
+      - worker:kilo-chat
+      - worker:kilo-chat-local
+      - worker:kilo-mcp
+      - worker:kiloclaw
+      - worker:kiloclaw-billing
+      - worker:kiloclaw-inbound-email
+      - worker:latency-ingest
+      - worker:notifications
+      - worker:session-ingest
+      - worker:user-data-export
+  WORKER_ENV_GROUP_2:
+    description: Cloudflare Worker Wrangler non-secret variable `WORKER_ENV`.
+    production: development
+    targets:
+      - target: worker:git-token-service-dev
+        as: WORKER_ENV
+      - target: worker:kilo-mcp-dev
+        as: WORKER_ENV
+      - target: worker:latency-ingest-local
+        as: WORKER_ENV
+  WORKER_URL:
+    description: Cloudflare Worker Wrangler non-secret variable `WORKER_URL`.
+    production: http://localhost:8794
+    targets:
+      - worker:cloud-agent-next-dev
+  WORKER_URL_CLOUD_AGENT_NEXT:
+    description: Cloudflare Worker Wrangler non-secret variable `WORKER_URL`.
+    production: https://cloud-agent-next.kilosessions.ai
+    targets:
+      - target: worker:cloud-agent-next
+        as: WORKER_URL
+  WORKFLOW_TOKEN_POLICIES:
+    description: Cloudflare Worker Wrangler non-secret variable `WORKFLOW_TOKEN_POLICIES`.
+    production: '[{"workload":"web","purpose":"git-forge","scopes":["git-token-service:gitlab.credentials.read","git-token-service:github-user-authorizations.read","git-token-service:bitbucket.workspace-access-token","git-token-service:bitbucket.code-review.pull-request","git-token-service:bitbucket.code-review.webhooks.ensure","git-token-service:bitbucket.code-review.webhooks.delete"]}]'
+    targets:
+      - worker:uts
+  WORKOS_CLIENT_ID:
+    description: Cloudflare Worker Wrangler non-secret variable `WORKOS_CLIENT_ID`.
+    production: client_01K1V7KF5MXBPGS665QA5JRXSX
+    targets:
+      - worker:scim-sync
+  WORKOS_EVENT_CURSOR:
+    description: Cloudflare Worker Wrangler non-secret variable `WORKOS_EVENT_CURSOR`.
+    production: ''
+    targets:
+      - worker:scim-sync
+  WORKSPACE_ARTIFACTS_BUCKET_NAME:
+    description: Cloudflare Worker Wrangler non-secret variable `WORKSPACE_ARTIFACTS_BUCKET_NAME`.
+    production: cloud-agent-workspace-artifacts
+    targets:
+      - worker:cloud-agent-next
+  WORKSPACE_ARTIFACTS_BUCKET_NAME_CLOUD_AGENT_NEXT_DEV:
+    description: Cloudflare Worker Wrangler non-secret variable `WORKSPACE_ARTIFACTS_BUCKET_NAME`.
+    production: cloud-agent-workspace-artifacts-dev
+    targets:
+      - target: worker:cloud-agent-next-dev
+        as: WORKSPACE_ARTIFACTS_BUCKET_NAME
+  WORKSPACE_SNAPSHOT_IDS:
+    description: Cloudflare Worker Wrangler non-secret variable `WORKSPACE_SNAPSHOT_IDS`.
+    production: ''
+    targets:
+      - worker:cloud-agent-next-dev
+  WORKSPACE_SNAPSHOT_IDS_CLOUD_AGENT_NEXT:
+    description: Cloudflare Worker Wrangler non-secret variable `WORKSPACE_SNAPSHOT_IDS`.
+    production: '*'
+    targets:
+      - target: worker:cloud-agent-next
+        as: WORKSPACE_SNAPSHOT_IDS
+  WS_ALLOWED_ORIGINS:
+    description: Cloudflare Worker Wrangler non-secret variable `WS_ALLOWED_ORIGINS`.
+    production: http://localhost:3000,http://host.docker.internal:3000
+    targets:
+      - worker:cloud-agent-next-dev
+  WS_ALLOWED_ORIGINS_CLOUD_AGENT_NEXT:
+    description: Cloudflare Worker Wrangler non-secret variable `WS_ALLOWED_ORIGINS`.
+    production: https://app.kilo.ai,https://api.kilo.ai
+    targets:
+      - target: worker:cloud-agent-next
+        as: WS_ALLOWED_ORIGINS

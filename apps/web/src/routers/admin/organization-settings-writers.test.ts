@@ -63,6 +63,7 @@ describe('admin organization settings writers', () => {
     process.env.ORG_LOCAL_SESSION_SYNC_POLICY_ENABLED = 'true';
     const staff = await insertTestUser({
       is_admin: true,
+      can_manage_credits: true,
       google_user_email: 'settings-writers@admin.example.com',
     });
     ownerId = (await insertTestUser()).id;

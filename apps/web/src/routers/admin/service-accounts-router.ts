@@ -21,8 +21,11 @@ const ServiceAccountNameSchema = z
   .trim()
   .min(1)
   .max(100)
-  // eslint-disable-next-line no-control-regex -- reject control characters in names
-  .regex(/^[^\u0000-\u001f\u007f]+$/, 'Name must not contain control characters')
+  .refine(
+    // eslint-disable-next-line no-control-regex -- reject control characters in trimmed names
+    value => !/[\u0000-\u001f\u007f]/.test(value),
+    'Name must not contain control characters'
+  )
   .refine(hasVisibleText, 'Name is required');
 const ServiceAccountDescriptionSchema = z.string().trim().max(500).nullable().optional();
 const DailyLimitUsdSchema = z.number().min(0).max(2000).nullable().optional();

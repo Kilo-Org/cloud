@@ -643,6 +643,21 @@ export const KWF_READONLY_FLEET_WORKLOADS: readonly Readonly<{
     subject: '100757197578204354553',
   },
 ];
+
+export function isPinnedKwfReadonlyFleetIdentity(
+  policy: Readonly<{ workload: string; identity: Policy['identity'] }>
+): boolean {
+  const { identity } = policy;
+  return (
+    identity.kind === 'gcp-oidc' &&
+    KWF_READONLY_FLEET_WORKLOADS.some(
+      pinned =>
+        pinned.workload === policy.workload &&
+        pinned.serviceAccountEmail === identity.serviceAccountEmail &&
+        pinned.subject === identity.subject
+    )
+  );
+}
 export const GITHUB_APP_TOKEN_MAX_PER_RUN_CEILING = 64;
 /** The most disjoint `github-app-token` entries one policy may list. */
 export const GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY = 4;
@@ -1129,14 +1144,7 @@ function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): str
     identity.serviceAccountEmail === KWF_PUBLISHER_SERVICE_ACCOUNT_EMAIL &&
     identity.subject === KWF_PUBLISHER_GCP_SUBJECT;
   const isKwfReadonlyFleetGrant =
-    entry.installation === 'kwf-readonly' &&
-    identity.kind === 'gcp-oidc' &&
-    KWF_READONLY_FLEET_WORKLOADS.some(
-      pinned =>
-        pinned.workload === policy.workload &&
-        pinned.serviceAccountEmail === identity.serviceAccountEmail &&
-        pinned.subject === identity.subject
-    );
+    entry.installation === 'kwf-readonly' && isPinnedKwfReadonlyFleetIdentity(policy);
   if (entry.installation === 'kwf-publisher' && !isKwfPublisherGrant) {
     problems.push(
       `dynamic ${GITHUB_APP_TOKEN_GRANT}: kwf-publisher is only for the ${KWF_PUBLISHER_WORKLOAD} gcp-oidc workload`

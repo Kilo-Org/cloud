@@ -1999,6 +1999,40 @@ dynamic:
         requestedAt: Date.now(),
       })
     ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+    // Even if a kwf-fixer-named policy bypasses the loader with a mismatched GCP subject, the DO
+    // enforces the full fleet identity pin and caps it at 60/hour.
+    const kwfPolicy = kwfIndex.get('production', 'kwf-fixer');
+    if (kwfPolicy === null) throw new Error('no kwf-fixer policy');
+    const spoofedFixerPolicy = {
+      ...kwfPolicy,
+      identity: {
+        kind: 'gcp-oidc' as const,
+        serviceAccountEmail: 'kwf-fixer@kilocode.iam.gserviceaccount.com',
+        subject: '999999999999999999999',
+      },
+      dynamic: [{ ...kwfGrant, maxPerHour: 240 }],
+    };
+    const spoofedFixerIndex = {
+      ...kwfIndex,
+      get: (_environment: Parameters<typeof kwfIndex.get>[0], workload: string) =>
+        workload === 'kwf-fixer' ? spoofedFixerPolicy : null,
+    };
+    GithubAppTokenDO.policyIndexOverride = spoofedFixerIndex;
+    expect(
+      await getGithubAppTokenStub(env, config).mint({
+        environment: config.environment,
+        policyIdentityDigest: await fixtureIdentityDigest(
+          spoofedFixerIndex,
+          'production',
+          'kwf-fixer'
+        ),
+        caller,
+        grant: { ...kwfGrant, maxPerHour: 240 },
+        repositories: ['Kilo-Org/bouncer'],
+        permissions: { contents: 'read' },
+        requestedAt: Date.now(),
+      })
+    ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
   });
 
   it('mints for kwf-publisher with its own key, client id and installation, including workflows write on bouncer and refusing actions write', async () => {

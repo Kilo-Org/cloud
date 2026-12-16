@@ -103,11 +103,11 @@ Transports (`@kilocode/uts-contracts`, the shapes of `@kilocode/verify`'s ports)
   `lists(hashes)`, `bootstrap()`) with their own deployed name as `props.caller`;
   `services/uts/test/repo` fails any other caller
   value. The production feed admits only `cloud-agent-next`, `event-service`, `git-token-service`,
-  `kilo-ai-attribution` (key set, head, list and bootstrap only), `kilo-chat`, `kilo-mcp`,
-  `notifications`, `session-ingest`, `session-sync`, `sts` (key set, head, list and bootstrap only),
-  and `user-data-export`. Local development accepts any well-formed caller name except
-  that `sts`, `sts-local`, and `kilo-ai-attribution` stay limited to the four
-  verifier methods. `feedReaderSources(binding)` adapts the answers to the verifier's ports.
+  `kilo-ai-attribution` (key set, head, list, lists and bootstrap only), `kilo-chat`, `kilo-mcp`,
+  `notifications`, `session-ingest`, `session-sync`, `sts` (key set, head, list, lists and
+  bootstrap only), and `user-data-export`. Local development accepts any well-formed caller name
+  except that `sts`, `sts-local`, and `kilo-ai-attribution` stay limited to the five verifier
+  methods. `feedReaderSources(binding)` adapts the answers to the verifier's ports.
 - HTTPS (`httpsFeedSources(origin, fetcher)`): `GET /revocation/head` (`application/jwt`),
   `GET /revocation/list/<hash>`, `GET /revocation/lists?hashes=<hash>,<hash>` (NDJSON, one list
   JSON or `null` per hash in request order), `GET /revocation/bootstrap`

@@ -115,8 +115,10 @@ function feedFailure(read: FeedUnavailable | { status: 'misconfigured' }): Respo
  *   strong `ETag`. The route reads the list before deciding a conditional answer, so a match on an
  *   absent list answers 404, never 304.
  * - lists: batched list read by comma-separated hashes, answered as NDJSON with one line per hash
- *   in request order (the list JSON, or `null` when every object holds no such list); the same
- *   `max-age=600, immutable` because every requested hash names its immutable bytes.
+ *   in request order (the list JSON, or `null` when every object holds no such list); when every
+ *   hash resolves to a list, the same `max-age=600, immutable` because every requested hash names
+ *   its immutable bytes; a batch with a `null` entry is not immutable and answers
+ *   `private, no-cache`.
  * - bootstrap: `no-store`; it runs once per cold verifier.
  */
 type FeedRoute =
@@ -139,7 +141,7 @@ function feedRoute(url: URL): FeedRoute | null {
 }
 
 const NO_STORE = { 'Cache-Control': 'no-store' };
-const HEAD_CACHE = { 'Cache-Control': 'private, no-cache' };
+const REVALIDATE_CACHE = { 'Cache-Control': 'private, no-cache' };
 const LIST_CACHE = { 'Cache-Control': `private, max-age=${FEED_LIST_CACHE_SECONDS}, immutable` };
 const HTTPS_FEED_RETRY_HEADERS = { 'Retry-After': '10' };
 const UTF8_DECODER = new TextDecoder();
@@ -181,7 +183,7 @@ async function revocationFeed(
       const headers = {
         ETag: etag,
         [UTS_FEED_HEAD_AGE_HEADER]: headAge(read.issuedAt),
-        ...HEAD_CACHE,
+        ...REVALIDATE_CACHE,
       };
       if (noneMatch(request, etag)) return new Response(null, { status: 304, headers });
       return new Response(read.head, {
@@ -210,8 +212,11 @@ async function revocationFeed(
       const body = read.lists
         .map(entry => (entry.status === 'ok' ? UTF8_DECODER.decode(entry.bytes) : 'null'))
         .join('\n');
+      const cache = read.lists.every(entry => entry.status === 'ok')
+        ? LIST_CACHE
+        : REVALIDATE_CACHE;
       return new Response(body, {
-        headers: { 'Content-Type': 'application/x-ndjson', ...LIST_CACHE },
+        headers: { 'Content-Type': 'application/x-ndjson', ...cache },
       });
     }
     case 'bootstrap': {

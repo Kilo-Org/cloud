@@ -756,6 +756,20 @@ describe('conditional answers', () => {
     expect(bad.status).toBe(404);
   });
 
+  it('sends a batched list as immutable only when every hash resolves', async () => {
+    await serveStsKeySet();
+    const env = envOf({}, feedReads().binding);
+    const headers = await bearer();
+    const all = await get(`/revocation/lists?hashes=${listHash}`, env, headers);
+    expect(all.status).toBe(200);
+    expect(all.headers.get('Cache-Control')).toBe('private, max-age=600, immutable');
+    const missing = 'A'.repeat(43);
+    const partial = await get(`/revocation/lists?hashes=${listHash},${missing}`, env, headers);
+    expect(partial.status).toBe(200);
+    expect(await partial.text()).toBe(`${LIST}\nnull`);
+    expect(partial.headers.get('Cache-Control')).toBe('private, no-cache');
+  });
+
   it('answers 304 only to an admitted caller', async () => {
     await serveStsKeySet();
     const env = envOf({}, feedReads().binding);

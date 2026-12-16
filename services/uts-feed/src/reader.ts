@@ -84,7 +84,7 @@ const PRODUCTION_READERS: Record<string, true> = {
 };
 
 // Verifier-only callers (`kilo-ai-attribution` and `sts` across every environment) read the key
-// set, the feed head and list, and the bootstrap, and nothing else. Widget-grant revocation status
+// set, the feed head, lists and the bootstrap, and nothing else. Widget-grant revocation status
 // is never part of their contract, so they are restricted before non-production fallback admission.
 const VERIFIER_ONLY_METHODS: Record<string, true> = {
   jwks: true,

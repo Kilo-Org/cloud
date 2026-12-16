@@ -815,6 +815,82 @@ jobs:
               apps/mobile/artifacts/*.cyclonedx.json
           fi
 
+      # Refresh the universal production Android APK consumed by KWF's
+      # continuous mobile E2E runner. Non-blocking so a transient GCS or
+      # bundletool failure never fails an already-submitted store release.
+      - name: Authenticate KWF E2E mobile APK publisher
+        id: kwf-e2e-apk-auth
+        continue-on-error: true
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: projects/1000529458754/locations/global/workloadIdentityPools/kwf-deploy/providers/github-cloud-mobile-release
+          service_account: kwf-e2e-mobile-apk-publisher@kilocode.iam.gserviceaccount.com
+          token_format: access_token
+          create_credentials_file: false
+
+      - name: Publish universal Android APK for KWF E2E
+        continue-on-error: true
+        if: steps.kwf-e2e-apk-auth.outputs.access_token != ''
+        env:
+          ACCESS_TOKEN: ${{ steps.kwf-e2e-apk-auth.outputs.access_token }}
+          BUNDLETOOL_VERSION: '1.17.2'
+          BUNDLETOOL_SHA256: '2d4ad908faea64047c1cc9cb747e6aa667c6ab192e09607bd16b67246a8cd6ae'
+        run: |
+          set -euo pipefail
+          WORK_DIR="$RUNNER_TEMP/kwf-e2e-apk"
+          mkdir -p "$WORK_DIR"
+          BUNDLETOOL_JAR="$WORK_DIR/bundletool.jar"
+          curl -fsSL --retry 3 \
+            "https://github.com/google/bundletool/releases/download/${BUNDLETOOL_VERSION}/bundletool-all-${BUNDLETOOL_VERSION}.jar" \
+            -o "$BUNDLETOOL_JAR"
+          printf '%s  %s\n' "$BUNDLETOOL_SHA256" "$BUNDLETOOL_JAR" | sha256sum -c -
+
+          # Ephemeral RSA-2048 keystore for APK Signature Scheme v2/v3: KWF's
+          # mobile E2E VM boots a clean AVD every run and authenticates via
+          # UTS Ed25519 attestation rather than Play Integrity.
+          KEYSTORE="$WORK_DIR/e2e-sign.jks"
+          keytool -genkeypair -keystore "$KEYSTORE" \
+            -storepass kwfe2esign -keypass kwfe2esign \
+            -alias kwfe2e -keyalg RSA -keysize 2048 -validity 3650 \
+            -dname "CN=KWF E2E Android,O=Kilo,C=US" >/dev/null 2>&1
+
+          java -jar "$BUNDLETOOL_JAR" build-apks \
+            --bundle=apps/mobile/artifacts/app.aab \
+            --output="$WORK_DIR/app.apks" \
+            --mode=universal \
+            --ks="$KEYSTORE" \
+            --ks-pass=pass:kwfe2esign \
+            --ks-key-alias=kwfe2e \
+            --key-pass=pass:kwfe2esign
+          unzip -o -q "$WORK_DIR/app.apks" universal.apk -d "$WORK_DIR"
+
+          SUMMARY=apps/mobile/artifacts/mobile-sbom-summary.json
+          METADATA_JSON=$(jq -nc \
+            --arg appVersion "$(jq -r '.android.appVersion // .ios.appVersion' "$SUMMARY")" \
+            --arg appBuildVersion "$(jq -r '.android.appBuildVersion' "$SUMMARY")" \
+            --arg easBuildId "$(jq -r '.android.easBuildId' "$SUMMARY")" \
+            --arg aabSha256 "$(jq -r '.android.artifactSha256' "$SUMMARY")" \
+            --arg gitCommitHash "$GITHUB_SHA" \
+            '{metadata:{appVersion:$appVersion,appBuildVersion:$appBuildVersion,easBuildId:$easBuildId,aabSha256:$aabSha256,gitCommitHash:$gitCommitHash}}')
+
+          UPLOAD_HEADERS="$WORK_DIR/upload-headers.txt"
+          curl -fsS --retry 3 --retry-connrefused -D "$UPLOAD_HEADERS" -o /dev/null \
+            -X POST \
+            -H "Authorization: Bearer $ACCESS_TOKEN" \
+            -H "Content-Type: application/json; charset=UTF-8" \
+            -H "X-Upload-Content-Type: application/vnd.android.package-archive" \
+            --data "$METADATA_JSON" \
+            "https://storage.googleapis.com/upload/storage/v1/b/kwf-artifacts-kilocode/o?uploadType=resumable&name=e2e-mobile%2Fkilo-prod-latest.apk"
+          UPLOAD_URL=$(awk 'BEGIN{IGNORECASE=1} /^location:/ {gsub(/\r/,""); sub(/^[^:]+:[[:space:]]*/,""); print; exit}' "$UPLOAD_HEADERS")
+          test -n "$UPLOAD_URL"
+
+          curl -fsS --retry 3 --retry-connrefused -o /dev/null \
+            -X PUT \
+            -H "Content-Type: application/vnd.android.package-archive" \
+            --data-binary "@$WORK_DIR/universal.apk" \
+            "$UPLOAD_URL"
+          echo "Published universal APK to gs://kwf-artifacts-kilocode/e2e-mobile/kilo-prod-latest.apk"
+
   # A store release needs a version string that was not released before, so the
   # marketing version is patch-bumped for the next one. This runs beside
   # build-and-submit, not after it: the submission is never blocked on the bump.

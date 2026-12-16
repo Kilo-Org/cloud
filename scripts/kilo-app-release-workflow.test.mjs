@@ -604,6 +604,30 @@ function validate(workflow) {
     'the marker name must be unique per run, so a retried upload does not collide'
   );
 
+  // KWF's continuous mobile E2E runner consumes the latest universal APK from
+  // GCS. Publication runs after store submission and SBOM publication and must
+  // stay non-blocking so a GCS or bundletool blip never fails a release.
+  const sbomIndex = names.indexOf('Publish SBOM release');
+  const apkAuthIndex = names.indexOf('Authenticate KWF E2E mobile APK publisher');
+  const apkPublishIndex = names.indexOf('Publish universal Android APK for KWF E2E');
+  assert.ok(sbomIndex >= 0, 'build-and-submit: Publish SBOM release step is missing');
+  assert.ok(apkAuthIndex > sbomIndex, 'KWF E2E APK auth must run after Publish SBOM release');
+  assert.equal(apkPublishIndex, apkAuthIndex + 1, 'KWF E2E APK publish must immediately follow auth');
+  const apkAuth = buildJob.steps[apkAuthIndex];
+  const apkPublish = buildJob.steps[apkPublishIndex];
+  assert.equal(apkAuth['continue-on-error'], true, 'KWF E2E APK auth must be non-blocking');
+  assert.equal(apkAuth.with.token_format, 'access_token');
+  assert.equal(apkAuth.with.create_credentials_file, false);
+  assert.equal(
+    apkAuth.with.service_account,
+    'kwf-e2e-mobile-apk-publisher@kilocode.iam.gserviceaccount.com'
+  );
+  assert.equal(apkPublish['continue-on-error'], true, 'KWF E2E APK publish must be non-blocking');
+  assert.match(apkPublish.env.BUNDLETOOL_SHA256, /^[0-9a-f]{64}$/);
+  assert.match(apkPublish.run, /sha256sum -c -/);
+  assert.match(apkPublish.run, /--mode=universal/);
+  assert.match(apkPublish.run, /e2e-mobile%2Fkilo-prod-latest\.apk/);
+
   // The version-bump job publishes the branch the changelog section lands on.
   // It pushes the branch but never opens the PR: a PR opened during the build
   // window can be merged (and the branch auto-deleted) before the section

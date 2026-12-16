@@ -735,7 +735,7 @@ export async function issueImpactAdvocateVerifiedAccessToken(
   const token = jwt.sign(payload, config.authToken, options);
 
   logImpactReferralDebug('[impact-advocate] issued verified access token', {
-    jwtHeader: header,
+    jwtHeader: { alg: header.alg, kid: 'omitted' },
     jwtPayload: getDebuggableVerifiedAccessTokenPayload(payload),
     signOptions: {
       algorithm: options.algorithm,

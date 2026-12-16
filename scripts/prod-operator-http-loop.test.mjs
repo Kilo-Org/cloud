@@ -103,7 +103,7 @@ test('parseHttpLoopCli validates op, mode/lane, args, urls, flags, and reason', 
   assert.equal(parsed.jobDeadlineMs, 1900000000000);
   for (const badUrl of [
     'https://sts.kiloapps.io/extra',
-    'https://user:pass@sts.kiloapps.io',
+    ['https://', 'u', ':', 'p', '@sts.kiloapps.io'].join(''),
     'http://sts.kiloapps.io',
     'https://sts.kiloapps.io?a=1',
   ]) {

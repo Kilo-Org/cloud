@@ -189,7 +189,12 @@ async function fetchJson(url, init, fetchErrorCode, parseErrorCode, context) {
   }
 }
 
-async function fetchGitHubOidcToken(stsUrl, env = process.env, batchNumber = 1) {
+async function fetchGitHubOidcToken(
+  stsUrl,
+  env = process.env,
+  batchNumber = 1,
+  timeoutMs = OIDC_TIMEOUT_MS
+) {
   const reqUrl = env.ACTIONS_ID_TOKEN_REQUEST_URL;
   const reqToken = env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
   if (!reqUrl || !reqToken) {
@@ -204,7 +209,7 @@ async function fetchGitHubOidcToken(stsUrl, env = process.env, batchNumber = 1) 
         Authorization: `Bearer ${reqToken}`,
         Accept: 'application/json',
       },
-      signal: AbortSignal.timeout(OIDC_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     },
     'oidc_fetch_failed',
     'oidc_invalid_response',
@@ -216,7 +221,13 @@ async function fetchGitHubOidcToken(stsUrl, env = process.env, batchNumber = 1) 
   return body.value;
 }
 
-async function mintStsToken(stsUrl, oidcJwt, scope, batchNumber = 1) {
+async function mintStsToken(
+  stsUrl,
+  oidcJwt,
+  scope,
+  batchNumber = 1,
+  timeoutMs = OIDC_TIMEOUT_MS
+) {
   const body = await fetchJson(
     `${stsUrl}/v1/token`,
     {
@@ -229,7 +240,7 @@ async function mintStsToken(stsUrl, oidcJwt, scope, batchNumber = 1) {
       body: JSON.stringify({
         tokens: [{ audience: 'web', scope }],
       }),
-      signal: AbortSignal.timeout(OIDC_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     },
     'sts_mint_failed',
     'sts_invalid_response',
@@ -299,7 +310,7 @@ export async function runHttpOperatorLoop(
   let totalKeyCount = 0;
   let cursor = config.cursor;
   let batches = 0;
-  let lastCursor = cursor;
+  let lastCursor = null;
   const visitedCursors = new Set(cursor !== null ? [cursor] : []);
   const deadlineMs = config.jobDeadlineMs ?? null;
 
@@ -315,20 +326,21 @@ export async function runHttpOperatorLoop(
   syncProgress();
 
   for (;;) {
-    if (deadlineMs !== null && now() >= deadlineMs) {
-      throw new HttpOperatorError('job_deadline_reached', `stopped after batch ${batches}`);
-    }
+    const budgetMs = (capMs, phase) => {
+      if (deadlineMs === null) return capMs;
+      const remaining = deadlineMs - now();
+      if (remaining <= 0) {
+        throw new HttpOperatorError('job_deadline_reached', `stopped ${phase}`);
+      }
+      return Math.min(capMs, remaining);
+    };
 
     const batchNumber = batches + 1;
-    const oidcJwt = await fetchGitHubOidcToken(config.stsUrl, env, batchNumber);
-    const stsToken = await mintStsToken(config.stsUrl, oidcJwt, scope, batchNumber);
-
-    const remainingMs = deadlineMs !== null ? deadlineMs - now() : null;
-    if (remainingMs !== null && remainingMs <= 0) {
-      throw new HttpOperatorError('job_deadline_reached', `stopped before batch ${batchNumber}`);
-    }
-    const timeoutMs =
-      remainingMs !== null ? Math.min(REQUEST_TIMEOUT_MS, remainingMs) : REQUEST_TIMEOUT_MS;
+    const oidcTimeoutMs = budgetMs(OIDC_TIMEOUT_MS, `after batch ${batches}`);
+    const oidcJwt = await fetchGitHubOidcToken(config.stsUrl, env, batchNumber, oidcTimeoutMs);
+    const stsTimeoutMs = budgetMs(OIDC_TIMEOUT_MS, `before STS mint for batch ${batchNumber}`);
+    const stsToken = await mintStsToken(config.stsUrl, oidcJwt, scope, batchNumber, stsTimeoutMs);
+    const timeoutMs = budgetMs(REQUEST_TIMEOUT_MS, `before batch ${batchNumber}`);
 
     const rawBody = await fetchJson(
       `${config.appUrl}/api/internal/operator/${encodeURIComponent(config.op)}`,
@@ -441,7 +453,7 @@ async function main() {
     process.exit(1);
   }
 
-  const progress = { batches: 0, lastCursor: config.cursor, counts: {} };
+  const progress = { batches: 0, lastCursor: null, counts: {} };
   const persistCheckpoint = (status, extra = {}) => {
     writeSummaryJson(config.summaryFile, {
       status,

@@ -150,3 +150,8 @@ apps/web/src/scripts/enkrypt-guardrail-e2e\.ts
 # userinfo is refused. An earlier branch commit held a literal synthetic URI that is now built
 # from parts, so exclude this test file so history does not fail the scan.
 ^services/uts/test/runtime/third-party\.test\.ts$
+
+# HTTP operator loop URL-validation fixtures test that an STS origin URL with embedded userinfo
+# is refused. An earlier branch commit held a literal synthetic URI that is now built from parts,
+# so exclude this test file so history does not fail the scan.
+^scripts/prod-operator-http-loop\.test\.mjs$

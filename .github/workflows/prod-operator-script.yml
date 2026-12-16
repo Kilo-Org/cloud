@@ -422,3 +422,22 @@ jobs:
           path: operator-run-summary.json
           if-no-files-found: error
           retention-days: 14
+
+  reject-unsupported-http-apply:
+    # Fail loudly instead of silently skipping when a read-only HTTP op is dispatched with mode=apply.
+    if: >-
+      github.repository == 'Kilo-Org/cloud' &&
+      github.ref == 'refs/heads/main' &&
+      inputs.mode == 'apply' &&
+      contains(fromJSON('["health-check"]'), inputs.script_id)
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 5
+    permissions: {}
+
+    steps:
+      - name: Reject apply mode for read-only HTTP operator
+        env:
+          OPERATOR_OP: ${{ inputs.script_id }}
+        run: |
+          echo "Error: HTTP operator '$OPERATOR_OP' does not support mode=apply." >&2
+          exit 1

@@ -79,6 +79,18 @@ describe('MCP and custom tool policy editing', () => {
     });
   });
 
+  it('returns a fresh all-OS permission set without by_os', () => {
+    const permissionSet = permissionSetForScope(document, 'all');
+    expect(permissionSet).toEqual({
+      tools: { edit: 'allow' },
+      shell: { allowed_shells: ['bash'], fallback: 'ask', rules: [] },
+      mcp_tools: document.mcp_tools,
+      custom_tools: document.custom_tools,
+    });
+    expect('by_os' in permissionSet).toBe(false);
+    expect(permissionSet).not.toBe(document);
+  });
+
   it('reorders rules without changing their contents', () => {
     const rules = [
       { pattern: 'first', action: 'allow' as const },

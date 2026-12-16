@@ -51,6 +51,12 @@ type V2PermissionDraft =
     };
 export type PermissionDraft = V1PermissionDraft | V2PermissionDraft;
 
+export function formatAgentPermissionsV2Draft(document: AgentPermissionsV2Document) {
+  const compact = JSON.stringify(document);
+  const formatted = JSON.stringify(document, null, 2);
+  return parseAgentPermissionsV2(formatted).ok ? formatted : compact;
+}
+
 export function validatePermissionDraft(
   draft: V1PermissionDraft
 ): ReturnType<typeof parseAgentPermissions>;
@@ -101,7 +107,7 @@ function AgentPermissionsV2Editor({
       onChange({
         schemaVersion: 2,
         view: 'json',
-        text: JSON.stringify(draft.document, null, 2),
+        text: formatAgentPermissionsV2Draft(draft.document),
         document: draft.document,
       });
     } else if (view === 'rules' && draft.view === 'json') {
@@ -127,14 +133,12 @@ function AgentPermissionsV2Editor({
           </TabsTrigger>
         </TabsList>
       </div>
-      <TabsContent value="rules" className="mt-4">
-        {draft.view === 'rules' && (
-          <McpCustomToolsEditor
-            document={draft.document}
-            disabled={busy}
-            onChange={document => onChange({ schemaVersion: 2, view: 'rules', document })}
-          />
-        )}
+      <TabsContent value="rules" forceMount className="mt-4 data-[state=inactive]:hidden">
+        <McpCustomToolsEditor
+          document={draft.document}
+          disabled={busy}
+          onChange={document => onChange({ schemaVersion: 2, view: 'rules', document })}
+        />
       </TabsContent>
       <TabsContent value="json" className="mt-4 flex-1 flex-col gap-1.5 data-[state=active]:flex">
         {draft.view === 'json' && (

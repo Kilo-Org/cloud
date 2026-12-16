@@ -1,6 +1,6 @@
-import { useId, useState, type ComponentProps, type ReactNode } from 'react';
+import { useId, useRef, useState, type ReactNode } from 'react';
 import { ArrowDown, ArrowUp, Plus, Trash2 } from 'lucide-react';
-import { Button } from '@/components/ui/button';
+import { Button, type ButtonProps } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import {
@@ -11,6 +11,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { cn } from '@/lib/utils';
 import {
   permissionScopeLabels,
   permissionScopes,
@@ -26,6 +27,8 @@ type CustomToolRule = CustomToolsPolicy['rules'][number];
 type PermissionAction = McpToolsPolicy['fallback'];
 type CategoryRule = { pattern: string; action: PermissionAction };
 type CategoryPolicy<Rule extends CategoryRule> = { fallback: PermissionAction; rules: Rule[] };
+type RuleEntry<Rule extends CategoryRule> = { key: number; rule: Rule };
+type RuleKeyMap = WeakMap<object, number>;
 
 const permissionActions = ['allow', 'ask', 'deny'] as const satisfies readonly PermissionAction[];
 const customToolSources = ['plugin', 'project'] as const;
@@ -36,7 +39,9 @@ export function permissionSetForScope(
   document: AgentPermissionsV2Document,
   scope: PermissionScope
 ): PermissionSetV2 {
-  return scope === 'all' ? document : (document.by_os?.[scope] ?? {});
+  if (scope !== 'all') return document.by_os?.[scope] ?? {};
+  const { by_os: _byOs, ...common } = document;
+  return common;
 }
 
 export function setMcpToolsPolicy(
@@ -86,9 +91,10 @@ export function moveCategoryRule<Rule>(rules: readonly Rule[], from: number, to:
 
 function IconButton({
   label,
+  className,
   children,
   ...props
-}: ComponentProps<typeof Button> & {
+}: Omit<ButtonProps, 'size' | 'variant' | 'type' | 'title'> & {
   label: string;
   children: ReactNode;
 }) {
@@ -99,14 +105,19 @@ function IconButton({
           type="button"
           variant="ghost"
           size="icon-sm"
-          className="pointer-coarse:size-11"
+          className={cn('pointer-coarse:size-11 disabled:pointer-events-auto', className)}
           aria-label={label}
           {...props}
         >
           {children}
         </Button>
       </TooltipTrigger>
-      <TooltipContent sideOffset={5}>{label}</TooltipContent>
+      <TooltipContent
+        sideOffset={5}
+        className="pointer-events-none z-[80] [div[data-radix-popper-content-wrapper]:has(>_&)]:pointer-events-none"
+      >
+        {label}
+      </TooltipContent>
     </Tooltip>
   );
 }
@@ -131,12 +142,39 @@ function CategoryEditor<Rule extends CategoryRule>({
   onChange: (policy: CategoryPolicy<Rule> | undefined) => void;
 }) {
   const id = useId();
+  const ruleKeys = useRef<RuleKeyMap>(new WeakMap());
+  const nextRuleKey = useRef(0);
+  const entries = policy
+    ? (() => {
+        const keys = policy.rules.map(rule => {
+          const existing = ruleKeys.current.get(rule);
+          if (existing !== undefined) return existing;
+          const key = ++nextRuleKey.current;
+          ruleKeys.current.set(rule, key);
+          return key;
+        });
+        return policy.rules.flatMap((rule, index) => {
+          const key = keys[index];
+          return key === undefined ? [] : [{ key, rule }];
+        });
+      })()
+    : [];
 
-  function changeRule(index: number, rule: Rule) {
+  function updateRules(rules: Rule[]) {
     if (!policy) return;
+    for (const rule of rules) {
+      if (ruleKeys.current.has(rule)) continue;
+      ruleKeys.current.set(rule, ++nextRuleKey.current);
+    }
+    onChange({ ...policy, rules });
+  }
+
+  function changeRule(entry: RuleEntry<Rule>, rule: Rule) {
+    if (!policy) return;
+    ruleKeys.current.set(rule, entry.key);
     onChange({
       ...policy,
-      rules: policy.rules.map((current, i) => (i === index ? rule : current)),
+      rules: policy.rules.map(item => (item === entry.rule ? rule : item)),
     });
   }
 
@@ -207,10 +245,10 @@ function CategoryEditor<Rule extends CategoryRule>({
           )}
 
           <ol className="grid gap-4">
-            {policy.rules.map((rule, index) => {
+            {entries.map(({ key, rule }, index) => {
               const target = `${title} rule ${index + 1}`;
               return (
-                <li key={index} className="grid gap-3 border-t pt-3 first:border-t-0 first:pt-0">
+                <li key={key} className="grid gap-3 border-t pt-3 first:border-t-0 first:pt-0">
                   <div className="flex items-center justify-between gap-3">
                     <span className="type-label text-muted-foreground font-medium">
                       Rule {index + 1}
@@ -220,10 +258,7 @@ function CategoryEditor<Rule extends CategoryRule>({
                         label={`Move ${target} up`}
                         disabled={disabled || index === 0}
                         onClick={() =>
-                          onChange({
-                            ...policy,
-                            rules: moveCategoryRule(policy.rules, index, index - 1),
-                          })
+                          updateRules(moveCategoryRule(policy.rules, index, index - 1))
                         }
                       >
                         <ArrowUp aria-hidden="true" />
@@ -232,10 +267,7 @@ function CategoryEditor<Rule extends CategoryRule>({
                         label={`Move ${target} down`}
                         disabled={disabled || index === policy.rules.length - 1}
                         onClick={() =>
-                          onChange({
-                            ...policy,
-                            rules: moveCategoryRule(policy.rules, index, index + 1),
-                          })
+                          updateRules(moveCategoryRule(policy.rules, index, index + 1))
                         }
                       >
                         <ArrowDown aria-hidden="true" />
@@ -243,12 +275,7 @@ function CategoryEditor<Rule extends CategoryRule>({
                       <IconButton
                         label={`Delete ${target}`}
                         disabled={disabled}
-                        onClick={() =>
-                          onChange({
-                            ...policy,
-                            rules: policy.rules.filter((_, i) => i !== index),
-                          })
-                        }
+                        onClick={() => updateRules(policy.rules.filter((_, i) => i !== index))}
                       >
                         <Trash2 aria-hidden="true" />
                       </IconButton>
@@ -267,7 +294,7 @@ function CategoryEditor<Rule extends CategoryRule>({
                         aria-describedby={`${id}-description`}
                         placeholder="tool_name or tool_*"
                         onChange={event =>
-                          changeRule(index, { ...rule, pattern: event.target.value })
+                          changeRule({ key, rule }, { ...rule, pattern: event.target.value })
                         }
                       />
                     </div>
@@ -278,7 +305,7 @@ function CategoryEditor<Rule extends CategoryRule>({
                         disabled={disabled}
                         onValueChange={value => {
                           const action = permissionActions.find(action => action === value);
-                          if (action) changeRule(index, { ...rule, action });
+                          if (action) changeRule({ key, rule }, { ...rule, action });
                         }}
                       >
                         <SelectTrigger
@@ -297,7 +324,11 @@ function CategoryEditor<Rule extends CategoryRule>({
                       </Select>
                     </div>
                   </div>
-                  {constraint(rule, next => changeRule(index, next), `${id}-constraint-${index}`)}
+                  {constraint(
+                    rule,
+                    next => changeRule({ key, rule }, next),
+                    `${id}-constraint-${index}`
+                  )}
                 </li>
               );
             })}
@@ -309,7 +340,7 @@ function CategoryEditor<Rule extends CategoryRule>({
             size="sm"
             className="justify-self-start pointer-coarse:h-11"
             disabled={disabled || policy.rules.length >= 100}
-            onClick={() => onChange({ ...policy, rules: [...policy.rules, createRule()] })}
+            onClick={() => updateRules([...policy.rules, createRule()])}
           >
             <Plus aria-hidden="true" /> Add rule
           </Button>

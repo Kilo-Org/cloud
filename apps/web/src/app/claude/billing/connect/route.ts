@@ -44,12 +44,21 @@ function requestedOwner(request: NextRequest): Pick<ClaudeBillingOwner, 'kind'> 
  */
 async function resolveOwner(
   request: NextRequest,
-  userId: string
+  userId: string,
+  signedOrganizationId: string | undefined
 ): Promise<ClaudeBillingOwner | null> {
   const ownerParam = request.nextUrl.searchParams.get('owner') ?? 'personal';
-  if (ownerParam === 'personal') return { kind: 'personal', kiloUserId: userId };
+  if (ownerParam === 'personal') {
+    return signedOrganizationId === undefined ? { kind: 'personal', kiloUserId: userId } : null;
+  }
   const organizationId = z.uuid().safeParse(ownerParam);
   if (!organizationId.success) return null;
+  if (
+    signedOrganizationId !== undefined &&
+    organizationId.data.toLowerCase() !== signedOrganizationId.toLowerCase()
+  ) {
+    return null;
+  }
   if (!(await canManageClaudeBillingOrganization(userId, organizationId.data))) return null;
   return { kind: 'organization', organizationId: organizationId.data };
 }
@@ -60,9 +69,8 @@ export async function GET(request: NextRequest) {
   // The standard authorized session: an existing account whose recorded session
   // pepper still matches, that a block and the domain blacklist admit. A refused
   // person is reported before any billing write or upstream authorization push.
-  const { user, authFailedResponse, authorizationRefused } = await getUserFromAuth({
-    adminOnly: false,
-  });
+  const { user, authFailedResponse, authorizationRefused, signedOrganizationId } =
+    await getUserFromAuth({ adminOnly: false });
   if (authFailedResponse || !user) {
     if (authorizationRefused) {
       return outcomeRedirect(returnPath, requestedOwner(request), 'forbidden');
@@ -71,7 +79,7 @@ export async function GET(request: NextRequest) {
       new URL(`/users/sign_in?callbackPath=${encodeURIComponent(returnPath)}`, APP_URL)
     );
   }
-  const owner = await resolveOwner(request, user.id);
+  const owner = await resolveOwner(request, user.id, signedOrganizationId);
   if (!owner) {
     return outcomeRedirect(returnPath, requestedOwner(request), 'forbidden');
   }

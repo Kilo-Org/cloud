@@ -48,10 +48,21 @@ function errorOutcome(error: string): string {
 }
 
 /** The person may still complete the connection they started. */
-async function mayComplete(owner: ClaudeBillingOwner, userId: string): Promise<boolean> {
-  return owner.kind === 'personal'
-    ? owner.kiloUserId === userId
-    : await canManageClaudeBillingOrganization(userId, owner.organizationId);
+async function mayComplete(
+  owner: ClaudeBillingOwner,
+  userId: string,
+  signedOrganizationId: string | undefined
+): Promise<boolean> {
+  if (owner.kind === 'personal') {
+    return signedOrganizationId === undefined && owner.kiloUserId === userId;
+  }
+  if (
+    signedOrganizationId !== undefined &&
+    owner.organizationId.toLowerCase() !== signedOrganizationId.toLowerCase()
+  ) {
+    return false;
+  }
+  return await canManageClaudeBillingOrganization(userId, owner.organizationId);
 }
 
 export async function GET(request: NextRequest) {
@@ -60,7 +71,9 @@ export async function GET(request: NextRequest) {
   // The standard authorized session, so a blocked account or a revoked web
   // session cannot complete a link: the person is reported before the code is
   // exchanged and before the connection row, the grant, or the stored key change.
-  const { user, authorizationRefused } = await getUserFromAuth({ adminOnly: false });
+  const { user, authorizationRefused, signedOrganizationId } = await getUserFromAuth({
+    adminOnly: false,
+  });
   if (authorizationRefused) {
     return outcomeRedirect(
       validateReturnPath(pending?.returnPath ?? '/byok') ?? '/byok',
@@ -79,7 +92,7 @@ export async function GET(request: NextRequest) {
     return outcomeRedirect(returnPath, owner, 'failed');
   }
   // Role can change while the person is on Claude's approval page.
-  if (!(await mayComplete(owner, user.id))) {
+  if (!(await mayComplete(owner, user.id, signedOrganizationId))) {
     return outcomeRedirect(returnPath, owner, 'forbidden');
   }
   const error = params.get('error');

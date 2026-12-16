@@ -4020,11 +4020,14 @@ describe('email routes', () => {
     );
     if (status !== 303) {
       expect(confirmed?.headers.get('Location')).toBeNull();
-      if (status === 503) expect(confirmed?.headers.has('Retry-After')).toBe(true);
-      else
-        expect(await confirmed?.text()).toContain(
-          'Start again with your original sign-in provider'
-        );
+      const html = await confirmed?.text();
+      expect(html).toContain('Start again with your original sign-in provider.');
+      if (status === 503) {
+        expect(confirmed?.headers.get('Retry-After')).toBe('2');
+        expect(html).toContain('Sign-in is temporarily unavailable.');
+        expect(html).toContain('href="/device" class="back-link"');
+        expect(html).not.toContain('Try again in a moment');
+      }
       return;
     }
     const location = confirmed?.headers.get('Location') ?? '';

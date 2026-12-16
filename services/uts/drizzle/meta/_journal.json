@@ -617,6 +617,27 @@
       "when": 1797425489804,
       "tag": "0087_email_mailbox_recovery",
       "breakpoints": true
+    },
+    {
+      "idx": 88,
+      "version": "7",
+      "when": 1797428263545,
+      "tag": "0088_mailbox_recovery_purpose",
+      "breakpoints": true
+    },
+    {
+      "idx": 89,
+      "version": "7",
+      "when": 1797428264955,
+      "tag": "0089_mailbox_recovery_challenge_shape",
+      "breakpoints": true
+    },
+    {
+      "idx": 90,
+      "version": "7",
+      "when": 1797428266324,
+      "tag": "0090_validate_mailbox_recovery_shape",
+      "breakpoints": true
     }
   ]
 }

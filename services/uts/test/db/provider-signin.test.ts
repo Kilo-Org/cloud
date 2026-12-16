@@ -273,6 +273,23 @@ it('transfers one OAuth flow and returns proof only to the email-start browser',
     const winner = results.findIndex(x => x.outcome === 'stored');
     expect(results[winner]).toMatchObject({ expiresAt });
     const link = links[winner];
+    const row = await app.query(
+      `SELECT purpose FROM uts.email_codes WHERE link_hash = $1 AND status = 'pending'`,
+      [sha256(link)]
+    );
+    expect(row.rows).toEqual([{ purpose: 'mailbox_recovery' }]);
+    const legacy = await app.query(
+      `SELECT id FROM uts.email_codes WHERE purpose = 'sign_in' AND status = 'pending'
+       AND (link_hash = $1 OR (email_hash = $2 AND code_hash = $3))`,
+      [sha256(link), emailHash, codeHash]
+    );
+    expect(legacy.rowCount).toBe(0);
+    const quota = await app.query(
+      `SELECT sent_in_hour, links_in_hour, status FROM uts.email_code_limits
+       WHERE purpose = 'sign_in' AND email_hash = $1`,
+      [sendLimitHash]
+    );
+    expect(quota.rows).toEqual([{ sent_in_hour: 1, links_in_hour: 0, status: 'open' }]);
     const challenge = {
       environment,
       network,
@@ -326,9 +343,19 @@ it('transfers one OAuth flow and returns proof only to the email-start browser',
       },
     };
     await expect(one.startEmail({ ...second, linkHash: sha256(link) })).rejects.toThrow();
-    expect(await two.startEmail({ ...second, linkHash: sha256(token()) })).toMatchObject({
+    const secondHash = sha256(token());
+    expect(await two.startEmail({ ...second, linkHash: secondHash })).toMatchObject({
       outcome: 'stored',
     });
+    await owner.query(
+      `UPDATE uts.email_codes SET created_at = now() - interval '2 hours 5 minutes',
+       expires_at = now() - interval '2 hours' WHERE link_hash = $1`,
+      [secondHash]
+    );
+    await new IdentityStore(app).transaction(maintainProviderSignInRows);
+    expect(
+      await app.query('SELECT id FROM uts.email_codes WHERE link_hash = $1', [secondHash])
+    ).toMatchObject({ rowCount: 0 });
   } finally {
     await Promise.all(clients.map(client => client.end()));
   }

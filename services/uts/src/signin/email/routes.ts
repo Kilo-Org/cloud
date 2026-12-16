@@ -734,13 +734,17 @@ export async function handleEmailRequest(
   );
 }
 
-function restartRecovery(returnTo: string) {
-  return messagePage(
+function restartRecovery(returnTo: string, retryable = false) {
+  const response = messagePage(
     'Sign in to Kilo',
-    'Email recovery cannot finish here. Start again with your original sign-in provider.',
-    409,
+    retryable
+      ? 'Sign-in is temporarily unavailable. Start again with your original sign-in provider.'
+      : 'Email recovery cannot finish here. Start again with your original sign-in provider.',
+    retryable ? 503 : 409,
     plainReturnPath(returnTo)
   );
+  if (retryable) response.headers.set('Retry-After', '2');
+  return response;
 }
 
 async function completeRedeemedEmail(
@@ -752,14 +756,15 @@ async function completeRedeemedEmail(
 ) {
   const resolve = methods.resolve;
   if (resolve === undefined) throw new Error('Redeemed email has no resolver');
+  const restartPath =
+    proof.returnTo === UTS_SIGNED_IN_PATH ? appSignInHref(session.environment) : proof.returnTo;
   try {
     if (proof.mailboxRecovery !== undefined) {
-      if (methods.email.status !== 'on') return restartRecovery(proof.returnTo);
+      if (methods.email.status !== 'on') return restartRecovery(restartPath);
       const recovery = await openMailboxRecovery(methods.email.hashKey, proof.mailboxRecovery);
-      if (!recovery) return restartRecovery(proof.returnTo);
+      if (!recovery) return restartRecovery(restartPath);
       const local = await methods.store(store => store.localSignInOwner('email', proof.email));
-      if (local !== undefined && local !== recovery.accountId)
-        return restartRecovery(proof.returnTo);
+      if (local !== undefined && local !== recovery.accountId) return restartRecovery(restartPath);
       const resolved = await resolve(
         { provider: recovery.provider, subject: recovery.subject },
         {
@@ -772,9 +777,9 @@ async function completeRedeemedEmail(
         resolved.outcome === 'mailbox_unverified' ||
         (resolved.outcome === 'ready' && resolved.mailboxRecovery !== true)
       )
-        return unavailablePage(true, plainReturnPath(proof.returnTo));
+        return restartRecovery(restartPath, true);
       if (resolved.outcome !== 'ready' || resolved.accountId !== recovery.accountId)
-        return restartRecovery(proof.returnTo);
+        return restartRecovery(restartPath);
       const signedIn = await methods.store(store =>
         store.finishResolvedEmail({
           ...session,
@@ -783,7 +788,7 @@ async function completeRedeemedEmail(
           expectedAccount: recovery.accountId,
         })
       );
-      return signedIn.outcome === 'signed_in' ? signedIn : restartRecovery(proof.returnTo);
+      return signedIn.outcome === 'signed_in' ? signedIn : restartRecovery(restartPath);
     }
     let expectedAccount = await methods.store(store =>
       store.localSignInOwner('email', proof.email)
@@ -830,10 +835,10 @@ async function completeRedeemedEmail(
       store.finishResolvedEmail({ ...session, proof, method, expectedAccount })
     );
   } catch (error) {
-    return unavailablePage(
-      classifyFailure(error, 'email_settlement') === 'retryable',
-      plainReturnPath(proof.returnTo)
-    );
+    const retryable = classifyFailure(error, 'email_settlement') === 'retryable';
+    return proof.mailboxRecovery === undefined
+      ? unavailablePage(retryable, plainReturnPath(proof.returnTo))
+      : restartRecovery(restartPath, retryable);
   }
 }
 

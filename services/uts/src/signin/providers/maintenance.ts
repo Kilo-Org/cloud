@@ -3,6 +3,7 @@ import type { UtsDb } from '../../db/client';
 import {
   emailCodeLimits,
   emailCodes,
+  EMAIL_SIGN_IN_PURPOSES,
   emailStartPlayDecodeBudget,
   networkEmailCodeFailures,
   networkEmailSignInStarts,
@@ -32,7 +33,7 @@ export async function maintainProviderSignInRows(tx: UtsDb) {
       tx
         .select({ id: c.id })
         .from(c)
-        .where(and(eq(c.purpose, 'sign_in'), lt(c.expiresAt, hourAgo)))
+        .where(and(inArray(c.purpose, EMAIL_SIGN_IN_PURPOSES), lt(c.expiresAt, hourAgo)))
         .limit(batch)
     )
   );

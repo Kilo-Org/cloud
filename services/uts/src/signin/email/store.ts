@@ -2,7 +2,7 @@ import { UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS, UTS_SIGNED_IN_PATH } from '@kiloc
 import { and, desc, eq, gt, inArray, isNotNull, lte, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { UtsDb } from '../../db/client';
-import { emailCodeLimits, emailCodes } from '../../db/schema';
+import { EMAIL_SIGN_IN_PURPOSES, emailCodeLimits, emailCodes } from '../../db/schema';
 import {
   type SsoDecision,
   bytes,
@@ -64,6 +64,20 @@ export async function startEmail(tx: UtsDb, input: StartEmailInput): Promise<Sta
   if (!counted.allowed) {
     return { outcome: 'rate_limited', retryAfterSeconds: counted.retryAfterSeconds };
   }
+  const recovery = input.recovery;
+  if (
+    recovery &&
+    (recovery.expiresAt.getTime() <= Date.now() ||
+      !(await consumeFlow(
+        tx,
+        recovery.stateHash,
+        recovery.binderHash,
+        recovery.provider,
+        'sign_in'
+      )))
+  )
+    return { outcome: 'invalid_recovery' };
+
   const hash = bytes(input.emailHash);
   const limitHash = bytes(input.sendLimitHash);
   const l = emailCodeLimits;
@@ -111,27 +125,14 @@ export async function startEmail(tx: UtsDb, input: StartEmailInput): Promise<Sta
   }
   if (capped) return { outcome: 'send_limited' };
 
-  const recovery = input.recovery;
-  if (
-    recovery &&
-    (recovery.expiresAt.getTime() <= Date.now() ||
-      !(await consumeFlow(
-        tx,
-        recovery.stateHash,
-        recovery.binderHash,
-        recovery.provider,
-        'sign_in'
-      )))
-  )
-    return { outcome: 'invalid_recovery' };
-
   const c = emailCodes;
+  const purpose = recovery ? 'mailbox_recovery' : 'sign_in';
   const deadline = recovery?.expiresAt.toISOString() ?? null;
   const { rows } = await tx.execute<{ id: string; expires_at: string }>(sql`
     insert into ${c} (${col(c.purpose)}, ${col(c.emailHash)}, ${col(c.email)}, ${col(c.linkHash)},
       ${col(c.codeHash)}, ${col(c.binderHash)}, ${col(c.returnTo)}, ${col(c.turnstilePassed)},
       ${col(c.expiresAt)}, ${col(c.mailboxRecovery)})
-    values ('sign_in', ${hash}, ${input.email}, ${bytes(input.linkHash)},
+    values (${purpose}, ${hash}, ${input.email}, ${bytes(input.linkHash)},
       ${withCode ? bytes(input.codeHash) : null}, ${bytes(input.binderHash)}, ${input.returnTo},
       ${input.turnstilePassed}, least(now() + ${emailChallengeInterval}, ${deadline}::timestamptz),
       ${recovery?.sealed ?? null})
@@ -166,7 +167,7 @@ export async function settleEmailStart(
       .set({ status: 'exhausted', attempts: 5 })
       .where(
         and(
-          eq(c.purpose, 'sign_in'),
+          inArray(c.purpose, EMAIL_SIGN_IN_PURPOSES),
           eq(c.emailHash, hash),
           eq(c.status, 'pending'),
           sql`${c.codeHash} is not null`,
@@ -187,7 +188,7 @@ export async function settleEmailStart(
     .set({ status: 'exhausted', attempts: 5 })
     .where(
       and(
-        eq(c.purpose, 'sign_in'),
+        inArray(c.purpose, EMAIL_SIGN_IN_PURPOSES),
         eq(c.emailHash, hash),
         eq(c.status, 'pending'),
         sql`${c.codeHash} is not null`,
@@ -241,7 +242,9 @@ export async function verifyEmailCode(
     .where(
       and(
         eq(c.emailHash, hash),
-        eq(c.purpose, 'sign_in'),
+        input.redeemOnly && input.binderHashes.length > 0
+          ? inArray(c.purpose, EMAIL_SIGN_IN_PURPOSES)
+          : eq(c.purpose, 'sign_in'),
         eq(c.status, 'pending'),
         // A link-only row (no code) never counts as the pending code a wrong guess is charged
         // against: it would swallow the attempt accounting of an older live code.
@@ -336,17 +339,22 @@ export async function verifyEmailCode(
   return finishEmailSignIn(tx, input, proof, 'email_code', undefined, sso);
 }
 
-function emailLinkFilter(hash: Uint8Array) {
+function emailLinkFilter(hash: Uint8Array, includeRecovery: boolean) {
   return and(
     eq(emailCodes.linkHash, bytes(hash)),
-    eq(emailCodes.purpose, 'sign_in'),
+    includeRecovery
+      ? inArray(emailCodes.purpose, EMAIL_SIGN_IN_PURPOSES)
+      : eq(emailCodes.purpose, 'sign_in'),
     inArray(emailCodes.status, ['pending', 'exhausted']),
     gt(emailCodes.expiresAt, now)
   );
 }
 
 export async function readEmailLink(tx: UtsDb, hash: Uint8Array): Promise<EmailLinkRead> {
-  const [code] = await tx.select(emailProjection).from(emailCodes).where(emailLinkFilter(hash));
+  const [code] = await tx
+    .select(emailProjection)
+    .from(emailCodes)
+    .where(emailLinkFilter(hash, true));
   if (!code) return null;
   const { mailboxRecovery, ...proof } = EmailLinkSchema.parse(code);
   return mailboxRecovery === null ? proof : { ...proof, recovery: true };
@@ -361,7 +369,7 @@ export async function completeEmailLink(
   const [row] = await tx
     .select({ ...emailProjection, id: emailCodes.id })
     .from(emailCodes)
-    .where(emailLinkFilter(input.linkHash))
+    .where(emailLinkFilter(input.linkHash, input.redeemOnly === true))
     .for('update');
   if (!row) return { outcome: 'invalid_link' };
   const proof = EmailLinkSchema.parse(row);

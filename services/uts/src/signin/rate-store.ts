@@ -1,4 +1,15 @@
-import { type SQL, type SQLWrapper, and, eq, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
+import {
+  type SQL,
+  type SQLWrapper,
+  and,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  lte,
+  or,
+  sql,
+} from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
 import {
   accounts,
@@ -6,6 +17,7 @@ import {
   browserSessions,
   emailCodeLimits,
   emailCodes,
+  EMAIL_SIGN_IN_PURPOSES,
   emailStartPlayDecodeBudget,
   networkEmailCodeFailures,
   networkEmailSignInStarts,
@@ -300,7 +312,7 @@ export function exhaustSignInCodes(tx: UtsDb, emailHash: Buffer) {
     .set({ status: 'exhausted', attempts: 5 })
     .where(
       and(
-        eq(emailCodes.purpose, 'sign_in'),
+        inArray(emailCodes.purpose, EMAIL_SIGN_IN_PURPOSES),
         eq(emailCodes.emailHash, emailHash),
         eq(emailCodes.status, 'pending'),
         isNotNull(emailCodes.codeHash)

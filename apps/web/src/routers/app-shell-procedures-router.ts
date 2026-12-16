@@ -6,7 +6,10 @@ import { githubAppsRouter } from '@/routers/github-apps-router';
 import { gitlabRouter } from '@/routers/gitlab-router';
 import { linearRouter } from '@/routers/linear-router';
 import { modelsRouter } from '@/routers/models-router';
-import { organizationsRouter } from '@/routers/organizations/organization-router';
+import {
+  appShellOrganizationTrialStatus,
+  organizationsRouter,
+} from '@/routers/organizations/organization-router';
 import { slackRouter } from '@/routers/slack-router';
 import { userRouter } from '@/routers/user-router';
 
@@ -61,7 +64,7 @@ export const appShellProceduresRouter = createTRPCRouter({
   organizations: {
     withMembers: organizationsRouter.withMembers,
     seats: organizationsRouter.seats,
-    trialStatus: organizationsRouter.trialStatus,
+    trialStatus: appShellOrganizationTrialStatus,
     sso: {
       getConfig: organizationsRouter.sso.getConfig,
     },

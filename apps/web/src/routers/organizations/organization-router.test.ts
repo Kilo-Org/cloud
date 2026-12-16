@@ -1,4 +1,5 @@
 import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
+import { appShellProceduresRouter } from '@/routers/app-shell-procedures-router';
 import { organizationsRouter } from './organization-router';
 import { KILO_API_MCP_CALL_SCOPE } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -850,6 +851,16 @@ describe('organizations trpc router', () => {
         trialEndsAt,
         isParentManaged: true,
         checkoutOrganization: { id: parent.id, name: parent.name, plan: 'enterprise' },
+      });
+      const shellCaller = appShellProceduresRouter.createCaller({
+        user: regularUser,
+        headersList: new Headers(),
+      });
+      await expect(shellCaller.organizations.trialStatus(input)).resolves.toMatchObject({
+        status: parentTrial.status,
+        daysRemaining: parentTrial.daysRemaining,
+        trialEndsAt,
+        checkoutOrganization: null,
       });
       await expect(childOwnerCaller.organizations.trialStatus(input)).resolves.toMatchObject({
         status: parentTrial.status,

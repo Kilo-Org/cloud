@@ -104,7 +104,7 @@ import { isErrorFinishReason } from '@kilocode/web-shared/lib/ai-gateway/finishR
 import { isAnonymousUserId } from '@kilocode/web-shared/lib/anonymous/ip-rate-limiter';
 import {
   byokNonInferenceCost_mUsd,
-  computeOpenRouterCostFields,
+  selectUsageCostFields,
   providerReportsIsByok,
   drainSseStream,
   contentPartSchema,
@@ -1505,14 +1505,8 @@ export function processOpenRouterUsage(
   provider: ProviderType,
   vercelProviderMetadata?: VercelProviderMetaData | null
 ): JustTheCostsUsageStats {
-  // usage may be null when there's no response (e.g. error), so default to empty object
-  const { cost_mUsd, nonInferenceCost_mUsd, is_byok } = computeOpenRouterCostFields(
-    usage ?? {},
-    coreProps,
-    'sse_processing',
-    providerReportsIsByok(provider),
-    provider
-  );
+  // Chat Completions reports cost on usage, not in the routing metadata.
+  const costs = selectUsageCostFields(usage, undefined, coreProps, 'sse_processing', provider);
 
   return {
     inputTokens: usage?.prompt_tokens ?? 0,
@@ -1523,9 +1517,8 @@ export function processOpenRouterUsage(
       0,
     reasoningTokens: usage?.completion_tokens_details?.reasoning_tokens ?? undefined,
     outputTokens: usage?.completion_tokens ?? 0,
-    cost_mUsd,
-    nonInferenceCost_mUsd,
-    is_byok: is_byok ?? extractVercelIsByok(vercelProviderMetadata?.gateway),
+    ...costs,
+    is_byok: costs.is_byok ?? extractVercelIsByok(vercelProviderMetadata?.gateway),
   };
 }
 
@@ -2021,14 +2014,17 @@ export const mapToUsageStats = (
   let nonInferenceCost_mUsd: number | undefined;
   if (!data.is_byok) {
     llmCostUsd = data.total_cost;
-  } else if (data.upstream_inference_cost == undefined) {
-    captureMessage('SUSPICIOUS: openrouter missing upstream_inference_cost', {
+  } else if (data.upstream_inference_cost == null) {
+    captureMessage('SUSPICIOUS: gateway generation missing upstream_inference_cost', {
       level: 'error',
       tags: { source: 'openrouter-generation-processing' },
-      extra: { ...data, kiloUserId },
+      extra: { ...data, kiloUserId, provider },
     });
-    llmCostUsd = data.total_cost * OPENROUTER_BYOK_COST_MULTIPLIER; // this is the cost we charge for BYOK, so we multiply by 20 to get the actual cost
-    // openrouter bug, see
+    // Only OpenRouter's reported fee can be used to approximate a missing inference price.
+    llmCostUsd =
+      provider === 'openrouter'
+        ? data.total_cost * OPENROUTER_BYOK_COST_MULTIPLIER
+        : data.total_cost;
   } else {
     llmCostUsd = data.upstream_inference_cost;
     nonInferenceCost_mUsd = byokNonInferenceCost_mUsd(

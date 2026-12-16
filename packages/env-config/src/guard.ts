@@ -231,10 +231,11 @@ function hasForbiddenDatabaseCredentialUri(value: string, allowDevLoopback: bool
     // Reject database connection URIs carrying password query parameters (e.g. PostgreSQL
     // `?password=...`, `?passfile=...`, `?sslpassword=...`, `?pwd=...`) before any dev-host
     // exception.
-    // Stop raw query scan at whitespace / `"` / `<` / `>` (not `'`, which is legal in RFC 3986
-    // query values) so an apostrophe in an earlier query parameter cannot hide `&password=...`
-    // while unrelated URLs later in a description stay ignored.
-    const queryTokenEnd = tail.search(/[\s"<>]/);
+    // Bound query scanning at whitespace / `"` / `` ` `` / `<` / `>` (not `'`, which is legal in
+    // RFC 3986 query values), and check BOTH raw and URLSearchParams-decoded names from that same
+    // bounded query slice so percent-encoded password keys after an apostrophe are caught while
+    // adjacent Markdown links after a closing backtick stay ignored.
+    const queryTokenEnd = tail.search(/[\s"`<>]/);
     const queryToken = queryTokenEnd === -1 ? tail : tail.slice(0, queryTokenEnd);
     const rawQueryIdx = queryToken.indexOf('?');
     if (rawQueryIdx !== -1) {
@@ -242,16 +243,16 @@ function hasForbiddenDatabaseCredentialUri(value: string, allowDevLoopback: bool
       if (/(?:^|[&;])(?:password|pwd|passfile|sslpassword)\s*=/i.test(rawQuery)) {
         return true;
       }
-    }
-    for (const paramKey of parsed.searchParams.keys()) {
-      const lowerKey = paramKey.toLowerCase();
-      if (
-        lowerKey === 'password' ||
-        lowerKey === 'pwd' ||
-        lowerKey === 'passfile' ||
-        lowerKey === 'sslpassword'
-      ) {
-        return true;
+      for (const paramKey of new URLSearchParams(rawQuery).keys()) {
+        const lowerKey = paramKey.trim().toLowerCase();
+        if (
+          lowerKey === 'password' ||
+          lowerKey === 'pwd' ||
+          lowerKey === 'passfile' ||
+          lowerKey === 'sslpassword'
+        ) {
+          return true;
+        }
       }
     }
 

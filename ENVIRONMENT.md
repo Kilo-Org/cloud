@@ -577,9 +577,10 @@ When `VERCEL_TARGET_ENV` is absent in local development or a script process, tra
 
 ### Impact.com Affiliate/Advocate
 
-- `IMPACT_ACCOUNT_SID` - Impact.com account SID for API auth. `[SECRET]`
+- `CONTRIBUTOR_CHAMPION_TEAM_EMAILS` - Optional comma-separated list of internal team emails excluded from the Contributor Champions leaderboard. STS-backed and runtime-enrolled (optional when unset): stored in Infisical `/shared` and granted to `web`. `[SECRET]`
+- `IMPACT_ACCOUNT_SID` - Impact.com account SID for API auth. STS-backed and runtime-enrolled: stored in Infisical `/shared` and granted to `web`. `[SECRET]`
 - `IMPACT_AUTH_TOKEN` - Impact.com API auth token for affiliate/click events. `[SECRET]`
-- `IMPACT_ADVOCATE_ACCOUNT_SID` - Impact.com account SID for Advocate (referral) API. `[SECRET]`
+- `IMPACT_ADVOCATE_ACCOUNT_SID` - Impact.com account SID for Advocate (referral) API. STS-backed and runtime-enrolled: stored in Infisical `/shared` and granted to `web`. `[SECRET]`
 - `IMPACT_ADVOCATE_AUTH_TOKEN` - Impact.com Advocate API auth token. `[SECRET]`
 - `IMPACT_ADVOCATE_KILO_PASS_PROGRAM_ID` - Impact.com Advocate program ID for the Kilo Pass referral program. [SERVER]
 - `IMPACT_ADVOCATE_KILO_PASS_WIDGET_ID` - Impact.com Advocate widget ID for the Kilo Pass referral program. [SERVER]

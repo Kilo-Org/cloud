@@ -30,8 +30,10 @@
 --   `anthropic_user_profile_deletions`, `stripe_early_fraud_warning_cases`,
 --   `stripe_dispute_cases`, `stripe_service_fee_assessments`, `impact_advocate_participants`,
 --   `impact_advocate_registration_attempts`, `impact_attribution_touches`, `user_affiliate_events`,
---   `impact_advocate_reward_redemptions`, `impact_conversion_reports`), which receive explicit
---   column-level `SELECT` grants excluding denylisted columns. Child partitions receive no
+--   `impact_advocate_reward_redemptions`, `impact_conversion_reports`,
+--   `github_custom_apps`), which receive explicit column-level `SELECT` grants excluding denylisted
+--   columns (`github_custom_apps` excludes its encrypted private key and key fingerprint: private
+--   key material). Child partitions receive no
 --   direct grants (reads through granted parents inherit parent ACLs, and partitions of excluded
 --   parents such as `webhook_events_v2` stay unreadable even when queried directly).
 -- - Explicitly revokes both table-level AND column-level grants before re-granting so re-running
@@ -327,6 +329,7 @@ INSERT INTO kilo_irp_excluded_columns (relname, attname) VALUES
   ('security_remediation_attempts', 'risk_notes'),
   ('agent_briefing_snapshots', 'facts'),
   ('agent_briefing_snapshots', 'summary'),
+  -- Private key material: encrypted key and fingerprint for client-provided GitHub Apps
   ('github_custom_apps', 'private_key_encrypted'),
   ('github_custom_apps', 'private_key_fingerprint');
 -- 1. Validate caller, owner role, password, and create/update the read-only proxy role.

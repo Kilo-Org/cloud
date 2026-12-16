@@ -62,6 +62,7 @@ export function validateMultiTenantSubjectPinning(
   if (!rule) return true;
   if (!rule.subjectPattern.test(subjectPattern)) return false;
   return rule.requiredNumericClaims.every(claim => {
+    if (!Object.hasOwn(extraClaims, claim)) return false;
     const val = extraClaims[claim];
     return typeof val === 'string' && /^\d+$/.test(val);
   });
@@ -146,11 +147,12 @@ export async function createOidcTrustPolicy(
   if (!isValidOidcSubjectPattern(input.subjectPattern)) {
     throw new Error('Invalid OIDC subject pattern');
   }
+  const sanitizedExtraClaims = parseExtraClaims(input.extraClaims ?? {});
   if (
     !validateMultiTenantSubjectPinning(
       normalizedIssuer,
       input.subjectPattern,
-      input.extraClaims ?? {}
+      sanitizedExtraClaims
     )
   ) {
     throw new Error(
@@ -186,7 +188,7 @@ export async function createOidcTrustPolicy(
         issuer: normalizedIssuer,
         audience: input.audience?.trim() || null,
         subjectPattern: input.subjectPattern,
-        extraClaims: input.extraClaims ?? {},
+        extraClaims: sanitizedExtraClaims,
         maxTtlSeconds,
         createdBy: input.createdBy,
       })

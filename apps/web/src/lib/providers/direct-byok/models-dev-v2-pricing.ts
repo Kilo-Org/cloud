@@ -3,6 +3,7 @@ import * as z from 'zod';
 
 type Tier = CustomPricingTiers[number];
 type Window = NonNullable<Tier['time_adjustments']>[number];
+type Adjustment = Pick<Window, 'multiplier' | 'pricing' | 'exclude_holidays'>;
 type Time = { day: number; hour: string };
 type Predicate = (time: Time) => boolean;
 
@@ -123,22 +124,19 @@ function clock(hour: number) {
   return `${String(hour).padStart(2, '0')}:00`;
 }
 
-// Collapse equal adjacent hours, then group identical windows across days.
-function schedule(
-  adjustmentAt: (
-    time: Time
-  ) => Pick<Window, 'multiplier' | 'pricing' | 'exclude_holidays'> | undefined
-) {
+// Group the entire ordered set so a holiday fallback never precedes its ordinary rate.
+function schedule(adjustmentsAt: (time: Time) => Adjustment[]) {
   const windows = new Map<string, Window>();
   for (let day = 0; day < 7; day++) {
-    const hours = Array.from({ length: 24 }, (_, hour) => adjustmentAt({ day, hour: clock(hour) }));
+    const hours = Array.from({ length: 24 }, (_, hour) =>
+      adjustmentsAt({ day, hour: clock(hour) })
+    );
     const keys = hours.map(value => JSON.stringify(value));
     for (let start = 0; start < 24;) {
       let end = start + 1;
       while (end < 24 && keys[start] === keys[end]) end++;
-      const adjustment = hours[start];
-      if (adjustment) {
-        const key = `${start}-${end}:${keys[start]}`;
+      for (const [index, adjustment] of hours[start].entries()) {
+        const key = `${start}-${end}:${keys[start]}:${index}`;
         const existing = windows.get(key);
         if (existing) existing.days.push(day);
         else windows.set(key, { days: [day], start: clock(start), end: clock(end), ...adjustment });
@@ -169,28 +167,32 @@ export function modelsDevV2Pricing(cost: unknown): CustomPricingTiers | undefine
       const base = JSON.stringify(pricing);
       const windows = schedule(time => {
         const replacement = ratesAt(text, start_context_length, time);
-        let factor = 1;
-        let exclude_holidays: Window['exclude_holidays'];
-        const active = multipliers.filter(rule => rule.when.matches(time));
-        for (const rule of active) {
-          if (rule.when.exclude_holidays) {
-            // A single window cannot express a second, different holiday rate.
-            if (active.length !== 1 || JSON.stringify(replacement) !== base) continue;
-            exclude_holidays = rule.when.exclude_holidays;
+        let ordinaryFactor = 1;
+        let holidayFactor = 1;
+        for (const { when, factor } of multipliers) {
+          if (!when.matches(time)) continue;
+          ordinaryFactor *= factor;
+          if (!when.exclude_holidays) holidayFactor *= factor;
+        }
+        const overridden = JSON.stringify(replacement) !== base;
+        function adjustment(factor: number): Adjustment {
+          if (!overridden) return { multiplier: factor };
+          const rates = { ...replacement };
+          for (const key of Object.keys(rates) as (keyof typeof rates)[]) {
+            const rate = rates[key];
+            if (rate != null) rates[key] = rate * factor;
           }
-          factor *= rule.factor;
+          return JSON.stringify(rates) === base ? { multiplier: 1 } : { pricing: rates };
         }
-        if (JSON.stringify(replacement) === base) {
-          return factor === 1
-            ? undefined
-            : { multiplier: factor, ...(exclude_holidays && { exclude_holidays }) };
+
+        // First match wins. Even a 1x ordinary rate must mask a different holiday fallback.
+        const adjustments: Adjustment[] = [];
+        if (ordinaryFactor !== holidayFactor) {
+          adjustments.push({ ...adjustment(ordinaryFactor), exclude_holidays: 'CN' });
         }
-        // Multipliers apply after overrides. Fold both into a single replacement for this window.
-        for (const key of Object.keys(replacement) as (keyof typeof replacement)[]) {
-          const rate = replacement[key];
-          if (rate != null) replacement[key] = rate * factor;
-        }
-        return JSON.stringify(replacement) === base ? undefined : { pricing: replacement };
+        const fallback = adjustment(holidayFactor);
+        if (fallback.multiplier !== 1) adjustments.push(fallback);
+        return adjustments;
       });
       if (windows.length) tier.time_adjustments = windows;
       return tier;

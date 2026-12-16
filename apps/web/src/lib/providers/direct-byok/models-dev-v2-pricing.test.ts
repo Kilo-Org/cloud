@@ -1,3 +1,4 @@
+import { resolveRequestPricing } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing';
 import { modelsDevV2Pricing } from './models-dev-v2-pricing';
 
 const weekdays = { utc_days: { in: ['mon', 'tue', 'wed', 'thu', 'fri'] } };
@@ -164,6 +165,60 @@ describe('modelsDevV2Pricing', () => {
         },
       ])
     );
+  });
+
+  test('applies a holiday-exempt factor on top of timed rates only on ordinary days', () => {
+    const tiers = modelsDevV2Pricing({
+      text: {
+        input: { price: 1, overrides: [{ when: peak, price: 3 }] },
+        output: { price: 4 },
+      },
+      multipliers: [{ when: { ...peak, not: { holiday: { equals: 'CN' } } }, factor: 2 }],
+    });
+    if (!tiers) throw new Error('Expected imported pricing');
+    const rates = (date: string) => resolveRequestPricing(tiers, new Date(date))[0].pricing;
+    expect(rates('2027-01-08T02:00:00Z')).toMatchObject({
+      prompt_per_million: 6,
+      completion_per_million: 8,
+    });
+    expect(rates('2027-01-01T02:00:00Z')).toMatchObject({
+      prompt_per_million: 3,
+      completion_per_million: 4,
+    });
+  });
+
+  test('keeps the holiday discount when overlapping factors cancel on ordinary days', () => {
+    const tiers = modelsDevV2Pricing({
+      text,
+      multipliers: [
+        { when: weekdays, factor: 0.5 },
+        { when: { ...peak, not: { holiday: { equals: 'CN' } } }, factor: 2 },
+      ],
+    });
+    if (!tiers) throw new Error('Expected imported pricing');
+    const prompt = (date: string) =>
+      resolveRequestPricing(tiers, new Date(date))[0].pricing.prompt_per_million;
+    expect(prompt('2027-01-08T02:00:00Z')).toBe(0.66);
+    expect(prompt('2027-01-01T02:00:00Z')).toBe(0.33);
+    expect(prompt('2027-01-08T04:00:00Z')).toBe(0.33);
+  });
+
+  test('imports a full week of distinct hourly rates with holiday fallbacks', () => {
+    const days = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+    const overrides = Array.from({ length: 24 }, (_, hour) => ({
+      when: { utc_hours: { gte: `${String(hour).padStart(2, '0')}:00` } },
+      price: hour + 2,
+    }));
+    const tiers = modelsDevV2Pricing({
+      text: { input: { price: 1, overrides }, output: { price: 4 } },
+      multipliers: days.map((day, index) => ({
+        when: { utc_days: { in: [day] }, not: { holiday: { equals: 'CN' } } },
+        factor: index + 2,
+      })),
+    });
+    if (!tiers) throw new Error('Expected imported pricing');
+    const lastHour = new Date('2027-01-09T23:59:00Z');
+    expect(resolveRequestPricing(tiers, lastHour)[0].pricing.prompt_per_million).toBe(25 * 8);
   });
 
   test('skips entire unsupported conditions, including nested and mixed predicates', () => {

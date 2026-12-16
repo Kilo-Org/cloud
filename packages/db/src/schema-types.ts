@@ -3426,7 +3426,11 @@ const PricingWindowSchema = z
 const CustomPricingTierSchema = z.object({
   start_context_length: z.number().int().nonnegative(),
   pricing: TokenPricingSchema,
-  time_adjustments: z.array(PricingWindowSchema).max(168).optional(),
+  // Each UTC hour of the week can have an ordinary rate followed by a holiday fallback.
+  time_adjustments: z
+    .array(PricingWindowSchema)
+    .max(7 * 24 * 2)
+    .optional(),
 });
 
 export const CustomPricingTiersSchema = z

@@ -6,6 +6,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getWorkerRequest, type CapturedRequest } from '@/lib/webhook-agent/webhook-agent-client';
 import { readSessionTranscriptForDisplay } from '@/lib/session-transcript';
 import { describeTranscriptFailure } from '@/lib/transcript-read-failure';
+import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { getBlobContent } from '@/lib/r2/cli-sessions';
 import {
   v1BlobToLogEntries,
@@ -389,6 +390,13 @@ export async function getWebhookRequestLogs(
 
   if (!v2 || duplicateV2) return empty;
   const read = await readSessionTranscriptForDisplay(v2);
+  for (const failure of read.failures) {
+    errorExceptInTest('[WebhookRequestLogs] Session transcript source failed', {
+      sessionId: v2.sessionId,
+      source: failure.source,
+      error: failure.error,
+    });
+  }
   if (read.messages.length === 0 && read.incompleteMessageCount === 0 && read.failures.length > 0) {
     throw new TRPCError({
       code: 'BAD_GATEWAY',

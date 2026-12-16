@@ -645,7 +645,89 @@ it('reads a workspace session from the Cloud Agent DO when the session mirrors a
   );
 });
 
-it('surfaces a transcript read failure instead of an empty run', async () => {
+it('returns a fallback transcript when a primary mirror fails', async () => {
+  mockLimit.mockResolvedValueOnce([]).mockResolvedValueOnce([
+    {
+      sessionId: 'ses_workspace',
+      userId: 'bot',
+      organizationId: 'org-id',
+      version: 2,
+      cloudAgentSessionId: 'workspace_123',
+    },
+  ]);
+  jest.mocked(fetchSessionSnapshot).mockRejectedValue(new Error('Snapshot worker down'));
+  jest.mocked(fetchCloudAgentSessionHistory).mockResolvedValue({
+    messages: [
+      {
+        info: {
+          id: 'msg_1',
+          sessionID: 'ses_workspace',
+          role: 'user',
+          time: { created: 1 },
+          agent: 'build',
+          model: { providerID: 'kilo', modelID: 'model' },
+        },
+        parts: [
+          {
+            id: 'part_1',
+            sessionID: 'ses_workspace',
+            messageID: 'msg_1',
+            type: 'text',
+            text: 'From Cloud Agent',
+          },
+        ],
+      },
+    ],
+    omittedItemCount: 0,
+  } as never);
+
+  const result = await getWebhookRequestLogs(undefined, 'org-id', 'trigger', requestId);
+
+  expect(result.logsReady).toBe(true);
+  expect(result.transcript).toEqual({
+    version: 'v2',
+    messages: [
+      expect.objectContaining({
+        info: expect.objectContaining({ id: 'msg_1', role: 'user' }),
+        parts: [expect.objectContaining({ type: 'text', text: 'From Cloud Agent' })],
+      }),
+    ],
+  });
+});
+
+it('keeps an incomplete transcript when no mirror has messages', async () => {
+  mockLimit.mockResolvedValueOnce([]).mockResolvedValueOnce([
+    {
+      sessionId: 'ses_123',
+      userId: 'owner',
+      organizationId: null,
+      version: 2,
+      cloudAgentSessionId: null,
+    },
+  ]);
+  jest.mocked(fetchSessionSnapshot).mockResolvedValue({ info: {}, messages: [] });
+  jest.mocked(fetchSessionMessagesPage).mockResolvedValue({
+    kiloSessionId: 'ses_123',
+    history: { messages: [], nextCursor: null, omittedItemCount: 2 },
+  } as never);
+
+  const result = await readLogs();
+
+  expect(result.logsReady).toBe(true);
+  expect(result.transcript).toEqual({
+    version: 'v2',
+    messages: [],
+    incompleteMessageCount: 2,
+  });
+  expect(result.logs).toEqual([
+    expect.objectContaining({
+      eventType: 'status',
+      message: 'Transcript incomplete: 2 messages have missing content.',
+    }),
+  ]);
+});
+
+it('surfaces an allowlisted transcript read failure without leaking source errors', async () => {
   mockLimit.mockResolvedValueOnce([]).mockResolvedValueOnce([
     {
       sessionId: 'ses_123',
@@ -660,10 +742,14 @@ it('surfaces a transcript read failure instead of an empty run', async () => {
     .mocked(fetchSessionMessagesPage)
     .mockRejectedValue(new Error('Session Ingest is unavailable'));
 
-  await expect(readLogs()).rejects.toMatchObject({
+  const error = await readLogs().catch((thrown: unknown) => thrown);
+
+  expect(error).toMatchObject({
     code: 'BAD_GATEWAY',
-    message: expect.stringContaining('Failed to load the session transcript'),
+    message: 'Failed to load the session transcript: the transcript source did not answer',
   });
+  expect((error as Error).message).not.toContain('Snapshot worker down');
+  expect((error as Error).message).not.toContain('Session Ingest is unavailable');
 });
 
 it('returns empty when a v1 blob is missing', async () => {

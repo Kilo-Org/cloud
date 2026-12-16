@@ -81,10 +81,14 @@ export async function listActiveOidcPoliciesForBot(
   botUserId: string
 ): Promise<StoredOidcTrustPolicy[]> {
   if (!botUserId.startsWith('bot-sa-')) return [];
-  const rows = await store.drizzle
-    .select()
-    .from(oidcTrustPolicies)
-    .where(and(eq(oidcTrustPolicies.botUserId, botUserId), eq(oidcTrustPolicies.status, 'active')));
+  const rows = await store.drizzle(db =>
+    db
+      .select()
+      .from(oidcTrustPolicies)
+      .where(
+        and(eq(oidcTrustPolicies.botUserId, botUserId), eq(oidcTrustPolicies.status, 'active'))
+      )
+  );
   return rows.map(toStoredPolicy);
 }
 
@@ -93,16 +97,18 @@ export async function listOidcPoliciesForOrg(
   orgId: string,
   botUserId?: string
 ): Promise<StoredOidcTrustPolicy[]> {
-  const rows = await store.drizzle
-    .select()
-    .from(oidcTrustPolicies)
-    .where(
-      and(
-        eq(oidcTrustPolicies.orgId, orgId),
-        ...(botUserId ? [eq(oidcTrustPolicies.botUserId, botUserId)] : [])
+  const rows = await store.drizzle(db =>
+    db
+      .select()
+      .from(oidcTrustPolicies)
+      .where(
+        and(
+          eq(oidcTrustPolicies.orgId, orgId),
+          ...(botUserId ? [eq(oidcTrustPolicies.botUserId, botUserId)] : [])
+        )
       )
-    )
-    .orderBy(desc(oidcTrustPolicies.createdAt));
+      .orderBy(desc(oidcTrustPolicies.createdAt))
+  );
   return rows.map(toStoredPolicy);
 }
 
@@ -129,20 +135,22 @@ export async function createOidcTrustPolicy(
     UTS_OIDC_MAX_TTL_SECONDS,
     Math.max(UTS_OIDC_MIN_TTL_SECONDS, input.maxTtlSeconds ?? UTS_OIDC_DEFAULT_TTL_SECONDS)
   );
-  const [inserted] = await store.drizzle
-    .insert(oidcTrustPolicies)
-    .values({
-      orgId: input.orgId,
-      botUserId: input.botUserId,
-      name: input.name.trim(),
-      issuer: normalizedIssuer,
-      audience: input.audience?.trim() || null,
-      subjectPattern: input.subjectPattern,
-      extraClaims: input.extraClaims ?? {},
-      maxTtlSeconds,
-      createdBy: input.createdBy,
-    })
-    .returning();
+  const [inserted] = await store.drizzle(db =>
+    db
+      .insert(oidcTrustPolicies)
+      .values({
+        orgId: input.orgId,
+        botUserId: input.botUserId,
+        name: input.name.trim(),
+        issuer: normalizedIssuer,
+        audience: input.audience?.trim() || null,
+        subjectPattern: input.subjectPattern,
+        extraClaims: input.extraClaims ?? {},
+        maxTtlSeconds,
+        createdBy: input.createdBy,
+      })
+      .returning()
+  );
   if (!inserted) {
     throw new Error('Failed to create OIDC trust policy');
   }
@@ -155,21 +163,23 @@ export async function revokeOidcTrustPolicy(
   policyId: string,
   revokedBy: string
 ): Promise<boolean> {
-  const updated = await store.drizzle
-    .update(oidcTrustPolicies)
-    .set({
-      status: 'revoked',
-      revokedAt: new Date().toISOString(),
-      revokedBy,
-    })
-    .where(
-      and(
-        eq(oidcTrustPolicies.id, policyId),
-        eq(oidcTrustPolicies.orgId, orgId),
-        eq(oidcTrustPolicies.status, 'active')
+  const updated = await store.drizzle(db =>
+    db
+      .update(oidcTrustPolicies)
+      .set({
+        status: 'revoked',
+        revokedAt: new Date().toISOString(),
+        revokedBy,
+      })
+      .where(
+        and(
+          eq(oidcTrustPolicies.id, policyId),
+          eq(oidcTrustPolicies.orgId, orgId),
+          eq(oidcTrustPolicies.status, 'active')
+        )
       )
-    )
-    .returning({ id: oidcTrustPolicies.id });
+      .returning({ id: oidcTrustPolicies.id })
+  );
   return updated.length > 0;
 }
 
@@ -177,8 +187,10 @@ export async function touchOidcPolicyLastUsed(
   store: IdentityStore,
   policyId: string
 ): Promise<void> {
-  await store.drizzle
-    .update(oidcTrustPolicies)
-    .set({ lastUsedAt: new Date().toISOString() })
-    .where(and(eq(oidcTrustPolicies.id, policyId), eq(oidcTrustPolicies.status, 'active')));
+  await store.drizzle(db =>
+    db
+      .update(oidcTrustPolicies)
+      .set({ lastUsedAt: new Date().toISOString() })
+      .where(and(eq(oidcTrustPolicies.id, policyId), eq(oidcTrustPolicies.status, 'active')))
+  );
 }

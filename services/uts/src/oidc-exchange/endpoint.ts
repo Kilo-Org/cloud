@@ -5,7 +5,7 @@ import {
 } from '@kilocode/uts-contracts';
 import type { IdentityStore } from '../db/client';
 import { matchOidcExtraClaims, matchOidcSubject } from './match';
-import { fetchOidcJwks } from './ssrf-jwks';
+import { fetchIssuerJwks } from './ssrf-jwks';
 import { listActiveOidcPoliciesForBot, touchOidcPolicyLastUsed } from './store';
 import { verifyExternalOidcJwt } from './verify-jwt';
 
@@ -99,7 +99,7 @@ export async function exchangeWorkloadOidcToken(params: {
   for (const policy of policies) {
     const expectedAudience = policy.audience ?? utsIssuer;
     try {
-      const jwks = await fetchOidcJwks(policy.issuer, { fetchImpl });
+      const jwks = await fetchIssuerJwks(policy.issuer, { fetchImpl });
       const verified = await verifyExternalOidcJwt(request.subjectToken, jwks, {
         issuer: policy.issuer,
         audience: expectedAudience,

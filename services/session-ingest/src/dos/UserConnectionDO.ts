@@ -22,7 +22,10 @@ import {
   type AccessibleKiloSession,
 } from '../services/session-access';
 import { sendWithSessionRetirementFence } from '../services/session-creation-fence';
-import { readPersonalRelayLineage } from '../services/personal-relay-sessions';
+import {
+  readPersonalRelayLineage,
+  type PersonalLineage,
+} from '../services/personal-relay-sessions';
 import { refreshGlanceableSessions } from '../remote-session-notifications';
 import { prUrlMatchesGitUrl } from '../ingest/metadata';
 import {
@@ -662,6 +665,10 @@ export class UserConnectionDO extends DurableObject<Env> {
 
   private stateReconstructed = false;
   private readonly latestPersonalHeartbeat = new WeakMap<WebSocket, object>();
+  private readonly personalLineageReadsInFlight = new Map<
+    string,
+    Promise<ReadonlyMap<string, PersonalLineage> | undefined>
+  >();
 
   private getObjectFingerprint(): Promise<string> {
     this.objectFingerprintPromise ??= sha256Hex(this.ctx.id.toString()).then(hash =>
@@ -1229,6 +1236,13 @@ export class UserConnectionDO extends DurableObject<Env> {
         const parent = msg.parentSessionId;
         if (attachment.grant && !(await this.authorizeCliSocket(ws, attachment))) return;
         if (attachment.grant?.personal) {
+          // queueCliEvent drops an event no viewer subscribes to. Check that
+          // before the lineage read so unsubscribed frames open no connection.
+          if (
+            !this.webSubscriptions.has(msg.sessionId) &&
+            (!parent || !this.webSubscriptions.has(parent))
+          )
+            return;
           const lineage = (await this.readPersonalRelaySessions(attachment, [msg.sessionId]))?.get(
             msg.sessionId
           );
@@ -3830,6 +3844,39 @@ export class UserConnectionDO extends DurableObject<Env> {
     }
   }
 
+  /**
+   * Observed relay lineage bursts opened 50-154 fresh worker connections
+   * together and logged connection_timeout at one 15 s deadline. The runtime
+   * allows six simultaneous outgoing connections per invocation, so a burst may
+   * queue behind that limit; whether this caused the waits is unproven
+   * (localized Hyperdrive contention is also possible).
+   *
+   * Outbound CLI notice fanout shares the read already in flight for the same
+   * user and session; the entry is dropped as soon as the read settles, so no
+   * positive authorization TTL is added. Inbound event frames keep independent
+   * reads: releasing a whole waiting batch at once would trip the relay batch
+   * bound and resync viewers.
+   */
+  private readPersonalRelayLineageForSession(
+    attachment: CliAttachment,
+    sessionId: string
+  ): Promise<ReadonlyMap<string, PersonalLineage> | undefined> {
+    const kiloUserId = attachment.kiloUserId;
+    if (!kiloUserId) return Promise.resolve(undefined);
+    const key = `${kiloUserId}\u0000${sessionId}`;
+    const existing = this.personalLineageReadsInFlight.get(key);
+    if (existing) return existing;
+    const read = this.readPersonalRelaySessions(attachment, [sessionId]);
+    this.personalLineageReadsInFlight.set(key, read);
+    const clear = () => {
+      if (this.personalLineageReadsInFlight.get(key) === read) {
+        this.personalLineageReadsInFlight.delete(key);
+      }
+    };
+    void read.then(clear, clear);
+    return read;
+  }
+
   private ownsRelaySession(connectionId: string, sessionId: string): boolean {
     return this.sessionOwners.get(sessionId) === connectionId && !this.isSessionDeleted(sessionId);
   }
@@ -3886,7 +3933,7 @@ export class UserConnectionDO extends DurableObject<Env> {
     if (!(await this.authorizeCliSocket(ws, attachment))) return false;
     const lineage =
       attachment.grant?.personal && sessionId !== undefined
-        ? (await this.readPersonalRelaySessions(attachment, [sessionId]))?.get(sessionId)
+        ? (await this.readPersonalRelayLineageForSession(attachment, sessionId))?.get(sessionId)
         : undefined;
     if (attachment.grant?.personal && sessionId !== undefined && !lineage) return false;
     if (!this.isCurrentCliSocket(ws, attachment, sessionId, lineage?.root)) return false;

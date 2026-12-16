@@ -727,14 +727,13 @@ export const authMiddleware = createMiddleware<HonoContext>(
           ? 'sessions.prepare'
           : null;
       const unbatchedPost = c.req.method === 'POST' && url.search === '';
-      const personalDelete =
-        !unbatchedPost
-          ? null
-          : pathname === '/trpc/deleteSession'
-            ? 'deleteSession'
-            : pathname === '/trpc/deleteHostedWorkspaceSession'
-              ? 'deleteHostedWorkspaceSession'
-              : null;
+      const personalDelete = !unbatchedPost
+        ? null
+        : pathname === '/trpc/deleteSession'
+          ? 'deleteSession'
+          : pathname === '/trpc/deleteHostedWorkspaceSession'
+            ? 'deleteHostedWorkspaceSession'
+            : null;
       const scopedDelete = unbatchedPost && pathname === '/trpc/deleteWorktree';
       const routing =
         family === 'uts' &&

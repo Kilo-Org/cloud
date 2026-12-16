@@ -40,7 +40,7 @@ export async function serveBootstrap(
   https?: HttpsReadOptions,
   owner?: string
 ): Promise<BootstrapRead> {
-  const keySetPromise = serveKeySet(env.UTS_MINT, config.environment, ctx);
+  const keySetPromise = serveKeySet(env.UTS_MINT, config, ctx);
   keySetPromise.catch(() => undefined);
   // On a head cache miss, ask for the list beside the head in the same call only while this
   // isolate holds no list: a cold isolate gets head and list in one round trip, while a warm

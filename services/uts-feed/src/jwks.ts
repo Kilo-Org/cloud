@@ -11,7 +11,8 @@ import {
   type UtsJwks,
   type UtsPublicJwk,
 } from '@kilocode/uts-contracts';
-import { timedRpcCall } from './rpc';
+import type { FeedConfig } from './env';
+import { callWithFeedRpcProof, timedRpcCall } from './rpc';
 
 /**
  * A set whose newest signer keys were read from their signer objects less than this long ago
@@ -128,9 +129,12 @@ type MintRead =
  * failed read; its result, if it still lands while this context lives, is disposed. Feed keys
  * carry `uts-feed-` kids and token keys `uts-token-` kids in the same `keys` array.
  */
-async function readFromMint(mint: SignerKeysBinding): Promise<MintRead> {
+async function readFromMint(mint: SignerKeysBinding, config: FeedConfig): Promise<MintRead> {
   const timed = await timedRpcCall(
-    () => mint.signerKeys({ feeds: true }),
+    () =>
+      callWithFeedRpcProof(config, { entrypoint: 'SignerKeys', method: 'jwks' }, (...auth) =>
+        mint.signerKeys({ feeds: true }, ...auth)
+      ),
     SignerKeysReadSchema,
     KEY_SET_READ_GUARD_MS,
     'uts_feed.signer_keys'
@@ -146,6 +150,7 @@ async function readFromMint(mint: SignerKeysBinding): Promise<MintRead> {
     console.error(JSON.stringify({ event: 'uts_feed.signer_keys.refused' }));
     return { status: 'misconfigured', reason: 'refused' };
   }
+  if (parsed.status === 'unavailable') return { status: 'unavailable' };
   if (parsed.status === 'misconfigured') {
     console.error(JSON.stringify({ event: 'uts_feed.signer_keys.shard_refused' }));
     return { status: 'misconfigured', reason: 'shard_refused' };
@@ -237,9 +242,10 @@ function merge<Entry extends SignerKeysEntry | FeedKeysEntry>(
 async function runRead(
   state: FeedIsolate,
   mint: SignerKeysBinding,
+  config: FeedConfig,
   startedAt: number
 ): Promise<void> {
-  const result = await readFromMint(mint);
+  const result = await readFromMint(mint, config);
   let outcome: ReadState;
   if (result.status === 'answered') {
     state.signers = merge(state.signers, result.answer.signers, e => e.signer, result.receivedAt);
@@ -359,17 +365,18 @@ function okRead(set: ServedSet, now: number): KeySetRead {
  */
 export async function serveKeySet(
   mint: SignerKeysBinding,
-  environment: UtsEnvironment,
+  config: FeedConfig,
   ctx: ExecutionContext
 ): Promise<KeySetRead> {
-  const state = isolateFor(environment);
+  if (config.feedRpcKeys.status === 'misconfigured') return { status: 'unavailable' };
+  const state = isolateFor(config.environment);
   const now = Date.now();
   const copy = servedFor(state, now);
   const age = copy === null ? Number.POSITIVE_INFINITY : now - copy.newestReadAt;
   if (copy !== null && age < KEY_SET_FRESH_MS) return okRead(copy, now);
   if (state.read.status === 'idle' || now - state.read.startedAt >= KEY_SET_READ_GUARD_MS) {
     state.read = { status: 'reading', startedAt: now };
-    const pending = runRead(state, mint, now);
+    const pending = runRead(state, mint, config, now);
     ctx.waitUntil(pending);
     if (copy !== null && age < KEY_SET_MAX_SERVED_AGE_MS) return okRead(copy, now);
     if (state.waiters >= KEY_SET_MAX_WAITERS) return { status: 'unavailable' };

@@ -262,6 +262,9 @@ export type Env = {
    */
   UTS_DO_RPC_HMAC_KEY?: string;
   UTS_DO_RPC_HMAC_KEY_PREVIOUS?: string;
+  /** Dedicated direct Worker secrets for calls from uts-feed, never read from the STS bundle. */
+  UTS_FEED_RPC_HMAC_KEY?: string;
+  UTS_FEED_RPC_HMAC_KEY_PREVIOUS?: string;
   UTS_ACCOUNT_IMPORT_BULK_RECEIVER?: string;
   UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS?: string;
   /** `on` enforces the synced SSO domain policy at the account import boundary. */
@@ -329,15 +332,6 @@ export type Env = {
 } & SignInEnv &
   AttestEnv &
   SecretsEnv;
-
-/**
- * The feed Worker's deployed name in each environment. It is the only caller the `SignerKeys`
- * entrypoint answers, and the `props.caller` its binding carries.
- */
-export const FEED_DEPLOYMENTS: Readonly<Record<UtsEnvironment, string>> = {
-  production: 'uts-feed',
-  development: 'uts-feed-local',
-};
 
 const configByEnv = new WeakMap<object, UtsConfig>();
 

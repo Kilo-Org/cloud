@@ -1,6 +1,28 @@
-import { raceRpcCall, type SafeParseSchema } from '@kilocode/uts-contracts';
+import {
+  FEED_DEPLOYMENTS,
+  mintFeedRpcProof,
+  raceRpcCall,
+  type FeedRpcOperation,
+  type SafeParseSchema,
+} from '@kilocode/uts-contracts';
+import type { FeedConfig } from './env';
 
 export type { SafeParseSchema };
+
+/** Keeps the legacy argument count when no key has been provisioned. */
+export function callWithFeedRpcProof(
+  { environment, feedRpcKeys }: FeedConfig,
+  operation: FeedRpcOperation,
+  call: (...auth: [proof?: string]) => Promise<unknown>
+): Promise<unknown> {
+  if (feedRpcKeys.status === 'absent') return call();
+  if (feedRpcKeys.status === 'misconfigured') return Promise.resolve({ status: 'unavailable' });
+  return mintFeedRpcProof(feedRpcKeys.keys[0], {
+    ...operation,
+    environment,
+    caller: FEED_DEPLOYMENTS[environment],
+  }).then(proof => call(proof));
+}
 
 /**
  * One timed RPC call to a mint Worker binding, validated against `schema` and disposed exactly

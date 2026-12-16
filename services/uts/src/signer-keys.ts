@@ -24,7 +24,6 @@ import {
   type AccessTokenKeys,
   type KeyCopyOptions,
 } from './account/bearer';
-import { callerOf } from './callers';
 import {
   UTS_FEED_DO_CLASS,
   UTS_SIGNER_DO_CLASS,
@@ -35,7 +34,8 @@ import {
 } from './dos/rpc-auth';
 import type { PublicKeysResult } from './dos/UtsSignerDO';
 import { getFeedStub, getKeySetShardStub, getSignerStub, KEY_SET_SHARD_COUNT } from './dos/stubs';
-import { FEED_DEPLOYMENTS, readConfig, type Env, type UtsConfig } from './env';
+import { readConfig, type Env, type UtsConfig } from './env';
+import { admitFeedRpcCaller } from './feed-rpc-auth';
 import type { FeedPublicKeysResult } from './feed/UtsFeedDO';
 
 /**
@@ -513,7 +513,7 @@ export async function readThroughIsolateShard(
 
 /**
  * One signer-keys read for the binding whose props are `props`, answered by key-set shard
- * `shard`. It answers only the feed Worker of the mint Worker's own environment (`callerOf`). Any
+ * `shard`. It answers only the feed Worker of the mint Worker's own environment. Any
  * other caller, or a binding without props, gets `refused` without a shard call. The feed objects'
  * keys go only to a caller whose request asks for them (`SignerKeysRequest`); a request that is
  * missing or not valid gets the signer keys alone, the answer every feed Worker release accepts.
@@ -523,13 +523,17 @@ export async function signerKeysRead(
   config: UtsConfig,
   props: unknown,
   shard: number,
-  request: unknown
+  request: unknown,
+  auth?: unknown
 ): Promise<SignerKeysRead> {
-  const caller = callerOf(props);
-  if (caller !== FEED_DEPLOYMENTS[config.environment]) {
-    console.warn(JSON.stringify({ event: 'uts.signer_keys.refused', caller }));
-    return { status: 'refused' };
-  }
+  const admission = await admitFeedRpcCaller(
+    env,
+    config,
+    props,
+    { entrypoint: 'SignerKeys', method: 'jwks' },
+    auth
+  );
+  if (admission.status !== 'admitted') return admission;
   const read = await readKeySetShard(env, config, shard);
   if (read.status !== 'answered' || SignerKeysRequestSchema.safeParse(request).data?.feeds) {
     return read;
@@ -609,9 +613,9 @@ export function shardAccessTokenKeys(
  * keeps every other config from binding the mint Worker.
  */
 export class SignerKeys extends WorkerEntrypoint<Env> implements SignerKeysBinding {
-  async signerKeys(request?: unknown): Promise<SignerKeysRead> {
+  async signerKeys(request?: unknown, auth?: unknown): Promise<SignerKeysRead> {
     return await readThroughIsolateShard(shard =>
-      signerKeysRead(this.env, readConfig(this.env), this.ctx.props, shard, request)
+      signerKeysRead(this.env, readConfig(this.env), this.ctx.props, shard, request, auth)
     );
   }
 }

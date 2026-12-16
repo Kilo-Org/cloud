@@ -2,9 +2,45 @@ import {
   applyKiloPermissions,
   movePermissionPattern,
   parseAgentPermissions,
+  parseAgentPermissionsV2,
   parseKiloPermissions,
   type AgentPermissionsDocument,
 } from './permission-policy-json';
+
+describe('raw schema v2 permissions JSON', () => {
+  it('round-trips unified shell, MCP, custom tool, and OS-specific fields', () => {
+    const document = {
+      shell: {
+        allowed_shells: ['bash', 'zsh'],
+        fallback: 'deny',
+        rules: [{ pattern: 'git status*', action: 'allow' }],
+      },
+      mcp_tools: {
+        fallback: 'ask',
+        rules: [{ pattern: 'search*', action: 'allow', server: { url: 'https://mcp.test/*' } }],
+      },
+      custom_tools: {
+        fallback: 'deny',
+        rules: [{ pattern: 'deploy*', action: 'ask', source: 'project' }],
+      },
+      by_os: { windows: { tools: { browser_open: 'deny' } } },
+    };
+    expect(parseAgentPermissionsV2(JSON.stringify(document))).toEqual({
+      ok: true,
+      value: document,
+    });
+  });
+
+  it.each([
+    ['{"shell":{"bash":{"fallback":"deny","rules":[]}}}', 'document.shell'],
+    ['{"tools":{"edit":"ask","edit":"deny"}}', 'Duplicate JSON object key'],
+  ])('rejects v1-only or ambiguous input in %s', (text, error) => {
+    expect(parseAgentPermissionsV2(text)).toEqual({
+      ok: false,
+      error: expect.stringContaining(error),
+    });
+  });
+});
 
 describe('moving a permission row between operating systems', () => {
   it('inserts the pattern at its displayed position without changing either scope’s default', () => {

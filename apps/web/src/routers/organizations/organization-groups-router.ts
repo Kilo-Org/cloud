@@ -256,7 +256,7 @@ export const organizationGroupsRouter = createTRPCRouter({
         assertPermissionPolicyAdminSession(ctx);
         return await getNamedPolicyDiagnostics(namedPolicyAccess(ctx, input.organizationId), {
           kiloUserId: input.userId,
-          executionOs: input.executionOs === 'other' ? undefined : input.executionOs,
+          executionOs: input.executionOs,
         });
       }),
 

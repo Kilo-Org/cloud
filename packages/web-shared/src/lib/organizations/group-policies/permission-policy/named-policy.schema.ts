@@ -89,6 +89,7 @@ export const NamedPolicyV2DocumentSchema = z.discriminatedUnion('kind', [
   agentPermissionsV2,
   clientConfigurationV2,
 ]);
+export type NamedPolicyV2Document = z.infer<typeof NamedPolicyV2DocumentSchema>;
 
 const v2Version = { schema_version: z.literal(NAMED_POLICY_V2_SCHEMA_VERSION) };
 

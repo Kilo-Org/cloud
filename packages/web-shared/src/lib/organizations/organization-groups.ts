@@ -36,6 +36,7 @@ import {
 import { isOrganizationPermissionPolicyType } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/permission-policy.schema';
 import {
   applyNamedPolicyChanges,
+  assertNamedPolicyMembersCompatible,
   type NamedGroupPolicyAssignments,
 } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/named-policy.server';
 import type { NamedPolicyDraft } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/named-policy.schema';
@@ -770,6 +771,7 @@ export async function updateOrganizationGroupDetails(params: {
         params.namedPolicyAssignments,
         params.namedPolicyDrafts
       );
+      await assertNamedPolicyMembersCompatible(tx, params.organizationId, memberDiff.added);
       const modelPolicyAudit = updatedPolicies
         ? `; ${params.modelPolicy ? 'set' : 'removed'} model access policy at revision ${pendingPolicyRevision}`
         : '';
@@ -909,6 +911,7 @@ export async function setOrganizationGroupMembers(params: {
         memberDiff,
         params.actor.id
       );
+      await assertNamedPolicyMembersCompatible(tx, params.organizationId, memberDiff.added);
       await createAuditLog({
         action: 'organization.group.members.set',
         ...actorAudit(params.actor),
@@ -1022,6 +1025,9 @@ export async function setOrganizationMemberGroups(params: {
           })
         )
       );
+      if (memberGroupDiff.added.length > 0) {
+        await assertNamedPolicyMembersCompatible(tx, params.organizationId, [params.userId]);
+      }
       await createAuditLog({
         action: 'organization.group.member_groups.set',
         ...actorAudit(params.actor),

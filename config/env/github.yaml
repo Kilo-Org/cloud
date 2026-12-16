@@ -1,7 +1,155 @@
-# Application-level non-secret GitHub Actions repository variables.
-# Infrastructure and deployment control-plane variables remain protected in sync-env-vars.yml.
+# Non-secret GitHub Actions repository variables for Kilo-Org/cloud.
 
 vars:
+  AWS_GITHUB_EGRESS_BAKE_BUCKET:
+    description: Staging S3 bucket used when baking the GitHub egress AMI.
+    production: github-egress-ci-bootstrap-stagingbucket-wji43rxjyvyq
+    targets:
+      - github:repo
+  AWS_GITHUB_EGRESS_BAKE_SG_ID:
+    description: Security group ID used when baking the GitHub egress AMI.
+    production: sg-0cdde3eb79de0ecf4
+    targets:
+      - github:repo
+  AWS_GITHUB_EGRESS_BAKE_SUBNET_ID:
+    description: Subnet ID used when baking the GitHub egress AMI.
+    production: subnet-0955281e67b3cbc51
+    targets:
+      - github:repo
+  AWS_GITHUB_EGRESS_BUILDER_INSTANCE_PROFILE_ARN:
+    description: IAM instance profile ARN for the GitHub egress AMI builder.
+    production: arn:aws:iam::098250135336:instance-profile/github-egress-ci-bootstrap-BuilderInstanceProfile-gip1FhEpl87Y
+    targets:
+      - github:repo
+  AWS_GITHUB_EGRESS_DEPLOY_ROLE_ARN:
+    description: IAM deploy role ARN for the GitHub egress CI bootstrap stack.
+    production: arn:aws:iam::098250135336:role/github-egress-ci-bootstrap-CiDeployRole-ebBsjBOLIsaE
+    targets:
+      - github:repo
+  CLOUD_AGENT_RUNTIME_ACCOUNT_ID:
+    description: Cloudflare account ID hosting the Cloud Agent runtime bucket.
+    production: e115e769bcdd4c3d66af59d3332cb394
+    targets:
+      - github:repo
+  CLOUD_AGENT_RUNTIME_BUCKET:
+    description: R2 bucket name for Cloud Agent runtime artifacts.
+    production: cloud-agent-runtime
+    targets:
+      - github:repo
+  CLOUD_AGENT_RUNTIME_R2_PARENT_ACCESS_KEY_ID:
+    description: Public R2 access key identifier for the Cloud Agent runtime parent bucket.
+    allowPublicName: Public R2 access key identifier (not a secret) for the runtime parent bucket.
+    production: 5c09933f46876b026c7cb1e4dd40c7ac
+    targets:
+      - github:repo
+  DATABASE_CA:
+    description: Public Supabase PostgreSQL root CA certificate for database TLS verification.
+    production: |-
+      -----BEGIN CERTIFICATE-----
+      MIIDxDCCAqygAwIBAgIUbLxMod62P2ktCiAkxnKJwtE9VPYwDQYJKoZIhvcNAQEL
+      BQAwazELMAkGA1UEBhMCVVMxEDAOBgNVBAgMB0RlbHdhcmUxEzARBgNVBAcMCk5l
+      dyBDYXN0bGUxFTATBgNVBAoMDFN1cGFiYXNlIEluYzEeMBwGA1UEAwwVU3VwYWJh
+      c2UgUm9vdCAyMDIxIENBMB4XDTIxMDQyODEwNTY1M1oXDTMxMDQyNjEwNTY1M1ow
+      azELMAkGA1UEBhMCVVMxEDAOBgNVBAgMB0RlbHdhcmUxEzARBgNVBAcMCk5ldyBD
+      YXN0bGUxFTATBgNVBAoMDFN1cGFiYXNlIEluYzEeMBwGA1UEAwwVU3VwYWJhc2Ug
+      Um9vdCAyMDIxIENBMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqQXW
+      QyHOB+qR2GJobCq/CBmQ40G0oDmCC3mzVnn8sv4XNeWtE5XcEL0uVih7Jo4Dkx1Q
+      DmGHBH1zDfgs2qXiLb6xpw/CKQPypZW1JssOTMIfQppNQ87K75Ya0p25Y3ePS2t2
+      GtvHxNjUV6kjOZjEn2yWEcBdpOVCUYBVFBNMB4YBHkNRDa/+S4uywAoaTWnCJLUi
+      cvTlHmMw6xSQQn1UfRQHk50DMCEJ7Cy1RxrZJrkXXRP3LqQL2ijJ6F4yMfh+Gyb4
+      O4XajoVj/+R4GwywKYrrS8PrSNtwxr5StlQO8zIQUSMiq26wM8mgELFlS/32Uclt
+      NaQ1xBRizkzpZct9DwIDAQABo2AwXjALBgNVHQ8EBAMCAQYwHQYDVR0OBBYEFKjX
+      uXY32CztkhImng4yJNUtaUYsMB8GA1UdIwQYMBaAFKjXuXY32CztkhImng4yJNUt
+      aUYsMA8GA1UdEwEB/wQFMAMBAf8wDQYJKoZIhvcNAQELBQADggEBAB8spzNn+4VU
+      tVxbdMaX+39Z50sc7uATmus16jmmHjhIHz+l/9GlJ5KqAMOx26mPZgfzG7oneL2b
+      VW+WgYUkTT3XEPFWnTp2RJwQao8/tYPXWEJDc0WVQHrpmnWOFKU/d3MqBgBm5y+6
+      jB81TU/RG2rVerPDWP+1MMcNNy0491CTL5XQZ7JfDJJ9CCmXSdtTl4uUQnSuv/Qx
+      Cea13BX2ZgJc7Au30vihLhub52De4P/4gonKsNHYdbWjg7OWKwNv/zitGDVDB9Y2
+      CMTyZKG3XEu5Ghl1LEnI3QmEKsqaCLv12BnVjbkSeZsMnevJPs1Ye6TjjJwdik5P
+      o/bKiIz+Fq8=
+      -----END CERTIFICATE-----
+    targets:
+      - github:repo
+  ENV_SYNC_EAS_ENABLED:
+    description: Enables scheduled EAS environment variable reconciliation.
+    production: 'true'
+    targets:
+      - github:repo
+  ENV_SYNC_GITHUB_ENABLED:
+    description: Enables GitHub Actions repository variable reconciliation.
+    production: 'true'
+    targets:
+      - github:repo
+  GCP_GITHUB_APP_RELAY_DEPLOY_SERVICE_ACCOUNT:
+    description: Google service account used by the GitHub App relay deploy workflow.
+    production: github-relay-deploy@kilocode.iam.gserviceaccount.com
+    targets:
+      - github:repo
+  GCP_GITHUB_APP_RELAY_WORKLOAD_IDENTITY_PROVIDER:
+    description: Workload Identity Provider resource for GitHub App relay deploys.
+    production: projects/1000529458754/locations/global/workloadIdentityPools/github-relay-deploy/providers/github-actions
+    targets:
+      - github:repo
+  KWF_IOS_UPLOAD_SERVICE_ACCOUNT:
+    description: Google service account used by the KWF iOS upload workflow.
+    production: kwf-explorer-ios-upload@kilocode.iam.gserviceaccount.com
+    targets:
+      - github:repo
+  KWF_IOS_WORKLOAD_IDENTITY_PROVIDER:
+    description: Workload Identity Provider resource for KWF iOS uploads.
+    production: projects/1000529458754/locations/global/workloadIdentityPools/kwf-explorer-ios/providers/github-explorer-ios
+    targets:
+      - github:repo
+  RUNNER_DEFAULT_LABEL:
+    description: Default GitHub Actions runner label.
+    production: blacksmith-2vcpu-ubuntu-2404
+    targets:
+      - github:repo
+  RUNNER_LARGE_LABEL:
+    description: Large GitHub Actions runner label.
+    production: blacksmith-8vcpu-ubuntu-2404
+    targets:
+      - github:repo
+  RUNNER_MEDIUM_LABEL:
+    description: Medium GitHub Actions runner label.
+    production: blacksmith-4vcpu-ubuntu-2404
+    targets:
+      - github:repo
+  VERCEL_FIREWALL_OIDC_POLICY_ID:
+    description: Vercel firewall OIDC policy identifier used by deploy workflows.
+    production: pol_d0ece356-de3e-496a-8720-1692b9ae8ed3
+    targets:
+      - github:repo
+  VERCEL_ORG_ID:
+    description: Vercel team ID for the Kilo organization.
+    production: team_ItxRShuUkJaEd9GmXMEEgunb
+    targets:
+      - github:repo
+  VERCEL_PROJECT_ID:
+    description: Default Vercel project ID used by deployment workflows.
+    production: prj_iGmNl2t9tMQbxzsO6beeTn4LLIwg
+    targets:
+      - github:repo
+  VERCEL_PROJECT_ID_AI_GATEWAY:
+    description: Vercel project ID for kilocode-ai-gateway.
+    production: prj_cFtsRYRBCm4qa8D35LC2j183FohC
+    targets:
+      - github:repo
+  VERCEL_PROJECT_ID_AI_GATEWAY_SECURE_PROXY:
+    description: Vercel project ID for kilocode-ai-gateway-secure-proxy.
+    production: prj_7DqM6zcZkUdAwNXLciEtmQBBYjVd
+    targets:
+      - github:repo
+  VERCEL_PROJECT_ID_APP:
+    description: Vercel project ID for kilocode-app.
+    production: prj_AAnAlIuYPrpU0aDbT1kdm0ymL7hR
+    targets:
+      - github:repo
+  VERCEL_PROJECT_ID_GLOBAL_APP:
+    description: Vercel project ID for the global app deployment.
+    production: prj_6fLUNUuIEpERH9Al1V4U17SdHAnK
+    targets:
+      - github:repo
   VITE_POSTHOG_API_KEY:
     description: Public PostHog project API key embedded into browser extension release builds.
     allowPublicName: Public client-side PostHog project key (phc_ prefix) embedded in browser extension bundles.

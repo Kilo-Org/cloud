@@ -149,7 +149,8 @@ const ManagedVarEntrySchema = z
      * (e.g. a bundled client analytics key). Never overrides hard-blocked secret names or secret value checks.
      */
     allowPublicName: z.string().min(8).max(300).optional(),
-    manual: z.undefined().optional(),
+    /** Render and compare this Worker variable as native JSON rather than a quoted string. */
+    json: z.boolean().optional(),
   })
   .superRefine((entry, ctx) => {
     const hasValue = entry.value !== undefined;
@@ -167,24 +168,30 @@ const ManagedVarEntrySchema = z
         message: 'Managed variable must set at least one of `value`, `dev`, or `production`',
       });
     }
+    if (entry.json === true) {
+      for (const [field, value] of [
+        ['value', entry.value],
+        ['dev', entry.dev],
+        ['production', entry.production],
+      ] as const) {
+        if (value === undefined) continue;
+        try {
+          JSON.parse(value);
+        } catch {
+          ctx.addIssue({
+            code: 'custom',
+            path: [field],
+            message: `Variable with \`json: true\` must have valid JSON in \`${field}\``,
+          });
+        }
+      }
+    }
   });
 
-const ManualVarEntrySchema = z.strictObject({
-  description: z.string().min(1).max(2000),
-  /**
-   * Marks an ops-toggled switch (e.g. `DEPLOY_RECONCILER_PAUSED`) as intentionally managed outside Git.
-   * The reconciler never creates, updates, prunes, or flags drift on manual variables.
-   */
-  manual: z.literal(true),
-  targets: z.array(TargetBindingSchema).min(1).optional(),
-  allowPublicName: z.string().min(8).max(300).optional(),
-});
-
-export const VarEntrySchema = z.union([ManualVarEntrySchema, ManagedVarEntrySchema]);
+export const VarEntrySchema = ManagedVarEntrySchema;
 
 export type VarEntry = z.infer<typeof VarEntrySchema>;
 export type ManagedVarEntry = z.infer<typeof ManagedVarEntrySchema>;
-export type ManualVarEntry = z.infer<typeof ManualVarEntrySchema>;
 
 export const RepoVisibilitySchema = z.enum(['public', 'private']);
 export type RepoVisibility = z.infer<typeof RepoVisibilitySchema>;

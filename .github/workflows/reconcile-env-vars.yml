@@ -65,11 +65,6 @@ on:
         required: false
         default: false
         type: boolean
-      protected_keys:
-        description: 'Comma-separated control-plane env var names that reconciliation must never write or prune'
-        required: false
-        default: ''
-        type: string
       target_environment:
         description: 'GitHub Actions environment name bound to the STS or Vercel OIDC policy (required)'
         required: true
@@ -396,7 +391,6 @@ jobs:
           VISIBILITY: ${{ inputs.visibility }}
           KIND: ${{ inputs.kind }}
           TARGET_FILTER: ${{ inputs.target }}
-          PROTECTED_KEYS: ${{ inputs.protected_keys }}
           FAIL_ON_DIFF: ${{ inputs.fail_on_diff }}
           ALLOW_EAS_PRUNE: ${{ inputs.allow_eas_prune }}
           GITHUB_TOKEN: ${{ steps.gh-token.outputs.token }}
@@ -419,9 +413,6 @@ jobs:
           fi
           if [[ -n "$TARGET_FILTER" ]]; then
             args+=(--target "$TARGET_FILTER")
-          fi
-          if [[ -n "$PROTECTED_KEYS" ]]; then
-            args+=(--protect-key "$PROTECTED_KEYS")
           fi
           if [[ "$MODE" == "plan" && "$FAIL_ON_DIFF" == "true" ]]; then
             args+=(--fail-on-diff)

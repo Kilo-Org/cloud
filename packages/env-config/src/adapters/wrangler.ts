@@ -337,24 +337,34 @@ function applyTextEdits(source: string, edits: TextEdit[]): string {
   return output;
 }
 
+/** Formats a desired variable value as its exact JSONC literal. */
+function formatWranglerVarValue(
+  key: string,
+  value: string,
+  jsonKeys: ReadonlySet<string>
+): string {
+  if (!jsonKeys.has(key)) return JSON.stringify(value);
+  return JSON.stringify(JSON.parse(value));
+}
+
 /**
  * Updates the `"vars"` block inside a `wrangler.jsonc` file in-place while preserving all JSONC
- * comments, key ordering, manual entries (exact JSON types & spans!), and non-`vars` bindings.
+ * comments, key ordering, untouched values' exact spans/types when unchanged, and non-`vars` bindings.
+ *
+ * Keys in `jsonKeys` are written as native JSON literals and compared via parsed JSON deep-equality.
  *
  * Verifies post-edit that:
  * 1. The resulting JSONC parses strictly with zero syntax errors.
  * 2. Every non-`vars` field is deep-equal to the original.
- * 3. Every preserved manual key keeps its exact original parsed JSON value and type.
- * 4. Every managed key matches `desired` as an exact string value.
+ * 3. Every key matches `desired` exactly (`jsonKeys` by parsed JSON deep-equality, others as strings).
  */
 export function updateWranglerVars(
   source: string,
   desired: ReadonlyMap<string, string>,
   wranglerEnv?: string,
-  manualKeys: ReadonlySet<string> = new Set()
+  jsonKeys: ReadonlySet<string> = new Set()
 ): string {
   const beforeParsed = parseJsonc(source);
-  const beforeRawVars = extractRawVarsBlock(beforeParsed, wranglerEnv) ?? {};
   const tokens = tokenizeJsonc(source);
   const container = findContainerObject(tokens, wranglerEnv);
   if (!container) {
@@ -391,7 +401,8 @@ export function updateWranglerVars(
           : `${containerIndent}  `;
       const innerIndent = `${propIndent}  `;
       const varsLines = sortedEntries.map(
-        ([key, value]) => `${innerIndent}${JSON.stringify(key)}: ${JSON.stringify(value)},`
+        ([key, value]) =>
+          `${innerIndent}${JSON.stringify(key)}: ${formatWranglerVarValue(key, value, jsonKeys)},`
       );
       const varsBlock = `${propIndent}"vars": {\n${varsLines.join('\n')}\n${propIndent}},`;
       edits.push({
@@ -403,7 +414,10 @@ export function updateWranglerVars(
       // Compact single-line object (e.g. `{"name":"demo"}`). Combine comma and vars in one edit
       // so `lastProp.valueEnd === container.closeToken.start` cannot invert their order.
       const inlineEntries = sortedEntries
-        .map(([key, value]) => `${JSON.stringify(key)}:${JSON.stringify(value)}`)
+        .map(
+          ([key, value]) =>
+            `${JSON.stringify(key)}:${formatWranglerVarValue(key, value, jsonKeys)}`
+        )
         .join(',');
       edits.push({
         start: container.closeToken.start,
@@ -420,12 +434,6 @@ export function updateWranglerVars(
 
     for (const prop of varsObj.properties) {
       existingKeys.add(prop.key);
-
-      // Leave manually managed keys completely untouched (exact span, comments, and JSON type).
-      if (manualKeys.has(prop.key)) {
-        keptProperties.push(prop);
-        continue;
-      }
 
       const nextValue = desired.get(prop.key);
       if (nextValue === undefined) {
@@ -449,7 +457,16 @@ export function updateWranglerVars(
       keptProperties.push(prop);
       const currentRaw = source.slice(prop.valueStart, prop.valueEnd);
       const currentVal = parseJsonc(currentRaw);
-      if (typeof currentVal !== 'string' || currentVal !== nextValue) {
+      if (jsonKeys.has(prop.key)) {
+        const desiredVal = JSON.parse(nextValue);
+        if (!isDeepStrictEqual(currentVal, desiredVal)) {
+          edits.push({
+            start: prop.valueStart,
+            end: prop.valueEnd,
+            replacement: JSON.stringify(desiredVal),
+          });
+        }
+      } else if (typeof currentVal !== 'string' || currentVal !== nextValue) {
         edits.push({
           start: prop.valueStart,
           end: prop.valueEnd,
@@ -459,7 +476,7 @@ export function updateWranglerVars(
     }
 
     const newKeys = [...desired.keys()]
-      .filter(key => !existingKeys.has(key) && !manualKeys.has(key))
+      .filter(key => !existingKeys.has(key))
       .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 
     if (newKeys.length > 0) {
@@ -474,7 +491,7 @@ export function updateWranglerVars(
 
       const insertionLines = newKeys.map(key => {
         const val = desired.get(key) ?? '';
-        return `${entryIndent}${JSON.stringify(key)}: ${JSON.stringify(val)},`;
+        return `${entryIndent}${JSON.stringify(key)}: ${formatWranglerVarValue(key, val, jsonKeys)},`;
       });
 
       const closeLineStart = source.lastIndexOf('\n', varsObj.closeToken.start - 1) + 1;
@@ -490,7 +507,10 @@ export function updateWranglerVars(
           });
         } else {
           const inlineEntries = newKeys
-            .map(key => `${JSON.stringify(key)}:${JSON.stringify(desired.get(key) ?? '')}`)
+            .map(
+              key =>
+                `${JSON.stringify(key)}:${formatWranglerVarValue(key, desired.get(key) ?? '', jsonKeys)}`
+            )
             .join(',');
           edits.push({
             start: varsObj.closeToken.start,
@@ -528,29 +548,24 @@ export function updateWranglerVars(
   }
   const afterRawVars = extractRawVarsBlock(afterParsed, wranglerEnv) ?? {};
 
-  // Verify every preserved manual key kept its exact original parsed JSON value and type.
-  for (const manualKey of manualKeys) {
-    if (Object.hasOwn(beforeRawVars, manualKey)) {
-      if (!isDeepStrictEqual(afterRawVars[manualKey], beforeRawVars[manualKey])) {
-        throw new Error(
-          `wrangler.jsonc safety check failed: manual key '${manualKey}' changed type or value`
-        );
-      }
+  const matchesDesired = (key: string, afterVal: unknown, desiredVal: string): boolean => {
+    if (jsonKeys.has(key)) {
+      return isDeepStrictEqual(afterVal, JSON.parse(desiredVal));
     }
-  }
+    return afterVal === desiredVal;
+  };
 
-  // Verify every managed key matches desired exact string value, and no stray managed key remains.
+  // Verify every key matches desired exactly, and no stray key remains.
   for (const [key, val] of Object.entries(afterRawVars)) {
-    if (manualKeys.has(key)) continue;
-    if (!desired.has(key) || val !== desired.get(key)) {
+    const desiredVal = desired.get(key);
+    if (desiredVal === undefined || !matchesDesired(key, val, desiredVal)) {
       throw new Error(
         `wrangler.jsonc safety check failed: managed key '${key}' does not match manifest`
       );
     }
   }
   for (const [key, val] of desired.entries()) {
-    if (manualKeys.has(key)) continue;
-    if (afterRawVars[key] !== val) {
+    if (!Object.hasOwn(afterRawVars, key) || !matchesDesired(key, afterRawVars[key], val)) {
       throw new Error(
         `wrangler.jsonc safety check failed: missing or mismatched managed key '${key}'`
       );

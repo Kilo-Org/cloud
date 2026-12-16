@@ -1667,47 +1667,53 @@ test('the serving read keeps warnings off stdout', () => {
   }
 });
 
-test('sync-env-vars protects all deployment control-plane variables and isolates Vercel drift policy', () => {
+test('sync-env-vars manages GitHub repo variables from manifest with no protected_keys and isolates Vercel drift policy', () => {
   const syncWf = workflow('sync-env-vars');
   const ghJob = syncWf.jobs['sync-github'];
   assert.equal(ghJob.with.kind, 'github-repo');
-  const protectedKeys = new Set(String(ghJob.with.protected_keys).split(','));
+  assert.equal(ghJob.with.protected_keys, undefined);
+  const githubManifest = load(
+    readFileSync(new URL('../config/env/github.yaml', import.meta.url), 'utf8')
+  );
+  const declaredGithubVars = githubManifest.vars ?? {};
   for (const key of [
-    'DEPLOY_RECONCILER_PAUSED',
-    'ENV_SYNC_GITHUB_ENABLED',
+    'AWS_GITHUB_EGRESS_BAKE_BUCKET',
+    'CLOUD_AGENT_RUNTIME_BUCKET',
+    'CLOUD_AGENT_RUNTIME_R2_PARENT_ACCESS_KEY_ID',
+    'DATABASE_CA',
     'ENV_SYNC_EAS_ENABLED',
-    'ENV_SYNC_VERCEL_OIDC_POLICY_ID',
-    'ENV_SYNC_VERCEL_DRIFT_OIDC_POLICY_ID',
-    'VERCEL_ORG_ID',
-    'VERCEL_PROJECT_ID_APP',
-    'VERCEL_PROJECT_ID_AI_GATEWAY',
-    'VERCEL_FIREWALL_OIDC_POLICY_ID',
+    'ENV_SYNC_GITHUB_ENABLED',
+    'GCP_GITHUB_APP_RELAY_DEPLOY_SERVICE_ACCOUNT',
+    'KWF_IOS_UPLOAD_SERVICE_ACCOUNT',
     'RUNNER_DEFAULT_LABEL',
     'RUNNER_MEDIUM_LABEL',
     'RUNNER_LARGE_LABEL',
+    'VERCEL_FIREWALL_OIDC_POLICY_ID',
+    'VERCEL_ORG_ID',
+    'VERCEL_PROJECT_ID',
+    'VERCEL_PROJECT_ID_AI_GATEWAY',
+    'VERCEL_PROJECT_ID_AI_GATEWAY_SECURE_PROXY',
+    'VERCEL_PROJECT_ID_APP',
+    'VERCEL_PROJECT_ID_GLOBAL_APP',
+    'VITE_POSTHOG_API_KEY',
   ]) {
-    assert.ok(protectedKeys.has(key), `sync-github must protect ${key}`);
+    assert.ok(
+      Object.hasOwn(declaredGithubVars, key),
+      `config/env/github.yaml must declare ${key}`
+    );
+    assert.equal(declaredGithubVars[key].manual, undefined);
+    assert.ok(
+      declaredGithubVars[key].targets.some(target =>
+        typeof target === 'string' ? target === 'github:repo' : target.target === 'github:repo'
+      ),
+      `config/env/github.yaml ${key} must target github:repo`
+    );
   }
   const driftJob = syncWf.jobs['drift-vercel'];
   assert.equal(driftJob.with.mode, 'plan');
   assert.equal(driftJob.with.target_environment, 'production-vercel-env-drift');
   assert.match(String(driftJob.with.vercel_oidc_policy_id), /ENV_SYNC_VERCEL_DRIFT_OIDC_POLICY_ID/);
   assert.match(String(production.jobs['sync-vercel-env'].if), /has_env_manifest == 'true'/);
-
-  // Verify every infrastructure/deployment `vars.*` read by ANY workflow in .github/workflows/
-  // (excluding app build variables explicitly managed by config/env) is protected from writes/pruning.
-  const appManagedWorkflowVars = new Set(['VITE_POSTHOG_API_KEY']);
-  const workflowDirUrl = new URL('../.github/workflows/', import.meta.url);
-  for (const file of readdirSync(workflowDirUrl).filter(f => /\.ya?ml$/.test(f))) {
-    const raw = readFileSync(new URL(file, workflowDirUrl), 'utf8');
-    for (const match of raw.matchAll(/\bvars\.([A-Z0-9_]+)\b/g)) {
-      if (appManagedWorkflowVars.has(match[1])) continue;
-      assert.ok(
-        protectedKeys.has(match[1]),
-        `${file} variable vars.${match[1]} must be in sync-github protected_keys`
-      );
-    }
-  }
   // Dedicated least-privilege EAS reconciliation workload (never reuse ci-kilo-app-release).
   assert.equal(syncWf.jobs['sync-eas'].with.sts_workload, 'ci-eas-env-sync');
 

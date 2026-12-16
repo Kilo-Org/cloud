@@ -829,8 +829,9 @@ vars:
       - worker:session-sync
       - worker:session-sync-local
   PAGES_ACCOUNT_LINKS:
-    description: Structured non-string Wrangler variable `PAGES_ACCOUNT_LINKS` managed directly in wrangler.jsonc.
-    manual: true
+    description: Structured non-string Wrangler variable `PAGES_ACCOUNT_LINKS`.
+    production: '[{"label":"Profile","href":"https://app.kilo.ai/profile"}]'
+    json: true
     targets:
       - worker:pages
   PAGES_CATALOG_INDEX:

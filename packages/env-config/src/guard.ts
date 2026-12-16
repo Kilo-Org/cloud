@@ -404,7 +404,7 @@ function checkCatalogEntry(
   stsSecretNames: ReadonlySet<string>,
   violations: SecretGuardViolation[]
 ): void {
-  // Always screen human-readable description (including manual entries) because docs.ts renders it.
+  // Screen the human-readable description too because docs.ts renders it.
   checkValueContent(
     'catalog',
     'catalog',
@@ -430,10 +430,6 @@ function checkCatalogEntry(
     stsSecretNames,
     violations
   );
-
-  if (entry.manual) {
-    return;
-  }
 
   if (entry.dev !== undefined) {
     checkValueContent(

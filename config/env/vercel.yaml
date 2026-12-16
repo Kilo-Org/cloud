@@ -2,13 +2,24 @@
 # Encrypted/sensitive Vercel secrets stay untouched and managed via Infisical/STS.
 
 vars:
-  NEXT_PUBLIC_AXIOM_INGEST_ENDPOINT:
-    description: Vercel Axiom integration web-vitals ingest endpoint (managed by Vercel Axiom integration).
-    manual: true
+  NEXT_PUBLIC_AXIOM_INGEST_ENDPOINT_APP:
+    description: Vercel Axiom integration web-vitals ingest endpoint for kilocode-app.
+    production: https://us-east-1.aws.edge.axiom.co/v1/integrations/vercel/ingest?configurationId=icfg_ONtsxHa52UW4ItaWLUzsvR5a&projectId=c86a9b69-d0da-4c2e-a52f-9f0177fe4f4e&type=web-vitals
     targets:
-      - vercel:kilocode-app
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-ai-gateway-secure-proxy
+      - target: vercel:kilocode-app
+        as: NEXT_PUBLIC_AXIOM_INGEST_ENDPOINT
+  NEXT_PUBLIC_AXIOM_INGEST_ENDPOINT_AI_GATEWAY:
+    description: Vercel Axiom integration web-vitals ingest endpoint for kilocode-ai-gateway.
+    production: https://us-east-1.aws.edge.axiom.co/v1/integrations/vercel/ingest?configurationId=icfg_ONtsxHa52UW4ItaWLUzsvR5a&projectId=be7542df-2f4c-4baf-870f-269cd288a780&type=web-vitals
+    targets:
+      - target: vercel:kilocode-ai-gateway
+        as: NEXT_PUBLIC_AXIOM_INGEST_ENDPOINT
+  NEXT_PUBLIC_AXIOM_INGEST_ENDPOINT_SECURE_PROXY:
+    description: Vercel Axiom integration web-vitals ingest endpoint for kilocode-ai-gateway-secure-proxy.
+    production: https://us-east-1.aws.edge.axiom.co/v1/integrations/vercel/ingest?configurationId=icfg_ONtsxHa52UW4ItaWLUzsvR5a&projectId=4929437e-33bc-4a23-94ba-60b3b4b90402&type=web-vitals
+    targets:
+      - target: vercel:kilocode-ai-gateway-secure-proxy
+        as: NEXT_PUBLIC_AXIOM_INGEST_ENDPOINT
   AI_ATTRIBUTION_ADMIN_SENDER_AUTH:
     description: Production non-secret Vercel configuration variable `AI_ATTRIBUTION_ADMIN_SENDER_AUTH` for kilocode-app.
     production: sts

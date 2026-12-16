@@ -320,7 +320,7 @@ vars:
         only: [dev]
   LEAKED_DESCRIPTION:
     description: "Do not leak ${fakeStripeKey} inside descriptions."
-    manual: true
+    production: benign
     targets: [github:repo]
   LEAKED_PEM:
     description: Accidental private key.
@@ -387,8 +387,8 @@ vars:
     production: benign
     targets: [github:repo]
   MANUAL_SECRET_KEY:
-    description: Manual entries must still pass key-name guard checks.
-    manual: true
+    description: Catalog entries must still pass key-name guard checks.
+    production: benign
     targets: [github:repo]
   LEAKED_PREFIX_BYPASS_DB:
     description: Hostname starting with localhost. must not match dev loopback exemption.

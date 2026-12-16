@@ -18,9 +18,9 @@ const SAMPLE_WRANGLER = `{
     /* Block comment too */
     "REMOVED_FLAG": "legacy",
     "URL_WITH_SLASHES": "https://uts.kiloapps.io//v1",
-    // Manual JSON boolean & object must keep exact types during unrelated syncs
-    "MANUAL_BOOL": true,
-    "MANUAL_OBJ": {
+    "PAGES_ACCOUNT_LINKS": [{ "label": "Profile", "href": "https://app.kilo.ai/profile" }],
+    "STRAY_BOOL": true,
+    "STRAY_OBJ": {
       // nested comment
       "enabled": true,
     },
@@ -35,34 +35,89 @@ describe('wrangler JSONC adapter', () => {
   it('reads vars and detects non-string binding types', () => {
     const entries = readWranglerVarEntries(SAMPLE_WRANGLER);
     expect(entries.get('APP_URL')).toEqual({ value: 'https://app.kilo.ai', isStringLiteral: true });
-    expect(entries.get('MANUAL_BOOL')).toEqual({ value: 'true', isStringLiteral: false });
+    expect(entries.get('PAGES_ACCOUNT_LINKS')).toEqual({
+      value: '[{"label":"Profile","href":"https://app.kilo.ai/profile"}]',
+      isStringLiteral: false,
+    });
+    expect(entries.get('STRAY_BOOL')).toEqual({ value: 'true', isStringLiteral: false });
   });
 
-  it('updates managed vars while preserving comments, manual non-string JSON types, and bindings', () => {
+  it('updates managed vars while preserving comments, json deep-equality, and bindings', () => {
     const desired = new Map([
       ['APP_URL', 'https://app.kilo.ai'],
       ['URL_WITH_SLASHES', 'https://uts.kiloapps.io/v2'],
+      ['PAGES_ACCOUNT_LINKS', '[{"label":"Profile","href":"https://app.kilo.ai/profile"}]'],
       ['ADDED_VAR', 'enabled'],
     ]);
-    const manual = new Set(['MANUAL_BOOL', 'MANUAL_OBJ']);
+    const jsonKeys = new Set(['PAGES_ACCOUNT_LINKS']);
 
-    const updated = updateWranglerVars(SAMPLE_WRANGLER, desired, undefined, manual);
+    const updated = updateWranglerVars(SAMPLE_WRANGLER, desired, undefined, jsonKeys);
 
     expect(updated).toContain('// Leading Worker comment with http://example.com');
     expect(updated).toContain('// Keep this comment intact');
-    expect(updated).toContain('// nested comment');
     expect(updated).not.toContain('REMOVED_FLAG');
+    expect(updated).not.toContain('STRAY_BOOL');
+    expect(updated).not.toContain('STRAY_OBJ');
+    expect(updated).toContain(
+      '"PAGES_ACCOUNT_LINKS": [{ "label": "Profile", "href": "https://app.kilo.ai/profile" }]'
+    );
 
     const parsed = parseJsonc(updated) as {
       vars: Record<string, unknown>;
       durable_objects: unknown;
     };
-    expect(parsed.vars.MANUAL_BOOL).toBe(true);
-    expect(parsed.vars.MANUAL_OBJ).toEqual({ enabled: true });
+    expect(parsed.vars.PAGES_ACCOUNT_LINKS).toEqual([
+      { label: 'Profile', href: 'https://app.kilo.ai/profile' },
+    ]);
     expect(parsed.vars.URL_WITH_SLASHES).toBe('https://uts.kiloapps.io/v2');
     expect(parsed.vars.ADDED_VAR).toBe('enabled');
     expect(parsed.durable_objects).toEqual({
       bindings: [{ name: 'DEMO_DO', class_name: 'DemoDO' }],
+    });
+
+    // Reordering object keys/whitespace preserves deep-equal JSON spans untouched.
+    const semanticallyEqual = updateWranglerVars(
+      updated,
+      new Map([
+        ...desired,
+        ['PAGES_ACCOUNT_LINKS', '[{"href":"https://app.kilo.ai/profile","label":"Profile"}]'],
+      ]),
+      undefined,
+      jsonKeys
+    );
+    expect(semanticallyEqual).toBe(updated);
+  });
+
+  it('writes a new json: true worker var as a native JSON literal and reads it back', () => {
+    const source = `{\n  "name": "demo",\n  "vars": {\n    "APP_URL": "https://app.kilo.ai",\n  },\n}\n`;
+    const value = '[{"label":"Profile","href":"https://app.kilo.ai/profile"}]';
+    const updated = updateWranglerVars(
+      source,
+      new Map([
+        ['APP_URL', 'https://app.kilo.ai'],
+        ['PAGES_ACCOUNT_LINKS', value],
+      ]),
+      undefined,
+      new Set(['PAGES_ACCOUNT_LINKS'])
+    );
+    expect(updated).toContain(`"PAGES_ACCOUNT_LINKS": ${value}`);
+    const entries = readWranglerVarEntries(updated);
+    expect(entries.get('PAGES_ACCOUNT_LINKS')).toEqual({ value, isStringLiteral: false });
+    const parsed = parseJsonc(updated) as { vars: Record<string, unknown> };
+    expect(Array.isArray(parsed.vars.PAGES_ACCOUNT_LINKS)).toBe(true);
+    expect(parsed.vars.PAGES_ACCOUNT_LINKS).toEqual(JSON.parse(value));
+
+    // A legacy quoted JSON string is normalized back to a native JSON literal.
+    const quoted = updateWranglerVars(
+      `{\n  "name": "demo",\n  "vars": {\n    "PAGES_ACCOUNT_LINKS": ${JSON.stringify(value)},\n  },\n}\n`,
+      new Map([['PAGES_ACCOUNT_LINKS', value]]),
+      undefined,
+      new Set(['PAGES_ACCOUNT_LINKS'])
+    );
+    expect(quoted).toContain(`"PAGES_ACCOUNT_LINKS": ${value}`);
+    expect(readWranglerVarEntries(quoted).get('PAGES_ACCOUNT_LINKS')).toEqual({
+      value,
+      isStringLiteral: false,
     });
   });
 

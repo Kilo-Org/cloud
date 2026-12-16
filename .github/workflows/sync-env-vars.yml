@@ -88,8 +88,7 @@ jobs:
 
   # Reconcile GitHub Actions repository variables on main push (apply) or schedule (plan --fail-on-diff).
   # Gated by vars.ENV_SYNC_GITHUB_ENABLED == 'true' until GitHub App actions_variables grant is provisioned.
-  # Every deployment, trust-anchor, and control-plane variable is protected independently of the
-  # manifest so reconciliation can never write or prune production deployment controls.
+  # Every non-secret repository variable is managed from config/env/github.yaml with no exemptions.
   sync-github:
     needs: [detect-manifest, validate]
     if: >-
@@ -109,7 +108,6 @@ jobs:
       visibility: public
       kind: github-repo
       fail_on_diff: ${{ github.event_name == 'schedule' }}
-      protected_keys: AWS_GITHUB_EGRESS_BAKE_BUCKET,AWS_GITHUB_EGRESS_BAKE_SG_ID,AWS_GITHUB_EGRESS_BAKE_SUBNET_ID,AWS_GITHUB_EGRESS_BUILDER_INSTANCE_PROFILE_ARN,AWS_GITHUB_EGRESS_DEPLOY_ROLE_ARN,CLOUD_AGENT_RUNTIME_ACCOUNT_ID,CLOUD_AGENT_RUNTIME_BUCKET,CLOUD_AGENT_RUNTIME_R2_PARENT_ACCESS_KEY_ID,DATABASE_CA,DEPLOY_RECONCILER_PAUSED,ENV_SYNC_EAS_ENABLED,ENV_SYNC_GITHUB_ENABLED,ENV_SYNC_VERCEL_DRIFT_OIDC_POLICY_ID,ENV_SYNC_VERCEL_OIDC_POLICY_ID,GCP_GITHUB_APP_RELAY_DEPLOY_SERVICE_ACCOUNT,GCP_GITHUB_APP_RELAY_WORKLOAD_IDENTITY_PROVIDER,KWF_IOS_UPLOAD_SERVICE_ACCOUNT,KWF_IOS_WORKLOAD_IDENTITY_PROVIDER,RUNNER_DEFAULT_LABEL,RUNNER_LARGE_LABEL,RUNNER_MEDIUM_LABEL,STS_WATCH_ALLOWED_TOKEN_IDS,STS_WATCH_EXPECTED_SCRIPT_TAG,STS_WATCH_ROUTES_DOMAINS_ENABLED,STS_WATCH_ZONE_ID,VERCEL_FIREWALL_OIDC_POLICY_ID,VERCEL_FIREWALL_PR_OIDC_POLICY_ID,VERCEL_ORG_ID,VERCEL_PROJECT_ID,VERCEL_PROJECT_ID_AI_GATEWAY,VERCEL_PROJECT_ID_AI_GATEWAY_SECURE_PROXY,VERCEL_PROJECT_ID_APP,VERCEL_PROJECT_ID_GLOBAL_APP
       target_environment: production-env-sync
 
   # Reconcile EAS plaintext environment variables on main push (apply) or schedule (plan --fail-on-diff).

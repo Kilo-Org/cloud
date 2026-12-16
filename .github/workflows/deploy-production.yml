@@ -188,6 +188,7 @@ jobs:
       manifest_path: config/env
       visibility: public
       kind: vercel
+      target: vercel:kilocode-app,vercel:kilocode-ai-gateway
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
       target_environment: production-vercel-env-sync
       vercel_oidc_policy_id: ${{ vars.ENV_SYNC_VERCEL_OIDC_POLICY_ID }}

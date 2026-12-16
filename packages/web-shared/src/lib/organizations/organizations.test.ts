@@ -1,6 +1,6 @@
 import { describe, test, expect, afterEach, beforeEach } from '@jest/globals';
 import { randomUUID } from 'node:crypto';
-import { db, sql } from '@kilocode/web-shared/lib/drizzle';
+import { db, sql, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
   agent_briefing_context_preferences,
   organizations,
@@ -1585,7 +1585,14 @@ describe('Organizations', () => {
 
       test('membership-removed: an authorized demotion names the locked actor', async () => {
         const { owner, member, organization } = await memberWithRole('admin');
-        const check = jest.fn(async () => undefined);
+        const check = jest.fn<
+          Promise<void>,
+          [
+            lockedRole: OrganizationRole,
+            actorRoles: { role: OrganizationRole }[],
+            tx: DrizzleTransaction,
+          ]
+        >(async () => undefined);
 
         await expect(
           updateUserRoleInOrganization(organization.id, member.id, 'member', {

@@ -14,7 +14,15 @@ export type ModelSelection = {
   pendingAutoEnable?: readonly string[];
 };
 
-/** Preserve hidden selections. Only an uninitialized list falls back to catalog minus denials. */
+/** Without individual denials there is no record of which models were disabled. Keep all off. */
+export function hasExplicitDenyAll(settings: {
+  model_allow_list?: readonly string[];
+  model_deny_list?: readonly string[];
+}): boolean {
+  return settings.model_allow_list?.length === 0 && !settings.model_deny_list?.length;
+}
+
+/** Preserve hidden selections. An omitted list inherits the catalog minus any legacy denials. */
 export function modelSelectionFromSettings(
   settings: {
     model_allow_list?: readonly string[];
@@ -26,6 +34,7 @@ export function modelSelectionFromSettings(
   const candidates = new Set(catalogIds.map(normalizeModelId));
   for (const id of settings.model_deny_list ?? []) candidates.delete(normalizeModelId(id));
   if (settings.model_allow_list === undefined) return { modelAllowList: sorted(candidates) };
+  if (hasExplicitDenyAll(settings)) return { modelAllowList: [] };
 
   const allowed = new Set(settings.model_allow_list.map(normalizeModelId));
   for (const id of allowed) candidates.delete(id);

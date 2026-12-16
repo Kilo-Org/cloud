@@ -29,6 +29,8 @@ import { readModelAllowList } from '@kilocode/web-shared/lib/organizations/organ
 import { bumpOrganizationGroupPolicyRevision } from '@kilocode/web-shared/lib/organizations/organization-groups';
 import { getEffectiveModelRestrictions } from '@/lib/organizations/model-restrictions';
 import {
+  canOmitModelAllowList,
+  computeModelAllowList,
   modelAccessListsForUpdate,
   modelDenyListForUpdateWithoutCatalog,
   type ModelAccessRequest,
@@ -81,7 +83,7 @@ function manualModelAccessDiff(
   request: ModelAccessRequest,
   catalog: ReadonlySet<string> | undefined
 ) {
-  if (!catalog || next.model_allow_list === undefined) {
+  if (!catalog) {
     // Without a snapshot the writer can only update the legacy deny list.
     const before = new Set(old.model_deny_list?.map(normalizeModelId));
     const after = new Set(next.model_deny_list?.map(normalizeModelId));
@@ -96,7 +98,10 @@ function manualModelAccessDiff(
   const before = modelSelectionFromSettings({ ...old, model_allow_list: readModelAllowList(old) }, [
     ...catalog,
   ]);
-  const diff = modelAllowListChanges(before, { modelAllowList: next.model_allow_list });
+  // An unrestricted save omits the list, but the audit still compares catalog selections.
+  const diff = modelAllowListChanges(before, {
+    modelAllowList: next.model_allow_list ?? [...catalog],
+  });
   if (!diff) return { denied: [], allowed: [] };
 
   // Saving also classifies unseen models and drops retired ones. Only a form delta can
@@ -274,6 +279,13 @@ function modelAccessRequest(
   if (input.model_allow_list) return { kind: 'allow', modelAllowList: input.model_allow_list };
   if (input.model_deny_list) return { kind: 'deny', modelDenyList: input.model_deny_list };
   return undefined;
+}
+
+function missingModelCatalogError() {
+  return new TRPCError({
+    code: 'PRECONDITION_FAILED',
+    message: 'Model and provider catalog has not been synchronized.',
+  });
 }
 
 async function validateOrganizationDefaultModel(
@@ -608,10 +620,10 @@ export const organizationsSettingsRouter = createTRPCRouter({
     .output(SettingsResponseSchema)
     .mutation(async ({ input, ctx }) => {
       const { organizationId, disable_new_models } = input;
+      const prefetchedCatalog = await readCurrentModelCatalog(db);
       const updatedSettings = await db.transaction(async tx => {
+        await bumpOrganizationGroupPolicyRevision(tx, organizationId, ctx.user.id);
         let previousSettings: OrganizationSettings = {};
-        // Both policy states store the model lists the same way; the policy only decides how the
-        // next writer classifies models new to the catalog (see `model-allow-list.ts`).
         const settings = await mutateOrganizationSettings(
           organizationId,
           async organization => {
@@ -633,7 +645,28 @@ export const organizationsSettingsRouter = createTRPCRouter({
                   'Replace any Organization Auto tier used as a route or fallback before disabling new models by default.',
               });
             }
-            return { ...previousSettings, disable_new_models };
+            const next = { ...previousSettings, disable_new_models };
+            const allowed = readModelAllowList(previousSettings);
+            if (
+              disable_new_models &&
+              (allowed === undefined || canOmitModelAllowList(previousSettings))
+            ) {
+              // A redundant list awaiting cleanup can lag the catalog. Pin today's models on
+              // transition, but never refresh a baseline that was already pinned.
+              const catalog = await readModelCatalogUnderLock(tx, prefetchedCatalog);
+              if (!catalog?.modelIds.size) throw missingModelCatalogError();
+              next.model_allow_list = computeModelAllowList(catalog.modelIds, next.model_deny_list);
+            } else if (allowed && canOmitModelAllowList(next)) {
+              // Leave pending additions for sync to classify rather than enabling them here.
+              const catalog = await readModelCatalogUnderLock(tx, prefetchedCatalog);
+              if (
+                catalog?.modelIds.size &&
+                new Set(allowed.map(normalizeModelId)).isSupersetOf(catalog.modelIds)
+              ) {
+                delete next.model_allow_list;
+              }
+            }
+            return next;
           },
           tx
         );
@@ -695,12 +728,9 @@ export const organizationsSettingsRouter = createTRPCRouter({
             }
             if (modelRequest) {
               const catalog = await readModelCatalogUnderLock(tx, prefetchedCatalog);
-              // Without a snapshot the allow list can't be computed; the deny list applies until
-              // the first sync initializes it.
-              const modelDenyListWithoutCatalog = catalog
-                ? undefined
-                : modelDenyListForUpdateWithoutCatalog(currentSettings, modelRequest);
               if (catalog) {
+                // An empty snapshot would turn a model edit into an explicit deny-all.
+                if (catalog.modelIds.size === 0) throw missingModelCatalogError();
                 catalogModelIds = catalog.modelIds;
                 const lists = modelAccessListsForUpdate({
                   settings: currentSettings,
@@ -709,14 +739,16 @@ export const organizationsSettingsRouter = createTRPCRouter({
                 });
                 settingsUpdate.model_deny_list = lists.modelDenyList;
                 settingsUpdate.model_allow_list = lists.modelAllowList;
-              } else if (modelDenyListWithoutCatalog) {
-                settingsUpdate.model_deny_list = modelDenyListWithoutCatalog;
-                delete settingsUpdate.model_allow_list;
+                if (canOmitModelAllowList(settingsUpdate)) delete settingsUpdate.model_allow_list;
               } else {
-                throw new TRPCError({
-                  code: 'PRECONDITION_FAILED',
-                  message: 'Model and provider catalog has not been synchronized.',
-                });
+                // Only a deny-only baseline can be edited without a catalog. Dropping an
+                // initialized list would grant access to models that were never on it.
+                if (currentSettings.disable_new_models || readModelAllowList(currentSettings)) {
+                  throw missingModelCatalogError();
+                }
+                const denied = modelDenyListForUpdateWithoutCatalog(currentSettings, modelRequest);
+                if (!denied) throw missingModelCatalogError();
+                settingsUpdate.model_deny_list = denied;
               }
             }
             if (

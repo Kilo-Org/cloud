@@ -63,7 +63,7 @@ function BulkBlockTab() {
 
   return (
     <div className="bg-background rounded-lg border p-6">
-      <h3 className="mb-4 text-lg font-semibold">Bulk Block Users</h3>
+      <h2 className="mb-4 text-lg font-semibold">Bulk Block Users</h2>
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <div className="space-y-2">
           <Label htmlFor="ids">kilo_user_emails_or_ids (space/newline separated)</Label>

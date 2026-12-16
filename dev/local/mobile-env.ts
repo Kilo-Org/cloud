@@ -104,7 +104,9 @@ function loadManifestMobileDefaults(repoRoot: string): Map<string, string> {
   if (!manifest.targets.has('local:mobile')) {
     return new Map();
   }
-  return new Map(exportLocalTargetVars(manifest, 'local:mobile').map(entry => [entry.key, entry.value]));
+  return new Map(
+    exportLocalTargetVars(manifest, 'local:mobile').map(entry => [entry.key, entry.value])
+  );
 }
 
 function writeMobileEnv(repoRoot: string, host: string): void {

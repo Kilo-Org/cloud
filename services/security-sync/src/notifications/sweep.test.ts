@@ -304,8 +304,8 @@ function createSourceDispatchDb() {
 }
 
 /**
- * The real `STS` binding serves both bundle reads and token mints. Without `WEB_INTERNAL_AUTH`
- * the dispatch sends the legacy secret, so a test that sees a mint has the wrong credential path.
+ * The real `STS` binding serves both bundle reads and token mints. Outside production and the
+ * local stack the dispatch sends the legacy secret, so a test that sees a mint has the wrong path.
  */
 function sourceDispatchEnv(source: string | undefined, getBundle?: BundleBinding['getBundle']) {
   const storeGet = vi.fn(async () => STORE_SECRET);
@@ -380,7 +380,7 @@ describe('runSecurityNotificationSweep secrets source', () => {
     );
   });
 
-  it('pins the dispatch credential to STS in production whatever WEB_INTERNAL_AUTH says', async () => {
+  it('pins the dispatch credential to STS in production', async () => {
     const { db } = createSourceDispatchDb();
     vi.mocked(getWorkerDb).mockReturnValue(db as never);
     const secret = vi.fn(async () => STORE_SECRET);
@@ -401,7 +401,6 @@ describe('runSecurityNotificationSweep secrets source', () => {
       BACKEND_API_URL: 'https://app.kilo.ai',
       SECRETS_SOURCE: 'secrets-store',
       ENVIRONMENT: 'production',
-      WEB_INTERNAL_AUTH: 'legacy',
       INTERNAL_API_SECRET: { get: secret },
       STS: { mintTokens },
     });
@@ -601,8 +600,8 @@ describe('runSecurityNotificationSweep dispatch credential', () => {
 
     const result = await runSecurityNotificationSweep({
       ...dispatchEnv,
+      ENVIRONMENT: 'production',
       INTERNAL_API_SECRET: { get: secret },
-      WEB_INTERNAL_AUTH: 'sts',
       STS: { mintTokens },
     });
 

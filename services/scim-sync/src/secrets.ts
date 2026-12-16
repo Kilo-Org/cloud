@@ -27,7 +27,7 @@ const BINDINGS = {
 
 /**
  * The legacy shared secret a non-production deployment sends, read from its binding.
- * It is not an STS name: production pins `web:scim.sync` tokens (`productionWebInternalAuth`), so
+ * It is not an STS name: production pins `web:scim.sync` tokens (`webInternalSender`), so
  * no policy grants it.
  */
 const LEGACY_INTERNAL_API_SECRET = 'INTERNAL_API_SECRET';

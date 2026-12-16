@@ -300,15 +300,19 @@ export async function lockSnapshotPublication(tx: DrizzleTransaction): Promise<v
 
 export const MODEL_ALLOW_LIST_RECONCILE_BATCH_SIZE = 1_000;
 export const MODEL_ALLOW_LIST_RECONCILE_BUDGET_MS = 60_000;
-
 /**
- * A batch locks up to `MODEL_ALLOW_LIST_RECONCILE_BATCH_SIZE` organization rows, so a row another
- * writer holds must not stall it, or the cron, for long. Row locks on organizations are short, so
- * a timeout leaves the batch to the next cycle.
+ * The number of organization rows one reconcile chunk locks and updates in one transaction. Each
+ * chunk of a batch commits on its own, so a foreign-key check or usage update for an organization
+ * in a later chunk is not held behind the rest of the batch. A chunk aborts a lock wait after two
+ * seconds and runs each statement for at most three seconds, so it holds organization rows for less
+ * than the 10-second `lock_timeout` of the session metadata writers. Those writers wait instead of
+ * failing.
  */
-const RECONCILE_LOCK_TIMEOUT = '5s';
-const RECONCILE_STATEMENT_TIMEOUT = '30s';
+export const MODEL_ALLOW_LIST_RECONCILE_WRITE_CHUNK_SIZE = 25;
+const RECONCILE_LOCK_TIMEOUT = '2s';
+const RECONCILE_STATEMENT_TIMEOUT = '3s';
 const LOCK_NOT_AVAILABLE = '55P03';
+const QUERY_CANCELED = '57014';
 
 /**
  * `classifyModelAccessLists` in SQL: the reconcile conditions, target allow list and the deny list
@@ -365,10 +369,10 @@ function reconcileSql(settings: SQL) {
 export type ReconcileModelAllowListsResult = {
   updatedCount: number;
   /**
-   * `budget_exhausted`, `superseded` and `lock_timeout` (a batch waited too long for a lock)
-   * leave the remaining organizations to a later cycle.
+   * `budget_exhausted`, `superseded`, `lock_timeout` and `statement_timeout` leave the remaining
+   * organizations to a later cycle.
    */
-  status: 'complete' | 'budget_exhausted' | 'superseded' | 'lock_timeout';
+  status: 'complete' | 'budget_exhausted' | 'superseded' | 'lock_timeout' | 'statement_timeout';
 };
 
 /**
@@ -380,16 +384,20 @@ export type ReconcileModelAllowListsResult = {
  * it this cycle. The provider sync runs it every cycle after it applied its catalog change, so the
  * deny list already holds the models the cycle disabled with an audit row.
  *
- * It works in batches of `batchSize` organizations ordered by id, each one `UPDATE` that computes
- * the lists in SQL and only writes rows that still differ. Under READ COMMITTED, a row that changed
- * after the batch was selected is re-checked and recomputed from its committed settings, so a
- * concurrent `updateAllowLists` change is kept. A batch writes nothing once a newer snapshot than
- * `snapshotId` is visible, and the pass then stops. Each batch holds the snapshot publication lock
- * shared (`lockSnapshotPublication`), so a newer snapshot is either visible to its whole `UPDATE`,
- * which then writes nothing, or published only after it commits. It starts no new batch after `deadline` (epoch milliseconds), but always runs the first
- * one, so every cycle makes progress; a batch waits at most `RECONCILE_LOCK_TIMEOUT` for row locks
- * and runs at most `RECONCILE_STATEMENT_TIMEOUT`, so that one batch stays well inside the time the
- * sync leaves after its cutoff. Whatever it does not reach is picked up by the next cycle.
+ * It selects candidates in batches of `batchSize` organizations ordered by id, then writes each
+ * batch in chunks of at most `MODEL_ALLOW_LIST_RECONCILE_WRITE_CHUNK_SIZE` organizations, one
+ * transaction per chunk, each with an `UPDATE` that computes the lists in SQL and only writes rows
+ * that still differ. Under READ COMMITTED, a row that changed after the chunk was selected is
+ * re-checked and recomputed from its committed settings, so a concurrent `updateAllowLists` change
+ * is kept. Each chunk holds the snapshot publication lock shared (`lockSnapshotPublication`),
+ * checks for a newer snapshot than `snapshotId` before locking any organization row, and stops the
+ * pass if one is visible. It starts no new batch or chunk after `deadline` (epoch milliseconds),
+ * but always runs the first chunk, so every cycle makes progress. A chunk waits at most
+ * `RECONCILE_LOCK_TIMEOUT` for row locks and runs each statement for at most
+ * `RECONCILE_STATEMENT_TIMEOUT`, so it holds organization rows for less than the session writers'
+ * lock timeout. Each chunk timeout logs a structured event naming the timeout; the pass reports
+ * the first timeout status. Whatever it does not reach, including a chunk that timed out, is
+ * picked up by the next cycle.
  */
 export async function reconcileModelAllowLists(params: {
   snapshotId: number;
@@ -441,51 +449,104 @@ export async function reconcileModelAllowLists(params: {
     if (candidates.length === 0) return { updatedCount, status: 'complete' };
     afterId = candidates[candidates.length - 1].id;
 
-    let updated: Array<{ id: string }>;
     const candidateIds = candidates.map(candidate => candidate.id);
-    try {
-      updated = await db.transaction(async tx => {
-        await tx.execute(sql.raw(`SET LOCAL lock_timeout = '${RECONCILE_LOCK_TIMEOUT}'`));
-        await tx.execute(sql.raw(`SET LOCAL statement_timeout = '${RECONCILE_STATEMENT_TIMEOUT}'`));
-        // No snapshot can be published while the batch writes, so the newer-snapshot check below
-        // stays true until it commits. Without it, a batch whose statement started before a newer
-        // snapshot committed could recompute a row a newer writer just updated against its older
-        // catalog, and deny a model the newer catalog dropped, which would then stay denied.
-        await tx.execute(
-          sql`SELECT pg_advisory_xact_lock_shared(hashtext(${SNAPSHOT_PUBLICATION_LOCK_KEY}))`
+    let timeoutStatus: 'lock_timeout' | 'statement_timeout' | null = null;
+    for (
+      let offset = 0;
+      offset < candidateIds.length;
+      offset += MODEL_ALLOW_LIST_RECONCILE_WRITE_CHUNK_SIZE
+    ) {
+      if ((batch > 0 || offset > 0) && Date.now() >= deadline) {
+        return { updatedCount, status: 'budget_exhausted' };
+      }
+      const chunkIds = candidateIds.slice(
+        offset,
+        offset + MODEL_ALLOW_LIST_RECONCILE_WRITE_CHUNK_SIZE
+      );
+      try {
+        const result = await updateModelAllowListChunk({
+          chunkIds,
+          paramsCte,
+          update,
+          cleanup,
+          snapshotId,
+        });
+        if (result.superseded) return { updatedCount, status: 'superseded' };
+        updatedCount += result.updated;
+      } catch (err) {
+        const timeout = reconcileTimeoutStatus(getPostgresErrorCode(err));
+        if (timeout === null) throw err;
+        console.warn(
+          JSON.stringify({
+            event: 'model_allow_list_reconcile_chunk_timeout',
+            timeout,
+            organizations: chunkIds.length,
+          })
         );
-        // Take the batch's row locks in organization UUID order before the UPDATE writes. The
-        // gateway profile publisher and directory disconnect lock the same rows in this order, and
-        // an UPDATE acquiring them in plan order could hold a higher id while waiting for a lower
-        // one and deadlock with either. The UPDATE below then only touches rows already held.
-        await tx.execute(sql`
-          SELECT ${organizations.id}
-          FROM ${organizations}
-          WHERE ${inArray(organizations.id, candidateIds)}
-          ORDER BY ${organizations.id}
-          FOR UPDATE
-        `);
-        const { rows } = await tx.execute<{ id: string }>(sql`
+        timeoutStatus ??= timeout;
+        continue;
+      }
+    }
+    if (timeoutStatus !== null) return { updatedCount, status: timeoutStatus };
+    if (candidates.length < batchSize) return { updatedCount, status: 'complete' };
+  }
+}
+
+function reconcileTimeoutStatus(code: string | null): 'lock_timeout' | 'statement_timeout' | null {
+  if (code === LOCK_NOT_AVAILABLE) return 'lock_timeout';
+  if (code === QUERY_CANCELED) return 'statement_timeout';
+  return null;
+}
+
+async function updateModelAllowListChunk(params: {
+  chunkIds: string[];
+  paramsCte: SQL;
+  update: ReturnType<typeof reconcileSql>;
+  cleanup: boolean;
+  snapshotId: number;
+}): Promise<{ updated: number; superseded: boolean }> {
+  const { chunkIds, paramsCte, update, cleanup, snapshotId } = params;
+  return db.transaction(async tx => {
+    await tx.execute(sql.raw(`SET LOCAL lock_timeout = '${RECONCILE_LOCK_TIMEOUT}'`));
+    await tx.execute(sql.raw(`SET LOCAL statement_timeout = '${RECONCILE_STATEMENT_TIMEOUT}'`));
+    // No snapshot can be published while the chunk holds the shared publication lock. Check for
+    // one that published before this chunk took the lock before taking any organization row locks:
+    // an UPDATE with the stale snapshot writes nothing, and locking organization rows for it
+    // would hold session writers behind this pass.
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock_shared(hashtext(${SNAPSHOT_PUBLICATION_LOCK_KEY}))`
+    );
+    const { rows: newerSnapshots } = await tx.execute<{ id: number }>(sql`
+      SELECT ${modelsByProvider.id} AS id
+      FROM ${modelsByProvider}
+      WHERE ${modelsByProvider.id} > ${snapshotId}
+      LIMIT 1
+    `);
+    if (newerSnapshots.length > 0) return { updated: 0, superseded: true };
+
+    // Take the chunk's row locks in organization UUID order before the UPDATE writes. The
+    // gateway profile publisher and directory disconnect lock the same rows in this order, and
+    // an UPDATE acquiring them in plan order could hold a higher id while waiting for a lower
+    // one and deadlock with either. The UPDATE below then only touches rows already held.
+    await tx.execute(sql`
+      SELECT ${organizations.id}
+      FROM ${organizations}
+      WHERE ${inArray(organizations.id, chunkIds)}
+      ORDER BY ${organizations.id}
+      FOR UPDATE
+    `);
+    const { rows } = await tx.execute<{ id: string }>(sql`
       WITH ${paramsCte}
       UPDATE ${organizations}
       SET settings = ${update.settingsUpdate},
           updated_at = now()
       FROM params
-      WHERE ${inArray(organizations.id, candidateIds)}
+      WHERE ${inArray(organizations.id, chunkIds)}
         AND ${update.owned}
         AND ${update.needsWrite(cleanup)}
         AND NOT EXISTS (SELECT 1 FROM ${modelsByProvider} WHERE ${modelsByProvider.id} > ${snapshotId})
       RETURNING ${organizations.id} AS id
     `);
-        return rows;
-      });
-    } catch (err) {
-      if (getPostgresErrorCode(err) === LOCK_NOT_AVAILABLE) {
-        return { updatedCount, status: 'lock_timeout' };
-      }
-      throw err;
-    }
-    updatedCount += updated.length;
-    if (candidates.length < batchSize) return { updatedCount, status: 'complete' };
-  }
+    return { updated: rows.length, superseded: false };
+  });
 }

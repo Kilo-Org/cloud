@@ -26,7 +26,7 @@ import { and, eq, inArray, isNotNull, lte, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH } from '@kilocode/sts-contracts';
 import {
-  productionWebInternalAuth,
+  webInternalSender,
   webInternalCredential,
   type WebInternalAuthEnv,
   type WebInternalCredential,
@@ -1095,8 +1095,9 @@ async function dispatchPendingRows(
 }
 
 /**
- * The legacy dispatch secret, read only while `WEB_INTERNAL_AUTH` is unset or `legacy`, or null
- * when it cannot be used; null skips dispatch for this tick and the rest of the sweep still runs.
+ * The legacy dispatch secret, read only by a development deployment outside the local stack
+ * (`webInternalSender`), or null when it cannot be used; null skips dispatch for this tick and
+ * the rest of the sweep still runs.
  * The `secrets-store` source keeps its optional, fail-soft read. Production pins the STS token, so
  * the shared secret is granted to no policy and an `sts` source reads nothing.
  */
@@ -1185,7 +1186,7 @@ export async function runSecurityNotificationSweep(
   // a pathologically slow tick is refused by the app and retried like any unexpected answer.
   const credential = backendUrl
     ? await webInternalCredential(
-        productionWebInternalAuth(env, env.ENVIRONMENT === 'production'),
+        webInternalSender(env, env.ENVIRONMENT === 'production'),
         STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH,
         {
           header: 'X-Internal-Secret',

@@ -33,7 +33,7 @@ import {
 } from './paid-benchmark-plan';
 import {
   STS_WEB_AUTO_ROUTING_POOL_PINS_WRITE,
-  productionWebInternalAuth,
+  webInternalSender,
   webInternalCredential,
   type WebInternalAuthEnv,
 } from '@kilocode/worker-utils/web-internal-credential';
@@ -56,10 +56,10 @@ async function deliverPaidPoolPins(
   ctx?: SecretsExecutionContext
 ): Promise<{ ok: true; response: CustomRouterPoolPinsResponse } | { ok: false; error: string }> {
   const url = new URL(CUSTOM_ROUTER_POOL_PINS_PATH, env.KILO_WEB_API_BASE_URL).href;
-  // Production pins `sts`; elsewhere `WEB_INTERNAL_AUTH` selects the internal secret or a
-  // `web:auto-routing.pool-pins.write` STS token. Without one the intent stays pending.
+  // Production and the local stack send a `web:auto-routing.pool-pins.write` STS token; any other
+  // development deployment sends the internal secret. Without one the intent stays pending.
   const credential = await webInternalCredential(
-    productionWebInternalAuth(env, env.STS_ENVIRONMENT === 'production'),
+    webInternalSender(env, env.STS_ENVIRONMENT === 'production'),
     STS_WEB_AUTO_ROUTING_POOL_PINS_WRITE,
     {
       header: 'x-internal-api-key',

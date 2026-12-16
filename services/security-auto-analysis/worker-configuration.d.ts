@@ -101,8 +101,6 @@ declare type CloudflareEnv = {
   CALLBACK_TOKEN_SECRET?: SecretBinding;
   STS?: import('@kilocode/secrets-client').BundleBinding &
     import('@kilocode/service-token-client').MintBinding;
-  /** `legacy` (absent: `legacy`) or `sts`: `@kilocode/worker-utils/web-internal-credential`. */
-  WEB_INTERNAL_AUTH?: string;
   KILOCODE_BACKEND_BASE_URL: string;
   SESSION_INGEST_WORKER_URL: string;
   ENVIRONMENT: string;

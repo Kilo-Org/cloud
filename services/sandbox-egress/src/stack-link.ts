@@ -84,13 +84,12 @@ export function workerOrigin(value: string): URL {
  * stay bounded process-wide. A commit object is at most 1 MiB, well below that peak.
  */
 export const MAX_BODY_CARRYING_DECISIONS = 4;
+/** One sandbox cannot take every shared slot and starve the rest of the stack proxy. */
+export const MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX = 2;
 /** A stalled body read would hold its decision slot until the request's 120 s deadline. */
 const BODY_READ_DEADLINE_MS = 15_000;
 /** Bodies start small and grow to the cap, so a short query does not reserve 6 MiB. */
 const INITIAL_BODY_BUFFER_BYTES = 64 * 1024;
-
-/** The proxy runs one link, so a module counter is the process-wide in-flight count. */
-let bodyDecisions = 0;
 
 /** Why a managed body could not be read; logged as a stable code, never with the body. */
 type BodyReadFailure = 'read_deadline' | 'read_overflow' | 'read_error';
@@ -169,22 +168,30 @@ type BodyRead =
   | { kind: 'bytes'; bytes: Uint8Array<ArrayBuffer> }
   | { kind: 'failed'; reason: BodyReadFailure };
 
-/** Reads a body into one growable buffer while applying `maxBytes` and a read deadline. */
+/** Reads a body into one growable buffer while applying `maxBytes`, a deadline and an abort. */
 async function readBodyBounded(
   body: ReadableStream<Uint8Array>,
-  maxBytes: number
+  maxBytes: number,
+  signal: AbortSignal
 ): Promise<BodyRead> {
   const reader = body.getReader();
   let deadline: ReturnType<typeof setTimeout> | undefined;
   const expired = new Promise<'expired'>(resolve => {
     deadline = setTimeout(() => resolve('expired'), BODY_READ_DEADLINE_MS);
   });
+  let onAbort: (() => void) | undefined;
+  const aborted = new Promise<'aborted'>(resolve => {
+    if (signal.aborted) return resolve('aborted');
+    onAbort = () => resolve('aborted');
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
   let buffer = new Uint8Array(Math.min(INITIAL_BODY_BUFFER_BYTES, maxBytes));
   let total = 0;
   try {
     for (;;) {
-      const read = await Promise.race([reader.read(), expired]);
+      const read = await Promise.race([reader.read(), expired, aborted]);
       if (read === 'expired') return { kind: 'failed', reason: 'read_deadline' };
+      if (read === 'aborted') return { kind: 'failed', reason: 'read_error' };
       if (read.done) break;
       const value = read.value;
       if (value.byteLength === 0) continue;
@@ -203,6 +210,7 @@ async function readBodyBounded(
     return { kind: 'failed', reason: 'read_error' };
   } finally {
     clearTimeout(deadline);
+    if (onAbort) signal.removeEventListener('abort', onAbort);
     reader.cancel().catch(() => {});
   }
   return {
@@ -222,27 +230,32 @@ async function discardUnreadBody(request: Request): Promise<void> {
  * repository-binding policy. A declared body over the cap stays on the stream: the Worker decides
  * without it, and a managed capability fails closed while an unmanaged request forwards intact.
  */
-async function decisionBody(request: Request, target: URL): Promise<DecisionBody> {
-  if (!isGitHubGraphqlPost(request, target)) return { kind: 'none' };
-  if (!presentsGitHubAlias(request.headers)) return { kind: 'none' };
+async function decisionBody(
+  request: Request,
+  target: URL,
+  signal: AbortSignal,
+  acquireSlot: () => (() => void) | undefined
+): Promise<{ body: DecisionBody; release?: () => void }> {
+  if (!isGitHubGraphqlPost(request, target)) return { body: { kind: 'none' } };
+  if (!presentsGitHubAlias(request.headers)) return { body: { kind: 'none' } };
   const contentType = request.headers.get('content-type');
   if (contentType?.split(';', 1)[0].trim().toLowerCase() !== 'application/json')
-    return { kind: 'none' };
-  if (!request.body) return { kind: 'omitted' };
+    return { body: { kind: 'none' } };
+  if (!request.body) return { body: { kind: 'omitted' } };
   const declared = request.headers.get('content-length');
   if (
     declared !== null &&
     (!/^[0-9]+$/.test(declared) || Number(declared) > AWS_STACK_PROXY_MAX_GRAPHQL_BODY_BYTES)
   )
-    return { kind: 'omitted' };
-  if (bodyDecisions >= MAX_BODY_CARRYING_DECISIONS) return { kind: 'overloaded' };
-  bodyDecisions += 1;
-  const read = await readBodyBounded(request.body, AWS_STACK_PROXY_MAX_GRAPHQL_BODY_BYTES);
+    return { body: { kind: 'omitted' } };
+  const release = acquireSlot();
+  if (!release) return { body: { kind: 'overloaded' } };
+  const read = await readBodyBounded(request.body, AWS_STACK_PROXY_MAX_GRAPHQL_BODY_BYTES, signal);
   if (read.kind === 'failed') {
-    bodyDecisions -= 1;
-    return { kind: 'unreadable', reason: read.reason };
+    release();
+    return { body: { kind: 'unreadable', reason: read.reason } };
   }
-  return { kind: 'body', contentType, bytes: read.bytes };
+  return { body: { kind: 'body', contentType, bytes: read.bytes }, release };
 }
 
 /**
@@ -282,6 +295,26 @@ export function createStackLink(input: {
   const pending = new Map<string, Pending>();
   let ready: LinkSocket | undefined;
   const grants = createGrantRegistry({ audit, forwardScm, resolveSecret, now });
+  /** The proxy runs one link, so these counters are the process-wide in-flight count. */
+  let bodyDecisions = 0;
+  const bodyDecisionsBySandbox = new Map<string, number>();
+
+  function acquireBodyDecision(sandboxId: string): (() => void) | undefined {
+    if (bodyDecisions >= MAX_BODY_CARRYING_DECISIONS) return undefined;
+    const sandboxCount = bodyDecisionsBySandbox.get(sandboxId) ?? 0;
+    if (sandboxCount >= MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX) return undefined;
+    bodyDecisions += 1;
+    bodyDecisionsBySandbox.set(sandboxId, sandboxCount + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      bodyDecisions -= 1;
+      const remaining = (bodyDecisionsBySandbox.get(sandboxId) ?? 1) - 1;
+      if (remaining <= 0) bodyDecisionsBySandbox.delete(sandboxId);
+      else bodyDecisionsBySandbox.set(sandboxId, remaining);
+    };
+  }
 
   async function session(signal: AbortSignal): Promise<boolean> {
     const socket = connect(linkUrl.href);
@@ -452,7 +485,10 @@ export function createStackLink(input: {
       const value = request.headers.get(name);
       return value === null ? [] : [[name, value] as [typeof name, string]];
     });
-    const body = await decisionBody(request, target);
+    const decision = await decisionBody(request, target, signal, () =>
+      acquireBodyDecision(grant.sandboxId)
+    );
+    const { body, release } = decision;
     if (body.kind === 'overloaded') {
       logBodyRefusal('in_flight_limit');
       return new Response(null, { status: 503 });
@@ -493,7 +529,7 @@ export function createStackLink(input: {
         throw error;
       });
     } finally {
-      if (body.kind === 'body') bodyDecisions -= 1;
+      release?.();
     }
     const result = reply?.result ?? { kind: 'deny', status: 400 };
     if (result.kind === 'deny') {
@@ -530,11 +566,11 @@ export function createStackLink(input: {
       commitBytes.byteLength > AWS_STACK_PROXY_MAX_GIT_SIGN_COMMIT_BYTES
     )
       return new Response(null, { status: 400 });
-    if (bodyDecisions >= MAX_BODY_CARRYING_DECISIONS) {
+    const release = acquireBodyDecision(grant.sandboxId);
+    if (!release) {
       logGitSignRefusal('in_flight_limit');
       return new Response(null, { status: 503 });
     }
-    bodyDecisions += 1;
     try {
       const reply = await ask(
         'git_sign_result',
@@ -564,7 +600,7 @@ export function createStackLink(input: {
         headers: { 'content-type': 'text/plain; charset=utf-8' },
       });
     } finally {
-      bodyDecisions -= 1;
+      release();
     }
   }
 

@@ -710,7 +710,6 @@ describe('native organization compute accounting', () => {
         HYPERDRIVE: { connectionString },
         KILOCODE_BACKEND_BASE_URL: 'https://app.kilo.ai',
         INTERNAL_API_SECRET_PROD: { get: async () => 'fixture-secret' },
-        WEB_INTERNAL_AUTH: 'sts',
         WORKER_ENV: 'production',
         STS: {
           getBundle: async () => ({

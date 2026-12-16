@@ -629,32 +629,50 @@ export async function handleRequest(
             reason: 'credential_expired',
           }
         );
+        let deniedRecorded = false;
         const rec = await plainRpcResult(
           workloadLedger.recordQueryAudit(
             { service: workloadService, event: deniedEvent, ...workloadClock },
             await ledgerAuth(env, workloadLedger, 'recordQueryAudit')
           )
         ).catch(() => undefined);
-        if (rec?.ok !== true) {
+        deniedRecorded = rec?.ok === true;
+        if (!deniedRecorded) {
           const shard = queryAuditShard(workloadTokenId);
           const auditStub = auditShardStub(env, config, shard);
-          await plainRpcResult(
+          const fallback = await plainRpcResult(
             auditStub.record(shard, deniedEvent, await auditAuth(env, auditStub))
           ).catch(() => undefined);
+          deniedRecorded = fallback?.ok === true;
+        }
+        if (!deniedRecorded) {
+          return jsonResponse({ status: 'unavailable', retryAfterSeconds: 10 }, 503, 10);
         }
         return jsonResponse({ status: 'unauthorized' }, 401);
       }
       if (admission.status === 'rate_limited') {
         return jsonResponse(admission, 429, admission.retryAfterSeconds);
       }
+      // Fence execution at the earlier of the DO concurrency lease and the STS JWT expiry so a
+      // token expiring after admission cannot start or outlive its lifetime on the backend.
+      const fencedLease = {
+        ...admission,
+        expiresAtMs: Math.min(admission.expiresAtMs, workloadAuth.expiresAtMs),
+      };
+      const dispatchNowMs = deps.nowMs?.() ?? Date.now();
+      const effectiveDispatch: PreparedDispatch =
+        dispatchNowMs >= workloadAuth.expiresAtMs
+          ? { kind: 'refused', refusal: { status: 'unauthorized' } }
+          : dispatch;
       return await runAdmittedQuery({
         config,
         service: workloadService,
         operation,
         actor: workloadActor,
         auditTokenId: workloadTokenId,
-        lease: admission,
-        dispatch,
+        lease: fencedLease,
+        dispatch: effectiveDispatch,
+
         recordAudit: async event => {
           const shard = queryAuditShard(workloadTokenId);
           const auditStub = auditShardStub(env, config, shard);

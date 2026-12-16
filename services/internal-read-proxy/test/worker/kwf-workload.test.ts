@@ -23,7 +23,7 @@ const AXIOM_TOKEN_NAME = 'IRP_AXIOM_QUERY_TOKEN';
 const UPSTREAM_AXIOM_TOKEN = ['xaat', 'synthetic-only'].join('-');
 const STS_BEARER = 'sts-kwf-scanner-jwt';
 const AXIOM_BODY = {
-  apl: "['cloudflare-workers-uts'] | summarize count()",
+  apl: "['cloudflare-logpush'] | summarize count()",
   startTime: '2026-12-09T00:00:00Z',
   endTime: '2026-12-16T00:00:00Z',
 };
@@ -188,7 +188,7 @@ describe('kwf-scanner STS workload authentication', () => {
   it('admits kwf-scanner on /v1/axiom/apl with workload scope and durable audit events', async () => {
     const fetchUpstream = vi.fn<typeof fetch>(async () =>
       Response.json({
-        datasetNames: ['cloudflare-workers-uts'],
+        datasetNames: ['cloudflare-logpush'],
         status: { rowsMatched: 10, isPartial: false },
         tables: [{ fields: [{ name: 'count_', type: 'integer' }], columns: [[10]] }],
       })
@@ -288,6 +288,23 @@ describe('kwf-scanner STS workload authentication', () => {
     expect(fetchUpstream).not.toHaveBeenCalled();
     const events = await queryAudit('axiom', proxy.jti);
     expect(events.map(e => e.type)).toEqual(['ai.kilo.internal_read_proxy.query.denied']);
+  });
+
+  it('fences backend execution when the STS workload JWT expires before dispatch', async () => {
+    const fetchUpstream = vi.fn<typeof fetch>();
+    // First nowMs call is used for ledger admission (before exp); second call is post-admission
+    // dispatch check (after exp), simulating a JWT expiring in flight during the admission RPC.
+    const nowSec = Math.floor(Date.now() / 1000);
+    let clockCalls = 0;
+    const nowMs = () => {
+      clockCalls += 1;
+      return clockCalls === 1 ? (nowSec + 10) * 1000 : (nowSec + 400) * 1000;
+    };
+    const proxy = await setup(fetchUpstream, stsVerifier({ expOffsetSeconds: 300 }), { nowMs });
+    const res = await proxy.post(PATHS.axiomApl, AXIOM_BODY);
+    expect(res.status).toBe(401);
+    expect(res.body).toEqual({ status: 'unauthorized' });
+    expect(fetchUpstream).not.toHaveBeenCalled();
   });
 
   it('enforces the per-workload per-minute rate limit on the service ledger', async () => {

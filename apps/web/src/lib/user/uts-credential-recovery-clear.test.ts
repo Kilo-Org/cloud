@@ -14,7 +14,7 @@ import { insertTestUser as seedUser } from '@kilocode/web-shared/tests/helpers/u
 const flags = {
   scrub: process.env.UTS_WEB_AUTHORITY_SCRUB,
   outbox: process.env.UTS_WEB_AUTHORITY_OUTBOX,
-  browserSessions: process.env.UTS_BROWSER_SESSIONS,
+  vercelEnvironment: process.env.VERCEL_ENV,
 };
 
 const fixtureIds: string[] = [];
@@ -33,13 +33,13 @@ function restore(key: string, value: string | undefined) {
 beforeEach(() => {
   process.env.UTS_WEB_AUTHORITY_SCRUB = 'on';
   process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
-  process.env.UTS_BROWSER_SESSIONS = 'off';
+  process.env.VERCEL_ENV = 'preview';
 });
 
 afterEach(async () => {
   restore('UTS_WEB_AUTHORITY_SCRUB', flags.scrub);
   restore('UTS_WEB_AUTHORITY_OUTBOX', flags.outbox);
-  restore('UTS_BROWSER_SESSIONS', flags.browserSessions);
+  restore('VERCEL_ENV', flags.vercelEnvironment);
   const ids = fixtureIds.splice(0);
   if (ids.length === 0) return;
   await db.delete(uts_account_import_outbox).where(inArray(uts_account_import_outbox.user_id, ids));

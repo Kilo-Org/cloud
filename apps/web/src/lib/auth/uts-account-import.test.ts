@@ -50,7 +50,6 @@ beforeEach(() => {
     VERCEL_ENV: 'development',
     VERCEL_TARGET_ENV: 'development',
     VERCEL: undefined,
-    UTS_BROWSER_SESSIONS: 'on',
     UTS_ACCOUNT_IMPORT_LAZY: undefined,
     UTS_ACCOUNT_IMPORT_SCRUB: 'on',
   });
@@ -168,8 +167,8 @@ it('does not attest a Google mailbox from another OIDC issuer', async () => {
   expect(result).toEqual({ observedAt: expect.any(String) });
 });
 
-it('skips proof and accepted work without browser sessions or lazy import', async () => {
-  delete process.env.UTS_BROWSER_SESSIONS;
+it('skips proof and accepted work in previews', async () => {
+  process.env.VERCEL_ENV = 'preview';
   const read = jest.fn(async () => [primary]);
   const observation = jest.fn(async () => undefined);
   await expect(
@@ -236,29 +235,6 @@ it('persists only on the exact owner and method, clears stale mailbox proof and 
   } finally {
     await clearUtsCopyFixtures([user.id]);
     await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
-    await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
-  }
-});
-
-it('enqueues without reading OAuth proof only when the scrub gate is on', async () => {
-  delete process.env.UTS_BROWSER_SESSIONS;
-  process.env.UTS_ACCOUNT_IMPORT_LAZY = 'on';
-  const user = await insertTestUser();
-  const observation = jest.fn(async () => ({ observedAt: new Date().toISOString() }));
-  const readQueue = () =>
-    db.query.uts_account_import_outbox.findFirst({
-      where: eq(uts_account_import_outbox.user_id, user.id),
-    });
-  try {
-    delete process.env.UTS_ACCOUNT_IMPORT_SCRUB;
-    await recordAcceptedUtsAccountImport(user.id, github, observation);
-    expect(await readQueue()).toBeUndefined();
-    process.env.UTS_ACCOUNT_IMPORT_SCRUB = 'on';
-    await recordAcceptedUtsAccountImport(user.id, github, observation);
-    expect(observation).not.toHaveBeenCalled();
-    expect(await readQueue()).toMatchObject({ status: 'pending' });
-  } finally {
-    await clearUtsCopyFixtures([user.id]);
     await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
   }
 });
@@ -493,7 +469,6 @@ it.each([false, true])(
         email: mailbox,
         avatar_url: '',
       });
-      delete process.env.UTS_BROWSER_SESSIONS;
       delete process.env.UTS_ACCOUNT_IMPORT_LAZY;
       expect(await loadUtsAccountSnapshot(user.id)).toEqual({
         outcome: 'unsupported_snapshot',

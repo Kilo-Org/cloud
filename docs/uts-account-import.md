@@ -10,7 +10,8 @@ scans accounts and never takes a user selector or mode from a request.
 
 ## When a snapshot is sent
 
-`webAccountCopyEnabled()` selects mirror snapshots where Web serves UTS browser sessions.
+`webAccountCopyEnabled()` selects mirror snapshots in production and local development, including
+when Web rolls back to NextAuth browser sessions.
 The on-demand sign-in copy (`POST /api/internal/uts/sign-in/resolve`) and the drain
 (`account-import-drain.ts`) both branch on it, so mirror snapshots go out whether or not the legacy sender is on. `legacyWebAuthorityEnabled()`
 needs `UTS_WEB_AUTHORITY_SCRUB=on` and `UTS_WEB_AUTHORITY_OUTBOX=on`; with both it and the mirror on,

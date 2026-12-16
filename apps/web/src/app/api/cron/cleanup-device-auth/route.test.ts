@@ -9,6 +9,9 @@ jest.mock('@kilocode/worker-utils/scheduled-job-observability', () => ({
   emitScheduledJobEvent: jest.fn(),
 }));
 
+jest.mock('@/lib/device-auth/desktop-poll-token-provenance', () => ({
+  cleanupExpiredDesktopProvenance: jest.fn(),
+}));
 jest.mock('@/lib/device-auth/device-auth', () => ({ cleanupExpiredDeviceAuthRequests: jest.fn() }));
 jest.mock('@/lib/auth/native-admission', () => ({ cleanupExpiredAdmissionChallenges: jest.fn() }));
 jest.mock('@/lib/auth/pending-link', () => ({ cleanupExpiredPendingAuthLinks: jest.fn() }));
@@ -38,6 +41,7 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   sentryLogger: jest.fn(() => jest.fn()),
 }));
 
+import { cleanupExpiredDesktopProvenance } from '@/lib/device-auth/desktop-poll-token-provenance';
 import { cleanupExpiredDeviceAuthRequests } from '@/lib/device-auth/device-auth';
 import { cleanupExpiredBrowserAuthorityRows } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { cleanupExpiredAdmissionChallenges } from '@/lib/auth/native-admission';
@@ -85,7 +89,10 @@ describe('GET /api/cron/cleanup-device-auth', () => {
     }
   );
 
-  it('emits all cleanup counts', async () => {
+  it.each([false, true])('emits cleanup counts when provenance sweep fails: %s', async fails => {
+    if (fails) {
+      jest.mocked(cleanupExpiredDesktopProvenance).mockRejectedValueOnce(new Error('sweep failed'));
+    }
     jest.mocked(cleanupExpiredDeviceAuthRequests).mockResolvedValue(2);
     jest.mocked(cleanupExpiredDeviceRefreshTokens).mockResolvedValue(7);
     jest.mocked(cleanupExpiredAdmissionChallenges).mockResolvedValue(1);
@@ -106,6 +113,7 @@ describe('GET /api/cron/cleanup-device-auth', () => {
     );
 
     expect(response.status).toBe(200);
+    expect(cleanupExpiredDesktopProvenance).toHaveBeenCalledTimes(1);
     expect(cleanupExpiredBrowserAuthorityRows).toHaveBeenCalledTimes(1);
     expect(cleanupExpiredWebSessionRevocations).toHaveBeenCalledTimes(1);
     expect(mockEmitScheduledJobEvent).toHaveBeenCalledWith({

@@ -7,9 +7,10 @@ const production = {
   VERCEL_TARGET_ENV: 'production',
 };
 
-it('enables copy only where Web serves UTS browser sessions', () => {
-  expect(webAccountCopyEnabled(production)).toBe(false);
-  expect(webAccountCopyEnabled({ ...production, UTS_BROWSER_SESSIONS: 'on' })).toBe(true);
+it('keeps copying during a Web browser rollback, but not in previews', () => {
+  expect(webAccountCopyEnabled(production)).toBe(true);
+  expect(webAccountCopyEnabled({ ...production, UTS_BROWSER_SESSIONS: 'off' })).toBe(true);
+  expect(webAccountCopyEnabled({ VERCEL_ENV: 'development' })).toBe(true);
   expect(
     webAccountCopyEnabled({
       ...production,
@@ -45,5 +46,7 @@ it('selects only the configured live drain scope and fails closed otherwise', ()
   expect(
     utsAccountImportDrain({ ...enabled, VERCEL_ENV: 'preview', UTS_ACCOUNT_IMPORT_DRAIN: 'all' })
   ).toBeNull();
-  expect(utsAccountImportDrain({ ...production, UTS_ACCOUNT_IMPORT_DRAIN: 'all' })).toBeNull();
+  expect(utsAccountImportDrain({ ...production, UTS_ACCOUNT_IMPORT_DRAIN: 'all' })).toEqual({
+    mode: 'all',
+  });
 });

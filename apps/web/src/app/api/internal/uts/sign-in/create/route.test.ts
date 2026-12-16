@@ -99,7 +99,6 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/account-operator', () => ({
 
 const users: string[] = [];
 const organizationIds: string[] = [];
-const initialBrowser = process.env.UTS_BROWSER_SESSIONS;
 const initialEmailSignups = process.env.EMAIL_SIGNUPS_ENABLED;
 const development = {
   environment: 'development',
@@ -149,7 +148,6 @@ const continuityReader = jest.mocked(createUtsImportContinuityReader);
 const admission = jest.mocked(verifyInternalServiceCall);
 
 beforeEach(() => {
-  process.env.UTS_BROWSER_SESSIONS = 'on';
   process.env.EMAIL_SIGNUPS_ENABLED = 'true';
   admission.mockReset().mockResolvedValue({ ok: true, deployment: development });
   const actual = jest.requireActual<typeof AccountSnapshotModule>(
@@ -181,8 +179,6 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  if (initialBrowser === undefined) delete process.env.UTS_BROWSER_SESSIONS;
-  else process.env.UTS_BROWSER_SESSIONS = initialBrowser;
   if (initialEmailSignups === undefined) delete process.env.EMAIL_SIGNUPS_ENABLED;
   else process.env.EMAIL_SIGNUPS_ENABLED = initialEmailSignups;
   if (organizationIds.length > 0) {
@@ -1113,17 +1109,19 @@ it('keeps the email and account id out of every log on the transactional collisi
   }
 });
 
-it('checks STS scope, UTS browser sessions, and request shape', async () => {
+it('checks STS scope, deployment, and request shape', async () => {
   admission.mockResolvedValueOnce({
     ok: false,
     response: new Response(null, { status: 403 }),
   });
   expect((await call(oauthCreate(uniqueEmail('gmail.com')))).status).toBe(403);
 
-  process.env.UTS_BROWSER_SESSIONS = 'off';
-  expect((await call(oauthCreate(uniqueEmail('gmail.com')))).status).toBe(404);
-
-  process.env.UTS_BROWSER_SESSIONS = 'on';
+  const env = jest.replaceProperty(process, 'env', { ...process.env, VERCEL_ENV: 'preview' });
+  try {
+    expect((await call(oauthCreate(uniqueEmail('gmail.com')))).status).toBe(404);
+  } finally {
+    env.restore();
+  }
   const malformed = await call({ provider: 'google' });
   expect(malformed.status).toBe(400);
   expect(await malformed.json()).toEqual({ error: 'invalid_request' });

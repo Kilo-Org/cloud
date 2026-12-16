@@ -38,7 +38,8 @@ function request(authorization = 'Bearer fixture-cron-secret') {
   });
 }
 
-it('drains Web authority in production with UTS browser sessions', async () => {
+it('drains Web authority in production with browser sessions off', async () => {
+  process.env.UTS_BROWSER_SESSIONS = 'off';
   const response = await GET(request());
   expect(response.status).toBe(200);
   await expect(response.json()).resolves.toEqual({ ...counts, holds: 'idle', ready: false });
@@ -47,7 +48,6 @@ it.each([
   ['preview', 'preview', 'on'],
   ['preview', 'staging', 'on'],
   ['development', 'development', 'on'],
-  ['production', 'production', 'off'],
 ])('skips %s/%s with UTS sessions %s', async (environment, target, browserSessions) => {
   process.env.VERCEL_ENV = environment;
   process.env.VERCEL_TARGET_ENV = target;

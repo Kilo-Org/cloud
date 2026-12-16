@@ -105,12 +105,14 @@ it.each([
   ['production', 'access_block'],
   ['production', 'account_deleted'],
 ] as const)(
-  'sends %s %s after commit and retries the same operation',
+  'sends %s %s during a browser rollback and retries the same operation',
   async (environment, reason) => {
     jest.replaceProperty(process, 'env', {
       ...process.env,
       VERCEL_ENV: 'production',
       VERCEL_TARGET_ENV: environment,
+      UTS_BROWSER_SESSIONS: 'off',
+      UTS_WEB_AUTHORITY_OUTBOX: 'off',
     });
     jest.mocked(stsServiceToken).mockClear();
     const user = await insertTestUser();

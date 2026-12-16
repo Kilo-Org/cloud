@@ -7,6 +7,7 @@ import {
   createScheduledJobRun,
   emitScheduledJobEvent,
 } from '@kilocode/worker-utils/scheduled-job-observability';
+import { cleanupExpiredDesktopProvenance } from '@/lib/device-auth/desktop-poll-token-provenance';
 import { cleanupExpiredDeviceAuthRequests } from '@/lib/device-auth/device-auth';
 import { flushPendingBotGrantRevocations } from '@/lib/bot-grants';
 import { cleanupExpiredAdmissionChallenges } from '@/lib/auth/native-admission';
@@ -105,6 +106,18 @@ export async function GET(request: Request) {
       'cron',
       'info'
     )(`Cleaned up ${revokedSessionsDeleted} expired revoked web sessions`);
+
+    try {
+      await cleanupExpiredDesktopProvenance();
+    } catch {
+      console.warn(
+        JSON.stringify({
+          event: 'desktop_poll_token_provenance_failed',
+          operation: 'sweep',
+          count: 1,
+        })
+      );
+    }
 
     await flushPendingBotGrantRevocations();
 

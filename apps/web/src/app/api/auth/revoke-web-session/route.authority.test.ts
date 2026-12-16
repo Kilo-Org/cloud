@@ -314,7 +314,7 @@ test('a revocation whose UTS end is still pending answers retryable without rota
   expect(revokeWebSessions).not.toHaveBeenCalled();
 });
 
-test('a legacy-authority-only deployment still requires the UTS end', async () => {
+test('a browser rollback still requires the UTS end with the legacy sender', async () => {
   const saved = {
     sessions: process.env.UTS_BROWSER_SESSIONS,
     scrub: process.env.UTS_WEB_AUTHORITY_SCRUB,
@@ -327,8 +327,6 @@ test('a legacy-authority-only deployment still requires the UTS end', async () =
     jest.mocked(getUserFromAuth).mockResolvedValue({ user, authFailedResponse: null } as never);
     jest.mocked(endUtsBrowserSessionsOf).mockResolvedValueOnce(false);
 
-    // The copy is off, but the authority deployment still holds the account's UTS sessions, so
-    // its pepper rotation may not pass for a confirmed revocation.
     const pending = await revoke(
       'next-auth.session-token=fixture',
       {},
@@ -448,7 +446,7 @@ describe('initial browser binding', () => {
     expect(endInitialBrowserSession).not.toHaveBeenCalled();
   });
 
-  test('a registered rollback still requires the UTS end without either sender', async () => {
+  test('a registered rollback still requires the UTS end without the legacy sender', async () => {
     const saved = {
       sessions: process.env.UTS_BROWSER_SESSIONS,
       scrub: process.env.UTS_WEB_AUTHORITY_SCRUB,
@@ -457,8 +455,6 @@ describe('initial browser binding', () => {
       environment: process.env.VERCEL_ENV,
       target: process.env.VERCEL_TARGET_ENV,
     };
-    // A rollback: no account copy, no legacy authority. The deployment is still registered, so
-    // the account's UTS sessions can be live there even though this app serves no UTS copy.
     delete process.env.UTS_BROWSER_SESSIONS;
     delete process.env.UTS_WEB_AUTHORITY_SCRUB;
     delete process.env.UTS_WEB_AUTHORITY_OUTBOX;

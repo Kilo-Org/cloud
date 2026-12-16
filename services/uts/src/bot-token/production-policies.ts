@@ -98,6 +98,13 @@ export const PRODUCTION_BOT_TOKEN_POLICIES = [
     lifetimeSeconds: 600,
   },
   {
+    workload: 'kwf-e2e-runner',
+    account: 'bot-internal-kwf-scanner',
+    org: '9d278969-5453-4ae3-a51f-a8d2274a7b56',
+    scopes: ['kilo-gateway:inference'],
+    lifetimeSeconds: 900,
+  },
+  {
     workload: 'kwf-scanner',
     account: 'bot-internal-kwf-scanner',
     org: '9d278969-5453-4ae3-a51f-a8d2274a7b56',

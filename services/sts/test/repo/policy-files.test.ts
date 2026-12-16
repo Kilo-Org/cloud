@@ -216,6 +216,39 @@ describe('policy files', () => {
       'KWF_E2E_EXT_PASSKEY_JSON',
       'KWF_E2E_MOBILE_ATTESTATION_PRIVATE_KEY_PEM',
     ]);
+    const e2ePolicy = policies.get('production', 'kwf-e2e-runner');
+    if (e2ePolicy === null) throw new Error('kwf-e2e-runner: missing production policy');
+    expect(e2ePolicy.localOnlySecrets).toEqual([
+      'KWF_E2E_WEB_PASSKEY_JSON',
+      'KWF_E2E_EXT_PASSKEY_JSON',
+      'KWF_E2E_MOBILE_ATTESTATION_PRIVATE_KEY_PEM',
+    ]);
+    const e2ePath = bundleFolder(e2ePolicy).path;
+    expect(e2ePath).toBe('/workloads/kwf-e2e-runner');
+    const sharedOnly: FolderCopy = {
+      entries: e2ePolicy.secrets.map(name => ({
+        path: '/shared',
+        name,
+        value: `/shared:${name}`,
+        id: `/shared/${name}`,
+        version: 1,
+      })),
+      refused: [],
+    };
+    const e2eResolved = resolveWorkloadSecrets(
+      e2ePath,
+      e2ePolicy.secrets,
+      { entries: [], refused: [] },
+      sharedOnly,
+      e2ePolicy.aliases,
+      e2ePolicy.localOnlySecrets
+    );
+    expect(e2eResolved.secrets).toEqual({});
+    expect(e2eResolved.missing).toEqual([
+      'KWF_E2E_WEB_PASSKEY_JSON',
+      'KWF_E2E_EXT_PASSKEY_JSON',
+      'KWF_E2E_MOBILE_ATTESTATION_PRIVATE_KEY_PEM',
+    ]);
     for (const forbidden of [
       'KWF_GITHUB_PAT',
       'KWF_GPG_SIGNING_KEY',

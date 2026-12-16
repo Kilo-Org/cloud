@@ -2451,10 +2451,9 @@ export async function syncOwner(params: {
   let exhaustedBudget = false;
   let nextRepo: string | null = null;
   const notificationPolicy = config.notificationPolicy;
-  const notificationRecipientUserIds =
-    notificationPolicy?.new_finding_notifications_enabled
-      ? await resolveNotificationRecipientUserIds(database, owner)
-      : [];
+  const notificationRecipientUserIds = notificationPolicy?.new_finding_notifications_enabled
+    ? await resolveNotificationRecipientUserIds(database, owner)
+    : [];
 
   for (const selectedRepoFullName of remainingRepositories) {
     if (

@@ -46,6 +46,7 @@ export const attestationType = uts.enum('attestation_type', [
   'app_attest_key',
   'app_attest_assertion',
   'play_integrity',
+  'e2e_ed25519',
 ]);
 export const authMethod = uts.enum('auth_method', [
   'oauth',
@@ -2296,7 +2297,7 @@ export const codeAttestations = uts.table(
       sql`
 CASE
     WHEN (attestation_type IS NULL) THEN (key_id IS NULL)
-    ELSE ((attestation_type = 'play_integrity'::uts.attestation_type) = (key_id IS NULL))
+    ELSE ((attestation_type = ANY (ARRAY['play_integrity'::uts.attestation_type, 'e2e_ed25519'::uts.attestation_type])) = (key_id IS NULL))
 END`
     ),
   ]

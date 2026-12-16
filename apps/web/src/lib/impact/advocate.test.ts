@@ -149,15 +149,22 @@ describe('impact advocate', () => {
     );
   });
 
-  it('signs with the exact selected token and never sends the environment value to the reader', async () => {
+  it('signs with the exact STS token and identifies it with the STS account SID', async () => {
     process.env.IMPACT_ADVOCATE_ACCOUNT_SID = 'shared-account';
     process.env.IMPACT_ADVOCATE_AUTH_TOKEN = 'legacy-secret';
     process.env.IMPACT_ADVOCATE_KILO_PASS_PROGRAM_ID = '52766';
     process.env.IMPACT_ADVOCATE_TENANT_ALIAS = 'shared-tenant';
     process.env.IMPACT_ADVOCATE_KILO_PASS_WIDGET_ID = 'p/52766/w/referrerWidget';
-    const read = jest.fn(async (_name: string, _fallback: string) => ' sts-advocate-token ');
+    const read = jest.fn(async (name: string, fallback: string) => {
+      if (name === 'IMPACT_ADVOCATE_ACCOUNT_SID') return 'sts-advocate-account';
+      if (name === 'IMPACT_ADVOCATE_AUTH_TOKEN') return ' sts-advocate-token ';
+      return fallback;
+    });
     installServerSecretRead(
-      Object.assign(read, { fromSts: (name: string) => name === 'IMPACT_ADVOCATE_AUTH_TOKEN' })
+      Object.assign(read, {
+        fromSts: (name: string) =>
+          name === 'IMPACT_ADVOCATE_ACCOUNT_SID' || name === 'IMPACT_ADVOCATE_AUTH_TOKEN',
+      })
     );
 
     const { getImpactAdvocateWidgetId, issueImpactAdvocateVerifiedAccessToken } =
@@ -170,7 +177,7 @@ describe('impact advocate', () => {
       now
     );
 
-    expect(read).toHaveBeenCalledWith('IMPACT_ADVOCATE_AUTH_TOKEN', '');
+    expect(jwt.decode(token ?? '', { complete: true })?.header.kid).toBe('sts-advocate-account');
     expect(
       jwt.verify(token ?? '', ' sts-advocate-token ', {
         clockTimestamp: now.getTime() / 1000,
@@ -186,7 +193,8 @@ describe('impact advocate', () => {
       process.env.IMPACT_ADVOCATE_KILO_PASS_PROGRAM_ID = '52766';
       process.env.IMPACT_ADVOCATE_TENANT_ALIAS = 'shared-tenant';
       process.env.IMPACT_ADVOCATE_KILO_PASS_WIDGET_ID = 'p/52766/w/referrerWidget';
-      const read = jest.fn(async (_name: string, _fallback: string) => {
+      const read = jest.fn(async (name: string, fallback: string) => {
+        if (name !== 'IMPACT_ADVOCATE_AUTH_TOKEN') return fallback;
         if (failure === 'denied') throw new Error('provider diagnostics must not escape');
         return ' \t';
       });

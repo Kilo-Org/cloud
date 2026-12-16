@@ -8,8 +8,7 @@ import {
 import { getCodingPlanPrice, type CodingPlanProviderId } from '@/lib/coding-plans/pricing';
 import { getBytePlusUsage } from '@/lib/coding-plans/byteplus-usage';
 import { getMiniMaxUsage } from '@/lib/coding-plans/minimax-usage';
-import { BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID } from '@kilocode/web-shared/lib/config.server';
-import { serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
+import { readServerSecret, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { codingPlanUsageRedisKey, type RedisKey } from '@kilocode/web-shared/lib/redis-keys';
@@ -74,7 +73,7 @@ const USAGE_CACHE_TTL_SECONDS = 60;
 const MAX_USAGE_REQUESTS_IN_FLIGHT = 1_000;
 const usageRequestsInFlight = new Map<string, Promise<CodingPlanUsageSnapshot>>();
 
-function getEligibleUsageAdapter(subscription: UsageSubscription) {
+async function getEligibleUsageAdapter(subscription: UsageSubscription) {
   const plan = getCodingPlanPrice(subscription.planId);
   if (
     !['active', 'past_due'].includes(subscription.status) ||
@@ -88,11 +87,11 @@ function getEligibleUsageAdapter(subscription: UsageSubscription) {
   if (
     plan.providerId === 'byteplus-coding' &&
     (!subscription.hasUpstreamUsageId ||
-      !BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID ||
       !(
         serverSecretFromSts('BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY') ||
         getEnvVariable('BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY')
-      ))
+      ) ||
+      !(await readServerSecret('BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID').catch(() => '')))
   ) {
     return null;
   }
@@ -100,11 +99,11 @@ function getEligibleUsageAdapter(subscription: UsageSubscription) {
   return { plan, adapter: usageAdapters[plan.providerId] };
 }
 
-export function canQueryCodingPlanUsage(subscription: UsageSubscription): boolean {
+export async function canQueryCodingPlanUsage(subscription: UsageSubscription): Promise<boolean> {
   return (
     subscription.keyInventoryId !== null &&
     subscription.hasAssignedInventory !== false &&
-    getEligibleUsageAdapter(subscription) !== null
+    (await getEligibleUsageAdapter(subscription)) !== null
   );
 }
 
@@ -189,7 +188,7 @@ async function getCachedCodingPlanUsage(input: {
 // assignment access, provider fetch, safe failure logging, and explicit
 // field-picking so credentials and inventory metadata never reach the response.
 export async function getCodingPlanUsageResponse(userId: string, subscription: UsageSubscription) {
-  const eligibleUsage = getEligibleUsageAdapter(subscription);
+  const eligibleUsage = await getEligibleUsageAdapter(subscription);
   // Lifecycle sweeps own termination; usage stays visible while the
   // subscription status is non-terminal, even just past a period deadline.
   if (!eligibleUsage) {

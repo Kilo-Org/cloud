@@ -30,10 +30,6 @@ import {
   kilocode_users,
 } from '@kilocode/db/schema';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  ...jest.requireActual('@kilocode/web-shared/lib/config.server'),
-  BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID: 'test-byteplus-access',
-}));
 jest.mock('@/lib/coding-plans/byteplus-usage', () => ({
   getBytePlusUsage: jest.fn(),
 }));
@@ -217,6 +213,7 @@ useFakeByokKms();
 beforeEach(() => {
   jest.replaceProperty(process, 'env', {
     ...process.env,
+    BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID: 'test-byteplus-access',
     BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY: 'synthetic-byteplus-secret',
   });
   mockedGetBytePlusUsage.mockResolvedValue({

@@ -199,10 +199,16 @@ describe('impact', () => {
     expect(fetchMock.mock.calls[0]?.[1]?.body).toContain('DispositionCode=REJECTED');
   });
 
-  it('reads the exact selected auth token without supplying the environment token', async () => {
-    const read = jest.fn(async (_name: string, _fallback: string) => ' sts-impact-token ');
+  it('uses the STS account SID for both the reversal URL and authentication', async () => {
+    const read = jest.fn(async (name: string, fallback: string) => {
+      if (name === 'IMPACT_ACCOUNT_SID') return 'sts-impact-account';
+      if (name === 'IMPACT_AUTH_TOKEN') return ' sts-impact-token ';
+      return fallback;
+    });
     installServerSecretRead(
-      Object.assign(read, { fromSts: (name: string) => name === 'IMPACT_AUTH_TOKEN' })
+      Object.assign(read, {
+        fromSts: (name: string) => name === 'IMPACT_ACCOUNT_SID' || name === 'IMPACT_AUTH_TOKEN',
+      })
     );
     const fetchMock = jest.fn<typeof fetch>().mockResolvedValue(
       new Response(
@@ -220,17 +226,20 @@ describe('impact', () => {
     expect(read).not.toHaveBeenCalled();
     await reverseImpactAction({ actionId: '1000.2000.3000' });
 
-    expect(read).toHaveBeenCalledWith('IMPACT_AUTH_TOKEN', '');
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(
+      'https://api.impact.com/Advertisers/sts-impact-account/Actions'
+    );
     expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({
       headers: expect.objectContaining({
         Authorization:
-          'Basic ' + Buffer.from('impact-account-sid: sts-impact-token ').toString('base64'),
+          'Basic ' + Buffer.from('sts-impact-account: sts-impact-token ').toString('base64'),
       }),
     });
   });
 
   it.each(['denied', 'blank'])('fails closed when the selected auth token is %s', async failure => {
-    const read = jest.fn(async (_name: string, _fallback: string) => {
+    const read = jest.fn(async (name: string, fallback: string) => {
+      if (name !== 'IMPACT_AUTH_TOKEN') return fallback;
       if (failure === 'denied') throw new Error('provider diagnostics must not escape');
       return ' \t';
     });

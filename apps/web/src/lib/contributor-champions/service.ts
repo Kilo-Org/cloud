@@ -2,7 +2,7 @@ import 'server-only';
 
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { fetchWithBackoff } from '@kilocode/web-shared/lib/fetchWithBackoff';
-import { CONTRIBUTOR_CHAMPION_TEAM_EMAILS } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import {
   logGitHubAdminFailure,
@@ -39,16 +39,21 @@ const TEAM_LOGIN_LIST = (() => {
 const TEAM_LOGIN_SET = new Set(TEAM_LOGIN_LIST.map(login => login.trim().toLowerCase()));
 
 const TEAM_EMAIL_DOMAINS = new Set(['kilocode.ai', 'kilo.ai']);
-const TEAM_EMAILS = new Set(
-  CONTRIBUTOR_CHAMPION_TEAM_EMAILS.split(',')
-    .map(email => email.trim().toLowerCase())
-    .filter(Boolean)
-);
-function isTeamEmail(email: string | null): boolean {
+async function readTeamEmails(): Promise<ReadonlySet<string>> {
+  const emails = await readServerSecret('CONTRIBUTOR_CHAMPION_TEAM_EMAILS');
+  return new Set(
+    emails
+      .split(',')
+      .map(email => email.trim().toLowerCase())
+      .filter(Boolean)
+  );
+}
+
+function isTeamEmail(email: string | null, teamEmails: ReadonlySet<string>): boolean {
   if (!email) return false;
   const lower = email.trim().toLowerCase();
   const domain = lower.split('@')[1];
-  return (domain !== undefined && TEAM_EMAIL_DOMAINS.has(domain)) || TEAM_EMAILS.has(lower);
+  return (domain !== undefined && TEAM_EMAIL_DOMAINS.has(domain)) || teamEmails.has(lower);
 }
 
 const REPO_OWNER = 'Kilo-Org';
@@ -531,6 +536,7 @@ export async function syncContributorChampionData(): Promise<SyncSummary> {
     }
   );
 
+  const teamEmails = await readTeamEmails();
   let insertedContributionEvents = 0;
   let upsertedContributors = 0;
 
@@ -547,7 +553,7 @@ export async function syncContributorChampionData(): Promise<SyncSummary> {
     }
 
     for (const pullRequest of pullRequestsWithEmail) {
-      if (isTeamEmail(pullRequest.authorEmail)) continue;
+      if (isTeamEmail(pullRequest.authorEmail, teamEmails)) continue;
 
       const contributorRows = await tx
         .insert(contributor_champion_contributors)
@@ -721,8 +727,9 @@ export async function getContributorChampionLeaderboard(): Promise<LeaderboardRo
       c.github_login ASC
   `);
 
+  const teamEmails = await readTeamEmails();
   return rows.rows
-    .filter(row => !isTeamEmail(row.email))
+    .filter(row => !isTeamEmail(row.email, teamEmails))
     .map(row => {
       const suggestedTier = getContributorTierSuggestion({
         contributionsAllTime: row.contributions_all_time,

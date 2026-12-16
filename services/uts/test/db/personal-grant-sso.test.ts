@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { UTS_GRANT_TYPES, utsScopeEntry } from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
@@ -9,6 +10,7 @@ import {
   identityStoreGrants,
 } from '../../src/grants/store';
 import { type SignInStore, identityStoreSignIn } from '../../src/signin/store';
+import { identityStoreThirdParty } from '../../src/third-party/store';
 import { TestDatabase, insertDeviceSession, proofOf } from './harness';
 import { AuthorityFixture, unavailableSsoAuthority } from './sso-stub';
 
@@ -64,6 +66,33 @@ async function insertAccountWithEmail(email: string): Promise<string> {
   return id;
 }
 
+function ssoDomain() {
+  const orgId = randomUUID();
+  const domain = `corp-${randomUUID().slice(0, 8)}.example`;
+  const proof = authorityFixture.policy(orgId, 'required').domain(orgId, domain).connection(orgId, {
+    workosConnectionId: `conn_${randomUUID()}`,
+    workosOrganizationId: `workos_${randomUUID()}`,
+  });
+  return { domain, proof };
+}
+
+type BrowserProof = { workosConnectionId: string; workosOrganizationId: string | null };
+type BrowserFixture = { id: string; authTime: Date; hash: Buffer; amr: string[] };
+
+async function browserSession(accountId: string, proof?: BrowserProof): Promise<BrowserFixture> {
+  const authTime = new Date();
+  const hash = sha256(token());
+  const amr = proof ? ['sso'] : ['oauth'];
+  const { rows } = await owner.query<{ id: string }>(
+    `INSERT INTO uts.browser_sessions (account_id, token_hash, auth_time, amr, idle_expires_at,
+       expires_at, sso_connection_id, sso_organization_id)
+     VALUES ($1, $2, $3, $4, now() + interval '14 days', now() + interval '29 days', $5, $6)
+     RETURNING id`,
+    [accountId, hash, authTime, amr, proof?.workosConnectionId, proof?.workosOrganizationId]
+  );
+  return { id: rows[0].id, authTime, hash, amr };
+}
+
 type CodeFixture = {
   exchange: ExchangeCodeInput & { refreshToken: string };
   jkt: Buffer;
@@ -72,7 +101,7 @@ type CodeFixture = {
 async function issuePersonalCode(
   grants: GrantStore,
   accountId: string,
-  browserSessionId: string | null = null,
+  session: BrowserFixture | null = null,
   scopes: readonly string[] = ['gateway:models.read']
 ): Promise<CodeFixture> {
   const code = token();
@@ -84,14 +113,14 @@ async function issuePersonalCode(
     codeHash: sha256(code),
     client: { kind: 'first_party', clientId: 'kilo-cli', dpopJkt: jkt },
     accountId,
-    browserSessionId,
+    browserSessionId: session?.id ?? null,
     redirectUri: 'http://127.0.0.1:4100/callback',
     audiences: [...new Set(scopes.map(scope => scope.split(':')[0]))],
     scopes: [...scopes],
     orgId: null,
     codeChallenge: challenge,
-    authTime: new Date(),
-    amr: ['passkey'],
+    authTime: session?.authTime ?? new Date(),
+    amr: session?.amr ?? ['passkey'],
   });
   expect(outcome).toMatchObject({ outcome: 'issued' });
   const refreshToken = `kilo_rt_${token()}`;
@@ -113,32 +142,27 @@ async function issuePersonalCode(
   };
 }
 
-async function personalGrant(grants: GrantStore, accountId: string) {
-  const fixture = await issuePersonalCode(grants, accountId);
+async function personalGrant(grants: GrantStore, accountId: string, session?: BrowserFixture) {
+  const fixture = await issuePersonalCode(grants, accountId, session);
   const result = await grants.exchangeCode(fixture.exchange);
   expect(result.outcome).toBe('issued');
   return fixture;
 }
 
-async function browserSessionHash(accountId: string): Promise<Buffer> {
-  const value = token();
-  await owner.query(
-    `INSERT INTO uts.browser_sessions (account_id, token_hash, auth_time, amr, idle_expires_at, expires_at)
-     VALUES ($1, $2, now(), '{oauth}', now() + interval '14 days', now() + interval '29 days')`,
-    [accountId, sha256(value)]
-  );
-  return sha256(value);
-}
-
-async function approvedPersonalDeviceCode(signIn: SignInStore, accountId: string) {
+async function approvedPersonalDeviceCode(
+  signIn: SignInStore,
+  session: BrowserFixture,
+  clientId = 'kilo-cli',
+  scopes = ['gateway:models.read']
+) {
   const code = token();
   const userCodeHash = randomBytes(32);
   expect(
     await signIn.createDeviceCode({
       deviceCodeHash: sha256(code),
       userCodeHash,
-      clientId: 'kilo-cli',
-      scopes: ['gateway:models.read'],
+      clientId,
+      scopes,
       orgId: null,
       network: {
         userAgent: 'test browser',
@@ -160,13 +184,16 @@ async function approvedPersonalDeviceCode(signIn: SignInStore, accountId: string
       environment,
       userCodeHash,
       deviceCodeId,
-      sessionTokenHash: await browserSessionHash(accountId),
+      sessionTokenHash: session.hash,
       clientIp: '192.0.2.10',
       source: 'typed',
       approve: true,
+      ...(clientId === 'kilo-cli'
+        ? {}
+        : { thirdParty: { orgId: null, consent: scopes, scopes: utsScopeEntry } }),
     })
   ).toBe('approved');
-  return code;
+  return { code, deviceCodeId };
 }
 
 function deviceExchangeInput(code: string, grantId: string) {
@@ -198,6 +225,192 @@ function refreshInput(fixture: CodeFixture) {
   } as const;
 }
 
+describe('personal grants from a verified SSO browser session', () => {
+  it.each(['authorization_code', 'device_code'] as const)(
+    'persists and admits matching SSO proof from a first-party %s under enforce',
+    async flow => {
+      const { domain, proof } = ssoDomain();
+      const accountId = await insertAccountWithEmail(`employee@${domain}`);
+      const session = await browserSession(accountId, proof);
+
+      let issued: {
+        grantId: string;
+        tokenHash: Uint8Array;
+        jkt: Uint8Array;
+        codeHash: Uint8Array;
+      };
+      let codeSource: string;
+      const expectedMint = {
+        outcome: 'issued',
+        orgId: null,
+        ssoOrganizationId: proof.workosOrganizationId,
+      };
+      if (flow === 'authorization_code') {
+        const { exchange, jkt } = await issuePersonalCode(enforceGrants, accountId, session);
+        expect(await enforceGrants.exchangeCode(exchange)).toMatchObject(expectedMint);
+        issued = {
+          grantId: exchange.grantId,
+          tokenHash: exchange.refreshTokenHash,
+          jkt,
+          codeHash: exchange.codeHash,
+        };
+        codeSource = 'uts.authorization_codes WHERE code_hash = $1';
+      } else {
+        const { code } = await approvedPersonalDeviceCode(enforceSignIn, session);
+        const exchange = deviceExchangeInput(code, randomUUID());
+        expect(await enforceSignIn.exchangeDeviceCode(exchange)).toMatchObject(expectedMint);
+        issued = {
+          grantId: exchange.firstParty.grantId,
+          tokenHash: exchange.refreshTokenHash,
+          jkt: exchange.firstParty.proof.jkt,
+          codeHash: exchange.deviceCodeHash,
+        };
+        codeSource = 'uts.device_codes WHERE device_code_hash = $1';
+      }
+
+      const code = await owner.query(
+        `SELECT org_id, selected_sso_connection, selected_sso_organization, selected_sso_activation
+         FROM ${codeSource}`,
+        [issued.codeHash]
+      );
+      expect(code.rows).toEqual([
+        {
+          org_id: null,
+          selected_sso_connection: proof.workosConnectionId,
+          selected_sso_organization: proof.workosOrganizationId,
+          selected_sso_activation: expect.any(String),
+        },
+      ]);
+      const grant = await owner.query(
+        `SELECT org_id, selected_sso_connection, selected_sso_organization, selected_sso_activation
+         FROM uts.refresh_grants WHERE id = $1`,
+        [issued.grantId]
+      );
+      expect(grant.rows).toEqual(code.rows);
+      expect(
+        await enforceGrants.refreshFirstParty({
+          environment,
+          grantId: issued.grantId,
+          tokenHash: issued.tokenHash,
+          clientId: 'kilo-cli',
+          proof: proofOf(issued.jkt),
+          scopes: null,
+          resources: null,
+        })
+      ).toMatchObject({ outcome: 'issued', orgId: null });
+    }
+  );
+
+  it.each(['authorization_code', 'device_code'] as const)(
+    'persists and admits matching SSO proof for a third-party %s family under enforce',
+    async flow => {
+      const { domain, proof } = ssoDomain();
+      const accountId = await insertAccountWithEmail(`employee@${domain}`);
+      const session = await browserSession(accountId, proof);
+      const clientId = `https://client.example.com/${randomUUID()}/client.json`;
+      const redirectUri = 'https://client.example.com/callback';
+      const scopes = ['kilo-mcp:catalog.read'];
+      const thirdParty = identityStoreThirdParty(
+        new IdentityStore(app),
+        authorityFixture.orgs,
+        authorityFixture.sso
+      );
+      await thirdParty.saveClient({
+        clientId,
+        metadata: {
+          client_id: clientId,
+          client_name: 'Example MCP client',
+          redirect_uris: flow === 'authorization_code' ? [redirectUri] : [],
+          grant_types:
+            flow === 'authorization_code'
+              ? [UTS_GRANT_TYPES.authorizationCode, UTS_GRANT_TYPES.refreshToken]
+              : [UTS_GRANT_TYPES.deviceCode],
+        },
+        etag: '"v1"',
+        cacheSeconds: 600,
+        expectedFetchedAt: null,
+      });
+      const refreshTokenHash = sha256(token());
+      const selection = { environment, clientId, refreshTokenHash, scopes: null, resources: null };
+      let familyId: string;
+      if (flow === 'authorization_code') {
+        const consent = await thirdParty.grantConsent({
+          environment,
+          sessionTokenHash: session.hash,
+          clientId,
+          orgId: null,
+          scopes,
+        });
+        if (consent.outcome !== 'granted') throw new Error(`expected consent, got ${consent.outcome}`);
+        const codeHash = sha256(token());
+        const codeChallenge = sha256(token()).toString('base64url');
+        expect(
+          await enforceGrants.issueCode({
+            environment,
+            codeHash,
+            client: { kind: 'third_party', clientId, consentId: consent.consentId },
+            accountId,
+            browserSessionId: session.id,
+            redirectUri,
+            audiences: ['kilo-mcp'],
+            scopes,
+            orgId: null,
+            codeChallenge,
+            authTime: session.authTime,
+            amr: session.amr,
+          })
+        ).toEqual({ outcome: 'issued', orgRole: null });
+        familyId = randomUUID();
+        expect(
+          await enforceGrants.exchangeCode({
+            ...selection,
+            codeHash,
+            redirectUri,
+            codeChallenge,
+            binding: { kind: 'third_party' },
+            grantId: familyId,
+          })
+        ).toMatchObject({ outcome: 'issued', ssoOrganizationId: proof.workosOrganizationId });
+      } else {
+        const { code, deviceCodeId } = await approvedPersonalDeviceCode(
+          enforceSignIn,
+          session,
+          clientId,
+          scopes
+        );
+        familyId = deviceCodeId;
+        expect(
+          await enforceSignIn.exchangeDeviceCode({ ...selection, deviceCodeHash: sha256(code) })
+        ).toMatchObject({ outcome: 'issued', ssoOrganizationId: proof.workosOrganizationId });
+      }
+
+      const family = await owner.query(
+        `SELECT org_id, selected_sso_browser_session_id, selected_sso_connection, selected_sso_organization
+         FROM uts.third_party_grant_families WHERE id = $1`,
+        [familyId]
+      );
+      expect(family.rows).toEqual([
+        {
+          org_id: null,
+          selected_sso_browser_session_id: session.id,
+          selected_sso_connection: proof.workosConnectionId,
+          selected_sso_organization: proof.workosOrganizationId,
+        },
+      ]);
+      expect(
+        await enforceGrants.refreshThirdParty({
+          environment,
+          clientId,
+          tokenHash: refreshTokenHash,
+          newTokenHash: sha256(token()),
+          scopes: null,
+          resources: null,
+        })
+      ).toMatchObject({ outcome: 'issued', orgId: null, familyId });
+    }
+  );
+});
+
 describe('personal grant domain SSO', () => {
   it('refreshes a NULL-proof personal grant on a non-SSO domain', async () => {
     const accountId = await insertAccountWithEmail(`user-${randomUUID()}@plain.example`);
@@ -210,47 +423,43 @@ describe('personal grant domain SSO', () => {
     });
   });
 
-  it('logs and allows under observe, refuses under enforce, when the primary-email domain requires SSO the grant does not prove', async () => {
-    const orgId = randomUUID();
-    const domain = `corp-${randomUUID().slice(0, 8)}.example`;
-    authorityFixture
-      .policy(orgId, 'required')
-      .domain(orgId, domain)
-      .connection(orgId, {
-        workosConnectionId: `conn_${randomUUID()}`,
-        workosOrganizationId: `workos_${randomUUID()}`,
-      });
-    const email = `employee@${domain}`;
-    const accountId = await insertAccountWithEmail(email);
-    // The legacy grant predates enforcement: it was issued with no SSO proof at all.
-    const fixture = await personalGrant(observeGrants, accountId);
+  it.each(['missing', 'foreign'] as const)(
+    'logs and allows %s proof under observe, refuses under enforce',
+    async kind => {
+      const { domain } = ssoDomain();
+      const email = `employee@${domain}`;
+      const accountId = await insertAccountWithEmail(email);
+      const session =
+        kind === 'foreign' ? await browserSession(accountId, ssoDomain().proof) : undefined;
+      const fixture = await personalGrant(observeGrants, accountId, session);
 
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    try {
-      expect(await observeGrants.refreshFirstParty(refreshInput(fixture))).toMatchObject({
-        outcome: 'issued',
-      });
-      const lines = warn.mock.calls.map(call => String(call[0]));
-      const mismatch = lines
-        .map(line => JSON.parse(line) as Record<string, unknown>)
-        .find(entry => entry.event === 'uts.grant.personal_domain_sso_mismatch');
-      expect(mismatch).toEqual({
-        event: 'uts.grant.personal_domain_sso_mismatch',
-        flow: 'first_party_refresh',
-        mode: 'observe',
-        hasProof: false,
-        clientKind: 'first_party',
-      });
-      expect(lines.join('\n')).not.toContain(email);
-      expect(lines.join('\n')).not.toContain(accountId);
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        expect(await observeGrants.refreshFirstParty(refreshInput(fixture))).toMatchObject({
+          outcome: 'issued',
+        });
+        const lines = warn.mock.calls.map(call => String(call[0]));
+        const mismatch = lines
+          .map(line => JSON.parse(line) as Record<string, unknown>)
+          .find(entry => entry.event === 'uts.grant.personal_domain_sso_mismatch');
+        expect(mismatch).toEqual({
+          event: 'uts.grant.personal_domain_sso_mismatch',
+          flow: 'first_party_refresh',
+          mode: 'observe',
+          hasProof: kind === 'foreign',
+          clientKind: 'first_party',
+        });
+        expect(lines.join('\n')).not.toContain(email);
+        expect(lines.join('\n')).not.toContain(accountId);
 
-      expect(await enforceGrants.refreshFirstParty(refreshInput(fixture))).toEqual({
-        outcome: 'invalid_grant',
-      });
-    } finally {
-      warn.mockRestore();
+        expect(await enforceGrants.refreshFirstParty(refreshInput(fixture))).toEqual({
+          outcome: 'invalid_grant',
+        });
+      } finally {
+        warn.mockRestore();
+      }
     }
-  });
+  );
 
   it('refuses a silent-org mint past a personal domain-SSO mandate non-terminally', async () => {
     const domainOrg = randomUUID();
@@ -406,22 +615,21 @@ describe('personal code exchange domain SSO', () => {
     });
   });
 
-  it('still exchanges a personal code approved by a foreign-SSO browser session', async () => {
-    // The issuing session's SSO provenance is not the grant's stored proof: a session that
-    // signed in through an unrelated organization may approve a personal grant, and the
-    // personal checks must not gate on that connection.
-    const accountId = await insertAccountWithEmail(`user-${randomUUID()}@plain.example`);
-    const session = await owner.query<{ id: string }>(
-      `INSERT INTO uts.browser_sessions
-         (account_id, token_hash, auth_time, amr, idle_expires_at, expires_at,
-          sso_connection_id, sso_organization_id)
-       VALUES ($1, $2, now(), '{sso}', now() + interval '14 days', now() + interval '30 days', $3, $4)
-       RETURNING id`,
-      [accountId, randomBytes(32), `conn_${randomUUID()}`, `workos_${randomUUID()}`]
+  it('does not stamp provenance that the live connection does not verify', async () => {
+    const { domain, proof } = ssoDomain();
+    const accountId = await insertAccountWithEmail(`employee@${domain}`);
+    const session = await browserSession(accountId, {
+      ...proof,
+      workosOrganizationId: `workos_${randomUUID()}`,
+    });
+    const fixture = await issuePersonalCode(observeGrants, accountId, session);
+    const stored = await owner.query(
+      'SELECT selected_sso_connection FROM uts.authorization_codes WHERE code_hash = $1',
+      [fixture.exchange.codeHash]
     );
-    const fixture = await issuePersonalCode(enforceGrants, accountId, session.rows[0].id);
+    expect(stored.rows).toEqual([{ selected_sso_connection: null }]);
     expect(await enforceGrants.exchangeCode(fixture.exchange)).toMatchObject({
-      outcome: 'issued',
+      outcome: 'invalid_grant',
     });
   });
 });
@@ -499,7 +707,10 @@ describe('personal device-code exchange domain SSO', () => {
       });
 
     const observedAccount = await insertAccountWithEmail(`one@${domain}`);
-    const observedCode = await approvedPersonalDeviceCode(observeSignIn, observedAccount);
+    const { code: observedCode } = await approvedPersonalDeviceCode(
+      observeSignIn,
+      await browserSession(observedAccount)
+    );
     const observedGrantId = randomUUID();
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
@@ -520,7 +731,10 @@ describe('personal device-code exchange domain SSO', () => {
     ).toHaveLength(1);
 
     const enforcedAccount = await insertAccountWithEmail(`two@${domain}`);
-    const enforcedCode = await approvedPersonalDeviceCode(observeSignIn, enforcedAccount);
+    const { code: enforcedCode } = await approvedPersonalDeviceCode(
+      observeSignIn,
+      await browserSession(enforcedAccount)
+    );
     const enforcedGrantId = randomUUID();
     expect(
       await enforceSignIn.exchangeDeviceCode(deviceExchangeInput(enforcedCode, enforcedGrantId))

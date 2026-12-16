@@ -818,7 +818,7 @@ END)))`
     ),
     check(
       'refresh_grants_selected_sso_shape',
-      sql`((num_nulls(selected_sso_connection, selected_sso_organization, selected_sso_activation) = 3) OR ((org_id IS NOT NULL) AND (num_nulls(selected_sso_connection, selected_sso_organization, selected_sso_activation) = 0)))`
+      sql`(num_nulls(selected_sso_connection, selected_sso_organization, selected_sso_activation) = ANY (ARRAY[0, 3]))`
     ),
   ]
 );
@@ -887,7 +887,7 @@ export const thirdPartyGrantFamilies = uts.table(
     ),
     check(
       'third_party_selected_sso_shape',
-      sql`((num_nulls(selected_sso_browser_session_id, selected_sso_connection, selected_sso_organization) = 3) OR ((org_id IS NOT NULL) AND (num_nulls(selected_sso_browser_session_id, selected_sso_connection, selected_sso_organization) = 0)))`
+      sql`(num_nulls(selected_sso_browser_session_id, selected_sso_connection, selected_sso_organization) = ANY (ARRAY[0, 3]))`
     ),
   ]
 );
@@ -1430,7 +1430,7 @@ END`
     ),
     check(
       'authorization_codes_selected_sso_shape',
-      sql`((num_nulls(selected_sso_connection, selected_sso_organization, selected_sso_activation) = 3) OR ((org_id IS NOT NULL) AND (num_nulls(selected_sso_connection, selected_sso_organization, selected_sso_activation) = 0)))`
+      sql`(num_nulls(selected_sso_connection, selected_sso_organization, selected_sso_activation) = ANY (ARRAY[0, 3]))`
     ),
   ]
 );
@@ -1612,7 +1612,7 @@ export const deviceCodes = uts.table(
     check('device_codes_city_check', sql`(length(city) <= 128)`),
     check(
       'device_codes_selected_sso_shape',
-      sql`(((num_nulls(selected_sso_connection, selected_sso_organization, selected_sso_activation) = 3) OR ((org_id IS NOT NULL) AND (status = ANY (ARRAY['approved'::uts.device_code_status, 'consumed'::uts.device_code_status])) AND (num_nulls(selected_sso_connection, selected_sso_organization, selected_sso_activation) = 0))) AND (((client_id)::text !~~ 'https://%'::text) OR (org_id IS NULL)))`
+      sql`(((num_nulls(selected_sso_connection, selected_sso_organization, selected_sso_activation) = 3) OR (((client_id)::text !~~ 'https://%'::text) AND (status = ANY (ARRAY['approved'::uts.device_code_status, 'consumed'::uts.device_code_status])) AND (num_nulls(selected_sso_connection, selected_sso_organization, selected_sso_activation) = 0))) AND (((client_id)::text !~~ 'https://%'::text) OR (org_id IS NULL)))`
     ),
     check(
       'device_codes_lifetime',

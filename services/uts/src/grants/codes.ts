@@ -22,7 +22,7 @@ import {
 } from '../db/schema';
 import { recordDeviceSignIn } from '../notices/sign-in';
 import { feedEntriesOfTransaction } from '../revocation/store';
-import type { OrgAuthorityAnswer } from '../sso-authority/ports';
+import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
 import { lockSubjectShared } from '../subjects/authority-locks';
 import {
   authorityForBoundRow,
@@ -33,13 +33,19 @@ import {
   selectedOrgAuthorityIsCurrent,
   selectedOrgSsoFromBrowser,
   selectedOrgSsoRequirement,
+  type OrgProof,
 } from '../subjects/selected-sso';
 import { allowsRefreshGrant } from '../third-party/store';
 import { base64url } from '../token/credentials';
 import { accessTokenLifetimeSeconds } from '../token/mint';
 import { endGrant } from './end';
 import { codeIssuanceAllowed, grantIssuanceAllowed } from './limits';
-import { noPersonalGrantSso, personalGrantSsoAllows, type PersonalGrantSso } from './personal-sso';
+import {
+  noPersonalGrantSso,
+  personalGrantSsoAllows,
+  personalSsoFromBrowser,
+  type PersonalGrantSso,
+} from './personal-sso';
 import {
   consumeProof,
   FIRST_PARTY_REFRESH_LIFETIMES,
@@ -71,7 +77,8 @@ export async function subjectIsUnrevoked(
 export async function issueCode(
   tx: UtsDb,
   input: IssueCodeInput,
-  authority: OrgAuthorityAnswer | null
+  authority: OrgAuthorityAnswer | null,
+  sessionSso: OrgAuthority | null
 ): Promise<IssueCodeResult> {
   const { accountId, orgId, client, scopes, audiences, browserSessionId, redirectUri } = input;
   await lockSubjectShared(tx, accountId);
@@ -80,11 +87,16 @@ export async function issueCode(
   // A browser approval is only as live as the session that rendered it, so an ended or expired
   // session cannot mint a code even where the request needs no organization proof.
   let sessionAuthTimeMatches = false;
+  let personalProof: OrgProof | null = null;
   if (browserSessionId !== null) {
     const [session] = await tx
       .select({
         id: browserSessions.id,
         authTimeMatches: sql<boolean>`date_trunc('milliseconds', ${browserSessions.authTime}) = ${input.authTime.toISOString()}::timestamptz`,
+        amr: browserSessions.amr,
+        ssoConnectionId: browserSessions.ssoConnectionId,
+        ssoOrganizationId: browserSessions.ssoOrganizationId,
+        selectedSsoActivation: browserSessions.selectedSsoActivation,
       })
       .from(browserSessions)
       .where(
@@ -98,6 +110,8 @@ export async function issueCode(
       .for('share');
     if (!session) return { outcome: 'access_denied' };
     sessionAuthTimeMatches = session.authTimeMatches;
+    if (orgId === null && sessionAuthTimeMatches)
+      personalProof = personalSsoFromBrowser(session, sessionSso);
   }
   const mcp = scopes.includes(MCP_SCOPE);
   const mobile = orgId !== null && scopes.includes(MOBILE_SCOPE);
@@ -180,8 +194,8 @@ export async function issueCode(
           input.authTime.toISOString(),
           orgId
         )
-      : null;
-  if (requiresProof && proof === null) return { outcome: 'access_denied' };
+      : personalProof;
+  if (requiresProof && (orgId === null || proof === null)) return { outcome: 'access_denied' };
   if (
     cliOrg?.kind === 'required' &&
     (proof?.connection !== cliOrg.connection || proof?.organization !== cliOrg.organization)
@@ -423,10 +437,8 @@ export async function exchangeCode(
       .for('share');
     if (!liveSession) return { outcome: 'invalid_grant', feedEntries: [] };
   }
-  // A personal code has no organization authority to re-check, so the stored proof the grant
-  // it creates will carry and the account's primary-email domain are checked here instead
-  // (src/grants/personal-sso.ts). The issuing session's own SSO provenance is not that proof:
-  // a foreign-SSO session may still approve a personal grant, exactly as it could before.
+  // A personal code re-checks its stored proof against the original connection and the
+  // account's primary-email domain before copying that proof into the grant.
   if (
     code.orgId === null &&
     !personalGrantSsoAllows(
@@ -535,19 +547,17 @@ export async function exchangeCode(
       if (!(await consumeFreshCode(tx, key, grantId))) {
         return { outcome: 'invalid_grant', feedEntries: [] };
       }
-      const codeOrgSso =
-        code.orgId !== null &&
+      const hasSelectedSso =
         code.browserSessionId !== null &&
         code.selectedSsoConnection !== null &&
         code.selectedSsoOrganization !== null;
       // Emit the session's real SSO organization even without a selected-org proof, so a
       // cross-organization token carries true provenance instead of an `amr`-only admission.
-      ssoOrganizationId =
-        codeOrgSso && code.orgId !== null
-          ? code.selectedSsoOrganization
-          : code.browserSessionId === null
-            ? null
-            : await browserSessionSsoOrganization(tx, code.browserSessionId);
+      ssoOrganizationId = hasSelectedSso
+        ? code.selectedSsoOrganization
+        : code.browserSessionId === null
+          ? null
+          : await browserSessionSsoOrganization(tx, code.browserSessionId);
       await createThirdPartyFamily(tx, {
         refreshable: activeConsent.refreshToken,
         id: grantId,
@@ -558,9 +568,9 @@ export async function exchangeCode(
         orgId: code.orgId,
         authTime: code.authTime,
         amr: code.amr,
-        selectedSsoBrowserSessionId: codeOrgSso ? code.browserSessionId : null,
-        selectedSsoConnection: codeOrgSso ? code.selectedSsoConnection : null,
-        selectedSsoOrganization: codeOrgSso ? code.selectedSsoOrganization : null,
+        selectedSsoBrowserSessionId: hasSelectedSso ? code.browserSessionId : null,
+        selectedSsoConnection: hasSelectedSso ? code.selectedSsoConnection : null,
+        selectedSsoOrganization: hasSelectedSso ? code.selectedSsoOrganization : null,
         ssoOrganizationId,
       });
       deadline = activeConsent.refreshToken

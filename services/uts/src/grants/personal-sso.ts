@@ -1,5 +1,6 @@
 import type { OrgBinding } from '../sso-authority/prefetch';
 import {
+  browserSessionProofMatches,
   proofMatches,
   ssoAuthorityForConnection,
   ssoAuthorityForDomain,
@@ -7,7 +8,12 @@ import {
   type OrgAuthority,
 } from '../sso-authority/ports';
 import { mailboxDomain } from '../subjects/credential-authority';
-import { orgAuthorityUnavailable, originalConnectionLive } from '../subjects/selected-sso';
+import {
+  localSsoActivation,
+  orgAuthorityUnavailable,
+  originalConnectionLive,
+  type OrgProof,
+} from '../subjects/selected-sso';
 
 /**
  * How a personal (organization-less) grant statement treats a primary-email domain whose
@@ -74,6 +80,29 @@ export async function resolvePersonalGrantSso(
       : ssoAuthorityForDomain(ports.sso, mailboxDomain(binding.primaryEmail)),
   ]);
   return { mode, sessionSso, domainSso };
+}
+
+/** Carry only the live WorkOS proof of the approving session, not the requested grant's AMR. */
+export function personalSsoFromBrowser(
+  session: {
+    id: string;
+    amr: readonly string[];
+    ssoConnectionId: string | null;
+    ssoOrganizationId: string | null;
+    selectedSsoActivation: string | null;
+  },
+  authority: OrgAuthority | null | undefined
+): OrgProof | null {
+  const { ssoConnectionId: connection, ssoOrganizationId: organization } = session;
+  if (connection === null || organization === null || !session.amr.includes('sso')) return null;
+  if (authority?.kind === 'unavailable') orgAuthorityUnavailable();
+  if (authority?.kind !== 'ok' || !browserSessionProofMatches(authority, session)) return null;
+  return {
+    connection,
+    organization,
+    activation:
+      session.selectedSsoActivation ?? localSsoActivation(session.id, authority.appOrganizationId),
+  };
 }
 
 type PersonalProof = { connection: string | null; organization: string | null };

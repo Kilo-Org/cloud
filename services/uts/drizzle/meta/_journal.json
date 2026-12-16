@@ -596,6 +596,20 @@
       "when": 1797299200000,
       "tag": "0084_drop_legacy_lookup_pat",
       "breakpoints": true
+    },
+    {
+      "idx": 85,
+      "version": "7",
+      "when": 1797382152786,
+      "tag": "0085_personal_grant_sso_proof",
+      "breakpoints": true
+    },
+    {
+      "idx": 86,
+      "version": "7",
+      "when": 1797382153615,
+      "tag": "0086_validate_personal_grant_sso_proof",
+      "breakpoints": true
     }
   ]
 }

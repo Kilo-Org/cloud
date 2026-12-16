@@ -98,7 +98,6 @@ export const workspaceScmGrantSchema = workspaceScmShape.superRefine((grant, ctx
 });
 export type WorkspaceScmGrant = z.infer<typeof workspaceScmGrantSchema>;
 
-/** The workspace names a repository the platform cannot issue a contained capability for. */
 /** Issuance did not answer before the deadline of the work that needed it. */
 export class WorkspaceScmIssueTimeout extends Error {
   constructor() {
@@ -107,6 +106,7 @@ export class WorkspaceScmIssueTimeout extends Error {
   }
 }
 
+/** The workspace names a repository the platform cannot issue a contained capability for. */
 export class WorkspaceScmRefusal extends Error {
   constructor(readonly reason: 'unsupported_repository_platform' | 'unsupported_repository_host') {
     super('The workspace repository cannot use a contained credential');

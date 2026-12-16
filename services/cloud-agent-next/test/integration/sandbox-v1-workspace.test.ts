@@ -3892,12 +3892,15 @@ describe('sandbox v1 workspace SCM admission', () => {
    * admission. On EC2 only the BYOC stack lookup is replaced; the instance record is stored as
    * the EC2 provider stores it.
    */
-  async function readySandbox(kind: Kind) {
-    const { stub, provider } = await adoptedStub({
-      mode: 'repository',
-      repositories: [{ fullName: 'o/r' }],
-      ...(kind === 'aws-ec2' ? ec2Placement : {}),
-    });
+  async function readySandbox(kind: Kind, testEnv: Record<string, unknown> = {}) {
+    const { stub, provider } = await adoptedStub(
+      {
+        mode: 'repository',
+        repositories: [{ fullName: 'o/r' }],
+        ...(kind === 'aws-ec2' ? ec2Placement : {}),
+      },
+      testEnv
+    );
     if (kind === 'aws-ec2')
       await runInDurableObject(stub, async (instance, state) => {
         Reflect.set(instance, 'resolveAwsEc2Configuration', async () => EC2_TEST_CONFIG);
@@ -3976,6 +3979,71 @@ describe('sandbox v1 workspace SCM admission', () => {
       writeWorkspaceScmGrant(db, change(grant));
     });
   }
+
+  const readGrant = (stub: Awaited<ReturnType<typeof adoptedStub>>['stub']) =>
+    runInDurableObject(stub, async (_instance, state) =>
+      readWorkspaceScmGrant(drizzle(state.storage, { logger: false }))
+    );
+
+  describe('renewal', () => {
+    /** Moves the grant inside the renewal window, as time would. */
+    const dueForRenewal = (grant: WorkspaceScmGrant) => ({
+      ...grant,
+      expiresAt: Date.now() + 60_000,
+    });
+
+    it('renews a grant that is due with a new capability and keeps the alias', async () => {
+      const { stub, alias, admit, admitted } = await readySandbox('kilo-managed');
+      const before = await readGrant(stub);
+      if (before === null) throw new Error('Expected a workspace grant');
+      await changeGrant(stub, dueForRenewal);
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      const after = await readGrant(stub);
+      expect(after).toMatchObject({ allocationId: before.allocationId, scm: { alias } });
+      expect(after?.scm.capability?.credential).toMatch(/^kgh2\./);
+      expect(after?.scm.capability?.credential).not.toBe(before.scm.capability?.credential);
+      expect(after?.expiresAt).toBeGreaterThan(Date.now() + 60 * 60_000);
+      await expect(admit(alias)).resolves.toEqual(admitted);
+    });
+
+    it('revokes the grant when the broker refuses its renewal', async () => {
+      let issued = 0;
+      const broker = createFakeCredentialBroker();
+      const { stub, alias, admit, admitted, refused } = await readySandbox('kilo-managed', {
+        GIT_TOKEN_SERVICE: {
+          issueGitHubSessionCapability: async (params: { githubRepo?: string }) =>
+            (issued += 1) === 1
+              ? broker.issueGitHubSessionCapability(params)
+              : { success: false, reason: 'repository_not_installed' },
+        },
+      });
+      await expect(admit(alias)).resolves.toEqual(admitted);
+      await changeGrant(stub, dueForRenewal);
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      expect(issued).toBe(2);
+      await expect(readGrant(stub)).resolves.toBeNull();
+      await expect(admit(alias)).resolves.toEqual(refused);
+    });
+
+    it('keeps the grant when its renewal fails for a while, so the alarm retries', async () => {
+      let issued = 0;
+      const broker = createFakeCredentialBroker();
+      const { stub, alias } = await readySandbox('kilo-managed', {
+        GIT_TOKEN_SERVICE: {
+          issueGitHubSessionCapability: async (params: { githubRepo?: string }) =>
+            (issued += 1) === 1
+              ? broker.issueGitHubSessionCapability(params)
+              : { success: false, reason: 'service_unavailable' },
+        },
+      });
+      await changeGrant(stub, dueForRenewal);
+      const due = await readGrant(stub);
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      expect(issued).toBe(2);
+      await expect(readGrant(stub)).resolves.toEqual(due);
+      expect(due?.scm.alias).toBe(alias);
+    });
+  });
 
   type Sandbox = Awaited<ReturnType<typeof readySandbox>>;
   const refusals: Array<[string, (sandbox: Sandbox) => Promise<unknown>]> = [

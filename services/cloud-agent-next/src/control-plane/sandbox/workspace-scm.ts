@@ -100,6 +100,9 @@ async function beforeDeadline<T>(work: Promise<T>, deadlineAt: number): Promise<
   }
 }
 
+/** How long one alarm renewal may wait for the broker before the alarm backs off. */
+const RENEWAL_TIMEOUT_MS = 30_000;
+
 /** Issuance attempts for one preparation; a refusal is never retried. */
 const ISSUE_ATTEMPTS = 3;
 const ISSUE_RETRY_DELAYS_MS = [500, 1500] as const;
@@ -246,16 +249,22 @@ export function createWorkspaceScm(
         ? null
         : parsePersistedPrepareSpec(workspace.prepareSpecJson);
     if (workspace === null || persisted === null || authority(state) === null) {
-      dropWorkspaceScmGrant(platform, db, 'renewal_not_live');
+      await platform.enqueue(async () => {
+        if (sameGrant(readWorkspaceScmGrant(db), grant))
+          dropWorkspaceScmGrant(platform, db, 'renewal_not_live');
+      });
       return;
     }
     let renewed: WorkspaceScmGrant;
     try {
-      renewed = await issue(
-        workspace,
-        grant.allocationId,
-        workspaceScmTargets(persisted),
-        withoutCachedCapabilities(grant)
+      renewed = await beforeDeadline(
+        issue(
+          workspace,
+          grant.allocationId,
+          workspaceScmTargets(persisted),
+          withoutCachedCapabilities(grant)
+        ),
+        Math.min(grant.expiresAt, Date.now() + RENEWAL_TIMEOUT_MS)
       );
     } catch (error) {
       const failure = workspaceScmIssueFailure(error);

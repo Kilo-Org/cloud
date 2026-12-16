@@ -786,7 +786,7 @@ export async function handleToken(request: Request, deps: TokenDeps): Promise<Re
             response = await deps.homeWidgetGrant(request, form.params);
           } else if (
             deps.workloadOidcGrant &&
-            serviceAccountId.status === 'duplicate' &&
+            serviceAccountId.status === 'repeated' &&
             subjectType.status === 'present' &&
             (subjectType.value === UTS_ID_TOKEN_TYPE_URN ||
               subjectType.value === UTS_JWT_TOKEN_TYPE_URN)

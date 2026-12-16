@@ -144,6 +144,28 @@ describe('modelsDevV2Pricing', () => {
     ]);
   });
 
+  test('a separate weekend discount does not suppress a holiday-exempt weekday surcharge', () => {
+    const tiers = modelsDevV2Pricing({
+      text,
+      multipliers: [
+        { when: { ...peak, not: { holiday: { equals: 'CN' } } }, factor: 2 },
+        { when: { utc_days: { in: ['sat', 'sun'] } }, factor: 0.5 },
+      ],
+    });
+    expect(tiers?.[0].time_adjustments).toEqual(
+      expect.arrayContaining([
+        { days: [0, 6], start: '00:00', end: '24:00', multiplier: 0.5 },
+        {
+          days: [1, 2, 3, 4, 5],
+          start: '01:00',
+          end: '04:00',
+          multiplier: 2,
+          exclude_holidays: 'CN',
+        },
+      ])
+    );
+  });
+
   test('skips entire unsupported conditions, including nested and mixed predicates', () => {
     const priority = { service_tier: { equals: 'priority' } };
     const pricing = modelsDevV2Pricing({

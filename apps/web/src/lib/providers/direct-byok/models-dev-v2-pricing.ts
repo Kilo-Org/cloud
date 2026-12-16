@@ -171,11 +171,11 @@ export function modelsDevV2Pricing(cost: unknown): CustomPricingTiers | undefine
         const replacement = ratesAt(text, start_context_length, time);
         let factor = 1;
         let exclude_holidays: Window['exclude_holidays'];
-        for (const rule of multipliers) {
-          if (!rule.when.matches(time)) continue;
+        const active = multipliers.filter(rule => rule.when.matches(time));
+        for (const rule of active) {
           if (rule.when.exclude_holidays) {
             // A single window cannot express a second, different holiday rate.
-            if (multipliers.length !== 1 || JSON.stringify(replacement) !== base) continue;
+            if (active.length !== 1 || JSON.stringify(replacement) !== base) continue;
             exclude_holidays = rule.when.exclude_holidays;
           }
           factor *= rule.factor;

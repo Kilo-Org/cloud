@@ -844,8 +844,8 @@ describe('organizations trpc router', () => {
           parent_organization_id: parentOrganization.id,
           require_seats: false,
           free_trial_end_at: null,
-          settings: expect.objectContaining({ suppress_trial_messaging: true }),
         });
+        expect(result.organization.settings).not.toHaveProperty('suppress_trial_messaging');
         expect(result.organization).not.toHaveProperty('organization_numeric_id');
         expect(result.organization).not.toHaveProperty('anthropic_user_profile_id');
 

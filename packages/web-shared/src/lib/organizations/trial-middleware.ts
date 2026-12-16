@@ -1,17 +1,25 @@
 import { TRPCError } from '@trpc/server';
+import type { Organization } from '@kilocode/db/schema';
 import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import { getMostRecentSeatPurchase } from './organization-seat-purchases';
 import { getOrganizationById } from './organizations';
 import { classifyOrganizationEntitlement } from './trial-utils';
 
-/** The organization's current classification, or null when no live row exists. */
-async function readOrganizationEntitlementClassification(organizationId: string) {
+/** The current classification, or null when the organization or its billing parent is missing. */
+export async function readOrganizationEntitlementClassification(organizationId: string) {
   const organization = await getOrganizationById(organizationId);
-  if (!organization) return null;
+  return organization ? classifyOrganizationWithBillingParent(organization) : null;
+}
 
-  const latestPurchase = await getMostRecentSeatPurchase(organizationId);
+export async function classifyOrganizationWithBillingParent(organization: Organization) {
+  const billingOrganization = organization.parent_organization_id
+    ? await getOrganizationById(organization.parent_organization_id)
+    : organization;
+  if (!billingOrganization) return null;
+
+  const latestPurchase = await getMostRecentSeatPurchase(billingOrganization.id);
   return classifyOrganizationEntitlement({
-    organization,
+    organization: billingOrganization,
     latestSeatPurchaseStatus: latestPurchase?.subscription_status ?? null,
     now: new Date(),
   });
@@ -37,8 +45,10 @@ async function getOrganizationEntitlementClassification(organizationId: string) 
  * own that refusal, and this verdict reports only the trial gate.
  */
 export async function isOrganizationAccessBlocked(organizationId: string): Promise<boolean> {
-  const classification = await readOrganizationEntitlementClassification(organizationId);
-  return classification?.isTrialExpiredForEnforcement ?? false;
+  const organization = await getOrganizationById(organizationId);
+  if (!organization) return false;
+  const classification = await classifyOrganizationWithBillingParent(organization);
+  return classification?.isTrialExpiredForEnforcement ?? true;
 }
 
 /**

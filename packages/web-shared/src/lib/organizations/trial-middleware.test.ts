@@ -10,8 +10,16 @@ import {
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { eq } from 'drizzle-orm';
-import { createOrganization } from './organizations';
-import { isOrganizationAccessBlocked } from './trial-middleware';
+import {
+  createOrganization,
+  getProfileOrganizations,
+  getUserOrganizationsWithSeats,
+} from './organizations';
+import {
+  isOrganizationAccessBlocked,
+  readOrganizationEntitlementClassification,
+  requireActiveSubscriptionOrTrial,
+} from './trial-middleware';
 
 const HARD_EXPIRED_TRIAL_END = '2020-01-01T00:00:00.000Z';
 
@@ -70,6 +78,64 @@ describe('isOrganizationAccessBlocked', () => {
     });
 
     await expect(isOrganizationAccessBlocked(organization.id)).resolves.toBe(false);
+  });
+
+  test('a child follows its parent through trial expiry and paid renewal', async () => {
+    const parentOwner = await insertTestUser();
+    const childOwner = await insertTestUser();
+    const parent = await createOrganization('Billing Parent', parentOwner.id);
+    const child = await createOrganization('Child', childOwner.id);
+    await db
+      .update(organizations)
+      .set({
+        parent_organization_id: parent.id,
+        require_seats: false,
+        free_trial_end_at: HARD_EXPIRED_TRIAL_END,
+        settings: { ...child.settings, suppress_trial_messaging: true },
+      })
+      .where(eq(organizations.id, child.id));
+
+    await expect(readOrganizationEntitlementClassification(child.id)).resolves.toMatchObject({
+      hasEntitlement: true,
+      bypassReason: null,
+    });
+
+    await db
+      .update(organizations)
+      .set({ free_trial_end_at: HARD_EXPIRED_TRIAL_END })
+      .where(eq(organizations.id, parent.id));
+
+    await expect(readOrganizationEntitlementClassification(child.id)).resolves.toMatchObject({
+      hasEntitlement: false,
+      isTrialExpiredForEnforcement: true,
+    });
+    await expect(requireActiveSubscriptionOrTrial(child.id)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    await expect(
+      getProfileOrganizations(childOwner.id, { excludeAccessBlocked: true })
+    ).resolves.toEqual([]);
+    await expect(getUserOrganizationsWithSeats(childOwner.id)).resolves.toMatchObject([
+      { organizationId: child.id, isTrialExpiredForEnforcement: true },
+    ]);
+
+    await db.insert(organization_seats_purchases).values({
+      subscription_stripe_id: 'sub_admission_child_parent_renewed',
+      organization_id: parent.id,
+      seat_count: 5,
+      amount_usd: 50,
+      starts_at: new Date().toISOString(),
+      expires_at: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+      subscription_status: 'active',
+    });
+
+    await expect(readOrganizationEntitlementClassification(child.id)).resolves.toMatchObject({
+      hasEntitlement: true,
+      bypassReason: 'paid_seat_purchase',
+    });
+    await expect(
+      getProfileOrganizations(childOwner.id, { excludeAccessBlocked: true })
+    ).resolves.toMatchObject([{ id: child.id }]);
   });
 
   test('a missing organization is not reported as access-blocked', async () => {

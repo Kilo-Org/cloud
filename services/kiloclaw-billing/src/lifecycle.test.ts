@@ -2756,7 +2756,7 @@ describe('destruction warning sweep', () => {
   it('sends destruction warning for suspended subscriptions with non-destroyed instances', async () => {
     const instanceId = '11111111-1111-4111-8111-111111111111';
     const destructionDeadline = '2099-04-15T10:00:00.000Z';
-    const { db, inserts, selectBuilders } = createMockDb([
+    const { db, inserts } = createMockDb([
       [
         {
           user_id: 'user-1',
@@ -2783,8 +2783,6 @@ describe('destruction warning sweep', () => {
     expect(summary.errors).toBe(0);
     expect(summary.destruction_warnings).toBe(1);
     expect(summary.emails_sent).toBe(1);
-    expect(selectBuilders[0]?.innerJoin).toHaveBeenCalledTimes(2);
-    expect(selectBuilders[0]?.leftJoin).toHaveBeenCalledTimes(1);
     expect(inserts).toEqual([
       {
         user_id: 'user-1',

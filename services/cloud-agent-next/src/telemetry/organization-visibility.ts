@@ -1,11 +1,13 @@
 import { classifyOrganizationEntitlement } from '@kilocode/organization-entitlement';
-import { and, desc, eq, isNull } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import type { WorkerDb } from '@kilocode/db/client';
+import { organization_memberships, organizations } from '@kilocode/db/schema';
 import {
-  organization_memberships,
-  organization_seats_purchases,
-  organizations,
-} from '@kilocode/db/schema';
+  billingOrganization,
+  billingOrganizationEntitlementFields,
+  billingOrganizationJoin,
+  latestBillingOrganizationSeatPurchaseStatus,
+} from '@kilocode/db/organization-entitlement';
 import { withTimeout } from '@kilocode/worker-utils';
 
 /**
@@ -67,12 +69,11 @@ export async function readOrganizationVisibilityFacts(
     .select({
       id: organizations.id,
       deletedAt: organizations.deleted_at,
-      createdAt: organizations.created_at,
-      freeTrialEndAt: organizations.free_trial_end_at,
-      requireSeats: organizations.require_seats,
-      settings: organizations.settings,
+      billingEntitlement: billingOrganizationEntitlementFields(),
+      latestSeatPurchaseStatus: latestBillingOrganizationSeatPurchaseStatus(),
     })
     .from(organizations)
+    .leftJoin(billingOrganization, billingOrganizationJoin())
     .where(eq(organizations.id, input.organizationId))
     .limit(1);
 
@@ -120,27 +121,18 @@ export async function readOrganizationVisibilityFacts(
     };
   }
 
-  const [purchase] = await db
-    .select({ subscriptionStatus: organization_seats_purchases.subscription_status })
-    .from(organization_seats_purchases)
-    .where(eq(organization_seats_purchases.organization_id, input.organizationId))
-    .orderBy(desc(organization_seats_purchases.created_at))
-    .limit(1);
-  const entitlement = classifyOrganizationEntitlement({
-    organization: {
-      created_at: organization.createdAt,
-      free_trial_end_at: organization.freeTrialEndAt,
-      require_seats: organization.requireSeats,
-      settings: organization.settings,
-    },
-    latestSeatPurchaseStatus: purchase?.subscriptionStatus ?? null,
-    now,
-  });
+  const entitlement = organization.billingEntitlement
+    ? classifyOrganizationEntitlement({
+        organization: organization.billingEntitlement,
+        latestSeatPurchaseStatus: organization.latestSeatPurchaseStatus,
+        now,
+      })
+    : null;
 
   return {
     organizationState: 'live',
     directMembership: membership !== undefined,
-    trialExpiredForEnforcement: entitlement.isTrialExpiredForEnforcement,
+    trialExpiredForEnforcement: entitlement?.isTrialExpiredForEnforcement ?? true,
     childMembership: child !== undefined,
   };
 }

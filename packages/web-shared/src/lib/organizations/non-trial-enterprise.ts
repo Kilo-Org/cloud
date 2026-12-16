@@ -5,7 +5,12 @@ import { getDeferredRedisClient, getRedisClient } from '@kilocode/web-shared/lib
 import { nonTrialEnterpriseRedisKey } from '@kilocode/web-shared/lib/redis-keys';
 import { and, eq, isNull } from 'drizzle-orm';
 import { after } from 'next/server';
-import { getMostRecentSeatPurchase } from './organization-seat-purchases';
+import {
+  billingOrganization,
+  billingOrganizationEntitlementFields,
+  billingOrganizationJoin,
+  latestBillingOrganizationSeatPurchaseStatus,
+} from '@kilocode/db/organization-entitlement';
 import { classifyOrganizationEntitlement } from './trial-utils';
 
 const CACHE_TTL_SECONDS = 60 * 60;
@@ -49,27 +54,28 @@ async function queryIsNonTrialEnterpriseOrganization(
   organizationId: Organization['id'],
   fromDb: typeof db
 ): Promise<boolean> {
-  const [[organization], latestSeatPurchase] = await Promise.all([
-    fromDb
-      .select({
-        plan: organizations.plan,
-        created_at: organizations.created_at,
-        free_trial_end_at: organizations.free_trial_end_at,
-        require_seats: organizations.require_seats,
-        settings: organizations.settings,
-      })
-      .from(organizations)
-      .where(and(eq(organizations.id, organizationId), isNull(organizations.deleted_at)))
-      .limit(1),
-    getMostRecentSeatPurchase(organizationId, fromDb),
-  ]);
+  const [row] = await fromDb
+    .select({
+      organization: billingOrganizationEntitlementFields(),
+      latestSeatPurchaseStatus: latestBillingOrganizationSeatPurchaseStatus(),
+    })
+    .from(organizations)
+    .innerJoin(billingOrganization, billingOrganizationJoin())
+    .where(
+      and(
+        eq(organizations.id, organizationId),
+        isNull(organizations.deleted_at),
+        eq(organizations.plan, 'enterprise')
+      )
+    )
+    .limit(1);
 
-  if (organization?.plan !== 'enterprise') return false;
+  if (!row) return false;
 
   return (
     classifyOrganizationEntitlement({
-      organization,
-      latestSeatPurchaseStatus: latestSeatPurchase?.subscription_status ?? null,
+      organization: row.organization,
+      latestSeatPurchaseStatus: row.latestSeatPurchaseStatus,
       now: new Date(),
     }).displayStatus === 'subscribed'
   );

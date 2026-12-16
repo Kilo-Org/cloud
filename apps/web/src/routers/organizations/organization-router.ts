@@ -99,6 +99,7 @@ import { organizationMcpGuardrailsRouter } from './organization-mcp-guardrails-r
 import { organizationGuardrailsRouter } from '@/routers/organizations/organization-guardrails-router';
 import { bumpOrganizationGroupPolicyRevision } from '@kilocode/web-shared/lib/organizations/organization-groups';
 import { createChildOrganization } from '@/lib/organizations/organization-hierarchy';
+import { readOrganizationEntitlementClassification } from '@kilocode/web-shared/lib/organizations/trial-middleware';
 import { runAfterResponse } from '@/lib/after-response';
 import {
   isGitForgeAutoEnrollCandidate,
@@ -332,6 +333,14 @@ export const organizationsRouter = createTRPCRouter({
         .where(eq(organizations.id, input.organizationId));
       return successResult();
     }),
+
+  trialStatus: organizationMemberProcedure.query(async ({ input }) => {
+    const entitlement = await readOrganizationEntitlementClassification(input.organizationId);
+    if (!entitlement) {
+      throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization entitlement not found' });
+    }
+    return entitlement.displayStatus;
+  }),
 
   withMembers: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })

@@ -189,7 +189,10 @@ test('workflows use Blacksmith and only reference valid local actions', () => {
             `${location} must disable the checkout mirror with secrets or OIDC write`
           );
         }
-        if (typeof options?.path === 'string' && options.repository === undefined) {
+        if (
+          typeof options?.path === 'string' &&
+          (options.repository === undefined || options.repository === 'Kilo-Org/cloud')
+        ) {
           roots.add(`${options.path}/`);
         }
       }
@@ -1114,6 +1117,7 @@ test('production Vercel stage calls accept only the canonical main ref', () => {
   const needs = {
     'check-changes': { outputs: { should_deploy: 'true' } },
     'decide-apps': { outputs: { app: 'true', ai_gateway: 'true' } },
+    'sync-vercel-env': { result: 'success' },
   };
   const stageJobs = [production, redeploy, secureProxy].flatMap(document =>
     Object.entries(document.jobs).filter(([, job]) =>
@@ -1151,7 +1155,12 @@ test('deploy callers forward no rollback secrets', () => {
 
 test('ai-gateway deploys with each scheduled release and its promotion waits for the gate', () => {
   const stageAiGateway = production.jobs['stage-ai-gateway'];
-  assert.deepEqual(stageAiGateway.needs, ['check-changes', 'decide-apps', 'vercel-cli']);
+  assert.deepEqual(stageAiGateway.needs, [
+    'check-changes',
+    'decide-apps',
+    'vercel-cli',
+    'sync-vercel-env',
+  ]);
   assert.match(stageAiGateway.if, /should_deploy == 'true'/);
   assert.equal(stageAiGateway.with.target_environment, 'production');
   assert.equal(stageAiGateway.with.vercel_project, 'ai-gateway');
@@ -1389,7 +1398,12 @@ test('a Vercel app stages only when its own build inputs changed', () => {
 
     for (const [id, output] of legs) {
       const job = deployment.jobs[id];
-      assert.deepEqual(job.needs, ['check-changes', 'decide-apps', 'vercel-cli']);
+      assert.deepEqual(job.needs, [
+        'check-changes',
+        'decide-apps',
+        'vercel-cli',
+        'sync-vercel-env',
+      ]);
       assert.ok(job.if.includes(`${output} != 'false'`), `${id} gates on ${output}`);
       assert.ok(job.if.includes('!cancelled()'), `${id} runs when the decision failed`);
       const condition = job.if.replace(/needs\.([\w-]+)\./g, 'needs["$1"].');
@@ -1400,6 +1414,7 @@ test('a Vercel app stages only when its own build inputs changed', () => {
           needs: {
             'check-changes': { outputs: { should_deploy: shouldDeploy } },
             'decide-apps': value === undefined ? { outputs: {} } : { outputs: { [output]: value } },
+            'sync-vercel-env': { result: 'skipped' },
           },
         });
       assert.equal(evaluate('true', 'true'), true, id);
@@ -1555,6 +1570,145 @@ test('the serving read keeps warnings off stdout', () => {
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test('sync-env-vars protects all deployment control-plane variables and isolates Vercel drift policy', () => {
+  const syncWf = workflow('sync-env-vars');
+  const ghJob = syncWf.jobs['sync-github'];
+  assert.equal(ghJob.with.kind, 'github-repo');
+  const protectedKeys = new Set(String(ghJob.with.protected_keys).split(','));
+  for (const key of [
+    'DEPLOY_RECONCILER_PAUSED',
+    'ENV_SYNC_GITHUB_ENABLED',
+    'ENV_SYNC_EAS_ENABLED',
+    'ENV_SYNC_VERCEL_OIDC_POLICY_ID',
+    'ENV_SYNC_VERCEL_DRIFT_OIDC_POLICY_ID',
+    'VERCEL_ORG_ID',
+    'VERCEL_PROJECT_ID_APP',
+    'VERCEL_PROJECT_ID_AI_GATEWAY',
+    'VERCEL_FIREWALL_OIDC_POLICY_ID',
+    'RUNNER_DEFAULT_LABEL',
+    'RUNNER_MEDIUM_LABEL',
+    'RUNNER_LARGE_LABEL',
+  ]) {
+    assert.ok(protectedKeys.has(key), `sync-github must protect ${key}`);
+  }
+  const driftJob = syncWf.jobs['drift-vercel'];
+  assert.equal(driftJob.with.mode, 'plan');
+  assert.equal(driftJob.with.target_environment, 'production-vercel-env-drift');
+  assert.match(String(driftJob.with.vercel_oidc_policy_id), /ENV_SYNC_VERCEL_DRIFT_OIDC_POLICY_ID/);
+  assert.match(String(production.jobs['sync-vercel-env'].if), /has_env_manifest == 'true'/);
+
+  // Verify every infrastructure/deployment `vars.*` read by ANY workflow in .github/workflows/
+  // (excluding app build variables explicitly managed by config/env) is protected from writes/pruning.
+  const appManagedWorkflowVars = new Set(['VITE_POSTHOG_API_KEY']);
+  const workflowDirUrl = new URL('../.github/workflows/', import.meta.url);
+  for (const file of readdirSync(workflowDirUrl).filter(f => /\.ya?ml$/.test(f))) {
+    const raw = readFileSync(new URL(file, workflowDirUrl), 'utf8');
+    for (const match of raw.matchAll(/\bvars\.([A-Z0-9_]+)\b/g)) {
+      if (appManagedWorkflowVars.has(match[1])) continue;
+      assert.ok(
+        protectedKeys.has(match[1]),
+        `${file} variable vars.${match[1]} must be in sync-github protected_keys`
+      );
+    }
+  }
+  // Dedicated least-privilege EAS reconciliation workload (never reuse ci-kilo-app-release).
+  assert.equal(syncWf.jobs['sync-eas'].with.sts_workload, 'ci-eas-env-sync');
+
+  // Verify reusable-workflow caller/callee input contracts match declarations.
+  const validateWf = workflow('validate-env-vars');
+  const reconcileWf = workflow('reconcile-env-vars');
+  const declaredValidateInputs = new Set(Object.keys(validateWf.on.workflow_call.inputs));
+  for (const key of Object.keys(syncWf.jobs.validate.with)) {
+    assert.ok(
+      declaredValidateInputs.has(key),
+      `sync-env-vars validate passes undeclared input '${key}'`
+    );
+  }
+  const declaredReconcileInputs = new Set(Object.keys(reconcileWf.on.workflow_call.inputs));
+  for (const jobName of ['sync-github', 'sync-eas', 'drift-vercel']) {
+    for (const key of Object.keys(syncWf.jobs[jobName].with)) {
+      assert.ok(
+        declaredReconcileInputs.has(key),
+        `sync-env-vars ${jobName} passes undeclared input '${key}'`
+      );
+    }
+  }
+  for (const key of Object.keys(production.jobs['sync-vercel-env'].with)) {
+    assert.ok(
+      declaredReconcileInputs.has(key),
+      `deploy-production sync-vercel-env passes undeclared input '${key}'`
+    );
+  }
+
+  // Verify composite action input contracts and OIDC scrub in reconcile-env-vars.yml.
+  const actionInputs = name =>
+    new Set(
+      Object.keys(
+        load(
+          readFileSync(new URL(`../.github/actions/${name}/action.yml`, import.meta.url), 'utf8')
+        ).inputs
+      )
+    );
+  const reconcileSteps = reconcileWf.jobs.reconcile.steps;
+  for (const [stepId, actionName] of [
+    ['gh-token', 'sts-github-app-token'],
+    ['vercel-token', 'vercel-oidc-token'],
+    ['eas-bundle', 'sts-bundle'],
+  ]) {
+    const step = reconcileSteps.find(s => s.id === stepId);
+    assert.ok(step, `reconcile-env-vars must define step id '${stepId}'`);
+    const allowed = actionInputs(actionName);
+    for (const key of Object.keys(step.with)) {
+      assert.ok(
+        allowed.has(key),
+        `reconcile step '${stepId}' passes undeclared input '${key}' to ${actionName}`
+      );
+    }
+  }
+  const runStep = reconcileSteps.find(s => s.name === 'Run remote env reconciliation');
+  assert.ok(runStep, 'Run remote env reconciliation step must exist');
+  assert.equal(runStep.env.GITHUB_TOKEN, '${{ steps.gh-token.outputs.token }}');
+  assert.match(runStep.run, /unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL/);
+  assert.match(runStep.run, /--manifest "\$MANIFEST_PATH"/);
+  assert.doesNotMatch(runStep.run, /--manifest "target-repo\//);
+});
+
+test('a failed sync-vercel-env blocks both Vercel stage jobs and record-deployment', () => {
+  const record = production.jobs['record-deployment'];
+  assert.ok(record.needs.includes('sync-vercel-env'));
+  const condition = record.if
+    .replace(/^\$\{\{\s*|\s*\}\}$/g, '')
+    .replace(/needs\.([\w-]+)\./g, 'needs["$1"].');
+  const baseNeeds = {
+    'check-changes': { outputs: { should_deploy: 'true' } },
+    'db-gate': { result: 'success' },
+    'firewall-gate': { result: 'success' },
+    'sync-vercel-env': { result: 'failure' },
+    'stage-app': { result: 'skipped' },
+    'stage-ai-gateway': { result: 'skipped' },
+    'promote-app': { result: 'skipped' },
+    'promote-ai-gateway': { result: 'skipped' },
+    'deploy-github-app-relay': { result: 'skipped' },
+    'deploy-workers': { result: 'success' },
+  };
+  assert.equal(
+    runInNewContext(condition, {
+      github: { repository: 'Kilo-Org/cloud' },
+      cancelled: () => false,
+      needs: baseNeeds,
+    }),
+    false
+  );
+  assert.equal(
+    runInNewContext(condition, {
+      github: { repository: 'Kilo-Org/cloud' },
+      cancelled: () => false,
+      needs: { ...baseNeeds, 'sync-vercel-env': { result: 'skipped' } },
+    }),
+    true
+  );
 });
 
 test('a skipped Vercel leg still records the release and a failed one does not', () => {
@@ -2239,6 +2393,7 @@ test('deployment gate only deploys changes since the last complete run', () => {
       target_sha: git('rev-parse', 'HEAD'),
       should_deploy: 'true',
       github_app_relay_changed: 'false',
+      has_env_manifest: 'false',
     });
     assert.match(
       readFileSync(join(directory, '.git', 'test-summary'), 'utf8'),
@@ -4030,6 +4185,7 @@ test('only Vercel stage, promotion, decision, db-gate, Worker deploy and MCP rel
           ? [
               ['deploy-github-app-relay', 'write'],
               ['kilo-mcp-release', 'write'],
+              ['sync-vercel-env', 'write'],
             ]
           : []),
       ].sort(),

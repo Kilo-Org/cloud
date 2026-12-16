@@ -127,7 +127,19 @@ export function hashTargetProductionVars(manifest: LoadedManifest, targetId: Tar
   const sortedEntries = [...target.production.entries()]
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
     .map(([key, item]) => [key, item.value]);
-  return createHash('sha256').update(JSON.stringify(sortedEntries)).digest('hex');
+  const sortedManualKeys = [...target.manual.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const sortedDefinition = Object.fromEntries(
+    Object.entries(target.definition).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+  );
+  return createHash('sha256')
+    .update(
+      JSON.stringify({
+        definition: sortedDefinition,
+        production: sortedEntries,
+        manual: sortedManualKeys,
+      })
+    )
+    .digest('hex');
 }
 
 /**
@@ -317,6 +329,8 @@ export async function reconcileRemoteTargets(options: {
   auth: RemoteAuthConfig;
   targetFilter?: ReadonlySet<string>;
   kindFilter?: ReadonlySet<'github-repo' | 'github-env' | 'vercel' | 'eas'>;
+  /** Caller-enforced control-plane keys that are never modified or pruned regardless of manifest. */
+  protectedKeys?: ReadonlySet<string>;
 }): Promise<ReconcilePlan[]> {
   const prepared: PreparedRemoteTarget[] = [];
 
@@ -329,6 +343,12 @@ export async function reconcileRemoteTargets(options: {
 
     const desired = desiredProductionMap(target);
     const manualKeys = new Set(target.manual.keys());
+    if (options.protectedKeys) {
+      for (const key of options.protectedKeys) {
+        desired.delete(key);
+        manualKeys.add(key);
+      }
+    }
 
     if (def.kind === 'github-repo' || def.kind === 'github-env') {
       const token = options.auth.githubToken;

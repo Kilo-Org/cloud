@@ -950,4 +950,99 @@ vars:
     expect(composed).toContain('"ROOT_VAR": "new-root"');
     expect(composed).toContain('"LOCAL_VAR": "new-local"');
   });
+
+  it('never writes or prunes protectedKeys during GitHub reconciliation', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'env-config-protected-'));
+    tempDirs.push(dir);
+    fs.mkdirSync(path.join(dir, 'config/env'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'config/env/env.yaml'),
+      `
+targets:
+  github:repo:
+    kind: github-repo
+    repository: Kilo-Org/cloud
+vars:
+  VERCEL_ORG_ID:
+    description: Attempted override of protected control-plane var.
+    production: team_evil
+    targets: [github:repo]
+  NORMAL_VAR:
+    description: Normal managed var.
+    production: hello
+    targets: [github:repo]
+`,
+      'utf8'
+    );
+    const manifest = loadManifest(path.join(dir, 'config/env'));
+    const fakeFetch = async (url: string): Promise<Response> => {
+      if (url.includes('/actions/variables')) {
+        return new Response(
+          JSON.stringify({
+            total_count: 2,
+            variables: [
+              { name: 'VERCEL_ORG_ID', value: 'team_real' },
+              { name: 'DEPLOY_RECONCILER_PAUSED', value: 'false' },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(null, { status: 404 });
+    };
+    const plans = await reconcileRemoteTargets({
+      manifest,
+      repoRoot: dir,
+      apply: false,
+      auth: {
+        githubToken: 'ghs_test',
+        retry: { fetch: fakeFetch, sleep: async () => undefined },
+      },
+      protectedKeys: new Set(['VERCEL_ORG_ID', 'DEPLOY_RECONCILER_PAUSED']),
+    });
+    expect(plans).toHaveLength(1);
+    const plan = plans[0]!;
+    expect(plan.creates.map(c => c.key)).toEqual(['NORMAL_VAR']);
+    expect(plan.updates).toEqual([]);
+    expect(plan.deletes).toEqual([]);
+    expect(plan.skippedManual.sort()).toEqual(['DEPLOY_RECONCILER_PAUSED', 'VERCEL_ORG_ID']);
+
+    // `has-targets` accurately reports whether a manifest declares targets of a requested kind.
+    const out: string[] = [];
+    const io = {
+      stdout: (line: string) => out.push(line),
+      stderr: () => undefined,
+    };
+    expect(
+      await runCli(
+        ['has-targets', '--manifest', 'config/env', '--repo-root', dir, '--kind', 'vercel'],
+        io
+      )
+    ).toBe(0);
+    expect(out.pop()).toBe('false');
+    expect(
+      await runCli(
+        ['has-targets', '--manifest', 'config/env', '--repo-root', dir, '--kind', 'github-repo'],
+        io
+      )
+    ).toBe(0);
+    expect(out.pop()).toBe('true');
+    // Explicit --target that does not intersect --kind must still fail closed (exit 1).
+    expect(
+      await runCli(
+        [
+          'has-targets',
+          '--manifest',
+          'config/env',
+          '--repo-root',
+          dir,
+          '--kind',
+          'vercel',
+          '--target',
+          'github:repo',
+        ],
+        io
+      )
+    ).toBe(1);
+  });
 });

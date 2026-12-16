@@ -220,7 +220,7 @@ jobs:
 
       - name: Install root dependencies
         continue-on-error: true
-        run: pnpm --filter kilocode-monorepo install --frozen-lockfile --ignore-scripts
+        run: pnpm install --frozen-lockfile --ignore-scripts --filter @kilocode/env-config --filter kilocode-monorepo
 
       # The detector reads manifests and sources from the checkout it attributes,
       # so it runs on the candidate. A failed checkout leaves both flags absent.

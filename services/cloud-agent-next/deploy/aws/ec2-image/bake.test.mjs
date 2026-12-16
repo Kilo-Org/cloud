@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -72,7 +73,7 @@ test('a base bake launches a tagged builder in the bake network and prints the i
     assert.match(launch, /--client-token kilo-bake-1234-1-base/);
     assert.match(
       launch,
-      /ResourceType=instance,Tags=\[.*\{Key=kilo:purpose,Value=image-bake\},\{Key=kilo:bake-run,Value=1234-1\}\]/
+      /ResourceType=instance,Tags=\[[^\]]*\{Key=kilo:purpose,Value=image-bake\},\{Key=kilo:bake-run,Value=1234-1\}\]/
     );
     assert.match(
       launch,
@@ -81,9 +82,13 @@ test('a base bake launches a tagged builder in the bake network and prints the i
     assert.doesNotMatch(launch, /Encrypted=true/);
     assert.doesNotMatch(launch, /--iam-instance-profile/);
     const image = calls.split('\n').find(line => line.includes('create-image'));
-    assert.match(
-      image,
-      /ResourceType=image,Tags=\[\{Key=kilo:image-layer,Value=base\},\{Key=kilo:purpose,Value=image-bake\}\]/
+    const digest = createHash('sha256')
+      .update(readFileSync(new URL('./toolset.sh', import.meta.url)))
+      .digest('hex');
+    assert.ok(
+      image.includes(
+        `ResourceType=image,Tags=[{Key=kilo:image-layer,Value=base},{Key=kilo:purpose,Value=image-bake},{Key=kilo:toolset-sha256,Value=${digest}}]`
+      )
     );
     assert.match(
       image,
@@ -104,6 +109,7 @@ test('a release bake stages the bundle and passes the builder instance profile',
     const result = run(root, ['release', 'ami-0base', bundle], {
       KILO_BAKE_BUCKET: 'release-bucket',
       KILO_BAKE_INSTANCE_PROFILE: 'builder-profile',
+      KILO_BAKE_RUN_TAG: '1234-2',
     });
     assert.equal(result.status, 0, result.stderr);
     const calls = readFileSync(log, 'utf8');
@@ -112,6 +118,11 @@ test('a release bake stages the bundle and passes the builder instance profile',
       /s3 cp --quiet .*bundle\.tar\.gz s3:\/\/release-bucket\/ec2-image\/[a-f0-9]{64}\.tar\.gz/
     );
     assert.match(calls, /--iam-instance-profile Name=builder-profile/);
+    const image = calls.split('\n').find(line => line.includes('create-image'));
+    const digest = createHash('sha256').update('bundle').digest('hex');
+    assert.ok(
+      image.includes(`{Key=kilo:bake-run,Value=1234-2},{Key=kilo:bundle-sha256,Value=${digest}}`)
+    );
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

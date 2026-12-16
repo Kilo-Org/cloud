@@ -7120,24 +7120,30 @@ test('the BYOC image release keeps baking and publication in separate roles', ()
     ]
   );
   assert.equal(release.permissions['id-token'], undefined);
-  for (const [job, role, variable] of [
-    ['bake', 'BakeRole', 'AWS_BYOC_RELEASE_BAKE_ROLE_ARN'],
-    ['publish', 'PublishRole', 'AWS_BYOC_RELEASE_PUBLISH_ROLE_ARN'],
+  for (const [job, role, environment, variable] of [
+    ['bake', 'BakeRole', 'BakeEnvironment', 'AWS_BYOC_RELEASE_BAKE_ROLE_ARN'],
+    ['publish', 'PublishRole', 'PublicationEnvironment', 'AWS_BYOC_RELEASE_PUBLISH_ROLE_ARN'],
   ]) {
     const credentials = release.jobs[job].steps.find(step =>
       step.uses?.startsWith('aws-actions/configure-aws-credentials@')
     );
     assert.equal(credentials.with['role-to-assume'], `\${{ vars.${variable} }}`);
-    const conditions = trust(role);
-    assert.equal(conditions['token.actions.githubusercontent.com:ref'], 'refs/heads/main');
-    assert.equal(
-      conditions['token.actions.githubusercontent.com:job_workflow_ref']['Fn::Sub'],
-      '${GitHubOrg}/${GitHubRepo}/.github/workflows/byoc-image-release.yml@refs/heads/main'
-    );
+    assert.deepEqual(trust(role), {
+      'token.actions.githubusercontent.com:aud': 'sts.amazonaws.com',
+      'token.actions.githubusercontent.com:sub': {
+        'Fn::Sub': `repo:\${GitHubOrg}@\${GitHubOwnerId}/\${GitHubRepo}@\${GitHubRepoId}:environment:\${${environment}}`,
+      },
+      'token.actions.githubusercontent.com:repository_owner_id': { Ref: 'GitHubOwnerId' },
+      'token.actions.githubusercontent.com:repository_id': { Ref: 'GitHubRepoId' },
+      'token.actions.githubusercontent.com:ref': 'refs/heads/main',
+      'token.actions.githubusercontent.com:environment': { Ref: environment },
+      'token.actions.githubusercontent.com:job_workflow_ref': {
+        'Fn::Sub':
+          '${GitHubOrg}/${GitHubRepo}/.github/workflows/byoc-image-release.yml@refs/heads/main',
+      },
+    });
   }
   assert.equal(release.jobs.publish.needs, 'bake');
-  // Only an admin can set an environment variable, so a missing or unprotected environment has no
-  // role ARN and fails closed.
   assert.match(outputs.BakeRoleArn.Description, /^Environment variable .* byoc-image-bake /);
   assert.match(
     outputs.PublishRoleArn.Description,
@@ -7176,6 +7182,17 @@ test('the BYOC image release keeps baking and publication in separate roles', ()
   const publishScript = release.jobs.publish.steps.map(step => step.run ?? '').join('\n');
   assert.match(publishScript, /aws s3api put-object --if-none-match '\*'/);
   assert.doesNotMatch(publishScript, /aws s3 cp/);
+
+  // A partial rerun consumes the candidate from its successful upstream jobs.
+  assert.match(release.jobs.bundle.env.BUNDLE_ARTIFACT, /github\.run_attempt/);
+  assert.equal(release.jobs.bundle.outputs.filename, '${{ steps.bundle.outputs.filename }}');
+  assert.equal(release.jobs.bake.env.BUNDLE_ARTIFACT, '${{ needs.bundle.outputs.filename }}');
+  const check = release.jobs.publish.steps.find(step => step.id === 'check');
+  const template = release.jobs.publish.steps.find(step => step.id === 'template');
+  assert.equal(check.env.BAKE_RUN, '${{ needs.bake.outputs.bake_run }}');
+  assert.equal(check.env.BUNDLE_SHA256, '${{ needs.bake.outputs.bundle_sha256 }}');
+  assert.equal(template.env.TEMPLATE_SHA256, '${{ needs.bake.outputs.template_sha256 }}');
+  assert.equal(template.env.RELEASE_BUCKET, '${{ needs.bake.outputs.release_bucket }}');
 
   // A failed or cancelled run still terminates its builders and reports what it published.
   const always = "always() && steps.aws.outcome == 'success'";

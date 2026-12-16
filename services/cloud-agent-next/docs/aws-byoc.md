@@ -183,43 +183,49 @@ accounts.
    snapshots public, and `bake.sh` stops when encryption by default is on. Account-level S3 Block
    Public Access must allow the public template policy of the release bucket.
 3. A repository admin creates the `byoc-image-bake` and `byoc-image-publication` environments.
-   Limit both to the `main` branch, and require a reviewer for `byoc-image-publication`. Set each
-   role ARN as a variable of its environment, as its stack output describes. Only an admin can set
-   an environment variable, so a run in an environment that is missing or not protected yet gets
-   no role and fails. Do not set the role ARNs as repository variables. Declare the other stack
-   outputs as repository variables in `config/env/github.yaml`; env sync sets them.
+   Limit both to the `main` branch. For `byoc-image-publication`, require a reviewer and disable
+   self-review and administrator bypass. Verify these rules before setting each role ARN in its
+   environment. The approval gate comes from the environment rules. Keep the role ARNs scoped to
+   their environments. Declare the other stack outputs in `config/env/github.yaml` for env sync.
 
 ### Publish a release
 
-1. Run `BYOC Image Release` from `main`.
+1. Run `BYOC Image Release` from `main` with `publish` selected to queue this candidate for approval.
+   Clear `publish` for a private rehearsal. A new dispatch bakes a new candidate.
    - `bundle` tests the image tooling and builds the release bundle. The bundle has no runtime
-     archives, so each VM downloads its runtime from the Worker on first use. It also has no proxy
-     release keys, so signed proxy updates are off (see [Stack and proxy updates](#stack-and-proxy-updates)).
-   - `bake` bakes a base layer from the latest Debian 13 AMI, or reuses the `base_ami` input, and
-     then bakes the release layer. Hosts and the stack proxy boot the same release image. Each
+     archives, so each VM downloads its runtime from the Worker on first use. It includes the
+     Ed25519 public keys that [verify signed proxy updates](#stack-and-proxy-updates).
+   - `bake` bakes a base layer from the latest Debian 13 AMI, or reuses `base_ami` when it has the
+     current toolset digest. It then bakes the release layer. Hosts and the stack proxy boot the same image. Each
      builder carries the tag `kilo:bake-run=<run>-<attempt>`, and the last step of the job
      terminates every builder of the run that is still there, also after a failure or a cancel.
-2. Read the bake log, then approve `byoc-image-publication`. The publish job checks that the image
-   is an available, unencrypted release layer and that image block public access is `unblocked`.
+2. Review the candidate in the bake summary. It identifies the commit, AMIs, and bundle, proxy,
+   trust store, and template digests. Approve `byoc-image-publication` for that run. The publish job
+   checks the image tags against the bake, compares the rendered template digest with the candidate,
+   and verifies the image is available and unencrypted. Image block public access must be `unblocked`.
    It uploads `template.ec2.json` with the image in both `HostAmiId` and `ProxyAmiId` to
    `templates/<sha256>/template.ec2.json`, checks the SHA-256 of the public copy, and then makes
-   the image public. The publish role can make only a release layer public, and it can create a
-   template key but not replace one, so a template that setup serves cannot change. A rerun
-   accepts a key that already holds the same bytes. The job summary reports the image visibility
-   and the template state, also when a step fails. You cannot take a public image back: any
-   account can copy it while it is public.
-3. Add the image to `AWS_EC2_HOST_AMI_IDS` first. Setup refuses a release image that is not in
+   the image public. The publish role can make a tagged release layer public and can create new
+   template keys. Retry the publish job to use the same candidate. It accepts a key that already
+   holds the same bytes. The job summary reports image visibility and template state on failure.
+   Any AWS account can copy the image while it is public.
+3. Test the published candidate in `BYOC Test` before updating the production release manifest.
+   Use an isolated Worker with both images in `AWS_EC2_HOST_AMI_IDS`. Use the previous manifest to
+   create a test stack, then set the candidate manifest and try the update in Compute settings.
+   Verify a new install, upgrade, rollback, retained workspace resume, and a signed Git commit.
+   Check that the stack keeps its public egress IP during an upgrade.
+4. Add the image to `AWS_EC2_HOST_AMI_IDS` first. Setup refuses a release image that is not in
    this list. Keep the existing IDs, because retained workspaces resume on the image they were
-   created from. Then set `AWS_EC2_BYOC_RELEASE` to the JSON in the publish job summary. Keep the
-   existing `customerAccounts` list in the manifest through the Worker rollout. The previous Worker rejects a manifest without it, so removing the field before
+   created from. Then merge the JSON in the publish job summary into `AWS_EC2_BYOC_RELEASE`.
+   Keep the existing `customerAccounts` list through the Worker rollout. The previous Worker rejects a manifest without it, so removing the field before
    the new Worker is live and rollback to the previous Worker is no longer possible disables setup
    for existing organizations.
-4. Deploy the Worker and Web build that parse setup intents with `customerAccounts` optional and
+5. Deploy the Worker and Web build that parse setup intents with `customerAccounts` optional and
    ignored. While Vercel promotion finishes, the previous Web build still parses the prepare
    response with the old schema, so the Worker sets `customerAccounts` to `[accountId]` in that
    response; the compatible Web build accepts a missing field and a new account.
-5. Enroll more owners in `BYOC_AWS_IDS` only after the public image and release manifest from
-   steps 2-3 are published and the Kilo role can assume new customer controller roles. An owner
+6. Enroll more owners in `BYOC_AWS_IDS` after the release manifest is live and the Kilo role can
+   assume new customer controller roles. An owner
    enrolled earlier can start setup, and its CloudFormation stack fails on a private image.
    `org:*` enrolls every organization while keeping personal accounts gated; list a user ID to
    enable that personal account. Verify that a new organization can create a draft through Web with
@@ -260,15 +266,14 @@ deletion during updates.
 
 ## Stack and proxy updates
 
-- **Signed proxy code updates (off):** `kilo-proxy-updater.timer` can apply a JSON manifest from
+- **Signed proxy code updates.** `kilo-proxy-updater.timer` can apply a JSON manifest from
   SSM parameter `/kilo/<installation>/proxy-release` (or the stack `ProxyRelease` parameter),
   signed with `deploy/aws/ec2-image/sign-proxy-release.mjs`. It accepts a manifest only when its
   Ed25519 key is in `/opt/kilo/proxy/release-keys.json`, then verifies the SHA-256 and
   `node --check`, swaps `/var/lib/kilo-proxy/current`, restarts only `kilo-proxy.service`, and
-  rolls back on readiness failure. The image bakes `ec2-image/release-keys.json`, which is empty,
-  so the updater refuses every manifest. Ship a proxy change in a new image and a stack update. To
-  turn this path on, create a key pair, keep the private key outside CI, and commit only the
-  public key to `ec2-image/release-keys.json`.
+  rolls back on readiness failure. The image includes the public verification keys in
+  `ec2-image/release-keys.json`. Keep the private signing keys outside CI. To rotate a key, ship
+  its public key in an image before offering releases signed with the new key.
 - **OS / AMI / instance-type / IAM stack updates on v2 stacks (single Change Set with automatic rollback):**
   Template v2 uses Option B (`ProxyAddressReservation` for `10.84.0.10/32`, `CreationPolicy` on
   `ProxyInstance`, decoupled `ProxyAmiId`, and active 2s IMDS ownership fencing + 15s reclaim timer).

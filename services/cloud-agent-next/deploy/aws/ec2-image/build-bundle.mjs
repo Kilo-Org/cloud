@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, createPublicKey } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { copyFile, link, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -46,6 +46,37 @@ async function hash(path) {
 }
 
 const SHA256 = /^[a-f0-9]{64}$/;
+const KEY_ID = /^[A-Za-z0-9._-]{1,64}$/;
+const PUBLIC_KEY_PEM =
+  /^-----BEGIN PUBLIC KEY-----\r?\n[A-Za-z0-9+/=\r\n]+\r?\n-----END PUBLIC KEY-----$/;
+
+async function readReleaseKeys(path) {
+  const content = await readFile(path, 'utf8');
+  let keys;
+  try {
+    keys = JSON.parse(content);
+  } catch {
+    throw new Error('The release trust store must be a JSON object');
+  }
+  if (!keys || typeof keys !== 'object' || Array.isArray(keys) || !Object.keys(keys).length) {
+    throw new Error('The release trust store must contain at least one Ed25519 public key');
+  }
+  const publicKeys = Object.entries(keys).map(([id, pem]) => {
+    let key;
+    if (KEY_ID.test(id) && typeof pem === 'string' && PUBLIC_KEY_PEM.test(pem.trim())) {
+      try {
+        key = createPublicKey(pem);
+      } catch {
+        // Report the same error for malformed and unsupported key data.
+      }
+    }
+    if (key?.asymmetricKeyType !== 'ed25519') {
+      throw new Error('The release trust store contains an invalid Ed25519 public key or key ID');
+    }
+    return [id, key.export({ type: 'spki', format: 'pem' })];
+  });
+  return `${JSON.stringify(Object.fromEntries(publicKeys), null, 2)}\n`;
+}
 
 /**
  * The archives of each runtime release, read from a directory with the runtime bucket's layout.
@@ -88,13 +119,16 @@ export async function buildBundle(output, runtimeStore, options = {}) {
   const temporary = await mkdtemp(join(tmpdir(), 'kilo-ec2-image-'));
   const archive = `${destination}.partial-${process.pid}`;
   try {
+    const keyFile = 'release-keys.json';
+    const keySource = options.releaseKeys ? resolve(options.releaseKeys) : new URL(keyFile, image);
+    const releaseKeys = await readReleaseKeys(keySource);
     await Promise.all([
-      ...BUNDLE_FILES.map(name => copyFile(new URL(name, image), join(temporary, name))),
+      ...BUNDLE_FILES.filter(name => name !== keyFile).map(name =>
+        copyFile(new URL(name, image), join(temporary, name))
+      ),
+      writeFile(join(temporary, keyFile), releaseKeys),
       ...RUNTIME_FILES.map(name => copyFile(new URL(name, runtime), join(temporary, name))),
     ]);
-    if (options.releaseKeys) {
-      await copyFile(resolve(options.releaseKeys), join(temporary, 'release-keys.json'));
-    }
     await mkdir(join(temporary, 'runtime'));
     await Promise.all(
       [...archives].map(([name, source]) => copyFile(source, join(temporary, name)))

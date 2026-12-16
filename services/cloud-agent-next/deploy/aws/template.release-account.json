@@ -40,6 +40,16 @@
       "Description": "Availability Zone of the bake subnet."
     }
   },
+  "Rules": {
+    "Region": {
+      "Assertions": [
+        {
+          "Assert": { "Fn::Equals": [{ "Ref": "AWS::Region" }, "us-east-1"] },
+          "AssertDescription": "The BYOC image release account stack must be deployed in us-east-1."
+        }
+      ]
+    }
+  },
   "Resources": {
     "GitHubOidcProvider": {
       "Type": "AWS::IAM::OIDCProvider",

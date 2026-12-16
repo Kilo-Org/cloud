@@ -23,8 +23,12 @@ export function renderRelease(templateText, { imageId, bucket }) {
   if (!mapping || !('HostAmiId' in mapping) || !('ProxyAmiId' in mapping))
     throw new Error('The template has no us-east-1 KiloRelease mapping');
   const templateVersion = template.Metadata?.KiloTemplateVersion;
-  if (!Number.isInteger(templateVersion))
-    throw new Error('The template has no KiloTemplateVersion');
+  if (
+    templateVersion !== 2 ||
+    template.Outputs?.TemplateVersion?.Value !== String(templateVersion)
+  ) {
+    throw new Error('The template must declare version 2 in metadata and outputs');
+  }
   mapping.HostAmiId = imageId;
   mapping.ProxyAmiId = imageId;
   const body = `${JSON.stringify(template, null, 2)}\n`;

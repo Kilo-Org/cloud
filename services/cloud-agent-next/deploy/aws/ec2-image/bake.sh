@@ -60,6 +60,7 @@ esac
 	printf 'trap '\''echo KILO-BAKE-FAILED'\'' EXIT\n'
 	case "$layer" in
 	base)
+		sha=$(shasum -a 256 "$here/toolset.sh" | cut -d' ' -f1)
 		sed '1d' "$here/toolset.sh"
 		;;
 	release)
@@ -207,9 +208,14 @@ while :; do
 	sleep 15
 done
 
+image_tags="{Key=kilo:image-layer,Value=$layer},{$tag}"
+case "$layer" in
+base) image_tags="$image_tags,{Key=kilo:toolset-sha256,Value=$sha}" ;;
+release) image_tags="$image_tags,{$run},{Key=kilo:bundle-sha256,Value=$sha}" ;;
+esac
 image=$(aws ec2 create-image --instance-id "$builder" \
 	--name "kilo-sandbox-$layer-$(date -u +%Y%m%dT%H%M%SZ)" \
-	--tag-specifications "ResourceType=image,Tags=[{Key=kilo:image-layer,Value=$layer},{$tag}]" \
+	--tag-specifications "ResourceType=image,Tags=[$image_tags]" \
 	"ResourceType=snapshot,Tags=[{Key=kilo:image-layer,Value=$layer},{$tag}]" \
 	--query ImageId)
 # The first snapshot of a new volume can outlast the 10-minute `aws ec2 wait image-available`.

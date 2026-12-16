@@ -48,6 +48,12 @@ test('refuses a malformed image ID, bucket or template', () => {
       renderRelease(JSON.stringify({ Metadata: { KiloTemplateVersion: 2 } }), { imageId, bucket }),
     /KiloRelease mapping/
   );
+  const template = JSON.parse(templateText);
+  template.Outputs.TemplateVersion.Value = '1';
+  assert.throws(
+    () => renderRelease(JSON.stringify(template), { imageId, bucket }),
+    /declare version 2 in metadata and outputs/
+  );
 });
 
 test('the command writes the rendered template and prints the release fields', () => {

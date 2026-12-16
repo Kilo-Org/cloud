@@ -136,6 +136,7 @@ import {
   MANUAL_REQUEST_LABEL_PARTITIONS,
   MANUAL_REQUEST_LABEL_STATUS_CODES,
   MANUAL_REQUEST_LABEL_STEP_KIND_CODES,
+  manual_request_label_usage_hourly,
   github_install_states,
   code_review_feedback_events,
   code_review_memory_proposals,
@@ -8939,6 +8940,43 @@ describe('User', () => {
 
       expect(await partitionsOf(user.user_numeric_id)).toEqual([[], []]);
       expectTwoPartitionsEach(await partitionsOf(otherUser.user_numeric_id));
+    });
+
+    it('should delete labelled manual usage rollup rows and keep another user’s', async () => {
+      const user = await insertTestUser();
+      const otherUser = await insertTestUser();
+      const row = (userNumericId: number, hour: string) => ({
+        hour,
+        user_numeric_id: userNumericId,
+        task_type: 1,
+        input_tokens: 1,
+        output_tokens: 1,
+        cache_write_tokens: 0,
+        cache_hit_tokens: 0,
+        cost_microdollars: 10,
+        market_cost_microdollars: 0,
+        latency_ms_sum: 0,
+        generation_time_ms_sum: 0,
+        request_count: 1,
+        error_count: 0,
+        cancelled_count: 0,
+        latency_count: 0,
+        generation_time_count: 0,
+      });
+      await db
+        .insert(manual_request_label_usage_hourly)
+        .values([
+          row(user.user_numeric_id, '2026-12-10T14:00:00.000Z'),
+          row(user.user_numeric_id, '2026-12-10T15:00:00.000Z'),
+          row(otherUser.user_numeric_id, '2026-12-10T14:00:00.000Z'),
+        ]);
+
+      await db.transaction(tx => anonymizeCloudUserData(tx, user.id));
+
+      const rows = await db
+        .select({ userNumericId: manual_request_label_usage_hourly.user_numeric_id })
+        .from(manual_request_label_usage_hourly);
+      expect(rows).toEqual([{ userNumericId: otherUser.user_numeric_id }]);
     });
 
     it('should delete github_branch_pull_requests owned by user', async () => {

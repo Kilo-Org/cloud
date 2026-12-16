@@ -161,6 +161,12 @@ transaction or give it its own completion marker, rebuild whole hours, limit it
 to the source rows that need it, and handle erasure there (`softDeleteUser`) if
 it stores user-linked identifiers. `auto_routing_usage_hourly` is the exception:
 like `usage_hourly`, it is derived billing data and keeps erased users' ids.
+`manual_request_label_usage_hourly` (marker `manual_request_label_usage_hourly_hours`) holds
+only labelled manual usage, built by `apps/web/src/lib/manual-request-label-usage-hourly-rollup.ts`
+after the routing build in the `auto-routing-usage-rollup` cron. Each hour is built when it
+settles and rebuilt once its 48-hour late-label window has passed or its general build changes.
+Account erasure deletes its rows for the erased user, and the builder takes the erasure lock
+shared, so no build writes rows from labels erasure has deleted.
 
 Proposals beyond this must include measured row and byte growth and the latency
 of existing reads.

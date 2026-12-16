@@ -3382,6 +3382,13 @@
       "when": 1797431711997,
       "tag": "0482_manual_request_labels",
       "breakpoints": true
+    },
+    {
+      "idx": 483,
+      "version": "7",
+      "when": 1797433720018,
+      "tag": "0483_manual_request_label_usage_hourly",
+      "breakpoints": true
     }
   ]
 }

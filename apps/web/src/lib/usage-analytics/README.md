@@ -48,6 +48,12 @@ It writes its own source query for the writer's population and compares hour tot
 
 Run `auto-routing-usage-hourly-rollup.test.ts` for source reconciliation, write isolation, atomic retries, and coverage. Set `AUTO_ROUTING_USAGE_LARGE_ORG_QA=1` to measure a synthetic 800,000-call mixed-traffic hour and a 400-user, 30-day routing read. The routing table has an hour BRIN index for hour-ordered inserts and a partial organization index that omits personal usage. It is unpartitioned while rollout measurements are pending. Before a large production backfill or recurring writes, measure busy-hour plans, spill, primary load, and the frequency of reconciliation mismatches. Use measured growth and rebuild cost to decide retention and whether to add monthly partitions. The processing windows do not expire stored rows.
 
+Labelled manual usage has its own backfill with the same range rules and resume point. It builds hours without a marker, hours whose general build changed, and hours not rebuilt since their 48-hour late-label window closed:
+
+```sh
+pnpm --filter web script:run usage backfill-manual-request-label-usage-hours 2026-12-03T00:00:00Z 2026-12-04T00:00:00Z
+```
+
 ## Savings measures
 
 Each routing row also stores `auto_answer_count` and `auto_answer_cost_microdollars`: the number of confirmed Auto answers billed to the caller at a positive cost and the billed cost of those same answers. A confirmed answer has an `auto` routing outcome and an Efficient, Frontier or Balanced alias, or the Org Auto alias when Org Auto routed through one of those tiers. Custom pools and Org Auto with a fixed model count toward neither measure. Fallback, unavailable and unknown outcomes, answers billed at zero, BYOK usage (the Usage `is_user_byok` rule), free usage, classifier calls and errors with zero output tokens count toward neither measure. An error that produced some output counts. Balanced answers are counted and stored under the Balanced alias; savings reads group them with Efficient. Both measures are filtered sums over the same request source rows as the general measures, so they never change request totals, the general parity check, access scope or the handling of deleted users. Classifier charges are not stored separately: savings reads sum `cost_microdollars` of the classifier rows by served model ID.

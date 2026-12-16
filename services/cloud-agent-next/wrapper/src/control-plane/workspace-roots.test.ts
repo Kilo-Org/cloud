@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import type { ControlPlaneRouteSpec } from '../../../src/shared/control-plane-protocol.js';
-import { prepareRoots } from './workspace-roots.js';
+import { prepareRoots, routeRoots } from './workspace-roots.js';
 
 function spec(overrides: Partial<ControlPlaneRouteSpec> = {}): ControlPlaneRouteSpec {
   return {
@@ -15,6 +15,28 @@ function spec(overrides: Partial<ControlPlaneRouteSpec> = {}): ControlPlaneRoute
     ...overrides,
   };
 }
+
+describe('routeRoots requested branch', () => {
+  it('keeps an explicit admission branch for the guard after an observed restore', () => {
+    expect(
+      routeRoots(spec({ branch: 'main', branchMode: 'observed', requestedBranch: 'main' }))[0]
+        ?.requestedBranch
+    ).toBe('main');
+  });
+
+  it('leaves the requested branch unset for an agent switch to main', () => {
+    expect(
+      routeRoots(spec({ branch: 'main', branchMode: 'observed' }))[0]?.requestedBranch
+    ).toBeUndefined();
+  });
+
+  it('keeps the admission branch when the observed branch differs', () => {
+    expect(
+      routeRoots(spec({ branch: 'feature/x', branchMode: 'observed', requestedBranch: 'main' }))[0]
+        ?.requestedBranch
+    ).toBe('main');
+  });
+});
 
 describe('prepareRoots', () => {
   it('applies the offered git credential to a single private root', () => {

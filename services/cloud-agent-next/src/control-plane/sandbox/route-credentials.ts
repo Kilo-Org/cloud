@@ -534,6 +534,7 @@ function projectRouteSpec(
     attemptId: spec.attemptId,
     directory: payload.directory ?? spec.directory,
     ...(spec.branch === undefined ? {} : { branch: spec.branch }),
+    ...(spec.requestedBranch === undefined ? {} : { requestedBranch: spec.requestedBranch }),
     ...(spec.branchMode === undefined ? {} : { branchMode: spec.branchMode }),
     ...(spec.baseBranch === undefined ? {} : { baseBranch: spec.baseBranch }),
     ...(spec.baseSha === undefined ? {} : { baseSha: spec.baseSha }),

@@ -153,6 +153,7 @@ export function controlPlaneRouteSpecFromAttachPayload(
     kiloSessionId: ids.kiloSessionId,
     directory: payload.directory,
     ...(payload.branch ? { branch: payload.branch } : {}),
+    ...(payload.requestedBranch === undefined ? {} : { requestedBranch: payload.requestedBranch }),
     ...(payload.branchMode ? { branchMode: payload.branchMode } : {}),
     ...(payload.baseBranch ? { baseBranch: payload.baseBranch } : {}),
     ...(payload.baseSha ? { baseSha: payload.baseSha } : {}),

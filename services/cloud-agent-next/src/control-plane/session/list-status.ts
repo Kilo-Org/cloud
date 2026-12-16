@@ -111,7 +111,10 @@ export function createSessionListStatusOutbox(input: {
    * of a rename it already applied. `transcript` is the session card summary
    * and cost total of a Kilo v2 transcript; it rides every snapshot, and a
    * changed summary refreshes at most once per summary window, the first one
-   * at once.
+   * at once. `gitBranch` is a branch the wrapper observed; ingest applies it as
+   * a metadata change and notifies the browser even when the status is the same.
+   * An undelivered snapshot's branch rides a newer status change until a
+   * publication succeeds, so a busy update cannot drop the pending notice.
    */
   function record(
     identity: Pick<
@@ -124,9 +127,18 @@ export function createSessionListStatusOutbox(input: {
       activityAt?: number;
       title?: string;
       transcript?: { liveSummary: SessionLiveSummary; totalCostMicrodollars: number };
+      gitBranch?: string;
+      /** Publish a fresh snapshot even when status and activity are unchanged. */
+      force?: boolean;
     } = {}
   ): void {
     const previous = current();
+    // An undelivered snapshot is still pending: a newer snapshot keeps its
+    // branch until one publication succeeds, so a busy update cannot drop the
+    // only notification of a branch change.
+    const undeliveredBranch =
+      previous !== undefined && previous.dueAt !== null ? previous.update.gitBranch : undefined;
+    const gitBranch = observed.gitBranch ?? undeliveredBranch;
     const recordedActivityAt =
       previous?.update.lastActivityAt === undefined
         ? -Infinity
@@ -149,6 +161,8 @@ export function createSessionListStatusOutbox(input: {
       summaryChanged &&
       (recordedSummary === undefined || sincePrevious >= LIST_STATUS_SUMMARY_REFRESH_MS);
     if (
+      observed.force !== true &&
+      observed.gitBranch === undefined &&
       observed.title === undefined &&
       previous?.update.status === status &&
       !activityDue &&
@@ -178,6 +192,7 @@ export function createSessionListStatusOutbox(input: {
           ? { lastActivityAt: new Date(activityAt).toISOString() }
           : {}),
         ...(rename === undefined ? {} : { rename }),
+        ...(gitBranch === undefined ? {} : { gitBranch }),
         ...(observed.transcript === undefined
           ? {}
           : {

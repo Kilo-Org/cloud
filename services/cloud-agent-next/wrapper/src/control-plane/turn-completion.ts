@@ -131,6 +131,9 @@ type CompletionInput = {
   interruptAndFinalize(client: Harness, nativeRuntimeId: string): void;
   autoCommit: (client: Harness, signal: AbortSignal) => Promise<void>;
   condense: (client: Harness, signal: AbortSignal) => Promise<void>;
+  /** Reads the branch the agent left checked out; it never throws. */
+  observeBranch(): Promise<{ branch: string; repoFullName?: string } | undefined>;
+  observedBranch(branch: { branch: string; repoFullName?: string } | undefined): void;
   finalizing(): void;
   log(message: string): void;
   /** The control-log batch reporter; the inventory also becomes one uploaded record. */
@@ -512,6 +515,9 @@ export function createTurnCompletion(input: CompletionInput) {
         if (turn.publication?.recover()) continue;
         if (!isCurrent(turn, request)) continue;
         input.finalizing();
+        const observed = await input.observeBranch();
+        // A follow-up accepted during the read invalidated this completion.
+        if (!isCurrent(turn, request)) continue;
         if (
           ownsNativeClient(turn, request) &&
           turn.prompts.some(entry => entry.payload.finalization?.autoCommit)
@@ -523,7 +529,13 @@ export function createTurnCompletion(input: CompletionInput) {
           turn.prompts.some(entry => entry.payload.finalization?.condenseOnComplete)
         )
           await optionalStep(turn, request, input.condense);
-        if (isCurrent(turn, request)) input.outcome('completed');
+        if (isCurrent(turn, request)) {
+          // Report the read only for this completion: a follow-up accepted
+          // during auto-commit or condense invalidates it, and a superseded
+          // branch must never travel on a later failed or cancelled outcome.
+          input.observedBranch(observed);
+          input.outcome('completed');
+        }
       } catch (error) {
         if (request.publicationSubmission && isCurrent(turn, request)) {
           invalidateCompletion(turn);

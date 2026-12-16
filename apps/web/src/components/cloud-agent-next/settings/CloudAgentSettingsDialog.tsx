@@ -42,6 +42,7 @@ import { SoundPreferencesSection } from './SoundPreferencesSection';
 import { TranscriptPreferencesSection } from './TranscriptPreferencesSection';
 import { VercelComputeSettings } from './VercelComputeSettings';
 import { WebSearchSection } from './WebSearchSection';
+import { AutoGitSection } from './AutoGitSection';
 
 export type SettingsSection =
   | 'general'
@@ -298,6 +299,7 @@ function CloudAgentSettings({
             {!organizationId && <WebSearchSection />}
             {settings ? (
               <>
+                <AutoGitSection organizationId={organizationId} settings={settings} />
                 <BuiltinAgentsSection organizationId={organizationId} settings={settings} />
                 <ModelContextLimitsSection organizationId={organizationId} settings={settings} />
               </>

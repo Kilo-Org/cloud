@@ -752,6 +752,7 @@ function allowsSubagentSessionsForWorktree(source: WorktreeSource): boolean {
 
 function sourceWorktreeBranchName(source: WorktreeSource): string {
   return (
+    source.workspace.observedBranchName ??
     source.workspace.branchName ??
     source.repository.upstreamBranch ??
     `session/${source.worktreeId}`

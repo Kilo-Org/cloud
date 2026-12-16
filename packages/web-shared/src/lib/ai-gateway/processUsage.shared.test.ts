@@ -1,10 +1,12 @@
 import { captureException, captureMessage } from '@sentry/nextjs';
 import type { Span } from '@sentry/nextjs';
 import {
+  computeUsageQuote,
   drainSseStream,
   parseUsageWithRecovery,
   readResponseText,
   selectUsageCostFields,
+  vercelUsageQuote,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.shared';
 import type {
   MicrodollarUsageContext,
@@ -436,6 +438,13 @@ describe('selectUsageCostFields', () => {
       },
     };
   }
+
+  test('preserves sub-microdollar Vercel quotes separately from rounded gateway extras', () => {
+    const { gateway } = vercelGateway({ marketCost: '0.0000004', cost: '0.002' }, 'byok');
+    const quote = computeUsageQuote({}, 'direct-byok', vercelUsageQuote(gateway));
+    expect(quote.upstreamInferenceCost_USD).toBe(0.0000004);
+    expect(quote.costs.market_cost).toBe(2000);
+  });
 
   type Case = {
     name: string;

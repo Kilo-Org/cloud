@@ -1329,6 +1329,46 @@ describe('CustomLlmDefinitionSchema partner', () => {
   const partner = { inference_provider: 'acme-ai' };
   const uuid = '00000000-0000-4000-8000-000000000123';
 
+  const legacyTier = {
+    start_context_length: 0,
+    pricing: {
+      prompt_per_million: 1,
+      completion_per_million: 2,
+      input_cache_read_per_million: 0,
+      input_cache_write_per_million: null,
+    },
+  };
+
+  it('normalizes stored partner rates without losing zeroes or imposing the new tier cap', () => {
+    const tiers = Array.from({ length: 17 }, (_, start_context_length) => ({
+      ...legacyTier,
+      start_context_length,
+    }));
+    const definition = CustomLlmDefinitionSchema.parse({
+      ...baseDefinition,
+      partner,
+      pricing: tiers,
+    });
+    expect(definition.pricing).toHaveLength(17);
+    expect(definition.pricing?.[16]).toStrictEqual({
+      start_context_length: 16,
+      input: 1,
+      output: 2,
+      cache_read: 0,
+    });
+    expect(ModelPricingSchema.safeParse(tiers).success).toBe(false);
+  });
+
+  it('keeps legacy custom rate ordering and numeric validation', () => {
+    expect(issuePaths({ pricing: [legacyTier, legacyTier] })).not.toBeNull();
+    expect(issuePaths({ pricing: [{ ...legacyTier, start_context_length: 1 }] })).not.toBeNull();
+    expect(
+      issuePaths({
+        pricing: [{ ...legacyTier, pricing: { ...legacyTier.pricing, prompt_per_million: -1 } }],
+      })
+    ).not.toBeNull();
+  });
+
   function issuePaths(definition: Record<string, unknown>) {
     const result = CustomLlmDefinitionSchema.safeParse({ ...baseDefinition, ...definition });
     return result.success ? null : result.error.issues.map(issue => issue.path.join('.'));

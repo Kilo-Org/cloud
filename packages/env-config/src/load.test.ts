@@ -339,6 +339,49 @@ targets:
     expect(() => loadManifest(path.join(dir, 'env.yaml'))).toThrow(/shares physical destination/);
   });
 
+  it.each([
+    { environments: '[development, production, preview]', scope: 'project', overlaps: true },
+    { environments: '[preview, development]', scope: 'project', overlaps: false },
+    { environments: '[development, production, preview]', scope: 'shared', overlaps: false },
+  ])('checks EAS aliases: $scope $environments', ({ environments, scope, overlaps }) => {
+    const projectId = '2cf05e39-90b5-48a5-a8a5-e0b3423cf3f4';
+    const dir = createTempDir({
+      'env.yaml': `
+targets:
+  eas:mobile:
+    kind: eas
+    projectId: ${projectId}
+  eas:other:
+    kind: eas
+    projectId: ${projectId}
+    scope: ${scope}
+    accountName: kilocode
+    environments: ${environments}
+vars:
+  CI:
+    description: Enables CI behavior.
+    production: '1'
+    targets: [eas:mobile]
+  OTHER_CI:
+    description: Sets CI behavior for another target.
+    production: '0'
+    targets:
+      - target: eas:other
+        as: CI
+`,
+    });
+    const manifestPath = path.join(dir, 'env.yaml');
+    if (overlaps) {
+      expect(() => loadManifest(manifestPath)).toThrow(
+        /EAS key 'CI' on 'eas:other' overlaps 'eas:mobile' in 'production'/
+      );
+    } else {
+      const manifest = loadManifest(manifestPath);
+      expect(manifest.targets.get('eas:mobile')?.production.get('CI')?.value).toBe('1');
+      expect(manifest.targets.get('eas:other')?.production.get('CI')?.value).toBe('0');
+    }
+  });
+
   it('loads the checked-in EAS manifest with all 15 plaintext bindings split across their owners', () => {
     const manifest = loadManifest(path.join(import.meta.dirname, '../../../config/env'));
     const easTargets = [...manifest.targets.values()].filter(

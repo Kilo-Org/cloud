@@ -97,6 +97,11 @@ function normalizePosixPath(relPath: string): string {
   return path.posix.normalize(relPath.replaceAll('\\', '/'));
 }
 
+function easOwnerKey(def: Extract<TargetDefinition, { kind: 'eas' }>): string {
+  const owner = def.scope === 'shared' ? def.accountName : def.projectId;
+  return `eas:${def.scope}:${owner?.toLowerCase()}`;
+}
+
 /**
  * Canonical physical destination key for a target definition so two logical target IDs can never
  * authoritatively reconcile (and mutually prune) the same destination.
@@ -109,10 +114,8 @@ function physicalDestinationKey(def: TargetDefinition): string {
       return `github-repo:${def.repository.toLowerCase()}`;
     case 'github-env':
       return `github-env:${def.repository.toLowerCase()}::${def.environment.toLowerCase()}`;
-    case 'eas': {
-      const owner = def.scope === 'shared' ? def.accountName : def.projectId;
-      return `eas:${def.scope}:${owner?.toLowerCase()}::${[...def.environments].sort().join(',')}`;
-    }
+    case 'eas':
+      return `${easOwnerKey(def)}::${[...def.environments].sort().join(',')}`;
     case 'worker':
       return `worker:${normalizePosixPath(def.wranglerPath)}::${def.wranglerEnv ?? '<root>'}`;
     case 'local':
@@ -350,6 +353,25 @@ export function loadManifest(manifestPath: string): LoadedManifest {
         json: entry.json === true,
         bindings: catalogBindings,
       });
+    }
+  }
+
+  const easBindings = new Map<string, TargetId>();
+  for (const { id, definition, production } of targets.values()) {
+    if (definition.kind !== 'eas' || production.size === 0) continue;
+    const owner = easOwnerKey(definition);
+    for (const environment of definition.environments) {
+      for (const [key, variable] of production) {
+        const bindingKey = `${owner}::${environment}::${key}`;
+        const existingTarget = easBindings.get(bindingKey);
+        if (existingTarget !== undefined) {
+          issues.push(
+            `${variable.sourceFile}: EAS key '${key}' on '${id}' overlaps '${existingTarget}' in '${environment}'`
+          );
+        } else {
+          easBindings.set(bindingKey, id);
+        }
+      }
     }
   }
 

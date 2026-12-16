@@ -555,23 +555,6 @@ export function useOrganizationSubscription(organizationId: string) {
   );
 }
 
-export function useOrganizationLatestSeatPurchaseStatus(organizationId: string) {
-  const trpc = useTRPC();
-  return useQuery(
-    trpc.organizations.subscription.getLatestSeatPurchaseStatus.queryOptions(
-      { organizationId },
-      {
-        enabled: !!organizationId,
-        trpc: {
-          context: {
-            skipBatch: true,
-          },
-        },
-      }
-    )
-  );
-}
-
 export function useResubscribeDefaults(organizationId: string) {
   const trpc = useTRPC();
   return useQuery(
@@ -804,13 +787,17 @@ export function useOrganizationAIAdoptionTimeseries(
   return { ...data, error, isLoading };
 }
 
+export function useOrganizationTrial(organizationId: string) {
+  const trpc = useTRPC();
+  return useQuery(trpc.organizations.trialStatus.queryOptions({ organizationId }));
+}
+
 export function useOrganizationTrialStatus(
   organizationId: string
 ): OrganizationTrialDisplayStatus | 'loading' | 'error' {
-  const trpc = useTRPC();
-  const status = useQuery(trpc.organizations.trialStatus.queryOptions({ organizationId }));
-  if (status.isError) return 'error';
-  return status.data ?? 'loading';
+  const trial = useOrganizationTrial(organizationId);
+  if (trial.isError) return 'error';
+  return trial.data?.status ?? 'loading';
 }
 
 // Schema for organization defaults response

@@ -812,6 +812,68 @@ describe('organizations trpc router', () => {
     expect(mockScheduleGitForgeAutoEnroll).not.toHaveBeenCalled();
   });
 
+  it('uses the parent trial deadline and only offers parent checkout to parent billing members', async () => {
+    const trialEndsAt = '2020-03-10T12:00:00.000Z';
+    const [parent] = await db
+      .insert(organizations)
+      .values({
+        name: 'Billing Parent',
+        plan: 'enterprise',
+        free_trial_end_at: trialEndsAt,
+        require_seats: true,
+      })
+      .returning();
+    const [child] = await db
+      .insert(organizations)
+      .values({
+        name: 'Child Trial',
+        parent_organization_id: parent.id,
+        require_seats: false,
+        free_trial_end_at: '2099-01-01T00:00:00.000Z',
+      })
+      .returning();
+
+    try {
+      await addUserToOrganization(parent.id, regularUser.id, 'billing_manager');
+      await addUserToOrganization(child.id, memberUser.id, 'owner');
+      const parentBillingCaller = await createCallerForUser(regularUser.id);
+      const childOwnerCaller = await createCallerForUser(memberUser.id);
+      const input = { organizationId: child.id };
+
+      const parentTrial = await parentBillingCaller.organizations.trialStatus({
+        organizationId: parent.id,
+      });
+      expect(parentTrial).toMatchObject({ status: 'trial_expired_hard', trialEndsAt });
+      await expect(parentBillingCaller.organizations.trialStatus(input)).resolves.toMatchObject({
+        status: parentTrial.status,
+        daysRemaining: parentTrial.daysRemaining,
+        trialEndsAt,
+        isParentManaged: true,
+        checkoutOrganization: { id: parent.id, name: parent.name, plan: 'enterprise' },
+      });
+      await expect(childOwnerCaller.organizations.trialStatus(input)).resolves.toMatchObject({
+        status: parentTrial.status,
+        daysRemaining: parentTrial.daysRemaining,
+        trialEndsAt,
+        checkoutOrganization: null,
+      });
+      await expect(
+        childOwnerCaller.organizations.subscription.getSubscriptionStripeUrl({
+          ...input,
+          seats: 1,
+          cancelUrl: 'https://example.com/organizations',
+          billingCycle: 'annual',
+        })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: 'Manage the seat subscription through the parent organization.',
+      });
+    } finally {
+      await db.delete(organizations).where(eq(organizations.id, child.id));
+      await db.delete(organizations).where(eq(organizations.id, parent.id));
+    }
+  });
+
   describe('createChild procedure', () => {
     it('allows an organization admin to create an empty child organization', async () => {
       const parentOwner = await insertTestUser({

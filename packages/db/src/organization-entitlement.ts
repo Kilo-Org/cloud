@@ -8,13 +8,13 @@ import {
 
 export const billingOrganization = alias(organizations, 'billing_organization');
 
-export function billingOrganizationJoin() {
+export function billingOrganizationJoin({ includeDeleted = false } = {}) {
   return and(
     eq(
       billingOrganization.id,
       sql`coalesce(${organizations.parent_organization_id}, ${organizations.id})`
     ),
-    isNull(billingOrganization.deleted_at)
+    includeDeleted ? undefined : isNull(billingOrganization.deleted_at)
   );
 }
 

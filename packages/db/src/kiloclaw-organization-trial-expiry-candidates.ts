@@ -110,7 +110,7 @@ function selectOrganizationTrialExpiryCandidateQuery(
     .innerJoin(kilocode_users, eq(kiloclaw_subscriptions.user_id, kilocode_users.id))
     .innerJoin(kiloclaw_instances, eq(kiloclaw_subscriptions.instance_id, kiloclaw_instances.id))
     .innerJoin(organizations, eq(kiloclaw_instances.organization_id, organizations.id))
-    .innerJoin(billingOrganization, billingOrganizationJoin());
+    .innerJoin(billingOrganization, billingOrganizationJoin({ includeDeleted: true }));
 }
 
 export async function listOrganizationTrialExpiryEnforcementCandidates(

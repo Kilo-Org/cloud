@@ -3293,7 +3293,7 @@ async function loadCurrentOrganizationTrialExpiryRow(
     .innerJoin(kilocode_users, eq(kiloclaw_subscriptions.user_id, kilocode_users.id))
     .innerJoin(kiloclaw_instances, eq(kiloclaw_subscriptions.instance_id, kiloclaw_instances.id))
     .innerJoin(organizations, eq(kiloclaw_instances.organization_id, organizations.id))
-    .innerJoin(billingOrganization, billingOrganizationJoin())
+    .innerJoin(billingOrganization, billingOrganizationJoin({ includeDeleted: true }))
     .where(
       and(
         eq(kiloclaw_subscriptions.id, subscriptionId),
@@ -3438,7 +3438,7 @@ async function loadCurrentOrganizationDestructionRow(
     .innerJoin(kilocode_users, eq(kiloclaw_subscriptions.user_id, kilocode_users.id))
     .innerJoin(kiloclaw_instances, eq(kiloclaw_subscriptions.instance_id, kiloclaw_instances.id))
     .innerJoin(organizations, eq(kiloclaw_instances.organization_id, organizations.id))
-    .innerJoin(billingOrganization, billingOrganizationJoin())
+    .innerJoin(billingOrganization, billingOrganizationJoin({ includeDeleted: true }))
     .where(
       and(
         eq(kiloclaw_subscriptions.id, subscriptionId),
@@ -4141,7 +4141,7 @@ async function runInstanceDestructionSweep(
     .innerJoin(kilocode_users, eq(kiloclaw_subscriptions.user_id, kilocode_users.id))
     .leftJoin(kiloclaw_instances, eq(kiloclaw_subscriptions.instance_id, kiloclaw_instances.id))
     .leftJoin(organizations, eq(kiloclaw_instances.organization_id, organizations.id))
-    .leftJoin(billingOrganization, billingOrganizationJoin())
+    .leftJoin(billingOrganization, billingOrganizationJoin({ includeDeleted: true }))
     .where(
       and(
         lt(kiloclaw_subscriptions.destruction_deadline, now),
@@ -4653,7 +4653,7 @@ async function runDestructionWarningSweep(
     .innerJoin(kilocode_users, eq(kiloclaw_subscriptions.user_id, kilocode_users.id))
     .innerJoin(kiloclaw_instances, eq(kiloclaw_subscriptions.instance_id, kiloclaw_instances.id))
     .leftJoin(organizations, eq(kiloclaw_instances.organization_id, organizations.id))
-    .leftJoin(billingOrganization, billingOrganizationJoin())
+    .leftJoin(billingOrganization, billingOrganizationJoin({ includeDeleted: true }))
     .where(
       and(
         gte(kiloclaw_subscriptions.destruction_deadline, advisoryNow),

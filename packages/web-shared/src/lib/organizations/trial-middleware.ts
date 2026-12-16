@@ -18,11 +18,14 @@ export async function classifyOrganizationWithBillingParent(organization: Organi
   if (!billingOrganization) return null;
 
   const latestPurchase = await getMostRecentSeatPurchase(billingOrganization.id);
-  return classifyOrganizationEntitlement({
-    organization: billingOrganization,
-    latestSeatPurchaseStatus: latestPurchase?.subscription_status ?? null,
-    now: new Date(),
-  });
+  return {
+    ...classifyOrganizationEntitlement({
+      organization: billingOrganization,
+      latestSeatPurchaseStatus: latestPurchase?.subscription_status ?? null,
+      now: new Date(),
+    }),
+    billingOrganization,
+  };
 }
 
 async function getOrganizationEntitlementClassification(organizationId: string) {

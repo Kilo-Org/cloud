@@ -200,10 +200,12 @@ export function getSecurityAgentNavItems({
   basePath,
   showSetupOnly,
   isEnabled,
+  canViewAuditReport = true,
 }: {
   basePath: string;
   showSetupOnly: boolean;
   isEnabled: boolean | undefined;
+  canViewAuditReport?: boolean;
 }): SecurityAgentNavItem[] {
   const auditReport = {
     label: 'Audit report',
@@ -216,12 +218,12 @@ export function getSecurityAgentNavItems({
     icon: Settings2,
   } satisfies SecurityAgentNavItem;
 
-  if (showSetupOnly) return [auditReport, settings];
+  if (showSetupOnly) return [...(canViewAuditReport ? [auditReport] : []), settings];
 
   return [
     { label: 'Dashboard', href: basePath, icon: LayoutDashboard },
     ...(isEnabled ? [{ label: 'Findings', href: `${basePath}/findings`, icon: ListChecks }] : []),
-    auditReport,
+    ...(canViewAuditReport ? [auditReport] : []),
     settings,
   ];
 }
@@ -299,6 +301,7 @@ export function SecurityAgentLayout({ children }: SecurityAgentLayoutProps) {
   const {
     organizationId,
     isOrg,
+    canViewAuditReport,
     hasIntegration,
     hasPermission,
     integrationId,
@@ -313,7 +316,12 @@ export function SecurityAgentLayout({ children }: SecurityAgentLayoutProps) {
   const showSetupOnly =
     (!isLoadingPermission && !hasIntegration) || (!isLoadingConfig && !hasConfig);
 
-  const navItems = getSecurityAgentNavItems({ basePath, showSetupOnly, isEnabled });
+  const navItems = getSecurityAgentNavItems({
+    basePath,
+    showSetupOnly,
+    isEnabled,
+    canViewAuditReport,
+  });
 
   // Refresh installation mutation (only used in layout for permission alert)
   const { mutate: refreshMutate, isPending: isRefreshing } = useMutation(

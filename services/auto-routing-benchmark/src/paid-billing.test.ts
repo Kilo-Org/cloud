@@ -382,7 +382,6 @@ describe('paid billing outbox', () => {
       const minted: unknown[] = [];
       const summary = await drainPaidBillingOutbox(
         {
-          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           ...env(),
           WEB_INTERNAL_AUTH: 'sts',
           STS: {
@@ -422,7 +421,6 @@ describe('paid billing outbox', () => {
       const minted: unknown[] = [];
       const summary = await drainPaidBillingOutbox(
         {
-          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           ...env(),
           STS_ENVIRONMENT: 'production',
           WEB_INTERNAL_AUTH: 'legacy',

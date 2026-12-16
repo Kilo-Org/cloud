@@ -16,7 +16,10 @@ import {
 import { CLASSIFIER_WINNER_KV_KEY } from '@kilocode/auto-routing-contracts';
 import { stsBinding } from './test-support/sts-bundle';
 
-type ClassifierEnvStub = Pick<Env, 'AUTO_ROUTING_CONFIG' | 'BENCHMARK_SERVICE' | 'STS'>;
+type ClassifierEnvStub = Pick<
+  Env,
+  'AUTO_ROUTING_CONFIG' | 'BENCHMARK_SERVICE' | 'STS' | 'STS_BROKER_CALLER_HMAC_KEY'
+>;
 
 /** A bundle reader that also mints the benchmark token the always-STS origin reads ask for. */
 function mintingSts(secrets: Record<string, string | undefined>) {

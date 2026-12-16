@@ -13,10 +13,13 @@ function keysEnv(keys: Record<string, unknown> = { o11y: O11Y_KEY, uts: UTS_KEY 
   return { STS_BROKER_CALLER_HMAC_KEYS: JSON.stringify(keys) };
 }
 
+let infoSpy: ReturnType<typeof vi.spyOn>;
+let warnSpy: ReturnType<typeof vi.spyOn>;
+
 beforeEach(() => {
-  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
   vi.spyOn(console, 'error').mockImplementation(() => {});
-  vi.spyOn(console, 'info').mockImplementation(() => {});
+  infoSpy = vi.spyOn(console, 'info').mockImplementation(() => {});
 });
 
 afterEach(() => {
@@ -37,7 +40,7 @@ describe('verifyBrokerCaller', () => {
       for (const presented of [undefined, proof]) {
         await expect(
           verifyBrokerCaller({}, config, 'getBundle', 'o11y', presented, NOW)
-        ).resolves.toEqual({ mode: 'refused' });
+        ).resolves.toEqual({ mode: 'refused', reason: 'config_invalid' });
       }
     }
   );
@@ -55,7 +58,7 @@ describe('verifyBrokerCaller', () => {
       );
       await expect(
         verifyBrokerCaller(env, config, 'getBundle', 'o11y', proof, NOW)
-      ).resolves.toEqual({ mode: 'verified' });
+      ).resolves.toEqual({ mode: 'verified', keySlot: 'current' });
 
       const wrongKey = await mintBrokerCallerProof(
         UTS_KEY,
@@ -64,21 +67,34 @@ describe('verifyBrokerCaller', () => {
         'o11y',
         NOW
       );
-      for (const presented of [undefined, 'not-a-proof', wrongKey]) {
+      await expect(
+        verifyBrokerCaller(env, config, 'getBundle', 'o11y', undefined, NOW)
+      ).resolves.toEqual({ mode: 'refused', reason: 'missing_proof' });
+      for (const presented of ['not-a-proof', wrongKey]) {
         await expect(
           verifyBrokerCaller(env, config, 'getBundle', 'o11y', presented, NOW)
-        ).resolves.toEqual({ mode: 'refused' });
+        ).resolves.toEqual({ mode: 'refused', reason: 'invalid_proof' });
       }
     }
   );
 
-  it('accepts both key slots during a production rotation', async () => {
+  it('accepts both key slots during a production rotation and logs the matching slot', async () => {
     const env = keysEnv({ o11y: [O11Y_KEY, O11Y_PREVIOUS_KEY] });
-    for (const key of [O11Y_KEY, O11Y_PREVIOUS_KEY]) {
+    for (const [key, keySlot] of [
+      [O11Y_KEY, 'current'],
+      [O11Y_PREVIOUS_KEY, 'previous'],
+    ] as const) {
       const proof = await mintBrokerCallerProof(key, 'mintTokens', 'production', 'o11y', NOW);
       await expect(
         verifyBrokerCaller(env, PROD, 'mintTokens', 'o11y', proof, NOW)
-      ).resolves.toEqual({ mode: 'verified' });
+      ).resolves.toEqual({ mode: 'verified', keySlot });
+      expect(infoSpy).toHaveBeenCalledWith('sts: broker caller proof verified', {
+        event: 'sts.broker.caller_verified',
+        caller: 'o11y',
+        method: 'mintTokens',
+        environment: 'production',
+        keySlot,
+      });
     }
   });
 
@@ -88,17 +104,86 @@ describe('verifyBrokerCaller', () => {
       verifyBrokerCaller(keysEnv(), PROD, 'getBundle', 'uts', proof, NOW)
     ).resolves.toEqual({
       mode: 'refused',
+      reason: 'invalid_proof',
     });
   });
 
   it('refuses a caller missing from the key map', async () => {
     const env = keysEnv({ o11y: O11Y_KEY });
     const proof = await mintBrokerCallerProof(UTS_KEY, 'getBundle', 'production', 'uts', NOW);
-    for (const presented of [undefined, proof]) {
-      await expect(
-        verifyBrokerCaller(env, PROD, 'getBundle', 'uts', presented, NOW)
-      ).resolves.toEqual({ mode: 'refused' });
-    }
+    await expect(
+      verifyBrokerCaller(env, PROD, 'getBundle', 'uts', undefined, NOW)
+    ).resolves.toEqual({ mode: 'refused', reason: 'caller_unconfigured' });
+    await expect(verifyBrokerCaller(env, PROD, 'getBundle', 'uts', proof, NOW)).resolves.toEqual({
+      mode: 'refused',
+      reason: 'caller_unconfigured',
+    });
+  });
+
+  it('refuses a proof under a dropped previous key', async () => {
+    const env = keysEnv({ o11y: [O11Y_KEY] });
+    const previousProof = await mintBrokerCallerProof(
+      O11Y_PREVIOUS_KEY,
+      'mintTokens',
+      'production',
+      'o11y',
+      NOW
+    );
+    await expect(
+      verifyBrokerCaller(env, PROD, 'mintTokens', 'o11y', previousProof, NOW)
+    ).resolves.toEqual({ mode: 'refused', reason: 'invalid_proof' });
+    expect(warnSpy).toHaveBeenCalledWith('sts: broker caller proof refused', {
+      event: 'sts.broker.caller_refused',
+      caller: 'o11y',
+      method: 'mintTokens',
+      environment: 'production',
+      reason: 'invalid_proof',
+    });
+  });
+
+  it('keeps both staged keys accepted and refuses the new key after restoring the old single-key map', async () => {
+    const staged = keysEnv({ o11y: [O11Y_KEY, O11Y_PREVIOUS_KEY] });
+    const newProof = await mintBrokerCallerProof(O11Y_KEY, 'getBundle', 'production', 'o11y', NOW);
+    const oldProof = await mintBrokerCallerProof(
+      O11Y_PREVIOUS_KEY,
+      'getBundle',
+      'production',
+      'o11y',
+      NOW
+    );
+    await expect(
+      verifyBrokerCaller(staged, PROD, 'getBundle', 'o11y', newProof, NOW)
+    ).resolves.toEqual({ mode: 'verified', keySlot: 'current' });
+    await expect(
+      verifyBrokerCaller(staged, PROD, 'getBundle', 'o11y', oldProof, NOW)
+    ).resolves.toEqual({ mode: 'verified', keySlot: 'previous' });
+    const restored = keysEnv({ o11y: O11Y_PREVIOUS_KEY });
+    await expect(
+      verifyBrokerCaller(restored, PROD, 'getBundle', 'o11y', oldProof, NOW)
+    ).resolves.toEqual({ mode: 'verified', keySlot: 'current' });
+    await expect(
+      verifyBrokerCaller(restored, PROD, 'getBundle', 'o11y', newProof, NOW)
+    ).resolves.toEqual({ mode: 'refused', reason: 'invalid_proof' });
+  });
+
+  it('logs distinct reasons for a missing proof and an invalid proof', async () => {
+    const env = keysEnv();
+    await verifyBrokerCaller(env, PROD, 'getBundle', 'o11y', undefined, NOW);
+    await verifyBrokerCaller(env, PROD, 'getBundle', 'o11y', 'not-a-proof', NOW);
+    expect(warnSpy).toHaveBeenNthCalledWith(1, 'sts: broker caller proof refused', {
+      event: 'sts.broker.caller_refused',
+      caller: 'o11y',
+      method: 'getBundle',
+      environment: 'production',
+      reason: 'missing_proof',
+    });
+    expect(warnSpy).toHaveBeenNthCalledWith(2, 'sts: broker caller proof refused', {
+      event: 'sts.broker.caller_refused',
+      caller: 'o11y',
+      method: 'getBundle',
+      environment: 'production',
+      reason: 'invalid_proof',
+    });
   });
 
   it.each(['', '{o11y', '[]', 'null', '42', JSON.stringify({ O11Y: O11Y_KEY, uts: UTS_KEY })])(
@@ -116,7 +201,7 @@ describe('verifyBrokerCaller', () => {
         for (const presented of [undefined, proof]) {
           await expect(
             verifyBrokerCaller(env, config, 'secretCrudChallenge', 'uts', presented, NOW)
-          ).resolves.toEqual({ mode: 'refused' });
+          ).resolves.toEqual({ mode: 'refused', reason: 'config_invalid' });
         }
       }
     }
@@ -127,7 +212,7 @@ describe('verifyBrokerCaller', () => {
     const o11yProof = await mintBrokerCallerProof(O11Y_KEY, 'getBundle', 'production', 'o11y', NOW);
     await expect(
       verifyBrokerCaller(env, PROD, 'getBundle', 'o11y', o11yProof, NOW)
-    ).resolves.toEqual({ mode: 'refused' });
+    ).resolves.toEqual({ mode: 'refused', reason: 'config_invalid' });
     const utsProof = await mintBrokerCallerProof(
       UTS_KEY,
       'secretCrudChallenge',
@@ -137,7 +222,7 @@ describe('verifyBrokerCaller', () => {
     );
     await expect(
       verifyBrokerCaller(env, PROD, 'secretCrudChallenge', 'uts', utsProof, NOW)
-    ).resolves.toEqual({ mode: 'verified' });
+    ).resolves.toEqual({ mode: 'verified', keySlot: 'current' });
   });
 
   it('caches the parsed caller key map per raw secret value and invalidates on rotation', async () => {
@@ -163,26 +248,26 @@ describe('verifyBrokerCaller', () => {
     const parseSpy = vi.spyOn(JSON, 'parse');
     await expect(
       verifyBrokerCaller(initialEnv, PROD, 'getBundle', 'o11y', initialProof, NOW)
-    ).resolves.toEqual({ mode: 'verified' });
+    ).resolves.toEqual({ mode: 'verified', keySlot: 'current' });
     await expect(
       verifyBrokerCaller(initialEnv, PROD, 'getBundle', 'o11y', initialProof, NOW)
-    ).resolves.toEqual({ mode: 'verified' });
+    ).resolves.toEqual({ mode: 'verified', keySlot: 'current' });
     expect(parseSpy).toHaveBeenCalledTimes(1);
 
     await expect(
       verifyBrokerCaller(rotatedEnv, PROD, 'getBundle', 'o11y', initialProof, NOW)
-    ).resolves.toEqual({ mode: 'refused' });
+    ).resolves.toEqual({ mode: 'refused', reason: 'invalid_proof' });
     await expect(
       verifyBrokerCaller(rotatedEnv, PROD, 'getBundle', 'o11y', rotatedProof, NOW)
-    ).resolves.toEqual({ mode: 'verified' });
+    ).resolves.toEqual({ mode: 'verified', keySlot: 'current' });
     expect(parseSpy).toHaveBeenCalledTimes(2);
 
     await expect(
       verifyBrokerCaller({}, PROD, 'getBundle', 'o11y', rotatedProof, NOW)
-    ).resolves.toEqual({ mode: 'refused' });
+    ).resolves.toEqual({ mode: 'refused', reason: 'config_invalid' });
     await expect(
       verifyBrokerCaller(rotatedEnv, PROD, 'getBundle', 'o11y', rotatedProof, NOW)
-    ).resolves.toEqual({ mode: 'verified' });
+    ).resolves.toEqual({ mode: 'verified', keySlot: 'current' });
     expect(parseSpy).toHaveBeenCalledTimes(3);
   });
 

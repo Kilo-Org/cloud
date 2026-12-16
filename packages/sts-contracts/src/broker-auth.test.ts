@@ -4,6 +4,7 @@ import {
   BrokerCallerKeySchema,
   BrokerCallerProofSchema,
   brokerProofFromEnv,
+  matchBrokerCallerProof,
   mintBrokerCallerProof,
   verifyBrokerCallerProof,
 } from './broker-auth';
@@ -119,6 +120,60 @@ describe('broker caller proof', () => {
     await expect(
       verifyBrokerCallerProof([KEY], 'secretCrudChallenge', 'production', 'uts', proof, NOW)
     ).resolves.toBe(false);
+  });
+
+  it('reports the configured key slot that matched', async () => {
+    const currentProof = await mintBrokerCallerProof(KEY, 'getBundle', 'production', 'o11y', NOW);
+    const previousProof = await mintBrokerCallerProof(
+      PREVIOUS_KEY,
+      'getBundle',
+      'production',
+      'o11y',
+      NOW
+    );
+    const wrongProof = await mintBrokerCallerProof(
+      'attacker-held-key-that-is-long-enough-0123456',
+      'getBundle',
+      'production',
+      'o11y',
+      NOW
+    );
+    await expect(
+      matchBrokerCallerProof(
+        [KEY, PREVIOUS_KEY],
+        'getBundle',
+        'production',
+        'o11y',
+        currentProof,
+        NOW
+      )
+    ).resolves.toBe('current');
+    await expect(
+      matchBrokerCallerProof(
+        [KEY, PREVIOUS_KEY],
+        'getBundle',
+        'production',
+        'o11y',
+        previousProof,
+        NOW
+      )
+    ).resolves.toBe('previous');
+    await expect(
+      matchBrokerCallerProof(
+        [KEY, PREVIOUS_KEY],
+        'getBundle',
+        'production',
+        'o11y',
+        wrongProof,
+        NOW
+      )
+    ).resolves.toBeNull();
+    await expect(
+      matchBrokerCallerProof(KEY, 'getBundle', 'production', 'o11y', currentProof, NOW)
+    ).resolves.toBe('current');
+    await expect(
+      matchBrokerCallerProof([KEY], 'getBundle', 'production', 'o11y', previousProof, NOW)
+    ).resolves.toBeNull();
   });
 
   it.each([undefined, null, 42, '', 'short', 'A'.repeat(43), `${'A'.repeat(42)}=`])(

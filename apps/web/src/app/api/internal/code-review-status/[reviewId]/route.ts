@@ -161,7 +161,13 @@ import {
   shouldPublishCodeReviewToProvider,
 } from '@/lib/code-reviews/manual-config';
 import { resolveConfirmedReviewThreads } from '@/lib/code-reviews/thread-resolution/completion';
-import { AUTOMATIC_RETRY_ATTEMPT_LIMIT } from '@/lib/code-reviews/retry-review';
+import {
+  AUTOMATIC_RETRY_ATTEMPT_LIMIT,
+  MAX_FAILED_SESSION_COST_MUSD_FOR_AUTO_RETRY,
+  MAX_FAILED_SESSION_TOKENS_FOR_AUTO_RETRY,
+  canRetryFailedSessionUsage,
+  failedSessionTokenCount,
+} from '@/lib/code-reviews/retry-review';
 import { mintRetryWorkflowToken } from '@/lib/code-reviews/workflow-token';
 import { getAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
 import type { CodeReviewAgentConfig } from '@kilocode/db/schema-types';
@@ -455,9 +461,6 @@ function getActionRequiredTerminalReason(
   return classifyCodeReviewActionRequiredFailure(errorMessage);
 }
 
-const MAX_FAILED_SESSION_TOKENS_FOR_AUTO_RETRY = 100_000;
-const MAX_FAILED_SESSION_COST_MUSD_FOR_AUTO_RETRY = 200_000;
-
 /**
  * Marks a retry that the guard allowed while the failed session's usage was
  * unmeasurable. The reason is the persisted bound read: the guard counts these
@@ -559,25 +562,6 @@ function shouldAutoRetryCodeReviewFailure(
 
 function isInfraRetryAttempt(attempt: CloudAgentCodeReviewAttempt): boolean {
   return attempt.retry_reason === 'infra_failure' || attempt.retry_of_attempt_id !== null;
-}
-
-type FailedSessionUsage = NonNullable<Awaited<ReturnType<typeof getSessionUsageFromBilling>>>;
-
-function failedSessionTokenCount(usage: FailedSessionUsage): number {
-  return usage.totalTokensIn + usage.totalTokensOut;
-}
-
-function canRetryFailedSessionUsage(usage: FailedSessionUsage): boolean {
-  if (usage.totalCostMusd >= MAX_FAILED_SESSION_COST_MUSD_FOR_AUTO_RETRY) {
-    return false;
-  }
-  // A session that billed nothing spent nothing the retry cap has to protect,
-  // so the token bound alone must not skip its single retry. This covers runs
-  // on a free model or a run the provider rate limited before it could bill.
-  if (usage.totalCostMusd === 0) {
-    return true;
-  }
-  return failedSessionTokenCount(usage) < MAX_FAILED_SESSION_TOKENS_FOR_AUTO_RETRY;
 }
 
 /**

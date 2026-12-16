@@ -62,6 +62,7 @@ import { createCheckRun, updateCheckRun } from '@/lib/integrations/platforms/git
 import { setCommitStatus } from '@/lib/integrations/platforms/gitlab/adapter';
 import {
   AUTOMATIC_RETRY_ATTEMPT_LIMIT,
+  canRetryFailedSessionUsage,
   isAutomaticallyRetryableFailure,
   isAutomaticallyRetryableReview,
   isPullRequestClosedCancellation,
@@ -217,6 +218,18 @@ describe('isPullRequestClosedCancellation', () => {
     expect(isPullRequestClosedCancellation({ status, terminal_reason: terminalReason })).toBe(
       expected
     );
+  });
+});
+
+describe('canRetryFailedSessionUsage', () => {
+  it.each([
+    [{ totalTokensIn: 0, totalTokensOut: 0, totalCostMusd: 0 }, true],
+    [{ totalTokensIn: 500_000, totalTokensOut: 500_000, totalCostMusd: 0 }, true],
+    [{ totalTokensIn: 50_000, totalTokensOut: 49_999, totalCostMusd: 1 }, true],
+    [{ totalTokensIn: 50_000, totalTokensOut: 50_000, totalCostMusd: 1 }, false],
+    [{ totalTokensIn: 1_000, totalTokensOut: 100, totalCostMusd: 200_000 }, false],
+  ])('usage %o answers %s', (usage, expected) => {
+    expect(canRetryFailedSessionUsage(usage)).toBe(expected);
   });
 });
 

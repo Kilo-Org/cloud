@@ -33,10 +33,12 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
 const mockSelectIntegrations = jest.fn<Promise<any[]>, unknown[]>();
 const mockDbExecute = jest.fn<Promise<{ rows: any[] }>, unknown[]>();
 const mockFetchOpenPullRequests = jest.fn<Promise<OpenPullRequest[]>, unknown[]>();
+const mockFetchOpenPullRequestByNumber = jest.fn<Promise<OpenPullRequest | null>, unknown[]>();
 const mockFindExistingReview = jest.fn<Promise<any>, unknown[]>();
 const mockFindActiveReviews = jest.fn<Promise<string[]>, unknown[]>();
 const mockListAttempts = jest.fn<Promise<Array<{ id: string }>>, unknown[]>();
 const mockRetryFailedCodeReview = jest.fn<Promise<RetryOutcome>, unknown[]>();
+const mockGetSessionUsageFromBilling = jest.fn<Promise<unknown>, unknown[]>();
 const mockGetBotUserId = jest.fn<Promise<string | null>, unknown[]>();
 const mockGetAgentConfig = jest.fn<Promise<unknown>, unknown[]>();
 const mockCouncilEntitled = jest.fn<Promise<boolean>, unknown[]>();
@@ -44,6 +46,13 @@ const mockAssertAuthorized = jest.fn<Promise<void>, unknown[]>();
 const mockResolveRouting = jest.fn<Promise<unknown>, unknown[]>();
 const mockReadAutomatedReviewAdmission = jest.fn();
 const mockLogAutomatedReviewAdmissionSkipped = jest.fn();
+const mockLogExceptInTest = jest.fn();
+const mockWarnExceptInTest = jest.fn();
+
+jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
+  logExceptInTest: (...args: unknown[]) => mockLogExceptInTest(...args),
+  warnExceptInTest: (...args: unknown[]) => mockWarnExceptInTest(...args),
+}));
 
 jest.mock('@/lib/agent-config/db/agent-configs', () => ({
   getAgentConfigForOwner: (...args: unknown[]) => mockGetAgentConfig(...args),
@@ -51,6 +60,7 @@ jest.mock('@/lib/agent-config/db/agent-configs', () => ({
 
 jest.mock('@/lib/integrations/platforms/github/adapter', () => ({
   fetchOpenPullRequests: (params: unknown) => mockFetchOpenPullRequests(params),
+  fetchOpenPullRequestByNumber: (params: unknown) => mockFetchOpenPullRequestByNumber(params),
 }));
 
 let handlerVerdict: 'started' | 'skipped' | 'failed' = 'started';
@@ -84,6 +94,7 @@ jest.mock('@/lib/code-reviews/db/code-reviews', () => {
     findExistingReview: (...args: unknown[]) => mockFindExistingReview(...args),
     findActiveReviewsForPR: (...args: unknown[]) => mockFindActiveReviews(...args),
     listCodeReviewAttempts: (...args: unknown[]) => mockListAttempts(...args),
+    getSessionUsageFromBilling: (...args: unknown[]) => mockGetSessionUsageFromBilling(...args),
     createCodeReview: async () => {
       throw new Error('createCodeReview must not be reached; the handler mock decides');
     },
@@ -290,7 +301,8 @@ function installedSlice(
   counts: { addressable: number; unaddressable: number } = {
     addressable: rows.length,
     unaddressable: 0,
-  }
+  },
+  candidateRows: unknown[] = []
 ): void {
   const slice = rows.map(row => ({
     integration_id: row.integrationId,
@@ -301,6 +313,7 @@ function installedSlice(
   mockDbExecute.mockImplementation(async query => {
     const { sql: text } = new PgDialect().sqlToQuery(query as SQL);
     if (/count\(\*\)/.test(text)) return { rows: [counts] };
+    if (text.includes('AS review_id')) return { rows: candidateRows };
     if (/LIMIT/.test(text)) return { rows: slice.slice() };
     // The integration rows come from the query builder; a non-slice call is a
     // stub mistake and answers nothing.
@@ -318,6 +331,8 @@ beforeEach(() => {
   installedSlice([{ integrationId: INTEGRATION_ID, fullName: 'acme/widgets' }]);
   mockSelectIntegrations.mockResolvedValue([makeIntegration()]);
   mockFetchOpenPullRequests.mockResolvedValue([makePull()]);
+  mockFetchOpenPullRequestByNumber.mockResolvedValue(makePull());
+  mockGetSessionUsageFromBilling.mockResolvedValue(null);
   mockFindExistingReview.mockResolvedValue(null);
   mockFindActiveReviews.mockResolvedValue([]);
   mockListAttempts.mockResolvedValue([{ id: 'attempt-1' }]);
@@ -1179,5 +1194,83 @@ describe('recoverMissedReviews', () => {
 
     expect(summary).toMatchObject({ skippedExisting: 1, reviewsStarted: 0 });
     expect(mockListAttempts).not.toHaveBeenCalled();
+  });
+
+  it('keeps the shared start budget charged for targeted retries that fail dispatch', async () => {
+    const candidateRows = Array.from({ length: 12 }, (_, index) => ({
+      review_id: `review-${index}`,
+      platform_integration_id: INTEGRATION_ID,
+      repo_full_name: 'acme/widgets',
+      pr_number: 100 + index,
+      head_sha: `head-${index}`,
+      provider_repository_id: '501',
+      review_created_at: FROZEN_NOW.toISOString(),
+      failed_cli_session_id: `ses_${index}`,
+    }));
+    installedSlice(
+      [{ integrationId: INTEGRATION_ID, fullName: 'acme/widgets' }],
+      { addressable: 1, unaddressable: 0 },
+      candidateRows
+    );
+    mockFetchOpenPullRequests.mockResolvedValue([]);
+    mockFetchOpenPullRequestByNumber.mockImplementation(async (params: any) => {
+      const index = Number(params.number) - 100;
+      return index >= 0 && index < 12
+        ? makePull({
+            number: 100 + index,
+            headSha: `head-${index}`,
+            updatedAt: new Date(FROZEN_NOW.getTime() - 60_000).toISOString(),
+          })
+        : null;
+    });
+    mockGetSessionUsageFromBilling.mockResolvedValue({
+      totalTokensIn: 100,
+      totalTokensOut: 10,
+      totalCostMusd: 0,
+    });
+    mockFindExistingReview.mockImplementation(async (_scope: unknown, headSha: unknown) => {
+      const index = Number(String(headSha).replace('head-', ''));
+      return {
+        id: `review-${index}`,
+        status: 'failed',
+        terminal_reason: 'assistant_timeout',
+        manual_config: null,
+        review_type: 'standard',
+      };
+    });
+    mockListAttempts.mockResolvedValue([{ id: 'attempt-1' }, { id: 'attempt-2' }]);
+    mockRetryFailedCodeReview.mockResolvedValue({
+      outcome: 'still_failed',
+      errorMessage: 'dispatch failed',
+    });
+
+    const summary = await recoverMissedReviews({ now: FROZEN_NOW });
+
+    expect(summary.reviewsRetried).toBe(0);
+    expect(summary.providerFailures).toBe(10);
+    expect(summary.skippedStartLimit).toBe(2);
+    expect(mockRetryFailedCodeReview).toHaveBeenCalledTimes(10);
+  });
+
+  it('runs the repository slice when failed-review discovery fails', async () => {
+    mockDbExecute.mockImplementation(async query => {
+      const { sql: text } = new PgDialect().sqlToQuery(query as SQL);
+      if (text.includes('AS review_id')) throw new Error('discovery query failed');
+      if (/count\(\*\)/.test(text)) return { rows: [{ addressable: 1, unaddressable: 0 }] };
+      if (/LIMIT/.test(text)) {
+        return {
+          rows: [{ integration_id: INTEGRATION_ID, repository_id: 501, full_name: 'acme/widgets' }],
+        };
+      }
+      throw new Error(`Unexpected db query: ${text.slice(0, 80)}`);
+    });
+
+    const summary = await recoverMissedReviews({ now: FROZEN_NOW });
+
+    expect(summary.reviewsStarted).toBe(1);
+    expect(captureException).toHaveBeenCalledTimes(1);
+    expect(mockLogExceptInTest).toHaveBeenCalledWith(
+      expect.stringContaining('"event":"code_review.recover_failed_reviews_discovery_failed"')
+    );
   });
 });

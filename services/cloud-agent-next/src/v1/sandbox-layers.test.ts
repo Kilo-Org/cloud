@@ -575,6 +575,20 @@ describe('one environment-backed sandbox', () => {
     expect(layers.provider).toBe('aws-ec2');
   });
 
+  it.each(['vercel-small', 'vercel-large'] as const)(
+    'skips a saved retired %s allocation and uses the default placement',
+    async sandboxAllocation => {
+      const environment = oneRepositoryEnvironment({ sandboxAllocation });
+      const resolvePlacement = vi.fn(async () => awsPlacement);
+      const layers = await resolveSandboxLayers(
+        deps({ loadEnvironment: async () => environment, resolvePlacement }),
+        { worktreeId: WORKTREE_ID, environmentId: ENVIRONMENT_ID }
+      );
+      expect(resolvePlacement).toHaveBeenCalledWith({});
+      expect(layers.provider).toBe('aws-ec2');
+    }
+  );
+
   it('lets a registered provider take the environment size without becoming a caller placement', async () => {
     const environment = oneRepositoryEnvironment({ sandboxAllocation: 'aws-ec2-8g' });
     const resolvePlacement = vi.fn(async () => awsPlacement);

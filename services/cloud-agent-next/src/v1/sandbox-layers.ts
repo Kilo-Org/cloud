@@ -13,6 +13,7 @@ import {
 } from '@kilocode/cloud-agent-profile';
 import {
   allocationSupportsMultiRepository,
+  sandboxAllocationSchema,
   type SandboxAllocation,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import { networkSecretProviderError } from '@kilocode/worker-utils/network-secrets';
@@ -29,6 +30,7 @@ import {
   environmentWorkspace,
   ISOLATED_CONTAINER_WORKSPACE_PATH,
 } from '../shared/environment-workspace.js';
+import { isRetiredSandboxAllocation } from '../sandbox-selection.js';
 import type { V1Provider, V1ResolvedPlacement, V1Size } from './admission.js';
 import { PROVIDER_SIZES } from './admission.js';
 import { conflict, forbidden, invalid, unavailable } from './errors.js';
@@ -164,10 +166,15 @@ export function cloneUrlOf(repository: {
 
 /**
  * The environment's saved allocation as one provider and size this API offers.
- * An allocation the API cannot express is refused instead of silently running on
+ * A retired allocation is skipped, so the default placement applies. Any other
+ * allocation the API cannot express is refused instead of silently running on
  * another instance.
  */
-function placementOfSavedAllocation(saved: string): { provider: V1Provider; size: V1Size } {
+function placementOfSavedAllocation(
+  saved: string
+): { provider: V1Provider; size: V1Size } | undefined {
+  const allocation = sandboxAllocationSchema.safeParse(saved);
+  if (allocation.success && isRetiredSandboxAllocation(allocation.data)) return undefined;
   for (const provider of Object.keys(PROVIDER_SIZES) as V1Provider[]) {
     for (const [size, allocation] of Object.entries(PROVIDER_SIZES[provider])) {
       if (allocation === saved) return { provider, size: size as V1Size };

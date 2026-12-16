@@ -7168,6 +7168,25 @@ test('the BYOC image release keeps baking and publication in separate roles', ()
     );
   }
   assert.deepEqual(resources.BakeSecurityGroup.Properties.SecurityGroupIngress, undefined);
+  const bakeStatement = sid => statements('BakeRole').find(statement => statement.Sid === sid);
+  assert.deepEqual(bakeStatement('LaunchInBakeNetwork').Resource, [
+    { 'Fn::Sub': 'arn:${AWS::Partition}:ec2:us-east-1::image/*' },
+    { 'Fn::Sub': 'arn:${AWS::Partition}:ec2:us-east-1:${AWS::AccountId}:subnet/${BakeSubnet}' },
+    {
+      'Fn::Sub':
+        'arn:${AWS::Partition}:ec2:us-east-1:${AWS::AccountId}:security-group/${BakeSecurityGroup}',
+    },
+    { 'Fn::Sub': 'arn:${AWS::Partition}:ec2:us-east-1:${AWS::AccountId}:network-interface/*' },
+  ]);
+  assert.deepEqual(bakeStatement('LaunchTaggedBuilder').Condition, {
+    StringEquals: { 'aws:RequestTag/kilo:purpose': 'image-bake' },
+  });
+  assert.deepEqual(bakeStatement('TagOnCreate').Condition, {
+    StringEquals: { 'ec2:CreateAction': ['RunInstances', 'CreateImage'] },
+  });
+  assert.deepEqual(bakeStatement('PassBuilderRole').Condition, {
+    StringEquals: { 'iam:PassedToService': 'ec2.amazonaws.com' },
+  });
 
   // The publish role makes only a release layer public and creates templates without replacing one.
   const publication = action =>

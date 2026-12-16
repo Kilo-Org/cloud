@@ -31,7 +31,13 @@ function fakeAws(
 printf '%s\\n' "$*" >> '${log}'
 case "$*" in
 *get-ebs-encryption-by-default*) echo ${encryptedByDefault} ;;
-*run-instances*) echo i-0123456789abcdef0 ;;
+*run-instances*)
+  for arg do
+    case "$arg" in
+      file://*) cp "\${arg#file://}" '${root}/user-data' ;;
+    esac
+  done
+  echo i-0123456789abcdef0 ;;
 *describe-instances*)
   if [ ${notListedFirst ? 1 : 0} = 1 ] && [ ! -e '${root}/seen' ]; then : > '${root}/seen'; echo 'InvalidInstanceID.NotFound' >&2; exit 254; fi
   printf '${instanceState}\\n' ;;
@@ -81,6 +87,10 @@ test('a base bake launches a tagged builder in the bake network and prints the i
     );
     assert.doesNotMatch(launch, /Encrypted=true/);
     assert.doesNotMatch(launch, /--iam-instance-profile/);
+    assert.match(
+      readFileSync(join(root, 'user-data'), 'utf8'),
+      /runcmd:\n  - \[\/bin\/sh, \/run\/kilo-bake\.sh\]\n$/
+    );
     const image = calls.split('\n').find(line => line.includes('create-image'));
     const digest = createHash('sha256')
       .update(readFileSync(new URL('./toolset.sh', import.meta.url)))

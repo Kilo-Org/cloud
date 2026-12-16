@@ -896,10 +896,7 @@ export async function observeGitHubInstallationLifecycle(
             eq(platform_integrations.integration_status, INTEGRATION_STATUS.SUSPENDED),
             or(
               isNull(platform_integrations.suspended_by),
-              notInArray(platform_integrations.suspended_by, [
-                'local_disconnect',
-                'github_deleted',
-              ])
+              notInArray(platform_integrations.suspended_by, ['local_disconnect', 'github_deleted'])
             )
           )
         );

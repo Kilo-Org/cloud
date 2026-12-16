@@ -539,12 +539,42 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
 
       for (const name of [attachedLegacyName, unattachedLegacyName]) {
         const row = policyRow(page, name);
-        await expect(row).toContainText('Inactive schema 1');
+        await expect(row).toContainText('Inactive schema 1', { timeout: 20_000 });
         await expect(button(row, `Edit ${name}`)).toBeDisabled();
       }
 
+      const canceledName = 'Canceled schema v2 shell policy';
+      const canceledEditor = await openPolicyCreator(page, 'agent_permissions');
+      await expect(canceledEditor.getByRole('tab', { name: 'Rules', exact: true })).toHaveAttribute(
+        'aria-selected',
+        'true'
+      );
+      await expect(canceledEditor.getByText('No shell commands are set for All OS.')).toBeVisible();
+      expect(JSON.parse(await (await openPolicyJson(canceledEditor)).inputValue())).toEqual({});
+      await canceledEditor.getByRole('tab', { name: 'Rules', exact: true }).click();
+      await button(canceledEditor, 'Add shell commands').click();
+      for (const shell of ['Bash', 'PowerShell', 'zsh']) {
+        await expect(canceledEditor.getByRole('switch', { name: shell })).toBeChecked();
+      }
+      await expect(canceledEditor.getByLabel('All commands fallback')).toHaveText('Ask');
+      await canceledEditor.getByLabel('Name', { exact: true }).fill(canceledName);
+      await button(canceledEditor, 'Cancel').click();
+      await expect(activeDrawer(page)).toHaveCount(0);
+      expect(
+        (await permissionFixture.readNamedPolicies()).find(policy => policy.name === canceledName)
+      ).toBeUndefined();
+
+      const clientConfigurationName = 'Schema v2 client configuration';
+      const clientConfigurationDocument = { disable_telemetry: true };
+      await createNamedPolicy(
+        page,
+        clientConfigurationName,
+        'client_configuration',
+        clientConfigurationDocument
+      );
+
       const currentName = 'Schema v2 browser policy';
-      const currentDocument = {
+      const initialDocument = {
         tools: { browser_open: 'ask' },
         shell: {
           allowed_shells: ['bash', 'zsh'],
@@ -561,11 +591,95 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
         },
         by_os: { windows: { tools: { browser_open: 'deny' } } },
       };
-      await createNamedPolicy(page, currentName, 'agent_permissions', currentDocument);
+      const currentEditor = await openPolicyCreator(page, 'agent_permissions');
+      await currentEditor.getByLabel('Name', { exact: true }).fill(currentName);
+      const currentJson = await openPolicyJson(currentEditor);
+      await currentJson.fill(JSON.stringify(initialDocument, null, 2));
+      const currentRules = currentEditor.getByRole('tab', { name: 'Rules', exact: true });
+      await currentRules.click();
+      await expect(currentEditor.getByRole('switch', { name: 'Bash' })).toBeChecked();
+      await expect(currentEditor.getByRole('switch', { name: 'PowerShell' })).not.toBeChecked();
+      await expect(currentEditor.getByRole('switch', { name: 'zsh' })).toBeChecked();
+      await expect(currentEditor.getByLabel('All commands fallback')).toHaveText('Deny');
+      await openPolicyJson(currentEditor);
+      expect(JSON.parse(await currentJson.inputValue())).toEqual(initialDocument);
+      await currentRules.click();
+
+      await currentEditor.getByRole('switch', { name: 'PowerShell' }).click();
+      await currentEditor.getByRole('switch', { name: 'zsh' }).click();
+      await currentEditor.getByLabel('All commands fallback').click();
+      await page.getByRole('option', { name: 'Ask', exact: true }).click();
+      await button(currentEditor, 'Add command').click();
+      await currentEditor.getByRole('textbox', { name: 'Command pattern 2' }).fill('git *');
+      await button(currentEditor, 'Move command pattern 2 up').click();
+      await expect(currentEditor.getByRole('textbox', { name: 'Command pattern 1' })).toHaveValue(
+        'git *'
+      );
+      await expect(currentEditor.getByRole('textbox', { name: 'Command pattern 2' })).toHaveValue(
+        'git status*'
+      );
+
+      const operatingSystem = currentEditor.getByLabel('Operating system', { exact: true });
+      await operatingSystem.click();
+      await page.getByRole('option', { name: 'macOS', exact: true }).click();
+      await button(currentEditor, 'Add shell commands').click();
+      for (const shell of ['Bash', 'PowerShell', 'zsh']) {
+        await currentEditor.getByRole('switch', { name: shell }).click();
+      }
+      await expect(currentEditor.getByText('No command rules.')).toBeVisible();
+
+      const importButton = button(currentEditor, 'Import permissions');
+      await importButton.click();
+      await page.getByRole('button', { name: /^Paste from clipboard/ }).click();
+      const pasteDialog = page.getByRole('dialog', { name: 'Paste from clipboard' });
+      await pasteDialog
+        .getByRole('textbox', { name: 'Kilo configuration' })
+        .fill('{"permission":{"bash":{"npm *":"deny"}}}');
+      await button(pasteDialog, 'Import').click();
+      const importDestination = currentEditor.getByLabel('Import destination', { exact: true });
+      await importDestination.click();
+      await page.getByRole('option', { name: 'Linux', exact: true }).click();
+      await button(currentEditor, 'Add rules').click();
+
+      const expectedCurrentDocument = {
+        ...initialDocument,
+        shell: {
+          allowed_shells: ['bash', 'powershell'],
+          fallback: 'ask',
+          rules: [
+            { pattern: 'git *', action: 'ask' },
+            { pattern: 'git status*', action: 'allow' },
+          ],
+        },
+        by_os: {
+          windows: initialDocument.by_os.windows,
+          macos: {
+            shell: { allowed_shells: [], fallback: 'ask', rules: [] },
+          },
+          linux: {
+            tools: {},
+            shell: {
+              allowed_shells: ['bash', 'powershell', 'zsh'],
+              fallback: 'ask',
+              rules: [{ pattern: 'npm *', action: 'deny' }],
+            },
+          },
+        },
+      };
+      expect(JSON.parse(await (await openPolicyJson(currentEditor)).inputValue())).toEqual(
+        expectedCurrentDocument
+      );
+      await button(currentEditor, 'Create policy').click();
+      await expect(currentEditor).toHaveCount(0);
       const current = (await permissionFixture.readNamedPolicies()).find(
         policy => policy.name === currentName
       );
-      expect(current).toMatchObject({ schema_version: 2, document: currentDocument });
+      expect(current).toMatchObject({ schema_version: 2, document: expectedCurrentDocument });
+      expect(
+        (await permissionFixture.readNamedPolicies()).find(
+          policy => policy.name === clientConfigurationName
+        )
+      ).toMatchObject({ schema_version: 2, document: clientConfigurationDocument });
 
       const stagedName = 'Staged schema v2 policy';
       const stagedDocument = {
@@ -623,16 +737,24 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
         const expectedGeneric = [
           {
             schema_version: 2,
-            tools: currentDocument.tools,
-            shell: currentDocument.shell,
-            mcp_tools: currentDocument.mcp_tools,
-            custom_tools: currentDocument.custom_tools,
+            tools: expectedCurrentDocument.tools,
+            shell: expectedCurrentDocument.shell,
+            mcp_tools: expectedCurrentDocument.mcp_tools,
+            custom_tools: expectedCurrentDocument.custom_tools,
           },
           { schema_version: 2, tools: stagedDocument.tools },
         ];
+        const expectedLinux = [
+          ...expectedGeneric,
+          {
+            schema_version: 2,
+            tools: expectedCurrentDocument.by_os.linux.tools,
+            shell: expectedCurrentDocument.by_os.linux.shell,
+          },
+        ];
         const expectedWindows = [
           ...expectedGeneric,
-          { schema_version: 2, tools: currentDocument.by_os.windows.tools },
+          { schema_version: 2, tools: expectedCurrentDocument.by_os.windows.tools },
           { schema_version: 2, tools: stagedDocument.by_os.windows.tools },
         ];
         const expectV2Response = async (response: Response, layers: unknown[]) => {
@@ -649,7 +771,7 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
         };
         const linuxEtag = await expectV2Response(
           await client.getPolicy('linux', { encoding: 'br' }),
-          expectedGeneric
+          expectedLinux
         );
         await expectV2Response(await client.getPolicy('windows'), expectedWindows);
         await expectPolicyRevalidation(client, linuxEtag);

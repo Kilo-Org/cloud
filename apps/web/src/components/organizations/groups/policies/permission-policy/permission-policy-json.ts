@@ -3,6 +3,7 @@ import * as z from 'zod';
 import {
   NamedPolicyDocumentSchema,
   NAMED_POLICY_EXECUTION_OSES,
+  NamedPolicyV2DocumentSchema,
   parseNamedPolicyV2DocumentJson,
   type NamedPolicyDocument,
   type NamedPolicyV2Document,
@@ -25,6 +26,9 @@ export const permissionScopeLabels = {
   windows: 'Windows',
 } as const;
 type PermissionSet = Omit<AgentPermissionsDocument, 'by_os'>;
+export type V2PermissionSet = Omit<AgentPermissionsV2Document, 'by_os'>;
+export type V2ShellBlock = NonNullable<V2PermissionSet['shell']>;
+export type V2ShellIdentifier = V2ShellBlock['allowed_shells'][number];
 type Result<T> = { ok: true; value: T } | { ok: false; error: string };
 type ToolRule = NonNullable<PermissionSet['tools']>[string];
 type ToolAction = Extract<ToolRule, string>;
@@ -38,6 +42,15 @@ export type PermissionDraftMetadata = {
 export type PatternTarget = { kind: 'tool'; key: string } | { kind: 'shell'; shell: Shell };
 
 export const MAX_KILO_CONFIG_BYTES = 256 * 1024;
+export const v2ShellIdentifiers = [
+  'bash',
+  'powershell',
+  'zsh',
+] as const satisfies readonly V2ShellIdentifier[];
+
+export function createV2ShellBlock(): V2ShellBlock {
+  return { allowed_shells: [...v2ShellIdentifiers], fallback: 'ask', rules: [] };
+}
 
 export function isPermissionToolKey(key: string) {
   return (
@@ -62,6 +75,45 @@ export function setPermissionScope(
   return scope === 'all'
     ? { ...value, by_os: document.by_os }
     : { ...document, by_os: { ...document.by_os, [scope]: value } };
+}
+
+export function getV2PermissionScope(
+  document: AgentPermissionsV2Document,
+  scope: PermissionScope
+): V2PermissionSet {
+  if (scope !== 'all') return document.by_os?.[scope] ?? {};
+  const { by_os: _byOs, ...common } = document;
+  return common;
+}
+
+function setV2PermissionScope(
+  document: AgentPermissionsV2Document,
+  scope: PermissionScope,
+  value: V2PermissionSet
+): AgentPermissionsV2Document {
+  if (scope !== 'all') return { ...document, by_os: { ...document.by_os, [scope]: value } };
+  return document.by_os ? { ...value, by_os: document.by_os } : value;
+}
+
+export function setV2Shell(
+  document: AgentPermissionsV2Document,
+  scope: PermissionScope,
+  shell: V2ShellBlock | undefined
+): AgentPermissionsV2Document {
+  const current = getV2PermissionScope(document, scope);
+  if (current.shell === undefined && shell === undefined) return document;
+  const next = { ...current };
+  if (shell) next.shell = shell;
+  else delete next.shell;
+  if (scope === 'all' || Object.keys(next).length > 0) {
+    return setV2PermissionScope(document, scope, next);
+  }
+
+  const byOs = { ...document.by_os };
+  delete byOs[scope];
+  if (Object.keys(byOs).length > 0) return { ...document, by_os: byOs };
+  const { by_os: _byOs, ...withoutByOs } = document;
+  return withoutByOs;
 }
 
 export function toolDefault(value?: ToolRule) {
@@ -213,6 +265,21 @@ export function validateAgentPermissions(value: unknown): Result<AgentPermission
   }
   if (parsed.data.kind !== 'agent_permissions')
     return { ok: false, error: 'Expected an agent permissions policy.' };
+  return { ok: true, value: parsed.data.document };
+}
+
+export function validateAgentPermissionsV2(value: unknown): Result<AgentPermissionsV2Document> {
+  const parsed = NamedPolicyV2DocumentSchema.safeParse({
+    kind: 'agent_permissions',
+    document: value,
+  });
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    return { ok: false, error: `${issue.path.join('.') || 'document'}: ${issue.message}` };
+  }
+  if (parsed.data.kind !== 'agent_permissions') {
+    return { ok: false, error: 'Expected an agent permissions policy.' };
+  }
   return { ok: true, value: parsed.data.document };
 }
 
@@ -414,5 +481,57 @@ export function applyKiloPermissions(
   );
   const validated = validateAgentPermissions(next);
   // Rule identity preserves the visual order of rows across different OS scopes.
+  return validated.ok ? { ok: true, value: next } : validated;
+}
+
+function convertKiloPermissionsToV2(imported: PermissionSet): V2PermissionSet {
+  const { shell, ...permissionSet } = imported;
+  return shell?.bash
+    ? {
+        ...permissionSet,
+        shell: {
+          allowed_shells: [...v2ShellIdentifiers],
+          fallback: shell.bash.fallback,
+          rules: shell.bash.rules,
+        },
+      }
+    : permissionSet;
+}
+
+export function applyKiloPermissionsV2(
+  document: AgentPermissionsV2Document,
+  scope: PermissionScope,
+  imported: PermissionSet,
+  mode: 'add' | 'replace'
+): Result<AgentPermissionsV2Document> {
+  const current = getV2PermissionScope(document, scope);
+  const converted = convertKiloPermissionsToV2(imported);
+  const currentTools = current.tools ?? {};
+  const importedTools = converted.tools ?? {};
+  const conflicts = Object.keys(importedTools).filter(name => Object.hasOwn(currentTools, name));
+  if (
+    !conflicts.includes('bash') &&
+    ((converted.shell && (current.shell || currentTools.bash)) ||
+      (importedTools.bash && current.shell))
+  ) {
+    conflicts.push('bash');
+  }
+  if (mode === 'add' && conflicts.length) {
+    return {
+      ok: false,
+      error: `Rules already exist for ${conflicts.join(', ')}. Use Replace or merge those rules in Raw JSON.`,
+    };
+  }
+
+  const nextScope =
+    mode === 'replace'
+      ? converted
+      : {
+          ...current,
+          tools: { ...currentTools, ...importedTools },
+          shell: converted.shell ?? current.shell,
+        };
+  const next = setV2PermissionScope(document, scope, nextScope);
+  const validated = validateAgentPermissionsV2(next);
   return validated.ok ? { ok: true, value: next } : validated;
 }

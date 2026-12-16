@@ -155,15 +155,16 @@ function NamedPolicyEditorForm({
   const disabled = readOnly || busy;
   const lockFieldId = useId();
   const [name, setName] = useState(policy.name);
-  const [permissionsDraft, setPermissionsDraft] = useState<PermissionDraft>(
-    () =>
-      ({
-        schemaVersion: policy.schema_version,
-        view: policy.schema_version === 1 ? 'rules' : 'json',
-        ...(policy.schema_version === 2 ? { text: JSON.stringify(policy.document, null, 2) } : {}),
-        document: policy.kind === 'agent_permissions' ? policy.document : {},
-      }) as PermissionDraft
-  );
+  const [permissionsDraft, setPermissionsDraft] = useState<PermissionDraft>(() => {
+    if (policy.kind === 'agent_permissions') {
+      return policy.schema_version === 2
+        ? { schemaVersion: 2, view: 'rules', document: policy.document }
+        : { schemaVersion: 1, view: 'rules', document: policy.document };
+    }
+    return policy.schema_version === 2
+      ? { schemaVersion: 2, view: 'rules', document: {} }
+      : { schemaVersion: 1, view: 'rules', document: {} };
+  });
   const [clientConfiguration, setClientConfiguration] = useState<ClientConfiguration>(
     policy.kind === 'client_configuration' ? policy.document : {}
   );

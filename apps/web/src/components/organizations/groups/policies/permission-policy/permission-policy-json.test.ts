@@ -1,11 +1,32 @@
 import {
   applyKiloPermissions,
+  applyKiloPermissionsV2,
+  createV2ShellBlock,
   movePermissionPattern,
   parseAgentPermissions,
   parseAgentPermissionsV2,
   parseKiloPermissions,
+  setV2Shell,
   type AgentPermissionsDocument,
+  type AgentPermissionsV2Document,
+  type V2ShellBlock,
 } from './permission-policy-json';
+import { newNamedPolicy } from './named-policy-ui';
+
+describe('new named policy defaults', () => {
+  it('keeps schema v2 shell and OS additions omitted without changing schema v1 defaults', () => {
+    expect(newNamedPolicy('agent_permissions', [], 2)).toEqual({
+      kind: 'agent_permissions',
+      name: 'Agent permissions',
+      schema_version: 2,
+      document: {},
+    });
+    expect(newNamedPolicy('agent_permissions', [], 1).document).toEqual({
+      tools: {},
+      by_os: { linux: { tools: {} }, macos: { tools: {} }, windows: { tools: {} } },
+    });
+  });
+});
 
 describe('raw schema v2 permissions JSON', () => {
   it('round-trips unified shell, MCP, custom tool, and OS-specific fields', () => {
@@ -38,6 +59,114 @@ describe('raw schema v2 permissions JSON', () => {
     expect(parseAgentPermissionsV2(text)).toEqual({
       ok: false,
       error: expect.stringContaining(error),
+    });
+  });
+});
+
+describe('schema v2 shell editing', () => {
+  it('creates an explicit guarded shell block with every supported shell', () => {
+    expect(createV2ShellBlock()).toEqual({
+      allowed_shells: ['bash', 'powershell', 'zsh'],
+      fallback: 'ask',
+      rules: [],
+    });
+  });
+
+  it('preserves unrelated permission sets while adding and removing an OS shell block', () => {
+    const document: AgentPermissionsV2Document = {
+      tools: { edit: 'deny' },
+      mcp_tools: { fallback: 'ask', rules: [] },
+      custom_tools: { fallback: 'deny', rules: [] },
+      by_os: {
+        macos: {},
+        windows: { tools: { browser_open: 'deny' }, unrestricted_mode: 'deny' },
+      },
+    };
+    const shell = {
+      allowed_shells: ['zsh'],
+      fallback: 'allow',
+      rules: [
+        { pattern: 'git *', action: 'ask' },
+        { pattern: 'git status *', action: 'allow' },
+      ],
+    } satisfies V2ShellBlock;
+
+    const added = setV2Shell(document, 'windows', shell);
+    expect(added).toEqual({
+      ...document,
+      by_os: { ...document.by_os, windows: { ...document.by_os?.windows, shell } },
+    });
+    expect(setV2Shell(added, 'windows', undefined)).toEqual(document);
+  });
+
+  it('does not materialize an omitted OS addition when removing an omitted shell block', () => {
+    expect(setV2Shell({}, 'linux', undefined)).toEqual({});
+  });
+});
+
+describe('schema v2 Kilo permissions import', () => {
+  it('converts Bash patterns into one ordered list shared by every supported shell', () => {
+    const imported = parseKiloPermissions(
+      '{"permission":{"bash":{"git *":"ask","git status *":"allow"},"edit":"deny"}}'
+    );
+    if (!imported.ok) throw new Error(imported.error);
+
+    expect(applyKiloPermissionsV2({}, 'all', imported.value, 'add')).toEqual({
+      ok: true,
+      value: {
+        tools: { edit: 'deny' },
+        shell: {
+          allowed_shells: ['bash', 'powershell', 'zsh'],
+          fallback: 'ask',
+          rules: [
+            { pattern: 'git *', action: 'ask' },
+            { pattern: 'git status *', action: 'allow' },
+          ],
+        },
+      },
+    });
+  });
+
+  it('adds imported rules to one OS without changing other v2 permission sets', () => {
+    const document: AgentPermissionsV2Document = {
+      tools: { read: 'deny' },
+      mcp_tools: { fallback: 'deny', rules: [] },
+      by_os: { windows: { custom_tools: { fallback: 'ask', rules: [] } } },
+    };
+    const imported = parseKiloPermissions('{"permission":{"webfetch":"ask"}}');
+    if (!imported.ok) throw new Error(imported.error);
+
+    expect(applyKiloPermissionsV2(document, 'windows', imported.value, 'add')).toEqual({
+      ok: true,
+      value: {
+        ...document,
+        by_os: {
+          windows: {
+            custom_tools: { fallback: 'ask', rules: [] },
+            tools: { webfetch: 'ask' },
+          },
+        },
+      },
+    });
+  });
+
+  it('rejects shell and tool conflicts without changing the source document', () => {
+    const document: AgentPermissionsV2Document = {
+      tools: { edit: 'deny' },
+      shell: createV2ShellBlock(),
+    };
+    const imported = parseKiloPermissions(
+      '{"permission":{"edit":"allow","bash":{"git status *":"allow"}}}'
+    );
+    if (!imported.ok) throw new Error(imported.error);
+
+    expect(applyKiloPermissionsV2(document, 'all', imported.value, 'add')).toEqual({
+      ok: false,
+      error: expect.stringContaining('edit, bash'),
+    });
+    expect(document).toEqual({
+      tools: { edit: 'deny' },
+      shell: createV2ShellBlock(),
     });
   });
 });

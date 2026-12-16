@@ -27,22 +27,27 @@ export function newNamedPolicy(
           kind,
           name,
           schema_version: schemaVersion,
-          document: namedPolicyDefaults.agent_permissions,
+          document: namedPolicyV2Defaults.agent_permissions,
         }
       : {
           kind,
           name,
           schema_version: schemaVersion,
-          document: namedPolicyDefaults.client_configuration,
+          document: namedPolicyV2Defaults.client_configuration,
         };
   }
   return kind === 'agent_permissions'
-    ? { kind, name, schema_version: schemaVersion, document: namedPolicyDefaults.agent_permissions }
+    ? {
+        kind,
+        name,
+        schema_version: schemaVersion,
+        document: namedPolicyV1Defaults.agent_permissions,
+      }
     : {
         kind,
         name,
         schema_version: schemaVersion,
-        document: namedPolicyDefaults.client_configuration,
+        document: namedPolicyV1Defaults.client_configuration,
       };
 }
 
@@ -95,10 +100,15 @@ function nextPolicyName(kind: NamedPolicyKind, policies: readonly { name: string
   return `${base} ${index}`;
 }
 
-const namedPolicyDefaults = {
+const namedPolicyV1Defaults = {
   agent_permissions: {
     tools: {},
     by_os: Object.fromEntries(NAMED_POLICY_EXECUTION_OSES.map(os => [os, { tools: {} }])),
   },
   client_configuration: {},
 } satisfies Record<NamedPolicyKind, NamedPolicyDocument['document']>;
+
+const namedPolicyV2Defaults = {
+  agent_permissions: {},
+  client_configuration: {},
+} satisfies Record<NamedPolicyKind, NamedPolicyV2Document['document']>;

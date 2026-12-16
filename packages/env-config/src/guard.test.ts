@@ -350,6 +350,10 @@ vars:
     description: "DB URI with password query parameter."
     production: "${fakeQueryPassDb}"
     targets: [github:repo]
+  LEAKED_DESC_CODE_SPAN_QUERY_PASS_DB:
+    description: "Avoid leaking \`\`${fakeQueryPassDb}\`\` in docs."
+    production: benign
+    targets: [github:repo]
   LEAKED_DESC_QUOTED_SPACE_DB:
     description: "Avoid leaking \\"${fakeDescQuotedSpaceDb}\\" in docs."
     production: benign
@@ -403,6 +407,7 @@ vars:
       'EXCLUDED_PROD_VALUE:secret_value_pattern',
       'LEAKED_DESCRIPTION:secret_value_pattern',
       'LEAKED_DESC_BACKTICK_SPAN_DB:secret_value_pattern',
+      'LEAKED_DESC_CODE_SPAN_QUERY_PASS_DB:secret_value_pattern',
       'LEAKED_DESC_QUOTED_SPACE_DB:secret_value_pattern',
       'LEAKED_DESC_QUOTED_TAB_DB:secret_value_pattern',
       'LEAKED_DESC_SAME_QUOTE_DB:secret_value_pattern',

@@ -236,10 +236,35 @@ function hasForbiddenDatabaseCredentialUri(
     // `?password=...`, `?passfile=...`, `?sslpassword=...`, `?pwd=...`) before any dev-host
     // exception.
     // Standalone env var values inspect the complete query string up to `#` with zero delimiter
-    // truncation. Descriptions apply Markdown token boundaries (`/[\s"`<>]/`) so adjacent links
-    // after a closing backtick stay ignored while apostrophes inside RFC 3986 queries stay scanned.
-    const queryTokenEnd = isProse ? tail.search(/[\s"`<>]/) : -1;
-    const queryToken = queryTokenEnd === -1 ? tail : tail.slice(0, queryTokenEnd);
+    // truncation. Descriptions inside Markdown backtick code spans match the exact CommonMark
+    // delimiter run length (so a literal backtick inside a 2-backtick span is scanned while an
+    // adjacent `[docs](...)` link after a closing backtick stays ignored); unquoted prose URLs
+    // stop at whitespace/`"`/`<`/`>`.
+    let queryToken = tail;
+    if (isProse) {
+      if (match.index > 0 && value[match.index - 1] === '`') {
+        let runLen = 0;
+        for (let i = match.index - 1; i >= 0 && value[i] === '`'; i--) {
+          runLen++;
+        }
+        const closingRun = '`'.repeat(runLen);
+        let searchPos = match.index + match[0].length;
+        while (searchPos < value.length) {
+          const idx = value.indexOf(closingRun, searchPos);
+          if (idx === -1) break;
+          const prevIsTick = idx > 0 && value[idx - 1] === '`';
+          const nextIsTick = idx + runLen < value.length && value[idx + runLen] === '`';
+          if (!prevIsTick && !nextIsTick) {
+            queryToken = value.slice(match.index, idx);
+            break;
+          }
+          searchPos = idx + 1;
+        }
+      } else {
+        const queryTokenEnd = tail.search(/[\s"<>]/);
+        queryToken = queryTokenEnd === -1 ? tail : tail.slice(0, queryTokenEnd);
+      }
+    }
     const rawQueryIdx = queryToken.indexOf('?');
     if (rawQueryIdx !== -1) {
       const rawQuery = queryToken.slice(rawQueryIdx + 1).split('#')[0] ?? '';

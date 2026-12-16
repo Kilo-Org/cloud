@@ -41,7 +41,6 @@ export function UnifiedShellRulesEditor({
 }) {
   const [patternOrder, setPatternOrder] = useState<V2ShellRule[]>([]);
   const [moveError, setMoveError] = useState<string | null>(null);
-  const persistedShell = getV2PermissionScope(document, filter).shell;
   const displayedShell = getDisplayedV2Shell(document, filter);
   const rows = permissionScopes.flatMap(os =>
     (getV2PermissionScope(document, os).shell?.rules ?? []).map((rule, index) => ({
@@ -138,18 +137,14 @@ export function UnifiedShellRulesEditor({
               if (fallback === displayedShell.fallback) return;
               updateShell(filter, { ...displayedShell, fallback });
             }}
-            onReset={() => updateShell(filter, undefined)}
-            resetDisabled={!persistedShell}
-            resetTooltip={
-              persistedShell
-                ? `Remove shell settings from ${permissionScopeLabels[filter]}`
-                : `No shell settings to remove from ${permissionScopeLabels[filter]}`
-            }
+            onReset={() => updateShell(filter, { ...displayedShell, fallback: 'ask' })}
+            resetDisabled={displayedShell.fallback === 'ask'}
+            resetTooltip={`Reset fallback to Ask in ${permissionScopeLabels[filter]}`}
           />
         </PermissionPatternRulesTable>
         <p className="type-label text-muted-foreground px-2">
-          Commands that match no rule use All commands. Use the reset action to remove this scope’s
-          shell settings.
+          Commands that match no rule use All commands. Reset restores the fallback to Ask without
+          changing command rules or enabled shells.
         </p>
         {moveError && (
           <p role="alert" className="type-label text-status-destructive px-2">

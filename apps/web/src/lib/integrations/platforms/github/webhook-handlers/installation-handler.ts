@@ -321,6 +321,7 @@ export async function handleInstallationUnsuspend(
     installationId: installationIdStr,
     appType,
     state: 'active',
+    recoverLegacyProviderSuspensions: true,
   });
 
   return NextResponse.json({ message: 'Installation unsuspended' }, { status: 200 });

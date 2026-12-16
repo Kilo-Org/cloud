@@ -793,6 +793,7 @@ export async function observeGitHubInstallationLifecycle(
     permissions?: IntegrationPermissions | null;
     scopes?: string[];
     repositoryAccess?: string;
+    recoverLegacyProviderSuspensions?: boolean;
   },
   transaction?: DbTransaction
 ) {
@@ -880,6 +881,19 @@ export async function observeGitHubInstallationLifecycle(
       await fenceInstallationWorkGrants(tx, suspendedIds);
       await retireInstallationBotGrants(tx, suspendedIds);
     } else {
+      const suspensionRecoveryCondition =
+        input.recoverLegacyProviderSuspensions === true
+          ? and(
+              eq(platform_integrations.integration_status, INTEGRATION_STATUS.SUSPENDED),
+              or(
+                isNull(platform_integrations.suspended_by),
+                notInArray(platform_integrations.suspended_by, [
+                  'local_disconnect',
+                  'github_deleted',
+                ])
+              )
+            )
+          : eq(platform_integrations.suspended_by, 'github_suspended');
       await tx
         .update(platform_integrations)
         .set({
@@ -893,11 +907,7 @@ export async function observeGitHubInstallationLifecycle(
             eq(platform_integrations.platform, PLATFORM.GITHUB),
             associationCondition,
             isNull(platform_integrations.github_disconnected_at),
-            eq(platform_integrations.integration_status, INTEGRATION_STATUS.SUSPENDED),
-            or(
-              isNull(platform_integrations.suspended_by),
-              notInArray(platform_integrations.suspended_by, ['local_disconnect', 'github_deleted'])
-            )
+            suspensionRecoveryCondition
           )
         );
     }

@@ -516,6 +516,7 @@ describe('handleInstallationUnsuspend', () => {
       installationId: '98765',
       appType: 'lite',
       state: 'active',
+      recoverLegacyProviderSuspensions: true,
     });
   });
 
@@ -527,6 +528,7 @@ describe('handleInstallationUnsuspend', () => {
       installationId: '98765',
       appType: 'standard',
       state: 'active',
+      recoverLegacyProviderSuspensions: true,
     });
   });
 });

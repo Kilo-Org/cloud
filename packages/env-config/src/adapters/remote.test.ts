@@ -1,0 +1,953 @@
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { parseEnv } from 'node:util';
+import { afterEach, describe, expect, it } from 'vitest';
+import { runCli } from '../cli';
+import { computeReconcilePlan, ProtectedVarConflictError } from '../diff';
+import { loadManifest } from '../load';
+import { reconcileRemoteTargets } from '../reconcile';
+import { BEGIN_CATALOG_MARKER, END_CATALOG_MARKER, spliceEnvironmentCatalog } from './docs';
+import { applyEasPlan, readEasProductionPlainVars } from './eas';
+import { applyGithubPlan, readGithubVariables } from './github';
+import { RemoteApiError } from './http';
+import { formatDotenvValue, renderLocalDotenv } from './local-dev';
+import { applyVercelPlan, readVercelProductionPlainVars } from './vercel';
+
+const tempDirs: string[] = [];
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/** Mirrors dev/local/env-sync/parse.ts `stripEnvQuotes` for true consumer round-trip verification. */
+function parseDevLocalDotenvLine(line: string): [string, string] {
+  const eq = line.indexOf('=');
+  const key = line.slice(0, eq).trim();
+  const raw = line.slice(eq + 1).trim();
+  if (raw.startsWith('"') && raw.endsWith('"')) {
+    return [
+      key,
+      raw.slice(1, -1).replace(/\\(["\\n])/g, (_m, ch: string) => (ch === 'n' ? '\n' : ch)),
+    ];
+  }
+  if (raw.startsWith("'") && raw.endsWith("'")) {
+    return [key, raw.slice(1, -1)];
+  }
+  return [key, raw.startsWith('#') ? '' : raw.replace(/\s+#.*$/, '').trim()];
+}
+
+describe('GitHub adapter & HTTP retry policy', () => {
+  it('follows Link pagination with per_page=30, retries 403 rate limits, stops if Retry-After exceeds budget, validates before deleting, and handles quota replacement', async () => {
+    const calls: Array<{ url: string; method: string }> = [];
+    let rateLimitedOnce = false;
+
+    const fakeFetch = async (url: string, init?: RequestInit): Promise<Response> => {
+      calls.push({ url, method: init?.method ?? 'GET' });
+      const parsed = new URL(url);
+      const page = parsed.searchParams.get('page');
+
+      if (page === '1' && !rateLimitedOnce) {
+        rateLimitedOnce = true;
+        return new Response('secondary rate limit', {
+          status: 403,
+          headers: { 'retry-after': '0' },
+        });
+      }
+      if (page === '1') {
+        expect(parsed.searchParams.get('per_page')).toBe('30');
+        return new Response(
+          JSON.stringify({
+            total_count: 3,
+            variables: [
+              { name: 'V1', value: '1' },
+              { name: 'V2', value: '2' },
+            ],
+          }),
+          {
+            status: 200,
+            headers: {
+              'content-type': 'application/json',
+              link: `<https://api.github.com/repos/Kilo-Org/cloud/actions/variables?per_page=30&page=2>; rel="next"`,
+            },
+          }
+        );
+      }
+      if (page === '2') {
+        return Response.json({
+          total_count: 3,
+          variables: [{ name: 'V3', value: '3' }],
+        });
+      }
+      return new Response(null, { status: 204 });
+    };
+
+    const scope = { kind: 'github-repo' as const, repository: 'Kilo-Org/cloud' };
+    const vars = await readGithubVariables(scope, {
+      token: 'ghs_test',
+      retry: { fetch: fakeFetch, sleep: async () => undefined },
+    });
+    expect([...vars.keys()].sort()).toEqual(['V1', 'V2', 'V3']);
+    // Assert every GitHub request targeted /actions/variables and NEVER /secrets.
+    expect(calls.length).toBeGreaterThan(0);
+    expect(
+      calls.every(c => c.url.includes('/actions/variables') && !c.url.includes('/secrets'))
+    ).toBe(true);
+
+    // Long Retry-After (> maxRetryAfterMs) must NOT retry early — must throw retryable error with retryAfterMs.
+    let longWaitCalls = 0;
+    await expect(
+      readGithubVariables(scope, {
+        token: 'ghs_test',
+        retry: {
+          maxRetryAfterMs: 1000,
+          fetch: async () => {
+            longWaitCalls++;
+            return new Response('wait', { status: 429, headers: { 'retry-after': '120' } });
+          },
+          sleep: async () => {
+            throw new Error('should not sleep when Retry-After exceeds budget');
+          },
+        },
+      })
+    ).rejects.toThrow(RemoteApiError);
+    expect(longWaitCalls).toBe(1);
+
+    // Transient 503 with positive x-ratelimit-remaining must still retry normally (ignore reset timestamp).
+    let transient503Count = 0;
+    const retriedVars = await readGithubVariables(scope, {
+      token: 'ghs_test',
+      retry: {
+        maxRetryAfterMs: 1000,
+        fetch: async () => {
+          transient503Count++;
+          if (transient503Count === 1) {
+            return new Response('unavailable', {
+              status: 503,
+              headers: {
+                'x-ratelimit-remaining': '4999',
+                'x-ratelimit-reset': String(Math.floor(Date.now() / 1000) + 3600),
+              },
+            });
+          }
+          return Response.json({ total_count: 1, variables: [{ name: 'OK', value: '1' }] });
+        },
+        sleep: async () => undefined,
+      },
+    });
+    expect(transient503Count).toBe(2);
+    expect(retriedVars.get('OK')).toBe('1');
+
+    // Exceeding GitHub environment 100-variable quota must throw BEFORE executing any delete.
+    let quotaDeleteCalled = false;
+    const envScope = {
+      kind: 'github-env' as const,
+      repository: 'Kilo-Org/cloud',
+      environment: 'production',
+    };
+    const overQuotaDesired = new Map<string, string>(
+      Array.from({ length: 101 }, (_, i) => [`K_${String(i)}`, 'v'])
+    );
+    const overQuotaPlan = computeReconcilePlan({
+      targetId: 'github:env:production',
+      desired: overQuotaDesired,
+      current: new Map([['OLD', 'x']]),
+      manualKeys: new Set(),
+    });
+    await expect(
+      applyGithubPlan(envScope, overQuotaPlan, {
+        token: 'ghs_test',
+        retry: {
+          fetch: async () => {
+            quotaDeleteCalled = true;
+            return new Response(null, { status: 204 });
+          },
+        },
+      })
+    ).rejects.toThrow(/100-variable quota/);
+    expect(quotaDeleteCalled).toBe(false);
+
+    // Invalid create name (GITHUB_*) must throw BEFORE executing any planned delete.
+    let deleteExecuted = false;
+    const badPlan = computeReconcilePlan({
+      targetId: 'github:repo',
+      desired: new Map([['GITHUB_BAD', 'val']]),
+      current: new Map([['KEEP_ME', 'old']]),
+      manualKeys: new Set(),
+    });
+    await expect(
+      applyGithubPlan(scope, badPlan, {
+        token: 'ghs_test',
+        retry: {
+          fetch: async () => {
+            deleteExecuted = true;
+            return new Response(null, { status: 204 });
+          },
+        },
+      })
+    ).rejects.toThrow(/GITHUB_/);
+    expect(deleteExecuted).toBe(false);
+
+    // Quota-enforcing stand-in (max 2 variables): valid replacement deletes before creating.
+    const liveStore = new Map<string, string>([
+      ['UPD_VAR', 'v1'],
+      ['DEL_VAR', 'old'],
+    ]);
+    const mutationLog: string[] = [];
+    const quotaFetch = async (url: string, init?: RequestInit): Promise<Response> => {
+      const method = init?.method ?? 'GET';
+      const parsed = new URL(url);
+      mutationLog.push(`${method} ${parsed.pathname}`);
+      expect(init?.redirect).toBe('manual');
+      const rawBody = typeof init?.body === 'string' ? init.body : '{}';
+      if (method === 'PATCH') {
+        const name = parsed.pathname.split('/').pop() ?? '';
+        const body = JSON.parse(rawBody) as { value: string };
+        liveStore.set(name, body.value);
+        return new Response(null, { status: 204 });
+      }
+      if (method === 'DELETE') {
+        const name = parsed.pathname.split('/').pop() ?? '';
+        liveStore.delete(name);
+        return new Response(null, { status: 204 });
+      }
+      if (method === 'POST') {
+        if (liveStore.size >= 2) {
+          return new Response('variable quota exceeded', { status: 422 });
+        }
+        const body = JSON.parse(rawBody) as { name: string; value: string };
+        liveStore.set(body.name, body.value);
+        return new Response(null, { status: 201 });
+      }
+      return new Response(null, { status: 404 });
+    };
+
+    const plan = computeReconcilePlan({
+      targetId: 'github:repo',
+      desired: new Map([
+        ['UPD_VAR', 'v2'],
+        ['NEW_VAR', 'fresh'],
+      ]),
+      current: new Map(liveStore),
+      manualKeys: new Set(),
+    });
+    await applyGithubPlan(scope, plan, {
+      token: 'ghs_test',
+      retry: { fetch: quotaFetch, sleep: async () => undefined },
+    });
+    expect(liveStore).toEqual(
+      new Map([
+        ['UPD_VAR', 'v2'],
+        ['NEW_VAR', 'fresh'],
+      ])
+    );
+    expect(mutationLog).toEqual([
+      'PATCH /repos/Kilo-Org/cloud/actions/variables/UPD_VAR',
+      'DELETE /repos/Kilo-Org/cloud/actions/variables/DEL_VAR',
+      'POST /repos/Kilo-Org/cloud/actions/variables',
+    ]);
+  });
+});
+
+describe('Vercel adapter', () => {
+  it('treats encrypted, multi-target, and custom-env records as protected, and fails on partial-failure 201 create response', async () => {
+    const calls: Array<{ method: string; path: string; body?: unknown }> = [];
+    let returnPartialFailure = false;
+
+    const fakeFetch = async (url: string, init?: RequestInit): Promise<Response> => {
+      expect(init?.redirect).toBe('manual');
+      const parsedUrl = new URL(url);
+      calls.push({
+        method: init?.method ?? 'GET',
+        path: `${parsedUrl.pathname}${parsedUrl.search}`,
+        body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined,
+      });
+
+      if ((init?.method ?? 'GET') === 'GET') {
+        return Response.json({
+          envs: [
+            {
+              id: 'env_secret',
+              key: 'ADMIN_ALLOWED_NETWORKS',
+              type: 'encrypted',
+              target: ['production'],
+            },
+            {
+              id: 'env_shared_preview',
+              key: 'SHARED_WITH_PREVIEW',
+              value: 'shared',
+              type: 'plain',
+              target: ['production', 'preview'],
+            },
+            {
+              id: 'env_custom',
+              key: 'SHARED_WITH_CUSTOM',
+              value: 'custom',
+              type: 'plain',
+              target: ['production'],
+              customEnvironmentIds: ['env_staging_1'],
+            },
+            {
+              id: 'env_exclusive',
+              key: 'PROD_ONLY',
+              value: 'old',
+              type: 'plain',
+              target: ['production'],
+            },
+            {
+              id: 'env_delete_me',
+              key: 'DELETE_ME',
+              value: 'stale',
+              type: 'plain',
+              target: ['production'],
+            },
+          ],
+        });
+      }
+      if ((init?.method ?? 'GET') === 'POST' && returnPartialFailure) {
+        return Response.json(
+          { failed: [{ error: { code: 'ENV_ALREADY_EXISTS' } }] },
+          { status: 201 }
+        );
+      }
+      return Response.json({ created: { id: 'env_new' } }, { status: 201 });
+    };
+
+    const scope = { projectId: 'prj_123', projectName: 'kilocode-app', teamId: 'team_abc' };
+    const read = await readVercelProductionPlainVars(scope, {
+      token: 'v_tok',
+      retry: { fetch: fakeFetch, sleep: async () => undefined },
+    });
+
+    expect(read.skippedProtected.sort()).toEqual([
+      'ADMIN_ALLOWED_NETWORKS',
+      'SHARED_WITH_CUSTOM',
+      'SHARED_WITH_PREVIEW',
+    ]);
+    expect([...read.current.keys()].sort()).toEqual(['DELETE_ME', 'PROD_ONLY']);
+
+    // Any desired key overlapping protected (encrypted OR shared) must raise ProtectedVarConflictError before any write.
+    const conflictPlan = computeReconcilePlan({
+      targetId: 'vercel:app',
+      desired: new Map([
+        ['SHARED_WITH_PREVIEW', 'attempt'],
+        ['PROD_ONLY', 'new'],
+      ]),
+      current: read.current,
+      manualKeys: new Set(),
+      skippedSecrets: read.skippedProtected,
+    });
+    calls.length = 0;
+    await expect(
+      applyVercelPlan(scope, conflictPlan, read.records, {
+        token: 'v_tok',
+        retry: { fetch: fakeFetch, sleep: async () => undefined },
+      })
+    ).rejects.toThrow(ProtectedVarConflictError);
+    expect(calls).toHaveLength(0);
+
+    // 201 create response containing `failed` array must throw instead of reporting success.
+    returnPartialFailure = true;
+    const createPlan = computeReconcilePlan({
+      targetId: 'vercel:app',
+      desired: new Map([
+        ['PROD_ONLY', 'old'],
+        ['NEW_KEY', 'val'],
+      ]),
+      current: read.current,
+      manualKeys: new Set(),
+      skippedSecrets: read.skippedProtected,
+    });
+    await expect(
+      applyVercelPlan(scope, createPlan, read.records, {
+        token: 'v_tok',
+        retry: { fetch: fakeFetch, sleep: async () => undefined },
+      })
+    ).rejects.toThrow(/partial failure/);
+
+    // Successful value-only PATCH + ID-bound DELETE must re-verify eligibility before each write.
+    returnPartialFailure = false;
+    const mutatePlan = computeReconcilePlan({
+      targetId: 'vercel:app',
+      desired: new Map([['PROD_ONLY', 'updated-val']]),
+      current: read.current,
+      manualKeys: new Set(),
+      skippedSecrets: read.skippedProtected,
+    });
+    calls.length = 0;
+    await applyVercelPlan(scope, mutatePlan, read.records, {
+      token: 'v_tok',
+      retry: { fetch: fakeFetch, sleep: async () => undefined },
+    });
+    expect(calls).toEqual([
+      {
+        method: 'GET',
+        path: '/v9/projects/prj_123/env?teamId=team_abc',
+        body: undefined,
+      },
+      {
+        method: 'PATCH',
+        path: '/v9/projects/prj_123/env/env_exclusive?teamId=team_abc',
+        body: { value: 'updated-val' },
+      },
+      {
+        method: 'GET',
+        path: '/v9/projects/prj_123/env?teamId=team_abc',
+        body: undefined,
+      },
+      {
+        method: 'DELETE',
+        path: '/v9/projects/prj_123/env/env_delete_me?teamId=team_abc',
+        body: undefined,
+      },
+    ]);
+
+    // If a plain record is reclassified as encrypted before mutation, pre-mutation re-check MUST abort before PATCH/DELETE.
+    const reclassifiedCalls: string[] = [];
+    await expect(
+      applyVercelPlan(scope, mutatePlan, read.records, {
+        token: 'v_tok',
+        retry: {
+          fetch: async (_url, init) => {
+            reclassifiedCalls.push(init?.method ?? 'GET');
+            return Response.json({
+              envs: [
+                {
+                  id: 'env_exclusive',
+                  key: 'PROD_ONLY',
+                  type: 'encrypted',
+                  target: ['production'],
+                },
+              ],
+            });
+          },
+          sleep: async () => undefined,
+        },
+      })
+    ).rejects.toThrow(/no longer an eligible/);
+    expect(reclassifiedCalls).toEqual(['GET']);
+  });
+});
+
+describe('EAS GraphQL adapter', () => {
+  it('reads structured GraphQL vars, protects SECRET/shared-env/FILE records, and sends ID-bound update/delete mutations', async () => {
+    const requests: Array<{ query: string; variables: Record<string, unknown> }> = [];
+
+    const fakeFetch = async (_url: string, init?: RequestInit): Promise<Response> => {
+      const payload = JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as {
+        query: string;
+        variables: Record<string, unknown>;
+      };
+      requests.push(payload);
+
+      if (payload.query.includes('EnvironmentVariablesByAppId')) {
+        expect(payload.variables.environment).toBe('production');
+        return Response.json({
+          data: {
+            app: {
+              byId: {
+                id: '2cf05e39-90b5-48a5-a8a5-e0b3423cf3f4',
+                environmentVariables: [
+                  {
+                    id: 'ev_1',
+                    name: 'API_BASE_URL',
+                    value: 'https://app.kilo.ai',
+                    environments: ['production'],
+                    scope: 'PROJECT',
+                    visibility: 'PUBLIC',
+                    type: 'STRING',
+                  },
+                  {
+                    id: 'ev_2',
+                    name: 'SENTRY_AUTH_TOKEN',
+                    value: null,
+                    environments: ['production'],
+                    scope: 'PROJECT',
+                    visibility: 'SECRET',
+                    type: 'STRING',
+                  },
+                  {
+                    id: 'ev_null_vis',
+                    name: 'NULL_VISIBILITY_VAR',
+                    value: null,
+                    environments: ['production'],
+                    scope: 'PROJECT',
+                    visibility: null,
+                    type: 'STRING',
+                  },
+                  {
+                    id: 'ev_3',
+                    name: 'SHARED_PREVIEW_VAR',
+                    value: 'shared',
+                    environments: ['production', 'preview'],
+                    scope: 'PROJECT',
+                    visibility: 'PUBLIC',
+                    type: 'STRING',
+                  },
+                  {
+                    id: 'ev_4',
+                    name: 'STALE_VAR',
+                    value: '  padded value  ',
+                    environments: ['production'],
+                    scope: 'PROJECT',
+                    visibility: 'PUBLIC',
+                    type: 'STRING',
+                  },
+                ],
+              },
+            },
+          },
+        });
+      }
+      if (payload.query.includes('CreateEnvironmentVariableForApp')) {
+        const input = payload.variables.input as { name: string };
+        return Response.json({
+          data: {
+            environmentVariable: {
+              createEnvironmentVariableForApp: {
+                id: 'ev_new',
+                name: input.name,
+                visibility: 'PUBLIC',
+              },
+            },
+          },
+        });
+      }
+      if (payload.query.includes('UpdateEnvironmentVariable')) {
+        const input = payload.variables.input as { id: string };
+        return Response.json({
+          data: {
+            environmentVariable: {
+              updateEnvironmentVariable: {
+                id: input.id,
+                name: 'API_BASE_URL',
+                visibility: 'PUBLIC',
+              },
+            },
+          },
+        });
+      }
+      if (payload.query.includes('DeleteEnvironmentVariable')) {
+        return Response.json({
+          data: {
+            environmentVariable: {
+              deleteEnvironmentVariable: { id: String(payload.variables.id) },
+            },
+          },
+        });
+      }
+      return Response.json({ data: null });
+    };
+
+    const scope = { projectId: '2cf05e39-90b5-48a5-a8a5-e0b3423cf3f4' };
+    const read = await readEasProductionPlainVars(scope, {
+      expoToken: 'expo_tok',
+      retry: { fetch: fakeFetch, sleep: async () => undefined },
+    });
+
+    // Preserves exact leading/trailing spaces and treats null visibility as protected.
+    expect(read.current.get('STALE_VAR')).toBe('  padded value  ');
+    expect(read.skippedProtected.sort()).toEqual([
+      'NULL_VISIBILITY_VAR',
+      'SENTRY_AUTH_TOKEN',
+      'SHARED_PREVIEW_VAR',
+    ]);
+
+    const plan = computeReconcilePlan({
+      targetId: 'eas:mobile',
+      desired: new Map([
+        ['API_BASE_URL', 'https://api.kilo.ai'],
+        ['NEW_VAR', 'hello\nmultiline'],
+      ]),
+      current: read.current,
+      manualKeys: new Set(),
+      skippedSecrets: read.skippedProtected,
+    });
+
+    // Unattended apply without allowDelete MUST refuse EAS pruning before sending ANY mutation.
+    requests.length = 0;
+    await expect(
+      applyEasPlan(scope, plan, read.records, {
+        expoToken: 'expo_tok',
+        retry: { fetch: fakeFetch, sleep: async () => undefined },
+      })
+    ).rejects.toThrow(/Refusing automatic EAS pruning/);
+    expect(requests).toHaveLength(0);
+
+    requests.length = 0;
+    await applyEasPlan(scope, plan, read.records, {
+      expoToken: 'expo_tok',
+      allowDelete: true,
+      retry: { fetch: fakeFetch, sleep: async () => undefined },
+    });
+
+    expect(requests).toHaveLength(5);
+    expect(requests[0]?.query).toContain('CreateEnvironmentVariableForApp');
+    // Pre-update live eligibility re-check runs immediately before UpdateEnvironmentVariable.
+    expect(requests[1]?.query).toContain('EnvironmentVariablesByAppId');
+    expect(requests[1]?.variables.filterNames).toEqual(['API_BASE_URL']);
+    expect(requests[2]?.query).toContain('UpdateEnvironmentVariable');
+    // Value-only update sends ONLY { id, value } so visibility/environments are never overwritten.
+    expect(requests[2]?.variables).toEqual({
+      input: {
+        id: 'ev_1',
+        value: 'https://api.kilo.ai',
+      },
+    });
+    // Pre-delete live eligibility re-check runs immediately before DeleteEnvironmentVariable.
+    expect(requests[3]?.query).toContain('EnvironmentVariablesByAppId');
+    expect(requests[3]?.variables.filterNames).toEqual(['STALE_VAR']);
+    expect(requests[4]?.query).toContain('DeleteEnvironmentVariable');
+    expect(requests[4]?.variables).toEqual({ id: 'ev_4' });
+
+    // If a record becomes SECRET or shared before delete, pre-delete re-check MUST abort before deleting.
+    let deleteMutated = false;
+    const deleteOnlyPlan = computeReconcilePlan({
+      targetId: 'eas:mobile',
+      desired: new Map([['API_BASE_URL', 'https://app.kilo.ai']]),
+      current: read.current,
+      manualKeys: new Set(),
+      skippedSecrets: read.skippedProtected,
+    });
+    await expect(
+      applyEasPlan(scope, deleteOnlyPlan, read.records, {
+        expoToken: 'expo_tok',
+        allowDelete: true,
+        retry: {
+          fetch: async (_url, init) => {
+            const p = JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as {
+              query: string;
+            };
+            if (p.query.includes('DeleteEnvironmentVariable')) deleteMutated = true;
+            return Response.json({
+              data: {
+                app: {
+                  byId: {
+                    id: scope.projectId,
+                    environmentVariables: [
+                      {
+                        id: 'ev_4',
+                        name: 'STALE_VAR',
+                        value: null,
+                        environments: ['production'],
+                        scope: 'PROJECT',
+                        visibility: 'SECRET',
+                        type: 'STRING',
+                      },
+                    ],
+                  },
+                },
+              },
+            });
+          },
+          sleep: async () => undefined,
+        },
+      })
+    ).rejects.toThrow(/no longer an eligible/);
+    expect(deleteMutated).toBe(false);
+
+    // Missing mutation acknowledgment in GraphQL response must fail instead of returning success.
+    await expect(
+      applyEasPlan(scope, plan, read.records, {
+        expoToken: 'expo_tok',
+        allowDelete: true,
+        retry: {
+          fetch: async () => Response.json({ data: null }),
+          sleep: async () => undefined,
+        },
+      })
+    ).rejects.toThrow(/unverified mutation acknowledgment/);
+  });
+});
+
+describe('Two-phase preflight, real dotenv round-trip, docs backticks, and dangling symlink blocking', () => {
+  it('preflights ALL remote targets before mutating the first target when a later target has a protected conflict', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'env-config-preflight-'));
+    tempDirs.push(dir);
+    fs.writeFileSync(
+      path.join(dir, 'env.yaml'),
+      `
+targets:
+  github:repo:
+    kind: github-repo
+    repository: Kilo-Org/cloud
+  vercel:app:
+    kind: vercel
+    projectName: kilocode-app
+    projectId: prj_123
+vars:
+  GH_VAR:
+    description: GitHub var.
+    production: val
+    targets: [github:repo]
+  PROTECTED_ON_VERCEL:
+    description: Collides with encrypted var on Vercel.
+    production: val
+    targets: [vercel:app]
+`,
+      'utf8'
+    );
+
+    const mutations: string[] = [];
+    const fakeFetch = async (url: string, init?: RequestInit): Promise<Response> => {
+      const method = init?.method ?? 'GET';
+      if (method !== 'GET') mutations.push(`${method} ${url}`);
+      if (url.includes('api.github.com')) {
+        return Response.json({ total_count: 1, variables: [{ name: 'STALE_GH', value: 'old' }] });
+      }
+      return Response.json({
+        envs: [
+          {
+            id: 'env_sec',
+            key: 'PROTECTED_ON_VERCEL',
+            type: 'encrypted',
+            target: ['production'],
+          },
+        ],
+      });
+    };
+
+    const manifest = loadManifest(path.join(dir, 'env.yaml'));
+    await expect(
+      reconcileRemoteTargets({
+        manifest,
+        repoRoot: dir,
+        apply: true,
+        auth: {
+          githubToken: 'ghs_tok',
+          vercelToken: 'vc_tok',
+          retry: { fetch: fakeFetch, sleep: async () => undefined },
+        },
+      })
+    ).rejects.toThrow(ProtectedVarConflictError);
+
+    // Zero writes must have been sent to GitHub despite GitHub appearing earlier in the manifest.
+    expect(mutations).toHaveLength(0);
+
+    // Phase-1 preflight must also block ALL earlier writes when a later GitHub env target exceeds the 100-var quota.
+    const quotaDir = fs.mkdtempSync(path.join(os.tmpdir(), 'env-config-quota-preflight-'));
+    tempDirs.push(quotaDir);
+    const overQuotaVarsYaml = Array.from(
+      { length: 101 },
+      (_, i) =>
+        `  ENV_V_${String(i)}:\n    description: Var ${String(i)}\n    production: "1"\n    targets: [github:env]`
+    ).join('\n');
+    fs.writeFileSync(
+      path.join(quotaDir, 'env.yaml'),
+      `
+targets:
+  vercel:app:
+    kind: vercel
+    projectName: kilocode-app
+    projectId: prj_123
+  github:env:
+    kind: github-env
+    repository: Kilo-Org/cloud
+    environment: production
+vars:
+  VERCEL_FIRST:
+    description: Valid Vercel var appearing before over-quota GitHub env.
+    production: val
+    targets: [vercel:app]
+${overQuotaVarsYaml}
+`,
+      'utf8'
+    );
+    const quotaMutations: string[] = [];
+    const quotaManifest = loadManifest(path.join(quotaDir, 'env.yaml'));
+    await expect(
+      reconcileRemoteTargets({
+        manifest: quotaManifest,
+        repoRoot: quotaDir,
+        apply: true,
+        auth: {
+          githubToken: 'ghs_tok',
+          vercelToken: 'vc_tok',
+          retry: {
+            fetch: async (url, init) => {
+              const method = init?.method ?? 'GET';
+              if (method !== 'GET') quotaMutations.push(`${method} ${url}`);
+              if (url.includes('api.vercel.com')) return Response.json({ envs: [] });
+              return Response.json({ total_count: 0, variables: [] });
+            },
+            sleep: async () => undefined,
+          },
+        },
+      })
+    ).rejects.toThrow(/100-variable quota/);
+    expect(quotaMutations).toHaveLength(0);
+  });
+
+  it('round-trips dotenv values identically through BOTH Node util.parseEnv and dev/local/env-sync', () => {
+    const cases: Array<[string, string]> = [
+      ['SIMPLE', 'https://app.kilo.ai'],
+      ['WITH_TAB', 'col1\tcol2'],
+      ['WITH_HASH', 'val # not a comment'],
+      ['WITH_DBL_QUOTE', 'say "hi"'],
+      ['WITH_SINGLE_AND_NL', "it's\nmultiline"],
+      ['EMPTY', ''],
+    ];
+    for (const [k, v] of cases) {
+      const line = `${k}=${formatDotenvValue(v)}`;
+      expect(parseDevLocalDotenvLine(line)).toEqual([k, v]);
+      expect(parseEnv(`${line}\n`)[k]).toBe(v);
+    }
+
+    // Combined single-quote + double-quote cannot round-trip identically in Node parseEnv and stripEnvQuotes.
+    expect(() => formatDotenvValue(`both ' and "`)).toThrow();
+    expect(renderLocalDotenv([{ key: 'A', value: '1', description: 'd' }])).toContain('A=1');
+  });
+
+  it('escapes backticks & empty values in docs, rejects inapplicable --target BEFORE writing docs, and blocks dangling symlinks', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'env-config-cli-'));
+    const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'env-config-outside-'));
+    tempDirs.push(dir, outsideDir);
+
+    fs.mkdirSync(path.join(dir, 'config/env'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'services/demo'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'services/demo/wrangler.jsonc'),
+      `{\n  "name": "demo",\n  "vars": {\n    "ENABLED": true,\n  },\n}\n`,
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(dir, 'ENVIRONMENT.md'),
+      '# Environment\n\nExisting prose.\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(dir, 'config/env/env.yaml'),
+      `
+targets:
+  worker:demo:
+    kind: worker
+    wranglerPath: services/demo/wrangler.jsonc
+  local:demo:
+    kind: local
+    file: .env.local
+vars:
+  ENABLED:
+    description: "Mentions ${END_CATALOG_MARKER} and ${BEGIN_CATALOG_MARKER} literally."
+    dev: ""
+    production: "val\`with\`ticks"
+    targets: [worker:demo, local:demo]
+`,
+      'utf8'
+    );
+
+    const out: string[] = [];
+    const err: string[] = [];
+    const io = {
+      stdout: (line: string) => out.push(line),
+      stderr: (line: string) => err.push(line),
+    };
+
+    // Inapplicable --target (local:demo is not a worker) must exit 1 WITHOUT modifying ENVIRONMENT.md!
+    expect(
+      await runCli(
+        ['sync-files', '--repo-root', dir, '--target', 'local:demo', '--docs', 'ENVIRONMENT.md'],
+        io
+      )
+    ).toBe(1);
+    expect(fs.readFileSync(path.join(dir, 'ENVIRONMENT.md'), 'utf8')).toBe(
+      '# Environment\n\nExisting prose.\n'
+    );
+
+    // Valid sync writes backtick-escaped code span and _empty_ marker idempotently.
+    expect(await runCli(['sync-files', '--repo-root', dir, '--docs', 'ENVIRONMENT.md'], io)).toBe(
+      0
+    );
+    const docs = fs.readFileSync(path.join(dir, 'ENVIRONMENT.md'), 'utf8');
+    expect(docs).toContain('_empty_');
+    expect(docs).toContain('``val`with`ticks``');
+    const manifest = loadManifest(path.join(dir, 'config/env'));
+    expect(spliceEnvironmentCatalog(docs, manifest)).toBe(docs);
+
+    // --kind on sync-files / check-files must be rejected cleanly.
+    expect(await runCli(['sync-files', '--repo-root', dir, '--kind', 'vercel'], io)).toBe(1);
+
+    // --docs aliasing a managed Wrangler file (even one filtered out by --target) must be rejected.
+    fs.mkdirSync(path.join(dir, 'services/other'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'services/other/wrangler.jsonc'),
+      '{\n  "name": "other",\n  "vars": {\n    "X": "1",\n  },\n}\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(dir, 'config/env/other.yaml'),
+      `
+targets:
+  worker:other:
+    kind: worker
+    wranglerPath: services/other/wrangler.jsonc
+vars:
+  X:
+    description: Other worker var.
+    production: "1"
+    targets: [worker:other]
+`,
+      'utf8'
+    );
+    await expect(
+      runCli(
+        [
+          'sync-files',
+          '--repo-root',
+          dir,
+          '--target',
+          'worker:demo',
+          '--docs',
+          'services/other/wrangler.jsonc',
+        ],
+        io
+      )
+    ).rejects.toThrow(/aliases a managed Worker/);
+    fs.rmSync(path.join(dir, 'config/env/other.yaml'));
+
+    // Dangling symlink for --docs pointing outside repo must be blocked before write.
+    const outsideNewFile = path.join(outsideDir, 'pwned.md');
+    fs.symlinkSync(outsideNewFile, path.join(dir, 'DANGLING.md'));
+    await expect(
+      runCli(['sync-files', '--repo-root', dir, '--docs', 'DANGLING.md'], io)
+    ).rejects.toThrow(/symlink/);
+    expect(fs.existsSync(outsideNewFile)).toBe(false);
+
+    // Two Wrangler targets in the SAME file (root + env.local) must compose both edits without losing either!
+    fs.writeFileSync(
+      path.join(dir, 'services/demo/wrangler.jsonc'),
+      `{\n  "name": "demo",\n  "vars": {\n    "ROOT_VAR": "old-root",\n  },\n  "env": {\n    "local": {\n      "vars": {\n        "LOCAL_VAR": "old-local",\n      },\n    },\n  },\n}\n`,
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(dir, 'config/env/env.yaml'),
+      `
+targets:
+  worker:demo:
+    kind: worker
+    wranglerPath: services/demo/wrangler.jsonc
+  worker:demo-local:
+    kind: worker
+    wranglerPath: services/demo/wrangler.jsonc
+    wranglerEnv: local
+vars:
+  ROOT_VAR:
+    description: Root var.
+    production: new-root
+    targets: [worker:demo]
+  LOCAL_VAR:
+    description: Local env var.
+    production: new-local
+    targets: [worker:demo-local]
+`,
+      'utf8'
+    );
+    expect(await runCli(['sync-files', '--repo-root', dir], io)).toBe(0);
+    expect(await runCli(['check-files', '--repo-root', dir], io)).toBe(0);
+    const composed = fs.readFileSync(path.join(dir, 'services/demo/wrangler.jsonc'), 'utf8');
+    expect(composed).toContain('"ROOT_VAR": "new-root"');
+    expect(composed).toContain('"LOCAL_VAR": "new-local"');
+  });
+});

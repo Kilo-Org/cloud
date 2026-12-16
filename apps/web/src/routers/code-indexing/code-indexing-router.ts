@@ -363,41 +363,32 @@ export async function deleteCodeIndexFiles(
     });
     const organizationId = resolution.organizationId;
 
+    // Recorded before the delete: a failed audit write aborts with nothing
+    // deleted, so no bulk delete can complete unaudited.
+    if (bulkOrganizationDelete) {
+      await createAuditLog({
+        organization_id: organizationId,
+        action: 'organization.code_index.delete',
+        actor_id: ctx.user.id,
+        actor_email: ctx.user.google_user_email,
+        actor_name: ctx.user.google_user_name,
+        details: {
+          id: 'codeIndex.deleted',
+          projectId: input.projectId,
+          ...(input.gitBranch ? { gitBranch: input.gitBranch } : {}),
+        },
+        message: `Deleted indexed files from project ${input.projectId}${
+          input.gitBranch ? ` on branch ${input.gitBranch}` : ''
+        }`,
+      });
+    }
+
     const deletedFiles = await getStorage().delete({
       organizationId,
       projectId: input.projectId,
       gitBranch: input.gitBranch,
       filePaths: input.filePaths,
     });
-
-    if (bulkOrganizationDelete) {
-      // The index rows are already gone: an audit write failure is logged, not
-      // reported as a failed delete.
-      try {
-        await createAuditLog({
-          organization_id: organizationId,
-          action: 'organization.code_index.delete',
-          actor_id: ctx.user.id,
-          actor_email: ctx.user.google_user_email,
-          actor_name: ctx.user.google_user_name,
-          details: {
-            id: 'codeIndex.deleted',
-            projectId: input.projectId,
-            ...(input.gitBranch ? { gitBranch: input.gitBranch } : {}),
-            deletedFiles,
-          },
-          message: `Deleted ${deletedFiles} indexed files from project ${input.projectId}${
-            input.gitBranch ? ` on branch ${input.gitBranch}` : ''
-          }`,
-        });
-      } catch (auditError) {
-        errorLogger(
-          `failed to record code index delete audit log: ${
-            auditError instanceof Error ? auditError.message : String(auditError)
-          }`
-        );
-      }
-    }
 
     trackCodeIndexingDelete({
       distinctId: ctx.user.google_user_email,

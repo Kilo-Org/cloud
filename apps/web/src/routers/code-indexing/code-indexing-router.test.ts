@@ -183,7 +183,7 @@ describe('code index delete authorization', () => {
     expect(milvusDeletes()).toHaveLength(0);
   });
 
-  test('lets an owner delete a whole project, returning and auditing the actual row count', async () => {
+  test('lets an owner delete a whole project, auditing it and returning the actual row count', async () => {
     for (const [projectId, filePath] of [
       ['acme/app', 'src/old.ts'],
       ['acme/app', 'src/recent.ts'],
@@ -227,8 +227,8 @@ describe('code index delete authorization', () => {
     ).resolves.toEqual([
       {
         actorId: owner.id,
-        message: 'Deleted 2 indexed files from project acme/app',
-        details: { id: 'codeIndex.deleted', projectId: 'acme/app', deletedFiles: 2 },
+        message: 'Deleted indexed files from project acme/app',
+        details: { id: 'codeIndex.deleted', projectId: 'acme/app' },
       },
     ]);
   });

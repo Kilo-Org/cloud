@@ -321,7 +321,6 @@ const AuditDetailSchema = z.discriminatedUnion('id', [
     id: z.literal('codeIndex.deleted'),
     projectId: z.string(),
     gitBranch: z.string().optional(),
-    deletedFiles: z.number().int().nonnegative(),
   }),
 ]);
 

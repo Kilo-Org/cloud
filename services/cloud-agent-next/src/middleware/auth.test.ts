@@ -295,7 +295,6 @@ describe('UTS session-reader admission', () => {
     const env = {
       NEXTAUTH_SECRET: secret,
       HYPERDRIVE: { connectionString: 'postgres://fixture' },
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
       ENVIRONMENT: 'development',
       UTS_FEED: (await fixture).feed,
       ...overrides,
@@ -319,7 +318,6 @@ describe('UTS session-reader admission', () => {
     const env = {
       NEXTAUTH_SECRET: { get: async () => 'synthetic-legacy-secret' },
       HYPERDRIVE: { connectionString: 'postgres://fixture' },
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
       ENVIRONMENT: 'development',
       UTS_FEED: (await fixture).feed,
       SESSION_INGEST: {
@@ -520,7 +518,6 @@ describe('UTS session-reader admission', () => {
       { method: 'POST', headers: { authorization: `Bearer ${token}` } },
       {
         HYPERDRIVE: { connectionString: 'postgres://fixture' },
-        USER_BEARER_ACCEPT: 'uts-only',
         ENVIRONMENT: 'development',
         UTS_FEED: (await fixture).feed,
       } as Env
@@ -595,7 +592,7 @@ describe('UTS session-reader admission', () => {
     expect(personalClaims.claims).not.toHaveProperty('organizationId');
   });
 
-  it('uses only legacy admission for flag-off and for legacy-shaped bearers in dual', async () => {
+  it('uses legacy admission for legacy-shaped bearers', async () => {
     vi.mocked(validateKiloToken).mockResolvedValue({
       success: true,
       userId: 'legacy',
@@ -603,10 +600,8 @@ describe('UTS session-reader admission', () => {
     });
     const { calls } = await fixture;
     const before = { ...calls };
-    for (const mode of [undefined, 'legacy-only', 'legacy-and-uts']) {
-      const { response } = await request('legacy', { overrides: { USER_BEARER_ACCEPT: mode } });
-      expect(await response.json()).toEqual({ userId: 'legacy', hasToken: true });
-    }
+    const { response } = await request('legacy');
+    expect(await response.json()).toEqual({ userId: 'legacy', hasToken: true });
     expect(calls).toEqual(before);
     expect(findKiloUserPepper).not.toHaveBeenCalled();
   });
@@ -872,7 +867,6 @@ describe('UTS session-reader admission', () => {
     const app = new Hono<HonoContext>();
     app.get('/metadata', sessionReaderResourceMetadata);
     const response = await app.request('/metadata', {}, {
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
       ENVIRONMENT: 'development',
       UTS_FEED: (await fixture).feed,
       ...overrides,
@@ -1056,15 +1050,13 @@ describe('UTS session-reader admission', () => {
     expect(validateKiloToken).not.toHaveBeenCalled();
   });
 
-  it('keeps admitting a legacy bearer with every receiver toggled off', async () => {
+  it('admits a legacy bearer', async () => {
     vi.mocked(validateKiloToken).mockResolvedValue({
       success: true,
       userId: 'legacy',
       token: 'legacy',
     });
-    const { response } = await request('legacy', {
-      overrides: { USER_BEARER_ACCEPT: 'uts-only' },
-    });
+    const { response } = await request('legacy');
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ userId: 'legacy', hasToken: true });
   });
@@ -1158,7 +1150,6 @@ describe('UTS session-reader admission', () => {
       expect(validateKiloToken).not.toHaveBeenCalled();
 
       for (const refused of [
-        { ...options, overrides: { USER_BEARER_ACCEPT: 'legacy-only' } },
         { ...options, method: 'GET' },
         { ...options, path: `${path}/` },
         { ...options, path: `${path}?batch=1` },
@@ -1228,7 +1219,6 @@ describe('UTS environment build-read admission', () => {
     const env = {
       NEXTAUTH_SECRET: secret,
       HYPERDRIVE: { connectionString: 'postgres://fixture' },
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
       ENVIRONMENT: 'development',
       UTS_FEED: (await fixture).feed,
       ...overrides,
@@ -1247,7 +1237,7 @@ describe('UTS environment build-read admission', () => {
     return { response, secret, read };
   }
 
-  it('keeps legacy admission for legacy-shaped bearers in every mode', async () => {
+  it('uses legacy admission for legacy-shaped bearers', async () => {
     vi.mocked(validateKiloToken).mockResolvedValue({
       success: true,
       userId: 'legacy',
@@ -1255,12 +1245,8 @@ describe('UTS environment build-read admission', () => {
     });
     const { calls } = await fixture;
     const before = { ...calls };
-    for (const mode of [undefined, 'legacy-only', 'legacy-and-uts']) {
-      const { response } = await request('legacy', {
-        overrides: { USER_BEARER_ACCEPT: mode },
-      });
-      expect(await response.json()).toEqual({ userId: 'legacy', hasToken: true });
-    }
+    const { response } = await request('legacy');
+    expect(await response.json()).toEqual({ userId: 'legacy', hasToken: true });
     expect(calls).toEqual(before);
     expect(findKiloUserPepper).not.toHaveBeenCalled();
   });
@@ -1419,7 +1405,6 @@ describe('UTS kilo-api forwarded-grant admission', () => {
       {
         NEXTAUTH_SECRET: { get: async () => 'synthetic-legacy-secret' },
         HYPERDRIVE: { connectionString: 'postgres://fixture' },
-        USER_BEARER_ACCEPT: 'legacy-and-uts',
         ENVIRONMENT: 'development',
         UTS_FEED: (await fixture).feed,
       } as Env,
@@ -1480,7 +1465,6 @@ describe('UTS kilo-api forwarded-grant admission', () => {
         {
           NEXTAUTH_SECRET: { get: async () => 'synthetic-legacy-secret' },
           HYPERDRIVE: { connectionString: 'postgres://fixture' },
-          USER_BEARER_ACCEPT: 'legacy-and-uts',
           ENVIRONMENT: 'development',
           UTS_FEED: (await fixture).feed,
         } as Env,
@@ -1639,7 +1623,6 @@ describe('hosted event stream', () => {
       {
         NEXTAUTH_SECRET: { get: async () => 'synthetic-legacy-secret' },
         HYPERDRIVE: { connectionString: 'postgres://fixture' },
-        USER_BEARER_ACCEPT: 'uts-only',
         ENVIRONMENT: 'development',
         UTS_FEED: fixture.feed,
       } as Env
@@ -1735,7 +1718,6 @@ describe('scoped preview options over the real Worker HTTP route', () => {
 
   async function env(overrides: Partial<Env> = {}) {
     return {
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
       ENVIRONMENT: 'development',
       UTS_FEED: (await fixture).feed,
       PREVIEW_HOST_SUFFIX: 'preview.test',
@@ -1878,7 +1860,6 @@ describe('header-selected listPreviewServices SSO deferral', () => {
         },
       }),
       {
-        USER_BEARER_ACCEPT: 'legacy-and-uts',
         ENVIRONMENT: 'development',
         UTS_FEED: (await fixture).feed,
         HYPERDRIVE: { connectionString: 'postgres://fixture' },
@@ -1968,7 +1949,6 @@ describe('UTS worktree-chat browser admission', () => {
     const env = {
       NEXTAUTH_SECRET: 'synthetic-legacy-secret',
       HYPERDRIVE: { connectionString: 'postgres://fixture' },
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
       ENVIRONMENT: 'development',
       UTS_FEED: (await fixture).feed,
     } as Env;
@@ -2128,7 +2108,6 @@ describe('interactive session SSO context', () => {
       {
         NEXTAUTH_SECRET: { get: async () => 'synthetic-legacy-secret' },
         HYPERDRIVE: { connectionString: 'postgres://fixture' },
-        USER_BEARER_ACCEPT: 'legacy-and-uts',
         ENVIRONMENT: 'development',
         UTS_FEED: (await fixture).feed,
       } as Env,

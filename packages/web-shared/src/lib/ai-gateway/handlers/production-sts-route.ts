@@ -14,10 +14,7 @@ import { waitUntil } from '@vercel/functions';
  * read, the Benchmark Worker's case inference). Each one keeps one verifier per instance, so its
  * key set serves every later request, and one RFC 9728 discovery document.
  *
- * A Vercel production deployment is pinned to `sts-only` whatever its acceptance switch says: the
- * caller has sent only its scoped token since the sender switch, so a stale, missing or invalid
- * value must not re-open the shared secret. Staging, previews, local development and tests keep the
- * configured value, so they still exercise the rollback.
+ * Vercel production accepts only scoped STS tokens. Other environments retain legacy admission.
  */
 const AI_GATEWAY_ORIGIN = 'https://ai-gateway.kilo.ai';
 const PROTECTED_RESOURCE_PATH = '/.well-known/oauth-protected-resource';
@@ -36,7 +33,7 @@ export type ProductionStsRoute = {
   isProduction(): boolean;
   /** Whether an `Authorization` value is a bare JWS bearer this route verifies. */
   isJwsBearer(authorization: string): boolean;
-  /** The credential families the acceptance switch selects; null for an invalid value. */
+  /** The credential families accepted in this environment. */
   credentialAcceptance(): InternalCredentialAcceptance | null;
   /** The route's RFC 9728 metadata, or a 404 outside confirmed production. */
   metadata(): Response;
@@ -48,8 +45,6 @@ export function productionStsRoute(config: {
   scopeContract: ServiceTokenRequest;
   /** The route's path on the gateway origin, which names its resource and metadata document. */
   path: string;
-  /** The acceptance switch; its value is read only outside confirmed production. */
-  acceptModeVariable?: string;
 }): ProductionStsRoute {
   const { audience, scope } = config.scopeContract;
   const issuer = STS_ISSUERS.production;
@@ -64,13 +59,7 @@ export function productionStsRoute(config: {
     isProduction,
     isJwsBearer: authorization => JWS_BEARER.test(authorization),
     credentialAcceptance: () =>
-      internalCredentialAcceptance(
-        isProduction()
-          ? 'sts-only'
-          : config.acceptModeVariable === undefined
-            ? 'legacy-only'
-            : process.env[config.acceptModeVariable]
-      ),
+      internalCredentialAcceptance(isProduction() ? 'sts-only' : 'legacy-only'),
     metadata() {
       if (!this.credentialAcceptance()?.sts || !isProduction()) {
         return new Response(null, { status: 404 });

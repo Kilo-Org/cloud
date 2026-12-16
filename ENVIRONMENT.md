@@ -1229,7 +1229,6 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `USAGE_INGEST_URL` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `https://usage-ingest.engineering-e11.workers.dev/usage` | Production non-secret Vercel config for USAGE_INGEST_URL. |
 | `USAGE_RECORD_COMPLETION_SAMPLE_RATE` | `vercel:kilocode-ai-gateway` | — | `1` | Production non-secret Vercel config for USAGE_RECORD_COMPLETION_SAMPLE_RATE. |
 | `USAGE_WRITER_URL` | `worker:usage-ingest` | — | `https://app.kilo.ai/api/internal/usage/record` | Cloudflare Worker Wrangler non-secret variable `USAGE_WRITER_URL`. |
-| `USER_BEARER_ACCEPT` | `worker:cloud-agent-next` | — | `legacy-and-uts` | Cloudflare Worker Wrangler non-secret variable `USER_BEARER_ACCEPT`. |
 | `USER_DATA_EXPORT_WEB_URL` | `worker:user-data-export` | — | `https://api.kilo.ai` | Cloudflare Worker Wrangler non-secret variable `USER_DATA_EXPORT_WEB_URL`. |
 | `USER_DATA_EXPORT_WORKER_URL` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `https://user-data-export.kilosessions.ai` | Production non-secret Vercel config for USER_DATA_EXPORT_WORKER_URL. |
 | `USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `github-user-token-prod-v1` | Production non-secret Vercel config for USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID. |

@@ -38,6 +38,18 @@ ALTER TABLE uts.org_bot_keys
 --> statement-breakpoint
 GRANT INSERT (bot_user_id) ON uts.org_bot_keys TO uts_app;
 --> statement-breakpoint
+CREATE OR REPLACE FUNCTION uts.flag_bot_keys_of_deleted_account() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  UPDATE uts.org_bot_keys
+  SET status = 'flagged', flagged_at = now()
+  WHERE created_by = OLD.id AND status = 'active' AND bot_user_id IS NULL;
+  RETURN OLD;
+END
+$$;
+--> statement-breakpoint
 CREATE OR REPLACE FUNCTION uts.lookup_bot_key_v2(p_token_hash bytea)
 RETURNS TABLE(
   bot_key_id uuid,

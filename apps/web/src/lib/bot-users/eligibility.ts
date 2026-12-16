@@ -1,10 +1,9 @@
 /**
  * Eligibility rules for internal bot accounts (`bot-internal-<slug>`).
  *
- * More than one internal mint runs as such an account: `/api/internal/bot-token`
- * mints the workload token, and `/api/internal/mcp-catalog/token` mints the
- * catalog dump token for the same kind of account. Both use these helpers so the
- * rules cannot drift apart.
+ * The internal mint runs as such an account: `/api/internal/mcp-catalog/token`
+ * mints the catalog dump token for the same kind of account. It uses these
+ * helpers so the rules stay in one place.
  *
  * The helpers are pure so every mint, and its unit test, sees one rule set.
  */

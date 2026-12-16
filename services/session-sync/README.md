@@ -1444,13 +1444,12 @@ A missing grant must be fixed on the view, not by exposing `organizations.settin
 Without it, organization credential exchanges return `503 auth_unavailable`, and direct UTS
 organization writes return `503 organization_session_sync_policy_unavailable`.
 
-The dashboard setting defaults to on in production. Web promotion and Worker deployment are
-independent, so a saved opt-out is enforced only once the updated Worker is live and previously
-issued grants have expired (up to five minutes). Outside production, set
-`ORG_LOCAL_SESSION_SYNC_POLICY_ENABLED=true` to opt in. Setting it to `false` hides the control
-and refuses edits without changing stored policies. After the first organization opts out, use
-only Worker versions that still enforce `deny` and web versions that preserve the key on settings
-updates; hiding the control does not make an older version a safe rollback.
+The dashboard setting defaults to on in production and the control is unavailable outside the
+production Vercel target. Web promotion and Worker deployment are independent, so a saved opt-out
+is enforced only once the updated Worker is live and previously issued grants have expired (up to
+five minutes). After the first organization opts out, use only Worker versions that still enforce
+`deny` and web versions that preserve the key on settings updates; hiding the control does not make
+an older version a safe rollback.
 
 Set `ENVIRONMENT=production` explicitly; exchange fails closed if it is absent or
 empty and never accepts a credential from a different environment.

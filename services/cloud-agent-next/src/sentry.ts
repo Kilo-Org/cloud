@@ -1,5 +1,4 @@
 import * as Sentry from '@sentry/cloudflare';
-import type { EventHint } from '@sentry/core';
 import { isNetworkConnectionLost } from '@kilocode/worker-utils';
 import {
   RuntimeAuthorizationExpiredError,
@@ -14,9 +13,9 @@ import { logger, sentryLogIdentity, withSentryLogTagCapture } from './logger.js'
 import { ContainersLaunchInterruptedError } from './sandbox-containers/launch-interrupted.js';
 import { sessionIdFromDoName } from './session-identity.js';
 import {
-  isRegisteredRetryable,
   isRetryableFunction,
   markRetryable,
+  retryableMethodNames,
 } from './utils/retryable-registry.js';
 import {
   type CloudAgentSentryIdentity,
@@ -29,6 +28,11 @@ import {
   type SentryIdentityReader,
   type SentryIdentitySource,
 } from './sentry-identity.js';
+import {
+  markBuiltInHandlers,
+  recordRpcMethodFailures,
+  rpcMethodForError,
+} from './sentry-rpc-method.js';
 
 export function shouldCaptureCloudAgentException(error: unknown, component = 'worker'): boolean {
   if (error instanceof TRPCError) {
@@ -75,7 +79,6 @@ export function cloudAgentSentryOptions(
     release: env.CF_VERSION_METADATA?.id,
     spotlight: false,
     debug: false,
-    skipOpenTelemetrySetup: true,
     initialScope: { contexts: { cloud_agent: { component, ...identity } } },
     // The hook never throws or rejects: core then sends an internal event about
     // the failure, and that event skips beforeSend. A sanitize error drops the event.
@@ -84,10 +87,14 @@ export function cloudAgentSentryOptions(
         const originalException = hint.originalException;
         if (!shouldCaptureCloudAgentException(originalException, component)) return null;
         const logged = sentryLogIdentityOrEmpty(originalException);
+        const taggedRpcMethod = event.tags?.rpcMethod;
+        const rpcMethod =
+          rpcMethodForError(originalException) ??
+          (typeof taggedRpcMethod === 'string' ? taggedRpcMethod : undefined);
         const facts = {
           exception: originalException,
-          rpcMethod: hintDataField(hint, 'cloudAgentRpcMethod'),
-          rpcOp: hintDataField(hint, 'cloudAgentRpcOp'),
+          rpcMethod,
+          rpcOp: rpcMethod === undefined ? undefined : 'rpc',
         };
         const cloudAgent = event.contexts?.cloud_agent;
         const finish = (stored?: CloudAgentSentryIdentity) => {
@@ -162,15 +169,6 @@ function sentryLogIdentityOrEmpty(error: unknown): CloudAgentSentryIdentity {
   }
 }
 
-/**
- * The SDK types `hint.data` as `any`; the capture hint is an unchecked boundary,
- * so read one field and let the sanitizer validate it.
- */
-function hintDataField(hint: EventHint, key: string): unknown {
-  const data = hint.data as Record<string, unknown> | undefined;
-  return data?.[key];
-}
-
 export function captureCloudAgentException(
   error: unknown,
   context: CloudAgentSentryIdentity & { operation: string; messageId?: string }
@@ -189,7 +187,9 @@ export function captureCloudAgentException(
 export function instrumentCloudAgentWorker<
   T extends Required<Pick<ExportedHandler<Env>, 'fetch' | 'queue' | 'scheduled'>>,
 >(worker: T) {
-  const instrumented = Sentry.withSentry((env: Env) => cloudAgentSentryOptions(env), { ...worker });
+  // The handler is generic here, so the SDK cannot infer its `Env` and widens the
+  // callback parameter to `ResolveEnv<T, Env>`.
+  const instrumented = Sentry.withSentry(env => cloudAgentSentryOptions(env as Env), { ...worker });
   function withRequestScope<R>(fn: () => R): R {
     // SDK request initialization otherwise mutates a shared current scope before awaiting.
     return withSentryLogTagCapture(() => Sentry.withScope(fn));
@@ -226,40 +226,42 @@ export function instrumentCloudAgentDurableObject<
           : component === 'sandbox-control' || component === 'sandbox-container'
             ? { sandboxId: name }
             : {};
+      // The SDK wraps the prototype methods itself, so the record of the failed
+      // method must sit below that wrapper. Its capture then reads the record.
+      const prototype = (newTarget as { prototype: object }).prototype;
+      const retryable = retryableMethodNames(prototype);
+      recordRpcMethodFailures(prototype);
       const instrumented = Sentry.instrumentDurableObjectWithSentry(
         (_env: Env) => ({
           ...cloudAgentSentryOptions(env, component, identity, () =>
             instance[readSentryIdentity]?.()
           ),
-          // These RPC callers are not all Sentry-instrumented. The pinned SDK's
-          // replacement option skips capture when the caller has no trace metadata.
-          instrumentPrototypeMethods: true,
+          // The identity reader and the component that beforeSend reports belong
+          // to this instance. The isolate-wide cached client would keep the options
+          // of the first instance that started in the isolate.
+          cacheClient: false,
         }),
         target
       );
-      // `instrumentPrototypeMethods` also makes the SDK append a trailing trace-metadata
-      // argument to every RPC the instrumented `env` makes. A callee that reads a trailing
-      // parameter reads that object as its value; the UTS feed reads it as an STS `auth` token
-      // and refuses the read as malformed auth, which closes every open chat stream it rechecks.
+      // The SDK's Durable Object instrumentation also appends a trailing trace-metadata
+      // argument to RPC calls the instrumented `env` makes when RPC trace propagation is
+      // enabled for that binding. A callee that reads a trailing parameter reads that
+      // object as its value; the UTS feed reads it as an STS `auth` token and refuses the
+      // read as malformed auth, which closes every open chat stream it rechecks.
       // The feed binding therefore reaches the Durable Object as the deployment bound it.
       const platformEnv: Env =
         env.UTS_FEED === undefined ? env : envWithPlainFeed(env, env.UTS_FEED);
       const instance = Reflect.construct(instrumented, [ctx, platformEnv], newTarget) as T;
-      const propagated = new WeakSet<object>();
-      return new Proxy(instance, {
-        get(targetInstance, property, receiver) {
-          const value = Reflect.get(targetInstance, property, receiver);
-          if (
-            isRetryableFunction(value) &&
-            isRegisteredRetryable(Reflect.get(target.prototype, property)) &&
-            !propagated.has(value)
-          ) {
-            markRetryable(value);
-            propagated.add(value);
-          }
-          return value;
-        },
-      });
+      // A method a built-in handler calls is not an RPC entry point, so the
+      // handler's invocation starts below the record.
+      markBuiltInHandlers(instance);
+      // The SDK replaced the prototype methods during construction, so the runtime
+      // dispatches to its wrapper. Re-apply the mark to the function it calls.
+      for (const methodName of retryable) {
+        const method: unknown = Reflect.get(prototype, methodName);
+        if (isRetryableFunction(method)) markRetryable(method);
+      }
+      return instance;
     },
   });
 }

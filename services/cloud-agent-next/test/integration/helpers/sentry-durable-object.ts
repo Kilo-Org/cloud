@@ -165,10 +165,40 @@ export class SentryDurableObjectProbe extends DurableObject<Env> {
     throw new Error('private-alarm-failure');
   }
 
-  fetch(): Response {
+  async fetch(request: Request): Promise<Response> {
+    if (new URL(request.url).pathname === '/helper-failure') await this.helperFailure();
     const pair = new WebSocketPair();
     this.ctx.acceptWebSocket(pair[1]);
     return new Response(null, { status: 101, webSocket: pair[0] });
+  }
+
+  /** A method the fetch handler awaits, like a storage or allocation check. */
+  async helperFailure(): Promise<void> {
+    await this.ctx.storage.get('constructed');
+    throw new Error('private-fetch-helper-failure');
+  }
+
+  #sharedArrivals: Array<() => void> = [];
+  #sharedRejection?: Promise<never>;
+
+  async sharedFirst(): Promise<never> {
+    return this.sharedRejection();
+  }
+
+  async sharedSecond(): Promise<never> {
+    return this.sharedRejection();
+  }
+
+  /** One rejected promise both methods await, like a shared adoption promise. */
+  private async sharedRejection(): Promise<never> {
+    await new Promise<void>(resolve => {
+      this.#sharedArrivals.push(resolve);
+      if (this.#sharedArrivals.length === 2) {
+        for (const release of this.#sharedArrivals) release();
+      }
+    });
+    this.#sharedRejection ??= Promise.reject(new TypeError('private-shared-rejection'));
+    return this.#sharedRejection;
   }
 
   webSocketMessage(socket: WebSocket, message: string | ArrayBuffer): void {

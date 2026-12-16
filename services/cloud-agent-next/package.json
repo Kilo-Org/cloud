@@ -75,8 +75,8 @@
     "ulid": "catalog:",
     "workers-tagged-logger": "catalog:",
     "zod": "catalog:",
-    "@sentry/cloudflare": "10.69.0",
-    "@sentry/core": "10.69.0"
+    "@sentry/cloudflare": "11.25.0",
+    "@sentry/core": "11.25.0"
   },
   "devDependencies": {
     "@cloudflare/containers": "0.3.7",

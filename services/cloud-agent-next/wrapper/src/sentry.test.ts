@@ -147,7 +147,6 @@ describe('wrapper Sentry reporter', () => {
     const uncaughtListeners = process.listeners('uncaughtException');
     const rejectionListeners = process.listeners('unhandledRejection');
     const sigtermListeners = process.listeners('SIGTERM');
-    const beforeExitListeners = process.listeners('beforeExit');
     const globalClient = getClient();
     const vercel = process.env.VERCEL;
     process.env.VERCEL = '1';
@@ -162,7 +161,8 @@ describe('wrapper Sentry reporter', () => {
     expect(process.listeners('uncaughtException')).toEqual(uncaughtListeners);
     expect(process.listeners('unhandledRejection')).toEqual(rejectionListeners);
     expect(process.listeners('SIGTERM')).toEqual(sigtermListeners);
-    expect(process.listeners('beforeExit')).toEqual(beforeExitListeners);
+    // The v11 NodeClient constructor adds one `beforeExit` flush listener. It is not
+    // a crash handler and the wrapper never leaves the process through normal exit.
     expect(getClient()).toBe(globalClient);
     const error = new Error('Wrapper crash');
     reporter.capture(error, { operation: 'uncaught_exception', exitCode: 1 });

@@ -317,7 +317,6 @@ function makeEnv(overrides: Partial<Env> = {}): Env {
       SESSION_SHARE_JWT_SECRET: shareSecret,
     }),
     SESSION_SHARE_TOKEN_MIN_IAT: '0',
-    DIRECT_INGEST_PERCENT: '100',
     DIRECT_INGEST_MAX_BYTES: '4194304',
     WORKER_ENV: 'development',
     UTS_FEED: fixture.feed,

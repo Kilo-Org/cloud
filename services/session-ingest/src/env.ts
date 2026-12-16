@@ -26,14 +26,12 @@ export type Env = ProductionBindings &
     Cloudflare.Env,
     | 'O11Y'
     | 'NOTIFICATIONS'
-    | 'DIRECT_INGEST_PERCENT'
     | 'DIRECT_INGEST_MAX_BYTES'
     | 'SESSION_SHARE_TOKEN_MIN_IAT'
     | 'STS'
     | 'UTS_FEED'
     | 'WORKER_ENV'
     | 'STS_ENVIRONMENT'
-    | 'SESSION_INGEST_LIVE_ROSTER'
   > & {
     TENANT_CONNECTION_DO: DurableObjectNamespace<TenantConnectionDO>;
     /**
@@ -46,15 +44,8 @@ export type Env = ProductionBindings &
     SESSION_SYNC?: Fetcher;
     O11Y: O11YBinding;
     NOTIFICATIONS: NotificationsBinding;
-    DIRECT_INGEST_PERCENT: string;
     DIRECT_INGEST_MAX_BYTES: string;
     SESSION_SHARE_TOKEN_MIN_IAT: string;
-    /**
-     * Dormant writer-owned live-roster registration. Unset, `off` or any unknown
-     * value leaves the legacy heartbeat path without session-row claims; only `on`
-     * claims a verified tenant socket's sessions.
-     */
-    SESSION_INGEST_LIVE_ROSTER?: string;
     /**
      * `on` admits the runtime Session Ingest token (`src/runtime-ingest.ts`) on its four routes;
      * anything else refuses it.

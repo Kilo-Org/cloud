@@ -139,12 +139,6 @@ async function handleFetch(request: Request, env: Env, ctx?: ExecutionContext): 
   }
 
   if (request.method === 'POST' && url.pathname === '/internal/manual-analysis-start') {
-    if (env.MANUAL_ANALYSIS_COMMAND_ROUTING_ENABLED === 'false') {
-      return Response.json(
-        { error: 'Manual analysis Worker routing is disabled' },
-        { status: 503 }
-      );
-    }
     const refusal = await webInternalRefusal(request, env, ctx, WEB_ROUTES.manualAnalysisStart);
     if (refusal !== null) return refusal;
 
@@ -283,12 +277,6 @@ async function handleFetch(request: Request, env: Env, ctx?: ExecutionContext): 
     /^\/internal\/security-remediation-callback\/([0-9a-fA-F-]+)$/
   );
   if (request.method === 'POST' && remediationCallbackMatch) {
-    if (env.SECURITY_ANALYSIS_CALLBACK_WORKER_INGRESS_ENABLED === 'false') {
-      return Response.json(
-        { error: 'Security remediation Worker callback ingress is disabled' },
-        { status: 503 }
-      );
-    }
     const attemptId = remediationCallbackMatch[1];
     if (!attemptId) {
       return Response.json({ error: 'Missing remediation attempt id' }, { status: 400 });
@@ -339,12 +327,6 @@ async function handleFetch(request: Request, env: Env, ctx?: ExecutionContext): 
     /^\/internal\/security-analysis-callback\/([0-9a-fA-F-]+)$/
   );
   if (request.method === 'POST' && callbackMatch) {
-    if (env.SECURITY_ANALYSIS_CALLBACK_WORKER_INGRESS_ENABLED === 'false') {
-      return Response.json(
-        { error: 'Security analysis Worker callback ingress is disabled' },
-        { status: 503 }
-      );
-    }
     const findingId = callbackMatch[1];
     if (!findingId) {
       return Response.json({ error: 'Missing finding id' }, { status: 400 });

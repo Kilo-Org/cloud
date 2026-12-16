@@ -527,8 +527,7 @@ replacement starts:
 Workspace tail snapshots cover only part of the fleet (`docs/control-plane.md`,
 "Workspace tail snapshots"; `src/control-plane/sandbox/workspace-snapshot.ts`):
 
-- Owners enrolled through `WORKSPACE_SNAPSHOT_IDS` (a single comma-separated user or
-  organization allowlist) only; empty disables the feature.
+- Every eligible owner of a registered workspace.
 - Isolated native Cloudflare Containers and registered `worktree_*` workspaces
   only; standalone sessions and other providers never capture or restore.
 - Capture is best effort and runs once per idle period.

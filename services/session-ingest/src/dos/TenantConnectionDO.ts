@@ -7,7 +7,6 @@ import type { Env } from '../env';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import {
   claimLiveRoster,
-  liveRosterEnabled,
   readInterruptFence,
   releaseLiveRoster,
 } from '../services/live-roster';
@@ -104,7 +103,7 @@ export class TenantConnectionDO extends DurableObject<Env> {
 
   async dispatchInterrupt(ticket: InterruptTicket): Promise<DispatchResult> {
     const { grant, target } = ticket;
-    if (!liveRosterEnabled(this.env) || grant.organizationId !== target.organizationId) {
+    if (grant.organizationId !== target.organizationId) {
       return 'denied';
     }
     const selected = this.selectedSocket(grant.sub, target);
@@ -187,10 +186,6 @@ export class TenantConnectionDO extends DurableObject<Env> {
     if (this.heartbeats.has(ws) || ws.readyState !== WebSocket.OPEN) return;
     const heartbeat = (async () => {
       const grant = attachmentSchema.parse(ws.deserializeAttachment());
-      if (!liveRosterEnabled(this.env)) {
-        ws.close(4401, 'Roster disabled');
-        return;
-      }
       if (grant.expiresAt * 1000 <= Date.now()) {
         ws.close(1012, 'Renew roster credential');
         return;

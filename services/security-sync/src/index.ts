@@ -178,13 +178,6 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
-function isStrictTrueRolloutFlag(value: string | undefined, name: string): boolean {
-  if (value === 'true') return true;
-  if (value === 'false' || value === undefined) return false;
-  console.warn('Malformed Security Sync rollout flag; treating as disabled', { name });
-  return false;
-}
-
 function getEnvironment(env: Env): string | undefined {
   if ('ENVIRONMENT' in env && typeof env.ENVIRONMENT === 'string') {
     return env.ENVIRONMENT;
@@ -682,10 +675,6 @@ async function processSecuritySyncMessage(
     actor: body.actor,
     repoFullName: body.repoFullName,
     chunkIndex: body.chunkIndex,
-    notificationMaterializationEnabled: isStrictTrueRolloutFlag(
-      env.SECURITY_NOTIFICATION_MATERIALIZATION_ENABLED,
-      'SECURITY_NOTIFICATION_MATERIALIZATION_ENABLED'
-    ),
     budgetMs: body.repoFullName ? undefined : SECURITY_SYNC_OWNER_BUDGET_MS,
     githubEgress: () =>
       gitHubEgressFetchForOrganization(
@@ -866,12 +855,6 @@ export default {
     }
 
     if (request.method === 'POST' && url.pathname === '/internal/manual-sync') {
-      if (env.MANUAL_SYNC_COMMAND_ROUTING_ENABLED === 'false') {
-        return jsonResponse(
-          { success: false, error: 'Manual sync Worker routing is disabled' },
-          503
-        );
-      }
       const refusal = await webInternalRefusal(request, env, ctx, WEB_ROUTES.manualSync);
       if (refusal !== null) return refusal;
 
@@ -896,12 +879,6 @@ export default {
     }
 
     if (request.method === 'POST' && url.pathname === '/internal/dismiss-finding') {
-      if (env.DISMISS_FINDING_COMMAND_ROUTING_ENABLED === 'false') {
-        return jsonResponse(
-          { success: false, error: 'Finding dismissal Worker routing is disabled' },
-          503
-        );
-      }
       const refusal = await webInternalRefusal(request, env, ctx, WEB_ROUTES.dismissFinding);
       if (refusal !== null) return refusal;
 

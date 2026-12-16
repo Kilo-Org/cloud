@@ -357,6 +357,9 @@ describe('invalidation credentials', () => {
         'session-ingest:sessions.diff',
         'session-ingest:sessions.delete-personal',
         'session-ingest:live.connect',
+        'session-ingest:active-sessions.read',
+        'session-ingest:live.register',
+        'session-ingest:live.command',
         'session-ingest:instances.read',
         // Production requires STS without a selector, so the rename arm is ready and advertised.
         'session-ingest:sessions.rename-notify',
@@ -367,7 +370,7 @@ describe('invalidation credentials', () => {
     expect(fixture.calls).toEqual({ bootstrap: 0, jwks: 0, head: 0, list: 0 });
   });
 
-  it('advertises scoped roster credentials when the receiver is on', async () => {
+  it('advertises scoped roster credentials', async () => {
     const fixture = await createUtsFixture('production');
     const { env } = makeEnv(vars);
     const metadata = await app.request(
@@ -376,7 +379,6 @@ describe('invalidation credentials', () => {
       {
         ...env,
         WORKER_ENV: 'production',
-        SESSION_INGEST_LIVE_ROSTER: 'on',
         UTS_FEED: fixture.feed,
       }
     );

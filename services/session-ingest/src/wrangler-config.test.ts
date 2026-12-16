@@ -10,7 +10,6 @@ const PRODUCTION_HYPERDRIVE = '624ec80650dd414199349f4e217ddb10';
 const PRODUCTION_USER_EXISTS_CACHE = 'ab836697b6034a95beb92aceea474b10';
 
 const VARS = {
-  DIRECT_INGEST_PERCENT: '100',
   DIRECT_INGEST_MAX_BYTES: '4194304',
   SESSION_SHARE_TOKEN_MIN_IAT: '0',
 };
@@ -101,7 +100,6 @@ describe('session-ingest wrangler.jsonc', () => {
       ...VARS,
       WORKER_ENV: 'production',
       STS_ENVIRONMENT: 'production',
-      SESSION_INGEST_LIVE_ROSTER: 'on',
     });
     expect(boundKinds(production)).toEqual([
       'durable_objects',

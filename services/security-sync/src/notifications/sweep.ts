@@ -56,8 +56,6 @@ export type SecurityNotificationSweepEnv = SecuritySyncSecretsEnv &
     HYPERDRIVE?: { connectionString: string };
     BACKEND_API_URL?: string;
     INTERNAL_API_SECRET?: SecretBinding;
-    SECURITY_NOTIFICATION_MATERIALIZATION_ENABLED?: string;
-    SECURITY_NOTIFICATION_DISPATCH_ENABLED?: string;
   };
 
 /** The app credential the sweep read once for the tick, before claiming any row. */
@@ -198,13 +196,6 @@ function ownerPartitionColumn(owner: SecurityNotificationOwner) {
   return isOrganizationNotificationOwner(owner)
     ? security_findings.owned_by_organization_id
     : security_findings.owned_by_user_id;
-}
-
-function parseRolloutFlag(value: string | undefined, name: string): boolean {
-  if (value === 'true') return true;
-  if (value === 'false' || value === undefined) return false;
-  console.warn('[security-notifications] malformed rollout flag; treating as disabled', { name });
-  return false;
 }
 
 function isSuperseded(row: { ignoredReason: string | null }): boolean {
@@ -1154,14 +1145,6 @@ export async function runSecurityNotificationSweep(
     return { ...empty, durationMs: Date.now() - startedAt };
   }
 
-  const materializationEnabled = parseRolloutFlag(
-    env.SECURITY_NOTIFICATION_MATERIALIZATION_ENABLED,
-    'SECURITY_NOTIFICATION_MATERIALIZATION_ENABLED'
-  );
-  const dispatchEnabled = parseRolloutFlag(
-    env.SECURITY_NOTIFICATION_DISPATCH_ENABLED,
-    'SECURITY_NOTIFICATION_DISPATCH_ENABLED'
-  );
   const db = getWorkerDb(env.HYPERDRIVE.connectionString, { statement_timeout: 30_000 });
   const now = new Date();
 
@@ -1174,28 +1157,19 @@ export async function runSecurityNotificationSweep(
   let oldestEligibleSlaCandidateAgeMsByKind: SweepResult['oldestEligibleSlaCandidateAgeMsByKind'] =
     {};
 
-  const shouldEvaluate = materializationEnabled || dispatchEnabled;
-  const states = shouldEvaluate
-    ? await loadOwnerConfigStates(db)
-    : new Map<OwnerKey, OwnerConfigState>();
-  const recipients = shouldEvaluate
-    ? await resolveRecipientsForEnabledOwners(db, states)
-    : new Map<OwnerKey, Set<string>>();
+  const states = await loadOwnerConfigStates(db);
+  const recipients = await resolveRecipientsForEnabledOwners(db, states);
 
-  if (shouldEvaluate) {
-    const staged = await recoverStagedRows(db, states, recipients, now);
-    stagedRecovered = staged.stagedRecovered;
-    cancelled += staged.cancelled;
-    cancelled += await cancelIneligibleRows(db, states, recipients, now);
-  }
+  const staged = await recoverStagedRows(db, states, recipients, now);
+  stagedRecovered = staged.stagedRecovered;
+  cancelled += staged.cancelled;
+  cancelled += await cancelIneligibleRows(db, states, recipients, now);
 
-  if (materializationEnabled) {
-    const result = await materializeSlaNotifications(db, states, recipients, now);
-    materialized = result.materialized;
-    reactivated = result.reactivated;
-    materializationCapReached = result.capReached;
-    oldestEligibleSlaCandidateAgeMsByKind = result.oldestEligibleSlaCandidateAgeMsByKind;
-  }
+  const materialization = await materializeSlaNotifications(db, states, recipients, now);
+  materialized = materialization.materialized;
+  reactivated = materialization.reactivated;
+  materializationCapReached = materialization.capReached;
+  oldestEligibleSlaCandidateAgeMsByKind = materialization.oldestEligibleSlaCandidateAgeMsByKind;
 
   let processed = 0;
   let sent = 0;
@@ -1204,54 +1178,46 @@ export async function runSecurityNotificationSweep(
   let deferred = 0;
   let dispatchCapReached = false;
 
-  if (dispatchEnabled) {
-    const backendUrl = env.BACKEND_API_URL;
-    // Read once per tick, before any row is claimed: an STS outage or refusal, or a missing
-    // secret, skips the dispatch phase and spends no attempt. A tick's requests are bounded
-    // (MAX_DISPATCH_PER_TICK in batches, each within DISPATCH_TIMEOUT_MS); a token that expires in
-    // a pathologically slow tick is refused by the app and retried like any unexpected answer.
-    const credential = backendUrl
-      ? await webInternalCredential(
-          productionWebInternalAuth(env, env.ENVIRONMENT === 'production'),
-          STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH,
-          {
-            header: 'X-Internal-Secret',
-            secret: () => readInternalSecret(env),
-          },
-          `${backendUrl}/api/internal/security-agent/notifications`,
-          { brokerProof: stsBrokerProof(env) }
-        )
-      : undefined;
-    if (!backendUrl || credential?.kind !== 'ready') {
-      console.warn(
-        '[security-notifications] BACKEND_API_URL or app credential missing; skipping dispatch'
-      );
-    } else {
-      const dispatchResult = await dispatchPendingRows(
-        db,
-        states,
-        recipients,
-        backendUrl,
-        credential,
-        now
-      );
-      processed = dispatchResult.processed;
-      sent = dispatchResult.sent;
-      retried = dispatchResult.retried;
-      failed = dispatchResult.failed;
-      deferred = dispatchResult.deferred;
-      cancelled += dispatchResult.cancelled;
-      dispatchCapReached = dispatchResult.dispatchCapReached;
-    }
+  const backendUrl = env.BACKEND_API_URL;
+  // Read once per tick, before any row is claimed: an STS outage or refusal, or a missing
+  // secret, skips the dispatch phase and spends no attempt. A tick's requests are bounded
+  // (MAX_DISPATCH_PER_TICK in batches, each within DISPATCH_TIMEOUT_MS); a token that expires in
+  // a pathologically slow tick is refused by the app and retried like any unexpected answer.
+  const credential = backendUrl
+    ? await webInternalCredential(
+        productionWebInternalAuth(env, env.ENVIRONMENT === 'production'),
+        STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH,
+        {
+          header: 'X-Internal-Secret',
+          secret: () => readInternalSecret(env),
+        },
+        `${backendUrl}/api/internal/security-agent/notifications`,
+        { brokerProof: stsBrokerProof(env) }
+      )
+    : undefined;
+  if (!backendUrl || credential?.kind !== 'ready') {
+    console.warn(
+      '[security-notifications] BACKEND_API_URL or app credential missing; skipping dispatch'
+    );
+  } else {
+    const dispatchResult = await dispatchPendingRows(
+      db,
+      states,
+      recipients,
+      backendUrl,
+      credential,
+      now
+    );
+    processed = dispatchResult.processed;
+    sent = dispatchResult.sent;
+    retried = dispatchResult.retried;
+    failed = dispatchResult.failed;
+    deferred = dispatchResult.deferred;
+    cancelled += dispatchResult.cancelled;
+    dispatchCapReached = dispatchResult.dispatchCapReached;
   }
 
-  const backlog = shouldEvaluate
-    ? await loadBacklogObservability(db, now)
-    : {
-        countsByKindAndStatus: [],
-        oldestStagedAgeMsByKind: {},
-        oldestPendingAgeMsByKind: {},
-      };
+  const backlog = await loadBacklogObservability(db, now);
 
   const result = {
     recovered,

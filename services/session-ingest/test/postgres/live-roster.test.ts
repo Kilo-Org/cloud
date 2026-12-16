@@ -6,7 +6,6 @@ import {
   claimLiveRoster,
   clearLiveRosterOrganizationClaims,
   LIVE_ROSTER_LEASE_MS,
-  liveRosterEnabled,
   readInterruptFence,
   readLiveRoster,
   releaseLiveRoster,
@@ -104,15 +103,6 @@ afterAll(async () => {
   );
   await client.db.execute(sql`DELETE FROM kilocode_users WHERE id IN (${owner}, ${peer})`);
   await client.pool.end();
-});
-
-describe('live roster selector', () => {
-  it('registers only for the exact on value', () => {
-    expect(liveRosterEnabled({})).toBe(false);
-    expect(liveRosterEnabled({ SESSION_INGEST_LIVE_ROSTER: 'off' })).toBe(false);
-    expect(liveRosterEnabled({ SESSION_INGEST_LIVE_ROSTER: 'legacy-and-uts' })).toBe(false);
-    expect(liveRosterEnabled({ SESSION_INGEST_LIVE_ROSTER: 'on' })).toBe(true);
-  });
 });
 
 describe('live roster claim', () => {

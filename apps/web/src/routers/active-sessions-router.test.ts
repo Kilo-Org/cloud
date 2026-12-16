@@ -959,7 +959,6 @@ describe('active-sessions-router', () => {
     });
 
     afterEach(() => {
-      delete process.env.SESSION_INGEST_LIVE_ROSTER;
       mockWorkerUrl = 'http://localhost:8821';
     });
 
@@ -974,7 +973,6 @@ describe('active-sessions-router', () => {
     });
 
     it('uses the selected tenant roster and never falls back when it is unavailable', async () => {
-      process.env.SESSION_INGEST_LIVE_ROSTER = 'on';
       const organizationId = testOrganization.id;
       const token = await instancesToken({
         scope: 'session-ingest:active-sessions.read',

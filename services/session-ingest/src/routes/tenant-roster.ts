@@ -8,7 +8,6 @@ import { readInteractiveOrganizationAccess } from '@kilocode/worker-utils/organi
 import { getTenantConnection, ROSTER_GRANT_HEADER } from '../dos/TenantConnectionDO';
 import type { Env } from '../env';
 import { requestContext } from '../request-context';
-import { liveRosterEnabled } from '../services/live-roster';
 import { developmentUserGate, userBearerEnv, userGate } from '../uts-user-gate';
 
 const tenantSchema = z.union([z.literal('personal'), z.uuid()]);
@@ -17,7 +16,6 @@ export const tenantRosterApi = new Hono<{ Bindings: Env }>().get(
   '/api/user/cli/roster',
   async c => {
     c.header('cache-control', 'no-store');
-    if (!liveRosterEnabled(c.env)) return c.notFound();
     if (c.req.header('Upgrade')?.toLowerCase() !== 'websocket') {
       return c.json({ error: 'Expected WebSocket upgrade' }, 426);
     }

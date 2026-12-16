@@ -415,8 +415,7 @@ repository.
 
 ### Workspace tail snapshots
 
-1. `WORKSPACE_SNAPSHOT_IDS` MUST accept a comma-separated allowlist of user or organization
-   IDs. Matching either MUST enroll the owner. Empty or unset is off; `*` MUST enroll everyone.
+1. Every eligible owner MAY capture or restore a tail snapshot.
 2. Only a trusted registered `worktree_*` workspace MAY capture or restore a tail
    snapshot. Standalone sessions MUST NOT capture or restore one.
 3. A snapshot MUST belong to one workspace, user, organization, sandbox binding,

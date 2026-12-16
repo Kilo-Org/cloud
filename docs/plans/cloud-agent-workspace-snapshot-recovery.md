@@ -262,8 +262,7 @@ allocations keep working against the new Worker until those allocations stop.
   entry) and the code-review terminal-reason mapping, so they do not page.
 - Existing descriptors stay valid: under the current code any descriptor still
   present was never invalidated.
-- Ships behind the existing workspace snapshot enrollment
-  (`WORKSPACE_SNAPSHOT_IDS`). Watch:
+- Ships with workspace snapshots for every eligible workspace. Watch:
   `workspace_snapshot_selection`, `workspace_snapshot_restore`, snapshot start
   failures by reason, non-fatal command failures by kind, and "Start fresh" usage.
 

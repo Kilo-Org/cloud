@@ -1282,8 +1282,10 @@ Rules the loader enforces:
   `organization_custom_org_roles`, `organization_custom_roles`, `organization_self_hosted_runners`,
   `organization_user_blocking`, `keys` or `gpg_keys` fails the load: it can mint or grant a
   credential that outlives the token.
-- `maxPerHour` is at most 12 for a GitHub job and 60 for a read-only Vercel grant, `maxPerRun` at
-  most 64. Without `maxPerRun`, the workload's mints in the last hour count. Under `maxPerRun`, each other run attempt counts once against `maxPerHour`
+- `maxPerHour` is at most 12 for a GitHub job, 60 for a read-only Vercel or GCP grant (and for
+  `kwf-publisher`), and 240 for the pinned production `gcp-oidc` KWF read-only fleet workloads
+  (`kwf-fixer` and `kwf-fixer-launcher` on `kwf-readonly`, enforced by both loader and Durable
+  Object); `maxPerRun` is at most 64. Without `maxPerRun`, the workload's mints in the last hour count. Under `maxPerRun`, each other run attempt counts once against `maxPerHour`
   and the caller's own run attempt may make `maxPerRun` mints (`run_limit` beyond), as for
   Cloudflare deploy tokens.
 

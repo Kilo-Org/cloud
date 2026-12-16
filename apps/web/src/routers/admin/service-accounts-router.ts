@@ -1,6 +1,7 @@
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { inputFieldTarget } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import {
   createOrganizationServiceAccount,
   deleteOrganizationServiceAccount,
@@ -38,7 +39,13 @@ export const adminServiceAccountsRouter = createTRPCRouter({
     .query(async ({ input }) => listOrganizationServiceAccounts(input.organizationId)),
 
   create: adminProcedure
-    .meta({ adminAudit: { kind: 'declarative', action: 'service_account.create' } })
+    .meta({
+      adminAudit: {
+        kind: 'declarative',
+        action: 'service_account.create',
+        target: inputFieldTarget('organization', 'organizationId'),
+      },
+    })
     .input(
       z.object({
         organizationId: z.uuid(),
@@ -66,7 +73,13 @@ export const adminServiceAccountsRouter = createTRPCRouter({
     }),
 
   update: adminProcedure
-    .meta({ adminAudit: { kind: 'declarative', action: 'service_account.update' } })
+    .meta({
+      adminAudit: {
+        kind: 'declarative',
+        action: 'service_account.update',
+        target: inputFieldTarget('organization', 'organizationId'),
+      },
+    })
     .input(
       z.object({
         organizationId: z.uuid(),
@@ -93,7 +106,13 @@ export const adminServiceAccountsRouter = createTRPCRouter({
     }),
 
   setStatus: adminProcedure
-    .meta({ adminAudit: { kind: 'declarative', action: 'service_account.set_status' } })
+    .meta({
+      adminAudit: {
+        kind: 'declarative',
+        action: 'service_account.set_status',
+        target: inputFieldTarget('organization', 'organizationId'),
+      },
+    })
     .input(
       z.object({
         organizationId: z.uuid(),
@@ -114,7 +133,13 @@ export const adminServiceAccountsRouter = createTRPCRouter({
     }),
 
   delete: adminProcedure
-    .meta({ adminAudit: { kind: 'declarative', action: 'service_account.delete' } })
+    .meta({
+      adminAudit: {
+        kind: 'declarative',
+        action: 'service_account.delete',
+        target: inputFieldTarget('organization', 'organizationId'),
+      },
+    })
     .input(
       z.object({
         organizationId: z.uuid(),

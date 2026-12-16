@@ -5,6 +5,7 @@ import {
   kilocode_users,
   organization_memberships,
   organization_seats_purchases,
+  organization_service_accounts,
   organization_user_limits,
   organization_user_usage,
   organizations,
@@ -247,6 +248,10 @@ export async function findOrganizationMemberBalanceRow(
     )
     .innerJoin(kilocode_users, eq(kilocode_users.id, organization_memberships.kilo_user_id))
     .leftJoin(
+      organization_service_accounts,
+      eq(organization_service_accounts.kilo_user_id, organization_memberships.kilo_user_id)
+    )
+    .leftJoin(
       organization_user_limits,
       and(
         eq(organization_user_limits.organization_id, organizations.id),
@@ -284,7 +289,8 @@ export async function findOrganizationMemberBalanceRow(
       and(
         directOrganizationMembershipCondition({ organizationId, kiloUserId: userId }),
         isNull(organizations.deleted_at),
-        not(eq(organization_memberships.role, 'billing_manager'))
+        not(eq(organization_memberships.role, 'billing_manager')),
+        sql`(${organization_service_accounts.id} IS NULL OR (${organization_service_accounts.status} = 'active' AND ${organization_service_accounts.deleted_at} IS NULL))`
       )
     )
     .limit(1);

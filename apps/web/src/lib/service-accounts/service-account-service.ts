@@ -7,6 +7,7 @@ import {
   organization_service_accounts,
   organization_user_limits,
   organization_user_usage,
+  organizations,
   type OrganizationServiceAccount,
   type OrganizationServiceAccountStatus,
 } from '@kilocode/db/schema';
@@ -172,6 +173,16 @@ export async function createOrganizationServiceAccount(input: {
     await tx.execute(
       sql`SELECT pg_advisory_xact_lock(hashtextextended('org_service_accounts:' || ${canonicalOrgId}, 0))`
     );
+
+    const [liveOrg] = await tx
+      .select({ id: organizations.id })
+      .from(organizations)
+      .where(and(eq(organizations.id, input.organizationId), isNull(organizations.deleted_at)))
+      .for('share')
+      .limit(1);
+    if (!liveOrg) {
+      throw new ServiceAccountNotFoundError();
+    }
 
     const [active] = await tx
       .select({ total: count() })

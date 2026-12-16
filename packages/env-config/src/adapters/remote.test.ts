@@ -721,7 +721,9 @@ describe('EAS GraphQL adapter', () => {
         expoToken: 'expo_tok',
         retry: {
           fetch: async (_url: string, init?: RequestInit) => {
-            const { query, variables: args } = JSON.parse(String(init?.body));
+            const { query, variables: args } = JSON.parse(
+              typeof init?.body === 'string' ? init.body : ''
+            );
             if (query.includes('EnvironmentVariablesByAppId')) {
               expect(args.appId).toBe(projectId);
               expect(args.shared).toBe(targetScope === 'shared');

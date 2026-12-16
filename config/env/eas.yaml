@@ -9,6 +9,15 @@ vars:
     production: '6761193135'
     targets:
       - eas:shared
+  APPSFLYER_DEV_KEY:
+    description: Public client-side AppsFlyer SDK key bundled into the mobile app binary.
+    allowPublicName: Public mobile SDK attribution key bundled into iOS/Android client binaries.
+    value: jnoVs6KzXanpbKrqXckPu9
+    targets:
+      - target: eas:shared
+        only: [production]
+      - target: local:mobile
+        only: [dev]
   CI:
     description: Enables non-interactive CI behavior in mobile builds.
     production: '1'

@@ -339,7 +339,7 @@ targets:
     expect(() => loadManifest(path.join(dir, 'env.yaml'))).toThrow(/shares physical destination/);
   });
 
-  it('loads the checked-in EAS manifest with all 14 plaintext bindings split across their owners', () => {
+  it('loads the checked-in EAS manifest with all 15 plaintext bindings split across their owners', () => {
     const manifest = loadManifest(path.join(import.meta.dirname, '../../../config/env'));
     const easTargets = [...manifest.targets.values()].filter(
       target => target.definition.kind === 'eas'
@@ -352,6 +352,7 @@ targets:
       'eas:shared': [
         'API_BASE_URL',
         'APPSFLYER_APP_ID',
+        'APPSFLYER_DEV_KEY',
         'CLOUD_AGENT_WS_URL',
         'EVENT_SERVICE_URL',
         'KILO_CHAT_URL',
@@ -362,6 +363,11 @@ targets:
       ],
       'eas:shared-prod': ['EXPO_PUBLIC_SENTRY_ENVIRONMENT'],
     });
+    const easAppsFlyer = manifest.targets.get('eas:shared')?.production.get('APPSFLYER_DEV_KEY');
+    const localAppsFlyer = manifest.targets.get('local:mobile')?.dev.get('APPSFLYER_DEV_KEY');
+    expect(easAppsFlyer?.canonicalKey).toBe('APPSFLYER_DEV_KEY');
+    expect(localAppsFlyer?.canonicalKey).toBe(easAppsFlyer?.canonicalKey);
+    expect(localAppsFlyer?.value).toBe(easAppsFlyer?.value);
   });
 
   it('loads json: true worker vars and rejects non-worker targets or invalid JSON values', () => {

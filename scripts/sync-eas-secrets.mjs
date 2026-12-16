@@ -3,6 +3,8 @@ import { z } from 'zod';
 const EXPO_URL = 'https://api.expo.dev/graphql';
 const APP_ID = '2cf05e39-90b5-48a5-a8a5-e0b3423cf3f4';
 const ACCOUNT_NAME = 'kilocode';
+const NAME = 'SENTRY_AUTH_TOKEN';
+const VISIBILITY = 'SECRET';
 const ENVIRONMENTS = ['production', 'preview', 'development'];
 const FIELDS = 'id name scope visibility environments type';
 const LIST = `
@@ -10,15 +12,21 @@ query KiloBuildSecrets($appId: String!) {
   app {
     byId(appId: $appId) {
       id
-      environmentVariables(filterNames: ["SENTRY_AUTH_TOKEN"]) { ${FIELDS} }
-      ownerAccount {
-        id
-        name
-        environmentVariablesIncludingSensitive(filterNames: ["APPSFLYER_DEV_KEY"]) {
-          ${FIELDS} value
-        }
-      }
+      ownerAccount { name }
+      environmentVariables(filterNames: ["${NAME}"]) { ${FIELDS} }
     }
+  }
+}`;
+const CREATE = `
+mutation CreateKiloBuildSecret($appId: ID!, $input: CreateEnvironmentVariableInput!) {
+  environmentVariable {
+    result: createEnvironmentVariableForApp(appId: $appId, environmentVariableData: $input) { ${FIELDS} }
+  }
+}`;
+const UPDATE = `
+mutation UpdateKiloBuildSecret($input: UpdateEnvironmentVariableInput!) {
+  environmentVariable {
+    result: updateEnvironmentVariable(environmentVariableData: $input) { ${FIELDS} }
   }
 }`;
 
@@ -34,17 +42,12 @@ const listData = z.object({
   app: z.object({
     byId: z.object({
       id: z.literal(APP_ID),
+      ownerAccount: z.object({ name: z.literal(ACCOUNT_NAME) }),
       environmentVariables: z.array(record),
-      ownerAccount: z.object({
-        id: z.string().min(1),
-        name: z.literal(ACCOUNT_NAME),
-        environmentVariablesIncludingSensitive: z.array(
-          record.extend({ value: z.string().nullish() })
-        ),
-      }),
     }),
   }),
 });
+const writeData = z.object({ environmentVariable: z.object({ result: record }) });
 
 class SyncError extends Error {}
 
@@ -83,73 +86,16 @@ async function request(fetchImpl, token, operation, query, variables, dataSchema
   return parsed.data.data;
 }
 
-function hasBuildBindings(item, desired) {
+function hasBuildBindings(item) {
   const envs = item.environments;
   return (
-    item.name === desired.name &&
-    item.scope === desired.scope &&
-    item.visibility === desired.visibility &&
+    item.name === NAME &&
+    item.scope === 'PROJECT' &&
+    item.visibility === VISIBILITY &&
     item.type === 'STRING' &&
     envs?.length === ENVIRONMENTS.length &&
     ENVIRONMENTS.every(env => envs.some(actual => actual.toLowerCase() === env))
   );
-}
-
-function selectExisting(records, desired) {
-  const overlapping = records.filter(
-    item =>
-      item.name === desired.name &&
-      (item.scope === desired.scope || item.scope == null) &&
-      (!item.environments?.length ||
-        item.environments.some(env => ENVIRONMENTS.includes(env.toLowerCase())))
-  );
-  const existing = overlapping[0];
-  if (overlapping.length > 1 || (existing && !hasBuildBindings(existing, desired))) {
-    throw new SyncError(`${desired.name}: unexpected or ambiguous EAS bindings; refusing to write`);
-  }
-  return existing;
-}
-
-async function upsert(fetchImpl, token, accountId, desired, existing, value) {
-  const { name, scope, visibility } = desired;
-  const input = existing
-    ? { id: existing.id, value, visibility }
-    : { name, value, visibility, type: 'STRING', environments: ENVIRONMENTS };
-  // Pin visibility on update so a concurrent reclassification cannot expose a secret value.
-  const { field, parameters, argumentsText, variables } = existing
-    ? {
-        field: 'updateEnvironmentVariable',
-        parameters: '$input: UpdateEnvironmentVariableInput!',
-        argumentsText: 'environmentVariableData: $input',
-        variables: { input },
-      }
-    : scope === 'SHARED'
-      ? {
-          field: 'createEnvironmentVariableForAccount',
-          parameters: '$input: CreateSharedEnvironmentVariableInput!, $accountId: ID!',
-          argumentsText: 'environmentVariableData: $input, accountId: $accountId',
-          variables: { input, accountId },
-        }
-      : {
-          field: 'createEnvironmentVariableForApp',
-          parameters: '$input: CreateEnvironmentVariableInput!, $appId: ID!',
-          argumentsText: 'environmentVariableData: $input, appId: $appId',
-          variables: { input, appId: APP_ID },
-        };
-  const data = await request(
-    fetchImpl,
-    token,
-    `${existing ? 'update' : 'create'} ${name}`,
-    `mutation KiloWriteBuildSecret(${parameters}) {
-      environmentVariable { result: ${field}(${argumentsText}) { ${FIELDS} } }
-    }`,
-    variables,
-    z.object({ environmentVariable: z.object({ result: record }) })
-  );
-  const result = data.environmentVariable.result;
-  if (!hasBuildBindings(result, desired) || (existing && result.id !== existing.id)) {
-    throw new SyncError(`${name}: mutation acknowledgment could not be verified`);
-  }
 }
 
 export async function syncEasSecrets({
@@ -162,54 +108,54 @@ export async function syncEasSecrets({
   if (mode !== 'plan' && mode !== 'apply') {
     throw new SyncError('Expected plan or apply mode');
   }
-  for (const name of ['EXPO_TOKEN', 'APPSFLYER_DEV_KEY', 'SENTRY_AUTH_TOKEN']) {
+  for (const name of ['EXPO_TOKEN', NAME]) {
     if (!env[name]?.trim()) throw new SyncError(`${name} is required`);
   }
 
   const data = await request(fetchImpl, env.EXPO_TOKEN, 'list', LIST, { appId: APP_ID }, listData);
-  const { environmentVariables, ownerAccount } = data.app.byId;
-  const settings = [
-    {
-      name: 'APPSFLYER_DEV_KEY',
-      scope: 'SHARED',
-      visibility: 'SENSITIVE',
-      records: ownerAccount.environmentVariablesIncludingSensitive,
-    },
-    {
-      name: 'SENTRY_AUTH_TOKEN',
-      scope: 'PROJECT',
-      visibility: 'SECRET',
-      records: environmentVariables,
-    },
-  ];
-  const actions = settings.map(({ records, ...desired }) => ({
-    desired,
-    existing: selectExisting(records, desired),
-  }));
-
-  let drift = false;
-  for (const { desired, existing } of actions) {
-    const { name, visibility } = desired;
-    const matches = visibility === 'SENSITIVE' && existing?.value === env[name];
-    if (mode === 'plan') {
-      drift ||= !existing || (visibility === 'SENSITIVE' && !matches);
-      if (!existing) log(`${name}: missing`);
-      else if (visibility === 'SECRET') log(`${name}: present (value unreadable)`);
-      else if (existing.value == null) {
-        throw new SyncError(`${name}: present but Expo did not return its sensitive value`);
-      } else {
-        log(`${name}: ${matches ? 'present and matches' : 'present but differs'}`);
-      }
-      continue;
-    }
-    if (matches) {
-      log(`${name}: unchanged`);
-      continue;
-    }
-    await upsert(fetchImpl, env.EXPO_TOKEN, ownerAccount.id, desired, existing, env[name]);
-    log(`${name}: ${existing ? 'updated' : 'created'}`);
+  const overlapping = data.app.byId.environmentVariables.filter(
+    item =>
+      item.name === NAME &&
+      (item.scope === 'PROJECT' || item.scope == null) &&
+      (!item.environments?.length ||
+        item.environments.some(env => ENVIRONMENTS.includes(env.toLowerCase())))
+  );
+  const existing = overlapping[0];
+  if (overlapping.length > 1 || (existing && !hasBuildBindings(existing))) {
+    throw new SyncError(`${NAME}: unexpected or ambiguous EAS bindings; refusing to write`);
   }
-  return drift && failOnDiff ? 2 : 0;
+  if (mode === 'plan') {
+    log(`${NAME}: ${existing ? 'present (value unreadable)' : 'missing'}`);
+    return !existing && failOnDiff ? 2 : 0;
+  }
+
+  const value = env[NAME];
+  const written = await request(
+    fetchImpl,
+    env.EXPO_TOKEN,
+    `${existing ? 'update' : 'create'} ${NAME}`,
+    existing ? UPDATE : CREATE,
+    existing
+      // Pin the visibility so a concurrent reclassification cannot expose the value.
+      ? { input: { id: existing.id, value, visibility: VISIBILITY } }
+      : {
+          appId: APP_ID,
+          input: {
+            name: NAME,
+            value,
+            visibility: VISIBILITY,
+            type: 'STRING',
+            environments: ENVIRONMENTS,
+          },
+        },
+    writeData
+  );
+  const result = written.environmentVariable.result;
+  if (!hasBuildBindings(result) || (existing && result.id !== existing.id)) {
+    throw new SyncError(`${NAME}: mutation acknowledgment could not be verified`);
+  }
+  log(`${NAME}: ${existing ? 'updated' : 'created'}`);
+  return 0;
 }
 
 if (import.meta.main) {

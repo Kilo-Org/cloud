@@ -393,7 +393,6 @@ jobs:
           workload: ${{ inputs.sts_workload }}
           secrets: |
             ${{ inputs.sts_bundle_key }}
-            ${{ env.SYNC_EAS_BUILD_SECRETS == 'true' && 'APPSFLYER_DEV_KEY' || '' }}
             ${{ env.SYNC_EAS_BUILD_SECRETS == 'true' && 'SENTRY_AUTH_TOKEN' || '' }}
           sts-url: ${{ inputs.sts_url }}
 
@@ -451,7 +450,6 @@ jobs:
           FAIL_ON_DIFF: ${{ inputs.fail_on_diff }}
           PLAINTEXT_DRIFT: ${{ steps.plaintext.outputs.drift }}
           EXPO_TOKEN: ${{ steps.eas-bundle.outputs[inputs.sts_bundle_key] }}
-          APPSFLYER_DEV_KEY: ${{ steps.eas-bundle.outputs.APPSFLYER_DEV_KEY }}
           SENTRY_AUTH_TOKEN: ${{ steps.eas-bundle.outputs.SENTRY_AUTH_TOKEN }}
         run: |
           set -euo pipefail

@@ -1833,11 +1833,9 @@ test('sync-env-vars manages GitHub repo variables from manifest with no protecte
     reconcileWf.env.SYNC_EAS_BUILD_SECRETS,
     /inputs.kind == 'eas' && github.repository == 'Kilo-Org\/cloud' && inputs.sts_workload == 'ci-eas-env-sync'/
   );
-  for (const key of ['APPSFLYER_DEV_KEY', 'SENTRY_AUTH_TOKEN']) {
-    assert.match(bundleStep.with.secrets, new RegExp(key));
-    assert.equal(runStep.env[key], undefined);
-    assert.equal(secretStep.env[key], `\${{ steps.eas-bundle.outputs.${key} }}`);
-  }
+  assert.match(bundleStep.with.secrets, /SENTRY_AUTH_TOKEN/);
+  assert.equal(runStep.env.SENTRY_AUTH_TOKEN, undefined);
+  assert.equal(secretStep.env.SENTRY_AUTH_TOKEN, '${{ steps.eas-bundle.outputs.SENTRY_AUTH_TOKEN }}');
   assert.equal(secretStep.env.EXPO_TOKEN, '${{ steps.eas-bundle.outputs[inputs.sts_bundle_key] }}');
   assert.match(secretStep.run, /unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL/);
   assert.match(secretStep.run, /node "\$RUNNER_TEMP\/engine\/scripts\/sync-eas-secrets\.mjs"/);

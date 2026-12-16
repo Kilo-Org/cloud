@@ -28,6 +28,7 @@ import {
   SCRIPT_IDS,
   SCRIPTS,
 } from './prod-operator/registry.mjs';
+import { HTTP_OP_IDS } from './prod-operator/http-ops.mjs';
 
 const runner = fileURLToPath(new URL('./prod-operator/run.mjs', import.meta.url));
 const workflow = load(
@@ -144,7 +145,10 @@ test('the workflow choices are the registry ids, in order', () => {
     'backfill-free-trial-end-at',
     'cleanup-stale-membership-removals',
   ]);
-  assert.deepEqual(workflow.on.workflow_dispatch.inputs.script_id.options, SCRIPT_IDS);
+  assert.deepEqual(workflow.on.workflow_dispatch.inputs.script_id.options, [
+    ...SCRIPT_IDS,
+    ...HTTP_OP_IDS,
+  ]);
   assert.deepEqual(Object.keys(SCRIPTS), SCRIPT_IDS);
 });
 

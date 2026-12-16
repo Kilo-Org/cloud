@@ -784,6 +784,24 @@ describe('SandboxControlV2 allocation lifecycle', () => {
     });
   });
 
+  it('reports a sandbox with no allocation separately from an owner mismatch', async () => {
+    const stub = sandboxNamespace.getByName('sbx__status_no_allocation');
+    const request = (ownerId: string) =>
+      new Request(
+        `https://sandbox.test/status-stream?ownerId=${ownerId}&sessionId=workspace_status`,
+        { headers: { Upgrade: 'websocket' } }
+      );
+    // Registered but never prepared: no owner is stored, so the refusal is about the
+    // missing sandbox rather than the caller's identity.
+    expect((await stub.fetch(request('owner-1'))).status).toBe(409);
+    expect(
+      await runInDurableObject(
+        stub,
+        (_instance, state) => state.getWebSockets('sandbox-status').length
+      )
+    ).toBe(0);
+  });
+
   it('rejects a status subscription without the registered sandbox owner', async () => {
     const stub = sandboxNamespace.getByName('sbx__status_authorization');
     await runInDurableObject(stub, (_instance, state) =>

@@ -8,6 +8,7 @@ import {
   SANDBOX_STATUS_DETAIL_MESSAGES,
   SandboxStatusSnapshotSchema,
   SandboxStatusSessionIdSchema,
+  sandboxStatusHasAllocation,
   type SandboxStatusSnapshot,
 } from './sandbox-status.js';
 
@@ -393,5 +394,17 @@ describe('getSandboxProviderLabel', () => {
     1,
   ])('does not reflect unknown provider data', provider => {
     expect(getSandboxProviderLabel(provider)).toBe('Unknown');
+  });
+});
+
+describe('sandboxStatusHasAllocation', () => {
+  it('reports the allocated provider labels as an allocation', () => {
+    for (const provider of ['Cloudflare', 'Cloudflare Containers', 'Vercel', 'AWS'] as const) {
+      expect(sandboxStatusHasAllocation({ provider })).toBe(true);
+    }
+  });
+
+  it('reports the unallocated projection as none', () => {
+    expect(sandboxStatusHasAllocation({ provider: 'Unknown' })).toBe(false);
   });
 });

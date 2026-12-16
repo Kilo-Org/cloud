@@ -75,6 +75,16 @@ vars:
     production: 'false'
     targets:
       - github:repo
+  ENV_SYNC_VERCEL_DRIFT_OIDC_POLICY_ID:
+    description: Read-only Vercel OIDC policy ID used by sync-env-vars.yml drift-vercel job.
+    production: pol_8db3828e-3bb6-4da5-915d-6bd47d5c7af9
+    targets:
+      - github:repo
+  ENV_SYNC_VERCEL_OIDC_POLICY_ID:
+    description: Production write Vercel OIDC policy ID used by deploy-production.yml sync-vercel-env job.
+    production: pol_313e47d0-dd41-4b77-8cf1-aa1c8413adca
+    targets:
+      - github:repo
   GCP_GITHUB_APP_RELAY_DEPLOY_SERVICE_ACCOUNT:
     description: Google service account used by the GitHub App relay deploy workflow.
     production: github-relay-deploy@kilocode.iam.gserviceaccount.com

@@ -1730,8 +1730,6 @@ test('sync-env-vars manages GitHub repo variables from manifest with no protecte
   // Sweep every workflow-consumed repository variable; only explicitly optional/unprovisioned
   // switches are exempt from being declared in config/env/github.yaml.
   const unprovisionedWorkflowVars = new Set([
-    'ENV_SYNC_VERCEL_OIDC_POLICY_ID',
-    'ENV_SYNC_VERCEL_DRIFT_OIDC_POLICY_ID',
     'STS_WATCH_ALLOWED_TOKEN_IDS',
     'STS_WATCH_EXPECTED_SCRIPT_TAG',
     'STS_WATCH_ROUTES_DOMAINS_ENABLED',

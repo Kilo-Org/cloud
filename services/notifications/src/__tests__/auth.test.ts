@@ -27,6 +27,7 @@ import { okBundle, stsBinding } from './sts-bundle';
 
 type MockEnv = {
   STS: BundleBinding;
+  STS_BROKER_CALLER_HMAC_KEY: string;
   HYPERDRIVE: { connectionString: string };
   WORKER_ENV: string;
 };
@@ -57,6 +58,7 @@ vi.mock('@kilocode/db/client', () => ({
 // Production reads the signer from the STS bundle; one shared binding serves the whole file.
 const defaultEnv: MockEnv = {
   STS: stsBinding(okBundle({ NEXTAUTH_SECRET: TEST_JWT_SECRET })).binding,
+  STS_BROKER_CALLER_HMAC_KEY: 'synthetic-notifications-test-broker-key',
   HYPERDRIVE: { connectionString: 'postgres://test' },
   WORKER_ENV: 'production',
 };

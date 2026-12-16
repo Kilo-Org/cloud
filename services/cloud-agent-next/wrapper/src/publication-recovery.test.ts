@@ -377,9 +377,18 @@ describe('Bitbucket summary write stop signal', () => {
   it('classifies shell and file markers', () => {
     const cases: Array<[string, number, ReviewPublicationSummaryWriteErrorClass]> = [
       [`bash: ${SCRATCH}: No such file or directory`, 1, 'invalid_input'],
+      [`/bin/bash: line 1: ${SCRATCH}: No such file or directory`, 1, 'invalid_input'],
+      [`zsh: no such file or directory: ${SCRATCH}`, 1, 'invalid_input'],
+      [`sh: 1: cannot open ${SCRATCH}: No such file`, 1, 'invalid_input'],
       [`bash: ${SCRATCH}: Permission denied`, 1, 'environment_error'],
       ['bash: bb: command not found', 127, 'environment_error'],
       ['/bin/sh: 1: bb: not found', 127, 'environment_error'],
+      ['bash: /usr/local/bin/bb: No such file or directory', 127, 'environment_error'],
+      [
+        'bash: /usr/local/bin/bb: /usr/bin/env: bad interpreter: No such file or directory',
+        127,
+        'environment_error',
+      ],
       ['', 127, 'environment_error'],
       ['', 126, 'environment_error'],
     ];
@@ -390,14 +399,42 @@ describe('Bitbucket summary write stop signal', () => {
         errorClass: expected,
       });
     }
+    const UPDATE = `bb comments update 42 99 --input - < ${SCRATCH}`;
+    expect(
+      observeBitbucketSummaryWrite(
+        shellTool(UPDATE, 1, `bash: ${SCRATCH}: No such file or directory`),
+        TARGET
+      )
+    ).toEqual({ kind: 'update', exit: 'non-zero', errorClass: 'invalid_input' });
   });
 
-  it('falls back to unknown for an unrecognized CLI code or raw output', () => {
-    expect(observeBitbucketSummaryWrite(shellTool(CREATE, 1, 'bb: new_code'), TARGET)).toEqual({
-      kind: 'create',
-      exit: 'non-zero',
-      errorClass: 'unknown',
-    });
+  it('requires a shell diagnostic naming the scratch path for the missing-file class', () => {
+    const cases: Array<[string, number]> = [
+      ['provider: No such file or directory', 1],
+      [`No such file or directory: ${SCRATCH}`, 1],
+      ['bash: /tmp/other/input.json: No such file or directory', 1],
+      ['provider: command not found', 1],
+      ['provider: permission denied', 1],
+    ];
+    for (const [output, exit] of cases) {
+      expect(observeBitbucketSummaryWrite(shellTool(CREATE, exit, output), TARGET)).toEqual({
+        kind: 'create',
+        exit: 'non-zero',
+        errorClass: 'unknown',
+      });
+    }
+  });
+
+  it('falls back to unknown for an unrecognized or inherited CLI code or raw output', () => {
+    for (const code of ['new_code', 'constructor', '__proto__', 'toString']) {
+      expect(
+        observeBitbucketSummaryWrite(shellTool(CREATE, 1, `bb: ${code}\nbb: hint`), TARGET)
+      ).toEqual({
+        kind: 'create',
+        exit: 'non-zero',
+        errorClass: 'unknown',
+      });
+    }
     const raw = `provider says unexpected token secret-value\n${SUMMARY_RESPONSE}`;
     expect(observeBitbucketSummaryWrite(shellTool(CREATE, 1, raw), TARGET)).toEqual({
       kind: 'create',

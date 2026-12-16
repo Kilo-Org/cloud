@@ -367,14 +367,15 @@ export function observeBitbucketSummaryWrite(
   if (tool.status !== 'completed') return null;
   if (!BITBUCKET_PUBLICATION_SHELL_TOOLS.has(tool.name)) return null;
   if (tool.command === undefined) return null;
-  const kind = matchesBitbucketSummaryCommand(tool.command, target.pullRequestId);
-  if (kind === null) return null;
+  const matched = matchesBitbucketSummaryCommand(tool.command, target.pullRequestId);
+  if (matched === null) return null;
+  const { kind, inputPath } = matched;
   if (tool.exit === undefined) return { kind, exit: 'absent' };
   if (tool.exit === 0) return { kind, exit: 'zero' };
   return {
     kind,
     exit: 'non-zero',
-    errorClass: classifyBitbucketSummaryWriteError(tool.output, tool.exit),
+    errorClass: classifyBitbucketSummaryWriteError(tool.output, tool.exit, inputPath),
   };
 }
 
@@ -383,64 +384,89 @@ export function observeBitbucketSummaryWrite(
  * grouped into bounded classes. A code not listed here is `unknown`, so a new
  * CLI code is never copied into telemetry.
  */
-const BITBUCKET_SUMMARY_WRITE_ERROR_CLASSES: Record<
+const BITBUCKET_SUMMARY_WRITE_ERROR_CLASSES: ReadonlyMap<
   string,
   ReviewPublicationSummaryWriteErrorClass
-> = {
-  diffstat_file_limit_exceeded: 'diffstat_limit',
-  diffstat_page_entry_limit_exceeded: 'diffstat_limit',
-  diffstat_page_limit_exceeded: 'diffstat_limit',
-  diffstat_total_byte_limit_exceeded: 'diffstat_limit',
-  diffstat_pagination_cycle: 'diffstat_limit',
-  pagination_limit_exceeded: 'comment_list_limit',
-  invalid_input: 'invalid_input',
-  input_too_large: 'invalid_input',
-  summary_body_required: 'invalid_input',
-  invalid_command: 'invalid_input',
-  summary_already_exists: 'summary_exists',
-  comment_not_owned: 'comment_not_owned',
-  pull_request_not_writable: 'head_or_state_refusal',
-  review_head_changed: 'head_or_state_refusal',
-  repository_identity_mismatch: 'head_or_state_refusal',
-  invalid_environment: 'environment_error',
-  review_target_required: 'environment_error',
-  invalid_review_target: 'environment_error',
-  review_target_mismatch: 'environment_error',
-  token_expired: 'provider_status',
-  access_denied: 'provider_status',
-  resource_not_found: 'provider_status',
-  rate_limited: 'provider_status',
-  redirect_rejected: 'provider_status',
-  provider_request_failed: 'provider_status',
-  provider_response_too_large: 'provider_status',
-  invalid_provider_response: 'provider_status',
-  incomplete_diff_response: 'provider_status',
-  invalid_pagination: 'provider_status',
-  provider_unavailable: 'provider_unavailable',
-};
+> = new Map<string, ReviewPublicationSummaryWriteErrorClass>([
+  ['diffstat_file_limit_exceeded', 'diffstat_limit'],
+  ['diffstat_page_entry_limit_exceeded', 'diffstat_limit'],
+  ['diffstat_page_limit_exceeded', 'diffstat_limit'],
+  ['diffstat_total_byte_limit_exceeded', 'diffstat_limit'],
+  ['diffstat_pagination_cycle', 'diffstat_limit'],
+  ['pagination_limit_exceeded', 'comment_list_limit'],
+  ['invalid_input', 'invalid_input'],
+  ['input_too_large', 'invalid_input'],
+  ['summary_body_required', 'invalid_input'],
+  ['invalid_command', 'invalid_input'],
+  ['summary_already_exists', 'summary_exists'],
+  ['comment_not_owned', 'comment_not_owned'],
+  ['pull_request_not_writable', 'head_or_state_refusal'],
+  ['review_head_changed', 'head_or_state_refusal'],
+  ['repository_identity_mismatch', 'head_or_state_refusal'],
+  ['invalid_environment', 'environment_error'],
+  ['review_target_required', 'environment_error'],
+  ['invalid_review_target', 'environment_error'],
+  ['review_target_mismatch', 'environment_error'],
+  ['token_expired', 'provider_status'],
+  ['access_denied', 'provider_status'],
+  ['resource_not_found', 'provider_status'],
+  ['rate_limited', 'provider_status'],
+  ['redirect_rejected', 'provider_status'],
+  ['provider_request_failed', 'provider_status'],
+  ['provider_response_too_large', 'provider_status'],
+  ['invalid_provider_response', 'provider_status'],
+  ['incomplete_diff_response', 'provider_status'],
+  ['invalid_pagination', 'provider_status'],
+  ['provider_unavailable', 'provider_unavailable'],
+]);
 
 /** The CLI's error line: `bb: <snake_case_code>`, never a hint line. */
 const BITBUCKET_CLI_ERROR_LINE = /^bb:\s+([a-z][a-z0-9_]*)$/;
 
+/** A shell diagnostic line; the body is what follows the shell name and position. */
+const BITBUCKET_SHELL_DIAGNOSTIC =
+  /^(?:\/[^\s:]*\/)?(?:a|ba|da|k|z)?sh(?::\s*(?:line\s+\d+:|\d+:)?|\s+line\s+\d+:)\s*(.*)$/i;
+const BITBUCKET_SHELL_MISSING_FILE = /no such file(?: or directory)?|cannot open/i;
+const BITBUCKET_SHELL_ENVIRONMENT =
+  /permission denied|command not found|:\s*not found\b|bad interpreter/i;
+
+function shellDiagnosticBodies(output: string): string[] {
+  const bodies: string[] = [];
+  for (const line of output.split(/\r?\n/)) {
+    const match = BITBUCKET_SHELL_DIAGNOSTIC.exec(line.trim());
+    if (match !== null) bodies.push(match[1] ?? '');
+  }
+  return bodies;
+}
+
 /**
  * Reads one bounded error class from a nonzero summary write. The trusted CLI
  * prints its own fixed `bb: <code>` line; a shell that fails before the CLI
- * runs leaves a fixed file or shell marker. Any other output, including a
- * provider response or command text, yields `unknown`.
+ * runs leaves a shell diagnostic naming the cue's scratch input path or the
+ * shell failure. Any other output, including a provider response or command
+ * text, yields `unknown`.
  */
 export function classifyBitbucketSummaryWriteError(
   output: string | undefined,
-  exit: number
+  exit: number,
+  inputPath: string
 ): ReviewPublicationSummaryWriteErrorClass {
   if (output !== undefined) {
     for (const line of output.split(/\r?\n/)) {
       const match = BITBUCKET_CLI_ERROR_LINE.exec(line.trim());
-      if (match !== null) return BITBUCKET_SUMMARY_WRITE_ERROR_CLASSES[match[1] ?? ''] ?? 'unknown';
+      if (match !== null) {
+        return BITBUCKET_SUMMARY_WRITE_ERROR_CLASSES.get(match[1] ?? '') ?? 'unknown';
+      }
     }
+    const diagnostics = shellDiagnosticBodies(output);
     // The cue's scratch input file is absent: the redirect fails before `bb` runs.
-    if (/no such file or directory/i.test(output)) return 'invalid_input';
-    if (/permission denied/i.test(output)) return 'environment_error';
-    if (/command not found|:\s*not found\b/i.test(output)) return 'environment_error';
+    for (const diagnostic of diagnostics) {
+      if (diagnostic.includes(inputPath) && BITBUCKET_SHELL_MISSING_FILE.test(diagnostic))
+        return 'invalid_input';
+    }
+    for (const diagnostic of diagnostics) {
+      if (BITBUCKET_SHELL_ENVIRONMENT.test(diagnostic)) return 'environment_error';
+    }
   }
   if (exit === 126 || exit === 127) return 'environment_error';
   return 'unknown';
@@ -523,7 +549,7 @@ function isBitbucketSummaryResponse(output: string | undefined): boolean {
 function matchesBitbucketSummaryCommand(
   command: string,
   pullRequestId: number
-): 'create' | 'update' | null {
+): { kind: 'create' | 'update'; inputPath: string } | null {
   const lines = command.replace(/\r\n?/g, '\n').split('\n');
   if (lines.slice(1).some(line => line.trim() !== '')) return null;
   const tokens = (lines[0] ?? '').trim().split(/\s+/);
@@ -535,7 +561,7 @@ function matchesBitbucketSummaryCommand(
     tokens[index + 2] === '<' &&
     BITBUCKET_SUMMARY_INPUT_PATH.test(tokens[index + 3] ?? '');
   if (tokens[2] === 'create' && trustedPullRequest && tokens.length === 8 && redirection(4))
-    return 'create';
+    return { kind: 'create', inputPath: tokens[7] ?? '' };
   if (
     tokens[2] === 'update' &&
     trustedPullRequest &&
@@ -543,7 +569,7 @@ function matchesBitbucketSummaryCommand(
     positiveInteger(tokens[4]) !== undefined &&
     redirection(5)
   )
-    return 'update';
+    return { kind: 'update', inputPath: tokens[8] ?? '' };
   return null;
 }
 

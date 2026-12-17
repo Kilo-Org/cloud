@@ -286,66 +286,42 @@ async function main() {
     'Kilo-Dev-Signing': 'unavailable',
   });
   const retried = await post('/token', exchange, await device.proof('/token'));
-  const retriedGrant = z.string().parse(TokenSchema.parse(retried.body).refresh_token);
-  secrets.push(retriedGrant);
-  const grantOfCode = (
-    await admin.query<{ grant_id: string; status: string; grants: number }>(
-      `SELECT code.grant_id, grant_row.status,
-              (SELECT count(*)::int FROM uts.refresh_grants AS other WHERE other.id = code.grant_id) AS grants
-       FROM uts.authorization_codes AS code
-       JOIN uts.refresh_grants AS grant_row ON grant_row.id = code.grant_id
-       WHERE code.code_hash = $1`,
-      [sha256(retryCode)]
-    )
-  ).rows[0];
-  const namedGrant = Buffer.from(retriedGrant.slice(8, 30), 'base64url').toString('hex');
-  log('code exchange, signer unavailable', { status: unsigned.status, body: unsigned.body });
-  log('the same exchange again', {
+  log('code exchange, signer unavailable (strict single-use -> 400)', {
+    status: unsigned.status,
+    body: unsigned.body,
+  });
+  log('replaying the spent code revokes its grant', {
     status: retried.status,
-    sameGrant: namedGrant === grantOfCode.grant_id.replaceAll('-', ''),
-    grantStatus: grantOfCode.status,
-    grantsForCode: grantOfCode.grants,
+    body: retried.body,
   });
 
-  // Two exchanges of one code at once (a client that retried while the first answer was still
-  // on its way): both answers carry the one refresh token the grant holds.
-  const raceCode = await authorize({
+  // Issue a second clean grant on the same device key so shared-proof replay can be checked.
+  const secondCode = await authorize({
     response_type: 'code',
     client_id: 'kilo-cli',
     redirect_uri: CALLBACK,
     code_challenge: challenge,
     code_challenge_method: 'S256',
     scope: 'kilo-api:profile.read',
-    state: 'e2e-race',
+    state: 'e2e-second',
     dpop_jkt: device.jkt,
   });
-  secrets.push(raceCode);
-  const raceExchange = { ...exchange, code: raceCode };
-  const [raceA, raceB] = await Promise.all([
-    device.proof('/token').then(proof => post('/token', raceExchange, proof)),
-    device.proof('/token').then(proof => post('/token', raceExchange, proof)),
-  ]);
-  const raceTokens = [raceA, raceB].map(answer =>
-    z.string().parse(TokenSchema.parse(answer.body).refresh_token)
-  );
-  secrets.push(...raceTokens);
-  const raceRefresh = await post(
-    '/token',
-    { grant_type: 'refresh_token', refresh_token: raceTokens[0], client_id: 'kilo-cli' },
-    await device.proof('/token')
-  );
-  log('two exchanges of one code at once', {
-    statuses: [raceA.status, raceB.status],
-    sameRefreshToken: raceTokens[0] === raceTokens[1],
-    refreshAfterwards: raceRefresh.status,
-  });
+  secrets.push(secondCode);
+  const secondExchange = { ...exchange, code: secondCode };
+  const secondGrant = z
+    .string()
+    .parse(
+      TokenSchema.parse((await post('/token', secondExchange, await device.proof('/token'))).body)
+        .refresh_token
+    );
+  secrets.push(secondGrant);
 
   // One device key holds both grants: a proof accepted for one is refused at the other.
   const sharedProof = await device.proof('/token');
   const atFirstGrant = await post('/token', { ...refreshOnce, refresh_token: grant }, sharedProof);
   const atOtherGrant = await post(
     '/token',
-    { ...refreshOnce, refresh_token: retriedGrant },
+    { ...refreshOnce, refresh_token: secondGrant },
     sharedProof
   );
   log('one proof at two grants of a key', {
@@ -354,18 +330,14 @@ async function main() {
     body: atOtherGrant.body,
   });
 
-  // A second use of that code with another verifier still revokes the grant.
-  const reused = await post(
-    '/token',
-    { ...exchange, code_verifier: randomBytes(32).toString('base64url') },
-    await device.proof('/token')
-  );
+  // A second use of that code with matching verifier revokes the grant.
+  const reused = await post('/token', secondExchange, await device.proof('/token'));
   const afterCodeReuse = await post(
     '/token',
-    { grant_type: 'refresh_token', refresh_token: retriedGrant, client_id: 'kilo-cli' },
+    { grant_type: 'refresh_token', refresh_token: secondGrant, client_id: 'kilo-cli' },
     await device.proof('/token')
   );
-  log('the code with another verifier', { status: reused.status, body: reused.body });
+  log('replayed first-party code', { status: reused.status, body: reused.body });
   log('refresh of that grant afterwards', {
     status: afterCodeReuse.status,
     body: afterCodeReuse.body,
@@ -408,7 +380,10 @@ async function main() {
   secrets.push(t2);
   log('rotate (third party)', { status: rotated.status, rotated: t2 !== t1 });
   const introspected = await post('/introspect', { token: t2, client_id: THIRD_PARTY });
-  log('introspect rotated token', introspected.body);
+  log('third-party introspect refused (RFC 7662)', {
+    status: introspected.status,
+    body: introspected.body,
+  });
   const reuse = await post('/token', {
     grant_type: 'refresh_token',
     refresh_token: t1,
@@ -421,10 +396,6 @@ async function main() {
     client_id: THIRD_PARTY,
   });
   log('current token after reuse', { status: afterReuse.status, body: afterReuse.body });
-  log(
-    'introspect after reuse',
-    (await post('/introspect', { token: t2, client_id: THIRD_PARTY })).body
-  );
 
   // The client authorizes again (its consent stands), and then it is blocked.
   const againCode = await authorize({

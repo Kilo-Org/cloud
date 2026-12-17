@@ -347,7 +347,7 @@ deletion during updates.
   the controller verifies the launch template's exact 32 GiB root volume size.
 - A new host AMI invalidates the environment images of the old one.
 - A runtime release that is not in the image is downloaded on the first start of each VM.
-- Signed proxy updates are off, so a proxy change ships in a new image and a stack update.
+- Automatic signed updates default to off. See the [proxy release runbook](proxy-release.md) for activation and recovery.
 - EC2 environment builds refuse network secrets.
 - A workspace captures its secrets, their hosts and their versions once, when it is created.
   Restarts, resumes and sibling chats keep them.

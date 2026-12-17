@@ -40,7 +40,7 @@ export function paramsOf(search: URLSearchParams): Params {
 const MAX_FORM_BYTES = 16 * 1024;
 
 export type FormRead =
-  | { status: 'ok'; params: Params }
+  | { status: 'ok'; params: Params; searchParams: URLSearchParams }
   | { status: 'invalid'; description: string };
 
 /** Reads an `application/x-www-form-urlencoded` POST body (RFC 6749 sections 4.1.3 and 6). */
@@ -54,7 +54,8 @@ export async function readForm(request: Request): Promise<FormRead> {
   if (body.status === 'unreadable') {
     return { status: 'invalid', description: 'the body could not be read' };
   }
-  return { status: 'ok', params: paramsOf(new URLSearchParams(body.text)) };
+  const searchParams = new URLSearchParams(body.text);
+  return { status: 'ok', params: paramsOf(searchParams), searchParams };
 }
 
 /**

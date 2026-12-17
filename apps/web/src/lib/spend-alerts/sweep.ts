@@ -471,30 +471,34 @@ export function rollupWindowStart(now: Date, lookbackHours: number): Date {
 }
 
 /**
- * One rollup statement's result: every scope it re-derived from the usage
- * window, and the subset whose stored bucket it actually rewrote.
+ * One rollup statement's result: the enabled, configured scopes it re-derived
+ * from the usage window, and the subset whose stored bucket it rewrote.
  */
 export type SpendAlertRollup = {
   /**
-   * Every scope with usage in the rollup window, in scope-key order — the
-   * candidate reservoir the run decides from. A scope the run defers is still
-   * here on every later tick for as long as its usage stays inside the window,
-   * which is what makes the run's cap defer instead of drop.
+   * Every enabled, configured scope with usage in the rollup window, in
+   * scope-key order — the candidate reservoir the run decides from. A scope
+   * the run defers is still here on every later tick for as long as its usage
+   * stays inside the window, which is what makes the run's cap defer instead
+   * of drop.
    */
   scopeKeys: string[];
   /**
-   * The scopes whose stored bucket the guarded upsert actually rewrote: the real
-   * delta, not every scope with usage in the window. A scope absent from this
-   * list has no new value for the rules to compare, so the run orders these
-   * ahead of the rest of the reservoir.
+   * The enabled, configured scopes whose stored bucket the guarded upsert
+   * actually rewrote: the real delta, not every scope with usage in the window.
+   * A scope absent from this list has no new value for the rules to compare, so
+   * the run orders these ahead of the rest of the reservoir.
    */
   changedScopeKeys: string[];
 };
 
 /**
  * Re-derives the hourly buckets for every scope with usage in the lookback
- * window, in one statement, and returns both the re-derived set and the scope
- * keys whose stored cost actually changed — the delta the sweep decides over.
+ * window, in one statement, and returns both the enabled, configured re-derived
+ * set and the scope keys whose stored cost actually changed — the delta the
+ * sweep decides over. Hourly buckets are still maintained for unconfigured and
+ * disabled scopes; only the returned candidates are filtered to enabled
+ * settings, so unconfigured owners cannot saturate the run's decision cap.
  *
  * The window starts on an hour boundary ({@link rollupWindowStart}), so the
  * oldest bucket in range is summed from all of its rows. The bucket is set to
@@ -593,6 +597,9 @@ export async function sweepHourlyBuckets(
       rederived.scope_key AS scope_key,
       bool_or(rewritten.scope_key IS NOT NULL) AS changed
     FROM rederived
+    INNER JOIN ${spend_alert_settings}
+      ON ${spend_alert_settings.scope_key} = rederived.scope_key
+      AND ${spend_alert_settings.enabled} = true
     LEFT JOIN rewritten ON rewritten.scope_key = rederived.scope_key
       AND rewritten.hour_start = rederived.hour_start
     GROUP BY rederived.scope_key

@@ -560,3 +560,57 @@ test('runHttpOperatorLoop paginates cursors, mints a fresh STS token per batch, 
     await Promise.all([oidcServer.close(), stsServer.close(), webServer.close()]);
   }
 });
+
+test('runHttpOperatorLoop surfaces HTTP status and safe snake_case remoteError while dropping unsafe error strings', async () => {
+  const oidcServer = await startJsonServer(() => ({ body: { value: 'oidc-jwt' } }));
+  const stsServer = await startJsonServer(() => ({
+    body: {
+      tokens: [{ status: 'issued', audience: 'web', scope: 'web:operator.read', token: 'sts-jwt' }],
+    },
+  }));
+  let mode = 'safe';
+  const webServer = await startJsonServer(() =>
+    mode === 'safe'
+      ? { status: 404, body: { error: 'directory_not_found' } }
+      : { status: 500, body: { error: 'leaked user@example.com details' } }
+  );
+
+  try {
+    const baseConfig = {
+      op: 'backfill-workos-display-names',
+      mode: 'dry-run',
+      lane: 'read',
+      args: { organizationId: '30f1620a-4aad-4456-bf4d-550f335e6f55' },
+      cursor: null,
+      reason: 'Diagnostic error test',
+      stsUrl: stsServer.url,
+      appUrl: webServer.url,
+      summaryFile: 'unused.json',
+    };
+    const env = {
+      ACTIONS_ID_TOKEN_REQUEST_URL: `${oidcServer.url}/oidc`,
+      ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'gh-oidc-req-token',
+    };
+
+    await assert.rejects(
+      runHttpOperatorLoop(baseConfig, { env }),
+      err =>
+        err instanceof HttpOperatorError &&
+        err.code === 'operator_http_error' &&
+        err.httpStatus === 404 &&
+        err.remoteError === 'directory_not_found'
+    );
+
+    mode = 'unsafe';
+    await assert.rejects(
+      runHttpOperatorLoop(baseConfig, { env }),
+      err =>
+        err instanceof HttpOperatorError &&
+        err.code === 'operator_http_error' &&
+        err.httpStatus === 500 &&
+        err.remoteError === null
+    );
+  } finally {
+    await Promise.all([oidcServer.close(), stsServer.close(), webServer.close()]);
+  }
+});

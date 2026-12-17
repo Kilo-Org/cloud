@@ -789,6 +789,13 @@ export async function handleNativeEmailStart(
       code,
     });
     if (sent !== 'sent') {
+      console.error(
+        JSON.stringify({
+          event: 'uts.signin.mail_failed',
+          result: sent.outcome,
+          ...(sent.reason === undefined ? {} : { reason: sent.reason }),
+        })
+      );
       return sent.outcome === 'retryable'
         ? retryLater()
         : refusal('delivery_failed', 'the sign-in email could not be sent');

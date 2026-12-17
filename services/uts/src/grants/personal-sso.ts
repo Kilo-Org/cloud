@@ -170,8 +170,9 @@ export function personalGrantRefOf(grantId: string): string {
  * an unresolved or failed connection read is retryable, never a pass
  * (`originalConnectionLive`). The domain check runs only where the domain requires SSO: a
  * proof naming that domain's live authority passes; a mismatch is logged for the cohort count
- * (flow, mode, and whether any proof was carried — never the address, the account or the
- * domain) and then allowed under `observe` or refused under `enforce`; a failed or unresolved
+ * (flow, mode, whether any proof was carried, the domain policy's organization id, and a
+ * truncated hash of the grant id — never the address, the account, the domain string, or the
+ * raw grant id) and then allowed under `observe` or refused under `enforce`; a failed or unresolved
  * domain read logs and allows under `observe` and is retryable under `enforce`. Every other
  * domain answer allows. Callers minting an organization token from a personal parent must run
  * this full decision and map a `domain_sso` refusal to a non-terminal organization refusal, so

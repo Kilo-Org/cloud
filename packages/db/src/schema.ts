@@ -13548,6 +13548,13 @@ export const operation_ledgers = pgTable(
     index('IDX_operation_ledgers_provider_ref')
       .on(table.provider_ref)
       .where(sql`${table.provider_ref} IS NOT NULL`),
+    // Code-review settlement and stale-review reapers look up
+    // `operation_key = 'review:<reviewId>'` scoped to the code_review domain
+    // without kilo_user_id; the unique index leads with kilo_user_id.
+    index('IDX_operation_ledgers_code_review_operation_key')
+      .on(table.operation_key)
+      .concurrently()
+      .where(sql`${table.domain} = 'code_review'`),
   ]
 );
 

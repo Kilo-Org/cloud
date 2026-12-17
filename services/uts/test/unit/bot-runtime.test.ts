@@ -1,0 +1,409 @@
+import { randomUUID } from 'node:crypto';
+import {
+  BOT_LAUNCH_PURPOSES,
+  BotRuntimeLinkSchema,
+  KILO_GATEWAY_INFERENCE_SCOPE,
+  TokenExchangeResponseSchema,
+  UTS_BOT_RUNTIME_ISSUE_PATH,
+  UTS_BOT_RUNTIME_ISSUE_SCOPE,
+  UTS_RUNTIME_DELEGATION_ACTOR,
+} from '@kilocode/uts-contracts';
+import { runtimeAuthorizationMaximumLifetimeMs } from '@kilocode/worker-utils/runtime-authorization-contract';
+import type { SQL } from 'drizzle-orm';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as DbClientModule from '../../src/db/client';
+import type * as AutomationAuthorityModule from '../../src/exchange/automation-runtime-authority';
+import type * as BotAuthorityModule from '../../src/exchange/bot-runtime-authority';
+import type * as PortsModule from '../../src/sso-authority/ports';
+import type { UtsConfig } from '../../src/env';
+import type { SignerAccess } from '../../src/token/mint';
+import { newExchangeWindows } from '../../src/exchange/limits';
+import {
+  botRuntimeDelegations,
+  issueBotRuntime,
+  type BotRuntime,
+} from '../../src/exchange/bot-runtime';
+
+type CompiledQuery = {
+  kind: 'select' | 'execute';
+  table: string | undefined;
+  sql: string;
+  params: unknown[];
+};
+
+const state = vi.hoisted(() => ({
+  queries: [] as CompiledQuery[],
+  generation: 1,
+  existingRows: [] as Record<string, unknown>[],
+  active: true,
+  revoked: false,
+  binding: null as { accountId: string; orgId: string | null } | null,
+  orgAuthority: null as unknown,
+  botSource: null as Record<string, unknown> | null,
+  automationPurpose: null as string | null,
+  audit: [] as Record<string, unknown>[],
+  verified: null as unknown,
+  registerResult: null as unknown,
+}));
+
+vi.mock('../../src/db/client', async importOriginal => {
+  const actual = await importOriginal<typeof DbClientModule>();
+  const { PgDialect } = await import('drizzle-orm/pg-core');
+  const { getTableName, sql } = await import('drizzle-orm');
+  const dialect = new PgDialect();
+  const includes = (value: string, part: string) => value.toLowerCase().includes(part);
+  const respond = (query: CompiledQuery): Record<string, unknown>[] => {
+    if (query.table === 'runtime_delegation_pepper_generations')
+      return [{ generation: state.generation }];
+    if (query.table === 'bot_runtime_delegations') return state.existingRows;
+    if (query.kind === 'execute') {
+      if (includes(query.sql, ' as active')) return [{ active: state.active }];
+      if (includes(query.sql, ' as revoked')) return [{ revoked: state.revoked }];
+    }
+    return [];
+  };
+  function selectBuilder() {
+    let table: { name?: unknown } | undefined;
+    let condition: SQL | undefined;
+    const builder = {
+      from(source: { name?: unknown }) {
+        table = source;
+        return builder;
+      },
+      where(where: SQL) {
+        condition = where;
+        return builder;
+      },
+      for() {
+        return builder;
+      },
+      getSQL() {
+        return sql`select 1 from ${table as never} where ${condition ?? sql`true`}`;
+      },
+      then<Result = Record<string, unknown>[]>(
+        onFulfilled?: (value: Record<string, unknown>[]) => Result,
+        onRejected?: (reason: unknown) => unknown
+      ) {
+        const compiled = dialect.sqlToQuery(condition ?? sql`true`);
+        const query: CompiledQuery = {
+          kind: 'select',
+          table: table === undefined ? undefined : String(getTableName(table as never)),
+          sql: compiled.sql,
+          params: compiled.params,
+        };
+        state.queries.push(query);
+        return Promise.resolve(respond(query)).then(onFulfilled, onRejected);
+      },
+    };
+    return builder;
+  }
+  const tx = {
+    execute: async (query: SQL) => {
+      const compiled = dialect.sqlToQuery(query);
+      const record: CompiledQuery = {
+        kind: 'execute',
+        table: undefined,
+        sql: compiled.sql,
+        params: compiled.params,
+      };
+      state.queries.push(record);
+      return { rows: respond(record) };
+    },
+    select: selectBuilder,
+  };
+  return {
+    ...actual,
+    withIdentityStore: async (
+      _connection: string,
+      _context: unknown,
+      work: (store: {
+        drizzle: <Result>(fn: (db: unknown) => Promise<Result>) => Promise<Result>;
+        transaction: <Result>(fn: (db: unknown) => Promise<Result>) => Promise<Result>;
+      }) => Promise<unknown>
+    ) => {
+      const store = {
+        drizzle: async <Result>(fn: (db: unknown) => Promise<Result>) => fn({}),
+        transaction: async <Result>(fn: (db: unknown) => Promise<Result>) => fn(tx),
+      };
+      return work(store);
+    },
+  };
+});
+
+vi.mock('../../src/sso-authority/prefetch', () => ({
+  workflowGrantBinding: async () => state.binding,
+  botLeaseGrant: async () => null,
+}));
+
+vi.mock('../../src/sso-authority/ports', async importOriginal => ({
+  ...(await importOriginal<typeof PortsModule>()),
+  resolveOrgAuthorityOrNull: async () => state.orgAuthority,
+}));
+
+vi.mock('../../src/exchange/bot-runtime-authority', async importOriginal => ({
+  ...(await importOriginal<typeof BotAuthorityModule>()),
+  botRuntimeSource: async () => state.botSource,
+}));
+
+vi.mock('../../src/exchange/automation-runtime-authority', async importOriginal => ({
+  ...(await importOriginal<typeof AutomationAuthorityModule>()),
+  automationRuntimePurpose: async () => state.automationPurpose,
+}));
+
+vi.mock('../../src/audit/write', () => ({
+  writeAuditEvent: async (_tx: unknown, input: Record<string, unknown>) => {
+    state.audit.push(input);
+    return 'audit-event';
+  },
+}));
+
+vi.mock('../../src/exchange/endpoint', () => ({
+  verifySubject: async () => state.verified,
+}));
+
+const context = { waitUntil: () => undefined };
+const environment = 'development';
+const issuer = 'https://uts.example.test';
+const pepper = { generation: 7, tag: new Uint8Array(32).fill(3) };
+
+beforeEach(() => {
+  state.queries.length = 0;
+  state.generation = pepper.generation;
+  state.existingRows = [];
+  state.active = true;
+  state.revoked = false;
+  state.binding = null;
+  state.orgAuthority = null;
+  state.botSource = null;
+  state.automationPurpose = null;
+  state.audit.length = 0;
+  state.verified = null;
+  state.registerResult = null;
+});
+
+describe('botRuntimeDelegations.register', () => {
+  it('registers the lease and issues the initial token and audit event in one transaction', async () => {
+    const store = botRuntimeDelegations(
+      'postgres://unused',
+      context,
+      {} as Parameters<typeof botRuntimeDelegations>[2]
+    );
+    const id = randomUUID();
+    const grantId = randomUUID();
+    const subject = 'account-1';
+    const target = `installation:${randomUUID()}`;
+    const issuedAt = new Date(1_800_000_000 * 1000);
+    const deadline = new Date(1_800_000_300 * 1000);
+    state.binding = { accountId: subject, orgId: null };
+    state.botSource = {
+      subject,
+      organizationId: null,
+      purpose: BOT_LAUNCH_PURPOSES['cloud-agent-next:slack.session.launch'],
+      target,
+    };
+    state.existingRows = [{ id, launchIssuedAt: issuedAt.toISOString() }];
+
+    const result = await store.register({
+      environment,
+      id,
+      link: BotRuntimeLinkSchema.parse({
+        grantId,
+        subject,
+        organizationId: null,
+        purpose: 'slack-bot',
+        target,
+      }),
+      scope: 'cloud-agent-next:slack.session.launch',
+      issuedAt,
+      kid: 'launch-kid',
+      deadline,
+      pepper,
+      tokenIssuedAt: issuedAt,
+    });
+
+    expect(result).toMatchObject({
+      status: 'registered',
+      issued: {
+        outcome: 'issued',
+        grant_id: grantId,
+        subject,
+        organization_id: null,
+        purpose: 'slack-bot',
+        lifetime_seconds: 300,
+      },
+    });
+    const issued = (result as { issued: { token_id: string } }).issued;
+    expect(issued.token_id).toMatch(/^[0-9a-f-]{36}$/);
+    expect(state.audit).toEqual([
+      {
+        environment,
+        type: 'ai.kilo.uts.workflow_token.issued',
+        classUid: 3002,
+        activityId: 1,
+        outcome: 'success',
+        accountId: subject,
+        attributes: {
+          grantId,
+          delegationId: id,
+          purpose: 'slack-bot',
+          requestingWorkload: UTS_RUNTIME_DELEGATION_ACTOR,
+          org: null,
+          scopes: [KILO_GATEWAY_INFERENCE_SCOPE],
+          tokenRefs: [issued.token_id],
+        },
+      },
+    ]);
+
+    const existing = state.queries.find(
+      query => query.kind === 'select' && query.table === 'bot_runtime_delegations'
+    );
+    expect(existing).toBeDefined();
+    const sql = existing!.sql.toLowerCase();
+    expect(sql).toContain('pepper_generation');
+    expect(sql).toContain('pepper_tag');
+    expect(sql).toContain('launch_kid');
+    expect(sql).toContain('runtime_delegation_revoked_keys');
+    expect(sql).toContain('clock_timestamp');
+  });
+
+  it('refuses a token lifetime under one second before inserting a lease or audit event', async () => {
+    const store = botRuntimeDelegations(
+      'postgres://unused',
+      context,
+      {} as Parameters<typeof botRuntimeDelegations>[2]
+    );
+    const id = randomUUID();
+    const grantId = randomUUID();
+    const tokenIssuedAt = new Date(1_800_000_000 * 1000);
+
+    const result = await store.register({
+      environment,
+      id,
+      link: BotRuntimeLinkSchema.parse({
+        grantId,
+        subject: 'account-1',
+        organizationId: null,
+        purpose: 'slack-bot',
+        target: `installation:${randomUUID()}`,
+      }),
+      scope: 'cloud-agent-next:slack.session.launch',
+      issuedAt: tokenIssuedAt,
+      kid: 'launch-kid',
+      deadline: new Date(tokenIssuedAt.getTime() + 500),
+      pepper,
+      tokenIssuedAt,
+    });
+
+    expect(result).toEqual({ status: 'invalid_grant' });
+    expect(state.queries).toEqual([]);
+    expect(state.audit).toEqual([]);
+  });
+});
+
+describe('issueBotRuntime', () => {
+  it('issues the access token through register without a second store issue', async () => {
+    const now = 1_800_000_000;
+    const id = randomUUID();
+    const grantId = randomUUID();
+    const subject = 'account-1';
+    const target = `installation:${randomUUID()}`;
+    const scope = 'cloud-agent-next:slack.session.launch';
+    const maximumDeadline = now + runtimeAuthorizationMaximumLifetimeMs('cloud-agent-next') / 1000;
+    state.verified = {
+      status: 'ok',
+      subject: {
+        kid: 'launch-kid',
+        claims: {
+          iss: issuer,
+          aud: 'cloud-agent-next',
+          sub: subject,
+          sid: grantId,
+          client_id: 'kilo-web',
+          jti: id,
+          scope,
+          target,
+          workflow_grant: true,
+          act: { sub: 'web' },
+          req: 'web',
+          iat: now,
+          exp: now + 60,
+          env: environment,
+        },
+      },
+    };
+    state.registerResult = {
+      status: 'registered',
+      issued: {
+        outcome: 'issued',
+        grant_id: grantId,
+        subject,
+        organization_id: null,
+        purpose: 'slack-bot',
+        token_id: randomUUID(),
+        lifetime_seconds: 300,
+      },
+    };
+    const issue = vi.fn<BotRuntime['store']['issue']>(async () => null);
+    const register = vi.fn<BotRuntime['store']['register']>(
+      async () => state.registerResult as never
+    );
+    const sign: SignerAccess = async () => ({ status: 'signed', tokens: ['access-token'] });
+    const runtime: BotRuntime = {
+      config: {
+        environment,
+        endpoints: { issuer },
+      } as unknown as UtsConfig,
+      store: {
+        register,
+        issue,
+        read: vi.fn(),
+        revoke: vi.fn(),
+      },
+      validateLink: vi.fn<BotRuntime['validateLink']>(async () => 'valid'),
+      publish: async () => 'published' as const,
+      sign,
+    };
+    const response = await issueBotRuntime(
+      new Request(`${issuer}${UTS_BOT_RUNTIME_ISSUE_PATH}`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer workspace.fixture' },
+        body: JSON.stringify({
+          launch_token: 'launch-token',
+          session_id: `workspace_${id}`,
+          session_deadline: maximumDeadline,
+        }),
+      }),
+      runtime,
+      {
+        callers: async (header, askedScope) =>
+          header === 'Bearer workspace.fixture' && askedScope === UTS_BOT_RUNTIME_ISSUE_SCOPE
+            ? { status: 'verified', workload: UTS_RUNTIME_DELEGATION_ACTOR }
+            : { status: 'invalid' },
+        keys: async () => ({ status: 'found', key: {} as never }),
+        pepper: async () => pepper,
+        windows: newExchangeWindows(),
+        now: () => now * 1000,
+      }
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Pragma')).toBe('no-cache');
+    expect(TokenExchangeResponseSchema.parse(await response.json())).toMatchObject({
+      access_token: 'access-token',
+      delegation_id: id,
+      token_type: 'Bearer',
+      scope: KILO_GATEWAY_INFERENCE_SCOPE,
+    });
+    expect(register).toHaveBeenCalledOnce();
+    expect(register).toHaveBeenCalledWith(
+      expect.objectContaining({
+        environment,
+        id,
+        kid: 'launch-kid',
+        pepper,
+        tokenIssuedAt: new Date(now * 1000),
+      })
+    );
+    expect(issue).not.toHaveBeenCalled();
+  });
+});

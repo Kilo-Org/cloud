@@ -299,9 +299,10 @@ export function identityStoreThirdParty(
   sso: SsoAuthority | null
 ): ThirdPartyStore {
   /**
-   * The live authority of a session's stored WorkOS connection, resolved before the statement
-   * (the `/signin/apps` reads included): a session through a disabled or rotated connection
-   * is not live. Undefined without an SSO port.
+   * The live authority of a session's stored WorkOS connection, resolved before a consent
+   * statement's transaction: a session through a disabled or rotated connection is not live.
+   * Undefined without an SSO port. `/signin/apps` consent listings resolve it from the main
+   * read-only query projection instead.
    */
   const sessionSsoFor = async (
     sessionTokenHash: Uint8Array
@@ -566,8 +567,7 @@ export function identityStoreThirdParty(
     },
 
     async listConsents(sessionTokenHash, cursor) {
-      const sessionSso = await sessionSsoFor(sessionTokenHash);
-      return store.drizzle(async db => {
+      const rows = await store.drizzle(async db => {
         const consents = db
           .select({
             consentId: thirdPartyConsents.id,
@@ -622,32 +622,35 @@ export function identityStoreThirdParty(
           )
           .orderBy(sql`${consents.grantedAt} DESC NULLS LAST`, consents.consentId)
           .limit(201);
-        if (rows.length === 0) return null;
-        // The `/signin/apps` listing reads only a session whose stored SSO proof still names
-        // its live authority; a missing or unavailable authority fails closed.
-        if (rows[0].ssoConnectionId !== null && sessionSso !== undefined) {
-          if (sessionSso === null || sessionSso.kind === 'unavailable') orgAuthorityUnavailable();
-          if (!browserSessionProofMatches(sessionSso, rows[0])) return null;
-        }
-        const listings: ConsentListing[] = [];
-        const grantedAtTexts: string[] = [];
-        for (const { consent } of rows) {
-          if (consent) {
-            listings.push({ ...consent, grantedAt: new Date(consent.grantedAt) });
-            grantedAtTexts.push(consent.grantedAt);
-          }
-        }
-        const nextCursor =
-          listings.length > 200
-            ? { grantedAt: grantedAtTexts[199], consentId: listings[199].consentId }
-            : null;
-        return {
-          accountId: rows[0].accountId,
-          primaryEmail: rows[0].primaryEmail,
-          consents: listings.slice(0, 200),
-          nextCursor,
-        };
+        return rows;
       });
+      if (rows.length === 0) return null;
+      // The `/signin/apps` listing reads only a session whose stored SSO proof still names
+      // its live authority; a missing or unavailable authority fails closed. The authority
+      // is resolved after the read-only query completes, so no query stays open across it.
+      if (sso !== null && rows[0].ssoConnectionId !== null) {
+        const sessionSso = await ssoAuthorityForConnection(sso, rows[0].ssoConnectionId);
+        if (sessionSso.kind === 'unavailable') orgAuthorityUnavailable();
+        if (!browserSessionProofMatches(sessionSso, rows[0])) return null;
+      }
+      const listings: ConsentListing[] = [];
+      const grantedAtTexts: string[] = [];
+      for (const { consent } of rows) {
+        if (consent) {
+          listings.push({ ...consent, grantedAt: new Date(consent.grantedAt) });
+          grantedAtTexts.push(consent.grantedAt);
+        }
+      }
+      const nextCursor =
+        listings.length > 200
+          ? { grantedAt: grantedAtTexts[199], consentId: listings[199].consentId }
+          : null;
+      return {
+        accountId: rows[0].accountId,
+        primaryEmail: rows[0].primaryEmail,
+        consents: listings.slice(0, 200),
+        nextCursor,
+      };
     },
 
     withdrawConsent: async input => {

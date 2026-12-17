@@ -492,4 +492,31 @@ describe('hidden text and value masking', () => {
       'value=[masked] and again [masked]'
     );
   });
+
+  it('masks longer values before shorter values that appear inside them', () => {
+    expect(
+      maskSensitiveValues('card 4111 1111 1111 1111 cvc 111 exp 12/25', [
+        '111',
+        '12/25',
+        '4111 1111 1111 1111',
+      ])
+    ).toBe(`card ${MASKED_VALUE} cvc ${MASKED_VALUE} exp ${MASKED_VALUE}`);
+    expect(
+      maskSensitiveValues('password=hunter2 longPassword=hunter2-extra', [
+        'hunter2',
+        'hunter2-extra',
+      ])
+    ).toBe(`password=${MASKED_VALUE} longPassword=${MASKED_VALUE}`);
+  });
+
+  it('ignores empty values and does not mutate the input array', () => {
+    const values = ['111', '', '4111 1111 1111 1111'];
+    const snapshot = [...values];
+
+    expect(maskSensitiveValues('card 4111 1111 1111 1111 cvc 111', values)).toBe(
+      `card ${MASKED_VALUE} cvc ${MASKED_VALUE}`
+    );
+    expect(maskSensitiveValues('unchanged text', ['', ''])).toBe('unchanged text');
+    expect(values).toStrictEqual(snapshot);
+  });
 });

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'bun:test';
+import type { ControlPlaneGitFailureClass } from '../../src/shared/control-plane-protocol.js';
 import {
   GIT_FAILURE_PROVENANCE_MAX_LENGTH,
   formatGitFailureProvenance,
@@ -14,6 +15,36 @@ const REAL_429 =
   "fatal: unable to access 'https://github.com/acme/private-repo.git/': The requested URL returned error: 429";
 const TEXTUAL_RATE_LIMIT = 'fatal: unable to access repository: too many requests';
 const UNMATCHED = 'fatal: some brand new git failure nobody classified';
+
+const UNMATCHED_CLASS_CASES: Array<[ControlPlaneGitFailureClass, ExecResult]> = [
+  [
+    'repository_not_found',
+    gitResult(
+      'remote: Repository not found.\n' +
+        "fatal: repository 'https://github.com/acme/private-repo.git/' not found"
+    ),
+  ],
+  [
+    'tls_or_handshake',
+    gitResult(
+      "fatal: unable to access 'https://github.com/acme/private-repo.git/': " +
+        'SSL certificate problem: unable to get local issuer certificate'
+    ),
+  ],
+  [
+    'transport',
+    {
+      stdout: 'error: RPC failed; curl 56 Recv failure: Connection was reset',
+      stderr: '',
+      exitCode: 128,
+    },
+  ],
+  [
+    'local_worktree',
+    gitResult("fatal: destination path 'acme-repo' already exists and is not an empty directory."),
+  ],
+  ['other', gitResult('fatal: connection helper reported an unexpected status')],
+];
 
 describe('gitOperationError provenance', () => {
   it('distinguishes a real HTTP 429 from a textual rate-limit match', () => {
@@ -55,15 +86,36 @@ describe('gitOperationError provenance', () => {
 
     expect(error.subtype).toBe('workspace_setup_unknown');
     expect(error.gitFailure).toBe(
-      'matcher=unmatched http=none operation=clone route=direct termination=nonzero_exit'
+      'matcher=unmatched http=none operation=clone route=direct termination=nonzero_exit errorClass=other'
     );
     expect(error.gitFailureEvidence).toEqual({
       matcher: 'unmatched',
       operation: 'clone',
       route: 'direct',
       termination: 'nonzero_exit',
+      errorClass: 'other',
     });
   });
+
+  it.each(UNMATCHED_CLASS_CASES)(
+    'classifies an unmatched git failure as %s',
+    (expectedClass, result) => {
+      const error = gitOperationError(result, 'clone', undefined, 'managed');
+
+      expect(error.subtype).toBe('workspace_setup_unknown');
+      expect(error.gitFailure).toContain(` errorClass=${expectedClass}`);
+      expect(error.gitFailureEvidence).toEqual({
+        matcher: 'unmatched',
+        operation: 'clone',
+        route: 'managed',
+        termination: 'nonzero_exit',
+        errorClass: expectedClass,
+      });
+      expect(JSON.stringify(error.gitFailureEvidence)).not.toMatch(
+        /github\.com|private-repo|acme-repo|connection helper/
+      );
+    }
+  );
 
   it('reports the remote HTTP status of an unmatched 4xx refusal', () => {
     const error = gitOperationError(
@@ -77,13 +129,14 @@ describe('gitOperationError provenance', () => {
 
     expect(error.subtype).toBe('workspace_setup_unknown');
     expect(error.gitFailure).toBe(
-      'matcher=unmatched http=404 operation=clone route=managed termination=nonzero_exit'
+      'matcher=unmatched http=404 operation=clone route=managed termination=nonzero_exit errorClass=repository_not_found'
     );
     expect(error.gitFailureEvidence).toEqual({
       matcher: 'unmatched',
       operation: 'clone',
       route: 'managed',
       termination: 'nonzero_exit',
+      errorClass: 'repository_not_found',
       httpStatus: 404,
     });
   });

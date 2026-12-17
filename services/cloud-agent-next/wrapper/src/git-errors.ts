@@ -1,3 +1,4 @@
+import type { ControlPlaneGitFailureClass } from '../../src/shared/control-plane-protocol.js';
 import type { WorkspaceFailureSubtype } from '../../src/shared/wrapper-bootstrap.js';
 import { stripAnsi } from './event-parser.js';
 import { redactSecrets } from './redact-output.js';
@@ -52,6 +53,42 @@ const GIT_FAILURE_PATTERNS = [
 
 type GitFailurePatternSubtype = (typeof GIT_FAILURE_PATTERNS)[number]['subtype'];
 
+// Bounded remote, transport and local refusal text for the unmatched branch.
+// Patterns stay line-scoped and specific so ordinary words in a message do not
+// become a class.
+const GIT_FAILURE_ERROR_CLASS_PATTERNS = [
+  {
+    errorClass: 'repository_not_found',
+    pattern:
+      /repository[^\n]{0,200}not found|repository[^\n]{0,200}does not exist|the requested url returned error:\s*(?:401|403|404)\b/i,
+  },
+  {
+    errorClass: 'tls_or_handshake',
+    pattern:
+      /ssl certificate|ssl_error|ssl routines|ssl connect error|ssl_connect|certificate (?:verify|verification) failed|unable to get local issuer certificate|unable to verify the first certificate|self-signed certificate|certificate has expired|gnutls_handshake|schannel|tls handshake|handshake failed/i,
+  },
+  {
+    errorClass: 'transport',
+    pattern:
+      /rpc failed|curl \d+\b|empty reply from server|transfer closed|connection (?:was )?(?:reset|closed|aborted)|connection refused|could not resolve proxy|proxy connect aborted|recv failure|send failure|operation timed out|network is unreachable|no route to host|temporary failure in name resolution/i,
+  },
+  {
+    errorClass: 'local_worktree',
+    pattern:
+      /permission denied|operation not permitted|read-only file system|index\.lock|cannot lock ref|unable to create [^\n]{0,120}\.lock|destination path [^\n]{0,200}already exists|already exists and is not an empty directory|could not create work tree|not a git repository/i,
+  },
+] as const satisfies ReadonlyArray<{
+  errorClass: Exclude<ControlPlaneGitFailureClass, 'other'>;
+  pattern: RegExp;
+}>;
+
+function gitFailureErrorClass(output: string): ControlPlaneGitFailureClass {
+  return (
+    GIT_FAILURE_ERROR_CLASS_PATTERNS.find(entry => entry.pattern.test(output))?.errorClass ??
+    'other'
+  );
+}
+
 /**
  * Which classifier branch fired: a timeout, a checkout conflict, a remote HTTP
  * 5xx refusal, a pattern's subtype, or none.
@@ -78,6 +115,8 @@ export type GitFailureProvenance = {
   termination: ProcessTerminationClass;
   /** Present only when a real HTTP status token was in the output. */
   httpStatus?: number;
+  /** Closed text class of an unmatched refusal; absent on matched subtypes. */
+  errorClass?: ControlPlaneGitFailureClass;
 };
 
 /** All values are enums or a fixed number, so the summary is bounded by construction. */
@@ -89,7 +128,8 @@ export function formatGitFailureProvenance(provenance: GitFailureProvenance): st
     ` http=${provenance.httpStatus ?? 'none'}` +
     ` operation=${provenance.operation}` +
     ` route=${provenance.route}` +
-    ` termination=${provenance.termination}`;
+    ` termination=${provenance.termination}` +
+    (provenance.errorClass === undefined ? '' : ` errorClass=${provenance.errorClass}`);
   return summary.slice(0, GIT_FAILURE_PROVENANCE_MAX_LENGTH);
 }
 
@@ -141,6 +181,7 @@ type GitFailureClassification = {
   subtype: WorkspaceFailureSubtype;
   matcher: GitFailureMatcher;
   httpStatus?: number;
+  errorClass?: ControlPlaneGitFailureClass;
 };
 
 /**
@@ -189,6 +230,7 @@ function classifyGitFailure(
       subtype: 'workspace_setup_unknown',
       matcher: 'unmatched',
       ...(httpStatus === undefined ? {} : { httpStatus }),
+      errorClass: gitFailureErrorClass(output),
     };
   }
   return {
@@ -213,6 +255,7 @@ export function gitOperationError(
     route,
     termination: processTerminationClass(result),
     ...(classification.httpStatus === undefined ? {} : { httpStatus: classification.httpStatus }),
+    ...(classification.errorClass === undefined ? {} : { errorClass: classification.errorClass }),
   };
   return new WrapperBootstrapError({
     code: 'WORKSPACE_SETUP_FAILED',

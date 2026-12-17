@@ -1,4 +1,7 @@
+import { drizzle } from 'drizzle-orm/node-postgres';
 import { afterEach, describe, expect, it } from 'vitest';
+import type { IdentityStore, UtsDb } from '../../src/db/client';
+import { listOidcPoliciesForOrg } from '../../src/oidc-exchange/store';
 import {
   isValidOidcSubjectPattern,
   matchOidcExtraClaims,
@@ -300,5 +303,50 @@ describe('External OIDC JWT verification (ES256)', () => {
     expect(verified).not.toBeNull();
     expect(verified?.header.alg).toBe('ES384');
     expect(verified?.payload.sub).toBe('worker-prod');
+  });
+});
+
+describe('listOidcPoliciesForOrg SQL', () => {
+  async function statementOf(orgId: string, botUserId?: string) {
+    const statements: { sql: string; params: unknown[] }[] = [];
+    const db = drizzle.mock({
+      logger: {
+        logQuery: (sql: string, params: unknown[]) =>
+          statements.push({ sql, params: params ?? [] }),
+      },
+    });
+    const store = {
+      drizzle: async <Result>(work: (db: UtsDb) => PromiseLike<Result>) => {
+        try {
+          return await work(db as unknown as UtsDb);
+        } catch {
+          return [] as unknown as Result;
+        }
+      },
+    } as unknown as IdentityStore;
+
+    await listOidcPoliciesForOrg(store, orgId, botUserId);
+    expect(statements).toHaveLength(1);
+    return statements[0]!;
+  }
+
+  it('filters active policies for an org', async () => {
+    const orgId = '00000000-0000-0000-0000-000000000001';
+    const statement = await statementOf(orgId);
+    expect(statement.sql).toContain('"oidc_trust_policies"."org_id" =');
+    expect(statement.sql).toContain('"oidc_trust_policies"."status" =');
+    expect(statement.sql).toContain('order by "uts"."oidc_trust_policies"."created_at" desc');
+    expect(statement.params).toEqual([orgId, 'active']);
+  });
+
+  it('filters active policies for an org and bot', async () => {
+    const orgId = '00000000-0000-0000-0000-000000000001';
+    const botUserId = 'bot-sa-test';
+    const statement = await statementOf(orgId, botUserId);
+    expect(statement.sql).toContain('"oidc_trust_policies"."org_id" =');
+    expect(statement.sql).toContain('"oidc_trust_policies"."bot_user_id" =');
+    expect(statement.sql).toContain('"oidc_trust_policies"."status" =');
+    expect(statement.sql).toContain('order by "uts"."oidc_trust_policies"."created_at" desc');
+    expect(statement.params).toEqual([orgId, 'active', botUserId]);
   });
 });

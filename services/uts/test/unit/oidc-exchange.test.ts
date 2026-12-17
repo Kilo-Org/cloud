@@ -231,7 +231,7 @@ describe('External OIDC JWT verification (ES256)', () => {
     expect(decodeUnverifiedOidcIssuer(token)).toBe('https://accounts.google.com');
   });
 
-  it('matches nested dot-path, boolean, numeric, and array extra claims while blocking prototype keys', () => {
+  it('matches nested dot-path, boolean, numeric, and array claims safely', () => {
     const payload = {
       email_verified: true,
       project_number: 42,
@@ -252,7 +252,8 @@ describe('External OIDC JWT verification (ES256)', () => {
       )
     ).toBe(true);
     expect(matchOidcExtraClaims({ groups: 'root' }, payload)).toBe(false);
-    expect(matchOidcExtraClaims({ ['__proto__']: 'polluted' }, payload)).toBe(false);
+    const protoClaims = Object.fromEntries([['__proto__', 'polluted']]);
+    expect(matchOidcExtraClaims(protoClaims, payload)).toBe(false);
     expect(matchOidcExtraClaims({ 'google.__proto__.x': 'y' }, payload)).toBe(false);
   });
 

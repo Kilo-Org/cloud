@@ -8553,6 +8553,14 @@ export const cloud_agent_pending_uploads = pgTable(
       table.message_uuid,
       table.status
     ),
+    // Account-wide pending counts filter on `kilo_user_id` and
+    // `status = 'pending'` without `message_uuid`, so the composite index
+    // above only matches its leading column and scans a user's historical
+    // rows. Pending rows are bounded per account.
+    index('IDX_cloud_agent_pending_uploads_user_pending')
+      .on(table.kilo_user_id)
+      .concurrently()
+      .where(sql`${table.status} = 'pending'`),
     // The hourly reaper scans
     // `status IN ('pending', 'released') AND expires_at < now()`, which the
     // composite index above cannot serve.

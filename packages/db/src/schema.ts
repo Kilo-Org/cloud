@@ -8747,6 +8747,24 @@ export const github_branch_pull_requests = pgTable(
       .on(table.git_url, table.git_branch)
       .where(isNotNull(table.pr_number))
       .concurrently(),
+    // GitHub check_run/status webhooks match a cached PR by repository head SHA
+    // under FOR UPDATE without scanning every PR cached for the repository.
+    index('IDX_github_branch_prs_url_head_sha')
+      .on(table.git_url, table.pr_head_sha)
+      .where(sql`${table.pr_number} IS NOT NULL AND ${table.pr_head_sha} IS NOT NULL`)
+      .concurrently(),
+    // Claiming pending review-decision rows is scoped to one tenant and reads
+    // only rows with review_decision_pending = true, avoiding a cross-tenant scan.
+    index('IDX_github_branch_prs_pending_review_org')
+      .on(table.owned_by_organization_id, table.review_decision_fetching_at)
+      .where(
+        sql`${table.review_decision_pending} = true AND ${table.owned_by_organization_id} IS NOT NULL`
+      )
+      .concurrently(),
+    index('IDX_github_branch_prs_pending_review_user')
+      .on(table.owned_by_user_id, table.review_decision_fetching_at)
+      .where(sql`${table.review_decision_pending} = true AND ${table.owned_by_user_id} IS NOT NULL`)
+      .concurrently(),
     check(
       'github_branch_pull_requests_owner_check',
       sql`(

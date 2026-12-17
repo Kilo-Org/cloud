@@ -112,6 +112,55 @@ describe('build repository authority', () => {
     expect(build.cell()).toBe(renewed);
   });
 
+  it('refuses a late renewal while another admission runs, and stores that one', async () => {
+    vi.useFakeTimers();
+    try {
+      const issued = {} as BuildScmGrant;
+      const build = target(issued);
+      const queued = createBuildScm({ env: {}, transaction: write => write(), now: Date.now });
+      const late = { late: true } as unknown as BuildScmGrant;
+      const current = { current: true } as unknown as BuildScmGrant;
+      let releaseLate = () => {};
+      let releaseCurrent = () => {};
+      const lateHeld = new Promise<void>(resolve => {
+        releaseLate = resolve;
+      });
+      const currentHeld = new Promise<void>(resolve => {
+        releaseCurrent = resolve;
+      });
+      let lateOutcome: 'stored' | 'refused' | undefined;
+      const expired = queued
+        .serial(async () => {
+          await lateHeld;
+          try {
+            queued.persist(build, late);
+            lateOutcome = 'stored';
+          } catch {
+            lateOutcome = 'refused';
+          }
+        })
+        .catch(() => undefined);
+      await vi.advanceTimersByTimeAsync(15_000);
+      await expired;
+      const running = queued.serial(async () => {
+        await currentHeld;
+        queued.persist(build, current);
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      releaseLate();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(lateOutcome).toBe('refused');
+      expect(build.cell()).toBe(issued);
+
+      releaseCurrent();
+      await running;
+      expect(build.cell()).toBe(current);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('retires an issued grant once and stays retired', () => {
     const build = target({} as BuildScmGrant);
     scm.retire(build);

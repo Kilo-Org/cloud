@@ -544,6 +544,12 @@ export async function manageOrgOidcPolicies(
     if (mint.error === 'org_sso_required' || mint.error === 'sso_required') {
       return credentialError(403, 'org_sso_required');
     }
+    if (mint.error === 'access_denied' || mint.error === 'org_denied') {
+      const ssoStatus = await findEffectiveOrganizationSsoStatus(readDb, orgId).catch(() => null);
+      if (ssoStatus === 'required') {
+        return credentialError(403, 'org_sso_required');
+      }
+    }
     return credentialError(403, 'credential_access_denied');
   }
 

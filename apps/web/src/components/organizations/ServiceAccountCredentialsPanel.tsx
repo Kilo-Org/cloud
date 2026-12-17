@@ -42,7 +42,14 @@ export function ServiceAccountCredentialsPanel({
   const sessionHeaders: Record<string, string> = sessionRef
     ? { [CREDENTIAL_SESSION_HEADER]: sessionRef }
     : {};
-  const [needsReauth, setNeedsReauth] = useState(false);
+  const [reauthMode, setReauthMode] = useState<'none' | 'reauth' | 'sso'>('none');
+  const callbackPath = `/organizations/${organizationId}/service-accounts`;
+  const reauthHref =
+    reauthMode === 'none'
+      ? null
+      : `/api/auth/uts/start?callbackPath=${encodeURIComponent(callbackPath)}${
+          sessionRef ? `&reauth=${encodeURIComponent(sessionRef)}` : ''
+        }${reauthMode === 'sso' ? '&sso=true' : ''}`;
   const [openTab, setOpenTab] = useState<'closed' | 'keys' | 'oidc'>('closed');
 
   const [keys, setKeys] = useState<BotKeyRow[]>([]);
@@ -70,22 +77,23 @@ export function ServiceAccountCredentialsPanel({
     setKeysError(null);
     try {
       if (!sessionRef) {
-        setNeedsReauth(true);
+        setReauthMode('reauth');
         setKeysError('Sign in again to view or mint organization bot keys.');
         return;
       }
       const res = await fetch(`/api/organizations/${organizationId}/bot-keys`, {
         cache: 'no-store',
-        headers: sessionHeaders,
+        headers: { [CREDENTIAL_SESSION_HEADER]: sessionRef },
       });
       if (!res.ok) {
         const err = (await res.json().catch(() => ({}))) as { error?: string };
-        if (
+        if (err.error === 'org_sso_required') {
+          setReauthMode('sso');
+        } else if (
           err.error === 'uts_session_stale' ||
-          err.error === 'insufficient_user_authentication' ||
-          err.error === 'org_sso_required'
+          err.error === 'insufficient_user_authentication'
         ) {
-          setNeedsReauth(true);
+          setReauthMode('reauth');
         }
         setKeysError(`Failed to load API keys (${err.error ?? res.status}).`);
         return;
@@ -97,29 +105,30 @@ export function ServiceAccountCredentialsPanel({
     } finally {
       setKeysLoading(false);
     }
-  }, [organizationId, botUserId]);
+  }, [organizationId, botUserId, sessionRef]);
 
   const loadPolicies = useCallback(async () => {
     setPoliciesLoading(true);
     setPoliciesError(null);
     try {
       if (!sessionRef) {
-        setNeedsReauth(true);
+        setReauthMode('reauth');
         setPoliciesError('Sign in again to view or manage OIDC trust policies.');
         return;
       }
       const res = await fetch(`/api/organizations/${organizationId}/oidc-policies`, {
         cache: 'no-store',
-        headers: sessionHeaders,
+        headers: { [CREDENTIAL_SESSION_HEADER]: sessionRef },
       });
       if (!res.ok) {
         const err = (await res.json().catch(() => ({}))) as { error?: string };
-        if (
+        if (err.error === 'org_sso_required') {
+          setReauthMode('sso');
+        } else if (
           err.error === 'uts_session_stale' ||
-          err.error === 'insufficient_user_authentication' ||
-          err.error === 'org_sso_required'
+          err.error === 'insufficient_user_authentication'
         ) {
-          setNeedsReauth(true);
+          setReauthMode('reauth');
         }
         setPoliciesError(`Failed to load OIDC trust policies (${err.error ?? res.status}).`);
         return;
@@ -310,12 +319,9 @@ export function ServiceAccountCredentialsPanel({
           {keysError && (
             <div className="flex flex-wrap items-center gap-2 text-xs text-destructive">
               <span>{keysError}</span>
-              {needsReauth && (
-                <a
-                  href={`/users/sign_in?next=${encodeURIComponent(`/organizations/${organizationId}/service-accounts`)}`}
-                  className="underline font-medium"
-                >
-                  Sign in again
+              {reauthHref && (
+                <a href={reauthHref} className="font-medium underline">
+                  {reauthMode === 'sso' ? 'Sign in with SSO' : 'Sign in again'}
                 </a>
               )}
             </div>
@@ -410,7 +416,16 @@ export function ServiceAccountCredentialsPanel({
 
       {openTab === 'oidc' && (
         <div className="mt-3 space-y-3 rounded-md border p-3">
-          {policiesError && <p className="text-xs text-destructive">{policiesError}</p>}
+          {policiesError && (
+            <div className="flex flex-wrap items-center gap-2 text-xs text-destructive">
+              <span>{policiesError}</span>
+              {reauthHref && (
+                <a href={reauthHref} className="font-medium underline">
+                  {reauthMode === 'sso' ? 'Sign in with SSO' : 'Sign in again'}
+                </a>
+              )}
+            </div>
+          )}
 
           <form onSubmit={e => void handleCreatePolicy(e)} className="space-y-2">
             <div className="grid gap-2 sm:grid-cols-2">

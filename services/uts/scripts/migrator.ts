@@ -293,13 +293,17 @@ function stripSqlNoise(text: string): string {
       continue;
     }
     if (char === "'") {
-      const escape = i > 0 && /[eE]/.test(text[i - 1] ?? '');
+      const escape =
+        i > 0 &&
+        (text[i - 1] === 'e' || text[i - 1] === 'E') &&
+        (i === 1 || !/[A-Za-z0-9_$]/.test(text[i - 2] ?? ''));
       out += ' ';
       i++;
       while (i < text.length) {
         if (escape && text[i] === '\\') {
-          out += ' ';
-          i += 2;
+          const width = Math.min(2, text.length - i);
+          out += ' '.repeat(width);
+          i += width;
           continue;
         }
         if (text[i] === "'") {

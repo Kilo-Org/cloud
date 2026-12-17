@@ -260,6 +260,33 @@ describe('UTS migrator', () => {
     expect(rejected.queries.some(query => query.queryMode === 'extended')).toBe(false);
   });
 
+  it('splits legacy non-transactional escape strings without shifting statement offsets', async () => {
+    const client = new FakeMigrationClient();
+    const entry = migration(
+      '0010_legacy_escape.sql',
+      [
+        '-- migrator: no-transaction',
+        String.raw`SELECT E'\\'; SELECT 2;`,
+        String.raw`SELECT E'\\\\'; SELECT 3;`,
+      ].join('\n')
+    );
+
+    const run = await applyMigrations(client.asClient(), [entry]);
+
+    expect(run).toEqual({ applied: [entry.name], alreadyApplied: [] });
+    const extended = client.queries
+      .filter(query => query.queryMode === 'extended')
+      .map(query => query.text.trim());
+    expect(extended).toEqual([
+      String.raw`SELECT E'\\';`,
+      'SELECT 2;',
+      String.raw`SELECT E'\\\\';`,
+      'SELECT 3;',
+    ]);
+    expect(texts(client)).not.toContain('BEGIN');
+    expect(client.applied).toEqual([{ name: entry.name, checksum: entry.checksum }]);
+  });
+
   it('caps concurrent statement timeouts by the remaining window and restores them on failure', async () => {
     let now = 1_000_000;
     vi.spyOn(Date, 'now').mockImplementation(() => now);

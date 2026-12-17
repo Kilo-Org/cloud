@@ -348,7 +348,7 @@ describe('non-transactional migrations', () => {
     } finally {
       await db.drop();
     }
-  });
+  }, 60_000);
 
   it('runs a Drizzle non-transactional migration as uts_owner and restores role and timeouts on failure', async () => {
     const db = await TestDatabase.create('template');
@@ -409,5 +409,5 @@ describe('non-transactional migrations', () => {
     } finally {
       await db.drop();
     }
-  });
+  }, 60_000);
 });

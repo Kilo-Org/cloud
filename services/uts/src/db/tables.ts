@@ -705,6 +705,11 @@ export const thirdPartyConsents = uts.table(
      * in ascending byte order. Null for a consent that named no resource, and for device codes.
      */
     resources: text('resources').array(),
+    /**
+     * A consent given for a request with RFC 9396 `authorization_details`: it approved that
+     * request only, so it never approves a later request without the user reviewing it again.
+     */
+    requiresReview: boolean('requires_review').notNull().default(false),
   },
   table => [
     check(

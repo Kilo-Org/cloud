@@ -179,6 +179,7 @@ const OAUTH_COLUMN_GRANTS: Record<string, { INSERT?: string[]; UPDATE?: string[]
       'selected_sso_activation',
       'service_account_id',
       'resources',
+      'requires_review',
     ],
     UPDATE: ['status', 'revoked_at'],
   },

@@ -1780,9 +1780,14 @@ describe('the consent screen', () => {
     const shown = await step(store.access)(new Request(authorizeUrl), detailed, session);
     if (shown.status !== 'interaction') throw new Error('expected the consent page, not a code');
     const html = await shown.response.text();
+    // The full scope list stays beside the details, which read as the app's own description.
     expect(html).toContain(
-      '<dt>Details requested</dt><dd><ul id="consent-authorization-details"><li>Use the MCP tools read_file, search_code on the github server for the repository Kilo-Org/cloud at https://example.com/a?b=1&amp;c=2, spending at most US$2.50.</li><li>Use MCP tools.</li></ul></dd>'
+      `<dt>Access requested</dt><dd><ul><li>${KILO_MCP_CATALOG_CONSENT_TEXT.replace("'", '&#39;')}</li></ul></dd>`
     );
+    expect(html).toContain(
+      '<dt>How the app says it will use this access</dt><dd><ul id="consent-authorization-details"><li>MCP tool use: server github; tools read_file, search_code; repository Kilo-Org/cloud; locations https://example.com/a?b=1&amp;c=2; stated budget US$2.50.</li><li>MCP tool use, with no further details.</li></ul><p class="hint">The app sent these details. Kilo records them with the access but does not limit the access to them: allowing grants all the access requested above.</p></dd>'
+    );
+    expect(html).not.toContain('spending at most');
     expect(
       await step(store.access)(
         new Request(authorizeUrl),
@@ -1808,6 +1813,16 @@ describe('the consent screen', () => {
     );
     expect(allowed).toMatchObject({ status: 'approved', approval: { consentId: CONSENT_ID } });
     expect(store.calls.map(call => call.method)).not.toContain('findConsent');
+    // The consent this approval writes is review-bound: it never approves a later request.
+    expect(store.calls.filter(call => call.method === 'grantConsent')).toEqual([
+      {
+        method: 'grantConsent',
+        input: expect.objectContaining({
+          scopes: [KILO_MCP_CATALOG_READ_SCOPE],
+          requiresReview: true,
+        }),
+      },
+    ]);
   });
 
   it('reads, offers and grants consent for exactly the resource set the request named', async () => {

@@ -643,9 +643,12 @@ Design 5.9. A third-party client id is the HTTPS URL of its Client ID Metadata D
   `authorization_details_types_supported` (`kilo_mcp_tool`: optional `server`, `actions`, HTTPS
   `locations`, `repo` and a cent-precise `max_usd`); every member is bounded and an unknown member
   is refused. Malformed JSON, an unsupported type or a first-party client answers
-  `invalid_authorization_details` before the hand-off. The consent page lists one sentence per
-  detail and always asks: a stored consent never approves details unseen, and `prompt=none` answers
-  `consent_required`. The code and its grant family store the details
+  `invalid_authorization_details` before the hand-off. The consent page lists the requested scopes
+  beside one line per detail, framed as the app's own description that does not limit the access
+  (no Kilo service enforces the details yet), and always asks: a stored consent never approves
+  details unseen, and `prompt=none` answers `consent_required`. The consent an approval writes is
+  marked `requires_review`, so it never approves a later request, with or without details,
+  silently. The code and its grant family store the details
   (`authorization_details`), and every token response and access token of the grant, refreshes
   included, carries them; a scope-only grant carries neither.
 - **Consent** (`consent.ts`): the sign-in hand-off sends a third-party request with a browser

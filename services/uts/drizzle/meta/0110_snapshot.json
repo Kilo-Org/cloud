@@ -1,5 +1,5 @@
 {
-  "id": "eb16040b-eb51-47cb-8877-2dc639149f24",
+  "id": "eeceb28b-baf8-40fa-9396-743c4fa94f24",
   "prevId": "9664580f-26cb-4d5a-b4d2-f536a6a395e3",
   "version": "7",
   "dialect": "postgresql",
@@ -8068,6 +8068,13 @@
           "type": "text[]",
           "primaryKey": false,
           "notNull": false
+        },
+        "requires_review": {
+          "name": "requires_review",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
         }
       },
       "indexes": {
@@ -9494,7 +9501,44 @@
           "notNull": false
         }
       },
-      "indexes": {},
+      "indexes": {
+        "workspace_sidebar_grants_browser_session_idx": {
+          "name": "workspace_sidebar_grants_browser_session_idx",
+          "columns": [
+            {
+              "expression": "browser_session_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "workspace_sidebar_grants_account_org_idx": {
+          "name": "workspace_sidebar_grants_account_org_idx",
+          "columns": [
+            {
+              "expression": "account_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "org_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
       "foreignKeys": {
         "workspace_sidebar_grants_account_id_fkey": {
           "name": "workspace_sidebar_grants_account_id_fkey",
@@ -9646,6 +9690,42 @@
             }
           ],
           "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "worktree_runtime_grants_browser_session_idx": {
+          "name": "worktree_runtime_grants_browser_session_idx",
+          "columns": [
+            {
+              "expression": "browser_session_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "worktree_runtime_grants_account_org_idx": {
+          "name": "worktree_runtime_grants_account_org_idx",
+          "columns": [
+            {
+              "expression": "account_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "org_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
           "concurrently": false,
           "method": "btree",
           "with": {}

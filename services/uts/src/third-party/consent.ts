@@ -108,17 +108,22 @@ export function consentLines(
   return lines;
 }
 
-/** One consent-page sentence per RFC 9396 authorization detail, in request order. */
+/**
+ * One consent-page line per RFC 9396 authorization detail, in request order. The lines repeat what
+ * the app says it will do; no Kilo service enforces them yet, so they never read as a limit.
+ */
 export function authorizationDetailLines(details: readonly UtsAuthorizationDetail[]): string[] {
   return details.map(detail => {
-    const tools =
-      detail.actions === undefined ? 'MCP tools' : `the MCP tools ${detail.actions.join(', ')}`;
-    const server = detail.server === undefined ? '' : ` on the ${detail.server} server`;
-    const repo = detail.repo === undefined ? '' : ` for the repository ${detail.repo}`;
-    const locations = detail.locations === undefined ? '' : ` at ${detail.locations.join(', ')}`;
-    const cap =
-      detail.max_usd === undefined ? '' : `, spending at most US$${detail.max_usd.toFixed(2)}`;
-    return `Use ${tools}${server}${repo}${locations}${cap}.`;
+    const parts = [
+      ...(detail.server === undefined ? [] : [`server ${detail.server}`]),
+      ...(detail.actions === undefined ? [] : [`tools ${detail.actions.join(', ')}`]),
+      ...(detail.repo === undefined ? [] : [`repository ${detail.repo}`]),
+      ...(detail.locations === undefined ? [] : [`locations ${detail.locations.join(', ')}`]),
+      ...(detail.max_usd === undefined ? [] : [`stated budget US$${detail.max_usd.toFixed(2)}`]),
+    ];
+    return parts.length === 0
+      ? 'MCP tool use, with no further details.'
+      : `MCP tool use: ${parts.join('; ')}.`;
   });
 }
 
@@ -656,6 +661,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
           scopes: pending.scopes,
           serviceAccountId,
           ...(pending.resources !== undefined && { resources: pending.resources }),
+          ...(pending.authorizationDetails !== undefined && { requiresReview: true }),
         })
       );
     } catch (error) {

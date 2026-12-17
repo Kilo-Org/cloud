@@ -360,34 +360,36 @@ export async function executeCloudflareBilling(args: {
   if (timeoutMs <= 0) return encodeRouteOutput({ status: 'timeout' }, MAX_RESPONSE_BYTES);
   const deadlineMs = startedAtMs + timeoutMs;
   return await withTimeoutSignal(timeoutMs, async signal => {
-    const isBillable = args.body.kind === 'billable';
-    const url = isBillable
-      ? `${CF_BILLABLE_USAGE_URL}?from=${encodeURIComponent(args.body.startDate)}&to=${encodeURIComponent(args.body.endDate)}`
-      : CF_GRAPHQL_URL;
-    const init: RequestInit = isBillable
-      ? {
-          method: 'GET',
-          redirect: 'manual',
-          headers: {
-            Authorization: `Bearer ${args.token}`,
-            'User-Agent': 'kilo-internal-read-proxy/1.0',
-            Accept: 'application/json',
-          },
-          signal,
-        }
-      : {
-          method: 'POST',
-          redirect: 'manual',
-          headers: {
-            Authorization: `Bearer ${args.token}`,
-            'User-Agent': 'kilo-internal-read-proxy/1.0',
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(
-            buildGraphqlRequest(args.body.kind, args.body.startDate, args.body.endDate)
-          ),
-          signal,
-        };
+    const { kind } = args.body;
+    const url =
+      kind === 'billable'
+        ? `${CF_BILLABLE_USAGE_URL}?from=${encodeURIComponent(args.body.startDate)}&to=${encodeURIComponent(args.body.endDate)}`
+        : CF_GRAPHQL_URL;
+    const init: RequestInit =
+      kind === 'billable'
+        ? {
+            method: 'GET',
+            redirect: 'manual',
+            headers: {
+              Authorization: `Bearer ${args.token}`,
+              'User-Agent': 'kilo-internal-read-proxy/1.0',
+              Accept: 'application/json',
+            },
+            signal,
+          }
+        : {
+            method: 'POST',
+            redirect: 'manual',
+            headers: {
+              Authorization: `Bearer ${args.token}`,
+              'User-Agent': 'kilo-internal-read-proxy/1.0',
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(
+              buildGraphqlRequest(kind, args.body.startDate, args.body.endDate)
+            ),
+            signal,
+          };
     let response: Response;
     try {
       response = await args.fetchImpl(url, init);
@@ -421,7 +423,7 @@ export async function executeCloudflareBilling(args: {
     } catch {
       return encodeRouteOutput(UPSTREAM_UNAVAILABLE, MAX_RESPONSE_BYTES);
     }
-    if (isBillable) {
+    if (kind === 'billable') {
       const envelope = BillableEnvelopeSchema.safeParse(parsedJson);
       if (!envelope.success) {
         return encodeRouteOutput(UPSTREAM_UNAVAILABLE, MAX_RESPONSE_BYTES);
@@ -472,12 +474,12 @@ export async function executeCloudflareBilling(args: {
     if (rawRows === null) {
       return encodeRouteOutput(UPSTREAM_UNAVAILABLE, MAX_RESPONSE_BYTES);
     }
-    const normalized = rawRows.map(item => normalizeGraphqlRow(args.body.kind, item));
+    const normalized = rawRows.map(item => normalizeGraphqlRow(kind, item));
     const truncated = normalized.length > INTERNAL_READ_PROXY_BILLING_MAX_ROWS;
     const rows = normalized.slice(0, INTERNAL_READ_PROXY_BILLING_MAX_ROWS);
     const result: InternalReadProxyBillingCloudflareUsageResult = {
       status: 'ok',
-      kind: args.body.kind,
+      kind,
       rows,
       rowCount: rows.length,
       truncated,

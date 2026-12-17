@@ -45,7 +45,7 @@ describe('cron authorization refusal', () => {
   });
 });
 
-it('delegates cron and Discord gateway authorization to the shared comparator', () => {
+it('authorizes every cron route through cronAuthorizationRefusal', () => {
   const sourceRoot = join(__dirname, '..');
   const cronPath = 'app/api/cron';
   const routes = readdirSync(join(sourceRoot, cronPath), { encoding: 'utf8', recursive: true })
@@ -53,11 +53,37 @@ it('delegates cron and Discord gateway authorization to the shared comparator', 
     .map(file => join(cronPath, file));
   expect(routes.length).toBeGreaterThan(0);
 
-  const requiredFiles = ['lib/audit-log-retention.ts', 'app/api/discord/gateway/route.ts'];
-  const violations = [...routes, ...requiredFiles].filter(file => {
+  // Route factories that authorize the request themselves before any work.
+  const factories = {
+    auditLogRetentionCron: 'lib/audit-log-retention.ts',
+    createUtsAccountImportCron: 'lib/uts-account-import-cron.ts',
+  };
+  const refuses = (source: string) =>
+    /\bcronAuthorizationRefusal\(\s*request\s*\)/.test(source) &&
+    !/['"`]CRON_SECRET['"`]|\bisCronAuthorizationValid\b|['"`]Bearer\s/.test(source);
+  const violations = [
+    ...routes.filter(file => {
+      const source = readFileSync(join(sourceRoot, file), 'utf8');
+      if (refuses(source)) return false;
+      return !Object.keys(factories).some(
+        factory =>
+          new RegExp(`\\b${factory}\\(`).test(source) &&
+          !/['"`]CRON_SECRET['"`]|\bisCronAuthorizationValid\b/.test(source)
+      );
+    }),
+    ...Object.values(factories).filter(
+      file => !refuses(readFileSync(join(sourceRoot, file), 'utf8'))
+    ),
+  ];
+
+  expect(violations).toEqual([]);
+});
+
+it('delegates Discord gateway authorization to the shared comparator', () => {
+  const sourceRoot = join(__dirname, '..');
+  const violations = ['app/api/discord/gateway/route.ts'].filter(file => {
     const source = readFileSync(join(sourceRoot, file), 'utf8');
     if (/['"`]Bearer\s/.test(source)) return true;
-    if (!requiredFiles.includes(file) && !/['"`]CRON_SECRET['"`]/.test(source)) return false;
 
     const bindings = [
       ...source.matchAll(

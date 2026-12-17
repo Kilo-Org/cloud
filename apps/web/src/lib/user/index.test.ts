@@ -240,6 +240,8 @@ import {
   KiloPassWelcomePromoPaymentFingerprintType,
 } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { SecurityAuditLogAction } from '@/lib/security-agent/core/enums';
+import { hmacDeletionEmail } from '@/lib/user/deletion-queue/deletion-hmac';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { recordAffiliateAttributionAndQueueParentEvent } from '@/lib/impact/affiliate-events';
 import {
   SecurityAuditLogActorType,
@@ -10822,6 +10824,145 @@ describe('User', () => {
         env.restore();
         await clearUtsCopyFixtures([user.id]);
       }
+    });
+  });
+
+  describe('deletion fence verdict on settlement and linking', () => {
+    const FENCE_KEY = 'USER_DELETION_AUDIT_HMAC_KEY';
+
+    afterEach(async () => {
+      globalThis.__kilocodeServerSecretRead = undefined;
+      await db.delete(user_deletion_requests);
+    });
+
+    // A selected fence credential that delivers nothing leaves the fence unevaluated.
+    function fenceUnavailable() {
+      installServerSecretRead(
+        Object.assign(
+          async (name: string, envValue: string) => (name === FENCE_KEY ? '' : envValue),
+          { fromSts: (name: string) => name === FENCE_KEY }
+        )
+      );
+    }
+
+    async function deletionInProgress(user: { id: string; google_user_email: string }) {
+      await db.insert(user_deletion_requests).values({
+        user_id: user.id,
+        status: UserDeletionRequestStatus.InProgress,
+        target_email: user.google_user_email,
+        target_email_hmac: await hmacDeletionEmail(user.google_user_email.toLowerCase()),
+        cloud_subject_resolution: UserDeletionCloudSubjectResolution.CurrentUser,
+      });
+    }
+
+    const workosSettle = (email: string) =>
+      createOrUpdateUser(
+        {
+          google_user_email: email,
+          google_user_name: 'Fenced SSO',
+          google_user_image_url: '',
+          hosted_domain: 'example.com',
+          provider: 'workos',
+          provider_account_id: 'workos-fence-profile',
+        },
+        undefined,
+        true
+      );
+
+    const githubIdentity = (email: string) => ({
+      google_user_email: email,
+      google_user_name: 'Fenced Link',
+      google_user_image_url: '',
+      hosted_domain: null,
+      provider: 'github' as const,
+      provider_account_id: `github-fence-${email}`,
+    });
+
+    const githubLink = (user: { id: string; google_user_email: string }) =>
+      linkAuthProviderToUser({
+        kilo_user_id: user.id,
+        provider: 'github',
+        provider_account_id: `github-fence-${user.id}`,
+        email: user.google_user_email,
+        avatar_url: '',
+        display_name: null,
+        hosted_domain: null,
+      });
+
+    it('answers a retryable refusal when WorkOS settlement cannot evaluate the fence', async () => {
+      const user = await insertTestUserAndGoogleAuth({
+        google_user_email: 'fence-sso@example.com',
+      });
+      fenceUnavailable();
+
+      await expect(workosSettle(user.google_user_email)).resolves.toEqual({
+        success: false,
+        error: 'SIGNUP-UNAVAILABLE',
+      });
+      expect((await getUserAuthProviders(user.id)).map(row => row.provider)).toEqual(['google']);
+    });
+
+    it('refuses WorkOS settlement as blocked while a deletion is active', async () => {
+      const user = await insertTestUserAndGoogleAuth({
+        google_user_email: 'fence-sso2@example.com',
+      });
+      await deletionInProgress(user);
+
+      await expect(workosSettle(user.google_user_email)).resolves.toEqual({
+        success: false,
+        error: 'BLOCKED',
+      });
+      expect((await getUserAuthProviders(user.id)).map(row => row.provider)).toEqual(['google']);
+    });
+
+    it('answers a retryable refusal when an account link cannot evaluate the fence', async () => {
+      const user = await insertTestUserAndGoogleAuth({
+        google_user_email: 'fence-link@example.com',
+      });
+      fenceUnavailable();
+
+      await expect(
+        linkAccountToExistingUser(user.id, githubIdentity(user.google_user_email))
+      ).resolves.toEqual({ success: false, error: 'SIGNUP-UNAVAILABLE' });
+      expect((await getUserAuthProviders(user.id)).map(row => row.provider)).toEqual(['google']);
+    });
+
+    it('refuses an account link while a deletion is active', async () => {
+      const user = await insertTestUserAndGoogleAuth({
+        google_user_email: 'fence-link2@example.com',
+      });
+      await deletionInProgress(user);
+
+      await expect(
+        linkAccountToExistingUser(user.id, githubIdentity(user.google_user_email))
+      ).resolves.toEqual({ success: false, error: 'SYSTEM_ERROR' });
+      expect((await getUserAuthProviders(user.id)).map(row => row.provider)).toEqual(['google']);
+    });
+
+    it('answers a retryable refusal when the locked link cannot evaluate the fence', async () => {
+      const user = await insertTestUserAndGoogleAuth({
+        google_user_email: 'fence-row@example.com',
+      });
+      fenceUnavailable();
+
+      await expect(githubLink(user)).resolves.toEqual({
+        success: false,
+        error: 'SIGNUP-UNAVAILABLE',
+      });
+      expect((await getUserAuthProviders(user.id)).map(row => row.provider)).toEqual(['google']);
+    });
+
+    it('refuses the locked link while a deletion is active', async () => {
+      const user = await insertTestUserAndGoogleAuth({
+        google_user_email: 'fence-row2@example.com',
+      });
+      await deletionInProgress(user);
+
+      await expect(githubLink(user)).resolves.toEqual({
+        success: false,
+        error: 'LINKING-FAILED',
+      });
+      expect((await getUserAuthProviders(user.id)).map(row => row.provider)).toEqual(['google']);
     });
   });
 

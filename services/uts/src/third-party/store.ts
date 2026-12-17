@@ -697,8 +697,39 @@ export function identityStoreThirdParty(
     revokeClientFamilies: async clientId => {
       const batch = 500;
       const entries: FeedEntry[] = [];
-      // Revoke each batch of active consents and all of their active families in the SAME
-      // transaction: locking the consent rows FOR UPDATE blocks any concurrent `exchangeCode`
+      const revokeFamilyBatches = async () => {
+        for (;;) {
+          const { revokedFamilies, batchEntries } = await store.transaction(async tx => {
+            const { rows } = await tx.execute<{ id: string }>(sql`
+              UPDATE ${thirdPartyGrantFamilies} AS family
+              SET status = 'revoked', revoked_at = now(), revoke_reason = 'client_blocked'
+              WHERE family.id IN (
+                SELECT live.id FROM ${thirdPartyGrantFamilies} AS live
+                WHERE live.client_id = ${clientId} AND live.status = 'active'
+                ORDER BY live.id LIMIT ${batch} FOR UPDATE OF live
+              ) AND family.status = 'active'
+              RETURNING family.id
+            `);
+            if (rows.length === 0) return { revokedFamilies: 0, batchEntries: [] };
+            await recordThirdPartyFamilyRevocations(
+              tx,
+              rows.map(row => row.id)
+            );
+            return {
+              revokedFamilies: rows.length,
+              batchEntries: await feedEntriesOfTransaction(tx),
+            };
+          });
+          entries.push(...batchEntries);
+          if (revokedFamilies === 0) break;
+        }
+      };
+      // Bounded pre-sweep drains historical active families in 500-row transactions so the
+      // atomic consent+family pass below never exceeds statement/transaction timeouts even when
+      // a consent accumulated thousands of expired bearer-only families.
+      await revokeFamilyBatches();
+      // Revoke each batch of active consents and any families created since the pre-sweep in the
+      // SAME transaction: locking the consent rows FOR UPDATE blocks any concurrent `exchangeCode`
       // (which locks the consent FOR SHARE) from creating a new family between passes, and the
       // deferred `third_party_consents_require_family_revocation` constraint is satisfied on commit.
       for (;;) {
@@ -737,31 +768,7 @@ export function identityStoreThirdParty(
         if (revokedConsents === 0) break;
       }
       // Sweep any remaining active families whose consent was already revoked earlier.
-      for (;;) {
-        const { revokedFamilies, batchEntries } = await store.transaction(async tx => {
-          const { rows } = await tx.execute<{ id: string }>(sql`
-            UPDATE ${thirdPartyGrantFamilies} AS family
-            SET status = 'revoked', revoked_at = now(), revoke_reason = 'client_blocked'
-            WHERE family.id IN (
-              SELECT live.id FROM ${thirdPartyGrantFamilies} AS live
-              WHERE live.client_id = ${clientId} AND live.status = 'active'
-              ORDER BY live.id LIMIT ${batch} FOR UPDATE OF live
-            ) AND family.status = 'active'
-            RETURNING family.id
-          `);
-          if (rows.length === 0) return { revokedFamilies: 0, batchEntries: [] };
-          await recordThirdPartyFamilyRevocations(
-            tx,
-            rows.map(row => row.id)
-          );
-          return {
-            revokedFamilies: rows.length,
-            batchEntries: await feedEntriesOfTransaction(tx),
-          };
-        });
-        entries.push(...batchEntries);
-        if (revokedFamilies === 0) break;
-      }
+      await revokeFamilyBatches();
       return entries;
     },
   };

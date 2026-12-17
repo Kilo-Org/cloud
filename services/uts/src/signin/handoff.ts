@@ -9,6 +9,8 @@ import {
   UTS_SIGNIN_CHOICE_PARAM,
   UTS_SIGNIN_MODE_PARAM,
   UTS_SIGNIN_MODE_SIGNUP,
+  acrOfAmr,
+  acrSatisfies,
   utsProviderStartPath,
 } from '@kilocode/uts-contracts';
 import type { AuthorizationHandoff, HandoffResult, PendingAuthorization } from '../oauth/authorize';
@@ -51,6 +53,21 @@ export async function requestSession(
   // session's idle deadline.
   const renew = isSameOriginPost(request);
   return await deps.signIn(store => store.readSession(tokenHash, selectedOrganization, { renew }));
+}
+
+/**
+ * RFC 9470 step-up (`PendingAuthorization.stepUp`): the session is below the requested level and
+ * signed in at or before the request's stamp, so it signs in again on the sign-in page, which
+ * offers a passkey. A session that signed in after the stamp goes on: `/authorize` itself answers
+ * `unmet_authentication_requirements` when it still misses the level.
+ */
+function needsStepUp(pending: PendingAuthorization, session: BrowserSession): boolean {
+  const stepUp = pending.stepUp;
+  return (
+    stepUp !== undefined &&
+    !acrSatisfies(acrOfAmr(session.amr), stepUp.acr) &&
+    session.authTime.getTime() <= stepUp.afterMs
+  );
 }
 
 /** The confirmation a browser must post back for an IdP-initiated sign-in's connection. */
@@ -228,10 +245,8 @@ async function cliOrgHandoff(
     if (preflight.kind === 'invalid_sso') return { status: 'refused', error: 'server_error' };
     if (resumed && (preflight.kind !== 'eligible' || !preflight.hasSelectedProof)) return refused;
     const requested = `${url.pathname}${url.search}`;
-    if (pending.oidc?.promptNone === true && preflight.kind === 'anonymous') {
-      return { status: 'refused', error: 'login_required' };
-    }
-    if (preflight.kind === 'anonymous') {
+    if (preflight.kind === 'anonymous' || needsStepUp(pending, preflight.session)) {
+      if (pending.oidc?.promptNone === true) return { status: 'refused', error: 'login_required' };
       const returnTo = returnPathOf(requested);
       if (returnTo !== requested)
         return tooLongSignInRequest(appSignInHref(deps.config.environment));
@@ -446,7 +461,8 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
     const oidcFresh =
       session !== null &&
       (oidcFreshAfter === undefined || session.authTime.getTime() > oidcFreshAfter);
-    if (promptNone && (!sessionIsFresh || !oidcFresh)) {
+    const stepUpDue = session !== null && needsStepUp(pending, session);
+    if (promptNone && (!sessionIsFresh || !oidcFresh || stepUpDue)) {
       return { status: 'refused', error: 'login_required' };
     }
     const sso = deps.methods.settings.sso;
@@ -550,6 +566,7 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
       session === null ||
       !sessionIsFresh ||
       !oidcFresh ||
+      stepUpDue ||
       !reuse ||
       (ssoFormHint !== null && pending.client.kind === 'first_party')
     ) {

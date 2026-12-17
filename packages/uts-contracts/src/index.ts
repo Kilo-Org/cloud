@@ -1,6 +1,7 @@
 export * from './account';
 export * from './account-import-continuity';
 export * from './account-operator';
+export * from './acr';
 export * from './attestation';
 export * from './automation-runtime';
 export * from './bot-token';

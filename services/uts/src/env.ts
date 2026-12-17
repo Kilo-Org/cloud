@@ -103,6 +103,12 @@ const EnvVarsSchema = z
      * `on`, so a rollout never hands an older `@kilocode/verify` a claim it would refuse.
      */
     UTS_EMIT_SSO_ORG_CLAIM: z.enum(['on', 'off']).optional(),
+    /**
+     * Emits the sign-in's level as the `acr` claim of access and ID tokens. Off unless `on`, so a
+     * rollout never hands a verifier built on an older `@kilocode/uts-contracts` a claim it would
+     * refuse.
+     */
+    UTS_EMIT_ACR_CLAIM: z.enum(['on', 'off']).optional(),
     CLOUDFLARE_API_BASE_URL: OriginSchema.optional(),
     LOGIN_ROTATION_PERIOD_SECONDS: z
       .string()
@@ -197,6 +203,11 @@ export type UtsConfig = {
    * the deploy order cannot hand an older verifier a claim it refuses.
    */
   emitSsoOrgClaim?: true;
+  /**
+   * Emits the `acr` claim (RFC 9068, OIDC Core) on access and ID tokens minted from a grant.
+   * Absent keeps it off, so the deploy order cannot hand an older verifier a claim it refuses.
+   */
+  emitAcrClaim?: true;
   /** Who may mint a `/v1` sandbox PAT; absent or empty admits nobody. */
   sandboxV1EnabledIds?: SandboxV1Allowlist;
   patLookupConnections?: number;
@@ -242,6 +253,8 @@ export type Env = {
   LOGIN_ROTATION?: string;
   /** `on` emits the `sso_org` access-token claim; absent or `off` keeps it out. */
   UTS_EMIT_SSO_ORG_CLAIM?: string;
+  /** `on` emits the `acr` access- and ID-token claim; absent or `off` keeps it out. */
+  UTS_EMIT_ACR_CLAIM?: string;
   /** `on` admits the MCP organization pending-interactions scopes; absent keeps them unserved. */
   UTS_MCP_ORG_PENDING_INTERACTIONS_MODE?: string;
   /** `on` admits the mobile organization pending-interactions scope; absent keeps it unserved. */
@@ -375,6 +388,7 @@ export function readConfig(env: Env): UtsConfig {
       : { accountImportCanaryId: vars.UTS_ACCOUNT_IMPORT_CANARY_ID }),
     staffAccountIds: new Set(vars.UTS_STAFF_ACCOUNT_IDS ?? []),
     ...(vars.UTS_EMIT_SSO_ORG_CLAIM === 'on' ? { emitSsoOrgClaim: true as const } : {}),
+    ...(vars.UTS_EMIT_ACR_CLAIM === 'on' ? { emitAcrClaim: true as const } : {}),
     sandboxV1EnabledIds: readSandboxV1Allowlist(vars.SANDBOX_V1_ENABLED_IDS),
     managerBaseUrl: vars.MANAGER_BASE_URL ?? null,
     loginRotation:

@@ -248,6 +248,11 @@ export const OAUTH_ERROR_CODES = [
   'request_not_supported',
   /** OIDC Core 1.0 section 6.2: the client sent a `request_uri` parameter. */
   'request_uri_not_supported',
+  /**
+   * RFC 9470 section 4 (OpenID Connect Unmet Authentication Requirements 1.0): no requested
+   * `acr_values` is one UTS offers, or the sign-in did not reach the requested level.
+   */
+  'unmet_authentication_requirements',
 ] as const;
 export type OAuthErrorCode = (typeof OAUTH_ERROR_CODES)[number];
 

@@ -5,6 +5,7 @@ import {
   TicketRedemptionSchema,
   TicketResponseSchema,
   TokenResponseSchema,
+  UTS_ACR_AAL2,
   UTS_DEVICE_SIGN_OUT_PATH,
   UTS_SCOPE_REGISTRY,
 } from '@kilocode/uts-contracts';
@@ -377,6 +378,44 @@ describe('sign-in hand-off', () => {
       });
     }
   );
+
+  it('sends a session below a step-up level to sign in again, and lets a passkey session or a newer sign-in through to /authorize', async () => {
+    const afterMs = Date.now() - 1_000;
+    let live: BrowserSession = { ...session(5), amr: ['oauth'] };
+    const handoff = signInHandoff(fakeSignIn({ readSession: async () => live }).deps, null);
+    const web: PendingAuthorization = {
+      ...pending(),
+      client: { kind: 'confidential_web', clientId: 'kilo-web', name: 'Kilo web app' },
+      redirectUri: 'https://app.kilo.ai/api/auth/uts/callback',
+      scopes: ['uts:browser-session.read'],
+      audiences: ['uts'],
+      stepUp: { acr: UTS_ACR_AAL2, afterMs },
+    };
+    const shown = await handoff(withCookie(authorizeUrl), web);
+    if (shown.status !== 'interaction') throw new Error('expected the sign-in page');
+    expect(await shown.response.text()).toContain('Sign in with a passkey');
+    // OIDC Core 3.1.2.6: `prompt=none` answers instead of showing the page.
+    expect(
+      await handoff(withCookie(authorizeUrl), {
+        ...web,
+        oidc: { promptNone: true, nonce: null },
+      })
+    ).toEqual({ status: 'refused', error: 'login_required' });
+
+    // A passkey proof reaches the level, however old the session.
+    live = { ...session(60), amr: ['oauth', 'passkey'] };
+    expect(await handoff(withCookie(authorizeUrl), web)).toMatchObject({
+      status: 'approved',
+      approval: { accountId: live.accountId, amr: ['oauth', 'passkey'] },
+    });
+
+    // A sign-in after the stamp is not sent back again: `/authorize` answers it instead.
+    live = { ...session(0), amr: ['oauth'], authTime: new Date(afterMs + 1) };
+    expect(await handoff(withCookie(authorizeUrl), web)).toMatchObject({
+      status: 'approved',
+      approval: { accountId: live.accountId, amr: ['oauth'] },
+    });
+  });
 
   it('denies a third-party client when no consent screen is wired, and runs no statement', async () => {
     const store = fakeSignIn();

@@ -467,6 +467,38 @@ const OAUTH_CONSENT_ROUTES: readonly {
   { host: 'www.facebook.com', pathPrefixes: ['/dialog/oauth'] },
 ];
 
+const decodeAsciiPercentEscapes = (path: string): string =>
+  path.replaceAll(/%([0-9A-Fa-f]{2})/g, (match, hex: string) => {
+    const code = Number.parseInt(hex, 16);
+    return code <= 127 ? String.fromCodePoint(code) : match;
+  });
+
+const canonicalOAuthPath = (pathname: string): string => {
+  let decoded = pathname;
+
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    decoded = decodeAsciiPercentEscapes(pathname);
+  }
+
+  const resolved: string[] = [];
+
+  for (const segment of decoded.replaceAll(/\/{2,}/g, '/').split('/')) {
+    if (segment === '.') {
+      // A current-directory segment adds nothing.
+    } else if (segment === '..') {
+      if (resolved.length > 1) {
+        resolved.pop();
+      }
+    } else {
+      resolved.push(segment);
+    }
+  }
+
+  return resolved.join('/').toLowerCase();
+};
+
 /**
  * True on an OAuth consent screen. `login.microsoftonline.com` puts the tenant
  * id in the path (`/<tenant>/oauth2/v2.0/authorize`), so its prefix is matched
@@ -484,7 +516,7 @@ export const isOAuthConsentUrl = (url: string | undefined): boolean => {
   }
 
   const host = parsed.hostname.toLowerCase();
-  const path = parsed.pathname.toLowerCase();
+  const path = canonicalOAuthPath(parsed.pathname);
 
   return OAUTH_CONSENT_ROUTES.some(route => {
     if (host !== route.host) {

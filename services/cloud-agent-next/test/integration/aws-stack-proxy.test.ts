@@ -20,6 +20,7 @@ import {
   type AwsStackProxy,
 } from '../../src/aws-stack-proxy/aws-stack-proxy-do.js';
 import { createAwsEc2SetupService } from '../../src/byoc/aws-ec2-setup.js';
+import { logger } from '../../src/logger.js';
 import type { Env } from '../../src/types.js';
 const namespace = (env as unknown as { AWS_STACK_PROXY: DurableObjectNamespace<AwsStackProxy> })
   .AWS_STACK_PROXY;
@@ -132,6 +133,46 @@ describe('AWS stack proxy DO', () => {
     stubSts(installationId, 403);
     const link = await connect(proxy);
     await expect(link.prove()).rejects.toThrow('Link closed with 4401');
+  });
+
+  it('logs bounded egress failure diagnostics without identifying fields', async () => {
+    await proxy.configure(stack);
+    const link = await connect(proxy);
+    const fields = vi.spyOn(logger, 'withFields').mockReturnValue(logger);
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    try {
+      await link.prove(4);
+      link.send({
+        type: 'egress_diagnostics',
+        diagnostics: {
+          intervalMs: 60_000,
+          counts: [
+            {
+              reason: 'upstream_connect_or_tls_failed',
+              destinationBucket: 'kilo_worker',
+              protocol: 'https',
+              count: 3,
+            },
+          ],
+        },
+      });
+      link.send({ type: 'heartbeat' });
+      expect(await link.next('renew')).toMatchObject({ type: 'renew' });
+      await vi.waitFor(() =>
+        expect(fields.mock.calls.map(([value]) => value)).toContainEqual({
+          logTag: 'aws_stack_proxy_egress_failures',
+          reason: 'upstream_connect_or_tls_failed',
+          destinationBucket: 'kilo_worker',
+          protocol: 'https',
+          count: 3,
+          intervalMs: 60_000,
+        })
+      );
+      expect(warn).toHaveBeenCalledWith('AWS stack proxy egress failure diagnostics');
+    } finally {
+      fields.mockRestore();
+      warn.mockRestore();
+    }
   });
 
   it('accepts a GitHub GraphQL SCM decision larger than the former small-message cap', async () => {

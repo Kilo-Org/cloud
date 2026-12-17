@@ -4,6 +4,7 @@ import type { Duplex } from 'node:stream';
 import { createServer as createTlsServer } from 'node:tls';
 import { buildEgressAuditRequest } from '@kilocode/worker-utils/egress-audit';
 import { incomingRequest, sendHttpResponse } from './http-message.js';
+import { recordLeaseFailure, type EgressDiagnostics } from './egress-diagnostics.js';
 import { intercepted, permitted, type EgressLease, type EgressPolicy } from './egress-lease.js';
 import type { HostTlsMaterial } from './host-certificates.js';
 
@@ -14,6 +15,7 @@ type AuthorizedTls = {
   lease: EgressLease;
   signal: AbortSignal;
   tls: HostTlsMaterial;
+  diagnostics?: EgressDiagnostics;
 };
 
 export function acceptScmTls(input: AuthorizedTls) {
@@ -31,7 +33,7 @@ export function acceptAuthorizedTls(
     upgrade?(this: void, request: IncomingMessage, target: URL, socket: Duplex, head: Buffer): void;
   }
 ) {
-  const { client, head, hostname, lease, signal } = input;
+  const { client, head, hostname, lease, signal, diagnostics } = input;
   client.setTimeout(120_000);
   let busy = false;
   async function admit(request: IncomingMessage) {
@@ -53,25 +55,41 @@ export function acceptAuthorizedTls(
     )
       return null;
     busy = true;
-    const policy = await lease.refresh();
+    let policy: EgressPolicy;
+    try {
+      policy = await lease.refresh();
+    } catch (error) {
+      if (diagnostics) recordLeaseFailure(error, signal, diagnostics, hostname, 'https');
+      throw error;
+    }
     if (!transport.authorized(policy) || !permitted(policy, hostname) || client.destroyed)
       return null;
     const target = new URL(request.url, `https://${hostname}`);
     if (target.hostname !== hostname) return null;
     if (policy.audit && !intercepted(policy, hostname)) {
-      await lease.audit(
-        buildEgressAuditRequest({
-          requestId: crypto.randomUUID(),
-          allocationRef: policy.allocationRef,
-          timestamp: new Date().toISOString(),
-          method: request.method ?? 'GET',
-          url: target,
-          decision: 'allowed',
-        }),
-        signal
-      );
+      try {
+        await lease.audit(
+          buildEgressAuditRequest({
+            requestId: crypto.randomUUID(),
+            allocationRef: policy.allocationRef,
+            timestamp: new Date().toISOString(),
+            method: request.method ?? 'GET',
+            url: target,
+            decision: 'allowed',
+          }),
+          signal
+        );
+      } catch (error) {
+        if (diagnostics) recordLeaseFailure(error, signal, diagnostics, hostname, 'https');
+        throw error;
+      }
     }
-    lease.policy();
+    try {
+      lease.policy();
+    } catch (error) {
+      if (diagnostics) recordLeaseFailure(error, signal, diagnostics, hostname, 'https');
+      throw error;
+    }
     return target;
   }
   const inner = createHttpServer(

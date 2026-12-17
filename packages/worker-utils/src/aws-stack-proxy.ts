@@ -16,9 +16,47 @@ import { MAX_GITHUB_LEGACY_GRAPHQL_BYTES, STANDARD_SCM_HOSTS } from './scm-capab
  */
 export const AWS_STACK_PROXY_MIN_PROTOCOL_VERSION = 1;
 /** Protocol 3 adds the signing-only `git_sign` message pair. */
-export const AWS_STACK_PROXY_PROTOCOL_VERSION = 3;
-/** The first protocol that answers a `git_sign` request. Older proxies never advertise it. */
 export const AWS_STACK_PROXY_GIT_SIGN_MIN_PROTOCOL_VERSION = 3;
+/** Protocol 4 adds bounded egress failure diagnostics from the proxy. */
+export const AWS_STACK_PROXY_PROTOCOL_VERSION = 4;
+/** The first protocol that sends `egress_diagnostics`. Older proxies never send it. */
+export const AWS_STACK_PROXY_EGRESS_DIAGNOSTICS_MIN_PROTOCOL_VERSION = 4;
+/** The stack proxy's bounded egress failure reasons. Never carries payloads or identifiers. */
+export const awsStackProxyEgressFailureReasonSchema = z.enum([
+  'listener_max_connections',
+  'tls_client_hello_timeout',
+  'grant_connection_limit',
+  'grant_unavailable',
+  'audit_failed',
+  'doh_resolution_failed',
+  'upstream_connect_or_tls_failed',
+  'tunnel_closed_before_response',
+]);
+/** The stack proxy's bounded destination host families. */
+export const awsStackProxyEgressDestinationBucketSchema = z.enum([
+  'kilo_worker',
+  'models_dev',
+  'scm',
+  'other',
+  'unknown',
+]);
+export const awsStackProxyEgressProtocolSchema = z.enum(['http', 'https']);
+export const awsStackProxyEgressCountSchema = z
+  .object({
+    reason: awsStackProxyEgressFailureReasonSchema,
+    destinationBucket: awsStackProxyEgressDestinationBucketSchema,
+    protocol: awsStackProxyEgressProtocolSchema,
+    count: z.number().int().min(1).max(1_000_000),
+  })
+  .strict();
+export type AwsStackProxyEgressCount = z.infer<typeof awsStackProxyEgressCountSchema>;
+export const awsStackProxyEgressDiagnosticsSchema = z
+  .object({
+    intervalMs: z.number().int().min(1).max(3_600_000),
+    counts: z.array(awsStackProxyEgressCountSchema).max(64),
+  })
+  .strict();
+export type AwsStackProxyEgressDiagnostics = z.infer<typeof awsStackProxyEgressDiagnosticsSchema>;
 export const awsStackProxyVersionSchema = z.string().regex(/^[A-Za-z0-9._-]{1,64}$/);
 /** The proxy sends a heartbeat at this interval; each reply renews the grants. */
 export const AWS_STACK_PROXY_HEARTBEAT_MS = 10_000;
@@ -227,6 +265,16 @@ export const awsStackProxyMessageSchema = z.discriminatedUnion('type', [
     })
     .strict(),
   z.object({ type: z.literal('heartbeat') }).strict(),
+  /**
+   * One interval of bounded egress failure counters. Distinct from the request/reply messages:
+   * the Worker only logs it, and the proxy sends it only while a link is ready.
+   */
+  z
+    .object({
+      type: z.literal('egress_diagnostics'),
+      diagnostics: awsStackProxyEgressDiagnosticsSchema,
+    })
+    .strict(),
   /**
    * Sent after every revoke, also when nothing matched, once the grant's connections have closed.
    * The Worker may reuse or terminate the address only after this, or after the link is stale.

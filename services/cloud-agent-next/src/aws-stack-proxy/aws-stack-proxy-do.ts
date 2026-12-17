@@ -150,6 +150,20 @@ export class AwsStackProxy extends DurableObject<Env> {
     switch (message.type) {
       case 'heartbeat':
         return this.heartbeat(socket, link);
+      case 'egress_diagnostics':
+        for (const count of message.diagnostics.counts) {
+          logger
+            .withFields({
+              logTag: 'aws_stack_proxy_egress_failures',
+              reason: count.reason,
+              destinationBucket: count.destinationBucket,
+              protocol: count.protocol,
+              count: count.count,
+              intervalMs: message.diagnostics.intervalMs,
+            })
+            .warn('AWS stack proxy egress failure diagnostics');
+        }
+        return;
       case 'revoked':
         await this.ctx.storage.delete(KEYS.revocation(message.address, message.allocationId));
         return;

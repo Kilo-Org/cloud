@@ -17,6 +17,7 @@ import {
   createStackLink,
   MAX_BODY_CARRYING_DECISIONS,
   MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX,
+  MAX_PENDING_EGRESS_DIAGNOSTICS,
   type LinkSocket,
 } from './stack-link.js';
 import { createOwnershipMonitor } from './stack-proxy.js';
@@ -245,6 +246,58 @@ describe('stack proxy link', () => {
     expect(f.stack.grants.lookup('10.0.1.20')).toBeUndefined();
     expect(f.stack.grants.lookup('10.0.1.21')?.sandboxId).toBe('sbx_test');
     expect(socket.closed).toBeUndefined();
+    await f.stop();
+  });
+
+  it('publishes bounded egress diagnostics on a ready link and rejects invalid records', async () => {
+    const f = link();
+    const [socket] = f.sockets;
+    await handshake(socket);
+    const diagnostics = {
+      intervalMs: 60_000,
+      counts: [
+        {
+          reason: 'listener_max_connections' as const,
+          destinationBucket: 'unknown' as const,
+          protocol: 'https' as const,
+          count: 2,
+        },
+      ],
+    };
+    expect(f.stack.publishEgressDiagnostics(diagnostics)).toBe(true);
+    expect(socket.sent.at(-1)).toEqual({ type: 'egress_diagnostics', diagnostics });
+    expect(f.stack.publishEgressDiagnostics({ intervalMs: 0, counts: [] })).toBe(false);
+    await f.stop();
+  });
+
+  it('retains a bounded set of unsent diagnostics across reconnect', async () => {
+    const f = link({ reconnectDelayMs: () => 0 });
+    const [socket] = f.sockets;
+    await handshake(socket);
+    socket.close(4409);
+    await vi.waitFor(() => expect(f.sockets.length).toBe(2));
+    const second = f.sockets[1];
+    if (!second) throw new Error('Missing reconnected socket');
+    const reports = Array.from({ length: MAX_PENDING_EGRESS_DIAGNOSTICS + 2 }, (_, index) => ({
+      intervalMs: 60_000,
+      counts: [
+        {
+          reason: 'listener_max_connections' as const,
+          destinationBucket: 'unknown' as const,
+          protocol: 'https' as const,
+          count: index + 1,
+        },
+      ],
+    }));
+    for (const report of reports) expect(f.stack.publishEgressDiagnostics(report)).toBe(false);
+    await handshake(second);
+    const sent = second.sent.filter(message => message.type === 'egress_diagnostics');
+    expect(sent).toHaveLength(MAX_PENDING_EGRESS_DIAGNOSTICS);
+    expect(
+      sent.map(message =>
+        message.type === 'egress_diagnostics' ? message.diagnostics.counts[0].count : 0
+      )
+    ).toEqual([3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
     await f.stop();
   });
 

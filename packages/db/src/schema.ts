@@ -681,6 +681,28 @@ export const kilocode_users = pgTable(
       .on(sql`lower(${table.google_user_email})`)
       .concurrently(),
     index('IDX_kilocode_users_email_domain').on(table.email_domain),
+    index('IDX_kilocode_users_email_domain_backfill')
+      .on(table.id)
+      .where(
+        sql`${table.email_domain} IS NULL AND (${table.blocked_reason} IS NULL OR NOT (${table.blocked_reason} LIKE 'soft-deleted at %' OR ${table.blocked_reason} LIKE 'deletion-in-progress at %'))`
+      )
+      .concurrently(),
+    index('IDX_kilocode_users_blocked_at_backfill')
+      .on(table.id)
+      .where(
+        sql`${table.blocked_reason} IS NOT NULL AND ${table.blocked_at} IS NULL AND NOT (${table.blocked_reason} LIKE 'soft-deleted at %' OR ${table.blocked_reason} LIKE 'deletion-in-progress at %')`
+      )
+      .concurrently(),
+    index('IDX_kilocode_users_blocked_user_pepper_backfill')
+      .on(table.id)
+      .where(sql`${table.blocked_reason} IS NOT NULL AND ${table.api_token_pepper} IS NULL`)
+      .concurrently(),
+    index('IDX_kilocode_users_safety_identifiers_backfill')
+      .on(table.id)
+      .where(
+        sql`${table.openrouter_upstream_safety_identifier} IS NULL OR ${table.openrouter_downstream_safety_identifier} IS NULL OR ${table.vercel_downstream_safety_identifier} IS NULL`
+      )
+      .concurrently(),
   ]
 );
 

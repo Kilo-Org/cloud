@@ -14,7 +14,10 @@ export * from './user-soft-delete-reasons';
  */
 export function goneOrDeletingBlockedReasonSql(column: Column) {
   return sql`(${sql.join(
-    GONE_OR_DELETING_BLOCK_REASON_PREFIXES.map(prefix => like(column, `${prefix}%`)),
+    GONE_OR_DELETING_BLOCK_REASON_PREFIXES.map(prefix => {
+      const escapedPrefix = prefix.replaceAll("'", "''");
+      return sql`${column} LIKE ${sql.raw(`'${escapedPrefix}%'`)}`;
+    }),
     sql` OR `
   )})`;
 }

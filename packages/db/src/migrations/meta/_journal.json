@@ -3494,6 +3494,13 @@
       "when": 1797500003000,
       "tag": "0498_kilocode_users_missing_safety_identifiers_index",
       "breakpoints": true
+    },
+    {
+      "idx": 499,
+      "version": "7",
+      "when": 1797509253013,
+      "tag": "0499_github_signing_kms",
+      "breakpoints": true
     }
   ]
 }

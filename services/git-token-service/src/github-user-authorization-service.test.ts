@@ -57,26 +57,28 @@ vi.mock('@kilocode/db/client', () => ({
             if (table === kilocode_users && condition !== undefined) {
               database.accountConditions.push(condition);
             }
+            const selectRows = () => {
+              if (
+                database.accountBlocked &&
+                table !== kilocode_users &&
+                database.accountConditions.some(entry => database.hasBlockedColumn(entry))
+              ) {
+                return [];
+              }
+              if (table === kilocode_users)
+                return [{ blockedReason: null, deletionRequestedAt: null }];
+              if (table === user_github_forge_grants) return database.grantRows;
+              if (database.selectSequence && database.selectSequence.length > 0) {
+                return [database.selectSequence.shift()].filter(Boolean);
+              }
+              if (database.deleted && !database.deleteWinsRace) {
+                return [database.rowAfterDelete].filter(Boolean);
+              }
+              return [database.rows[0]].filter(Boolean);
+            };
             return {
-              limit: async () => {
-                if (
-                  database.accountBlocked &&
-                  table !== kilocode_users &&
-                  database.accountConditions.some(entry => database.hasBlockedColumn(entry))
-                ) {
-                  return [];
-                }
-                if (table === kilocode_users)
-                  return [{ blockedReason: null, deletionRequestedAt: null }];
-                if (table === user_github_forge_grants) return database.grantRows;
-                if (database.selectSequence && database.selectSequence.length > 0) {
-                  return [database.selectSequence.shift()].filter(Boolean);
-                }
-                if (database.deleted && !database.deleteWinsRace) {
-                  return [database.rowAfterDelete].filter(Boolean);
-                }
-                return [database.rows[0]].filter(Boolean);
-              },
+              limit: async () => selectRows(),
+              for: async () => selectRows(),
             };
           },
         }),
@@ -117,6 +119,7 @@ vi.mock('@kilocode/db/client', () => ({
             returning: async () =>
               database.leaseDenied ? [] : [{ attemptId: values.attempt_id as string }],
           }),
+          onConflictDoNothing: async () => undefined,
         }),
       }),
     };

@@ -721,7 +721,7 @@ describe('personal commit signing grants', () => {
   }
 
   async function signedGrant(options: {
-    provider?: 'aws-ec2' | 'cloudflare';
+    provider?: 'aws-ec2' | 'cloudflare' | 'cloudflare-containers' | 'vercel';
     signing?: typeof identity | null;
     additional?: Array<{ signing?: typeof identity | null }>;
   }): Promise<SessionCredentialGrant> {
@@ -777,8 +777,12 @@ describe('personal commit signing grants', () => {
     ).toBeNull();
   });
 
-  it('keeps the identity for an AWS grant and refuses a provider with no egress proof', async () => {
+  it('keeps the identity for Cloudflare Containers and AWS EC2 and refuses retired providers', async () => {
+    expect(grantGitSigning(await signedGrant({ provider: 'cloudflare-containers' }))).toEqual(
+      identity
+    );
     expect(grantGitSigning(await signedGrant({ provider: 'aws-ec2' }))).toEqual(identity);
+    expect(grantGitSigning(await signedGrant({ provider: 'vercel' }))).toBeNull();
     expect(grantGitSigning(await signedGrant({ provider: 'cloudflare' }))).toBeNull();
   });
 

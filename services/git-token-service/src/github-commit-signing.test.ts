@@ -2,10 +2,18 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { generateKeyPairSync } from 'node:crypto';
+import { generateKeyPairSync, sign as nodeSign } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { encryptKeyedEnvelope, generateOpenSshEd25519KeyPair } from '@kilocode/encryption';
+import {
+  buildGitCommitSshSigPreimage,
+  encryptKeyedEnvelope,
+  generateOpenSshEd25519KeyPair,
+  sshEd25519PublicKeyFromSpkiDer,
+} from '@kilocode/encryption';
+import { AwsRequestError } from '@kilocode/worker-utils/aws-client';
 import { testSts } from './sts-test-fixture';
+import { KmsCommitSigningError, createKmsCommitSigner } from './github-commit-signing-kms.js';
+import type { GitHubUserAuthorizationDependencies } from './github-user-authorization-service.js';
 
 const database = vi.hoisted(() => ({
   row: undefined as Record<string, unknown> | undefined,
@@ -77,6 +85,10 @@ const AUTHORIZATION_ID = '11111111-1111-4111-8111-111111111111';
 const CONNECTION_GENERATION = '22222222-2222-4222-8222-222222222222';
 const ORGANIZATION_ID = '33333333-3333-4333-8333-333333333333';
 const SIGNING_KEY_VERSION = 3;
+const KMS_ACCOUNT = '111122223333';
+const KMS_KEY_ARN = `arn:aws:kms:us-east-1:${KMS_ACCOUNT}:key/11111111-2222-4333-8444-555555555555`;
+const OTHER_ACCOUNT_KMS_KEY_ARN =
+  'arn:aws:kms:us-east-1:999988887777:key/99999999-2222-4333-8444-555555555555';
 
 const active = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const activePublicKey = active.publicKey.export({ type: 'spki', format: 'pem' }).toString();
@@ -133,6 +145,7 @@ function makeRow(overrides: Record<string, unknown> = {}) {
       },
       signingKeyAad()
     ),
+    signing_key_kms_key_arn: null,
     signing_public_key: signingKey.publicKey,
     signing_key_updated_at: new Date().toISOString(),
     signing_key_version: SIGNING_KEY_VERSION,
@@ -157,7 +170,8 @@ function makeCommit(overrides: { email?: string; timestamp?: number; extraHeader
 
 function createService(
   values: Record<string, string> = {},
-  envOverrides: Record<string, unknown> = {}
+  envOverrides: Record<string, unknown> = {},
+  dependencies?: GitHubUserAuthorizationDependencies
 ) {
   return new GitHubUserAuthorizationService(
     {
@@ -173,17 +187,22 @@ function createService(
         ...values,
       }),
     } as never,
-    {} as ExecutionContext
+    {} as ExecutionContext,
+    dependencies
   );
 }
 
-function verifySignature(signature: string, commit: Uint8Array) {
+function verifySignature(
+  signature: string,
+  commit: Uint8Array,
+  publicKey: string = signingKey.publicKey
+) {
   const directory = mkdtempSync(join(tmpdir(), 'kilo-gts-signing-'));
   try {
     const signaturePath = join(directory, 'commit.sig');
     const allowedPath = join(directory, 'allowed_signers');
     writeFileSync(signaturePath, signature);
-    writeFileSync(allowedPath, `${EMAIL} ${signingKey.publicKey}\n`);
+    writeFileSync(allowedPath, `${EMAIL} ${publicKey}\n`);
     try {
       execFileSync(
         'ssh-keygen',
@@ -532,12 +551,296 @@ describe('GitHubUserAuthorizationService.signCommitForUser', () => {
       })
     ).resolves.toEqual({ ok: false, reason: 'key_mismatch' });
   });
+
+  describe('Kilo-managed KMS signing (simulated KMS)', () => {
+    const kmsPair = generateKeyPairSync('ed25519');
+    let kmsPublicKey: string;
+
+    async function prepareKmsKey() {
+      if (!kmsPublicKey) {
+        const spki = kmsPair.publicKey.export({ type: 'spki', format: 'der' });
+        kmsPublicKey = await sshEd25519PublicKeyFromSpkiDer(new Uint8Array(spki));
+      }
+      database.row = makeRow({
+        signing_key_encrypted: null,
+        signing_key_kms_key_arn: KMS_KEY_ARN,
+        signing_public_key: kmsPublicKey,
+      });
+      return kmsPublicKey;
+    }
+
+    function makeDependencies(
+      signEd25519: (keyArn: string, message: Uint8Array) => Promise<Uint8Array>
+    ) {
+      const calls: Array<{ keyArn: string; message: Uint8Array }> = [];
+      const kmsCommitSigner = createKmsCommitSigner({
+        allowedAccountId: KMS_ACCOUNT,
+        signEd25519: async (keyArn, message) => {
+          calls.push({ keyArn, message });
+          return signEd25519(keyArn, message);
+        },
+      });
+      return {
+        calls,
+        dependencies: { kmsCommitSigner } satisfies GitHubUserAuthorizationDependencies,
+      };
+    }
+
+    const kmsSign = async (_keyArn: string, message: Uint8Array) =>
+      new Uint8Array(nodeSign(null, message, kmsPair.privateKey));
+
+    it('signs the 95-byte SSHSIG preimage and real ssh-keygen accepts it (simulated KMS)', async () => {
+      const publicKey = await prepareKmsKey();
+      const { calls, dependencies } = makeDependencies(kmsSign);
+      const commit = makeCommit();
+      const result = await createService({}, {}, dependencies).signCommitForUser({
+        kiloUserId: KILO_USER_ID,
+        githubUserId: GITHUB_USER_ID,
+        authorizationId: AUTHORIZATION_ID,
+        connectionGeneration: CONNECTION_GENERATION,
+        signingKeyVersion: SIGNING_KEY_VERSION,
+        commitBytes: commit,
+      });
+      expect(result.ok).toBe(true);
+      if (!result.ok) throw new Error('expected a signature');
+      verifySignature(result.signature, commit, publicKey);
+      expect(calls).toHaveLength(1);
+      expect(calls[0].keyArn).toBe(KMS_KEY_ARN);
+      const expectedPreimage = await buildGitCommitSshSigPreimage(commit);
+      expect(calls[0].message).toEqual(expectedPreimage);
+      expect(calls[0].message).toHaveLength(95);
+      expect(Buffer.from(calls[0].message).equals(Buffer.from(commit))).toBe(false);
+    });
+
+    it('rejects unauthorized and stale calls before any simulated KMS call', async () => {
+      await prepareKmsKey();
+      const { calls, dependencies } = makeDependencies(kmsSign);
+      const request = {
+        kiloUserId: KILO_USER_ID,
+        githubUserId: GITHUB_USER_ID,
+        authorizationId: AUTHORIZATION_ID,
+        connectionGeneration: CONNECTION_GENERATION,
+        signingKeyVersion: SIGNING_KEY_VERSION,
+        commitBytes: makeCommit(),
+      };
+      await expect(
+        createService(
+          {},
+          { GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS: 'another-user' },
+          dependencies
+        ).signCommitForUser(request)
+      ).resolves.toEqual({ ok: false, reason: 'feature_disabled' });
+      database.row = makeRow({
+        signing_key_encrypted: null,
+        signing_key_kms_key_arn: KMS_KEY_ARN,
+        signing_public_key: await prepareKmsKey(),
+        signing_key_version: SIGNING_KEY_VERSION + 1,
+      });
+      await expect(createService({}, {}, dependencies).signCommitForUser(request)).resolves.toEqual(
+        {
+          ok: false,
+          reason: 'stale_grant',
+        }
+      );
+      await prepareKmsKey();
+      await expect(
+        createService({}, {}, dependencies).signCommitForUser({
+          ...request,
+          commitBytes: makeCommit({ email: 'x@example.com' }),
+        })
+      ).resolves.toEqual({ ok: false, reason: 'committer_email_mismatch' });
+      expect(calls).toHaveLength(0);
+    });
+
+    it('refuses a KMS key ARN from another AWS account before any simulated KMS call', async () => {
+      const publicKey = await prepareKmsKey();
+      database.row = makeRow({
+        signing_key_encrypted: null,
+        signing_key_kms_key_arn: OTHER_ACCOUNT_KMS_KEY_ARN,
+        signing_public_key: publicKey,
+      });
+      const { calls, dependencies } = makeDependencies(kmsSign);
+      await expect(
+        createService({}, {}, dependencies).signCommitForUser({
+          kiloUserId: KILO_USER_ID,
+          githubUserId: GITHUB_USER_ID,
+          authorizationId: AUTHORIZATION_ID,
+          connectionGeneration: CONNECTION_GENERATION,
+          signingKeyVersion: SIGNING_KEY_VERSION,
+          commitBytes: makeCommit(),
+        })
+      ).resolves.toEqual({ ok: false, reason: 'key_unavailable' });
+      expect(calls).toHaveLength(0);
+    });
+
+    it.each([
+      ['DisabledException', 'key_unavailable', 400],
+      ['NotFoundException', 'key_unavailable', 400],
+      ['KMSInvalidStateException', 'key_unavailable', 400],
+      ['AccessDeniedException', 'signing_unavailable', 400],
+      ['ThrottlingException', 'signing_unavailable', 400],
+      ['KMSInternalException', 'signing_unavailable', 500],
+    ])(
+      'maps simulated KMS %s to %s without another key or signature',
+      async (code, reason, status) => {
+        await prepareKmsKey();
+        const { dependencies } = makeDependencies(async () => {
+          throw new AwsRequestError(status, code);
+        });
+        await expect(
+          createService({}, {}, dependencies).signCommitForUser({
+            kiloUserId: KILO_USER_ID,
+            githubUserId: GITHUB_USER_ID,
+            authorizationId: AUTHORIZATION_ID,
+            connectionGeneration: CONNECTION_GENERATION,
+            signingKeyVersion: SIGNING_KEY_VERSION,
+            commitBytes: makeCommit(),
+          })
+        ).resolves.toEqual({ ok: false, reason });
+      }
+    );
+
+    it('reports key_mismatch when the simulated KMS key differs from the stored public key', async () => {
+      await prepareKmsKey();
+      const other = generateKeyPairSync('ed25519');
+      const { calls, dependencies } = makeDependencies(
+        async (_keyArn, message) => new Uint8Array(nodeSign(null, message, other.privateKey))
+      );
+      await expect(
+        createService({}, {}, dependencies).signCommitForUser({
+          kiloUserId: KILO_USER_ID,
+          githubUserId: GITHUB_USER_ID,
+          authorizationId: AUTHORIZATION_ID,
+          connectionGeneration: CONNECTION_GENERATION,
+          signingKeyVersion: SIGNING_KEY_VERSION,
+          commitBytes: makeCommit(),
+        })
+      ).resolves.toEqual({ ok: false, reason: 'key_mismatch' });
+      expect(calls).toHaveLength(1);
+      expect((await prepareKmsKey()).startsWith('ssh-ed25519 ')).toBe(true);
+    });
+
+    it('uses one shared deadline across signer resolution and signing, returning before Git times out (simulated delay)', async () => {
+      await prepareKmsKey();
+      const request = {
+        kiloUserId: KILO_USER_ID,
+        githubUserId: GITHUB_USER_ID,
+        authorizationId: AUTHORIZATION_ID,
+        connectionGeneration: CONNECTION_GENERATION,
+        signingKeyVersion: SIGNING_KEY_VERSION,
+        commitBytes: makeCommit(),
+      };
+      let resolutionSignal: AbortSignal | undefined;
+      let signingSignal: AbortSignal | undefined;
+      let signCalls = 0;
+      const started = Date.now();
+      const dependencies: GitHubUserAuthorizationDependencies = {
+        kmsSignBudgetMs: 100,
+        kmsCommitSigner: async signal => {
+          resolutionSignal = signal;
+          await new Promise<void>(resolve => setTimeout(resolve, 60));
+          return {
+            async signCommit(_input, options) {
+              signCalls += 1;
+              signingSignal = options?.signal;
+              if (options?.signal?.aborted) {
+                throw new KmsCommitSigningError('signing_unavailable', 'KmsDeadlineExceeded');
+              }
+              await new Promise<never>((_, reject) => {
+                options?.signal?.addEventListener(
+                  'abort',
+                  () =>
+                    reject(new KmsCommitSigningError('signing_unavailable', 'KmsDeadlineExceeded')),
+                  { once: true }
+                );
+              });
+              throw new Error('unreachable');
+            },
+          };
+        },
+      };
+      await expect(createService({}, {}, dependencies).signCommitForUser(request)).resolves.toEqual(
+        { ok: false, reason: 'signing_unavailable' }
+      );
+      expect(signCalls).toBe(1);
+      expect(signingSignal).toBe(resolutionSignal);
+      expect(resolutionSignal?.aborted).toBe(true);
+      expect(Date.now() - started).toBeLessThan(500);
+    });
+
+    it('does not call signing after signer resolution consumes the shared deadline', async () => {
+      await prepareKmsKey();
+      let signCalls = 0;
+      const started = Date.now();
+      const dependencies: GitHubUserAuthorizationDependencies = {
+        kmsSignBudgetMs: 40,
+        kmsCommitSigner: async signal => {
+          await new Promise<never>((_, reject) => {
+            signal.addEventListener(
+              'abort',
+              () => reject(new KmsCommitSigningError('signing_unavailable', 'KmsDeadlineExceeded')),
+              { once: true }
+            );
+          });
+          return {
+            async signCommit() {
+              signCalls += 1;
+              return '';
+            },
+          };
+        },
+      };
+      await expect(
+        createService({}, {}, dependencies).signCommitForUser({
+          kiloUserId: KILO_USER_ID,
+          githubUserId: GITHUB_USER_ID,
+          authorizationId: AUTHORIZATION_ID,
+          connectionGeneration: CONNECTION_GENERATION,
+          signingKeyVersion: SIGNING_KEY_VERSION,
+          commitBytes: makeCommit(),
+        })
+      ).resolves.toEqual({ ok: false, reason: 'signing_unavailable' });
+      expect(signCalls).toBe(0);
+      expect(Date.now() - started).toBeLessThan(500);
+    });
+  });
 });
 
 describe('terminal revocation', () => {
-  it('clears the signing key and advances its revision without touching credential_version', async () => {
+  it('clears the signing key, enqueues KMS cleanup, and advances its revision without touching credential_version', async () => {
     const service = createService();
-    const row = makeRow();
+    const row = makeRow({
+      signing_key_encrypted: null,
+      signing_key_kms_key_arn: KMS_KEY_ARN,
+      signing_public_key: 'ssh-ed25519 AAAA',
+    });
+    const updates: Array<Record<string, unknown>> = [];
+    const inserts: Array<Record<string, unknown>> = [];
+    const tx = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            for: async () => [{ kmsKeyArn: KMS_KEY_ARN }],
+          }),
+        }),
+      }),
+      update: () => ({
+        set: (values: Record<string, unknown>) => {
+          updates.push(values);
+          return {
+            where: () => ({
+              returning: async () => [{ id: AUTHORIZATION_ID }],
+            }),
+          };
+        },
+      }),
+      insert: () => ({
+        values: (values: Record<string, unknown>) => {
+          inserts.push(values);
+          return { onConflictDoNothing: async () => undefined };
+        },
+      }),
+    };
     await (
       service as unknown as {
         revokeCurrentGeneration: (
@@ -547,27 +850,21 @@ describe('terminal revocation', () => {
         ) => Promise<void>;
       }
     ).revokeCurrentGeneration(
-      {
-        update: () => ({
-          set: (values: Record<string, unknown>) => {
-            database.updates.push(values);
-            return { where: async () => undefined };
-          },
-        }),
-      },
+      { transaction: async (run: (value: typeof tx) => Promise<void>) => run(tx) },
       row,
       'github_token_rejected'
     );
-    const update = database.updates.at(-1);
-    expect(update).toMatchObject({
+    expect(updates.at(-1)).toMatchObject({
       revoked_at: expect.any(String),
       revocation_reason: 'github_token_rejected',
       signing_key_encrypted: null,
+      signing_key_kms_key_arn: null,
       signing_public_key: null,
       signing_key_updated_at: null,
     });
-    expect(update).not.toHaveProperty('credential_version');
-    expect(update).toHaveProperty('signing_key_version');
+    expect(updates.at(-1)).not.toHaveProperty('credential_version');
+    expect(updates.at(-1)).toHaveProperty('signing_key_version');
+    expect(inserts).toEqual([{ kms_key_arn: KMS_KEY_ARN, reason: 'revoked' }]);
   });
 });
 
@@ -665,5 +962,27 @@ describe('GitHubUserAuthorizationService.selectUserAuthorization', () => {
     });
     expect(selection).toMatchObject({ selected: true, gitSigning: { signingKeyVersion: 3 } });
     expect(database.membershipQueries).toBe(0);
+  });
+
+  it('grants signing for a Kilo-managed KMS key row', async () => {
+    database.row = makeRow({
+      signing_key_encrypted: null,
+      signing_key_kms_key_arn: KMS_KEY_ARN,
+    });
+    const selection = await createService().selectUserAuthorization({
+      userId: KILO_USER_ID,
+      githubRepo: 'acme/repo',
+      allowCommitSigning: true,
+    });
+    expect(selection).toMatchObject({
+      selected: true,
+      gitSigning: {
+        authorizationId: AUTHORIZATION_ID,
+        githubUserId: GITHUB_USER_ID,
+        connectionGeneration: CONNECTION_GENERATION,
+        signingKeyVersion: SIGNING_KEY_VERSION,
+      },
+    });
+    expect(JSON.stringify(selection)).not.toContain(KMS_KEY_ARN);
   });
 });

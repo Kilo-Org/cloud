@@ -164,6 +164,7 @@ import {
   impact_advocate_reward_redemptions,
   impact_conversion_reports,
   github_branch_pull_requests,
+  github_signing_key_cleanups,
   user_github_app_tokens,
   github_install_states,
   github_connection_attempts,
@@ -2487,6 +2488,18 @@ export async function anonymizeCloudUserData(
         inArray(coding_plan_subscriptions.status, ['active', 'past_due'])
       )
     );
+  const githubSigningKeys = await tx
+    .select({ kmsKeyArn: user_github_app_tokens.signing_key_kms_key_arn })
+    .from(user_github_app_tokens)
+    .where(eq(user_github_app_tokens.kilo_user_id, userId));
+  for (const key of githubSigningKeys) {
+    if (key.kmsKeyArn) {
+      await tx
+        .insert(github_signing_key_cleanups)
+        .values({ kms_key_arn: key.kmsKeyArn, reason: 'user_deleted' })
+        .onConflictDoNothing();
+    }
+  }
   await tx.delete(user_github_app_tokens).where(eq(user_github_app_tokens.kilo_user_id, userId));
   await tx.delete(byok_api_keys).where(eq(byok_api_keys.kilo_user_id, userId));
   // Only the connections this person owns: the organization's shared-services

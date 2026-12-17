@@ -213,8 +213,9 @@ environment or profile pass through as given.
 12. The builder MUST retire its grant before it reports a ready build. A ready
     report while an alias can still resolve MUST fail the build. A renewal
     that finishes after the retirement MUST NOT restore the grant. A build
-    that received no aliases has no grant to retire. A repository URL that no
-    alias can serve MUST fail the build at once, as not retryable.
+    that received no aliases has no grant to retire. A repository URL or a
+    GitLab instance that no alias can serve MUST fail the build at once, as
+    not retryable.
 
 ### Sandbox allocation precedence
 

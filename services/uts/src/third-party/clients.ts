@@ -217,7 +217,11 @@ async function refresh(
     }
     case 'refused':
       console.warn(
-        JSON.stringify({ event: 'uts.client_metadata.refused', reason: fetched.reason })
+        JSON.stringify({
+          event: 'uts.client_metadata.refused',
+          clientId,
+          reason: fetched.reason,
+        })
       );
       return remember(
         deps,
@@ -227,7 +231,11 @@ async function refresh(
       );
     case 'unavailable':
       console.warn(
-        JSON.stringify({ event: 'uts.client_metadata.unavailable', reason: fetched.reason })
+        JSON.stringify({
+          event: 'uts.client_metadata.unavailable',
+          clientId,
+          reason: fetched.reason,
+        })
       );
       return remember(
         deps,

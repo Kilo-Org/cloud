@@ -11,8 +11,24 @@ export async function firstPartyProof(
   url: string
 ): Promise<DpopProof | Response> {
   const check = await verifyDpopProof(request, 'POST', url, Math.floor(Date.now() / 1000));
-  if (check.status === 'missing') return invalidDpopProof('a DPoP proof is required');
+  if (check.status === 'missing') {
+    console.warn(
+      JSON.stringify({
+        event: 'uts.dpop.refused',
+        reason: 'missing',
+        path: new URL(url).pathname,
+      })
+    );
+    return invalidDpopProof('a DPoP proof is required');
+  }
   if (check.status === 'invalid') {
+    console.warn(
+      JSON.stringify({
+        event: 'uts.dpop.refused',
+        reason: check.reason,
+        path: new URL(url).pathname,
+      })
+    );
     return invalidDpopProof(`the DPoP proof is invalid: ${check.reason}`);
   }
   return check.proof;

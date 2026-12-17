@@ -19,6 +19,7 @@ export type AccountErrorCode =
   | 'org_mismatch'
   | 'access_denied'
   | 'not_found'
+  | 'bot_user_not_found'
   | 'limit_reached'
   | 'not_flagged'
   | 'lapsed'

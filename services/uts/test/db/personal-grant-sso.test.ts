@@ -4,6 +4,7 @@ import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { identityStoreAttestations } from '../../src/attest/store';
 import { IdentityStore } from '../../src/db/client';
+import { personalGrantRefOf } from '../../src/grants/personal-sso';
 import {
   type DeviceContext,
   type ExchangeCodeInput,
@@ -82,7 +83,22 @@ function ssoDomain() {
       workosConnectionId: `conn_${randomUUID()}`,
       workosOrganizationId: `workos_${randomUUID()}`,
     });
-  return { domain, proof };
+  return { orgId, domain, proof };
+}
+
+/** A store whose first binding pre-read misses an approval that commits before the transaction. */
+function stalePreReadStore(real: IdentityStore): IdentityStore {
+  let preRead = true;
+  return new Proxy(real, {
+    get(target, property) {
+      if (property === 'drizzle' && preRead) {
+        preRead = false;
+        return async () => null;
+      }
+      const value = Reflect.get(target, property, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
 }
 
 type BrowserProof = { workosConnectionId: string; workosOrganizationId: string | null };
@@ -250,7 +266,7 @@ describe.each(['scoped', 'unscoped'] as const)('personal %s ticket issuance', fo
   it.each(['matching', 'missing', 'foreign'] as const)(
     'checks %s proof against the primary-email domain',
     async kind => {
-      const { domain, proof } = ssoDomain();
+      const { orgId, domain, proof } = ssoDomain();
       const email = `employee@${domain}`;
       const accountId = await insertAccountWithEmail(email);
       const session =
@@ -327,6 +343,8 @@ describe.each(['scoped', 'unscoped'] as const)('personal %s ticket issuance', fo
             mode: 'observe',
             hasProof: kind === 'foreign',
             clientKind: 'first_party',
+            orgId,
+            grantRef: personalGrantRefOf(fixture.exchange.grantId),
           })
         );
       } finally {
@@ -538,7 +556,7 @@ describe('personal grant domain SSO', () => {
   it.each(['missing', 'foreign'] as const)(
     'logs and allows %s proof under observe, refuses under enforce',
     async kind => {
-      const { domain } = ssoDomain();
+      const { orgId, domain } = ssoDomain();
       const email = `employee@${domain}`;
       const accountId = await insertAccountWithEmail(email);
       const session =
@@ -560,9 +578,12 @@ describe('personal grant domain SSO', () => {
           mode: 'observe',
           hasProof: kind === 'foreign',
           clientKind: 'first_party',
+          orgId,
+          grantRef: personalGrantRefOf(fixture.exchange.grantId),
         });
         expect(lines.join('\n')).not.toContain(email);
         expect(lines.join('\n')).not.toContain(accountId);
+        expect(lines.join('\n')).not.toContain(fixture.exchange.grantId);
 
         expect(await enforceGrants.refreshFirstParty(refreshInput(fixture))).toEqual({
           outcome: 'invalid_grant',
@@ -834,7 +855,16 @@ describe('personal device-code exchange domain SSO', () => {
         lines
           .map(line => JSON.parse(line) as Record<string, unknown>)
           .find(entry => entry.event === 'uts.grant.personal_domain_sso_mismatch')
-      ).toMatchObject({ flow: 'device_code', mode: 'observe', clientKind: 'first_party' });
+      ).toEqual({
+        event: 'uts.grant.personal_domain_sso_mismatch',
+        flow: 'device_code',
+        mode: 'observe',
+        hasProof: false,
+        clientKind: 'first_party',
+        orgId,
+        grantRef: personalGrantRefOf(observedGrantId),
+      });
+      expect(lines.join('\n')).not.toContain(observedGrantId);
     } finally {
       warn.mockRestore();
     }
@@ -859,5 +889,22 @@ describe('personal device-code exchange domain SSO', () => {
       [sha256(enforcedCode)]
     );
     expect(codeRows.rows).toEqual([{ status: 'approved' }]);
+  });
+
+  it('re-reads the binding for a personal device code approved after pre-read', async () => {
+    const accountId = await insertAccountWithEmail(`user-${randomUUID()}@plain.example`);
+    const { code } = await approvedPersonalDeviceCode(
+      enforceSignIn,
+      await browserSession(accountId)
+    );
+    const racing = identityStoreSignIn(
+      stalePreReadStore(new IdentityStore(app)),
+      authorityFixture.sso,
+      { freshOrgs: authorityFixture.orgs, personalDomainSsoMode: 'enforce' }
+    );
+    const grantId = randomUUID();
+    expect(await racing.exchangeDeviceCode(deviceExchangeInput(code, grantId))).toMatchObject({
+      outcome: 'issued',
+    });
   });
 });

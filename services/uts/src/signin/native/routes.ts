@@ -789,7 +789,7 @@ export async function handleNativeEmailStart(
       code,
     });
     if (sent !== 'sent') {
-      return sent === 'retryable'
+      return sent.outcome === 'retryable'
         ? retryLater()
         : refusal('delivery_failed', 'the sign-in email could not be sent');
     }

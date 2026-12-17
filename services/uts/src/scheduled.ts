@@ -1,6 +1,6 @@
 import { errorFields, runMaintenance, step } from './audit/maintenance';
 import { AUDIT_SHARD_COUNT } from './audit/relay';
-import { withIdentityStore } from './db/client';
+import { type WaitUntil, withIdentityStore } from './db/client';
 import { getAuditRelayStub, getLoginRotationStub, KEY_SET_SHARD_COUNT } from './dos/stubs';
 import { readConfig, type Env, type UtsConfig } from './env';
 import { identityStoreBinding } from './grants/binding';
@@ -97,6 +97,22 @@ export async function refreshParkedKeySetShard(
 }
 
 /**
+ * The minute cron runs every maintenance step on one connection; 60 s keeps partition DDL and row
+ * batches from being cut off by the request path's 15 s operation deadline.
+ */
+export const MAINTENANCE_DEADLINE_MS = 60_000;
+
+/** Runs one cron run's identity-store maintenance on its own connection within that deadline. */
+export function runScheduledMaintenance(
+  connectionString: string,
+  context: WaitUntil
+): Promise<void> {
+  return withIdentityStore(connectionString, context, store => runMaintenance(store), {
+    operationDeadlineMillis: MAINTENANCE_DEADLINE_MS,
+  });
+}
+
+/**
  * The minute cron: keeps the 8 shard relays running and refreshes one parked key-set shard at the
  * top of each hour (keyed by `controller.scheduledTime`, so slow maintenance or late dispatch
  * never skips a shard); on one connection ends long transactions, maintains audit partitions,
@@ -119,9 +135,7 @@ export async function scheduled(
     : Date.now();
   await startRelays(env, config);
   await step('keyset_parked_shard', () => refreshParkedKeySetShard(env, config, scheduledTimeMs));
-  await step('connect', () =>
-    withIdentityStore(binding.connectionString, context, store => runMaintenance(store))
-  );
+  await step('connect', () => runScheduledMaintenance(binding.connectionString, context));
   await step('notices', async () =>
     noticeStep(
       await mailSettingsFor(env, () => readUtsSecrets(env, config, context), config),

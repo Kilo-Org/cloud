@@ -2585,7 +2585,7 @@ raw query strings out of `cloudflare-logpush`):
 | `uts.audit_partitions.runway_short` | Fewer than today's and the next 7 days' partitions exist |
 | `uts.oauth_rows.behind`, `uts.sign_in_rows.behind`, `uts.provider_sign_in_rows.behind` | A kind still deleted a full batch on the run's last maintenance call |
 | `uts.maintenance.transaction_ended` | The cron ended a UTS session whose transaction passed 30 seconds (`login`, `ageSeconds`) |
-| `uts.maintenance.failed` | A cron step failed (`step`, `sqlState`, `constraint`, `table`) |
+| `uts.maintenance.failed` | A cron step failed (`step`, `sqlState`, `constraint`, `table`, `systemCode`) |
 
 `uts.maintain_audit_partitions()` runs one step per call: it creates the first missing partition of
 the next 7 days. Otherwise it takes the first partition whose upper bound, as attached, is at least

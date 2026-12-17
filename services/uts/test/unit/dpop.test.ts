@@ -1,7 +1,8 @@
 import { Buffer } from 'node:buffer';
 import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { jktOfParameter, verifyDpopProof } from '../../src/oauth/dpop';
+import { firstPartyProof } from '../../src/oauth/proof';
 
 const TOKEN_URL = 'https://uts.kiloapps.io/token';
 const NOW = 1_800_000_000;
@@ -127,6 +128,30 @@ describe('DPoP proof verification', () => {
       .sign(new Uint8Array(32));
     expect(await verify(request(symmetric))).toEqual({ status: 'invalid', reason: 'proof header' });
     expect((await verify(request('x'.repeat(5000)))).status).toBe('invalid');
+  });
+
+  it('logs a refused first-party proof by reason and path without the proof value', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const missing = await firstPartyProof(new Request(TOKEN_URL, { method: 'POST' }), TOKEN_URL);
+      expect(missing).toBeInstanceOf(Response);
+      const { token } = await proof({
+        htu: 'https://uts.kiloapps.io/revoke',
+        iat: Math.floor(Date.now() / 1000),
+      });
+      const invalid = await firstPartyProof(
+        new Request(TOKEN_URL, { method: 'POST', headers: { DPoP: token } }),
+        TOKEN_URL
+      );
+      expect(invalid).toBeInstanceOf(Response);
+      expect(warn.mock.calls.map(call => JSON.parse(String(call[0])))).toEqual([
+        { event: 'uts.dpop.refused', reason: 'missing', path: '/token' },
+        { event: 'uts.dpop.refused', reason: 'htu', path: '/token' },
+      ]);
+      expect(warn.mock.calls.flat().join('\n')).not.toContain(token);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('decodes a dpop_jkt parameter of 32 bytes only', () => {

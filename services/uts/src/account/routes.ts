@@ -334,6 +334,12 @@ async function createBotKey(
       return gateRequiredResponse();
     case 'not_org_admin':
       return notOrgAdmin();
+    case 'bot_user_not_found':
+      return accountError(
+        'bot_user_not_found',
+        404,
+        'the bot user is not an active member of the organization'
+      );
     case 'org_sso_required':
       return orgSsoRequired();
     case 'unavailable':
@@ -542,6 +548,13 @@ async function botKeyRoute(
         if (result.outcome === 'invalid_session') return invalidSession(deps.config);
         if (result.outcome === 'invalid_request') {
           return accountError('invalid_request', 400, result.message ?? 'invalid OIDC policy');
+        }
+        if (result.outcome === 'bot_user_not_found') {
+          return accountError(
+            'bot_user_not_found',
+            404,
+            'the bot user is not an active member of the organization'
+          );
         }
         if (result.outcome === 'org_sso_required') return orgSsoRequired();
         if (result.outcome === 'unavailable') return dependencyUnavailable(2);

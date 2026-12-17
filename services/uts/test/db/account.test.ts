@@ -715,6 +715,33 @@ describe('org bot keys', () => {
     expect(await eventsText()).not.toContain(token);
   });
 
+  it('refuses a bot key whose bot user is not an active organization member', async () => {
+    const { orgId, admin } = await organization();
+    const botUserId = `bot-sa-${randomUUID()}`;
+    expect(
+      (await account.createBotKey({ ...botKeyInput(admin, orgId).input, botUserId })).outcome
+    ).toBe('bot_user_not_found');
+    authorityFixture.member(botUserId, orgId, 'member');
+    expect(
+      (await account.createBotKey({ ...botKeyInput(admin, orgId).input, botUserId })).outcome
+    ).toBe('created');
+  });
+
+  it('refuses an OIDC policy whose bot user is not an active organization member', async () => {
+    const { orgId, admin } = await organization();
+    const botUserId = `bot-sa-${randomUUID()}`;
+    expect(
+      await account.createOidcPolicy({
+        ...admin,
+        orgId,
+        botUserId,
+        name: 'ci',
+        issuer: 'https://issuer.example',
+        subjectPattern: 'repo:example',
+      })
+    ).toEqual({ outcome: 'bot_user_not_found' });
+  });
+
   it('checks its organization by id, so a list longer than the answer cap never truncates it', async () => {
     const { orgId, admin } = await organization();
     const asks: UtsOrgsListRequest[] = [];

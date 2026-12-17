@@ -204,6 +204,35 @@ describe('the third-party client resolver', () => {
     });
   });
 
+  it('logs the public client id with a metadata refusal or outage', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const refusedStore = fakeStore({ readClient: async () => null });
+      const refused = await thirdPartyClients(
+        resolverDeps(refusedStore.access, async () => new Response('', { status: 404 }))
+      )(CLIENT_ID, ADDRESS);
+      expect(refused).toEqual({ kind: 'refused', reason: 'status 404' });
+      const unavailableStore = fakeStore({ readClient: async () => null });
+      const unavailable = await thirdPartyClients(
+        resolverDeps(unavailableStore.access, async () => new Response('', { status: 503 }))
+      )(CLIENT_ID, ADDRESS);
+      expect(unavailable.kind).toBe('unavailable');
+      const lines = warn.mock.calls.map(call => JSON.parse(String(call[0])));
+      expect(lines).toContainEqual({
+        event: 'uts.client_metadata.refused',
+        clientId: CLIENT_ID,
+        reason: 'status 404',
+      });
+      expect(lines).toContainEqual({
+        event: 'uts.client_metadata.unavailable',
+        clientId: CLIENT_ID,
+        reason: 'status 503',
+      });
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it('keeps pre-registered clients store-only even when the row is unavailable', async () => {
     let cached: CachedClient | null = registeredClient();
     const store = fakeStore({ readClient: async () => cached });

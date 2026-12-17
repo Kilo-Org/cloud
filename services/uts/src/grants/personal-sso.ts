@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { OrgBinding } from '../sso-authority/prefetch';
 import {
   browserSessionProofMatches,
@@ -35,6 +36,11 @@ export type PersonalGrantSso = {
   mode: PersonalDomainSsoMode;
   sessionSso: OrgAuthority | null | undefined;
   domainSso: OrgAuthority | null | undefined;
+  /**
+   * The binding pre-read found no approved grant. A device-code exchange that then finds an
+   * approved code rolls back and re-reads its binding instead of deciding on the empty pre-read.
+   */
+  bindingMissing?: true;
 };
 
 /** The personal answers of a statement that resolved none: every check below is skipped. */
@@ -60,16 +66,24 @@ export type PersonalGrantFlow =
  * one, and the primary-email domain's authority. The domain answer comes from the same live
  * resolve `requiredSsoOrganization` wraps, kept whole because the statement compares the stored
  * proof against its connections (`proofMatches`). A binding that found no grant answers an
- * unavailable domain, so a grant the transaction then finds refuses retryable under `enforce`
- * instead of passing unchecked. An organization-bound binding needs no personal answers: both
- * stay `null` (resolved-absent), and its own organization authority governs instead.
+ * unavailable domain and marks the pre-read missing, so a grant the transaction then finds cannot
+ * pass unchecked under `enforce` and the device exchange re-reads its binding once. An
+ * organization-bound binding needs no personal answers: both stay `null` (resolved-absent), and
+ * its own organization authority governs instead.
  */
 export async function resolvePersonalGrantSso(
   ports: Pick<AuthorityPorts, 'sso'>,
   binding: OrgBinding | null,
   mode: PersonalDomainSsoMode
 ): Promise<PersonalGrantSso> {
-  if (binding === null) return { mode, sessionSso: null, domainSso: { kind: 'unavailable' } };
+  if (binding === null) {
+    return {
+      mode,
+      sessionSso: null,
+      domainSso: { kind: 'unavailable' },
+      bindingMissing: true,
+    };
+  }
   if (binding.orgId !== null) return { mode, sessionSso: null, domainSso: null };
   const connectionId = binding.ssoConnectionId ?? null;
   const [sessionSso, domainSso]: [OrgAuthority | null, OrgAuthority | null] = await Promise.all([
@@ -138,6 +152,18 @@ export type PersonalGrantSsoDecision =
   | { ok: true }
   | { ok: false; reason: 'original_connection' | 'domain_sso' };
 
+export type PersonalGrantSsoMeta = {
+  flow: PersonalGrantFlow;
+  clientKind: 'first_party' | 'third_party';
+  /** The grant's identifier, hashed before logging so the log carries no raw identifier. */
+  grantId?: string;
+};
+
+/** A fixed, non-reversible reference to a grant identifier for the mismatch log line. */
+export function personalGrantRefOf(grantId: string): string {
+  return createHash('sha256').update(grantId).digest('hex').slice(0, 16);
+}
+
 /**
  * The personal-grant SSO decision, distinguishing the two refusal reasons. A grant carrying a
  * proof keeps its original-connection check whatever the mode: a dead connection refuses, and
@@ -154,7 +180,7 @@ export type PersonalGrantSsoDecision =
 export function personalGrantSsoDecision(
   personal: PersonalGrantSso,
   proof: PersonalProof,
-  meta: { flow: PersonalGrantFlow; clientKind: 'first_party' | 'third_party' }
+  meta: PersonalGrantSsoMeta
 ): PersonalGrantSsoDecision {
   if (!personalOriginalConnectionAllows(personal, proof))
     return { ok: false, reason: 'original_connection' };
@@ -181,6 +207,7 @@ export function personalGrantSsoDecision(
   }
   if (!domainRequiresSso(domainSso)) return { ok: true };
   if (domainSso.kind === 'ok' && proofMatches(domainSso, proof)) return { ok: true };
+  const orgId = domainSso.kind === 'ok' ? domainSso.appOrganizationId : undefined;
   console.warn(
     JSON.stringify({
       event: 'uts.grant.personal_domain_sso_mismatch',
@@ -188,6 +215,8 @@ export function personalGrantSsoDecision(
       mode,
       hasProof: proof.connection !== null,
       clientKind: meta.clientKind,
+      ...(orgId === undefined ? {} : { orgId }),
+      ...(meta.grantId === undefined ? {} : { grantRef: personalGrantRefOf(meta.grantId) }),
     })
   );
   return mode === 'observe' ? { ok: true } : { ok: false, reason: 'domain_sso' };
@@ -197,7 +226,7 @@ export function personalGrantSsoDecision(
 export function personalGrantSsoAllows(
   personal: PersonalGrantSso,
   proof: PersonalProof,
-  meta: { flow: PersonalGrantFlow; clientKind: 'first_party' | 'third_party' }
+  meta: PersonalGrantSsoMeta
 ): boolean {
   return personalGrantSsoDecision(personal, proof, meta).ok;
 }

@@ -139,7 +139,6 @@ export class KiloClawInternalClient {
     ctx?: RequestContext
   ): Promise<Response> {
     const sender = resolveServiceSenderAuth({
-      localSts: true,
       url: KILOCLAW_API_URL,
       productionOrigin: KILOCLAW_PRODUCTION_ORIGIN,
       runtime: process.env,

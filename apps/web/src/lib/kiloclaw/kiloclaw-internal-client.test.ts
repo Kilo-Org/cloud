@@ -37,7 +37,7 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
-it('sends only the scoped bearer to the canonical production origin for JSON and archive requests', async () => {
+it('sends only the scoped bearer for production JSON and archive requests', async () => {
   const archive = new Response(new Uint8Array([0x50, 0x4b]));
   const fetchSpy = jest
     .spyOn(global, 'fetch')
@@ -46,7 +46,7 @@ it('sends only the scoped bearer to the canonical production origin for JSON and
   const client = new KiloClawInternalClient();
 
   await expect(client.listVersions()).resolves.toEqual([]);
-  await expect(client.exportOpenclawWorkspace('user-123', { format: 'zip' })).resolves.toBe(archive);
+  await expect(client.exportOpenclawWorkspace('user-1', { format: 'zip' })).resolves.toBe(archive);
 
   expect(mint.mock.calls).toEqual([
     ['production', { audience: 'kiloclaw', scope: 'kiloclaw:platform.web.call' }],
@@ -61,12 +61,12 @@ it('sends only the scoped bearer to the canonical production origin for JSON and
     [`${productionOrigin}/api/platform/versions`, options],
     [
       `${productionOrigin}/api/platform/files/export-openclaw-workspace`,
-      { ...options, method: 'POST', body: JSON.stringify({ userId: 'user-123', format: 'zip' }) },
+      { ...options, method: 'POST', body: JSON.stringify({ userId: 'user-1', format: 'zip' }) },
     ],
   ]);
 });
 
-it('refuses to send in production when STS cannot supply a credential, even with a legacy key', async () => {
+it('refuses to use the legacy key when the production STS credential is unavailable', async () => {
   mint.mockRejectedValue(new Error('missing STS credential'));
   jest.spyOn(console, 'error').mockImplementation(() => {});
   const fetchSpy = jest.spyOn(global, 'fetch').mockRejectedValue(new Error('unexpected fetch'));
@@ -91,11 +91,11 @@ it('rejects a noncanonical production destination before minting or sending', as
   expect(fetchSpy).not.toHaveBeenCalled();
 });
 
-it('uses only the legacy key in local development without STS', async () => {
+it('uses the legacy key locally even when a loopback STS issuer is configured', async () => {
   delete process.env.VERCEL;
   delete process.env.VERCEL_ENV;
   delete process.env.VERCEL_TARGET_ENV;
-  delete process.env.STS_URL;
+  process.env.STS_URL = 'http://localhost:8825';
   process.env.KILOCLAW_API_URL = 'http://localhost:8795';
   const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(Response.json([]));
 

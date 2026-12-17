@@ -209,16 +209,161 @@ function statementStart(text: string): string {
   }
 }
 
-async function applyDrizzleMigration(client: pg.Client, source: string): Promise<void> {
+const IDENTIFIER = String.raw`(?:"(?:[^"]|"")*"|[A-Za-z_][A-Za-z0-9_$]*)`;
+const CONCURRENT_INDEX_START = /^CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\b/i;
+const CONCURRENT_INDEX_IF_NOT_EXISTS =
+  /^CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+IF\s+NOT\s+EXISTS\b/i;
+const CONCURRENT_INDEX_STATEMENT = new RegExp(
+  `^CREATE\\s+(?:UNIQUE\\s+)?INDEX\\s+CONCURRENTLY\\s+(?:(${IDENTIFIER})\\.)?(${IDENTIFIER})\\s+ON\\s+(?:ONLY\\s+)?(?:(${IDENTIFIER})\\.)?(${IDENTIFIER})\\s`,
+  'i'
+);
+const TRANSACTION_CONTROL = /^(begin|start|commit|end|rollback|abort|savepoint|release|prepare)\b/i;
+
+export type ConcurrentIndexStatement = {
+  text: string;
+  indexSchema: string;
+  indexName: string;
+  tableSchema: string;
+  tableName: string;
+};
+
+export type DrizzleMigrationPlan =
+  | { mode: 'transactional'; statements: string[] }
+  | { mode: 'concurrent'; statements: ConcurrentIndexStatement[] };
+
+function unquoteIdentifier(token: string): string {
+  return token.startsWith('"') ? token.slice(1, -1).replaceAll('""', '"') : token.toLowerCase();
+}
+
+function quoteIdentifier(name: string): string {
+  return `"${name.replaceAll('"', '""')}"`;
+}
+
+export function parseDrizzleMigration(source: string): DrizzleMigrationPlan {
   const statements = source.split('--> statement-breakpoint').map(statementStart).filter(Boolean);
   if (statements.length === 0) throw new MigrationStateError('Empty Drizzle migration');
-  await client.query('SET LOCAL ROLE uts_owner');
   for (const text of statements) {
-    if (/^(begin|start|commit|end|rollback|abort|savepoint|release|prepare)\b/i.test(text)) {
+    if (TRANSACTION_CONTROL.test(text)) {
       throw new MigrationStateError('Drizzle migrations may not control transactions');
     }
+  }
+  const concurrent = statements.map(text => CONCURRENT_INDEX_START.test(text));
+  if (concurrent.some(Boolean) && concurrent.some(flag => !flag)) {
+    throw new MigrationStateError(
+      'Drizzle migrations may not mix concurrent index builds with transactional statements'
+    );
+  }
+  if (!concurrent.some(Boolean)) return { mode: 'transactional', statements };
+  const parsed: ConcurrentIndexStatement[] = [];
+  for (const text of statements) {
+    if (CONCURRENT_INDEX_IF_NOT_EXISTS.test(text)) {
+      throw new MigrationStateError('Concurrent index builds may not use IF NOT EXISTS');
+    }
+    const match = CONCURRENT_INDEX_STATEMENT.exec(text);
+    if (!match?.[2] || !match[4]) {
+      throw new MigrationStateError('Unrecognized concurrent index statement');
+    }
+    const tableSchema = match[3] === undefined ? 'public' : unquoteIdentifier(match[3]);
+    parsed.push({
+      text,
+      indexSchema: match[1] === undefined ? tableSchema : unquoteIdentifier(match[1]),
+      indexName: unquoteIdentifier(match[2]),
+      tableSchema,
+      tableName: unquoteIdentifier(match[4]),
+    });
+  }
+  return { mode: 'concurrent', statements: parsed };
+}
+
+async function applyDrizzleMigration(
+  client: pg.Client,
+  statements: readonly string[]
+): Promise<void> {
+  await client.query('SET LOCAL ROLE uts_owner');
+  for (const text of statements) {
     // The extended protocol rejects a second statement, including hidden transaction control.
     await client.query({ text, queryMode: 'extended' });
+  }
+}
+
+async function concurrentIndexValidity(
+  client: pg.Client,
+  statement: ConcurrentIndexStatement
+): Promise<boolean | undefined> {
+  const { rows } = await client.query<{ valid: boolean }>(
+    `SELECT i.indisvalid AS valid
+     FROM pg_catalog.pg_index AS i
+     JOIN pg_catalog.pg_class AS index_class ON index_class.oid = i.indexrelid
+     JOIN pg_catalog.pg_namespace AS index_namespace ON index_namespace.oid = index_class.relnamespace
+     JOIN pg_catalog.pg_class AS table_class ON table_class.oid = i.indrelid
+     JOIN pg_catalog.pg_namespace AS table_namespace ON table_namespace.oid = table_class.relnamespace
+     WHERE index_namespace.nspname = $1 AND index_class.relname = $2
+       AND table_namespace.nspname = $3 AND table_class.relname = $4`,
+    [statement.indexSchema, statement.indexName, statement.tableSchema, statement.tableName]
+  );
+  return rows[0]?.valid;
+}
+
+async function applyConcurrentIndexMigration(
+  client: pg.Client,
+  statements: readonly ConcurrentIndexStatement[]
+): Promise<void> {
+  let failure: unknown;
+  let failed = false;
+  try {
+    await client.query('SET ROLE uts_owner');
+    // Concurrent index builds may wait indefinitely for competing transactions.
+    await client.query('SET statement_timeout = 0');
+    await client.query('SET lock_timeout = 0');
+    for (const statement of statements) {
+      const valid = await concurrentIndexValidity(client, statement);
+      if (valid === true) continue;
+      if (valid === false) {
+        await client.query({
+          text: `DROP INDEX CONCURRENTLY IF EXISTS ${quoteIdentifier(statement.indexSchema)}.${quoteIdentifier(statement.indexName)}`,
+          queryMode: 'extended',
+        });
+      }
+      await client.query({ text: statement.text, queryMode: 'extended' });
+    }
+    for (const statement of statements) {
+      if ((await concurrentIndexValidity(client, statement)) !== true) {
+        throw new MigrationStateError(
+          `Concurrent index ${statement.indexSchema}.${statement.indexName} is not valid`
+        );
+      }
+    }
+  } catch (error) {
+    failure = error;
+    failed = true;
+  }
+  let cleanupFailure: unknown;
+  let cleanupFailed = false;
+  for (const reset of ['RESET lock_timeout', 'RESET statement_timeout', 'RESET ROLE']) {
+    try {
+      await client.query(reset);
+    } catch (error) {
+      if (!cleanupFailed) {
+        cleanupFailure = error;
+        cleanupFailed = true;
+      }
+    }
+  }
+  if (failed) throw failure;
+  if (cleanupFailed) throw cleanupFailure;
+}
+
+async function recordMigration(client: pg.Client, migration: Migration): Promise<void> {
+  await client.query('BEGIN');
+  try {
+    await client.query('INSERT INTO uts_migrations.applied (name, checksum) VALUES ($1, $2)', [
+      migration.name,
+      migration.checksum,
+    ]);
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
   }
 }
 
@@ -332,11 +477,21 @@ export async function applyMigrations(
     }
     for (const migration of pending) {
       assertWithinWindow(lockDeadline);
+      const plan = migration.name.startsWith('drizzle/')
+        ? parseDrizzleMigration(migration.sql)
+        : undefined;
+      if (plan?.mode === 'concurrent') {
+        await applyConcurrentIndexMigration(client, plan.statements);
+        assertWithinWindow(lockDeadline);
+        // Record only after every concurrent index is valid, in its own short transaction.
+        await recordMigration(client, migration);
+        continue;
+      }
       await client.query('BEGIN');
       try {
         assertWithinWindow(lockDeadline);
-        if (migration.name.startsWith('drizzle/')) {
-          await applyDrizzleMigration(client, migration.sql);
+        if (plan?.mode === 'transactional') {
+          await applyDrizzleMigration(client, plan.statements);
         } else {
           await client.query(migration.sql);
         }

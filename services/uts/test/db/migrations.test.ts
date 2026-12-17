@@ -57,6 +57,27 @@ describe('identity-store migrations', () => {
     expect(owners.rows.map(row => row.owner)).toEqual(['uts_owner']);
   });
 
+  it('builds the workspace grant and confirmation indexes validly', async () => {
+    const admin = await db.connect();
+    const names = [
+      'worktree_runtime_grants_browser_session_idx',
+      'worktree_runtime_grants_account_org_idx',
+      'workspace_sidebar_grants_browser_session_idx',
+      'workspace_sidebar_grants_account_org_idx',
+      'secret_crud_confirmations_browser_session_idx',
+    ];
+    const { rows } = await admin.query<{ name: string; valid: boolean }>(
+      `SELECT idx.relname AS name, i.indisvalid AS valid
+       FROM pg_index i
+       JOIN pg_class idx ON idx.oid = i.indexrelid
+       JOIN pg_class tbl ON tbl.oid = i.indrelid
+       WHERE tbl.relnamespace = 'uts'::regnamespace AND idx.relname = ANY($1::text[])
+       ORDER BY idx.relname COLLATE "C"`,
+      [names]
+    );
+    expect(rows).toEqual([...names].sort().map(name => ({ name, valid: true })));
+  });
+
   it('set the 10-second idle limit for every session and take TEMP from PUBLIC', async () => {
     const admin = await db.connect();
     const settings = await admin.query<{ setconfig: string[] }>(

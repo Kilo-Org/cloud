@@ -609,6 +609,9 @@ export const secretCrudConfirmations = uts.table(
     unique('secret_crud_confirmations_challenge_hash_key').on(table.challengeHash),
     unique('secret_crud_confirmations_code_hash_key').on(table.confirmationCodeHash),
     index('secret_crud_confirmations_expires_idx').using('btree', table.expiresAt),
+    index('secret_crud_confirmations_browser_session_idx')
+      .using('btree', table.browserSessionId)
+      .concurrently(),
     foreignKey({
       columns: [table.browserSessionId],
       foreignColumns: [browserSessions.id],
@@ -2906,6 +2909,12 @@ export const worktreeRuntimeGrants = uts.table(
     deadline: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
   },
   table => [
+    index('worktree_runtime_grants_browser_session_idx')
+      .using('btree', table.browserSessionId)
+      .concurrently(),
+    index('worktree_runtime_grants_account_org_idx')
+      .using('btree', table.accountId, table.orgId)
+      .concurrently(),
     uniqueIndex('worktree_runtime_grants_destination_idx').using(
       'btree',
       sql`((destination ->> 'destinationSessionId'::text))`
@@ -2950,6 +2959,12 @@ export const workspaceSidebarGrants = uts.table(
     endedAt: timestamp('ended_at', { withTimezone: true, mode: 'string' }),
   },
   table => [
+    index('workspace_sidebar_grants_browser_session_idx')
+      .using('btree', table.browserSessionId)
+      .concurrently(),
+    index('workspace_sidebar_grants_account_org_idx')
+      .using('btree', table.accountId, table.orgId)
+      .concurrently(),
     foreignKey({
       columns: [table.accountId],
       foreignColumns: [accounts.id],

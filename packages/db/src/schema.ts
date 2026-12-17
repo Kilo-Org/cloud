@@ -13629,6 +13629,21 @@ export const device_session_realtime_closes = pgTable(
       table.status,
       table.next_attempt_at
     ),
+    // Account erasure deletes every status for a user, so this lookup cannot be
+    // partial.
+    index('IDX_device_session_realtime_closes_kilo_user_id')
+      .on(table.kilo_user_id)
+      .concurrently(),
+    // Latest close status per device session and receiver for session
+    // revocation, matching the DISTINCT ON order without an extra sort.
+    index('IDX_device_session_realtime_closes_device_session_latest')
+      .on(
+        table.device_session_id,
+        table.receiver,
+        table.created_at.desc().nullsFirst(),
+        table.id.desc().nullsFirst()
+      )
+      .concurrently(),
     // Claiming due pending rows orders by the coalesced due time before
     // creation order, without reading terminal or in-flight rows.
     index('IDX_device_session_realtime_closes_pending_due')

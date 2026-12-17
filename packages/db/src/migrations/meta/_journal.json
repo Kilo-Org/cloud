@@ -3480,6 +3480,13 @@
       "when": 1797500001000,
       "tag": "0496_kilocode_users_user_numeric_id_covering_index",
       "breakpoints": true
+    },
+    {
+      "idx": 497,
+      "version": "7",
+      "when": 1797504340232,
+      "tag": "0497_cloud_agent_worktrees_partial_indexes",
+      "breakpoints": true
     }
   ]
 }

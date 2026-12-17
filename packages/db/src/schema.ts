@@ -7885,6 +7885,25 @@ export const cloud_agent_worktrees = pgTable(
   },
   table => [
     index('IDX_cloud_agent_worktrees_owner_scope').on(table.kilo_user_id, table.organization_id),
+    // Serves the ready owner-scope workspace reads without scanning completed
+    // deletion tombstones, which are retained permanently.
+    index('IDX_cloud_agent_worktrees_owner_scope_active')
+      .on(
+        table.kilo_user_id,
+        table.organization_id,
+        table.created_at.desc().nullsFirst(),
+        table.worktree_id.desc().nullsFirst()
+      )
+      .where(sql`${table.deletion_completed_at} IS NULL`)
+      .concurrently(),
+    // Serves the in-flight deletion sweep ordered by deletion_started_at
+    // without scanning live rows or completed tombstones.
+    index('IDX_cloud_agent_worktrees_in_flight_deletions')
+      .on(table.deletion_started_at)
+      .where(
+        sql`${table.deletion_started_at} IS NOT NULL AND ${table.deletion_completed_at} IS NULL`
+      )
+      .concurrently(),
     index('IDX_cloud_agent_worktrees_folder_id')
       .on(table.folder_id)
       .where(isNotNull(table.folder_id)),

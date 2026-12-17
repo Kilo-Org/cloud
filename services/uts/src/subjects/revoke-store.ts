@@ -219,6 +219,44 @@ async function revokeCiTrustPolicies(tx: UtsDb, subject: string, proofScope?: 'e
   return rowCount;
 }
 
+async function emailProvenConsentIds(tx: UtsDb, subject: string) {
+  const consent = thirdPartyConsents;
+  return tx
+    .select({ id: consent.id })
+    .from(consent)
+    .where(
+      and(
+        eq(consent.accountId, subject),
+        eq(consent.status, 'active'),
+        emailProvenPass(consent.gatePassId)
+      )
+    );
+}
+
+/**
+ * Active third-party families attached to an email-proven consent. Mailbox moves end these through
+ * consent cleanup after the combined family sweep, and must not classify them as non-SSO families.
+ */
+export async function emailProvenConsentFamilyIds(tx: UtsDb, subject: string) {
+  const doomed = await emailProvenConsentIds(tx, subject);
+  if (doomed.length === 0) return [];
+  const family = thirdPartyGrantFamilies;
+  const rows = await tx
+    .select({ id: family.id })
+    .from(family)
+    .where(
+      and(
+        eq(family.accountId, subject),
+        eq(family.status, 'active'),
+        inArray(
+          family.consentId,
+          doomed.map(row => row.id)
+        )
+      )
+    );
+  return rows.map(row => row.id);
+}
+
 /**
  * The active third-party consents a mailbox session approved. `/authorize` approves a client that
  * holds an active consent without asking again, so a consent planted through the old mailbox would
@@ -229,16 +267,7 @@ async function revokeEmailConsents(tx: UtsDb, subject: string) {
   // End every active family derived from a consent being revoked first: the deferred
   // `third_party_consents_require_family_revocation` trigger otherwise aborts the whole
   // mailbox move at commit when a non-email session reused the consent.
-  const doomed = await tx
-    .select({ id: consent.id })
-    .from(consent)
-    .where(
-      and(
-        eq(consent.accountId, subject),
-        eq(consent.status, 'active'),
-        emailProvenPass(consent.gatePassId)
-      )
-    );
+  const doomed = await emailProvenConsentIds(tx, subject);
   if (doomed.length !== 0) {
     await revokeThirdPartyFamilies(
       tx,

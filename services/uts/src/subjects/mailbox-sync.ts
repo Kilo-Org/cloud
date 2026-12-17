@@ -41,6 +41,7 @@ import {
 import { recordOperation, repeatedOperation } from './operation-receipts';
 import {
   consumeSignInEmailCodesForAddresses,
+  emailProvenConsentFamilyIds,
   revokeEmailCredentials,
   revokePats,
 } from './revoke-store';
@@ -172,6 +173,12 @@ async function revokeMailboxAccess(
     );
 
   const f = thirdPartyGrantFamilies;
+  // Families attached to an email-proven consent were revoked by consent cleanup after the
+  // email sweep in the former two-pass flow, so the combined sweep must not count them as
+  // non-SSO families.
+  const consentFamilies = requiredSso
+    ? new Set(await emailProvenConsentFamilyIds(tx, subject))
+    : new Set<string>();
   const families = await revokeThirdPartyFamilies(
     tx,
     and(
@@ -182,39 +189,33 @@ async function revokeMailboxAccess(
     feedMode
   );
   const endedEmailThirdPartyFamilies = families.filter(row => isEmailAmr(row.amr)).length;
-  const endedNonSsoFamilies = requiredSso ? families.length - endedEmailThirdPartyFamilies : 0;
+  const endedNonSsoFamilies = requiredSso
+    ? families.filter(row => !isEmailAmr(row.amr) && !consentFamilies.has(row.id)).length
+    : 0;
 
   const dc = deviceCodes;
-  const deviceCodePredicate = combined(
-    sql`${dc.amr} && ${emailAmr}`,
-    notRequiredSso(dc.amr, dc.selectedSsoOrganization)
-  );
-  const deviceCodesResult = await tx.execute<{ is_email: boolean }>(sql`
-    WITH targeted AS MATERIALIZED (
-      SELECT ${dc.id} AS id, coalesce(${dc.amr} && ${emailAmr}, false) AS is_email
-      FROM ${dc}
-      WHERE ${dc.accountId} = ${subject}
-        AND ${dc.status} = 'approved'
-        AND ${deviceCodePredicate}
-      FOR UPDATE
-    )
-    UPDATE ${dc}
-    SET status = 'denied',
-        denied_at = now(),
-        approved_at = null,
-        gate_pass_id = null,
-        auth_time = null,
-        amr = null,
-        selected_sso_connection = null,
-        selected_sso_organization = null,
-        selected_sso_activation = null
-    FROM targeted
-    WHERE ${dc.id} = targeted.id
-      AND ${dc.status} = 'approved'
-      AND ${deviceCodePredicate}
-    RETURNING targeted.is_email AS is_email
-  `);
-  const deniedEmailDeviceCodes = deviceCodesResult.rows.filter(row => row.is_email).length;
+  const revokeDeviceCodes = (match: SQL) =>
+    tx
+      .update(dc)
+      .set({
+        status: 'denied',
+        deniedAt: now,
+        approvedAt: null,
+        gatePassId: null,
+        authTime: null,
+        amr: null,
+        selectedSsoConnection: null,
+        selectedSsoOrganization: null,
+        selectedSsoActivation: null,
+      })
+      .where(and(eq(dc.accountId, subject), eq(dc.status, 'approved'), match));
+  // Two sweeps keep classification in the returned counts without reading the ungranted id
+  // column: the email sweep ends its codes first, then any remaining non-SSO code is denied.
+  const deniedEmailDeviceCodes =
+    (await revokeDeviceCodes(sql`${dc.amr} && ${emailAmr}`)).rowCount ?? 0;
+  const deniedNonSsoDeviceCodes = requiredSso
+    ? (await revokeDeviceCodes(notRequiredSso(dc.amr, dc.selectedSsoOrganization))).rowCount ?? 0
+    : 0;
 
   const ac = authorizationCodes;
   const auth = await tx
@@ -244,7 +245,7 @@ async function revokeMailboxAccess(
           endedNonSsoSessions: browser.length - endedEmailSessions,
           endedNonSsoGrants,
           endedNonSsoFamilies,
-          deniedNonSsoDeviceCodes: deviceCodesResult.rows.length - deniedEmailDeviceCodes,
+          deniedNonSsoDeviceCodes,
           removedNonSsoAuthorizationCodes: auth.length - removedEmailAuthorizationCodes,
           revokedNonSsoPats: await revokePats(tx, subject, 'scim_mailbox_move', environment),
         }

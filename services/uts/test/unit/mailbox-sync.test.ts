@@ -90,13 +90,16 @@ type GrantFixture = {
   auditEnvironment?: string | null;
   matched?: boolean;
   needsFeed?: boolean;
-  deviceAmr?: string[];
 };
+
+type DeviceSessionFixture = { id: string; amr: string[] };
 
 type Fixture = {
   account?: { email: string; version: string };
   grants?: GrantFixture[];
-  families?: { id: string; accountId: string; amr: string[] }[];
+  deviceSessions?: DeviceSessionFixture[];
+  consents?: { id: string }[];
+  families?: { id: string; accountId: string; amr: string[]; consentId?: string | null }[];
   browsers?: { isEmail: boolean }[];
   deviceCodes?: { isEmail: boolean }[];
   authCodes?: { isEmail: boolean }[];
@@ -117,6 +120,7 @@ type StatementRecord = {
   kind: 'execute' | 'select' | 'update' | 'delete';
   table?: unknown;
   info: SqlInfo;
+  setColumns?: string[];
 };
 
 function inspectSql(
@@ -282,18 +286,24 @@ class FakeDb {
     if (info.text.includes('has_column_privilege')) return result([{ allowed: true }]);
     if (info.text.includes('stops_at')) return result([{ stops_at: '2026-01-08T00:00:00Z' }]);
     if (info.text.includes('WITH RECURSIVE matched')) {
+      const sessions = new Map(
+        (this.fixture.deviceSessions ?? []).map(session => [session.id, session.amr])
+      );
       return result(
-        (this.fixture.grants ?? []).map(grant => ({
-          id: grant.id,
-          account_id: grant.accountId ?? 'web:subject',
-          device_session_id: grant.deviceSessionId ?? 'session-1',
-          parent_grant_id: grant.parentGrantId ?? null,
-          client_id: grant.clientId ?? 'client-1',
-          audit_environment: grant.auditEnvironment ?? null,
-          matched: grant.matched ?? true,
-          needs_feed: grant.needsFeed ?? true,
-          device_amr: grant.deviceAmr ?? ['email_code'],
-        }))
+        (this.fixture.grants ?? []).map(grant => {
+          const deviceSessionId = grant.deviceSessionId ?? 'session-1';
+          return {
+            id: grant.id,
+            account_id: grant.accountId ?? 'web:subject',
+            device_session_id: deviceSessionId,
+            parent_grant_id: grant.parentGrantId ?? null,
+            client_id: grant.clientId ?? 'client-1',
+            audit_environment: grant.auditEnvironment ?? null,
+            matched: grant.matched ?? true,
+            needs_feed: grant.needsFeed ?? true,
+            device_amr: sessions.get(deviceSessionId) ?? [],
+          };
+        })
       );
     }
     if (info.tables.has(refreshGrants) && info.text.includes('FOR UPDATE')) {
@@ -303,15 +313,23 @@ class FakeDb {
           .map(grant => ({ id: grant.id }))
       );
     }
-    if (info.tables.has(deviceCodes) || info.text.includes('WITH targeted')) {
-      return result((this.fixture.deviceCodes ?? []).map(row => ({ is_email: row.isEmail })));
-    }
     if (info.tables.has(revocations) || info.tables.has(deviceSessions)) return result([]);
     return result([]);
   }
 
   resolve(query: Query) {
-    this.statements.push({ kind: query.kind, table: query.table, info: inspectQuery(query) });
+    const setColumns =
+      query.setValues !== undefined &&
+      query.setValues !== null &&
+      typeof query.setValues === 'object'
+        ? Object.keys(query.setValues)
+        : undefined;
+    this.statements.push({
+      kind: query.kind,
+      table: query.table,
+      info: inspectQuery(query),
+      ...(setColumns === undefined ? {} : { setColumns }),
+    });
     const rows = this.rowsFor(query);
     if (query.kind === 'select') return project(rows, query.selection);
     if (query.returningSelection !== undefined) {
@@ -337,8 +355,19 @@ class FakeDb {
             : [];
         return keys.includes('id') ? (f.grants ?? []).map(row => ({ id: row.id })) : [];
       }
-      if (query.table === thirdPartyGrantFamilies) return f.families ?? [];
-      if (query.table === thirdPartyConsents) return [];
+      if (query.table === thirdPartyGrantFamilies) {
+        const families = f.families ?? [];
+        const info = inspectQuery(query);
+        if (!info.columns.has('consent_id')) return families;
+        const consentIds = info.arrayParams.find(
+          (values): values is string[] =>
+            values.length > 0 && values.every(value => typeof value === 'string')
+        );
+        return families.filter(
+          row => row.consentId != null && (!consentIds || consentIds.includes(row.consentId))
+        );
+      }
+      if (query.table === thirdPartyConsents) return f.consents ?? [];
       return [];
     }
     if (query.kind === 'delete') {
@@ -356,6 +385,11 @@ class FakeDb {
     }
     if (query.table === orgBotKeys) return f.botKeys ?? [];
     if (query.table === workflowGrants) return f.workflows ?? [];
+    if (query.table === deviceCodes) {
+      const calls = (this.updateCalls.get(deviceCodes) ?? 0) + 1;
+      this.updateCalls.set(deviceCodes, calls);
+      return (f.deviceCodes ?? []).filter(row => (calls === 1 ? row.isEmail : !row.isEmail));
+    }
     if (query.table === deviceSessions) return [];
     return [];
   }
@@ -383,7 +417,11 @@ async function settle(
     | { kind: 'not_required' } = notRequired,
   feedMode: 'credential' | 'conservative' = 'credential'
 ) {
-  const db = new FakeDb({ account: { email: 'old@example.test', version: '1' }, ...fixture });
+  const db = new FakeDb({
+    account: { email: 'old@example.test', version: '1' },
+    deviceSessions: [{ id: 'session-1', amr: ['email_code'] }],
+    ...fixture,
+  });
   const result = await syncPrimaryEmail(db.tx(), request(), requirement, new Map(), feedMode);
   return { db, result };
 }
@@ -422,6 +460,12 @@ describe('mailbox sync settlement', () => {
     });
     expect(small.result.outcome).toBe('applied');
     const smallStatements = small.db.statements.length;
+    expect(vi.mocked(writeAuditEvents).mock.calls).toHaveLength(3);
+    expect(vi.mocked(writeAuditEvents).mock.calls.map(call => call[1])).toEqual([
+      [expect.objectContaining({ type: 'ai.kilo.uts.pat.revoked' })],
+      [expect.objectContaining({ type: 'ai.kilo.uts.bot_key.flagged' })],
+      [expect.objectContaining({ type: 'ai.kilo.uts.workflow_grant.revoked' })],
+    ]);
     vi.mocked(writeAuditEvent).mockClear();
     vi.mocked(writeAuditEvents).mockClear();
 
@@ -454,6 +498,18 @@ describe('mailbox sync settlement', () => {
     expect(events('ai.kilo.uts.workflow_grant.revoked')).toHaveLength(6);
     expect(events('ai.kilo.uts.pat.revoked')).toHaveLength(6);
     expect(events('ai.kilo.uts.bot_key.flagged')).toHaveLength(6);
+    for (const type of [
+      'ai.kilo.uts.workflow_grant.revoked',
+      'ai.kilo.uts.pat.revoked',
+      'ai.kilo.uts.bot_key.flagged',
+    ]) {
+      const batches = vi
+        .mocked(writeAuditEvents)
+        .mock.calls.map(call => call[1])
+        .filter(inputs => inputs.some(input => input.type === type));
+      expect(batches).toHaveLength(1);
+      expect(batches[0]).toHaveLength(6);
+    }
     expect(
       vi
         .mocked(writeAuditEvent)
@@ -471,41 +527,52 @@ describe('mailbox sync settlement', () => {
     const { db, result } = await settle(
       {
         browsers: [{ isEmail: true }, { isEmail: false }, { isEmail: false }],
+        deviceSessions: [
+          { id: 'session-email', amr: ['email_code'] },
+          { id: 'session-sso', amr: ['sso'] },
+        ],
         grants: [
           {
             id: 'parent-grant',
+            deviceSessionId: 'session-email',
             matched: true,
-            deviceAmr: ['email_code'],
           },
           {
             id: 'widget-grant',
+            deviceSessionId: 'session-email',
             parentGrantId: 'parent-grant',
             matched: true,
-            deviceAmr: ['email_code'],
             auditEnvironment: 'development',
             clientId: 'kilo-widget',
           },
           {
             id: 'non-sso-parent-grant',
+            deviceSessionId: 'session-sso',
             matched: true,
-            deviceAmr: ['sso'],
           },
           {
             id: 'non-sso-widget-grant',
+            deviceSessionId: 'session-sso',
             parentGrantId: 'non-sso-parent-grant',
             matched: true,
-            deviceAmr: ['sso'],
+            auditEnvironment: 'development',
+            clientId: 'kilo-widget-sso',
           },
           {
             id: 'non-sso-standalone-grant',
+            deviceSessionId: 'session-sso',
             matched: true,
-            deviceAmr: ['sso'],
           },
         ],
         families: [
           { id: 'family-email', accountId: 'web:subject', amr: ['email_code'] },
           { id: 'family-sso', accountId: 'web:subject', amr: ['oauth'] },
           { id: 'family-sso-2', accountId: 'web:subject', amr: ['passkey'] },
+        ],
+        pats: [{ id: 'email-pat', hash: new Uint8Array([1]) }],
+        nonSsoPats: [
+          { id: 'non-sso-pat-1', hash: new Uint8Array([2]) },
+          { id: 'non-sso-pat-2', hash: new Uint8Array([3]) },
         ],
         deviceCodes: [{ isEmail: true }, { isEmail: false }, { isEmail: false }],
         authCodes: [{ isEmail: true }, { isEmail: false }, { isEmail: false }],
@@ -525,19 +592,44 @@ describe('mailbox sync settlement', () => {
       endedNonSsoFamilies: 2,
       deniedNonSsoDeviceCodes: 2,
       removedNonSsoAuthorizationCodes: 2,
+      revokedEmailPats: 1,
+      revokedNonSsoPats: 2,
     });
 
     const widgets = events('ai.kilo.uts.grant.revoked');
-    expect(widgets).toHaveLength(1);
-    expect(widgets[0]).toMatchObject({
-      accountId: 'web:subject',
-      attributes: {
-        grantId: 'widget-grant',
-        parentGrantId: 'parent-grant',
-        clientId: 'kilo-widget',
-        reason: 'scim_mailbox_move',
-      },
-    });
+    expect(widgets).toHaveLength(2);
+    expect(widgets).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          accountId: 'web:subject',
+          attributes: {
+            grantId: 'widget-grant',
+            parentGrantId: 'parent-grant',
+            clientId: 'kilo-widget',
+            clientKind: 'first_party',
+            reason: 'scim_mailbox_move',
+          },
+        }),
+        expect.objectContaining({
+          accountId: 'web:subject',
+          attributes: {
+            grantId: 'non-sso-widget-grant',
+            parentGrantId: 'non-sso-parent-grant',
+            clientId: 'kilo-widget-sso',
+            clientKind: 'first_party',
+            reason: 'scim_mailbox_move',
+          },
+        }),
+      ])
+    );
+
+    const patUpdates = db.statements.filter(
+      s => s.kind === 'update' && s.table === personalAccessTokens
+    );
+    expect(patUpdates).toHaveLength(2);
+    expect(events('ai.kilo.uts.pat.revoked').map(event => event.attributes.patId)).toEqual(
+      expect.arrayContaining(['email-pat', 'non-sso-pat-1', 'non-sso-pat-2'])
+    );
 
     const browserUpdates = db.statements.filter(
       s => s.kind === 'update' && s.table === browserSessions
@@ -554,15 +646,15 @@ describe('mailbox sync settlement', () => {
     const grantRevocations = db.statements.filter(
       s => s.kind === 'execute' && s.info.text.includes('WITH RECURSIVE matched')
     );
-    const deviceCodeSweeps = db.statements.filter(
-      s => s.kind === 'execute' && s.info.text.includes('WITH targeted AS MATERIALIZED')
+    const deviceCodeUpdates = db.statements.filter(
+      s => s.kind === 'update' && s.table === deviceCodes
     );
     expect(browserUpdates).toHaveLength(1);
     expect(deviceSessionUpdates).toHaveLength(1);
     expect(familyUpdates).toHaveLength(1);
     expect(authDeletes).toHaveLength(1);
     expect(grantRevocations).toHaveLength(1);
-    expect(deviceCodeSweeps).toHaveLength(1);
+    expect(deviceCodeUpdates).toHaveLength(2);
 
     expect(browserUpdates[0]?.info.columns.has('sso_organization_id')).toBe(true);
     expect(sqlText(browserUpdates[0]!.info)).toContain('IS DISTINCT FROM');
@@ -572,19 +664,32 @@ describe('mailbox sync settlement', () => {
     expect(grantText).toContain('IN (SELECT id FROM matched)');
     expect(grantText).toContain('NULLS FIRST');
 
-    const deviceCodeText = sqlText(deviceCodeSweeps[0]!.info);
-    expect(deviceCodeSweeps[0]?.info.columns.has('amr')).toBe(true);
-    expect(deviceCodeSweeps[0]?.info.columns.has('selected_sso_organization')).toBe(true);
-    expect(deviceCodeText).toContain('WITH targeted AS MATERIALIZED');
-    expect(deviceCodeText).toContain('FOR UPDATE');
-    expect(deviceCodeText).toContain('IS DISTINCT FROM');
-    expect(deviceCodeText).toContain('amr = null');
-    expect(deviceCodeText).toContain('RETURNING targeted.is_email AS is_email');
-    expect(deviceCodeText).toMatch(/coalesce\(.*&&.*\) AS is_email/);
-    expect(deviceCodeText.indexOf('coalesce(')).toBeLessThan(deviceCodeText.indexOf('amr = null'));
-    expect(deviceCodeText.indexOf('amr = null')).toBeLessThan(
-      deviceCodeText.indexOf('RETURNING targeted.is_email')
-    );
+    // The import role has no SELECT grant on device_codes.id; the sweeps must use only
+    // granted columns.
+    for (const update of deviceCodeUpdates) {
+      expect(update.info.columns.has('id')).toBe(false);
+      expect(update.info.columns.has('amr')).toBe(true);
+      expect(update.setColumns).toEqual(
+        expect.arrayContaining([
+          'status',
+          'deniedAt',
+          'approvedAt',
+          'gatePassId',
+          'authTime',
+          'amr',
+          'selectedSsoConnection',
+          'selectedSsoOrganization',
+          'selectedSsoActivation',
+        ])
+      );
+    }
+    const emailDeviceCodeText = sqlText(deviceCodeUpdates[0]!.info);
+    expect(emailDeviceCodeText).toContain('&&');
+    expect(emailDeviceCodeText).not.toContain('IS DISTINCT FROM');
+    expect(deviceCodeUpdates[0]?.info.columns.has('selected_sso_organization')).toBe(false);
+    const nonSsoDeviceCodeText = sqlText(deviceCodeUpdates[1]!.info);
+    expect(nonSsoDeviceCodeText).toContain('IS DISTINCT FROM');
+    expect(deviceCodeUpdates[1]?.info.columns.has('selected_sso_organization')).toBe(true);
 
     expect(authDeletes[0]?.info.columns.has('amr')).toBe(true);
     expect(authDeletes[0]?.info.columns.has('selected_sso_organization')).toBe(true);
@@ -596,22 +701,28 @@ describe('mailbox sync settlement', () => {
 
   it('cascades to unmatched widget children without miscounting or over-auditing them', async () => {
     const { db, result } = await settle({
+      deviceSessions: [{ id: 'session-email', amr: ['email_code'] }],
       grants: [
-        { id: 'parent-email', matched: true, deviceAmr: ['email_code'], needsFeed: true },
+        {
+          id: 'parent-email',
+          deviceSessionId: 'session-email',
+          matched: true,
+          needsFeed: true,
+        },
         {
           id: 'widget-cascaded',
+          deviceSessionId: 'session-email',
           parentGrantId: 'parent-email',
           matched: false,
-          deviceAmr: ['sso'],
           auditEnvironment: 'development',
           clientId: 'kilo-widget',
           needsFeed: false,
         },
         {
           id: 'standalone-widget',
+          deviceSessionId: 'session-email',
           parentGrantId: 'already-revoked-parent',
           matched: true,
-          deviceAmr: ['email_code'],
           auditEnvironment: 'development',
           clientId: 'kilo-widget-2',
           needsFeed: false,
@@ -692,6 +803,30 @@ describe('mailbox sync settlement', () => {
     }
   });
 
+  it('does not classify email-consent families as non-SSO when SSO is required', async () => {
+    const { result } = await settle(
+      {
+        families: [
+          { id: 'family-email', accountId: 'web:subject', amr: ['email_code'] },
+          {
+            id: 'family-email-consent',
+            accountId: 'web:subject',
+            amr: ['oauth'],
+            consentId: 'consent-email',
+          },
+          { id: 'family-other-sso', accountId: 'web:subject', amr: ['passkey'] },
+        ],
+        consents: [{ id: 'consent-email' }],
+      },
+      required
+    );
+    expect(result.outcome).toBe('applied');
+    expect(sessionAudit()?.attributes).toMatchObject({
+      endedEmailThirdPartyFamilies: 1,
+      endedNonSsoFamilies: 1,
+    });
+  });
+
   it('never references credential-only grant columns in conservative feed mode', async () => {
     const { db } = await settle(
       {
@@ -722,5 +857,10 @@ describe('mailbox sync settlement', () => {
     );
     expect(lock?.info.text).toContain('ORDER BY');
     expect(lock?.info.text).toContain('FOR UPDATE');
+    const deviceCodeUpdates = db.statements.filter(
+      s => s.kind === 'update' && s.table === deviceCodes
+    );
+    expect(deviceCodeUpdates).toHaveLength(1);
+    expect(deviceCodeUpdates[0]?.info.columns.has('id')).toBe(false);
   });
 });

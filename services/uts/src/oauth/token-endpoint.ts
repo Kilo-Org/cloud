@@ -570,8 +570,7 @@ export async function completeMint(
   // Signing is a Signer DO RPC: never hold the identity-store connection across it.
   deps.releaseStore?.();
   // Keep old grants usable after a scope disappears, without relaxing any still-registered policy.
-  const registered =
-    flow === 'refresh_token' ? registeredRefreshMint(minted, deps.scopes) : minted;
+  const registered = flow === 'refresh_token' ? registeredRefreshMint(minted, deps.scopes) : minted;
   if (registered === null) return oauthError('invalid_scope', 400, 'no registered scopes remain');
   // OIDC Core 3.1.3.3: the top-level `access_token` is the OIDC scope's token, the one `/userinfo`
   // accepts and the ID Token's `at_hash` binds, so it signs first.

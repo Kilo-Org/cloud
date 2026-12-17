@@ -806,7 +806,10 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     }
     const maxAgeParam = params.one('max_age');
     const maxAge = maxAgeParam.status === 'present' ? decimalOf(maxAgeParam.value) : null;
-    if (maxAgeParam.status === 'repeated' || (maxAgeParam.status === 'present' && maxAge === null)) {
+    if (
+      maxAgeParam.status === 'repeated' ||
+      (maxAgeParam.status === 'present' && maxAge === null)
+    ) {
       return refuse('invalid_request', 'max_age must be one non-negative number of seconds');
     }
     // The stamp this endpoint adds below once it asked for a fresh sign-in; an absent, malformed,

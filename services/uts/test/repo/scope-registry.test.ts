@@ -788,9 +788,9 @@ describe('the UTS scope registry', () => {
         null
       );
       for (const { clientId } of UTS_FIRST_PARTY_CLIENTS) {
-        expect(
-          clientScopeRefusal([scope], { kind: 'first_party', clientId }, utsScopeEntry)
-        ).toBe(scope);
+        expect(clientScopeRefusal([scope], { kind: 'first_party', clientId }, utsScopeEntry)).toBe(
+          scope
+        );
       }
       for (const clientId of UTS_PREREGISTERED_THIRD_PARTY_CLIENT_IDS) {
         expect(clientScopeRefusal([scope], { kind: 'third_party', clientId }, utsScopeEntry)).toBe(

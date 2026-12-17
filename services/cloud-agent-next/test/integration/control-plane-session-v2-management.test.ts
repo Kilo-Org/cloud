@@ -9,6 +9,7 @@ import type * as RuntimeAuthorizationModule from '@kilocode/worker-utils/runtime
 import type { CloudAgentQueueReport } from '@kilocode/worker-utils/cloud-agent-queue-report';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CallbackJob } from '../../src/callbacks/types.js';
+import { SecretUnavailableError } from '@kilocode/secrets-client';
 import { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
 import type { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
 import { controlPlaneMessages } from '../../src/control-plane/session/sqlite-schema.js';
@@ -788,6 +789,8 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
             NEXTAUTH_SECRET: secret,
             HYPERDRIVE: { connectionString: 'fixture' },
           },
+          configurable: true,
+          writable: true,
         });
       });
       const seal = await sealFor(sessionId, secret);
@@ -902,6 +905,63 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
             data: { code: 'SERVICE_UNAVAILABLE' },
           },
         });
+        await expect(session.stub.getSession()).resolves.toMatchObject({ messages: [] });
+      }
+    );
+
+    async function setSecretReadFailure(
+      session: Awaited<ReturnType<typeof fixture>>,
+      reason: 'unavailable' | 'denied' | 'missing' | 'not_granted'
+    ) {
+      await runInDurableObject(session.stub, instance => {
+        Object.defineProperty(instance, 'env', {
+          value: {
+            ...instance.env,
+            NEXTAUTH_SECRET: {
+              get: async () => {
+                throw new SecretUnavailableError(reason);
+              },
+            },
+          },
+          configurable: true,
+          writable: true,
+        });
+      });
+    }
+
+    it('returns HTTP 503 on a transient session secret-read failure during renewal', async () => {
+      const session = await fixture();
+      await setSecretReadFailure(session, 'unavailable');
+
+      await expect(session.stub.getRuntimeToken('kilo-api', 'return-revoked')).resolves.toEqual({
+        type: 'unavailable',
+      });
+      await expect(
+        runInDurableObject(session.stub, instance => instance.getRuntimeToken())
+      ).rejects.toThrow();
+
+      const response = await sendPrompt(session);
+
+      expect(response.status).toBe(503);
+      const body = await response.text();
+      expect(JSON.parse(body)).toMatchObject({
+        error: {
+          message: 'Could not check model availability for this session',
+          data: { code: 'SERVICE_UNAVAILABLE' },
+        },
+      });
+      await expect(session.stub.getSession()).resolves.toMatchObject({ messages: [] });
+    });
+
+    it.each(['denied', 'missing', 'not_granted'] as const)(
+      'returns HTTP 500 on a non-retryable session secret-read failure: %s',
+      async reason => {
+        const session = await fixture();
+        await setSecretReadFailure(session, reason);
+
+        const response = await sendPrompt(session);
+
+        expect(response.status).toBe(500);
         await expect(session.stub.getSession()).resolves.toMatchObject({ messages: [] });
       }
     );

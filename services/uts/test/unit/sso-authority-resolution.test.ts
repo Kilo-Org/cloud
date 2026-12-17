@@ -1,5 +1,8 @@
 import type { UtsOrgsListItem, UtsSsoResolveResponse } from '@kilocode/uts-contracts';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it, vi } from 'vitest';
+import type { UtsDb } from '../../src/db/client';
 import {
   stsOrgsDirectory,
   stsSignInOrgAdmission,
@@ -11,9 +14,13 @@ import {
   resolveOrgAuthority,
 } from '../../src/sso-authority/ports';
 import {
+  assertAuthorityFence,
+  assertMembershipAuthorityFence,
   browserSessionSatisfiesOrgSso,
   cliOrgAuthorityIsCurrent,
+  membershipAuthorityFenced,
   selectedOrgAuthorityIsCurrent,
+  subjectAuthorityHeld,
 } from '../../src/subjects/selected-sso';
 
 const BROKER_PROOF = {
@@ -192,6 +199,91 @@ describe('authority version propagation', () => {
       );
     } finally {
       fetchSpy.mockRestore();
+    }
+  });
+});
+
+describe('authority fence queries', () => {
+  const dialect = new PgDialect();
+
+  function fenceTx(options: { locked?: boolean; fenced?: boolean } = {}) {
+    const statements: { text: string; params: unknown[] }[] = [];
+    const tx = {
+      execute: vi.fn(async (query: SQL) => {
+        const { sql, params } = dialect.sqlToQuery(query);
+        statements.push({ text: sql, params });
+        if (sql.includes('pg_try_advisory_xact_lock_shared')) {
+          return { rows: [{ locked: options.locked ?? true }] };
+        }
+        return { rows: [{ fenced: options.fenced ?? false }] };
+      }),
+    } as unknown as UtsDb;
+    return { tx, statements };
+  }
+
+  it('acquires the subject lock first, then checks hold and version in one query', async () => {
+    const { tx, statements } = fenceTx({ fenced: true });
+    await expect(membershipAuthorityFenced(tx, 'dev:subject', 42)).resolves.toBe(true);
+
+    expect(statements).toHaveLength(2);
+    expect(statements[0]?.text).toContain('pg_try_advisory_xact_lock_shared');
+    const fence = statements[1];
+    expect(fence?.text).toMatch(/FROM\s+uts\.authority_holds/i);
+    expect(fence?.text).toMatch(/FROM\s+uts\.subject_operations/i);
+    expect(fence?.text).toMatch(/state\s*=\s*'prepared'/);
+    expect(fence?.text).toMatch(/source_version\s*>\s*\$\d+::bigint/);
+    expect(fence?.text).not.toContain('operation_id');
+    expect(fence?.params).toContain('dev:subject');
+    expect(fence?.params).toContain('42');
+  });
+
+  it('queries only authority_holds when the authority version is absent', async () => {
+    for (const run of [
+      (tx: UtsDb) => subjectAuthorityHeld(tx, 'dev:subject'),
+      (tx: UtsDb) => membershipAuthorityFenced(tx, 'dev:subject', undefined),
+    ]) {
+      const { tx, statements } = fenceTx({ fenced: false });
+      await expect(run(tx)).resolves.toBe(false);
+      expect(statements).toHaveLength(2);
+      expect(statements[1]?.text).toMatch(/uts\.authority_holds/);
+      expect(statements[1]?.text).not.toContain('subject_operations');
+    }
+  });
+
+  it('refuses immediately without table reads when the shared subject lock is contended', async () => {
+    const fenced = fenceTx({ locked: false });
+    await expect(membershipAuthorityFenced(fenced.tx, 'dev:subject', 42)).resolves.toBe(true);
+    expect(fenced.statements).toHaveLength(1);
+
+    const asserted = fenceTx({ locked: false });
+    await expect(
+      assertMembershipAuthorityFence(asserted.tx, 'dev:subject', 42)
+    ).rejects.toMatchObject({ failure: 'retryable', sqlState: '40001' });
+    expect(asserted.statements).toHaveLength(1);
+  });
+
+  it('returns the fence outcome and throws retryable 40001 when a versioned fence is held', async () => {
+    const current = fenceTx({ fenced: false });
+    await expect(
+      assertMembershipAuthorityFence(current.tx, 'dev:subject', 42)
+    ).resolves.toBeUndefined();
+
+    const fenced = fenceTx({ fenced: true });
+    await expect(
+      assertMembershipAuthorityFence(fenced.tx, 'dev:subject', 42)
+    ).rejects.toMatchObject({ failure: 'retryable', sqlState: '40001' });
+  });
+
+  it('keeps hold-only checks for null and unavailable answers', async () => {
+    for (const answer of [
+      null,
+      { kind: 'unavailable' } as const,
+    ] satisfies (OrgAuthorityAnswer | null)[]) {
+      const { tx, statements } = fenceTx({ fenced: false });
+      await assertAuthorityFence(tx, 'dev:subject', answer);
+      expect(statements).toHaveLength(2);
+      expect(statements[1]?.text).toMatch(/uts\.authority_holds/);
+      expect(statements[1]?.text).not.toContain('subject_operations');
     }
   });
 });

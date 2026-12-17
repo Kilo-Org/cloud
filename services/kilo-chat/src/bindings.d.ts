@@ -20,7 +20,6 @@ declare global {
   interface Env extends BrokerProofEnv {
     STS?: BundleBinding;
     STS_ISSUER?: string;
-    KILO_CHAT_RPC_AUTH_MODE?: string;
     KILO_CHAT_LOCAL_SECRET_BINDINGS?: string;
     KILOCLAW: Fetcher & {
       deliverChatWebhook(payload: z.infer<typeof chatWebhookRpcSchema>): Promise<void>;

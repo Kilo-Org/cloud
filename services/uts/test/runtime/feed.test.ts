@@ -7,7 +7,9 @@ import {
   FEED_INLINE_LIST_MAX_BYTES,
   FEED_SHARD_COUNT,
   FeedReadsHeadSchema,
+  UTS_FEED_LIST_BODY_LIMIT,
   FeedReadsListSchema,
+  FeedReadsListsSchema,
   feedOfFeedKid,
 } from '@kilocode/uts-contracts';
 import type { BundleBinding } from '@kilocode/secrets-client';
@@ -144,6 +146,57 @@ describe('feed objects', () => {
         list: shard.text,
       });
     }
+    // One batched call returns every requested list in request order, with per-hash not_found.
+    const hashes = shards.map(shard => shard.hash);
+    expect(await stub.lists(hashes, fixtureRpcAuth('feed', 'lists'))).toEqual({
+      status: 'ok',
+      lists: shards.map(shard => ({ status: 'ok', list: shard.text })),
+    });
+    expect(await stub.lists([whole.hash, 'B'.repeat(43)], fixtureRpcAuth('feed', 'lists'))).toEqual(
+      {
+        status: 'ok',
+        lists: [{ status: 'ok', list: whole.text }, { status: 'not_found' }],
+      }
+    );
+    expect(await stub.lists('not a batch', fixtureRpcAuth('feed', 'lists'))).toEqual({
+      status: 'misconfigured',
+    });
+    expect(await stub.lists([whole.hash], fixtureRpcAuth('feed', 'list'))).toEqual({
+      status: 'refused',
+    });
+  });
+
+  it('bounds batched list answers by per-list and aggregate byte limits', async () => {
+    await runInDurableObject(feedStub(0), async (instance: UtsFeedDO) => {
+      const hash = 'A'.repeat(43);
+      const big = 'x'.repeat(11 * 1024 * 1024);
+      const listed = vi.spyOn(FeedLedger.prototype, 'list').mockReturnValue({
+        text: big,
+        hash,
+        bytes: big.length,
+      });
+      try {
+        // Two 11 MiB lists total 22 MiB: within the batch budget and the per-list bound.
+        expect(await instance.lists([hash, hash], fixtureRpcAuth('feed', 'lists'))).toMatchObject({
+          status: 'ok',
+        });
+        // Three repeats exceed the aggregate budget.
+        expect(await instance.lists([hash, hash, hash], fixtureRpcAuth('feed', 'lists'))).toEqual({
+          status: 'too_large',
+        });
+        // A single list over the per-list bound is refused as well.
+        listed.mockReturnValue({
+          text: 'y'.repeat(UTS_FEED_LIST_BODY_LIMIT + 1),
+          hash,
+          bytes: UTS_FEED_LIST_BODY_LIMIT + 1,
+        });
+        expect(await instance.lists([hash], fixtureRpcAuth('feed', 'lists'))).toEqual({
+          status: 'too_large',
+        });
+      } finally {
+        listed.mockRestore();
+      }
+    });
   });
 
   it('arms the backfill deadline with a clearable timer and clears it when the read lands', async () => {
@@ -352,11 +405,19 @@ describe('FeedReads entrypoint', () => {
     expect(FeedReadsListSchema.parse(await env.FEED_READS.list(1, 'A'.repeat(43)))).toEqual({
       status: 'not_found',
     });
+    expect(FeedReadsListsSchema.parse(await env.FEED_READS.lists(1, ['A'.repeat(43)]))).toEqual({
+      status: 'ok',
+      lists: [{ status: 'not_found' }],
+    });
+    expect(FeedReadsListsSchema.parse(await env.FEED_READS.lists(5, ['A'.repeat(43)]))).toEqual({
+      status: 'misconfigured',
+    });
   });
 
   it('refuses every other caller without a call to a feed object', async () => {
     expect(await env.OTHER_READS.head(0)).toEqual({ status: 'refused' });
     expect(await env.OTHER_READS.list(0, 'A'.repeat(43))).toEqual({ status: 'refused' });
+    expect(await env.OTHER_READS.lists(0, ['A'.repeat(43)])).toEqual({ status: 'refused' });
   });
 });
 

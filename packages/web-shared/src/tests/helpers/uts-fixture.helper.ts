@@ -150,6 +150,10 @@ export async function createUtsFixture(
             up();
             return listBytes();
           },
+          lists: async hashes => {
+            up();
+            return hashes.map(() => listBytes());
+          },
         },
         bootstrap: async () => {
           up();

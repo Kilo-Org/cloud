@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   UTS_ENDPOINTS,
   UTS_FEED_LIST_BODY_LIMIT,
@@ -14,6 +14,7 @@ import {
   getHeldList,
   resetFeedFailures,
   serveList,
+  serveLists,
 } from '../../src/revocation';
 
 const config: FeedConfig = {
@@ -23,6 +24,17 @@ const config: FeedConfig = {
   https: { status: 'unconfigured' },
   feedRpcKey: { status: 'absent' },
 };
+
+beforeEach(() => {
+  vi.spyOn(crypto, 'getRandomValues').mockImplementation(array => {
+    if (array instanceof Uint8Array) array.fill(2);
+    return array;
+  });
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 describe('feed zone cache keys', () => {
   it('keys lists by content hash without the deployment segment', () => {
@@ -405,6 +417,70 @@ describe('serveList zone-cache streaming cap', () => {
       expect(activeResults.every(result => result.status === 'ok')).toBe(true);
     } finally {
       releaseReads();
+      matchSpy.mockRestore();
+      putSpy.mockRestore();
+    }
+  });
+
+  it('charges one HTTPS fill per batched list miss and none for cached hashes', async () => {
+    resetFeedFailures();
+    const entries = await Promise.all(
+      ['a', 'b', 'c'].map(async name => {
+        const text = JSON.stringify({ v: 1, entries: [name] });
+        return { text, hash: await feedListHash(new Uint8Array(new TextEncoder().encode(text))) };
+      })
+    );
+    const cached = entries[0]!;
+    const missing = entries.slice(1);
+    const matchSpy = vi.spyOn(caches.default, 'match').mockImplementation(async req => {
+      const url = typeof req === 'string' ? req : req instanceof URL ? req.href : req.url;
+      return url.endsWith(`/list/${cached.hash}`)
+        ? new Response(new Uint8Array(new TextEncoder().encode(cached.text)), { status: 200 })
+        : undefined;
+    });
+    const putSpy = vi.spyOn(caches.default, 'put').mockResolvedValue(undefined);
+    const upstreamLimiter = { limit: vi.fn(async () => ({ success: true })) };
+    const lists = vi.fn(async (_feed: number, hashes: readonly string[]) => ({
+      status: 'ok',
+      lists: hashes.map(hash => {
+        const entry = entries.find(item => item.hash === hash);
+        return entry === undefined ? { status: 'not_found' } : { status: 'ok', list: entry.text };
+      }),
+    }));
+    const reads = {
+      head: vi.fn(),
+      list: vi.fn(),
+      lists,
+    } as unknown as FeedReadsBinding;
+    const pending: Promise<unknown>[] = [];
+    const ctx = {
+      waitUntil(promise: Promise<unknown>) {
+        pending.push(promise);
+      },
+      passThroughOnException() {},
+      props: {},
+    } as unknown as ExecutionContext;
+    const https = { limiter: upstreamLimiter, workload: 'ai-gateway', route: 'list' as const };
+    try {
+      const result = await serveLists(
+        reads,
+        config,
+        entries.map(entry => entry.hash),
+        ctx,
+        https
+      );
+      await Promise.all(pending);
+      expect(result.status).toBe('ok');
+      // One upstream fill for the batch, and none for the zone-cache hit.
+      expect(upstreamLimiter.limit).toHaveBeenCalledTimes(1);
+      expect(upstreamLimiter.limit).toHaveBeenCalledWith({ key: 'ai-gateway:list' });
+      // Only the two hashes absent from the zone cache went to the object, in one batched call.
+      expect(lists).toHaveBeenCalledTimes(1);
+      expect(lists).toHaveBeenCalledWith(
+        0,
+        missing.map(entry => entry.hash)
+      );
+    } finally {
       matchSpy.mockRestore();
       putSpy.mockRestore();
     }

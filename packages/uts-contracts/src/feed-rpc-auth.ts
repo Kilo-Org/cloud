@@ -10,7 +10,10 @@ import { UTS_SIGNER_KEYS_ENTRYPOINT } from './signer-keys';
 
 const FeedRpcOperationSchema = z.discriminatedUnion('entrypoint', [
   z.object({ entrypoint: z.literal(UTS_SIGNER_KEYS_ENTRYPOINT), method: z.literal('jwks') }),
-  z.object({ entrypoint: z.literal(UTS_FEED_READS_ENTRYPOINT), method: z.enum(['head', 'list']) }),
+  z.object({
+    entrypoint: z.literal(UTS_FEED_READS_ENTRYPOINT),
+    method: z.enum(['head', 'list', 'lists']),
+  }),
   z.object({
     entrypoint: z.literal(UTS_WIDGET_GRANT_READS_ENTRYPOINT),
     method: z.literal('status'),

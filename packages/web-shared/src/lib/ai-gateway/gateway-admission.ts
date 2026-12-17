@@ -22,6 +22,7 @@ import {
   isFreeModel,
 } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import { isOwnerByokModelId } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/owner-byok-model-id';
+import type { AdmissionModel } from '@kilocode/web-shared/lib/ai-gateway/model-admission';
 import { isCustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import type { OrganizationSettings } from '@kilocode/web-shared/lib/organizations/organization-types';
 import type { EffectiveModelDecision } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
@@ -160,6 +161,18 @@ export async function gatewayValidatedBotRateLimitRejection(
   if (!(await isGatewayAccountRateLimited(request, gatewayBearer.subject))) return null;
   console.warn(`Gateway account rate limit exceeded, user: ${gatewayBearer.subject}`);
   return gatewayAccountRateLimitResponse();
+}
+
+/** Check the alias before spending the caller's free-model allowance. */
+export async function modelAdmissionRejection(params: {
+  request: NextRequest;
+  caller: SignedInGatewayCaller | AnonymousGatewayCaller;
+  model: AdmissionModel;
+  feature: string | null;
+}): Promise<NextResponse | null> {
+  const { model } = params;
+  if (model.rejection || !model.isFree) return model.rejection;
+  return freeModelRateLimitRejection({ ...params, model: model.requestedModel });
 }
 
 /**
@@ -445,7 +458,7 @@ export function gatewayUsageContextBase(
       caller.kind === 'signed-in' && !organizationBot ? caller.user.google_user_email : undefined,
     prior_microdollar_usage: organizationBot ? 0 : caller.user.microdollars_used,
     requestStartedAt: opts.requestStartedAt,
-    custom_llm_pricing: null,
+    pricing: null,
     promptInfo: { system_prompt_kind: null },
     reasoning_setting: null,
     inference_region: null,

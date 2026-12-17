@@ -101,7 +101,7 @@ const context: MicrodollarUsageContext = {
   },
   promptInfo: { system_prompt_kind: null },
   is_free: false,
-  custom_llm_pricing: null,
+  pricing: null,
   isStreaming: false,
   prior_microdollar_usage: 0,
   project_id: null,

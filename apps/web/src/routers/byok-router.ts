@@ -139,7 +139,10 @@ import {
   listModelsDevProvidersForPrivateProvider,
   proposeByokPrivateProviderFromModelsDev,
 } from '@/lib/byok/private-provider-models-dev';
-import { loadModelsDevCatalog } from '@/lib/providers/direct-byok/models-dev';
+import {
+  loadModelsDevCatalog,
+  loadModelsDevPricingCatalog,
+} from '@/lib/providers/direct-byok/models-dev';
 import {
   findPrivateProviderCredentialsChange,
   findPrivateProviderModelsUrlChange,
@@ -1494,11 +1497,14 @@ export const byokRouter = createTRPCRouter({
       await ensureOrganizationAccess(ctx, organizationId, ORGANIZATION_BILLING_ROLES);
       await rejectUnavailablePrivateProviders(organizationId);
 
-      const proposal = await proposeByokPrivateProviderFromModelsDev(
-        await loadModelsDevCatalog(),
-        modelsDevProviderId,
-        { isServableCatalogModelId: isByokServableCatalogModelId }
-      );
+      const [catalog, pricingCatalog] = await Promise.all([
+        loadModelsDevCatalog(),
+        loadModelsDevPricingCatalog(),
+      ]);
+      const proposal = await proposeByokPrivateProviderFromModelsDev(catalog, modelsDevProviderId, {
+        isServableCatalogModelId: isByokServableCatalogModelId,
+        pricingCatalog,
+      });
       if (!proposal) {
         throw new TRPCError({
           code: 'NOT_FOUND',

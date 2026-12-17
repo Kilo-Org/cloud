@@ -1094,6 +1094,7 @@ describe('handleSystemOneRequest', () => {
 
     expect(response.status).toBe(400);
     await expect(response.json()).resolves.toMatchObject({ error_type: 'invalid_request' });
+    expect(isFreeModelRateLimited).not.toHaveBeenCalled();
     expect(getBalanceAndOrgSettings).not.toHaveBeenCalled();
     expect(mockedFetch).not.toHaveBeenCalled();
     expect(deferredUsageCallbacks()).toHaveLength(0);

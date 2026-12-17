@@ -1216,6 +1216,23 @@ describe('UTS staff token verification', () => {
           out.set(raw);
           return out;
         },
+        async lists(listHashes) {
+          if (feedState.mode === 'fail') throw new Error('feed down');
+          return listHashes.map(() => {
+            const raw = new TextEncoder().encode(
+              JSON.stringify({
+                revoked_before: Object.fromEntries(list.revokedBefore),
+                revoked_sids: [...list.revokedSids],
+                revoked_kids: [...list.revokedKids],
+                revoked_pat_ids: [],
+                blocked_accounts: [...list.blockedAccounts],
+              })
+            );
+            const out = new Uint8Array(new ArrayBuffer(raw.byteLength));
+            out.set(raw);
+            return out;
+          });
+        },
       },
     };
     return {

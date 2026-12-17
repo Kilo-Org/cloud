@@ -12,7 +12,7 @@ import { ANONYMOUS_SAFETY_CURSOR } from '@kilocode/web-shared/lib/redis-keys';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { BACKFILL_BATCH_SIZE } from './batch';
 
-const PAGES_PER_RUN = 10;
+const PAGES_PER_RUN = 15;
 
 function identifiersForIp(id: number, ip: string) {
   const userId = getAnonymousUserId(ip);

@@ -217,6 +217,7 @@ describe('the revocation feed timeouts', () => {
           throw new Error('feed unreachable');
         },
         list: async () => new Uint8Array(),
+        lists: async hashes => hashes.map(() => new Uint8Array()),
       },
       () => null
     );
@@ -230,7 +231,11 @@ describe('the revocation feed timeouts', () => {
   it('aborts a slow head at the feed timeout', async () => {
     fakeAllTimers();
     const revocation = createRevocationFeed(
-      { head: signal => hanging(signal), list: async () => new Uint8Array() },
+      {
+        head: signal => hanging(signal),
+        list: async () => new Uint8Array(),
+        lists: async hashes => hashes.map(() => new Uint8Array()),
+      },
       () => null
     );
     let settled = false;
@@ -261,6 +266,7 @@ describe('the revocation feed timeouts', () => {
           listStarted = true;
           return hanging(signal);
         },
+        lists: async hashes => hashes.map(() => new Uint8Array()),
       },
       kid => keys.feedKeys.get(kid) ?? null
     );

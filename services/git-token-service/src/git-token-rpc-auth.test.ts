@@ -93,13 +93,12 @@ async function token(
 }
 
 function service(
-  mode: string | undefined,
   props: unknown = { caller: AGENT },
   environment: 'production' | 'development' = 'production'
 ): GitTokenRPCEntrypoint {
   return new GitTokenRPCEntrypoint(
     { props, waitUntil: vi.fn() } as unknown as ExecutionContext,
-    { GIT_TOKEN_RPC_AUTH_MODE: mode, STS_ENVIRONMENT: environment } as CloudflareEnv
+    { STS_ENVIRONMENT: environment } as CloudflareEnv
   );
 }
 
@@ -164,17 +163,12 @@ describe('GitTokenRPCEntrypoint STS admission', () => {
     expect(Reflect.has(GitTokenRPCEntrypoint.prototype, method)).toBe(false);
   });
 
-  it.each(['expand', 'enforce'])('admits valid credentials in %s mode', async mode => {
-    await expectAdmitted(service(mode), await token(READ), await token(CLOUD_AGENT));
+  it('admits valid credentials', async () => {
+    await expectAdmitted(service(), await token(READ), await token(CLOUD_AGENT));
   });
 
-  it.each([undefined, 'expand'])('preserves tokenless callers in %j mode', async mode => {
-    await expectAdmitted(service(mode));
-    expect(fetchJwks).not.toHaveBeenCalled();
-  });
-
-  it('refuses tokenless callers under enforce, including string-returning methods', async () => {
-    const rpc = service('enforce');
+  it('refuses tokenless callers, including string-returning methods', async () => {
+    const rpc = service();
     await expectDenied(rpc);
     const assertAssociation = vi.spyOn(
       InstallationLookupService.prototype,
@@ -191,7 +185,7 @@ describe('GitTokenRPCEntrypoint STS admission', () => {
   it.each(SECURITY_WORKLOADS)(
     'limits %s to token reads even with a Cloud Agent scope',
     async workload => {
-      const rpc = service('expand', { caller: workload });
+      const rpc = service({ caller: workload });
       await expect(
         rpc.getTokenForIntegration(integrationParams, await token(READ, workload))
       ).resolves.toEqual({ success: true, token: 'test-installation-token' });
@@ -212,44 +206,29 @@ describe('GitTokenRPCEntrypoint STS admission', () => {
     }
   );
 
-  it.each(['expand', 'enforce'])(
-    'does not fall back on invalid tokens, wrong scopes, or unlisted workloads in %s mode',
-    async mode => {
-      const rpc = service(mode);
-      await expectDenied(rpc, null, 'not-a-token');
-      await expectDenied(
-        rpc,
-        await token(READ, AGENT, 'production', true),
-        await token(CLOUD_AGENT, AGENT, 'production', true)
-      );
-      await expectDenied(rpc, await token(CLOUD_AGENT), await token(READ));
-      await expectDenied(rpc, await token(READ, 'web'), await token(CLOUD_AGENT, 'web'));
-    }
-  );
+  it('does not fall back on invalid tokens, wrong scopes, or unlisted workloads', async () => {
+    const rpc = service();
+    await expectDenied(rpc, null, 'not-a-token');
+    await expectDenied(
+      rpc,
+      await token(READ, AGENT, 'production', true),
+      await token(CLOUD_AGENT, AGENT, 'production', true)
+    );
+    await expectDenied(rpc, await token(CLOUD_AGENT), await token(READ));
+    await expectDenied(rpc, await token(READ, 'web'), await token(CLOUD_AGENT, 'web'));
+  });
 
-  it('requires the verified workload to match the caller in binding props and refuses missing props with tokens or enforce', async () => {
+  it('requires the verified workload to match the caller in binding props and refuses missing props', async () => {
     const read = await token(READ);
     const agent = await token(CLOUD_AGENT);
-    await expectDenied(service('expand', { caller: 'security-auto-analysis' }), read, agent);
-    await expectDenied(service('expand', {}), read, agent);
-    await expectDenied(service('enforce', {}), undefined, undefined);
-    await expectAdmitted(service('expand', {}));
-    await expectAdmitted(service('enforce', { caller: AGENT }), read, agent);
+    await expectDenied(service({ caller: 'security-auto-analysis' }), read, agent);
+    await expectDenied(service({}), read, agent);
+    await expectDenied(service({}), undefined, undefined);
+    await expectAdmitted(service({ caller: AGENT }), read, agent);
   });
 
-  it.each(['', 'invalid'])('fails closed on mode %j with and without tokens', async mode => {
-    const rpc = service(mode);
-    await expectDenied(rpc, undefined, undefined, 'database_not_configured');
-    await expectDenied(rpc, await token(READ), await token(CLOUD_AGENT), 'database_not_configured');
-    await expect(rpc.getToken('123')).rejects.toThrow('getToken failed');
-    await expect(rpc.getToken('123')).rejects.not.toBeInstanceOf(
-      GitHubInstallationAccessDeniedError
-    );
-    expect(fetchJwks).not.toHaveBeenCalled();
-  });
-
-  it('fails closed with retryable reasons when STS JWKS is unavailable, even in expand mode', async () => {
-    const rpc = service('expand', { caller: AGENT }, 'development');
+  it('fails closed with retryable reasons when STS JWKS is unavailable', async () => {
+    const rpc = service({ caller: AGENT }, 'development');
     await expectDenied(
       rpc,
       await token(READ, AGENT, 'development'),
@@ -277,8 +256,8 @@ describe('GitTokenRPCEntrypoint STS admission', () => {
     );
   });
 
-  it('refuses tokenless calls on all 17 RPC methods in enforce mode', async () => {
-    const rpc = service('enforce');
+  it('refuses tokenless calls on all 17 RPC methods', async () => {
+    const rpc = service();
     await expect(rpc.getTokenForRepo(repoParams)).resolves.toEqual({
       success: false,
       reason: 'no_installation_found',

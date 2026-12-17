@@ -20,7 +20,7 @@ const makeContext = (
   provider: 'openrouter',
   is_free: false,
   user_byok: false,
-  custom_llm_pricing: null,
+  pricing: null,
   ...overrides,
 });
 
@@ -64,8 +64,8 @@ describe('applyUsagePricing', () => {
     expect(usage.market_cost).toBe(900_000);
   });
 
-  describe('custom LLM pricing', () => {
-    const customLlmPricing: ModelPricing = [
+  describe('route pricing', () => {
+    const pricing: ModelPricing = [
       {
         start_context_length: 0,
         input: 2,
@@ -80,6 +80,18 @@ describe('applyUsagePricing', () => {
       },
     ];
 
+    test('direct BYOK estimates only missing inference and keeps gateway extras out of the quote', () => {
+      const context = makeContext({ provider: 'direct-byok', user_byok: true, pricing });
+      const extras = { cost_mUsd: 7000, nonInferenceCost_mUsd: 7000 };
+      const missing = makeUsage(extras);
+      const quotedZero = makeUsage({ ...extras, market_cost: 7000 });
+
+      expect(applyUsagePricing(missing, context)).toBe(0.28);
+      expect(missing).toMatchObject({ cost_mUsd: 0, market_cost: 287_000 });
+      expect(applyUsagePricing(quotedZero, context)).toBeUndefined();
+      expect(quotedZero).toMatchObject({ cost_mUsd: 0, market_cost: 7000 });
+    });
+
     test('bills the tier reached by the input tokens instead of the upstream cost', () => {
       const usage = makeUsage({
         cost_mUsd: 700,
@@ -89,10 +101,7 @@ describe('applyUsagePricing', () => {
         outputTokens: 10_000,
       });
 
-      applyUsagePricing(
-        usage,
-        makeContext({ provider: 'custom', custom_llm_pricing: customLlmPricing })
-      );
+      applyUsagePricing(usage, makeContext({ provider: 'custom', pricing }));
 
       expect(usage.cost_mUsd).toBe(50_000 * 2 + 10_000 * 2 + 40_000 * 0.5 + 10_000 * 8);
       expect(usage.market_cost).toBe(700);
@@ -101,10 +110,7 @@ describe('applyUsagePricing', () => {
     test('bills a later tier once the input reaches its start', () => {
       const usage = makeUsage({ cost_mUsd: 0, inputTokens: 250_000, outputTokens: 1000 });
 
-      applyUsagePricing(
-        usage,
-        makeContext({ provider: 'custom', custom_llm_pricing: customLlmPricing })
-      );
+      applyUsagePricing(usage, makeContext({ provider: 'custom', pricing }));
 
       expect(usage.cost_mUsd).toBe(250_000 * 4 + 1000 * 16);
     });
@@ -117,10 +123,7 @@ describe('applyUsagePricing', () => {
         outputTokens: 10_000,
       });
 
-      applyUsagePricing(
-        usage,
-        makeContext({ provider: 'custom', custom_llm_pricing: customLlmPricing })
-      );
+      applyUsagePricing(usage, makeContext({ provider: 'custom', pricing }));
 
       expect(usage.cost_mUsd).toBe(100_000 * 2 + 10_000 * 8 + 7000);
       expect(usage.market_cost).toBe(907_000);

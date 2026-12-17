@@ -91,7 +91,7 @@ describe('terminal no-charge receipt through the real native writer', () => {
         provider: 'openrouter',
         requested_model: 'openai/gpt-4o',
         is_free: false,
-        custom_llm_pricing: null,
+        pricing: null,
         promptInfo: { system_prompt_kind: null },
         isStreaming: false,
         prior_microdollar_usage: 0,

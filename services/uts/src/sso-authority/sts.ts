@@ -1,8 +1,10 @@
 import {
   UTS_AUTHORITY_VERSION_HEADER,
   UTS_SERVICE_ACCOUNTS_HEADER,
+  UTS_ORG_SERVICE_ACCOUNT_CREATE_PATH,
   UTS_ORGS_LIST_PATH,
   UTS_ORGS_LIST_SCOPE,
+  UtsOrgServiceAccountCreateResponseSchema,
   UTS_ORGS_PURPOSE_HEADER,
   UTS_ORGS_PURPOSE_SIGNIN,
   UTS_PENDING_WORKOS_INVITE_HEADER,
@@ -19,7 +21,12 @@ import type { WaitUntil } from '../db/client';
 import type { Env, UtsConfig } from '../env';
 import { readBoundedText } from '../request-body';
 import { postWeb, type WebBrokerProof } from '../web-internal';
-import type { OrgsDirectory, SignInOrgAdmission, SsoAuthority } from './ports';
+import type {
+  OrgsDirectory,
+  ServiceAccountCreator,
+  SignInOrgAdmission,
+  SsoAuthority,
+} from './ports';
 
 /** The step of the call that refused it; ids and outcomes only, never a token or an input. */
 type AuthorityStage = 'unavailable' | 'token' | 'request' | 'http' | 'response';
@@ -192,6 +199,34 @@ export function stsOrgsDirectory(
       brokerProof
     );
     const parsed = UtsOrgsListResponseSchema.safeParse(answer?.body);
+    return parsed.success ? parsed.data : { outcome: 'retry' };
+  };
+}
+
+/**
+ * Creates a new Service Account for an organization on behalf of an owner/admin approving
+ * an inference-only Third-Party OAuth 2.1 consent request.
+ */
+export function stsServiceAccountCreator(
+  binding: Env['STS'],
+  config: UtsConfig,
+  context: WaitUntil,
+  brokerProof: WebBrokerProof
+): ServiceAccountCreator {
+  return async input => {
+    const answer = await readWebAnswer(
+      binding,
+      config,
+      context,
+      {
+        scope: UTS_ORGS_LIST_SCOPE,
+        path: UTS_ORG_SERVICE_ACCOUNT_CREATE_PATH,
+        body: input,
+      },
+      'uts.orgs_directory.failed',
+      brokerProof
+    );
+    const parsed = UtsOrgServiceAccountCreateResponseSchema.safeParse(answer?.body);
     return parsed.success ? parsed.data : { outcome: 'retry' };
   };
 }

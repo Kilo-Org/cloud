@@ -60,9 +60,46 @@ export function matchOidcSubject(pattern: string, subject: string): boolean {
   return pi === pattern.length;
 }
 
+const FORBIDDEN_CLAIM_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype']);
+const MAX_CLAIM_PATH_DEPTH = 5;
+
+function readClaimValue(payload: Readonly<Record<string, unknown>>, key: string): unknown {
+  if (FORBIDDEN_CLAIM_SEGMENTS.has(key)) return undefined;
+  // Prefer an exact top-level claim key first (e.g. keys containing literal dots).
+  if (Object.hasOwn(payload, key)) {
+    return payload[key];
+  }
+  if (!key.includes('.')) return undefined;
+  const segments = key.split('.');
+  if (segments.length > MAX_CLAIM_PATH_DEPTH) return undefined;
+  let current: unknown = payload;
+  for (const segment of segments) {
+    if (
+      segment.length === 0 ||
+      FORBIDDEN_CLAIM_SEGMENTS.has(segment) ||
+      typeof current !== 'object' ||
+      current === null ||
+      Array.isArray(current) ||
+      !Object.hasOwn(current, segment)
+    ) {
+      return undefined;
+    }
+    current = (current as Record<string, unknown>)[segment];
+  }
+  return current;
+}
+
+function scalarClaimMatches(actual: unknown, expected: string): boolean {
+  if (typeof actual === 'string') return actual === expected;
+  if (typeof actual === 'boolean') return (actual ? 'true' : 'false') === expected;
+  if (typeof actual === 'number') return Number.isFinite(actual) && String(actual) === expected;
+  return false;
+}
+
 /**
- * Checks that every required key-value pair in `expected` matches the JWT payload's claim value
- * as an exact string (numbers and booleans in JWT claims are not coerced).
+ * Checks that every required key-value pair in `expected` matches the JWT payload's claim value.
+ * Supports top-level claims, dot-path nested claims (up to depth 5), exact string/boolean/number
+ * matching, and array-membership matching (e.g. `groups: "admins"`).
  */
 export function matchOidcExtraClaims(
   expected: Readonly<Record<string, string>> | null | undefined,
@@ -70,7 +107,12 @@ export function matchOidcExtraClaims(
 ): boolean {
   if (!expected) return true;
   for (const [key, value] of Object.entries(expected)) {
-    if (payload[key] !== value) return false;
+    const actual = readClaimValue(payload, key);
+    if (Array.isArray(actual)) {
+      if (!actual.some(item => scalarClaimMatches(item, value))) return false;
+    } else if (!scalarClaimMatches(actual, value)) {
+      return false;
+    }
   }
   return true;
 }

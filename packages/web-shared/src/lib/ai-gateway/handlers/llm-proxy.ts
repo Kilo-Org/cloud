@@ -7,7 +7,10 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/gateway';
 import { extractPromptInfo } from '@kilocode/web-shared/lib/ai-gateway/extractPromptInfo';
 import { resolveRequestPricing } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing';
-import { rememberAutoFreeStickyModel } from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness';
+import {
+  forgetAutoFreeStickyModel,
+  rememberAutoFreeStickyModel,
+} from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness';
 import { determineFallbackFeature } from '@kilocode/web-shared/lib/ai-gateway/determineFallbackFeature';
 import { validateFeatureHeader, FEATURE_HEADER } from '@kilocode/web-shared/lib/feature-detection';
 import { BRIEFING_SETTLEMENT_HEADER } from '@kilocode/web-shared/lib/agent-briefing-usage';
@@ -24,9 +27,8 @@ import { getGatewayUserFromAuth, resolveGatewayBearer } from './gateway-bearer';
 import { withGatewayOAuthChallenge } from '@kilocode/web-shared/lib/ai-gateway/oauth-discovery';
 import { createUsageId } from '@kilocode/worker-utils/usage-id';
 import { sentryRootSpan } from '@kilocode/web-shared/lib/getRootSpan';
-import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
+import { resolveAdmissionModel } from '@kilocode/web-shared/lib/ai-gateway/model-admission';
 import { isOwnerByokModelId } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/owner-byok-model-id';
-import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import { legacyModelResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/legacy-openrouter-model-ids';
 import {
   allowsAnonymousCustomLlm,
@@ -43,10 +45,7 @@ import {
   invalidPathResponse,
   paidModelAuthRequiredResponse,
 } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
-import {
-  freeAliasTargetMismatchResponse,
-  unknownModelResponse,
-} from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
+import { unknownModelResponse } from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
 import {
   modelDataConsentBotRefusedResponse,
   modelDataConsentRequiredResponse,
@@ -103,7 +102,7 @@ import { respondToUpstream } from '@kilocode/web-shared/lib/ai-gateway/handlers/
 import {
   gatewayUsageContextBase,
   readGatewayBalance,
-  freeModelRateLimitRejection,
+  modelAdmissionRejection,
   gatewayAccountRateLimitRejection,
   gatewayValidatedBotRateLimitRejection,
   resolveGatewayCaller,
@@ -421,50 +420,32 @@ export async function handleLlmProxyRequest(
       return null;
     });
   const customLlm = await findCustomLlm(effectiveModelIdLowerCased);
+  const authSpan = startInactiveSpan({ name: 'auth-check' });
+  const caller = await callerPromise;
+  authSpan.end();
+  if (caller.kind === 'rejected') return withGatewayOAuthChallenge(request, caller.response);
+
   const isPrivateCustomLlm = customLlm !== null && !isPublicCustomLlm(customLlm.definition);
   // Anonymous callers cannot use private custom LLMs, so those are never publicly free, and
   // neither are ids a BYOK key's owner pays for.
+  const model = isPrivateCustomLlm ? null : await resolveAdmissionModel(effectiveModelIdLowerCased);
   const isPubliclyFreeModel =
-    !isPrivateCustomLlm &&
-    (await isFreeModel(effectiveModelIdLowerCased)) &&
-    !(await isOwnerByokModelId(effectiveModelIdLowerCased));
+    model?.isFree && !(await isOwnerByokModelId(effectiveModelIdLowerCased));
   // A free public custom LLM can still require authentication; signed-in callers keep the free
   // model rate limits.
   const allowsAnonymousCaller =
     isPubliclyFreeModel && (customLlm === null || allowsAnonymousCustomLlm(customLlm.definition));
 
-  // Bouncer takes a bare IP literal. Normalize once here and reuse the value for
-  // the report-only decide call and the usage event, which share this request.
-  const clientIp = bareIpLiteral(ipAddress);
-
-  if (isPubliclyFreeModel) {
-    const freeModelCaller = await callerPromise;
-    if (freeModelCaller.kind === 'rejected') {
-      return withGatewayOAuthChallenge(request, freeModelCaller.response);
-    }
-    if (freeModelCaller.kind === 'anonymous' && !allowsAnonymousCaller) {
-      return withGatewayOAuthChallenge(request, paidModelAuthRequiredResponse());
-    }
-    const target = await resolveOpenRouterModelAlias(effectiveModelIdLowerCased);
-    if (target !== effectiveModelIdLowerCased && !(await isFreeModel(target))) {
-      return freeAliasTargetMismatchResponse();
-    }
-    const rateLimited = await freeModelRateLimitRejection({
-      request,
-      caller: freeModelCaller,
-      model: effectiveModelIdLowerCased,
-      feature,
-    });
-    if (rateLimited) return rateLimited;
-  }
-
-  const authSpan = startInactiveSpan({ name: 'auth-check' });
-  const caller = await callerPromise;
-  authSpan.end();
-  if (caller.kind === 'rejected') return withGatewayOAuthChallenge(request, caller.response);
   if (caller.kind === 'anonymous' && !allowsAnonymousCaller) {
     return withGatewayOAuthChallenge(request, paidModelAuthRequiredResponse());
   }
+  if (isPubliclyFreeModel) {
+    const rejection = await modelAdmissionRejection({ request, caller, model, feature });
+    if (rejection) return rejection;
+  }
+  // Bouncer takes a bare IP literal. Normalize once here and reuse the value for
+  // the report-only decide call and the usage event, which share this request.
+  const clientIp = bareIpLiteral(ipAddress);
   const { user } = caller;
   // Anonymous callers were refused above, since such a model never allows them. Started here so
   // the lookup overlaps provider selection.
@@ -603,7 +584,6 @@ export async function handleLlmProxyRequest(
     provider: route.provider.type,
     requested_model: effectiveModelIdLowerCased,
     is_free: route.isFree,
-    custom_llm_pricing: route.customLlmPricing ?? customLlm?.definition.pricing ?? null,
     promptInfo,
     reasoning_setting: extractReasoningSetting(requestBodyParsed.body),
     isStreaming: requestBodyParsed.body.stream === true,
@@ -736,28 +716,32 @@ export async function handleLlmProxyRequest(
   if (terminalStatus !== null) {
     recordTerminalNoChargeReceipt(usageContext, terminalStatus, logMicrodollarUsage, after);
   }
+  const stickiness =
+    modelResolution.kind === 'routed' ? modelResolution.autoFreeStickiness : undefined;
+  const finishAttempt = (response: NextResponseType<unknown>) => {
+    // Leave the pin and its expiry alone so the client can retry a 429 on the same model.
+    if (!stickiness || response.status === 429) return response;
+    const upstream = attempt.type === 'success' ? attempt.response : undefined;
+    if (response.status >= 400 || (upstream && upstream.status >= 400 && upstream.status !== 429)) {
+      forgetAutoFreeStickyModel(stickiness);
+    } else if (upstream?.ok && response.ok) {
+      rememberAutoFreeStickyModel(stickiness);
+    }
+    return response;
+  };
   if (attempt.type === 'unknown-gateway-model') {
-    return unknownModelResponse(effectiveModelIdLowerCased);
+    return finishAttempt(unknownModelResponse(effectiveModelIdLowerCased));
   }
-  if (attempt.type === 'error') return attempt.response;
-  if (
-    attempt.response.ok &&
-    modelResolution.kind === 'routed' &&
-    modelResolution.autoFreeStickiness
-  ) {
-    rememberAutoFreeStickyModel(modelResolution.autoFreeStickiness);
-  }
+  if (attempt.type === 'error') return finishAttempt(attempt.response);
   usageContext.provider = providerContext.provider.type;
   // A Kilo-credits fallback after failed BYOK attempts is billed like any Kilo-paid request. Its
   // free class matches the BYOK route's, since catalog-mode keys never serve free models.
   usageContext.user_byok = !!providerContext.userByok;
-  // A partner route bills its own pricing; the gateway route it fails over to bills the model's.
-  const customPricing = providerContext.customLlmPricing ?? customLlm?.definition.pricing;
-  usageContext.custom_llm_pricing = customPricing
-    ? resolveRequestPricing(customPricing, requestStartDate)
+  usageContext.pricing = providerContext.pricing
+    ? resolveRequestPricing(providerContext.pricing, requestStartDate)
     : null;
 
-  return await respondToUpstream({
+  const response = await respondToUpstream({
     upstream: attempt,
     request: sentRequest,
     model: effectiveModelIdLowerCased,
@@ -771,5 +755,9 @@ export async function handleLlmProxyRequest(
     briefingSettlementToken: request.headers.get(BRIEFING_SETTLEMENT_HEADER),
     logging: { ...requestLogging, request: sentRequest },
     keepAliveUntilFirstByte: caller.kind === 'signed-in' && caller.cloudAgentRuntimeProxied,
+  }).catch((error: unknown) => {
+    if (stickiness) forgetAutoFreeStickyModel(stickiness);
+    throw error;
   });
+  return finishAttempt(response);
 }

@@ -69,6 +69,21 @@ async function readSession(tx: UtsDb, tokenHash: Uint8Array, sessionSso?: OrgAut
   return session;
 }
 
+export async function checkOrgConsentSso(
+  tx: UtsDb,
+  sessionTokenHash: Uint8Array,
+  orgId: string,
+  authority: OrgAuthorityAnswer | null,
+  sessionSso?: OrgAuthority | null
+): Promise<'allowed' | 'org_denied' | 'no_session'> {
+  const session = await readSession(tx, sessionTokenHash, sessionSso);
+  if (!session) return 'no_session';
+  if (authority === null || !browserSessionSatisfiesOrgSso(authority, session)) {
+    return 'org_denied';
+  }
+  return 'allowed';
+}
+
 export async function grantConsent(
   tx: UtsDb,
   input: GrantConsentInput,

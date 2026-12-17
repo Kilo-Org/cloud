@@ -111,6 +111,8 @@ import {
 } from './session-peers.js';
 import { type WrapperLink } from './wrapper-link.js';
 import { readWorkspaceSpec, requiresSandboxV1 } from './workspace-spec.js';
+import type { WorkspaceScm } from './workspace-scm.js';
+import { WorkspaceScmUnavailableError } from './workspace-scm-grant.js';
 import {
   type createAttemptAnnouncements,
   type createRoutes,
@@ -211,6 +213,7 @@ export type CredentialOwners = Pick<LeaseOwners, 'lease'> & {
   >;
   attempts: Pick<ReturnType<typeof createAttemptAnnouncements>, 'settled'>;
   egress: { awsGitSignUrl(): Promise<string | null> };
+  workspaceScm: Pick<WorkspaceScm, 'chatRepositories'>;
 };
 
 /** A runtime credential proxy handle a session presents for its route's grant. */
@@ -380,9 +383,22 @@ async function issueRouteGrant(
     environment,
   });
   const scopes = listScopeGrants(db);
-  const existing = scopes.find(
+  const stored = scopes.find(
     grant => grant.scopeId === scopeId && hasRuntimeCredentialProxy(grant)
   );
+  // A chat on a sandbox v1 workspace uses the workspace grant's repositories and mints none, so
+  // its grant gets no repository, environment member or stored capability to renew.
+  const repositories = owners.workspaceScm.chatRepositories(allocation);
+  if (repositories.kind === 'unavailable') {
+    diagnostic?.record({
+      grantPhase: 'compatibility',
+      grantFailureReason: 'workspace_scm_grant_unavailable',
+    });
+    throw new WorkspaceScmUnavailableError();
+  }
+  const sessionRepositories = repositories.kind === 'session';
+  const existing =
+    sessionRepositories || stored === undefined ? stored : withoutRepositories(stored);
   const outboundContainerId = outboundContainerIdFor(platform, owners) ?? undefined;
   if (
     runtimeContract !== 'legacy' &&
@@ -399,7 +415,7 @@ async function issueRouteGrant(
   const { grant, payload } = await prepareCredentialGrant(
     {
       env: platform.env(),
-      source,
+      source: sessionRepositories ? source : withoutRepositorySource(source),
       sessionId: spec.sessionId,
       networkSecrets,
       sandboxId: platform.sandboxId,
@@ -409,10 +425,13 @@ async function issueRouteGrant(
       scopeId,
       payload: base,
       leaseMs: platform.timers().credentialGrantMs,
-      ...(environment ? { environment } : {}),
+      ...(environment && sessionRepositories ? { environment } : {}),
       ...(existing === undefined ? {} : { existing }),
       refreshBacking: existing !== undefined && grantNeedsReissue(platform, existing),
       ...(outboundContainerId === undefined ? {} : { outboundContainerId }),
+      ...(repositories.kind === 'workspace'
+        ? { repositoryAuthority: repositories.repositories }
+        : {}),
     },
     diagnostic
   );
@@ -483,6 +502,37 @@ async function issueRouteGrant(
     }
   }
   return { grant, spec: projectRouteSpec(spec, payload) };
+}
+
+function withoutRepositorySource(
+  source: ControlPlaneCredentialSource
+): ControlPlaneCredentialSource {
+  const { repository: _repository, additionalHostedGitHubRepositories: _hosted, ...rest } = source;
+  return rest;
+}
+
+/** A grant stored before its chat moved to the workspace grant keeps no repository of its own. */
+function withoutRepositories(grant: SessionCredentialGrant): SessionCredentialGrant {
+  const {
+    repository: _repository,
+    scm: _scm,
+    additionalRepositories: _additional,
+    ...rest
+  } = grant;
+  return rest;
+}
+
+/**
+ * The route grant as the wrapper receives it. A chat on a sandbox v1 workspace carries the
+ * workspace grant's aliases, so its Git record is the one the sandbox preparation wrote.
+ */
+function wrapperGrant(
+  owners: CredentialOwners,
+  state: AllocationState,
+  grant: SessionCredentialGrant
+): SessionCredentialGrant {
+  const repositories = owners.workspaceScm.chatRepositories(state);
+  return repositories.kind === 'workspace' ? { ...grant, ...repositories.repositories } : grant;
 }
 
 function publishRouteGrant(db: RouteDatabase, route: RouteRecord): void {
@@ -572,6 +622,19 @@ async function renewRouteGrant(
   const { scopeId, expiresAt } = route.grant;
   const outcome = await reissueRouteGrant(platform, storage, db, cred, owners, route, state);
   if (outcome === 'released') return { kind: 'released' };
+  if (outcome === 'unavailable') {
+    // Only a preparation or a new wrapper connection issues another workspace grant, so no retry
+    // can help.
+    cred.renewalRetries.delete(scopeId);
+    await onRouteFailed(
+      owners.routes.context(state),
+      route.sessionId,
+      'repository_access_failed',
+      undefined,
+      true
+    );
+    return { kind: 'failed' };
+  }
   if (outcome === 'issued') {
     cred.renewalRetries.delete(scopeId);
   } else if (Date.now() >= expiresAt) {
@@ -666,7 +729,7 @@ async function reissueRouteGrant(
   owners: CredentialOwners,
   route: RouteRecord,
   state: AllocationState
-): Promise<'issued' | 'skipped' | 'failed' | 'released'> {
+): Promise<'issued' | 'skipped' | 'failed' | 'released' | 'unavailable'> {
   const source = route.credentialSource;
   if (source === null) return 'skipped';
   const socket = owners.wrapper.bound(state);
@@ -688,6 +751,7 @@ async function reissueRouteGrant(
       await owners.routes.retire(route.sessionId);
       return 'released';
     }
+    if (error instanceof WorkspaceScmUnavailableError) return 'unavailable';
     // An unreadable membership read (or any other failure) keeps the retry
     // schedule, because it is not evidence that the grant is still allowed.
     return 'failed';
@@ -700,7 +764,7 @@ async function reissueRouteGrant(
   // The canonical handoff runs separately in `runDeliver` maintenance.
   const payload = controlPlaneSessionCredentialsPayloadSchema.parse({
     ...sessionCredentialsPayloadFromGrant(
-      issued.grant,
+      wrapperGrant(owners, state, issued.grant),
       route.sessionId,
       gitSigningFor(owners, socket, await workspaceGitSigning(platform, db, owners))
     ),
@@ -1628,7 +1692,11 @@ async function sendPreparedRouteFrame(
     )
       return null;
     const credentials = controlPlaneSessionCredentialsPayloadSchema.parse({
-      ...prepareCredentials(sendRoute.grant, sessionId, gitSigningFor(owners, socket, gitSigning)),
+      ...prepareCredentials(
+        wrapperGrant(owners, sendState, sendRoute.grant),
+        sessionId,
+        gitSigningFor(owners, socket, gitSigning)
+      ),
       ...(cloudAgentMcp ? { cloudAgentMcp } : {}),
     });
     if (!owners.wrapper.send(socket, { ...frame, credentials })) return null;

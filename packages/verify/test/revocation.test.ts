@@ -8,7 +8,6 @@ import {
   FEED_REFRESH_AFTER_MS,
   FEED_RETRY_MS,
   FEED_SHARD_COUNT,
-  FEED_SHARD_FETCH_CONCURRENCY,
   FEED_WAIT_AFTER_MS,
   createVerifier,
   type VerifyResult,
@@ -516,6 +515,9 @@ describe('a list carried inline beside the head', () => {
           state.listCalls += 1;
           return await feed.source.list(hash, signal);
         },
+        async lists(hashes, signal) {
+          return await Promise.all(hashes.map(hash => feed.source.list(hash, signal)));
+        },
       },
       kid => keys.feedKeys.get(kid) ?? null
     );
@@ -592,6 +594,9 @@ describe('a list carried inline beside the head', () => {
         async list() {
           listCalls += 1;
           return (await feed.current()).list;
+        },
+        async lists(hashes) {
+          return await Promise.all(hashes.map(async () => (await feed.current()).list));
         },
       },
       kid => keys.feedKeys.get(kid) ?? null
@@ -821,6 +826,9 @@ describe('sharded heads', () => {
     expect(feed.listFetches).toHaveLength(new Set(feed.shardHashes).size);
     expect(new Set(feed.listFetches)).toEqual(new Set(feed.shardHashes));
     expect(feed.listFetches).not.toContain(feed.wholeHash);
+    // One batched list read for the whole refresh, never one single-list call per shard.
+    expect(feed.listBatches).toEqual([[...new Set(feed.shardHashes)]]);
+    expect(feed.listsSent).toBe(0);
 
     feed.listFetches.length = 0;
     feed.rev = 2;
@@ -847,6 +855,9 @@ describe('sharded heads', () => {
     expect(feed.listFetches.length).toBeLessThanOrEqual(1);
     expect(feed.listFetches.every(hash => feed.shardHashes.includes(hash))).toBe(true);
     expect(feed.listFetches).not.toContain(feed.wholeHash);
+    expect(feed.listBatches).toHaveLength(2);
+    expect(feed.listBatches[1]).toEqual([...feed.listFetches]);
+    expect(feed.listsSent).toBe(0);
 
     // A removal leaves the union: dropping one entry per field drops it from the held list.
     feed.rev = 3;
@@ -891,7 +902,7 @@ describe('sharded heads', () => {
     expect(held.list.revokedSids.has('grant-3')).toBe(false);
   });
 
-  it('fetches distinct shards in parallel under one shared stage deadline', async () => {
+  it('fetches all missing shards in one batched read under one shared stage deadline', async () => {
     const { feed, revocation } = await shardFeed();
     feed.sharded = true;
     feed.rev = 1;
@@ -907,7 +918,8 @@ describe('sharded heads', () => {
     const distinct = new Set(feed.shardHashes).size;
     expect(distinct).toBeGreaterThanOrEqual(8);
     expect(feed.listFetches).toHaveLength(distinct);
-    // Parallel: ~one 200 ms delay, not one per distinct shard (16 x 200 ms sequential).
+    expect(feed.listBatches).toHaveLength(1);
+    // One batched read: ~one 200 ms delay, not one per distinct shard (16 x 200 ms sequential).
     expect(elapsedMs).toBeLessThan(1_200);
     expect(elapsedMs).toBeLessThan(FEED_FETCH_TIMEOUT_MS);
   });
@@ -930,7 +942,7 @@ describe('sharded heads', () => {
     expect(feed.listFetches).toEqual([]);
   });
 
-  it('retains hash-verified shards across a failed attempt', async () => {
+  it('keeps hash-verified shards across a failed attempt and refetches only the tampered one', async () => {
     const { feed, revocation } = await shardFeed();
     feed.sharded = true;
     feed.rev = 1;
@@ -938,48 +950,45 @@ describe('sharded heads', () => {
       ...emptyList(),
       revokedSids: new Set(Array.from({ length: 200 }, (_, index) => `grant-${index}`)),
     };
+    const originalLists = feed.source.lists.bind(feed.source);
     const originalList = feed.source.list.bind(feed.source);
-    const attempts: string[] = [];
-    const completed: string[] = [];
-    let failHash: string | null = null;
-    let calls = 0;
-    let failAttempt = true;
+    const batches: string[][] = [];
+    let attempt = 0;
+    let tamperedHash: string | null = null;
+    feed.source.lists = async (hashes, signal) => {
+      batches.push([...hashes]);
+      attempt += 1;
+      const lists = await originalLists(hashes, signal);
+      if (attempt > 1) return lists;
+      // One shard of the batch answers tampered bytes: every other shard still verifies and
+      // stays in the retained cache, while the tampered hash fails its own verification.
+      tamperedHash = hashes[2] ?? null;
+      return lists.map((bytes, index) =>
+        hashes[index] === tamperedHash
+          ? encodeList({ ...emptyList(), revokedSids: new Set(['x']) })
+          : bytes
+      );
+    };
     feed.source.list = async (hash, signal) => {
-      attempts.push(hash);
-      calls += 1;
-      if (calls === 3) failHash = hash;
-      if (failAttempt && (hash === failHash || hash === feed.wholeHash)) {
-        throw new Error('transient shard failure');
-      }
-      const { promise, resolve } = Promise.withResolvers<void>();
-      setTimeout(resolve, 20);
-      await promise;
-      const bytes = await originalList(hash, signal);
-      completed.push(hash);
-      return bytes;
+      if (hash === feed.wholeHash) throw new Error('whole list unavailable');
+      return await originalList(hash, signal);
     };
     expect(await revocation.read(newCallScope(), true)).toMatchObject({ status: 'unavailable' });
-    // Let the sibling shards in the first bounded batch finish and populate the retained cache.
-    await vi.waitFor(() =>
-      expect(completed.length).toBeGreaterThanOrEqual(FEED_SHARD_FETCH_CONCURRENCY - 1)
-    );
-    const retainedBeforeRetry = [...completed];
-    expect(failHash).not.toBeNull();
+    expect(tamperedHash).not.toBeNull();
+    expect(batches).toHaveLength(1);
+    expect(batches[0]).toHaveLength(new Set(feed.shardHashes).size);
 
-    // The retry fetches the failed shard and any unstarted shards, reusing every retained shard.
-    failAttempt = false;
-    attempts.length = 0;
+    // The retry fetches only the tampered shard: every verified shard was retained.
     advance(FEED_RETRY_MS + 1_000);
     const retried = await revocation.read(newCallScope(), true);
     if (retried.status !== 'ok') throw new Error(retried.status);
-    expect(attempts).toContain(failHash);
-    for (const retainedHash of retainedBeforeRetry) {
-      expect(attempts).not.toContain(retainedHash);
-    }
-    expect(attempts).toHaveLength(new Set(feed.shardHashes).size - retainedBeforeRetry.length);
+    expect(batches).toHaveLength(2);
+    expect(batches[1]).toEqual([tamperedHash]);
+    expect(retried.list.revokedSids.has('grant-0')).toBe(true);
+    expect(retried.list.revokedSids.has('grant-199')).toBe(true);
   });
 
-  it('bounds concurrent shard fetches to FEED_SHARD_FETCH_CONCURRENCY after a whole-list bootstrap', async () => {
+  it('fetches all missing shards in one batched read after a whole-list bootstrap', async () => {
     const { feed, revocation } = await shardFeed();
     feed.rev = 1;
     feed.list = { ...emptyList(), revokedSids: new Set(['bootstrap-grant']) };
@@ -995,90 +1004,42 @@ describe('sharded heads', () => {
       ...emptyList(),
       revokedSids: new Set(Array.from({ length: 200 }, (_, index) => `grant-${index}`)),
     };
-    const originalList = feed.source.list.bind(feed.source);
-    let inFlight = 0;
-    let maxInFlight = 0;
-    const fetched: string[] = [];
-    const firstWave = Promise.withResolvers<void>();
-    const releaseFirstWave = Promise.withResolvers<void>();
-    feed.source.list = async (hash, signal) => {
-      inFlight += 1;
-      maxInFlight = Math.max(maxInFlight, inFlight);
-      fetched.push(hash);
-      try {
-        if (fetched.length <= FEED_SHARD_FETCH_CONCURRENCY) {
-          if (fetched.length === FEED_SHARD_FETCH_CONCURRENCY) firstWave.resolve();
-          await releaseFirstWave.promise;
-        }
-        return await originalList(hash, signal);
-      } finally {
-        inFlight -= 1;
-      }
-    };
-
+    feed.listBatches.length = 0;
+    feed.listFetches.length = 0;
     advance(2_000);
-    const refreshPromise = revocation.read(newCallScope(), true);
-    await firstWave.promise;
-    // Flush microtasks while the first wave is held to verify no extra shard starts.
-    await Promise.resolve();
-    expect(inFlight).toBe(FEED_SHARD_FETCH_CONCURRENCY);
-    expect(fetched).toHaveLength(FEED_SHARD_FETCH_CONCURRENCY);
-    releaseFirstWave.resolve();
-    const refreshed = await refreshPromise;
+    const refreshed = await revocation.read(newCallScope(), true);
     if (refreshed.status !== 'ok') throw new Error(refreshed.status);
-    const distinct = new Set(feed.shardHashes).size;
-    expect(distinct).toBe(FEED_SHARD_COUNT);
-    expect(maxInFlight).toBe(FEED_SHARD_FETCH_CONCURRENCY);
-    expect(fetched).toHaveLength(FEED_SHARD_COUNT);
-    expect(fetched).not.toContain(feed.wholeHash);
+    const distinct = new Set(feed.shardHashes);
+    expect(distinct.size).toBe(FEED_SHARD_COUNT);
+    expect(feed.listBatches).toHaveLength(1);
+    expect(new Set(feed.listBatches[0])).toEqual(distinct);
+    expect(feed.listFetches).toHaveLength(FEED_SHARD_COUNT);
+    expect(feed.listFetches).not.toContain(feed.wholeHash);
+    // The only single-list read was the initial bootstrap; the sharded refresh used the batch.
+    expect(feed.listsSent).toBe(1);
     expect(refreshed.list.revokedSids.has('grant-0')).toBe(true);
     expect(refreshed.list.revokedSids.has('grant-199')).toBe(true);
   });
 
-  it('aborts sibling shard fetches promptly and stops launching queued shards on first error', async () => {
+  it('falls back to the hash-verified whole list when the batched shard read rejects', async () => {
     const { feed, revocation } = await shardFeed();
     feed.sharded = true;
     feed.rev = 1;
-    feed.list = {
-      ...emptyList(),
-      revokedSids: new Set(Array.from({ length: 200 }, (_, index) => `grant-${index}`)),
+    feed.list = { ...emptyList(), revokedSids: new Set(['grant-1', 'grant-2']) };
+    let batchCalls = 0;
+    feed.source.lists = async () => {
+      batchCalls += 1;
+      throw new Error('shard batch unavailable');
     };
-    const originalList = feed.source.list.bind(feed.source);
-    const shardSignals: AbortSignal[] = [];
-    const shardAttempts: string[] = [];
-    let wholeListFetched = false;
-    feed.source.list = async (hash, signal) => {
-      if (hash === feed.wholeHash) {
-        wholeListFetched = true;
-        return await originalList(hash, signal);
-      }
-      shardAttempts.push(hash);
-      shardSignals.push(signal);
-      if (shardAttempts.length === 2) {
-        throw new Error('shard unavailable');
-      }
-      // Hang sibling shards until aborted (simulating slow/stalled upstream fills).
-      return await new Promise<Uint8Array<ArrayBuffer>>((_resolve, reject) => {
-        signal.addEventListener('abort', () => reject(signal.reason ?? new Error('aborted')), {
-          once: true,
-        });
-      });
-    };
-
-    const startedAt = performance.now();
     const answer = await revocation.read(newCallScope(), true);
-    const elapsedMs = performance.now() - startedAt;
     if (answer.status !== 'ok') throw new Error(answer.status);
-    expect(wholeListFetched).toBe(true);
-    expect(elapsedMs).toBeLessThan(500);
-    // At most the first bounded batch launched; queued shards never started.
-    expect(shardAttempts.length).toBeLessThanOrEqual(FEED_SHARD_FETCH_CONCURRENCY);
-    expect(shardSignals.every(signal => signal.aborted)).toBe(true);
-    expect(answer.list.revokedSids.has('grant-0')).toBe(true);
-    expect(answer.list.revokedSids.has('grant-199')).toBe(true);
+    expect(batchCalls).toBe(1);
+    expect(feed.listFetches).toEqual([feed.wholeHash]);
+    expect(answer.list.revokedSids.has('grant-1')).toBe(true);
+    expect(answer.list.revokedSids.has('grant-2')).toBe(true);
   });
 
-  it('reserves heartbeat budget for the whole-list fallback after a slow head and slow shard waves', async () => {
+  it('reserves heartbeat budget for the whole-list fallback after a slow head and a hanging shard batch', async () => {
     const { feed, revocation } = await shardFeed();
     feed.sharded = true;
     feed.rev = 1;
@@ -1089,24 +1050,22 @@ describe('sharded heads', () => {
     const originalHead = feed.source.head.bind(feed.source);
     const originalList = feed.source.list.bind(feed.source);
     const attemptStart = Date.now();
-    // Simulate a slow head read (2.1 s) followed by stalled shards: the shard stage must time out
-    // early enough to reserve >= 1.5 s inside the 5 s heartbeat for the whole-list fallback.
+    // Simulate a slow head read (2.1 s) followed by a stalled shard batch: the shard stage must
+    // time out early enough to reserve >= 1.5 s inside the 5 s heartbeat for the whole-list
+    // fallback.
     feed.source.head = async (signal, heldListHash) => {
       advance(2_100);
       return await originalHead(signal, heldListHash);
     };
     let shardStageStartMs: number | null = null;
     let shardElapsedMs = 0;
+    const shardSignals: AbortSignal[] = [];
     let wholeListRemainingBudgetMs = 0;
     let wholeListFetched = false;
-    feed.source.list = async (hash, signal) => {
-      if (hash === feed.wholeHash) {
-        wholeListFetched = true;
-        wholeListRemainingBudgetMs = attemptStart + FEED_FETCH_TIMEOUT_MS * 2 - Date.now();
-        return await originalList(hash, signal);
-      }
+    feed.source.lists = async (_hashes, signal) => {
+      shardSignals.push(signal);
       if (shardStageStartMs === null) shardStageStartMs = performance.now();
-      return await new Promise<Uint8Array<ArrayBuffer>>((_resolve, reject) => {
+      return await new Promise<never>((_resolve, reject) => {
         signal.addEventListener(
           'abort',
           () => {
@@ -1120,10 +1079,18 @@ describe('sharded heads', () => {
         );
       });
     };
+    feed.source.list = async (hash, signal) => {
+      if (hash === feed.wholeHash) {
+        wholeListFetched = true;
+        wholeListRemainingBudgetMs = attemptStart + FEED_FETCH_TIMEOUT_MS * 2 - Date.now();
+      }
+      return await originalList(hash, signal);
+    };
 
     const answer = await revocation.read(newCallScope(), true);
     if (answer.status !== 'ok') throw new Error(answer.status);
     expect(wholeListFetched).toBe(true);
+    expect(shardSignals[0]?.aborted).toBe(true);
     // Without the fallback reserve, the shard stage would run the full 2.5 s timeout (~2500 ms)
     // and leave only ~400 ms of heartbeat budget for the whole-list fallback.
     expect(shardElapsedMs).toBeLessThan(1_800);
@@ -1145,7 +1112,7 @@ describe('sharded heads', () => {
     const attemptStart = Date.now();
     // Simulate a slow head (2.45 s) carrying an in-cap inline list whose bytes do not match
     // head.listHash: without an unconditional fallback reserve, the shard stage would consume
-    // the full 2.5 s timeout and exhaust the 5 s heartbeat before source.list can run.
+    // the full 2.5 s timeout and exhaust the 5 s heartbeat before the whole-list read can run.
     feed.source.head = async (signal, heldListHash) => {
       advance(2_450);
       const answer = await originalHead(signal, heldListHash);
@@ -1156,14 +1123,9 @@ describe('sharded heads', () => {
     let shardElapsedMs = 0;
     let wholeListRemainingBudgetMs = 0;
     let wholeListFetched = false;
-    feed.source.list = async (hash, signal) => {
-      if (hash === feed.wholeHash) {
-        wholeListFetched = true;
-        wholeListRemainingBudgetMs = attemptStart + FEED_FETCH_TIMEOUT_MS * 2 - Date.now();
-        return await originalList(hash, signal);
-      }
+    feed.source.lists = async (_hashes, signal) => {
       if (shardStageStartMs === null) shardStageStartMs = performance.now();
-      return await new Promise<Uint8Array<ArrayBuffer>>((_resolve, reject) => {
+      return await new Promise<never>((_resolve, reject) => {
         signal.addEventListener(
           'abort',
           () => {
@@ -1177,6 +1139,13 @@ describe('sharded heads', () => {
         );
       });
     };
+    feed.source.list = async (hash, signal) => {
+      if (hash === feed.wholeHash) {
+        wholeListFetched = true;
+        wholeListRemainingBudgetMs = attemptStart + FEED_FETCH_TIMEOUT_MS * 2 - Date.now();
+      }
+      return await originalList(hash, signal);
+    };
 
     const answer = await revocation.read(newCallScope(), true);
     if (answer.status !== 'ok') throw new Error(answer.status);
@@ -1185,27 +1154,6 @@ describe('sharded heads', () => {
     expect(wholeListRemainingBudgetMs).toBeGreaterThanOrEqual(1_000);
     expect(answer.list.revokedSids.has('grant-0')).toBe(true);
     expect(answer.list.revokedSids.has('grant-199')).toBe(true);
-  });
-
-  it('falls back to the hash-verified whole list when a shard fetch fails', async () => {
-    const { feed, revocation } = await shardFeed();
-    feed.sharded = true;
-    feed.rev = 1;
-    feed.list = { ...emptyList(), revokedSids: new Set(['grant-1', 'grant-2']) };
-    const originalList = feed.source.list.bind(feed.source);
-    let failedShard = false;
-    feed.source.list = async (hash, signal) => {
-      if (hash !== feed.wholeHash && !failedShard) {
-        failedShard = true;
-        throw new Error('shard 404');
-      }
-      return await originalList(hash, signal);
-    };
-    const answer = await revocation.read(newCallScope(), true);
-    if (answer.status !== 'ok') throw new Error(answer.status);
-    expect(failedShard).toBe(true);
-    expect(answer.list.revokedSids.has('grant-1')).toBe(true);
-    expect(answer.list.revokedSids.has('grant-2')).toBe(true);
   });
 
   it('uses the whole-list path for a head without shards, before and after a sharded head', async () => {

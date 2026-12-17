@@ -28,6 +28,131 @@ interface OidcPolicyRow {
   last_used_at: string | null;
 }
 
+interface ExtraClaimRow {
+  key: string;
+  value: string;
+}
+
+interface OidcPreset {
+  id: string;
+  label: string;
+  issuer: string;
+  issuerPlaceholder: string;
+  audiencePlaceholder: string;
+  subjectPlaceholder: string;
+  starterClaims: ExtraClaimRow[];
+}
+
+const DEFAULT_OIDC_PRESET: OidcPreset = {
+  id: 'custom',
+  label: 'Custom HTTPS OIDC Issuer',
+  issuer: '',
+  issuerPlaceholder: 'https://idp.example.com',
+  audiencePlaceholder: 'https://uts.kiloapps.io (default)',
+  subjectPlaceholder: 'my-service:*',
+  starterClaims: [],
+};
+
+const OIDC_PRESETS: readonly OidcPreset[] = [
+  {
+    id: 'github',
+    label: 'GitHub Actions',
+    issuer: 'https://token.actions.githubusercontent.com',
+    issuerPlaceholder: 'https://token.actions.githubusercontent.com',
+    audiencePlaceholder: 'https://uts.kiloapps.io (default)',
+    subjectPlaceholder: 'repo:acme/app:ref:refs/heads/main',
+    starterClaims: [
+      { key: 'repository_id', value: '' },
+      { key: 'repository_owner_id', value: '' },
+    ],
+  },
+  {
+    id: 'gitlab',
+    label: 'GitLab CI',
+    issuer: 'https://gitlab.com',
+    issuerPlaceholder: 'https://gitlab.com',
+    audiencePlaceholder: 'https://uts.kiloapps.io (default)',
+    subjectPlaceholder: 'project_path:acme/app:ref_type:branch:ref:main',
+    starterClaims: [
+      { key: 'project_id', value: '' },
+      { key: 'namespace_id', value: '' },
+    ],
+  },
+  {
+    id: 'gcp',
+    label: 'Google Cloud / GKE',
+    issuer: 'https://accounts.google.com',
+    issuerPlaceholder: 'https://accounts.google.com',
+    audiencePlaceholder: 'https://uts.kiloapps.io (default)',
+    subjectPlaceholder: '109876543210987654321',
+    starterClaims: [{ key: 'email', value: '' }],
+  },
+  {
+    id: 'aws-eks',
+    label: 'AWS EKS / Kubernetes',
+    issuer: '',
+    issuerPlaceholder: 'https://oidc.eks.<region>.amazonaws.com/id/<cluster-id>',
+    audiencePlaceholder: 'https://uts.kiloapps.io (default)',
+    subjectPlaceholder: 'system:serviceaccount:default:my-worker',
+    starterClaims: [],
+  },
+  {
+    id: 'circleci',
+    label: 'CircleCI',
+    issuer: '',
+    issuerPlaceholder: 'https://oidc.circleci.com/org/<circleci-org-uuid>',
+    audiencePlaceholder: '<circleci-org-uuid> (required by CircleCI)',
+    subjectPlaceholder: 'org/<org-uuid>/project/<project-uuid>/user/*',
+    starterClaims: [],
+  },
+  {
+    id: 'bitbucket',
+    label: 'Bitbucket Pipelines',
+    issuer: '',
+    issuerPlaceholder:
+      'https://api.bitbucket.org/2.0/workspaces/<workspace>/pipelines-config/identity/oidc',
+    audiencePlaceholder: 'ari:cloud:bitbucket::workspace/<workspace-uuid>',
+    subjectPlaceholder: '{<repo-uuid>}:*',
+    starterClaims: [],
+  },
+  {
+    id: 'azure',
+    label: 'Azure / Entra ID',
+    issuer: '',
+    issuerPlaceholder: 'https://login.microsoftonline.com/<tenant-id>/v2.0',
+    audiencePlaceholder: 'api://AzureADTokenExchange',
+    subjectPlaceholder: '<managed-identity-object-id>',
+    starterClaims: [{ key: 'tid', value: '' }],
+  },
+  {
+    id: 'vercel',
+    label: 'Vercel',
+    issuer: '',
+    issuerPlaceholder: 'https://oidc.vercel.com/<team-slug>',
+    audiencePlaceholder: 'https://uts.kiloapps.io (default)',
+    subjectPlaceholder: 'owner:<team>:project:<project>:environment:production',
+    starterClaims: [],
+  },
+  {
+    id: 'terraform',
+    label: 'Terraform Cloud',
+    issuer: 'https://app.terraform.io',
+    issuerPlaceholder: 'https://app.terraform.io',
+    audiencePlaceholder: 'https://uts.kiloapps.io (default)',
+    subjectPlaceholder: 'organization:<org>:project:<proj>:workspace:<ws>:run_phase:*',
+    starterClaims: [{ key: 'terraform_organization_id', value: '' }],
+  },
+  {
+    id: 'custom',
+    label: 'Custom HTTPS OIDC Issuer',
+    issuer: '',
+    issuerPlaceholder: 'https://idp.example.com',
+    audiencePlaceholder: 'https://uts.kiloapps.io (default)',
+    subjectPlaceholder: 'my-service:*',
+    starterClaims: [],
+  },
+];
+
 interface ServiceAccountCredentialsPanelProps {
   organizationId: string;
   botUserId: string;
@@ -71,13 +196,28 @@ export function ServiceAccountCredentialsPanel({
   const [policies, setPolicies] = useState<OidcPolicyRow[]>([]);
   const [policiesLoading, setPoliciesLoading] = useState(false);
   const [policiesError, setPoliciesError] = useState<string | null>(null);
+  const [presetId, setPresetId] = useState('github');
   const [policyName, setPolicyName] = useState('');
   const [issuer, setIssuer] = useState('https://token.actions.githubusercontent.com');
+  const [audience, setAudience] = useState('');
   const [subjectPattern, setSubjectPattern] = useState('');
-  const [repoId, setRepoId] = useState('');
-  const [ownerId, setOwnerId] = useState('');
+  const [extraClaimRows, setExtraClaimRows] = useState<ExtraClaimRow[]>([
+    { key: 'repository_id', value: '' },
+    { key: 'repository_owner_id', value: '' },
+  ]);
   const [maxTtl, setMaxTtl] = useState('600');
   const [submittingPolicy, setSubmittingPolicy] = useState(false);
+  const activePreset = OIDC_PRESETS.find(preset => preset.id === presetId) ?? DEFAULT_OIDC_PRESET;
+
+  function handleSelectPreset(nextId: string) {
+    setPresetId(nextId);
+    const preset = OIDC_PRESETS.find(item => item.id === nextId);
+    if (!preset) return;
+    setIssuer(preset.issuer);
+    setAudience('');
+    setSubjectPattern('');
+    setExtraClaimRows(preset.starterClaims.map(row => ({ ...row })));
+  }
 
   const loadKeys = useCallback(async () => {
     setKeysLoading(true);
@@ -236,12 +376,10 @@ export function ServiceAccountCredentialsPanel({
       return;
     }
     const extraClaims: Record<string, string> = {};
-    if (issuer.trim().replace(/\/+$/, '') === 'https://token.actions.githubusercontent.com') {
-      if (repoId.trim()) extraClaims.repository_id = repoId.trim();
-      if (ownerId.trim()) extraClaims.repository_owner_id = ownerId.trim();
-    } else if (issuer.trim().replace(/\/+$/, '') === 'https://gitlab.com') {
-      if (repoId.trim()) extraClaims.project_id = repoId.trim();
-      if (ownerId.trim()) extraClaims.namespace_id = ownerId.trim();
+    for (const row of extraClaimRows) {
+      const k = row.key.trim();
+      const v = row.value.trim();
+      if (k && v) extraClaims[k] = v;
     }
 
     setSubmittingPolicy(true);
@@ -254,6 +392,7 @@ export function ServiceAccountCredentialsPanel({
           name: policyName.trim(),
           bot_user_id: botUserId,
           issuer: issuer.trim(),
+          ...(audience.trim() ? { audience: audience.trim() } : {}),
           subject_pattern: subjectPattern.trim(),
           ...(Object.keys(extraClaims).length > 0 ? { extra_claims: extraClaims } : {}),
           max_ttl_seconds: ttl,
@@ -270,9 +409,9 @@ export function ServiceAccountCredentialsPanel({
         return;
       }
       setPolicyName('');
+      setAudience('');
       setSubjectPattern('');
-      setRepoId('');
-      setOwnerId('');
+      setExtraClaimRows(activePreset.starterClaims.map(row => ({ ...row })));
       await loadPolicies();
     } catch {
       setPoliciesError('Network error creating OIDC policy.');
@@ -448,6 +587,23 @@ export function ServiceAccountCredentialsPanel({
           )}
 
           <form onSubmit={e => void handleCreatePolicy(e)} className="space-y-2">
+            <div>
+              <Label htmlFor={`sa-oidc-preset-${botUserId}`} className="text-xs">
+                Identity Provider Preset
+              </Label>
+              <select
+                id={`sa-oidc-preset-${botUserId}`}
+                value={presetId}
+                onChange={e => handleSelectPreset(e.target.value)}
+                className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-xs shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              >
+                {OIDC_PRESETS.map(preset => (
+                  <option key={preset.id} value={preset.id}>
+                    {preset.label}
+                  </option>
+                ))}
+              </select>
+            </div>
             <div className="grid gap-2 sm:grid-cols-2">
               <div>
                 <Label htmlFor={`sa-oidc-name-${botUserId}`} className="text-xs">
@@ -457,7 +613,7 @@ export function ServiceAccountCredentialsPanel({
                   id={`sa-oidc-name-${botUserId}`}
                   value={policyName}
                   onChange={e => setPolicyName(e.target.value)}
-                  placeholder="e.g. github-main-ci"
+                  placeholder="e.g. prod-deploy-ci"
                   maxLength={100}
                 />
               </div>
@@ -475,16 +631,30 @@ export function ServiceAccountCredentialsPanel({
                 />
               </div>
             </div>
-            <div>
-              <Label htmlFor={`sa-oidc-issuer-${botUserId}`} className="text-xs">
-                OIDC Issuer URL (HTTPS)
-              </Label>
-              <Input
-                id={`sa-oidc-issuer-${botUserId}`}
-                value={issuer}
-                onChange={e => setIssuer(e.target.value)}
-                placeholder="https://token.actions.githubusercontent.com"
-              />
+            <div className="grid gap-2 sm:grid-cols-2">
+              <div>
+                <Label htmlFor={`sa-oidc-issuer-${botUserId}`} className="text-xs">
+                  OIDC Issuer URL (HTTPS)
+                </Label>
+                <Input
+                  id={`sa-oidc-issuer-${botUserId}`}
+                  value={issuer}
+                  onChange={e => setIssuer(e.target.value)}
+                  placeholder={activePreset.issuerPlaceholder}
+                />
+              </div>
+              <div>
+                <Label htmlFor={`sa-oidc-aud-${botUserId}`} className="text-xs">
+                  Expected Audience (optional)
+                </Label>
+                <Input
+                  id={`sa-oidc-aud-${botUserId}`}
+                  value={audience}
+                  onChange={e => setAudience(e.target.value)}
+                  placeholder={activePreset.audiencePlaceholder}
+                  maxLength={512}
+                />
+              </div>
             </div>
             <div>
               <Label htmlFor={`sa-oidc-sub-${botUserId}`} className="text-xs">
@@ -494,32 +664,65 @@ export function ServiceAccountCredentialsPanel({
                 id={`sa-oidc-sub-${botUserId}`}
                 value={subjectPattern}
                 onChange={e => setSubjectPattern(e.target.value)}
-                placeholder="repo:org/repo:ref:refs/heads/main"
+                placeholder={activePreset.subjectPlaceholder}
               />
             </div>
-            <div className="grid gap-2 sm:grid-cols-2">
-              <div>
-                <Label htmlFor={`sa-oidc-repoid-${botUserId}`} className="text-xs">
-                  Repository / Project ID (GitHub/GitLab)
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <Label className="text-xs">
+                  Extra Claim Constraints (key = value; supports dot-paths & arrays)
                 </Label>
-                <Input
-                  id={`sa-oidc-repoid-${botUserId}`}
-                  value={repoId}
-                  onChange={e => setRepoId(e.target.value)}
-                  placeholder="Numeric repository_id or project_id"
-                />
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="h-6 px-2 text-xs"
+                  disabled={extraClaimRows.length >= 10}
+                  onClick={() => setExtraClaimRows(rows => [...rows, { key: '', value: '' }])}
+                >
+                  <Plus className="mr-1 h-3 w-3" />
+                  Add Claim
+                </Button>
               </div>
-              <div>
-                <Label htmlFor={`sa-oidc-ownerid-${botUserId}`} className="text-xs">
-                  Owner / Namespace ID (GitHub/GitLab)
-                </Label>
-                <Input
-                  id={`sa-oidc-ownerid-${botUserId}`}
-                  value={ownerId}
-                  onChange={e => setOwnerId(e.target.value)}
-                  placeholder="Numeric repository_owner_id or namespace_id"
-                />
-              </div>
+              {extraClaimRows.map((row, idx) => (
+                <div key={idx} className="flex items-center gap-1.5">
+                  <Input
+                    value={row.key}
+                    onChange={e =>
+                      setExtraClaimRows(rows =>
+                        rows.map((item, i) => (i === idx ? { ...item, key: e.target.value } : item))
+                      )
+                    }
+                    placeholder="Claim key (e.g. repository_id, google.compute_engine.project_id)"
+                    aria-label="Extra claim key"
+                    maxLength={64}
+                    className="text-xs"
+                  />
+                  <Input
+                    value={row.value}
+                    onChange={e =>
+                      setExtraClaimRows(rows =>
+                        rows.map((item, i) =>
+                          i === idx ? { ...item, value: e.target.value } : item
+                        )
+                      )
+                    }
+                    placeholder="Expected value"
+                    aria-label="Extra claim value"
+                    maxLength={255}
+                    className="text-xs"
+                  />
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="px-2"
+                    onClick={() => setExtraClaimRows(rows => rows.filter((_, i) => i !== idx))}
+                  >
+                    <Trash2 className="h-3.5 w-3.5 text-muted-foreground" />
+                  </Button>
+                </div>
+              ))}
             </div>
             <Button type="submit" size="sm" disabled={submittingPolicy}>
               <Plus className="mr-1 h-3.5 w-3.5" />
@@ -549,6 +752,7 @@ export function ServiceAccountCredentialsPanel({
                     </div>
                     <div className="truncate font-mono text-muted-foreground">
                       {p.issuer} · {p.subject_pattern}
+                      {p.audience ? ` · aud:${p.audience}` : ''}
                     </div>
                   </div>
                   <Button

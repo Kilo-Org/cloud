@@ -1,6 +1,7 @@
 import {
   cloudAgentRunnerAuthorizationSchema,
   cloudAgentSyncAuthorizationSchema,
+  cloudAgentSyncUploadRetrySchema,
   cloudAgentSyncUploadSession,
   isCloudAgentSyncHandle,
   RUNTIME_PROXY_ORIGIN_HEADER,
@@ -52,6 +53,16 @@ async function resolve(
     );
     if (result === null)
       return failure(401, 'invalid_credential', 'The Cloud Agent credential is invalid or expired');
+    const retry = cloudAgentSyncUploadRetrySchema.safeParse(result);
+    if (retry.success) {
+      // Pending descendant lineage is the designed retry, not an auth dependency outage.
+      console.warn({
+        event: 'session_sync_cloud_agent_upload_authorization_retry',
+        operation: 'cloud-agent-upload',
+        retryable: retry.data.retryable,
+      });
+      return failure(503, 'auth_unavailable', 'Cloud Agent upload authorization is unavailable');
+    }
     const parsed = cloudAgentSyncAuthorizationSchema.safeParse(result);
     if (!parsed.success || parsed.data.expiresAt <= Date.now())
       return failure(503, 'auth_unavailable', 'Cloud Agent upload authorization is unavailable');

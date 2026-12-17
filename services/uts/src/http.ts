@@ -152,6 +152,11 @@ import { botTokenPolicies } from './bot-token/policy';
 import { type BotTokenDeps, handleBotTokenRequest } from './bot-token/route';
 import { botTokenAccess } from './bot-token/store';
 import { ensureInternalBotAccount, handleInternalBotAccount } from './bot-token/ci-account';
+import {
+  handleBackfillOrgBotKeys,
+  identityStoreBackfillBotKeys,
+  UTS_BACKFILL_ORG_BOT_KEYS_PATH,
+} from './operator/backfill-bot-keys';
 import { handleSandboxRequest, type SandboxRouteDeps } from './sandbox/routes';
 import { sandboxGrantAccess } from './sandbox/store';
 import { type RuntimeTokenDeps, handleRuntimeTokenRequest } from './session-ingest-runtime/route';
@@ -1076,6 +1081,21 @@ async function handleMintRequest(
       mintOf().serviceTokens,
       binding.kind === 'ready'
         ? bot => ensureInternalBotAccount(binding.connectionString, ctx, config.environment, bot)
+        : null
+    );
+  }
+  if (pathname === UTS_BACKFILL_ORG_BOT_KEYS_PATH) {
+    const binding = identityStoreBinding(env);
+    return await handleBackfillOrgBotKeys(
+      request,
+      mintOf().serviceTokens,
+      binding.kind === 'ready'
+        ? identityStoreBackfillBotKeys(
+            binding.connectionString,
+            ctx,
+            config.environment,
+            lightPorts().orgs
+          )
         : null
     );
   }

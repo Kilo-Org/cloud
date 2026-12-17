@@ -1,4 +1,9 @@
-import type { FeedHeadOptions, FeedReadsHead, FeedReadsList } from '@kilocode/uts-contracts';
+import type {
+  FeedHeadOptions,
+  FeedReadsHead,
+  FeedReadsList,
+  FeedReadsLists,
+} from '@kilocode/uts-contracts';
 import { readConfig } from './env';
 import {
   FEED_ALARM_INTERVAL_MS,
@@ -40,6 +45,11 @@ export class DevUtsFeedDO extends UtsFeedDO {
   override async list(listHash: unknown, auth?: string): Promise<FeedReadsList> {
     this.#failIfStopped();
     return await super.list(listHash, auth);
+  }
+
+  override async lists(listHashes: unknown, auth?: string): Promise<FeedReadsLists> {
+    this.#failIfStopped();
+    return await super.lists(listHashes, auth);
   }
 
   override async publish(entries: unknown, auth?: string): Promise<FeedPublishResult> {

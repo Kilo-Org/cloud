@@ -769,7 +769,11 @@ export type ControlPlaneSendResult =
   | { type: 'bot-runtime-stopped' }
   | { type: 'queue-full' };
 
-export type RuntimeTokenPreflightOutcome = string | null | { type: 'revoked' };
+export type RuntimeTokenPreflightOutcome =
+  | string
+  | null
+  | { type: 'revoked' }
+  | { type: 'unavailable' };
 
 /**
  * Create/register failure in the legacy `AdmissionFailure` shape (M2): the
@@ -3520,8 +3524,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     try {
       return await this.readRuntimeToken(destination);
     } catch (error) {
-      if (revocation === 'return-revoked' && error instanceof RuntimeAuthorizationRevokedError) {
-        return { type: 'revoked' };
+      if (revocation === 'return-revoked') {
+        if (error instanceof RuntimeAuthorizationRevokedError) return { type: 'revoked' };
+        // Retryable secret-read failures lose their typed brand across the DO RPC boundary, so
+        // return a plain serializable outcome the caller can classify as retryable.
+        if (secretReadFailure(error)?.retryable) return { type: 'unavailable' };
       }
       // A refused runtime parent has no token, and no other credential stands in for it.
       if (error instanceof SessionIngestRuntimeDeniedError) return null;
@@ -3535,7 +3542,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   ): Promise<string | null> {
     const target = RuntimeTokenDestinationSchema.optional().parse(destination);
     const secret = await readCloudAgentNextSecret(this.env, 'NEXTAUTH_SECRET', this.ctx).catch(
-      () => null
+      (error: unknown) => {
+        if (secretReadFailure(error)?.retryable) throw error;
+        return null;
+      }
     );
     if (!secret) throw new Error('NEXTAUTH_SECRET is not configured on the worker');
     return await this.getStoredRuntimeToken(secret, target, undefined, admittedIssuer);

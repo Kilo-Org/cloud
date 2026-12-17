@@ -456,7 +456,7 @@ describe('gatewayUsageContextBase', () => {
       posthog_distinct_id: 'user@example.com',
       prior_microdollar_usage: 5,
       requestStartedAt: 42,
-      custom_llm_pricing: null,
+      pricing: null,
       promptInfo: { system_prompt_kind: null },
       reasoning_setting: null,
       inference_region: null,

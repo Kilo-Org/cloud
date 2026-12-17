@@ -205,12 +205,10 @@ async function signInAccount(
  * SSO. A failed authority read throws retryable, so a sign-in method the organization may refuse
  * never runs on a guess.
  */
-export async function ssoRequiredForSignIn(
-  db: UtsDb,
+export async function ssoDecisionForAccount(
   sso: SsoAuthority | null,
-  subject: SignInSubject
+  account: { id: string; email: string | null } | null
 ): Promise<SsoDecision> {
-  const account = await signInAccount(db, subject);
   if (account === null) return { checkedAccountId: null, checkedDomain: '', required: false };
   const domain = ssoDomain(account.email);
   if (domain === '' || account.email === null)
@@ -222,6 +220,14 @@ export async function ssoRequiredForSignIn(
     required: requiresSso(domainAuthority),
     domainAuthority,
   };
+}
+
+export async function ssoRequiredForSignIn(
+  db: UtsDb,
+  sso: SsoAuthority | null,
+  subject: SignInSubject
+): Promise<SsoDecision> {
+  return ssoDecisionForAccount(sso, await signInAccount(db, subject));
 }
 
 export async function lockAccount(tx: UtsDb, accountId: string) {

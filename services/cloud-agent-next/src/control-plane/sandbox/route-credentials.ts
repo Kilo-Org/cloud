@@ -1,3 +1,4 @@
+import { isIsolatedSingleSessionSandbox } from '../../workspace.js';
 import jwt from 'jsonwebtoken';
 import { networkSecretProviderError } from '@kilocode/worker-utils/network-secrets';
 import { canShareLegacyRepositoryCredentials, readRuntimeContract } from './runtime-contract.js';
@@ -529,19 +530,26 @@ function wrapperGrant(
 }
 
 function publishRouteGrant(
+  owners: CredentialOwners,
   db: RouteDatabase,
   route: RouteRecord,
   allocationId: string | null
 ): void {
   db.transaction(tx => {
     if (route.grant !== null) {
-      publishWebWorkspace(
-        tx,
-        route.credentialSource,
-        route.grant,
-        allocationId,
-        readScopeGrant(tx, scopeGrantId(route.grant))
-      );
+      // Shared and review sandboxes can retain independent worktrees during deletion.
+      if (
+        route.credentialSource?.workspaceId &&
+        route.grant.scm &&
+        isIsolatedSingleSessionSandbox(route.grant.sandboxId, owners.provider.pin()?.sandboxKind)
+      )
+        publishWebWorkspace(
+          tx,
+          route.credentialSource,
+          route.grant,
+          allocationId,
+          readScopeGrant(tx, scopeGrantId(route.grant))
+        );
       writeScopeGrant(tx, route.grant);
     }
     writeRoute(tx, route);
@@ -764,7 +772,7 @@ async function reissueRouteGrant(
   }
   const cloudAgentMcp = await tryIssueCloudAgentMcpGrant(platform, cred, owners, route);
   const next: RouteRecord = { ...route, grant: issued.grant, spec: issued.spec };
-  publishRouteGrant(db, next, state.allocationId);
+  publishRouteGrant(owners, db, next, state.allocationId);
   // Git/alias material is independent of the runtime-proxy handle, so a
   // re-issue still sends the frame even when the handle string did not change.
   // The canonical handoff runs separately in `runDeliver` maintenance.
@@ -2212,7 +2220,7 @@ export function createCredentials(
       ),
     issueTimeoutMs: () => grantIssueTimeoutMs(wire.platform(), cred),
     publish: (route: RouteRecord, allocationId: string | null) =>
-      publishRouteGrant(db, route, allocationId),
+      publishRouteGrant(wire.owners(), db, route, allocationId),
     sendPrepare: (sessionId: string, attemptId: string) =>
       sendSessionPrepareWithRuntimeProxy(
         wire.platform(),

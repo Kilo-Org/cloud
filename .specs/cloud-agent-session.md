@@ -246,7 +246,7 @@ repository.
    access for the triggering GitHub account. That account is not necessarily an
    organization member.
 
-5. For a new web worktree, the sandbox MUST store managed repository access
+5. For a new isolated web worktree, the sandbox MUST store managed repository access
    separately from chat credentials. Sibling chats MUST use the same aliases.
    The owner, organization, directory, repositories and allocation MUST match.
    The sandbox MUST revoke access when the last member leaves or the allocation ends.

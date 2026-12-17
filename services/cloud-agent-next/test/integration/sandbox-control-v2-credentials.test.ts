@@ -57,6 +57,7 @@ import { waitFor } from './wait-for.js';
 import { expireAllocation, restart, setEnv } from './helpers/sandbox-control.js';
 import { installFakeProvider, setTimers } from './helpers/sandbox-seams.js';
 
+const WEB_SANDBOX_ID = 'ses-' + 'a'.repeat(48);
 const SANDBOX_ID = 'sbx__control_v2_credentials';
 const SESSION = 'workspace_11111111-1111-1111-1111-111111111111';
 const SESSION_NEXT = 'workspace_22222222-2222-2222-2222-222222222222';
@@ -315,7 +316,7 @@ async function prepareWarmRoute(
   const allocationId = launchEnv.CONTROL_PLANE_ALLOCATION_ID;
   if (!credential || !allocationId) throw new Error('launch environment is missing identity');
   const wrapper = await FakeWrapper.connect({
-    sandboxId: SANDBOX_ID,
+    sandboxId: stub.name ?? SANDBOX_ID,
     credential,
     runtimeContract,
     ...connectOptions,
@@ -797,7 +798,7 @@ describe('SandboxControlV2 credentials (B3)', () => {
 
   it('attaches sibling web chats to one allocation-bound workspace alias across eviction', async () => {
     const provider = createFakeProvider();
-    const stub = await setup(provider);
+    const stub = await setup(provider, createFakeCredentialBroker(), {}, WEB_SANDBOX_ID);
     const workspaceId = 'worktree_11111111-1111-4111-8111-111111111111' as const;
     const input = (sessionId: string) =>
       prepareInput(
@@ -829,7 +830,7 @@ describe('SandboxControlV2 credentials (B3)', () => {
       const resolve = () =>
         reconstructed.resolveCredential({
           credential: alias,
-          outboundContainerId: OUTBOUND_CONTAINER_ID,
+          outboundContainerId: fakeOutboundContainerId(WEB_SANDBOX_ID),
           url: 'https://github.com/acme/widgets.git/info/refs',
           method: 'POST',
         });
@@ -912,7 +913,8 @@ describe('SandboxControlV2 credentials (B3)', () => {
     'retires physical aliases and rebinds a preparing %s route without resetting its attempt',
     async kind => {
       const provider = createFakeProvider();
-      const stub = await setup(provider);
+      const sandboxId = kind === 'web' ? WEB_SANDBOX_ID : SANDBOX_ID;
+      const stub = await setup(provider, createFakeCredentialBroker(), {}, sandboxId);
       const workspaceId = 'worktree_11111111-1111-4111-8111-111111111111' as const;
       const input =
         kind === 'web'
@@ -938,7 +940,7 @@ describe('SandboxControlV2 credentials (B3)', () => {
       expect(
         await stub.resolveCredential({
           credential: first.prepareFrame.credentials.git?.token ?? 'missing-alias',
-          outboundContainerId: OUTBOUND_CONTAINER_ID,
+          outboundContainerId: fakeOutboundContainerId(sandboxId),
           url: 'https://github.com/acme/widgets.git/info/refs',
           method: 'GET',
         })
@@ -946,7 +948,7 @@ describe('SandboxControlV2 credentials (B3)', () => {
       const launch = provider.launchEnvs[1];
       if (!launch) throw new Error('missing replacement launch');
       const replacement = await FakeWrapper.connect({
-        sandboxId: SANDBOX_ID,
+        sandboxId,
         credential: launch.SANDBOX_CONTROL_CREDENTIAL,
       });
       expect(
@@ -968,7 +970,7 @@ describe('SandboxControlV2 credentials (B3)', () => {
       expect(
         await stub.resolveCredential({
           credential: prepared.credentials.git?.token ?? 'missing-alias',
-          outboundContainerId: OUTBOUND_CONTAINER_ID,
+          outboundContainerId: fakeOutboundContainerId(sandboxId),
           url: 'https://github.com/acme/widgets.git/info/refs',
           method: 'GET',
         })

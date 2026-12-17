@@ -31,11 +31,13 @@ import {
 import type { AgentFrameInventory, BrowserAgentFrame } from './browser-agent-frames';
 import { readIsolatedHostedFrame } from './browser-agent-isolated-probe';
 import {
+  argumentStringOf as argumentString,
   classifyFocusedElement,
   classifyTargetElement,
   frameExecutionContext,
   readFrameSensitiveFields,
   sensitiveTargetsOf,
+  targetArgumentsOf,
 } from './browser-agent-probes';
 import type { BrowserToolPageSession } from './browser-tool-snapshot';
 import type { BrowserToolDownload, BrowserToolSession } from './browser-tool-session';
@@ -102,25 +104,6 @@ const describeNodeSchema = z.object({
     .optional(),
 });
 
-const argumentTextSchema = z.string().min(1);
-
-/** A `browser_fill_form` field as the vendored contract carries it: `target` is the element reference. */
-const formFieldTargetsSchema = z.array(
-  z.object({
-    element: z.string().optional(),
-    name: z.string().optional(),
-    target: z.string().optional(),
-    type: z.string().optional(),
-    value: z.string().optional(),
-  })
-);
-
-const argumentString = (args: Record<string, unknown>, key: string): string | undefined => {
-  const parsed = argumentTextSchema.safeParse(args[key]);
-
-  return parsed.success ? parsed.data : undefined;
-};
-
 /** A resolved target whose frame cannot be established: no grant can cover it. */
 const OPAQUE_ORIGIN = 'opaque:null';
 
@@ -142,58 +125,16 @@ interface TargetFrame {
  * The element references a call carries, without human-readable descriptions:
  * a description may coincide with several elements and must not be resolved.
  */
-const targetReferencesOf = (args: Record<string, unknown>): readonly string[] => {
-  const texts: string[] = [];
-
-  for (const key of ['target', 'startTarget', 'endTarget']) {
-    const text = argumentString(args, key);
-
-    if (text !== undefined) {
-      texts.push(text);
-    }
-  }
-
-  const fields = formFieldTargetsSchema.safeParse(args['fields']);
-
-  for (const field of fields.success ? fields.data : []) {
-    const text = argumentString(field, 'target');
-
-    if (text !== undefined) {
-      texts.push(text);
-    }
-  }
-
-  return [...new Set(texts)];
-};
+const targetReferencesOf = (args: Record<string, unknown>): readonly string[] =>
+  targetArgumentsOf(args, ['target', 'startTarget', 'endTarget']);
 
 /**
  * Every reference a call could target, including the legacy `ref`/`selector`
  * keys, for the frame and sensitive checks. A human-readable description is not
  * a reference and is never resolved.
  */
-const targetTextsOf = (args: Record<string, unknown>): readonly string[] => {
-  const texts: string[] = [];
-
-  for (const key of ['target', 'ref', 'selector', 'startTarget', 'endTarget']) {
-    const text = argumentString(args, key);
-
-    if (text !== undefined) {
-      texts.push(text);
-    }
-  }
-
-  const fields = formFieldTargetsSchema.safeParse(args['fields']);
-
-  for (const field of fields.success ? fields.data : []) {
-    const text = argumentString(field, 'target');
-
-    if (text !== undefined) {
-      texts.push(text);
-    }
-  }
-
-  return [...new Set(texts)];
-};
+const targetTextsOf = (args: Record<string, unknown>): readonly string[] =>
+  targetArgumentsOf(args, ['target', 'ref', 'selector', 'startTarget', 'endTarget']);
 
 const resolveNodeSchema = z.object({
   object: z.object({ objectId: z.string().optional() }).optional(),

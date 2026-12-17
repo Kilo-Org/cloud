@@ -1,5 +1,6 @@
 /* eslint-disable max-lines */
 import { z } from 'zod';
+import { toBrowserOrigin } from './browser-agent-checks';
 import { browserCallerSchema } from './browser-caller';
 import type { BrowserCaller } from './browser-caller';
 import { createSerialAsyncChain } from './serial-async-chain';
@@ -204,6 +205,12 @@ export interface WebMcpToolDescriptor {
 
 export interface WebMcpDiscoveryResult {
   readonly documentId: string;
+  readonly tabOrigin?: string | undefined;
+  readonly tools: WebMcpToolDescriptor[];
+}
+
+interface WebMcpDiscoveryPayload {
+  readonly origin: string;
   readonly tools: WebMcpToolDescriptor[];
 }
 
@@ -392,6 +399,10 @@ const evalTabResultSchema = z.union([
     ok: z.literal(false),
   }),
 ]);
+const webMcpDiscoveryPayloadSchema = z.object({
+  origin: z.string(),
+  tools: z.array(z.unknown()),
+});
 const tabDebuggerRequestSchema = z.union([
   z.object({
     type: z.literal(LIST_INSPECTABLE_TABS_MESSAGE),
@@ -835,7 +846,8 @@ const runInjectedEval = (code: string): unknown =>
 
 /* eslint-disable unicorn/consistent-function-scoping */
 // eslint-disable-next-line max-params -- the injected function is serialized into the page, so every input must arrive as a positional string argument.
-const runInjectedWebMcpDiscover = async (): Promise<WebMcpToolDescriptor[]> => {
+const runInjectedWebMcpDiscover = async (): Promise<WebMcpDiscoveryPayload> => {
+  const { origin } = document.location;
   const { modelContext } = document as Document & {
     modelContext?: {
       getTools?: () => Promise<unknown[]>;
@@ -851,12 +863,12 @@ const runInjectedWebMcpDiscover = async (): Promise<WebMcpToolDescriptor[]> => {
   const asString = (value: unknown): string => (isString(value) ? value : '');
 
   if (modelContext === undefined || modelContext.getTools === undefined) {
-    return [];
+    return { origin, tools: [] };
   }
 
   const tools = await modelContext.getTools();
   if (!isArray(tools)) {
-    return [];
+    return { origin, tools: [] };
   }
 
   const descriptors: WebMcpToolDescriptor[] = [];
@@ -871,7 +883,7 @@ const runInjectedWebMcpDiscover = async (): Promise<WebMcpToolDescriptor[]> => {
     });
   }
 
-  return descriptors;
+  return { origin, tools: descriptors };
 };
 
 const runInjectedWebMcpExecute = async (
@@ -1149,12 +1161,32 @@ const isWebMcpExecuteEnvelope = (value: unknown): value is WebMcpExecuteEnvelope
     // oxlint-disable-next-line anti-slop/no-runtime-typeof -- same boundary: the envelope's error text arrives as an untyped injected value.
     (value.ok === false && 'error' in value && typeof value.error === 'string'));
 
+const readTabOrigin = async (
+  tabsApi: BrowserTabsApi | undefined,
+  tabId: number
+): Promise<string | undefined> => {
+  const getTab = tabsApi?.get?.bind(tabsApi);
+
+  if (getTab === undefined) {
+    return undefined;
+  }
+
+  try {
+    const tab = await getTab(tabId);
+    return toBrowserOrigin(tab?.url);
+  } catch {
+    return undefined;
+  }
+};
+
 export const discoverWebMcpToolsInTab = async ({
   scriptingApi,
   tabId,
+  tabsApi,
 }: {
   readonly scriptingApi: BrowserScriptingApi;
   readonly tabId: number;
+  readonly tabsApi?: BrowserTabsApi | undefined;
 }): Promise<EvalTabResult> => {
   try {
     const [response] = await withTimeout(
@@ -1181,15 +1213,36 @@ export const discoverWebMcpToolsInTab = async ({
       };
     }
 
+    const rawResult = response?.result;
+    const payload = webMcpDiscoveryPayloadSchema.safeParse(rawResult);
+    const documentOrigin = payload.success ? toBrowserOrigin(payload.data.origin) : undefined;
+    const tabUrlOrigin = await readTabOrigin(tabsApi, tabId);
+    const tabOrigin =
+      documentOrigin === undefined || documentOrigin !== tabUrlOrigin ? undefined : documentOrigin;
     const documentId = response?.documentId ?? '';
-    const tools = isWebMcpToolDescriptorArray(response?.result) ? response.result : [];
+    const rawTools = payload.success ? payload.data.tools : rawResult;
+    const tools = isWebMcpToolDescriptorArray(rawTools) ? rawTools : [];
 
     // The browser must report the target document; without it the tools cannot be bound to a page.
     if (documentId === '') {
-      return { ok: true, value: { documentId: '', tools: [] } satisfies WebMcpDiscoveryResult };
+      return {
+        ok: true,
+        value: {
+          documentId: '',
+          ...(tabOrigin === undefined ? {} : { tabOrigin }),
+          tools: [],
+        } satisfies WebMcpDiscoveryResult,
+      };
     }
 
-    return { ok: true, value: { documentId, tools } satisfies WebMcpDiscoveryResult };
+    return {
+      ok: true,
+      value: {
+        documentId,
+        ...(tabOrigin === undefined ? {} : { tabOrigin }),
+        tools,
+      } satisfies WebMcpDiscoveryResult,
+    };
   } catch (error) {
     return {
       error: error instanceof Error ? error.message : 'Failed to discover WebMCP tools.',

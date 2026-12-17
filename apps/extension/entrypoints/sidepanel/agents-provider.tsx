@@ -84,11 +84,12 @@ export const ExtensionAgentsProvider = ({
     if (!isActive) {
       return;
     }
-    const current = ref.current;
+    const { current } = ref;
     if (current === null) {
       return;
     }
-    return current.userWebConnection.retain();
+    const { userWebConnection } = current;
+    return userWebConnection.retain();
   }, [isActive]);
 
   const mountedRef = useRef(true);
@@ -96,16 +97,17 @@ export const ExtensionAgentsProvider = ({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      const current = ref.current;
+      const { current } = ref;
       if (current === null) {
         return;
       }
+      const { manager, userWebConnection } = current;
       queueMicrotask(() => {
         if (mountedRef.current) {
           return;
         }
-        current.manager.destroy();
-        current.userWebConnection.destroy();
+        manager.destroy();
+        userWebConnection.destroy();
       });
     };
   }, []);

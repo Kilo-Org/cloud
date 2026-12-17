@@ -1,4 +1,4 @@
-/* eslint-disable jest/no-untyped-mock-factory, vitest/prefer-import-in-mock, promise/avoid-new, no-non-null-assertion -- test fixture constraints */
+/* eslint-disable import/first, init-declarations, jest/no-hooks, jest/no-untyped-mock-factory, no-non-null-assertion, promise/avoid-new, react/globals, require-await, unicorn/no-useless-undefined, vitest/no-conditional-in-test, vitest/no-hooks, vitest/prefer-called-once, vitest/prefer-called-with, vitest/prefer-import-in-mock -- test fixture constraints */
 // @vitest-environment jsdom
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -13,6 +13,7 @@ const storageMocks = vi.hoisted(() => ({
 
 vi.mock('#imports', () => ({ storage: storageMocks }));
 
+import { setAccountScope } from '@/src/shared/account-scope';
 import { useStoredAgentConversations } from './agent-conversation-storage';
 
 const mockGetItem = storageMocks.getItem;
@@ -42,6 +43,7 @@ const renderHook = () => {
 
 describe('useStoredAgentConversations persistence', () => {
   beforeEach(() => {
+    setAccountScope(null);
     hook = undefined;
     mockGetItem.mockReset();
     mockRemoveItem.mockReset();
@@ -144,5 +146,94 @@ describe('useStoredAgentConversations persistence', () => {
       expect(mockSetItem).toHaveBeenCalledTimes(2);
     });
     expect(mockRemoveItem).not.toHaveBeenCalled();
+  });
+
+  it('skips legacy cleanup when the account scope changes during a write', async () => {
+    let resolveSet: (() => void) | undefined;
+    const accountAKey = `${conversationKey}:account-a`;
+    const accountALegacyKey = `${legacyKey}:account-a`;
+    setAccountScope('account-a');
+    mockGetItem.mockImplementation((key: string) =>
+      Promise.resolve(key === accountALegacyKey ? [] : undefined)
+    );
+    mockSetItem.mockReturnValue(
+      new Promise<void>(resolve => {
+        resolveSet = resolve;
+      })
+    );
+    mockRemoveItem.mockResolvedValue(undefined);
+
+    renderHook();
+    await waitFor(() => {
+      expect(mockSetItem).toHaveBeenCalledWith(accountAKey, expect.anything());
+    });
+    setAccountScope('account-b');
+    resolveSet?.();
+    await new Promise(resolve => {
+      setTimeout(resolve, 0);
+    });
+
+    expect(mockSetItem).toHaveBeenCalledTimes(1);
+    expect(mockRemoveItem).not.toHaveBeenCalled();
+  });
+
+  it('retries legacy cleanup on the next store update after removeItem rejects', async () => {
+    mockGetItem.mockImplementation((key: string) =>
+      Promise.resolve(key === legacyKey ? [] : undefined)
+    );
+    mockSetItem.mockResolvedValue(undefined);
+    mockRemoveItem.mockRejectedValueOnce(new Error('remove failed')).mockResolvedValue(undefined);
+
+    renderHook();
+    await waitFor(() => {
+      expect(mockRemoveItem).toHaveBeenCalledWith(legacyKey);
+    });
+    await new Promise(resolve => {
+      setTimeout(resolve, 0);
+    });
+
+    await act(async () => {
+      hook![1](previous => ({ ...previous }));
+    });
+    await waitFor(() => {
+      expect(mockRemoveItem).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it('serializes writes so a newer snapshot persists after an in-flight write', async () => {
+    let resolveFirstWrite: (() => void) | undefined;
+    let setCalls = 0;
+    mockGetItem.mockResolvedValue(undefined);
+    mockSetItem.mockImplementation(() => {
+      setCalls += 1;
+      if (setCalls === 1) {
+        return new Promise<void>(resolve => {
+          resolveFirstWrite = resolve;
+        });
+      }
+      return Promise.resolve();
+    });
+    mockRemoveItem.mockResolvedValue(undefined);
+
+    renderHook();
+    await waitFor(() => {
+      expect(mockSetItem).toHaveBeenCalledTimes(1);
+    });
+    await act(async () => {
+      hook![1](previous => ({ ...previous, activeConversationId: 'newer' }));
+    });
+    expect(mockSetItem).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveFirstWrite?.();
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(mockSetItem).toHaveBeenCalledTimes(2);
+    });
+    expect(mockSetItem).toHaveBeenLastCalledWith(
+      conversationKey,
+      expect.objectContaining({ activeConversationId: 'newer' })
+    );
   });
 });

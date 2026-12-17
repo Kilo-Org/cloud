@@ -466,9 +466,13 @@ export const RemoteMcpSettings = (): JSX.Element => {
   useEffect(() => {
     let cancelled = false;
     void (async () => {
-      const loaded = await loadRemoteMcpStore(storage);
-      if (!cancelled) {
-        setStore(loaded);
+      try {
+        const loaded = await loadRemoteMcpStore(storage);
+        if (!cancelled) {
+          setStore(loaded);
+        }
+      } catch {
+        // A failed hydration leaves the shared store untouched and must not reject.
       }
     })();
     return () => {

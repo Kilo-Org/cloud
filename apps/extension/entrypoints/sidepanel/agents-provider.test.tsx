@@ -1,4 +1,4 @@
-/* eslint-disable jest/no-untyped-mock-factory, vitest/prefer-import-in-mock -- test fixture constraints */
+/* eslint-disable import/first, jest/no-hooks, jest/no-untyped-mock-factory, vitest/no-conditional-in-test, vitest/no-hooks, vitest/prefer-called-once, vitest/prefer-import-in-mock, vitest/prefer-lowercase-title -- test fixture constraints */
 // @vitest-environment jsdom
 
 import { StrictMode } from 'react';

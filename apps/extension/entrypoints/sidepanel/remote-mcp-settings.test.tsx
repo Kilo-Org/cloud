@@ -1,4 +1,4 @@
-/* eslint-disable jest/no-untyped-mock-factory, vitest/prefer-import-in-mock, promise/avoid-new -- test fixture constraints */
+/* eslint-disable import/first, init-declarations, jest/no-hooks, jest/no-untyped-mock-factory, promise/avoid-new, vitest/no-hooks, vitest/prefer-import-in-mock, vitest/prefer-lowercase-title -- test fixture constraints */
 // @vitest-environment jsdom
 
 import { createStore, Provider as JotaiProvider } from 'jotai';
@@ -66,5 +66,32 @@ describe('RemoteMcpSettings hydration lifecycle', () => {
       expect(mockLoad).toHaveBeenCalledOnce();
     });
     expect(store.get(remoteMcpStoreAtom)).toStrictEqual({ servers: [] });
+  });
+
+  it('keeps the shared store intact when hydration rejects', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    mockLoad.mockRejectedValue(new Error('read failed'));
+    const store = createStore();
+
+    try {
+      render(
+        <JotaiProvider store={store}>
+          <RemoteMcpSettings />
+        </JotaiProvider>
+      );
+      await act(async () => {
+        await new Promise(resolve => {
+          setTimeout(resolve, 0);
+        });
+      });
+      expect(unhandled).toStrictEqual([]);
+      expect(store.get(remoteMcpStoreAtom)).toStrictEqual({ servers: [] });
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
   });
 });

@@ -19,6 +19,7 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { UtsStepUpButton } from '@/components/admin/step-up/UtsStepUpButton';
 import { useTRPC } from '@/lib/trpc/utils';
+import { forgetOperationId, readOrMintOperationId } from './uts-recovery-operation-id';
 
 const REASON_MAX = 500;
 const STEP_UP_REQUIRED = 'uts_step_up_required';
@@ -28,13 +29,12 @@ export default function ClearUtsRecoveryButton({ userId }: { userId: string }) {
   const router = useRouter();
   const [isDialogOpen, setDialogOpen] = useState(false);
   const [reason, setReason] = useState('');
-  // One receipt key per dialog opening: a retry after an error replays the same clear in UTS
-  // instead of issuing a second one.
-  const [operationId, setOperationId] = useState(() => crypto.randomUUID());
+  const [operationId, setOperationId] = useState<string | null>(null);
 
   const clearMutation = useMutation(
     trpc.admin.utsRecovery.clear.mutationOptions({
       onSuccess: () => {
+        forgetOperationId(window.sessionStorage, userId);
         toast.success('Sign-in quarantine cleared');
         setDialogOpen(false);
         router.refresh();
@@ -46,7 +46,7 @@ export default function ClearUtsRecoveryButton({ userId }: { userId: string }) {
     if (clearMutation.isPending) return;
     if (open) {
       setReason('');
-      setOperationId(crypto.randomUUID());
+      setOperationId(readOrMintOperationId(window.sessionStorage, userId));
       clearMutation.reset();
     }
     setDialogOpen(open);
@@ -115,8 +115,12 @@ export default function ClearUtsRecoveryButton({ userId }: { userId: string }) {
           </DialogClose>
           <Button
             variant="destructive"
-            onClick={() => clearMutation.mutate({ userId, reason: trimmedReason, operationId })}
-            disabled={!reasonValid || clearMutation.isPending}
+            onClick={() => {
+              if (operationId !== null) {
+                clearMutation.mutate({ userId, reason: trimmedReason, operationId });
+              }
+            }}
+            disabled={!reasonValid || operationId === null || clearMutation.isPending}
           >
             {clearMutation.isPending
               ? 'Clearing…'

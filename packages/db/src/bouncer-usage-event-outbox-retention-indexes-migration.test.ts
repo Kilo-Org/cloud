@@ -202,10 +202,7 @@ describe('bouncer_usage_event_outbox retention indexes', () => {
   });
 
   it('matches the retention query predicates and bounds ordered index scan work', () => {
-    const source = fs.readFileSync(
-      path.join(__dirname, 'bouncer-usage-event-outbox.ts'),
-      'utf-8'
-    );
+    const source = fs.readFileSync(path.join(__dirname, 'bouncer-usage-event-outbox.ts'), 'utf-8');
     expect(source).toContain("status} = 'delivered'");
     expect(source).toContain('ORDER BY ${bouncer_usage_event_outbox.delivered_at} ASC');
     expect(source).toContain("status} = 'failed'");

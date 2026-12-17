@@ -3,7 +3,9 @@ import type { AgentMemory } from '@/src/shared/agent-memories';
 import { formatLocalListDate } from './format-local-date';
 import {
   deriveMemoriesSettingsView,
+  deriveMemoriesSettingsViewFromPrepared,
   formatMemorySourceDomain,
+  prepareMemorySettingsEntries,
   toMemorySettingsListItem,
 } from './memory-settings-state';
 
@@ -172,5 +174,82 @@ describe('memories settings view selection', () => {
         query: 'zzzz',
       })
     ).toStrictEqual({ kind: 'noMatches' });
+  });
+});
+
+describe('prepared memories settings view parity', () => {
+  const memories = [
+    memory({
+      createdAt: 300,
+      id: 'reply',
+      note: 'Reply style',
+      pageUrl: 'https://example.com/chat',
+      text: 'User prefers concise replies and metric units.',
+    }),
+    memory({ createdAt: 100, id: 'old', text: 'Older note about widgets' }),
+    memory({ createdAt: 200, id: 'mid', text: 'Middle note about plans' }),
+  ];
+
+  it('matches deriveMemoriesSettingsView for loading, errors, empty, and every query', () => {
+    const prepared = prepareMemorySettingsEntries(memories);
+    for (const query of ['', 'NEWER', 'widgets', 'zzzz', 'REPLY preferences']) {
+      expect(
+        deriveMemoriesSettingsViewFromPrepared({
+          entries: prepared,
+          isLoaded: true,
+          loadError: false,
+          query,
+        })
+      ).toStrictEqual(
+        deriveMemoriesSettingsView({ isLoaded: true, loadError: false, memories, query })
+      );
+    }
+
+    for (const state of [
+      { isLoaded: false, loadError: false },
+      { isLoaded: true, loadError: true },
+    ]) {
+      expect(
+        deriveMemoriesSettingsViewFromPrepared({
+          entries: prepared,
+          isLoaded: state.isLoaded,
+          loadError: state.loadError,
+          query: '',
+        })
+      ).toStrictEqual(
+        deriveMemoriesSettingsView({
+          isLoaded: state.isLoaded,
+          loadError: state.loadError,
+          memories,
+          query: '',
+        })
+      );
+    }
+
+    const empty = prepareMemorySettingsEntries([]);
+    expect(
+      deriveMemoriesSettingsViewFromPrepared({
+        entries: empty,
+        isLoaded: true,
+        loadError: false,
+        query: '',
+      })
+    ).toStrictEqual({ kind: 'empty' });
+  });
+
+  it('keeps entries newest-first and reuses the same prepared items', () => {
+    const prepared = prepareMemorySettingsEntries(memories);
+    expect(prepared.map(entry => entry.item.id)).toStrictEqual(['reply', 'mid', 'old']);
+    expect(
+      deriveMemoriesSettingsViewFromPrepared({
+        entries: prepared,
+        isLoaded: true,
+        loadError: false,
+        query: '',
+      })
+    ).toStrictEqual({
+      items: prepared.map(entry => entry.item),
+      kind: 'list',
+    });
   });
 });

@@ -300,6 +300,63 @@ describe('transparent HTTP pre-header per-source socket cap', () => {
 });
 
 describe('transparent TLS ingress', () => {
+  it('serves a catalog request while 32 sandboxes hold eight TLS connections each', async () => {
+    const f = fixture();
+    const upstream = await upstreamServer();
+    const grants = Array.from({ length: 32 }, (_, i) => ({
+      ...grant,
+      address: `192.0.2.${i + 1}`,
+      allocationId: crypto.randomUUID(),
+      allowlist: ['api.example.com'],
+    }));
+    f.leases.replace([...grants, { ...grant, allowlist: ['api.example.com'] }], 30_000);
+    // Loopback has one source address. Assign each group of sockets a sandbox address.
+    let source = grant.address;
+    const proxy = createTransparentTlsServer({
+      leases: {
+        ...f.leases,
+        acquire: (_, host, close, signal) => f.leases.acquire(source, host, close, signal),
+      },
+      resolve: async () => ['1.1.1.1'],
+      certificate: host => certificates.certificate(host),
+      send: upstream.send,
+    });
+    const sockets: Socket[] = [];
+    try {
+      proxy.server.listen(0, '127.0.0.1');
+      await once(proxy.server, 'listening');
+      const address = proxy.server.address();
+      if (!address || typeof address === 'string') throw new Error('Missing proxy address');
+      const open = async () => {
+        const socket = connectTls({
+          host: '127.0.0.1',
+          port: address.port,
+          servername: 'api.example.com',
+          ca: certificates.authority,
+        });
+        sockets.push(socket);
+        await once(socket, 'secureConnect');
+        return socket;
+      };
+      for (const sandbox of grants) {
+        source = sandbox.address;
+        await Promise.all(Array.from({ length: 8 }, open));
+      }
+      source = grant.address;
+      const request = await open();
+      request.write('GET /models HTTP/1.1\r\nHost: api.example.com\r\nConnection: close\r\n\r\n');
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(chunk);
+      expect(Buffer.concat(chunks).toString()).toContain('upstream-ok');
+      expect(upstream.received).toHaveLength(1);
+    } finally {
+      for (const socket of sockets) socket.destroy();
+      proxy.close();
+      upstream.close();
+      f.leases.close();
+    }
+  });
+
   it('brokers a normal Git HTTPS stream for the source grant', async () => {
     const f = fixture();
     const certificate = vi.fn((host: string) => certificates.certificate(host));

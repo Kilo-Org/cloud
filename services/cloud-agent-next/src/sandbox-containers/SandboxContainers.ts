@@ -1926,6 +1926,11 @@ export class SandboxContainers extends DurableObject<Env> {
         })
         .warn('Terminal admission billing context read failed');
     }
+    if (!(await this.clearDeniedBillingState(deniedGeneration))) {
+      await this.clearTerminalStopIntent();
+      this.deleteSchedules(BILLING_TERMINAL_STOP_CALLBACK);
+      return;
+    }
     if (context !== undefined) {
       const request = {
         allocationRef,
@@ -1951,7 +1956,6 @@ export class SandboxContainers extends DurableObject<Env> {
           })
       );
     }
-    await this.clearDeniedBillingState(deniedGeneration);
     let stopResult: 'terminal' | 'retryable';
     try {
       stopResult = await this.stop(allocationRef);
@@ -2060,9 +2064,13 @@ export class SandboxContainers extends DurableObject<Env> {
         ? payload.allocationRef
         : undefined;
     if (existing !== undefined && existingRef === intent.allocationRef) {
+      let earliestDueAtMs = existing.dueAtMs;
+      for (const entry of Object.values(schedules ?? {})) {
+        if (entry.dueAtMs < earliestDueAtMs) earliestDueAtMs = entry.dueAtMs;
+      }
       const alarm = await this.ctx.storage.getAlarm();
-      if (alarm === null || alarm > existing.dueAtMs) {
-        await this.ctx.storage.setAlarm(existing.dueAtMs);
+      if (alarm === null || alarm > earliestDueAtMs) {
+        await this.ctx.storage.setAlarm(earliestDueAtMs);
       }
       return;
     }
@@ -2097,6 +2105,9 @@ export class SandboxContainers extends DurableObject<Env> {
     await this.ctx.storage.put(TERMINAL_STOP_INTENT_KEY, {
       allocationRef: intent.allocationRef,
       attempts,
+      ...(intent.deniedGeneration === undefined
+        ? {}
+        : { deniedGeneration: intent.deniedGeneration }),
     } satisfies TerminalStopIntent);
     logger
       .withFields({ allocationRef: intent.allocationRef, attempts })

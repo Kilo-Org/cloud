@@ -748,6 +748,7 @@ describe('ContainersBilling terminal shadow admission denial', () => {
   it('keeps retrying after a failed terminal stop retry until the allocation stops', async () => {
     const { instance, container, storage, meter, pendingTasks } = setup();
     await admit(instance, 'standard-4');
+    const generation = readGeneration(storage);
     await launch(instance, REF_A, 'standard-4');
     await flushPending(pendingTasks);
     const heartbeat = readSchedules(storage)?.billingHeartbeatTick;
@@ -770,6 +771,7 @@ describe('ContainersBilling terminal shadow admission denial', () => {
     expect(storage.map.get(TERMINAL_STOP_INTENT_KEY)).toMatchObject({
       allocationRef: REF_A,
       attempts: 2,
+      deniedGeneration: generation,
     });
     expect(container.running).toBe(true);
     expect(meter.recordStartInputs).toHaveLength(2);
@@ -814,7 +816,7 @@ describe('ContainersBilling terminal shadow admission denial', () => {
     expect(first.meter.recordStartInputs).toHaveLength(1);
   });
 
-  it('arms the alarm for an existing cold-start terminal stop retry when the alarm is missing', async () => {
+  it('arms the alarm at the earliest due billing schedule when cold-start recovery finds no alarm', async () => {
     const first = setup();
     await admit(first.instance, 'standard-4');
     const generation = readGeneration(first.storage);
@@ -824,6 +826,7 @@ describe('ContainersBilling terminal shadow admission denial', () => {
       deniedGeneration: generation,
     });
     first.storage.map.set(SCHEDULES_KEY, {
+      billingHeartbeatTick: { dueAtMs: T0 + 1_000 },
       [TERMINAL_STOP_CALLBACK]: {
         dueAtMs: T0 + 5_000,
         payload: { allocationRef: REF_A, attempts: 1 },
@@ -834,7 +837,39 @@ describe('ContainersBilling terminal shadow admission denial', () => {
     setup({ storage: first.storage, container: first.container, meter: first.meter });
     await vi.advanceTimersByTimeAsync(0);
 
-    expect(first.storage.alarm).toBe(T0 + 5_000);
+    expect(first.storage.alarm).toBe(T0 + 1_000);
+  });
+
+  it('aborts the initial terminal stop when a newer admitted generation owns the context', async () => {
+    const { instance, container, storage, pendingTasks } = setup();
+    await admit(instance, 'standard-4');
+    const newerGeneration = readGeneration(storage);
+    container.running = true;
+    storage.map.set(RECORD_KEY, {
+      ...readRecord(storage),
+      state: 'running',
+      allocationRef: REF_A,
+    });
+    const stopBillingContainer = (
+      instance as unknown as {
+        stopBillingContainer(budget: {
+          terminalAdmissionDenial: true;
+          deniedGeneration: string;
+        }): Promise<void>;
+      }
+    ).stopBillingContainer.bind(instance);
+
+    await stopBillingContainer({
+      terminalAdmissionDenial: true,
+      deniedGeneration: crypto.randomUUID(),
+    });
+    await flushPending(pendingTasks);
+
+    expect(container.running).toBe(true);
+    expect(storage.map.get(BILLING_CONTEXT_KEY)).toMatchObject({
+      generation: newerGeneration,
+    });
+    expect(storage.map.get(TERMINAL_STOP_INTENT_KEY)).toBeUndefined();
   });
 
   it('skips queued terminal shadow cleanup when a newer generation is admitted', async () => {

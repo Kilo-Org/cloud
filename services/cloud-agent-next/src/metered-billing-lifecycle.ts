@@ -642,6 +642,8 @@ export class MeteredBillingLifecycle {
         this.logShadowFailure(identity, error, 'terminal admission stop');
       }
     }
+    const remaining = await getBillingContext(this.host.storage);
+    if (remaining !== undefined && remaining.generation !== expectedGeneration) return;
     await clearTerminalDeniedBillingState(this.host.storage);
     this.billingHeartbeat?.cancelHeartbeat();
     logger

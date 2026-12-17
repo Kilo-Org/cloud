@@ -2406,6 +2406,8 @@ describe('phase 2 C1 grants of the shipped policies', () => {
       'internal-read-proxy demotion revocation; granted to web in production only',
     [STS_INTERNAL_READ_PROXY_AXIOM_READ.scope]:
       'internal-read-proxy Axiom APL read; granted to kwf-scanner in production only',
+    [STS_INTERNAL_READ_PROXY_BILLING_READ.scope]:
+      'internal-read-proxy cloud billing/usage read; granted to kwf-scanner in production only',
     [STS_INTERNAL_READ_PROXY_DB_EXPLAIN.scope]:
       'internal-read-proxy Postgres EXPLAIN read; granted to kwf-scanner in production only',
     [STS_INTERNAL_READ_PROXY_SENTRY_READ.scope]:
@@ -2681,6 +2683,7 @@ describe('the shipped KWF security workload policies', () => {
       [
         'uts:bot-token.mint',
         STS_INTERNAL_READ_PROXY_AXIOM_READ.scope,
+        STS_INTERNAL_READ_PROXY_BILLING_READ.scope,
         STS_INTERNAL_READ_PROXY_DB_EXPLAIN.scope,
         STS_INTERNAL_READ_PROXY_SENTRY_READ.scope,
       ],

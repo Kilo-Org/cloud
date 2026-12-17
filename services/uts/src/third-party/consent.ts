@@ -1,11 +1,13 @@
 import {
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   UTS_APPS_PAGE_PATH,
+  KILO_GATEWAY_INFERENCE_SCOPE,
   UTS_AUTHORIZE_PATH,
   UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
   UTS_SIGNIN_CHOICE_PARAM,
   isPreregisteredThirdPartyClientId,
 } from '@kilocode/uts-contracts';
+import { orgMembershipOf } from '../sso-authority/ports';
 import { z } from 'zod';
 import type { UtsConfig } from '../env';
 import type { HandoffResult, PendingAuthorization } from '../oauth/authorize';
@@ -226,8 +228,10 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
             ...(signInAgainHref === undefined ? {} : { signInAgainHref }),
             signedInAs: session.primaryEmail ?? null,
             consentedOrgs,
-            checkedScopes,
-          })
+          checkedScopes,
+          allowServiceAccount:
+            pending.scopes.length === 1 && pending.scopes[0] === KILO_GATEWAY_INFERENCE_SCOPE,
+        })
         );
       } catch (error) {
         return failed(error, submitted);

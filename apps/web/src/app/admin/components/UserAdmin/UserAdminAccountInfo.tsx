@@ -32,7 +32,8 @@ type UserAdminAccountInfoProps = UserDetailProps;
 
 export function UserAdminAccountInfo(user: UserAdminAccountInfoProps) {
   const trpc = useTRPC();
-  const { isPermissionResolved, isSuperadmin } = useAdminPermissions(user.uts_recovery_required);
+  const recoveryState = user.uts_recovery_state;
+  const { isPermissionResolved, isSuperadmin } = useAdminPermissions(recoveryState !== 'none');
   const anthropicStatus = useQuery(
     trpc.admin.users.pullAnthropicUserProfileStatus.queryOptions(
       { userId: user.id },
@@ -114,19 +115,44 @@ export function UserAdminAccountInfo(user: UserAdminAccountInfoProps) {
           </div>
         </div>
 
-        {user.uts_recovery_required && (
+        {recoveryState !== 'none' && (
           <div
             role="status"
-            className="mt-4 flex flex-wrap items-start justify-between gap-3 rounded-md border border-red-500/50 bg-red-950/40 p-3"
+            className={
+              recoveryState === 'quarantined'
+                ? 'mt-4 flex flex-wrap items-start justify-between gap-3 rounded-md border border-red-500/50 bg-red-950/40 p-3'
+                : 'mt-4 flex flex-wrap items-start justify-between gap-3 rounded-md border border-amber-500/50 bg-amber-950/30 p-3'
+            }
           >
             <div className="flex items-start gap-2">
-              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
+              <AlertTriangle
+                className={
+                  recoveryState === 'quarantined'
+                    ? 'mt-0.5 h-4 w-4 shrink-0 text-red-400'
+                    : 'mt-0.5 h-4 w-4 shrink-0 text-amber-400'
+                }
+              />
               <div className="text-sm">
-                <Badge variant="destructive">Sign-in quarantined in UTS</Badge>
-                <p className="text-muted-foreground mt-1">
-                  UTS refuses every sign-in for this account until its credential-recovery
-                  quarantine is cleared.
-                  {isPermissionResolved && !isSuperadmin && ' A superadmin must clear it.'}
+                {recoveryState === 'quarantined' ? (
+                  <>
+                    <Badge variant="destructive">Sign-in quarantined in UTS</Badge>
+                    <p className="text-muted-foreground mt-1">
+                      UTS refuses every sign-in for this account until its credential-recovery
+                      quarantine is cleared.
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <Badge variant="outline">UTS import refused</Badge>
+                    <p className="text-muted-foreground mt-1">
+                      UTS refused this account&apos;s latest copy for credential recovery. The
+                      account may be quarantined; clearing answers that no clear is needed if it
+                      is not.
+                    </p>
+                  </>
+                )}
+                <p className="text-muted-foreground">
+                  {isPermissionResolved && !isSuperadmin && 'A superadmin must clear it.'}
                 </p>
               </div>
             </div>

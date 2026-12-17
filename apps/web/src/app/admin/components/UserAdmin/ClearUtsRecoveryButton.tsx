@@ -17,13 +17,11 @@ import {
 } from '@/components/ui/dialog';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
-import { UtsStepUpButton } from '@/components/admin/step-up/UtsStepUpButton';
 import { useTRPC } from '@/lib/trpc/utils';
 import { UTS_RECOVERY_OPERATION_CONFLICT_MESSAGE } from '@/lib/admin/uts-recovery-messages';
 import { forgetOperationId, readOrMintOperationId } from './uts-recovery-operation-id';
 
 const REASON_MAX = 500;
-const STEP_UP_REQUIRED = 'uts_step_up_required';
 
 export default function ClearUtsRecoveryButton({ userId }: { userId: string }) {
   const trpc = useTRPC();
@@ -50,8 +48,8 @@ export default function ClearUtsRecoveryButton({ userId }: { userId: string }) {
     })
   );
 
+  // Closing never waits on a hung request: the receipt id stays stored, so the next clear replays it.
   const onOpenChange = (open: boolean) => {
-    if (clearMutation.isPending) return;
     if (open) {
       setReason('');
       setOperationId(readOrMintOperationId(window.localStorage, userId));
@@ -62,7 +60,6 @@ export default function ClearUtsRecoveryButton({ userId }: { userId: string }) {
 
   const trimmedReason = reason.trim();
   const reasonValid = trimmedReason.length > 0 && trimmedReason.length <= REASON_MAX;
-  const stepUpRequired = clearMutation.error?.message === STEP_UP_REQUIRED;
 
   return (
     <Dialog open={isDialogOpen} onOpenChange={onOpenChange}>
@@ -101,23 +98,13 @@ export default function ClearUtsRecoveryButton({ userId }: { userId: string }) {
             role="alert"
             className="border-destructive/50 bg-destructive/10 text-destructive grid gap-2 rounded-md border p-3 text-sm"
           >
-            {stepUpRequired ? (
-              <>
-                <p>
-                  Fresh passkey verification is required. Verify with your passkey or sign in again,
-                  then retry.
-                </p>
-                <UtsStepUpButton />
-              </>
-            ) : (
-              <p>{clearMutation.error.message}</p>
-            )}
+            <p>{clearMutation.error.message}</p>
           </div>
         )}
 
         <DialogFooter>
           <DialogClose asChild>
-            <Button variant="outline" disabled={clearMutation.isPending}>
+            <Button variant="outline">
               Cancel
             </Button>
           </DialogClose>

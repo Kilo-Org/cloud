@@ -5,7 +5,7 @@ import { uts_account_import_outbox, uts_web_authority_outbox } from '@kilocode/d
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { keyUtsImportSubjects } from '@kilocode/web-shared/lib/uts-bff/account-import-key';
 import { insertTestUser as seedUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { isUtsRecoveryRequired } from './uts-recovery-state';
+import { utsRecoveryState } from './uts-recovery-state';
 
 const fixtureIds: string[] = [];
 
@@ -28,33 +28,49 @@ afterEach(async () => {
   await db.delete(uts_web_authority_outbox).where(inArray(uts_web_authority_outbox.subject, ids));
 });
 
-describe('isUtsRecoveryRequired', () => {
-  it('reports a user authority event dead-lettered on credential_recovery_required', async () => {
-    const user = await insertTestUser();
-    await db.insert(uts_web_authority_outbox).values({
-      operation_id: randomUUID(),
-      stream: 'user',
-      subject: user.id,
-      source_version: 3,
-      kind: 'credential-removal',
-      body: {},
-      dead_reason: 'credential_recovery_required',
-    });
+async function insertDeadAuthorityEvent(userId: string) {
+  await db.insert(uts_web_authority_outbox).values({
+    operation_id: randomUUID(),
+    stream: 'user',
+    subject: userId,
+    source_version: 3,
+    kind: 'credential-removal',
+    body: {},
+    dead_reason: 'credential_recovery_required',
+  });
+}
 
-    expect(await isUtsRecoveryRequired(user.id)).toBe(true);
+async function insertRefusedImport(userId: string) {
+  await db.insert(uts_account_import_outbox).values({
+    subject_key: await subjectKey(userId),
+    user_id: userId,
+    source_version: 2,
+    status: 'conflict',
+    last_outcome: 'credential_recovery_required',
+  });
+}
+
+describe('utsRecoveryState', () => {
+  it('reports a user authority event dead-lettered on credential_recovery_required as quarantined', async () => {
+    const user = await insertTestUser();
+    await insertDeadAuthorityEvent(user.id);
+
+    expect(await utsRecoveryState(user.id)).toBe('quarantined');
   });
 
-  it('reports an import that settled as a credential_recovery_required conflict', async () => {
+  it('reports only a credential_recovery_required import conflict as import_refused', async () => {
     const user = await insertTestUser();
-    await db.insert(uts_account_import_outbox).values({
-      subject_key: await subjectKey(user.id),
-      user_id: user.id,
-      source_version: 2,
-      status: 'conflict',
-      last_outcome: 'credential_recovery_required',
-    });
+    await insertRefusedImport(user.id);
 
-    expect(await isUtsRecoveryRequired(user.id)).toBe(true);
+    expect(await utsRecoveryState(user.id)).toBe('import_refused');
+  });
+
+  it('reports quarantined when both the dead event and the refused import exist', async () => {
+    const user = await insertTestUser();
+    await insertDeadAuthorityEvent(user.id);
+    await insertRefusedImport(user.id);
+
+    expect(await utsRecoveryState(user.id)).toBe('quarantined');
   });
 
   it('ignores live events, other dead reasons, other streams and other import outcomes', async () => {
@@ -95,6 +111,6 @@ describe('isUtsRecoveryRequired', () => {
       last_outcome: 'conflict',
     });
 
-    expect(await isUtsRecoveryRequired(user.id)).toBe(false);
+    expect(await utsRecoveryState(user.id)).toBe('none');
   });
 });

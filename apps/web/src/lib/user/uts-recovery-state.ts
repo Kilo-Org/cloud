@@ -3,12 +3,17 @@ import { uts_account_import_outbox, uts_web_authority_outbox } from '@kilocode/d
 import { db } from '@kilocode/web-shared/lib/drizzle';
 
 /**
- * Whether UTS holds this account in its credential-recovery quarantine, as the Web last saw it:
- * an authority event dead-lettered on `credential_recovery_required`, or an account import that
- * settled as a conflict for the same reason. Either way the user cannot sign in until a
- * superadmin clears the quarantine.
+ * How UTS last answered this account on credential recovery, as the Web saw it.
+ *
+ * - `quarantined`: UTS refused an authority effect on the existing account and dead-lettered it,
+ *   which it does only while the account sits in the credential-recovery quarantine.
+ * - `import_refused`: only the account import settled on `credential_recovery_required`. UTS
+ *   also answers that for a pending mailbox move or an absent-account removal fence, so the
+ *   account may or may not be quarantined.
  */
-export async function isUtsRecoveryRequired(userId: string): Promise<boolean> {
+export type UtsRecoveryState = 'quarantined' | 'import_refused' | 'none';
+
+export async function utsRecoveryState(userId: string): Promise<UtsRecoveryState> {
   const deadAuthorityEvent = db
     .select({ one: sql`1` })
     .from(uts_web_authority_outbox)
@@ -19,7 +24,7 @@ export async function isUtsRecoveryRequired(userId: string): Promise<boolean> {
         eq(uts_web_authority_outbox.dead_reason, 'credential_recovery_required')
       )
     );
-  const conflictedImport = db
+  const refusedImport = db
     .select({ one: sql`1` })
     .from(uts_account_import_outbox)
     .where(
@@ -29,8 +34,11 @@ export async function isUtsRecoveryRequired(userId: string): Promise<boolean> {
         eq(uts_account_import_outbox.last_outcome, 'credential_recovery_required')
       )
     );
-  const { rows } = await db.execute<{ required: boolean }>(
-    sql`SELECT EXISTS (${deadAuthorityEvent}) OR EXISTS (${conflictedImport}) AS required`
+  const { rows } = await db.execute<{ quarantined: boolean; import_refused: boolean }>(
+    sql`SELECT EXISTS (${deadAuthorityEvent}) AS quarantined, EXISTS (${refusedImport}) AS import_refused`
   );
-  return rows[0]?.required === true;
+  const [row] = rows;
+  if (row?.quarantined) return 'quarantined';
+  if (row?.import_refused) return 'import_refused';
+  return 'none';
 }

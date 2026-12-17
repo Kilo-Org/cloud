@@ -16,6 +16,7 @@ import {
   STS_INTERNAL_READ_PROXY_DB_EXPLAIN,
   STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE,
   STS_INTERNAL_READ_PROXY_TOKENS_MANAGE,
+  STS_INTERNAL_READ_PROXY_PYLON_READ,
   STS_INTERNAL_READ_PROXY_SENTRY_READ,
   STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ,
 } from '@kilocode/sts-contracts';
@@ -2409,6 +2410,8 @@ describe('phase 2 C1 grants of the shipped policies', () => {
       'internal-read-proxy Postgres EXPLAIN read; granted to kwf-scanner in production only',
     [STS_INTERNAL_READ_PROXY_SENTRY_READ.scope]:
       'internal-read-proxy Sentry read; granted to kwf-scanner in production only',
+    [STS_INTERNAL_READ_PROXY_PYLON_READ.scope]:
+      'internal-read-proxy Pylon support-issue read; granted to kwf-scanner in production only',
     [STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ.scope]:
       'reverse eligibility callback; granted to internal-read-proxy in production only',
     'kiloclaw:platform.status.read': 'T3-I1 INTERNAL_API_SECRET dual-accept cutover',
@@ -2682,6 +2685,7 @@ describe('the shipped KWF security workload policies', () => {
         STS_INTERNAL_READ_PROXY_AXIOM_READ.scope,
         STS_INTERNAL_READ_PROXY_DB_EXPLAIN.scope,
         STS_INTERNAL_READ_PROXY_SENTRY_READ.scope,
+        STS_INTERNAL_READ_PROXY_PYLON_READ.scope,
       ],
 
       scannerGrants,
@@ -2910,12 +2914,13 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
     }
   });
 
-  it('grants internal-read-proxy:axiom.read, db.explain, and sentry.read ONLY to kwf-scanner in production', () => {
+  it('grants internal-read-proxy:axiom.read, db.explain, sentry.read, and pylon.read ONLY to kwf-scanner in production', () => {
     expect(policyIndex.get('production', 'kwf-janitor-sentry')).toBeNull();
     for (const entry of [
       STS_INTERNAL_READ_PROXY_AXIOM_READ,
       STS_INTERNAL_READ_PROXY_DB_EXPLAIN,
       STS_INTERNAL_READ_PROXY_SENTRY_READ,
+      STS_INTERNAL_READ_PROXY_PYLON_READ,
     ]) {
       expect(STS_SCOPE_REGISTRY[entry.audience].scopes).toContain(entry.scope);
       expect(
@@ -2947,6 +2952,7 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
       'IRP_CF_AE_READ_TOKEN',
       'IRP_DO_RPC_HMAC_KEY',
       'IRP_DO_RPC_HMAC_KEY_PREVIOUS',
+      'IRP_PYLON_READ_TOKEN',
       'IRP_R2_ACCESS_KEY_ID',
       'IRP_R2_SECRET_ACCESS_KEY',
       'IRP_SENTRY_READ_TOKEN',

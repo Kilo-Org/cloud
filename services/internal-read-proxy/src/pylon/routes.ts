@@ -1,0 +1,145 @@
+import {
+  INTERNAL_READ_PROXY_PATHS,
+  PylonCursorSchema,
+  PylonIssuesMessagesRequestSchema,
+  PylonIssuesSearchRequestSchema,
+  type InternalReadProxyOperation,
+  type PylonIssuesMessagesRequest,
+  type PylonIssuesSearchRequest,
+} from '@kilocode/sts-contracts';
+import { z } from 'zod';
+import type { ProxyRoute, ProxyRouteDefinition, RouteAuditMetadata } from '../routes';
+import { sha256Hex } from '../token-ledger';
+import { utf8ByteLength } from '../upstream';
+import {
+  PYLON_MESSAGES_UPSTREAM_MAX_BYTES,
+  PYLON_SEARCH_UPSTREAM_MAX_BYTES,
+  connectPylon,
+} from './client';
+import { projectPylonIssues, projectPylonMessages } from './project';
+
+type PylonOperation = InternalReadProxyOperation<'pylon'>;
+
+const SearchResponseSchema = z.object({
+  data: z.array(z.unknown()),
+  pagination: z
+    .object({ cursor: z.string().nullish(), has_next_page: z.boolean().nullish() })
+    .nullish(),
+});
+const MessagesResponseSchema = z.object({ data: z.array(z.unknown()) });
+
+/** Request fields bound by the audit hash; the preview carries only non-identifying values. */
+async function pylonAuditMetadata(
+  operation: PylonOperation,
+  preview: string[],
+  request: unknown
+): Promise<RouteAuditMetadata> {
+  const serialized = JSON.stringify({ operation, request });
+  return {
+    requestSha256: await sha256Hex(serialized),
+    requestLength: utf8ByteLength(serialized),
+    requestPreview: [operation, ...preview].join(' '),
+    target: 'pylon',
+  };
+}
+
+function searchPreview(body: PylonIssuesSearchRequest): string[] {
+  const preview = [`timeField=${body.timeField}`, `limit=${body.limit}`];
+  // The opaque cursor stays out of audit text; the request hash still binds it.
+  if (body.cursor !== undefined) preview.push('cursor=?');
+  return preview;
+}
+
+function messagesPreview(body: PylonIssuesMessagesRequest): string[] {
+  // The schema admits only UUIDs and issue numbers; anything else is never recorded raw.
+  const issueId = /^[0-9a-f-]{1,36}$/i.test(body.issueId) ? body.issueId : '?';
+  return [`issueId=${issueId}`, `limit=${body.limit}`];
+}
+
+export function pylonRoutes(
+  defineRoute: <Body>(route: ProxyRouteDefinition<'pylon', Body>) => ProxyRoute
+): [string, ProxyRoute][] {
+  return [
+    [
+      INTERNAL_READ_PROXY_PATHS.pylonIssuesSearch,
+      defineRoute({
+        service: 'pylon',
+        operation: 'issues.search',
+        bodySchema: PylonIssuesSearchRequestSchema,
+        invalidBodyMessage: 'invalid Pylon issues.search body',
+        buildAuditMetadata: body =>
+          pylonAuditMetadata('issues.search', searchPreview(body), body),
+        connect: (env, deps, body, waitUntil) =>
+          connectPylon(
+            env,
+            deps,
+            waitUntil,
+            {
+              method: 'POST',
+              path: '/issues/search',
+              body: {
+                filter: {
+                  operator: 'and',
+                  subfilters: [
+                    { field: body.timeField, operator: 'time_is_after', value: body.startTime },
+                    { field: body.timeField, operator: 'time_is_before', value: body.endTime },
+                  ],
+                },
+                limit: body.limit,
+                ...(body.cursor === undefined ? {} : { cursor: body.cursor }),
+              },
+            },
+            PYLON_SEARCH_UPSTREAM_MAX_BYTES,
+            (value, durationMs) => {
+              const parsed = SearchResponseSchema.safeParse(value);
+              if (!parsed.success) return null;
+              const issues = projectPylonIssues(parsed.data.data, body.limit);
+              if (issues === null) return null;
+              const pagination = parsed.data.pagination;
+              const nextCursor =
+                pagination?.has_next_page === true
+                  ? (PylonCursorSchema.safeParse(pagination.cursor).data ?? null)
+                  : null;
+              return {
+                result: { status: 'ok', durationMs, nextCursor, issues },
+                rowCount: issues.length,
+              };
+            }
+          ),
+      }),
+    ],
+    [
+      INTERNAL_READ_PROXY_PATHS.pylonIssuesMessages,
+      defineRoute({
+        service: 'pylon',
+        operation: 'issues.messages',
+        bodySchema: PylonIssuesMessagesRequestSchema,
+        invalidBodyMessage: 'invalid Pylon issues.messages body',
+        buildAuditMetadata: body =>
+          pylonAuditMetadata('issues.messages', messagesPreview(body), body),
+        connect: (env, deps, body, waitUntil) =>
+          connectPylon(
+            env,
+            deps,
+            waitUntil,
+            {
+              method: 'GET',
+              path: `/issues/${encodeURIComponent(body.issueId)}/messages`,
+              query: { limit: String(body.limit) },
+            },
+            PYLON_MESSAGES_UPSTREAM_MAX_BYTES,
+            (value, durationMs) => {
+              const parsed = MessagesResponseSchema.safeParse(value);
+              if (!parsed.success) return null;
+              const messages = projectPylonMessages(parsed.data.data, body.limit);
+              if (messages === null) return null;
+              return {
+                result: { status: 'ok', durationMs, messages },
+                rowCount: messages.length,
+              };
+            }
+          ),
+      }),
+    ],
+  ];
+}

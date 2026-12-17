@@ -206,3 +206,65 @@ describe('parseLlmProxyRequest for generate_content', () => {
     expect(result.ok).toBe(true);
   });
 });
+
+describe('parseLlmProxyRequest malformed client fields', () => {
+  function expectRejected(path: LlmProxyPath, body: unknown) {
+    const result = parseLlmProxyRequest(path, JSON.stringify(body), '127.0.0.1');
+    if (result.ok) throw new Error('expected the request to be rejected');
+    expect(result.response.status).toBe(400);
+  }
+
+  function expectAccepted(path: LlmProxyPath, body: unknown) {
+    const result = parseLlmProxyRequest(path, JSON.stringify(body), '127.0.0.1');
+    if (!result.ok) throw new Error('expected the request to be accepted');
+    return result.request;
+  }
+
+  test.each([
+    ['null', [null]],
+    ['a string', ['hello']],
+    ['a number', [1]],
+  ])('rejects a Responses input array containing %s', (_name, input) => {
+    expectRejected({ kind: 'responses' }, { model: 'm', input });
+  });
+
+  test.each([
+    ['non-array tools', { tools: { type: 'function' } }],
+    ['non-array tool_calls', { messages: [{ role: 'assistant', tool_calls: {} }] }],
+    ['non-array tool content', { messages: [{ role: 'tool', tool_call_id: 'c', content: 1 }] }],
+    ['function tool missing tool.function', { tools: [{ type: 'function' }], messages: [] }],
+  ])('rejects Chat Completions request with %s', (_name, overrides) => {
+    expectRejected({ kind: 'chat_completions' }, { model: 'm', ...overrides });
+  });
+
+  test.each([
+    ['non-array tools', { tools: 'nope' }],
+    ['non-array tool_calls', { messages: [{ role: 'assistant', content: [], tool_calls: {} }] }],
+    [
+      'non-string tool_result content',
+      { messages: [{ role: 'user', content: [{ type: 'tool_result', content: 1 }] }] },
+    ],
+  ])('rejects Messages request with %s', (_name, overrides) => {
+    expectRejected({ kind: 'messages' }, { model: 'm', ...overrides });
+  });
+
+  test('rejects a Responses request with non-array tools', () => {
+    expectRejected({ kind: 'responses' }, { model: 'm', tools: { type: 'function' } });
+  });
+
+  test('still accepts null or omitted optional tool fields', () => {
+    expectAccepted(
+      { kind: 'chat_completions' },
+      {
+        model: 'm',
+        tools: null,
+        messages: [
+          { role: 'assistant', content: null, tool_calls: null },
+          { role: 'tool', tool_call_id: 'c', content: null },
+        ],
+      }
+    );
+    expectAccepted({ kind: 'responses' }, { model: 'm', tools: null, input: null });
+    expectAccepted({ kind: 'messages' }, { model: 'm', tools: null, messages: [] });
+  });
+});

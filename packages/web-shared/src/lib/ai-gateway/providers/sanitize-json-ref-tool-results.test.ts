@@ -146,4 +146,26 @@ describe('sanitizeJsonRefToolResults', () => {
     expect(CLIENT_SCHEMA_MAX_DEPTH).toBe(PROMPT_WALK_MAX_DEPTH);
     expect(CLIENT_SCHEMA_NODE_BUDGET).toBe(CACHE_CONTROL_NODE_BUDGET);
   });
+
+  test('skip non-array tool content and non-object content parts', () => {
+    const request = makeChatRequest([
+      { role: 'tool', tool_call_id: 'call_1', content: 42 },
+      { role: 'tool', tool_call_id: 'call_2', content: null },
+      {
+        role: 'tool',
+        tool_call_id: 'call_3',
+        content: [null, 'not-an-object', { type: 'text', text: '{"$ref":"#/$defs/result"}' }],
+      },
+    ] as unknown as OpenAI.Chat.ChatCompletionMessageParam[]);
+
+    expect(() => sanitizeJsonRefToolResults(request)).not.toThrow();
+
+    if (request.kind !== 'chat_completions') return;
+    const messages = request.body.messages;
+    expect(messages[0]).toMatchObject({ content: 42 });
+    expect(messages[1]).toMatchObject({ content: null });
+    expect(messages[2]).toMatchObject({
+      content: [null, 'not-an-object', { type: 'text', text: '{"_ref":"#/$defs/result"}' }],
+    });
+  });
 });

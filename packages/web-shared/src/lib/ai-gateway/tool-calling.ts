@@ -8,6 +8,7 @@ import type {
 import crypto from 'crypto';
 import type Anthropic from '@anthropic-ai/sdk';
 import type OpenAI from 'openai';
+import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 
 const BINARY_DATA_REPLACEMENT =
   'Error: the file appears to be binary — it contains NUL bytes that cannot ' +
@@ -21,9 +22,12 @@ function normalizeToolCallId(toolCallId: string) {
 
 export function dropToolStrictProperties(requestToMutate: OpenRouterChatCompletionRequest) {
   let changedToolCount = 0;
-  for (const tool of requestToMutate.tools ?? []) {
-    if (tool.type === 'function' && Object.hasOwn(tool.function, 'strict')) {
-      delete tool.function.strict;
+  if (Array.isArray(requestToMutate.tools)) {
+    for (const tool of requestToMutate.tools) {
+      if (!isRecord(tool) || tool.type !== 'function') continue;
+      const fn = tool.function;
+      if (!isRecord(fn) || !Object.hasOwn(fn, 'strict')) continue;
+      delete fn.strict;
       changedToolCount++;
     }
   }
@@ -71,13 +75,17 @@ function normalizeChatCompletionsToolCallIds(
   body: OpenRouterChatCompletionRequest,
   normalize: (toolCallId: string) => string
 ) {
+  if (!Array.isArray(body.messages)) return;
   for (const msg of body.messages) {
-    if (msg.role === 'assistant') {
-      for (const toolCall of msg.tool_calls ?? []) {
-        toolCall.id = normalize(toolCall.id);
+    if (!isRecord(msg)) continue;
+    if (msg.role === 'assistant' && Array.isArray(msg.tool_calls)) {
+      for (const toolCall of msg.tool_calls) {
+        if (isRecord(toolCall) && typeof toolCall.id === 'string') {
+          toolCall.id = normalize(toolCall.id);
+        }
       }
     }
-    if (msg.role === 'tool') {
+    if (msg.role === 'tool' && typeof msg.tool_call_id === 'string') {
       msg.tool_call_id = normalize(msg.tool_call_id);
     }
   }
@@ -89,6 +97,7 @@ function normalizeResponsesToolCallIds(
 ) {
   if (!Array.isArray(body.input)) return;
   for (const item of body.input) {
+    if (!isRecord(item)) continue;
     if ('call_id' in item && typeof item.call_id === 'string') {
       item.call_id = normalize(item.call_id);
     }
@@ -99,10 +108,15 @@ function normalizeMessagesToolCallIds(
   body: GatewayMessagesRequest,
   normalize: (toolCallId: string) => string
 ) {
+  if (!Array.isArray(body.messages)) return;
   for (const msg of body.messages) {
-    if (!Array.isArray(msg.content)) continue;
+    if (!isRecord(msg) || !Array.isArray(msg.content)) continue;
     for (const block of msg.content) {
-      if (block.type === 'tool_use' || block.type === 'server_tool_use') {
+      if (!isRecord(block)) continue;
+      if (
+        (block.type === 'tool_use' || block.type === 'server_tool_use') &&
+        typeof block.id === 'string'
+      ) {
         block.id = normalize(block.id);
       }
       if ('tool_use_id' in block && typeof block.tool_use_id === 'string') {
@@ -124,9 +138,10 @@ function groupByAssistantMessage(messages: OpenAI.ChatCompletionMessageParam[]) 
   });
 
   for (const msg of messages) {
+    if (!isRecord(msg)) continue;
     if (msg.role === 'assistant') {
       groups.push({
-        assistantMessage: msg,
+        assistantMessage: msg as unknown as OpenAI.ChatCompletionAssistantMessageParam,
         otherMessages: [],
       });
     } else {
@@ -140,10 +155,11 @@ function groupByAssistantMessage(messages: OpenAI.ChatCompletionMessageParam[]) 
 
 function deduplicateToolUses(assistantMessage: OpenAI.ChatCompletionAssistantMessageParam): number {
   const toolCalls = assistantMessage.tool_calls;
-  if (!toolCalls) return 0;
+  if (!Array.isArray(toolCalls)) return 0;
 
   const toolCallIds = new Set<string>();
   assistantMessage.tool_calls = toolCalls.filter(toolCall => {
+    if (!isRecord(toolCall) || typeof toolCall.id !== 'string') return true;
     if (toolCallIds.has(toolCall.id)) return false;
     toolCallIds.add(toolCall.id);
     return true;
@@ -152,6 +168,7 @@ function deduplicateToolUses(assistantMessage: OpenAI.ChatCompletionAssistantMes
 }
 
 export function repairChatCompletionsTools(requestToMutate: OpenRouterChatCompletionRequest) {
+  if (!Array.isArray(requestToMutate.messages)) return;
   let legacyFunctionCallMessageCount = 0;
   let legacyFunctionResultMessageCount = 0;
   for (const message of requestToMutate.messages) {
@@ -196,18 +213,22 @@ export function repairChatCompletionsTools(requestToMutate: OpenRouterChatComple
 
     // Insert missing tool results
     const missingResults = new Array<OpenAI.ChatCompletionToolMessageParam>();
-    for (const toolCall of group.assistantMessage?.tool_calls ?? []) {
-      toolCallIdsToVerify.add(toolCall.id);
-      if (
-        group.otherMessages.some(msg => msg.role === 'tool' && msg.tool_call_id === toolCall.id)
-      ) {
-        continue;
+    const assistantToolCalls = group.assistantMessage?.tool_calls;
+    if (Array.isArray(assistantToolCalls)) {
+      for (const toolCall of assistantToolCalls) {
+        if (!isRecord(toolCall) || typeof toolCall.id !== 'string') continue;
+        toolCallIdsToVerify.add(toolCall.id);
+        if (
+          group.otherMessages.some(msg => msg.role === 'tool' && msg.tool_call_id === toolCall.id)
+        ) {
+          continue;
+        }
+        missingResults.push({
+          role: 'tool',
+          tool_call_id: toolCall.id,
+          content: 'Tool execution was interrupted before completion.',
+        });
       }
-      missingResults.push({
-        role: 'tool',
-        tool_call_id: toolCall.id,
-        content: 'Tool execution was interrupted before completion.',
-      });
     }
     group.otherMessages.splice(0, 0, ...missingResults);
     insertedToolResultCount += missingResults.length;
@@ -283,11 +304,18 @@ function sanitizeTextParts(parts: readonly unknown[]): number {
 }
 
 function sanitizeChatCompletionsToolResults(body: OpenRouterChatCompletionRequest): number {
+  if (!Array.isArray(body.messages)) return 0;
   const toolNameById = new Map<string, string>();
   for (const msg of body.messages) {
-    if (msg.role !== 'assistant') continue;
-    for (const call of msg.tool_calls ?? []) {
-      if (call.type === 'function' && call.function?.name) {
+    if (!isRecord(msg) || msg.role !== 'assistant' || !Array.isArray(msg.tool_calls)) continue;
+    for (const call of msg.tool_calls) {
+      if (
+        isRecord(call) &&
+        call.type === 'function' &&
+        isRecord(call.function) &&
+        typeof call.function.name === 'string' &&
+        typeof call.id === 'string'
+      ) {
         toolNameById.set(call.id, call.function.name);
       }
     }
@@ -295,14 +323,14 @@ function sanitizeChatCompletionsToolResults(body: OpenRouterChatCompletionReques
 
   let replacedTextCount = 0;
   for (const msg of body.messages) {
-    if (msg.role !== 'tool') continue;
-    if (toolNameById.get(msg.tool_call_id) !== SANITIZED_TOOL_NAME) continue;
+    if (!isRecord(msg) || msg.role !== 'tool') continue;
+    if (toolNameById.get(msg.tool_call_id as string) !== SANITIZED_TOOL_NAME) continue;
     if (typeof msg.content === 'string') {
       if (containsNul(msg.content)) {
         msg.content = BINARY_DATA_REPLACEMENT;
         replacedTextCount++;
       }
-    } else {
+    } else if (Array.isArray(msg.content)) {
       replacedTextCount += sanitizeTextParts(msg.content);
     }
   }
@@ -314,15 +342,20 @@ function sanitizeResponsesToolResults(body: GatewayResponsesRequest): number {
 
   const toolNameById = new Map<string, string>();
   for (const item of body.input) {
-    if (item.type === 'function_call' && typeof item.name === 'string') {
+    if (
+      isRecord(item) &&
+      item.type === 'function_call' &&
+      typeof item.name === 'string' &&
+      typeof item.call_id === 'string'
+    ) {
       toolNameById.set(item.call_id, item.name);
     }
   }
 
   let replacedTextCount = 0;
   for (const item of body.input) {
-    if (item.type !== 'function_call_output') continue;
-    if (toolNameById.get(item.call_id) !== SANITIZED_TOOL_NAME) continue;
+    if (!isRecord(item) || item.type !== 'function_call_output') continue;
+    if (toolNameById.get(item.call_id as string) !== SANITIZED_TOOL_NAME) continue;
     if (typeof item.output === 'string') {
       if (containsNul(item.output)) {
         item.output = BINARY_DATA_REPLACEMENT;
@@ -344,8 +377,12 @@ function groupMessagesByAssistant(messages: Anthropic.MessageParam[]) {
   groups.push({ otherMessages: [] });
 
   for (const message of messages) {
+    if (!isRecord(message)) continue;
     if (message.role === 'assistant') {
-      groups.push({ assistantMessage: message, otherMessages: [] });
+      groups.push({
+        assistantMessage: message as unknown as Anthropic.AssistantMessageParam,
+        otherMessages: [],
+      });
     } else {
       groups.at(-1)?.otherMessages.push(message);
     }
@@ -360,8 +397,8 @@ function deduplicateMessagesToolUses(message: Anthropic.AssistantMessageParam): 
 
   const toolUseIds = new Set<string>();
   message.content = content.filter(block => {
-    if (block.type !== 'tool_use') return true;
-    if (toolUseIds.has(block.id)) return false;
+    if (!isRecord(block) || block.type !== 'tool_use') return true;
+    if (typeof block.id !== 'string' || toolUseIds.has(block.id)) return false;
     toolUseIds.add(block.id);
     return true;
   });
@@ -369,6 +406,7 @@ function deduplicateMessagesToolUses(message: Anthropic.AssistantMessageParam): 
 }
 
 export function repairMessagesTools(body: GatewayMessagesRequest): void {
+  if (!Array.isArray(body.messages)) return;
   let removedDuplicateToolUseCount = 0;
   let insertedToolResultCount = 0;
   let removedToolResultCount = 0;
@@ -383,9 +421,14 @@ export function repairMessagesTools(body: GatewayMessagesRequest): void {
 
     const toolUses =
       group.assistantMessage && Array.isArray(group.assistantMessage.content)
-        ? group.assistantMessage.content.filter(block => block.type === 'tool_use')
+        ? group.assistantMessage.content.filter(
+            (block): block is Anthropic.ToolUseBlockParam & Record<string, unknown> =>
+              isRecord(block) && block.type === 'tool_use'
+          )
         : [];
-    const expectedToolUseIds = new Set(toolUses.map(block => block.id));
+    const expectedToolUseIds = new Set(
+      toolUses.map(block => block.id).filter((id): id is string => typeof id === 'string')
+    );
     const matchedToolUseIds = new Set<string>();
     const existingResults = new Array<Anthropic.ToolResultBlockParam>();
     const firstUserMessage = group.otherMessages[0];
@@ -394,11 +437,12 @@ export function repairMessagesTools(body: GatewayMessagesRequest): void {
       if (!Array.isArray(message.content)) continue;
       let sawNonResultBlock = false;
       message.content = message.content.filter(block => {
-        if (block.type !== 'tool_result') {
+        if (!isRecord(block) || block.type !== 'tool_result') {
           sawNonResultBlock = true;
           return true;
         }
         if (
+          typeof block.tool_use_id !== 'string' ||
           !expectedToolUseIds.has(block.tool_use_id) ||
           matchedToolUseIds.has(block.tool_use_id)
         ) {
@@ -410,14 +454,14 @@ export function repairMessagesTools(body: GatewayMessagesRequest): void {
           relocatedToolResultCount++;
         }
         matchedToolUseIds.add(block.tool_use_id);
-        existingResults.push(block);
+        existingResults.push(block as unknown as Anthropic.ToolResultBlockParam);
         return false;
       });
     }
 
     const missingResults = new Array<Anthropic.ToolResultBlockParam>();
     for (const toolUse of toolUses) {
-      if (matchedToolUseIds.has(toolUse.id)) continue;
+      if (typeof toolUse.id !== 'string' || matchedToolUseIds.has(toolUse.id)) continue;
       missingResults.push({
         type: 'tool_result',
         tool_use_id: toolUse.id,
@@ -463,11 +507,17 @@ export function repairMessagesTools(body: GatewayMessagesRequest): void {
 }
 
 function sanitizeMessagesToolResults(body: GatewayMessagesRequest): number {
+  if (!Array.isArray(body.messages)) return 0;
   const toolNameById = new Map<string, string>();
   for (const msg of body.messages) {
-    if (msg.role !== 'assistant' || !Array.isArray(msg.content)) continue;
+    if (!isRecord(msg) || msg.role !== 'assistant' || !Array.isArray(msg.content)) continue;
     for (const block of msg.content) {
-      if (typeof block === 'object' && block.type === 'tool_use') {
+      if (
+        isRecord(block) &&
+        block.type === 'tool_use' &&
+        typeof block.id === 'string' &&
+        typeof block.name === 'string'
+      ) {
         toolNameById.set(block.id, block.name);
       }
     }
@@ -475,10 +525,15 @@ function sanitizeMessagesToolResults(body: GatewayMessagesRequest): number {
 
   let replacedTextCount = 0;
   for (const msg of body.messages) {
-    if (msg.role !== 'user' || !Array.isArray(msg.content)) continue;
+    if (!isRecord(msg) || msg.role !== 'user' || !Array.isArray(msg.content)) continue;
     for (const block of msg.content) {
-      if (typeof block !== 'object' || block.type !== 'tool_result') continue;
-      if (toolNameById.get(block.tool_use_id) !== SANITIZED_TOOL_NAME) continue;
+      if (!isRecord(block) || block.type !== 'tool_result') continue;
+      if (
+        typeof block.tool_use_id !== 'string' ||
+        toolNameById.get(block.tool_use_id) !== SANITIZED_TOOL_NAME
+      ) {
+        continue;
+      }
       if (typeof block.content === 'string') {
         if (containsNul(block.content)) {
           block.content = BINARY_DATA_REPLACEMENT;
@@ -496,13 +551,17 @@ function normalizeGenerateContentToolCallIds(
   body: GatewayGenerateContentRequest,
   normalize: (toolCallId: string) => string
 ): void {
-  for (const content of body.contents ?? []) {
-    for (const part of content.parts ?? []) {
-      if (typeof part.functionCall?.id === 'string') {
-        part.functionCall.id = normalize(part.functionCall.id);
+  if (!Array.isArray(body.contents)) return;
+  for (const content of body.contents) {
+    if (!isRecord(content) || !Array.isArray(content.parts)) continue;
+    for (const part of content.parts) {
+      if (!isRecord(part)) continue;
+      const { functionCall, functionResponse } = part;
+      if (isRecord(functionCall) && typeof functionCall.id === 'string') {
+        functionCall.id = normalize(functionCall.id);
       }
-      if (typeof part.functionResponse?.id === 'string') {
-        part.functionResponse.id = normalize(part.functionResponse.id);
+      if (isRecord(functionResponse) && typeof functionResponse.id === 'string') {
+        functionResponse.id = normalize(functionResponse.id);
       }
     }
   }
@@ -531,12 +590,21 @@ function sanitizeBinaryStrings(value: Record<string, unknown> | unknown[], depth
  * object, so every string in it that contains NUL is replaced. Its `parts` carry only media.
  */
 function sanitizeGenerateContentToolResults(body: GatewayGenerateContentRequest): number {
+  if (!Array.isArray(body.contents)) return 0;
   let replacedTextCount = 0;
-  for (const content of body.contents ?? []) {
-    for (const part of content.parts ?? []) {
+  for (const content of body.contents) {
+    if (!isRecord(content) || !Array.isArray(content.parts)) continue;
+    for (const part of content.parts) {
+      if (!isRecord(part) || !isRecord(part.functionResponse)) continue;
       const functionResponse = part.functionResponse;
-      if (functionResponse?.name !== SANITIZED_TOOL_NAME || !functionResponse.response) continue;
-      replacedTextCount += sanitizeBinaryStrings(functionResponse.response, 0);
+      if (functionResponse.name !== SANITIZED_TOOL_NAME || !functionResponse.response) continue;
+      if (!isRecord(functionResponse.response) && !Array.isArray(functionResponse.response)) {
+        continue;
+      }
+      replacedTextCount += sanitizeBinaryStrings(
+        functionResponse.response as Record<string, unknown> | unknown[],
+        0
+      );
     }
   }
   return replacedTextCount;

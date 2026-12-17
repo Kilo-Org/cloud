@@ -67,6 +67,9 @@ export function sanitizeJsonRefToolResults(request: GatewayRequest) {
   if (request.kind !== 'chat_completions') {
     return;
   }
+  if (!Array.isArray(request.body.messages)) {
+    return;
+  }
 
   let patchedParts = 0;
   const sanitize = (text: string) => {
@@ -75,15 +78,15 @@ export function sanitizeJsonRefToolResults(request: GatewayRequest) {
     return sanitized;
   };
   for (const message of request.body.messages) {
-    if (message.role !== 'tool') {
+    if (!isRecord(message) || message.role !== 'tool') {
       continue;
     }
 
     if (typeof message.content === 'string') {
       message.content = sanitize(message.content);
-    } else {
+    } else if (Array.isArray(message.content)) {
       for (const part of message.content) {
-        if (part.type === 'text') {
+        if (isRecord(part) && part.type === 'text' && typeof part.text === 'string') {
           part.text = sanitize(part.text);
         }
       }

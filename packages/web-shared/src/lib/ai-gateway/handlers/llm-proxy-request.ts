@@ -29,6 +29,7 @@ import {
   extractHeaderAndLimitLength,
   extractParentSessionId,
 } from '@kilocode/web-shared/lib/ai-gateway/request-headers';
+import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
 
 /**
@@ -124,6 +125,58 @@ function hasModelId(request: GatewayRequest): request is ValidatedGatewayRequest
   return typeof request.body.model === 'string' && request.body.model.trim().length > 0;
 }
 
+function hasValidToolList(tools: unknown, requireChatFunction: boolean): boolean {
+  if (tools == null) return true;
+  if (!Array.isArray(tools)) return false;
+  for (const tool of tools) {
+    if (!isRecord(tool)) return false;
+    if (requireChatFunction && tool.type === 'function' && !isRecord(tool.function)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function hasValidToolCalls(toolCalls: unknown): boolean {
+  if (toolCalls == null) return true;
+  if (!Array.isArray(toolCalls) || !toolCalls.every(isRecord)) return false;
+  return true;
+}
+
+function hasValidToolResultContent(content: unknown): boolean {
+  return (
+    content == null ||
+    typeof content === 'string' ||
+    (Array.isArray(content) && content.every(isRecord))
+  );
+}
+
+function hasValidMessages(messages: readonly unknown[]): boolean {
+  for (const message of messages) {
+    if (!isRecord(message) || !hasValidToolCalls(message.tool_calls)) return false;
+    if (message.role === 'tool' && !hasValidToolResultContent(message.content)) return false;
+    if (Array.isArray(message.content)) {
+      for (const block of message.content) {
+        if (!isRecord(block)) return false;
+        if (block.type === 'tool_result' && !hasValidToolResultContent(block.content)) {
+          return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
+function hasValidResponsesInput(input: readonly unknown[]): boolean {
+  for (const item of input) {
+    if (!isRecord(item) || !hasValidToolCalls(item.tool_calls)) return false;
+    if (item.type === 'function_call_output' && !hasValidToolResultContent(item.output)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function parseBody(path: LlmProxyPath, bodyText: string): GatewayRequest {
   if (path.kind === 'chat_completions') {
     const body = JSON.parse(bodyText) as OpenRouterChatCompletionRequest;
@@ -173,16 +226,25 @@ export function parseLlmProxyRequest(
 
   if (!hasModelId(request)) return reject(modelDoesNotExistResponse());
 
-  if (
-    (request.kind === 'chat_completions' || request.kind === 'messages') &&
-    !Array.isArray(request.body.messages)
-  ) {
-    return reject(invalidRequestResponse());
+  if (request.kind === 'chat_completions' || request.kind === 'messages') {
+    if (
+      !Array.isArray(request.body.messages) ||
+      !hasValidMessages(request.body.messages) ||
+      !hasValidToolList(request.body.tools, request.kind === 'chat_completions')
+    ) {
+      return reject(invalidRequestResponse());
+    }
   }
 
   if (request.kind === 'responses') {
     const { input } = request.body;
     if (input != null && typeof input !== 'string' && !Array.isArray(input)) {
+      return reject(invalidRequestResponse());
+    }
+    if (Array.isArray(input) && !hasValidResponsesInput(input)) {
+      return reject(invalidRequestResponse());
+    }
+    if (!hasValidToolList(request.body.tools, false)) {
       return reject(invalidRequestResponse());
     }
   }

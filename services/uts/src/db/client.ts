@@ -97,7 +97,8 @@ export class TransactionStatementError extends Error {
   }
 }
 
-const RETRYABLE_SQLSTATE = /^(08|53|57P0)|^(40001|40P01|55P03|57014|25P03|25P04)$/;
+// `58000` is the class Hyperdrive uses for a proxy failure with no PostgreSQL code of its own.
+const RETRYABLE_SQLSTATE = /^(08|53|57P0)|^(40001|40P01|55P03|57014|25P03|25P04|58000)$/;
 
 /** A Node system or TLS error code: upper-case letters, digits and underscores only. */
 const SystemErrorSchema = z.object({ code: z.string().regex(/^[A-Z][A-Z0-9_]{1,63}$/) });

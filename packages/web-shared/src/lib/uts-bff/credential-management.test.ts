@@ -815,6 +815,30 @@ it('does not forward a sandbox credential whose issuer answer names another scop
   }
 });
 
+it('surfaces a bot user that is not an active organization member instead of access denied', async () => {
+  mockMembershipRole.mockReturnValue('admin');
+  mockMint.mockResolvedValue({ kind: 'ok', value: await accountBearer(BOT_SCOPE, ORG) });
+  jest.mocked(fetch).mockResolvedValueOnce(
+    Response.json(
+      {
+        error: 'bot_user_not_found',
+        error_description: 'the bot user is not an active member of the organization',
+      },
+      { status: 404 }
+    )
+  );
+  const response = await manage(
+    request('POST', {
+      name: 'Bot',
+      bot_user_id: 'bot-sa-11111111-1111-4111-8111-111111111111',
+    }),
+    bot,
+    create
+  );
+  expect(response.status).toBe(404);
+  expect(await response.json()).toEqual({ error: 'bot_user_not_found' });
+});
+
 it('keeps an organization bot key on inference whatever the body names', async () => {
   mockMembershipRole.mockReturnValue('owner');
   const refused = await manage(request('POST', { name: 'Bot', scope: SANDBOX_USE }), bot, create);

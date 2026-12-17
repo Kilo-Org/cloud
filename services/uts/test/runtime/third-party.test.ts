@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   DeviceAuthorizationResponseSchema,
   KILO_GATEWAY_AUDIENCE,
@@ -213,6 +214,44 @@ describe('the third-party client resolver', () => {
       kind: 'refused',
       reason: 'blocked',
     });
+  });
+
+  it('logs the client host and a hashed reference, never the metadata path', async () => {
+    const secretClientId = 'https://client.example.com/secret-path/metadata.json';
+    const clientRef = `sha256:${createHash('sha256').update(secretClientId).digest('base64url')}`;
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const refusedStore = fakeStore({ readClient: async () => null });
+      const refused = await thirdPartyClients(
+        resolverDeps(refusedStore.access, async () => new Response('', { status: 404 }))
+      )(secretClientId, ADDRESS);
+      expect(refused).toEqual({ kind: 'refused', reason: 'status 404' });
+      const unavailableStore = fakeStore({ readClient: async () => null });
+      const unavailable = await thirdPartyClients(
+        resolverDeps(unavailableStore.access, async () => new Response('', { status: 503 }))
+      )(secretClientId, ADDRESS);
+      expect(unavailable.kind).toBe('unavailable');
+      const lines = warn.mock.calls.map(call => String(call[0]));
+      const records = lines.map(line => JSON.parse(line) as Record<string, unknown>);
+      expect(records).toContainEqual({
+        event: 'uts.client_metadata.refused',
+        clientHost: 'client.example.com',
+        clientRef,
+        reason: 'status 404',
+      });
+      expect(records).toContainEqual({
+        event: 'uts.client_metadata.unavailable',
+        clientHost: 'client.example.com',
+        clientRef,
+        reason: 'status 503',
+      });
+      for (const line of lines) {
+        expect(line).not.toContain('secret-path');
+        expect(line).not.toContain(secretClientId);
+      }
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('keeps pre-registered clients store-only even when the row is unavailable', async () => {
@@ -677,7 +716,12 @@ describe('the third-party client resolver', () => {
           outcome: { kind: 'refused', reason: CLIENT_ID_MISMATCH_REASON },
         });
         expect(warn.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([
-          { event: 'uts.client_metadata.refused', reason: CLIENT_ID_MISMATCH_REASON },
+          {
+            event: 'uts.client_metadata.refused',
+            clientHost: new URL(CLIENT_ID).hostname,
+            clientRef: `sha256:${createHash('sha256').update(CLIENT_ID).digest('base64url')}`,
+            reason: CLIENT_ID_MISMATCH_REASON,
+          },
           { event: 'uts.client_metadata.mismatch_revoked', entries: 2 },
         ]);
       } finally {

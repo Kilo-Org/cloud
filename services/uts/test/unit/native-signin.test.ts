@@ -529,6 +529,28 @@ describe('native email sign-in', () => {
     expect(message.code).toMatch(/^\d{6}$/);
   });
 
+  it('logs the mail failure reason without the recipient when native delivery fails', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const { deps } = emailStartDeps({
+        attestation: { kind: 'unattested_development', store: exemptOnlyStore },
+        mailer: async () => ({ outcome: 'retryable', reason: 'http_502' }),
+      });
+      const challenge = await issueEmailChallenge(deps);
+      const result = await call(deps, UTS_NATIVE_EMAIL_START_PATH, emailStartBody(challenge));
+      expect(result.status).toBe(503);
+      const logged = errorSpy.mock.calls.map(([line]) => String(line));
+      expect(logged.map(line => JSON.parse(line))).toContainEqual({
+        event: 'uts.signin.mail_failed',
+        result: 'retryable',
+        reason: 'http_502',
+      });
+      expect(logged.join('\n')).not.toContain(EMAIL);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
   it('answers a capped send network as 429 with its window left, and mails nothing', async () => {
     const sent: unknown[] = [];
     const { deps, provider } = emailStartDeps({

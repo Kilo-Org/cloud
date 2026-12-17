@@ -110,7 +110,8 @@ export async function connectPosthog<Payload>(
       const durationMs = Math.max(0, Date.now() - startedAt);
       const { result, rowCount } = buildResult(parsed.data, durationMs);
       const encodedBody = encoder.encode(JSON.stringify(result));
-      if (encodedBody.byteLength > POSTHOG_MAX_BYTES) return refuse({ status: 'response_too_large' });
+      if (encodedBody.byteLength > POSTHOG_MAX_BYTES)
+        return refuse({ status: 'response_too_large' });
       const metadata: RouteOkResult = { status: 'ok', durationMs, rowCount };
       return compactRouteOutput(metadata, encodedBody);
     });

@@ -95,35 +95,33 @@ export const PosthogUpstreamFlagSchema = z
     features: CountOf,
     filters: FlagFilters,
   })
-  .transform(
-    (flag): PosthogFlagProjection => ({
-      id: flag.id,
-      key: flag.key,
-      name: flag.name,
-      active: flag.active,
-      archived: flag.archived,
-      deleted: flag.deleted,
-      status: flag.status,
-      version: flag.version,
-      createdAt: flag.created_at,
-      updatedAt: flag.updated_at,
-      lastCalledAt: flag.last_called_at,
-      tags: flag.tags,
-      evaluationRuntime: flag.evaluation_runtime,
-      evaluationContexts: flag.evaluation_contexts,
-      isRemoteConfiguration: flag.is_remote_configuration,
-      hasEncryptedPayloads: flag.has_encrypted_payloads,
-      isUsedInReplaySettings: flag.is_used_in_replay_settings,
-      experimentCount: flag.experiment_set,
-      surveyCount: flag.surveys,
-      earlyAccessFeatureCount: flag.features,
-      payloadKeys: Object.keys(flag.filters?.payloads ?? {}),
-      hasHoldout: flag.filters?.holdout !== undefined && flag.filters.holdout !== null,
-      hasSuperGroups: (flag.filters?.super_groups?.length ?? 0) > 0,
-      groups: flag.filters?.groups ?? [],
-      multivariateVariants: flag.filters?.multivariate?.variants ?? [],
-    })
-  );
+  .transform((flag): PosthogFlagProjection => ({
+    id: flag.id,
+    key: flag.key,
+    name: flag.name,
+    active: flag.active,
+    archived: flag.archived,
+    deleted: flag.deleted,
+    status: flag.status,
+    version: flag.version,
+    createdAt: flag.created_at,
+    updatedAt: flag.updated_at,
+    lastCalledAt: flag.last_called_at,
+    tags: flag.tags,
+    evaluationRuntime: flag.evaluation_runtime,
+    evaluationContexts: flag.evaluation_contexts,
+    isRemoteConfiguration: flag.is_remote_configuration,
+    hasEncryptedPayloads: flag.has_encrypted_payloads,
+    isUsedInReplaySettings: flag.is_used_in_replay_settings,
+    experimentCount: flag.experiment_set,
+    surveyCount: flag.surveys,
+    earlyAccessFeatureCount: flag.features,
+    payloadKeys: Object.keys(flag.filters?.payloads ?? {}),
+    hasHoldout: flag.filters?.holdout !== undefined && flag.filters.holdout !== null,
+    hasSuperGroups: (flag.filters?.super_groups?.length ?? 0) > 0,
+    groups: flag.filters?.groups ?? [],
+    multivariateVariants: flag.filters?.multivariate?.variants ?? [],
+  }));
 
 export const PosthogUpstreamFlagListSchema = z.object({
   count: z.number().int().nonnegative(),
@@ -143,20 +141,18 @@ export const PosthogUpstreamFlagStatusSchema = z
       })
       .nullish(),
   })
-  .transform(
-    (value): PosthogFlagStatusProjection => ({
-      status: value.status,
-      rollout:
-        value.rollout === null || value.rollout === undefined
-          ? null
-          : {
-              effectivelyFullRollout: value.rollout.effectively_full_rollout,
-              hasTargetingConditions: value.rollout.has_targeting_conditions,
-              isMultivariate: value.rollout.is_multivariate,
-              maxRolloutPercentage: value.rollout.max_rollout_percentage,
-            },
-    })
-  );
+  .transform((value): PosthogFlagStatusProjection => ({
+    status: value.status,
+    rollout:
+      value.rollout === null || value.rollout === undefined
+        ? null
+        : {
+            effectivelyFullRollout: value.rollout.effectively_full_rollout,
+            hasTargetingConditions: value.rollout.has_targeting_conditions,
+            isMultivariate: value.rollout.is_multivariate,
+            maxRolloutPercentage: value.rollout.max_rollout_percentage,
+          },
+  }));
 
 export const PosthogUpstreamDependentsSchema = z.array(
   z
@@ -170,13 +166,11 @@ export const PosthogUpstreamDependentsSchema = z.array(
         .nullish()
         .transform(value => value ?? true),
     })
-    .transform(
-      (dependent): PosthogDependentFlagProjection => ({
-        id: dependent.id,
-        key: dependent.key,
-        active: dependent.active,
-      })
-    )
+    .transform((dependent): PosthogDependentFlagProjection => ({
+      id: dependent.id,
+      key: dependent.key,
+      active: dependent.active,
+    }))
 );
 
 export const PosthogUpstreamScheduledChangesSchema = z
@@ -190,15 +184,13 @@ export const PosthogUpstreamScheduledChangesSchema = z
           is_recurring: Flag,
           end_date: NullableText,
         })
-        .transform(
-          (change): PosthogScheduledChangeProjection => ({
-            id: change.id,
-            scheduledAt: change.scheduled_at,
-            executedAt: change.executed_at,
-            isRecurring: change.is_recurring,
-            endDate: change.end_date,
-          })
-        )
+        .transform((change): PosthogScheduledChangeProjection => ({
+          id: change.id,
+          scheduledAt: change.scheduled_at,
+          executedAt: change.executed_at,
+          isRecurring: change.is_recurring,
+          endDate: change.end_date,
+        }))
     ),
   })
   .transform(value => value.results);

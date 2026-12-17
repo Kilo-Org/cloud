@@ -228,11 +228,9 @@ describe('PostHog STS workload authentication', () => {
   it('refuses a missing bearer, a non-access-token credential, and a non-UUID jti', async () => {
     const fetchUpstream = vi.fn<typeof fetch>(async () => Response.json(DEPENDENTS_UPSTREAM));
     const verifier = stsVerifier();
-    const missing = await (await setup(fetchUpstream, verifier)).post(
-      PATHS.posthogFlagsStatus,
-      { flagId: 1 },
-      null
-    );
+    const missing = await (
+      await setup(fetchUpstream, verifier)
+    ).post(PATHS.posthogFlagsStatus, { flagId: 1 }, null);
     expect(missing.status).toBe(401);
     expect(verifier.verify).not.toHaveBeenCalled();
     for (const overrides of [{ credential: 'pat' }, { issuerKind: 'uts' }, { jti: 'not-a-uuid' }]) {

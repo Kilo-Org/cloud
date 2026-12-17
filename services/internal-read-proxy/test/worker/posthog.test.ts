@@ -307,7 +307,9 @@ describe('PostHog internal read proxy', () => {
         { id: 8, key: 'implicit' },
       ])
     );
-    const result = await (await setup(fetchUpstream)).post(PATHS.posthogFlagsDependents, {
+    const result = await (
+      await setup(fetchUpstream)
+    ).post(PATHS.posthogFlagsDependents, {
       flagId: 42,
     });
     expect(result.body).toEqual({
@@ -340,7 +342,9 @@ describe('PostHog internal read proxy', () => {
         ],
       })
     );
-    const result = await (await setup(fetchUpstream)).post(PATHS.posthogFlagsScheduledChanges, {
+    const result = await (
+      await setup(fetchUpstream)
+    ).post(PATHS.posthogFlagsScheduledChanges, {
       flagId: 42,
     });
     expect(result.body).toEqual({
@@ -391,7 +395,9 @@ describe('PostHog internal read proxy', () => {
 
   it('answers not_configured without the read credential, before any upstream call', async () => {
     const fetchUpstream = stubFetch();
-    const result = await (await setup(fetchUpstream, false)).post(PATHS.posthogFlagsGet, {
+    const result = await (
+      await setup(fetchUpstream, false)
+    ).post(PATHS.posthogFlagsGet, {
       flagId: 1,
     });
     expect(result.status).toBe(503);

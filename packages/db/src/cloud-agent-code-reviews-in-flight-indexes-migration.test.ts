@@ -225,9 +225,7 @@ describe('cloud_agent_code_reviews in-flight owner indexes', () => {
     expect(dispatchConstants).toContain(
       `export const NON_TERMINAL_CODE_REVIEW_STATUSES = [\n  PENDING_CODE_REVIEW_STATUS,\n  QUEUED_CODE_REVIEW_STATUS,\n  RUNNING_CODE_REVIEW_STATUS,\n] as const;`
     );
-    expect(dispatchConstants).toContain(
-      "const PENDING_CODE_REVIEW_STATUS = 'pending' as const;"
-    );
+    expect(dispatchConstants).toContain("const PENDING_CODE_REVIEW_STATUS = 'pending' as const;");
     expect(dispatchConstants).toContain("const QUEUED_CODE_REVIEW_STATUS = 'queued' as const;");
     expect(dispatchConstants).toContain("const RUNNING_CODE_REVIEW_STATUS = 'running' as const;");
     expect(dispatchSource).toContain('activeCodeReviewWorkCondition(');

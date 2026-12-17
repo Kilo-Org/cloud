@@ -43,6 +43,30 @@ export function organizationAccessDenialErrorCode(error: unknown): string | null
   return 'permission_required';
 }
 
+/**
+ * Whether the credential's signed tenant scope permits targeting an integration
+ * owned by the given organization (or a personal integration when nullish).
+ * Personal-scope-only credentials may only target personal integrations,
+ * organization-scoped credentials may only target their own organization, and
+ * unscoped credentials (browser sessions and personal bearer tokens) may target
+ * either.
+ */
+export function isCredentialAllowedForOrganizationScope(
+  auth: { signedOrganizationId?: string; utsPersonalScopeOnly?: true },
+  organizationId: string | null | undefined
+): boolean {
+  if (auth.signedOrganizationId !== undefined) {
+    return (
+      organizationId != null &&
+      auth.signedOrganizationId.toLowerCase() === organizationId.toLowerCase()
+    );
+  }
+  if (auth.utsPersonalScopeOnly) {
+    return organizationId == null;
+  }
+  return true;
+}
+
 type AuthenticatedOAuthUser = User;
 
 /**

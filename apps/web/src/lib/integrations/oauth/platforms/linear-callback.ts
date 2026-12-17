@@ -21,6 +21,7 @@ import {
 import { verifyOAuthState } from '@/lib/integrations/oauth-state';
 import {
   buildInteractiveOrganizationSsoContext,
+  isCredentialAllowedForOrganizationScope,
   oauthCallbackRedirectPath,
   resolveOAuthCallbackActor,
 } from '@/lib/integrations/oauth/common';
@@ -133,6 +134,14 @@ async function handleLinearBotLinkCallback(
 
   if (!(await getBotPlatform(PLATFORM.LINEAR)).isEnabledForBot(integration)) {
     return htmlPage('Link Unavailable', 'Linear linking is not enabled for this integration.', 404);
+  }
+
+  if (!isCredentialAllowedForOrganizationScope(auth, integration.owned_by_organization_id)) {
+    return htmlPage(
+      'Link Failed',
+      'This credential is not scoped to this Linear integration.',
+      403
+    );
   }
 
   if (!(await canKiloUserAccessPlatformIntegration(integration, user.id))) {

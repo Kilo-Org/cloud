@@ -44,8 +44,11 @@ const { createAppShellFlowToken } = jest.requireActual<typeof AppShellFlow>(
 const { bindAppShellSession } =
   jest.requireActual<typeof AppShellSession>('@/lib/app-shell/session');
 const { createSignedToken } = jest.requireActual<typeof SignedToken>('@/lib/signed-token');
-const { buildInteractiveOrganizationSsoContext, resolveOAuthCallbackActor } =
-  jest.requireActual<typeof CommonModule>('./common');
+const {
+  buildInteractiveOrganizationSsoContext,
+  resolveOAuthCallbackActor,
+  isCredentialAllowedForOrganizationScope,
+} = jest.requireActual<typeof CommonModule>('./common');
 
 const mockGetUserFromAuth = jest.mocked(getUserFromAuth);
 const mockFindUserById = jest.mocked(findUserById);
@@ -220,6 +223,30 @@ describe('resolveOAuthCallbackActor', () => {
       ).resolves.toEqual({ status: 'unauthenticated' });
     }
     expect(mockFindUserById).not.toHaveBeenCalled();
+  });
+});
+
+describe('isCredentialAllowedForOrganizationScope', () => {
+  test('allows unscoped credentials for personal and organization targets', () => {
+    expect(isCredentialAllowedForOrganizationScope({}, null)).toBe(true);
+    expect(isCredentialAllowedForOrganizationScope({}, undefined)).toBe(true);
+    expect(isCredentialAllowedForOrganizationScope({}, 'org_1')).toBe(true);
+  });
+
+  test('restricts personal-scope-only credentials to personal targets', () => {
+    const auth = { utsPersonalScopeOnly: true as const };
+    expect(isCredentialAllowedForOrganizationScope(auth, null)).toBe(true);
+    expect(isCredentialAllowedForOrganizationScope(auth, undefined)).toBe(true);
+    expect(isCredentialAllowedForOrganizationScope(auth, 'org_1')).toBe(false);
+  });
+
+  test('restricts organization-scoped credentials to their matching organization', () => {
+    const auth = { signedOrganizationId: 'org_1' };
+    expect(isCredentialAllowedForOrganizationScope(auth, 'org_1')).toBe(true);
+    expect(isCredentialAllowedForOrganizationScope(auth, 'ORG_1')).toBe(true);
+    expect(isCredentialAllowedForOrganizationScope(auth, 'org_2')).toBe(false);
+    expect(isCredentialAllowedForOrganizationScope(auth, null)).toBe(false);
+    expect(isCredentialAllowedForOrganizationScope(auth, undefined)).toBe(false);
   });
 });
 

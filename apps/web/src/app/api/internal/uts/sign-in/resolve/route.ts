@@ -1196,7 +1196,15 @@ async function resolve(
     },
   });
   if (settled.outcome === 'refused') {
-    return 'reason' in settled ? refuse(settled.reason) : settled;
+    if (!('reason' in settled) || settled.reason === undefined) return settled;
+    refuse(settled.reason);
+    // Only these two refusals tell the user something they can act on; a deleted account and
+    // every other check keep the plain refusal.
+    if (settled.reason === 'credential_recovery_required')
+      return { outcome: 'refused', reason: 'recovery_required' };
+    if (settled.reason === 'account_blocked')
+      return { outcome: 'refused', reason: 'account_blocked' };
+    return refused;
   }
   if (settled.outcome === 'mailbox_unverified') {
     if ('reason' in settled) refuse(settled.reason, mailboxUnverified);

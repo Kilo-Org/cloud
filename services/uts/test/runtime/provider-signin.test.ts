@@ -962,6 +962,44 @@ describe('provider routes', () => {
     expect(response?.headers.get('Set-Cookie')).toBeTruthy();
   });
 
+  it.each([
+    [{ outcome: 'refused', reason: 'recovery_required' }, 403, 'Kilo support restores', 161],
+    [{ outcome: 'refused', reason: 'account_blocked' }, 403, 'This account cannot sign in.', 162],
+    [{ outcome: 'refused' }, 409, 'An account with this email address already exists.', 163],
+  ] as const)(
+    'answers a redeemed email code Web refuses (%o) with its page',
+    async (answer, status, copy, host) => {
+      const email = 'matched-user@example.test';
+      const { methods, calls } = methodsWith({
+        verifyEmailCode: async () => ({
+          outcome: 'redeemed_email',
+          turnstilePassed: false,
+          bound: true,
+          returnTo: '/signin/done',
+          email,
+        }),
+        localSignInOwner: async () => undefined,
+      });
+      const response = await handleEmailRequest(
+        new Request(`${ISSUER}/signin/email/code`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded',
+            Origin: ISSUER,
+            // Its own network, so these posts spend no code-entry budget another test counts on.
+            'CF-Connecting-IP': `198.51.100.${host}`,
+          },
+          body: new URLSearchParams({ email, code: '123456' }),
+        }),
+        '/signin/email/code',
+        { ...methods, resolve: async () => answer }
+      );
+      expect(response?.status).toBe(status);
+      expect(await response?.text()).toContain(copy);
+      expect(calls.some(call => call.method === 'finishResolvedEmail')).toBe(false);
+    }
+  );
+
   it('links a failed provider exchange of a device sign-in back to the bare device page', async () => {
     const state = 'S'.repeat(43);
     const flowCookie = flowCookieName(await sha256(state));
@@ -5208,6 +5246,7 @@ describe('existing-method step-up', () => {
       [{ outcome: 'ready', accountId: original }, 503, true],
       [{ outcome: 'ready', accountId: 'another-account', mailboxRecovery: true }, 409, false],
       [{ outcome: 'refused' }, 409, false],
+      [{ outcome: 'refused', reason: 'recovery_required' }, 403, false],
     ] as const) {
       const { methods, calls } = methodsWith(flow);
       const resolve = vi
@@ -5250,6 +5289,19 @@ describe('existing-method step-up', () => {
     expect(setCookies(response).some(cookie => cookie.startsWith('__Host-uts_mailbox_proof'))).toBe(
       false
     );
+    expect(calls).toEqual([]);
+  });
+
+  it.each([
+    ['recovery_required', 'Kilo support restores its sign-in methods'],
+    ['account_blocked', 'This account cannot sign in.'],
+  ] as const)('explains a provider sign-in Web refuses with %s', async (reason, copy) => {
+    const { methods, calls } = methodsWith(flow);
+    const response = await callback(methods, async () => ({ outcome: 'refused', reason }));
+    expect(response.status).toBe(403);
+    const html = await response.text();
+    expect(html).toContain(copy);
+    expect(html).not.toContain('An account with this email address already exists.');
     expect(calls).toEqual([]);
   });
 

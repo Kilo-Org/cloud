@@ -167,7 +167,15 @@ export type UtsSignInResolveRequest = z.output<typeof UtsSignInResolveRequestSch
 export const UtsSignInResolveResponseSchema = z.discriminatedUnion('outcome', [
   z.object({ outcome: z.literal('missing') }),
   z.object({ outcome: z.literal('email_in_use'), providers: StepUpProviders.optional() }),
-  z.object({ outcome: z.literal('refused') }),
+  /**
+   * `reason` names only a refusal the user can act on: a blocked account, or one whose sign-in
+   * methods only support can restore. It stays optional on a non-strict object so a Worker or Web
+   * deployed before it parses the other side's answer as the plain refusal it already knows.
+   */
+  z.object({
+    outcome: z.literal('refused'),
+    reason: z.enum(['account_blocked', 'recovery_required']).optional(),
+  }),
   z.object({
     outcome: z.literal('mailbox_step_up'),
     accountId: AccountId,
@@ -196,6 +204,9 @@ export const UtsSignInResolveResponseSchema = z.discriminatedUnion('outcome', [
   }),
 ]);
 export type UtsSignInResolveResponse = z.output<typeof UtsSignInResolveResponseSchema>;
+export type UtsSignInRefusalReason = NonNullable<
+  Extract<UtsSignInResolveResponse, { outcome: 'refused' }>['reason']
+>;
 
 const ClientIp = z.union([z.ipv4(), z.ipv6()]);
 const Ja4 = z.string().min(1).max(128);

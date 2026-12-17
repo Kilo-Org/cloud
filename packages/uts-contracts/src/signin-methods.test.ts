@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import {
   UTS_SIGNIN_MODE_PARAM,
   UTS_SIGNIN_MODE_SIGNUP,
@@ -144,6 +145,22 @@ describe('the sign-in resolve contract', () => {
     ])
       expect(UtsSignInResolveResponseSchema.parse(answer)).toEqual(answer);
   });
+
+  it.each([
+    { outcome: 'refused', reason: 'account_blocked' },
+    { outcome: 'refused', reason: 'recovery_required' },
+  ])(
+    'reads refusal reason $reason, and a Worker deployed before it reads a plain refusal',
+    answer => {
+      expect(UtsSignInResolveResponseSchema.parse(answer)).toEqual(answer);
+      // The refused branch as Workers deployed before the reason parse it.
+      const before = z.discriminatedUnion('outcome', [
+        z.object({ outcome: z.literal('refused') }),
+        z.object({ outcome: z.literal('retry') }),
+      ]);
+      expect(before.parse(answer)).toEqual({ outcome: 'refused' });
+    }
+  );
 
   it.each([
     ['an empty provider list', { outcome: 'email_in_use', providers: [] }],

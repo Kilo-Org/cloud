@@ -91,8 +91,12 @@ jest.mock('@/lib/contributor-champions/service', () => ({
 }));
 
 describe('ProfilePage', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     jest.clearAllMocks();
+    const { cookies } = await import('next/headers');
+    const { isFeatureFlagEnabled } = await import('@kilocode/web-shared/lib/posthog-feature-flags');
+    jest.mocked(cookies).mockResolvedValue({ get: jest.fn() } as never);
+    jest.mocked(isFeatureFlagEnabled).mockResolvedValue(false);
     mockGetSandboxCredentialAccess.mockResolvedValue({ personal: false, organizations: [] });
     mockUserOrRedirect.mockImplementation(async (auth: { user: unknown }) => {
       if (auth.user === null) throw new Error('NEXT_REDIRECT');
@@ -114,6 +118,36 @@ describe('ProfilePage', () => {
     expect(mockUserOrRedirect).toHaveBeenCalledWith(auth, '/users/sign_in');
     expect(mockGenerateApiToken).not.toHaveBeenCalled();
     expect(mockGetCustomerInfo).not.toHaveBeenCalled();
+  });
+
+  it('reads cookies before async I/O when the request enters the after() phase', async () => {
+    const user = { id: 'profile-user' };
+    const auth = { user };
+    const cookieStore = { get: jest.fn() };
+    const { cookies } = await import('next/headers');
+    const { getExtensionUrl } = await import('@/components/auth/getExtensionUrl');
+    let phase: 'render' | 'after' = 'render';
+
+    jest.mocked(cookies).mockImplementation(async () => {
+      if (phase === 'after') throw new Error('cookies() called during after()');
+      return cookieStore as never;
+    });
+    mockCredentialIssuance.mockImplementation(async () => {
+      phase = 'after';
+      return auth;
+    });
+    mockGetCredentialCardReference.mockResolvedValue(null);
+    mockGenerateApiToken.mockResolvedValue('legacy-profile-token');
+    mockGetCustomerInfo.mockResolvedValue({ hasOrganizations: false, hasPaid: false, user });
+    const { default: ProfilePage } = await import('./page');
+
+    await ProfilePage({
+      params: Promise.resolve(undefined),
+      searchParams: Promise.resolve({ source: 'vscode' }),
+    });
+
+    expect(cookies).toHaveBeenCalledTimes(1);
+    expect(getExtensionUrl).toHaveBeenCalledWith({ source: 'vscode' }, cookieStore);
   });
 
   it.each([undefined, 'vscode'])(

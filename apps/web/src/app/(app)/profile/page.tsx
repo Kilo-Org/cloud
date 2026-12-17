@@ -46,6 +46,11 @@ import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser
 export const metadata = { itunes: smartAppBannerItunes('/profile') };
 
 export default async function ProfilePage({ searchParams }: AppPageProps) {
+  // Read request-scoped cookies and search params before any async I/O so the render does
+  // not touch dynamic request APIs after the response shell has entered the after() phase.
+  const [cookieStore, params] = await Promise.all([cookies(), searchParams]);
+  const { ideName, logoSrc } = getExtensionUrl(params, cookieStore);
+
   // One read answers the account, its redirect (bearer, retired cookie, blocked, absent or
   // unchecked session) and the credential card's session facts.
   const auth = await getUserFromSessionForCredentialIssuance({
@@ -59,7 +64,6 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
   const legacyKiloToken = await generateApiToken(user, undefined, {
     expiresIn: TOKEN_EXPIRY.thirtyDays,
   });
-  const params = await searchParams;
   const customerInfo = await getCustomerInfo(user, params);
 
   const oauthDisplayNames = await getOAuthDisplayNames(user.id);
@@ -69,7 +73,6 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
   const isKiloPassUiEnabled =
     isDevelopment || (await isFeatureFlagEnabled('kilo-pass-ui', user.id));
 
-  const { ideName, logoSrc } = getExtensionUrl(params, await cookies());
   const orgs = customerInfo.hasOrganizations ? await getUserOrganizationsWithSeats(user.id) : [];
   const contributorChampionBadge = await getContributorChampionProfileBadgeForUser({
     userId: user.id,

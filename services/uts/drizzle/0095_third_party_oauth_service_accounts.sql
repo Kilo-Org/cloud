@@ -37,6 +37,13 @@ ALTER TABLE uts.third_party_consents
 --> statement-breakpoint
 GRANT INSERT (service_account_id) ON uts.third_party_consents TO uts_app;
 --> statement-breakpoint
+DROP INDEX uts.third_party_consents_active_key;
+--> statement-breakpoint
+CREATE UNIQUE INDEX third_party_consents_active_key
+  ON uts.third_party_consents (account_id, client_id, org_id, scopes, selected_sso_activation, service_account_id)
+  NULLS NOT DISTINCT
+  WHERE status = 'active';
+--> statement-breakpoint
 ALTER TABLE uts.authorization_codes ADD COLUMN service_account_id text;
 --> statement-breakpoint
 ALTER TABLE uts.authorization_codes

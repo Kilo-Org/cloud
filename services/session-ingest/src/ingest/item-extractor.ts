@@ -242,6 +242,7 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
   };
 
   tokenizer.onError = (err: Error) => {
+    if (parseError) return;
     if (options.logErrors !== false) {
       console.error('Tokenizer error in queue consumer', { r2Key, error: err.message });
     }

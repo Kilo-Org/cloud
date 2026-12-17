@@ -1,11 +1,26 @@
+/* eslint-disable import/no-namespace, vitest/prefer-called-once, vitest/prefer-called-times -- module namespace type for mock factory and explicit call counts */
 // @vitest-environment jsdom
 
-import { describe, expect, it } from 'vitest';
+import { createElement } from 'react';
+import { cleanup, render } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type * as AgentConversationModule from '@/src/shared/agent-conversation';
+import { getConversationScrollKey } from '@/src/shared/agent-conversation';
+import type { GroupedConversationItem } from '@/src/shared/agent-conversation';
 import {
+  ConversationList,
   decideConversationScroll,
   isAtConversationBottom,
   isDifferentConversation,
 } from './conversation-list';
+
+vi.mock(import('@/src/shared/agent-conversation'), async importOriginal => {
+  const actual = await importOriginal<typeof AgentConversationModule>();
+  return { ...actual, getConversationScrollKey: vi.fn(actual.getConversationScrollKey) };
+});
+
+// eslint-disable-next-line vitest/no-hooks, vitest/require-top-level-describe -- global RTL cleanup runs after each test
+afterEach(cleanup);
 
 /*
  * The virtualizer renders no rows under jsdom (see agents-session-view.test.ts),
@@ -119,6 +134,21 @@ describe('decideConversationScroll()', () => {
         sawDownwardIntent: true,
       })
     ).not.toBe('follow');
+  });
+});
+
+describe('conversation list scroll key memoization', () => {
+  it('does not recompute the scroll key when re-rendered with the same items', () => {
+    const getScrollKey = vi.mocked(getConversationScrollKey);
+    getScrollKey.mockClear();
+    const items: GroupedConversationItem[] = [];
+    const { rerender } = render(createElement(ConversationList, { items }));
+
+    expect(getScrollKey).toHaveBeenCalledOnce();
+
+    rerender(createElement(ConversationList, { items }));
+
+    expect(getScrollKey).toHaveBeenCalledOnce();
   });
 });
 

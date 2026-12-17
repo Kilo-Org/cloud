@@ -443,25 +443,6 @@ export const loadRemoteMcpOAuthState = (
   });
 };
 
-export const saveRemoteMcpStore = (
-  storageArea: RemoteMcpStorageArea,
-  store: RemoteMcpStore
-): Promise<void> => {
-  const serverKey = scopedStoreKey(REMOTE_MCP_STORAGE_KEY);
-  const toolsKey = scopedStoreKey(REMOTE_MCP_TOOLS_STORAGE_KEY);
-  const normalized = normalizeRemoteMcpStore(store);
-  return storeUpdateChain.enqueue(async () => {
-    const previousToolsValue = await storageArea.getItem(toolsKey);
-    await storageArea.setItem(toolsKey, toToolsStore(normalized));
-    try {
-      await storageArea.setItem(serverKey, toStoredServerStore(normalized));
-    } catch (error) {
-      await restoreToolsEntry(storageArea, toolsKey, previousToolsValue).catch(() => {});
-      throw error;
-    }
-  });
-};
-
 export interface RemoteMcpStoreUpdate<Result> {
   readonly result: Result;
   readonly store: RemoteMcpStore;

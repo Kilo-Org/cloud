@@ -6,7 +6,6 @@ import {
   loadRemoteMcpOAuthState,
   loadRemoteMcpStore,
   normalizeRemoteMcpStore,
-  saveRemoteMcpStore,
   updateRemoteMcpOAuthState,
   updateRemoteMcpStore,
   upsertRemoteMcpServer,
@@ -231,7 +230,7 @@ describe('remote MCP storage', () => {
     const storage = createStorage({ servers: [savedServer] });
 
     await expect(loadRemoteMcpStore(storage)).resolves.toStrictEqual({ servers: [savedServer] });
-    await saveRemoteMcpStore(storage, { servers: [] });
+    await updateRemoteMcpStore(storage, () => ({ result: undefined, store: { servers: [] } }));
 
     expect(storage.value).toStrictEqual({ servers: [] });
     expect(storage.values.get(REMOTE_MCP_TOOLS_STORAGE_KEY)).toStrictEqual({ tools: {} });
@@ -252,7 +251,10 @@ describe('remote MCP storage', () => {
       url: savedServer.url,
     };
 
-    await saveRemoteMcpStore(storage, { servers: [savedServer] });
+    await updateRemoteMcpStore(storage, () => ({
+      result: undefined,
+      store: { servers: [savedServer] },
+    }));
 
     expect(storage.values.get(REMOTE_MCP_STORAGE_KEY)).toStrictEqual({ servers: [serverRecord] });
     expect(storage.values.get(REMOTE_MCP_TOOLS_STORAGE_KEY)).toStrictEqual({
@@ -289,6 +291,12 @@ describe('remote MCP storage', () => {
     ).toStrictEqual(validTools);
   });
 
+  it('does not expose an unserialized full-store save helper', async () => {
+    const module = await import('./remote-mcp-storage');
+
+    expect(module).not.toHaveProperty('saveRemoteMcpStore');
+  });
+
   it('loads legacy inline cached tools and migrates them on the next write', async () => {
     const storage = createStorage({ servers: [savedServer] });
 
@@ -316,7 +324,10 @@ describe('remote MCP storage', () => {
 
   it('skips rewriting cached tools when an update leaves them unchanged', async () => {
     const storage = createStorage();
-    await saveRemoteMcpStore(storage, { servers: [savedServer] });
+    await updateRemoteMcpStore(storage, () => ({
+      result: undefined,
+      store: { servers: [savedServer] },
+    }));
     storage.writes.length = 0;
 
     const outcome = await updateRemoteMcpStore(storage, store => ({
@@ -383,7 +394,10 @@ describe('remote MCP storage', () => {
 
   it('normalizes oauth state updates and resets connection state when switching from bearer', async () => {
     const storage = createStorage();
-    await saveRemoteMcpStore(storage, { servers: [savedServer] });
+    await updateRemoteMcpStore(storage, () => ({
+      result: undefined,
+      store: { servers: [savedServer] },
+    }));
 
     const outcome = await updateRemoteMcpOAuthState(storage, savedServer.id, {
       futureStateField: true,
@@ -430,7 +444,10 @@ describe('remote MCP storage', () => {
 
   it('removes tool entries for deleted servers whose cached tools were cleared', async () => {
     const storage = createStorage();
-    await saveRemoteMcpStore(storage, { servers: [{ ...savedServer, cachedTools: [] }] });
+    await updateRemoteMcpStore(storage, () => ({
+      result: undefined,
+      store: { servers: [{ ...savedServer, cachedTools: [] }] },
+    }));
     storage.writes.length = 0;
 
     await updateRemoteMcpStore(storage, () => ({

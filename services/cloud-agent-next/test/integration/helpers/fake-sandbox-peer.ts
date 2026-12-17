@@ -1,5 +1,8 @@
 import type { ControlPlaneSandboxPeer } from '../../../src/control-plane/session/session-do.js';
-import type { FactoryStopFence } from '../../../src/control-plane/factory-stop.js';
+import type {
+  FactoryStopFence,
+  FactoryStopResult,
+} from '../../../src/control-plane/factory-stop.js';
 import type { ControlRuntimeCredentialProxyFenceScope } from '../../../src/control-plane/sandbox/session-peers.js';
 import {
   initialAllocationState,
@@ -155,7 +158,7 @@ export class FakeSandboxPeer implements ControlPlaneSandboxPeer {
     return this.runtimeCredentialProxyFence;
   }
 
-  async stopFactoryAllocation(_input: FactoryStopFence): Promise<'confirmed' | 'pending'> {
+  async stopFactoryAllocation(_input: FactoryStopFence): Promise<FactoryStopResult> {
     return 'confirmed';
   }
 

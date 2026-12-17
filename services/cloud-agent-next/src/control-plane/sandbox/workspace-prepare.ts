@@ -455,6 +455,7 @@ export async function startWorkspacePrepare(
     throw new Error('The preparation spec must not carry disk provenance');
   const workspace = requireLiveWorkspace(readWorkspaceSpec(db));
   const allocation = await owners.allocation.read();
+  if (owners.stop.factoryGrantDenied()) return { error: FACTORY_GRANT_DENIED };
   const refused = prepareRefusal({
     spec,
     workspace,

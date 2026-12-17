@@ -7982,7 +7982,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     }
     // A fresh prepare can legitimately outlast the outage window. Retain the
     // deadline in case it fails for the same reason, but do not retry it while in flight.
-    if (key === FACTORY_SANDBOX_RETRY_KEY && this.route.state === 'preparing') return undefined;
+    if (this.route.state === 'preparing') return undefined;
     return factorySandboxRetrySchema.safeParse(stored).data;
   }
 

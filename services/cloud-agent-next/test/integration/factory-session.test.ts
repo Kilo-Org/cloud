@@ -431,6 +431,33 @@ it('settles accepted work once and retries the same allocation until the stop is
   expect(await stub.getSession()).toEqual(settled);
 });
 
+it('clears retained Factory stop cleanup and logs a claim mismatch when the allocation is not owned', async () => {
+  const { stub, register, peer, sessionId, input } = await setup();
+  await register();
+  await stub.send(message);
+  const stop = vi.spyOn(peer, 'stopFactoryAllocation').mockResolvedValue('pending');
+  const diagnostic = vi.spyOn(logger, 'withFields');
+  verify.mockResolvedValue(null);
+  await fire(stub);
+  await fireStop(stub, true);
+  const pending = await termination(stub);
+  if (!pending?.cleanup) throw new Error('Missing Factory stop');
+
+  stop.mockResolvedValue('not_owned');
+  await fireStop(stub);
+
+  const denial = { ...pending.cleanup.fence, grantDenied: true };
+  expect(stop.mock.calls).toEqual([[denial], [denial]]);
+  expect(await termination(stub)).toEqual({ ...pending, cleanup: null });
+  expect(
+    diagnostic.mock.calls.filter(
+      ([fields]) => fields.diagnosticEvent === 'factory_stop_claim_mismatch'
+    )
+  ).toEqual([
+    [expect.objectContaining({ sessionId, sandboxId: input.metadata.workspace?.sandboxId })],
+  ]);
+});
+
 it('keeps the retained Factory stop alarm through deletion even if finalization fails', async () => {
   const { stub, register, peer } = await setup();
   await register();
@@ -879,15 +906,24 @@ it.each([false, true])('bounds Sandbox-only delivery outages (expires=%s)', asyn
 const computeDeliveryRetryKey = 'factory_compute_delivery_retry';
 const authorizationDeliveryRetryKey = 'factory_delivery_retry';
 
+type DeliveryRetry = { dueAt: number; expiresAt: number };
+
 async function fireDeliveryRetry(stub: Stub, key: string, expire = false) {
   return runInDurableObject(stub, async (instance, state) => {
-    const retry = state.storage.kv.get<{ dueAt: number; expiresAt: number }>(key);
+    const retry = state.storage.kv.get<DeliveryRetry>(key);
     if (retry === undefined) throw new Error(`Missing retry: ${key}`);
-    const now = Date.now();
-    expect(retry.dueAt).toBeLessThanOrEqual(now + 5_000);
-    state.storage.kv.put(key, { dueAt: now, expiresAt: expire ? now : retry.expiresAt });
+    const forcedDueAt = Date.now();
+    expect(retry.dueAt).toBeLessThanOrEqual(forcedDueAt + 5_000);
+    state.storage.kv.put(key, {
+      dueAt: forcedDueAt,
+      expiresAt: expire ? forcedDueAt : retry.expiresAt,
+    });
     await instance.alarm();
-    return retry;
+    return {
+      forcedDueAt,
+      expiresAt: retry.expiresAt,
+      pending: state.storage.kv.get<DeliveryRetry>(key),
+    };
   });
 }
 
@@ -905,6 +941,9 @@ it('retries Factory compute admission after eviction and accepts the same messag
   await evictAllDurableObjects();
   await attach(stub, peer);
   await fireDeliveryRetry(stub, computeDeliveryRetryKey);
+  expect(peer.deliverCalls).toHaveLength(2);
+  expect(await stub.getSession()).toMatchObject({ messages: [{ state: 'accepted' }] });
+
   await stub.send(message);
   expect(peer.prepareCalls).toHaveLength(1);
   expect(peer.deliverCalls.map(call => call.messages[0]?.messageId)).toEqual([
@@ -912,6 +951,47 @@ it('retries Factory compute admission after eviction and accepts the same messag
     message.messageId,
   ]);
   expect(await stub.getSession()).toMatchObject({ messages: [{ state: 'accepted' }] });
+  expect(await termination(stub)).toBeUndefined();
+});
+
+it('does not expire or rearm a compute retry while a fresh prepare is in flight', async () => {
+  const { stub, register, peer } = await setup();
+  await register();
+  peer.deliverResult = 'compute_admission_unavailable';
+  await stub.send(message);
+  expect(peer.deliverCalls).toHaveLength(1);
+
+  peer.attemptId = crypto.randomUUID();
+  peer.statusViews = [{ state: 'unknown' }];
+  peer.prepareView = peer.view('preparing');
+  const { expiresAt, pending } = await fireDeliveryRetry(stub, computeDeliveryRetryKey);
+  expect(pending?.expiresAt).toBe(expiresAt);
+  expect(peer.prepareCalls).toHaveLength(2);
+
+  const expired = await runInDurableObject(stub, (_, state) => {
+    const now = Date.now();
+    const retry = { dueAt: now, expiresAt: now };
+    state.storage.kv.put(computeDeliveryRetryKey, retry);
+    return retry;
+  });
+  expect(await runDurableObjectAlarm(stub)).toBe(true);
+  expect(await stub.getSession()).toMatchObject({ messages: [{ state: 'queued' }] });
+  expect(await stub.getPreparationAttempts()).toEqual(
+    expect.arrayContaining([expect.objectContaining({ id: peer.attemptId, status: 'running' })])
+  );
+  await runInDurableObject(stub, async (_, state) => {
+    expect(state.storage.kv.get(computeDeliveryRetryKey)).toEqual(expired);
+    expect(await state.storage.getAlarm()).toBeGreaterThan(Date.now());
+  });
+
+  peer.prepareView = peer.view('ready');
+  await stub.onRoute(peer.prepareView);
+  expect(await stub.getPreparationAttempts()).toEqual(
+    expect.arrayContaining([expect.objectContaining({ id: peer.attemptId, status: 'completed' })])
+  );
+  expect(await stub.getSession()).toMatchObject({
+    messages: [{ state: 'failed', reason: 'compute_admission_unavailable' }],
+  });
   expect(await termination(stub)).toBeUndefined();
 });
 
@@ -930,9 +1010,13 @@ it('fails only queued work when compute remains unavailable after a Sandbox veri
       state.storage.kv.get(authorizationDeliveryRetryKey)
     )
   ).toBeUndefined();
-  const firstComputeRetry = await fireDeliveryRetry(stub, computeDeliveryRetryKey);
-  const lastComputeRetry = await fireDeliveryRetry(stub, computeDeliveryRetryKey, true);
-  expect(lastComputeRetry.expiresAt).toBe(firstComputeRetry.expiresAt);
+  const { forcedDueAt, expiresAt, pending } = await fireDeliveryRetry(
+    stub,
+    computeDeliveryRetryKey
+  );
+  expect(pending?.dueAt).toBeGreaterThan(forcedDueAt);
+  expect(pending?.expiresAt).toBe(expiresAt);
+  await fireDeliveryRetry(stub, computeDeliveryRetryKey, true);
   expect(peer.deliverCalls).toHaveLength(4);
   expect(peer.prepareCalls).toHaveLength(1);
   expect(await stub.getSession()).toMatchObject({

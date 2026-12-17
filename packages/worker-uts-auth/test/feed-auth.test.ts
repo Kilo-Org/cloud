@@ -6,10 +6,12 @@ import {
 } from '@kilocode/sts-contracts';
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
+import type { MintBinding } from '@kilocode/service-token-client';
 import {
   createStsFeedAuth,
   createUtsAuthGate,
   createUtsUserGate,
+  runWithFeedAuthWaitUntil,
   stsFeedAuthFromEnv,
 } from '../src/index';
 import { createUtsFixture, FIXTURE_CLIENT, fixtureScopeRegistry } from '../src/testing';
@@ -110,17 +112,93 @@ describe('STS feed authentication', () => {
     }
   );
 
-  it('keeps production-shaped bundle-only fixtures on the legacy feed RPC', async () => {
+  it('keeps production-shaped bundle-only and workerd-proxy fixtures without broker key on legacy feed RPC', async () => {
     const { feed, bootstrap, token, userGate } = await setup('production');
-    const feedAuth = stsFeedAuthFromEnv({ STS: { getBundle: vi.fn() } }, 'production', audience);
-    const decision = await userGate.decide(
-      token,
-      { feed, environment: 'production', feedAuth },
-      'read',
-      waitUntil
+    const rpcProxy = new Proxy(
+      { getBundle: vi.fn() },
+      {
+        get(target, prop) {
+          if (prop in target) return Reflect.get(target, prop);
+          return () => Promise.reject(new Error(`missing RPC ${String(prop)}`));
+        },
+      }
     );
-    expect(decision.kind).toBe('uts');
+    for (const sts of [{ getBundle: vi.fn() }, rpcProxy]) {
+      const feedAuth = stsFeedAuthFromEnv({ STS: sts }, 'production', audience);
+      const decision = await userGate.decide(
+        token,
+        { feed, environment: 'production', feedAuth },
+        'read',
+        waitUntil
+      );
+      expect(decision.kind).toBe('uts');
+    }
     expect(bootstrap.mock.calls).toEqual([[{ incompleteSigners: true }]]);
+  });
+
+  it('rejects mismatched workload or proof on the same STS binding eagerly', () => {
+    const sts = { mintTokens: vi.fn(issued) };
+    expect(createStsFeedAuth(sts, proof, 'production')).toBeDefined();
+    expect(() =>
+      createStsFeedAuth(sts, { ...proof, caller: 'other-workload' }, 'production')
+    ).toThrow(/mismatched broker proof/);
+  });
+
+  it('returns a usable held feed token immediately while renewal runs in waitUntil', async () => {
+    const now = Date.now();
+    vi.useFakeTimers({ now, toFake: ['Date'] });
+    try {
+      const { promise: renewalPending, resolve: resolveRenewal } =
+        Promise.withResolvers<MintResult>();
+      const mintTokens = vi
+        .fn<MintBinding['mintTokens']>()
+        .mockResolvedValueOnce({
+          status: 'ok',
+          tokens: [
+            {
+              ...STS_UTS_FEED_REVOCATION_READ,
+              status: 'issued',
+              token: feedToken,
+              jti: crypto.randomUUID(),
+              expiresAt: Math.floor(now / 1000) + 300,
+            },
+          ],
+        })
+        .mockReturnValueOnce(renewalPending);
+      const sts = { mintTokens };
+      const feedAuth = createStsFeedAuth(sts, proof, 'production');
+      if (feedAuth === undefined) throw new Error('expected feedAuth');
+      const background: Promise<unknown>[] = [];
+      const trackWaitUntil = (work: Promise<unknown>) => {
+        background.push(work);
+      };
+      const controller = new AbortController();
+      expect(await feedAuth(controller.signal)).toBe(feedToken);
+
+      // Advance past the 240s renewAt threshold while the token is still usable (< 270s).
+      vi.setSystemTime(now + 250_000);
+      const served = await runWithFeedAuthWaitUntil(feedAuth, trackWaitUntil, () =>
+        feedAuth(controller.signal)
+      );
+      expect(served).toBe(feedToken);
+      expect(background.length).toBeGreaterThan(0);
+
+      resolveRenewal({
+        status: 'ok',
+        tokens: [
+          {
+            ...STS_UTS_FEED_REVOCATION_READ,
+            status: 'issued',
+            token: 'renewed.payload.signature',
+            jti: crypto.randomUUID(),
+            expiresAt: Math.floor(Date.now() / 1000) + 300,
+          },
+        ],
+      });
+      await Promise.allSettled(background);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('does not reach FeedReader when configured STS denies the read scope', async () => {

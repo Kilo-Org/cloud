@@ -48,7 +48,14 @@ export {
   type UtsFeedBinding,
 };
 
-export { createStsFeedAuth, stsFeedAuthFromEnv, type FeedAuth, type StsFeedEnv } from './feed-auth';
+import { runWithFeedAuthWaitUntil } from './feed-auth';
+export {
+  createStsFeedAuth,
+  runWithFeedAuthWaitUntil,
+  stsFeedAuthFromEnv,
+  type FeedAuth,
+  type StsFeedEnv,
+} from './feed-auth';
 
 /** A deployment whose UTS configuration is complete. */
 type UtsConfig = UserBearerEnv & {
@@ -323,17 +330,19 @@ export function createUtsUserGate<Route extends string>(
       throw new Error(`route ${route.scope} acts for the user alone and reads no organization`);
     }
     const metadataUrl = `${configured.resourceOrigin}${RESOURCE_METADATA_PATH}`;
-    const result = await verifierFor(configured).verify(
-      authorization,
-      {
-        issuer: 'uts',
-        scope: route.scope,
-        requiresSession: route.requiresSession,
-        ...(route.feed === 'refresh' && { feed: route.feed }),
-        ...(requestOrg !== undefined && { org: requestOrg }),
-      },
-      { waitUntil },
-      inspection ?? undefined
+    const result = await runWithFeedAuthWaitUntil(configured.feedAuth, waitUntil, () =>
+      verifierFor(configured).verify(
+        authorization,
+        {
+          issuer: 'uts',
+          scope: route.scope,
+          requiresSession: route.requiresSession,
+          ...(route.feed === 'refresh' && { feed: route.feed }),
+          ...(requestOrg !== undefined && { org: requestOrg }),
+        },
+        { waitUntil },
+        inspection ?? undefined
+      )
     );
     if (!result.ok) {
       return {

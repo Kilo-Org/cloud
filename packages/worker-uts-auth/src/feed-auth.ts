@@ -5,7 +5,7 @@ import {
   type BrokerProofOptions,
   type MintBinding,
   type ServiceTokenRequest,
-  type ServiceTokens,
+  type ServiceTokensExecutionContext,
 } from '@kilocode/service-token-client';
 import { STS_UTS_FEED_REVOCATION_READ } from '@kilocode/sts-contracts';
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
@@ -13,15 +13,40 @@ import type { UtsEnvironment } from '@kilocode/uts-contracts';
 export type FeedAuth = (signal: AbortSignal) => Promise<string | undefined>;
 
 const callbacks = new WeakMap<object, Map<string, FeedAuth>>();
+const activeWaitUntil = new WeakMap<FeedAuth, (work: Promise<unknown>) => void>();
+
+/**
+ * Registers the current request's `waitUntil` for `auth` while `run` executes so background STS
+ * feed-token renewals stay alive without forcing the active feed read to wait on renewal.
+ */
+export function runWithFeedAuthWaitUntil<T>(
+  auth: FeedAuth | undefined,
+  waitUntil: (work: Promise<unknown>) => void,
+  run: () => Promise<T>
+): Promise<T> {
+  if (auth === undefined) return run();
+  const previous = activeWaitUntil.get(auth);
+  activeWaitUntil.set(auth, waitUntil);
+  return run().finally(() => {
+    if (previous === undefined) activeWaitUntil.delete(auth);
+    else activeWaitUntil.set(auth, previous);
+  });
+}
 
 export function createStsFeedAuth(
   sts: MintBinding | undefined,
-  brokerProof: BrokerProofOptions | (() => BrokerProofOptions) | undefined,
+  brokerProof: BrokerProofOptions | undefined,
   environment: UtsEnvironment,
-  scope: ServiceTokenRequest = STS_UTS_FEED_REVOCATION_READ
+  scope: ServiceTokenRequest = STS_UTS_FEED_REVOCATION_READ,
+  ctx?: ServiceTokensExecutionContext
 ): FeedAuth | undefined {
-  if (sts === undefined || environment !== 'production') return undefined;
-  const key = `${scope.audience}:${scope.scope}`;
+  if (sts === undefined || environment !== 'production' || brokerProof === undefined) {
+    return undefined;
+  }
+  // Construct eagerly so `workerServiceTokensFor` validates the proof and catches mismatched
+  // workloads/keys on the same binding immediately instead of reusing an earlier closure.
+  const tokens = workerServiceTokensFor(sts, { brokerProof });
+  const key = `${brokerProof.caller}|${scope.audience}:${scope.scope}`;
   let byScope = callbacks.get(sts);
   if (byScope === undefined) {
     byScope = new Map();
@@ -29,17 +54,14 @@ export function createStsFeedAuth(
   }
   let auth = byScope.get(key);
   if (auth === undefined) {
-    let tokens: ServiceTokens | undefined;
-    auth = async signal => {
+    const created: FeedAuth = async signal => {
       signal.throwIfAborted();
-      if (tokens === undefined) {
-        const proof = typeof brokerProof === 'function' ? brokerProof() : brokerProof;
-        if (proof === undefined) throw new Error('STS feed broker proof is not configured');
-        tokens = workerServiceTokensFor(sts, { brokerProof: proof });
-      }
-      return tokens.get(scope, undefined, { signal });
+      const waitUntil = activeWaitUntil.get(created);
+      const tokenCtx = waitUntil === undefined ? ctx : { waitUntil };
+      return tokens.get(scope, tokenCtx, { signal });
     };
-    byScope.set(key, auth);
+    byScope.set(key, created);
+    auth = created;
   }
   return auth;
 }
@@ -55,17 +77,18 @@ export function stsFeedAuthFromEnv(
   env: StsFeedEnv,
   environment: string | null | undefined,
   workload: string,
-  scope: ServiceTokenRequest = STS_UTS_FEED_REVOCATION_READ
+  scope: ServiceTokenRequest = STS_UTS_FEED_REVOCATION_READ,
+  ctx?: ServiceTokensExecutionContext
 ): FeedAuth | undefined {
   const sts = env.STS;
-  if (environment !== 'production' || sts === undefined) return undefined;
-  const cached = callbacks.get(sts)?.get(`${scope.audience}:${scope.scope}`);
-  if (cached !== undefined) return cached;
-  if (!canMint(sts)) return undefined;
-  return createStsFeedAuth(
-    sts,
-    () => brokerProofFromEnv(env, workload, environment),
-    environment,
-    scope
-  );
+  if (environment !== 'production' || sts === undefined || !canMint(sts)) return undefined;
+  // Production workloads hold `STS_BROKER_CALLER_HMAC_KEY`; bundle-only workerd test stubs (which
+  // expose callable RPC proxies even for absent methods like `mintTokens`) omit it. A malformed
+  // key throws here immediately.
+  if (env.STS_BROKER_CALLER_HMAC_KEY === undefined || env.STS_BROKER_CALLER_HMAC_KEY === '') {
+    return undefined;
+  }
+  const brokerProof = brokerProofFromEnv(env, workload, environment);
+  if (brokerProof === undefined) return undefined;
+  return createStsFeedAuth(sts, brokerProof, environment, scope, ctx);
 }

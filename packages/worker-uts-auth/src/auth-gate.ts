@@ -28,6 +28,7 @@ import {
   type VerifyFailure,
   type WaitUntil,
 } from '@kilocode/verify';
+import { runWithFeedAuthWaitUntil } from './feed-auth';
 import {
   RESOURCE_METADATA_PATH,
   userBearerFamily,
@@ -492,154 +493,157 @@ export function createUtsAuthGate<
       const authority = config.pat?.authorityKey?.(env) ?? 'default';
       const verifier = verifierFor(environment, env.feed, env.feedAuth, authority);
 
-      if (isPat) {
-        if (route.allowPat !== true || config.pat === undefined) {
-          return challenged('pat_not_accepted', metadataUrl);
-        }
-        const address = input.clientAddress ?? null;
-        if (address === null || address.trim() === '') {
-          return refused(401, 'invalid_token', 'pat_client_address_missing');
-        }
-        const patLookup = validatedPatLookup(env);
-        let lastFailure: VerifyFailure | null = null;
-        for (const [index, candidate] of route.scopes.entries()) {
-          const result = await verifier.verify(
-            authorization,
-            {
-              issuer: 'uts',
-              scope: candidate,
-              // Refresh the revocation feed at most once per decision; subsequent candidate
-              // checks run against the feed snapshot just fetched.
-              ...(index === 0 && route.feed === 'refresh' ? { feed: 'refresh' as const } : {}),
-            },
-            { waitUntil, clientAddress: address, patLookup }
-          );
-          if (result.ok) {
-            if (result.credential !== 'pat' || result.caller.kind !== 'pat') {
-              return challenged('caller_kind', metadataUrl);
-            }
-            const context = resolveContext(route.tenant, result.caller.org, requestOrg);
-            if (!context.ok) return context.refusal;
-            const orgRefusal = await enforceOrgPolicy(env, result.caller.subject, context.orgId, {
-              kind: 'pat',
-              tokenOrganizationId: context.orgId,
-              ssoOrganizationId: result.caller.ssoOrg,
-            });
-            if (orgRefusal !== null) return orgRefusal;
-            if (result.pat.expiresAt <= Date.now() / 1000) {
-              return challenged('pat_expired', metadataUrl);
-            }
-            return {
-              kind: 'admitted',
-              credential: 'pat',
-              principal: {
-                userId: result.caller.subject,
-                orgId: context.orgId,
+      return await runWithFeedAuthWaitUntil(env.feedAuth, waitUntil, async () => {
+        if (isPat) {
+          if (route.allowPat !== true || config.pat === undefined) {
+            return challenged('pat_not_accepted', metadataUrl);
+          }
+          const address = input.clientAddress ?? null;
+          if (address === null || address.trim() === '') {
+            return refused(401, 'invalid_token', 'pat_client_address_missing');
+          }
+          const patLookup = validatedPatLookup(env);
+          let lastFailure: VerifyFailure | null = null;
+          for (const [index, candidate] of route.scopes.entries()) {
+            const result = await verifier.verify(
+              authorization,
+              {
+                issuer: 'uts',
                 scope: candidate,
+                // Refresh the revocation feed at most once per decision; subsequent candidate
+                // checks run against the feed snapshot just fetched.
+                ...(index === 0 && route.feed === 'refresh' ? { feed: 'refresh' as const } : {}),
               },
-              pat: result.pat,
-              scopes: result.caller.scopes,
-              ssoOrg: result.caller.ssoOrg,
-            };
+              { waitUntil, clientAddress: address, patLookup }
+            );
+            if (result.ok) {
+              if (result.credential !== 'pat' || result.caller.kind !== 'pat') {
+                return challenged('caller_kind', metadataUrl);
+              }
+              const context = resolveContext(route.tenant, result.caller.org, requestOrg);
+              if (!context.ok) return context.refusal;
+              const orgRefusal = await enforceOrgPolicy(env, result.caller.subject, context.orgId, {
+                kind: 'pat',
+                tokenOrganizationId: context.orgId,
+                ssoOrganizationId: result.caller.ssoOrg,
+              });
+              if (orgRefusal !== null) return orgRefusal;
+              if (result.pat.expiresAt <= Date.now() / 1000) {
+                return challenged('pat_expired', metadataUrl);
+              }
+              return {
+                kind: 'admitted',
+                credential: 'pat',
+                principal: {
+                  userId: result.caller.subject,
+                  orgId: context.orgId,
+                  scope: candidate,
+                },
+                pat: result.pat,
+                scopes: result.caller.scopes,
+                ssoOrg: result.caller.ssoOrg,
+              };
+            }
+            lastFailure = result;
+            // Continue only for per-candidate scope refusals; credential-wide failures (revoked,
+            // expired, blocked, rate-limited, unavailable, wrong audience) stop immediately.
+            if (
+              !(
+                result.status === 403 &&
+                (result.reason === 'scope_mismatch' ||
+                  result.reason === 'pat_not_eligible' ||
+                  result.reason === 'scope_unknown')
+              )
+            ) {
+              break;
+            }
           }
-          lastFailure = result;
-          // Continue only for per-candidate scope refusals; credential-wide failures (revoked,
-          // expired, blocked, rate-limited, unavailable, wrong audience) stop immediately.
-          if (
-            !(
-              result.status === 403 &&
-              (result.reason === 'scope_mismatch' ||
-                result.reason === 'pat_not_eligible' ||
-                result.reason === 'scope_unknown')
-            )
-          ) {
-            break;
-          }
+          return lastFailure === null
+            ? challenged('verification_failed', metadataUrl)
+            : refusalFromFailure(lastFailure);
         }
-        return lastFailure === null
-          ? challenged('verification_failed', metadataUrl)
-          : refusalFromFailure(lastFailure);
-      }
 
-      // Interactive UTS JWT path
-      const hint = inspection?.scopeHint ?? null;
-      const candidate =
-        (hint !== null ? route.scopes.find(scope => scope === hint) : undefined) ?? route.scopes[0];
-      const requiresSession = route.requiresSession ?? true;
-      const result = await verifier.verify(
-        authorization,
-        {
-          issuer: 'uts',
-          scope: candidate,
-          requiresSession,
-          ...(route.feed === 'refresh' ? { feed: 'refresh' as const } : {}),
-        },
-        { waitUntil, clientAddress: input.clientAddress ?? null },
-        inspection ?? undefined
-      );
-      if (!result.ok) return refusalFromFailure(result);
-      if (result.credential !== 'access_token' || result.caller.kind !== 'user') {
-        return challenged('caller_kind', metadataUrl);
-      }
-      const { caller, claims } = result;
-      if (requiresSession && caller.sessionId === null) {
-        return challenged('session_required', metadataUrl);
-      }
-      if (caller.actor !== null) {
-        return challenged('delegation', metadataUrl, candidate);
-      }
-      const entry = registry(candidate);
-      const clientAllowed =
-        entry !== null &&
-        caller.clientId !== THIRD_PARTY_CLIENTS &&
-        entry.allowedClients.includes(
-          caller.clientId.startsWith('https://') ? THIRD_PARTY_CLIENTS : caller.clientId
+        // Interactive UTS JWT path
+        const hint = inspection?.scopeHint ?? null;
+        const candidate =
+          (hint !== null ? route.scopes.find(scope => scope === hint) : undefined) ??
+          route.scopes[0];
+        const requiresSession = route.requiresSession ?? true;
+        const result = await verifier.verify(
+          authorization,
+          {
+            issuer: 'uts',
+            scope: candidate,
+            requiresSession,
+            ...(route.feed === 'refresh' ? { feed: 'refresh' as const } : {}),
+          },
+          { waitUntil, clientAddress: input.clientAddress ?? null },
+          inspection ?? undefined
         );
-      if (!clientAllowed) {
-        return challenged('client_not_allowed', metadataUrl, candidate);
-      }
-      if (claims.exp - claims.iat > entry.maxLifetimeSeconds) {
-        return challenged('lifetime', metadataUrl);
-      }
-      const context = resolveContext(route.tenant, caller.org, requestOrg);
-      if (!context.ok) return context.refusal;
-      const orgRefusal = await enforceOrgPolicy(env, caller.subject, context.orgId, {
-        kind: 'interactive',
-        amr: claims.amr,
-        tokenOrganizationId: context.orgId,
-        ssoOrganizationId: claims.sso_org ?? null,
+        if (!result.ok) return refusalFromFailure(result);
+        if (result.credential !== 'access_token' || result.caller.kind !== 'user') {
+          return challenged('caller_kind', metadataUrl);
+        }
+        const { caller, claims } = result;
+        if (requiresSession && caller.sessionId === null) {
+          return challenged('session_required', metadataUrl);
+        }
+        if (caller.actor !== null) {
+          return challenged('delegation', metadataUrl, candidate);
+        }
+        const entry = registry(candidate);
+        const clientAllowed =
+          entry !== null &&
+          caller.clientId !== THIRD_PARTY_CLIENTS &&
+          entry.allowedClients.includes(
+            caller.clientId.startsWith('https://') ? THIRD_PARTY_CLIENTS : caller.clientId
+          );
+        if (!clientAllowed) {
+          return challenged('client_not_allowed', metadataUrl, candidate);
+        }
+        if (claims.exp - claims.iat > entry.maxLifetimeSeconds) {
+          return challenged('lifetime', metadataUrl);
+        }
+        const context = resolveContext(route.tenant, caller.org, requestOrg);
+        if (!context.ok) return context.refusal;
+        const orgRefusal = await enforceOrgPolicy(env, caller.subject, context.orgId, {
+          kind: 'interactive',
+          amr: claims.amr,
+          tokenOrganizationId: context.orgId,
+          ssoOrganizationId: claims.sso_org ?? null,
+        });
+        if (orgRefusal !== null) return orgRefusal;
+        if (claims.exp <= Math.floor(Date.now() / 1000)) {
+          return challenged('expired', metadataUrl);
+        }
+        return {
+          kind: 'admitted',
+          credential: 'access_token',
+          principal: {
+            userId: caller.subject,
+            orgId: context.orgId,
+            scope: candidate,
+          },
+          claims,
+          sessionId: caller.sessionId,
+          clientId: caller.clientId,
+          ...(result.kid === undefined ? {} : { kid: result.kid }),
+        };
       });
-      if (orgRefusal !== null) return orgRefusal;
-      if (claims.exp <= Math.floor(Date.now() / 1000)) {
-        return challenged('expired', metadataUrl);
-      }
-      return {
-        kind: 'admitted',
-        credential: 'access_token',
-        principal: {
-          userId: caller.subject,
-          orgId: context.orgId,
-          scope: candidate,
-        },
-        claims,
-        sessionId: caller.sessionId,
-        clientId: caller.clientId,
-        ...(result.kid === undefined ? {} : { kid: result.kid }),
-      };
     },
 
     async checkTokenRecord(record, env, waitUntil, feed) {
       const environment = utsEnvironmentOf(env.environment);
-      if (environment === null || env.feed === undefined) {
+      const feedBinding = env.feed;
+      if (environment === null || feedBinding === undefined) {
         return { ok: false, status: 503, reason: 'revocation_unavailable' };
       }
       const authority = config.pat?.authorityKey?.(env) ?? 'default';
-      return await verifierFor(environment, env.feed, env.feedAuth, authority).checkUtsTokenRecord(
-        record,
-        {
+      return await runWithFeedAuthWaitUntil(env.feedAuth, waitUntil, () =>
+        verifierFor(environment, feedBinding, env.feedAuth, authority).checkUtsTokenRecord(record, {
           waitUntil,
           feed,
-        }
+        })
       );
     },
 

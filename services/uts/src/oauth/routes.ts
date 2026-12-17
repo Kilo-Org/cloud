@@ -98,7 +98,12 @@ import { clientMetadataFetchBudget } from '../third-party/metadata';
 import { type ThirdPartyAccess, thirdPartyAccess } from '../third-party/store';
 import { memoizeOrgsDirectory, memoizeSsoAuthority } from '../sso-authority/cache';
 import { ssoAuthorityForConnection, type AuthorityPorts } from '../sso-authority/ports';
-import { stsOrgsDirectory, stsSignInOrgAdmission, stsSsoAuthority } from '../sso-authority/sts';
+import {
+  stsOrgsDirectory,
+  stsServiceAccountCreator,
+  stsSignInOrgAdmission,
+  stsSsoAuthority,
+} from '../sso-authority/sts';
 import { type SignerAccess, signerAccess } from '../token/mint';
 import {
   securityPrincipalResolver,
@@ -308,9 +313,24 @@ export function oauthService(
       },
     };
     const secret = userCodeSecret(read);
+    const createServiceAccount =
+      env.STS !== undefined
+        ? stsServiceAccountCreator(env.STS, config, ctx, () =>
+            brokerProofOf(env, config, ctx, () => signInStore)
+          )
+        : undefined;
     const signInPages = signInHandoff(
       signIn,
-      consentStep({ config, thirdParty, scopes, orgs: ports.orgs }, signIn.methods)
+      consentStep(
+        {
+          config,
+          thirdParty,
+          scopes,
+          orgs: ports.orgs,
+          ...(createServiceAccount === undefined ? {} : { createServiceAccount }),
+        },
+        signIn.methods
+      )
     );
     return {
       signIn,

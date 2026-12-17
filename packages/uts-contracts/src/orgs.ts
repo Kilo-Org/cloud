@@ -16,6 +16,7 @@ import {
 
 export const UTS_ORGS_LIST_SCOPE = STS_WEB_UTS_ORGS_LIST.scope;
 export const UTS_ORGS_LIST_PATH = '/api/internal/uts/orgs/list';
+export const UTS_ORG_SERVICE_ACCOUNT_CREATE_PATH = '/api/internal/uts/orgs/service-accounts/create';
 
 /**
  * The zero-downtime opt-in for the authority-version fields on the `ok` answers of the orgs-list
@@ -43,6 +44,29 @@ export const UtsOrgServiceAccountSchema = z.strictObject({
 });
 export type UtsOrgServiceAccount = z.output<typeof UtsOrgServiceAccountSchema>;
 
+export const UtsOrgServiceAccountCreateRequestSchema = z.strictObject({
+  appUserId: z.string().min(1).max(128),
+  organizationId: z.uuid(),
+  name: z.string().trim().min(1).max(100),
+});
+export type UtsOrgServiceAccountCreateRequest = z.output<
+  typeof UtsOrgServiceAccountCreateRequestSchema
+>;
+
+export const UtsOrgServiceAccountCreateResponseSchema = z.discriminatedUnion('outcome', [
+  z.strictObject({
+    outcome: z.literal('created'),
+    serviceAccount: UtsOrgServiceAccountSchema,
+  }),
+  z.strictObject({ outcome: z.literal('forbidden') }),
+  z.strictObject({ outcome: z.literal('limit_reached') }),
+  z.strictObject({ outcome: z.literal('invalid_name') }),
+  z.strictObject({ outcome: z.literal('retry') }),
+]);
+export type UtsOrgServiceAccountCreateResponse = z.output<
+  typeof UtsOrgServiceAccountCreateResponseSchema
+>;
+
 /**
  * The account whose organizations the answer lists: a Web user id, which UTS passes through.
  * `appOrganizationId` narrows the answer to that one organization, which is read by its own key
@@ -65,6 +89,7 @@ export const UtsOrgsListItemSchema = z.strictObject({
   name: UtsOrganizationNameSchema,
   role: OrgRoleSchema,
   ssoEnforcement: SsoEnforcementSchema,
+  canManageServiceAccounts: z.boolean().optional(),
   serviceAccounts: z.array(UtsOrgServiceAccountSchema).max(UTS_ORG_SERVICE_ACCOUNTS_MAX).optional(),
 });
 export type UtsOrgsListItem = z.output<typeof UtsOrgsListItemSchema>;

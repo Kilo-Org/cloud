@@ -8,7 +8,11 @@ import {
   isPreregisteredThirdPartyClientId,
 } from '@kilocode/uts-contracts';
 import { IdentityStoreError } from '../db/client';
-import { orgMembershipOf, type OrgsDirectory } from '../sso-authority/ports';
+import {
+  orgMembershipOf,
+  type OrgsDirectory,
+  type ServiceAccountCreator,
+} from '../sso-authority/ports';
 import { z } from 'zod';
 import type { UtsConfig } from '../env';
 import type { HandoffResult, PendingAuthorization } from '../oauth/authorize';
@@ -61,6 +65,7 @@ export type ConsentDeps = {
   thirdParty: ThirdPartyAccess;
   scopes: ScopeRegistry;
   orgs?: OrgsDirectory;
+  createServiceAccount?: ServiceAccountCreator;
   /** The clock the consent screen reads to decide whether the sign-in is recent; tests fix it. */
   now?: () => number;
 };
@@ -147,7 +152,9 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
       state: ConsentView['state'],
       submitted?: string | null,
       checkedScopes?: ReadonlySet<string>,
-      submittedServiceAccountId?: string
+      submittedServiceAccountId?: string,
+      submittedNewServiceAccountName?: string,
+      customWarning?: string
     ): Promise<HandoffResult> => {
       try {
         const showPicker = selected === undefined;
@@ -207,11 +214,13 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
         const effectivePicker = retryUnavailable
           ? { ...picker, selected: null, requireExplicitChoice: true }
           : picker;
-        const warning = retryUnavailable
-          ? noEligibleChoice
-            ? 'The requested organization is not available and your account has no organization this app can use. Deny this request to return to the app.'
-            : 'The requested organization is not available for this account. Choose another option below or deny this request.'
-          : undefined;
+        const warning =
+          customWarning ??
+          (retryUnavailable
+            ? noEligibleChoice
+              ? 'The requested organization is not available and your account has no organization this app can use. Deny this request to return to the app.'
+              : 'The requested organization is not available for this account. Choose another option below or deny this request.'
+            : undefined);
         const signInAgainHref = sessionNeedsStepUp ? signInAgainUrl(request.url) : undefined;
         return interaction(
           consentPage({
@@ -234,7 +243,12 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
             checkedScopes,
             allowServiceAccount:
               pending.scopes.length === 1 && pending.scopes[0] === KILO_GATEWAY_INFERENCE_SCOPE,
-            ...(submittedServiceAccountId ? { serviceAccountId: submittedServiceAccountId } : {}),
+            ...(submittedServiceAccountId !== undefined
+              ? { serviceAccountId: submittedServiceAccountId }
+              : {}),
+            ...(submittedNewServiceAccountName !== undefined
+              ? { newServiceAccountName: submittedNewServiceAccountName }
+              : {}),
           })
         );
       } catch (error) {
@@ -413,17 +427,20 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
     const saField = form.params.one('service_account_id');
     if (saField.status === 'repeated') return { status: 'denied' };
     const rawSa = saField.status === 'present' ? saField.value.trim() : '';
+    const newSaNameField = form.params.one('new_service_account_name');
+    if (newSaNameField.status === 'repeated') return { status: 'denied' };
+    const rawNewSaName = newSaNameField.status === 'present' ? newSaNameField.value.trim() : '';
     let serviceAccountId: string | null = null;
     if (rawSa.length > 0) {
+      const isCreateRequest = rawSa === '__create__';
       const isCanonicalSa =
         /^bot-sa-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(rawSa);
       const isInferenceOnly =
         pending.scopes.length === 1 && pending.scopes[0] === KILO_GATEWAY_INFERENCE_SCOPE;
-      if (!isCanonicalSa || !isInferenceOnly || orgId === null || !deps.orgs) {
+      if ((!isCreateRequest && !isCanonicalSa) || !isInferenceOnly || orgId === null || !deps.orgs) {
         return { status: 'denied' };
       }
       let callerMembership;
-      let saMembership;
       try {
         callerMembership = await orgMembershipOf(deps.orgs, session.accountId, orgId);
         if (callerMembership.kind === 'unavailable') {
@@ -444,25 +461,98 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
         ) {
           return { status: 'denied' };
         }
-        saMembership = await orgMembershipOf(deps.orgs, rawSa, orgId);
-        if (saMembership.kind === 'unavailable') {
-          return failed(
-            new IdentityStoreError('retryable', {
-              sqlState: undefined,
-              constraint: undefined,
-              table: undefined,
-              systemCode: 'orgs_unavailable',
-            }),
-            orgField.status === 'present' ? submittedOrg : undefined
-          );
+        if (isCreateRequest) {
+          if (!deps.createServiceAccount) return { status: 'denied' };
+          if (
+            rawNewSaName.length === 0 ||
+            rawNewSaName.length > 100 ||
+            /[\u0000-\u001f\u007f]/.test(rawNewSaName)
+          ) {
+            return await view(
+              'ask',
+              orgField.status === 'present' ? submittedOrg : undefined,
+              ticked,
+              '__create__',
+              rawNewSaName,
+              'Enter a valid Service Account name (1–100 characters) to create one.'
+            );
+          }
+          // Check Tier B step-up BEFORE creating a Service Account so a stale session never leaves an orphan row.
+          if (needsPasskeyStepUp(session.authTime, now())) {
+            const hasStepUp = await deps.thirdParty(store =>
+              store.hasFreshGateStepUp(session.accountId, session.sessionId)
+            );
+            if (!hasStepUp) {
+              return await view(
+                'gate',
+                orgField.status === 'present' ? submittedOrg : undefined,
+                ticked,
+                '__create__',
+                rawNewSaName
+              );
+            }
+          }
+          const created = await deps.createServiceAccount({
+            appUserId: session.accountId,
+            organizationId: orgId,
+            name: rawNewSaName,
+          });
+          if (created.outcome === 'retry') {
+            return failed(
+              new IdentityStoreError('retryable', {
+                sqlState: undefined,
+                constraint: undefined,
+                table: undefined,
+                systemCode: 'service_account_create_unavailable',
+              }),
+              orgField.status === 'present' ? submittedOrg : undefined
+            );
+          }
+          if (created.outcome === 'limit_reached') {
+            return await view(
+              'ask',
+              orgField.status === 'present' ? submittedOrg : undefined,
+              ticked,
+              '__create__',
+              rawNewSaName,
+              'This organization has reached its maximum number of active Service Accounts.'
+            );
+          }
+          if (created.outcome === 'invalid_name') {
+            return await view(
+              'ask',
+              orgField.status === 'present' ? submittedOrg : undefined,
+              ticked,
+              '__create__',
+              rawNewSaName,
+              'Enter a valid Service Account name (1–100 characters).'
+            );
+          }
+          if (created.outcome !== 'created') {
+            return { status: 'denied' };
+          }
+          serviceAccountId = created.serviceAccount.kiloUserId;
+        } else {
+          const saMembership = await orgMembershipOf(deps.orgs, rawSa, orgId);
+          if (saMembership.kind === 'unavailable') {
+            return failed(
+              new IdentityStoreError('retryable', {
+                sqlState: undefined,
+                constraint: undefined,
+                table: undefined,
+                systemCode: 'orgs_unavailable',
+              }),
+              orgField.status === 'present' ? submittedOrg : undefined
+            );
+          }
+          if (saMembership.kind !== 'ok') {
+            return { status: 'denied' };
+          }
+          serviceAccountId = rawSa;
         }
       } catch (error) {
         return failed(error, orgField.status === 'present' ? submittedOrg : undefined);
       }
-      if (saMembership.kind !== 'ok') {
-        return { status: 'denied' };
-      }
-      serviceAccountId = rawSa;
     }
     const cookie = sessionCookieValue(request);
     if (cookie === null) return { status: 'denied' };

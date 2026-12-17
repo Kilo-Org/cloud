@@ -171,6 +171,7 @@ export type ThirdPartyStore = {
       id: string;
       name: string;
       lastConsented: boolean;
+      canManageServiceAccounts?: boolean;
       serviceAccounts?: readonly { kiloUserId: string; name: string }[];
     }[]
   >;
@@ -525,6 +526,9 @@ export function identityStoreThirdParty(
         id: organization.id,
         name: organization.name,
         lastConsented: organization.id === lastOrganization,
+        ...(organization.canManageServiceAccounts === true
+          ? { canManageServiceAccounts: true }
+          : {}),
         ...(organization.serviceAccounts !== undefined && organization.serviceAccounts.length > 0
           ? { serviceAccounts: organization.serviceAccounts }
           : {}),

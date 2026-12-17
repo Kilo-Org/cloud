@@ -212,15 +212,19 @@ async function listOrganizations(
       const body: UtsOrgsListResponse = {
         outcome: 'ok',
         organizations: list.map(membership => {
-          const accounts = includeServiceAccounts
-            ? serviceAccountsByOrg.get(membership.id)
-            : undefined;
+          const canManage =
+            includeServiceAccounts &&
+            !user.is_bot &&
+            normalizedOrgId === undefined &&
+            (membership.role === 'owner' || membership.role === 'admin');
+          const accounts = canManage ? serviceAccountsByOrg.get(membership.id) : undefined;
           const serviceAccounts =
             accounts !== undefined && accounts.length > 0 ? { serviceAccounts: accounts } : {};
           return {
             ...membership,
             ssoEnforcement:
               policies.get(membership.id)?.status === 'not_required' ? 'off' : 'required',
+            ...(canManage ? { canManageServiceAccounts: true } : {}),
             ...serviceAccounts,
           };
         }),

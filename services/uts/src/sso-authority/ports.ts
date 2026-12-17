@@ -1,5 +1,7 @@
 import type {
   SsoEnforcement,
+  UtsOrgServiceAccountCreateRequest,
+  UtsOrgServiceAccountCreateResponse,
   UtsOrgsListItem,
   UtsOrgsListRequest,
   UtsOrgsListResponse,
@@ -18,6 +20,11 @@ export type SsoAuthority = (input: UtsSsoResolveRequest) => Promise<UtsSsoResolv
 
 /** The organizations a Web account acts in, as the consent picker needs them. */
 export type OrgsDirectory = (input: UtsOrgsListRequest) => Promise<UtsOrgsListResponse>;
+
+/** Creates an organization Service Account inline during OAuth 2.1 consent approval. */
+export type ServiceAccountCreator = (
+  input: UtsOrgServiceAccountCreateRequest
+) => Promise<UtsOrgServiceAccountCreateResponse>;
 
 /**
  * Whether an imported account may complete a WorkOS sign-in for one organization, as the explicit

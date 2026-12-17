@@ -21,7 +21,10 @@ import {
   type ReviewPublicationRecoveryProvider,
   type ReviewPublicationSummaryWrite,
 } from '../../../src/shared/control-plane-protocol.js';
-import type { ControlDiagnosticReporter } from '../../../src/shared/control-diagnostics.js';
+import type {
+  CatalogRecoveryOutcome,
+  ControlDiagnosticReporter,
+} from '../../../src/shared/control-diagnostics.js';
 import type { ControlPlaneTimers } from '../../../src/shared/control-plane-timers.js';
 import {
   BITBUCKET_REVIEW_TARGET_ENV,
@@ -43,7 +46,7 @@ import {
   type HarnessActivityEvent,
 } from './harness-activity.js';
 import { kiloActivity } from './kilo-message-activity.js';
-import type { Harness } from './harness.js';
+import type { Harness, ModelCatalogCheck } from './harness.js';
 import { createTurnCompletion, type TurnCompletion } from './turn-completion.js';
 import { materializeMessageAttachments } from '../session-bootstrap.js';
 import { isUnresponsiveRestart, type KiloRestartInfo } from './kilo-runtime.js';
@@ -122,6 +125,7 @@ export type TurnKiloRuntime = {
   liveTreeExecutions(root: string): number[] | undefined;
   refreshActivity(): Promise<void>;
   applyPendingCredentials?(canRestart: () => boolean): Promise<boolean>;
+  restartIdleCatalog?(canRestart: () => boolean, signal?: AbortSignal): Promise<boolean>;
 };
 
 export type TurnScheduler = {
@@ -196,6 +200,8 @@ export type Turn = {
   /** Latched from the native supervisor for the one-time restart resubmission rule. */
   progressed: boolean;
   resubmitted: boolean;
+  /** The initial review turn is waiting for its one catalog recovery restart. */
+  catalogRecovery?: boolean;
   submitting: Promise<void>;
   publication?: ReturnType<typeof createReviewPublication>;
   gateResult?: 'pass' | 'fail';
@@ -349,12 +355,6 @@ function hasUndispatchedPrompt(turn: Pick<Turn, 'prompts'>): boolean {
   return turn.prompts.some(entry => entry.dispatched !== true);
 }
 
-function markDispatched(turn: Turn, pending: PendingPrompt): void {
-  pending.dispatched = true;
-  turn.submittedSinceIdle = true;
-  if (turn.phase === 'finalizing') turn.idleWhileFinalizing = false;
-}
-
 /**
  * Kilo sets a `retry` status only from its model-provider retry policy, so retry
  * text the classifier does not recognize (for example the gateway's "Provider
@@ -405,6 +405,17 @@ export function createTurnManager(deps: TurnManagerDeps) {
 
   const routes = new Map<string, TurnRoute>();
   const routeSpecs = new Map<string, ControlPlaneRouteSpec>();
+  /** Session-scoped recovery state survives same-binding re-registration. */
+  const reviewPromptDispatched = new Set<string>();
+  const catalogRestartUsed = new Set<string>();
+
+  function markDispatched(turn: Turn, pending: PendingPrompt): void {
+    pending.dispatched = true;
+    if (turn.route.createdOnPlatform === 'code-review')
+      reviewPromptDispatched.add(turn.route.sessionId);
+    turn.submittedSinceIdle = true;
+    if (turn.phase === 'finalizing') turn.idleWhileFinalizing = false;
+  }
   const commandPublications = new Map<string, { dirty: boolean; done: Promise<void> }>();
   const turns = new Map<string, Turn>();
   const interruptedFinalizations = new Map<
@@ -700,6 +711,190 @@ export function createTurnManager(deps: TurnManagerDeps) {
     );
   }
 
+  /**
+   * The selected runtime is dedicated to this review and has no live native
+   * work. Explicit allocations can omit `runtimeIsolation` and use a directory
+   * key, so isolation is proven from the actual routes, turns and runtime
+   * execution state, never from a sandbox kind.
+   */
+  function canRestartReviewRuntime(turn: Turn, pending: PendingPrompt): boolean {
+    const route = turn.route;
+    const signal = pending.abort.signal;
+    const currentRoute = routes.get(route.sessionId);
+    if (
+      turns.get(route.sessionId) !== turn ||
+      currentRoute === undefined ||
+      (currentRoute !== route && !sameRegisteredBinding(route, currentRoute)) ||
+      pending.dispatched === true ||
+      signal.aborted ||
+      turn.prompts[0] !== pending ||
+      turn.prompts.some(entry => entry.dispatched === true)
+    )
+      return false;
+    const runtime = deps.runtimes.get(route.runtimeKey);
+    if (
+      runtime === undefined ||
+      runtime.restartIdleCatalog === undefined ||
+      runtime.isSuspected() ||
+      runtime.isRestarting() ||
+      runtime.isUnavailable() ||
+      runtime.sessionState(route.kiloSessionId) !== undefined ||
+      runtime.liveTreeExecutions(route.kiloSessionId)?.length !== 0
+    )
+      return false;
+    for (const other of routes.values()) {
+      if (
+        other.sessionId !== route.sessionId &&
+        (other.runtimeKey === route.runtimeKey || other.directory === route.directory)
+      )
+        return false;
+    }
+    for (const other of turns.values()) {
+      if (other !== turn && other.route.runtimeKey === route.runtimeKey) return false;
+    }
+    for (const entry of interruptedFinalizations.values()) {
+      if (entry.route.runtimeKey === route.runtimeKey) return false;
+    }
+    return true;
+  }
+
+  function canRecoverReviewCatalog(turn: Turn, pending: PendingPrompt): boolean {
+    const route = turn.route;
+    return (
+      route.createdOnPlatform === 'code-review' &&
+      !reviewPromptDispatched.has(route.sessionId) &&
+      !catalogRestartUsed.has(route.sessionId) &&
+      pending.payload.turn.type === 'prompt' &&
+      pending.payload.agent.model !== undefined &&
+      canRestartReviewRuntime(turn, pending)
+    );
+  }
+
+  async function probeReviewCatalog(
+    client: Harness,
+    route: TurnRoute,
+    model: string,
+    signal: AbortSignal
+  ): Promise<ModelCatalogCheck> {
+    if (client.checkModelCatalog === undefined) return { state: 'unavailable' };
+    try {
+      return await client.checkModelCatalog({
+        sessionId: route.kiloSessionId,
+        directory: route.directory,
+        model,
+        signal,
+      });
+    } catch {
+      return { state: 'unavailable' };
+    }
+  }
+
+  function waitForCatalogRestart(
+    work: Promise<boolean>,
+    signal: AbortSignal
+  ): Promise<boolean | undefined> {
+    if (signal.aborted) return Promise.resolve(undefined);
+    return new Promise(resolve => {
+      const onAbort = () => resolve(undefined);
+      signal.addEventListener('abort', onAbort, { once: true });
+      work.then(
+        value => {
+          signal.removeEventListener('abort', onAbort);
+          resolve(value);
+        },
+        () => {
+          signal.removeEventListener('abort', onAbort);
+          resolve(false);
+        }
+      );
+    });
+  }
+
+  /**
+   * Bounded pre-dispatch recovery for the initial Code Review prompt. A settled
+   * transient catalog failure on an exclusive idle runtime gets one process
+   * restart through the lifecycle owner, then the catalog is rechecked before
+   * the same prompt is dispatched once. Every other path keeps its old result.
+   */
+  async function recoverReviewCatalogBeforeDispatch(
+    turn: Turn,
+    pending: PendingPrompt,
+    runtime: TurnKiloRuntime,
+    client: Harness
+  ): Promise<Harness> {
+    const route = turn.route;
+    const signal = pending.abort.signal;
+    if (!canRecoverReviewCatalog(turn, pending)) return client;
+    const model = pending.payload.agent.model;
+    if (model === undefined || client.checkModelCatalog === undefined) return client;
+    const check = await probeReviewCatalog(client, route, model, signal);
+    if (signal.aborted || check.state !== 'transient_failure') return client;
+    if (runtime.restartIdleCatalog === undefined) return client;
+    catalogRestartUsed.add(route.sessionId);
+    turn.catalogRecovery = true;
+    log(
+      `turn: catalog recovery restart session=${route.sessionId} kind=${check.kind}${
+        check.status === undefined ? '' : ` status=${check.status}`
+      }`
+    );
+    let outcome: CatalogRecoveryOutcome = 'restart_failed';
+    try {
+      const restarted = await waitForCatalogRestart(
+        runtime.restartIdleCatalog(() => canRestartReviewRuntime(turn, pending), signal),
+        signal
+      );
+      if (signal.aborted) {
+        outcome = 'cancelled';
+        log(`turn: catalog recovery cancelled session=${route.sessionId} phase=restart`);
+        return client;
+      }
+      if (restarted !== true) {
+        outcome = 'restart_failed';
+        log(`turn: catalog recovery not restarted session=${route.sessionId} reason=refused`);
+        return client;
+      }
+      let next: Harness;
+      try {
+        next = await runtime.ensure();
+      } catch (error) {
+        outcome = signal.aborted ? 'cancelled' : 'restart_failed';
+        log(
+          `turn: catalog recovery start failed session=${route.sessionId} error=${
+            error instanceof Error ? error.message : String(error)
+          }`
+        );
+        return client;
+      }
+      if (signal.aborted || turns.get(route.sessionId) !== turn) {
+        outcome = 'cancelled';
+        return next;
+      }
+      const verified = await probeReviewCatalog(next, route, model, signal);
+      if (signal.aborted) {
+        outcome = 'cancelled';
+        log(`turn: catalog recovery cancelled session=${route.sessionId} phase=recheck`);
+        return next;
+      }
+      outcome = verified.state === 'ready' ? 'recovered' : 'unresolved';
+      log(
+        `turn: catalog recovery ${
+          verified.state === 'ready' ? 'recovered' : 'unresolved'
+        } session=${route.sessionId} state=${verified.state}`
+      );
+      return next;
+    } finally {
+      turn.catalogRecovery = false;
+      deps.onDiagnostic?.('wrapper.lifecycle', {
+        phase: 'catalog_recovery',
+        catalogFailureKind: check.kind,
+        ...(check.status === undefined ? {} : { catalogFailureStatus: check.status }),
+        catalogRecoveryOutcome: outcome,
+        sessionId: route.sessionId,
+        kiloSessionId: route.kiloSessionId,
+      });
+    }
+  }
+
   function queueState(route: TurnRoute): QueueState {
     const runtime = deps.runtimes.get(route.runtimeKey);
     if (runtime === undefined || runtime.isUnavailable()) return 'unavailable';
@@ -954,13 +1149,22 @@ export function createTurnManager(deps: TurnManagerDeps) {
       return;
     }
     const dispatchSignal = pending.abort.signal;
+    let selected = client;
+    if (pending.payload.turn.type === 'prompt' && route.createdOnPlatform === 'code-review') {
+      selected = await recoverReviewCatalogBeforeDispatch(turn, pending, runtime, client);
+      if (!isCurrent() || dispatchSignal.aborted) return;
+      if (runtime.isRetiredClient(selected) || mustPark(turn, pending)) {
+        if (!turn.inbox.includes(pending)) turn.inbox.push(pending);
+        return;
+      }
+    }
     try {
       if (pending.payload.turn.type === 'prompt') {
         if (message === undefined) throw new Error('Prompt attachments were not materialized');
         // Now handed to Kilo. The mark lives on the prompt, so a resubmission of
         // the same messageId cannot outrun the receipt count.
         markDispatched(turn, pending);
-        await client.submit({
+        await selected.submit({
           sessionId: route.kiloSessionId,
           directory: route.directory,
           signal: pending.abort.signal,
@@ -983,7 +1187,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
         pending.nativeClose = nativeClose;
         markDispatched(turn, pending);
         try {
-          const compacted = await client.compact({
+          const compacted = await selected.compact({
             sessionId: route.kiloSessionId,
             directory: route.directory,
             messageId: pending.payload.messageId,
@@ -1013,7 +1217,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
         }
       } else {
         markDispatched(turn, pending);
-        await client.command({
+        await selected.command({
           sessionId: route.kiloSessionId,
           directory: route.directory,
           signal: pending.abort.signal,
@@ -1031,7 +1235,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
       // A restart cancels the retired dispatch and resubmits the batch; that
       // cancellation must not fail the resubmitted turn.
       if (!isCurrent() && isCancelledBy(error, dispatchSignal)) return;
-      if (runtime.isRetiredClient(client) && client.isUnavailableError(error)) return;
+      if (runtime.isRetiredClient(selected) && selected.isUnavailableError(error)) return;
       throw error;
     }
     if (isCurrent()) {
@@ -1987,6 +2191,11 @@ export function createTurnManager(deps: TurnManagerDeps) {
         automaticPermissions: existing?.automaticPermissions ?? new Set(),
         automaticQuestions: existing?.automaticQuestions ?? new Set(),
       };
+      const sameBinding = existing !== undefined && sameRegisteredBinding(existing, route);
+      if (!sameBinding) {
+        reviewPromptDispatched.delete(spec.sessionId);
+        catalogRestartUsed.delete(spec.sessionId);
+      }
       routes.set(spec.sessionId, route);
       routeSpecs.set(spec.sessionId, spec);
       turnByKiloSession.set(spec.kiloSessionId, spec.sessionId);
@@ -2004,6 +2213,8 @@ export function createTurnManager(deps: TurnManagerDeps) {
       }
       routes.delete(sessionId);
       routeSpecs.delete(sessionId);
+      reviewPromptDispatched.delete(sessionId);
+      catalogRestartUsed.delete(sessionId);
       if (turns.get(sessionId)?.completion) resetTurn(sessionId);
       else {
         turns.get(sessionId)?.publication?.dispose();
@@ -2062,6 +2273,9 @@ export function createTurnManager(deps: TurnManagerDeps) {
       const failure = isUnresponsiveRestart(info) ? 'agent_unresponsive' : 'agent_restarted';
       const outcomeReason = info.outcomeReason ?? failure;
       for (const turn of turnsForRuntimeKey(info.key)) {
+        // The catalog recovery owner already holds this initial pre-dispatch
+        // submission chain; it rechecks the catalog and dispatches once.
+        if (turn.catalogRecovery === true) continue;
         turn.deferredCompletion = undefined;
         if (!turn.completion && turn.phase === 'finalizing') {
           if (turn.submittedSinceIdle || hasUndispatchedPrompt(turn)) {

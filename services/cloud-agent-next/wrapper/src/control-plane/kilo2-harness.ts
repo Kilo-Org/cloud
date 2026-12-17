@@ -6,7 +6,12 @@ import { needsRegisteredAgents, resolveRuntimeAgent } from '../../../src/shared/
 import { fetchKiloServer, type KiloServer } from '../kilo-server-auth.js';
 import { DrainSessionError, isKiloServerUnreachableError } from '../kilo-api.js';
 import { logToFile } from '../utils.js';
-import type { Harness, HarnessSession } from './harness.js';
+import type {
+  Harness,
+  HarnessSession,
+  ModelCatalogCheck,
+  ModelCatalogFailureKind,
+} from './harness.js';
 import { readSessionSnapshot } from './session-snapshot.js';
 import { createKilo2Api, Kilo2HttpError, kilo2FormSchema, kilo2SessionPath } from './kilo2-api.js';
 import { createKilo2Reads, kilo2LocationQuery as locationQuery } from './kilo2-reads.js';
@@ -48,6 +53,25 @@ const modelCatalogSchema = z.array(
   })
 );
 type ModelCatalogEntry = z.infer<typeof modelCatalogSchema>[number];
+const catalogFailureSchema = z.object({
+  kind: z.string(),
+  status: z.number().int().optional(),
+});
+const catalogStatusSchema = z.object({ failure: catalogFailureSchema.nullish() });
+type CatalogFailure = z.infer<typeof catalogFailureSchema>;
+/** A settled catalog failure that a fresh runtime process can recover from. */
+function transientCatalogFailureKind(failure: CatalogFailure): ModelCatalogFailureKind | undefined {
+  if (failure.kind === 'network') return 'network';
+  if (failure.kind === 'http' && failure.status === 500) return 'http';
+  return undefined;
+}
+/**
+ * The Gateway catalog fetch continues in the background after the first
+ * activation wait. Poll a still-settling empty catalog through that window
+ * before deciding a review has no recoverable failure.
+ */
+const CATALOG_STATUS_SETTLE_ATTEMPTS = 40;
+const CATALOG_STATUS_SETTLE_DELAY_MS = 250;
 const mcpServerSchema = z.object({
   name: z.string(),
   status: z.object({ status: z.string() }),
@@ -80,6 +104,64 @@ export function createKilo2Harness(options: {
   const modelCatalogs = new Map<string, ModelCatalogEntry[]>();
   function findCatalogModel(catalog: readonly ModelCatalogEntry[] | undefined, model: string) {
     return catalog?.find(entry => entry.providerID === 'kilo' && entry.id === model);
+  }
+  /**
+   * The pinned v2 `kilocode.gateway` catalog status RPC. It reports the stored
+   * catalog result; it does not force a fetch. `rpc.unavailable` means the
+   * location plugins have not registered the RPC yet, so the result is unknown.
+   */
+  async function readCatalogStatus(input: HarnessSession) {
+    try {
+      const raw = await api.request(
+        `/api/rpc/kilocode.gateway/catalog.status?${locationQuery(input.directory)}`,
+        { method: 'POST', body: { input: {} }, signal: input.signal }
+      );
+      const parsed = z.object({ output: catalogStatusSchema }).safeParse(raw);
+      return parsed.success ? parsed.data.output : undefined;
+    } catch {
+      input.signal?.throwIfAborted();
+      return undefined;
+    }
+  }
+  async function checkModelCatalog(
+    input: HarnessSession & { model: string }
+  ): Promise<ModelCatalogCheck> {
+    input.signal?.throwIfAborted();
+    try {
+      for (let attempt = 0; ; attempt++) {
+        input.signal?.throwIfAborted();
+        const catalog = modelCatalogSchema.parse(
+          await api.data(`/api/model?${locationQuery(input.directory)}`, { signal: input.signal })
+        );
+        if (findCatalogModel(catalog, input.model)) {
+          modelCatalogs.set(input.directory, catalog);
+          return { state: 'ready' };
+        }
+        const status = await readCatalogStatus(input);
+        input.signal?.throwIfAborted();
+        const failure = status?.failure ?? undefined;
+        if (failure) {
+          const kind = transientCatalogFailureKind(failure);
+          if (kind) {
+            return {
+              state: 'transient_failure',
+              kind,
+              ...(failure.status === undefined ? {} : { status: failure.status }),
+            };
+          }
+          return { state: 'unavailable' };
+        }
+        // A settled healthy non-empty catalog with a missing model is not a
+        // pending startup. An unavailable status RPC or an empty catalog may
+        // still move from pending to failed while the Gateway fetch runs.
+        if (status !== undefined && catalog.length > 0) return { state: 'unavailable' };
+        if (attempt >= CATALOG_STATUS_SETTLE_ATTEMPTS - 1) return { state: 'unavailable' };
+        await wait(CATALOG_STATUS_SETTLE_DELAY_MS, input.signal);
+      }
+    } catch {
+      input.signal?.throwIfAborted();
+      return { state: 'unavailable' };
+    }
   }
   // The registered agents of a location, read fresh for every selection that
   // depends on them. `architect` is the only accepted mode whose dispatch does.
@@ -329,6 +411,7 @@ export function createKilo2Harness(options: {
       });
     },
     supportsHistoryPreload: true,
+    checkModelCatalog,
     async open(input) {
       try {
         const existing = await session(input.sessionId, input.signal);

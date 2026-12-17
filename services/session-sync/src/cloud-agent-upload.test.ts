@@ -71,10 +71,14 @@ describe('authorizeCloudAgentPresenceRunner client context', () => {
     });
     Object.defineProperty(request, 'cf', { value: { asn: 14618, country: 'US' } });
     const env = { CLIENT_GEO_HASH_KEY: 'geo-test-key' };
+    const waitUntil = vi.fn();
     const deny = async () => {
       const pending: Promise<unknown>[] = [];
       const response = await authorizeCloudAgentPresenceRunner(request, env, 'handle', 'runner', {
-        waitUntil: (work: Promise<unknown>) => void pending.push(work),
+        waitUntil: (work: Promise<unknown>) => {
+          waitUntil(work);
+          pending.push(work);
+        },
       });
       await Promise.allSettled(pending);
       if (!(response instanceof Response)) throw new Error('expected denial Response');
@@ -86,6 +90,7 @@ describe('authorizeCloudAgentPresenceRunner client context', () => {
       expect(await response.json()).toMatchObject({ error: { code: 'invalid_credential' } });
     }
     expect(warn.mock.calls).toHaveLength(1);
+    expect(waitUntil).toHaveBeenCalledTimes(1);
 
     await vi.advanceTimersByTimeAsync(60_000);
     expect((await deny()).status).toBe(401);

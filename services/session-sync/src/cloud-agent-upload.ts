@@ -31,10 +31,32 @@ export const CLOUD_AGENT_UPLOAD_AUTHORIZATION_TIMEOUT_MS = 7_000;
 const PRESENCE_DENIAL_LOG_INTERVAL_MS = 60_000;
 const PRESENCE_DENIAL_LOG_MAX_KEYS = 64;
 const presenceDenialLogAt = new Map<string, number>();
+let presenceThrottleSalt: bigint | undefined;
 
 /** Test seam: forgets the presence-runner denial log throttle state. */
 export function resetPresenceDenialLogThrottle(): void {
   presenceDenialLogAt.clear();
+}
+
+function throttleNetworkToken(request: Request): string {
+  const rawIp =
+    request.headers.get('cf-connecting-ip')?.trim() ||
+    request.headers.get('x-forwarded-for')?.split(',')[0]?.trim();
+  if (rawIp) {
+    if (presenceThrottleSalt === undefined) {
+      presenceThrottleSalt = crypto.getRandomValues(new BigUint64Array(1))[0] ?? 0n;
+    }
+    let hash = 0xcbf29ce484222325n ^ presenceThrottleSalt;
+    for (let i = 0; i < rawIp.length; i += 1) {
+      hash ^= BigInt(rawIp.charCodeAt(i));
+      hash = BigInt.asUintN(64, hash * 0x100000001b3n);
+    }
+    return hash.toString(36);
+  }
+  const cf = (request as Request & { cf?: { asn?: unknown; country?: unknown } }).cf;
+  const asn = typeof cf?.asn === 'number' ? String(cf.asn) : '-';
+  const country = typeof cf?.country === 'string' ? cf.country : '-';
+  return `${asn}:${country}`;
 }
 
 function shouldLogPresenceDenial(key: string, now: number): boolean {
@@ -239,21 +261,22 @@ export async function authorizeCloudAgentPresenceRunner(
   // one network and reason log once per window so a hammering client cannot flood logs. A minted
   // ticket costs nothing at all.
   const reject = (status: number, code: string, reason: string, message: string) => {
-    const log = (async () => {
-      const context = await clientGeoContext(request, {
-        hashKey: await clientGeoHashKey(env, ctx),
-      });
-      const network = context.clientIpHash ?? `${context.cfAsn ?? '-'}:${context.cfCountry ?? '-'}`;
-      if (!shouldLogPresenceDenial(`${reason}|${code}|${network}`, Date.now())) return;
-      console.warn({
-        event: 'cloud_agent_presence_runner_denied',
-        reason,
-        code,
-        ...context,
-      });
-    })();
-    if (ctx !== undefined) ctx.waitUntil(log);
-    else void log;
+    const throttleKey = `${reason}|${code}|${throttleNetworkToken(request)}`;
+    if (shouldLogPresenceDenial(throttleKey, Date.now())) {
+      const log = (async () => {
+        const context = await clientGeoContext(request, {
+          hashKey: await clientGeoHashKey(env, ctx),
+        });
+        console.warn({
+          event: 'cloud_agent_presence_runner_denied',
+          reason,
+          code,
+          ...context,
+        });
+      })();
+      if (ctx !== undefined) ctx.waitUntil(log);
+      else void log;
+    }
     return failure(status, code, message);
   };
   const invalid = (reason: string) =>

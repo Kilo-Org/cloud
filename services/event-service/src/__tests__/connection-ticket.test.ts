@@ -617,6 +617,96 @@ describe('event-service WebSocket connection tickets', () => {
     20_000
   );
 
+  it('answers 503 when the legacy signer read is transiently unavailable', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    readBundle.mockResolvedValueOnce({
+      status: 'ok',
+      workload: 'event-service',
+      environment: 'production',
+      etag: '"0123456789abcdef"',
+      stale: true,
+      fetchedAt: new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString(),
+      secrets: { NEXTAUTH_SECRET: { value: TEST_JWT_SECRET, version: 1 } },
+      missing: [],
+    });
+    const token = await chatToken('user-ticket-transient-sts');
+    try {
+      const res = await SELF.fetch('https://events.test/connect-ticket', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+      });
+
+      expect(res.status).toBe(503);
+      await expect(res.json()).resolves.toEqual({ error: 'Ticket mint failed' });
+      expect(log).toHaveBeenCalledWith(
+        expect.stringContaining('"outcome":"auth_unavailable","stage":"legacy_auth"')
+      );
+    } finally {
+      error.mockRestore();
+      log.mockRestore();
+    }
+  });
+
+  it('answers 500 when the legacy signer read is permanently denied', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    readBundle.mockResolvedValueOnce({ status: 'denied', reason: 'unknown_workload' });
+    const token = await chatToken('user-ticket-denied-sts');
+    try {
+      const res = await SELF.fetch('https://events.test/connect-ticket', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+      });
+
+      expect(res.status).toBe(500);
+      await expect(res.json()).resolves.toEqual({ error: 'Ticket mint failed' });
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it('answers 503 when USER_SESSION_DO.fetch fails transiently', async () => {
+    const namespace = env.USER_SESSION_DO;
+    const get = vi.spyOn(namespace, 'get').mockReturnValue({
+      fetch: async () => {
+        throw new Error('Durable Object is overloaded. Too much data queued.');
+      },
+    } as unknown as ReturnType<typeof namespace.get>);
+    try {
+      const { ticket } = await storeTicket({
+        userId: 'user-ticket-transient-do',
+        expiresAt: Date.now() + 30_000,
+      });
+
+      const res = await connect(ticket);
+      expect(res.status).toBe(503);
+      await expect(res.json()).resolves.toEqual({ error: 'Service temporarily unavailable' });
+    } finally {
+      get.mockRestore();
+    }
+  });
+
+  it('answers 500 when USER_SESSION_DO.fetch fails non-transiently', async () => {
+    const namespace = env.USER_SESSION_DO;
+    const get = vi.spyOn(namespace, 'get').mockReturnValue({
+      fetch: async () => {
+        throw new Error('Session storage is corrupt');
+      },
+    } as unknown as ReturnType<typeof namespace.get>);
+    try {
+      const { ticket } = await storeTicket({
+        userId: 'user-ticket-rejected-do',
+        expiresAt: Date.now() + 30_000,
+      });
+
+      const res = await connect(ticket);
+      expect(res.status).toBe(500);
+      await expect(res.json()).resolves.toEqual({ error: 'Internal server error' });
+    } finally {
+      get.mockRestore();
+    }
+  });
+
   it('emits one allow-listed duration line per mint, stripped of query and identity', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const token = await chatToken('user-ticket-duration');

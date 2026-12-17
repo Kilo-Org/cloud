@@ -12,7 +12,7 @@ import { cors } from 'hono/cors';
 import { useWorkersLogger } from 'workers-tagged-logger';
 import type { MiddlewareHandler } from 'hono';
 import type { ConnectTicketResponse } from '@kilocode/event-service';
-import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import { SecretUnavailableError, type SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   connectTicketQuerySchema,
   RequestDeadlineError,
@@ -62,6 +62,7 @@ type TicketMintStage = BearerAuthStage | 'do_mint';
 type TicketMintFailure =
   | 'device_session_check_failed'
   | 'auth_failed'
+  | 'auth_unavailable'
   | 'mint_rejected'
   | 'mint_unavailable'
   | 'timeout';
@@ -315,6 +316,8 @@ async function authenticateAndMintTicket(
     const stage = progress.stage;
     if (err instanceof DeviceSessionCheckError)
       return { outcome: 'device_session_check_failed', stage };
+    if (err instanceof SecretUnavailableError && err.reason === 'unavailable')
+      return { outcome: 'auth_unavailable', stage };
     return { outcome: stage === 'do_mint' ? 'mint_rejected' : 'auth_failed', stage };
   }
 }
@@ -358,7 +361,8 @@ app.post('/connect-ticket', async c => {
     const status =
       result.outcome === 'timeout' ||
       result.outcome === 'mint_unavailable' ||
-      result.outcome === 'device_session_check_failed'
+      result.outcome === 'device_session_check_failed' ||
+      result.outcome === 'auth_unavailable'
         ? 503
         : 500;
     logRequestDuration({
@@ -457,7 +461,15 @@ app.get('/connect', async c => {
     method: c.req.raw.method,
     headers: upstreamHeaders,
   });
-  const response = await stub.fetch(upstreamRequest);
+  let response: Response;
+  try {
+    response = await stub.fetch(upstreamRequest);
+  } catch (error) {
+    if (isTransientDurableObjectFailure(error) || isDurableObjectRetryDeadline(error)) {
+      return c.json({ error: 'Service temporarily unavailable' }, 503);
+    }
+    throw error;
+  }
 
   const responseHeaders = new Headers(response.headers);
   if (shouldEchoProtocol) {
@@ -469,6 +481,13 @@ app.get('/connect', async c => {
     headers: responseHeaders,
     webSocket: response.webSocket,
   });
+});
+
+app.onError((err, c) => {
+  if (isTransientDurableObjectFailure(err) || isDurableObjectRetryDeadline(err)) {
+    return c.json({ error: 'Service temporarily unavailable' }, 503);
+  }
+  return c.json({ error: 'Internal server error' }, 500);
 });
 
 export default class extends WorkerEntrypoint<Env> {

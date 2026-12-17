@@ -281,6 +281,30 @@ describe('build repository alias issuance', () => {
     }
   });
 
+  it('shares the issuance until its grant is stored', async () => {
+    const h = issuance(20);
+    h.release();
+    let activations = 0;
+    let releaseRecheck = () => {};
+    const recheckHeld = new Promise<void>(resolve => {
+      releaseRecheck = resolve;
+    });
+    // The second activation is the recheck after issuance, as AWS reads actor access then.
+    const activate = async () => {
+      activations += 1;
+      if (activations === 2) await recheckHeld;
+      return h.target;
+    };
+    const first = h.input(activate);
+    await vi.waitFor(() => expect(activations).toBe(2));
+    const second = h.input(activate);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    releaseRecheck();
+    const [a, b] = await Promise.all([first, second]);
+    expect(b).toEqual(a);
+    expect(h.calls()).toBe(20);
+  });
+
   it('starts no waiting broker call once the build stops', async () => {
     const h = issuance(20);
     h.hooks.onCall = call => {

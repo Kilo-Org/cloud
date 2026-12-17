@@ -139,18 +139,34 @@ export function createBuildScm(deps: {
   now(): number;
 }) {
   const queue = createAdmissionQueue();
-  const issuing = new Map<string, Promise<BuildScmGrant>>();
-  /** One issuance per build allocation; an overlapping input request joins it. */
-  function issue(target: BuildScmTarget): Promise<BuildScmGrant> {
+  const issuing = new Map<string, Promise<BuildScmGrant | 'retired'>>();
+  /**
+   * Issues the build's grant, rechecks the build and stores the grant, once per build allocation.
+   * An overlapping input request joins the running operation until the grant is stored.
+   */
+  function issueAndStore(
+    target: BuildScmTarget,
+    activate: () => Promise<BuildScmTarget>
+  ): Promise<BuildScmGrant | 'retired'> {
     const key = `${target.issue.owner.buildId}:${target.issue.owner.allocationId}`;
     const running = issuing.get(key);
     if (running) return running;
-    const started = issueBuildScmGrant({
-      env: deps.env,
-      ...target.issue,
-      now: deps.now(),
-      assertActive: () => target.assertActive(),
-    });
+    const started = (async () => {
+      const issued = await issueBuildScmGrant({
+        env: deps.env,
+        ...target.issue,
+        now: deps.now(),
+        assertActive: () => target.assertActive(),
+      });
+      await activate();
+      return deps.transaction(() => {
+        target.assertActive();
+        const current = target.read();
+        if (current !== undefined && current !== 'pending') return current;
+        target.write(issued);
+        return issued;
+      });
+    })();
     issuing.set(key, started);
     const drop = () => {
       issuing.delete(key);
@@ -170,17 +186,7 @@ export function createBuildScm(deps: {
     async input(activate: () => Promise<BuildScmTarget>): Promise<EnvironmentBuildGit[]> {
       const target = await activate();
       let cell = target.read();
-      if (cell === undefined || cell === 'pending') {
-        const issued = await issue(target);
-        await activate();
-        cell = deps.transaction(() => {
-          target.assertActive();
-          const current = target.read();
-          if (current !== undefined && current !== 'pending') return current;
-          target.write(issued);
-          return issued;
-        });
-      }
+      if (cell === undefined || cell === 'pending') cell = await issueAndStore(target, activate);
       if (cell === 'retired') throw new BuildInactiveError();
       const sources = aliasSources(cell);
       target.assertActive();

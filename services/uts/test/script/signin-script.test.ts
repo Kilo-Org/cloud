@@ -558,18 +558,10 @@ async function load(response: Response, browser: Browser) {
   const click = async (id: string, event?: unknown) => {
     const target = element(id);
     for (const listener of target.listeners) await listener(event);
-    // Match native browser behavior: clicking a `<label for="checkbox">` toggles it and fires `change`.
-    if (target.tag === 'label') {
-      const controlId = target.getAttribute('for');
-      const control = controlId === null ? undefined : byId.get(controlId);
-      if (
-        control !== undefined &&
-        control.tag === 'input' &&
-        control.getAttribute('type') === 'checkbox'
-      ) {
-        control.checked = !control.checked;
-        for (const listener of control.otherListeners.get('change') ?? []) await listener();
-      }
+    // Match native browser behavior: clicking a checkbox toggles it and fires `change`.
+    if (target.tag === 'input' && target.getAttribute('type') === 'checkbox') {
+      target.checked = !target.checked;
+      for (const listener of target.otherListeners.get('change') ?? []) await listener();
     }
     await settle();
   };
@@ -3411,36 +3403,36 @@ describe('provider view switcher', () => {
 
   it('swaps between main and other provider views with inert, aria-expanded and focus management', async () => {
     const page = await load(pageWithSwitcher(), { capabilities: { relatedOrigins: true } });
+    const toggle = page.element('other-providers-state');
     expect(page.element('provider-views').dataset.view).toBe('main');
-    expect(page.element('other-providers-state').checked).toBe(false);
+    expect(toggle.checked).toBe(false);
     expect(page.element('provider-view-main').inert).toBe(false);
     expect(page.element('provider-view-other').inert).toBe(true);
-    expect(page.element('other-providers-open').getAttribute('aria-expanded')).toBe('false');
-    expect(page.element('other-providers-close').getAttribute('aria-expanded')).toBe('false');
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(toggle.getAttribute('aria-pressed')).toBe('false');
 
-    // Mouse click keeps focus on the back toggle in the same slot without highlighting a link.
-    await page.click('other-providers-open');
+    // Pointer click toggles to Other without stealing focus onto a secondary link.
+    await page.click('other-providers-state');
     expect(page.element('provider-views').dataset.view).toBe('other');
-    expect(page.element('other-providers-state').checked).toBe(true);
+    expect(toggle.checked).toBe(true);
     expect(page.element('provider-view-main').inert).toBe(true);
     expect(page.element('provider-view-other').inert).toBe(false);
-    expect(page.element('other-providers-open').getAttribute('aria-expanded')).toBe('true');
-    expect(page.element('other-providers-close').getAttribute('aria-expanded')).toBe('true');
-    expect(page.focused()).toBe('other-providers-close');
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(toggle.getAttribute('aria-pressed')).toBe('true');
+    expect(page.active()).toBeNull();
 
-    // Clicking Back restores the main view and returns focus to the open toggle.
-    await page.click('other-providers-close');
+    // Second pointer click restores the main view.
+    await page.click('other-providers-state');
     expect(page.element('provider-views').dataset.view).toBe('main');
-    expect(page.element('other-providers-state').checked).toBe(false);
+    expect(toggle.checked).toBe(false);
     expect(page.element('provider-view-main').inert).toBe(false);
     expect(page.element('provider-view-other').inert).toBe(true);
-    expect(page.element('other-providers-open').getAttribute('aria-expanded')).toBe('false');
-    expect(page.element('other-providers-close').getAttribute('aria-expanded')).toBe('false');
-    expect(page.focused()).toBe('other-providers-open');
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(toggle.getAttribute('aria-pressed')).toBe('false');
 
-    // Keyboard Enter focuses the first secondary provider link for forward tab order.
+    // Keyboard Enter toggles to Other and focuses the first secondary provider link.
     let prevented = false;
-    await page.fire('other-providers-open', 'keydown', {
+    await page.fire('other-providers-state', 'keydown', {
       key: 'Enter',
       preventDefault: () => {
         prevented = true;
@@ -3448,57 +3440,53 @@ describe('provider view switcher', () => {
     });
     expect(prevented).toBe(true);
     expect(page.element('provider-views').dataset.view).toBe('other');
-    expect(page.element('other-providers-state').checked).toBe(true);
+    expect(toggle.checked).toBe(true);
     expect(page.active()?.attributes.get('href')).toBe(
       '/signin/oauth/apple/start?return_to=%2Fsignin%2Fdone'
     );
 
-    // Space on Back returns to the main view and restores focus to the open toggle.
-    prevented = false;
-    await page.fire('other-providers-close', 'keydown', {
-      key: ' ',
-      preventDefault: () => {
-        prevented = true;
-      },
-    });
-    expect(prevented).toBe(true);
-    expect(page.element('provider-views').dataset.view).toBe('main');
-    expect(page.focused()).toBe('other-providers-open');
-
-    // Escape inside the secondary view returns to the main view and restores focus.
-    await page.fire('other-providers-open', 'keydown', { key: 'Enter' });
+    // Escape inside the secondary view returns to main and restores focus to the toggle.
     await page.fire('provider-view-other', 'keydown', { key: 'Escape' });
     expect(page.element('provider-views').dataset.view).toBe('main');
-    expect(page.element('other-providers-state').checked).toBe(false);
+    expect(toggle.checked).toBe(false);
     expect(page.element('provider-view-main').inert).toBe(false);
     expect(page.element('provider-view-other').inert).toBe(true);
-    expect(page.focused()).toBe('other-providers-open');
+    expect(page.focused()).toBe('other-providers-state');
+
+    // Native keyboard Space (keydown + change) moves focus to the first secondary link when opening.
+    await page.fire('other-providers-state', 'keydown', { key: ' ' });
+    toggle.checked = true;
+    await page.fire('other-providers-state', 'change');
+    expect(page.element('provider-views').dataset.view).toBe('other');
+    expect(page.active()?.attributes.get('href')).toBe(
+      '/signin/oauth/apple/start?return_to=%2Fsignin%2Fdone'
+    );
 
     // Restoring from bfcache re-syncs inert, data-view and aria-expanded to the checkbox state.
-    page.element('other-providers-state').checked = true;
+    toggle.checked = false;
     await page.pageShow();
-    expect(page.element('provider-views').dataset.view).toBe('other');
-    expect(page.element('provider-view-main').inert).toBe(true);
-    expect(page.element('provider-view-other').inert).toBe(false);
-    expect(page.element('other-providers-close').getAttribute('aria-expanded')).toBe('true');
+    expect(page.element('provider-views').dataset.view).toBe('main');
+    expect(page.element('provider-view-main').inert).toBe(false);
+    expect(page.element('provider-view-other').inert).toBe(true);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
   });
 
   it('starts inert on the main view when the last used provider sits in Other', async () => {
     const page = await load(pageWithSwitcher('linkedin'), {
       capabilities: { relatedOrigins: true },
     });
+    const toggle = page.element('other-providers-state');
     expect(page.element('provider-views').dataset.view).toBe('other');
-    expect(page.element('other-providers-state').checked).toBe(true);
+    expect(toggle.checked).toBe(true);
     expect(page.element('provider-view-main').inert).toBe(true);
     expect(page.element('provider-view-other').inert).toBe(false);
-    expect(page.element('other-providers-close').getAttribute('aria-expanded')).toBe('true');
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
 
-    await page.click('other-providers-close');
+    await page.click('other-providers-state');
     expect(page.element('provider-views').dataset.view).toBe('main');
-    expect(page.element('other-providers-state').checked).toBe(false);
+    expect(toggle.checked).toBe(false);
     expect(page.element('provider-view-main').inert).toBe(false);
     expect(page.element('provider-view-other').inert).toBe(true);
-    expect(page.element('other-providers-open').getAttribute('aria-expanded')).toBe('false');
-    expect(page.focused()).toBe('other-providers-open');
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
   });
 });

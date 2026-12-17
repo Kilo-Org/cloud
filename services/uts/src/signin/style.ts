@@ -3,14 +3,14 @@ import { createHash } from 'node:crypto';
 // Mirrors apps/web/src/app/globals.css and the Cloud UI primitives. Cloud is dark-only;
 // use local font fallbacks so the issuer does not need to allow font requests in its CSP.
 const NOSCRIPT_CSS = `
-.provider-views { gap: 0.75rem; }
+.provider-views-panels { gap: 0.75rem; }
 .provider-view { grid-area: auto; }
-.provider-views-state:not(:checked) ~ .provider-view-other,
-.provider-views-state:checked ~ .provider-view-main {
+.provider-views:not(:has(.provider-views-state:checked)) .provider-view-other,
+.provider-views:has(.provider-views-state:checked) .provider-view-main {
   visibility: visible;
   pointer-events: auto;
 }
-.provider-views-toggle { display: none; }
+.provider-views-control { display: none; }
 `;
 
 const CSS = `
@@ -102,35 +102,55 @@ strong { color: var(--foreground); font-weight: 600; }
   border-block-start: 1px solid var(--border);
 }
 .icon { flex: none; inline-size: 1.25rem; block-size: 1.25rem; }
-/* Primary and secondary providers share one grid cell so switching between them keeps the
-   card's exact height and moves nothing above, below, or under the pointer. State lives on a
-   visually hidden checkbox so clicking either label switches views even without the script. */
-.provider-views { position: relative; display: grid; }
-.provider-views-state {
-  position: absolute;
-  inline-size: 1px;
-  block-size: 1px;
-  margin: 0;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-  pointer-events: none;
-}
-.provider-view {
-  grid-area: 1 / 1;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: 0.75rem;
-  min-inline-size: 0;
-}
-.provider-views-toggle { inline-size: 100%; user-select: none; }
-.provider-views-toggle .icon { transform: rotate(-90deg); }
-.provider-views-back .icon { transform: rotate(90deg); }
-.provider-views-state:not(:checked) ~ .provider-view-other,
-.provider-views-state:checked ~ .provider-view-main {
-  visibility: hidden;
-  pointer-events: none;
+/* Primary and secondary providers share one grid cell under @supports selector(:has(*)) so
+   switching keeps the card's exact height and moves nothing above, below, or under the pointer.
+   State lives on a native checkbox overlaying its label so both pointer and keyboard Space work
+   even if the page script fails to load; older browsers without :has() show both lists stacked. */
+.provider-views { display: grid; gap: 0.75rem; }
+.provider-views-panels { display: grid; gap: 0.75rem; }
+.provider-views-control { display: none; }
+@supports selector(:has(*)) {
+  .provider-views-panels { gap: 0; }
+  .provider-view { grid-area: 1 / 1; min-inline-size: 0; }
+  .provider-views-control { position: relative; display: block; }
+  .provider-views-state {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    inline-size: 100%;
+    block-size: 100%;
+    margin: 0;
+    opacity: 0;
+    cursor: pointer;
+  }
+  .provider-views-toggle { inline-size: 100%; user-select: none; }
+  .provider-views-open-label,
+  .provider-views-close-label {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+  }
+  .provider-views-open-label .icon { transform: rotate(-90deg); }
+  .provider-views-close-label .icon { transform: rotate(90deg); }
+  .provider-views-control:hover .provider-views-toggle {
+    background: var(--accent);
+    color: var(--foreground);
+  }
+  .provider-views-state:focus-visible { outline: none; }
+  .provider-views-state:focus-visible + .provider-views-toggle {
+    outline: 2px solid var(--primary);
+    outline-offset: 2px;
+  }
+  .provider-views-state:checked + .provider-views-toggle .provider-views-open-label,
+  .provider-views-state:not(:checked) + .provider-views-toggle .provider-views-close-label {
+    display: none;
+  }
+  .provider-views:not(:has(.provider-views-state:checked)) .provider-view-other,
+  .provider-views:has(.provider-views-state:checked) .provider-view-main {
+    visibility: hidden;
+    pointer-events: none;
+  }
 }
 @media (scripting: none) {${NOSCRIPT_CSS}}
 .hint { display: flex; align-items: flex-start; gap: 0.5rem; font-size: 0.75rem; line-height: 1.4; }
@@ -274,7 +294,7 @@ a:hover { color: var(--link-hover); }
   min-inline-size: var(--control-size-touch);
   min-block-size: var(--control-size-touch);
 }
-:is(a, button, input, select, summary, [role='button']):focus-visible {
+:is(a, button, input, select, summary):focus-visible {
   outline: 2px solid var(--primary);
   outline-offset: 2px;
 }

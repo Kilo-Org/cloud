@@ -875,14 +875,13 @@ describe('sign-in page tiles', () => {
     // The page's style-src 'self' would block an inline style; the marks use attributes only.
     expect(html).not.toMatch(/\sstyle=/);
     expect(html).toContain(
-      '<input type="checkbox" id="other-providers-state" class="provider-views-state" aria-hidden="true" tabindex="-1">'
+      '<input type="checkbox" id="other-providers-state" class="provider-views-state" role="button" aria-controls="provider-view-other" aria-expanded="false" aria-pressed="false">'
     );
     expect(html).toContain(
-      '<label for="other-providers-state" class="button button-outline provider-views-toggle" id="other-providers-open" role="button" tabindex="0" aria-controls="provider-view-other" aria-expanded="false"><span>Other sign-in options</span>'
+      '<label for="other-providers-state" class="button button-outline provider-views-toggle" id="other-providers-toggle">'
     );
-    expect(html).toContain(
-      '<label for="other-providers-state" class="button button-outline provider-views-toggle provider-views-back" id="other-providers-close" role="button" tabindex="0" aria-controls="provider-view-main" aria-expanded="false">'
-    );
+    expect(html).toContain('<span>Other sign-in options</span>');
+    expect(html).toContain('<span>Back to main options</span>');
     // Never emit `inert` statically, so scripting-disabled browsers keep every provider link usable.
     expect(html).not.toContain(' inert');
     for (const [, id] of html.matchAll(/<input id="([^"]+)"/g)) {
@@ -894,9 +893,9 @@ describe('sign-in page tiles', () => {
 
   it('stacks provider views in one grid cell and reveals both without scripting', async () => {
     const css = await signInStyle(new Request(`https://uts.test${SIGNIN_STYLE_URL}`)).text();
-    expect(css).toContain('.provider-views { position: relative; display: grid; }');
-    expect(css).toContain('grid-area: 1 / 1;');
-    expect(css).toContain('.provider-views-state:checked ~ .provider-view-main');
+    expect(css).toContain('@supports selector(:has(*))');
+    expect(css).toContain('.provider-view { grid-area: 1 / 1; min-inline-size: 0; }');
+    expect(css).toContain('.provider-views:has(.provider-views-state:checked) .provider-view-main');
     expect(css).toContain('@media (scripting: none)');
     expect(css).not.toContain('.more-providers');
     const withSwitcher = await configuredPage(EVERY_PROVIDER);
@@ -916,7 +915,7 @@ describe('sign-in page tiles', () => {
     );
     const noscriptCss = await noscriptResponse.text();
     expect(noscriptCss).toContain('.provider-view { grid-area: auto; }');
-    expect(noscriptCss).toContain('.provider-views-toggle { display: none; }');
+    expect(noscriptCss).toContain('.provider-views-control { display: none; }');
     expect(noscriptCss).not.toContain('@media');
     const staleNoscript = signInStyle(
       new Request('https://uts.test/signin/assets/signin.css?noscript=1&v=stale')
@@ -947,16 +946,13 @@ describe('last used badge', () => {
     expect(html).toContain(`<span>Continue with LinkedIn</span>${BADGE}</a>`);
     expect(html).toContain('<div class="provider-views" id="provider-views" data-view="other">');
     expect(html).toContain(
-      '<input type="checkbox" id="other-providers-state" class="provider-views-state" aria-hidden="true" tabindex="-1" checked>'
-    );
-    expect(html).toContain(
-      'id="other-providers-close" role="button" tabindex="0" aria-controls="provider-view-main" aria-expanded="true"'
+      '<input type="checkbox" id="other-providers-state" class="provider-views-state" role="button" aria-controls="provider-view-other" aria-expanded="true" aria-pressed="true" checked>'
     );
     const google = await configuredPage(EVERY_PROVIDER, `${LAST_METHOD_COOKIE}=google`);
     expect(google).toContain(`<span>Continue with Google</span>${BADGE}</a>`);
     expect(google).toContain('<div class="provider-views" id="provider-views" data-view="main">');
     expect(google).toContain(
-      'id="other-providers-open" role="button" tabindex="0" aria-controls="provider-view-other" aria-expanded="false"'
+      '<input type="checkbox" id="other-providers-state" class="provider-views-state" role="button" aria-controls="provider-view-other" aria-expanded="false" aria-pressed="false">'
     );
   });
 

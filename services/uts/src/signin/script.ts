@@ -69,38 +69,29 @@ const SCRIPT = `'use strict';
   const onRestore = reset => restorations.push(reset);
 
   // In-place swap between primary and secondary provider tiles: both views share one CSS grid
-  // cell and visibility is driven by #other-providers-state:checked, so pointer clicks switch
-  // views even if this script fails to load. Wired at the top of the script so nothing later can
-  // block keyboard support, aria-expanded, focus management or inert synchronization.
-  // \`inert\` is set here (never in static HTML) so scripting-disabled browsers keep every link
-  // interactive under the noscript fallback rules.
+  // cell and visibility is driven by #other-providers-state:checked, so pointer clicks and
+  // keyboard Space switch views even if this script fails to load. Wired at the top of the script
+  // so nothing later can block Enter/Escape support, aria-expanded, focus management or inert
+  // synchronization. \`inert\` is set here (never in static HTML) so scripting-disabled browsers
+  // keep every link interactive under the noscript fallback rules.
   const providerViews = document.getElementById('provider-views');
   const providerViewsState = document.getElementById('other-providers-state');
   const providerViewMain = document.getElementById('provider-view-main');
   const providerViewOther = document.getElementById('provider-view-other');
-  const otherProvidersOpen = document.getElementById('other-providers-open');
-  const otherProvidersClose = document.getElementById('other-providers-close');
-  if (
-    providerViews &&
-    providerViewsState &&
-    providerViewMain &&
-    providerViewOther &&
-    otherProvidersOpen &&
-    otherProvidersClose
-  ) {
+  if (providerViews && providerViewsState && providerViewMain && providerViewOther) {
+    let keyboardToggle = false;
     const syncProviderViews = (focusMode = null) => {
       const showOther = Boolean(providerViewsState.checked);
       const expanded = showOther ? 'true' : 'false';
       providerViews.dataset.view = showOther ? 'other' : 'main';
       providerViewMain.inert = showOther;
       providerViewOther.inert = !showOther;
-      otherProvidersOpen.setAttribute('aria-expanded', expanded);
-      otherProvidersClose.setAttribute('aria-expanded', expanded);
-      if (focusMode === null) return;
+      providerViewsState.setAttribute('aria-expanded', expanded);
+      providerViewsState.setAttribute('aria-pressed', expanded);
+      if (focusMode !== 'keyboard') return;
       const focusTarget = showOther
-        ? (focusMode === 'keyboard' ? providerViewOther.querySelector('a') : null) ||
-          otherProvidersClose
-        : otherProvidersOpen;
+        ? providerViewOther.querySelector('a') || providerViewsState
+        : providerViewsState;
       if (focusTarget && typeof focusTarget.focus === 'function') {
         focusTarget.focus({ preventScroll: true });
       }
@@ -108,19 +99,19 @@ const SCRIPT = `'use strict';
     syncProviderViews(null);
     onRestore(() => syncProviderViews(null));
     providerViewsState.addEventListener('change', () => {
-      syncProviderViews('pointer');
+      const mode = keyboardToggle ? 'keyboard' : null;
+      keyboardToggle = false;
+      syncProviderViews(mode);
     });
-    otherProvidersOpen.addEventListener('keydown', event => {
-      if (event && (event.key === 'Enter' || event.key === ' ')) {
-        if (typeof event.preventDefault === 'function') event.preventDefault();
-        providerViewsState.checked = true;
-        syncProviderViews('keyboard');
+    providerViewsState.addEventListener('keydown', event => {
+      if (!event) return;
+      if (event.key === ' ') {
+        keyboardToggle = true;
+        return;
       }
-    });
-    otherProvidersClose.addEventListener('keydown', event => {
-      if (event && (event.key === 'Enter' || event.key === ' ')) {
+      if (event.key === 'Enter') {
         if (typeof event.preventDefault === 'function') event.preventDefault();
-        providerViewsState.checked = false;
+        providerViewsState.checked = !providerViewsState.checked;
         syncProviderViews('keyboard');
       }
     });

@@ -36,8 +36,9 @@ export function PostHogProvider({ children }: { children: React.ReactNode }) {
 
     posthog.init(token, {
       session_recording: { maskAllInputs: true },
-      api_host: '/ingest',
+      api_host: 'https://e.kilo.ai',
       ui_host: 'https://us.posthog.com',
+
       disable_web_experiments: false,
       capture_pageview: false, // We capture pageviews manually
       capture_pageleave: true, // Enable pageleave capture

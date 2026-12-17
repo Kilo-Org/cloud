@@ -287,6 +287,7 @@ export const handleTabDebuggerRequest = async ({
           result: await discoverWebMcpToolsInTab({
             scriptingApi,
             tabId: request.tabId,
+            tabsApi,
           }),
           type: WEB_MCP_DISCOVER_MESSAGE,
         };

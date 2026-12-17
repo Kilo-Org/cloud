@@ -4,6 +4,7 @@ import {
   createSessionManager,
   formatError,
   INTERRUPT_ABORT_SUPPRESSION_MS,
+  type CreateSessionManagerConfig,
   type SessionManagerConfig,
   type StoredMessage,
   type SnapshotHistoryFailure,
@@ -6503,6 +6504,67 @@ describe('createSessionManager', () => {
         mgr.atoms.childSessionHydrationState
       );
       expect(childHydrationState('child-stale')).toEqual({ status: 'idle' });
+    });
+
+    it('hydrates child sessions through fetchSnapshotPage without a legacy fetchSnapshot callback', async () => {
+      const { fetchSnapshot: _omitted, ...baseConfig } = createMockConfig();
+      const childMessage = createStoredMessage('msg-child-1', 'child-paged-only', 'assistant');
+      const fetchSnapshotPage = jest.fn().mockResolvedValue({
+        kind: 'success' as const,
+        info: { id: 'child-paged-only' },
+        messages: [childMessage],
+        nextCursor: null,
+        omittedItemCount: 0,
+      });
+      const config = {
+        ...baseConfig,
+        fetchSnapshotPage,
+      };
+      const mgr = createSessionManager(config);
+
+      await mgr.switchSession(kiloId('ses-root'));
+      await mgr.hydrateChildSession(kiloId('child-paged-only'));
+
+      expect(fetchSnapshotPage).toHaveBeenCalledWith(kiloId('child-paged-only'), {});
+      const childHydrationState = atomValue<
+        (childSessionId: string) => { status: string; hasOlder?: boolean }
+      >(config.store, mgr.atoms.childSessionHydrationState);
+      expect(childHydrationState('child-paged-only')).toEqual({
+        status: 'ready',
+        cursor: null,
+        hasOlder: false,
+        isLoadingOlder: false,
+        olderError: null,
+        omittedItemCount: 0,
+      });
+      const childMessages = atomValue<(childSessionId: string) => StoredMessage[]>(
+        config.store,
+        mgr.atoms.childMessages
+      );
+      expect(childMessages('child-paged-only')).toHaveLength(1);
+    });
+
+    it('records a child hydration error when no snapshot fetcher is configured', async () => {
+      const { fetchSnapshot: _omitted, ...baseConfig } = createMockConfig();
+      const config = {
+        ...baseConfig,
+        fetchSnapshotPage: undefined,
+      } as unknown as CreateSessionManagerConfig;
+      const mgr = createSessionManager(config);
+
+      await mgr.switchSession(kiloId('ses-root'));
+      await expect(
+        mgr.hydrateChildSession(kiloId('child-missing-fetcher'))
+      ).resolves.toBeUndefined();
+
+      const childHydrationState = atomValue<
+        (childSessionId: string) => { status: string; kind?: unknown; message?: string }
+      >(config.store, mgr.atoms.childSessionHydrationState);
+      expect(childHydrationState('child-missing-fetcher')).toEqual({
+        status: 'error',
+        kind: null,
+        message: 'Session snapshot fetching is not configured',
+      });
     });
 
     it('allows retrying child history hydration after a snapshot fetch fails', async () => {

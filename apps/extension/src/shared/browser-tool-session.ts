@@ -48,6 +48,7 @@ import type {
   ChromeDebuggerEventListener,
   ChromeDebuggerTarget,
   EvalTabResult,
+  TabIsolatedWorldCache,
   WebMcpToolDescriptor,
 } from './tab-debugger';
 
@@ -1241,6 +1242,7 @@ const runScriptingPageScript = async ({
     skipSerializabilityCheck: true,
     tabId,
     timeoutMs,
+    world: 'MAIN',
   });
 
   if (!result.ok) {
@@ -1577,6 +1579,8 @@ export const createBrowserToolSession = ({
   let consoleMessagesSinceNavigation = 0;
   // `Runtime.executionContextId` → frame id, so a console entry can be attributed to its frame.
   const frameIdByExecutionContext = new Map<number, string>();
+  // One isolated world per top-level document for workflow evals; reusing it keeps CDP worlds from accumulating across evals.
+  const isolatedWorld: TabIsolatedWorldCache = { executionContextId: undefined };
   // Out-of-process iframes auto-attached under this tab, keyed by frame id (for an OOPIF the frame id is the target id). `Page.getFrameTree` omits them, so this map is the tab's only record of them.
   const childFrames = new Map<string, BrowserToolChildFrame>();
   /** Each frame's security origin, as `Page.frameNavigated` reports it: the browser's own inheritance. */
@@ -1627,10 +1631,12 @@ export const createBrowserToolSession = ({
   const clearState = (): void => {
     consoleBuffer.length = 0;
     consoleMessagesSinceNavigation = 0;
+    frameIdByExecutionContext.clear();
     networkById.clear();
     mainFrameId = undefined;
     childFrames.clear();
     frameOrigins.clear();
+    isolatedWorld.executionContextId = undefined;
     clearRefs();
     documentNodeId = undefined;
     dialog = undefined;
@@ -1642,6 +1648,7 @@ export const createBrowserToolSession = ({
     documentNodeId = undefined;
     consoleMessagesSinceNavigation = 0;
     webMcpDiscovery = undefined;
+    isolatedWorld.executionContextId = undefined;
     clearRefs();
   };
 
@@ -1694,6 +1701,10 @@ export const createBrowserToolSession = ({
 
     if (parsed.success) {
       frameIdByExecutionContext.delete(parsed.data.executionContextId);
+
+      if (isolatedWorld.executionContextId === parsed.data.executionContextId) {
+        isolatedWorld.executionContextId = undefined;
+      }
     }
   };
 
@@ -2003,6 +2014,12 @@ export const createBrowserToolSession = ({
 
     if (method === 'Runtime.executionContextDestroyed') {
       handleExecutionContextDestroyed(params);
+      return;
+    }
+
+    if (method === 'Runtime.executionContextsCleared') {
+      frameIdByExecutionContext.clear();
+      isolatedWorld.executionContextId = undefined;
       return;
     }
 
@@ -2613,6 +2630,7 @@ export const createBrowserToolSession = ({
       scriptingApi,
       tabId,
       timeoutMs: SCRIPTING_ACTION_TIMEOUT_MS,
+      world: 'MAIN',
     });
 
     if (!result.ok) {
@@ -3115,9 +3133,13 @@ export const createBrowserToolSession = ({
     let destination: URL | undefined = undefined;
 
     try {
-      destination = new URL(url, current?.url);
+      destination = new URL(url);
     } catch {
-      return { error: `Invalid URL: ${url}`, ok: false };
+      try {
+        destination = new URL(url, current?.url);
+      } catch {
+        return { error: `Invalid URL: ${url}`, ok: false };
+      }
     }
 
     const scheme = destination.protocol.slice(0, -1);
@@ -3872,6 +3894,7 @@ export const createBrowserToolSession = ({
 
     return evaluateTabCode({
       code,
+      isolatedWorld,
       send: (method, params) => Promise.resolve(debuggerApi.sendCommand(target, method, params)),
       ...(timeoutMs === undefined ? {} : { timeoutMs }),
     });

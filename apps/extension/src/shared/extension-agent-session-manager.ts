@@ -11,7 +11,6 @@ import type {
   KiloSdkMessageHistoryPage,
   ResolvedSession,
   SessionManager,
-  SessionSnapshot,
   SessionSnapshotPage,
   SessionSnapshotPageOutcome,
   UserWebConnection,
@@ -685,31 +684,6 @@ export function createExtensionAgentSessionManager({
           : { totalCostMicrodollars: sessionResult.total_cost_microdollars }),
         variant: rs?.variant ?? null,
       };
-    },
-
-    fetchSnapshot: async (id: KiloSessionId, options?: { signal?: AbortSignal | undefined }) => {
-      const signal = options?.signal;
-      signal?.throwIfAborted();
-      const getSession =
-        signal === undefined
-          ? trpcClient.cliSessionsV2.get.query({ session_id: id })
-          : trpcClient.cliSessionsV2.get.query({ session_id: id }, { signal });
-      const getMessages =
-        signal === undefined
-          ? trpcClient.cliSessionsV2.getSessionMessages.query({ session_id: id })
-          : trpcClient.cliSessionsV2.getSessionMessages.query({ session_id: id }, { signal });
-      const [sessionData, messagesResult] = await Promise.all([getSession, getMessages]);
-      const snapshotInfo = messagesResult.info as Partial<SessionSnapshot['info']>;
-      const parentID = snapshotInfo.parentID ?? sessionData.parent_session_id ?? undefined;
-      return {
-        info: {
-          id: snapshotInfo.id ?? sessionData.session_id,
-          ...(parentID === undefined ? {} : { parentID }),
-          ...(snapshotInfo.model ? { model: snapshotInfo.model } : {}),
-        },
-        // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- server-validated shape
-        messages: messagesResult.messages as SessionSnapshot['messages'],
-      } satisfies SessionSnapshot;
     },
 
     fetchSnapshotPage: (kiloSessionId, options) =>

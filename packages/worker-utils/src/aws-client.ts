@@ -61,15 +61,7 @@ export function createAwsClient(input: {
       } catch {
         throw new AwsRequestError(0, 'TransportError');
       }
-      if (response.ok) return response;
-      const header = response.headers.get('x-amzn-errortype')?.split(':', 1)[0];
-      const candidate = header ?? (await input.readErrorCode?.(response).catch(() => undefined));
-      const code =
-        candidate && /^[A-Za-z][A-Za-z0-9_.-]{0,80}$/.test(candidate)
-          ? candidate
-          : 'RequestRejected';
-      if (!response.bodyUsed) await response.body?.cancel();
-      throw new AwsRequestError(response.status, code);
+      return checkAwsResponse(response, input.readErrorCode);
     },
     async signedUrl(
       url: URL,
@@ -95,6 +87,19 @@ export function createAwsClient(input: {
       ).url;
     },
   };
+}
+
+export async function checkAwsResponse(
+  response: Response,
+  readErrorCode?: (response: Response) => Promise<string | undefined>
+): Promise<Response> {
+  if (response.ok) return response;
+  const header = response.headers.get('x-amzn-errortype')?.split(':', 1)[0];
+  const candidate = header ?? (await readErrorCode?.(response).catch(() => undefined));
+  const code =
+    candidate && /^[A-Za-z][A-Za-z0-9_.-]{0,80}$/.test(candidate) ? candidate : 'RequestRejected';
+  if (!response.bodyUsed) await response.body?.cancel();
+  throw new AwsRequestError(response.status, code);
 }
 
 export async function readAwsResponseBytes(
@@ -159,6 +164,10 @@ export async function assumeAwsRole(input: {
     body: body.toString(),
     signal: input.signal,
   });
+  return readStsCredentials(response);
+}
+
+export async function readStsCredentials(response: Response) {
   const xml = await readAwsResponse(response);
   function field(name: string): string {
     const match = xml.match(new RegExp(`<${name}>([A-Za-z0-9/+=]+)</${name}>`));

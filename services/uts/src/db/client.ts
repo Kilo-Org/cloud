@@ -135,11 +135,14 @@ export function createUtsDb(client: pg.Client): UtsDb {
   return drizzle({ client });
 }
 
+/** The lock timeout every bounded transaction starts with. */
+export const TRANSACTION_LOCK_TIMEOUT = '1s';
+
 // Put the bounds in the same round trip as BEGIN, so even an interrupted caller leaves a
 // bounded transaction. Hyperdrive holds this backend until COMMIT/ROLLBACK.
 const BEGIN_BOUNDED = `BEGIN;
   SET LOCAL statement_timeout = '5s';
-  SET LOCAL lock_timeout = '1s';
+  SET LOCAL lock_timeout = '${TRANSACTION_LOCK_TIMEOUT}';
   SET LOCAL idle_in_transaction_session_timeout = '10s';
   SET LOCAL transaction_timeout = '10s'`;
 
@@ -161,7 +164,7 @@ function beginBounded(options: IdentityStoreTransactionOptions): string {
   const access = options.accessMode === 'read only' ? 'READ ONLY' : 'READ WRITE';
   return `BEGIN TRANSACTION ISOLATION LEVEL ${isolation} ${access};
   SET LOCAL statement_timeout = '5s';
-  SET LOCAL lock_timeout = '1s';
+  SET LOCAL lock_timeout = '${TRANSACTION_LOCK_TIMEOUT}';
   SET LOCAL idle_in_transaction_session_timeout = '10s';
   SET LOCAL transaction_timeout = '10s'`;
 }

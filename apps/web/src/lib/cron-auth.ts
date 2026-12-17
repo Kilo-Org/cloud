@@ -23,7 +23,10 @@ export async function cronAuthorizationRefusal(request: Request): Promise<Respon
   );
   if (cronSecret === null) return secretUnavailableResponse();
   if (!isCronAuthorizationValid(request.headers.get('authorization'), cronSecret)) {
-    return Response.json({ error: 'Unauthorized' }, { status: 401 });
+    return Response.json(
+      { error: 'Unauthorized' },
+      { status: 401, headers: { 'Cache-Control': 'no-store' } }
+    );
   }
   return null;
 }

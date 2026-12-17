@@ -113,23 +113,12 @@ export async function processGitHubSigningKeyCleanups(
   };
   if (rows.length === 0 || Date.now() >= deadlineMs) return summary;
 
-  let manager: ReturnType<typeof getGitHubSigningKeyManager>;
-  try {
-    manager = getGitHubSigningKeyManager();
-  } catch (error) {
-    logCleanupFailure(
-      'github_user_signing_key_cleanup_failed',
-      error instanceof GitHubSigningKeyKmsError ? error.code : 'KmsConfigurationUnavailable'
-    );
-    summary.processed = rows.length;
-    summary.failed = rows.length;
-    return summary;
-  }
-
+  let manager: ReturnType<typeof getGitHubSigningKeyManager> | undefined;
   for (const row of rows) {
     if (Date.now() >= deadlineMs) break;
     summary.processed += 1;
     try {
+      manager ??= getGitHubSigningKeyManager();
       const result = await retireQueuedKey(manager, row.kms_key_arn, row.reason);
       if (result === 'scheduled') summary.scheduled += 1;
       else summary.alreadyUnavailable += 1;

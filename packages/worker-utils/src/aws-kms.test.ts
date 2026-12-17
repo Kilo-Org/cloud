@@ -47,6 +47,21 @@ describe('parseKmsKeyArn', () => {
 });
 
 describe('createAwsKmsClient (simulated KMS responses)', () => {
+  it('discards identity claims when the federated binding throws', async () => {
+    const client = createAwsKmsClient({
+      federatedFetch: async () => {
+        throw Object.assign(new Error('private-claims'), { claims: 'private-claims' });
+      },
+    });
+    const error = await client
+      .signEd25519(KEY_ARN, new Uint8Array([1]))
+      .catch((value: unknown) => value);
+    expect(error).toBeInstanceOf(AwsRequestError);
+    expect(error).toMatchObject({ status: 0, code: 'FederatedFetchFailed' });
+    expect(String(error)).not.toContain('private-claims');
+    expect(JSON.stringify(error)).not.toContain('private-claims');
+  });
+
   it('signs the raw SSHSIG preimage with ED25519_SHA_512 and RAW', async () => {
     const signature = new Uint8Array(64).fill(7);
     const { calls, fetch } = recordingFetch((operation, body) => {

@@ -7,7 +7,7 @@ import {
 import { and, eq, gt, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { Buffer } from 'node:buffer';
-import type { UtsDb } from '../db/client';
+import { TRANSACTION_LOCK_TIMEOUT, type UtsDb } from '../db/client';
 import {
   accounts,
   deviceSessions,
@@ -38,6 +38,16 @@ export const FIRST_PARTY_REFRESH_LIFETIMES = {
   desktop: { idleDays: 30, absoluteDays: 180 },
   mobile: { idleDays: 60, absoluteDays: 365 },
 } as const;
+
+/**
+ * How long a first-party refresh or introspection waits for another transaction's row lock on
+ * the grant: long enough for a normal concurrent refresh or revocation (tens of milliseconds) to
+ * commit, short enough that a stalled transaction still fails closed with a retryable `55P03`.
+ */
+export const REFRESH_GRANT_LOCK_TIMEOUT_MS = 500;
+
+const BOUNDED_GRANT_LOCK = sql.raw(`SET LOCAL lock_timeout = '${REFRESH_GRANT_LOCK_TIMEOUT_MS}ms'`);
+const RESTORE_TRANSACTION_LOCK = sql.raw(`SET LOCAL lock_timeout = '${TRANSACTION_LOCK_TIMEOUT}'`);
 
 const refreshGrants = alias(refreshGrantsTable, 'grant_row');
 const thirdPartyGrantFamilies = alias(thirdPartyGrantFamiliesTable, 'family');
@@ -145,7 +155,7 @@ export async function consumeProof(tx: UtsDb, { jkt, jti, iat }: DpopProof): Pro
 export async function readFirstPartyRefresh(
   tx: UtsDb,
   tokenHash: Uint8Array,
-  lock: false | 'update' | 'no_wait' | 'share_no_wait' = false,
+  lock: false | 'update' | 'bounded_update' | 'bounded_share' = false,
   match?: { clientId: string; jkt: Uint8Array }
 ) {
   const query = tx
@@ -209,13 +219,20 @@ export async function readFirstPartyRefresh(
             sql`${refreshGrants.dpopJkt} = ${match.jkt}`
           )
     );
-  const [row] = await (lock === false
-    ? query
-    : lock === 'update'
-      ? query.for('no key update', { of: refreshGrants })
-      : lock === 'share_no_wait'
-        ? query.for('share', { of: refreshGrants, noWait: true })
-        : query.for('no key update', { of: refreshGrants, noWait: true }));
+  if (lock === 'bounded_update' || lock === 'bounded_share') {
+    // The bounded wait preserves the revocation-safety invariant: a concurrent refresh or
+    // revocation commits in milliseconds, and the waiting read then reads the committed row under
+    // READ COMMITTED (a revoked grant answers `invalid_grant`), never minting after revocation. A
+    // transaction stalled past the bound aborts with `55P03`, which answers a retryable 503.
+    await tx.execute(BOUNDED_GRANT_LOCK);
+    const [row] = await (lock === 'bounded_share'
+      ? query.for('share', { of: refreshGrants })
+      : query.for('no key update', { of: refreshGrants }));
+    // Restore the transaction's own lock timeout (`BEGIN_BOUNDED`) for later statements.
+    await tx.execute(RESTORE_TRANSACTION_LOCK);
+    return row;
+  }
+  const [row] = await (lock === false ? query : query.for('no key update', { of: refreshGrants }));
   return row;
 }
 

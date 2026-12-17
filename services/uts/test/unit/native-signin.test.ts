@@ -1633,6 +1633,24 @@ describe('native passkey sign-in', () => {
     expect(signIn.calls.some(call => call.method === 'completeSignIn')).toBe(true);
   });
 
+  it('names the Devices page when the account hits the grant cap', async () => {
+    const assertion = await passkeyAssertion();
+    const grants = fakeGrants({ issueCode: async () => ({ outcome: 'grant_limit' }) });
+    const result = await call(
+      nativeDeps({ grants, signIn: fakeSignIn(signingInStore(assertion)) }),
+      UTS_NATIVE_SIGNIN_TOKEN_PATH,
+      tokenBody({ method: 'passkey', response: assertion.response })
+    );
+    expect(result).toMatchObject({
+      status: 400,
+      body: {
+        error: 'invalid_grant',
+        error_description:
+          'too many active sign-ins; sign out of a device at http://localhost:3000/account/sessions and try again in about 20 minutes',
+      },
+    });
+  });
+
   it('accepts the registered Android origin only for the native flow', async () => {
     const androidOrigin = 'android:apk-key-hash:OYcNOQ5FiE-4sC2lDOSXm-xnss9fadmohHleZf24hec';
     const nativeConfig: UtsConfig = {

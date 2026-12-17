@@ -558,10 +558,11 @@ function createCloudAgentSession(config: CloudAgentSessionConfig): CloudAgentSes
         }
         if (
           !config.transport.fetchSnapshot &&
+          !config.transport.fetchSnapshotPage &&
           !resolved.cloudAgentSessionId.startsWith('workspace_')
         ) {
           throw new Error(
-            'CloudAgentSession transport.fetchSnapshot is required for Cloud Agent sessions'
+            'CloudAgentSession transport.fetchSnapshot or transport.fetchSnapshotPage is required for Cloud Agent sessions'
           );
         }
         if (!config.transport.api) {
@@ -592,9 +593,9 @@ function createCloudAgentSession(config: CloudAgentSessionConfig): CloudAgentSes
         });
       }
       case 'read-only': {
-        if (!config.transport.fetchSnapshot) {
+        if (!config.transport.fetchSnapshot && !config.transport.fetchSnapshotPage) {
           throw new Error(
-            'CloudAgentSession transport.fetchSnapshot is required for read-only sessions'
+            'CloudAgentSession transport.fetchSnapshot or transport.fetchSnapshotPage is required for read-only sessions'
           );
         }
         return createCliHistoricalTransport({

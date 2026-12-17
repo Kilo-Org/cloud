@@ -42,6 +42,8 @@ export { CLI_MODEL_ID, cliModelLabel } from './cli-model';
 export type {
   ActiveSessionType,
   CloudAgentModelOverride,
+  CreateSessionManagerConfig,
+  PaginatedSessionManagerConfig,
   SessionManager,
   SessionManagerConfig,
   SessionManagerAtoms,

@@ -1708,6 +1708,56 @@ it('republishes the same recovery feed when its first publication fails', async 
   expect(published[1]).toEqual(published[0]);
 });
 
+it('keeps the latest revoking tombstone as the cutoff, even when it carries the lower version', async () => {
+  const subject = randomUUID();
+  expect(
+    await authority.applyOperation({
+      ...caller,
+      operationId: randomUUID(),
+      subject,
+      operation: 'revoke',
+      reason: 'account_recovery',
+      actor: 'system:web',
+      sourceVersion: 95,
+    })
+  ).toMatchObject({ outcome: 'no_subject' });
+  const {
+    rows: [{ issued }],
+  } = await owner.query<{ issued: string }>('SELECT clock_timestamp()::text AS issued');
+  const snapshot = { ...account(), app_user_id: subject, source_version: 96 };
+  expect(
+    await authority.syncCredentialReset({
+      ...caller,
+      request: {
+        operation_id: randomUUID(),
+        subject,
+        actor: 'system:account-recovery',
+        source_version: 90,
+        primary_email: snapshot.primary_email,
+      },
+    })
+  ).toMatchObject({ outcome: 'no_subject' });
+  const {
+    rows: [reset],
+  } = await owner.query<{ created_at: string }>(
+    `SELECT created_at::text AS created_at FROM uts.subject_tombstones
+     WHERE subject = $1 AND operation = 'credential_reset_sync'`,
+    [subject]
+  );
+
+  expect(await write(snapshot)).toMatchObject({ outcome: 'imported' });
+  expect(
+    (
+      await owner.query(
+        `SELECT revoked_before > $2::timestamptz AS issued_credential_revoked,
+           revoked_before = $3::timestamptz AS latest_cutoff
+         FROM uts.accounts WHERE id = $1`,
+        [subject, issued, reset.created_at]
+      )
+    ).rows
+  ).toEqual([{ issued_credential_revoked: true, latest_cutoff: true }]);
+});
+
 it('admits a first enrollment that drops the passkey a removal fence recorded but keeps other methods', async () => {
   const subject = randomUUID();
   expect(

@@ -571,6 +571,62 @@ describe('a credential reset of an account UTS does not hold', () => {
   });
 });
 
+describe('the credential delete guard under reset evidence', () => {
+  it('refuses to delete the kept primary mailbox method when the reset receipt names no mailbox', async () => {
+    const first = account();
+    const { app_user_id: subject, primary_email: email } = first;
+    expect(await copy(first)).toMatchObject({ outcome: 'imported' });
+    const forger = await db.connect('uts_app_a');
+    const operationId = randomUUID();
+    const eventId = randomUUID();
+    const envelope = {
+      specversion: '1.0',
+      id: eventId,
+      source: 'kilo:uts:development',
+      type: 'ai.kilo.uts.credential_reset.synced',
+      datacontenttype: 'application/json',
+      data: {
+        classUid: 3001,
+        activityId: 99,
+        outcome: 'success',
+        actor: { kind: 'workload', id: 'web' },
+        attributes: { operationId, mailboxKept: true },
+      },
+    };
+    await forger.query('BEGIN');
+    await forger.query(
+      `INSERT INTO uts.revocations (kind, subject_id, revoked_before, feed_expires_at)
+       VALUES ('subject', $1, clock_timestamp(), now() + interval '70 minutes')
+       ON CONFLICT (kind, subject_id) DO UPDATE SET revoked_at = now()`,
+      [subject]
+    );
+    await forger.query(
+      `INSERT INTO uts.audit_events (event_id, event_type, account_id, event)
+       VALUES ($1, 'ai.kilo.uts.credential_reset.synced', $2, $3::jsonb || jsonb_build_object(
+         'time', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')))`,
+      [eventId, subject, JSON.stringify(envelope)]
+    );
+    await forger.query(
+      `INSERT INTO uts.subject_operations (operation_id, operation, target, source_version,
+         feed_entries, expires_at, credential_target_ref, credential_recovery_required)
+       VALUES ($1, 'credential_reset_sync', $2, 101, '[]'::jsonb, now() + interval '7 days', NULL, false)`,
+      [operationId, subject]
+    );
+    const deleted = await forger.query(
+      `DELETE FROM uts.sign_in_methods WHERE account_id = $1 AND provider = 'email'`,
+      [subject]
+    );
+    expect(deleted.rowCount).toBe(1);
+    await expect(forger.query('COMMIT')).rejects.toMatchObject({
+      code: '23514',
+      message: 'credential deletion requires the matching authority operation',
+    });
+    expect(await signIn(subject)).toMatchObject({
+      methods: expect.arrayContaining(mailboxOnly(email)),
+    });
+  });
+});
+
 describe('a held credential reset', () => {
   it('applies under its prepared hold and commits with only the mailbox method', async () => {
     const first = { ...account(), passkeys: [passkey()] };

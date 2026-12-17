@@ -13570,6 +13570,10 @@ export const operation_ledgers = pgTable(
       table.operation_key
     ),
     index('IDX_operation_ledgers_status_expires_at').on(table.status, table.expires_at),
+    index('IDX_operation_ledgers_code_review_operation_key')
+      .on(table.operation_key)
+      .concurrently()
+      .where(sql`${table.domain} = 'code_review'`),
     index('IDX_operation_ledgers_sandbox_v1_expires_at')
       .on(table.expires_at)
       .concurrently()

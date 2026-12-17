@@ -181,11 +181,11 @@ describe('cache time', () => {
     ['public, max-age=7200', 7200],
     ['max-age=10', 300],
     ['max-age=999999', 86_400],
-    // No reuse without revalidation: the next request fetches again.
-    ['no-store', 0],
-    ['no-cache, max-age=600', 0],
-    ['max-age=0', 0],
-    ['public, max-age=0, must-revalidate', 0],
+    // Directives requesting immediate revalidation clamp to the 5-minute floor.
+    ['no-store', 300],
+    ['no-cache, max-age=600', 300],
+    ['max-age=0', 300],
+    ['public, max-age=0, must-revalidate', 300],
     // A qualified `no-cache` names header fields only (RFC 9111 section 5.2.2.4).
     ['no-cache="set-cookie", max-age=600', 600],
     ['max-age=abc', 3600],
@@ -221,14 +221,14 @@ describe('metadata fetch', () => {
     expect(new Headers(requests[0].init.headers).get('If-None-Match')).toBe('"v1"');
   });
 
-  it('keeps the stored cache time on a 304 without Cache-Control, and none on a 304 with no-store', async () => {
+  it('uses the default cache time on a 304 without Cache-Control, and the floor on no-store', async () => {
     expect(
       await fetchClientMetadata(
         CLIENT_ID,
         '"v1"',
         answering(new Response(null, { status: 304 })).fetcher
       )
-    ).toEqual({ kind: 'not_modified', cacheSeconds: null });
+    ).toEqual({ kind: 'not_modified', cacheSeconds: 3600 });
     expect(
       await fetchClientMetadata(
         CLIENT_ID,
@@ -236,17 +236,17 @@ describe('metadata fetch', () => {
         answering(new Response(null, { status: 304, headers: { 'Cache-Control': 'no-store' } }))
           .fetcher
       )
-    ).toEqual({ kind: 'not_modified', cacheSeconds: 0 });
+    ).toEqual({ kind: 'not_modified', cacheSeconds: 300 });
   });
 
-  it('caches a document that says no-store for no time', async () => {
+  it('caches a document that says no-store for the 5-minute floor', async () => {
     expect(
       await fetchClientMetadata(
         CLIENT_ID,
         null,
         answering(json(document(), { 'Cache-Control': 'no-store' })).fetcher
       )
-    ).toMatchObject({ kind: 'document', cacheSeconds: 0 });
+    ).toMatchObject({ kind: 'document', cacheSeconds: 300 });
   });
 
   it('keeps only the grant and response types UTS serves', async () => {

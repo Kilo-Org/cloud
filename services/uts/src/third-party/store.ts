@@ -149,14 +149,13 @@ export type ThirdPartyStore = {
   saveClient(input: SaveClientInput): Promise<CachedClient>;
   /**
    * Moves the cache time of a document its host revalidated with `304`, but only while the row is
-   * still active and still carries the ETag that was revalidated. `cacheSeconds` null keeps the
-   * row's current cache time (a `304` without `Cache-Control`). Answers the authoritative row:
+   * still active and still carries the ETag that was revalidated. Answers the authoritative row:
    * a client blocked (or a document replaced) while the revalidation was in flight keeps its
    * current status and redirect URIs. Null when the row no longer exists.
    */
   extendClient(
     clientId: string,
-    cacheSeconds: number | null,
+    cacheSeconds: number,
     expectedEtag: string | null
   ): Promise<CachedClient | null>;
   /**
@@ -250,9 +249,8 @@ function consentAuthority(
     : resolveOrgAuthorityOrNull({ orgs, sso }, accountId, orgId, { requireSsoAuthority });
 }
 
-/** Zero is a document cached for no time: the next request revalidates it. */
 function cacheWindow(cacheSeconds: number) {
-  if (!Number.isInteger(cacheSeconds) || cacheSeconds < 0 || cacheSeconds > 86400) {
+  if (!Number.isInteger(cacheSeconds) || cacheSeconds < 300 || cacheSeconds > 86400) {
     throw new IdentityStoreError('permanent', {
       sqlState: '22023',
       constraint: undefined,
@@ -399,22 +397,14 @@ export function identityStoreThirdParty(
     },
 
     async extendClient(clientId, cacheSeconds, expectedEtag) {
-      // The window starts now: `fetched_at` moves with it, so `cache_expires_at - fetched_at`
-      // stays the last cache time a host named, which a 304 without `Cache-Control` keeps.
-      const window =
-        cacheSeconds === null
-          ? {
-              fetchedAt: sql`now()`,
-              cacheExpiresAt: sql`now() + (${thirdPartyClients.cacheExpiresAt} - ${thirdPartyClients.fetchedAt})`,
-            }
-          : cacheWindow(cacheSeconds);
+      const { cacheExpiresAt } = cacheWindow(cacheSeconds);
       return store.transaction(async tx => {
         const [extended] = await tx
           .update(thirdPartyClients)
-          // A 304 says the document is the one the row already holds. Moving `fetched_at` ends the
-          // generation `saveClient`'s compare-and-set replaces: a fetch that started from it and
-          // commits after this answers the row as it stands, and the next stale read fetches again.
-          .set(window)
+          // A 304 says the document is the one the row already holds: the cache window moves, and
+          // `fetched_at` stays the generation `saveClient`'s compare-and-set replaces, so a fetch
+          // that started from it still replaces this row.
+          .set({ cacheExpiresAt })
           .where(
             and(
               eq(thirdPartyClients.clientId, clientId),

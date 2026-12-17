@@ -30,7 +30,6 @@ export const CLIENT_METADATA_MIN_CACHE_SECONDS = 5 * 60;
 export const CLIENT_METADATA_MAX_CACHE_SECONDS = 24 * 60 * 60;
 export const CLIENT_METADATA_DEFAULT_CACHE_SECONDS = 60 * 60;
 /** The cache time of an answer that forbids reuse without revalidation. */
-export const CLIENT_METADATA_REVALIDATE_CACHE_SECONDS = 0;
 
 /**
  * The most CIMD fetches one isolate starts in one window, across every client id and source
@@ -378,16 +377,16 @@ export type MetadataFetchOutcome =
    * A revalidation whose cached copy stands, for another `cacheSeconds`; null when the `304` names
    * no `Cache-Control`, so the stored copy keeps its cache time (RFC 9111 section 4.3.4).
    */
-  | { kind: 'not_modified'; cacheSeconds: number | null }
+  | { kind: 'not_modified'; cacheSeconds: number }
   /** The document is missing or not acceptable; no retry soon will change that. */
   | { kind: 'refused'; reason: string }
   /** The host did not answer in time or failed; a retry can succeed. */
   | { kind: 'unavailable'; reason: string };
 
 /**
- * The cache time of an answer: `max-age` within the bounds, the default without one. `no-store`,
- * an unqualified `no-cache` (RFC 9111 section 5.2.2.4) and `max-age=0` allow no reuse without
- * revalidation, so they answer no cache time instead of the lower bound.
+ * The cache time of an answer: `max-age` within the 5-minute to 24-hour bounds, the default
+ * without one. `no-store`, `no-cache` and `max-age=0` clamp to the 5-minute floor so multi-step
+ * authorization and device-grant transactions stay fresh within the per-network fetch limit.
  */
 export function cacheSecondsOf(cacheControl: string | null): number {
   const directives = (cacheControl ?? '')
@@ -395,13 +394,12 @@ export function cacheSecondsOf(cacheControl: string | null): number {
     .split(',')
     .map(part => part.trim());
   if (directives.includes('no-store') || directives.includes('no-cache')) {
-    return CLIENT_METADATA_REVALIDATE_CACHE_SECONDS;
+    return CLIENT_METADATA_MIN_CACHE_SECONDS;
   }
   const maxAge = directives
     .map(directive => /^max-age=(\d{1,10})$/.exec(directive)?.[1])
     .find(value => value !== undefined);
   const seconds = maxAge === undefined ? CLIENT_METADATA_DEFAULT_CACHE_SECONDS : Number(maxAge);
-  if (seconds === 0) return CLIENT_METADATA_REVALIDATE_CACHE_SECONDS;
   return Math.min(
     CLIENT_METADATA_MAX_CACHE_SECONDS,
     Math.max(CLIENT_METADATA_MIN_CACHE_SECONDS, seconds)
@@ -475,10 +473,11 @@ async function fetchClientMetadataWithSignal(
     return etag !== null
       ? {
           kind: 'not_modified',
-          cacheSeconds: cacheControl === null ? null : cacheSecondsOf(cacheControl),
+          cacheSeconds: cacheSecondsOf(cacheControl),
         }
       : { kind: 'refused', reason: 'unexpected 304' };
   }
+
   if (response.status !== 200) {
     void response.body?.cancel().catch(() => undefined);
     if (response.status >= 300 && response.status < 400) {

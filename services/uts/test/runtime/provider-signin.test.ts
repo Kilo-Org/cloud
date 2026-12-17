@@ -316,7 +316,7 @@ it('separates an unverified mailbox from unavailable sign-up and masks a collisi
 
 type Call = { method: keyof ProviderSignInStore; input: unknown };
 type ProviderFixture = Partial<ProviderSignInStore> &
-  Pick<SignInMethods, 'ssoDispatchOf' | 'ssoConnectionCard' | 'ssoAuthorityOf'>;
+  Pick<SignInMethods, 'ssoDispatchOf' | 'ssoAuthorityOf'>;
 
 function methodsWith(
   implementation: ProviderFixture,
@@ -400,9 +400,6 @@ function methodsWith(
     store: work => work(store),
     email,
     ssoDispatchOf: implementation.ssoDispatchOf ?? (async () => 'none'),
-    ...(implementation.ssoConnectionCard === undefined
-      ? {}
-      : { ssoConnectionCard: implementation.ssoConnectionCard }),
     ssoAuthorityOf:
       implementation.ssoAuthorityOf ??
       (async (): Promise<OrgAuthority | null> => ({ kind: 'absent' })),
@@ -2015,6 +2012,16 @@ describe('IdP-initiated SSO', () => {
     domains: [DOMAIN],
     appOrganizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
   };
+  const authority: Extract<OrgAuthority, { kind: 'ok' }> = {
+    kind: 'ok',
+    appOrganizationId: card.appOrganizationId,
+    orgName: 'Example',
+    workosOrganizationId: card.organizationId,
+    workosConnectionIds: [CONNECTION],
+    workosConnectionId: CONNECTION,
+    verifiedDomains: [DOMAIN],
+    enforcement: 'required',
+  };
   const SESSION_COOKIE = 'A'.repeat(43);
 
   /** The `kilo-web` authorization request a tile click's sign-in endpoint forwards. */
@@ -2086,7 +2093,7 @@ describe('IdP-initiated SSO', () => {
 
   it('shows the connection card on a GET, with no session and no start', async () => {
     const { handoff, calls } = handoffWith({
-      ssoConnectionCard: async () => card,
+      ssoAuthorityOf: async () => authority,
       startFlow: async () => {
         throw new Error('a GET starts nothing');
       },
@@ -2105,8 +2112,12 @@ describe('IdP-initiated SSO', () => {
   });
 
   it("starts the named connection only from the card's same-origin POST", async () => {
+    let authorityReads = 0;
     const { handoff, calls } = handoffWith({
-      ssoConnectionCard: async () => card,
+      ssoAuthorityOf: async () => {
+        authorityReads += 1;
+        return authority;
+      },
       startFlow: async () => ({ outcome: 'started', workosConnectionId: 'conn_1' }),
     });
     const binding = await bindingFor(arrival('203.0.113.21'), card);
@@ -2119,6 +2130,7 @@ describe('IdP-initiated SSO', () => {
     expect(location.origin + location.pathname).toBe('https://api.workos.com/sso/authorize');
     expect(location.searchParams.get('connection')).toBe('conn_1');
     expect(setCookies(result.response)[0]).toMatch(/^__Host-uts_flow_[0-9a-f]{16}=/);
+    expect(authorityReads).toBe(1);
     expect(calls).toMatchObject([
       {
         method: 'startFlow',
@@ -2126,6 +2138,7 @@ describe('IdP-initiated SSO', () => {
           provider: 'workos',
           ssoDomain: null,
           ssoConnectionId: CONNECTION,
+          ssoAuthority: authority,
           ssoConfirmed: { organizationId: 'org_1', domains: [DOMAIN] },
           intent: { kind: 'sign_in' },
         },
@@ -2135,7 +2148,7 @@ describe('IdP-initiated SSO', () => {
 
   it('re-renders the card for a POST whose confirmation does not bind', async () => {
     const { handoff, calls } = handoffWith({
-      ssoConnectionCard: async () => card,
+      ssoAuthorityOf: async () => authority,
       startFlow: async () => {
         throw new Error('an unbound post starts nothing');
       },
@@ -2159,7 +2172,7 @@ describe('IdP-initiated SSO', () => {
     };
     const { handoff, calls } = handoffWith(
       {
-        ssoConnectionCard: async () => card,
+        ssoAuthorityOf: async () => authority,
         startFlow: async () => {
           throw new Error('a stale card starts nothing');
         },
@@ -2181,14 +2194,37 @@ describe('IdP-initiated SSO', () => {
       domains: [DOMAIN],
       appOrganizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
     };
+    const currentAuthority: {
+      kind: 'ok';
+      appOrganizationId: string;
+      orgName: string;
+      workosOrganizationId: string;
+      workosConnectionIds: string[];
+      workosConnectionId: string;
+      verifiedDomains: string[];
+      enforcement: 'required';
+    } = {
+      kind: 'ok',
+      appOrganizationId: current.appOrganizationId,
+      orgName: 'Example',
+      workosOrganizationId: current.organizationId,
+      workosConnectionIds: [CONNECTION],
+      workosConnectionId: CONNECTION,
+      verifiedDomains: [DOMAIN],
+      enforcement: 'required',
+    };
     const { handoff, calls } = handoffWith({
-      ssoConnectionCard: async () => current,
+      ssoAuthorityOf: async () => currentAuthority,
       startFlow: async () => {
         throw new Error('a stale card starts nothing');
       },
     });
     const stale = await bindingFor(posted('203.0.113.28'), current);
     Object.assign(current, { organizationId: 'org_2', domains: ['new.example'] });
+    Object.assign(currentAuthority, {
+      workosOrganizationId: 'org_2',
+      verifiedDomains: ['new.example'],
+    });
     const result = await handoff(posted('203.0.113.28', stale), webPending());
     if (result.status !== 'interaction') throw new Error('expected a fresh confirmation card');
     expect(result.response.status).toBe(200);
@@ -2198,7 +2234,7 @@ describe('IdP-initiated SSO', () => {
 
   it('starts nothing for a confirmation posted from another site', async () => {
     const { handoff, calls } = handoffWith({
-      ssoConnectionCard: async () => card,
+      ssoAuthorityOf: async () => authority,
       startFlow: async () => {
         throw new Error('a cross-site post starts nothing');
       },
@@ -2216,7 +2252,7 @@ describe('IdP-initiated SSO', () => {
 
   it('answers the ordinary sign-in page when the connection is not one this issuer serves', async () => {
     const { handoff, calls } = handoffWith({
-      ssoConnectionCard: async () => undefined,
+      ssoAuthorityOf: async () => null,
       startFlow: async () => {
         throw new Error('an unknown connection starts nothing');
       },
@@ -2239,7 +2275,7 @@ describe('IdP-initiated SSO', () => {
     }
     let lookups = 0;
     const { handoff, calls } = handoffWith({
-      ssoConnectionCard: async () => {
+      ssoAuthorityOf: async () => {
         lookups += 1;
         throw new Error('a rate-limited lookup reads nothing');
       },
@@ -2254,7 +2290,7 @@ describe('IdP-initiated SSO', () => {
 
   it('reuses a session that signed in through the same connection, without a card', async () => {
     const { handoff, calls } = handoffWith(
-      { ssoConnectionCard: async () => card },
+      { ssoAuthorityOf: async () => authority },
       {
         sessionId: 'session-1',
         accountId: 'account-1',
@@ -2283,7 +2319,7 @@ describe('IdP-initiated SSO', () => {
     let storedReturnTo: string | null = null;
     const { handoff, calls } = handoffWith(
       {
-        ssoConnectionCard: async () => card,
+        ssoAuthorityOf: async () => authority,
         startFlow: async input => {
           storedReturnTo = input.returnTo;
           return { outcome: 'started', workosConnectionId: 'conn_1' };
@@ -2324,7 +2360,7 @@ describe('IdP-initiated SSO', () => {
     expect(stored).toContain('prompt=consent');
 
     // Cancellation returns to the stored flow URL: the old matching session must still see the card.
-    const afterCancel = handoffWith({ ssoConnectionCard: async () => card }, matching);
+    const afterCancel = handoffWith({ ssoAuthorityOf: async () => authority }, matching);
     const cancelled = await afterCancel.handoff(
       new Request(`${ISSUER}${stored}`, { headers: { Cookie: cookie } }),
       webPending()
@@ -2397,7 +2433,7 @@ describe('IdP-initiated SSO', () => {
     expect(completed).not.toContain('prompt=');
     const resumed = handoffWith(
       {
-        ssoConnectionCard: async () => card,
+        ssoAuthorityOf: async () => authority,
         startFlow: async () => {
           throw new Error('a completed return starts nothing');
         },
@@ -2413,7 +2449,7 @@ describe('IdP-initiated SSO', () => {
 
   it('shows the card when a live session did not sign in through the named connection', async () => {
     const { handoff, calls } = handoffWith(
-      { ssoConnectionCard: async () => card },
+      { ssoAuthorityOf: async () => authority },
       {
         sessionId: 'session-1',
         accountId: 'account-1',
@@ -2433,7 +2469,7 @@ describe('IdP-initiated SSO', () => {
 
   it('shows the ordinary page for a named connection this issuer cannot offer, even with a session', async () => {
     const { handoff, calls } = handoffWith(
-      { ssoConnectionCard: async () => undefined },
+      { ssoAuthorityOf: async () => null },
       {
         sessionId: 'session-1',
         accountId: 'account-1',
@@ -2452,7 +2488,7 @@ describe('IdP-initiated SSO', () => {
 
   it('shows the ordinary page when the authorization names no connection', async () => {
     const { handoff, calls } = handoffWith({
-      ssoConnectionCard: async () => {
+      ssoAuthorityOf: async () => {
         throw new Error('no connection means no card');
       },
       startFlow: async () => {
@@ -2488,7 +2524,7 @@ describe('IdP-initiated SSO', () => {
 
   it('reuses nothing for a session of the same connection but another organization', async () => {
     const { handoff, calls } = handoffWith(
-      { ssoConnectionCard: async () => card },
+      { ssoAuthorityOf: async () => authority },
       {
         sessionId: 'session-1',
         accountId: 'account-1',
@@ -2517,7 +2553,7 @@ describe('IdP-initiated SSO', () => {
     };
     const { handoff } = handoffWith(
       {
-        ssoConnectionCard: async () => card,
+        ssoAuthorityOf: async () => authority,
         startFlow: async () => {
           throw new Error('the picker starts nothing');
         },
@@ -2572,9 +2608,9 @@ describe('IdP-initiated SSO', () => {
     let lookups = 0;
     const { handoff } = handoffWith(
       {
-        ssoConnectionCard: async () => {
+        ssoAuthorityOf: async () => {
           lookups += 1;
-          return card;
+          return authority;
         },
       },
       {
@@ -2606,7 +2642,7 @@ describe('IdP-initiated SSO', () => {
     }
     const binding = await bindingFor(posted(ip), card);
     const { handoff } = handoffWith({
-      ssoConnectionCard: async () => card,
+      ssoAuthorityOf: async () => authority,
       startFlow: async () => ({ outcome: 'started', workosConnectionId: 'conn_1' }),
     });
     const result = await handoff(posted(ip, binding), webPending());
@@ -2619,7 +2655,7 @@ describe('IdP-initiated SSO', () => {
     const ip = '203.0.113.33';
     const binding = await bindingFor(posted(ip), card);
     const { handoff, calls } = handoffWith({
-      ssoConnectionCard: async () => card,
+      ssoAuthorityOf: async () => authority,
       startFlow: async () => ({ outcome: 'no_sso_connection' }),
     });
     const result = await handoff(posted(ip, binding), webPending());
@@ -2640,7 +2676,7 @@ describe('IdP-initiated SSO', () => {
     }
     let lookups = 0;
     const { handoff, calls } = handoffWith({
-      ssoConnectionCard: async () => {
+      ssoAuthorityOf: async () => {
         lookups += 1;
         throw new Error('a rate-limited POST reads no card');
       },
@@ -2652,7 +2688,7 @@ describe('IdP-initiated SSO', () => {
     expect(lookups).toBe(0);
     expect(calls).toEqual([]);
     // The exhausted POST window leaves the GETs alone: the same address still sees the card.
-    const fresh = handoffWith({ ssoConnectionCard: async () => card });
+    const fresh = handoffWith({ ssoAuthorityOf: async () => authority });
     const shown = await fresh.handoff(arrival(ip), webPending());
     if (shown.status !== 'interaction') throw new Error('expected the confirmation card');
     expect(await shown.response.text()).toContain(`Continue with ${DOMAIN} SSO`);
@@ -2674,9 +2710,9 @@ describe('IdP-initiated SSO', () => {
     };
     const { handoff, calls } = handoffWith(
       {
-        ssoConnectionCard: async () => {
+        ssoAuthorityOf: async () => {
           lookups += 1;
-          return card;
+          return authority;
         },
       },
       () => ({ ...matching, amr: [...matching.amr] })
@@ -2719,9 +2755,9 @@ describe('IdP-initiated SSO', () => {
     const ip = '203.0.113.38';
     let lookups = 0;
     const { handoff } = handoffWith({
-      ssoConnectionCard: async () => {
+      ssoAuthorityOf: async () => {
         lookups += 1;
-        return card;
+        return authority;
       },
       startFlow: async () => ({ outcome: 'started', workosConnectionId: 'conn_1' }),
     });
@@ -2762,9 +2798,9 @@ describe('IdP-initiated SSO', () => {
     };
     const { handoff, calls } = handoffWith(
       {
-        ssoConnectionCard: async () => {
+        ssoAuthorityOf: async () => {
           lookups += 1;
-          return card;
+          return authority;
         },
         startFlow: async () => {
           throw new Error('a cross-site post starts nothing');
@@ -2807,7 +2843,7 @@ describe('IdP-initiated SSO', () => {
     };
     const { handoff, calls } = handoffWith(
       {
-        ssoConnectionCard: async () => card,
+        ssoAuthorityOf: async () => authority,
         startFlow: async () => {
           throw new Error('a stale card starts nothing');
         },
@@ -2843,11 +2879,16 @@ describe('IdP-initiated SSO', () => {
       domains: ['new.example'],
       appOrganizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
     };
+    const changedAuthority: Extract<OrgAuthority, { kind: 'ok' }> = {
+      ...authority,
+      workosOrganizationId: changed.organizationId,
+      verifiedDomains: changed.domains,
+    };
     let cardReads = 0;
     const { handoff, calls } = handoffWith({
-      ssoConnectionCard: async () => {
+      ssoAuthorityOf: async () => {
         cardReads += 1;
-        return cardReads === 1 ? card : changed;
+        return cardReads === 1 ? authority : changedAuthority;
       },
       startFlow: async () => ({ outcome: 'sso_changed' }),
     });

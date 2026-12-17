@@ -14,6 +14,7 @@ import {
 import type { AuthorizationHandoff, HandoffResult, PendingAuthorization } from '../oauth/authorize';
 import { classifyFailure } from '../oauth/errors';
 import { readBoundedText } from '../request-body';
+import type { OrgAuthority } from '../sso-authority/ports';
 import { isCliOrgPermissionPolicy } from '../subjects/selected-sso';
 import { sha256 } from '../token/credentials';
 import type { SignInDeps } from './deps';
@@ -31,7 +32,7 @@ import {
   unavailablePage,
 } from './pages';
 import type { SsoConfig } from './providers/config';
-import type { SsoConnectionCard } from './providers/flow-store';
+import { type SsoConnectionCard, ssoConnectionCardOf } from './providers/flow-store';
 import { authorizationFormBinding, idpConfirmationBinding, isSameOriginPost } from './requests';
 import { sessionCookieValue } from './session';
 import { bindSignupJa4Cookie } from './signup/ja4';
@@ -54,7 +55,12 @@ export async function requestSession(
 }
 
 /** The confirmation a browser must post back for an IdP-initiated sign-in's connection. */
-type IdpChoice = { card: SsoConnectionCard; binding: string; alternative: string };
+type IdpChoice = {
+  card: SsoConnectionCard;
+  authority: OrgAuthority;
+  binding: string;
+  alternative: string;
+};
 
 /**
  * The connection an IdP-initiated sign-in named, with the card that offers it and the binding the
@@ -72,7 +78,9 @@ async function idpChoice(
   session: BrowserSession | null
 ): Promise<IdpChoice | null> {
   try {
-    const card = await deps.methods.ssoConnectionCard?.(connectionId);
+    const authority = (await deps.methods.ssoAuthorityOf?.(connectionId)) ?? null;
+    if (authority === null) return null;
+    const card = ssoConnectionCardOf(authority, connectionId);
     if (card === undefined) return null;
     const url = new URL(request.url);
     const alternative = new URL(url);
@@ -81,6 +89,7 @@ async function idpChoice(
     alternative.searchParams.set(UTS_SIGNIN_CHOICE_PARAM, '1');
     return {
       card,
+      authority,
       binding: await idpConfirmationBinding(
         {
           connectionId,
@@ -142,7 +151,8 @@ async function idpResponse(
         sso,
         choice.card,
         returnTo,
-        'page'
+        'page',
+        { authority: choice.authority }
       );
       if (started.kind === 'started') return started.response;
       if (started.kind !== 'changed') return null;

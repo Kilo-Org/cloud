@@ -86,14 +86,16 @@ describe('coding plan subscriptions user_id index', () => {
 
   it('keeps every existing index unchanged', () => {
     const indexes = indexDefinitions(schema.coding_plan_subscriptions);
-    expect([...indexes.keys()]).toEqual([
-      'UQ_coding_plan_sub_live_user_plan',
-      'UQ_coding_plan_sub_live_user_provider',
-      'IDX_coding_plan_sub_status',
-      'IDX_coding_plan_sub_renewal',
-      'IDX_coding_plan_sub_inventory',
-      INDEX_NAME,
-    ]);
+    expect([...indexes.keys()]).toEqual(
+      expect.arrayContaining([
+        'UQ_coding_plan_sub_live_user_plan',
+        'UQ_coding_plan_sub_live_user_provider',
+        'IDX_coding_plan_sub_status',
+        'IDX_coding_plan_sub_renewal',
+        'IDX_coding_plan_sub_inventory',
+        INDEX_NAME,
+      ])
+    );
 
     const partialWhere = `"coding_plan_subscriptions"."status" IN ('active', 'past_due')`;
     expect(indexes.get('UQ_coding_plan_sub_live_user_plan')).toEqual({

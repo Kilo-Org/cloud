@@ -262,6 +262,8 @@ const SIGNED_OUT_AUTHORITY_KINDS: ReadonlySet<BrowserAuthorityRead['kind']> = ne
   'ended',
   'stale',
   'unbound',
+  'recoverable',
+  'missing_credential',
 ]);
 
 async function handlerInner(

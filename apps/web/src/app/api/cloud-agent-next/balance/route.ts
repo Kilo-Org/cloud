@@ -78,9 +78,11 @@ export async function POST(request: Request): Promise<Response> {
     request.headers.has('x-kilocode-organizationid')
   )
     return status(403);
-  const user = await findUserById(caller.subject);
+  const [user, session] = await Promise.all([
+    findUserById(caller.subject),
+    queryPersonalRuntimeControlTarget(db, caller.subject, sessionId),
+  ]);
   if (!user || user.blocked_at || user.blocked_reason) return status(401);
-  const session = await queryPersonalRuntimeControlTarget(db, user.id, sessionId);
   if (!session) return status(403);
   const { balance } = await getBalanceAndOrgSettings(undefined, user);
   return status(balance >= 1 ? 204 : 402);

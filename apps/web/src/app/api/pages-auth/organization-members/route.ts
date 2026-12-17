@@ -1,6 +1,11 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
+import {
+  admitsSsoPolicy,
+  resolveEffectiveOrganizationSsoPolicy,
+  type EffectiveOrganizationSsoPolicy,
+} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
 import {
   checkFirewallRateLimit,
@@ -13,7 +18,7 @@ import {
 } from '@/lib/organizations/organization-member-search';
 import { PAGES_AUTH_MEMBERS_GRANT, pagesAuthCaller } from '@/lib/pages-auth/pages-auth-caller';
 import { isPagesMemberSearchEnabled } from '@/lib/pages-auth/pages-directory';
-import { isPagesMemberSearchProofFor } from '@/lib/pages-auth/pages-member-search-proof';
+import { verifyPagesMemberSearchProof } from '@/lib/pages-auth/pages-member-search-proof';
 
 /**
  * Vercel Firewall rules this route counts against. Both must exist in the
@@ -97,7 +102,11 @@ export const POST = withRestTiming(
     const caller = await pagesAuthCaller(request, audience, PAGES_AUTH_MEMBERS_GRANT);
     if ('refusal' in caller) return caller.refusal;
 
-    if (!(await isPagesMemberSearchProofFor(input.proof, { userId: searcherId, audience }))) {
+    const verifiedProof = await verifyPagesMemberSearchProof(input.proof, {
+      userId: searcherId,
+      audience,
+    });
+    if (!verifiedProof) {
       return refuse(401, 'invalid_proof');
     }
 
@@ -129,6 +138,25 @@ export const POST = withRestTiming(
       { retryAfterSeconds: RATE_LIMIT_WINDOW_SECONDS }
     );
     if (deploymentRefusal) return deploymentRefusal;
+
+    let policy: EffectiveOrganizationSsoPolicy;
+    try {
+      policy = await resolveEffectiveOrganizationSsoPolicy(input.organization_id);
+    } catch {
+      return NextResponse.json(
+        { error: 'temporarily_unavailable' },
+        {
+          status: 503,
+          headers: {
+            'Cache-Control': 'no-store',
+            'Retry-After': String(RATE_LIMIT_WINDOW_SECONDS),
+          },
+        }
+      );
+    }
+    if (!admitsSsoPolicy(policy, verifiedProof.ssoProof)) {
+      return refuse(403, 'sso_required');
+    }
 
     const members = await findOrganizationMembers(
       searcherId,

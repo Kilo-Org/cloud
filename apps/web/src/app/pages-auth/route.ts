@@ -3,7 +3,10 @@ import {
   renderUtsHtmlPage,
   utsHtmlSecurityHeaders,
 } from '@kilocode/web-shared/lib/uts-bff/html-page';
-import { getUserFromSessionForCredentialIssuanceOrRedirect } from '@kilocode/web-shared/lib/user/server';
+import {
+  getUserFromSessionForCredentialIssuance,
+  userOrRedirect,
+} from '@kilocode/web-shared/lib/user/server';
 import { isPagesAuthAudience, pagesAuthCallbackUrl } from '@/lib/pages-auth/pages-auth-clients';
 import {
   createPagesAuthCode,
@@ -69,11 +72,32 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     state,
     challenge,
   }).toString()}`;
-  const user = await getUserFromSessionForCredentialIssuanceOrRedirect(
+  const auth = await getUserFromSessionForCredentialIssuance({
+    DANGEROUS_allowBlockedUsers: true,
+  });
+  const user = await userOrRedirect(
+    auth,
     `/users/sign_in?callbackPath=${encodeURIComponent(returnPath)}`
   );
 
-  const code = await createPagesAuthCode({ userId: user.id, audience, state, challenge });
+  // Only verified provenance travels: a UTS browser session attests the WorkOS organization it
+  // signed through, while a legacy NextAuth session carries its Kilo source organization.
+  const sso =
+    auth.browserSessionFamily === 'uts'
+      ? auth.browserSessionSsoOrganization === undefined
+        ? {}
+        : { ssoWorkosOrganizationId: auth.browserSessionSsoOrganization }
+      : auth.ssoSourceOrganizationId === undefined
+        ? {}
+        : { ssoSourceOrganizationId: auth.ssoSourceOrganizationId };
+
+  const code = await createPagesAuthCode({
+    userId: user.id,
+    audience,
+    state,
+    challenge,
+    ...sso,
+  });
   const callbackUrl = pagesAuthCallbackUrl(audience, { code, state });
   if (!callbackUrl) return invalidLink();
   const response = NextResponse.redirect(callbackUrl, 303);

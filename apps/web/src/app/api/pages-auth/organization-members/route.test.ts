@@ -6,6 +6,12 @@ import {
   addUserToOrganization,
   createOrganization,
 } from '@kilocode/web-shared/lib/organizations/organizations';
+import {
+  browserSsoProof,
+  interactiveSsoProof,
+  resolveEffectiveOrganizationSsoPolicy,
+  type EffectiveOrganizationSsoPolicy,
+} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { __test__ as rateLimitTest } from '@/lib/auth/firewall-rate-limit';
 import { createPagesAuthCode } from '@/lib/pages-auth/pages-auth-code';
@@ -19,6 +25,12 @@ import { POST } from './route';
 
 jest.mock('@vercel/firewall');
 jest.mock('@sentry/nextjs');
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
+  ...(jest.requireActual(
+    '@kilocode/web-shared/lib/organizations/organization-sso-policy'
+  ) as object),
+  resolveEffectiveOrganizationSsoPolicy: jest.fn(),
+}));
 jest.mock('@/lib/internal-api-auth', () => ({
   webStsDeployment: jest.fn(),
   verifyServiceToken: jest.fn(),
@@ -28,6 +40,9 @@ jest.mock('@/lib/internal-api-auth', () => ({
 
 const mockCheckRateLimit = jest.mocked(checkRateLimit);
 const mockCaptureMessage = jest.mocked(captureMessage);
+const mockResolveEffectiveOrganizationSsoPolicy = jest.mocked(
+  resolveEffectiveOrganizationSsoPolicy
+);
 
 /** The retired production deployment; no longer a client. */
 const PAGES_RETIRED = 'pages';
@@ -119,6 +134,10 @@ describe('POST /api/pages-auth/organization-members', () => {
     acceptSts();
     rateLimitTest.resetReportThrottle();
     mockCheckRateLimit.mockResolvedValue({ rateLimited: false });
+    mockResolveEffectiveOrganizationSsoPolicy.mockImplementation(async organizationId => ({
+      status: 'not_required',
+      organizationId,
+    }));
     setMemberSearch(undefined);
   });
 
@@ -278,6 +297,122 @@ describe('POST /api/pages-auth/organization-members', () => {
       expect(response.status).toBe(401);
       expect(await response.json()).toEqual({ error: 'invalid_proof' });
     }
+  });
+
+  describe('organization SSO enforcement', () => {
+    const requiredPolicy = (
+      overrides: Partial<Extract<EffectiveOrganizationSsoPolicy, { status: 'required' }>> = {}
+    ): EffectiveOrganizationSsoPolicy => ({
+      status: 'required',
+      organizationId: organization.id,
+      source: 'self',
+      sourceOrganizationId: organization.id,
+      domains: ['example.test'],
+      ...overrides,
+    });
+
+    test('refuses an SSO-required organization when the proof has no SSO provenance', async () => {
+      mockResolveEffectiveOrganizationSsoPolicy.mockResolvedValueOnce(requiredPolicy());
+
+      const response = await call(await searchBody());
+
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({ error: 'sso_required' });
+      expect(response.headers.get('cache-control')).toBe('no-store');
+    });
+
+    test('refuses an SSO-required organization when the proof names another organization', async () => {
+      mockResolveEffectiveOrganizationSsoPolicy.mockResolvedValueOnce(
+        requiredPolicy({ workosOrganizationId: 'org_workos_target' })
+      );
+
+      const response = await call(
+        await searchBody({
+          proof: await createPagesMemberSearchProof({
+            userId: searcher.id,
+            audience: PAGES_DEV,
+            ssoProof: interactiveSsoProof({
+              amr: ['sso'],
+              workosOrganizationId: 'org_workos_other',
+            }),
+          }),
+        })
+      );
+
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({ error: 'sso_required' });
+    });
+
+    test('admits an SSO-required organization when the proof carries its provenance', async () => {
+      mockResolveEffectiveOrganizationSsoPolicy.mockResolvedValueOnce(
+        requiredPolicy({ workosOrganizationId: 'org_workos_target' })
+      );
+
+      const response = await call(
+        await searchBody({
+          proof: await createPagesMemberSearchProof({
+            userId: searcher.id,
+            audience: PAGES_DEV,
+            ssoProof: browserSsoProof({ workosOrganizationId: 'org_workos_target' }),
+          }),
+        })
+      );
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({
+        members: [
+          {
+            id: colleague.id,
+            name: 'Jessica Alvarez',
+            image_url: 'https://example.com/jessica.png',
+          },
+        ],
+      });
+    });
+
+    test('admits an organization inheriting an SSO parent policy through that parent provenance', async () => {
+      mockResolveEffectiveOrganizationSsoPolicy.mockResolvedValueOnce(
+        requiredPolicy({
+          source: 'direct_parent',
+          sourceOrganizationId: 'parent-org-1',
+        })
+      );
+
+      const response = await call(
+        await searchBody({
+          proof: await createPagesMemberSearchProof({
+            userId: searcher.id,
+            audience: PAGES_DEV,
+            ssoProof: browserSsoProof({ kiloSourceOrganizationId: 'parent-org-1' }),
+          }),
+        })
+      );
+
+      expect(response.status).toBe(200);
+    });
+
+    test('refuses a misconfigured organization policy', async () => {
+      mockResolveEffectiveOrganizationSsoPolicy.mockResolvedValueOnce({
+        status: 'misconfigured',
+        organizationId: organization.id,
+        reason: 'ambiguous_domain',
+      });
+
+      const response = await call(await searchBody());
+
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({ error: 'sso_required' });
+    });
+
+    test('fails closed with 503 and Retry-After when the policy lookup fails', async () => {
+      mockResolveEffectiveOrganizationSsoPolicy.mockRejectedValueOnce(new Error('database down'));
+
+      const response = await call(await searchBody());
+
+      expect(response.status).toBe(503);
+      expect(response.headers.get('retry-after')).toBe('60');
+      expect(await response.json()).toEqual({ error: 'temporarily_unavailable' });
+    });
   });
 
   test('refuses a searcher with no membership of their own', async () => {

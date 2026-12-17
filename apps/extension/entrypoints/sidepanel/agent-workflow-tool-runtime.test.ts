@@ -4,6 +4,7 @@ import type { Mock } from 'vitest';
 import { getDefaultStore } from 'jotai';
 import type { WorkflowToolCallEvent } from '@/src/shared/agent-conversation';
 import {
+  AGENT_WORKFLOWS_INDEX_STORAGE_KEY,
   AGENT_WORKFLOWS_STORAGE_KEY,
   PENDING_WORKFLOW_SAVE_STORAGE_KEY,
   WORKFLOW_SETTINGS_STORAGE_KEY,
@@ -118,6 +119,45 @@ describe('search_workflows', () => {
       ctx
     );
     expect(result.ok).toBe(false);
+  });
+
+  it('reads workflow metadata from the index without loading script bodies', async () => {
+    const getItem = vi.fn((key: string) => {
+      if (key === AGENT_WORKFLOWS_INDEX_STORAGE_KEY) {
+        return Promise.resolve([
+          {
+            createdAt: 100,
+            description: 'A test',
+            id: 'wf-1',
+            name: 'My Workflow',
+            scopeOrigin: 'https://example.com',
+            updatedAt: 200,
+          },
+        ]);
+      }
+      return Promise.reject(new Error(`unexpected read: ${key}`));
+    });
+    const ctx = createBaseCtx({
+      storage: {
+        getItem: key => getItem(key),
+        removeItem: vi.fn().mockResolvedValue(undefined),
+        setItem: vi.fn().mockResolvedValue(undefined),
+      },
+    });
+
+    const result = await executeWorkflowToolCall(createToolCall('search_workflows'), ctx);
+    expect(result).toStrictEqual({
+      ok: true,
+      value: {
+        results: [
+          expect.objectContaining({
+            id: 'wf-1',
+            name: 'My Workflow',
+          }),
+        ],
+      },
+    });
+    expect(getItem).toHaveBeenCalledExactlyOnceWith(AGENT_WORKFLOWS_INDEX_STORAGE_KEY);
   });
 });
 
@@ -1065,6 +1105,37 @@ describe('delete_workflow', () => {
       ok: false,
     });
     expect(setItem).not.toHaveBeenCalled();
+  });
+
+  it('deletes with a single storage read', async () => {
+    const getItem = vi.fn().mockResolvedValue([
+      {
+        createdAt: 100,
+        description: 'desc',
+        id: 'wf-1',
+        name: 'My WF',
+        scopeOrigin: 'https://example.com',
+        script: 'return 1;',
+        updatedAt: 200,
+      },
+    ]);
+    const ctx = createBaseCtx({
+      storage: {
+        getItem,
+        removeItem: vi.fn().mockResolvedValue(undefined),
+        setItem: vi.fn().mockResolvedValue(undefined),
+      },
+    });
+
+    const result = await executeWorkflowToolCall(
+      createToolCall('delete_workflow', { workflowId: 'wf-1' }),
+      ctx
+    );
+    expect(result).toStrictEqual({
+      ok: true,
+      value: { deleted: true, name: 'My WF', workflowId: 'wf-1' },
+    });
+    expect(getItem).toHaveBeenCalledExactlyOnceWith(AGENT_WORKFLOWS_STORAGE_KEY);
   });
 
   it('refuses to delete in safe mode without toggle', async () => {

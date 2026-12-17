@@ -1,5 +1,5 @@
 /* eslint-disable max-lines -- Contract review repairs added tests for pathPrefix/startUrl clearing; splitting would obscure coverage. */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_WORKFLOW_SETTINGS,
   MAX_WORKFLOW_COUNT,
@@ -12,6 +12,9 @@ import type {
   PendingAgentWorkflowDraft,
 } from './agent-workflows';
 import {
+  AGENT_WORKFLOWS_CACHE_MAX_SIZE,
+  AGENT_WORKFLOWS_CACHE_TTL_MS,
+  AGENT_WORKFLOWS_INDEX_STORAGE_KEY,
   AGENT_WORKFLOWS_STORAGE_KEY,
   AgentWorkflowStoreFullError,
   PENDING_WORKFLOW_SAVE_STORAGE_KEY,
@@ -19,6 +22,9 @@ import {
   addAgentWorkflow,
   clearPendingWorkflowDraft,
   deleteAgentWorkflow,
+  invalidateAgentWorkflowsCache,
+  loadAgentWorkflowById,
+  loadAgentWorkflowMetadata,
   loadAgentWorkflows,
   loadPendingWorkflowDraft,
   loadWorkflowSettings,
@@ -464,5 +470,280 @@ describe('workflow params storage', () => {
     const created = await baseCreate(storage, { params });
     const updated = await updateAgentWorkflow(storage, created.id, { name: 'Renamed' });
     expect(updated.params).toStrictEqual(params);
+  });
+});
+
+describe('workflow metadata index and cache', () => {
+  it('writes a metadata-only index alongside the canonical workflows', async () => {
+    const storage = createStorage();
+    const saved = await baseCreate(storage, { name: 'Indexed' });
+
+    const index = storage.values.get(AGENT_WORKFLOWS_INDEX_STORAGE_KEY);
+    expect(index).toStrictEqual([expect.objectContaining({ id: saved.id, name: 'Indexed' })]);
+    expect(JSON.stringify(index)).not.toContain('"script"');
+
+    const canonical = storage.values.get(AGENT_WORKFLOWS_STORAGE_KEY);
+    expect(canonical).toStrictEqual([expect.objectContaining({ script: baseInput.script })]);
+  });
+
+  it('falls back to the canonical store when the index is absent or malformed without writing', async () => {
+    const stored: AgentWorkflow = {
+      ...baseInput,
+      approvedScriptHash: undefined,
+      createdAt: 1,
+      id: 'wf-legacy',
+      updatedAt: 2,
+    };
+
+    const legacy = createStorage();
+    legacy.values.set(AGENT_WORKFLOWS_STORAGE_KEY, [stored]);
+    const legacyMetadata = await loadAgentWorkflowMetadata(legacy);
+    expect(legacyMetadata.map(item => item.id)).toStrictEqual(['wf-legacy']);
+    expect(legacy.values.has(AGENT_WORKFLOWS_INDEX_STORAGE_KEY)).toBe(false);
+
+    const malformed = createStorage();
+    malformed.values.set(AGENT_WORKFLOWS_STORAGE_KEY, [stored]);
+    malformed.values.set(AGENT_WORKFLOWS_INDEX_STORAGE_KEY, { bad: true });
+    const malformedMetadata = await loadAgentWorkflowMetadata(malformed);
+    expect(malformedMetadata.map(item => item.id)).toStrictEqual(['wf-legacy']);
+    expect(malformed.values.get(AGENT_WORKFLOWS_INDEX_STORAGE_KEY)).toStrictEqual({ bad: true });
+  });
+
+  it('loads metadata from the index without reading the canonical scripts blob', async () => {
+    const getItem = vi.fn((key: string) => {
+      if (key === AGENT_WORKFLOWS_INDEX_STORAGE_KEY) {
+        return Promise.resolve([
+          {
+            createdAt: 1,
+            description: 'Indexed',
+            id: 'wf-indexed',
+            name: 'Indexed',
+            scopeOrigin: 'https://example.com',
+            updatedAt: 2,
+          },
+        ]);
+      }
+      return Promise.reject(new Error(`unexpected read: ${key}`));
+    });
+    const storage: AgentWorkflowsStorageArea = {
+      getItem: key => getItem(key),
+      removeItem: vi.fn(),
+      setItem: vi.fn(),
+    };
+
+    const metadata = await loadAgentWorkflowMetadata(storage);
+    expect(metadata.map(item => item.id)).toStrictEqual(['wf-indexed']);
+    expect(getItem).toHaveBeenCalledExactlyOnceWith(AGENT_WORKFLOWS_INDEX_STORAGE_KEY);
+  });
+
+  it('loads a single workflow by id without validating sibling entries', async () => {
+    const storage = createStorage();
+    const saved: AgentWorkflow = {
+      ...baseInput,
+      approvedScriptHash: undefined,
+      createdAt: 1,
+      id: 'target',
+      name: 'Target',
+      updatedAt: 2,
+    };
+    storage.values.set(AGENT_WORKFLOWS_STORAGE_KEY, [
+      { id: 'broken', name: '', script: 's'.repeat(MAX_WORKFLOW_SCRIPT_LENGTH + 1) },
+      saved,
+    ]);
+
+    const loaded = await loadAgentWorkflowById(storage, saved.id);
+    expect(loaded?.id).toBe(saved.id);
+    expect(loaded?.script).toBe(baseInput.script);
+    await expect(loadAgentWorkflowById(storage, 'missing')).resolves.toBeUndefined();
+  });
+
+  it('deleteAgentWorkflow returns the deleted workflow after a single read', async () => {
+    const values = new Map<string, unknown>();
+    const getItem = vi.fn((key: string) => values.get(key));
+    const setItem = vi.fn((key: string, value: unknown) => {
+      values.set(key, value);
+    });
+    const storage: AgentWorkflowsStorageArea = {
+      getItem: key => getItem(key),
+      removeItem: vi.fn(),
+      setItem: (key, value) => setItem(key, value),
+    };
+
+    await saveAgentWorkflows(storage, [
+      { ...baseInput, approvedScriptHash: undefined, createdAt: 1, id: 'wf-1', updatedAt: 1 },
+      { ...baseInput, approvedScriptHash: undefined, createdAt: 2, id: 'wf-2', updatedAt: 2 },
+    ]);
+    getItem.mockClear();
+    setItem.mockClear();
+
+    const deleted = await deleteAgentWorkflow(storage, 'wf-1');
+    expect(deleted).toMatchObject({ id: 'wf-1' });
+    expect(getItem).toHaveBeenCalledExactlyOnceWith(AGENT_WORKFLOWS_STORAGE_KEY);
+    expect(values.get(AGENT_WORKFLOWS_STORAGE_KEY)).toMatchObject([{ id: 'wf-2' }]);
+    expect(values.get(AGENT_WORKFLOWS_INDEX_STORAGE_KEY)).toMatchObject([{ id: 'wf-2' }]);
+  });
+
+  it('deleteAgentWorkflow skips persistence and returns undefined when the id is absent', async () => {
+    const values = new Map<string, unknown>();
+    const getItem = vi.fn((key: string) => values.get(key));
+    const setItem = vi.fn((key: string, value: unknown) => {
+      values.set(key, value);
+    });
+    const storage: AgentWorkflowsStorageArea = {
+      getItem: key => getItem(key),
+      removeItem: vi.fn(),
+      setItem: (key, value) => setItem(key, value),
+    };
+    await saveAgentWorkflows(storage, [
+      { ...baseInput, approvedScriptHash: undefined, createdAt: 1, id: 'wf-1', updatedAt: 1 },
+    ]);
+    getItem.mockClear();
+    setItem.mockClear();
+
+    await expect(deleteAgentWorkflow(storage, 'missing')).resolves.toBeUndefined();
+    expect(getItem).toHaveBeenCalledExactlyOnceWith(AGENT_WORKFLOWS_STORAGE_KEY);
+    expect(setItem).not.toHaveBeenCalled();
+  });
+
+  const createWatchableStorage = (values: Map<string, unknown>) => {
+    const getItem = vi.fn((key: string) => values.get(key));
+    const setItem = vi.fn((key: string, value: unknown) => {
+      values.set(key, value);
+    });
+    const callbacks = new Map<string, () => void>();
+    const unwatch = vi.fn();
+    const watch = vi.fn((key: string, callback: () => void) => {
+      callbacks.set(key, callback);
+      return unwatch;
+    });
+    const storage: AgentWorkflowsStorageArea = {
+      getItem: key => getItem(key),
+      removeItem: vi.fn(),
+      setItem: (key, value) => setItem(key, value),
+      watch: (key, callback) => watch(key, callback),
+    };
+    return { callbacks, getItem, setItem, storage, unwatch, watch };
+  };
+
+  it('caches watchable reads until TTL expiry, external watch notification, or explicit invalidation', async () => {
+    const now = vi.spyOn(Date, 'now');
+    try {
+      now.mockReturnValue(1_000_000);
+      const values = new Map<string, unknown>();
+      const saved: AgentWorkflow = {
+        ...baseInput,
+        approvedScriptHash: undefined,
+        createdAt: 1,
+        id: 'wf-1',
+        updatedAt: 1,
+      };
+      values.set(AGENT_WORKFLOWS_STORAGE_KEY, [saved]);
+      const { callbacks, getItem, storage } = createWatchableStorage(values);
+
+      await loadAgentWorkflows(storage);
+      await loadAgentWorkflows(storage);
+      expect(getItem).toHaveBeenCalledTimes(1);
+
+      callbacks.get(AGENT_WORKFLOWS_STORAGE_KEY)?.();
+      await loadAgentWorkflows(storage);
+      expect(getItem).toHaveBeenCalledTimes(2);
+
+      invalidateAgentWorkflowsCache(storage);
+      await loadAgentWorkflows(storage);
+      expect(getItem).toHaveBeenCalledTimes(3);
+
+      now.mockReturnValue(1_000_000 + AGENT_WORKFLOWS_CACHE_TTL_MS + 1);
+      await loadAgentWorkflows(storage);
+      expect(getItem).toHaveBeenCalledTimes(4);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('bounds the number of cached storage areas and unwatches evicted entries', async () => {
+    const storages = Array.from(
+      { length: AGENT_WORKFLOWS_CACHE_MAX_SIZE + 1 },
+      (_unused, index) => {
+        const values = new Map<string, unknown>([
+          [
+            AGENT_WORKFLOWS_STORAGE_KEY,
+            [
+              {
+                ...baseInput,
+                approvedScriptHash: undefined,
+                createdAt: index,
+                id: `wf-${index}`,
+                updatedAt: index,
+              },
+            ],
+          ],
+        ]);
+        return createWatchableStorage(values);
+      }
+    );
+
+    for (const item of storages) {
+      await loadAgentWorkflows(item.storage);
+    }
+
+    const first = storages[0];
+    expect(first?.unwatch).toHaveBeenCalledTimes(2);
+    const last = storages.at(-1);
+    expect(last?.unwatch).not.toHaveBeenCalled();
+  });
+
+  it('does not commit a stale in-flight read after invalidation', async () => {
+    const values = new Map<string, unknown>();
+    const stale: AgentWorkflow = {
+      ...baseInput,
+      approvedScriptHash: undefined,
+      createdAt: 1,
+      id: 'stale',
+      updatedAt: 1,
+    };
+    const fresh: AgentWorkflow = { ...stale, id: 'fresh', name: 'Fresh' };
+    const { promise: firstRead, resolve: resolveFirst } = Promise.withResolvers<unknown>();
+    let calls = 0;
+    const getItem = vi.fn(() => {
+      calls += 1;
+      if (calls === 1) {
+        return firstRead;
+      }
+      return values.get(AGENT_WORKFLOWS_STORAGE_KEY);
+    });
+    const storage: AgentWorkflowsStorageArea = {
+      getItem: () => getItem(),
+      removeItem: vi.fn(),
+      setItem: vi.fn(),
+      watch: () => () => {},
+    };
+
+    const pending = loadAgentWorkflows(storage);
+    invalidateAgentWorkflowsCache(storage);
+    values.set(AGENT_WORKFLOWS_STORAGE_KEY, [fresh]);
+    resolveFirst([stale]);
+
+    await expect(pending).resolves.toMatchObject([{ id: 'stale' }]);
+    await expect(loadAgentWorkflows(storage)).resolves.toMatchObject([{ id: 'fresh' }]);
+    expect(getItem).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps workflow settings uncached', async () => {
+    const storage = createStorage();
+    storage.values.set(WORKFLOW_SETTINGS_STORAGE_KEY, {
+      allowWorkflowsInSafeMode: false,
+      autoApproveWorkflowChanges: false,
+      autoApproveWorkflowRuns: false,
+    });
+    const first = await loadWorkflowSettings(storage);
+    expect(first.autoApproveWorkflowRuns).toBe(false);
+
+    storage.values.set(WORKFLOW_SETTINGS_STORAGE_KEY, {
+      allowWorkflowsInSafeMode: false,
+      autoApproveWorkflowChanges: false,
+      autoApproveWorkflowRuns: true,
+    });
+    const second = await loadWorkflowSettings(storage);
+    expect(second.autoApproveWorkflowRuns).toBe(true);
   });
 });

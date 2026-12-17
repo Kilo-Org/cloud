@@ -40,6 +40,12 @@ export interface AgentWorkflow {
   updatedAt: number;
 }
 
+/**
+ * Lightweight workflow record stored in the metadata index and used by
+ * search/preflight paths that never need the script body.
+ */
+export type AgentWorkflowMetadata = Omit<AgentWorkflow, 'script'>;
+
 export type AgentWorkflowInput = Omit<
   AgentWorkflow,
   'id' | 'createdAt' | 'updatedAt' | 'approvedScriptHash'
@@ -87,6 +93,21 @@ export const agentWorkflowSchema = z
     pathPrefix: z.string().optional(),
     scopeOrigin: z.string(),
     script: z.string().max(MAX_WORKFLOW_SCRIPT_LENGTH),
+    startUrl: z.string().optional(),
+    updatedAt: z.number(),
+  })
+  .strip();
+
+export const agentWorkflowMetadataSchema = z
+  .object({
+    approvedScriptHash: z.string().optional(),
+    createdAt: z.number(),
+    description: z.string().max(MAX_WORKFLOW_DESCRIPTION_LENGTH),
+    id: z.string().min(1),
+    name: z.string().max(MAX_WORKFLOW_NAME_LENGTH),
+    params: workflowParamsSchema.optional(),
+    pathPrefix: z.string().optional(),
+    scopeOrigin: z.string(),
     startUrl: z.string().optional(),
     updatedAt: z.number(),
   })
@@ -197,11 +218,11 @@ const formatWorkflowScope = (workflow: Pick<AgentWorkflow, 'scopeOrigin' | 'path
  * another site is still findable (its startUrl lets it run from anywhere).
  * In-scope matches rank first. Capped at WORKFLOW_SEARCH_RESULT_COUNT.
  */
-export const searchAgentWorkflows = (
-  workflows: readonly AgentWorkflow[],
+export const searchAgentWorkflows = <TWorkflow extends AgentWorkflowMetadata>(
+  workflows: readonly TWorkflow[],
   currentUrl: string,
   query?: string
-): AgentWorkflow[] => {
+): TWorkflow[] => {
   const trimmedQuery = (query ?? '').trim();
 
   if (trimmedQuery.length === 0) {

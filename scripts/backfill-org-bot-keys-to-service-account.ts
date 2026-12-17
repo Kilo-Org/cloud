@@ -27,7 +27,6 @@ interface ExistingServiceAccountRow {
   kilo_user_id: string;
 }
 
-
 async function main() {
   const apply = process.argv.includes('--apply');
   const appUrl = process.env.POSTGRES_URL;

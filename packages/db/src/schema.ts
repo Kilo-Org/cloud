@@ -10185,6 +10185,10 @@ export const security_audit_log = pgTable(
     index('IDX_security_audit_log_resource').on(table.resource_type, table.resource_id),
     index('IDX_security_audit_log_actor').on(table.actor_id, table.created_at),
     index('IDX_security_audit_log_action').on(table.action, table.created_at),
+    index('IDX_security_audit_log_finding_effective_at')
+      .on(table.finding_id, sql`COALESCE(${table.occurred_at}, ${table.created_at})`)
+      .concurrently()
+      .where(sql`${table.finding_id} IS NOT NULL`),
     uniqueIndex('UQ_security_audit_log_org_event_key')
       .on(table.owned_by_organization_id, table.event_key)
       .where(sql`${table.owned_by_organization_id} IS NOT NULL AND ${table.event_key} IS NOT NULL`),

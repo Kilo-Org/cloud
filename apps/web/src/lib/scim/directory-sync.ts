@@ -1042,6 +1042,7 @@ export async function upsertDirectoryUser(
       id: kilocode_users.id,
       email: kilocode_users.google_user_email,
       name: kilocode_users.google_user_name,
+      displayNameEditedAt: kilocode_users.display_name_edited_at,
     })
     .from(kilocode_users)
     .where(eq(kilocode_users.external_id, externalId))
@@ -1179,7 +1180,12 @@ export async function upsertDirectoryUser(
  * stores — the full host would skew the abuse grouping that reads the column.
  */
 async function applyDirectoryUserChanges(
-  bound: { id: string; email: string; name: string | null },
+  bound: {
+    id: string;
+    email: string;
+    name: string | null;
+    displayNameEditedAt: string | null;
+  },
   externalId: string,
   input: DirectoryUserUpsert
 ): Promise<void> {
@@ -1189,7 +1195,7 @@ async function applyDirectoryUserChanges(
   let held = false;
   let proof: DirectoryMailboxProof | undefined;
 
-  if (displayName !== '' && displayName !== bound.name) {
+  if (bound.displayNameEditedAt === null && displayName !== '' && displayName !== bound.name) {
     changes.google_user_name = displayName;
   }
 

@@ -8,9 +8,9 @@ import {
   settleWorkosMethod,
 } from '@/lib/user';
 import {
-  backfillSearchableDisplayName,
   isEmailLocalPartFallback,
   isSearchableDisplayName,
+  syncSsoDisplayName,
   validHttpsImageUrl,
 } from '@/lib/user/profile-image-url';
 import { exactProviderKey } from '@/lib/auth/uts-signin-identity';
@@ -824,10 +824,12 @@ async function reconcileWorkosSignIn(
           { provider: 'workos', provider_account_id: input.subject },
           proof
         );
-        const backfilledName = backfillSearchableDisplayName(locked.google_user_name, input.name, [
-          locked.google_user_email,
-          input.email,
-        ]);
+        const backfilledName = syncSsoDisplayName(
+          locked.google_user_name,
+          input.name,
+          [locked.google_user_email, input.email],
+          { userEdited: locked.display_name_edited_at !== null }
+        );
         const validatedImageUrl = validHttpsImageUrl(input.imageUrl);
         const imageUrlChanged =
           validatedImageUrl !== null && locked.google_user_image_url !== validatedImageUrl;

@@ -634,6 +634,12 @@ const EXCEPTIONS = {
     signals: { primitive: 1, 'auth-library-import': 1 },
     pins: ['createLocalJWKSet(jwks as unknown as JSONWebKeySet)', 'algorithms: SUPPORTED_ALGS'],
   },
+  'services/uts/src/ssf/set.ts': {
+    reason:
+      'Third party: the UTS OpenID Shared Signals receiver verifies a transmitter Security Event Token (RFC 8417) under the key set of an issuer SSF_TRANSMITTERS lists, before a CAEP event ends that subject sessions; it admits no Kilo API credential',
+    signals: { primitive: 1, 'auth-library-import': 1 },
+    pins: ['jwtVerify(token, createLocalJWKSet(jwks), {', 'typ: SET_TYP'],
+  },
   'services/uts/src/signin/cli-org-continuation.ts': {
     reason:
       'UTS, the issuer: checks a session-bound MAC for its own CLI organization SSO continuation, not a Kilo API credential accepted by a phase 4 verifier',

@@ -17,7 +17,8 @@ export type VerifiedOidcJwt = {
 };
 
 const CLOCK_SKEW_SECONDS = 30;
-const SUPPORTED_ALGS = [
+/** The asymmetric JWS algorithms an external issuer may sign with; never `none` or an HMAC. */
+export const SUPPORTED_ALGS = [
   'RS256',
   'RS384',
   'RS512',

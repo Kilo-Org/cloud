@@ -1927,6 +1927,33 @@ outbox against the mint and feed Workers: the import cases, each operation's eff
 a mobile grant, a PAT and a browser session with its feed entries, the unblock wait, a 503 while no
 feed object answers, terminal deletion and the audit rows.
 
+## Shared Signals receiver (SSF 1.0, CAEP 1.0)
+
+`POST /ssf/events` is an RFC 8935 push receiver (`src/ssf/`). It is served only once
+`SSF_TRANSMITTERS` lists a transmitter, as a JSON array of `{ "issuer", "provider" }`: the public
+HTTPS issuer of the transmitter and the UTS sign-in provider whose accounts it speaks for. Absent,
+empty or malformed keeps both routes `404`. `GET /.well-known/ssf-configuration` then names the push
+endpoint and the supported events.
+
+Each request carries one Security Event Token (`Content-Type: application/secevent+jwt`, `typ`
+`secevent+jwt`) with exactly one event. The unverified `iss` only selects a configured transmitter:
+any other issuer is `400 invalid_issuer` before a key fetch. The signature is checked against the
+key set the transmitter's `/.well-known/ssf-configuration` names, fetched through the SSRF guards
+of `src/oidc-exchange/ssrf-jwks.ts`; `aud` must be the UTS issuer and `iat` at most 24 hours old.
+An invalid SET answers `400 { err, description }` (`invalid_request`, `invalid_issuer`,
+`invalid_key`, `invalid_audience`); a valid one answers `202`.
+
+`session-revoked`, `credential-change` (other than `create`), `assurance-level-change` with
+`change_direction: decrease` and `device-compliance-change` to `not-compliant` end every browser
+and device session of the accounts the `sub_id` names, as the `end-browser-sessions` and
+`end-device-sessions` subject operations (workload `ssf`, reason `ssf_signal`, which no `/internal/`
+caller can send), and publish the feed entries. `iss_sub` (of the transmitter's own issuer) and
+`opaque` subjects match a sign-in method of the provider; `email` matches an account's primary
+email that also has such a method; a `complex` subject is read through `user`. The operation id
+derives from the issuer, `jti`, operation and account, so a retransmitted SET replays its stored
+result. The SSF `verification` event and every other event are accepted and change nothing. A
+store or feed failure, or an unreachable key set, answers `503` with `Retry-After`.
+
 ## Tests
 
 - `pnpm test:unit`: pure-Node unit tests (`test/unit`, except the Workers-runtime cases in

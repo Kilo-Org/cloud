@@ -143,23 +143,44 @@ async function fetchBoundedJson(
   }
 }
 
+/**
+ * The issuer metadata document that names `jwks_uri`: OIDC Discovery 1.0 appends
+ * `/.well-known/openid-configuration` to the issuer; OpenID Shared Signals Framework 1.0 section 7.2
+ * inserts `/.well-known/ssf-configuration` between the issuer's host and its path.
+ */
+export type IssuerMetadataDocument = 'openid-configuration' | 'ssf-configuration';
+
+function discoveryUrlOf(issuer: URL, normalizedIssuer: string, metadata: IssuerMetadataDocument) {
+  return metadata === 'openid-configuration'
+    ? `${normalizedIssuer}/.well-known/openid-configuration`
+    : `${issuer.origin}/.well-known/ssf-configuration${issuer.pathname.replace(/\/+$/, '')}`;
+}
+
 export async function fetchIssuerJwks(
   issuer: string,
-  options: { fetcher?: typeof fetch; now?: () => number; forceRefresh?: boolean } = {}
+  options: {
+    fetcher?: typeof fetch;
+    now?: () => number;
+    forceRefresh?: boolean;
+    metadata?: IssuerMetadataDocument;
+  } = {}
 ): Promise<JwksDocument> {
   const parsedIssuer = isAllowedOidcHttpsUrl(issuer);
   if (!parsedIssuer) {
     throw new Error('OIDC issuer must be a public HTTPS URL');
   }
   const normalizedIssuer = parsedIssuer.toString().replace(/\/+$/, '');
+  const metadata = options.metadata ?? 'openid-configuration';
+  const discoveryUrl = discoveryUrlOf(parsedIssuer, normalizedIssuer, metadata);
   const now = options.now ?? Date.now;
   const fetcher = options.fetcher ?? fetch;
 
   const currentNow = now();
-  const cached = jwksCache.get(normalizedIssuer);
+  // Every cache is keyed by the discovery URL, so an issuer's two documents never share a slot.
+  const cached = jwksCache.get(discoveryUrl);
   const canForceRefresh =
     options.forceRefresh === true &&
-    currentNow - (lastForceRefreshAt.get(normalizedIssuer) ?? -Infinity) >=
+    currentNow - (lastForceRefreshAt.get(discoveryUrl) ?? -Infinity) >=
       JWKS_FORCE_REFRESH_COOLDOWN_MS;
 
   if (!canForceRefresh) {
@@ -169,7 +190,7 @@ export async function fetchIssuerJwks(
       );
       return cached.jwks;
     }
-    const negativeUntil = negativeCache.get(normalizedIssuer);
+    const negativeUntil = negativeCache.get(discoveryUrl);
     if (negativeUntil !== undefined && negativeUntil > currentNow) {
       console.info(
         JSON.stringify({
@@ -191,18 +212,14 @@ export async function fetchIssuerJwks(
         issuer: normalizedIssuer,
       })
     );
-    if (
-      !lastForceRefreshAt.has(normalizedIssuer) &&
-      lastForceRefreshAt.size >= JWKS_CACHE_MAX_ENTRIES
-    ) {
+    if (!lastForceRefreshAt.has(discoveryUrl) && lastForceRefreshAt.size >= JWKS_CACHE_MAX_ENTRIES) {
       const oldestKey = lastForceRefreshAt.keys().next().value;
       if (oldestKey !== undefined) lastForceRefreshAt.delete(oldestKey);
     }
-    lastForceRefreshAt.set(normalizedIssuer, currentNow);
+    lastForceRefreshAt.set(discoveryUrl, currentNow);
   }
 
   try {
-    const discoveryUrl = `${normalizedIssuer}/.well-known/openid-configuration`;
     const discovery = (await fetchBoundedJson(discoveryUrl, fetcher)) as Record<string, unknown>;
     if (typeof discovery?.jwks_uri !== 'string') {
       throw new Error('OIDC discovery document missing jwks_uri');
@@ -226,19 +243,19 @@ export async function fetchIssuerJwks(
       ),
     };
 
-    if (!jwksCache.has(normalizedIssuer) && jwksCache.size >= JWKS_CACHE_MAX_ENTRIES) {
+    if (!jwksCache.has(discoveryUrl) && jwksCache.size >= JWKS_CACHE_MAX_ENTRIES) {
       const oldestKey = jwksCache.keys().next().value;
       if (oldestKey !== undefined) jwksCache.delete(oldestKey);
     }
-    negativeCache.delete(normalizedIssuer);
-    jwksCache.set(normalizedIssuer, { jwks, expiresAt: currentNow + JWKS_CACHE_TTL_MS });
+    negativeCache.delete(discoveryUrl);
+    jwksCache.set(discoveryUrl, { jwks, expiresAt: currentNow + JWKS_CACHE_TTL_MS });
     return jwks;
   } catch (err) {
-    if (!negativeCache.has(normalizedIssuer) && negativeCache.size >= JWKS_CACHE_MAX_ENTRIES) {
+    if (!negativeCache.has(discoveryUrl) && negativeCache.size >= JWKS_CACHE_MAX_ENTRIES) {
       const oldestKey = negativeCache.keys().next().value;
       if (oldestKey !== undefined) negativeCache.delete(oldestKey);
     }
-    negativeCache.set(normalizedIssuer, currentNow + JWKS_NEGATIVE_CACHE_TTL_MS);
+    negativeCache.set(discoveryUrl, currentNow + JWKS_NEGATIVE_CACHE_TTL_MS);
     throw err;
   }
 }

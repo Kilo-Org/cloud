@@ -601,9 +601,9 @@ Design 5.9. A third-party client id is the HTTPS URL of its Client ID Metadata D
   stale one with `If-None-Match`. The fetch guards:
   - HTTPS on the default port only; no IP literal, single label, `localhost` or private name space;
   - no redirect; 200 or 304 only; a JSON body of at most 8 KiB; 5 seconds in all;
-  - a cache time of `max-age` bounded to 5 minutes to 24 hours (1 hour without one); `no-store`,
-    `no-cache` or `max-age=0` cache the copy for no time, so the next request revalidates it, and
-    a 304 without `Cache-Control` keeps the stored cache time.
+  - a cache time of `max-age` bounded to 5 minutes to 24 hours (1 hour without one; `no-store`,
+    `no-cache` and `max-age=0` clamp to the 5-minute floor).
+
 
   `grant_types` and `response_types` keep only the values UTS serves; a document left with no
   interactive grant or no `code` is refused, as is one that lists a shared-secret method in

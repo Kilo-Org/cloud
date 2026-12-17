@@ -18,8 +18,7 @@ import { readBoundedBody, withTimeoutSignal } from '@kilocode/worker-utils';
  * - the answer must be `200` (or `304` for a revalidation) with a JSON content type and at most
  *   8 KiB of body, read as a stream that stops at the limit, within 5 seconds in all;
  * - the cache time comes from `Cache-Control: max-age`, bounded to 5 minutes to 24 hours, 1 hour
- *   when the answer names none; `no-store`, `no-cache` or `max-age=0` cache it for no time, so
- *   the next request revalidates it.
+ *   when the answer names none (`no-store`, `no-cache` and `max-age=0` clamp to the 5-minute floor).
  */
 
 /** The longest document body UTS reads. The identity store keeps at most 16 KiB of its JSON text. */
@@ -29,7 +28,6 @@ export const CLIENT_METADATA_TIMEOUT_MS = 5_000;
 export const CLIENT_METADATA_MIN_CACHE_SECONDS = 5 * 60;
 export const CLIENT_METADATA_MAX_CACHE_SECONDS = 24 * 60 * 60;
 export const CLIENT_METADATA_DEFAULT_CACHE_SECONDS = 60 * 60;
-/** The cache time of an answer that forbids reuse without revalidation. */
 
 /**
  * The most CIMD fetches one isolate starts in one window, across every client id and source
@@ -373,10 +371,7 @@ export type MetadataFetchOutcome =
       etag: string | null;
       cacheSeconds: number;
     }
-  /**
-   * A revalidation whose cached copy stands, for another `cacheSeconds`; null when the `304` names
-   * no `Cache-Control`, so the stored copy keeps its cache time (RFC 9111 section 4.3.4).
-   */
+  /** A revalidation whose cached copy stands, for another `cacheSeconds`. */
   | { kind: 'not_modified'; cacheSeconds: number }
   /** The document is missing or not acceptable; no retry soon will change that. */
   | { kind: 'refused'; reason: string }

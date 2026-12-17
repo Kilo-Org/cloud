@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { DrizzleQueryError } from 'drizzle-orm';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
@@ -176,6 +177,11 @@ export class IdentityStore {
     this.#client = client;
   }
 
+  /** False once the connection's transaction state is uncertain. */
+  get usable(): boolean {
+    return !this.#unusable;
+  }
+
   #assertAvailable(): void {
     if (this.#unusable) throw toIdentityStoreError(undefined);
     if (this.#inTransaction) {
@@ -284,6 +290,149 @@ const CONNECT_DEADLINE_MS = 5000;
  */
 export const OPERATION_DEADLINE_MS = 15_000;
 
+/** One connected client held by a request scope, or by a single call outside one. */
+class HeldClient {
+  busy = false;
+  released = false;
+  broken = false;
+  #closed = false;
+
+  constructor(
+    readonly connectionString: string,
+    readonly client: pg.Client,
+    readonly store: IdentityStore,
+    public context: WaitUntil
+  ) {}
+
+  close(): void {
+    if (this.#closed) return;
+    this.#closed = true;
+    this.context.waitUntil(this.client.end().catch(() => undefined));
+  }
+
+  break(): void {
+    if (this.broken) return;
+    this.broken = true;
+    this.released = true;
+    this.close();
+  }
+}
+
+/**
+ * One POST /token request's idle Hyperdrive client. Consecutive `withIdentityStore` calls for
+ * the same connection string claim and return it; concurrent calls inside the same scope use a
+ * dedicated client instead. Release closes an idle client now and a busy one when it settles, so
+ * a background refusal audit that claimed the client synchronously is never severed.
+ */
+class IdentityStoreConnectionScope {
+  #held: HeldClient | null = null;
+  #closed = false;
+
+  claim(connectionString: string, context: WaitUntil): HeldClient | null {
+    if (this.#closed) return null;
+    const held = this.#held;
+    if (held === null) return null;
+    if (!held.store.usable) {
+      this.discard(held);
+      return null;
+    }
+    if (held.connectionString !== connectionString || held.busy || held.released || held.broken) {
+      return null;
+    }
+    held.busy = true;
+    held.context = context;
+    return held;
+  }
+
+  canAdopt(): boolean {
+    return !this.#closed && this.#held === null;
+  }
+
+  adopt(held: HeldClient): void {
+    held.busy = true;
+    this.#held = held;
+  }
+
+  settle(held: HeldClient): void {
+    held.busy = false;
+    if (held.released || held.broken || this.#closed || this.#held !== held) {
+      this.discard(held);
+    }
+  }
+
+  discard(held: HeldClient): void {
+    if (this.#held === held) this.#held = null;
+    held.released = true;
+    held.close();
+  }
+
+  releaseConnection(): void {
+    const held = this.#held;
+    if (held === null) return;
+    this.#held = null;
+    held.released = true;
+    if (!held.busy) held.close();
+  }
+
+  close(): void {
+    this.#closed = true;
+    this.releaseConnection();
+  }
+}
+
+const connectionScopes = new AsyncLocalStorage<IdentityStoreConnectionScope>();
+
+/**
+ * Runs `work` with one reusable identity-store client for its consecutive `withIdentityStore`
+ * calls. The client is closed at scope exit, immediately on an error or deadline, and before any
+ * caller that releases it ahead of external HTTP or Durable Object calls.
+ */
+export async function withIdentityStoreScope<Result>(work: () => Promise<Result>): Promise<Result> {
+  const scope = new IdentityStoreConnectionScope();
+  try {
+    return await connectionScopes.run(scope, work);
+  } finally {
+    scope.close();
+  }
+}
+
+/**
+ * Closes the scope's idle client now (or when its busy operation settles) without ending the
+ * scope: the next database call after an external HTTP or Durable Object call opens a fresh one.
+ */
+export function releaseIdentityStoreConnection(): void {
+  connectionScopes.getStore()?.releaseConnection();
+}
+
+function connectionTimedOut(): IdentityStoreError {
+  return new IdentityStoreError('retryable', {
+    sqlState: undefined,
+    constraint: undefined,
+    table: undefined,
+    systemCode: 'ETIMEDOUT',
+  });
+}
+
+function openHeldClient(
+  connectionString: string,
+  context: WaitUntil,
+  clientOptions: { connectionTimeoutMillis?: number },
+  onBreak?: (held: HeldClient) => void
+): HeldClient {
+  const client = new pg.Client({ connectionString, types: identityStoreTypes, ...clientOptions });
+  const held = new HeldClient(connectionString, client, new IdentityStore(client), context);
+  const broken = () => {
+    if (held.broken) return;
+    held.break();
+    onBreak?.(held);
+  };
+  // An idle client can lose its backend between statements (e.g. the transaction timeout).
+  // pg rejects the next query; do not emit its unsanitized connection error separately.
+  client.on('error', broken);
+  client.on('end', broken);
+  return held;
+}
+
 /**
  * Opens one connection for one request, runs `work`, and closes the connection in the
  * background. `connectionString` is a Hyperdrive binding's `connectionString`. A connect that does
@@ -305,49 +454,62 @@ export async function withIdentityStore<Result>(
     operationDeadlineMillis = OPERATION_DEADLINE_MS,
     ...clientOptions
   } = options;
-  const client = new pg.Client({ connectionString, types: identityStoreTypes, ...clientOptions });
-  // An idle client can lose its backend between statements (e.g. the transaction timeout).
-  // pg rejects the next query; do not emit its unsanitized connection error separately.
-  client.on('error', () => undefined);
-  const timedOut = Promise.withResolvers<never>();
-  const deadline = setTimeout(
-    () =>
-      timedOut.reject(
-        new IdentityStoreError('retryable', {
-          sqlState: undefined,
-          constraint: undefined,
-          table: undefined,
-          systemCode: 'ETIMEDOUT',
-        })
-      ),
-    connectDeadlineMillis
-  );
-  try {
-    await Promise.race([client.connect(), timedOut.promise]);
-  } catch (error) {
-    context.waitUntil(client.end().catch(() => undefined));
-    throw error instanceof IdentityStoreError ? error : toIdentityStoreError(error);
-  } finally {
-    clearTimeout(deadline);
+  const scope = connectionScopes.getStore() ?? null;
+  let held: HeldClient | null = null;
+  let pooled = false;
+  let reused = false;
+  if (scope !== null) {
+    const claimed = scope.claim(connectionString, context);
+    if (claimed !== null) {
+      held = claimed;
+      pooled = true;
+      reused = true;
+    } else if (scope.canAdopt()) {
+      held = openHeldClient(connectionString, context, clientOptions, broken =>
+        scope.discard(broken)
+      );
+      scope.adopt(held);
+      pooled = true;
+    }
+  }
+  if (held === null) {
+    held = openHeldClient(connectionString, context, clientOptions);
+  }
+  if (!reused) {
+    const timedOut = Promise.withResolvers<never>();
+    const deadline = setTimeout(() => timedOut.reject(connectionTimedOut()), connectDeadlineMillis);
+    try {
+      await Promise.race([held.client.connect(), timedOut.promise]);
+    } catch (error) {
+      held.break();
+      if (pooled) scope?.discard(held);
+      throw error instanceof IdentityStoreError ? error : toIdentityStoreError(error);
+    } finally {
+      clearTimeout(deadline);
+    }
   }
   const operationTimedOut = Promise.withResolvers<never>();
   const operationDeadline = setTimeout(
-    () =>
-      operationTimedOut.reject(
-        new IdentityStoreError('retryable', {
-          sqlState: undefined,
-          constraint: undefined,
-          table: undefined,
-          systemCode: 'ETIMEDOUT',
-        })
-      ),
+    () => operationTimedOut.reject(connectionTimedOut()),
     operationDeadlineMillis
   );
+  let result: Result;
   try {
-    return await Promise.race([work(new IdentityStore(client)), operationTimedOut.promise]);
+    result = await Promise.race([work(held.store), operationTimedOut.promise]);
+  } catch (error) {
+    held.break();
+    if (pooled) scope?.discard(held);
+    throw error;
   } finally {
     clearTimeout(operationDeadline);
-    // Ending the client invalidates the hung socket; the request itself already settled.
-    context.waitUntil(client.end().catch(() => undefined));
   }
+  if (pooled && scope !== null) {
+    if (held.broken || !held.store.usable) scope.discard(held);
+    else scope.settle(held);
+  } else if (held.broken || !held.store.usable) {
+    held.break();
+  } else {
+    held.close();
+  }
+  return result;
 }

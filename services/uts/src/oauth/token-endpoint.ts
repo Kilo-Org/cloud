@@ -12,6 +12,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { type AttestationService, attestCodeExchange } from '../attest/gate';
+import { releaseIdentityStoreConnection, withIdentityStoreScope } from '../db/client';
 import type { UtsConfig } from '../env';
 import { type ExchangeService, handleTokenExchange } from '../exchange/endpoint';
 import type { DeviceContext, ExchangeCodeInput, GrantsAccess, Minted } from '../grants/store';
@@ -495,6 +496,8 @@ export async function completeMint(
   refresh: { token: string; expiresAt: Date } | null,
   flow: CompletionFlow['flow']
 ): Promise<Response> {
+  // Signing and receipt observation are external calls; never hold a database connection across them.
+  releaseIdentityStoreConnection();
   // Keep old grants usable after a scope disappears, without relaxing any still-registered policy.
   const current = flow === 'refresh_token' ? registeredRefreshMint(minted, deps.scopes) : minted;
   if (current === null) return oauthError('invalid_scope', 400, 'no registered scopes remain');
@@ -621,6 +624,7 @@ async function exchangeCode(request: Request, params: Params, deps: TokenDeps): 
     })
   );
   if (result.outcome !== 'issued') {
+    if (result.feedEntries.length > 0) releaseIdentityStoreConnection();
     await deps.publish(result.feedEntries);
     const audited = result.deniedAudited === true;
     return refuseStoredGrant(deps, 'authorization_code', client, result.outcome, audited);
@@ -715,6 +719,7 @@ async function refresh(request: Request, params: Params, deps: TokenDeps): Promi
     });
   }
   if (result.outcome !== 'issued') {
+    if (result.feedEntries.length > 0) releaseIdentityStoreConnection();
     await deps.publish(result.feedEntries);
     return refuseStoredGrant(deps, 'refresh_token', client, result.outcome);
   }
@@ -762,10 +767,10 @@ export async function handleToken(request: Request, deps: TokenDeps): Promise<Re
     } else {
       switch (grantType.value) {
         case UTS_GRANT_TYPES.authorizationCode:
-          response = await exchangeCode(request, form.params, deps);
+          response = await withIdentityStoreScope(() => exchangeCode(request, form.params, deps));
           break;
         case UTS_GRANT_TYPES.refreshToken:
-          response = await refresh(request, form.params, deps);
+          response = await withIdentityStoreScope(() => refresh(request, form.params, deps));
           break;
         case UTS_GRANT_TYPES.deviceCode: {
           const device = await deps.deviceCodeGrant();

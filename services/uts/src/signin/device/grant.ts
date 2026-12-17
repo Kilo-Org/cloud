@@ -14,6 +14,7 @@ import {
   tokenSelection,
 } from '../../oauth/token-endpoint';
 import type { MintClient } from '../../scopes/policy';
+import { releaseIdentityStoreConnection, withIdentityStoreScope } from '../../db/client';
 import type { ThirdPartyClients } from '../../third-party/clients';
 import {
   base64url,
@@ -107,54 +108,59 @@ export function deviceCodeGrant(
       if (client instanceof Response) return client;
       refreshToken = randomCredential();
     }
-    const result = await signIn(async store =>
-      store.exchangeDeviceCode({
-        environment: tokenDeps.config.environment,
-        deviceCodeHash: await sha256(deviceCode),
-        clientId,
-        ...(firstParty !== undefined && { firstParty }),
-        refreshTokenHash: await sha256(refreshToken),
-        ...selection,
-      })
-    );
-    if (result.outcome !== 'issued') await tokenDeps.publish(result.feedEntries);
-    switch (result.outcome) {
-      case 'issued': {
-        const response = await completeMint(
-          tokenDeps,
-          mintClient,
-          result.grantId,
-          result,
-          result.refreshExpiresAt === null
-            ? null
-            : { token: refreshToken, expiresAt: result.refreshExpiresAt },
-          'device_code'
-        );
-        // The third-party code is consumed and its family created before signing. Answering a
-        // retryable failure would look like a code reuse on the retry and revoke that family, so
-        // tell the client to start the device sign-in again instead.
-        if (firstParty === undefined && response.status >= 500) {
-          return oauthError(
-            'invalid_grant',
-            400,
-            'the device sign-in was approved but its tokens could not be issued; start again'
-          );
-        }
-        return response;
+    return await withIdentityStoreScope(async () => {
+      const result = await signIn(async store =>
+        store.exchangeDeviceCode({
+          environment: tokenDeps.config.environment,
+          deviceCodeHash: await sha256(deviceCode),
+          clientId,
+          ...(firstParty !== undefined && { firstParty }),
+          refreshTokenHash: await sha256(refreshToken),
+          ...selection,
+        })
+      );
+      if (result.outcome !== 'issued') {
+        if (result.feedEntries.length > 0) releaseIdentityStoreConnection();
+        await tokenDeps.publish(result.feedEntries);
       }
-      case 'authorization_pending':
-      case 'slow_down':
-      case 'access_denied':
-      case 'expired_token':
-        return oauthError(result.outcome, 400, PENDING_ERRORS[result.outcome]);
-      default:
-        return refuseStoredGrant(
-          tokenDeps,
-          'device_code',
-          mintClient,
-          result.outcome,
-          result.deniedAudited === true
-        );
-    }
+      switch (result.outcome) {
+        case 'issued': {
+          const response = await completeMint(
+            tokenDeps,
+            mintClient,
+            result.grantId,
+            result,
+            result.refreshExpiresAt === null
+              ? null
+              : { token: refreshToken, expiresAt: result.refreshExpiresAt },
+            'device_code'
+          );
+          // The third-party code is consumed and its family created before signing. Answering a
+          // retryable failure would look like a code reuse on the retry and revoke that family, so
+          // tell the client to start the device sign-in again instead.
+          if (firstParty === undefined && response.status >= 500) {
+            return oauthError(
+              'invalid_grant',
+              400,
+              'the device sign-in was approved but its tokens could not be issued; start again'
+            );
+          }
+          return response;
+        }
+        case 'authorization_pending':
+        case 'slow_down':
+        case 'access_denied':
+        case 'expired_token':
+          return oauthError(result.outcome, 400, PENDING_ERRORS[result.outcome]);
+        default:
+          return refuseStoredGrant(
+            tokenDeps,
+            'device_code',
+            mintClient,
+            result.outcome,
+            result.deniedAudited === true
+          );
+      }
+    });
   };
 }

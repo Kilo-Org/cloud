@@ -9,6 +9,7 @@ import {
   emailStartAttestationChallengeInput,
 } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
+import { releaseIdentityStoreConnection } from '../db/client';
 import type { UtsConfig } from '../env';
 import type { UtsSecrets } from '../secrets';
 import { oauthError, temporarilyUnavailable } from '../oauth/errors';
@@ -480,6 +481,8 @@ async function runGate(
         'Retry-After': String(secondsUntilPacificMidnight(deps.now())),
       });
     }
+    // Google's decode is an external call; release the connection before it.
+    if (proof.type === 'play_integrity') releaseIdentityStoreConnection();
     result = settledResult(
       await verifyProof(
         proof,

@@ -240,16 +240,21 @@ describe('prepared memories settings view parity', () => {
   it('keeps entries newest-first and reuses the same prepared items', () => {
     const prepared = prepareMemorySettingsEntries(memories);
     expect(prepared.map(entry => entry.item.id)).toStrictEqual(['reply', 'mid', 'old']);
-    expect(
-      deriveMemoriesSettingsViewFromPrepared({
-        entries: prepared,
-        isLoaded: true,
-        loadError: false,
-        query: '',
-      })
-    ).toStrictEqual({
+    const view = deriveMemoriesSettingsViewFromPrepared({
+      entries: prepared,
+      isLoaded: true,
+      loadError: false,
+      query: '',
+    });
+    expect(view).toStrictEqual({
       items: prepared.map(entry => entry.item),
       kind: 'list',
     });
+    expect(view.kind).toBe('list');
+    if (view.kind === 'list') {
+      view.items.forEach((item, index) => {
+        expect(item).toBe(prepared[index]?.item);
+      });
+    }
   });
 });

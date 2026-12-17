@@ -610,6 +610,15 @@ const EXCEPTIONS = {
     signals: { primitive: 1, 'auth-library-import': 1 },
     pins: ['maxTokenAge: CLIENT_ATTESTATION_POP_MAX_AGE_SECONDS', 'audience: input.issuer'],
   },
+  'services/uts/src/oauth/dpop-nonce.ts': {
+    reason:
+      'UTS, the issuer (design section 5): verifies its own stateless HMAC-SHA256 DPoP server nonce (RFC 9449 section 8) and admits no inbound Kilo API credential',
+    signals: { primitive: 1 },
+    pins: [
+      "const DOMAIN = 'uts-dpop-nonce-v1';",
+      'if (bucket !== current && bucket !== current - 1) return false;',
+    ],
+  },
   'services/uts/src/account/bearer.ts': {
     reason:
       'UTS checks its own access tokens and imports only the shared PAT prefix to distinguish token formats. It is not a phase 4 verifier.',

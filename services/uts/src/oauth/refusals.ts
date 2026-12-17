@@ -29,14 +29,16 @@ export const REFUSAL_AUDIT_WINDOWS_MAX = 1024;
  * Whether a token endpoint answer keeps its reserved refusal slot: every 4xx refusal does,
  * including the ones a grant statement already ran for (`access_denied`, `invalid_scope`,
  * `invalid_target`, `invalid_dpop_proof`), except the expected device-polling and retry
- * outcomes, which are not refusals of a grant at all.
+ * outcomes and the RFC 9449 nonce challenge (`use_dpop_nonce`), which are not refusals of a
+ * grant at all.
  */
 export function tokenErrorKeepsRefusalSlot(status: number, error: unknown): boolean {
   if (status < 400 || status >= 500) return false;
   return (
     error !== 'authorization_pending' &&
     error !== 'slow_down' &&
-    error !== 'temporarily_unavailable'
+    error !== 'temporarily_unavailable' &&
+    error !== 'use_dpop_nonce'
   );
 }
 

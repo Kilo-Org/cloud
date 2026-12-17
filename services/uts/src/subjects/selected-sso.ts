@@ -9,7 +9,7 @@ import {
   type OrgAuthority,
   type OrgAuthorityAnswer,
 } from '../sso-authority/ports';
-import { tryLockSubjectShared } from './authority-locks';
+import { tryLockSubjectShared, tryLockSubjectsShared } from './authority-locks';
 
 export function isCliOrgPermissionPolicy(
   clientId: string,
@@ -51,6 +51,50 @@ export function orgAuthorityUnavailable(): never {
  */
 export async function subjectAuthorityHeld(tx: UtsDb, subject: string): Promise<boolean> {
   return authorityFenced(tx, subject, undefined);
+}
+
+/**
+ * Batched form of {@link authorityFenced}: acquires every distinct subject's shared advisory lock
+ * in one statement, then probes the prepared holds and, where any verified answer carries an
+ * `authorityVersion`, newer subject operations in a second statement so it sees a fresh
+ * `READ COMMITTED` snapshot after all locks are held. A contended lock refuses without table
+ * reads. `authorityVersions` must already collapse duplicate subjects to their minimum version.
+ */
+export async function subjectsAuthorityFenced(
+  tx: UtsDb,
+  subjects: readonly string[],
+  authorityVersions: ReadonlyMap<string, number> = new Map()
+): Promise<boolean> {
+  const distinct = [...new Set(subjects)];
+  if (distinct.length === 0) return false;
+  if (!(await tryLockSubjectsShared(tx, distinct))) return true;
+  const subjectsSql = sql.join(
+    distinct.map(subject => sql`${subject}`),
+    sql`, `
+  );
+  const holds = sql`EXISTS (
+    SELECT 1 FROM uts.authority_holds
+    WHERE subject IN (${subjectsSql}) AND state = 'prepared'
+  )`;
+  const versions = distinct.flatMap(subject => {
+    const version = authorityVersions.get(subject);
+    return version === undefined ? [] : [{ subject, version }];
+  });
+  const probe =
+    versions.length === 0
+      ? holds
+      : sql`${holds} OR EXISTS (
+          SELECT 1 FROM uts.subject_operations AS so
+          JOIN (VALUES ${sql.join(
+            versions.map(entry => sql`(${entry.subject}::text, ${String(entry.version)}::bigint)`),
+            sql`, `
+          )}) AS v(target, version)
+            ON so.target = v.target AND so.source_version > v.version
+        )`;
+  const { rows } = await tx.execute<{ fenced: boolean }>(sql`
+    SELECT (${probe}) AS fenced
+  `);
+  return rows[0]?.fenced === true;
 }
 
 /**

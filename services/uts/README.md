@@ -244,7 +244,8 @@ moves its expiry later. The route logs `uts.keys.revoke_kid` on each removal,
 `uts.keys.revoke_kid.unpublished` when the immediate publish did not confirm, and
 `uts.keys.revoke_kid.record_failed`/`signer_failed` when a step failed. The feed Worker reads heads and lists through the `FeedReads`
 entrypoint (including one batched `lists(hashes)` call for a sharded refresh's changed shard
-lists), which answers only the feed Worker's `props.caller` and gives each object call 800 ms.
+lists), which answers only the feed Worker's `props.caller` and gives each head object call
+1.1 s and each list object call 800 ms.
 Without an `IDENTITY_STORE` binding no backfill runs, so the objects
 sign no head and the feed answers `unavailable`.
 

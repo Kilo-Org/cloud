@@ -199,11 +199,9 @@ function accepted(): Response {
 
 /** A valid SET UTS cannot act on yet: the transmitter retries it (RFC 8935 section 2.3). */
 function unavailable(): Response {
-  return jsonResponse(
-    { err: 'temporarily_unavailable', description: 'retry the SET later' },
-    503,
-    { 'Retry-After': String(RETRY_AFTER_SECONDS) }
-  );
+  return jsonResponse({ err: 'temporarily_unavailable', description: 'retry the SET later' }, 503, {
+    'Retry-After': String(RETRY_AFTER_SECONDS),
+  });
 }
 
 const BODY_PROBLEMS: Record<Exclude<MediaBodyRead['status'], 'ok'>, string> = {
@@ -277,7 +275,8 @@ export async function handleSsfEvents(request: Request, deps: SsfDeps): Promise<
   if (body.status !== 'ok') return setError('invalid_request', BODY_PROBLEMS[body.status]);
   const token = body.text.trim();
   const issuer = decodeUnverifiedOidcIssuer(token);
-  if (issuer === null) return setError('invalid_request', 'the body is not a JWT naming its issuer');
+  if (issuer === null)
+    return setError('invalid_request', 'the body is not a JWT naming its issuer');
   // The unverified `iss` only picks a configured transmitter, so an untrusted issuer never
   // causes a key fetch.
   const transmitter = deps.transmitters.find(candidate => candidate.issuer === issuer);

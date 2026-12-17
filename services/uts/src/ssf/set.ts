@@ -31,7 +31,11 @@ export const CAEP_DEVICE_COMPLIANCE_CHANGE =
 export const SSF_VERIFICATION = 'https://schemas.openid.net/secevent/ssf/event-type/verification';
 
 /** The RFC 8935 section 2.4 error codes this receiver answers with `400`. */
-export type SetErrorCode = 'invalid_request' | 'invalid_key' | 'invalid_issuer' | 'invalid_audience';
+export type SetErrorCode =
+  | 'invalid_request'
+  | 'invalid_key'
+  | 'invalid_issuer'
+  | 'invalid_audience';
 
 export type VerifiedSet = {
   jti: string;
@@ -78,7 +82,10 @@ function joseFailure(error: unknown): SetVerification {
   ) {
     return failure('invalid_key', 'no transmitter key verifies the SET', true);
   }
-  if (error instanceof errors.JOSEAlgNotAllowed || error instanceof errors.JWKSMultipleMatchingKeys) {
+  if (
+    error instanceof errors.JOSEAlgNotAllowed ||
+    error instanceof errors.JWKSMultipleMatchingKeys
+  ) {
     return failure('invalid_key', 'the SET signing key or algorithm is not acceptable');
   }
   return failure('invalid_request', 'the body is not a signed JWT');

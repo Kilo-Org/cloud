@@ -212,7 +212,10 @@ export async function fetchIssuerJwks(
         issuer: normalizedIssuer,
       })
     );
-    if (!lastForceRefreshAt.has(discoveryUrl) && lastForceRefreshAt.size >= JWKS_CACHE_MAX_ENTRIES) {
+    if (
+      !lastForceRefreshAt.has(discoveryUrl) &&
+      lastForceRefreshAt.size >= JWKS_CACHE_MAX_ENTRIES
+    ) {
       const oldestKey = lastForceRefreshAt.keys().next().value;
       if (oldestKey !== undefined) lastForceRefreshAt.delete(oldestKey);
     }

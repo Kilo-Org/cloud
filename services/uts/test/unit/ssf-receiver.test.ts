@@ -87,20 +87,18 @@ function harness(
           },
           applyOperations: async inputs => {
             applied.push(...inputs);
-            return inputs.map(
-              (input): OperationRow => ({
-                outcome: 'applied',
-                feedEntries: [
-                  {
-                    kind: 'session',
-                    id: `${input.operation}:${input.subject}`,
-                    revokedBefore: null,
-                    revokedAt: NOW * 1000,
-                    expiresAt: NOW * 1000 + 60_000,
-                  },
-                ],
-              })
-            );
+            return inputs.map((input): OperationRow => ({
+              outcome: 'applied',
+              feedEntries: [
+                {
+                  kind: 'session',
+                  id: `${input.operation}:${input.subject}`,
+                  revokedBefore: null,
+                  revokedAt: NOW * 1000,
+                  expiresAt: NOW * 1000 + 60_000,
+                },
+              ],
+            }));
           },
           publish: async entries => {
             published.push([...entries]);
@@ -324,9 +322,10 @@ describe('SSF push receiver: RFC 8935 errors for invalid SETs', () => {
   it('refuses a wrong media type, a body that is no JWT, and a non-POST method', async () => {
     const h = harness();
     const token = await signSet();
-    expect(await errorOf(await handleSsfEvents(post(token, 'application/json'), h.deps))).toEqual(
-      { err: 'invalid_request', description: 'Content-Type must be application/secevent+jwt' }
-    );
+    expect(await errorOf(await handleSsfEvents(post(token, 'application/json'), h.deps))).toEqual({
+      err: 'invalid_request',
+      description: 'Content-Type must be application/secevent+jwt',
+    });
     expect(await errorOf(await handleSsfEvents(post('not-a-jwt'), h.deps))).toMatchObject({
       err: 'invalid_request',
     });

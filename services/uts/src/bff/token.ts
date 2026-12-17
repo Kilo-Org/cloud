@@ -117,9 +117,7 @@ async function exchangeWebCode(
   } else if (redirectParam.status === 'absent') {
     const webClient = firstPartyClient(KILO_WEB_CLIENT_ID);
     const uris =
-      webClient?.kind === 'confidential_web'
-        ? webClient.redirectUris[deps.config.environment]
-        : [];
+      webClient?.kind === 'confidential_web' ? webClient.redirectUris[deps.config.environment] : [];
     if (uris.length !== 1) {
       return oauthError('invalid_request', 400, 'redirect_uri is required once');
     }

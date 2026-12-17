@@ -609,7 +609,6 @@ async function exchangeCode(request: Request, params: Params, deps: TokenDeps): 
       return oauthError('invalid_request', 400, 'redirect_uri is required once');
     }
   } else {
-
     const redirectParam = params.one('redirect_uri');
     if (redirectParam.status === 'repeated') {
       return oauthError('invalid_request', 400, 'redirect_uri is required once');

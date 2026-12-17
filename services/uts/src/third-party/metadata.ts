@@ -201,7 +201,6 @@ export function isAllowedThirdPartyRedirect(uri: string): boolean {
     url.username !== '' ||
     url.password !== ''
   ) {
-
     return false;
   }
   if (url.protocol === 'https:') return true;

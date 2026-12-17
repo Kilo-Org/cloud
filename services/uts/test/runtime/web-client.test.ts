@@ -457,7 +457,13 @@ describe('kilo-web client authentication', () => {
   });
 
   it.each<[string, Record<string, string>, Record<string, string>, number, string | null]>([
-    ['HTTP Basic', {}, { Authorization: `Basic ${btoa('kilo-web:secret')}` }, 401, 'Basic realm="uts"'],
+    [
+      'HTTP Basic',
+      {},
+      { Authorization: `Basic ${btoa('kilo-web:secret')}` },
+      401,
+      'Basic realm="uts"',
+    ],
     ['an Authorization header of another scheme', {}, { Authorization: 'Bearer token' }, 400, null],
     ['a client_secret', { client_secret: 'secret' }, {}, 400, null],
   ])(

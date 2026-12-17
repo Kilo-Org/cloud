@@ -78,6 +78,7 @@ import {
   selectScmEntry,
   withEntryScm,
   type CredentialEnvironment,
+  type GrantRepositories,
 } from './session-credential-members.js';
 import {
   CAPABILITY_FAMILY_PATTERN_SOURCE,
@@ -1470,6 +1471,11 @@ export type CredentialGrantPreparation = {
   refreshBacking?: boolean;
   existing?: SessionCredentialGrant;
   now?: number;
+  /**
+   * Repositories another grant holds, as a chat on a sandbox v1 workspace uses them. The issued
+   * grant does not store them; only the wrapper payload carries their aliases.
+   */
+  repositoryAuthority?: GrantRepositories;
 };
 
 export async function prepareCredentialGrant(
@@ -1739,7 +1745,7 @@ export async function prepareCredentialGrant(
     grant,
     payload: preparedPayload({
       payload: input.payload,
-      grant,
+      grant: input.repositoryAuthority ? { ...grant, ...input.repositoryAuthority } : grant,
       existing,
       nativeKiloToken: source.kiloToken,
       nativeRepositoryToken: repositoryToken,

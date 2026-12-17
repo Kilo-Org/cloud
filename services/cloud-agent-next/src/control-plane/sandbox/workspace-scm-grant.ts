@@ -69,6 +69,14 @@ export const workspaceScmGrantSchema = workspaceScmShape.superRefine((grant, ctx
 });
 export type WorkspaceScmGrant = z.infer<typeof workspaceScmGrantSchema>;
 
+/** A chat on a workspace that clones repositories found no grant serving this allocation. */
+export class WorkspaceScmUnavailableError extends Error {
+  constructor() {
+    super('The workspace repository grant is unavailable');
+    this.name = 'WorkspaceScmUnavailableError';
+  }
+}
+
 /** Issuance did not answer before the deadline of the work that needed it. */
 export class WorkspaceScmIssueTimeout extends Error {
   constructor() {

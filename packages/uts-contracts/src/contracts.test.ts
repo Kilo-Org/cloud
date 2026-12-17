@@ -1612,11 +1612,16 @@ describe('AuthorizationServerMetadataSchema', () => {
     const document = {
       issuer: 'https://uts.kiloapps.io',
       jwks_uri: 'https://uts-feed.kiloapps.io/.well-known/jwks.json',
-      response_types_supported: [],
-      grant_types_supported: [],
+      response_types_supported: ['code'],
+      grant_types_supported: ['authorization_code'],
       token_endpoint: 'https://uts.kiloapps.io/token',
     };
     expect(AuthorizationServerMetadataSchema.parse(document)).toEqual(document);
+    // RFC 8414 section 3.2: a zero-element array is never published.
+    expect(
+      AuthorizationServerMetadataSchema.safeParse({ ...document, response_types_supported: [] })
+        .success
+    ).toBe(false);
     expect(
       AuthorizationServerMetadataSchema.safeParse({ ...document, jwks_uri: undefined }).success
     ).toBe(false);

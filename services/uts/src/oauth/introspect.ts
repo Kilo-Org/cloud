@@ -9,14 +9,17 @@ import { requestFirstPartyClient } from './clients';
 import { failureResponse, oauthError, temporarilyUnavailable } from './errors';
 import { readForm } from './params';
 import { firstPartyProof, replayedDpopProof } from './proof';
+import { publicClientAuthRefusal } from './token-endpoint';
 
 /**
  * POST /introspect (RFC 7662): the synchronous liveness answer for first-party refresh
  * credentials (design 5.4). Per RFC 7662 section 2.1, every caller must authorize its request:
  * first-party clients prove their device key with a single-use DPoP proof for this endpoint that
  * matches the grant's bound key. Third-party public clients (`none` auth) are refused with
- * `unauthorized_client`. An access token, like any unknown, expired, revoked or foreign token,
- * answers `{ active: false }`: services verify access tokens locally (design 7).
+ * `unauthorized_client`. Every client is public and names itself by `client_id` alone: HTTP Basic,
+ * a `client_secret`, a client assertion, or two methods at once answer `invalid_client`
+ * (`publicClientAuthRefusal`). An access token, like any unknown, expired, revoked or foreign
+ * token, answers `{ active: false }`: services verify access tokens locally (design 7).
  */
 
 export type IntrospectDeps = { config: UtsConfig; grants: GrantsAccess };
@@ -33,6 +36,8 @@ export async function handleIntrospect(request: Request, deps: IntrospectDeps): 
   }
   const form = await readForm(request);
   if (form.status === 'invalid') return oauthError('invalid_request', 400, form.description);
+  const refused = publicClientAuthRefusal(request, form.params);
+  if (refused !== null) return refused;
   const client = requestFirstPartyClient(form.params);
   if (client instanceof Response) return client;
   const token = form.params.one('token');

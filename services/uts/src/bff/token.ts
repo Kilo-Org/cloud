@@ -10,6 +10,7 @@ import type { Params } from '../oauth/params';
 import { CodeVerifierSchema, s256Challenge } from '../oauth/pkce';
 import {
   grantError,
+  multipleClientAuthentication,
   required,
   signMinted,
   tokenEndpointUrl,
@@ -191,6 +192,11 @@ export async function handleWebClientToken(
       Math.floor(deps.now() / 1000)
     );
     if (auth.status === 'absent') return null;
+    // The assertion is the one client authentication method: an `Authorization` header or a
+    // `client_secret` beside it is a second (RFC 7521 section 4.2.1).
+    if (request.headers.has('Authorization') || params.all('client_secret').length > 0) {
+      return multipleClientAuthentication();
+    }
     if (auth.status === 'unavailable' || keys.status !== 'ready') return webClientUnavailable();
     if (auth.status === 'refused') {
       return oauthError('invalid_client', 400, 'client authentication failed');

@@ -5,7 +5,7 @@ import { type GrantStoreOptions, type GrantsAccess, identityStoreGrants } from '
 /**
  * The identity store as the mint Worker sees it. An environment binds `IDENTITY_STORE` (the primary
  * Hyperdrive config) once its identity store is provisioned; until then the OAuth endpoints are not
- * served and the issuer metadata leaves them out.
+ * served and the issuer metadata answers 503.
  */
 export type IdentityStoreBinding =
   | { kind: 'unprovisioned' }

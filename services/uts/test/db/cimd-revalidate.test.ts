@@ -8,9 +8,10 @@ import { TestDatabase } from './harness';
 
 /**
  * CIMD cache revalidation (design 5.9): a `304 Not Modified` extends a client's cache time only
- * while its row is still active and still carries the revalidated ETag. A client blocked or a
- * document replaced while the 304 was in flight answers the row the other writer committed, never
- * the stale reading the fetch started from.
+ * while its row is still active and still carries the revalidated ETag, and keeps the stored
+ * cache time when it names none. A client blocked or a document replaced while the 304 was in
+ * flight answers the row the other writer committed, never the stale reading the fetch started
+ * from.
  */
 
 let db: TestDatabase;
@@ -69,24 +70,20 @@ describe('client metadata revalidation', () => {
     });
   });
 
-  it('keeps the document generation across a 304, so a fetch from it still replaces the row', async () => {
+  it('starts a new generation on a 304, so a fetch from the old one answers the row as it stands', async () => {
     const clientId = await stored();
     const previous = await thirdParty.readClient(clientId);
     if (previous?.status !== 'active') throw new Error('expected an active row');
-    // The 304 moves only the cache window; `fetched_at` stays the generation the fetch that
-    // carries V2 started from.
-    expect(await thirdParty.extendClient(clientId, 900, '"v1"')).toMatchObject({
-      status: 'active',
-      etag: '"v1"',
-      fresh: true,
-    });
-    const replaced = ['https://client.example.com/v2-callback'];
+    const extended = await thirdParty.extendClient(clientId, 900, '"v1"');
+    expect(extended).toMatchObject({ status: 'active', etag: '"v1"', fresh: true });
+    if (extended?.status !== 'active') throw new Error('expected an active row');
+    expect(extended.fetchedAt).not.toBe(previous.fetchedAt);
     const saved = await thirdParty.saveClient({
       clientId,
       metadata: {
         client_id: clientId,
         client_name: 'Example MCP client',
-        redirect_uris: replaced,
+        redirect_uris: ['https://client.example.com/v2-callback'],
         grant_types: [UTS_GRANT_TYPES.authorizationCode],
       },
       etag: '"v2"',
@@ -95,14 +92,40 @@ describe('client metadata revalidation', () => {
     });
     expect(saved).toMatchObject({
       status: 'active',
-      etag: '"v2"',
-      record: { redirectUris: replaced },
+      etag: '"v1"',
+      record: { redirectUris: [REDIRECT] },
     });
-    expect(await thirdParty.readClient(clientId)).toMatchObject({
-      status: 'active',
-      etag: '"v2"',
-      record: { redirectUris: replaced },
-    });
+  });
+
+  it('keeps the stored cache time on a 304 without Cache-Control, and caches a 0 for no time', async () => {
+    const clientId = await stored();
+    const windowSeconds = async () => {
+      const result = await owner.query<{ seconds: number }>(
+        `SELECT extract(epoch FROM cache_expires_at - fetched_at)::int AS seconds
+         FROM uts.third_party_clients WHERE client_id = $1`,
+        [clientId]
+      );
+      return result.rows[0].seconds;
+    };
+    expect(await thirdParty.extendClient(clientId, 600, '"v1"')).toMatchObject({ fresh: true });
+    expect(await windowSeconds()).toBe(600);
+    // The window lapses; a 304 that names no cache time keeps the 600 seconds the host named.
+    await owner.query(
+      `UPDATE uts.third_party_clients
+       SET fetched_at = fetched_at - interval '1 hour',
+           cache_expires_at = cache_expires_at - interval '1 hour'
+       WHERE client_id = $1`,
+      [clientId]
+    );
+    expect(await thirdParty.readClient(clientId)).toMatchObject({ fresh: false });
+    expect(await thirdParty.extendClient(clientId, null, '"v1"')).toMatchObject({ fresh: true });
+    expect(await windowSeconds()).toBe(600);
+    expect(await thirdParty.readClient(clientId)).toMatchObject({ fresh: true });
+
+    // `no-store`, `no-cache` or `max-age=0`: served once, revalidated on the next read.
+    expect(await thirdParty.extendClient(clientId, 0, '"v1"')).toMatchObject({ fresh: true });
+    expect(await windowSeconds()).toBe(0);
+    expect(await thirdParty.readClient(clientId)).toMatchObject({ fresh: false });
   });
 
   it('refuses a client blocked while the 304 was in flight instead of serving the stale copy', async () => {

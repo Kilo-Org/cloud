@@ -13,8 +13,10 @@ import type { CachedClient, ThirdPartyAccess, ThirdPartyClientRecord } from './s
 /**
  * The third-party client a request names (design 5.9). The identity store caches each Client ID
  * Metadata Document for its HTTP cache time. An expired copy must be revalidated before the
- * client is served. A blocked client is never served. Pre-registered clients only use the
- * identity store and never fetch metadata.
+ * client is served; a document cached for no time (`no-store`, `no-cache`, `max-age=0`) is
+ * revalidated on every request. A `304` without `Cache-Control` keeps the stored cache time. A
+ * blocked client is never served. Pre-registered clients only use the identity store and never
+ * fetch metadata.
  *
  * After a failed fetch an id is not fetched again for 60 seconds, doubling per consecutive failure
  * up to an hour, so a client id that keeps failing costs its host at most one fetch an hour per

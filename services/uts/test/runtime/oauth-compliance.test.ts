@@ -4,6 +4,7 @@ import {
   UTS_GRANT_TYPES,
   UTS_ID_TOKEN_TYPE_URN,
   UTS_REFRESH_TOKEN_TYPE_URN,
+  firstPartyClient,
 } from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
 import type { ExchangeCodeInput, IssueCodeInput } from '../../src/grants/store';
@@ -31,6 +32,22 @@ import { config, noSignInMethods } from './test-env';
 const THIRD_PARTY = 'https://client.example.com/oauth/metadata.json';
 const VERIFIER = 'verifier-of-at-least-43-unreserved-characters-for-pkce';
 const CONSENT_ID = crypto.randomUUID();
+
+const MOBILE_REDIRECT = 'com.kilocode.kiloapp:/oauth/callback';
+
+/** An `/authorize` GET URL; a field given as a list repeats. */
+const authorizeUrl = (fields: Record<string, string | string[]>): string => {
+  const url = new URL(`${config.endpoints.issuer}/authorize`);
+  for (const [name, value] of Object.entries(fields)) {
+    for (const item of Array.isArray(value) ? value : [value]) url.searchParams.append(name, item);
+  }
+  return url.toString();
+};
+
+const locationOf = (response: Response): URL => {
+  expect(response.status).toBe(302);
+  return new URL(response.headers.get('Location') ?? '');
+};
 
 const call = async (request: Request, deps: OAuthDeps): Promise<Response> => {
   const response = await handleOAuthRequest(request, new URL(request.url).pathname, deps);
@@ -414,5 +431,368 @@ describe('OAuth 2.1 standards compliance', () => {
     );
     expect(response.status).toBe(400);
     expect(await errorOf(response)).toBe('invalid_grant');
+  });
+
+  it('sends every authorization redirect with Referrer-Policy no-referrer and accepts loopback port 80', async () => {
+    const challenge = await s256Challenge(VERIFIER);
+    const jkt = (await dpopKey()).thumbprint.toString('base64url');
+    const cli = (redirectUri: string) =>
+      authorizeUrl({
+        client_id: 'kilo-cli',
+        redirect_uri: redirectUri,
+        response_type: 'code',
+        code_challenge: challenge,
+        code_challenge_method: 'S256',
+        scope: 'gateway:models.read',
+        dpop_jkt: jkt,
+        state: 'loopback-80',
+      });
+    for (const [redirectUri, origin] of [
+      ['http://127.0.0.1:80/callback', 'http://127.0.0.1'],
+      ['http://[::1]:80/callback', 'http://[::1]'],
+    ]) {
+      const grants = fakeGrants({ issueCode: async () => ({ outcome: 'issued', orgRole: null }) });
+      const response = await call(
+        new Request(cli(redirectUri)),
+        oauthDeps(grants.access, { handoff: approveFirstParty })
+      );
+      expect(response.headers.get('Referrer-Policy')).toBe('no-referrer');
+      expect(response.headers.get('Cache-Control')).toBe('no-store');
+      const location = locationOf(response);
+      expect(`${location.origin}${location.pathname}`).toBe(`${origin}/callback`);
+      expect(location.searchParams.get('code')).not.toBeNull();
+      expect(location.searchParams.get('state')).toBe('loopback-80');
+      expect((grants.calls[0].input as IssueCodeInput).redirectUri).toBe(redirectUri);
+    }
+
+    // An error redirect carries the same header.
+    const plain = new URL(cli('http://127.0.0.1:4100/callback'));
+    plain.searchParams.set('code_challenge_method', 'plain');
+    const refused = await call(new Request(plain), oauthDeps(fakeGrants().access));
+    expect(refused.headers.get('Referrer-Policy')).toBe('no-referrer');
+    expect(locationOf(refused).searchParams.get('error')).toBe('invalid_request');
+
+    // The port stays explicit, and no other spelling of port 80 passes.
+    for (const redirectUri of [
+      'http://127.0.0.1/callback',
+      'http://127.0.0.1:080/callback',
+      'http://[::1]:80/other',
+    ]) {
+      const response = await call(new Request(cli(redirectUri)), oauthDeps(fakeGrants().access));
+      expect(response.status, redirectUri).toBe(400);
+      expect(response.headers.get('Location'), redirectUri).toBeNull();
+      expect(await errorOf(response), redirectUri).toBe('invalid_request');
+    }
+  });
+
+  it('reads the form body of POST /authorize beside its query, and refuses a parameter sent in both', async () => {
+    const challenge = await s256Challenge(VERIFIER);
+    const fields = {
+      client_id: THIRD_PARTY,
+      redirect_uri: 'https://client.example.com/callback',
+      response_type: 'code',
+      code_challenge: challenge,
+      code_challenge_method: 'S256',
+      scope: 'gateway:models.read',
+      state: 'post-query-state',
+    };
+    const clients: OAuthDeps['clients'] = async clientId => ({
+      kind: 'client',
+      client: {
+        clientId,
+        name: 'Example',
+        redirectUris: ['https://client.example.com/callback'],
+        authorizationCode: true,
+        deviceGrant: false,
+      },
+    });
+    const grants = fakeGrants({ issueCode: async () => ({ outcome: 'issued', orgRole: null }) });
+    let seen = { method: '', url: '' };
+    const response = await call(
+      formRequest('/authorize?x=1', fields),
+      oauthDeps(grants.access, {
+        clients,
+        handoff: async (request, pending) => {
+          seen = { method: request.method, url: request.url };
+          return approveThirdParty(request, pending);
+        },
+      })
+    );
+    const location = locationOf(response);
+    expect(location.searchParams.get('code')).not.toBeNull();
+    expect(location.searchParams.get('state')).toBe('post-query-state');
+    expect(response.headers.get('Referrer-Policy')).toBe('no-referrer');
+    // The initiation reaches the hand-off as a GET naming every parameter.
+    expect(seen.method).toBe('GET');
+    const handedOffParams = new URL(seen.url).searchParams;
+    expect(handedOffParams.get('x')).toBe('1');
+    expect(handedOffParams.get('client_id')).toBe(THIRD_PARTY);
+    expect(handedOffParams.get('state')).toBe('post-query-state');
+
+    // A parameter in both the query and the body repeats.
+    for (const name of ['client_id', 'state', 'scope'] as const) {
+      let handed = false;
+      const repeated = await call(
+        formRequest(`/authorize?${new URLSearchParams({ [name]: fields[name] })}`, fields),
+        oauthDeps(fakeGrants().access, {
+          clients,
+          handoff: async () => {
+            handed = true;
+            return { status: 'denied' };
+          },
+        })
+      );
+      expect(repeated.status, name).toBe(400);
+      expect(repeated.headers.get('Location'), name).toBeNull();
+      expect(await errorOf(repeated), name).toBe('invalid_request');
+      expect(handed, name).toBe(false);
+    }
+
+    // A hand-off page's own submission to the full query stays a POST with its body unread.
+    let confirm: { method: string; decision: string | null } | null = null;
+    const confirmed = await call(
+      formRequest(`/authorize?${new URLSearchParams(fields)}`, { decision: 'deny' }),
+      oauthDeps(fakeGrants().access, {
+        clients,
+        handoff: async request => {
+          confirm = {
+            method: request.method,
+            decision: new URLSearchParams(await request.text()).get('decision'),
+          };
+          return { status: 'denied' };
+        },
+      })
+    );
+    expect(confirm).toEqual({ method: 'POST', decision: 'deny' });
+    expect(locationOf(confirmed).searchParams.get('error')).toBe('access_denied');
+  });
+
+  it('defaults an omitted redirect_uri to the sole registered URI of kilo-mobile and kilo-web only', async () => {
+    const challenge = await s256Challenge(VERIFIER);
+    const jkt = (await dpopKey()).thumbprint.toString('base64url');
+
+    const mobileGrants = fakeGrants({
+      issueCode: async () => ({ outcome: 'issued', orgRole: null }),
+    });
+    let mobilePending: string | null = null;
+    const mobile = await call(
+      new Request(
+        authorizeUrl({
+          client_id: 'kilo-mobile',
+          response_type: 'code',
+          code_challenge: challenge,
+          code_challenge_method: 'S256',
+          scope: 'kilo-api:profile.read',
+          dpop_jkt: jkt,
+          state: 'mobile-default',
+        })
+      ),
+      oauthDeps(mobileGrants.access, {
+        handoff: async (request, pending) => {
+          mobilePending = pending.redirectUri;
+          return approveFirstParty(request, pending);
+        },
+      })
+    );
+    expect(mobilePending).toBe(MOBILE_REDIRECT);
+    const mobileLocation = locationOf(mobile);
+    expect(mobile.headers.get('Location')).toMatch(/^com\.kilocode\.kiloapp:\/oauth\/callback\?/);
+    expect(mobileLocation.searchParams.get('code')).not.toBeNull();
+    expect(mobileLocation.searchParams.get('state')).toBe('mobile-default');
+    expect((mobileGrants.calls[0].input as IssueCodeInput).redirectUri).toBe(MOBILE_REDIRECT);
+
+    const web = firstPartyClient('kilo-web');
+    if (web?.kind !== 'confidential_web') throw new Error('kilo-web is confidential');
+    const [webRedirect] = web.redirectUris[config.environment];
+    const webGrants = fakeGrants({ issueCode: async () => ({ outcome: 'issued', orgRole: null }) });
+    const webDeps = oauthDeps(webGrants.access, {
+      handoff: async () => ({
+        status: 'approved',
+        approval: {
+          clientKind: 'first_party',
+          accountId: 'oauth/runtime-user',
+          browserSessionId: 'session-1',
+          authTime: new Date(Date.now() - 30_000),
+          amr: ['passkey'],
+          orgId: null,
+        },
+      }),
+    });
+    webDeps.web = { ...webDeps.web, keys: async () => ({ status: 'ready', keys: new Map() }) };
+    const webResponse = await call(
+      new Request(
+        authorizeUrl({
+          client_id: 'kilo-web',
+          response_type: 'code',
+          code_challenge: challenge,
+          code_challenge_method: 'S256',
+          scope: 'uts:browser-session.read',
+          state: 'web-default',
+        })
+      ),
+      webDeps
+    );
+    const webLocation = locationOf(webResponse);
+    expect(`${webLocation.origin}${webLocation.pathname}`).toBe(webRedirect);
+    expect(webLocation.searchParams.get('code')).not.toBeNull();
+    expect(webLocation.searchParams.get('state')).toBe('web-default');
+    expect((webGrants.calls[0].input as IssueCodeInput).redirectUri).toBe(webRedirect);
+
+    // A loopback client names its port, so its redirect_uri stays required.
+    const cli = await call(
+      new Request(
+        authorizeUrl({
+          client_id: 'kilo-cli',
+          response_type: 'code',
+          code_challenge: challenge,
+          code_challenge_method: 'S256',
+          scope: 'gateway:models.read',
+          dpop_jkt: jkt,
+        })
+      ),
+      oauthDeps(fakeGrants().access)
+    );
+    expect(cli.status).toBe(400);
+    expect(cli.headers.get('Location')).toBeNull();
+    expect(await errorOf(cli)).toBe('invalid_request');
+  });
+
+  it('redirects an attestation refusal and an unavailable kilo-web key set once the redirect is trusted', async () => {
+    const challenge = await s256Challenge(VERIFIER);
+    const jkt = (await dpopKey()).thumbprint.toString('base64url');
+    const mobileFields = {
+      client_id: 'kilo-mobile',
+      redirect_uri: MOBILE_REDIRECT,
+      response_type: 'code',
+      code_challenge: challenge,
+      code_challenge_method: 'S256',
+      scope: 'kilo-api:profile.read',
+      dpop_jkt: jkt,
+      state: 'attest-state',
+    };
+    const grants = fakeGrants();
+    const attestation = await call(
+      new Request(authorizeUrl(mobileFields)),
+      oauthDeps(grants.access, { attestation: { kind: 'refused', problems: [] } })
+    );
+    expect(attestation.headers.get('Location')).toMatch(
+      /^com\.kilocode\.kiloapp:\/oauth\/callback\?/
+    );
+    const attestationLocation = locationOf(attestation);
+    expect(attestationLocation.searchParams.get('error')).toBe('unauthorized_client');
+    expect(attestationLocation.searchParams.get('state')).toBe('attest-state');
+    expect(attestationLocation.searchParams.get('iss')).toBe(config.endpoints.issuer);
+    expect(grants.calls).toEqual([]);
+
+    // An unregistered redirect is never trusted, attestation or not.
+    const untrusted = await call(
+      new Request(authorizeUrl({ ...mobileFields, redirect_uri: 'kiloapp:/oauth/callback' })),
+      oauthDeps(fakeGrants().access, { attestation: { kind: 'refused', problems: [] } })
+    );
+    expect(untrusted.status).toBe(400);
+    expect(untrusted.headers.get('Location')).toBeNull();
+    expect(await errorOf(untrusted)).toBe('invalid_request');
+
+    const web = firstPartyClient('kilo-web');
+    if (web?.kind !== 'confidential_web') throw new Error('kilo-web is confidential');
+    const [webRedirect] = web.redirectUris[config.environment];
+    // oauthDeps serves kilo-web with an unconfigured key set.
+    const unavailable = await call(
+      new Request(
+        authorizeUrl({
+          client_id: 'kilo-web',
+          redirect_uri: webRedirect,
+          response_type: 'code',
+          code_challenge: challenge,
+          code_challenge_method: 'S256',
+          scope: 'uts:browser-session.read',
+          state: 'web-keys',
+        })
+      ),
+      oauthDeps(fakeGrants().access)
+    );
+    const unavailableLocation = locationOf(unavailable);
+    expect(`${unavailableLocation.origin}${unavailableLocation.pathname}`).toBe(webRedirect);
+    expect(unavailableLocation.searchParams.get('error')).toBe('temporarily_unavailable');
+    expect(unavailableLocation.searchParams.get('state')).toBe('web-keys');
+    expect(unavailableLocation.searchParams.get('iss')).toBe(config.endpoints.issuer);
+    expect(unavailable.headers.get('Referrer-Policy')).toBe('no-referrer');
+  });
+
+  it.each([
+    ['a missing response_type', { response_type: [] }, 'invalid_request'],
+    ['a repeated response_type', { response_type: ['code', 'code'] }, 'invalid_request'],
+    ['another response_type', { response_type: ['token'] }, 'unsupported_response_type'],
+    ['a repeated scope', { scope: ['gateway:models.read', 'gateway:models.read'] }, 'invalid_request'],
+    ['a missing scope', { scope: [] }, 'invalid_scope'],
+    ['an unknown scope', { scope: ['gateway:unknown.read'] }, 'invalid_scope'],
+  ])('redirects %s back with its error', async (_name, change: Record<string, string[]>, error) => {
+    const response = await call(
+      new Request(
+        authorizeUrl({
+          client_id: 'kilo-cli',
+          redirect_uri: 'http://127.0.0.1:4100/callback',
+          response_type: 'code',
+          code_challenge: await s256Challenge(VERIFIER),
+          code_challenge_method: 'S256',
+          scope: 'gateway:models.read',
+          dpop_jkt: (await dpopKey()).thumbprint.toString('base64url'),
+          state: 'error-codes',
+          ...change,
+        })
+      ),
+      oauthDeps(fakeGrants().access)
+    );
+    const location = locationOf(response);
+    expect(location.searchParams.get('error')).toBe(error);
+    expect(location.searchParams.get('state')).toBe('error-codes');
+    expect(location.searchParams.get('iss')).toBe(config.endpoints.issuer);
+  });
+
+  it('refuses revoking a token issued to another client with invalid_client, and answers 200 for an unknown one', async () => {
+    const mismatch = fakeGrants({
+      revoke: async () => ({ outcome: 'client_mismatch', feedEntries: [] }),
+    });
+    const crossClient = await call(
+      formRequest('/revoke', { token: randomCredential(), client_id: 'kilo-cli' }),
+      oauthDeps(mismatch.access)
+    );
+    expect(crossClient.status).toBe(400);
+    expect(await errorOf(crossClient)).toBe('invalid_client');
+    expect(mismatch.calls.map(item => item.method)).toEqual(['revoke']);
+
+    const unknown = await call(
+      formRequest('/revoke', { token: randomCredential(), client_id: 'kilo-cli' }),
+      oauthDeps(fakeGrants({ revoke: async () => ({ outcome: 'unknown', feedEntries: [] }) }).access)
+    );
+    expect(unknown.status).toBe(200);
+  });
+
+  it('answers Basic-only client authentication at /token with 401 and two methods with 400', async () => {
+    const basic = `Basic ${Buffer.from('kilo-cli:').toString('base64')}`;
+    const fields = {
+      grant_type: UTS_GRANT_TYPES.authorizationCode,
+      code: randomCredential(),
+      redirect_uri: 'http://127.0.0.1:4100/callback',
+      code_verifier: VERIFIER,
+    };
+    const basicOnlyGrants = fakeGrants();
+    const basicOnly = await call(
+      formRequest('/token', fields, { Authorization: basic }),
+      oauthDeps(basicOnlyGrants.access)
+    );
+    expect(basicOnly.status).toBe(401);
+    expect(basicOnly.headers.get('WWW-Authenticate')).toBe('Basic realm="uts"');
+    expect(await errorOf(basicOnly)).toBe('invalid_client');
+    expect(basicOnlyGrants.calls).toEqual([]);
+
+    const dualGrants = fakeGrants();
+    const dual = await call(
+      formRequest('/token', { ...fields, client_id: 'kilo-cli' }, { Authorization: basic }),
+      oauthDeps(dualGrants.access)
+    );
+    expect(dual.status).toBe(400);
+    expect(await errorOf(dual)).toBe('invalid_client');
+    expect(dualGrants.calls).toEqual([]);
   });
 });

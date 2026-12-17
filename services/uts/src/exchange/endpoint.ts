@@ -125,7 +125,9 @@ const FORBIDDEN_WORK_PARAMS = [
 ] as const;
 
 function invalidClient(description: string): Response {
-  return oauthError('invalid_client', 401, description, { 'WWW-Authenticate': 'Bearer' });
+  return oauthError('invalid_client', 401, description, {
+    'WWW-Authenticate': 'Bearer realm="uts"',
+  });
 }
 
 export function slowDown(limit: ExchangeLimit, retryAfter: number): Response {
@@ -207,15 +209,18 @@ export async function handleTokenExchange(
     (subjectType !== UTS_ACCESS_TOKEN_TYPE_URN && !work) ||
     requestedType.status === 'repeated' ||
     (requestedType.status === 'present' && requestedType.value !== UTS_ACCESS_TOKEN_TYPE_URN) ||
-    resource === null ||
     scope === null ||
     FORBIDDEN_PARAMS.some(name => params.one(name).status !== 'absent')
   ) {
     return oauthError(
       'invalid_request',
       400,
-      'subject_token, subject_token_type, resource and scope are required once, as access tokens'
+      'subject_token, subject_token_type and scope are required once, as access tokens'
     );
+  }
+  // RFC 8707, section 2: a missing, empty, or repeated resource is an invalid target.
+  if (resource === null || resource === '') {
+    return oauthError('invalid_target', 400, 'resource is required once');
   }
   const scopeEntry = deps.scopes(scope);
   const policy = rules.find(

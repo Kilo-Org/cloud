@@ -18,7 +18,8 @@ import { readBoundedBody, withTimeoutSignal } from '@kilocode/worker-utils';
  * - the answer must be `200` (or `304` for a revalidation) with a JSON content type and at most
  *   8 KiB of body, read as a stream that stops at the limit, within 5 seconds in all;
  * - the cache time comes from `Cache-Control: max-age`, bounded to 5 minutes to 24 hours, 1 hour
- *   when the answer names none.
+ *   when the answer names none; `no-store`, `no-cache` or `max-age=0` cache it for no time, so
+ *   the next request revalidates it.
  */
 
 /** The longest document body UTS reads. The identity store keeps at most 16 KiB of its JSON text. */
@@ -28,6 +29,8 @@ export const CLIENT_METADATA_TIMEOUT_MS = 5_000;
 export const CLIENT_METADATA_MIN_CACHE_SECONDS = 5 * 60;
 export const CLIENT_METADATA_MAX_CACHE_SECONDS = 24 * 60 * 60;
 export const CLIENT_METADATA_DEFAULT_CACHE_SECONDS = 60 * 60;
+/** The cache time of an answer that forbids reuse without revalidation. */
+export const CLIENT_METADATA_REVALIDATE_CACHE_SECONDS = 0;
 
 /**
  * The most CIMD fetches one isolate starts in one window, across every client id and source
@@ -127,7 +130,8 @@ export function clientIdUrlProblem(clientId: string): string | null {
   if (url.href !== clientId) return 'not in canonical form';
   if (url.username !== '' || url.password !== '') return 'carries credentials';
   if (url.port !== '') return 'names a port';
-  if (url.search !== '' || url.hash !== '') return 'has a query or fragment';
+  // `URL` reports an empty trailing `?` or `#` as no query or fragment, yet keeps it in `href`.
+  if (clientId.includes('?') || clientId.includes('#')) return 'has a query or fragment';
   if (url.pathname === '/' || url.pathname === '') return 'has no path';
   const host = url.hostname;
   if (host.startsWith('[') || IPV4_LITERAL.test(host)) return 'names an IP address';
@@ -169,6 +173,20 @@ const REFUSED_SCHEMES = new Set([
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', '[::1]', 'localhost']);
 
 /**
+ * Whether `uri` is `url` as written: its canonical form, or for an HTTP loopback URL that form
+ * with the explicit default port `:80`, which WHATWG `URL` drops but RFC 8252 section 7.3 lets a
+ * native app name like any other port.
+ */
+function isWrittenCanonically(url: URL, uri: string): boolean {
+  if (url.href === uri) return true;
+  if (url.protocol !== 'http:' || url.port !== '' || !LOOPBACK_HOSTS.has(url.hostname)) {
+    return false;
+  }
+  const origin = `http://${url.hostname}`;
+  return uri === `${origin}:80${url.href.slice(origin.length)}`;
+}
+
+/**
  * A redirect URI a third-party client may register: an exact HTTPS URL, an HTTP loopback URL on
  * `127.0.0.1`, `[::1]`, or `localhost` (RFC 8252 section 7.3), or a private-use scheme of a native
  * app (section 7.1) that `REFUSED_SCHEMES` does not name; never a fragment or credentials.
@@ -180,7 +198,12 @@ export function isAllowedThirdPartyRedirect(uri: string): boolean {
   } catch {
     return false;
   }
-  if (url.href !== uri || url.hash !== '' || url.username !== '' || url.password !== '') {
+  if (
+    !isWrittenCanonically(url, uri) ||
+    url.hash !== '' ||
+    url.username !== '' ||
+    url.password !== ''
+  ) {
     return false;
   }
   if (url.protocol === 'https:') return true;
@@ -232,10 +255,47 @@ const ClientNameSchema = z
   .max(THIRD_PARTY_CLIENT_NAME_MAX_LENGTH)
   .regex(/^[^\p{Cc}\p{Cf}]+$/u);
 
+/** The grant types UTS serves a third-party client; a document's other grant types are dropped. */
+const SUPPORTED_GRANT_TYPES: ReadonlySet<string> = new Set([
+  UTS_GRANT_TYPES.authorizationCode,
+  UTS_GRANT_TYPES.refreshToken,
+  UTS_GRANT_TYPES.deviceCode,
+]);
+type SupportedGrantType =
+  | typeof UTS_GRANT_TYPES.authorizationCode
+  | typeof UTS_GRANT_TYPES.refreshToken
+  | typeof UTS_GRANT_TYPES.deviceCode;
+
+function isSupportedGrantType(type: string): type is SupportedGrantType {
+  return SUPPORTED_GRANT_TYPES.has(type);
+}
+
+function isCodeResponseType(type: string): type is 'code' {
+  return type === 'code';
+}
+
+/** Token endpoint authentication methods that rest on a secret shared with the client. */
+const SHARED_SECRET_AUTH_METHODS = new Set([
+  'client_secret_basic',
+  'client_secret_post',
+  'client_secret_jwt',
+]);
+
+/**
+ * JWK members that carry private or symmetric key material (RFC 7518 sections 6.2.2, 6.3.2 and
+ * 6.4.1); a published key set holds public keys only.
+ */
+const PRIVATE_JWK_MEMBERS = ['d', 'p', 'q', 'dp', 'dq', 'qi', 'k', 'oth'];
+
 /**
  * The members UTS reads. Other members are allowed and kept (a reader ignores what it does not
  * know). A document for a confidential client is refused: UTS serves third-party clients as public
- * clients with PKCE, and a metadata document must never carry a shared secret.
+ * clients with PKCE, and a metadata document must never carry a shared secret, list a
+ * shared-secret authentication method, or publish private key material. `grant_types` and
+ * `response_types` keep only the values UTS serves (RFC 7591 section 2 lets a client list more);
+ * the document is refused when none is left. `token_endpoint_auth_methods_supported` must list
+ * `none`, the one method UTS serves a third-party client, so it always contains the singular
+ * `token_endpoint_auth_method`, which can only be `none`.
  */
 export const ClientMetadataSchema = z
   .looseObject({
@@ -251,14 +311,29 @@ export const ClientMetadataSchema = z
       .max(32)
       .default([]),
     token_endpoint_auth_method: z.literal('none').optional(),
-    grant_types: z
-      .array(
-        z.enum([
-          UTS_GRANT_TYPES.authorizationCode,
-          UTS_GRANT_TYPES.refreshToken,
-          UTS_GRANT_TYPES.deviceCode,
-        ])
+    token_endpoint_auth_methods_supported: z
+      .array(z.string())
+      .refine(
+        methods => !methods.some(method => SHARED_SECRET_AUTH_METHODS.has(method)),
+        'a metadata document lists no shared-secret authentication method'
       )
+      .refine(methods => methods.includes('none'), 'none is required')
+      .optional(),
+    jwks: z
+      .looseObject({
+        keys: z.array(
+          z
+            .looseObject({})
+            .refine(
+              key => !PRIVATE_JWK_MEMBERS.some(member => member in key),
+              'a published key carries no private key material'
+            )
+        ),
+      })
+      .optional(),
+    grant_types: z
+      .array(z.string())
+      .transform(types => types.filter(isSupportedGrantType))
       .refine(
         types =>
           types.includes(UTS_GRANT_TYPES.authorizationCode) ||
@@ -266,8 +341,16 @@ export const ClientMetadataSchema = z
         'an interactive grant is required'
       )
       .optional(),
-    response_types: z.array(z.literal('code')).min(1).optional(),
+    response_types: z
+      .array(z.string())
+      .transform(types => types.filter(isCodeResponseType))
+      .refine(types => types.length > 0, 'code is required')
+      .optional(),
   })
+  .refine(
+    document => !('jwks' in document && 'jwks_uri' in document),
+    'a metadata document names jwks or jwks_uri, never both'
+  )
   .refine(
     document =>
       (document.grant_types !== undefined &&
@@ -291,26 +374,34 @@ export type MetadataFetchOutcome =
       etag: string | null;
       cacheSeconds: number;
     }
-  /** A revalidation whose cached copy stands, for another `cacheSeconds`. */
-  | { kind: 'not_modified'; cacheSeconds: number }
+  /**
+   * A revalidation whose cached copy stands, for another `cacheSeconds`; null when the `304` names
+   * no `Cache-Control`, so the stored copy keeps its cache time (RFC 9111 section 4.3.4).
+   */
+  | { kind: 'not_modified'; cacheSeconds: number | null }
   /** The document is missing or not acceptable; no retry soon will change that. */
   | { kind: 'refused'; reason: string }
   /** The host did not answer in time or failed; a retry can succeed. */
   | { kind: 'unavailable'; reason: string };
 
-/** The cache time of an answer: `max-age` within the bounds, the default without one. */
+/**
+ * The cache time of an answer: `max-age` within the bounds, the default without one. `no-store`,
+ * an unqualified `no-cache` (RFC 9111 section 5.2.2.4) and `max-age=0` allow no reuse without
+ * revalidation, so they answer no cache time instead of the lower bound.
+ */
 export function cacheSecondsOf(cacheControl: string | null): number {
   const directives = (cacheControl ?? '')
     .toLowerCase()
     .split(',')
     .map(part => part.trim());
   if (directives.includes('no-store') || directives.includes('no-cache')) {
-    return CLIENT_METADATA_MIN_CACHE_SECONDS;
+    return CLIENT_METADATA_REVALIDATE_CACHE_SECONDS;
   }
   const maxAge = directives
     .map(directive => /^max-age=(\d{1,10})$/.exec(directive)?.[1])
     .find(value => value !== undefined);
   const seconds = maxAge === undefined ? CLIENT_METADATA_DEFAULT_CACHE_SECONDS : Number(maxAge);
+  if (seconds === 0) return CLIENT_METADATA_REVALIDATE_CACHE_SECONDS;
   return Math.min(
     CLIENT_METADATA_MAX_CACHE_SECONDS,
     Math.max(CLIENT_METADATA_MIN_CACHE_SECONDS, seconds)
@@ -378,11 +469,14 @@ async function fetchClientMetadataWithSignal(
   } catch {
     return { kind: 'unavailable', reason: 'fetch failed or timed out' };
   }
-  const cacheSeconds = cacheSecondsOf(response.headers.get('Cache-Control'));
+  const cacheControl = response.headers.get('Cache-Control');
   if (response.status === 304) {
     void response.body?.cancel().catch(() => undefined);
     return etag !== null
-      ? { kind: 'not_modified', cacheSeconds }
+      ? {
+          kind: 'not_modified',
+          cacheSeconds: cacheControl === null ? null : cacheSecondsOf(cacheControl),
+        }
       : { kind: 'refused', reason: 'unexpected 304' };
   }
   if (response.status !== 200) {
@@ -429,6 +523,6 @@ async function fetchClientMetadataWithSignal(
     kind: 'document',
     metadata: parsed.data,
     etag: responseEtag !== null && responseEtag.length <= MAX_ETAG_LENGTH ? responseEtag : null,
-    cacheSeconds,
+    cacheSeconds: cacheSecondsOf(cacheControl),
   };
 }

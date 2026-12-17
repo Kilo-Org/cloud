@@ -186,13 +186,11 @@ export async function exchangeDeviceCode(
     if (stored.status === 'denied') return { outcome: 'access_denied', feedEntries: [] };
     if (stored.status === 'pending') {
       if (stored.early) {
-        // An early poll answers `slow_down` before its proof is consumed: a client that polls
-        // ahead of its interval must not burn the proof its next in-interval poll needs. A
-        // first-party early poll is completely read-only — spent or never-spent, it writes
-        // nothing, so a duplicate of the first early poll cannot move `lastPolledAt` or grow
-        // the interval (and the same proof still serves the due poll). A third-party poll
-        // carries no DPoP proof and keeps the interval growth.
-        if (firstParty === undefined) {
+        // RFC 8628, section 3.5: an early poll answers `slow_down` and grows the interval by 5
+        // seconds, capped at 60. A first-party early poll spends its proof first, and a spent
+        // proof answers `slow_down` read-only: a captured proof cannot move `lastPolledAt` or
+        // grow the interval (B3-C12). A third-party poll carries no DPoP proof.
+        if (firstParty === undefined || (await consumeProof(tx, firstParty.proof))) {
           await tx
             .update(code)
             .set({

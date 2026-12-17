@@ -301,7 +301,8 @@ describe('the third-party client resolver', () => {
     expect(
       (await thirdPartyClients(resolverDeps(stale.access, fetcher))(CLIENT_ID, ADDRESS)).kind
     ).toBe('client');
-    expect(revalidated).toEqual(['"v1"', [CLIENT_ID, 3600, '"v1"']]);
+    // A 304 without Cache-Control keeps the stored cache time.
+    expect(revalidated).toEqual(['"v1"', [CLIENT_ID, null, '"v1"']]);
   });
 
   it('serves the row a 304 extension answered, never the stale reading', async () => {
@@ -318,7 +319,7 @@ describe('the third-party client resolver', () => {
       resolverDeps(stale.access, async () => new Response(null, { status: 304 }))
     );
     expect(await resolve(CLIENT_ID, ADDRESS)).toEqual({ kind: 'refused', reason: 'blocked' });
-    expect(extended).toEqual([[CLIENT_ID, 3600, '"v1"']]);
+    expect(extended).toEqual([[CLIENT_ID, null, '"v1"']]);
   });
 
   it('keeps a blocked client blocked when a refetch finds its row blocked', async () => {

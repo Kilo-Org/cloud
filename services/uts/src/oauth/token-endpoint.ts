@@ -332,6 +332,54 @@ export function tokenSelection(
   return { scopes, resources };
 }
 
+/** The body parameters a client authenticates with (RFC 6749 2.3.1, RFC 7521 section 4.2). */
+const BODY_CLIENT_AUTH_PARAMS = [
+  'client_id',
+  'client_secret',
+  'client_assertion',
+  'client_assertion_type',
+] as const;
+
+/** RFC 6749 section 5.2's `Basic` challenge for a client that tried HTTP Basic authentication. */
+const BASIC_CHALLENGE = 'Basic realm="uts"';
+
+const BASIC_SCHEME = /^basic(?:\s|$)/i;
+
+/** A request that authenticates its client in more than one way (RFC 7521 section 4.2.1). */
+export function multipleClientAuthentication(): Response {
+  return oauthError('invalid_client', 400, 'use exactly one client authentication method');
+}
+
+/**
+ * Refuses a public client's request (`authorization_code`, `refresh_token`, `device_code`,
+ * `/revoke`, `/introspect`) that authenticates other than by `client_id` alone (RFC 6749 sections
+ * 2.3 and 5.2, OAuth 2.1 sections 2.4 and 3.2.4, RFC 7521 section 4.2.1). HTTP Basic without body
+ * credentials answers 401 with a `Basic` challenge; an `Authorization` header beside body
+ * credentials, a `client_secret` (every public client, first-party or CIMD, is `none`), or a
+ * client assertion answers 400. Null when the request may go on. The RFC 8693 exchanges carry
+ * their caller's `Authorization: Bearer` and never come here.
+ */
+export function publicClientAuthRefusal(request: Request, params: Params): Response | null {
+  const authorization = request.headers.get('Authorization');
+  const bodyAuth = BODY_CLIENT_AUTH_PARAMS.some(name => params.all(name).length > 0);
+  if (authorization !== null) {
+    if (bodyAuth) return multipleClientAuthentication();
+    return BASIC_SCHEME.test(authorization)
+      ? oauthError('invalid_client', 401, 'client authentication failed', {
+          'WWW-Authenticate': BASIC_CHALLENGE,
+        })
+      : null;
+  }
+  if (
+    params.all('client_secret').length > 0 ||
+    params.all('client_assertion').length > 0 ||
+    params.all('client_assertion_type').length > 0
+  ) {
+    return oauthError('invalid_client', 400, 'public clients authenticate by client_id alone');
+  }
+  return null;
+}
+
 function mintClient(identity: Exclude<ClientIdentity, { kind: 'unknown' }>): MintClient {
   return identity.kind === 'first_party'
     ? { kind: 'first_party', clientId: identity.client.clientId }
@@ -768,8 +816,16 @@ export async function handleToken(request: Request, deps: TokenDeps): Promise<Re
     // A client assertion is `kilo-web`'s, whatever the grant: it never falls back to a public
     // client's handling.
     const web = await deps.webClient(request, grantType.value, form.params);
+    const publicClient =
+      grantType.value === UTS_GRANT_TYPES.authorizationCode ||
+      grantType.value === UTS_GRANT_TYPES.refreshToken ||
+      grantType.value === UTS_GRANT_TYPES.deviceCode;
+    const refused =
+      web === null && publicClient ? publicClientAuthRefusal(request, form.params) : null;
     if (web !== null) {
       response = web;
+    } else if (refused !== null) {
+      response = refused;
     } else {
       switch (grantType.value) {
         case UTS_GRANT_TYPES.authorizationCode:

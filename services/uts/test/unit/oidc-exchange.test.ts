@@ -15,6 +15,8 @@ import {
   type JwkKey,
 } from '../../src/oidc-exchange/ssrf-jwks';
 import { exchangeWorkloadOidcToken } from '../../src/oidc-exchange/endpoint';
+import { handleWorkloadOidcGrant } from '../../src/oidc-exchange/http-handler';
+import { paramsOf } from '../../src/oauth/params';
 import {
   decodeUnverifiedOidcIssuer,
   verifyExternalOidcJwt,
@@ -551,6 +553,56 @@ describe('External OIDC JWT verification (ES256)', () => {
       status: 503,
       error: 'temporarily_unavailable',
     });
+  });
+});
+
+describe('workload OIDC grant form (RFC 8693)', () => {
+  const baseForm = [
+    ['subject_token', 'header.payload.signature'],
+    ['subject_token_type', 'urn:ietf:params:oauth:token-type:id_token'],
+    ['service_account_id', 'bot-sa-22222222-2222-4222-8222-222222222222'],
+  ];
+
+  async function grant(extra: string[][]) {
+    let storeCalls = 0;
+    const response = await handleWorkloadOidcGrant(
+      new Request('https://uts.kiloapps.io/token', { method: 'POST' }),
+      paramsOf(new URLSearchParams([...baseForm, ...extra])),
+      // These refusals come before the handler reads any dependency, so none is built.
+      undefined as never,
+      async () => {
+        storeCalls++;
+        throw new Error('unexpected store access');
+      }
+    );
+    return { response, storeCalls };
+  }
+
+  it.each([
+    ['actor_token', [['actor_token', 'x']]],
+    ['actor_token_type', [['actor_token_type', 'urn:ietf:params:oauth:token-type:jwt']]],
+    [
+      'both actor parameters',
+      [
+        ['actor_token', 'x'],
+        ['actor_token_type', 'urn:ietf:params:oauth:token-type:jwt'],
+      ],
+    ],
+  ])('refuses %s with invalid_request before any store access', async (_name, extra) => {
+    const { response, storeCalls } = await grant(extra);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: 'invalid_request' });
+    expect(storeCalls).toBe(0);
+  });
+
+  it('refuses a repeated audience with invalid_target before any store access', async () => {
+    const { response, storeCalls } = await grant([
+      ['audience', 'kilo-gateway'],
+      ['audience', 'kilo-gateway'],
+    ]);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: 'invalid_target' });
+    expect(storeCalls).toBe(0);
   });
 });
 

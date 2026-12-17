@@ -4,7 +4,11 @@ import { z } from 'zod';
 import { writeAuditEvent } from '../audit/write';
 import { type WaitUntil, withIdentityStore } from '../db/client';
 import { orgMembershipOf, type OrgsDirectory } from '../sso-authority/ports';
-import type { ServiceTokenVerifier } from '../subjects/service-tokens';
+import {
+  BEARER_CHALLENGE,
+  REFUSED_CHALLENGE,
+  type ServiceTokenVerifier,
+} from '../subjects/service-tokens';
 import { readBoundedJson } from '../request-body';
 import { jsonResponse } from '../responses';
 
@@ -114,10 +118,10 @@ export async function handleBackfillOrgBotKeys(
     return jsonResponse({ error: 'temporarily_unavailable' }, 503, { 'Retry-After': '60' });
   }
   if (check.status === 'missing' || check.status === 'invalid') {
-    return jsonResponse({ error: 'invalid_token' }, 401, { 'WWW-Authenticate': 'Bearer' });
+    return jsonResponse({ error: 'invalid_token' }, 401, BEARER_CHALLENGE);
   }
   if (check.status !== 'verified' || check.workload !== 'web') {
-    return jsonResponse({ error: 'access_denied' }, 403);
+    return jsonResponse({ error: 'access_denied' }, 403, REFUSED_CHALLENGE);
   }
   const parsed = BackfillRequestSchema.safeParse(await readBoundedJson(request, MAX_BODY_BYTES));
   if (!parsed.success) {

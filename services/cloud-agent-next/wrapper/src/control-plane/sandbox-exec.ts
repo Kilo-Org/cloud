@@ -1,3 +1,4 @@
+import { workloadGitEnvironment } from './workload-git.js';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
@@ -362,7 +363,10 @@ export class SandboxExec {
       child = Bun.spawn({
         cmd: frame.argv,
         cwd: resolved.cwd,
-        env: workloadEnvironment(frame.env, process.env, home),
+        env: {
+          ...workloadEnvironment(frame.env, process.env, home),
+          ...workloadGitEnvironment(identity),
+        },
         stdin: frame.stdin === undefined ? 'ignore' : new Blob([frame.stdin]),
         stdout: 'pipe',
         stderr: 'pipe',

@@ -1,3 +1,4 @@
+import { workloadGitEnvironment } from './workload-git.js';
 import fs from 'node:fs';
 import type { Subprocess } from 'bun';
 import type {
@@ -164,7 +165,10 @@ export class SandboxTerminals {
       resolved = null;
     }
     if (resolved === null) return refusal('invalid_path', 'The working directory is not allowed');
-    const env = workloadEnvironment(frame.env, process.env, identity.home);
+    const env = {
+      ...workloadEnvironment(frame.env, process.env, identity.home),
+      ...workloadGitEnvironment(identity),
+    };
     env.TERM ??= 'xterm-256color';
     env.USER = identity.user;
     env.LOGNAME = identity.user;

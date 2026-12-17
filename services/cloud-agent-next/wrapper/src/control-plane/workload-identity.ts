@@ -1,3 +1,4 @@
+import { workloadGitEnvironment } from './workload-git.js';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
@@ -164,6 +165,7 @@ export async function runWorkloadGit(
         HOME: workload.home,
         GIT_CONFIG_NOSYSTEM: '1',
         GIT_TERMINAL_PROMPT: '0',
+        ...workloadGitEnvironment(workload),
       },
       spawn: (command, argv, opts) =>
         spawn(command, argv, { ...opts, uid: workload.uid, gid: workload.gid }),

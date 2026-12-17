@@ -429,6 +429,9 @@ describe('sandbox Linux preparation isolation', () => {
         'test -z "${WRAPPER_PRIVATE_ENV+x}"',
         'test ! -r "$FIXTURE_PRIVATE_STATE"',
         'test ! -r "$FIXTURE_GIT_RECORD"',
+        'test -r "$SESSION_HOME/.local/share/kilo/cloud-agent/git-credentials"',
+        'test ! -w "$SESSION_HOME/.local/share/kilo/cloud-agent/git-credentials"',
+        'test "$GIT_CONFIG_KEY_0" = credential.helper',
       ].join(' && ');
       const prepareSpec: SandboxPrepareSpec = {
         ...spec(),
@@ -452,7 +455,9 @@ describe('sandbox Linux preparation isolation', () => {
       };
       const credentials = {
         sessionId: prepareSpec.sessionId,
-        git: { token: 'fixture-git-credential' },
+        git: {
+          token: `kcp1.${Buffer.from('sandbox-1').toString('base64url')}.github.${'a'.repeat(64)}`,
+        },
       };
       try {
         runtime.handle({

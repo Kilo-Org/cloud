@@ -363,7 +363,7 @@ describe('OIDC Back-Channel Logout', () => {
       'https://service.internal/backchannel',
       'https://uts.kiloapps.io/backchannel',
       'https://client.example.com:8443/backchannel',
-      'https://user:secret@client.example.com/backchannel',
+      'https://userinfo@client.example.com/backchannel',
       'https://client.example.com/backchannel#fragment',
       'https://CLIENT.example.com/backchannel',
       'not a url',

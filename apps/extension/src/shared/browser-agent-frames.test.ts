@@ -319,6 +319,73 @@ describe('scoped snapshot', () => {
     }
   });
 
+  it('creates one isolated world per readable frame and reuses it for both probes', async () => {
+    const worlds: string[] = [];
+    const evaluations: { contextId: number; expression: string }[] = [];
+    let nextContext = 0;
+    const session = createFakeSession({
+      ...snapshotHandlers(CHILD_TREE),
+      'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+      'Page.createIsolatedWorld': params => {
+        worlds.push(String(params?.['frameId']));
+        nextContext += 1;
+        return { executionContextId: nextContext };
+      },
+      'Runtime.evaluate': params => {
+        evaluations.push({
+          contextId: Number(params?.['contextId']),
+          expression: String(params?.['expression']),
+        });
+        return { result: { value: '{"hidden":[],"values":[]}' } };
+      },
+    });
+
+    await captureAgentSnapshotView(session, {
+      readableOrigins: ['https://app.example.com', 'https://pay.example.com'],
+    });
+
+    expect(worlds).toHaveLength(2);
+    expect(new Set(worlds)).toStrictEqual(new Set(['main', 'f1']));
+    expect(evaluations).toHaveLength(4);
+
+    for (const frameId of ['main', 'f1']) {
+      const contextId = worlds.indexOf(frameId) + 1;
+      const frameEvaluations = evaluations.filter(evaluation => evaluation.contextId === contextId);
+
+      expect(frameEvaluations).toHaveLength(2);
+      expect(
+        frameEvaluations.some(evaluation => evaluation.expression.includes('CANDIDATES'))
+      ).toBe(true);
+    }
+  });
+
+  it('treats a frame whose isolated world cannot be created as empty and keeps the snapshot', async () => {
+    const worlds = new Map<unknown, () => Record<string, unknown>>([
+      [
+        'f1',
+        () => {
+          throw new Error('Frame with the given id was not found.');
+        },
+      ],
+      ['main', () => ({ executionContextId: 1 })],
+    ]);
+    const session = createFakeSession({
+      ...snapshotHandlers(CHILD_TREE),
+      'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+      'Page.createIsolatedWorld': params => worlds.get(params?.['frameId'])!(),
+      'Runtime.evaluate': () => ({
+        result: { value: JSON.stringify({ hidden: ['Submit'], values: [] }) },
+      }),
+    });
+
+    const view = await captureAgentSnapshotView(session, {
+      readableOrigins: ['https://app.example.com', 'https://pay.example.com'],
+    });
+
+    expect(view.text).not.toContain('- button "Submit"');
+    expect(view.text).toContain('- text: card marker-42');
+  });
+
   it('runs no hidden-text probe when the snapshot prints no name', async () => {
     const expressions: string[] = [];
     const session = createFakeSession({
@@ -438,6 +505,67 @@ describe('screenshot geometry', () => {
     );
 
     expect(boxes).toStrictEqual({ boxes: [{ height: 200, left: 30, top: 40, width: 200 }] });
+  });
+
+  it('fetches each shared ancestor owner box once for multiple withheld descendants', async () => {
+    const frames: readonly BrowserAgentFrame[] = [
+      { id: 'main', origin: 'https://app.example.com', url: 'https://app.example.com/' },
+      {
+        id: 'mid',
+        origin: 'https://mid.example.com',
+        parentId: 'main',
+        url: 'https://mid.example.com/',
+      },
+      {
+        id: 'a',
+        origin: 'https://a.example.com',
+        parentId: 'mid',
+        url: 'https://a.example.com/',
+      },
+      {
+        id: 'b',
+        origin: 'https://b.example.com',
+        parentId: 'mid',
+        url: 'https://b.example.com/',
+      },
+    ];
+    const boxBackendIds: number[] = [];
+    const boxModels = new Map<number, Record<string, unknown>>([
+      [10, { model: { content: [10, 20, 110, 20, 110, 120, 10, 120], height: 100, width: 100 } }],
+      [20, { model: { content: [20, 30, 70, 30, 70, 80, 20, 80], height: 50, width: 50 } }],
+      [30, { model: { content: [30, 40, 80, 40, 80, 90, 30, 90], height: 50, width: 50 } }],
+    ]);
+    const ownerNodes = new Map<unknown, number>([
+      ['a', 20],
+      ['b', 30],
+      ['mid', 10],
+    ]);
+    const session = createFakeSession({
+      'DOM.getBoxModel': params => {
+        const backendNodeId = Number(params?.['backendNodeId']);
+
+        boxBackendIds.push(backendNodeId);
+
+        return boxModels.get(backendNodeId);
+      },
+      'DOM.getFrameOwner': params => ({
+        backendNodeId: ownerNodes.get(params?.['frameId']),
+      }),
+    });
+
+    const result = await readWithheldFrameBoxes(session, frames, [
+      { frameId: 'a', origin: 'https://a.example.com' },
+      { frameId: 'b', origin: 'https://b.example.com' },
+    ]);
+
+    expect(result).toStrictEqual({
+      boxes: [
+        { height: 50, left: 20, top: 30, width: 50 },
+        { height: 50, left: 30, top: 40, width: 50 },
+      ],
+    });
+    expect(boxBackendIds.filter(backendNodeId => backendNodeId === 10)).toHaveLength(1);
+    expect(boxBackendIds.toSorted((left, right) => left - right)).toStrictEqual([10, 20, 30]);
   });
 
   it('fails the capture when a withheld box cannot be measured', async () => {

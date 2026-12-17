@@ -628,9 +628,12 @@ proof('Web primary to local UTS receiver', () => {
       methods: [['email', mailbox]],
     });
 
-    // UTS compares delivered mailboxes, so the racing account cannot take the same mailbox there.
-    const claimed = await rawImport(await snapshot(other.id));
-    expect(claimed).toMatchObject({ status: 409, body: { outcome: 'refused' } });
+    // UTS compares delivered mailboxes, so the racing account cannot take the same mailbox there:
+    // its primary address is already held, and behind that its email identity is already owned.
+    await expect(rawImport(await snapshot(other.id))).resolves.toMatchObject({
+      status: 409,
+      body: { outcome: 'refused', error: 'email_taken' },
+    });
     expect(
       receiverPg(
         other.id,

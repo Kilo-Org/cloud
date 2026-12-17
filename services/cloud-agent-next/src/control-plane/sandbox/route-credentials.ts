@@ -622,6 +622,18 @@ async function renewRouteGrant(
   const { scopeId, expiresAt } = route.grant;
   const outcome = await reissueRouteGrant(platform, storage, db, cred, owners, route, state);
   if (outcome === 'released') return { kind: 'released' };
+  if (outcome === 'unavailable') {
+    // Only a new workspace preparation issues another workspace grant, so no retry can help.
+    cred.renewalRetries.delete(scopeId);
+    await onRouteFailed(
+      owners.routes.context(state),
+      route.sessionId,
+      'repository_access_failed',
+      undefined,
+      true
+    );
+    return { kind: 'failed' };
+  }
   if (outcome === 'issued') {
     cred.renewalRetries.delete(scopeId);
   } else if (Date.now() >= expiresAt) {
@@ -716,7 +728,7 @@ async function reissueRouteGrant(
   owners: CredentialOwners,
   route: RouteRecord,
   state: AllocationState
-): Promise<'issued' | 'skipped' | 'failed' | 'released'> {
+): Promise<'issued' | 'skipped' | 'failed' | 'released' | 'unavailable'> {
   const source = route.credentialSource;
   if (source === null) return 'skipped';
   const socket = owners.wrapper.bound(state);
@@ -738,6 +750,7 @@ async function reissueRouteGrant(
       await owners.routes.retire(route.sessionId);
       return 'released';
     }
+    if (error instanceof WorkspaceScmUnavailableError) return 'unavailable';
     // An unreadable membership read (or any other failure) keeps the retry
     // schedule, because it is not evidence that the grant is still allowed.
     return 'failed';

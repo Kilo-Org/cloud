@@ -4364,6 +4364,20 @@ describe('sandbox v1 workspace SCM admission', () => {
       await expect(admit(legacy)).resolves.toEqual(refused);
       await expect(admit(alias)).resolves.toEqual(admitted);
     });
+
+    it('fails a chat at its renewal when the workspace grant is gone', async () => {
+      const sandbox = await readySandbox(kind);
+      const sessionId = await readyChat(sandbox, db => revokeWorkspaceScmGrant(db));
+      await runDurableObjectAlarm(sandbox.stub);
+      // Only a new workspace preparation issues another grant, so the chat does not wait for its
+      // own grant to expire.
+      await waitFor(async () =>
+        expect((await sandbox.stub.status({ sessionId })).view).toMatchObject({
+          state: 'failed',
+          reason: 'repository_access_failed',
+        })
+      );
+    });
   });
 });
 

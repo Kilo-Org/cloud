@@ -5,8 +5,8 @@ import { createHash } from 'node:crypto';
 const NOSCRIPT_CSS = `
 .provider-views { gap: 0.75rem; }
 .provider-view { grid-area: auto; }
-.provider-views[data-view='main'] .provider-view-other,
-.provider-views[data-view='other'] .provider-view-main {
+.provider-views-state:not(:checked) ~ .provider-view-other,
+.provider-views-state:checked ~ .provider-view-main {
   visibility: visible;
   pointer-events: auto;
 }
@@ -103,8 +103,19 @@ strong { color: var(--foreground); font-weight: 600; }
 }
 .icon { flex: none; inline-size: 1.25rem; block-size: 1.25rem; }
 /* Primary and secondary providers share one grid cell so switching between them keeps the
-   card's exact height and moves nothing above, below, or under the pointer. */
-.provider-views { display: grid; }
+   card's exact height and moves nothing above, below, or under the pointer. State lives on a
+   visually hidden checkbox so clicking either label switches views even without the script. */
+.provider-views { position: relative; display: grid; }
+.provider-views-state {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  margin: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  pointer-events: none;
+}
 .provider-view {
   grid-area: 1 / 1;
   display: flex;
@@ -113,11 +124,11 @@ strong { color: var(--foreground); font-weight: 600; }
   gap: 0.75rem;
   min-inline-size: 0;
 }
-.provider-views-toggle { inline-size: 100%; }
+.provider-views-toggle { inline-size: 100%; user-select: none; }
 .provider-views-toggle .icon { transform: rotate(-90deg); }
 .provider-views-back .icon { transform: rotate(90deg); }
-.provider-views[data-view='main'] .provider-view-other,
-.provider-views[data-view='other'] .provider-view-main {
+.provider-views-state:not(:checked) ~ .provider-view-other,
+.provider-views-state:checked ~ .provider-view-main {
   visibility: hidden;
   pointer-events: none;
 }
@@ -263,7 +274,7 @@ a:hover { color: var(--link-hover); }
   min-inline-size: var(--control-size-touch);
   min-block-size: var(--control-size-touch);
 }
-:is(a, button, input, select, summary):focus-visible {
+:is(a, button, input, select, summary, [role='button']):focus-visible {
   outline: 2px solid var(--primary);
   outline-offset: 2px;
 }

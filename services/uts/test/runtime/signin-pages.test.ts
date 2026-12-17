@@ -875,10 +875,13 @@ describe('sign-in page tiles', () => {
     // The page's style-src 'self' would block an inline style; the marks use attributes only.
     expect(html).not.toMatch(/\sstyle=/);
     expect(html).toContain(
-      '<button type="button" class="button-outline provider-views-toggle" id="other-providers-open" aria-controls="provider-view-other"><span>Other sign-in options</span>'
+      '<input type="checkbox" id="other-providers-state" class="provider-views-state" aria-hidden="true" tabindex="-1">'
     );
     expect(html).toContain(
-      '<button type="button" class="button-outline provider-views-toggle provider-views-back" id="other-providers-close" aria-controls="provider-view-main">'
+      '<label for="other-providers-state" class="button button-outline provider-views-toggle" id="other-providers-open" role="button" tabindex="0" aria-controls="provider-view-other" aria-expanded="false"><span>Other sign-in options</span>'
+    );
+    expect(html).toContain(
+      '<label for="other-providers-state" class="button button-outline provider-views-toggle provider-views-back" id="other-providers-close" role="button" tabindex="0" aria-controls="provider-view-main" aria-expanded="false">'
     );
     // Never emit `inert` statically, so scripting-disabled browsers keep every provider link usable.
     expect(html).not.toContain(' inert');
@@ -891,8 +894,9 @@ describe('sign-in page tiles', () => {
 
   it('stacks provider views in one grid cell and reveals both without scripting', async () => {
     const css = await signInStyle(new Request(`https://uts.test${SIGNIN_STYLE_URL}`)).text();
-    expect(css).toContain('.provider-views { display: grid; }');
+    expect(css).toContain('.provider-views { position: relative; display: grid; }');
     expect(css).toContain('grid-area: 1 / 1;');
+    expect(css).toContain('.provider-views-state:checked ~ .provider-view-main');
     expect(css).toContain('@media (scripting: none)');
     expect(css).not.toContain('.more-providers');
     const withSwitcher = await configuredPage(EVERY_PROVIDER);
@@ -942,9 +946,18 @@ describe('last used badge', () => {
     expect(html.match(/class="badge"/g)).toHaveLength(1);
     expect(html).toContain(`<span>Continue with LinkedIn</span>${BADGE}</a>`);
     expect(html).toContain('<div class="provider-views" id="provider-views" data-view="other">');
+    expect(html).toContain(
+      '<input type="checkbox" id="other-providers-state" class="provider-views-state" aria-hidden="true" tabindex="-1" checked>'
+    );
+    expect(html).toContain(
+      'id="other-providers-close" role="button" tabindex="0" aria-controls="provider-view-main" aria-expanded="true"'
+    );
     const google = await configuredPage(EVERY_PROVIDER, `${LAST_METHOD_COOKIE}=google`);
     expect(google).toContain(`<span>Continue with Google</span>${BADGE}</a>`);
     expect(google).toContain('<div class="provider-views" id="provider-views" data-view="main">');
+    expect(google).toContain(
+      'id="other-providers-open" role="button" tabindex="0" aria-controls="provider-view-other" aria-expanded="false"'
+    );
   });
 
   it('badges the address button for email and SSO, and the passkey tile for a passkey', async () => {

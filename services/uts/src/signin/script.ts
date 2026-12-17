@@ -68,6 +68,70 @@ const SCRIPT = `'use strict';
   const restorations = [];
   const onRestore = reset => restorations.push(reset);
 
+  // In-place swap between primary and secondary provider tiles: both views share one CSS grid
+  // cell and visibility is driven by #other-providers-state:checked, so pointer clicks switch
+  // views even if this script fails to load. Wired at the top of the script so nothing later can
+  // block keyboard support, aria-expanded, focus management or inert synchronization.
+  // \`inert\` is set here (never in static HTML) so scripting-disabled browsers keep every link
+  // interactive under the noscript fallback rules.
+  const providerViews = document.getElementById('provider-views');
+  const providerViewsState = document.getElementById('other-providers-state');
+  const providerViewMain = document.getElementById('provider-view-main');
+  const providerViewOther = document.getElementById('provider-view-other');
+  const otherProvidersOpen = document.getElementById('other-providers-open');
+  const otherProvidersClose = document.getElementById('other-providers-close');
+  if (
+    providerViews &&
+    providerViewsState &&
+    providerViewMain &&
+    providerViewOther &&
+    otherProvidersOpen &&
+    otherProvidersClose
+  ) {
+    const syncProviderViews = (focusMode = null) => {
+      const showOther = Boolean(providerViewsState.checked);
+      const expanded = showOther ? 'true' : 'false';
+      providerViews.dataset.view = showOther ? 'other' : 'main';
+      providerViewMain.inert = showOther;
+      providerViewOther.inert = !showOther;
+      otherProvidersOpen.setAttribute('aria-expanded', expanded);
+      otherProvidersClose.setAttribute('aria-expanded', expanded);
+      if (focusMode === null) return;
+      const focusTarget = showOther
+        ? (focusMode === 'keyboard' ? providerViewOther.querySelector('a') : null) ||
+          otherProvidersClose
+        : otherProvidersOpen;
+      if (focusTarget && typeof focusTarget.focus === 'function') {
+        focusTarget.focus({ preventScroll: true });
+      }
+    };
+    syncProviderViews(null);
+    onRestore(() => syncProviderViews(null));
+    providerViewsState.addEventListener('change', () => {
+      syncProviderViews('pointer');
+    });
+    otherProvidersOpen.addEventListener('keydown', event => {
+      if (event && (event.key === 'Enter' || event.key === ' ')) {
+        if (typeof event.preventDefault === 'function') event.preventDefault();
+        providerViewsState.checked = true;
+        syncProviderViews('keyboard');
+      }
+    });
+    otherProvidersClose.addEventListener('keydown', event => {
+      if (event && (event.key === 'Enter' || event.key === ' ')) {
+        if (typeof event.preventDefault === 'function') event.preventDefault();
+        providerViewsState.checked = false;
+        syncProviderViews('keyboard');
+      }
+    });
+    providerViewOther.addEventListener('keydown', event => {
+      if (event && event.key === 'Escape') {
+        providerViewsState.checked = false;
+        syncProviderViews('keyboard');
+      }
+    });
+  }
+
   const RP_ID = document.body.dataset.rpId;
   const HOST = window.location.hostname;
   const RELATED = typeof RP_ID === 'string' && HOST !== RP_ID && !HOST.endsWith('.' + RP_ID);
@@ -1696,46 +1760,6 @@ const SCRIPT = `'use strict';
     });
   }
 
-  // In-place swap between primary and secondary provider tiles: both views share one CSS grid
-  // cell so toggling changes neither the card's height nor any surrounding element's position.
-  // \`inert\` is set here (never in static HTML) so browsers with scripting disabled keep every
-  // provider link interactive under \`@media (scripting: none)\`.
-  const providerViews = document.getElementById('provider-views');
-  const providerViewMain = document.getElementById('provider-view-main');
-  const providerViewOther = document.getElementById('provider-view-other');
-  const otherProvidersOpen = document.getElementById('other-providers-open');
-  const otherProvidersClose = document.getElementById('other-providers-close');
-  if (
-    providerViews &&
-    providerViewMain &&
-    providerViewOther &&
-    otherProvidersOpen &&
-    otherProvidersClose
-  ) {
-    const setProviderView = (view, focusTarget = null) => {
-      const showOther = view === 'other';
-      providerViews.dataset.view = showOther ? 'other' : 'main';
-      providerViewMain.inert = showOther;
-      providerViewOther.inert = !showOther;
-      if (focusTarget && typeof focusTarget.focus === 'function') {
-        focusTarget.focus({ preventScroll: true });
-      }
-    };
-    setProviderView(providerViews.dataset.view === 'other' ? 'other' : 'main');
-    otherProvidersOpen.addEventListener('click', event => {
-      const firstOtherLink =
-        event && event.detail === 0 ? providerViewOther.querySelector('a') : null;
-      setProviderView('other', firstOtherLink || otherProvidersClose);
-    });
-    otherProvidersClose.addEventListener('click', () => {
-      setProviderView('main', otherProvidersOpen);
-    });
-    providerViewOther.addEventListener('keydown', event => {
-      if (event && event.key === 'Escape') {
-        setProviderView('main', otherProvidersOpen);
-      }
-    });
-  }
 })();
 `;
 

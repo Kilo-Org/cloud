@@ -1128,7 +1128,9 @@ The sign-in page of an authorization request (and of `/device`, `/signin/passkey
 `/signin/done`) offers every configured provider, one address field for SSO and the email
 sign-in, and the passkey. The provider tiles come in a fixed order: Anaconda, Google, GitHub,
 ChatGPT and Claude on the page, then Apple, GitLab, Discord and LinkedIn under "Other sign-in
-options", a `<details>` disclosure that needs no script. With the email sign-in, the address
+options", an in-place CSS switcher (primary and secondary views stacked in one grid cell so
+switching causes no layout shift; both lists show stacked when scripting is disabled, and a single
+configured list renders flat without a switcher). With the email sign-in, the address
 field posts to `POST /signin/email/start`, which starts SSO for an address whose domain has an
 active SSO connection and sends the email otherwise; without it, the field is the SSO form. An
 address of an org whose SSO is optional goes to SSO too: the field has one answer per address,
@@ -1144,7 +1146,7 @@ The page also:
 - shows a "Last used" badge on the method this browser last signed in with. Every finished
   sign-in sets `__Host-uts_last_method` (the method name only, no account data; `HttpOnly`,
   `SameSite=Lax`, one year), and the page renders the badge server-side. The "Other sign-in
-  options" disclosure opens when the badged provider sits in it.
+  options" switcher starts on the secondary view when the badged provider sits in it.
 - offers passkeys in the address field's autofill (`autocomplete="email webauthn"`): where the
   browser supports conditional mediation and can use the relying party's passkeys on this host,
   the script keeps one conditional WebAuthn request pending from page load. That request asks

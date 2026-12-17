@@ -545,12 +545,13 @@ export function signUpStepUpUnavailablePage(nextHref: string | null = null): Res
 /**
  * The sign-in page an interaction shows: the provider tiles (Anaconda, Google, GitHub, ChatGPT,
  * Claude, and an in-place "Other sign-in options" switcher that stacks primary and secondary
- * providers in one grid cell so switching causes zero layout shift, starting on the secondary view
- * when the browser's last method sits in it, and showing both lists when scripting is disabled),
- * the one address form, the passkey, and the terms line. After a passkey sign-in the script
- * navigates to `returnTo` (the page's selector-free request); a provider, SSO or email sign-in
- * returns there too. A browser that cannot use the relying party's passkeys here sees the other
- * methods only (design 5.14). A validated Web SSO hint puts the address form first.
+ * providers in one grid cell so switching causes zero layout shift, toggled by a CSS checkbox so
+ * clicks switch views even if the page script fails to load, starting on the secondary view when
+ * the browser's last method sits in it, and showing both lists when scripting is disabled), the
+ * one address form, the passkey, and the terms line. After a passkey sign-in the script navigates
+ * to `returnTo` (the page's selector-free request); a provider, SSO or email sign-in returns there
+ * too. A browser that cannot use the relying party's passkeys here sees the other methods only
+ * (design 5.14). A validated Web SSO hint puts the address form first.
  */
 export function signInPage(choices: SignInChoices): Response {
   const returnTo = escapeHtml(choices.returnTo);
@@ -563,14 +564,17 @@ export function signInPage(choices: SignInChoices): Response {
   const hasSwitcher = choices.providers.length > 0 && choices.otherProviders.length > 0;
   if (hasSwitcher) {
     const view = showOther ? 'other' : 'main';
+    const expanded = showOther ? 'true' : 'false';
+    const checked = showOther ? ' checked' : '';
     parts.push(`<div class="provider-views" id="provider-views" data-view="${view}">
+<input type="checkbox" id="other-providers-state" class="provider-views-state" aria-hidden="true" tabindex="-1"${checked}>
 <div class="provider-view provider-view-main" id="provider-view-main">
 <ul class="providers" role="list">${providerTiles(choices.providers, returnQuery, lastUsed)}</ul>
-<button type="button" class="button-outline provider-views-toggle" id="other-providers-open" aria-controls="provider-view-other"><span>Other sign-in options</span>${CHEVRON_MARK}</button>
+<label for="other-providers-state" class="button button-outline provider-views-toggle" id="other-providers-open" role="button" tabindex="0" aria-controls="provider-view-other" aria-expanded="${expanded}"><span>Other sign-in options</span>${CHEVRON_MARK}</label>
 </div>
 <div class="provider-view provider-view-other" id="provider-view-other">
 <ul class="providers" role="list">${providerTiles(choices.otherProviders, returnQuery, lastUsed)}</ul>
-<button type="button" class="button-outline provider-views-toggle provider-views-back" id="other-providers-close" aria-controls="provider-view-main">${CHEVRON_MARK}<span>Back to main options</span></button>
+<label for="other-providers-state" class="button button-outline provider-views-toggle provider-views-back" id="other-providers-close" role="button" tabindex="0" aria-controls="provider-view-main" aria-expanded="${expanded}">${CHEVRON_MARK}<span>Back to main options</span></label>
 </div>
 </div>`);
   } else if (choices.providers.length > 0 || choices.otherProviders.length > 0) {

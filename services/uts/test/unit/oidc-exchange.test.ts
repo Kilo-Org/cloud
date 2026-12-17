@@ -217,12 +217,9 @@ describe('External OIDC JWT verification (ES256)', () => {
   });
 
   it('allows query parameters on jwks_uri while rejecting them on issuer URLs', () => {
-    expect(
-      isAllowedOidcHttpsUrl('https://login.microsoftonline.com/common/discovery/v2.0/keys?appid=123')
-    ).toBeNull();
-    expect(
-      isAllowedOidcJwksUrl('https://login.microsoftonline.com/common/discovery/v2.0/keys?appid=123')
-    ).not.toBeNull();
+    const queryJwks = 'https://login.microsoftonline.com/common/discovery/v2.0/keys?appid=123';
+    expect(isAllowedOidcHttpsUrl(queryJwks)).toBeNull();
+    expect(isAllowedOidcJwksUrl(queryJwks)).not.toBeNull();
     expect(isAllowedOidcJwksUrl('https://169.254.169.254/keys?v=1')).toBeNull();
   });
 

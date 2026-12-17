@@ -315,7 +315,7 @@ describe('AWS compute settings', () => {
     expect(markup).toContain('Connected');
     expect(markup).toContain('eu-west-1');
     const connectionDetails = markup.match(
-      /<details[^>]*><summary[^>]*>Connection details<\/summary>.*?<\/details>/s
+      /<details[^>]*><summary[^>]*>Connection details<\/summary>[\s\S]*?<\/details>/
     )?.[0];
     expect(connectionDetails).not.toMatch(/^<details[^>]*\bopen\b/);
     expect(connectionDetails).toContain(`arn:aws:iam::${accountId}:role/kilo-example`);
@@ -374,7 +374,7 @@ describe('AWS compute settings', () => {
     const markup = render();
     expect(markup).toContain('The last CloudFormation update rolled back.');
     const stackDetails = markup.match(
-      /<details[^>]*><summary[^>]*>Stack details<\/summary>.*?<\/details>/s
+      /<details[^>]*><summary[^>]*>Stack details<\/summary>[\s\S]*?<\/details>/
     )?.[0];
     expect(stackDetails).not.toMatch(/^<details[^>]*\bopen\b/);
     expect(stackDetails).toContain('2026.12.08-1');

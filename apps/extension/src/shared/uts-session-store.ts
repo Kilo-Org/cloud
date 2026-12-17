@@ -1,6 +1,13 @@
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import { FirstPartyRefreshTokenSchema } from '@kilocode/uts-contracts';
 import { z } from 'zod';
+import {
+  cachedBroadcastChannel,
+  cryptoKeyPairSchema,
+  openDatabase,
+  readRecord,
+  writeRecords,
+} from './uts-session-idb';
 
 /**
  * The account store of one environment. Each environment gets its own IndexedDB database, lock and
@@ -13,10 +20,6 @@ export function utsSessionStore(environment: UtsEnvironment): string {
 
 const objectStore = 'session';
 const recordKey = 'account';
-const keysSchema = z.object({
-  privateKey: z.instanceof(CryptoKey).refine(key => key.type === 'private' && !key.extractable),
-  publicKey: z.instanceof(CryptoKey).refine(key => key.type === 'public'),
-});
 const schemas = z.discriminatedUnion('kind', [
   z.object({
     account: z.object({ grantId: z.uuid(), subject: z.string().min(1) }),
@@ -40,40 +43,11 @@ export type StoredUtsSession =
 const changes = new Map<UtsEnvironment, BroadcastChannel>();
 
 export function sessionChanges(environment: UtsEnvironment): BroadcastChannel {
-  const existing = changes.get(environment);
-  if (existing !== undefined) {
-    return existing;
-  }
-  const channel = new BroadcastChannel(utsSessionStore(environment));
-  changes.set(environment, channel);
-  return channel;
+  return cachedBroadcastChannel(changes, environment, utsSessionStore(environment));
 }
 
 function openStore(environment: UtsEnvironment): Promise<IDBDatabase> {
-  const { promise, resolve, reject } = Promise.withResolvers<IDBDatabase>();
-  const request = indexedDB.open(utsSessionStore(environment), 1);
-  request.addEventListener(
-    'upgradeneeded',
-    () => {
-      request.result.createObjectStore(objectStore);
-    },
-    { once: true }
-  );
-  request.addEventListener(
-    'success',
-    () => {
-      resolve(request.result);
-    },
-    { once: true }
-  );
-  request.addEventListener(
-    'error',
-    () => {
-      reject(request.error);
-    },
-    { once: true }
-  );
-  return promise;
+  return openDatabase(utsSessionStore(environment), objectStore);
 }
 
 /** What the stored record turned out to be; a store that cannot be read rejects instead. */
@@ -89,37 +63,17 @@ type StoredSessionRead =
 async function readSessionState(environment: UtsEnvironment): Promise<StoredSessionRead> {
   const db = await openStore(environment);
   try {
-    const { promise, resolve, reject } = Promise.withResolvers<unknown>();
-    const request = db.transaction(objectStore).objectStore(objectStore).get(recordKey);
-    request.addEventListener(
-      'success',
-      () => {
-        resolve(request.result);
-      },
-      { once: true }
-    );
-    request.addEventListener(
-      'error',
-      () => {
-        reject(request.error);
-      },
-      { once: true }
-    );
-    const stored = await promise;
-    if (stored === undefined) {
-      return { kind: 'missing' };
+    const read = await readRecord(db, objectStore, recordKey, schemas);
+    if (read.kind !== 'stored') {
+      return read;
     }
-    const parsed = schemas.safeParse(stored);
-    if (!parsed.success) {
-      return { kind: 'corrupt' };
-    }
-    const session = parsed.data;
+    const session = read.record;
     return {
       kind: 'stored',
       session:
         session.kind === 'revoking'
           ? session
-          : { ...session, keys: keysSchema.safeParse(session.keys).data },
+          : { ...session, keys: cryptoKeyPairSchema.safeParse(session.keys).data },
     };
   } finally {
     db.close();
@@ -153,45 +107,13 @@ export async function writeSession(
   const checked = record === undefined ? undefined : schemas.parse(record);
   const db = await openStore(environment);
   try {
-    signal?.throwIfAborted();
-    const { promise, resolve, reject } = Promise.withResolvers<void>();
-    const tx = db.transaction(objectStore, 'readwrite');
-    tx.addEventListener(
-      'complete',
-      () => {
-        resolve();
-      },
-      { once: true }
-    );
-    tx.addEventListener(
-      'abort',
-      () => {
-        reject(tx.error);
-      },
-      { once: true }
-    );
-    const store = tx.objectStore(objectStore);
-    const abort = () => {
-      try {
-        tx.abort();
-      } catch (error) {
-        // A finished transaction has already committed or aborted.
-        if (!(error instanceof DOMException && error.name === 'InvalidStateError')) {
-          throw error;
-        }
-      }
-    };
-    signal?.addEventListener('abort', abort, { once: true });
-    try {
+    await writeRecords(db, objectStore, signal, store => {
       if (checked === undefined) {
         store.delete(recordKey);
       } else {
         store.put(checked, recordKey);
       }
-      await promise;
-    } finally {
-      signal?.removeEventListener('abort', abort);
-    }
+    });
   } finally {
     db.close();
   }

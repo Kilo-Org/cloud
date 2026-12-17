@@ -84,6 +84,7 @@ export function identityStoreBackfillBotKeys(
               classUid: 3001,
               activityId: 3,
               outcome: 'success',
+              accountId: key.created_by,
               actor: { kind: 'workload', id: 'web' },
               attributes: {
                 org: orgId,

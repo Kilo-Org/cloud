@@ -2100,7 +2100,7 @@ workflow; changing a credential selector does not affect them.
 | `ci-deploy-audit-relay` | production | `production` | `deploy-audit-relay.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Individual Workers Editor on `audit-relay`; Queues, R2 Storage Write; Workers Routes Write and Zone Read on `kiloapps.io` | 1 h, 1 active, 12/h, 2 per run |
 | `ci-deploy-internal-read-proxy` | production | `production` | `deploy-internal-read-proxy.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Individual Workers Editor on `internal-read-proxy`; Queues Write; Workers Routes Write and Zone Read on `kiloapps.io` | 1 h, 1 active, 12/h, 2 per run |
 | `ci-deploy-cloud-agent-next` | production | `production` | `deploy-cloud-agent-next.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Individual Workers Editor on `cloud-agent-next`; Containers, Queues, R2 Storage Write; Workers Routes Write and Zone Read on `kiloapps.ai` and `kilosessions.ai` | 1 h, 1 active, 12/h, 4 per run |
-| `ci-deploy-cloud-runtime` | production | `cloud-agent-runtime-publication` | `cloud-agent-runtime-publish.yml` | `workflow_run`, `workflow_dispatch` | Containers, R2 Storage Write | 1 h, 1 active, 12/h |
+| `ci-deploy-cloud-runtime` | production | `cloud-agent-runtime-publication` | `cloud-agent-runtime-publish.yml` | `workflow_run`, `workflow_dispatch` | Containers, R2 Storage Write | 1 h, 1 active, 30/h |
 | `ci-deploy-cloud-mcp-catalog` | production | `production` | `kilo-mcp-catalog.yml` | `push` | Vectorize Read and Write, Workers AI Read and Write | 15 min, 1 active, 12/h |
 
 - **`workflow_run` (Q71 carve-out, Q71b, decided by Igor 2026-11-27).** Q71 keeps `workflow_run`

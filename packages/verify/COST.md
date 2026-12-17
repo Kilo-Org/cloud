@@ -105,7 +105,7 @@ over 30 s old) by at most 2.5 s for a head-only refresh or 5 s for a changed-lis
 (`FEED_FETCH_TIMEOUT_MS` per stage, wide enough for the feed Worker's fail-over between its two
 objects), once per retry wait; a PAT request reads the feed on each side of its lookup, so it can
 wait for two such attempts (at most 5 s head-only, or 10 s if both fetches observe changed lists).
-A request with no usable set (cold, or an STS set past 5 minutes) waits up to the 5 s key-set or bootstrap timeout,
+A request with no usable set (cold, or an STS set past 5 minutes) waits up to the 7.5 s key-set or bootstrap timeout,
 then gets 503.
 
 ## 5. Vercel function time
@@ -121,7 +121,7 @@ in-flight work finishes and Active CPU only while code runs
   6.5 refreshes/min × 50 ms = 0.33 s per minute per instance, so 715 instance-seconds per minute
   (about 12 instance-hours per hour) at 2,200 instances, times the configured memory. At peak an
   instance serves concurrent requests, so most refreshes overlap billed time already and add none.
-  A refresh's wall time is capped at 1 s (feed) or 5 s (key set).
+  A refresh's wall time is capped at 1 s (feed) or 7.5 s (key set).
 
 ## 6. PAT load on UTS
 

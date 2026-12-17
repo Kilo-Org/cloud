@@ -13267,6 +13267,9 @@ export const container_usage_interval = pgTable(
   },
   table => [
     index('IDX_container_usage_interval_sweep').on(table.status, table.last_seen_at),
+    index('IDX_container_usage_interval_instance_started')
+      .on(table.instance_id, table.started_at.desc())
+      .concurrently(),
     index('IDX_container_usage_interval_session')
       .on(table.session_id)
       .concurrently()

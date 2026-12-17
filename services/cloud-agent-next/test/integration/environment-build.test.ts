@@ -436,6 +436,32 @@ describe('network secrets for environment builds', () => {
 });
 
 describe('repository aliases for Cloudflare builders', () => {
+  it('serves every caller of a new build object from one alias service', async () => {
+    const environmentId = crypto.randomUUID();
+    const instances = await runInDurableObject(
+      namespace.getByName(environmentId),
+      async instance => {
+        const host = instance as unknown as {
+          nativeScmFor(environmentId: string): Promise<NativeBuildScm>;
+          coordinatorFor(environmentId: string): Promise<unknown>;
+        };
+        return {
+          scm: await Promise.all([
+            host.nativeScmFor(environmentId),
+            host.nativeScmFor(environmentId),
+          ]),
+          coordinators: await Promise.all([
+            host.coordinatorFor(environmentId),
+            host.coordinatorFor(environmentId),
+          ]),
+        };
+      }
+    );
+    expect(instances.scm[1]).toBe(instances.scm[0]);
+    // The coordinator owns the AWS builds' admission queue.
+    expect(instances.coordinators[1]).toBe(instances.coordinators[0]);
+  });
+
   const ALIAS = /^kcp1\.[A-Za-z0-9_-]+\.github\.[a-f0-9]{64}$/;
 
   async function builderContainerId(harness: Harness): Promise<string> {

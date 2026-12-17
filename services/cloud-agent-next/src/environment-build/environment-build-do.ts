@@ -127,9 +127,11 @@ export class EnvironmentBuild extends DurableObject<Env> {
       throw new Error('Environment build coordinator serves another environment');
     }
     const sandboxId = await builderSandboxId(environmentId);
-    this.coordinator = new EnvironmentBuildCoordinator(
+    const nativeScm = await this.nativeScmFor(environmentId);
+    // A concurrent first caller may have finished meanwhile; its coordinator owns the AWS queue.
+    this.coordinator ??= new EnvironmentBuildCoordinator(
       environmentId,
-      this.createDeps(sandboxId, await this.nativeScmFor(environmentId))
+      this.createDeps(sandboxId, nativeScm)
     );
     return this.coordinator;
   }
@@ -137,12 +139,14 @@ export class EnvironmentBuild extends DurableObject<Env> {
   /** Repository aliases of this environment's Cloudflare builders; needs no coordinator. */
   private async nativeScmFor(environmentId: string): Promise<NativeBuildScm> {
     await this.initialized;
+    // Await before the check: concurrent first callers must share one instance and its queue.
+    const physicalSandboxId = await builderSandboxId(environmentId);
     this.nativeScm ??= createNativeBuildScm({
       env: this.env,
       store: this.store,
       transaction: write => this.ctx.storage.transactionSync(write),
       environmentId,
-      physicalSandboxId: await builderSandboxId(environmentId),
+      physicalSandboxId,
     });
     return this.nativeScm;
   }

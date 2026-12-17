@@ -48,6 +48,9 @@ export const OUTBOX_MAX_RETRY_BACKOFF_MS = 60 * 60 * 1000;
 export const OUTBOX_DELIVERED_RETENTION_DAYS = 7;
 export const OUTBOX_FAILED_RETENTION_DAYS = 30;
 
+/** Maximum terminal rows purged per status in a single retention pass. */
+export const OUTBOX_PURGE_LIMIT = 5000;
+
 /** Outcome code written by the cron backstop for expired non-terminal rows. */
 export const EXPIRED_UNSETTLED_OUTCOME_CODE = 'expired_unsettled';
 
@@ -232,6 +235,11 @@ export async function reclaimStaleSendingEvents(
 
 // ----- purge and backstop ---------------------------------------------------------
 
+function clampPurgeLimit(limit: number): number {
+  if (Number.isNaN(limit)) return OUTBOX_PURGE_LIMIT;
+  return Math.min(OUTBOX_PURGE_LIMIT, Math.max(1, Math.trunc(limit)));
+}
+
 /**
  * Enforces DEC-01 retention and runs the `expired_unsettled` ledger backstop:
  * - deletes `delivered` outbox rows older than `OUTBOX_DELIVERED_RETENTION_DAYS` (7);
@@ -240,25 +248,33 @@ export async function reclaimStaleSendingEvents(
  * - settles expired non-terminal ledger rows without a dedicated reconciler
  *   as `failed` with `outcome_code: 'expired_unsettled'` and no outbox event.
  */
-export async function purgeExpired(database: LedgerDatabase): Promise<PurgeExpiredResult> {
+export async function purgeExpired(
+  database: LedgerDatabase,
+  limit: number = OUTBOX_PURGE_LIMIT
+): Promise<PurgeExpiredResult> {
+  const purgeLimit = clampPurgeLimit(limit);
   const delivered = await database
     .delete(analytics_event_outbox)
-    .where(
-      and(
-        eq(analytics_event_outbox.status, 'delivered'),
-        sql`${analytics_event_outbox.delivered_at} < now() - make_interval(days => ${OUTBOX_DELIVERED_RETENTION_DAYS})`
-      )
-    )
+    .where(sql`${analytics_event_outbox.id} IN (
+      SELECT ${analytics_event_outbox.id}
+      FROM ${analytics_event_outbox}
+      WHERE ${analytics_event_outbox.status} = 'delivered'
+        AND ${analytics_event_outbox.delivered_at} < now() - make_interval(days => ${OUTBOX_DELIVERED_RETENTION_DAYS})
+      ORDER BY ${analytics_event_outbox.delivered_at} ASC
+      LIMIT ${purgeLimit}
+    )`)
     .returning({ id: analytics_event_outbox.id });
 
   const failed = await database
     .delete(analytics_event_outbox)
-    .where(
-      and(
-        eq(analytics_event_outbox.status, 'failed'),
-        sql`${analytics_event_outbox.created_at} < now() - make_interval(days => ${OUTBOX_FAILED_RETENTION_DAYS})`
-      )
-    )
+    .where(sql`${analytics_event_outbox.id} IN (
+      SELECT ${analytics_event_outbox.id}
+      FROM ${analytics_event_outbox}
+      WHERE ${analytics_event_outbox.status} = 'failed'
+        AND ${analytics_event_outbox.created_at} < now() - make_interval(days => ${OUTBOX_FAILED_RETENTION_DAYS})
+      ORDER BY ${analytics_event_outbox.created_at} ASC
+      LIMIT ${purgeLimit}
+    )`)
     .returning({ id: analytics_event_outbox.id });
 
   await database.delete(operation_ledgers).where(

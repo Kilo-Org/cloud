@@ -23,8 +23,8 @@ import type { UtsDb } from '../db/client';
 import { accounts, browserSessions, dpopProofs, revocations } from '../db/schema';
 import { handleAccountId } from '../sso-authority/prefetch';
 import type { OrgAuthority } from '../sso-authority/ports';
-import { lockSubject } from '../subjects/authority-locks';
-import { originalConnectionLive } from '../subjects/selected-sso';
+import { lockSubject, subjectLockKey } from '../subjects/authority-locks';
+import { orgAuthorityUnavailable, originalConnectionLive } from '../subjects/selected-sso';
 
 export const byteaParameter = (bytes: Uint8Array): Buffer =>
   Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -259,6 +259,7 @@ type SessionStateRow = {
   needs_touch: boolean | null;
   fresh_passkey: boolean | null;
   proof_accepted: boolean;
+  subject_lock_blocked?: boolean | null;
 };
 
 /**
@@ -273,8 +274,24 @@ async function sessionStateWithAssertion(
   handleHash: Uint8Array,
   assertion: AssertionUse,
   consume: SQL,
-  sessionSso?: OrgAuthority | null
+  sessionSso?: OrgAuthority | null,
+  lockSubject = false
 ): Promise<WebSessionStateWithProof> {
+  const subjectLockCte = lockSubject
+    ? sql`,
+    subject_lock AS (
+      SELECT pg_try_advisory_xact_lock_shared(${subjectLockKey(sql`s.account_id`)}) AS locked
+      FROM state AS s
+      WHERE s.session_live
+        AND s.account_active
+        AND s.handle_amr IS NOT NULL
+        AND s.handle_auth_time IS NOT NULL
+        AND EXISTS (SELECT 1 FROM proof)
+    )`
+    : sql``;
+  const subjectLockColumn = lockSubject
+    ? sql`, EXISTS (SELECT 1 FROM subject_lock WHERE NOT locked) AS subject_lock_blocked`
+    : sql``;
   const { rows } = await db.execute<SessionStateRow>(sql`
     WITH state AS (
       SELECT
@@ -302,12 +319,13 @@ async function sessionStateWithAssertion(
       WHERE ${consume}
       ON CONFLICT (jkt, jti) DO NOTHING
       RETURNING jti
-    )
-    SELECT s.*, EXISTS (SELECT 1 FROM proof) AS proof_accepted
+    )${subjectLockCte}
+    SELECT s.*, EXISTS (SELECT 1 FROM proof) AS proof_accepted${subjectLockColumn}
     FROM (SELECT 1) AS anchor
     LEFT JOIN state AS s ON true
   `);
   const row = rows[0];
+  if (row?.subject_lock_blocked === true) orgAuthorityUnavailable();
   // A present session's NOT NULL columns cannot be null: the guard both proves that here and
   // narrows every required field, so the typed literal below needs no cast and a schema column
   // addition fails compilation until this mapping names it.
@@ -393,7 +411,8 @@ export async function webSessionStateWithAssertion(
     handleHash,
     assertion,
     sql`EXISTS (SELECT 1 FROM state WHERE session_live AND account_active AND handle_amr IS NOT NULL AND handle_auth_time IS NOT NULL)`,
-    sessionSso
+    sessionSso,
+    true
   );
 }
 

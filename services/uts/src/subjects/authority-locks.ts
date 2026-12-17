@@ -1,24 +1,25 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, sql, type SQLWrapper } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
 import { accounts, sessionIngestRuntimeParents } from '../db/schema';
 
+/** The single-source advisory-lock key for a subject (`uts.subject:<subject>`). */
+export function subjectLockKey(subject: string | SQLWrapper) {
+  return sql`hashtextextended('uts.subject:' || ${subject}::text, 0)`;
+}
+
 export function lockSubject(tx: UtsDb, subject: string) {
-  return tx.execute(
-    sql`SELECT pg_advisory_xact_lock(hashtextextended('uts.subject:' || ${subject}::text, 0))`
-  );
+  return tx.execute(sql`SELECT pg_advisory_xact_lock(${subjectLockKey(subject)})`);
 }
 
 /** Serialize credential issuance against subject-wide revocation without blocking other readers. */
 export function lockSubjectShared(tx: UtsDb, subject: string) {
-  return tx.execute(
-    sql`select pg_advisory_xact_lock_shared(hashtextextended('uts.subject:' || ${subject}::text, 0))`
-  );
+  return tx.execute(sql`select pg_advisory_xact_lock_shared(${subjectLockKey(subject)})`);
 }
 
 export async function tryLockSubjectShared(tx: UtsDb, subject: string): Promise<boolean> {
-  const { rows } = await tx.execute<{ locked: boolean }>(sql`
-    SELECT pg_try_advisory_xact_lock_shared(hashtextextended('uts.subject:' || ${subject}::text, 0)) AS locked
-  `);
+  const { rows } = await tx.execute<{ locked: boolean }>(
+    sql`SELECT pg_try_advisory_xact_lock_shared(${subjectLockKey(subject)}) AS locked`
+  );
   return rows[0]?.locked === true;
 }
 

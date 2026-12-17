@@ -7,7 +7,13 @@ import type * as SandboxLayersModule from './sandbox-layers.js';
 import type { Env } from '../types.js';
 import type { V1Auth } from './auth.js';
 import type { V1WorkspaceSummary } from './workspace-peer.js';
-import { deleteSandbox, startOutcome, startSandbox, type SandboxHandle } from './workspaces.js';
+import {
+  deleteSandbox,
+  requireRunning,
+  startOutcome,
+  startSandbox,
+  type SandboxHandle,
+} from './workspaces.js';
 import {
   deleteWorktreeResources,
   WORKTREE_DELETION_PENDING,
@@ -124,6 +130,32 @@ beforeEach(() => {
   vi.mocked(loadWorkspaceForOwner).mockResolvedValue(
     null as unknown as Awaited<ReturnType<typeof loadWorkspaceForOwner>>
   );
+});
+
+describe('a mutation on a sandbox that is not running', () => {
+  const thrown = (current: SandboxHandle) => {
+    try {
+      requireRunning(current);
+    } catch (error) {
+      return error;
+    }
+    return null;
+  };
+
+  it('answers a final start failure as not retryable on every later request', () => {
+    expect(thrown(handle('failed', 'repository_access_denied'))).toMatchObject({
+      status: 409,
+      code: 'sandbox_not_running',
+      options: { retryable: false },
+    });
+  });
+
+  it('keeps a transient start failure and a stopped sandbox retryable', () => {
+    expect(thrown(handle('failed', 'provider_admission_failed'))).toMatchObject({
+      options: { retryable: true },
+    });
+    expect(thrown(handle('stopped'))).toMatchObject({ options: { retryable: true } });
+  });
 });
 
 describe('the one readiness outcome of a start attempt', () => {

@@ -49,9 +49,53 @@ export function sessionChanges(environment: UtsEnvironment): BroadcastChannel {
   return channel;
 }
 
+const stores = new Map<UtsEnvironment, Promise<IDBDatabase>>();
+const maxStores = 2;
+
+function closeDatabase(db: IDBDatabase): void {
+  try {
+    db.close();
+  } catch {
+    // The handle is already unusable.
+  }
+}
+
+function evictStore(environment: UtsEnvironment, promise: Promise<IDBDatabase>): void {
+  if (stores.get(environment) === promise) {
+    stores.delete(environment);
+  }
+}
+
+function isInvalidStateError(error: unknown): boolean {
+  return error instanceof DOMException && error.name === 'InvalidStateError';
+}
+
 function openStore(environment: UtsEnvironment): Promise<IDBDatabase> {
+  const existing = stores.get(environment);
+  if (existing !== undefined) {
+    return existing;
+  }
+  while (stores.size >= maxStores) {
+    const oldest = stores.entries().next().value;
+    if (oldest === undefined) {
+      break;
+    }
+    stores.delete(oldest[0]);
+    void oldest[1].then(closeDatabase, () => {});
+  }
   const { promise, resolve, reject } = Promise.withResolvers<IDBDatabase>();
-  const request = indexedDB.open(utsSessionStore(environment), 1);
+  const forget = () => {
+    evictStore(environment, promise);
+  };
+  stores.set(environment, promise);
+  let request: IDBOpenDBRequest;
+  try {
+    request = indexedDB.open(utsSessionStore(environment), 1);
+  } catch (error) {
+    forget();
+    reject(error);
+    return promise;
+  }
   request.addEventListener(
     'upgradeneeded',
     () => {
@@ -62,18 +106,63 @@ function openStore(environment: UtsEnvironment): Promise<IDBDatabase> {
   request.addEventListener(
     'success',
     () => {
-      resolve(request.result);
+      const db = request.result;
+      db.addEventListener(
+        'versionchange',
+        () => {
+          forget();
+          closeDatabase(db);
+        },
+        { once: true }
+      );
+      db.addEventListener(
+        'close',
+        () => {
+          forget();
+        },
+        { once: true }
+      );
+      resolve(db);
     },
     { once: true }
   );
   request.addEventListener(
     'error',
     () => {
+      forget();
       reject(request.error);
     },
     { once: true }
   );
   return promise;
+}
+
+async function withStore<T>(
+  environment: UtsEnvironment,
+  operation: (db: IDBDatabase) => T | Promise<T>
+): Promise<T> {
+  const promise = openStore(environment);
+  const db = await promise;
+  try {
+    return await operation(db);
+  } catch (error) {
+    if (!isInvalidStateError(error)) {
+      throw error;
+    }
+    evictStore(environment, promise);
+    closeDatabase(db);
+    const retryPromise = openStore(environment);
+    const retryDb = await retryPromise;
+    try {
+      return await operation(retryDb);
+    } catch (retryError) {
+      if (isInvalidStateError(retryError)) {
+        evictStore(environment, retryPromise);
+        closeDatabase(retryDb);
+      }
+      throw retryError;
+    }
+  }
 }
 
 /** What the stored record turned out to be; a store that cannot be read rejects instead. */
@@ -87,8 +176,7 @@ type StoredSessionRead =
  * apart: Reset may delete only the former, and only after re-reading inside the session lock.
  */
 async function readSessionState(environment: UtsEnvironment): Promise<StoredSessionRead> {
-  const db = await openStore(environment);
-  try {
+  return withStore(environment, async db => {
     const { promise, resolve, reject } = Promise.withResolvers<unknown>();
     const request = db.transaction(objectStore).objectStore(objectStore).get(recordKey);
     request.addEventListener(
@@ -121,9 +209,7 @@ async function readSessionState(environment: UtsEnvironment): Promise<StoredSess
           ? session
           : { ...session, keys: keysSchema.safeParse(session.keys).data },
     };
-  } finally {
-    db.close();
-  }
+  });
 }
 
 export async function readSession(
@@ -151,8 +237,7 @@ export async function writeSession(
   signal?: AbortSignal
 ): Promise<void> {
   const checked = record === undefined ? undefined : schemas.parse(record);
-  const db = await openStore(environment);
-  try {
+  await withStore(environment, async db => {
     signal?.throwIfAborted();
     const { promise, resolve, reject } = Promise.withResolvers<void>();
     const tx = db.transaction(objectStore, 'readwrite');
@@ -192,9 +277,7 @@ export async function writeSession(
     } finally {
       signal?.removeEventListener('abort', abort);
     }
-  } finally {
-    db.close();
-  }
+  });
   // eslint-disable-next-line unicorn/require-post-message-target-origin -- BroadcastChannel is same-origin and accepts no target argument.
   sessionChanges(environment).postMessage('changed');
 }

@@ -118,6 +118,25 @@ function installNetwork(revokeStatus = 200) {
   return { arrived: arrived.promise, respond: response.resolve, revocations, urls };
 }
 
+function scopedTokenResponse(tokenScope: string, grantId: string): Response {
+  const token = accessToken('development', grantId, tokenScope);
+  return Response.json({
+    access_token: token,
+    expires_in: 600,
+    issued_tokens: [
+      {
+        access_token: token,
+        audience: tokenScope.slice(0, tokenScope.indexOf(':')),
+        expires_in: 600,
+        scope: tokenScope,
+        token_type: 'Bearer',
+      },
+    ],
+    scope: tokenScope,
+    token_type: 'Bearer',
+  });
+}
+
 function refreshFetcher(urls: string[], grantId: string): typeof fetch {
   return input => {
     const url = input instanceof Request ? input.url : String(input);
@@ -139,19 +158,72 @@ function expectSignedIn(status: UtsSessionStatus, email: string): void {
   expect(status.recheckAt).toBeGreaterThan(Date.now());
 }
 
-function lockRequest(
-  _name: string,
-  input: { signal: AbortSignal } | (() => Promise<unknown>),
+const lockCalls: { exclusive: boolean; name: string }[] = [];
+const heldLocks = new Set<string>();
+const waitingLocks = new Map<string, (() => void)[]>();
+
+function releaseLock(name: string): void {
+  const next = waitingLocks.get(name)?.shift();
+  if (next === undefined) {
+    heldLocks.delete(name);
+  } else {
+    next();
+  }
+}
+
+function acquireLock(name: string, signal?: AbortSignal): Promise<() => void> {
+  if (signal?.aborted === true) {
+    return Promise.reject(signal.reason instanceof Error ? signal.reason : new Error('Aborted'));
+  }
+  if (!heldLocks.has(name)) {
+    heldLocks.add(name);
+    return Promise.resolve(() => {
+      releaseLock(name);
+    });
+  }
+  const { promise, resolve, reject } = Promise.withResolvers<() => void>();
+  const waiters = waitingLocks.get(name) ?? [];
+  const grant = () => {
+    signal?.removeEventListener('abort', abort);
+    resolve(() => {
+      releaseLock(name);
+    });
+  };
+  const abort = () => {
+    const index = waiters.indexOf(grant);
+    if (index !== -1) {
+      waiters.splice(index, 1);
+    }
+    reject(signal?.reason instanceof Error ? signal.reason : new Error('Aborted'));
+  };
+  waiters.push(grant);
+  waitingLocks.set(name, waiters);
+  signal?.addEventListener('abort', abort, { once: true });
+  return promise;
+}
+
+async function lockRequest(
+  name: string,
+  input: { mode?: string; signal?: AbortSignal } | (() => Promise<unknown>),
   work?: () => Promise<unknown>
 ): Promise<unknown> {
-  if (typeof input === 'function') {
-    return input();
-  }
-  input.signal.throwIfAborted();
-  if (work === undefined) {
+  const run = typeof input === 'function' ? input : work;
+  const options = typeof input === 'function' ? undefined : input;
+  if (run === undefined) {
     throw new Error('Expected a lock function');
   }
-  return work();
+  const exclusive = options?.mode !== 'shared';
+  lockCalls.push({ exclusive, name });
+  if (!exclusive) {
+    options?.signal?.throwIfAborted();
+    return run();
+  }
+  const release = await acquireLock(name, options?.signal);
+  try {
+    return await run();
+  } finally {
+    release();
+  }
 }
 
 const sessions = new Map<string, Awaited<ReturnType<typeof readSession>>>();
@@ -169,6 +241,9 @@ function setup(context: TestContext): void {
     }
     return Promise.resolve();
   });
+  lockCalls.length = 0;
+  heldLocks.clear();
+  waitingLocks.clear();
   vi.stubGlobal('navigator', { locks: { request: lockRequest } });
   context.onTestFinished(() => {
     vi.unstubAllGlobals();
@@ -444,6 +519,524 @@ describe('extension account session commitment', () => {
     expect(network.urls).toStrictEqual([`${dev.issuer}/revoke`]);
     expect(network.revocations).toStrictEqual([canonical]);
     expect(sessions.has('development')).toBe(false);
+  });
+
+  it('mints distinct scopes concurrently without an exclusive session lock', async context => {
+    setup(context);
+    const grantId = crypto.randomUUID();
+    sessions.set('development', {
+      account: { grantId, subject },
+      keys: await generateDeviceKey(),
+      kind: 'active',
+      refreshToken: canonical,
+    });
+    const pending: { respond: (response: Response) => void; scope: string }[] = [];
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      const body = new URLSearchParams(await request.text());
+      const deferred = Promise.withResolvers<Response>();
+      pending.push({ respond: deferred.resolve, scope: String(body.get('scope')) });
+      return deferred.promise;
+    });
+    const account = { grantId, subject };
+    const first = utsAccessToken(dev, 'kilo-gateway:inference', {
+      account,
+      signal: new AbortController().signal,
+    });
+    const second = utsAccessToken(dev, 'kilo-api:profile.read', {
+      account,
+      signal: new AbortController().signal,
+    });
+    await vi.waitFor(() => {
+      expect(pending).toHaveLength(2);
+    });
+    expect(lockCalls).toStrictEqual([]);
+    for (const request of pending) {
+      request.respond(scopedTokenResponse(request.scope, grantId));
+    }
+    await expect(first).resolves.toBeTypeOf('string');
+    await expect(second).resolves.toBeTypeOf('string');
+  });
+
+  it('does not hold the session lock across a background session check', async context => {
+    setup(context);
+    const network = installNetwork();
+    const signingIn = signInUts(dev, identity, new AbortController().signal);
+    await network.arrived;
+    network.respond(tokenResponse(canonical));
+    const signed = await signingIn;
+    if (signed.kind !== 'signedIn') {
+      throw new Error('expected a signed-in status');
+    }
+    lockCalls.length = 0;
+    const token = Promise.withResolvers<Response>();
+    const arrived = Promise.withResolvers<void>();
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      if (new URL(request.url).pathname === '/token') {
+        arrived.resolve();
+        return token.promise;
+      }
+      return Response.json({ user: { email: 'synthetic@example.test', id: subject } });
+    });
+    const checking = checkUtsSession(dev, new AbortController().signal);
+    await arrived.promise;
+    expect(lockCalls).toStrictEqual([]);
+    let cachedResolved = false;
+    const cached = (async () => {
+      const value = await utsAccessToken(dev, 'kilo-api:profile.read', {
+        account: { grantId: signed.grantId, subject },
+        signal: new AbortController().signal,
+      });
+      cachedResolved = true;
+      return value;
+    })();
+    await vi.waitFor(() => {
+      expect(cachedResolved).toBe(true);
+    });
+    expect(lockCalls).toStrictEqual([]);
+    token.resolve(tokenResponse(canonical, signed.grantId));
+    expectSignedIn(await checking, 'synthetic@example.test');
+    await expect(cached).resolves.toBeTypeOf('string');
+  });
+
+  it('coalesces same-scope mints and isolates each caller’s abort signal', async context => {
+    setup(context);
+    const grantId = crypto.randomUUID();
+    sessions.set('development', {
+      account: { grantId, subject },
+      keys: await generateDeviceKey(),
+      kind: 'active',
+      refreshToken: canonical,
+    });
+    const tokenRequests: string[] = [];
+    const deferred = Promise.withResolvers<Response>();
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      const body = new URLSearchParams(await request.text());
+      tokenRequests.push(String(body.get('scope')));
+      return deferred.promise;
+    });
+    const account = { grantId, subject };
+    const aborted = new AbortController();
+    const first = utsAccessToken(dev, 'kilo-gateway:inference', {
+      account,
+      signal: aborted.signal,
+    });
+    const second = utsAccessToken(dev, 'kilo-gateway:inference', {
+      account,
+      signal: new AbortController().signal,
+    });
+    await vi.waitFor(() => {
+      expect(tokenRequests).toHaveLength(1);
+    });
+    aborted.abort();
+    await expect(first).rejects.toMatchObject({ name: 'AbortError' });
+    expect(tokenRequests).toHaveLength(1);
+    deferred.resolve(scopedTokenResponse('kilo-gateway:inference', grantId));
+    await expect(second).resolves.toBeTypeOf('string');
+    expect(tokenRequests).toHaveLength(1);
+  });
+
+  it('does not delete a newer active grant when a stale refresh reports expired', async context => {
+    setup(context);
+    const staleGrant = crypto.randomUUID();
+    sessions.set('development', {
+      account: { grantId: staleGrant, subject },
+      keys: await generateDeviceKey(),
+      kind: 'active',
+      refreshToken: canonical,
+    });
+    const arrived = Promise.withResolvers<void>();
+    const response = Promise.withResolvers<Response>();
+    vi.stubGlobal('fetch', () => {
+      arrived.resolve();
+      return response.promise;
+    });
+    const pending = utsAccessToken(dev, scope, {
+      account: { grantId: staleGrant, subject },
+      signal: new AbortController().signal,
+    });
+    await arrived.promise;
+    const newer = {
+      account: { grantId: crypto.randomUUID(), subject },
+      keys: await generateDeviceKey(),
+      kind: 'active' as const,
+      refreshToken: canonical,
+    };
+    sessions.set('development', newer);
+    response.resolve(Response.json({ error: 'invalid_grant' }, { status: 400 }));
+    await expect(pending).rejects.toMatchObject({ reason: 'expired' });
+    expect(sessions.get('development')).toBe(newer);
+  });
+
+  it('does not delete a durable revoking record when a stale refresh reports expired', async context => {
+    setup(context);
+    const staleGrant = crypto.randomUUID();
+    sessions.set('development', {
+      account: { grantId: staleGrant, subject },
+      keys: await generateDeviceKey(),
+      kind: 'active',
+      refreshToken: canonical,
+    });
+    const arrived = Promise.withResolvers<void>();
+    const response = Promise.withResolvers<Response>();
+    vi.stubGlobal('fetch', () => {
+      arrived.resolve();
+      return response.promise;
+    });
+    const pending = utsAccessToken(dev, scope, {
+      account: { grantId: staleGrant, subject },
+      signal: new AbortController().signal,
+    });
+    await arrived.promise;
+    const revoking = { grantId: staleGrant, kind: 'revoking' as const, refreshToken: canonical };
+    sessions.set('development', revoking);
+    response.resolve(Response.json({ error: 'invalid_grant' }, { status: 400 }));
+    await expect(pending).rejects.toMatchObject({ reason: 'expired' });
+    expect(sessions.get('development')).toBe(revoking);
+  });
+
+  it('does not overwrite a newer grant’s cached token from a stale in-flight mint', async context => {
+    setup(context);
+    const newerGrant = crypto.randomUUID();
+    const staleGrant = crypto.randomUUID();
+    const newerAccount = { grantId: newerGrant, subject };
+    const newerSession = {
+      account: newerAccount,
+      keys: await generateDeviceKey(),
+      kind: 'active' as const,
+      refreshToken: canonical,
+    };
+    sessions.set('development', newerSession);
+    let phase = 0;
+    let tokenRequests = 0;
+    const arrived = Promise.withResolvers<void>();
+    const staleResponse = Promise.withResolvers<Response>();
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      const body = new URLSearchParams(await request.text());
+      const tokenScope = String(body.get('scope'));
+      tokenRequests += 1;
+      if (phase === 1) {
+        arrived.resolve();
+        return staleResponse.promise;
+      }
+      return scopedTokenResponse(tokenScope, newerGrant);
+    });
+    const newerToken = await utsAccessToken(dev, 'kilo-gateway:inference', {
+      account: newerAccount,
+      signal: new AbortController().signal,
+    });
+    expect(tokenRequests).toBe(1);
+    sessions.set('development', {
+      account: { grantId: staleGrant, subject },
+      keys: await generateDeviceKey(),
+      kind: 'active',
+      refreshToken: canonical,
+    });
+    phase = 1;
+    const stale = utsAccessToken(dev, 'kilo-gateway:inference', {
+      account: { grantId: staleGrant, subject },
+      signal: new AbortController().signal,
+    });
+    await arrived.promise;
+    sessions.set('development', newerSession);
+    phase = 2;
+    staleResponse.resolve(scopedTokenResponse('kilo-gateway:inference', staleGrant));
+    await expect(stale).resolves.toBeTypeOf('string');
+    const cached = await utsAccessToken(dev, 'kilo-gateway:inference', {
+      account: newerAccount,
+      signal: new AbortController().signal,
+    });
+    expect(cached).toBe(newerToken);
+    expect(tokenRequests).toBe(2);
+  });
+
+  it('deletes an expired stored grant during sign-in without re-requesting its own lock', async context => {
+    setup(context);
+    const grantId = crypto.randomUUID();
+    sessions.set('development', {
+      account: { grantId, subject },
+      keys: await generateDeviceKey(),
+      kind: 'active',
+      refreshToken: canonical,
+    });
+    const arrived = Promise.withResolvers<void>();
+    const response = Promise.withResolvers<Response>();
+    vi.stubGlobal('fetch', () => {
+      arrived.resolve();
+      return response.promise;
+    });
+    const signingIn = signInUts(dev, identity, new AbortController().signal);
+    await arrived.promise;
+    response.resolve(Response.json({ error: 'invalid_grant' }, { status: 400 }));
+    await expect(signingIn).resolves.toStrictEqual({ kind: 'signedOut', reason: 'expired' });
+    expect(sessions.has('development')).toBe(false);
+  });
+
+  it('does not report a signed-in grant after signOutUts ends it during a session check', async context => {
+    setup(context);
+    const grantId = crypto.randomUUID();
+    sessions.set('development', {
+      account: { grantId, subject },
+      keys: await generateDeviceKey(),
+      kind: 'active',
+      refreshToken: canonical,
+    });
+    const token = Promise.withResolvers<Response>();
+    const arrived = Promise.withResolvers<void>();
+    let profileCalls = 0;
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      const path = new URL(request.url).pathname;
+      if (path === '/token') {
+        arrived.resolve();
+        return token.promise;
+      }
+      if (path === '/revoke') {
+        return Promise.resolve(new Response(null, { status: 200 }));
+      }
+      profileCalls += 1;
+      return Promise.resolve(
+        Response.json({ user: { email: 'synthetic@example.test', id: subject } })
+      );
+    });
+    const checking = checkUtsSession(dev, new AbortController().signal);
+    await arrived.promise;
+    await expect(signOutUts(dev, grantId)).resolves.toStrictEqual({ kind: 'signedOut' });
+    token.resolve(tokenResponse(undefined, grantId));
+    await expect(checking).resolves.toStrictEqual({ kind: 'signedOut' });
+    expect(profileCalls).toBe(0);
+  });
+
+  it('does not return a signed-in status when signOutUts ends the grant during the profile read', async context => {
+    setup(context);
+    const grantId = crypto.randomUUID();
+    sessions.set('development', {
+      account: { grantId, subject },
+      keys: await generateDeviceKey(),
+      kind: 'active',
+      refreshToken: canonical,
+    });
+    const profile = Promise.withResolvers<Response>();
+    const arrived = Promise.withResolvers<void>();
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      const path = new URL(request.url).pathname;
+      if (path === '/token') {
+        return Promise.resolve(tokenResponse(undefined, grantId));
+      }
+      if (path === '/revoke') {
+        return Promise.resolve(new Response(null, { status: 200 }));
+      }
+      arrived.resolve();
+      return profile.promise;
+    });
+    const checking = checkUtsSession(dev, new AbortController().signal);
+    await arrived.promise;
+    await expect(signOutUts(dev, grantId)).resolves.toStrictEqual({ kind: 'signedOut' });
+    profile.resolve(Response.json({ user: { email: 'synthetic@example.test', id: subject } }));
+    await expect(checking).resolves.toStrictEqual({ kind: 'signedOut' });
+  });
+
+  it('reports the replacement grant when an expired check finds its grant was replaced', async context => {
+    setup(context);
+    const staleGrant = crypto.randomUUID();
+    sessions.set('development', {
+      account: { grantId: staleGrant, subject },
+      keys: await generateDeviceKey(),
+      kind: 'active',
+      refreshToken: canonical,
+    });
+    const firstToken = Promise.withResolvers<Response>();
+    const arrived = Promise.withResolvers<void>();
+    let tokenRequests = 0;
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      if (new URL(request.url).pathname !== '/token') {
+        return Promise.resolve(
+          Response.json({ user: { email: 'synthetic@example.test', id: subject } })
+        );
+      }
+      tokenRequests += 1;
+      if (tokenRequests === 1) {
+        arrived.resolve();
+        return firstToken.promise;
+      }
+      return Promise.resolve(tokenResponse(undefined, newer.account.grantId));
+    });
+    const newer = {
+      account: { grantId: crypto.randomUUID(), subject },
+      keys: await generateDeviceKey(),
+      kind: 'active' as const,
+      refreshToken: canonical,
+    };
+    const checking = checkUtsSession(dev, new AbortController().signal);
+    await arrived.promise;
+    sessions.set('development', newer);
+    firstToken.resolve(Response.json({ error: 'invalid_grant' }, { status: 400 }));
+    const status = await checking;
+    expectSignedIn(status, 'synthetic@example.test');
+    expect(status).toMatchObject({ grantId: newer.account.grantId });
+    expect(sessions.get('development')).toBe(newer);
+  });
+
+  it('serves an uncached access token while a background session check is in flight', async context => {
+    setup(context);
+    const grantId = crypto.randomUUID();
+    sessions.set('development', {
+      account: { grantId, subject },
+      keys: await generateDeviceKey(),
+      kind: 'active',
+      refreshToken: canonical,
+    });
+    const pending: ((response: Response) => void)[] = [];
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      if (new URL(request.url).pathname !== '/token') {
+        return Promise.resolve(
+          Response.json({ user: { email: 'synthetic@example.test', id: subject } })
+        );
+      }
+      const deferred = Promise.withResolvers<Response>();
+      pending.push(response => {
+        deferred.resolve(response);
+      });
+      return deferred.promise;
+    });
+    const checking = checkUtsSession(dev, new AbortController().signal);
+    await vi.waitFor(() => {
+      expect(pending).toHaveLength(1);
+    });
+    const token = utsAccessToken(dev, 'kilo-gateway:inference', {
+      account: { grantId, subject },
+      signal: new AbortController().signal,
+    });
+    await vi.waitFor(() => {
+      expect(pending).toHaveLength(2);
+    });
+    expect(lockCalls).toStrictEqual([]);
+    const [checkRequest, tokenRequest] = pending;
+    if (checkRequest === undefined || tokenRequest === undefined) {
+      throw new Error('expected two token requests');
+    }
+    tokenRequest(scopedTokenResponse('kilo-gateway:inference', grantId));
+    await expect(token).resolves.toBeTypeOf('string');
+    checkRequest(tokenResponse(undefined, grantId));
+    expectSignedIn(await checking, 'synthetic@example.test');
+  });
+
+  it('does not cache a token minted before signOutUts advanced the invalidation epoch', async context => {
+    setup(context);
+    const grantId = crypto.randomUUID();
+    const stored = {
+      account: { grantId, subject },
+      keys: await generateDeviceKey(),
+      kind: 'active' as const,
+      refreshToken: canonical,
+    };
+    sessions.set('development', stored);
+    const firstToken = Promise.withResolvers<Response>();
+    const arrived = Promise.withResolvers<void>();
+    let tokenRequests = 0;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      const path = new URL(request.url).pathname;
+      if (path === '/revoke') {
+        return new Response(null, { status: 200 });
+      }
+      if (path !== '/token') {
+        return Response.json({ user: { email: 'synthetic@example.test', id: subject } });
+      }
+      const body = new URLSearchParams(await request.text());
+      tokenRequests += 1;
+      if (tokenRequests === 1) {
+        arrived.resolve();
+        return firstToken.promise;
+      }
+      return scopedTokenResponse(String(body.get('scope')), grantId);
+    });
+    const account = { grantId, subject };
+    const stale = utsAccessToken(dev, 'kilo-gateway:inference', {
+      account,
+      signal: new AbortController().signal,
+    });
+    await arrived.promise;
+    await expect(signOutUts(dev, grantId)).resolves.toStrictEqual({ kind: 'signedOut' });
+    sessions.set('development', stored);
+    firstToken.resolve(scopedTokenResponse('kilo-gateway:inference', grantId));
+    await expect(stale).resolves.toBeTypeOf('string');
+    await expect(
+      utsAccessToken(dev, 'kilo-gateway:inference', {
+        account,
+        signal: new AbortController().signal,
+      })
+    ).resolves.toBeTypeOf('string');
+    expect(tokenRequests).toBe(2);
+  });
+
+  it('keeps a newer active grant’s cached tokens when a stale caller is refused', async context => {
+    setup(context);
+    const newerGrant = crypto.randomUUID();
+    sessions.set('development', {
+      account: { grantId: newerGrant, subject },
+      keys: await generateDeviceKey(),
+      kind: 'active',
+      refreshToken: canonical,
+    });
+    let tokenRequests = 0;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      const body = new URLSearchParams(await request.text());
+      tokenRequests += 1;
+      return scopedTokenResponse(String(body.get('scope')), newerGrant);
+    });
+    const newerAccount = { grantId: newerGrant, subject };
+    const first = await utsAccessToken(dev, 'kilo-gateway:inference', {
+      account: newerAccount,
+      signal: new AbortController().signal,
+    });
+    await expect(
+      utsAccessToken(dev, 'kilo-gateway:inference', {
+        account: { grantId: crypto.randomUUID(), subject },
+        signal: new AbortController().signal,
+      })
+    ).rejects.toMatchObject({ reason: 'expired' });
+    await expect(
+      utsAccessToken(dev, 'kilo-gateway:inference', {
+        account: newerAccount,
+        signal: new AbortController().signal,
+      })
+    ).resolves.toBe(first);
+    expect(tokenRequests).toBe(1);
+  });
+
+  it('honors an abort that arrives while the stored session is being read', async context => {
+    setup(context);
+    const grantId = crypto.randomUUID();
+    const stored = {
+      account: { grantId, subject },
+      keys: await generateDeviceKey(),
+      kind: 'active' as const,
+      refreshToken: canonical,
+    };
+    const read = Promise.withResolvers<typeof stored>();
+    store.readSession.mockReturnValueOnce(read.promise);
+    let tokenRequests = 0;
+    vi.stubGlobal('fetch', () => {
+      tokenRequests += 1;
+      return Promise.resolve(scopedTokenResponse('kilo-gateway:inference', grantId));
+    });
+    const controller = new AbortController();
+    const pending = utsAccessToken(dev, 'kilo-gateway:inference', {
+      account: { grantId, subject },
+      signal: controller.signal,
+    });
+    controller.abort();
+    read.resolve(stored);
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(tokenRequests).toBe(0);
   });
 
   it('revokes through the selected environment’s issuer only', async context => {

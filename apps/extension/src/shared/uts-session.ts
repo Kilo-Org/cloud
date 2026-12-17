@@ -48,10 +48,15 @@ interface CachedToken extends AccessToken {
   readonly subject: string;
 }
 const accessTokens = new Map<string, CachedToken>();
+const invalidations = new Map<UtsTarget['environment'], number>();
+const inFlightMints = new Map<string, Promise<string>>();
 const cacheKey = (target: UtsTarget, scope: ExtensionUtsScope): string =>
   `${target.environment}\n${scope}`;
+const invalidationEpoch = (environment: UtsTarget['environment']): number =>
+  invalidations.get(environment) ?? 0;
 
 function clearAccessTokens(environment: UtsTarget['environment']): void {
+  invalidations.set(environment, invalidationEpoch(environment) + 1);
   for (const key of accessTokens.keys()) {
     if (key.startsWith(`${environment}\n`)) {
       accessTokens.delete(key);
@@ -75,12 +80,157 @@ async function readStoredSession(target: UtsTarget): Promise<StoredSessionRead> 
 }
 
 /**
+ * The stored session is the source of truth for the grant a bearer belongs to. A cache write is
+ * only valid while that same grant is still active and no sign-in or sign-out has intervened.
+ */
+// eslint-disable-next-line max-params -- the target, expected account, epoch, token batch and verification flag are distinct inputs.
+async function cacheMintedTokens(
+  target: UtsTarget,
+  expected: UtsAccount,
+  epoch: number,
+  tokens: Iterable<readonly [ExtensionUtsScope, AccessToken]>,
+  verified = false
+): Promise<void> {
+  if (invalidationEpoch(target.environment) !== epoch) {
+    return;
+  }
+  if (!verified) {
+    const read = await readStoredSession(target);
+    if (
+      invalidationEpoch(target.environment) !== epoch ||
+      !read.ok ||
+      read.record === undefined ||
+      read.record.kind !== 'active' ||
+      read.record.account.grantId !== expected.grantId ||
+      read.record.account.subject !== expected.subject
+    ) {
+      return;
+    }
+  }
+  for (const [scope, token] of tokens) {
+    accessTokens.set(cacheKey(target, scope), {
+      ...token,
+      grantId: expected.grantId,
+      subject: expected.subject,
+    });
+  }
+}
+
+function matchesAccount(account: UtsAccount, expected: UtsAccount): boolean {
+  return account.grantId === expected.grantId && account.subject === expected.subject;
+}
+
+function isActiveGrant(record: StoredUtsSession | undefined, expected: UtsAccount): boolean {
+  return (
+    record !== undefined && record.kind === 'active' && matchesAccount(record.account, expected)
+  );
+}
+
+async function isStoredGrantActive(target: UtsTarget, expected: UtsAccount): Promise<boolean> {
+  const read = await readStoredSession(target);
+  return read.ok && isActiveGrant(read.record, expected);
+}
+
+function evictOtherGrants(environment: UtsTarget['environment'], account: UtsAccount): void {
+  for (const [key, token] of accessTokens) {
+    if (
+      key.startsWith(`${environment}\n`) &&
+      (token.grantId !== account.grantId || token.subject !== account.subject)
+    ) {
+      accessTokens.delete(key);
+    }
+  }
+}
+
+/**
+ * Clears an expired grant only if it is still the active stored grant. Compare-and-delete under
+ * the session lock keeps a stale refresh failure from deleting a newer grant or a revocation.
+ */
+async function clearExpiredSession(target: UtsTarget, expected: UtsAccount): Promise<void> {
+  await navigator.locks.request(utsSessionStore(target.environment), async () => {
+    const read = await readStoredSession(target);
+    if (read.ok && isActiveGrant(read.record, expected)) {
+      clearAccessTokens(target.environment);
+      await writeSession(target.environment);
+    }
+  });
+}
+
+function abortReason(signal: AbortSignal): Error {
+  const reason: unknown = signal.reason;
+  return reason instanceof Error ? reason : new Error('Aborted');
+}
+
+async function awaitMint(mint: Promise<string>, signal: AbortSignal): Promise<string> {
+  if (signal.aborted) {
+    throw abortReason(signal);
+  }
+  const aborted = Promise.withResolvers<never>();
+  const abort = () => {
+    aborted.reject(abortReason(signal));
+  };
+  signal.addEventListener('abort', abort, { once: true });
+  try {
+    return await Promise.race([mint, aborted.promise]);
+  } finally {
+    signal.removeEventListener('abort', abort);
+  }
+}
+
+function startMint(key: string, create: () => Promise<string>): Promise<string> {
+  const existing = inFlightMints.get(key);
+  if (existing !== undefined) {
+    return existing;
+  }
+  const mint = create();
+  inFlightMints.set(key, mint);
+  const clear = () => {
+    if (inFlightMints.get(key) === mint) {
+      inFlightMints.delete(key);
+    }
+  };
+  void (async () => {
+    try {
+      await mint;
+    } catch {
+      // Callers observe the mint's own rejection; this branch only clears the single-flight entry.
+    } finally {
+      clear();
+    }
+  })();
+  return mint;
+}
+
+/**
+ * Re-derives the status from the store after a concurrent transition invalidated an in-flight
+ * check: an ended or replaced grant must not be reported as the signed-in grant that started it.
+ */
+async function currentStoredStatus(
+  target: UtsTarget,
+  lockHeld: boolean
+): Promise<UtsSessionStatus> {
+  const read = await readStoredSession(target);
+  if (!read.ok) {
+    return { canSignOut: false, kind: 'unavailable', storage: 'unreadable' };
+  }
+  const { record } = read;
+  if (record === undefined) {
+    return { kind: 'signedOut' };
+  }
+  if (record.kind === 'revoking') {
+    return { grantId: record.grantId ?? null, kind: 'revocationPending' };
+  }
+  return checkStoredSession(target, read, lockHeld);
+}
+
+/**
  * The check-in decision for the session no other transition may change: the caller already holds
  * the session lock, so the record read under it is handed in instead of read again.
  */
 async function checkStoredSession(
   target: UtsTarget,
-  stored?: StoredSessionRead
+  stored?: StoredSessionRead,
+  lockHeld = false
 ): Promise<UtsSessionStatus> {
   const read = stored ?? (await readStoredSession(target));
   if (!read.ok) {
@@ -97,6 +247,7 @@ async function checkStoredSession(
   if (keys === undefined) {
     return { canSignOut: true, kind: 'unavailable' };
   }
+  const epoch = invalidationEpoch(target.environment);
   try {
     const minted = await mintTokens(target, keys, {
       fields: { grant_type: 'refresh_token', refresh_token: current.refreshToken },
@@ -108,19 +259,24 @@ async function checkStoredSession(
     ) {
       throw new UtsAuthError('issuer');
     }
-    for (const [scope, token] of minted.tokens) {
-      accessTokens.set(cacheKey(target, scope), {
-        ...token,
-        grantId: current.account.grantId,
-        subject: current.account.subject,
-      });
+    await cacheMintedTokens(target, current.account, epoch, minted.tokens, lockHeld);
+    const currentGrant = async () =>
+      lockHeld ||
+      (invalidationEpoch(target.environment) === epoch &&
+        (await isStoredGrantActive(target, current.account)));
+    if (!(await currentGrant())) {
+      return await currentStoredStatus(target, lockHeld);
     }
     const profile = minted.tokens.get('kilo-api:profile.read');
     if (profile === undefined) {
       throw new UtsAuthError('issuer');
     }
+    const email = await readProfile(target, profile.token, current.account);
+    if (!(await currentGrant())) {
+      return await currentStoredStatus(target, lockHeld);
+    }
     return {
-      email: await readProfile(target, profile.token, current.account),
+      email,
       grantId: current.account.grantId,
       kind: 'signedIn',
       recheckAt: profile.expiresAt,
@@ -128,8 +284,24 @@ async function checkStoredSession(
     };
   } catch (error) {
     if (error instanceof UtsAuthError && error.reason === 'expired') {
-      clearAccessTokens(target.environment);
-      await writeSession(target.environment);
+      if (lockHeld) {
+        clearAccessTokens(target.environment);
+        await writeSession(target.environment);
+        return { kind: 'signedOut', reason: 'expired' };
+      }
+      await clearExpiredSession(target, current.account);
+      const after = await readStoredSession(target);
+      if (
+        after.ok &&
+        after.record !== undefined &&
+        after.record.kind === 'active' &&
+        !matchesAccount(after.record.account, current.account)
+      ) {
+        return checkStoredSession(target, after);
+      }
+      if (after.ok && after.record?.kind === 'revoking') {
+        return { grantId: after.record.grantId ?? null, kind: 'revocationPending' };
+      }
       return { kind: 'signedOut', reason: 'expired' };
     }
     return { canSignOut: true, kind: 'unavailable' };
@@ -137,9 +309,10 @@ async function checkStoredSession(
 }
 
 export function checkUtsSession(target: UtsTarget, signal: AbortSignal): Promise<UtsSessionStatus> {
-  return navigator.locks.request(utsSessionStore(target.environment), { signal }, () =>
-    checkStoredSession(target)
-  );
+  if (signal.aborted) {
+    return Promise.reject(abortReason(signal));
+  }
+  return checkStoredSession(target);
 }
 
 export function signInUts(
@@ -159,7 +332,7 @@ export function signInUts(
       } satisfies UtsSessionStatus;
     }
     if (read.record !== undefined) {
-      return checkStoredSession(target, read);
+      return checkStoredSession(target, read, true);
     }
     signal.throwIfAborted();
     try {
@@ -223,12 +396,41 @@ export function signInUts(
   });
 }
 
+// eslint-disable-next-line max-params -- the target, scope, expected account, keys, refresh token and epoch are distinct inputs.
+async function mintAccessToken(
+  target: UtsTarget,
+  scope: ExtensionUtsScope,
+  expected: UtsAccount,
+  keys: CryptoKeyPair,
+  refreshToken: string,
+  epoch: number
+): Promise<string> {
+  const minted = await mintTokens(target, keys, {
+    fields: { grant_type: 'refresh_token', refresh_token: refreshToken },
+    scopes: [scope],
+  }).catch(async (error: unknown) => {
+    if (error instanceof UtsAuthError && error.reason === 'expired') {
+      await clearExpiredSession(target, expected);
+    }
+    throw error;
+  });
+  if (minted.account.grantId !== expected.grantId || minted.account.subject !== expected.subject) {
+    throw new UtsAuthError('issuer');
+  }
+  const token = minted.tokens.get(scope);
+  if (token === undefined) {
+    throw new UtsAuthError('issuer');
+  }
+  await cacheMintedTokens(target, expected, epoch, [[scope, token] as const]);
+  return token.token;
+}
+
 /**
  * A live access token for one scope: the cached one while it has more than a minute left,
- * otherwise a fresh mint from the stored grant. Concurrent callers share the session lock, so at
- * most one mint runs per account.
+ * otherwise a fresh mint from the stored grant. Concurrent callers share an in-flight mint for
+ * the same account and scope, while each caller's abort signal only ends its own wait.
  */
-export function utsAccessToken(
+export async function utsAccessToken(
   target: UtsTarget,
   scope: ExtensionUtsScope,
   { account: expected, signal }: { account: UtsAccount; signal: AbortSignal }
@@ -242,54 +444,32 @@ export function utsAccessToken(
       ? cached.token
       : undefined;
   };
-  return navigator.locks.request(utsSessionStore(target.environment), { signal }, async () => {
-    const current = await readSession(target.environment);
-    const keys = current === undefined || current.kind !== 'active' ? undefined : current.keys;
-    if (
-      current === undefined ||
-      current.kind !== 'active' ||
-      keys === undefined ||
-      current.account.grantId !== expected.grantId ||
-      current.account.subject !== expected.subject
-    ) {
-      clearAccessTokens(target.environment);
-      throw new UtsAuthError('expired');
-    }
-    /*
-     * The stored record is read before the cache answers: another document can end the grant, so
-     * a cached bearer is only returned while the grant it belongs to is still the active one.
-     */
-    const cached = live();
-    if (cached !== undefined) {
-      return cached;
-    }
-    const minted = await mintTokens(target, keys, {
-      fields: { grant_type: 'refresh_token', refresh_token: current.refreshToken },
-      scopes: [scope],
-    }).catch(async (error: unknown) => {
-      if (error instanceof UtsAuthError && error.reason === 'expired') {
-        clearAccessTokens(target.environment);
-        await writeSession(target.environment);
-      }
-      throw error;
-    });
-    if (
-      minted.account.grantId !== expected.grantId ||
-      minted.account.subject !== expected.subject
-    ) {
-      throw new UtsAuthError('issuer');
-    }
-    const token = minted.tokens.get(scope);
-    if (token === undefined) {
-      throw new UtsAuthError('issuer');
-    }
-    accessTokens.set(cacheKey(target, scope), {
-      ...token,
-      grantId: expected.grantId,
-      subject: expected.subject,
-    });
-    return token.token;
-  });
+  signal.throwIfAborted();
+  const current = await readSession(target.environment);
+  signal.throwIfAborted();
+  if (current === undefined || current.kind !== 'active' || current.keys === undefined) {
+    clearAccessTokens(target.environment);
+    throw new UtsAuthError('expired');
+  }
+  const { keys } = current;
+  if (!matchesAccount(current.account, expected)) {
+    evictOtherGrants(target.environment, current.account);
+    throw new UtsAuthError('expired');
+  }
+  /*
+   * The stored record is read before the cache answers: another document can end the grant, so
+   * a cached bearer is only returned while the grant it belongs to is still the active one.
+   */
+  const cached = live();
+  if (cached !== undefined) {
+    return cached;
+  }
+  const epoch = invalidationEpoch(target.environment);
+  const key = `${cacheKey(target, scope)}\n${expected.grantId}\n${expected.subject}`;
+  const mint = startMint(key, () =>
+    mintAccessToken(target, scope, expected, keys, current.refreshToken, epoch)
+  );
+  return awaitMint(mint, signal);
 }
 
 /* Revokes only the grant this transition signed out; `null` never touches an active grant. */

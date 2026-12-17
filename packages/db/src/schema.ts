@@ -456,6 +456,18 @@ export const credit_transactions = pgTable(
     uniqueIndex('IDX_credit_transactions_unique_category')
       .on(table.kilo_user_id, table.credit_category)
       .where(sql`${table.check_category_uniqueness} = TRUE`),
+    index('IDX_credit_transactions_user_refund_principal')
+      .on(table.kilo_user_id, table.created_at, table.id)
+      .where(
+        sql`${table.organization_id} IS NULL AND ${table.refund_principal_microdollars} IS NOT NULL`
+      )
+      .concurrently(),
+    index('IDX_credit_transactions_org_refund_principal')
+      .on(table.organization_id, table.created_at, table.id)
+      .where(
+        sql`${table.organization_id} IS NOT NULL AND ${table.refund_principal_microdollars} IS NOT NULL`
+      )
+      .concurrently(),
   ]
 );
 

@@ -3,6 +3,7 @@ import { withTimeout } from '@kilocode/worker-utils';
 import { DEADLINE_MS } from '../../sandbox-control/deadlines.js';
 import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
 import type { ProviderAdapter } from '../../sandbox-control/provider.js';
+import { FACTORY_DELIVERY_ADMISSION_TIMEOUT_MS } from '../../shared/control-plane-timers.js';
 import type { admitWorkspaceCompute } from '../../v1/admission.js';
 import type { AllocationState } from './allocation.js';
 import type { Platform } from './platform.js';
@@ -243,9 +244,10 @@ async function checkWorkspaceLease(
   // Keep time for the normal disk capture and stop after the last confirmed lease.
   const stopBy =
     lease.expiresAt === undefined ? Infinity : lease.expiresAt - DEADLINE_MS.idleStopLeaseMargin;
+  const factory = readWorkspaceSpec(db)?.spec.factoryGrantId !== undefined;
   const admission = await withTimeout(
     workspaceComputeAdmission(platform, db, owners),
-    COMPUTE_ADMISSION_TIMEOUT_MS,
+    factory ? FACTORY_DELIVERY_ADMISSION_TIMEOUT_MS : COMPUTE_ADMISSION_TIMEOUT_MS,
     'Compute admission timed out'
   ).catch(() => {
     logControlDiagnostic(

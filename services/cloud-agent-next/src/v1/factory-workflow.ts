@@ -23,11 +23,13 @@ export async function verifyFactoryGrant(
 ): Promise<FactoryWorkflowBinding | null> {
   if (env.ENVIRONMENT !== 'development') return null;
   try {
+    const verificationDeadline = AbortSignal.timeout(7_000);
     const caller = await readStsToken(env.STS, STS_UTS_WORKFLOW_GRANT_VERIFY, ctx, {
       brokerProof: stsBrokerProof(env),
+      signal: verificationDeadline,
     });
     if (caller.kind !== 'token') throw authenticationUnavailable();
-    const signal = AbortSignal.timeout(4500);
+    const signal = AbortSignal.any([verificationDeadline, AbortSignal.timeout(4_500)]);
     const response = await fetch(
       `${UTS_ENDPOINTS[env.ENVIRONMENT].issuer}${UTS_FACTORY_WORKFLOW_VERIFY_PATH}`,
       {
@@ -70,17 +72,23 @@ export function assertFactorySandbox(
   grant: FactoryGrant,
   spec: WorkspaceSpecPayload | undefined
 ): void {
-  if (
-    spec?.factoryGrantId !== grant.grantId ||
-    spec.mode !== 'repository' ||
-    spec.owner.orgId === null ||
-    spec.payer.type !== 'org' ||
-    spec.payer.id !== spec.owner.orgId ||
-    spec.environment !== null ||
-    spec.environmentId !== null ||
-    spec.profileId !== null ||
-    spec.repositories.length !== 1 ||
-    spec.repositories[0]?.fullName.toLowerCase() !== grant.repository
-  )
-    throw notFound('No such sandbox');
+  if (!matchesFactorySandbox(grant, spec)) throw notFound('No such sandbox');
+}
+
+export function matchesFactorySandbox(
+  grant: FactoryGrant,
+  spec: WorkspaceSpecPayload | undefined
+): boolean {
+  return (
+    spec?.factoryGrantId === grant.grantId &&
+    spec.mode === 'repository' &&
+    spec.owner.orgId !== null &&
+    spec.payer.type === 'org' &&
+    spec.payer.id === spec.owner.orgId &&
+    spec.environment === null &&
+    spec.environmentId === null &&
+    spec.profileId === null &&
+    spec.repositories.length === 1 &&
+    spec.repositories[0]?.fullName.toLowerCase() === grant.repository
+  );
 }

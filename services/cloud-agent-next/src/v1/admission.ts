@@ -10,7 +10,7 @@ import { cloud_agent_worktrees } from '@kilocode/db/schema';
 import { readEnvironmentReference, verifyProfileOwnership } from '@kilocode/cloud-agent-profile';
 import { TRPCError } from '@trpc/server';
 import type { WorkspaceSpecRecord } from '../control-plane/sandbox/workspace-spec.js';
-import { verifyFactoryGrant, assertFactorySandbox } from './factory-workflow.js';
+import { matchesFactorySandbox, verifyFactoryGrant } from './factory-workflow.js';
 import type { EnvironmentBuildTarget } from '../environment-build/target.js';
 import { getPgDb } from '../db/pg.js';
 import { validateBalanceOnly } from '../balance-validation.js';
@@ -506,8 +506,9 @@ export async function admitWorkspaceCompute(input: {
       const { userId, orgId } = principal;
       if (!grantId || !orgId) return { ok: false, reason: 'workflow_not_authorized' };
       const binding = await verifyFactoryGrant(input.env, { userId, orgId, grantId });
-      if (!binding) return { ok: false, reason: 'workflow_not_authorized' };
-      assertFactorySandbox({ ...binding, grantId }, input.factoryWorkspace);
+      if (!binding || !matchesFactorySandbox({ ...binding, grantId }, input.factoryWorkspace)) {
+        return { ok: false, reason: 'workflow_not_authorized' };
+      }
     }
     return await checkWorkspacePlacement(input, input.env, principal);
   } catch (error) {

@@ -20,6 +20,7 @@ import { writeProviderPin } from './allocation-store.js';
 import type { Platform } from './platform.js';
 import type { StoredProviderPin } from './provider-adapters.js';
 import { defaultPin, readProviderPin } from './provider-pin.js';
+import { isSandboxV1Workspace, readWorkspaceSpec } from './workspace-spec.js';
 import type { WorkspaceStopState } from './workspace-stop.js';
 
 const RUNTIME_HARNESS_KEY = 'runtime_harness';
@@ -204,6 +205,7 @@ export type ProviderLeaseOwners = {
  */
 export async function runProviderStop(
   platform: Platform,
+  db: ProviderRuntimeDatabase,
   owners: ProviderRuntimeOwners & { launch: { busy(): boolean } },
   allocationId: string | null,
   stopAttempt: number
@@ -236,7 +238,9 @@ export async function runProviderStop(
       verifiedDisk.allocationId === state.allocationId &&
       (factoryStop?.forceAt == null || Date.now() < factoryStop.forceAt);
     if (verified) verifiedStopEpoch = stop.epoch;
-    const launching = factoryStop !== undefined && owners.launch.busy();
+    const workspace = owners.launch.busy() ? readWorkspaceSpec(db) : null;
+    const launching =
+      isSandboxV1Workspace(workspace) && workspace?.spec.factoryGrantId !== undefined;
     const result = await withTimeout(
       verified
         ? (retained?.stopVerified?.(verifiedDisk.providerRef) ??

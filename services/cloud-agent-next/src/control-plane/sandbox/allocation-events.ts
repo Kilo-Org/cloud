@@ -42,12 +42,7 @@ import {
   requiresSandboxV1,
   workspaceMutable,
 } from './workspace-spec.js';
-import {
-  recordFactoryAllocationStart,
-  startWorkspaceStop,
-  workspaceIdleDue,
-  workspaceReconnectAt,
-} from './workspace-stop.js';
+import { startWorkspaceStop, workspaceIdleDue, workspaceReconnectAt } from './workspace-stop.js';
 import { scheduleRetainedWorkspaceRelease } from './workspace-teardown.js';
 import { closeWrapperConnection, type WrapperLink } from './wrapper-link.js';
 
@@ -64,20 +59,13 @@ export function createAllocation(
   changed: (state: AllocationState) => void
 ) {
   const read = () => readAllocationState(db);
-  const write = (
-    state: AllocationState,
-    previous?: AllocationState,
-    factoryStartedAt?: number
-  ): void => {
+  const write = (state: AllocationState, previous?: AllocationState): void => {
     db.transaction(tx => {
       upsertAllocationState(tx, state);
       if (previous !== undefined && previous.allocationId !== state.allocationId) {
         resetRuntimeContract(kv, state.allocationId);
         resetRuntimeIdentity(kv);
         markRuntimeProxyOriginAllocation(kv, state.allocationId);
-        if (state.allocationId !== null && factoryStartedAt !== undefined) {
-          recordFactoryAllocationStart(kv, state.allocationId, factoryStartedAt);
-        }
       }
     });
     if (
@@ -91,11 +79,8 @@ export function createAllocation(
   return {
     read,
     /** Stores the event reducer's next state; only the allocation event loop calls it. */
-    commit: async (
-      state: AllocationState,
-      previous: AllocationState,
-      factoryStartedAt?: number
-    ): Promise<void> => write(state, previous, factoryStartedAt),
+    commit: async (state: AllocationState, previous: AllocationState): Promise<void> =>
+      write(state, previous),
     /** Stores an adopted allocation as it is, without the event reducer. */
     adopt: async (state: AllocationState): Promise<void> => write(state),
     /** Consumes a reconnect deadline: the next authenticated hello opens a new window. */
@@ -263,7 +248,7 @@ export async function applyAllocationEvent(
       allocationName: `sbx-${state.allocationId.replaceAll('-', '')}`,
     });
   }
-  await owners.allocation.commit(state, previous, requireStopConfirmation ? event.at : undefined);
+  await owners.allocation.commit(state, previous);
   if (
     factoryStop?.allocationId === previous.allocationId &&
     factoryStop.forceAt !== null &&
@@ -369,7 +354,9 @@ async function runAllocationEffect(
       platform.waitUntil(runCreate(platform, storage, db, owners, effect.allocationId));
       return;
     case 'stop':
-      platform.waitUntil(runProviderStop(platform, owners, state.allocationId, effect.stopAttempt));
+      platform.waitUntil(
+        runProviderStop(platform, db, owners, state.allocationId, effect.stopAttempt)
+      );
       return;
     case 'lease':
       platform.waitUntil(renewAllocationLease(platform, db, owners));

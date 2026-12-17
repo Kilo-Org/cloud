@@ -12,6 +12,7 @@ import {
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { eq } from 'drizzle-orm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import jwt from 'jsonwebtoken';
 import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
 import { ALARM_FAILURE_BACKOFF_MS } from '../../src/control-plane/alarm-failure-backoff.js';
 import {
@@ -707,6 +708,32 @@ describe('sandbox v1 admission and previews without chats', () => {
     }
   );
 
+  it('renews the Factory lease when admission succeeds after the normal compute timeout', async () => {
+    const { stub, provider } = await adoptedStub({ factoryGrantId: crypto.randomUUID() });
+    const { wrapper, allocationId } = await prepareToReady(stub, provider);
+    const leaseKey = 'workspace_provider_lease';
+    await runInDurableObject(stub, (instance, state) => {
+      const now = Date.now();
+      state.storage.kv.put(leaseKey, { allocationId, retryUntil: now });
+      state.storage.kv.put('workspace_compute_admission_check', now);
+      setComputeAdmission(instance, async () => {
+        await new Promise(resolve => setTimeout(resolve, 3_200));
+        return { ok: true };
+      });
+    });
+    await alarmAt(stub);
+    await runInDurableObject(stub, (_instance, state) => {
+      expect(state.storage.kv.get(leaseKey)).toMatchObject({
+        allocationId,
+        expiresAt: expect.any(Number),
+        retryUntil: undefined,
+      });
+      expect(state.storage.kv.get('factory_workspace_stop')).toBeUndefined();
+    });
+    expect(await stub.getAllocationState()).toMatchObject({ kind: 'connected', allocationId });
+    wrapper.close();
+  });
+
   it('aborts an active chat and preserves the disk before the provider lease expires', async () => {
     const { stub, provider } = await adoptedStub();
     const actions: string[] = [];
@@ -825,10 +852,6 @@ describe('sandbox v1 admission and previews without chats', () => {
       const providerStop = vi.spyOn(provider.adapter, 'stop').mockResolvedValue('retryable');
       const renewals = provider.leases.length;
       const factoryStopKey = 'factory_workspace_stop';
-      await expect(stub.stopFactoryAllocation({ ...fence, deniedAt: 0 })).resolves.toBe('pending');
-      expect(
-        await runInDurableObject(stub, (_, state) => state.storage.kv.get(factoryStopKey))
-      ).toBeUndefined();
       await runInDurableObject(stub, (instance, state) => {
         setComputeAdmission(instance, async () =>
           failure === 'denial'
@@ -913,6 +936,133 @@ describe('sandbox v1 admission and previews without chats', () => {
     }
   );
 
+  it.each([
+    { name: 'an unknown allocation created after denial', newer: true, explicit: false },
+    { name: 'an unknown allocation after a route retry', newer: false, explicit: false },
+    { name: 'the exact allocation after a route retry', newer: false, explicit: true },
+  ])('stops $name for the verified Factory claim', async ({ newer, explicit }) => {
+    const grantId = crypto.randomUUID();
+    const { stub, provider } = await adoptedStub({ factoryGrantId: grantId });
+    const claim = {
+      grantId,
+      sessionId: prepareSpec.sessionId,
+      kiloSessionId: 'ses_12345678901234567890123456',
+    };
+    expect(await stub.claimFactoryChat(claim)).toBe('reserved');
+    const beforeAllocation = Date.now();
+    const { wrapper, allocationId } = await prepareToReady(stub, provider);
+    const { providerRef } = await stub.getAllocationState();
+    if (!newer) {
+      const attemptId = 'retried-attempt';
+      await runInDurableObject(stub, (_, state) => {
+        sandboxDb(state)
+          .insert(routesTable)
+          .values({
+            session_id: claim.sessionId,
+            spec: JSON.stringify({
+              sessionId: claim.sessionId,
+              kiloSessionId: claim.kiloSessionId,
+              directory: DIRECTORY,
+              attemptId,
+            }),
+            state: 'ready',
+            attempt_id: attemptId,
+            attempt_deadline_at: 0,
+            updated_at: Date.now(),
+          })
+          .run();
+      });
+    }
+    const fence = {
+      ...claim,
+      sandboxId: SANDBOX_ID,
+      allocationId: explicit ? allocationId : null,
+      attemptId: newer ? null : 'previous-attempt',
+      deniedAt: newer ? beforeAllocation : Date.now() + 1,
+    };
+    const providerStop = vi.spyOn(provider.adapter, 'stop');
+    if (explicit) {
+      await expect(
+        stub.stopFactoryAllocation({ ...fence, allocationId: crypto.randomUUID() })
+      ).resolves.toBe('pending');
+      expect(providerStop).not.toHaveBeenCalled();
+    }
+    await expect(stub.stopFactoryAllocation(fence)).resolves.toBe('pending');
+    await runInDurableObject(stub, (_, state) => {
+      expect(state.storage.kv.get('factory_workspace_stop')).toMatchObject({
+        grantId,
+        allocationId,
+      });
+      if (!explicit) {
+        expect(state.storage.kv.get('factory_session_stop_target')).toEqual({ allocationId });
+      }
+    });
+    await waitFor(() => expect(stub.stopFactoryAllocation(fence)).resolves.toBe('confirmed'));
+    expect(providerStop).toHaveBeenCalledExactlyOnceWith(
+      providerRef,
+      expect.objectContaining({ intentId: allocationId })
+    );
+    wrapper.close();
+  });
+
+  it('keeps an explicit Factory stop pending if the provider create has not returned', async () => {
+    const { stub, provider } = await adoptedStub({ factoryGrantId: crypto.randomUUID() });
+    let resourceExists = false;
+    const providerStop = vi
+      .spyOn(provider.adapter, 'stop')
+      .mockImplementation(async (_, intent) => {
+        if (intent === null) return 'retryable';
+        resourceExists = false;
+        return 'terminal';
+      });
+    const { beforeCreateReturns, retryAt } = await runInDurableObject(
+      stub,
+      async (instance, state) => {
+        setTimers(instance, { providerStopLadderMs: [60_000] });
+        const releaseCreate = Promise.withResolvers<void>();
+        const create = vi.spyOn(provider.adapter, 'create').mockImplementation(async intent => {
+          await releaseCreate.promise;
+          resourceExists = true;
+          return { providerRef: `mem_${intent.intentId}` };
+        });
+        const preparation = instance.prepareWorkspaceSandbox({ spec: prepareSpec });
+        let beforeCreateReturns: Awaited<ReturnType<typeof instance.getAllocationState>>;
+        try {
+          await waitFor(() => expect(create).toHaveBeenCalledOnce());
+          const { allocationId } = await instance.getAllocationState();
+          await expect(instance.stopWorkspaceSandbox()).resolves.toMatchObject({
+            stopRequested: true,
+          });
+          expect(state.storage.kv.get('factory_workspace_stop')).toBeUndefined();
+          beforeCreateReturns = await waitFor(async () => {
+            const allocation = await instance.getAllocationState();
+            expect(allocation.kind === 'stopped' || allocation.stopPending).toBe(true);
+            return allocation;
+          });
+          expect(providerStop).toHaveBeenCalledExactlyOnceWith(
+            null,
+            expect.objectContaining({ intentId: allocationId })
+          );
+        } finally {
+          releaseCreate.resolve();
+          await preparation;
+        }
+        await waitFor(() => expect(providerStop).toHaveBeenCalledWith(expect.any(String), null));
+        await instance.getWrapperId();
+        return { beforeCreateReturns, retryAt: (await instance.getAllocationState()).stopAt };
+      }
+    );
+    expect(beforeCreateReturns).toMatchObject({ kind: 'stopping', stopPending: true });
+    expect(resourceExists).toBe(true);
+    if (retryAt === null) throw new Error('Expected another provider stop attempt');
+    await alarmAt(stub, retryAt);
+    expect(resourceExists).toBe(false);
+    expect(await stub.getAllocationState()).toMatchObject({
+      kind: 'stopped',
+      unconfirmedProviderRef: null,
+    });
+  });
+
   it('does not forget an unconfirmed allocation after a Factory provider launch fails', async () => {
     const { stub, provider } = await adoptedStub({ factoryGrantId: crypto.randomUUID() });
     vi.spyOn(provider.adapter, 'launch').mockRejectedValue(new Error('launch failed'));
@@ -988,11 +1138,25 @@ describe('sandbox v1 admission and previews without chats', () => {
     await runInDurableObject(stub, instance => {
       setComputeAdmission(instance, async () => ({
         ok: false,
-        reason: 'unavailable',
+        reason: 'authentication_unavailable',
         retryable: true,
       }));
     });
     await expect(deliver()).resolves.toBe('factory_authorization_unavailable');
+    await runInDurableObject(stub, instance => {
+      setComputeAdmission(instance, async () => ({
+        ok: false,
+        reason: 'billing_policy_unavailable',
+        retryable: true,
+      }));
+    });
+    await expect(deliver()).resolves.toBe('not_ready');
+    for (const reason of ['managed_compute_not_paid', 'byoc_not_ready', 'rollout_not_enabled']) {
+      await runInDurableObject(stub, instance => {
+        setComputeAdmission(instance, async () => ({ ok: false, reason }));
+      });
+      await expect(deliver()).resolves.toBe('compute_not_entitled');
+    }
     await runInDurableObject(stub, instance => {
       setComputeAdmission(instance, async () => ({ ok: false, reason: 'workflow_not_authorized' }));
     });
@@ -1382,6 +1546,21 @@ describe('sandbox v1 workspace spec', () => {
     await storeMetadata(grantId);
     await expect(stub.prepare(registration)).resolves.toMatchObject(denied);
     await expect(stub.claimFactoryChat(claim)).resolves.toBe('reserved');
+    const unavailable = { state: 'failed', reason: 'factory_authorization_unavailable' };
+    await runInDurableObject(session, instance => {
+      vi.spyOn(Object.getPrototypeOf(instance), 'getMetadata')
+        .mockRejectedValueOnce(new Error('Session RPC unavailable'))
+        .mockImplementationOnce(async () => {
+          await new Promise(resolve => setTimeout(resolve, 1_250));
+          return metadata;
+        });
+    });
+    await expect(stub.prepare(registration)).resolves.toMatchObject(unavailable);
+    await expect(stub.prepare(registration)).resolves.toMatchObject(unavailable);
+    await runInDurableObject(session, instance => {
+      Object.assign(instance, { metadata: { ...metadata, identity: {} } });
+    });
+    await expect(stub.prepare(registration)).resolves.toMatchObject(denied);
     for (const otherGrant of [undefined, crypto.randomUUID()]) {
       await storeMetadata(otherGrant);
       await expect(stub.prepare(registration)).resolves.toMatchObject(denied);
@@ -1400,22 +1579,110 @@ describe('sandbox v1 workspace spec', () => {
       view: { state: 'unknown' },
     });
 
-    const installMintingPeer = () =>
+    const installMintingPeer = (result?: 'null' | 'rpc-error') =>
       runInDurableObject(stub, instance => {
-        const peer = createRuntimeProxyMintingPeer(instance.env, () => ({
-          userId: USER_ID,
-          kiloSessionId: claim.kiloSessionId,
-        }));
+        const peer = createRuntimeProxyMintingPeer(
+          instance.env,
+          () => ({ userId: USER_ID, kiloSessionId: claim.kiloSessionId }),
+          12_000
+        );
         Object.assign(instance, {
-          sessionPeerFor: (_ownerId: string, sessionId: string) => peer(sessionId),
+          sessionPeerFor: (_ownerId: string, sessionId: string) => ({
+            ...peer(sessionId),
+            ...(result === undefined
+              ? {}
+              : {
+                  issueRuntimeCredentialProxyGrant: async () => {
+                    if (result === 'rpc-error') throw new Error('Session mint RPC unavailable');
+                    return null;
+                  },
+                }),
+          }),
         });
       });
-    await installMintingPeer();
-    await expect(stub.prepare(registration)).resolves.toMatchObject({ state: 'preparing' });
-    expect(await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit'])).toMatchObject({
-      type: 'session.prepare',
-      spec: { sessionId: claim.sessionId, directory },
-    });
+    for (const result of ['null', 'rpc-error'] as const) {
+      await installMintingPeer(result);
+      const view = await stub.prepare(registration);
+      expect(view.state).toBe('preparing');
+      if (view.state !== 'preparing') throw new Error('Expected a fenced preparation attempt');
+      await waitFor(async () =>
+        expect(await stub.status({ sessionId: claim.sessionId })).toMatchObject({
+          view: { ...unavailable, attemptId: view.attemptId },
+        })
+      );
+    }
+    const attachChat = async () => {
+      await installMintingPeer();
+      await expect(stub.prepare(registration)).resolves.toMatchObject({ state: 'preparing' });
+      const frame = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
+      expect(frame).toMatchObject({
+        type: 'session.prepare',
+        spec: { sessionId: claim.sessionId, directory },
+      });
+      if (frame?.type !== 'session.prepare' || !frame.credentials?.proxy?.handle) {
+        throw new Error('Expected a prepared chat with a signed runtime handle');
+      }
+      const claims = jwt.decode(frame.credentials.proxy.handle);
+      if (!claims || typeof claims === 'string' || !claims.exp) throw new Error('Missing expiry');
+      wrapper.send({ type: 'session.ready', sessionId: claim.sessionId });
+      await waitFor(async () =>
+        expect(await stub.status({ sessionId: claim.sessionId })).toMatchObject({
+          view: { state: 'ready' },
+        })
+      );
+      return claims.exp * 1_000;
+    };
+    const firstExpiry = await attachChat();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(firstExpiry);
+      await expect(
+        stub.deliver({
+          sessionId: claim.sessionId,
+          allocationId,
+          messages: [
+            {
+              messageId: 'after-handle-expiry',
+              turn: { type: 'prompt', prompt: 'Continue' },
+              agent: { mode: 'code', model: 'test/model' },
+            },
+          ],
+        })
+      ).resolves.toBe('not_ready');
+      expect(await stub.status({ sessionId: claim.sessionId })).toMatchObject({
+        view: { state: 'failed', reason: 'workspace_setup_failed' },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    const nextExpiry = await attachChat();
+    await installMintingPeer('null');
+    const retryKey = 'ready_runtime_handle_retry';
+    const issuerEnv = env as { RUNTIME_HANDLE_ISSUER?: string };
+    const previousIssuer = issuerEnv.RUNTIME_HANDLE_ISSUER;
+    issuerEnv.RUNTIME_HANDLE_ISSUER = 'uts';
+    try {
+      const { connectionId } = await stub.getAllocationState();
+      await runInDurableObject(stub, (_instance, state) => {
+        state.storage.kv.put(retryKey, { connectionId, at: Date.now() });
+      });
+      await alarmAt(stub);
+      await runInDurableObject(stub, (_instance, state) => {
+        expect(state.storage.kv.get(retryKey)).toMatchObject({
+          routes: [{ sessionId: claim.sessionId, deadline: nextExpiry }],
+        });
+      });
+      await alarmAt(stub, nextExpiry);
+      expect(await stub.status({ sessionId: claim.sessionId })).toMatchObject({
+        view: { state: 'failed', reason: 'workspace_setup_failed' },
+      });
+      await runInDurableObject(stub, (_instance, state) => {
+        expect(state.storage.kv.get(retryKey)).toBeUndefined();
+      });
+    } finally {
+      if (previousIssuer === undefined) delete issuerEnv.RUNTIME_HANDLE_ISSUER;
+      else issuerEnv.RUNTIME_HANDLE_ISSUER = previousIssuer;
+    }
     await stub.release({ sessionId: claim.sessionId });
     await expect(stub.stopWorkspaceSandbox()).resolves.toMatchObject({ stopRequested: true });
     await waitFor(async () => expect((await stub.getAllocationState()).kind).toBe('stopped'));

@@ -15,7 +15,7 @@ import type { FactoryStopFence } from '../factory-stop.js';
 import type { PendingRequests } from './control-requests.js';
 import type { Platform } from './platform.js';
 import type { StoredProviderPin } from './provider-adapters.js';
-import { listRoutes, readRoute } from './routes.js';
+import { listRoutes } from './routes.js';
 import { abandonSandboxProcesses, liveSandboxProcesses } from './sandbox-processes.js';
 import {
   captureIdleWorkspaceSnapshot,
@@ -39,18 +39,8 @@ import {
 const WORKSPACE_STOP_KEY = 'control_plane_workspace_stop';
 const FACTORY_WORKSPACE_STOP_KEY = 'factory_workspace_stop';
 const FACTORY_STOP_TARGET_KEY = 'factory_session_stop_target';
-const FACTORY_ALLOCATION_START_KEY = 'factory_allocation_start';
 const FACTORY_STOP_GRACE_MS = 20_000;
 type FactoryWorkspaceStop = { grantId: string; allocationId: string; forceAt: number | null };
-type FactoryAllocationStart = { allocationId: string; startedAt: number };
-
-export function recordFactoryAllocationStart(
-  kv: DurableObjectStorage['kv'],
-  allocationId: string,
-  startedAt: number
-) {
-  kv.put<FactoryAllocationStart>(FACTORY_ALLOCATION_START_KEY, { allocationId, startedAt });
-}
 const WORKSPACE_RECONNECT_RETRY_KEY = 'control_plane_workspace_reconnect_retry';
 type WorkspaceReconnectRetry = {
   allocationId: string | null;
@@ -202,43 +192,31 @@ export async function requestFactoryAllocationStop(
   fence: FactoryStopFence
 ): Promise<'confirmed' | 'pending'> {
   const state = await owners.allocation.read();
-  let target = fence.allocationId;
-  if (target === null) {
-    // A prepare reply may have been lost. Bind an unresolved Session request once, so
-    // a lost stop reply cannot make its retry target a later allocation.
-    const pinned = storage.kv.get<{ allocationId: string | null }>(FACTORY_STOP_TARGET_KEY);
-    if (pinned) target = pinned.allocationId;
-    else {
-      const start = storage.kv.get<FactoryAllocationStart>(FACTORY_ALLOCATION_START_KEY);
-      // A Session that never learned the allocation ID cannot target a newer generation.
-      if (start?.allocationId === state.allocationId && start.startedAt >= fence.deniedAt)
-        return 'pending';
-      const route = await readRoute(db, fence.sessionId);
-      if (route && fence.attemptId !== null && route.attemptId !== fence.attemptId)
-        return 'pending';
-      if (
-        state.allocationId === null &&
-        (state.unconfirmedProviderRef !== null || owners.launch.busy())
-      ) {
-        return 'pending';
-      }
-      target = state.allocationId;
-      if (target !== null) await beginFactoryWorkspaceStop(platform, db, owners, target);
-      storage.kv.put(FACTORY_STOP_TARGET_KEY, { allocationId: target });
-    }
-  }
+  const pinned =
+    fence.allocationId === null
+      ? storage.kv.get<{ allocationId: string | null }>(FACTORY_STOP_TARGET_KEY)
+      : undefined;
+  // The validated claim owns the allocation regardless of route retries. Resolve a missing
+  // allocation ID only once, so a lost stop reply cannot retarget a later allocation.
+  const target = pinned ? pinned.allocationId : (fence.allocationId ?? state.allocationId);
+  const pinTarget = fence.allocationId === null && pinned === undefined;
+  if (
+    pinTarget &&
+    target === null &&
+    (state.unconfirmedProviderRef !== null || owners.launch.busy())
+  )
+    return 'pending';
+  if (target !== null && state.allocationId === target)
+    await beginFactoryWorkspaceStop(platform, db, owners, target);
+  if (pinTarget) storage.kv.put(FACTORY_STOP_TARGET_KEY, { allocationId: target });
+
   const stop = owners.stop.factory();
   if (
     target === null ||
     (stop?.grantId === fence.grantId && stop.allocationId === target && stop.forceAt === null)
   )
     return 'confirmed';
-  if (state.allocationId === target) {
-    const route = await readRoute(db, fence.sessionId);
-    if (route && fence.attemptId !== null && route.attemptId !== fence.attemptId) return 'pending';
-    await beginFactoryWorkspaceStop(platform, db, owners, target);
-    return 'pending';
-  }
+  if (state.allocationId === target) return 'pending';
   if (state.kind === 'stopped' && state.unconfirmedProviderRef === null && !owners.launch.busy()) {
     return 'confirmed';
   }

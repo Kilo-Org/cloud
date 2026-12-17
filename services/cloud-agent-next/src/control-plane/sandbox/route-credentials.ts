@@ -655,7 +655,6 @@ async function renewRouteGrant(
   return { kind: 'ready', route: (await readRoute(db, route.sessionId)) ?? route };
 }
 
-/** The route's grant expired and could not be re-issued: fail with the real reason. */
 async function failUnrenewableRoute(
   owners: CredentialOwners,
   sessionId: string,
@@ -1094,13 +1093,18 @@ async function ensureRouteCredentialsCurrent(
   }
 }
 
-/** Whether this route's runtime-proxy handle has verifiably expired. */
+/** Whether this route's runtime-proxy handle is past its usable lifetime. */
 async function routeRuntimeProxyExpired(
   platform: Platform,
   grant: SessionCredentialGrant,
-  sessionId: string
+  sessionId: string,
+  factory: boolean
 ): Promise<boolean> {
   const handle = memberHandleForSession(grant, sessionId);
+  if (factory) {
+    const deadline = handle === null ? null : persistedHandleDeadline(handle);
+    return deadline === null || deadline <= Date.now();
+  }
   if (handle === null) return false;
   const expiresAt = await verifyRuntimeCredentialProxyHandleExpiresAt(
     platform.env(),
@@ -1371,6 +1375,7 @@ async function refreshReadyRuntimeHandles(
   if (fence === null) return [];
   const ownerId = await owners.sessions.owner();
   if (ownerId === null) return [];
+  const factory = readWorkspaceSpec(db)?.spec.factoryGrantId !== undefined;
   const nextRetry: ReadyRuntimeRetryRoute[] = [];
   const deadlines = retry && new Map(retry.map(route => [route.sessionId, route.deadline]));
   for (const route of await listRoutes(db)) {
@@ -1396,7 +1401,24 @@ async function refreshReadyRuntimeHandles(
     const oldHandle = memberHandleForSession(grant, route.sessionId);
     if (oldHandle === null) continue;
     const originalDeadline = deadlines?.get(route.sessionId) ?? persistedHandleDeadline(oldHandle);
-    if (originalDeadline === null || originalDeadline <= Date.now()) continue;
+    if (originalDeadline === null || originalDeadline <= Date.now()) {
+      if (factory) {
+        await platform.enqueue(async () => {
+          const current = await owners.allocation.read();
+          if (current.kind !== 'connected' || current.connectionId !== fence.connectionId) return;
+          const latest = await readRoute(db, route.sessionId);
+          if (
+            latest?.state === 'ready' &&
+            latest.attemptId === route.attemptId &&
+            latest.grant !== null &&
+            (await routeRuntimeProxyExpired(platform, latest.grant, route.sessionId, factory))
+          ) {
+            await failUnrenewableRoute(owners, route.sessionId, current);
+          }
+        });
+      }
+      continue;
+    }
     const retryRoute = { sessionId: route.sessionId, deadline: originalDeadline };
     const peer = owners.sessions.peer(ownerId, route.sessionId);
     const handle =
@@ -1490,8 +1512,14 @@ async function sendSessionPrepareWithPerSessionHandle(
     // Fence-keyed and idempotent: the same allocation/wrapper returns the same
     // persisted grant, a restart or reallocation returns a new one.
     const handle = await mintRuntimeProxyGrant(platform, cred, owners, peer, fence, attemptId);
+    // A wrapper restart or reallocation supersedes this mint, even if it failed.
+    const afterMint = runtimeProxyFenceFor(platform, owners, await owners.allocation.read());
+    if (afterMint === null || !sameRuntimeProxyControlBinding(fence, afterMint)) return;
     if (typeof handle !== 'string') {
-      if (handle?.type === 'unavailable') {
+      if (
+        handle?.type === 'unavailable' ||
+        (handle === null && readWorkspaceSpec(db)?.spec.factoryGrantId !== undefined)
+      ) {
         await owners.routes.failAttempt(
           sessionId,
           attemptId,
@@ -1507,11 +1535,6 @@ async function sendSessionPrepareWithPerSessionHandle(
       }
       return;
     }
-    // A wrapper restart or reallocation during the mint means another task
-    // owns the current fence; drop out without failing the attempt it is
-    // preparing.
-    const afterMint = runtimeProxyFenceFor(platform, owners, await owners.allocation.read());
-    if (afterMint === null || !sameRuntimeProxyControlBinding(fence, afterMint)) return;
     // A member minted under the current fence is already bound; a member from
     // a superseded fence (wrapper restart or reallocation while the route is
     // still preparing) must be replaced, or the wrapper receives a stale
@@ -2243,8 +2266,8 @@ export function createCredentials(
       renewRouteGrant(wire.platform(), storage, db, cred, wire.owners(), route, state),
     refreshMcp: (route: RouteRecord, state: AllocationState) =>
       refreshCloudAgentMcp(wire.platform(), db, cred, wire.owners(), route, state),
-    runtimeProxyExpired: (grant: SessionCredentialGrant, sessionId: string) =>
-      routeRuntimeProxyExpired(wire.platform(), grant, sessionId),
+    runtimeProxyExpired: (grant: SessionCredentialGrant, sessionId: string, factory: boolean) =>
+      routeRuntimeProxyExpired(wire.platform(), grant, sessionId, factory),
     ensureCurrent: (sessionId: string, state: AllocationState) =>
       ensureRouteCredentialsCurrent(
         wire.platform(),

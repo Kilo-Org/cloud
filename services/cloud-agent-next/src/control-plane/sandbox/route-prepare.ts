@@ -1,6 +1,6 @@
 import { billingFailureFromAdmission } from '../../billing-failure.js';
 import { type RuntimeHarness } from '../../shared/control-plane-runtime-contract.js';
-import { fetchSessionMetadata } from '../../session/metadata.js';
+import { fetchSessionMetadata, InvalidSessionMetadataError } from '../../session/metadata.js';
 import { readFactoryChatClaim } from './factory-chat.js';
 import { readRuntimeContract, runtimeSpecForContract } from './runtime-contract.js';
 import { z } from 'zod';
@@ -17,7 +17,7 @@ import {
   promptWithCommandFailureNote,
 } from './command-failure-note.js';
 import type { CustomerBillingFailure } from '@kilocode/session-ingest-contracts';
-import { withTimeout } from '@kilocode/worker-utils';
+import { withCallScope, withTimeout } from '@kilocode/worker-utils';
 import { clearNativeBillingAdmissionDeadline } from './native-billing-admission.js';
 import { CloudAgentRunContainerSchema } from '@kilocode/worker-utils/cloud-agent-queue-report';
 import {
@@ -232,7 +232,11 @@ type RouteCredentials = {
   ): Promise<{ grant: SessionCredentialGrant; adopted: boolean }>;
   renew(route: RouteRecord, state: AllocationState): Promise<RouteRenewal>;
   refreshMcp(route: RouteRecord, state: AllocationState): Promise<void>;
-  runtimeProxyExpired(grant: SessionCredentialGrant, sessionId: string): Promise<boolean>;
+  runtimeProxyExpired(
+    grant: SessionCredentialGrant,
+    sessionId: string,
+    factory: boolean
+  ): Promise<boolean>;
   ensureCurrent(sessionId: string, state: AllocationState): Promise<void>;
   /** Remembers that the ready runtime of `connectionId` needs its handles refreshed. */
   scheduleRetry(connectionId: string): void;
@@ -524,11 +528,16 @@ export async function runPrepare(
     ) {
       return denied;
     }
-    const metadata = await withTimeout(
-      fetchSessionMetadata(platform.env(), workspace.spec.owner.userId, claim.sessionId),
-      owners.credentials.issueTimeoutMs(),
-      'Factory chat metadata read timed out'
-    );
+    let metadata: Awaited<ReturnType<typeof fetchSessionMetadata>>;
+    try {
+      const userId = workspace.spec.owner.userId;
+      metadata = await withCallScope({ deadlineAt: Date.now() + 1_000 }, () =>
+        fetchSessionMetadata(platform.env(), userId, claim.sessionId)
+      );
+    } catch (error) {
+      if (error instanceof InvalidSessionMetadataError) return denied;
+      return { ...denied, reason: 'factory_authorization_unavailable' };
+    }
     if (
       metadata?.auth.factoryGrantId !== factoryGrantId ||
       metadata.auth.kiloSessionId !== claim.kiloSessionId ||
@@ -834,22 +843,26 @@ export async function runDeliver(
   if (!workspaceMutable(db) || owners.stop.inFlight()) return 'not_ready';
   const state = await owners.allocation.read();
   if (state.kind !== 'connected') return 'not_ready';
-  if (requiresSandboxV1(db)) {
-    const factory = readWorkspaceSpec(db)?.spec.factoryGrantId !== undefined;
+  const workspace = readWorkspaceSpec(db);
+  const factory = workspace?.spec.factoryGrantId !== undefined;
+  if (isSandboxV1Workspace(workspace)) {
     const check = workspaceComputeAdmission(platform, db, owners);
-    if (factory) {
-      const admission = await withTimeout(
-        check,
-        FACTORY_DELIVERY_ADMISSION_TIMEOUT_MS,
-        'Factory delivery admission timed out'
-      ).catch(() => null);
-      if (admission === null || (!admission.ok && admission.retryable)) {
+    const admission = factory
+      ? await withTimeout(
+          check,
+          FACTORY_DELIVERY_ADMISSION_TIMEOUT_MS,
+          'Factory delivery admission timed out'
+        ).catch(() => null)
+      : await check;
+    if (admission === null) return 'factory_authorization_unavailable';
+    if (!admission.ok) {
+      if (factory && admission.reason === 'workflow_not_authorized') {
+        return 'factory_authorization_denied';
+      }
+      if (factory && admission.reason === 'authentication_unavailable' && admission.retryable) {
         return 'factory_authorization_unavailable';
       }
-      if (!admission.ok) return 'factory_authorization_denied';
-    } else {
-      const admission = await check;
-      if (!admission.ok) return admission.retryable ? 'not_ready' : 'compute_not_entitled';
+      return admission.retryable ? 'not_ready' : 'compute_not_entitled';
     }
   }
   let route = await readRoute(db, payload.sessionId);
@@ -893,13 +906,11 @@ export async function runDeliver(
   // A re-issued grant already offered a fresh MCP credential.
   if (route.grant?.expiresAt === grantExpiresAt) await owners.credentials.refreshMcp(route, state);
 
-  // One verified-expiry check immediately before the prompts, for adopted
-  // handles only. A per-session scope keeps its historical behavior: the
-  // expired handle reaches Kilo and the upstream 401 surfaces it.
+  // Factory handles are per-session and must never reach Kilo after expiry.
   if (
-    adopted &&
+    (factory || adopted) &&
     route.grant !== null &&
-    (await owners.credentials.runtimeProxyExpired(route.grant, payload.sessionId))
+    (await owners.credentials.runtimeProxyExpired(route.grant, payload.sessionId, factory))
   ) {
     await onRouteFailed(
       routeContext(platform, storage, db, owners, state),

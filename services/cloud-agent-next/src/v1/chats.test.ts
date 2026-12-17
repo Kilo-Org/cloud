@@ -5,6 +5,7 @@ import type { Env } from '../types.js';
 import type { V1Auth } from './auth.js';
 import {
   chatMetadata,
+  createChat,
   requireChat,
   chatProfileBundle,
   replyInteraction,
@@ -12,7 +13,13 @@ import {
   type ChatHandle,
 } from './chats.js';
 import { V1Failure } from './errors.js';
-import type { WorkspaceSpecPayload } from '../control-plane/sandbox/workspace-spec.js';
+import type {
+  WorkspaceSpecPayload,
+  WorkspaceSpecRecord,
+} from '../control-plane/sandbox/workspace-spec.js';
+import type { SessionIngestBinding } from '../session-ingest-binding.js';
+import { createMessageId } from '../session/message-id.js';
+import type * as WorkspacesModule from './workspaces.js';
 import { loadChat, type SandboxHandle } from './workspaces.js';
 import { fetchSessionMetadata } from '../session/metadata.js';
 import { CurrentSessionMetadataSchema } from '../persistence/session-metadata.js';
@@ -22,7 +29,10 @@ vi.mock('../session/answer-admission.js', async importOriginal => ({
   answerWithAdmission: vi.fn(),
 }));
 
-vi.mock('./workspaces.js', () => ({ loadChat: vi.fn() }));
+vi.mock('./workspaces.js', async importOriginal => ({
+  ...(await importOriginal<typeof WorkspacesModule>()),
+  loadChat: vi.fn(),
+}));
 vi.mock('../session/metadata.js', () => ({ fetchSessionMetadata: vi.fn() }));
 vi.mock('../sandbox-session/session-stub.js', () => ({ getSandboxSessionStub: () => ({}) }));
 
@@ -394,4 +404,81 @@ describe('the metadata of a chat on a pinned sandbox', () => {
     });
     expect(metadata.workspace?.egressMode).toBeUndefined();
   });
+});
+
+it('reserves the receipt-derived Factory chat before ownership, and retries the same identity', async () => {
+  const orgId = crypto.randomUUID();
+  const workflow = {
+    ...auth,
+    credential: 'workflow',
+    previewCredential: { kind: 'workflow', exp: 1 },
+    principal: { userId: 'user-1', orgId },
+    factory: {
+      grantId: crypto.randomUUID(),
+      workspaceId: crypto.randomUUID(),
+      workflowId: crypto.randomUUID(),
+      activationVersion: crypto.randomUUID(),
+      repository: 'o/r',
+    },
+  } satisfies V1Auth;
+  const claimFactoryChat = vi
+    .fn<SandboxHandle['control']['claimFactoryChat']>()
+    .mockResolvedValueOnce('reserved')
+    .mockResolvedValueOnce('reserved')
+    .mockResolvedValueOnce('chat_conflict');
+  const createSessionForCloudAgent = vi
+    .fn<SessionIngestBinding['createSessionForCloudAgent']>()
+    .mockRejectedValue(new Error('Ownership RPC response lost'));
+  const worker = {
+    NEXTAUTH_SECRET: 'test-secret',
+    SESSION_INGEST: { createSessionForCloudAgent },
+  } as unknown as Env;
+  const handle = {
+    ...sandboxHandle({ gitUrl: 'https://github.com/o/r' }),
+    control: { ...sandboxHandle().control, claimFactoryChat },
+    runtime: {
+      status: 'active',
+      workspace: {
+        spec: {
+          ...environmentSpec(),
+          mode: 'repository',
+          factoryGrantId: workflow.factory.grantId,
+          environment: null,
+          environmentId: null,
+          profileId: null,
+        },
+      } as WorkspaceSpecRecord,
+    },
+  } satisfies SandboxHandle;
+  const input = { prompt: 'hello', model: 'kilo/test', messageId: createMessageId() };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await expect(createChat(worker, workflow, handle, input)).rejects.toThrow(
+      'Ownership RPC response lost'
+    );
+  }
+  const claim = claimFactoryChat.mock.calls[0]?.[0];
+  expect(claim).toMatchObject({
+    grantId: workflow.factory.grantId,
+    sessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+  });
+  expect(claimFactoryChat).toHaveBeenNthCalledWith(2, claim);
+  expect(createSessionForCloudAgent).toHaveBeenCalledTimes(2);
+  expect(createSessionForCloudAgent).toHaveBeenCalledWith(
+    expect.objectContaining({
+      cloudAgentSessionId: claim?.sessionId,
+      sessionId: claim?.kiloSessionId,
+      preferWorkspaceAnchor: false,
+    })
+  );
+  expect(createSessionForCloudAgent.mock.calls[0]).toEqual(
+    createSessionForCloudAgent.mock.calls[1]
+  );
+  expect(claimFactoryChat).toHaveBeenCalledBefore(createSessionForCloudAgent);
+  await expect(
+    createChat(worker, workflow, handle, { ...input, messageId: createMessageId() })
+  ).rejects.toMatchObject({
+    status: 409,
+    code: 'workspace_chat_exists',
+  });
+  expect(createSessionForCloudAgent).toHaveBeenCalledTimes(2);
 });

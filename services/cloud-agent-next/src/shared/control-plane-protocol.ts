@@ -1215,6 +1215,8 @@ export const controlPlaneDeliverResultSchema = z.enum([
   'sent',
   'not_ready',
   'compute_not_entitled',
+  'factory_authorization_denied',
+  'factory_authorization_unavailable',
 ]);
 
 export const controlPlaneSessionRefPayloadSchema = z

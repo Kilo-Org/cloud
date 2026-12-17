@@ -1,5 +1,9 @@
 import { readRoute } from '../../src/control-plane/sandbox/routes.js';
 import { readRuntimeContract } from '../../src/control-plane/sandbox/runtime-contract.js';
+import {
+  adoptWorkspaceSpec,
+  workspaceSpecPayloadSchema,
+} from '../../src/control-plane/sandbox/workspace-spec.js';
 import { createExecutionContext, runInDurableObject, env, reset } from 'cloudflare:test';
 import { sealRuntimeAuthorization } from '@kilocode/worker-utils/runtime-authorization';
 import jwt from 'jsonwebtoken';
@@ -915,6 +919,37 @@ describe('SandboxControlV2 scope-handle resolution', () => {
     expect(outcome.token).toBe(sibling!.token);
     expect(outcome.runtimeAuthorization.resourceId).toBe(sibling!.sessionId);
     expect(outcome.organizationId).toBe(ORG_ID);
+  });
+
+  it('does not fall back through a Factory workspace even with an accepted shared handle', async () => {
+    const { sandbox, members, origin, worktreeId } = await createSharedScope(2);
+    const [issuer] = members;
+    if (!issuer) throw new Error('Expected a handle issuer');
+    await setAuthorizationState(issuer.stub, 'revoked');
+    await expect(resolveHandle(sandbox, issuer.handle, origin)).resolves.toMatchObject({
+      type: 'served',
+    });
+    await runInDurableObject(sandbox, (_instance, state) => {
+      adoptWorkspaceSpec(drizzle(state.storage), {
+        workspaceId: worktreeId,
+        contract: 'sandbox_v1',
+        origin: 'sandbox-v1',
+        spec: workspaceSpecPayloadSchema.parse({
+          factoryGrantId: crypto.randomUUID(),
+          mode: 'repository',
+          directory: worktreeId,
+          owner: { userId: USER_ID, orgId: ORG_ID },
+          payer: { type: 'org', id: ORG_ID },
+          provider: 'kilo-managed',
+          providerBinding: { kind: 'cloudflare-containers' },
+          allocation: 'cloudflare-containers-standard-3',
+          repositories: [{ fullName: 'acme/repo' }],
+        }),
+      });
+    });
+    await expect(resolveHandle(sandbox, issuer.handle, origin)).resolves.toEqual({
+      type: 'denied',
+    });
   });
 
   it('serves a scope handle only with this sandbox origin proof', async () => {

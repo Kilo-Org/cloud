@@ -7,7 +7,6 @@
   "types": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts",
-    "./factory": "./src/factory.ts",
     "./testing": "./src/testing.ts",
     "./ticket": "./src/ticket.ts"
   },

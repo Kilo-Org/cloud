@@ -172,7 +172,8 @@ export async function requireSandbox(
   if (worktreeId === null) throw notFound('No such sandbox');
   const row = await loadWorkspaceForOwner(env, auth.principal, worktreeId);
   if (row === null || row.deletionCompletedAt !== null) throw notFound('No such sandbox');
-  if (row.deletionStartedAt !== null && action !== 'cleanup') {
+  const deleting = row.deletionStartedAt !== null && action !== 'cleanup';
+  if (!auth.factory && deleting) {
     throw new V1Failure(409, 'workspace_deleting', 'The sandbox is being deleted');
   }
   const sandboxId = await sandboxIdForWorktree(worktreeId);
@@ -182,6 +183,9 @@ export async function requireSandbox(
     if (summary.unavailable)
       throw unavailable('workspace_unavailable', 'The workspace is unavailable', 2);
     assertFactorySandbox(auth.factory, summary.runtime?.workspace?.spec);
+    if (deleting) {
+      throw new V1Failure(409, 'workspace_deleting', 'The sandbox is being deleted');
+    }
   }
   return {
     row,

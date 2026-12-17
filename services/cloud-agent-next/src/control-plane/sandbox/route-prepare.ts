@@ -1,5 +1,7 @@
 import { billingFailureFromAdmission } from '../../billing-failure.js';
 import { type RuntimeHarness } from '../../shared/control-plane-runtime-contract.js';
+import { fetchSessionMetadata } from '../../session/metadata.js';
+import { readFactoryChatClaim } from './factory-chat.js';
 import { readRuntimeContract, runtimeSpecForContract } from './runtime-contract.js';
 import { z } from 'zod';
 import {
@@ -69,6 +71,7 @@ import {
   type ControlPlaneWorkspaceFailureSubtype,
   type WorkspaceConfig,
 } from '../../shared/control-plane-protocol.js';
+import { FACTORY_DELIVERY_ADMISSION_TIMEOUT_MS } from '../../shared/control-plane-timers.js';
 import { type ControlPlaneSandboxSelection } from '../session/sandbox-selection.js';
 import { type AllocationEvent, type AllocationState } from './allocation.js';
 import {
@@ -503,6 +506,44 @@ export async function runPrepare(
     });
     return { state: 'unknown', stopEpoch: stop.epoch, stopAt: stop.at };
   }
+  const workspace = readWorkspaceSpec(db);
+  const factoryGrantId = workspace?.spec.factoryGrantId;
+  if (factoryGrantId !== undefined) {
+    const denied = {
+      state: 'failed',
+      attemptId: spec.attemptId,
+      reason: 'invalid_configuration',
+    } as const;
+    const claim = readFactoryChatClaim(storage.kv);
+    if (
+      workspace?.contract !== 'sandbox_v1' ||
+      claim?.grantId !== factoryGrantId ||
+      claim.sessionId !== spec.sessionId ||
+      claim.kiloSessionId !== spec.kiloSessionId ||
+      claim.kiloSessionId !== source.kiloSessionId
+    ) {
+      return denied;
+    }
+    const metadata = await withTimeout(
+      fetchSessionMetadata(platform.env(), workspace.spec.owner.userId, claim.sessionId),
+      owners.credentials.issueTimeoutMs(),
+      'Factory chat metadata read timed out'
+    );
+    if (
+      metadata?.auth.factoryGrantId !== factoryGrantId ||
+      metadata.auth.kiloSessionId !== claim.kiloSessionId ||
+      metadata.identity.sessionId !== claim.sessionId ||
+      metadata.identity.userId !== workspace.spec.owner.userId ||
+      metadata.identity.orgId !== workspace.spec.owner.orgId ||
+      metadata.workspace?.sandboxId !== platform.sandboxId ||
+      metadata.workspace.worktreeId !== workspace.workspaceId ||
+      metadata.repository?.type !== 'github' ||
+      metadata.repository.repo.toLowerCase() !==
+        workspace.spec.repositories[0]?.fullName.toLowerCase()
+    ) {
+      return denied;
+    }
+  }
   // Sandbox owner admission: the first prepare names the owner;
   // a later prepare for a different owner is rejected, not silently accepted.
   await owners.sessions.claimOwner(source.userId);
@@ -528,7 +569,6 @@ export async function runPrepare(
     owners.snapshots.fence('preparation', spec.sessionId);
   // A sandbox_v1 attachment never re-decides the workspace's admitted
   // placement: the record decides it, and the chat's selection is ignored.
-  const workspace = readWorkspaceSpec(db);
   const workspaceOwned = isSandboxV1Workspace(workspace);
   if (workspace !== null && workspaceOwned) {
     const prepared =
@@ -795,8 +835,22 @@ export async function runDeliver(
   const state = await owners.allocation.read();
   if (state.kind !== 'connected') return 'not_ready';
   if (requiresSandboxV1(db)) {
-    const admission = await workspaceComputeAdmission(platform, db, owners);
-    if (!admission.ok) return admission.retryable ? 'not_ready' : 'compute_not_entitled';
+    const factory = readWorkspaceSpec(db)?.spec.factoryGrantId !== undefined;
+    const check = workspaceComputeAdmission(platform, db, owners);
+    if (factory) {
+      const admission = await withTimeout(
+        check,
+        FACTORY_DELIVERY_ADMISSION_TIMEOUT_MS,
+        'Factory delivery admission timed out'
+      ).catch(() => null);
+      if (admission === null || (!admission.ok && admission.retryable)) {
+        return 'factory_authorization_unavailable';
+      }
+      if (!admission.ok) return 'factory_authorization_denied';
+    } else {
+      const admission = await check;
+      if (!admission.ok) return admission.retryable ? 'not_ready' : 'compute_not_entitled';
+    }
   }
   let route = await readRoute(db, payload.sessionId);
   if (route === null || route.state !== 'ready') return 'not_ready';

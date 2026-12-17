@@ -2631,10 +2631,10 @@ export const workflowGrants = uts.table(
     revokedAt: timestamp('revoked_at', { withTimezone: true, mode: 'string' }),
     sourceBound: boolean('source_bound').notNull().default(false),
     serverMigration: boolean('server_migration').notNull().default(false),
-    factoryBinding: jsonb('factory_binding'),
     /** The WorkOS connection and organization the SSO sign-in behind this grant proved. */
     ssoConnectionId: text('sso_connection_id'),
     ssoOrganizationId: text('sso_organization_id'),
+    factoryBinding: jsonb('factory_binding'),
   },
   table => [
     index('workflow_grants_account_idx').using('btree', table.accountId),

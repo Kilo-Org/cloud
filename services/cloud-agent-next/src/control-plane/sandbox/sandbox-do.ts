@@ -29,6 +29,8 @@ import {
 } from '../../scm-broker/scoped-admission.js';
 import type { ControlPlaneScmForwardAdmissionResult } from '../../shared/control-plane-protocol.js';
 import { z } from 'zod';
+import { readFactoryChatClaim, reserveFactoryChat, type FactoryChatClaim } from './factory-chat.js';
+import { factoryStopFenceSchema, type FactoryStopFence } from '../factory-stop.js';
 import {
   readWorkspaceSnapshot,
   readWorkspaceSnapshotAllocation,
@@ -208,7 +210,11 @@ import {
   type AllocationEventOwners,
 } from './allocation-events.js';
 import { createWorkspaceLeaseState, workspaceComputeAdmission } from './workspace-lease.js';
-import { createWorkspaceStopState, stopWorkspace } from './workspace-stop.js';
+import {
+  createWorkspaceStopState,
+  requestFactoryAllocationStop,
+  stopWorkspace,
+} from './workspace-stop.js';
 import { createProviderRuntime } from './provider-runtime.js';
 
 import { listScopeGrants, readScopeGrant, scopeGrantId, writeScopeGrant } from './scope-grants.js';
@@ -702,6 +708,31 @@ export class SandboxControlV2 extends DurableObject<Env> {
   async getAllocationState(): Promise<AllocationView> {
     await this.initialized;
     return this.allocationView(await this.owners.allocation.read());
+  }
+
+  async stopFactoryAllocation(input: FactoryStopFence): Promise<'confirmed' | 'pending'> {
+    await this.initialized;
+    const fence = factoryStopFenceSchema.parse(input);
+    return this.enqueue(async () => {
+      const workspace = readWorkspaceSpec(this.db);
+      const claim = readFactoryChatClaim(this.ctx.storage.kv);
+      if (
+        fence.sandboxId !== this.platform.sandboxId ||
+        !isSandboxV1Workspace(workspace) ||
+        workspace?.spec.factoryGrantId !== fence.grantId ||
+        claim?.grantId !== fence.grantId ||
+        claim.sessionId !== fence.sessionId ||
+        claim.kiloSessionId !== fence.kiloSessionId
+      )
+        return 'pending';
+      return requestFactoryAllocationStop(
+        this.platform,
+        this.ctx.storage,
+        this.db,
+        this.owners,
+        fence
+      );
+    });
   }
 
   /**
@@ -1790,6 +1821,15 @@ export class SandboxControlV2 extends DurableObject<Env> {
         ) {
           return null;
         }
+        const factoryGrantId = readWorkspaceSpec(this.db)?.spec.factoryGrantId;
+        if (factoryGrantId !== undefined) {
+          const claim = readFactoryChatClaim(this.ctx.storage.kv);
+          return claim?.grantId === factoryGrantId &&
+            claim.sessionId === input.sessionId &&
+            claim.kiloSessionId === input.kiloSessionId
+            ? fence
+            : null;
+        }
         if (typeof input.handle !== 'string' || input.handle.length === 0) return fence;
         const match = await lookupAcceptedHandle(this.ctx.storage, input.handle, fence);
         if (match === undefined) return fence;
@@ -2031,6 +2071,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     destination?: RuntimeTokenDestination;
   }): Promise<ScopeHandleResolution> {
     await this.initialized;
+    if (readWorkspaceSpec(this.db)?.spec.factoryGrantId !== undefined) return { type: 'denied' };
     if (
       typeof input?.handle !== 'string' ||
       input.handle.length === 0 ||
@@ -2470,6 +2511,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
         throw error;
       }
     });
+  }
+
+  async claimFactoryChat(input: FactoryChatClaim): Promise<ReturnType<typeof reserveFactoryChat>> {
+    await this.initialized;
+    return reserveFactoryChat(this.ctx.storage, this.db, input);
   }
 
   /** Starts one durable process; nothing streams until the caller credits it. */

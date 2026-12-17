@@ -6,7 +6,11 @@ import type { ProviderAdapter } from '../../sandbox-control/provider.js';
 import type { admitWorkspaceCompute } from '../../v1/admission.js';
 import type { AllocationState } from './allocation.js';
 import type { Platform } from './platform.js';
-import { startWorkspaceStop, type StopOwners } from './workspace-stop.js';
+import {
+  beginFactoryWorkspaceStop,
+  startWorkspaceStop,
+  type StopOwners,
+} from './workspace-stop.js';
 import { isSandboxV1Workspace, readWorkspaceSpec, workspaceMutable } from './workspace-spec.js';
 
 const COMPUTE_ADMISSION_CHECK_KEY = 'workspace_compute_admission_check';
@@ -320,7 +324,13 @@ async function checkWorkspaceLease(
         reason: retryUntil === undefined ? 'entitlement_denied' : 'lease_retry_exhausted',
       });
       // Before the alarm is rearmed: the alarm time depends on the stop in flight.
-      platform.waitUntil(startWorkspaceStop(platform, db, owners, { kind: 'lease', allocationId }));
+      if (readWorkspaceSpec(db)?.spec.factoryGrantId !== undefined) {
+        await beginFactoryWorkspaceStop(platform, db, owners, allocationId);
+      } else {
+        platform.waitUntil(
+          startWorkspaceStop(platform, db, owners, { kind: 'lease', allocationId })
+        );
+      }
     }
     await platform.reschedule();
   });

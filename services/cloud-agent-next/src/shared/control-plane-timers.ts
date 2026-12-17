@@ -289,3 +289,4 @@ export function resolveControlPlaneTimers(
   const divisor = Number(raw);
   return divisor >= 1 ? buildControlPlaneTimers(divisor) : CONTROL_PLANE_TIMERS;
 }
+export const FACTORY_DELIVERY_ADMISSION_TIMEOUT_MS = 3_000;

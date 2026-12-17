@@ -60,7 +60,6 @@ scopes:
   - uts:token-exchange
   - uts:delegation-renew
   - uts:work-grant.runtime
-  - uts:workflow-grant.verify
   - uts:discord-stream.register
   - uts:discord-stream.redeem
   - uts-feed:revocation.read

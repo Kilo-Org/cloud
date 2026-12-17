@@ -4,6 +4,7 @@ import { sealRuntimeAuthorization } from '@kilocode/worker-utils/runtime-authori
 import type { RuntimeAuthorization } from '@kilocode/worker-utils/runtime-authorization-contract';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
+import type { FactoryStopFence } from '../../src/control-plane/factory-stop.js';
 import { parseSessionMetadata } from '../../src/persistence/session-metadata.js';
 import { generateSandboxId } from '../../src/sandbox-id.js';
 import { verifyFactoryGrant } from '../../src/v1/factory-workflow.js';
@@ -149,6 +150,26 @@ async function fire(stub: Stub) {
   });
 }
 
+type Termination = { settled: boolean; cleanup: { fence: FactoryStopFence; dueAt: number } | null };
+
+function termination(stub: Stub) {
+  return runInDurableObject(stub, (_, state) =>
+    state.storage.kv.get<Termination>('factory_termination')
+  );
+}
+
+async function fireStop(stub: Stub) {
+  await runInDurableObject(stub, async (instance, state) => {
+    const work = state.storage.kv.get<Termination>('factory_termination');
+    if (!work?.cleanup) throw new Error('Missing Factory stop');
+    state.storage.kv.put('factory_termination', {
+      ...work,
+      cleanup: { ...work.cleanup, dueAt: Date.now() },
+    });
+    await instance.alarm();
+  });
+}
+
 it('rejects a missing, different, or stripped workflow seal and refuses child authority', async () => {
   const { stub, input, register } = await setup();
   const { metadata } = input;
@@ -276,8 +297,16 @@ it.each(['prepare', 'deliver'])(
   }
 );
 
-it('interrupts accepted work once on revocation even if wrapper abort is unavailable', async () => {
-  const { stub, register, peer, sessionId } = await setup();
+it('settles accepted work once and retries the same allocation until the stop is confirmed', async () => {
+  const { stub, register, peer, sessionId, input } = await setup();
+  const sandboxId = input.metadata.workspace?.sandboxId;
+  if (!sandboxId) throw new Error('Missing Sandbox ID');
+  const allocationId = crypto.randomUUID();
+  peer.prepareView = {
+    state: 'ready',
+    attemptId: peer.attemptId,
+    container: { provider: 'cloudflare-containers', sandboxId, allocationId },
+  };
   await register();
   await stub.send(message);
   expect(await stub.getSession()).toMatchObject({ messages: [{ state: 'accepted' }] });
@@ -286,17 +315,45 @@ it('interrupts accepted work once on revocation even if wrapper abort is unavail
   expect(
     await runInDurableObject(stub, (_, state) => state.storage.getAlarm())
   ).toBeLessThanOrEqual(scheduled?.dueAt ?? 0);
-  const abort = vi.spyOn(peer, 'abort').mockRejectedValue(new Error('wrapper disconnected'));
+  const stop = vi
+    .spyOn(peer, 'stopFactoryAllocation')
+    .mockRejectedValueOnce(new Error('reply lost'))
+    .mockResolvedValueOnce('pending');
   const release = vi.spyOn(peer, 'release');
   verify.mockResolvedValue(null);
   await fire(stub);
-  expect(abort).toHaveBeenCalledExactlyOnceWith({ sessionId });
-  expect(release).toHaveBeenCalledExactlyOnceWith({ sessionId });
+  expect(peer.abortCalls).toEqual([]);
+  expect(release).not.toHaveBeenCalled();
   expect(peer.cancelWorkspaceCalls).toEqual([]);
-  expect(await stub.getSession()).toMatchObject({ messages: [{ state: 'failed' }] });
+  const settled = await stub.getSession();
+  expect(settled).toMatchObject({
+    messages: [{ state: 'failed', reason: 'Factory workflow authorization denied' }],
+  });
   expect(await check(stub)).toBeUndefined();
-  await runInDurableObject(stub, instance => instance.alarm());
-  expect(abort).toHaveBeenCalledOnce();
+  const work = await termination(stub);
+  if (!work?.cleanup) throw new Error('Missing Factory stop');
+  const fence = {
+    grantId,
+    sandboxId,
+    sessionId,
+    allocationId,
+    attemptId: peer.attemptId,
+    kiloSessionId: input.metadata.auth.kiloSessionId,
+    deniedAt: work.cleanup.fence.deniedAt,
+  };
+  expect(await termination(stub)).toMatchObject({ settled: true, cleanup: { fence } });
+  await fireStop(stub);
+  expect(stop).toHaveBeenCalledExactlyOnceWith(fence);
+  expect(await termination(stub)).toMatchObject({ cleanup: { fence } });
+  await evictAllDurableObjects();
+  await attach(stub, peer);
+  await fireStop(stub);
+  expect(await termination(stub)).toMatchObject({ cleanup: { fence } });
+  await stub.onOutcome({ sessionId, lastMessageId: message.messageId, status: 'completed' });
+  await fireStop(stub);
+  expect(stop.mock.calls).toEqual([[fence], [fence], [fence]]);
+  expect(await termination(stub)).toMatchObject({ cleanup: null });
+  expect(await stub.getSession()).toEqual(settled);
 });
 
 it('does not forward a live answer after revocation or extend the deadline on native events', async () => {
@@ -325,7 +382,7 @@ it('does not forward a live answer after revocation or extend the deadline on na
     })
   ).toBe('not_connected');
   expect(peer.answerCalls).toEqual([]);
-  expect(peer.abortCalls).toEqual([sessionId]);
+  expect(await termination(stub)).toMatchObject({ cleanup: { fence: { sessionId } } });
   const interactions = await runInDurableObject(stub, instance =>
     instance.getPendingInteractions()
   );
@@ -333,24 +390,30 @@ it('does not forward a live answer after revocation or extend the deadline on na
   expect(await check(stub)).toBeUndefined();
 });
 
-it('retires a preparing route without allowing a delayed ready notification to dispatch', async () => {
+it('fences a preparing route without allowing a delayed ready notification to dispatch', async () => {
   const { stub, register, peer, sessionId } = await setup();
   await register();
   peer.prepareView = peer.view('preparing');
   await stub.send(message);
   expect(await stub.getSession()).toMatchObject({ messages: [{ state: 'queued' }] });
-  const release = vi.spyOn(peer, 'release').mockRejectedValue(new Error('offline'));
+  const stop = vi.spyOn(peer, 'stopFactoryAllocation').mockResolvedValue('pending');
   verify.mockResolvedValue(null);
   await fire(stub);
-  expect(release).toHaveBeenCalledExactlyOnceWith({ sessionId });
+  expect(await termination(stub)).toMatchObject({
+    cleanup: { fence: { sessionId, attemptId: peer.attemptId } },
+  });
   peer.prepareView = peer.view('ready');
   await stub.onRoute(peer.prepareView);
   expect(peer.deliverCalls).toEqual([]);
   expect(await stub.getSession()).toMatchObject({ messages: [{ state: 'failed' }] });
   expect(await check(stub)).toBeUndefined();
+  await fireStop(stub);
+  expect(stop).toHaveBeenCalledWith(
+    expect.objectContaining({ sessionId, attemptId: peer.attemptId })
+  );
 });
 
-it('persists the one outage retry across eviction, then aborts without polling idle work', async () => {
+it('persists the one outage retry across eviction, then requires a physical stop', async () => {
   const { stub, register, peer, sessionId } = await setup();
   await register();
   await stub.send(message);
@@ -364,11 +427,26 @@ it('persists the one outage retry across eviction, then aborts without polling i
   await attach(stub, peer);
   expect(await check(stub)).toEqual(retry);
   await fire(stub);
-  expect(peer.abortCalls).toEqual([sessionId]);
+  expect(await termination(stub)).toMatchObject({ cleanup: { fence: { sessionId } } });
   expect(await stub.getSession()).toMatchObject({
     messages: [{ state: 'failed', reason: 'Factory workflow authorization could not be verified' }],
   });
   expect(await check(stub)).toBeUndefined();
+});
+
+it('schedules Factory revocation cleanup even with no open turn', async () => {
+  const { stub, register, peer, sessionId } = await setup();
+  await register();
+  const stop = vi.spyOn(peer, 'stopFactoryAllocation').mockResolvedValue('pending');
+  verify.mockResolvedValue(null);
+  await runInDurableObject(stub, instance => instance['allowFactoryWork']());
+  expect(await stub.getSession()).toMatchObject({ messages: [] });
+  expect(await termination(stub)).toMatchObject({
+    settled: true,
+    cleanup: { fence: { sessionId } },
+  });
+  await fireStop(stub);
+  expect(stop).toHaveBeenCalledWith(expect.objectContaining({ sessionId }));
 });
 
 it('holds queued dispatch during a transient outage and resumes only after revalidation', async () => {
@@ -394,4 +472,35 @@ it('leaves ordinary session credentials and alarm scheduling alone', async () =>
   expect(peer.deliverCalls).toHaveLength(1);
   expect(await check(stub)).toBeUndefined();
   expect(verify).not.toHaveBeenCalled();
+});
+
+it.each([false, true])('bounds Sandbox-only delivery outages (expires=%s)', async expires => {
+  const { stub, register, peer } = await setup();
+  await register();
+  peer.deliverResults = ['factory_authorization_unavailable'];
+  await stub.send(message);
+  expect(peer.deliverCalls).toHaveLength(1);
+  expect(await stub.getSession()).toMatchObject({ messages: [{ state: 'queued' }] });
+
+  await evictAllDurableObjects();
+  await attach(stub, peer);
+  await runInDurableObject(stub, async (instance, state) => {
+    const key = 'factory_delivery_retry';
+    const retry = state.storage.kv.get<{ dueAt: number; expiresAt: number }>(key);
+    if (retry === undefined) throw new Error('Missing Sandbox delivery retry');
+    const now = Date.now();
+    expect(retry.dueAt).toBeLessThanOrEqual(now + 5_000);
+    state.storage.kv.put(key, { dueAt: now, expiresAt: expires ? now : retry.expiresAt });
+    await instance.alarm();
+    expect(state.storage.kv.get(key)).toBeUndefined();
+  });
+  expect(peer.prepareCalls).toHaveLength(1);
+  expect(peer.deliverCalls.map(call => call.messages[0]?.messageId)).toEqual(
+    expires ? [message.messageId] : [message.messageId, message.messageId]
+  );
+  expect(await stub.getSession()).toMatchObject({
+    messages: expires
+      ? [{ state: 'failed', reason: 'Factory workflow authorization could not be verified' }]
+      : [{ state: 'accepted' }],
+  });
 });

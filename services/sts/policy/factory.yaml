@@ -5,5 +5,3 @@ identity:
   kind: worker-binding
 secrets:
   - FACTORY_CSRF_KEY
-scopes:
-  - uts:workflow-token.mint

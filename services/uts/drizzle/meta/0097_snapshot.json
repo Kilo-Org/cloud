@@ -9153,12 +9153,6 @@
           "notNull": true,
           "default": false
         },
-        "factory_binding": {
-          "name": "factory_binding",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": false
-        },
         "sso_connection_id": {
           "name": "sso_connection_id",
           "type": "text",
@@ -9168,6 +9162,12 @@
         "sso_organization_id": {
           "name": "sso_organization_id",
           "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "factory_binding": {
+          "name": "factory_binding",
+          "type": "jsonb",
           "primaryKey": false,
           "notNull": false
         }

@@ -445,30 +445,23 @@ function productionSigner(): { requests: TokenSignRequest[]; lookups: string[] }
   return { requests, lookups };
 }
 
-it.each([
-  {
-    workload: 'factory',
-    allowed: STS_UTS_WORKFLOW_TOKEN_MINT,
-    denied: STS_UTS_WORKFLOW_GRANT_VERIFY,
-  },
-  {
-    workload: 'cloud-agent-next',
-    allowed: STS_UTS_WORKFLOW_GRANT_VERIFY,
-    denied: STS_UTS_WORKFLOW_TOKEN_MINT,
-  },
-])(
-  'keeps workflow mint and verification separate for $workload',
-  async ({ workload, allowed, denied }) => {
+it.each(['factory', 'cloud-agent-next'])(
+  'refuses Factory workflow scopes to hosted %s',
+  async workload => {
     const { requests } = productionSigner();
-    expect(await mintAsShipped('production', workload, allowed)).toMatchObject({
-      status: 'ok',
-      tokens: [{ ...allowed, status: 'issued' }],
-    });
-    expect(await mintAsShipped('production', workload, denied)).toEqual({
-      status: 'ok',
-      tokens: [{ ...denied, status: 'denied', reason: 'scope_not_allowed' }],
-    });
-    expect(requests).toMatchObject([{ workload, request: { tokens: [allowed] } }]);
+    for (const grant of [STS_UTS_WORKFLOW_TOKEN_MINT, STS_UTS_WORKFLOW_GRANT_VERIFY]) {
+      expect(await mintAsShipped('production', workload, grant)).toEqual({
+        status: 'ok',
+        tokens: [
+          {
+            ...grant,
+            status: 'denied',
+            reason: refusalReason('production', workload, grant.audience),
+          },
+        ],
+      });
+    }
+    expect(requests).toEqual([]);
     vi.restoreAllMocks();
   }
 );

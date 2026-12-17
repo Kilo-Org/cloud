@@ -7,10 +7,7 @@ import {
   type UtsPatLookupResult,
 } from '@kilocode/uts-contracts';
 import { decodeJwt } from 'jose';
-import { openFactoryAttempt, type FactoryAttempt } from '@kilocode/worker-uts-auth/factory';
 import { createClient } from '../../../../packages/sandbox-sdk/src/index.js';
-import { STS_UTS_WORKFLOW_TOKEN_MINT } from '@kilocode/sts-contracts';
-import { UTS_WORKFLOW_TOKENS_PATH } from '@kilocode/uts-contracts';
 import { createPatString } from '@kilocode/verify';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { authenticateV1, revalidatePreviewCredential } from '../../src/v1/auth.js';
@@ -479,6 +476,7 @@ it('admits only org-bound Factory calls on the selected routes, without interact
     'POST /v1/sandboxes/:id/previews',
     'POST /v1/profiles',
     'POST /v1/sandboxes/:id/terminals',
+    'POST /v1/chats/:id/messages',
     'POST /v1/chats/:id/interactions/:iid/reply',
   ] as const)
     await expect(admit(token, ORG_ID, route)).rejects.toBeDefined();
@@ -534,7 +532,7 @@ it('rejects unapproved repositories and indirect access before reserving a sandb
   expect(mocks.createSandbox).not.toHaveBeenCalled();
 });
 
-it('resumes the same org-paid scheduled chat after sign-out, a lost receipt and renewal', async () => {
+it('replays Factory sandbox and chat creation after browser sign-out', async () => {
   const verify = liveGrant();
   await fixture.setRevokedSessions([interactiveSession]);
   const { handle } = installWorkspace();
@@ -598,102 +596,29 @@ it('resumes the same org-paid scheduled chat after sign-out, a lost receipt and 
     worktreeId: WORKTREE,
     stub: { getSession: async () => ({ type: 'session', status: 'idle' }) },
   });
-  mocks.sendMessage.mockResolvedValue({ messageId: 'follow-up', delivery: 'queued' });
-  mocks.getTurn.mockResolvedValue({ messageId: 'follow-up' });
-  const exp = Math.floor(Date.now() / 1000) + 30;
-  const issued: string[] = [];
-  const get = vi.fn(async () => 'synthetic-sts');
-  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
-    if (new URL(url).pathname !== UTS_WORKFLOW_TOKENS_PATH) return verify(url, init);
-    expect(new Headers(init.headers).get('authorization')).toBe('Bearer synthetic-sts');
-    if (typeof init.body !== 'string') throw new Error('Expected JSON mint');
-    expect(JSON.parse(init.body)).toEqual({ grant_id: grantId, scope: SANDBOX_V1_SCOPES.use });
-    const token = await workflow({ exp: issued.length ? exp + 300 : exp });
-    issued.push(token);
-    return Response.json({
-      access_token: token,
-      token_type: 'Bearer',
-      audience: 'cloud-agent-next',
-      expires_in: issued.length === 1 ? 30 : 300,
-      scope: SANDBOX_V1_SCOPES.use,
-    });
-  });
-  const grant = { ownerId: USER, organizationId: ORG_ID, grantId, factory };
-  const state: NonNullable<Awaited<ReturnType<FactoryAttempt['read']>>> = {
-    grant,
-    fence: 'current',
-    receipt: null,
-  };
-  let lost = true;
-  const attempt: FactoryAttempt = {
-    attemptId: 'scheduled-1',
-    fence: state.fence,
-    startedAtMs: Date.now(),
-    read: async () => state,
-    record: async (fence, id, receipt) => {
-      if (fence !== state.fence || id !== grantId) return false;
-      if (lost) {
-        lost = false;
-        throw new Error('Lost receipt');
-      }
-      state.receipt = receipt;
-      return true;
-    },
-  };
-  const worker = await openFactoryAttempt({
-    environment: 'development',
-    sts: { get },
-    ctx,
-    attempt,
-    createClient,
-    sandboxFetch: async (url, init) =>
-      app.request(url instanceof URL ? url.href : url, init, env, ctx),
-  });
   await expect(admit(await interactive(ORG_ID), ORG_ID)).rejects.toMatchObject({ status: 401 });
-  await expect(worker.launch(TURN.prompt, TURN.model)).rejects.toThrow('Lost receipt');
-  await worker.launch(TURN.prompt, TURN.model);
-  expect(state.receipt).toEqual({ sandboxId: SANDBOX_ID, chatId: chat.id, messageId: 'initial' });
-  expect(get).toHaveBeenCalledExactlyOnceWith(STS_UTS_WORKFLOW_TOKEN_MINT, ctx, expect.any(Object));
-  const clock = vi.spyOn(Date, 'now').mockReturnValue(exp * 1000);
-  try {
-    expect(
-      (await http(issued[0], 'GET', `${CHAT}/turns/follow-up`, undefined, factoryHeaders)).status
-    ).toBe(401);
-    state.fence = 'stale';
-    const followUp = () => worker.followUp('step-2', TURN.prompt, TURN.model);
-    await expect(followUp()).rejects.toThrow('Inactive Factory attempt');
-    expect(get).toHaveBeenCalledOnce();
-    state.fence = 'current';
-    await followUp();
-    await followUp();
-    expect(state.receipt).toEqual({
-      sandboxId: SANDBOX_ID,
-      chatId: chat.id,
-      messageId: 'follow-up',
-    });
-    expect(get).toHaveBeenCalledTimes(2);
-    const renewed = issued[1];
-    expect(
-      (await http(renewed, 'GET', `${CHAT}/turns/follow-up`, undefined, factoryHeaders)).status
-    ).toBe(200);
-    state.grant = { ...grant, ownerId: 'different' };
-    await expect(followUp()).rejects.toThrow('Inactive Factory attempt');
-    state.grant = grant;
-    verify.mockResolvedValue(new Response(null, { status: 403 }));
-    await expect(followUp()).rejects.toMatchObject({ status: 403 });
-    expect((await http(renewed, 'POST', `${CHAT}/messages`, TURN, factoryHeaders)).status).toBe(
-      403
+  const client = createClient({
+    url: 'https://example.test',
+    token: await workflow(),
+    organizationId: ORG_ID,
+    scope: SANDBOX_V1_SCOPES.use,
+    fetch: async (url, init) => app.request(url instanceof URL ? url.href : url, init, env, ctx),
+  });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const sandbox = await client.sandboxes.create(
+      { repositories: [approvedRepository] },
+      { idempotencyKey: 'sandbox' }
     );
-    clock.mockReturnValue(attempt.startedAtMs + 86400000);
-    await expect(followUp()).rejects.toThrow('Inactive Factory attempt');
-    expect(get).toHaveBeenCalledTimes(2);
-  } finally {
-    clock.mockRestore();
+    expect(sandbox.id).toBe(SANDBOX_ID);
+    const created = await sandbox.chats.create(TURN, { idempotencyKey: 'chat' });
+    expect(created.chat.id).toBe(chat.id);
+    expect(created.initialTurn.messageId).toBe('initial');
   }
+  verify.mockResolvedValue(new Response(null, { status: 403 }));
+  await expect(client.chats.get(chat.id)).rejects.toMatchObject({ status: 403 });
   expect(mocks.claim.mock.calls[0]?.[1]).toMatchObject({ orgId: ORG_ID, parentId: grantId });
   expect(mocks.createSandbox).toHaveBeenCalledOnce();
   expect(mocks.createChat).toHaveBeenCalledOnce();
-  expect(mocks.sendMessage).toHaveBeenCalledOnce();
   expect(mocks.balance).toHaveBeenCalledWith(expect.any(String), ORG_ID, env);
   expect(installation).toHaveBeenCalledExactlyOnceWith({
     githubRepo: factory.repository,

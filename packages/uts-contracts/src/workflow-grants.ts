@@ -58,19 +58,12 @@ export const FactoryWorkflowBindingSchema = z.strictObject({
   repository: z
     .string()
     .regex(/^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?\/[a-z0-9._-]{1,100}$/)
-    .refine(value => !value.split('/')[0].includes('--') && !/\/(?:\.|\.\.)$|\.git$/.test(value)),
+    .refine(value => {
+      const [owner] = value.split('/');
+      return owner !== undefined && !owner.includes('--') && !/\/(?:\.|\.\.)$|\.git$/.test(value);
+    }),
 });
 export type FactoryWorkflowBinding = z.infer<typeof FactoryWorkflowBindingSchema>;
-
-export const FactoryWorkflowApprovalSchema = z.strictObject({
-  ownerId: z.string().min(1),
-  organizationId: z.uuid(),
-  factory: FactoryWorkflowBindingSchema,
-});
-export const FactoryWorkflowGrantSchema = FactoryWorkflowApprovalSchema.extend({
-  grantId: z.uuid(),
-});
-export type FactoryWorkflowGrant = z.infer<typeof FactoryWorkflowGrantSchema>;
 
 export const FactoryWorkflowVerifyRequestSchema = z.strictObject({
   grant_id: z.uuid(),

@@ -818,7 +818,7 @@ export async function runCreate(
       if (createdRef !== null) {
         const latest = await owners.allocation.read();
         if (latest.kind === 'creating' && latest.allocationId === allocationId) {
-          await owners.provider.stopRef(createdRef, allocationId);
+          if (!(await stopFailedLaunch(platform, db, owners, createdRef, allocationId))) return;
         }
       }
       willRetrySnapshotCreate = await dispatchCreateFailed(
@@ -977,6 +977,27 @@ async function dispatchCreateFailed(
   return next.kind === 'creating' && next.allocationId === nextAllocationId;
 }
 
+async function stopFailedLaunch(
+  platform: Platform,
+  db: LaunchDatabase,
+  owners: LaunchOwners,
+  providerRef: string,
+  allocationId: string
+): Promise<boolean> {
+  const { confirmed } = await owners.provider.stopRef(providerRef, allocationId);
+  if (confirmed || readWorkspaceSpec(db)?.spec.factoryGrantId === undefined) return true;
+  await platform.enqueue(async () => {
+    const current = await owners.allocation.read();
+    if (current.kind !== 'creating' || current.allocationId !== allocationId) return;
+    await platform.dispatch({
+      type: 'provider-failed',
+      at: Date.now(),
+      reason: 'sandbox_create_failed',
+    });
+  });
+  return false;
+}
+
 async function dispatchResult(platform: Platform, event: AllocationEvent): Promise<void> {
   await platform.enqueue(() => platform.dispatch(event));
 }
@@ -1108,8 +1129,9 @@ export async function reconcileLaunch(
         );
       });
       if (cleanup) return;
-      await owners.provider.stopRef(state.providerRef, state.allocationId);
-      await dispatchCreateFailed(platform, db, owners, state.allocationId);
+      if (await stopFailedLaunch(platform, db, owners, state.providerRef, state.allocationId)) {
+        await dispatchCreateFailed(platform, db, owners, state.allocationId);
+      }
     }
   } finally {
     owners.launch.end();

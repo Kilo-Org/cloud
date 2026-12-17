@@ -383,8 +383,16 @@ async function issueRouteGrant(
     environment,
   });
   const scopes = listScopeGrants(db);
+  const factoryWorkspace = readWorkspaceSpec(db)?.spec.factoryGrantId !== undefined;
   const stored = scopes.find(
-    grant => grant.scopeId === scopeId && hasRuntimeCredentialProxy(grant)
+    grant =>
+      grant.scopeId === scopeId &&
+      hasRuntimeCredentialProxy(grant) &&
+      (!factoryWorkspace ||
+        grant.members.every(
+          member =>
+            member.sessionId === spec.sessionId && member.kiloSessionId === source.kiloSessionId
+        ))
   );
   // A chat on a sandbox v1 workspace uses the workspace grant's repositories and mints none, so
   // its grant gets no repository, environment member or stored capability to renew.
@@ -445,7 +453,7 @@ async function issueRouteGrant(
   // would let two different handles share one directory process after the
   // flip, so it is refused. The requesting member is excluded, so an
   // incumbent's own re-issue is never refused.
-  if (runtimeContract !== 'legacy' && isWorkspaceProxyScope(grant)) {
+  if (!factoryWorkspace && runtimeContract !== 'legacy' && isWorkspaceProxyScope(grant)) {
     const incumbents = (grant.kilo.runtimeProxy?.members ?? []).filter(
       member => member.sessionId !== spec.sessionId && member.kiloSessionId !== source.kiloSessionId
     );
@@ -806,7 +814,7 @@ async function maintainAdoptedScopeHandle(
   const proxy = grant.kilo.runtimeProxy;
   if (proxy === undefined || proxy.members.length === 0) return { grant, adopted: false };
   const fence = runtimeProxyFenceFor(platform, owners, state);
-  if (fence === null || !(await isAdoptedScopeAtFence(storage, grant, fence))) {
+  if (fence === null || !(await isAdoptedScopeAtFence(storage, db, grant, fence))) {
     return { grant, adopted: false };
   }
   const now = Date.now();
@@ -1047,7 +1055,7 @@ async function ensureRouteCredentialsCurrent(
   let grant = route?.grant ?? null;
   if (route === null || grant === null) return;
   const fence = runtimeProxyFenceFor(platform, owners, state);
-  if (!(await isAdoptedScopeAtFence(storage, grant, fence))) return;
+  if (!(await isAdoptedScopeAtFence(storage, db, grant, fence))) return;
   if (platform.env().RUNTIME_HANDLE_ISSUER === 'uts' && fence !== null) {
     const entries = await listAcceptedHandlesForScope(storage, scopeGrantId(grant), fence);
     if (!entries.some(entry => entry.fence.connectionId === fence.connectionId)) {
@@ -1110,10 +1118,15 @@ async function routeRuntimeProxyExpired(
  */
 async function isAdoptedScopeAtFence(
   storage: DurableObjectStorage,
+  db: RouteDatabase,
   grant: SessionCredentialGrant,
   fence: ControlRuntimeCredentialProxyFence | null
 ): Promise<boolean> {
-  if (fence === null || readRuntimeContract(storage.kv, fence.allocationId) !== 'worktree')
+  if (
+    fence === null ||
+    readRuntimeContract(storage.kv, fence.allocationId) !== 'worktree' ||
+    readWorkspaceSpec(db)?.spec.factoryGrantId !== undefined
+  )
     return false;
   const marker = await hasAcceptedScopeHandle(storage, scopeGrantId(grant), fence);
   return isAdoptableWorktreeScope({ grant, acceptedMarker: marker });
@@ -1244,7 +1257,7 @@ async function sendSessionPrepareWithRuntimeProxy(
     const peer = ownerId === null ? null : owners.sessions.peer(ownerId, sessionId);
     const fence = runtimeProxyFenceFor(platform, owners, await owners.allocation.read());
 
-    if (fence !== null && (await isAdoptedScopeAtFence(storage, route.grant, fence))) {
+    if (fence !== null && (await isAdoptedScopeAtFence(storage, db, route.grant, fence))) {
       const outcome = await sendSessionPrepareWithAdoptedScope(
         platform,
         storage,
@@ -1368,7 +1381,7 @@ async function refreshReadyRuntimeHandles(
     const shared = await platform.enqueue(async () => {
       const current = await owners.allocation.read();
       if (current.kind !== 'connected' || current.connectionId !== fence.connectionId) return true;
-      if (!(await isAdoptedScopeAtFence(storage, grant, fence))) return false;
+      if (!(await isAdoptedScopeAtFence(storage, db, grant, fence))) return false;
       await ensureRouteCredentialsCurrent(
         platform,
         storage,

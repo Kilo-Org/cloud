@@ -49,6 +49,7 @@ import {
 import {
   V1Failure,
   authenticationUnavailable,
+  conflict,
   forbidden,
   invalid,
   notFound,
@@ -303,6 +304,9 @@ export async function createChat(
   if (spec === undefined)
     throw unavailable('workspace_not_ready', 'The workspace is unavailable', 2);
   if (spec.factoryGrantId !== auth.factory?.grantId) throw notFound('No such sandbox');
+  if (auth.factory && input.messageId === undefined) {
+    throw invalid('invalid_idempotency_key', 'Workflow requests require an Idempotency-Key');
+  }
   // A profile or environment the workspace was created with is pinned here, so a
   // chat merges the same configuration and the workspace pin cannot conflict.
   const layers = await resolveChatLayers(env, auth, spec);
@@ -316,13 +320,17 @@ export async function createChat(
     input.messageId === undefined
       ? generateKiloSessionId()
       : `ses_${(0xffffffffffffn - BigInt(`0x${initialMessageId.slice(4, 16)}`)).toString(16).padStart(12, '0')}${initialMessageId.slice(16)}`;
-  const uid = input.messageId === undefined ? null : await requestHash(kiloSessionId);
-  const proposedId =
-    uid === null
+  const anchor = workspaceAnchorSessionId(handle.row.worktreeId);
+  const uid =
+    auth.factory || input.messageId === undefined ? null : await requestHash(kiloSessionId);
+  const proposedId = auth.factory
+    ? anchor
+    : uid === null
       ? generateSessionId()
       : `workspace_${uid.slice(0, 8)}-${uid.slice(8, 12)}-4${uid.slice(13, 16)}-8${uid.slice(17, 20)}-${uid.slice(20, 32)}`;
-  const anchor = workspaceAnchorSessionId(handle.row.worktreeId);
+  if (proposedId === undefined) throw notFound('No such sandbox');
   const preferWorkspaceAnchor =
+    !auth.factory &&
     anchor !== undefined &&
     (await sessionStub(env, auth.principal.userId, anchor).getSession()).type ===
       'session-not-found';
@@ -330,6 +338,17 @@ export async function createChat(
     () => null
   );
   if (secret === null) throw authenticationUnavailable();
+  if (auth.factory) {
+    const reservation = await handle.control.claimFactoryChat({
+      grantId: auth.factory.grantId,
+      sessionId: proposedId,
+      kiloSessionId,
+    });
+    if (reservation === 'workspace_not_found') throw notFound('No such sandbox');
+    if (reservation === 'chat_conflict') {
+      throw conflict('workspace_chat_exists', 'This Factory sandbox already has a chat');
+    }
+  }
   const ownership = await sessionIngest(env, executionCtx).createSessionForCloudAgent({
     sessionId: kiloSessionId,
     kiloUserId: auth.principal.userId,
@@ -350,7 +369,7 @@ export async function createChat(
   }
 
   const cloudAgentSessionId = ownership.cloudAgentSessionId;
-  if (cloudAgentSessionId === undefined) {
+  if (cloudAgentSessionId === undefined || (auth.factory && cloudAgentSessionId !== proposedId)) {
     throw unavailable('chat_registration_unavailable', 'Chat registration is unavailable', 2);
   }
   const runtime = await createRuntimeAuthorization({

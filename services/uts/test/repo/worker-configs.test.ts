@@ -1030,7 +1030,7 @@ describe('the UTS configs themselves', () => {
     }
   });
 
-  it('preserves the six production git-forge scopes and limits Factory to Sandbox use', () => {
+  it('preserves the six production git-forge scopes and grants Factory only local Sandbox use', () => {
     const VarsSchema = z
       .object({
         vars: z.object({ WORKFLOW_TOKEN_POLICIES: z.string().optional() }).optional(),
@@ -1063,7 +1063,6 @@ describe('the UTS configs themselves', () => {
             ...Object.values(BITBUCKET_CODE_REVIEW_SCOPES),
           ],
         },
-        factory,
       ],
     });
     if (loaded.status !== 'on') throw new Error('expected the production policy to load');

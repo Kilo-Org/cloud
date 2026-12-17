@@ -2524,7 +2524,6 @@ describe('phase 2 C1 grants of the shipped policies', () => {
           'uts:token-exchange',
           'uts:delegation-renew',
           'uts:work-grant.runtime',
-          'uts:workflow-grant.verify',
           'uts:discord-stream.register',
           'uts:discord-stream.redeem',
           'uts-feed:revocation.read',
@@ -3245,9 +3244,9 @@ describe('the UTS grant liveness grant of the shipped policies', () => {
 });
 
 describe.each([
-  { grant: STS_UTS_WORKFLOW_TOKEN_MINT, workloads: ['factory', 'web'] },
-  { grant: STS_UTS_WORKFLOW_GRANT_VERIFY, workloads: ['cloud-agent-next'] },
-])('shipped $grant.scope policy', ({ grant, workloads }) => {
+  { grant: STS_UTS_WORKFLOW_TOKEN_MINT, productionWorkloads: ['web'] },
+  { grant: STS_UTS_WORKFLOW_GRANT_VERIFY, productionWorkloads: [] },
+])('shipped $grant.scope policy', ({ grant, productionWorkloads }) => {
   it.each(STS_ENVIRONMENTS)(
     'grants only the intended production workloads access (%s)',
     environment => {
@@ -3257,13 +3256,13 @@ describe.each([
         .filter(policy => policy.scopes.includes(grant.scope))
         .map(policy => policy.workload)
         .sort();
-      expect(holders).toEqual(environment === 'production' ? workloads : []);
+      expect(holders).toEqual(environment === 'production' ? productionWorkloads : []);
     }
   );
+});
 
-  it.each(workloads)('pairs the grant with the uts audience for %s', workload => {
-    expect(policyIndex.get('production', workload)?.audiences).toContain('uts');
-  });
+it('pairs the web workflow-token mint grant with the UTS audience', () => {
+  expect(policyIndex.get('production', 'web')?.audiences).toContain('uts');
 });
 
 describe('the retired git-forge migration grant of the shipped policies', () => {

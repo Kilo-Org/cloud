@@ -42,7 +42,12 @@ import {
   requiresSandboxV1,
   workspaceMutable,
 } from './workspace-spec.js';
-import { startWorkspaceStop, workspaceIdleDue, workspaceReconnectAt } from './workspace-stop.js';
+import {
+  recordFactoryAllocationStart,
+  startWorkspaceStop,
+  workspaceIdleDue,
+  workspaceReconnectAt,
+} from './workspace-stop.js';
 import { scheduleRetainedWorkspaceRelease } from './workspace-teardown.js';
 import { closeWrapperConnection, type WrapperLink } from './wrapper-link.js';
 
@@ -59,13 +64,20 @@ export function createAllocation(
   changed: (state: AllocationState) => void
 ) {
   const read = () => readAllocationState(db);
-  const write = (state: AllocationState, previous?: AllocationState): void => {
+  const write = (
+    state: AllocationState,
+    previous?: AllocationState,
+    factoryStartedAt?: number
+  ): void => {
     db.transaction(tx => {
       upsertAllocationState(tx, state);
       if (previous !== undefined && previous.allocationId !== state.allocationId) {
         resetRuntimeContract(kv, state.allocationId);
         resetRuntimeIdentity(kv);
         markRuntimeProxyOriginAllocation(kv, state.allocationId);
+        if (state.allocationId !== null && factoryStartedAt !== undefined) {
+          recordFactoryAllocationStart(kv, state.allocationId, factoryStartedAt);
+        }
       }
     });
     if (
@@ -79,8 +91,11 @@ export function createAllocation(
   return {
     read,
     /** Stores the event reducer's next state; only the allocation event loop calls it. */
-    commit: async (state: AllocationState, previous: AllocationState): Promise<void> =>
-      write(state, previous),
+    commit: async (
+      state: AllocationState,
+      previous: AllocationState,
+      factoryStartedAt?: number
+    ): Promise<void> => write(state, previous, factoryStartedAt),
     /** Stores an adopted allocation as it is, without the event reducer. */
     adopt: async (state: AllocationState): Promise<void> => write(state),
     /** Consumes a reconnect deadline: the next authenticated hello opens a new window. */
@@ -146,8 +161,20 @@ export async function applyAllocationEvent(
   event: AllocationEvent
 ): Promise<AllocationState> {
   const previous = await owners.allocation.read();
-  const timers = { ...platform.timers() };
-  if (requiresSandboxV1(db)) {
+  const workspaceSpec = readWorkspaceSpec(db);
+  const requireStopConfirmation =
+    isSandboxV1Workspace(workspaceSpec) && workspaceSpec?.spec.factoryGrantId !== undefined;
+  const timers = { ...platform.timers(), requireStopConfirmation };
+  const factoryStop = requireStopConfirmation ? owners.stop.factory() : undefined;
+  if (isSandboxV1Workspace(workspaceSpec)) {
+    if (
+      factoryStop?.forceAt != null &&
+      (event.type === 'ensure' ||
+        (previous.allocationId === factoryStop.allocationId &&
+          previous.kind === 'creating' &&
+          (event.type === 'create-failed' || event.type === 'tick')))
+    )
+      return previous;
     if (
       !workspaceMutable(db) &&
       (event.type === 'ensure' || (event.type === 'tick' && previous.kind === 'creating'))
@@ -236,7 +263,14 @@ export async function applyAllocationEvent(
       allocationName: `sbx-${state.allocationId.replaceAll('-', '')}`,
     });
   }
-  await owners.allocation.commit(state, previous);
+  await owners.allocation.commit(state, previous, requireStopConfirmation ? event.at : undefined);
+  if (
+    factoryStop?.allocationId === previous.allocationId &&
+    factoryStop.forceAt !== null &&
+    state.kind === 'stopped' &&
+    state.unconfirmedProviderRef === null
+  )
+    owners.stop.setFactory({ ...factoryStop, forceAt: null });
   // Every stop and every new allocation ends the repository access issued to the old one.
   revokeStaleWorkspaceScmGrant(platform, db, state);
   // Before chats bind again: an allocation that connects to a ready workspace gets its own grant.
@@ -335,7 +369,7 @@ async function runAllocationEffect(
       platform.waitUntil(runCreate(platform, storage, db, owners, effect.allocationId));
       return;
     case 'stop':
-      platform.waitUntil(runProviderStop(platform, owners, effect.stopAttempt));
+      platform.waitUntil(runProviderStop(platform, owners, state.allocationId, effect.stopAttempt));
       return;
     case 'lease':
       platform.waitUntil(renewAllocationLease(platform, db, owners));

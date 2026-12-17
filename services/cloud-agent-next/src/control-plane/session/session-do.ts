@@ -20,6 +20,7 @@ import {
 import { readCustomerBillingFailure } from '../../persistence/customer-billing-failure.js';
 import { sameHostedGitHubRepositories } from '../../persistence/hosted-github-repositories.js';
 import { DurableObject } from 'cloudflare:workers';
+import { factoryStopFenceSchema, type FactoryStopFence } from '../factory-stop.js';
 import { markRetryable } from '../../utils/retryable-registry.js';
 import {
   cloudWakeupCommandSchema,
@@ -333,7 +334,10 @@ import {
 /** Bounded wake for a branch operation: idle sandboxes prepare async. */
 const WORKTREE_GIT_PREPARE_TIMEOUT_MS = 90_000;
 const WORKTREE_GIT_PREPARE_POLL_MS = 500;
-import { resolveControlPlaneTimers } from '../../shared/control-plane-timers.js';
+import {
+  FACTORY_DELIVERY_ADMISSION_TIMEOUT_MS,
+  resolveControlPlaneTimers,
+} from '../../shared/control-plane-timers.js';
 import {
   SandboxStatusSnapshotSchema,
   sandboxStatusHasAllocation,
@@ -575,6 +579,17 @@ const HOSTED_PRECREATE_MAX_RETRY_MS = 5 * 60_000;
 const ROUTE_KEY = 'control_plane_route';
 const TRANSPORT_RECOVERY_KEY = 'control_plane_transport_recovery_at';
 const FACTORY_CHECK_KEY = 'factory_grant_check';
+const FACTORY_DELIVERY_RETRY_KEY = 'factory_delivery_retry';
+const FACTORY_DELIVERY_RETRY_WINDOW_MS = 20_000;
+const factoryDeliveryRetrySchema = z.object({ dueAt: z.number(), expiresAt: z.number() });
+const FACTORY_TERMINATION_KEY = 'factory_termination';
+const FACTORY_DENIED = 'Factory workflow authorization denied';
+const FACTORY_UNAVAILABLE = 'Factory workflow authorization could not be verified';
+const factoryTerminationSchema = z.object({
+  reason: z.enum([FACTORY_DENIED, FACTORY_UNAVAILABLE]),
+  settled: z.boolean(),
+  cleanup: z.object({ fence: factoryStopFenceSchema, dueAt: z.number() }).nullable(),
+});
 const FACTORY_CHECK_INTERVAL_MS = 30_000;
 const factoryCheckSchema = z.object({ dueAt: z.number().int().nonnegative(), retry: z.boolean() });
 const CLOUD_STATUS_ENTITY_ID = 'cloud-status';
@@ -863,6 +878,7 @@ export type SessionGitCommitSigningAuthorization =
  */
 export type ControlPlaneSandboxPeer = SharedWorktreeChangesPeer & {
   getAllocationState(): Promise<AllocationView>;
+  stopFactoryAllocation(input: FactoryStopFence): Promise<'confirmed' | 'pending'>;
   endWakeup?(sessionId: string, id: string): Promise<void>;
   status(payload: ControlPlaneSessionRefPayload): Promise<ControlPlaneStatusResult>;
   prepare(input: ControlPlanePrepareInputWithSelection): Promise<ControlPlaneRouteView>;
@@ -3641,6 +3657,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   ) {
     await this.initialized;
     if (this.hasFactoryGrant()) {
+      if (this.factoryTermination()) throw new RuntimeAuthorizationRevokedError();
       const grant = await this.currentFactoryGrant();
       if (grant === 'unavailable') throw new FactoryGrantUnavailableError();
       if (grant === 'denied') throw new RuntimeAuthorizationRevokedError();
@@ -4933,7 +4950,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     const parsed = controlPlaneRouteNotificationSchema.parse(update);
     await this.enqueue('onRoute', async () => {
       // A delete queued ahead of this notification wiped the session.
-      if (this.registration === null) return;
+      if (this.registration === null || this.factoryTermination()) return;
       if (parsed.state === 'workspace-preparation-settled') {
         this.emitSynthetic(
           'cloud.workspace.preparation.settled',
@@ -5017,7 +5034,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     const parsed = controlPlaneEventsNotificationSchema.parse(notification);
     await this.enqueue('onEvents', async () => {
       // A delete queued ahead of this notification wiped the session.
-      if (this.registration === null) return;
+      if (this.registration === null || this.factoryTermination()) return;
       const delivery = parsed.delivery;
       const receiptKey =
         delivery === undefined
@@ -5349,7 +5366,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     const observed = parsedDiagnostic.success ? parsedDiagnostic.data : undefined;
     await this.enqueue('onOutcome', async () => {
       // A delete queued ahead of this outcome wiped the session.
-      if (this.registration === null) return;
+      if (this.registration === null || this.factoryTermination()) return;
       const mirroredBranch =
         observed?.branch === undefined
           ? undefined
@@ -5450,7 +5467,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   }
 
   private factoryCheckDeadline() {
-    if (!this.hasFactoryGrant() || !this.registration) return null;
+    if (!this.hasFactoryGrant() || !this.registration || this.factoryTermination()) return null;
     const root = this.rootStatus;
     const running = root && !root.settled && (root.type === 'busy' || root.type === 'retry');
     const stored = this.ctx.storage.kv.get(FACTORY_CHECK_KEY);
@@ -5466,6 +5483,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   }
 
   private async allowFactoryWork(pass?: TransportPass): Promise<boolean> {
+    const termination = this.factoryTermination();
+    if (termination) {
+      await this.settleFactoryTermination(termination);
+      return false;
+    }
     const check = this.factoryCheckDeadline();
     const startedAt = Date.now();
     if (check?.retry && check.dueAt > startedAt) return false;
@@ -5489,41 +5511,96 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       });
       return false;
     }
-    const reason =
-      grant === 'denied'
-        ? 'Factory workflow authorization denied'
-        : 'Factory workflow authorization could not be verified';
+    await this.denyFactoryWork(grant === 'denied' ? FACTORY_DENIED : FACTORY_UNAVAILABLE);
+    return false;
+  }
+
+  private factoryTermination() {
+    if (this.registration !== null && !this.hasFactoryGrant()) return null;
+    const parsed = factoryTerminationSchema.safeParse(
+      this.ctx.storage.kv.get(FACTORY_TERMINATION_KEY)
+    );
+    return parsed.success ? parsed.data : null;
+  }
+
+  private async denyFactoryWork(
+    reason: typeof FACTORY_DENIED | typeof FACTORY_UNAVAILABLE = FACTORY_DENIED
+  ) {
+    const existing = this.factoryTermination();
+    if (existing) return this.settleFactoryTermination(existing);
+    const registration = this.registration;
+    const grantId =
+      this.metadata?.auth.factoryGrantId ?? this.runtimeAuthorization?.bindings.factoryGrantId;
+    if (!registration || !grantId) return;
+    const route = this.route;
+    const deniedAt = Date.now();
+    const termination = {
+      reason,
+      settled: false,
+      cleanup: {
+        fence: {
+          grantId,
+          sandboxId: registration.sandboxId,
+          sessionId: this.sessionId,
+          kiloSessionId: registration.spec.kiloSessionId,
+          attemptId: route.state === 'unknown' ? null : route.attemptId,
+          allocationId: route.state === 'unknown' ? null : (route.container?.allocationId ?? null),
+          deniedAt,
+        },
+        dueAt: deniedAt,
+      },
+    };
+    this.ctx.storage.kv.put(FACTORY_TERMINATION_KEY, termination);
+    this.ctx.storage.kv.delete(FACTORY_CHECK_KEY);
+    this.ctx.storage.kv.delete(FACTORY_DELIVERY_RETRY_KEY);
+    await this.armAlarm();
+    await this.settleFactoryTermination(termination);
+  }
+
+  private async settleFactoryTermination(termination: z.infer<typeof factoryTerminationSchema>) {
+    const { reason } = termination;
+    const open = openMessages(this.messages);
+    if (termination.settled && open.length === 0) return;
     this.worktreeChanges.markInterrupted();
-    // A lost delivery receipt can leave an executing turn locally queued. Retire only this
-    // route, never the entire workspace, even when the abort cannot reach the wrapper.
-    if (
-      this.route.state !== 'unknown' ||
-      this.messages.some(message => message.state === 'accepted') ||
-      (this.rootStatus && !this.rootStatus.settled && this.rootStatus.type !== 'idle')
-    ) {
-      await this.abortTurn();
-      const { deadlineAt } = this.transportPass();
-      const peer = this.sandboxPeer(deadlineAt);
-      if (peer) {
-        try {
-          await withCallScope({ deadlineAt }, () => peer.release({ sessionId: this.sessionId }));
-        } catch {
-          logger.withFields({ sessionId: this.sessionId }).warn('Workflow route release failed');
-        }
-      }
-      this.finalizePreparingRoute(this.route, { status: 'failed', safeError: reason });
-      this.finishWorktreePreparation();
-      await this.persistRoute({ state: 'unknown' });
-    }
+    this.finalizePreparingRoute(this.route, { status: 'failed', safeError: reason });
+    this.finishWorktreePreparation();
     await this.clearPendingInteractions();
     await this.settleRootStatus();
     await this.settleMessages(
-      openMessages(this.messages).map(message => message.messageId),
+      open.map(message => message.messageId),
       'failed',
       reason
     );
-    this.emitCloudStatus({ type: 'error', message: reason });
-    return false;
+    if (this.route.state !== 'unknown') await this.persistRoute({ state: 'unknown' });
+    if (!termination.settled) {
+      this.emitCloudStatus({ type: 'error', message: reason });
+      this.ctx.storage.kv.put(FACTORY_TERMINATION_KEY, { ...termination, settled: true });
+    }
+  }
+
+  private async retryFactoryStop() {
+    const termination = this.factoryTermination();
+    if (!termination) return;
+    if (this.registration !== null) await this.settleFactoryTermination(termination);
+    const cleanup = termination.cleanup;
+    if (cleanup === null || cleanup.dueAt > Date.now()) return;
+    const next = {
+      ...termination,
+      settled: true,
+      cleanup: { ...cleanup, dueAt: Date.now() + ALARM_FAILURE_BACKOFF_MS },
+    };
+    this.ctx.storage.kv.put(FACTORY_TERMINATION_KEY, next);
+    await this.armAlarm();
+    const { deadlineAt } = this.transportPass();
+    const peer = this.sandboxPeerFor(cleanup.fence.sandboxId);
+    if (
+      peer &&
+      (await withCallScope({ deadlineAt }, () => peer.stopFactoryAllocation(cleanup.fence))) ===
+        'confirmed'
+    ) {
+      if (this.registration === null) this.ctx.storage.kv.delete(FACTORY_TERMINATION_KEY);
+      else this.ctx.storage.kv.put(FACTORY_TERMINATION_KEY, { ...next, cleanup: null });
+    }
   }
 
   async alarm(): Promise<void> {
@@ -5548,6 +5625,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         // still holds rows until a sweep deletes them.
         await this.runAlarmObligation(SESSION_ALARM_OBLIGATIONS.pruneEvents, () =>
           this.pruneEventRetention()
+        );
+        await this.runAlarmObligation(SESSION_ALARM_OBLIGATIONS.factoryStop, () =>
+          this.retryFactoryStop()
         );
         if (this.registration === null) return;
         let resumeFactoryQueue = false;
@@ -5603,6 +5683,19 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           }
         });
         await this.runAlarmObligation(SESSION_ALARM_OBLIGATIONS.transportRecovery, async () => {
+          const factoryDelivery = this.factoryDeliveryRetry();
+          if (factoryDelivery !== undefined && factoryDelivery.dueAt <= now) {
+            if (factoryDelivery.expiresAt <= now) {
+              await this.denyFactoryWork(FACTORY_UNAVAILABLE);
+            } else {
+              await this.recoverQueued(this.transportPass(false));
+              const pending = this.factoryDeliveryRetry();
+              if (pending?.dueAt === factoryDelivery.dueAt) {
+                this.scheduleFactoryDeliveryRetry(factoryDelivery.expiresAt);
+              }
+            }
+            return;
+          }
           const recovery = this.transportRecovery;
           if (recovery !== null && recovery.dueAt <= now) {
             // A reset during the Sandbox RPC must retry this obligation with the same window.
@@ -5835,6 +5928,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     const eventPruneNextAt = typeof storedPruneNextAt === 'number' ? storedPruneNextAt : null;
     const candidates: AlarmCandidate<SessionAlarmObligation>[] = [
       {
+        obligations: [SESSION_ALARM_OBLIGATIONS.factoryStop],
+        at: this.factoryTermination()?.cleanup?.dueAt ?? null,
+      },
+      {
         obligations: [SESSION_ALARM_OBLIGATIONS.factoryGrant],
         at: this.factoryCheckDeadline()?.dueAt ?? null,
       },
@@ -5846,7 +5943,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       },
       {
         obligations: [SESSION_ALARM_OBLIGATIONS.transportRecovery],
-        at: this.transportRecovery?.dueAt ?? null,
+        at: firstAlarmAt(
+          this.transportRecovery?.dueAt ?? null,
+          this.factoryDeliveryRetry()?.dueAt ?? null
+        ),
       },
       {
         obligations: [SESSION_ALARM_OBLIGATIONS.messageBackstops],
@@ -6940,7 +7040,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
             workspaceId: metadata.workspace?.worktreeId,
           }
         : undefined);
-    if (locator === null && receipt === undefined && !consumedBotLaunch) {
+    if (
+      locator === null &&
+      receipt === undefined &&
+      !consumedBotLaunch &&
+      !this.factoryTermination()?.cleanup
+    ) {
       const [existingReceipt] = this.ctx.storage.kv.list({
         prefix: DELETE_RECEIPT_PREFIX,
         limit: 1,
@@ -6975,7 +7080,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       locatorKey: WIPE_LOCATOR_KEY,
       locator,
       ...(consumedBotLaunch ? { retained: { [BOT_LAUNCH_CONSUMED_KEY]: true } } : {}),
-      retainKey: key => key.startsWith(DELETE_RECEIPT_PREFIX),
+      retainKey: key =>
+        key.startsWith(DELETE_RECEIPT_PREFIX) ||
+        (key === FACTORY_TERMINATION_KEY && this.factoryTermination()?.cleanup != null),
       writeReceipt:
         receipt === undefined
           ? undefined
@@ -7638,7 +7745,17 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (await this.failRetiredPendingMessages()) return;
     const queued = this.messages.filter(message => message.state === 'queued');
     if (queued.length === 0) return;
-    if (this.hasFactoryGrant() && !(await this.allowFactoryWork(pass))) return;
+    const factory = this.hasFactoryGrant();
+    const retry = this.factoryDeliveryRetry();
+    if (retry !== undefined) {
+      const now = Date.now();
+      if (retry.expiresAt <= now) {
+        await this.denyFactoryWork(FACTORY_UNAVAILABLE);
+        return;
+      }
+      if (retry.dueAt > now) return;
+    }
+    if (factory && !(await this.allowFactoryWork(pass))) return;
     const peer = this.sandboxPeer();
     if (peer === null) {
       await this.scheduleTransportRecovery(pass);
@@ -7653,9 +7770,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         ? cloudWakeupInstruction(wakeup)
         : null;
     let result: ControlPlaneDeliverResult;
+    const deadlineAt = pass.deadlineAt + (factory ? FACTORY_DELIVERY_ADMISSION_TIMEOUT_MS : 0);
     try {
-      result = await withCallScope({ deadlineAt: pass.deadlineAt }, () =>
-        (this.sandboxPeer(pass.deadlineAt) ?? peer).deliver({
+      result = await withCallScope({ deadlineAt }, () =>
+        (this.sandboxPeer(deadlineAt) ?? peer).deliver({
           sessionId: this.sessionId,
           messages: queued.map(message => {
             if (wakeup === null) return message.intent;
@@ -7679,6 +7797,16 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       return;
     }
     markAnswered(pass);
+    if (result === 'factory_authorization_unavailable' && factory) {
+      this.scheduleFactoryDeliveryRetry(retry?.expiresAt);
+      await this.endTransportWindow();
+      return;
+    }
+    if (retry !== undefined) this.ctx.storage.kv.delete(FACTORY_DELIVERY_RETRY_KEY);
+    if (result === 'factory_authorization_denied' && factory) {
+      await this.denyFactoryWork();
+      return;
+    }
     if (result === 'sent') {
       const now = Date.now();
       const reduction = acceptMessages(
@@ -7728,6 +7856,24 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       return;
     }
     await this.applyView(view, pass);
+  }
+
+  private factoryDeliveryRetry() {
+    if (!this.hasFactoryGrant()) return undefined;
+    const stored = this.ctx.storage.kv.get(FACTORY_DELIVERY_RETRY_KEY);
+    if (stored === undefined) return undefined;
+    if (!this.messages.some(message => message.state === 'queued')) {
+      this.ctx.storage.kv.delete(FACTORY_DELIVERY_RETRY_KEY);
+      return undefined;
+    }
+    return factoryDeliveryRetrySchema.safeParse(stored).data;
+  }
+
+  private scheduleFactoryDeliveryRetry(expiresAt = Date.now() + FACTORY_DELIVERY_RETRY_WINDOW_MS) {
+    this.ctx.storage.kv.put(FACTORY_DELIVERY_RETRY_KEY, {
+      dueAt: Math.min(Date.now() + ALARM_FAILURE_BACKOFF_MS, expiresAt),
+      expiresAt,
+    });
   }
 
   private recordDeliveredRuntimeHarness(): void {

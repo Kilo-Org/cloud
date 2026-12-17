@@ -58,6 +58,8 @@ describe('Factory workflow consent', () => {
   });
 
   it.each([
+    'repo',
+    '/repo',
     'Org/Repo',
     'https://github.com/org/repo',
     'org/repo.git',

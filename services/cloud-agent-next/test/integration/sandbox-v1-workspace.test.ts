@@ -20,6 +20,9 @@ import {
 } from '../../src/uts-socket-revocation.js';
 import type { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
 import { buildControlPlaneSessionRegistration } from '../../src/control-plane/session/registration.js';
+import { getSandboxSessionStub } from '../../src/sandbox-session/session-stub.js';
+import { parseSessionMetadata } from '../../src/persistence/session-metadata.js';
+import type { Env } from '../../src/types.js';
 import { chatMetadata } from '../../src/v1/chats.js';
 import { resolveSandboxLayers, type SandboxLayerDeps } from '../../src/v1/sandbox-layers.js';
 import { workspaceSpecFor } from '../../src/v1/workspaces.js';
@@ -37,7 +40,10 @@ import {
   readWorkspaceSpec,
   type WorkspaceSpecPayload,
 } from '../../src/control-plane/sandbox/workspace-spec.js';
-import { workspacePlacementInput } from '../../src/control-plane/sandbox/workspace-placement.js';
+import {
+  workspaceDirectory,
+  workspacePlacementInput,
+} from '../../src/control-plane/sandbox/workspace-placement.js';
 import { loadWorktreeDeletionJournal } from '../../src/control-plane/sandbox/worktree-deletion.js';
 import {
   readWorkspaceSnapshot,
@@ -795,6 +801,133 @@ describe('sandbox v1 admission and previews without chats', () => {
     wrapper.close();
   });
 
+  it.each(['denial', 'outage'] as const)(
+    'keeps a Factory workspace stop owed after lease %s and an unconfirmed provider stop',
+    async failure => {
+      const grantId = crypto.randomUUID();
+      const { stub, provider } = await adoptedStub({ factoryGrantId: grantId });
+      retainDisk(provider);
+      const { wrapper, allocationId } = await prepareToReady(stub, provider);
+      const { providerRef } = await stub.getAllocationState();
+      const claim = {
+        grantId,
+        sessionId: prepareSpec.sessionId,
+        kiloSessionId: 'ses_12345678901234567890123456',
+      };
+      expect(await stub.claimFactoryChat(claim)).toBe('reserved');
+      const fence = {
+        ...claim,
+        sandboxId: SANDBOX_ID,
+        attemptId: null,
+        allocationId: null,
+        deniedAt: Date.now(),
+      };
+      const providerStop = vi.spyOn(provider.adapter, 'stop').mockResolvedValue('retryable');
+      const renewals = provider.leases.length;
+      const factoryStopKey = 'factory_workspace_stop';
+      await expect(stub.stopFactoryAllocation({ ...fence, deniedAt: 0 })).resolves.toBe('pending');
+      expect(
+        await runInDurableObject(stub, (_, state) => state.storage.kv.get(factoryStopKey))
+      ).toBeUndefined();
+      await runInDurableObject(stub, (instance, state) => {
+        setComputeAdmission(instance, async () =>
+          failure === 'denial'
+            ? { ok: false, reason: 'workflow_not_authorized' }
+            : { ok: false, reason: 'billing_unavailable', retryable: true }
+        );
+        state.storage.kv.put('workspace_provider_lease', {
+          allocationId,
+          expiresAt: Date.now() - 1,
+          ...(failure === 'outage' ? { retryUntil: Date.now() - 1 } : {}),
+        });
+        state.storage.kv.put('workspace_compute_admission_check', Date.now());
+      });
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      await waitFor(() =>
+        runInDurableObject(stub, (_, state) => {
+          expect(state.storage.kv.get(factoryStopKey)).toMatchObject({ grantId, allocationId });
+        })
+      );
+      expect(provider.leases).toHaveLength(renewals);
+      expect(providerStop).not.toHaveBeenCalled();
+      await expect(stub.stopFactoryAllocation(fence)).resolves.toBe('pending');
+
+      wrapper.close();
+      await evictDurableObject(stub);
+      await installTestDoubles(stub, provider);
+      await runInDurableObject(stub, (instance, state) => {
+        setTimers(instance, { providerStopLadderMs: [60_000] });
+        state.storage.kv.put(factoryStopKey, { grantId, allocationId, forceAt: Date.now() });
+      });
+      await alarmAt(stub);
+      expect(providerStop).toHaveBeenCalledExactlyOnceWith(
+        providerRef,
+        expect.objectContaining({ intentId: allocationId })
+      );
+      expect(await stub.getAllocationState()).toMatchObject({ kind: 'stopping', allocationId });
+
+      const retryProviderStop = async () => {
+        await runInDurableObject(stub, async (instance, state) => {
+          const allocation = await instance.getAllocationState();
+          expect(allocation).toMatchObject({ kind: 'stopping', allocationId, stopPending: true });
+          seedAllocation(state, { ...allocation, stopAt: Date.now() });
+        });
+        await alarmAt(stub);
+      };
+      await retryProviderStop();
+      expect(providerStop).toHaveBeenCalledTimes(2);
+      await expect(stub.stopFactoryAllocation(fence)).resolves.toBe('pending');
+      providerStop.mockResolvedValue('terminal');
+      await retryProviderStop();
+      expect(await stub.getAllocationState()).toMatchObject({
+        kind: 'stopped',
+        unconfirmedProviderRef: null,
+      });
+
+      const replacementId = crypto.randomUUID();
+      await runInDurableObject(stub, async (instance, state) => {
+        const allocation = await instance.getAllocationState();
+        seedAllocation(state, {
+          ...allocation,
+          kind: 'starting',
+          allocationId: replacementId,
+          providerRef: `mem_${replacementId}`,
+        });
+      });
+      await expect(stub.stopFactoryAllocation(fence)).resolves.toBe('confirmed');
+      await expect(stub.stopFactoryAllocation({ ...fence, allocationId })).resolves.toBe(
+        'confirmed'
+      );
+      await expect(
+        stub.stopFactoryAllocation({
+          ...fence,
+          allocationId: replacementId,
+          grantId: crypto.randomUUID(),
+        })
+      ).resolves.toBe('pending');
+      expect(await stub.getAllocationState()).toMatchObject({
+        kind: 'starting',
+        allocationId: replacementId,
+      });
+      expect(providerStop).toHaveBeenCalledTimes(3);
+    }
+  );
+
+  it('does not forget an unconfirmed allocation after a Factory provider launch fails', async () => {
+    const { stub, provider } = await adoptedStub({ factoryGrantId: crypto.randomUUID() });
+    vi.spyOn(provider.adapter, 'launch').mockRejectedValue(new Error('launch failed'));
+    const stop = vi.spyOn(provider.adapter, 'stop').mockResolvedValue('retryable');
+    await stub.prepareWorkspaceSandbox({ spec: prepareSpec });
+    await waitFor(async () => {
+      const state = await stub.getAllocationState();
+      expect(state).toMatchObject({ kind: 'stopping', stopPending: true });
+      expect(stop).toHaveBeenCalledWith(
+        state.providerRef,
+        expect.objectContaining({ intentId: state.allocationId })
+      );
+    });
+  });
+
   it('refuses a downgrade before provider launch and before accepting new prompt delivery', async () => {
     const { stub, provider } = await adoptedStub();
     let checks = 0;
@@ -834,6 +967,36 @@ describe('sandbox v1 admission and previews without chats', () => {
         ],
       })
     ).resolves.toBe('compute_not_entitled');
+    wrapper.close();
+  });
+
+  it('distinguishes temporary unavailability from denial at Factory delivery', async () => {
+    const { stub, provider } = await adoptedStub({ factoryGrantId: crypto.randomUUID() });
+    const { wrapper, allocationId } = await prepareToReady(stub, provider);
+    const deliver = () =>
+      stub.deliver({
+        sessionId: prepareSpec.sessionId,
+        allocationId,
+        messages: [
+          {
+            messageId: 'message-1',
+            turn: { type: 'prompt', prompt: 'Continue' },
+            agent: { mode: 'code', model: 'test/model' },
+          },
+        ],
+      });
+    await runInDurableObject(stub, instance => {
+      setComputeAdmission(instance, async () => ({
+        ok: false,
+        reason: 'unavailable',
+        retryable: true,
+      }));
+    });
+    await expect(deliver()).resolves.toBe('factory_authorization_unavailable');
+    await runInDurableObject(stub, instance => {
+      setComputeAdmission(instance, async () => ({ ok: false, reason: 'workflow_not_authorized' }));
+    });
+    await expect(deliver()).resolves.toBe('factory_authorization_denied');
     wrapper.close();
   });
 
@@ -1089,6 +1252,162 @@ describe('sandbox v1 workspace spec', () => {
     // The record decides the checkout: the blank workspace has no repository.
     if (frame?.type === 'session.prepare') expect(frame.spec.git).toBeUndefined();
     wrapper.close();
+  });
+
+  it('keeps the winning Factory chat claim across concurrent claims and Sandbox eviction', async () => {
+    const grantId = crypto.randomUUID();
+    const { stub } = await adoptedStub({ factoryGrantId: grantId });
+    const first = {
+      grantId,
+      sessionId: prepareSpec.sessionId,
+      kiloSessionId: 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa',
+    };
+    const second = { ...first, kiloSessionId: 'ses_bbbbbbbbbbbbbbbbbbbbbbbbbb' };
+    await expect(stub.claimFactoryChat({ ...first, grantId: crypto.randomUUID() })).resolves.toBe(
+      'workspace_not_found'
+    );
+    const results = await Promise.all([
+      stub.claimFactoryChat(first),
+      stub.claimFactoryChat(second),
+    ]);
+    expect(results.toSorted()).toEqual(['chat_conflict', 'reserved']);
+    const [winner, loser] = results[0] === 'reserved' ? [first, second] : [second, first];
+    await evictDurableObject(stub);
+    await expect(stub.claimFactoryChat(winner)).resolves.toBe('reserved');
+    await expect(stub.claimFactoryChat(loser)).resolves.toBe('chat_conflict');
+  });
+
+  it('attaches only its reserved Factory chat with matching Session metadata, even after allocation replacement', async () => {
+    const grantId = crypto.randomUUID();
+    const orgId = crypto.randomUUID();
+    const owner = { userId: USER_ID, orgId };
+    const directory = workspaceDirectory(WORKSPACE_ID, owner, null);
+    const { stub, provider } = await adoptedStub({
+      factoryGrantId: grantId,
+      owner,
+      payer: { type: 'org', id: orgId },
+      mode: 'repository',
+      directory,
+      repositories: [{ fullName: 'acme/web', branch: 'trunk' }],
+    });
+    const prepare = {
+      ...prepareSpec,
+      mode: 'repository' as const,
+      directory,
+      git: { url: 'https://github.com/acme/web', platform: 'github' as const },
+      branch: 'trunk',
+    };
+    const git = {
+      sessionId: preparationSession,
+      git: { token: 'fixture', platform: 'github' as const },
+    };
+    const { wrapper, allocationId } = await prepareToReady(
+      stub,
+      provider,
+      'wr_factory_claim',
+      false,
+      prepare,
+      git
+    );
+    const claim = {
+      grantId,
+      sessionId: prepareSpec.sessionId,
+      kiloSessionId: 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa',
+    };
+    const metadata = parseSessionMetadata({
+      metadataSchemaVersion: 2,
+      identity: { ...owner, sessionId: claim.sessionId, createdOnPlatform: 'sandbox-v1' },
+      auth: {
+        kiloSessionId: claim.kiloSessionId,
+        factoryGrantId: grantId,
+        kilocodeToken: FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN,
+      },
+      repository: { type: 'github', repo: 'Acme/Web' },
+      workspace: { sandboxId: SANDBOX_ID, worktreeId: WORKSPACE_ID, workspacePath: directory },
+      lifecycle: { version: 1, timestamp: 1 },
+    });
+    const session = getSandboxSessionStub(env as unknown as Env, USER_ID, claim.sessionId);
+    const storeMetadata = (factoryGrantId?: string) =>
+      runInDurableObject(session, async (instance, state) => {
+        await instance.getMetadata();
+        const stored = { ...metadata, auth: { ...metadata.auth, factoryGrantId } };
+        Object.assign(instance, { metadata: stored });
+        await state.storage.put('session_metadata', stored);
+      });
+    const registration = {
+      spec: {
+        sessionId: claim.sessionId,
+        kiloSessionId: claim.kiloSessionId,
+        directory,
+        attemptId: 'factory-chat',
+      },
+      credentials: {
+        userId: USER_ID,
+        orgId,
+        kiloSessionId: claim.kiloSessionId,
+        workspaceId: WORKSPACE_ID,
+        scopeId: WORKSPACE_ID,
+        kiloToken: FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN,
+      },
+    };
+    const denied = { state: 'failed', reason: 'invalid_configuration' };
+    await storeMetadata(grantId);
+    await expect(stub.prepare(registration)).resolves.toMatchObject(denied);
+    await expect(stub.claimFactoryChat(claim)).resolves.toBe('reserved');
+    for (const otherGrant of [undefined, crypto.randomUUID()]) {
+      await storeMetadata(otherGrant);
+      await expect(stub.prepare(registration)).resolves.toMatchObject(denied);
+    }
+    await storeMetadata(grantId);
+    await expect(
+      stub.prepare({
+        ...registration,
+        spec: {
+          ...registration.spec,
+          sessionId: `workspace_${crypto.randomUUID()}`,
+        },
+      })
+    ).resolves.toMatchObject(denied);
+    expect(await stub.status({ sessionId: claim.sessionId })).toMatchObject({
+      view: { state: 'unknown' },
+    });
+
+    const installMintingPeer = () =>
+      runInDurableObject(stub, instance => {
+        const peer = createRuntimeProxyMintingPeer(instance.env, () => ({
+          userId: USER_ID,
+          kiloSessionId: claim.kiloSessionId,
+        }));
+        Object.assign(instance, {
+          sessionPeerFor: (_ownerId: string, sessionId: string) => peer(sessionId),
+        });
+      });
+    await installMintingPeer();
+    await expect(stub.prepare(registration)).resolves.toMatchObject({ state: 'preparing' });
+    expect(await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit'])).toMatchObject({
+      type: 'session.prepare',
+      spec: { sessionId: claim.sessionId, directory },
+    });
+    await stub.release({ sessionId: claim.sessionId });
+    await expect(stub.stopWorkspaceSandbox()).resolves.toMatchObject({ stopRequested: true });
+    await waitFor(async () => expect((await stub.getAllocationState()).kind).toBe('stopped'));
+    wrapper.close();
+    await evictDurableObject(stub);
+    await installTestDoubles(stub, provider);
+    provider.launchEnvs.length = 0;
+    const replacement = await prepareToReady(
+      stub,
+      provider,
+      'wr_factory_replacement',
+      false,
+      prepare,
+      git
+    );
+    expect(replacement.allocationId).not.toBe(allocationId);
+    await expect(
+      stub.claimFactoryChat({ ...claim, kiloSessionId: 'ses_bbbbbbbbbbbbbbbbbbbbbbbbbb' })
+    ).resolves.toBe('chat_conflict');
+    await expect(stub.claimFactoryChat(claim)).resolves.toBe('reserved');
   });
 
   it('opens the admitted checkout when the chat spec names another checkout, environment or profile', async () => {

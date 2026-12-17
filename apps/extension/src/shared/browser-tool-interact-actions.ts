@@ -820,8 +820,7 @@ type NodeCallResult =
 const callResolvedNodeFunction = async (
   session: BrowserToolInteractSession,
   target: BrowserToolUniqueTarget,
-  functionDeclaration: string,
-  values: readonly string[]
+  pageFunction: { readonly declaration: string; readonly values: readonly string[] }
 ): Promise<NodeCallResult> => {
   const resolved = await sendOrUndefined(session, 'DOM.resolveNode', nodeParams(target));
   const object = nodeObjectSchema.safeParse(resolved);
@@ -834,8 +833,8 @@ const callResolvedNodeFunction = async (
   try {
     const response = evaluateResponseSchema.safeParse(
       await session.send('Runtime.callFunctionOn', {
-        arguments: values.map(value => ({ value })),
-        functionDeclaration,
+        arguments: pageFunction.values.map(value => ({ value })),
+        functionDeclaration: pageFunction.declaration,
         objectId,
         returnByValue: true,
       })
@@ -870,12 +869,7 @@ const prepareTyping = async (
   target: BrowserToolUniqueTarget,
   pageFunction: { readonly declaration: string; readonly values: readonly string[] }
 ): Promise<TypingPreparation> => {
-  const result = await callResolvedNodeFunction(
-    session,
-    target,
-    pageFunction.declaration,
-    pageFunction.values
-  );
+  const result = await callResolvedNodeFunction(session, target, pageFunction);
 
   if (!result.ok) {
     return result.reason === 'unresolvable'
@@ -1186,6 +1180,11 @@ const READ_CHECKED_FUNCTION = `function () {
   return { checked: Boolean(this.checked), status: 'read' };
 }`;
 
+const READ_CHECKED_PAGE_FUNCTION = {
+  declaration: READ_CHECKED_FUNCTION,
+  values: [],
+};
+
 const checkedStateSchema = z.union([
   z.object({ status: z.literal('detached') }),
   z.object({ checked: z.boolean(), status: z.literal('read') }),
@@ -1216,8 +1215,7 @@ const fillField = async (
     const read = await callResolvedNodeFunction(
       session,
       resolved.target,
-      READ_CHECKED_FUNCTION,
-      []
+      READ_CHECKED_PAGE_FUNCTION
     );
 
     if (!read.ok) {

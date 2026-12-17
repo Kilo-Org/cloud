@@ -1132,16 +1132,17 @@ describe('browser_fill_form', () => {
       ok: true,
       value: 'Filled 1 field(s).\nAgree: ok — set to true',
     });
-    expect(commands.some(command => command.method === 'Runtime.evaluate')).toBe(false);
-    expect(JSON.stringify(commands)).not.toContain('data-kilo-tool-target');
+    expect({
+      evaluatesPage: commands.some(command => command.method === 'Runtime.evaluate'),
+      tagsNode: JSON.stringify(commands).includes('data-kilo-tool-target'),
+    }).toEqual({ evaluatesPage: false, tagsNode: false });
     const resolve = commands.findIndex(command => command.method === 'DOM.resolveNode');
     const read = commands.findIndex(command => command.method === 'Runtime.callFunctionOn');
     const release = commands.findIndex(command => command.method === 'Runtime.releaseObject');
     const click = commands.findIndex(command => command.method === 'Input.dispatchMouseEvent');
     expect(commands[resolve]?.params).toEqual({ backendNodeId: 1 });
     expect(String(commands[read]?.params?.['functionDeclaration'])).toContain('this.checked');
-    expect(release).toBeGreaterThan(read);
-    expect(click).toBeGreaterThan(release);
+    expect(release > read && click > release).toBe(true);
   });
 
   it('does not click a checkbox that is already in the desired state but still releases its remote object', async () => {
@@ -1218,9 +1219,8 @@ describe('browser_fill_form', () => {
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.error).toContain('Gone: failed');
-      expect(result.error).toContain('stale or unknown');
+      expect(result.error).toMatch(/stale or unknown.*Email: ok/su);
       expectFreshSnapshotHint(result.error);
-      expect(result.error).toContain('Email: ok');
     }
     expect(mouseEvents(commands)).toHaveLength(0);
     expect(commands).toContainEqual({
@@ -1244,8 +1244,7 @@ describe('browser_fill_form', () => {
 
     expect(result.ok).toBe(false);
     if (!result.ok) {
-      expect(result.error).toContain('Agree: failed');
-      expect(result.error).toContain('no longer in the page');
+      expect(result.error).toMatch(/Agree: failed.*no longer in the page/su);
       expectFreshSnapshotHint(result.error);
       expect(result.error).not.toContain('stale or unknown');
     }

@@ -57,6 +57,111 @@ describe('identity-store migrations', () => {
     expect(owners.rows.map(row => row.owner)).toEqual(['uts_owner']);
   });
 
+  it('builds the issuance limit indexes valid with their partial predicates', async () => {
+    const admin = await db.connect();
+    await applyMigrations(admin, migrations);
+    const { rows } = await admin.query<{
+      name: string;
+      valid: boolean;
+      predicate: string | null;
+    }>(
+      `
+      SELECT idx.relname::text AS name, i.indisvalid AS valid,
+        pg_get_expr(i.indpred, i.indrelid) AS predicate
+      FROM pg_index i
+      JOIN pg_class idx ON idx.oid = i.indexrelid
+      JOIN pg_class tbl ON tbl.oid = i.indrelid
+      WHERE tbl.relnamespace = 'uts'::regnamespace
+        AND idx.relname = ANY($1::text[])
+      ORDER BY idx.relname
+    `,
+      [
+        [
+          'authorization_codes_account_expires_idx',
+          'device_codes_account_approved_idx',
+          'refresh_grants_account_revoked_idx',
+          'third_party_grant_families_account_revoked_idx',
+        ],
+      ]
+    );
+    expect(rows).toEqual([
+      {
+        name: 'authorization_codes_account_expires_idx',
+        valid: true,
+        predicate: null,
+      },
+      {
+        name: 'device_codes_account_approved_idx',
+        valid: true,
+        predicate: '(approved_at IS NOT NULL)',
+      },
+      {
+        name: 'refresh_grants_account_revoked_idx',
+        valid: true,
+        predicate: '((parent_grant_id IS NULL) AND (revoked_at IS NOT NULL))',
+      },
+      {
+        name: 'third_party_grant_families_account_revoked_idx',
+        valid: true,
+        predicate: '(revoked_at IS NOT NULL)',
+      },
+    ]);
+  });
+
+  it('replaces an invalid concurrent index left behind by an interrupted run', async () => {
+    const admin = await db.connect();
+    await applyMigrations(admin, migrations);
+    await admin.query(`
+      SET ROLE uts_owner;
+      CREATE TABLE uts.concurrent_index_retry_probe (value integer NOT NULL);
+      INSERT INTO uts.concurrent_index_retry_probe VALUES (1), (1);
+      RESET ROLE;
+    `);
+    const retry: Migration = {
+      name: 'drizzle/9999_concurrent_retry.sql',
+      sql: 'CREATE UNIQUE INDEX CONCURRENTLY "concurrent_index_retry_probe_value_idx" ON "uts"."concurrent_index_retry_probe" USING btree ("value");',
+      checksum: 'r',
+    };
+    try {
+      await expect(applyMigrations(admin, [...migrations, retry])).rejects.toThrow(
+        /could not create unique index/
+      );
+      const invalid = await admin.query<{ valid: boolean }>(`
+        SELECT i.indisvalid AS valid
+        FROM pg_index i
+        JOIN pg_class idx ON idx.oid = i.indexrelid
+        WHERE idx.relname = 'concurrent_index_retry_probe_value_idx'
+      `);
+      expect(invalid.rows).toEqual([{ valid: false }]);
+      await admin.query(`
+        SET ROLE uts_owner;
+        DELETE FROM uts.concurrent_index_retry_probe
+        WHERE ctid NOT IN (
+          SELECT min(ctid) FROM uts.concurrent_index_retry_probe GROUP BY value
+        );
+        RESET ROLE;
+      `);
+      expect(await applyMigrations(admin, [...migrations, retry])).toEqual({
+        applied: [retry.name],
+        alreadyApplied: migrations.map(({ name }) => name),
+      });
+      const valid = await admin.query<{ valid: boolean }>(`
+        SELECT i.indisvalid AS valid
+        FROM pg_index i
+        JOIN pg_class idx ON idx.oid = i.indexrelid
+        WHERE idx.relname = 'concurrent_index_retry_probe_value_idx'
+      `);
+      expect(valid.rows).toEqual([{ valid: true }]);
+    } finally {
+      await admin.query('DELETE FROM uts_migrations.applied WHERE name = $1', [retry.name]);
+      await admin.query(`
+        SET ROLE uts_owner;
+        DROP TABLE IF EXISTS uts.concurrent_index_retry_probe;
+        RESET ROLE;
+      `);
+    }
+  });
+
   it('set the 10-second idle limit for every session and take TEMP from PUBLIC', async () => {
     const admin = await db.connect();
     const settings = await admin.query<{ setconfig: string[] }>(

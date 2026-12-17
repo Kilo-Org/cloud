@@ -680,6 +680,13 @@
       "when": 1797515000000,
       "tag": "0096_backfill_org_bot_keys_fn",
       "breakpoints": true
+    },
+    {
+      "idx": 97,
+      "version": "7",
+      "when": 1797520000000,
+      "tag": "0097_issuance_limit_indexes",
+      "breakpoints": true
     }
   ]
 }

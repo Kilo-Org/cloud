@@ -1,4 +1,3 @@
-import type { BundleBinding } from '@kilocode/secrets-client';
 import type { BundleResult } from '@kilocode/sts-contracts';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -18,10 +17,7 @@ import type { SecretsEnv } from '../../src/secrets';
 const TOKEN_URL = 'https://uts.kiloapps.io/token';
 const NOW = 1_800_000_000;
 const DIRECT_KEY = 'd'.repeat(32);
-const BUNDLE_KEY = 'b'.repeat(32);
 const BROKER_KEY = 'uts-broker-key-that-is-long-enough-01234567890';
-const DEVELOPMENT = { environment: 'development' } as const;
-const CTX = { waitUntil: () => undefined };
 
 const hmacKey = (secret: string) =>
   crypto.subtle.importKey(
@@ -38,22 +34,17 @@ const STRICT: DpopNonceConfig = { key: KEY, strict: true };
 const ON_EXPAND: DpopNonceState = { status: 'on', ...EXPAND };
 const ON_STRICT: DpopNonceState = { status: 'on', ...STRICT };
 
-/** An STS binding whose bundle holds `values` (the provisioning production uses). */
-function stsEnv(values: Record<string, string>) {
-  const secrets: Record<string, { value: string; version: number }> = {};
-  for (const [name, value] of Object.entries(values)) secrets[name] = { value, version: 1 };
-  const bundle: BundleResult = {
-    status: 'ok',
-    workload: 'uts',
-    environment: 'development',
-    etag: `"${crypto.randomUUID().replaceAll('-', '')}"`,
-    stale: false,
-    fetchedAt: new Date().toISOString(),
-    secrets,
-    missing: [],
+/** An env with an STS binding that records every bundle read, and an optional direct key. */
+function secretsEnv(directKey?: string) {
+  const getBundle = vi.fn(async (): Promise<BundleResult> => {
+    throw new Error('the DPoP nonce key never reads the STS bundle');
+  });
+  const env: SecretsEnv = {
+    STS: { getBundle },
+    STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY,
+    ...(directKey === undefined ? {} : { UTS_DO_RPC_HMAC_KEY: directKey }),
   };
-  const binding: BundleBinding = { getBundle: async () => bundle };
-  return { STS: binding, STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY } satisfies SecretsEnv;
+  return { env, getBundle };
 }
 
 async function proofRequest(nonce?: string, iat = NOW): Promise<Request> {
@@ -120,33 +111,28 @@ describe('nonce key resolution', () => {
     return await dpopNonceIsValid({ key: await hmacKey(secret), strict: false }, nonce, NOW);
   }
 
-  it('uses the direct Worker secret without reading the bundle', async () => {
-    const env = { ...stsEnv({ UTS_DO_RPC_HMAC_KEY: BUNDLE_KEY }), UTS_DO_RPC_HMAC_KEY: DIRECT_KEY };
-    const getBundle = vi.spyOn(env.STS, 'getBundle');
-    const state = await readDpopNonce(env, DEVELOPMENT, CTX);
-    expect(state).toMatchObject({ status: 'on', strict: false });
+  it('uses the direct Worker secret and never reads the STS bundle', async () => {
+    const { env, getBundle } = secretsEnv(DIRECT_KEY);
+    const state = await readDpopNonce(env, { dpopNonceStrict: true });
+    expect(state).toMatchObject({ status: 'on', strict: true });
     expect(await issuedUnder(state, DIRECT_KEY)).toBe(true);
     expect(getBundle).not.toHaveBeenCalled();
   });
 
-  it('falls back to the key the STS bundle holds when no direct secret is set', async () => {
-    vi.spyOn(console, 'log').mockImplementation(() => undefined);
-    const state = await readDpopNonce(
-      stsEnv({ UTS_DO_RPC_HMAC_KEY: BUNDLE_KEY }),
-      { ...DEVELOPMENT, dpopNonceStrict: true },
-      CTX
-    );
-    expect(state).toMatchObject({ status: 'on', strict: true });
-    expect(await issuedUnder(state, BUNDLE_KEY)).toBe(true);
+  it('turns nonces off without a direct secret, and fails closed in strict mode', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { env, getBundle } = secretsEnv();
+    expect(await readDpopNonce(env, {})).toEqual({ status: 'off' });
+    expect(await readDpopNonce(env, { dpopNonceStrict: true })).toEqual({ status: 'unavailable' });
+    expect(getBundle).not.toHaveBeenCalled();
   });
 
-  it('logs a malformed direct key by name and length and never falls back to the bundle', async () => {
+  it('logs a malformed direct key by name and length, never its value', async () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    const env = { ...stsEnv({ UTS_DO_RPC_HMAC_KEY: BUNDLE_KEY }), UTS_DO_RPC_HMAC_KEY: 'short' };
-    expect(await readDpopNonce(env, DEVELOPMENT, CTX)).toEqual({ status: 'off' });
-    expect(await readDpopNonce(env, { ...DEVELOPMENT, dpopNonceStrict: true }, CTX)).toEqual({
-      status: 'unavailable',
-    });
+    const { env, getBundle } = secretsEnv('short');
+    expect(await readDpopNonce(env, {})).toEqual({ status: 'off' });
+    expect(await readDpopNonce(env, { dpopNonceStrict: true })).toEqual({ status: 'unavailable' });
+    expect(getBundle).not.toHaveBeenCalled();
     const lines = errors.mock.calls.map(([line]) => JSON.parse(String(line)) as unknown);
     expect(lines).toContainEqual({
       event: 'uts.do_rpc.misconfigured_key',
@@ -155,11 +141,6 @@ describe('nonce key resolution', () => {
     });
     expect(lines).toContainEqual({ event: 'uts.dpop.nonce_key_unavailable' });
     expect(errors.mock.calls.flat().join('\n')).not.toContain('short');
-  });
-
-  it('turns nonces off when neither source holds a key', async () => {
-    vi.spyOn(console, 'log').mockImplementation(() => undefined);
-    expect(await readDpopNonce(stsEnv({}), DEVELOPMENT, CTX)).toEqual({ status: 'off' });
   });
 });
 

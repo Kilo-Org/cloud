@@ -15,8 +15,7 @@ export async function firstPartyProof(
   url: string,
   readNonce: DpopNonceRead | undefined
 ): Promise<DpopProof | Response> {
-  const nonce: DpopNonceState =
-    readNonce === undefined ? { status: 'off' } : await readNonce();
+  const nonce: DpopNonceState = readNonce === undefined ? { status: 'off' } : await readNonce();
   if (nonce.status === 'unavailable') return temporarilyUnavailable();
   const nowSeconds = Math.floor(Date.now() / 1000);
   const check = await verifyDpopProof(

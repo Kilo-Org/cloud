@@ -1,7 +1,6 @@
 import { Buffer } from 'node:buffer';
 import { timingSafeEqual } from 'node:crypto';
-import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-import { readDoRpcSigningKey } from '../dos/rpc-auth';
+import { directDoRpcSigningKey } from '../dos/rpc-auth';
 import type { UtsConfig } from '../env';
 import type { SecretsEnv } from '../secrets';
 
@@ -17,15 +16,16 @@ const DOMAIN = 'uts-dpop-nonce-v1';
 const NONCE_PATTERN = /^([0-9]{1,12})\.([A-Za-z0-9_-]{43})$/;
 
 /**
- * The nonce key and enforcement. The key is `UTS_DO_RPC_HMAC_KEY`; the domain label separates
- * its nonce tags from every DO RPC tag. `strict` refuses a proof without a nonce; otherwise only
- * a proof that carries a nonce has it checked.
+ * The nonce key and enforcement. The key is the direct `UTS_DO_RPC_HMAC_KEY` Worker secret, never
+ * the STS bundle, so a refresh never reads STS; the domain label separates its nonce tags from
+ * every DO RPC tag. `strict` refuses a proof without a nonce; otherwise only a proof that carries
+ * a nonce has it checked.
  */
 export type DpopNonceConfig = { key: CryptoKey; strict: boolean };
 
 /**
  * One request's nonce handling. `off`: no key and not strict, so no nonce is issued or checked.
- * `unavailable`: strict but the key cannot be read, so a first-party proof fails closed (503).
+ * `unavailable`: strict but no valid direct key, so a first-party proof fails closed (503).
  */
 export type DpopNonceState =
   | { status: 'off' }
@@ -35,13 +35,12 @@ export type DpopNonceState =
 /** One request's memoized nonce handling (`OAuthDeps.dpopNonce`). */
 export type DpopNonceRead = () => Promise<DpopNonceState>;
 
-/** Resolves the nonce key the way the DO RPC mint does: direct Worker secret, else STS bundle. */
+/** Resolves the nonce key from the direct Worker secret alone, with no STS read. */
 export async function readDpopNonce(
-  env: SecretsEnv,
-  config: Pick<UtsConfig, 'environment' | 'dpopNonceStrict'>,
-  ctx: SecretsExecutionContext
+  env: Pick<SecretsEnv, 'UTS_DO_RPC_HMAC_KEY'>,
+  config: Pick<UtsConfig, 'dpopNonceStrict'>
 ): Promise<DpopNonceState> {
-  const key = await readDoRpcSigningKey(env, config, ctx);
+  const key = await directDoRpcSigningKey(env);
   const strict = config.dpopNonceStrict === true;
   if (key !== null) return { status: 'on', key, strict };
   if (!strict) return { status: 'off' };

@@ -75,10 +75,9 @@ import { type TokenRefusals, auditTokenRefusal, tokenErrorKeepsRefusalSlot } fro
  * token, revokes the family. A code exchange of a client that needs device attestation
  * (`kilo-mobile`) first runs the attestation step (src/attest/gate.ts): two more statements and,
  * for Android, one Play Integrity call, once per code; a retry of an attested exchange runs one.
- * Only the device grant and that attestation step read the runtime secrets (src/secrets.ts); a
- * device grant or attestation whose secret STS cannot deliver answers a retryable 503. The DPoP
- * nonce key (src/oauth/dpop-nonce.ts) is read the DO RPC way: the direct Worker secret with no
- * STS hop, else the isolate's cached bundle within the DO RPC key-read bound.
+ * Only the device grant and that attestation step read the runtime secrets (src/secrets.ts), so a
+ * refresh never waits for STS (the DPoP nonce key is the direct Worker secret alone); a device
+ * grant or attestation whose secret STS cannot deliver answers a retryable 503.
  *
  * A refused exchange or third-party refresh whose statement revoked a grant (a second use of a
  * code, a reused rotated token) publishes the statement's feed entries before it answers; a failed
@@ -723,11 +722,7 @@ async function exchangeCode(request: Request, params: Params, deps: TokenDeps): 
     }
     const device = deviceContext(request, params, identity.client);
     if (device instanceof Response) return device;
-    const proof = await firstPartyProof(
-      request,
-      tokenEndpointUrl(deps.config),
-      deps.dpopNonce
-    );
+    const proof = await firstPartyProof(request, tokenEndpointUrl(deps.config), deps.dpopNonce);
     if (proof instanceof Response) return proof;
     if (identity.client.attestation === 'required') {
       const attestation = await deps.attestation();
@@ -840,11 +835,7 @@ async function refresh(request: Request, params: Params, deps: TokenDeps): Promi
   if (identity.kind === 'first_party') {
     const grantId = grantIdOfFirstPartyRefreshToken(token);
     if (grantId === null) return refuseGrant('refresh_token', client, 'invalid_grant');
-    const proof = await firstPartyProof(
-      request,
-      tokenEndpointUrl(deps.config),
-      deps.dpopNonce
-    );
+    const proof = await firstPartyProof(request, tokenEndpointUrl(deps.config), deps.dpopNonce);
     if (proof instanceof Response) return proof;
     const result = await deps.grants(async grants =>
       grants.refreshFirstParty({
@@ -1008,9 +999,9 @@ export async function handleToken(request: Request, deps: TokenDeps): Promise<Re
     releaseTokenExchangeRefusal(reservation.reservation);
     return failureResponse(error, 'token');
   }
-  // Only a grant refusal keeps the reserved slot: a success, and a device poll still
-  // pending, release it and never spend the writer's refusal window. Every other 4xx keeps
-  // it, including refusals a grant statement already ran for (`access_denied` from an
+  // Only a grant refusal keeps the reserved slot: a success, a device poll still pending, and a
+  // DPoP nonce challenge release it and never spend the writer's refusal window. Every other 4xx
+  // keeps it, including refusals a grant statement already ran for (`access_denied` from an
   // organization refusal, `invalid_scope`, a replayed proof's `invalid_dpop_proof`).
   let refusal = false;
   if (response.status >= 400 && response.status < 500) {

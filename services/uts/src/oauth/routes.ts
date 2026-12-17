@@ -389,7 +389,7 @@ export function oauthService(
   let secretDeps: Promise<SecretDeps> | null = null;
   let dpopNonceState: Promise<DpopNonceState> | null = null;
   const dpopNonce: DpopNonceRead = () => {
-    dpopNonceState ??= readDpopNonce(env, config, ctx);
+    dpopNonceState ??= readDpopNonce(env, config);
     return dpopNonceState;
   };
   const grantOptions = { personalDomainSsoMode: config.personalDomainSsoMode ?? 'observe' };

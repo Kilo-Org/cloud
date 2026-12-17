@@ -2455,7 +2455,12 @@ describe('token endpoint: refused grants', () => {
     ]) {
       expect(tokenErrorKeepsRefusalSlot(400, error)).toBe(true);
     }
-    for (const error of ['authorization_pending', 'slow_down', 'temporarily_unavailable']) {
+    for (const error of [
+      'authorization_pending',
+      'slow_down',
+      'temporarily_unavailable',
+      'use_dpop_nonce',
+    ]) {
       expect(tokenErrorKeepsRefusalSlot(400, error)).toBe(false);
     }
     expect(tokenErrorKeepsRefusalSlot(200, undefined)).toBe(false);

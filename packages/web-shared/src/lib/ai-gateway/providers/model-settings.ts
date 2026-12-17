@@ -1,3 +1,4 @@
+import { isErgoModel } from '@kilocode/web-shared/lib/ai-gateway/providers/amazon';
 import { isClaudeModel } from '@kilocode/web-shared/lib/ai-gateway/providers/anthropic/claude-model';
 import { isOpenAiModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openai';
 import { isGrokModel } from '@kilocode/web-shared/lib/ai-gateway/providers/xai';
@@ -117,7 +118,7 @@ export function getAiSdkProvider(model: string): 'anthropic' | 'openai' | undefi
   if (isClaudeModel(model)) {
     return 'anthropic';
   }
-  if (isOpenAiModel(model) || isGrokModel(model) || isMuseModel(model)) {
+  if (isOpenAiModel(model) || isGrokModel(model) || isMuseModel(model) || isErgoModel(model)) {
     // OpenAI: "While Chat Completions remains supported, Responses is recommended for all new projects."
     // xAI: "The Responses API is the recommended way to interact with xAI models."
     return 'openai';

@@ -697,8 +697,48 @@ export function identityStoreThirdParty(
     revokeClientFamilies: async clientId => {
       const batch = 500;
       const entries: FeedEntry[] = [];
+      // Revoke each batch of active consents and all of their active families in the SAME
+      // transaction: locking the consent rows FOR UPDATE blocks any concurrent `exchangeCode`
+      // (which locks the consent FOR SHARE) from creating a new family between passes, and the
+      // deferred `third_party_consents_require_family_revocation` constraint is satisfied on commit.
       for (;;) {
-        const { revokedCount, batchEntries } = await store.transaction(async tx => {
+        const { revokedConsents, batchEntries } = await store.transaction(async tx => {
+          const { rows: consentRows } = await tx.execute<{ id: string }>(sql`
+            UPDATE ${thirdPartyConsents} AS consent
+            SET status = 'revoked', revoked_at = now()
+            WHERE consent.id IN (
+              SELECT live.id FROM ${thirdPartyConsents} AS live
+              WHERE live.client_id = ${clientId} AND live.status = 'active'
+              ORDER BY live.id LIMIT ${batch} FOR UPDATE OF live
+            ) AND consent.status = 'active'
+            RETURNING consent.id
+          `);
+          if (consentRows.length === 0) return { revokedConsents: 0, batchEntries: [] };
+          const consentIds = consentRows.map(row => row.id);
+          const { rows: familyRows } = await tx.execute<{ id: string }>(sql`
+            UPDATE ${thirdPartyGrantFamilies} AS family
+            SET status = 'revoked', revoked_at = now(), revoke_reason = 'client_blocked'
+            WHERE family.consent_id = ANY(${sql.param(consentIds)}::uuid[])
+              AND family.status = 'active'
+            RETURNING family.id
+          `);
+          if (familyRows.length > 0) {
+            await recordThirdPartyFamilyRevocations(
+              tx,
+              familyRows.map(row => row.id)
+            );
+          }
+          return {
+            revokedConsents: consentRows.length,
+            batchEntries: await feedEntriesOfTransaction(tx),
+          };
+        });
+        entries.push(...batchEntries);
+        if (revokedConsents === 0) break;
+      }
+      // Sweep any remaining active families whose consent was already revoked earlier.
+      for (;;) {
+        const { revokedFamilies, batchEntries } = await store.transaction(async tx => {
           const { rows } = await tx.execute<{ id: string }>(sql`
             UPDATE ${thirdPartyGrantFamilies} AS family
             SET status = 'revoked', revoked_at = now(), revoke_reason = 'client_blocked'
@@ -709,39 +749,18 @@ export function identityStoreThirdParty(
             ) AND family.status = 'active'
             RETURNING family.id
           `);
-          if (rows.length === 0) return { revokedCount: 0, batchEntries: [] };
+          if (rows.length === 0) return { revokedFamilies: 0, batchEntries: [] };
           await recordThirdPartyFamilyRevocations(
             tx,
             rows.map(row => row.id)
           );
-          return { revokedCount: rows.length, batchEntries: await feedEntriesOfTransaction(tx) };
+          return {
+            revokedFamilies: rows.length,
+            batchEntries: await feedEntriesOfTransaction(tx),
+          };
         });
         entries.push(...batchEntries);
-        if (revokedCount === 0) break;
-      }
-      // Revoking active consents after their families prevents any outstanding 60-second
-      // authorization code from redeeming into a new active family (`grants/codes.ts` checks
-      // `consent.status = 'active'`), while `third_party_consents_require_family_revocation`
-      // is satisfied by the family revocations above.
-      for (;;) {
-        const revokedConsents = await store.transaction(async tx => {
-          const { rows } = await tx.execute<{ id: string }>(sql`
-            UPDATE ${thirdPartyConsents} AS consent
-            SET status = 'revoked', revoked_at = now()
-            WHERE consent.id IN (
-              SELECT live.id FROM ${thirdPartyConsents} AS live
-              WHERE live.client_id = ${clientId} AND live.status = 'active'
-                AND NOT EXISTS (
-                  SELECT 1 FROM ${thirdPartyGrantFamilies} AS family
-                  WHERE family.consent_id = live.id AND family.status = 'active'
-                )
-              ORDER BY live.id LIMIT ${batch} FOR UPDATE OF live
-            ) AND consent.status = 'active'
-            RETURNING consent.id
-          `);
-          return rows.length;
-        });
-        if (revokedConsents === 0) break;
+        if (revokedFamilies === 0) break;
       }
       return entries;
     },

@@ -1,15 +1,15 @@
 import { EventEmitter } from 'node:events';
 import { setImmediate } from 'node:timers/promises';
 import { NextRequest, type NextResponse } from 'next/server';
-import { Client, Events } from 'discord.js';
+import { Client, Events, GatewayIntentBits } from 'discord.js';
+import type * as DiscordJS from 'discord.js';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { GET } from './route';
 
 jest.mock('@kilocode/web-shared/lib/constants', () => ({ APP_URL: 'http://localhost:3000' }));
 jest.mock('discord.js', () => ({
+  ...jest.requireActual<typeof DiscordJS>('discord.js'),
   Client: jest.fn(),
-  Events: { ClientReady: 'ready', Error: 'error' },
-  GatewayIntentBits: {},
 }));
 
 let mockListenerId: string | undefined;
@@ -147,6 +147,59 @@ describe('Discord gateway cron authorization', () => {
 });
 
 describe('Discord gateway delivery', () => {
+  it('subscribes only to guild messages and disables unused manager caches', async () => {
+    await startListener();
+    const options = jest.mocked(Client).mock.calls[0][0];
+
+    expect(options.intents).toEqual([GatewayIntentBits.GuildMessages]);
+    expect(options.makeCache).toEqual(expect.any(Function));
+
+    const managers = [
+      'ApplicationCommandManager',
+      'ApplicationEmojiManager',
+      'AutoModerationRuleManager',
+      'BaseGuildEmojiManager',
+      'DMMessageManager',
+      'EntitlementManager',
+      'GuildBanManager',
+      'GuildEmojiManager',
+      'GuildForumThreadManager',
+      'GuildInviteManager',
+      'GuildMemberManager',
+      'GuildMessageManager',
+      'GuildScheduledEventManager',
+      'GuildStickerManager',
+      'GuildTextThreadManager',
+      'MessageManager',
+      'PresenceManager',
+      'ReactionManager',
+      'ReactionUserManager',
+      'StageInstanceManager',
+      'ThreadManager',
+      'ThreadMemberManager',
+      'UserManager',
+      'VoiceStateManager',
+    ];
+
+    for (const name of managers) {
+      const Manager = { [name]: class {} }[name]!;
+      const cache = (
+        options.makeCache as unknown as (
+          managerType: unknown,
+          holds: unknown,
+          manager: unknown
+        ) => { maxSize?: number }
+      )(Manager, undefined, Manager);
+      expect({
+        manager: name,
+        maxSize: cache.maxSize,
+      }).toEqual({
+        manager: name,
+        maxSize: 0,
+      });
+    }
+  });
+
   it('uses the same selected credential for login and forwarding', async () => {
     const selectedToken = 'fixture-selected-bot';
     installServerSecretRead(

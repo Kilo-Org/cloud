@@ -150,13 +150,15 @@ async function main() {
                 `INSERT INTO kilocode_users (
                   id,
                   google_user_email,
+                  normalized_email,
+                  email_domain,
                   google_user_name,
                   google_user_image_url,
                   stripe_customer_id,
                   api_token_pepper,
                   is_bot
                 )
-                VALUES ($1, $2, $3, '', $4, $5, true)`,
+                VALUES ($1, $2, $2, split_part($2, '@', 2), $3, '', $4, $5, true)`,
                 [
                   kiloUserId,
                   email,

@@ -428,7 +428,12 @@ export async function manageAccountCredential(
           ? { ...baseInput, scope: expectedScopes[0] }
           : { ...baseInput, scopes: expectedScopes }
         : { ...baseInput, scope: expectedScopes[0] };
-    const schema = target.kind === 'pat' ? CreatePatRequestSchema : CreateBotKeyRequestSchema;
+    const schema =
+      target.kind === 'pat'
+        ? CreatePatRequestSchema
+        : CreateBotKeyRequestSchema.extend({
+            bot_user_id: CreateBotKeyRequestSchema.shape.bot_user_id.unwrap(),
+          });
     const parsed = schema.safeParse(payload);
     if (!parsed.success) return credentialError(400, 'invalid_credential');
     body = JSON.stringify(parsed.data);

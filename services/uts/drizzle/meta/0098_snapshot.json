@@ -1,5 +1,5 @@
 {
-  "id": "2aff851b-b6a2-4157-bae0-4171c04b1337",
+  "id": "289a86ba-0a4b-409a-a02d-7f56cb8fa80e",
   "prevId": "5b41ab4d-7eeb-4a3d-8c4f-be4c0ae8202b",
   "version": "7",
   "dialect": "postgresql",
@@ -6151,6 +6151,36 @@
           "columns": [
             {
               "expression": "expires_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "secret_crud_confirmations_browser_session_idx": {
+          "name": "secret_crud_confirmations_browser_session_idx",
+          "columns": [
+            {
+              "expression": "browser_session_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "secret_crud_confirmations_account_idx": {
+          "name": "secret_crud_confirmations_account_idx",
+          "columns": [
+            {
+              "expression": "account_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"

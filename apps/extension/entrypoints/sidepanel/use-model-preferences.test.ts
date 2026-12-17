@@ -1,7 +1,17 @@
-import { QueryClient } from '@tanstack/react-query';
-import { describe, expect, it } from 'vitest';
+/* eslint-disable init-declarations, jest/no-hooks, jest/no-untyped-mock-factory, max-dependencies, max-lines, promise/avoid-new, vitest/no-conditional-in-test -- globals are off; fetch stub and branching are installed per case */
+// @vitest-environment jsdom
+
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, renderHook, waitFor } from '@testing-library/react';
+import { createElement } from 'react';
+import type { PropsWithChildren } from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { AccountCredential, SignedInAccount } from '@/src/shared/account-credential';
+import type { KiloGatewayModelOption } from '@/src/shared/kilo-api-client';
 import { ModelPreferencesError } from '@/src/shared/model-preferences-client';
 import { createSerialAsyncChain } from '@/src/shared/serial-async-chain';
+import { AccountCredentialProvider } from './account-credential-context';
+import { useModelPreferences } from './use-model-preferences';
 import {
   applyFavoriteToggle,
   applyFavoriteToggleCompletionUi,
@@ -23,6 +33,51 @@ const retryableError = new ModelPreferencesError('server error', {
   status: 500,
   trpcCode: null,
 });
+
+const favoriteModel: KiloGatewayModelOption = {
+  id: 'model-a',
+  isPreferred: false,
+  name: 'Model A',
+  variants: [],
+};
+
+const createCredential = (): AccountCredential => ({
+  apiBaseUrl: 'https://api.kilo.test',
+  identity: 'grant-a',
+  tokenFor: () => Promise.resolve('bearer-token'),
+});
+
+const signedIn = (identity: string): SignedInAccount => ({ email: 'user@kilo.test', identity });
+
+const createClient = (): QueryClient =>
+  new QueryClient({
+    defaultOptions: { queries: { refetchOnWindowFocus: false, retry: false } },
+  });
+
+const createWrapper = (client: QueryClient, credential: AccountCredential) => {
+  const wrapper = ({ children }: PropsWithChildren) =>
+    createElement(
+      QueryClientProvider,
+      { client },
+      createElement(AccountCredentialProvider, { value: credential }, children)
+    );
+  return wrapper;
+};
+
+const jsonResponse = (body: unknown, status = 200): Response =>
+  Response.json(body, {
+    headers: { 'Content-Type': 'application/json' },
+    status,
+  });
+
+const favoritesResponse = (favorites: string[]): Response =>
+  jsonResponse({ result: { data: { favorites } } });
+
+const mutationSuccessResponse = (): Response =>
+  jsonResponse({ result: { data: { success: true } } });
+
+const errorResponse = (status: number): Response =>
+  jsonResponse({ error: { message: `model preferences error ${status}` } }, status);
 
 describe('favorite list toggle apply', () => {
   it('adds a missing id and removes an existing id', () => {
@@ -200,6 +255,306 @@ describe('favorite toggle completion stale guard', () => {
     await priorToggle;
     await nextToggle;
     expect(order).toStrictEqual(['key-a-start', 'key-a-end', 'key-b-start', 'key-b-end']);
+  });
+});
+
+describe('useModelPreferences hook', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('clears terminal query failures when the identity changes', async () => {
+    let resolveSecondFetch: ((response: Response) => void) | undefined;
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(errorResponse(403))
+      .mockImplementationOnce(
+        () =>
+          new Promise<Response>(resolve => {
+            resolveSecondFetch = resolve;
+          })
+      );
+    vi.stubGlobal('fetch', fetchMock);
+    const wrapper = createWrapper(createClient(), createCredential());
+    const { result, rerender } = renderHook(
+      ({ auth, organizationId }: { auth: SignedInAccount; organizationId: string | undefined }) =>
+        useModelPreferences({ auth, organizationId }),
+      { initialProps: { auth: signedIn('grant-a'), organizationId: 'org-a' }, wrapper }
+    );
+
+    await waitFor(() => {
+      expect(result.current.status).toBe('terminal');
+    });
+
+    rerender({ auth: signedIn('grant-b'), organizationId: 'org-a' });
+    await waitFor(() => {
+      expect(resolveSecondFetch).toBeDefined();
+    });
+
+    expect(result.current.status).toBe('loading');
+    await act(async () => {
+      resolveSecondFetch?.(favoritesResponse(['model-b']));
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(result.current.status).toBe('ready');
+    });
+    expect(result.current.favorites.has('model-b')).toBe(true);
+  });
+
+  it('derives reset status on the key-change render instead of exposing the stale latch', async () => {
+    let resolveSecondFetch: ((response: Response) => void) | undefined;
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(errorResponse(403))
+      .mockImplementationOnce(
+        () =>
+          new Promise<Response>(resolve => {
+            resolveSecondFetch = resolve;
+          })
+      );
+    vi.stubGlobal('fetch', fetchMock);
+    const wrapper = createWrapper(createClient(), createCredential());
+    const statuses: string[] = [];
+    const { result, rerender } = renderHook(
+      ({ auth, organizationId }: { auth: SignedInAccount; organizationId: string | undefined }) => {
+        const current = useModelPreferences({ auth, organizationId });
+        statuses.push(current.status);
+        return current;
+      },
+      { initialProps: { auth: signedIn('grant-a'), organizationId: 'org-a' }, wrapper }
+    );
+
+    await waitFor(() => {
+      expect(result.current.status).toBe('terminal');
+    });
+
+    statuses.length = 0;
+    rerender({ auth: signedIn('grant-b'), organizationId: 'org-a' });
+    await waitFor(() => {
+      expect(resolveSecondFetch).toBeDefined();
+    });
+
+    expect(statuses).not.toContain('terminal');
+    expect(result.current.status).toBe('loading');
+  });
+
+  it('latches terminal mutation errors until the organization changes', async () => {
+    let mutationStarted = false;
+    let resolveMutation: ((response: Response) => void) | undefined;
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        mutationStarted = true;
+        return new Promise<Response>(resolve => {
+          resolveMutation = resolve;
+        });
+      }
+
+      let requestUrl: string;
+      if (typeof input === 'string') {
+        requestUrl = input;
+      } else {
+        requestUrl = input instanceof URL ? input.href : input.url;
+      }
+      if (!mutationStarted || requestUrl.includes('org-b')) {
+        return Promise.resolve(favoritesResponse([]));
+      }
+
+      return Promise.resolve(errorResponse(500));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const wrapper = createWrapper(createClient(), createCredential());
+    const { result, rerender } = renderHook(
+      ({ auth, organizationId }: { auth: SignedInAccount; organizationId: string | undefined }) =>
+        useModelPreferences({ auth, organizationId }),
+      { initialProps: { auth: signedIn('grant-a'), organizationId: 'org-a' }, wrapper }
+    );
+
+    await waitFor(() => {
+      expect(result.current.status).toBe('ready');
+    });
+    act(() => {
+      result.current.toggleFavorite(favoriteModel);
+    });
+    await waitFor(() => {
+      expect(resolveMutation).toBeDefined();
+    });
+    await act(async () => {
+      resolveMutation?.(errorResponse(403));
+      await new Promise(resolve => {
+        setTimeout(resolve, 0);
+      });
+    });
+
+    await waitFor(() => {
+      expect(result.current.status).toBe('terminal');
+    });
+    expect(result.current.toggleError).toBe(false);
+
+    rerender({ auth: signedIn('grant-a'), organizationId: 'org-b' });
+    await waitFor(() => {
+      expect(result.current.status).toBe('ready');
+    });
+  });
+
+  it('sets retryable toggle errors until a toggle succeeds or the key changes', async () => {
+    const mutationOutcomes: Response[] = [
+      errorResponse(500),
+      mutationSuccessResponse(),
+      errorResponse(500),
+    ];
+    const fetchMock = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        return Promise.resolve(mutationOutcomes.shift() ?? mutationSuccessResponse());
+      }
+
+      return Promise.resolve(favoritesResponse([]));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const wrapper = createWrapper(createClient(), createCredential());
+    const { result, rerender } = renderHook(
+      ({ auth, organizationId }: { auth: SignedInAccount; organizationId: string | undefined }) =>
+        useModelPreferences({ auth, organizationId }),
+      { initialProps: { auth: signedIn('grant-a'), organizationId: 'org-a' }, wrapper }
+    );
+
+    await waitFor(() => {
+      expect(result.current.status).toBe('ready');
+    });
+
+    act(() => {
+      result.current.toggleFavorite(favoriteModel);
+    });
+    await waitFor(() => {
+      expect(result.current.toggleError).toBe(true);
+    });
+
+    act(() => {
+      result.current.toggleFavorite(favoriteModel);
+    });
+    await waitFor(() => {
+      expect(result.current.toggleError).toBe(false);
+    });
+
+    act(() => {
+      result.current.toggleFavorite(favoriteModel);
+    });
+    await waitFor(() => {
+      expect(result.current.toggleError).toBe(true);
+    });
+
+    rerender({ auth: signedIn('grant-a'), organizationId: 'org-b' });
+    await waitFor(() => {
+      expect(result.current.status).toBe('ready');
+    });
+    expect(result.current.toggleError).toBe(false);
+  });
+
+  it('ignores stale toggle completions after the query key changes', async () => {
+    let resolveMutation: ((response: Response) => void) | undefined;
+    const fetchMock = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        return new Promise<Response>(resolve => {
+          resolveMutation = resolve;
+        });
+      }
+
+      return Promise.resolve(favoritesResponse([]));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const wrapper = createWrapper(createClient(), createCredential());
+    const { result, rerender } = renderHook(
+      ({ auth, organizationId }: { auth: SignedInAccount; organizationId: string | undefined }) =>
+        useModelPreferences({ auth, organizationId }),
+      { initialProps: { auth: signedIn('grant-a'), organizationId: 'org-a' }, wrapper }
+    );
+
+    await waitFor(() => {
+      expect(result.current.status).toBe('ready');
+    });
+    act(() => {
+      result.current.toggleFavorite(favoriteModel);
+    });
+    await waitFor(() => {
+      expect(resolveMutation).toBeDefined();
+    });
+
+    rerender({ auth: signedIn('grant-a'), organizationId: 'org-b' });
+    await waitFor(() => {
+      expect(result.current.status).toBe('ready');
+      expect(fetchMock.mock.calls.filter(([, init]) => init?.method !== 'POST')).toHaveLength(2);
+    });
+    await act(async () => {
+      await new Promise(resolve => {
+        setTimeout(resolve, 0);
+      });
+    });
+    await act(async () => {
+      resolveMutation?.(errorResponse(403));
+      await new Promise(resolve => {
+        setTimeout(resolve, 0);
+      });
+    });
+
+    expect(result.current.status).toBe('ready');
+    expect(result.current.toggleError).toBe(false);
+
+    rerender({ auth: signedIn('grant-a'), organizationId: 'org-a' });
+    await waitFor(() => {
+      expect(result.current.status).toBe('ready');
+    });
+    expect(result.current.toggleError).toBe(false);
+  });
+
+  it('does not let a stale retryable toggle error leak into the next key', async () => {
+    let resolveMutation: ((response: Response) => void) | undefined;
+    const fetchMock = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        return new Promise<Response>(resolve => {
+          resolveMutation = resolve;
+        });
+      }
+
+      return Promise.resolve(favoritesResponse([]));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const wrapper = createWrapper(createClient(), createCredential());
+    const { result, rerender } = renderHook(
+      ({ auth, organizationId }: { auth: SignedInAccount; organizationId: string | undefined }) =>
+        useModelPreferences({ auth, organizationId }),
+      { initialProps: { auth: signedIn('grant-a'), organizationId: 'org-a' }, wrapper }
+    );
+
+    await waitFor(() => {
+      expect(result.current.status).toBe('ready');
+    });
+    act(() => {
+      result.current.toggleFavorite(favoriteModel);
+    });
+    await waitFor(() => {
+      expect(resolveMutation).toBeDefined();
+    });
+
+    rerender({ auth: signedIn('grant-a'), organizationId: 'org-b' });
+    await waitFor(() => {
+      expect(result.current.status).toBe('ready');
+      expect(fetchMock.mock.calls.filter(([, init]) => init?.method !== 'POST')).toHaveLength(2);
+    });
+    await act(async () => {
+      resolveMutation?.(errorResponse(500));
+      await new Promise(resolve => {
+        setTimeout(resolve, 0);
+      });
+    });
+
+    expect(result.current.status).toBe('ready');
+    expect(result.current.toggleError).toBe(false);
+
+    rerender({ auth: signedIn('grant-a'), organizationId: 'org-a' });
+    await waitFor(() => {
+      expect(result.current.status).toBe('ready');
+    });
+    expect(result.current.toggleError).toBe(false);
   });
 });
 

@@ -609,6 +609,8 @@ export const secretCrudConfirmations = uts.table(
     unique('secret_crud_confirmations_challenge_hash_key').on(table.challengeHash),
     unique('secret_crud_confirmations_code_hash_key').on(table.confirmationCodeHash),
     index('secret_crud_confirmations_expires_idx').using('btree', table.expiresAt),
+    index('secret_crud_confirmations_browser_session_idx').using('btree', table.browserSessionId),
+    index('secret_crud_confirmations_account_idx').using('btree', table.accountId),
     foreignKey({
       columns: [table.browserSessionId],
       foreignColumns: [browserSessions.id],

@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 
 import { authorizeInternalStsOnlyRequest, OPERATOR_SCOPES } from '@/lib/internal-api-auth';
-import { createOperatorRouteHandler } from './operator-route';
+import { createOperatorRouteHandler, OperatorBatchError } from './operator-route';
 
 jest.mock('@/lib/internal-api-auth', () => ({
   authorizeInternalStsOnlyRequest: jest.fn(),
@@ -135,6 +135,25 @@ describe('createOperatorRouteHandler', () => {
     const response = await handler(makeRequest({ mode: 'apply', args: {} }));
     expect(response.status).toBe(403);
     expect(run).not.toHaveBeenCalled();
+  });
+
+  it('surfaces typed OperatorBatchError codes and status without leaking arbitrary error text', async () => {
+    mockAuthorize.mockResolvedValueOnce({ credential: 'sts', scope: OPERATOR_SCOPES.read });
+    const handler = createOperatorRouteHandler({
+      op: 'sample',
+      allowApply: false,
+      argsSchema: z.strictObject({}),
+      run: async () => {
+        throw new OperatorBatchError('directory_not_found', 404);
+      },
+    });
+
+    const response = await handler(makeRequest({ mode: 'dry-run', args: {} }));
+    expect(response.status).toBe(404);
+    await expect(response.json()).resolves.toEqual({ error: 'directory_not_found' });
+    expect(() => new OperatorBatchError('user@example.com', 400)).toThrow(
+      'Invalid operator error code'
+    );
   });
 
   it('rejects non-integer count values from handler so PII cannot leak to CI', async () => {

@@ -13,31 +13,33 @@ export function applyUsagePricing(
     'requested_model' | 'is_free' | 'user_byok' | 'provider' | 'pricing'
   >
 ): number | undefined {
-  const directByok = context.provider === 'direct-byok';
+  const { provider, pricing, requested_model, user_byok } = context;
+  const upstreamCost_mUsd = usage.cost_mUsd;
   const nonInferenceCost_mUsd = usage.nonInferenceCost_mUsd ?? 0;
-  // A direct BYOK quote, including an explicit zero, always wins over token rates.
-  const missingQuote = usage.market_cost == null && usage.cost_mUsd === nonInferenceCost_mUsd;
-  usage.market_cost ??= usage.cost_mUsd;
 
+  // A reported zero sets market_cost. With no quote, the upstream total contains only extras.
+  const estimateDirectByok =
+    provider === 'direct-byok' &&
+    user_byok &&
+    usage.market_cost == null &&
+    upstreamCost_mUsd === nonInferenceCost_mUsd;
   let estimatedInferenceCost_USD: number | undefined;
-  if (context.pricing && (!directByok || (context.user_byok && missingQuote))) {
-    const pricedInference_mUsd = calculateTieredCost_mUsd(
-      context.pricing,
-      context.requested_model,
-      usage
-    );
-    const total_mUsd = pricedInference_mUsd + nonInferenceCost_mUsd;
-    if (!directByok) {
-      // Custom and partner rates replace only the billed inference cost.
-      usage.cost_mUsd = total_mUsd;
-    } else if (Number.isSafeInteger(total_mUsd) && pricedInference_mUsd >= 0) {
-      // Invalid private rates must not prevent recording an otherwise valid usage row.
+  if (pricing && estimateDirectByok) {
+    const inference_mUsd = calculateTieredCost_mUsd(pricing, requested_model, usage);
+    const total_mUsd = inference_mUsd + nonInferenceCost_mUsd;
+    // Invalid private rates must not prevent recording an otherwise valid usage row.
+    if (inference_mUsd >= 0 && Number.isSafeInteger(total_mUsd)) {
       usage.market_cost = total_mUsd;
-      estimatedInferenceCost_USD = pricedInference_mUsd / 1_000_000;
+      estimatedInferenceCost_USD = inference_mUsd / 1_000_000;
     }
+  } else if (pricing && provider !== 'direct-byok') {
+    // Custom and partner rates replace only the billed inference cost.
+    usage.cost_mUsd =
+      calculateTieredCost_mUsd(pricing, requested_model, usage) + nonInferenceCost_mUsd;
   }
 
-  if (context.is_free || context.user_byok || isDelegatedBillingProvider(context.provider)) {
+  usage.market_cost ??= upstreamCost_mUsd;
+  if (context.is_free || user_byok || isDelegatedBillingProvider(provider)) {
     usage.cost_mUsd = 0;
   }
   return estimatedInferenceCost_USD;

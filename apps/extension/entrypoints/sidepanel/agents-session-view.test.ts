@@ -369,8 +369,160 @@ describe('agents blocking cards rendering', () => {
     expect(container.textContent).toContain('File selection');
     expect(container.textContent).toContain('file-a.ts');
     expect(container.textContent).toContain('file-b.ts');
-    expect(container.textContent).toContain('Answer');
+    expect(container.textContent).not.toContain('Answer');
     expect(container.textContent).toContain('Dismiss');
+  });
+
+  it('submits a single-question single-select prompt immediately on option click', () => {
+    const onAnswer = vi.fn(async () => {});
+    const question: StandaloneQuestion = {
+      requestId: 'q-instant',
+      questions: [
+        {
+          question: 'Which file?',
+          header: 'File selection',
+          options: [
+            { label: 'file-a.ts', description: 'First option' },
+            { label: 'file-b.ts', description: 'Second option' },
+          ],
+        },
+      ],
+    };
+
+    const { container } = render(
+      h(AgentsBlockingCards, {
+        activePermission: null,
+        activeQuestion: question,
+        onAnswerQuestion: onAnswer,
+        onRejectQuestion: asyncNoop,
+        onRespondToPermission: asyncNoop,
+      })
+    );
+
+    const optionButton = [...container.querySelectorAll('button')].find(b =>
+      b.textContent?.includes('file-a.ts')
+    );
+    expect(optionButton).not.toBeNull();
+    fireEvent.click(optionButton!);
+
+    expect(onAnswer).toHaveBeenCalledWith('q-instant', [['file-a.ts']]);
+  });
+
+  it('ignores duplicate option clicks while an instant submission is in flight', () => {
+    const pending = Promise.withResolvers<void>();
+    const onAnswer = vi.fn(() => pending.promise);
+    const question: StandaloneQuestion = {
+      requestId: 'q-dedupe',
+      questions: [
+        {
+          question: 'Which file?',
+          header: 'File selection',
+          options: [{ label: 'file-a.ts', description: 'First option' }],
+        },
+      ],
+    };
+
+    const { container } = render(
+      h(AgentsBlockingCards, {
+        activePermission: null,
+        activeQuestion: question,
+        onAnswerQuestion: onAnswer,
+        onRejectQuestion: asyncNoop,
+        onRespondToPermission: asyncNoop,
+      })
+    );
+
+    const optionButton = [...container.querySelectorAll('button')].find(b =>
+      b.textContent?.includes('file-a.ts')
+    );
+    expect(optionButton).not.toBeNull();
+    fireEvent.click(optionButton!);
+    fireEvent.click(optionButton!);
+
+    // eslint-disable-next-line vitest/prefer-called-once -- a duplicate call would fail this count
+    expect(onAnswer).toHaveBeenCalledTimes(1);
+    pending.resolve();
+  });
+
+  it('requires explicit Answer for multi-question prompts', () => {
+    const onAnswer = vi.fn(async () => {});
+    const question: StandaloneQuestion = {
+      requestId: 'q-multi',
+      questions: [
+        {
+          question: 'Which file?',
+          header: 'File selection',
+          options: [{ label: 'file-a.ts', description: 'First option' }],
+        },
+        {
+          question: 'Which mode?',
+          header: 'Mode',
+          options: [{ label: 'fast', description: 'Fast mode' }],
+        },
+      ],
+    };
+
+    const { container } = render(
+      h(AgentsBlockingCards, {
+        activePermission: null,
+        activeQuestion: question,
+        onAnswerQuestion: onAnswer,
+        onRejectQuestion: asyncNoop,
+        onRespondToPermission: asyncNoop,
+      })
+    );
+
+    const optionButtons = [...container.querySelectorAll('button')];
+    fireEvent.click(optionButtons.find(b => b.textContent?.includes('file-a.ts'))!);
+    fireEvent.click(optionButtons.find(b => b.textContent?.includes('fast'))!);
+    expect(onAnswer).not.toHaveBeenCalled();
+
+    const answerButton = [...container.querySelectorAll('button')].find(
+      b => b.textContent?.trim() === 'Answer'
+    );
+    expect(answerButton).not.toBeNull();
+    fireEvent.click(answerButton!);
+
+    expect(onAnswer).toHaveBeenCalledWith('q-multi', [['file-a.ts'], ['fast']]);
+  });
+
+  it('requires explicit Answer when the single question allows multiple selections', () => {
+    const onAnswer = vi.fn(async () => {});
+    const question: StandaloneQuestion = {
+      requestId: 'q-multiple',
+      questions: [
+        {
+          question: 'Which files?',
+          header: 'File selection',
+          multiple: true,
+          options: [{ label: 'file-a.ts', description: 'First option' }],
+        },
+      ],
+    };
+
+    const { container } = render(
+      h(AgentsBlockingCards, {
+        activePermission: null,
+        activeQuestion: question,
+        onAnswerQuestion: onAnswer,
+        onRejectQuestion: asyncNoop,
+        onRespondToPermission: asyncNoop,
+      })
+    );
+
+    const optionButton = [...container.querySelectorAll('button')].find(b =>
+      b.textContent?.includes('file-a.ts')
+    );
+    fireEvent.click(optionButton!);
+    expect(onAnswer).not.toHaveBeenCalled();
+
+    const answerButton = [...container.querySelectorAll('button')].find(
+      b => b.textContent?.trim() === 'Answer'
+    );
+    expect(answerButton).not.toBeNull();
+    fireEvent.click(answerButton!);
+
+    expect(onAnswer).toHaveBeenCalledWith('q-multiple', [['file-a.ts']]);
   });
 });
 
@@ -451,11 +603,7 @@ describe('question card error handling', () => {
     expect(optionBtn).not.toBeNull();
     fireEvent.click(optionBtn!);
 
-    const answerBtn = [...container.querySelectorAll('button')].find(
-      b => b.textContent?.trim() === 'Answer'
-    );
-    expect(answerBtn).not.toBeNull();
-    fireEvent.click(answerBtn!);
+    expect(failingAnswer).toHaveBeenCalledWith('q-err', [['a.ts']]);
 
     await vi.waitFor(() => {
       expect(container.textContent).toContain('Failed to submit answer');
@@ -882,19 +1030,12 @@ describe('agents session view integration', () => {
     const { container } = await renderView();
     expect(container.textContent).toContain('File');
 
-    // Select the option first so Answer is enabled
+    // Clicking the option submits the single-question prompt immediately.
     const optionBtn = [...container.querySelectorAll('button')].find(b =>
       b.textContent?.includes('a.ts')
     );
     expect(optionBtn).not.toBeNull();
     fireEvent.click(optionBtn!);
-
-    // Click Answer
-    const answerBtn = [...container.querySelectorAll('button')].find(
-      b => b.textContent?.trim() === 'Answer'
-    );
-    expect(answerBtn).not.toBeNull();
-    fireEvent.click(answerBtn!);
 
     // Card component catches the error and shows its own inline message
     await vi.waitFor(() => {
@@ -902,10 +1043,10 @@ describe('agents session view integration', () => {
     });
 
     // Buttons should be re-enabled (card component re-enables after error)
-    const answerBtnAfter = [...container.querySelectorAll('button')].find(
-      b => b.textContent?.trim() === 'Answer'
+    const optionBtnAfter = [...container.querySelectorAll('button')].find(b =>
+      b.textContent?.includes('a.ts')
     );
-    expect(answerBtnAfter?.getAttribute('disabled')).toBeNull();
+    expect(optionBtnAfter?.getAttribute('disabled')).toBeNull();
   });
 
   it('shows blocking card error inline when rejectQuestion fails', async () => {

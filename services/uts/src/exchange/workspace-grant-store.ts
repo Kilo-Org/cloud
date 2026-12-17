@@ -6,7 +6,7 @@ import {
   WorktreeGrantDestinationSchema,
   type WorktreeGrantRequestSchema,
 } from '@kilocode/worker-utils/worktree-runtime-grant';
-import { and, eq, isNull, lt, notExists, or, sql } from 'drizzle-orm';
+import { and, eq, isNull, lt, notExists, or, sql, type SQL } from 'drizzle-orm';
 import type { z } from 'zod';
 import { writeAuditEvent } from '../audit/write';
 import type { IdentityStore, UtsDb } from '../db/client';
@@ -37,6 +37,39 @@ type Destination = z.output<typeof WorktreeGrantDestinationSchema>;
 type SidebarRequest = z.output<typeof SidebarGrantRequestSchema>;
 type Admission = { id: string; issuedAt: Date; kid: string };
 
+type WorktreeStoredRow = {
+  browser_session_id: string;
+  accountId: string;
+  orgId: string | null;
+  subjectIssuedAt: string;
+  subjectKid: string;
+  destination: unknown;
+  live: boolean;
+  issued_at: number;
+  deadline: number;
+};
+
+type SidebarStoredRow = {
+  browserSessionId: string;
+  accountId: string;
+  orgId: string | null;
+  subjectIssuedAt: string;
+  subjectKid: string;
+  endedAt: string | null;
+  parent: unknown;
+  live: boolean;
+  deadline: number;
+};
+
+type BrowserDeadlineOptions = {
+  /** A retired sidebar grant id, refused before the session's SSO checks run. */
+  retiredGrantId?: string;
+  /** A proof key distinct from the subject key, refused when revoked. */
+  proofKid?: string;
+  /** A timing predicate evaluated in the SELECT list so SSO checks still run first. */
+  qualifies?: (deadline: typeof browserSessions.expiresAt) => SQL;
+};
+
 async function browserDeadline(
   tx: UtsDb,
   ownerId: string,
@@ -45,47 +78,71 @@ async function browserDeadline(
   issuedAt: string | Date,
   kid: string,
   authority: OrgAuthorityAnswer | null,
-  sessionSso?: OrgAuthority | null
+  sessionSso?: OrgAuthority | null,
+  options: BrowserDeadlineOptions = {}
 ) {
   const issued = sql`${issuedAt instanceof Date ? issuedAt.toISOString() : issuedAt}::timestamptz`;
   const session = browserSessions;
+  const conditions = [
+    eq(session.id, id),
+    eq(session.accountId, ownerId),
+    eq(accounts.status, 'active'),
+    eq(session.status, 'active'),
+    sql`${session.expiresAt} > now() and ${session.idleExpiresAt} > now()`,
+    sql`${issued} >= date_trunc('second', ${session.handleIssuedAt})`,
+    or(isNull(accounts.revokedBefore), sql`${accounts.revokedBefore} < ${issued}`),
+    notExists(
+      tx
+        .select({ id: revocations.subjectId })
+        .from(revocations)
+        .where(
+          and(
+            eq(revocations.kind, 'subject'),
+            eq(revocations.subjectId, ownerId),
+            sql`${revocations.revokedBefore} >= ${issued}`
+          )
+        )
+    ),
+    notExists(
+      tx
+        .select({ kid: runtimeDelegationRevokedKeys.kid })
+        .from(runtimeDelegationRevokedKeys)
+        .where(eq(runtimeDelegationRevokedKeys.kid, kid))
+    ),
+  ];
+  if (options.retiredGrantId !== undefined) {
+    const retiredId = options.retiredGrantId;
+    conditions.push(
+      notExists(
+        tx
+          .select({ id: sidebarRetired.id })
+          .from(sidebarRetired)
+          .where(eq(sidebarRetired.id, retiredId))
+      )
+    );
+  }
+  if (options.proofKid !== undefined && options.proofKid !== kid) {
+    const proofKid = options.proofKid;
+    conditions.push(
+      notExists(
+        tx
+          .select({ kid: runtimeDelegationRevokedKeys.kid })
+          .from(runtimeDelegationRevokedKeys)
+          .where(eq(runtimeDelegationRevokedKeys.kid, proofKid))
+      )
+    );
+  }
+  const qualifies = options.qualifies?.(session.expiresAt) ?? sql<boolean>`true`;
   const [source] = await tx
     .select({
       deadline: session.expiresAt,
+      qualifies,
       ssoConnectionId: session.ssoConnectionId,
       ssoOrganizationId: session.ssoOrganizationId,
     })
     .from(session)
     .innerJoin(accounts, eq(accounts.id, session.accountId))
-    .where(
-      and(
-        eq(session.id, id),
-        eq(session.accountId, ownerId),
-        eq(accounts.status, 'active'),
-        eq(session.status, 'active'),
-        sql`${session.expiresAt} > now() and ${session.idleExpiresAt} > now()`,
-        sql`${issued} >= date_trunc('second', ${session.handleIssuedAt})`,
-        or(isNull(accounts.revokedBefore), sql`${accounts.revokedBefore} < ${issued}`),
-        notExists(
-          tx
-            .select({ id: revocations.subjectId })
-            .from(revocations)
-            .where(
-              and(
-                eq(revocations.kind, 'subject'),
-                eq(revocations.subjectId, ownerId),
-                sql`${revocations.revokedBefore} >= ${issued}`
-              )
-            )
-        ),
-        notExists(
-          tx
-            .select({ kid: runtimeDelegationRevokedKeys.kid })
-            .from(runtimeDelegationRevokedKeys)
-            .where(eq(runtimeDelegationRevokedKeys.kid, kid))
-        )
-      )
-    );
+    .where(and(...conditions));
   if (source === undefined) return undefined;
   if (
     orgId !== null &&
@@ -101,6 +158,7 @@ async function browserDeadline(
     })
   )
     return undefined;
+  if (source.qualifies !== true) return undefined;
   return source.deadline;
 }
 
@@ -159,6 +217,18 @@ export function worktreeGrant(
     // Both non-revoke actions mint: `renew` returns a result the caller signs into a fresh
     // org-scoped runtime token, so it fences the prefetched answer exactly as `issue` does.
     await assertAuthorityFence(tx, ownerId, authority);
+    const storedFields = {
+      browser_session_id: worktrees.browserSessionId,
+      accountId: worktrees.accountId,
+      orgId: worktrees.orgId,
+      subjectIssuedAt: worktrees.subjectIssuedAt,
+      subjectKid: worktrees.subjectKid,
+      destination: worktrees.destination,
+      live: sql<boolean>`${worktrees.deadline} > clock_timestamp()`,
+      issued_at: sql<number>`extract(epoch from ${worktrees.issuedAt})::double precision`,
+      deadline: sql<number>`extract(epoch from ${worktrees.deadline})::double precision`,
+    };
+    let stored: WorktreeStoredRow | undefined;
     if (action === 'issue') {
       if (source === null) return null;
       const deadline = await browserDeadline(
@@ -169,16 +239,14 @@ export function worktreeGrant(
         source.issuedAt,
         source.kid,
         authority,
-        sessionSso
+        sessionSso,
+        {
+          qualifies: sessionDeadline =>
+            sql`${sessionDeadline} >= date_trunc('second', now()) + interval '1 second'`,
+        }
       );
       if (deadline === undefined) return null;
-      const {
-        rows: [timing],
-      } = await tx.execute<{ qualifies: boolean }>(
-        sql`select ${deadline}::timestamptz >= date_trunc('second', now()) + interval '1 second' as qualifies`
-      );
-      if (!timing?.qualifies) return null;
-      await tx
+      const [inserted] = await tx
         .insert(worktrees)
         .values({
           id: grantId,
@@ -192,23 +260,18 @@ export function worktreeGrant(
           issuedAt: sql`date_trunc('second', now())`,
           deadline: sql`least(date_trunc('second', ${deadline}::timestamptz), date_trunc('second', now()) + interval '24 hours')`,
         })
-        .onConflictDoNothing();
+        .onConflictDoNothing()
+        .returning(storedFields);
+      if (inserted !== undefined) stored = inserted;
     }
-    const [stored] = await tx
-      .select({
-        browser_session_id: worktrees.browserSessionId,
-        accountId: worktrees.accountId,
-        orgId: worktrees.orgId,
-        subjectIssuedAt: worktrees.subjectIssuedAt,
-        subjectKid: worktrees.subjectKid,
-        destination: worktrees.destination,
-        live: sql<boolean>`${worktrees.deadline} > clock_timestamp()`,
-        issued_at: sql<number>`extract(epoch from ${worktrees.issuedAt})::double precision`,
-        deadline: sql<number>`extract(epoch from ${worktrees.deadline})::double precision`,
-      })
-      .from(worktrees)
-      .where(and(key, match))
-      .for('update');
+    if (stored === undefined) {
+      const [existing] = await tx
+        .select(storedFields)
+        .from(worktrees)
+        .where(and(key, match))
+        .for('update');
+      stored = existing;
+    }
     if (
       stored === undefined ||
       !stored.live ||
@@ -286,13 +349,21 @@ export function sidebarGrant(
         sql`select pg_advisory_xact_lock(hashtextextended('workspace_sidebar_grant:' || ${grantId}::uuid::text, 0))`
       );
     }
+    const storedFields = {
+      browserSessionId: sidebar.browserSessionId,
+      accountId: sidebar.accountId,
+      orgId: sidebar.orgId,
+      subjectIssuedAt: sidebar.subjectIssuedAt,
+      subjectKid: sidebar.subjectKid,
+      endedAt: sidebar.endedAt,
+      parent: sidebar.parentBinding,
+      live: sql<boolean>`${sidebar.expiresAt} > clock_timestamp()`,
+      deadline: sql<number>`extract(epoch from ${sidebar.expiresAt})::double precision`,
+    };
+    let stored: SidebarStoredRow | undefined;
     if (action === 'register') {
       if (source === undefined) return null;
-      const [retiredRow] = await tx
-        .select({ id: sidebarRetired.id })
-        .from(sidebarRetired)
-        .where(eq(sidebarRetired.id, grantId));
-      if (retiredRow !== undefined) return null;
+      const cutoff = sql`to_timestamp(${parent.deadline}::double precision)`;
       const deadline = await browserDeadline(
         tx,
         ownerId,
@@ -301,23 +372,21 @@ export function sidebarGrant(
         source.issuedAt,
         source.kid,
         authority,
-        sessionSso
+        sessionSso,
+        {
+          retiredGrantId: grantId,
+          qualifies: () =>
+            sql`${cutoff} > clock_timestamp() and ${cutoff} <= now() + interval '24 hours'`,
+        }
       );
       if (deadline === undefined) return null;
-      const cutoff = sql`to_timestamp(${parent.deadline}::double precision)`;
-      const {
-        rows: [timing],
-      } = await tx.execute<{ qualifies: boolean }>(
-        sql`select (${cutoff} > clock_timestamp() and ${cutoff} <= now() + interval '24 hours') as qualifies`
-      );
-      if (!timing?.qualifies) return null;
       const admission = {
         browserSessionId: source.id,
         subjectIssuedAt: source.issuedAt.toISOString(),
         subjectKid: source.kid,
         expiresAt: sql`least(${cutoff}, date_trunc('second', ${deadline}::timestamptz))`,
       };
-      await tx
+      const [inserted] = await tx
         .insert(sidebar)
         .values({
           id: grantId,
@@ -327,33 +396,33 @@ export function sidebarGrant(
           parentBinding: parent,
           ...admission,
         })
-        .onConflictDoNothing();
-      await tx
-        .update(sidebar)
-        .set(admission)
-        .where(
-          and(
-            matches,
-            isNull(sidebar.endedAt),
-            lt(sidebar.subjectIssuedAt, admission.subjectIssuedAt)
+        .onConflictDoNothing()
+        .returning(storedFields);
+      if (inserted !== undefined) {
+        stored = inserted;
+      } else {
+        const [renewed] = await tx
+          .update(sidebar)
+          .set(admission)
+          .where(
+            and(
+              matches,
+              isNull(sidebar.endedAt),
+              lt(sidebar.subjectIssuedAt, admission.subjectIssuedAt)
+            )
           )
-        );
+          .returning(storedFields);
+        if (renewed !== undefined) stored = renewed;
+      }
     }
-    const [stored] = await tx
-      .select({
-        browserSessionId: sidebar.browserSessionId,
-        accountId: sidebar.accountId,
-        orgId: sidebar.orgId,
-        subjectIssuedAt: sidebar.subjectIssuedAt,
-        subjectKid: sidebar.subjectKid,
-        endedAt: sidebar.endedAt,
-        parent: sidebar.parentBinding,
-        live: sql<boolean>`${sidebar.expiresAt} > clock_timestamp()`,
-        deadline: sql<number>`extract(epoch from ${sidebar.expiresAt})::double precision`,
-      })
-      .from(sidebar)
-      .where(matches)
-      .for(action === 'status' ? 'share' : 'update');
+    if (stored === undefined) {
+      const [existing] = await tx
+        .select(storedFields)
+        .from(sidebar)
+        .where(matches)
+        .for(action === 'status' ? 'share' : 'update');
+      stored = existing;
+    }
     if (action === 'revoke') {
       if (stored !== undefined && stored.endedAt === null) {
         await tx
@@ -395,11 +464,6 @@ export function sidebarGrant(
       // cut-off the renewal passed): an unexpired proof from before a renewal is refused
       // even though the renewed parent itself is live.
       if (proofIssuedAt < Math.floor(Date.parse(stored.subjectIssuedAt) / 1000)) return null;
-      const [revokedKid] = await tx
-        .select({ kid: runtimeDelegationRevokedKeys.kid })
-        .from(runtimeDelegationRevokedKeys)
-        .where(eq(runtimeDelegationRevokedKeys.kid, proofKid));
-      if (revokedKid !== undefined) return null;
     }
     if (
       stored.endedAt !== null ||
@@ -413,7 +477,8 @@ export function sidebarGrant(
         stored.subjectIssuedAt,
         stored.subjectKid,
         authority,
-        sessionSso
+        sessionSso,
+        action === 'verify' ? { proofKid } : undefined
       )) === undefined
     )
       return null;

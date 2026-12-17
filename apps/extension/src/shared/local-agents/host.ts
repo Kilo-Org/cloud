@@ -38,7 +38,7 @@ import { createLoopbackDial } from './loopback-transport';
 import type { LoopbackSocketConnect } from './loopback-transport';
 import { createNativeDial } from './native-transport';
 import type { NativeMessagingRuntime } from './native-transport';
-import { isBrokenPairingUrl, parsePairingUrl } from './pairing';
+import { PAIRING_PATH, isBrokenPairingUrl, parsePairingUrl } from './pairing';
 import { savePairingNotice } from './pairing-notice';
 import { redeemPairingKey } from './redeem';
 import type { LocalAgentFetch } from './redeem';
@@ -298,10 +298,19 @@ export const startLocalAgentsHost = (
   let enabled = false;
   let settingsLoaded = false;
   let stopped = false;
+  let lastPublishedStatus: string | undefined = undefined;
 
   const publishStatus = (): Promise<void> =>
     publish(async () => {
-      await saveLocalAgentStatus(storage, statusOf(connections, lastConnectedAt));
+      const snapshot = statusOf(connections, lastConnectedAt);
+      const serialized = JSON.stringify(snapshot);
+
+      if (serialized === lastPublishedStatus) {
+        return;
+      }
+
+      await saveLocalAgentStatus(storage, snapshot);
+      lastPublishedStatus = serialized;
     });
 
   /** Connection-driven bookkeeping must never surface as an unhandled rejection. */
@@ -309,9 +318,8 @@ export const startLocalAgentsHost = (
     void (async (): Promise<void> => {
       try {
         await task();
-        await publishStatus();
       } catch {
-        // Transient bookkeeping and status failures surface through the connection state.
+        // Transient bookkeeping failures surface through the connection state.
       }
     })();
   };
@@ -426,10 +434,6 @@ export const startLocalAgentsHost = (
         );
       })
     );
-
-    if (controllerIds.length > 0) {
-      await publishStatus();
-    }
   };
 
   const addConnection = (
@@ -794,7 +798,6 @@ export const startLocalAgentsHost = (
 
   const stopAll = async (): Promise<void> => {
     await revokeAll('user_stop');
-    await publishStatus();
   };
 
   const handlePanelCommand = (command: LocalAgentPanelCommand): Promise<void> =>
@@ -807,18 +810,23 @@ export const startLocalAgentsHost = (
   });
 
   tabs?.onUpdated.addListener((tabId, changeInfo, tab) => {
-    if (stopped) {
+    if (stopped || (settingsLoaded && !enabled)) {
       return;
     }
-
-    // Only a committed navigation counts; a tab carrying an older fragment does not pair.
-    const url = changeInfo.url ?? '';
-    const endpoint = parsePairingUrl(url);
 
     // A page can open this URL itself; the CLI opens a fresh tab without an opener.
     if (tab.openerTabId !== undefined) {
       return;
     }
+
+    // Only a committed navigation counts; a tab carrying an older fragment does not pair.
+    const { url } = changeInfo;
+
+    if (url === undefined || !url.includes(PAIRING_PATH) || !url.includes('#')) {
+      return;
+    }
+
+    const endpoint = parsePairingUrl(url);
 
     if (endpoint === null) {
       if (isBrokenPairingUrl(url)) {

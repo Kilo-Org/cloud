@@ -1,4 +1,4 @@
-/* eslint-disable eslint/id-length, import/max-dependencies, max-expects, max-lines, promise/prefer-await-to-callbacks, vitest/no-conditional-in-test, typescript-eslint/consistent-type-definitions -- one integration harness asserts each protocol step of the flow, and its fetch fake names the wire field `v` */
+/* eslint-disable eslint/id-length, import/max-dependencies, max-expects, max-lines, promise/avoid-new, promise/prefer-await-to-callbacks, vitest/no-conditional-in-test, typescript-eslint/consistent-type-definitions -- one integration harness asserts each protocol step of the flow, and its fetch fake names the wire field `v` */
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { base64UrlEncode, computeHubMac, decodePairingKey } from './encoding';
@@ -12,7 +12,7 @@ import type {
   LocalAgentStorageKey,
   LocalAgentStorageWatch,
 } from './storage';
-import { loadLocalAgentStatus } from './status';
+import { LOCAL_AGENT_STATUS_STORAGE_KEY, loadLocalAgentStatus } from './status';
 import { LocalAgentRpcError, LOCAL_AGENT_ERROR_CODES } from './jsonrpc';
 import { startLocalAgentsHost } from './host';
 import { LOCAL_AGENTS_COMMAND_MESSAGE } from './commands';
@@ -88,6 +88,11 @@ const createMemoryStorage = (): MemoryStorage => {
     watch,
   };
 };
+
+const flushTasks = (): Promise<void> =>
+  new Promise(resolve => {
+    setTimeout(resolve, 0);
+  });
 
 const framesOf = (sent: string[]) => sent.map(text => recordSchema.parse(JSON.parse(text)));
 
@@ -1409,6 +1414,97 @@ describe('paired CLI state', () => {
     });
     host.stop();
   });
+
+  it('writes status only on real transitions, not for RPCs, controller events, or steady-state ticks', async () => {
+    const harness = createHarness();
+    seedEnabledWithEndpoint(harness.storage);
+    const setItem = vi.spyOn(harness.storage, 'setItem');
+    const statusWrites = () =>
+      setItem.mock.calls.filter(([key]) => key === LOCAL_AGENT_STATUS_STORAGE_KEY).length;
+    const host = startHost(harness);
+    await host.ready;
+    const socket = await connectSocketIfNeeded(harness);
+
+    await completeHandshake(socket);
+    await vi.waitFor(async () => {
+      await expect(loopbackStatus(harness)).resolves.toMatchObject({
+        state: { kind: 'connected' },
+      });
+    });
+    const published = statusWrites();
+
+    expect(published).toBeGreaterThan(0);
+
+    socket.handlers.onText(
+      JSON.stringify({ controllerId: CONTROLLER_ID, type: 'controller.connected' })
+    );
+    socket.handlers.onText(
+      JSON.stringify({
+        controllerId: CONTROLLER_ID,
+        message: {
+          id: 1,
+          jsonrpc: '2.0',
+          method: 'session.open',
+          params: { ...SESSION_OPEN, sessionId: 'session-1' },
+        },
+        type: 'rpc',
+      })
+    );
+    await vi.waitFor(() => {
+      expect(rpcWith(socket.sent, 'id', 1)).toBeDefined();
+    });
+    socket.handlers.onText(
+      JSON.stringify({ controllerId: CONTROLLER_ID, type: 'controller.disconnected' })
+    );
+    await vi.waitFor(async () => {
+      await expect(loadLocalAgentConnectedAgents(harness.storage)).resolves.toStrictEqual([]);
+    });
+
+    harness.listeners.alarm?.({ name: 'kilo-local-agents-watchdog' });
+    await flushTasks();
+
+    expect(statusWrites()).toBe(published);
+
+    harness.clock.now = 2000;
+    socket.handlers.onClose();
+    await vi.waitFor(async () => {
+      await expect(loopbackStatus(harness)).resolves.toMatchObject({ state: { kind: 'backoff' } });
+    });
+    expect(statusWrites()).toBeGreaterThan(published);
+    host.stop();
+  });
+
+  it('publishes an empty status on first load and retries a failed status write', async () => {
+    const harness = createHarness();
+    let failFirstWrite = true;
+    const attempts: unknown[] = [];
+    harness.storage.setItem = (key, value) => {
+      if (key === LOCAL_AGENT_STATUS_STORAGE_KEY) {
+        attempts.push(value);
+
+        if (failFirstWrite) {
+          failFirstWrite = false;
+          throw new Error('status write failed');
+        }
+      }
+
+      harness.storage.items.set(key, value);
+    };
+    const host = startHost(harness);
+    await host.ready;
+
+    expect(attempts).toStrictEqual([{ endpoints: [] }]);
+    expect(harness.storage.items.has(LOCAL_AGENT_STATUS_STORAGE_KEY)).toBe(false);
+
+    harness.storage.notify(LOCAL_AGENT_SETTINGS_STORAGE_KEY);
+    await vi.waitFor(() => {
+      expect(harness.storage.items.get(LOCAL_AGENT_STATUS_STORAGE_KEY)).toStrictEqual({
+        endpoints: [],
+      });
+    });
+    expect(attempts).toHaveLength(2);
+    host.stop();
+  });
 });
 
 describe('broken pairing links', () => {
@@ -1483,6 +1579,56 @@ describe('broken pairing links', () => {
       expect(harness.removeTab).toHaveBeenCalledWith(93);
     });
     expect(harness.removeTab.mock.calls).toStrictEqual([[93]]);
+    host.stop();
+  });
+
+  it('skips URL parsing for tab updates that cannot be pairing navigations', async () => {
+    const harness = createHarness();
+    harness.storage.items.set(LOCAL_AGENT_SETTINGS_STORAGE_KEY, { enabled: true });
+    const host = startHost(harness);
+    await host.ready;
+    const urlParses = { count: 0 };
+    const OriginalUrl = globalThis.URL;
+
+    class CountingUrl extends OriginalUrl {
+      constructor(url: string | URL, base?: string | URL) {
+        if (base === undefined) {
+          super(url);
+        } else {
+          super(url, base);
+        }
+
+        urlParses.count += 1;
+      }
+    }
+
+    const pairingPageUrl = PAIRING_URL.slice(0, PAIRING_URL.indexOf('#'));
+    const hashOnlyUrl = PAIRING_URL.replace('/__kilo_browser_pair', '/');
+
+    vi.stubGlobal('URL', CountingUrl);
+    try {
+      harness.listeners.tabUpdated?.(1, {}, {});
+      harness.listeners.tabUpdated?.(2, { url: 'https://example.com/' }, {});
+      harness.listeners.tabUpdated?.(3, { url: PAIRING_URL }, { openerTabId: 1 });
+      harness.listeners.tabUpdated?.(4, { url: pairingPageUrl }, {});
+      harness.listeners.tabUpdated?.(5, { url: hashOnlyUrl }, {});
+      expect(urlParses.count).toBe(0);
+
+      harness.storage.items.set(LOCAL_AGENT_SETTINGS_STORAGE_KEY, { enabled: false });
+      harness.storage.notify(LOCAL_AGENT_SETTINGS_STORAGE_KEY);
+      await vi.waitFor(() => {
+        expect(harness.alarms.clear).toHaveBeenCalledWith('kilo-local-agents-watchdog');
+      });
+      await flushTasks();
+      urlParses.count = 0;
+      harness.listeners.tabUpdated?.(6, { url: PAIRING_URL }, {});
+      expect(urlParses.count).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    expect(harness.removeTab).not.toHaveBeenCalled();
+    expect(harness.sockets).toHaveLength(0);
     host.stop();
   });
 });

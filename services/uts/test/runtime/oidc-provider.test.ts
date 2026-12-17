@@ -608,6 +608,56 @@ describe('OIDC authorization code flow', () => {
     );
     expect(locationOf(recent).searchParams.get('code')).not.toBeNull();
   });
+
+  it('rejects unsupported response_mode with HTTP 400 directly and accepts response_mode=query', async () => {
+    for (const mode of ['form_post', 'fragment']) {
+      const refused = await call(
+        new Request(await authorizeUrl({ scope: 'openid', response_mode: mode })),
+        oauthDeps(fakeGrants().access, {
+          clients: cimdClients,
+          handoff: approving(new Date()),
+        })
+      );
+      expect(refused.status, mode).toBe(400);
+      expect(await errorOf(refused), mode).toBe('invalid_request');
+    }
+
+    const okGrants = fakeGrants({
+      issueCode: async () => ({ outcome: 'issued', orgRole: null }),
+    });
+    const ok = await call(
+      new Request(await authorizeUrl({ scope: 'openid', response_mode: 'query' })),
+      oauthDeps(okGrants.access, {
+        clients: cimdClients,
+        handoff: approving(new Date()),
+      })
+    );
+    expect(locationOf(ok).searchParams.get('code')).not.toBeNull();
+  });
+
+  it('refuses request and request_uri parameters with OIDC Core 6.1/6.2 error codes', async () => {
+    const withRequest = await call(
+      new Request(await authorizeUrl({ scope: 'openid', request: 'eyJhbGciOiJub25lIn0.e30.' })),
+      oauthDeps(fakeGrants().access, {
+        clients: cimdClients,
+        handoff: approving(new Date()),
+      })
+    );
+    expect(withRequest.status).toBe(400);
+    expect(await errorOf(withRequest)).toBe('request_not_supported');
+
+    const withRequestUri = await call(
+      new Request(
+        await authorizeUrl({ scope: 'openid', request_uri: 'https://client.example.com/req.jwt' })
+      ),
+      oauthDeps(fakeGrants().access, {
+        clients: cimdClients,
+        handoff: approving(new Date()),
+      })
+    );
+    expect(withRequestUri.status).toBe(400);
+    expect(await errorOf(withRequestUri)).toBe('request_uri_not_supported');
+  });
 });
 
 describe('OIDC /userinfo', () => {

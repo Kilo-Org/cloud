@@ -70,9 +70,25 @@ const boxSchema = z.object({
   top: z.number(),
   width: z.number(),
 });
+const contentSchema = z.object({
+  a: z.number(),
+  b: z.number(),
+  c: z.number(),
+  d: z.number(),
+  e: z.number(),
+  f: z.number(),
+  height: z.number(),
+  width: z.number(),
+});
 const boxesPayloadSchema = z.object({
   fields: z.array(boxSchema),
-  owners: z.array(z.object({ box: boxSchema, frameId: z.number().nullable() })),
+  owners: z.array(
+    z.object({
+      box: boxSchema,
+      content: contentSchema.nullable().optional(),
+      frameId: z.number().nullable(),
+    })
+  ),
 });
 const capturedScreenshotSchema = z.object({ dataUrl: z.string() }).loose();
 
@@ -223,12 +239,55 @@ export const readIsolatedSensitivePresence = async (
   return payload.closed ? 'unknown' : 'absent';
 };
 
-const translate = (box: ScreenshotBox, offset: { left: number; top: number }): ScreenshotBox => ({
-  height: box.height,
-  left: box.left + offset.left,
-  top: box.top + offset.top,
-  width: box.width,
-});
+type Affine = {
+  readonly a: number;
+  readonly b: number;
+  readonly c: number;
+  readonly d: number;
+  readonly e: number;
+  readonly f: number;
+};
+
+const SCREENSHOT_MASK_ERROR =
+  'The tab’s frames could not be read, so no screenshot was returned. Try again once the page has loaded.';
+
+const clipBox = (box: ScreenshotBox, width: number, height: number): ScreenshotBox | undefined => {
+  const left = Math.max(box.left, 0);
+  const top = Math.max(box.top, 0);
+  const right = Math.min(box.left + box.width, width);
+  const bottom = Math.min(box.top + box.height, height);
+
+  if (right <= left || bottom <= top) {
+    return undefined;
+  }
+
+  return { height: bottom - top, left, top, width: right - left };
+};
+
+const mapBox = (box: ScreenshotBox, affine: Affine): ScreenshotBox => {
+  const corners = [
+    [box.left, box.top],
+    [box.left + box.width, box.top],
+    [box.left, box.top + box.height],
+    [box.left + box.width, box.top + box.height],
+  ] as const;
+  let minX = Number.POSITIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+
+  for (const [x, y] of corners) {
+    const mappedX = affine.a * x + affine.c * y + affine.e;
+    const mappedY = affine.b * x + affine.d * y + affine.f;
+
+    minX = Math.min(minX, mappedX);
+    minY = Math.min(minY, mappedY);
+    maxX = Math.max(maxX, mappedX);
+    maxY = Math.max(maxY, mappedY);
+  }
+
+  return { height: maxY - minY, left: minX, top: minY, width: maxX - minX };
+};
 
 /**
  * The viewport regions an agent's screenshot must black out: every frame
@@ -241,13 +300,21 @@ export const readIsolatedScreenshotMask = async (
   frames: readonly IsolatedAgentFrame[],
   readableOrigins: readonly string[]
 ): Promise<{ readonly boxes: readonly ScreenshotBox[] } | { readonly error: string }> => {
+  const mainFrame = frames.find(
+    frame => frame.id === String(MAIN_FRAME_ID) && frame.parentId === undefined
+  );
+
+  // Firefox captures the full viewport, not a target clip: the main frame must be granted and its geometry known.
+  if (
+    mainFrame === undefined ||
+    !readableOrigins.some(pattern => originPatternMatches(pattern, mainFrame.origin))
+  ) {
+    return { error: SCREENSHOT_MASK_ERROR };
+  }
+
   const readable = new Set(
     frames
-      .filter(
-        frame =>
-          frame.parentId === undefined ||
-          readableOrigins.some(pattern => originPatternMatches(pattern, frame.origin))
-      )
+      .filter(frame => readableOrigins.some(pattern => originPatternMatches(pattern, frame.origin)))
       .map(frame => frame.id)
   );
   const frameIds = new Set<number>([MAIN_FRAME_ID]);
@@ -269,38 +336,76 @@ export const readIsolatedScreenshotMask = async (
       reports.set(String(frameId), payload);
     }
   }
-  const boxes: ScreenshotBox[] = [];
-  const pending = [{ id: String(MAIN_FRAME_ID), offset: { left: 0, top: 0 } }];
 
-  for (let next = pending.shift(); next !== undefined; next = pending.shift()) {
-    const report = reports.get(next.id);
+  for (const id of frameIds) {
+    if (!reports.has(String(id))) {
+      return { error: SCREENSHOT_MASK_ERROR };
+    }
+  }
 
-    if (report === undefined) {
-      return {
-        error:
-          'The tab’s frames could not be read, so no screenshot was returned. Try again once the page has loaded.',
-      };
+  const collect = (frameId: string, visiting: ReadonlySet<string>): ScreenshotBox[] | undefined => {
+    if (visiting.has(frameId)) {
+      return undefined;
     }
 
-    const { offset } = next;
+    const report = reports.get(frameId);
 
-    boxes.push(...report.fields.map(box => translate(box, offset)));
+    if (report === undefined) {
+      return undefined;
+    }
+
+    const path = new Set(visiting);
+    path.add(frameId);
+    const boxes: ScreenshotBox[] = [...report.fields];
+    const readableChildren: {
+      readonly childId: string;
+      readonly owner: (typeof report.owners)[number];
+    }[] = [];
 
     for (const owner of report.owners) {
       const childId = owner.frameId === null ? undefined : String(owner.frameId);
 
-      if (childId !== undefined && readable.has(childId)) {
-        pending.push({
-          id: childId,
-          offset: { left: offset.left + owner.box.left, top: offset.top + owner.box.top },
-        });
+      if (childId === undefined || !readable.has(childId)) {
+        boxes.push(owner.box);
       } else {
-        boxes.push(translate(owner.box, offset));
+        readableChildren.push({ childId, owner });
       }
     }
-  }
 
-  return { boxes };
+    for (const { childId, owner } of readableChildren) {
+      const childBoxes = collect(childId, path);
+
+      if (childBoxes === undefined) {
+        return undefined;
+      }
+
+      if (childBoxes.length === 0) {
+        continue;
+      }
+
+      const content = owner.content ?? null;
+
+      if (content === null) {
+        // An unmappable child subtree cannot be localized: mask the whole owner box instead.
+        boxes.push(owner.box);
+        continue;
+      }
+
+      for (const box of childBoxes) {
+        const clipped = clipBox(box, content.width, content.height);
+
+        if (clipped !== undefined) {
+          boxes.push(mapBox(clipped, content));
+        }
+      }
+    }
+
+    return boxes;
+  };
+
+  const boxes = collect(String(MAIN_FRAME_ID), new Set());
+
+  return boxes === undefined ? { error: SCREENSHOT_MASK_ERROR } : { boxes };
 };
 
 /**

@@ -707,6 +707,12 @@ export const preflightAgentCall = async (input: AgentPreflightInput): Promise<Ag
   const requiredFrames = targetFrames.flatMap(frame =>
     frame.owner === undefined ? [frame] : [frame.owner, frame]
   );
+
+  // Firefox captures the whole viewport for browser_take_screenshot instead of clipping to the target, so the main frame is always read.
+  if (input.toolName === 'browser_take_screenshot' && input.session.isolatedProbe !== undefined) {
+    requiredFrames.push({ frame: false, origin: mainOrigin });
+  }
+
   const requiredOrigins = new Set<string>(requiredFrames.map(frame => frame.origin));
   // An origin is labelled a frame only when no required document of that origin is the tab's top-level one: a same-site iframe's grant also covers its owner page.
   const frameByOrigin = new Map<string, boolean>();

@@ -3445,6 +3445,13 @@
       "when": 1797491020792,
       "tag": "0491_bouncer_usage_event_outbox_retention_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 492,
+      "version": "7",
+      "when": 1797494075621,
+      "tag": "0492_cli_sessions_v2_cloud_agent_candidates_index",
+      "breakpoints": true
     }
   ]
 }

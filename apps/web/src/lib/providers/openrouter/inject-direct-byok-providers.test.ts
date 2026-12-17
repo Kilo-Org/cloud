@@ -103,6 +103,28 @@ describe('injectDirectByokProviders', () => {
     expect(slugs).not.toContain('zai-coding');
   });
 
+  test('does not list a variant alias for a key serving only the standard model', async () => {
+    const base = '~z-ai/glm-latest';
+    const alias = `${base}:tee`;
+    const variant = snapshotModel(base, 'GLM Latest TEE');
+    if (!variant.endpoint) throw new Error('expected endpoint');
+    variant.endpoint.variant = 'tee';
+    const result = await injectDirectByokProviders(
+      [...providers, snapshotProvider('tee-host', [variant])],
+      {
+        [alias]: {
+          id: alias,
+          name: variant.name,
+          endpoints: [],
+          alias_target: { slug: 'z-ai/glm-5.2:tee' },
+        },
+      }
+    );
+    expect(result.find(p => p.slug === 'synthetic')?.models.map(model => model.slug)).not.toContain(
+      base
+    );
+  });
+
   test('lists the snapshot latest aliases of the models a listing serves like their target', async () => {
     const aliasedProviders = [
       ...providers,

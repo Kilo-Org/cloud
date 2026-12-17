@@ -144,6 +144,7 @@ test('the workflow choices are the registry ids, in order', () => {
     'revoke-device-sessions-for-secret-rotation',
     'backfill-free-trial-end-at',
     'cleanup-stale-membership-removals',
+    'bind-directory-root-organization',
   ]);
   assert.deepEqual(workflow.on.workflow_dispatch.inputs.script_id.options, [
     ...SCRIPT_IDS,
@@ -1115,6 +1116,89 @@ test('cleanup-stale-membership-removals validates cutoff and parses dry-run and 
     affectedOrganizationsBefore: 29,
     deletedTotal: 46,
     staleRemovalsRemaining: 0,
+  });
+});
+
+test('bind-directory-root-organization validates ids and parses dry-run and apply state', () => {
+  const ids = [
+    '--organization-id=0b6c1f43-2d9e-4b7a-9f1e-5a3c2d1e0f9a',
+    '--directory-id=directory_01KTPAFJ8MGCYJ0NET1JE35A4Z',
+    '--workos-organization-id=org_01KTKYYTSMTJFSF4GFPK6A0JKC',
+  ];
+  for (const [replaced, code] of [
+    ['--organization-id=not-a-uuid', 'invalid_organization_id'],
+    ['--directory-id=directory_group_01MA1FTS9T86629QS07F5PRN43', 'invalid_directory_id'],
+    ['--workos-organization-id=org_01KTKYYTSMTJFSF4GFPK6A0JKC;', 'invalid_workos_organization_id'],
+  ]) {
+    const prefix = replaced.slice(0, replaced.indexOf('='));
+    assert.throws(
+      () =>
+        buildCommand(
+          'bind-directory-root-organization',
+          'dry-run',
+          ids.map(arg => (arg.startsWith(`${prefix}=`) ? replaced : arg))
+        ),
+      err => err instanceof OperatorArgumentError && err.code === code
+    );
+  }
+  assert.throws(
+    () => buildCommand('bind-directory-root-organization', 'dry-run', ids.slice(1)),
+    err => err instanceof OperatorArgumentError && err.code === 'missing_required_flag'
+  );
+  assert.throws(
+    () => buildCommand('bind-directory-root-organization', 'apply', [...ids, '--execute']),
+    err => err instanceof OperatorArgumentError && err.code === 'runner_adds_execute'
+  );
+
+  const dryRun = runCli(
+    args('bind-directory-root-organization', 'dry-run', 'read', JSON.stringify(ids)),
+    {
+      env: {
+        ...leaseEnv('read'),
+        STUB_STDOUT: [
+          'Database host: db.example.test',
+          'Mode: dry run',
+          'Target root eligible: yes',
+          'Target root already bound: no',
+          'Other organizations bound to directory: 0',
+        ].join('\n'),
+      },
+    }
+  );
+  assert.equal(dryRun.status, 0, dryRun.stderr);
+  assert.doesNotMatch(dryRun.argv, /--execute/);
+  assert.deepEqual(dryRun.summary.result, {
+    mode: 'dry-run',
+    targetRootEligible: true,
+    targetRootAlreadyBound: false,
+    otherBoundOrganizations: 0,
+    updated: null,
+  });
+
+  const apply = runCli(
+    args('bind-directory-root-organization', 'apply', 'write', JSON.stringify(ids)),
+    {
+      env: {
+        ...leaseEnv('write'),
+        STUB_STDOUT: [
+          'Database host: db.example.test',
+          'Mode: execute',
+          'Target root eligible: yes',
+          'Target root already bound: no',
+          'Other organizations bound to directory: 0',
+          'Updated: 1',
+        ].join('\n'),
+      },
+    }
+  );
+  assert.equal(apply.status, 0, apply.stderr);
+  assert.match(apply.argv, /--execute --yes/);
+  assert.deepEqual(apply.summary.result, {
+    mode: 'apply',
+    targetRootEligible: true,
+    targetRootAlreadyBound: false,
+    otherBoundOrganizations: 0,
+    updated: 1,
   });
 });
 

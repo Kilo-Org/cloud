@@ -54,6 +54,7 @@ asserts they match. The initial allowlist is four counts-only scripts:
 - `revoke-device-sessions-for-secret-rotation` (read lane for dry-run, write lane for apply)
 - `backfill-free-trial-end-at` (write lane, apply only)
 - `cleanup-stale-membership-removals` (read lane for dry-run, write lane for apply)
+- `bind-directory-root-organization` (read lane for dry-run, write lane for apply)
 
 Each entry declares:
 

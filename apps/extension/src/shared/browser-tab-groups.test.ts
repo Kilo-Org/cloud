@@ -234,6 +234,46 @@ describe('browser tab groups', () => {
     ]);
   });
 
+  it('updates a recorded group synchronously and writes the ended session once', async () => {
+    const update = createUpdateMock();
+    const tabGroupOf = vi.fn(async () => 3);
+    const write = vi.fn(async () => undefined);
+    const controller = createBrowserTabGroupController({
+      api: { group: async () => 3, tabGroupOf, update },
+      persistence: { read: async () => undefined, write },
+    });
+    await controller.openSession({ controllerId: 'c1', sessionHandle: 's1', title: 'Report' });
+    await controller.shareActiveTab({ sessionHandle: 's1', tabId: 17 });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    update.mockClear();
+    tabGroupOf.mockClear();
+    write.mockClear();
+
+    const firstWrite = Promise.withResolvers<void>();
+    let closeWrites = 0;
+
+    write.mockImplementation(async () => {
+      closeWrites++;
+      if (closeWrites === 1) {
+        await firstWrite.promise;
+      }
+    });
+
+    const closing = controller.closeSession({ sessionHandle: 's1' });
+
+    // The recorded id needs no tab lookup or async hop before the update starts.
+    expect(tabGroupOf).not.toHaveBeenCalled();
+    expect(update).toHaveBeenCalledWith(3, {
+      collapsed: true,
+      color: 'grey',
+      title: 'Kilo · ended',
+    });
+    await closing;
+    firstWrite.resolve();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(write).toHaveBeenCalledTimes(1);
+  });
+
   it('resolves closeSession for an unknown session without throwing', async () => {
     const update = createUpdateMock();
     const controller = createBrowserTabGroupController({ api: { update } });

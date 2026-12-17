@@ -698,9 +698,9 @@ describe('Session Sync bulk descendant authorization', () => {
     postgres({});
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const startedAt = Date.now();
-    expect(
-      await f.service.authorizeUpload({ handle: f.handle, sessionID: nativeId() })
-    ).toEqual({ retryable: 'ownership_unproven' });
+    expect(await f.service.authorizeUpload({ handle: f.handle, sessionID: nativeId() })).toEqual({
+      retryable: 'ownership_unproven',
+    });
     const elapsed = Date.now() - startedAt;
     // The wait is bounded by the authorization budget, not by the caller's retry.
     expect(elapsed).toBeGreaterThanOrEqual(500);

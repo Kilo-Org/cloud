@@ -373,19 +373,16 @@ describe('POST /par for kilo-web', () => {
     expect(grants.calls).toMatchObject([{ method: 'consumeJti', input: { jti } }]);
 
     let handedUrl: URL | undefined;
-    const response = await call(
-      authorizeWith({ client_id: 'kilo-web', request_uri: requestUri }),
-      {
-        ...deps,
-        secretDeps: async () => ({
-          ...(await deps.secretDeps()),
-          handoff: async request => {
-            handedUrl = new URL(request.url);
-            return { status: 'interaction', response: new Response('sign-in') };
-          },
-        }),
-      }
-    );
+    const response = await call(authorizeWith({ client_id: 'kilo-web', request_uri: requestUri }), {
+      ...deps,
+      secretDeps: async () => ({
+        ...(await deps.secretDeps()),
+        handoff: async request => {
+          handedUrl = new URL(request.url);
+          return { status: 'interaction', response: new Response('sign-in') };
+        },
+      }),
+    });
     expect(response.status).toBe(200);
     expect(handedUrl?.searchParams.get('client_assertion')).toBeNull();
     expect(handedUrl?.searchParams.get('client_id')).toBe('kilo-web');

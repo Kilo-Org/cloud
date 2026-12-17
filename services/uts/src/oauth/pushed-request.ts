@@ -83,11 +83,7 @@ export async function resolvePushedRequest(
     return { status: 'refused' };
   }
   const pushed = PushedRequestSchema.safeParse(value);
-  if (
-    !pushed.success ||
-    pushed.data.clientId !== clientId ||
-    pushed.data.exp * 1000 <= nowMs
-  ) {
+  if (!pushed.success || pushed.data.clientId !== clientId || pushed.data.exp * 1000 <= nowMs) {
     return { status: 'refused' };
   }
   let fresh: boolean;

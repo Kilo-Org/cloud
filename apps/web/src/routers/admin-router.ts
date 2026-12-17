@@ -156,6 +156,7 @@ import { revokeUserSessions } from '@/lib/user/session-revocation';
 import { blockUser } from '@/lib/user/block';
 import {
   isRetryableRecoveryError,
+  RecoveryMailboxOwnedElsewhereError,
   resetAccountToMagicLink,
   type MagicLinkRecoveryResult,
 } from '@/lib/user/account-recovery';
@@ -1101,6 +1102,14 @@ export const adminRouter = createTRPCRouter({
         try {
           recovery = await resetAccountToMagicLink(input.userId);
         } catch (error) {
+          if (error instanceof RecoveryMailboxOwnedElsewhereError) {
+            throw new TRPCError({
+              code: 'CONFLICT',
+              message:
+                "Account recovery did not run: another account already signs in with this user's email address. Resolve the duplicate before resetting.",
+              cause: error,
+            });
+          }
           // The reset runs in one transaction, so a failed revocation also
           // keeps the provider rows: never report a recovery that left the
           // prior holder signed in. A transient failure is a CONFLICT, which

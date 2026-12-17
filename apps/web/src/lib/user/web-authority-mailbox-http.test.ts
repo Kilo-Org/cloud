@@ -417,8 +417,9 @@ proof('signed Web authority mailbox retries', () => {
           })
         );
       }
-      const [, securityEffect] = await queued();
+      const [, securityEffect, ...rest] = await queued();
       if (!securityEffect) throw new Error('missing security effect');
+      if (effect === 'account_recovery') expect(rest).toEqual([]);
       await due(first.operation_id);
       const result = await drain(row => {
         expect(row.operation_id).toBe(securityEffect.operation_id);

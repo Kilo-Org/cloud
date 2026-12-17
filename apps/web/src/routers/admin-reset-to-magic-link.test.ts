@@ -169,7 +169,10 @@ async function insertPasskey(userId: string, authenticator: TestAuthenticator) {
 async function accountState(userId: string) {
   const [user] = await db.select().from(kilocode_users).where(eq(kilocode_users.id, userId));
   const providers = await db
-    .select({ provider: user_auth_provider.provider })
+    .select({
+      provider: user_auth_provider.provider,
+      provider_account_id: user_auth_provider.provider_account_id,
+    })
     .from(user_auth_provider)
     .where(eq(user_auth_provider.kilo_user_id, userId));
   const sessions = await db
@@ -394,7 +397,7 @@ async function holdInserts(
 }
 
 describe('admin.users.resetToMagicLinkLogin', () => {
-  test('removes providers and passkeys and evicts every live credential of the prior holder', async () => {
+  test('leaves only the mailbox email method and evicts every live credential of the prior holder', async () => {
     const admin = await insertTestUser({ is_admin: true });
     const { user } = await insertHeldAccount();
 
@@ -404,7 +407,9 @@ describe('admin.users.resetToMagicLinkLogin', () => {
     });
 
     const after = await accountState(user.id);
-    expect(after.providers).toEqual([]);
+    expect(after.providers).toEqual([
+      { provider: 'email', provider_account_id: user.google_user_email },
+    ]);
     expect(after.user.api_token_pepper).not.toBe('prior-holder-api-pepper');
     expect(after.user.api_token_pepper).toEqual(expect.any(String));
     expect(isWebSessionCurrent('prior-holder-web-pepper', after.user)).toBe(false);

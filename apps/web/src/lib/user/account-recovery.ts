@@ -8,7 +8,7 @@ import {
   platform_bot_grants,
   user_auth_provider,
 } from '@kilocode/db/schema';
-import { normalizeEmail } from '@kilocode/web-shared/lib/email-address';
+import { getDeliveredEmailAddress, normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
@@ -21,9 +21,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
 import { deleteUserPasskeys, revokeUserSessions } from '@/lib/user/session-revocation';
 import {
-  credentialRemovalAuthorityEvent,
   enqueueUserAuthority,
-  providerRemovalEvent,
   revokeInternalReadProxyForSubjects,
   webAuthorityEnabled,
   withWebAuthorityWriter,
@@ -41,15 +39,49 @@ export type MagicLinkRecoveryResult = {
   rotationId: string;
 };
 
+/** The account's primary mailbox is already the email sign-in method of another account. */
+export class RecoveryMailboxOwnedElsewhereError extends Error {
+  constructor() {
+    super('The primary mailbox is the email sign-in method of another account');
+    this.name = 'RecoveryMailboxOwnedElsewhereError';
+  }
+}
+
+async function requireMailboxMethodOwner(
+  tx: DrizzleTransaction,
+  kiloUserId: string,
+  mailbox: string
+) {
+  const [owner] = await tx
+    .select({ kilo_user_id: user_auth_provider.kilo_user_id })
+    .from(user_auth_provider)
+    .where(
+      and(
+        eq(user_auth_provider.provider, 'email'),
+        eq(user_auth_provider.provider_account_id, mailbox)
+      )
+    )
+    .for('update');
+  if (owner && owner.kilo_user_id !== kiloUserId) throw new RecoveryMailboxOwnedElsewhereError();
+  return owner !== undefined;
+}
+
 /**
  * Resets an account to magic-link sign-in and evicts whoever held it.
  *
- * Removing the provider rows alone restores the owner's access but leaves a
- * prior holder signed in, so the same transaction rotates the browser-session
- * and API-token peppers, revokes the remaining sessions through
- * `revokeUserSessions`, and deletes the account's passkeys, which sign in by
- * credential id alone. A failure in any step rolls back the provider deletion
- * with it.
+ * The account keeps exactly one sign-in method, the email method for its
+ * delivered primary mailbox. Removing the other provider rows alone restores the
+ * owner's access but leaves a prior holder signed in, so the same transaction
+ * rotates the browser-session and API-token peppers, revokes the remaining
+ * sessions through `revokeUserSessions`, and deletes the account's passkeys,
+ * which sign in by credential id alone. A failure in any step rolls back the
+ * provider deletion with it.
+ *
+ * Removed methods and passkeys are not retired as standalone authority effects:
+ * UTS would apply each removal before it learns of the email method and
+ * quarantine the account for having none left. The `revoke` advances the
+ * authority version instead, so the next mirror snapshot carries the email
+ * method and UTS adds it before it retires what the snapshot no longer lists.
  *
  * Returns null when the user does not exist.
  */
@@ -60,11 +92,6 @@ export async function resetAccountToMagicLink(
   const actor = 'system:account-recovery';
   const revocation = { kind: 'revoke', body: { actor, reason: 'account_recovery' } } as const;
   const sourceProviders = eq(user_auth_provider.kilo_user_id, kiloUserId);
-  const providerEffects = (rows: { provider: string; provider_account_id: string }[]) =>
-    rows
-      .map(row => providerRemovalEvent(row, actor))
-      .filter(event => event !== undefined)
-      .sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right)));
   const apply = async (tx: DrizzleTransaction, capture = true) => {
     const [user] = await tx
       .update(kilocode_users)
@@ -139,60 +166,58 @@ export async function resetAccountToMagicLink(
     if (!webAuthorityEnabled()) {
       await revokeInternalReadProxyForSubjects(tx, [kiloUserId], 'permission_revoked');
     }
-    const removed = await tx.delete(user_auth_provider).where(sourceProviders).returning({
-      provider: user_auth_provider.provider,
-      provider_account_id: user_auth_provider.provider_account_id,
-    });
+    const mailbox = getDeliveredEmailAddress(user.email);
+    const keepsMailbox = await requireMailboxMethodOwner(tx, kiloUserId, mailbox);
+    const removed = await tx
+      .delete(user_auth_provider)
+      .where(
+        and(
+          sourceProviders,
+          sql`(${user_auth_provider.provider}, ${user_auth_provider.provider_account_id}) <> ('email', ${mailbox})`
+        )
+      )
+      .returning({ provider: user_auth_provider.provider });
+    if (!keepsMailbox) {
+      await tx.insert(user_auth_provider).values({
+        kilo_user_id: kiloUserId,
+        provider: 'email',
+        provider_account_id: mailbox,
+        email: mailbox,
+        avatar_url: '',
+      });
+    }
 
     const revokedSessionIds = await revokeUserSessions(tx, kiloUserId, {
       stepUp: 'account_recovery',
       deviceSession: 'account_recovery',
     });
-    const passkeyIds =
-      capture && webAuthorityEnabled()
-        ? (
-            await tx
-              .select({ id: passkey_credentials.credential_id })
-              .from(passkey_credentials)
-              .where(eq(passkey_credentials.kilo_user_id, kiloUserId))
-              .orderBy(passkey_credentials.credential_id)
-          ).map(row => row.id)
-        : [];
     const removedPasskeyCount = await deleteUserPasskeys(tx, kiloUserId);
     if (capture && webAuthorityEnabled()) {
-      await enqueueUserAuthority(
-        tx,
-        kiloUserId,
-        revocation,
-        ...providerEffects(removed),
-        ...passkeyIds.map(credential_id =>
-          credentialRemovalAuthorityEvent({ kind: 'passkey', credential_id }, actor)
-        )
-      );
+      await enqueueUserAuthority(tx, kiloUserId, revocation);
     }
 
     return {
       removedProviders: removed.map(row => row.provider),
-      removed,
       removedPasskeyCount,
       revokedSessionIds,
     };
   };
-  let keys: string[] = [];
-  const keyEffects = () =>
-    keys.map(credential_id =>
-      credentialRemovalAuthorityEvent({ kind: 'passkey', credential_id }, actor)
-    );
   const outcome = (await requiresWebAuthorityHold(kiloUserId))
     ? await runHeldWebAuthorityMutation({
         subject: kiloUserId,
         async plan(tx) {
           const [user] = await tx
-            .select({ id: kilocode_users.id, pepper: kilocode_users.web_session_pepper })
+            .select({
+              id: kilocode_users.id,
+              email: kilocode_users.google_user_email,
+              pepper: kilocode_users.web_session_pepper,
+            })
             .from(kilocode_users)
             .where(eq(kilocode_users.id, kiloUserId))
             .for('update');
           if (!user) return null;
+          // Refuse before UTS holds the subject, not after it prepared.
+          await requireMailboxMethodOwner(tx, kiloUserId, getDeliveredEmailAddress(user.email));
           const providers = await tx
             .select({
               provider: user_auth_provider.provider,
@@ -203,32 +228,24 @@ export async function resetAccountToMagicLink(
             .where(sourceProviders)
             .orderBy(user_auth_provider.provider, user_auth_provider.provider_account_id)
             .for('update');
-          keys = (
-            await tx
-              .select({ id: passkey_credentials.credential_id })
-              .from(passkey_credentials)
-              .where(eq(passkey_credentials.kilo_user_id, kiloUserId))
-              .orderBy(passkey_credentials.credential_id)
-              .for('update')
-          ).map(key => key.id);
+          await tx
+            .select({ id: passkey_credentials.credential_id })
+            .from(passkey_credentials)
+            .where(eq(passkey_credentials.kilo_user_id, kiloUserId))
+            .for('update');
           return {
             mutation: [
               'account-recovery',
+              user.email,
               user.pepper,
               ...providers.flatMap(row => [row.provider, row.provider_account_id, row.created]),
             ],
-            effects: [revocation, ...providerEffects(providers), ...keyEffects()],
+            effects: [revocation],
           };
         },
         async apply(tx) {
           const value = await apply(tx, false);
-          return {
-            value,
-            effects:
-              value && value.removedPasskeyCount === keys.length
-                ? [revocation, ...providerEffects(value.removed), ...keyEffects()]
-                : [],
-          };
+          return { value, effects: value ? [revocation] : [] };
         },
       })
     : await withWebAuthorityWriter(apply);

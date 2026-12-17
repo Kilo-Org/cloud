@@ -109,7 +109,10 @@ describe('Cloudflare AWS binding for commit signing', () => {
     })
       .signCommit(input)
       .catch((value: unknown) => value);
-    expect(error).toMatchObject({ reason: 'signing_unavailable', errorCode: 'SigningFailed' });
+    expect(error).toMatchObject({
+      reason: 'signing_unavailable',
+      errorCode: 'FederatedFetchFailed',
+    });
     expect(String(error)).not.toContain('private-claims');
     expect(JSON.stringify(error)).not.toContain('private-claims');
   });

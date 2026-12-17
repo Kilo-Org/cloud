@@ -132,7 +132,13 @@ export function createAwsKmsClient(options: AwsKmsClientOptions) {
     const request = new Request(url, { ...init, redirect: 'manual' });
     request.headers.set('x-amz-content-sha256', await sha256Hex(init.body));
     request.signal.throwIfAborted();
-    const response = await options.federatedFetch(request);
+    let response: Response;
+    try {
+      response = await options.federatedFetch(request);
+    } catch {
+      // Binding errors can contain identity claims, including in the message.
+      throw new AwsRequestError(0, 'FederatedFetchFailed');
+    }
     return checkAwsResponse(response, readKmsErrorCode);
   }
 

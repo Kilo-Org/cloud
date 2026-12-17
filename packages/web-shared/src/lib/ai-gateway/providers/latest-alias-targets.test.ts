@@ -39,6 +39,44 @@ function stored(...entries: LatestAliasTarget[]) {
 }
 
 describe('updateLatestAliasTargets', () => {
+  it('drops variant pins and pending switches even when the upstream alias disappears', () => {
+    const tee = `${ALIAS}:tee`;
+    const free = `${ALIAS}:free`;
+    const target = 'vendor/model';
+    const previous = stored(
+      { alias: ALIAS, target },
+      {
+        alias: tee,
+        target,
+        pending: { target: 'vendor/new', effective_at: new Date(NOW).toISOString() },
+      },
+      { alias: free, target: `${target}:free` }
+    );
+    expect(
+      updateLatestAliasTargets({
+        previous,
+        models: { [tee]: model(tee, target), [target]: model(target) },
+        createdAtMs: new Map(),
+        nowMs: NOW,
+      })
+    ).toEqual([{ alias: ALIAS, target }]);
+  });
+
+  it('only pins unsuffixed aliases, regardless of the target suffix', () => {
+    const target = 'vendor/model:free';
+    const variants = [`${ALIAS}:free`, `${ALIAS}:tee`, `${ALIAS}:future`];
+    const catalog = models(target, target);
+    for (const id of variants) catalog[id] = model(id, target);
+    expect(
+      updateLatestAliasTargets({
+        previous: new Map(),
+        models: catalog,
+        createdAtMs: new Map(),
+        nowMs: NOW,
+      })
+    ).toEqual([{ alias: ALIAS, target }]);
+  });
+
   it('takes the live target at once for an alias without a stored target', () => {
     expect(
       updateLatestAliasTargets({
@@ -251,6 +289,15 @@ describe('updateLatestAliasTargets', () => {
 });
 
 describe('applyLatestAliasTargets', () => {
+  it('applies a stored pin when a listed alias temporarily has no target', () => {
+    const target = 'vendor/old';
+    const result = applyLatestAliasTargets(
+      { [ALIAS]: model(ALIAS), [target]: model(target) },
+      stored({ alias: ALIAS, target })
+    );
+    expect(result[ALIAS]?.alias_target?.slug).toBe(target);
+  });
+
   it('points an alias at its stored target', () => {
     const live = models('vendor/new', 'vendor/old', 'vendor/new');
     const result = applyLatestAliasTargets(live, stored({ alias: ALIAS, target: 'vendor/old' }));
@@ -258,12 +305,12 @@ describe('applyLatestAliasTargets', () => {
     expect(live[ALIAS]?.alias_target?.slug).toBe('vendor/new');
   });
 
-  it('falls back to the live target when the stored target is not in the catalog', () => {
+  it('leaves the alias unresolved when the stored target is not in the catalog', () => {
     const result = applyLatestAliasTargets(
       models('vendor/new', 'vendor/new'),
       stored({ alias: ALIAS, target: 'vendor/gone' })
     );
-    expect(result[ALIAS]?.alias_target?.slug).toBe('vendor/new');
+    expect(result[ALIAS]).toEqual(model(ALIAS));
   });
 });
 

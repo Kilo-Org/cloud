@@ -15,6 +15,10 @@ import type {
   OrganizationFeatures,
 } from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
 import { readOrganizationFeatures } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
+import {
+  canPinAlias,
+  readLatestAliasTargets,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/latest-alias-targets';
 import { readEnkryptLimits } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/limits';
 import { readAnthropicUserProfilesSettings } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/settings';
 import { readConfiguredAnthropicUserProfileHashKey } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/hash-key';
@@ -73,6 +77,11 @@ export const adminGatewayConfigRouter = createTRPCRouter({
       await mergeIntoConfig(config);
       return config;
     }),
+
+  getLatestAliasTargets: adminProcedure.query(async () => {
+    const targets = await readLatestAliasTargets(db);
+    return [...targets.values()].filter(({ alias }) => canPinAlias(alias));
+  }),
 
   getOrganizationFeatures: adminProcedure.query(async () => {
     return readOrganizationFeatures(db);

@@ -11,6 +11,7 @@ import { CustomLlmsContent } from '@/app/admin/custom-llms/CustomLlmsContent';
 import { RoutingContent } from '@/app/admin/gateway/RoutingContent';
 import { AutoFreeContent } from '@/app/admin/gateway/AutoFreeContent';
 import { GatewayModelListContent } from '@/app/admin/gateway/GatewayModelListContent';
+import { ModelAliasesContent } from '@/app/admin/gateway/ModelAliasesContent';
 import { VercelModelIdOverridesContent } from '@/app/admin/gateway/VercelModelIdOverridesContent';
 import { PreferredProviderOrderContent } from '@/app/admin/gateway/PreferredProviderOrderContent';
 import { ByokOnlyProvidersContent } from '@/app/admin/gateway/ByokOnlyProvidersContent';
@@ -104,6 +105,7 @@ const GROUPS: readonly GatewayGroup[] = [
         label: 'Free & Expensive Models',
         content: () => <CustomPricingContent />,
       },
+      { value: 'aliases', label: 'Aliases', content: () => <ModelAliasesContent /> },
       { value: 'auto-free', label: 'Auto Free', content: () => <AutoFreeContent /> },
     ],
   },

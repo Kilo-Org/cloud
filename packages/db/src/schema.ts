@@ -5488,6 +5488,12 @@ export const platform_integrations = pgTable(
       table.platform_requester_account_id,
       table.integration_status
     ),
+    index('IDX_platform_integrations_gitlab_webhook_secret')
+      .on(sql`(${table.metadata}->>'webhook_secret')`, table.id)
+      .concurrently()
+      .where(
+        sql`${table.platform} = 'gitlab' AND ${table.metadata}->>'webhook_secret' IS NOT NULL`
+      ),
     check(
       'platform_integrations_owner_check',
       sql`(

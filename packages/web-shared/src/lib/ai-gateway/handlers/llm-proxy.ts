@@ -772,6 +772,9 @@ export async function handleLlmProxyRequest(
     briefingSettlementToken: request.headers.get(BRIEFING_SETTLEMENT_HEADER),
     logging: { ...requestLogging, request: sentRequest },
     keepAliveUntilFirstByte: caller.kind === 'signed-in' && caller.cloudAgentRuntimeProxied,
+  }).catch((error: unknown) => {
+    if (stickiness) forgetAutoFreeStickyModel(stickiness);
+    throw error;
   });
   // Rewriting can turn a provider rejection or a failed body read into a gateway 5xx.
   if (stickiness) {

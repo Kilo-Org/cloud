@@ -5866,6 +5866,18 @@ describe('kilo-auto/efficient classifier billing', () => {
       expect(mockedRememberAutoFreeStickyModel).not.toHaveBeenCalled();
     });
 
+    it('drops the pin and propagates the original error when response rewriting throws', async () => {
+      const error = new Error('Response unavailable');
+      mockedRewriteModelResponse.mockRejectedValueOnce(error);
+
+      await expect(handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/free')))).rejects.toBe(
+        error
+      );
+
+      expect(forgetAutoFreeStickyModel).toHaveBeenCalledWith(stickiness);
+      expect(mockedRememberAutoFreeStickyModel).not.toHaveBeenCalled();
+    });
+
     it('drops the pin when the gateway returns a 503 without an upstream response', async () => {
       mockedUpstreamRequest.mockResolvedValue({
         type: 'error',

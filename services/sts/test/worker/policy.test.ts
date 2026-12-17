@@ -15,6 +15,7 @@ import {
   STS_INTERNAL_READ_PROXY_AXIOM_READ,
   STS_INTERNAL_READ_PROXY_BILLING_READ,
   STS_INTERNAL_READ_PROXY_DB_EXPLAIN,
+  STS_INTERNAL_READ_PROXY_POSTHOG_READ,
   STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE,
   STS_INTERNAL_READ_PROXY_TOKENS_MANAGE,
   STS_INTERNAL_READ_PROXY_PYLON_READ,
@@ -2413,6 +2414,8 @@ describe('phase 2 C1 grants of the shipped policies', () => {
       'internal-read-proxy Postgres EXPLAIN read; granted to kwf-scanner in production only',
     [STS_INTERNAL_READ_PROXY_SENTRY_READ.scope]:
       'internal-read-proxy Sentry read; granted to kwf-scanner in production only',
+    [STS_INTERNAL_READ_PROXY_POSTHOG_READ.scope]:
+      'internal-read-proxy PostHog read; granted to kwf-scanner and kwf-fixer-launcher in production only',
     [STS_INTERNAL_READ_PROXY_PYLON_READ.scope]:
       'internal-read-proxy Pylon support-issue read; granted to kwf-scanner in production only',
     [STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ.scope]:
@@ -2676,7 +2679,7 @@ describe('the shipped KWF security workload policies', () => {
     [
       'kwf-fixer-launcher',
       '100757197578204354553',
-      [],
+      [STS_INTERNAL_READ_PROXY_POSTHOG_READ.scope],
       launcherGrants,
       ['KWF_EVGENY_REVIEW_SECRET', 'KWF_SLACK_ALERT_WEBHOOK_URL'],
     ],
@@ -2689,6 +2692,7 @@ describe('the shipped KWF security workload policies', () => {
         STS_INTERNAL_READ_PROXY_BILLING_READ.scope,
         STS_INTERNAL_READ_PROXY_DB_EXPLAIN.scope,
         STS_INTERNAL_READ_PROXY_SENTRY_READ.scope,
+        STS_INTERNAL_READ_PROXY_POSTHOG_READ.scope,
         STS_INTERNAL_READ_PROXY_PYLON_READ.scope,
       ],
 
@@ -2944,6 +2948,25 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
     }
   });
 
+  it('grants internal-read-proxy:posthog.read ONLY to kwf-scanner and kwf-fixer-launcher in production', () => {
+    const entry = STS_INTERNAL_READ_PROXY_POSTHOG_READ;
+    expect(STS_SCOPE_REGISTRY[entry.audience].scopes).toContain(entry.scope);
+    expect(
+      policyIndex
+        .forEnvironment('production')
+        .filter(policy => policy.scopes.includes(entry.scope))
+        .map(policy => policy.workload)
+        .sort()
+    ).toEqual(['kwf-fixer-launcher', 'kwf-scanner']);
+    expect(
+      policyIndex
+        .forEnvironment('development')
+        .filter(policy => policy.scopes.includes(entry.scope))
+    ).toEqual([]);
+    expect(policyIndex.get('production', 'kwf-fixer')?.scopes ?? []).not.toContain(entry.scope);
+    expect(policyIndex.get('production', 'web')?.scopes ?? []).not.toContain(entry.scope);
+  });
+
   it('grants internal-read-proxy only its read-only upstream credentials, in production only', () => {
     const production = policyIndex.get('production', 'internal-read-proxy');
     expect(production?.identity).toEqual({ kind: 'worker-binding' });
@@ -2961,6 +2984,7 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
       'IRP_CF_BILLING_READ_TOKEN',
       'IRP_DO_RPC_HMAC_KEY',
       'IRP_DO_RPC_HMAC_KEY_PREVIOUS',
+      'IRP_POSTHOG_READ_TOKEN',
       'IRP_PYLON_READ_TOKEN',
       'IRP_R2_ACCESS_KEY_ID',
       'IRP_R2_SECRET_ACCESS_KEY',

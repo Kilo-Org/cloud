@@ -164,7 +164,6 @@ async function refreshThroughFeed(
     WEBAUTHN_ORIGINS: 'http://localhost:8801',
     UTS_DO_RPC_HMAC_KEY: 'do-rpc-hmac-primary-fixture-key-0001',
     UTS_FEED_RPC_HMAC_KEY: FEED_RPC_KEY,
-    UTS_FEED_RPC_AUTH_MODE: 'enforce',
     UTS_FEED_DO: objectNamespace,
   } as unknown as MintEnv;
   const feedReadsCtx = Object.assign(createExecutionContext(), {

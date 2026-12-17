@@ -17,6 +17,7 @@ scopes:
   - internal-read-proxy:billing.read
   - internal-read-proxy:db.explain
   - internal-read-proxy:sentry.read
+  - internal-read-proxy:posthog.read
   - internal-read-proxy:pylon.read
 
 # Three disjoint single-repo entries so STS mechanically requires `repositories` in every request

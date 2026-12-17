@@ -92,16 +92,22 @@ export type LocalAgentControllerRegistry = {
     input: LocalAgentSessionInput
   ): Promise<{ sessionHandle: string }>;
   closeSession(controllerId: string, sessionHandle: string): Promise<boolean>;
-  /** The controller that opened a session; undefined when no row holds that handle. */
-  sessionOwner(sessionHandle: string): Promise<string | undefined>;
+  /**
+   * The session's state in one read: stopped by the user, owned by a controller,
+   * or missing. A stopped handle takes precedence over ownership.
+   */
+  lookupSession(sessionHandle: string): Promise<LocalAgentSessionLookup>;
   /**
    * Removes every session (and its controller), remembers their handles as
    * stopped by the user, and reports what was revoked.
    */
   takeAllSessions(): Promise<{ controllerId: string; sessionHandle: string }[]>;
-  /** Whether a Stop all, a switch-off or a Disconnect ended this handle; false when storage cannot be read. */
-  wasStopped(sessionHandle: string): Promise<boolean>;
 };
+
+export type LocalAgentSessionLookup =
+  | { kind: 'stopped' }
+  | { kind: 'owned'; controllerId: string }
+  | { kind: 'missing' };
 
 const loadRegistryState = async (
   storage: LocalAgentStorageArea
@@ -221,6 +227,23 @@ export const createLocalAgentControllerRegistry = ({
 
     listControllers: () => loadLocalAgentControllers(storage),
 
+    lookupSession: sessionHandle =>
+      runExclusive(async () => {
+        const state = await loadRegistryState(storage);
+
+        if (state.stopped.includes(sessionHandle)) {
+          return { kind: 'stopped' };
+        }
+
+        const controller = state.controllers.find(entry =>
+          entry.sessions.some(session => session.sessionHandle === sessionHandle)
+        );
+
+        return controller === undefined
+          ? { kind: 'missing' }
+          : { controllerId: controller.controllerId, kind: 'owned' };
+      }),
+
     openSession: (controllerId, input) =>
       runExclusive(async () => {
         const state = await loadRegistryState(storage);
@@ -286,15 +309,6 @@ export const createLocalAgentControllerRegistry = ({
 
     revokeController: controllerId => dropController(controllerId, true),
 
-    sessionOwner: sessionHandle =>
-      runExclusive(async () => {
-        const controllers = await loadLocalAgentControllers(storage);
-
-        return controllers.find(controller =>
-          controller.sessions.some(session => session.sessionHandle === sessionHandle)
-        )?.controllerId;
-      }),
-
     takeAllSessions: () =>
       runExclusive(async () => {
         const state = await loadRegistryState(storage);
@@ -312,18 +326,6 @@ export const createLocalAgentControllerRegistry = ({
         });
 
         return revoked;
-      }),
-
-    wasStopped: sessionHandle =>
-      runExclusive(async () => {
-        // Every request asks this first: storage trouble must not turn every agent call into an internal error.
-        try {
-          const { stopped } = await loadRegistryState(storage);
-
-          return stopped.includes(sessionHandle);
-        } catch {
-          return false;
-        }
       }),
   };
 };

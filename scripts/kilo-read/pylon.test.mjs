@@ -10,7 +10,17 @@ const NOW = Date.parse('2026-12-17T20:00:00.000Z');
 test('pylon search builds a bounded window and forwards only its own flags', () => {
   assert.deepEqual(
     parsePylonArgs(
-      ['search', '--days', '30', '--time-field', 'created_at', '--cursor', 'abc=', '--limit', '200'],
+      [
+        'search',
+        '--days',
+        '30',
+        '--time-field',
+        'created_at',
+        '--cursor',
+        'abc=',
+        '--limit',
+        '200',
+      ],
       ORIGIN,
       NOW
     ).params,

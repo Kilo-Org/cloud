@@ -376,7 +376,12 @@ describe('Pylon read routes (kwf-scanner workload)', () => {
     const proxy = await setup(fetchUpstream);
     const res = await proxy.post(PATHS.pylonIssuesSearch, SEARCH_BODY);
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ status: 'ok', durationMs: expect.any(Number), nextCursor: null, issues: [] });
+    expect(res.body).toEqual({
+      status: 'ok',
+      durationMs: expect.any(Number),
+      nextCursor: null,
+      issues: [],
+    });
     const rawBody = fetchUpstream.mock.calls[0]?.[1]?.body;
     const sent = JSON.parse(typeof rawBody === 'string' ? rawBody : '');
     expect(sent.limit).toBe(100);
@@ -413,7 +418,8 @@ describe('Pylon read routes (kwf-scanner workload)', () => {
           rawMessage({
             id: 'msg_2',
             is_private: true,
-            message_html: '<p>Refunded $20 to cus_Nf0aBcD1234xyz, ping jane@customer.example.com</p>',
+            message_html:
+              '<p>Refunded $20 to cus_Nf0aBcD1234xyz, ping jane@customer.example.com</p>',
             author: { name: 'Agent Smith', user: { id: 'u1', email: 'agent@kilo.ai' } },
             file_urls: ['https://assets.usepylon.com/a.png'],
           }),
@@ -487,7 +493,8 @@ describe('Pylon read routes (kwf-scanner workload)', () => {
     'maps upstream %i to a refusal',
     async (upstreamStatus, headers, httpStatus, expected) => {
       const fetchUpstream = vi.fn<typeof fetch>(
-        async () => new Response('{"error":"jane@customer.example.com"}', { status: upstreamStatus, headers })
+        async () =>
+          new Response('{"error":"jane@customer.example.com"}', { status: upstreamStatus, headers })
       );
       const proxy = await setup(fetchUpstream);
       const res = await proxy.post(PATHS.pylonIssuesMessages, { issueId: '4321' });

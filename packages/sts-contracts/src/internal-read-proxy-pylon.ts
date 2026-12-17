@@ -44,7 +44,11 @@ export const PylonIssuesSearchRequestSchema = z
     const startMs = Date.parse(value.startTime);
     const endMs = Date.parse(value.endTime);
     if (!(endMs > startMs)) {
-      ctx.addIssue({ code: 'custom', message: 'endTime must be after startTime', path: ['endTime'] });
+      ctx.addIssue({
+        code: 'custom',
+        message: 'endTime must be after startTime',
+        path: ['endTime'],
+      });
       return;
     }
     if (endMs - startMs > PYLON_MAX_WINDOW_MS) {

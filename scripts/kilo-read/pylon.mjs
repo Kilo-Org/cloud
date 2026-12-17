@@ -36,7 +36,8 @@ export function parsePylonArgs(args, defaultOrigin, nowMs = Date.now()) {
   const params = {};
   if (input === 'search') {
     if (ids.length !== 0) throw new Error('pylon search takes no positional arguments');
-    const days = values.days === undefined ? 7 : integerOption(values.days, 'days', { min: 1, max: 35 });
+    const days =
+      values.days === undefined ? 7 : integerOption(values.days, 'days', { min: 1, max: 35 });
     params.startTime = new Date(nowMs - days * DAY_MS).toISOString();
     params.endTime = new Date(nowMs).toISOString();
     const timeField = values['time-field'];
@@ -52,7 +53,8 @@ export function parsePylonArgs(args, defaultOrigin, nowMs = Date.now()) {
     }
   } else {
     for (const flag of SEARCH_ONLY_FLAGS) {
-      if (values[flag] !== undefined) throw new Error(`Unknown option for pylon messages: --${flag}`);
+      if (values[flag] !== undefined)
+        throw new Error(`Unknown option for pylon messages: --${flag}`);
     }
     if (ids.length !== 1) throw new Error('pylon messages requires exactly one <issue-id>');
     params.issueId = ids[0];
@@ -93,7 +95,11 @@ export const PYLON_COMMANDS = {
           rows.map(row => columns.map(name => row[name]))
         )}\n`
       );
-      if (search && typeof body.nextCursor === 'string' && /^[A-Za-z0-9+/=_-]{1,512}$/.test(body.nextCursor)) {
+      if (
+        search &&
+        typeof body.nextCursor === 'string' &&
+        /^[A-Za-z0-9+/=_-]{1,512}$/.test(body.nextCursor)
+      ) {
         stdout.write(`Next page: --cursor ${body.nextCursor}\n`);
       }
     },

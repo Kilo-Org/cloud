@@ -67,8 +67,7 @@ export function pylonRoutes(
         operation: 'issues.search',
         bodySchema: PylonIssuesSearchRequestSchema,
         invalidBodyMessage: 'invalid Pylon issues.search body',
-        buildAuditMetadata: body =>
-          pylonAuditMetadata('issues.search', searchPreview(body), body),
+        buildAuditMetadata: body => pylonAuditMetadata('issues.search', searchPreview(body), body),
         connect: (env, deps, body, waitUntil) =>
           connectPylon(
             env,

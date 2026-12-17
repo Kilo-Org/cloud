@@ -203,7 +203,14 @@ export function projectPylonHtml(html: string, max: number): string {
 
 /** A short metadata value (state, source, tag): plain text, scrubbed, single line, capped. */
 function projectMeta(value: string, max: number): string {
-  return truncate(scrubPylonText(capRaw(value, 4 * max).replace(/\s+/g, ' ').trim()), max);
+  return truncate(
+    scrubPylonText(
+      capRaw(value, 4 * max)
+        .replace(/\s+/g, ' ')
+        .trim()
+    ),
+    max
+  );
 }
 
 const OptionalText = z.string().nullish();
@@ -304,7 +311,9 @@ const RawMessageSchema = z.object({
   file_urls: z.unknown().optional(),
 });
 
-export function pylonAuthorRole(author: z.infer<typeof RawMessageSchema>['author']): PylonAuthorRole {
+export function pylonAuthorRole(
+  author: z.infer<typeof RawMessageSchema>['author']
+): PylonAuthorRole {
   if (author === null || author === undefined) return 'unknown';
   if (author.contact !== null && author.contact !== undefined) return 'customer';
   if (author.user !== null && author.user !== undefined) return 'agent';
@@ -346,9 +355,6 @@ export function projectPylonIssues(raw: unknown, limit: number): PylonIssueProje
   return projectAll(raw, limit, projectPylonIssue);
 }
 
-export function projectPylonMessages(
-  raw: unknown,
-  limit: number
-): PylonMessageProjection[] | null {
+export function projectPylonMessages(raw: unknown, limit: number): PylonMessageProjection[] | null {
   return projectAll(raw, limit, projectPylonMessage);
 }

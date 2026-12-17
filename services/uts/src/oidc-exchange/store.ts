@@ -175,21 +175,34 @@ export async function createOidcTrustPolicy(
     if (existing.length >= 10) {
       throw new Error('Maximum of 10 active OIDC trust policies per service account reached');
     }
-    const [row] = await db
-      .insert(oidcTrustPolicies)
-      .values({
-        orgId: input.orgId,
-        botUserId: input.botUserId,
-        name: input.name.trim(),
-        issuer: normalizedIssuer,
-        audience: input.audience?.trim() || null,
-        subjectPattern: input.subjectPattern,
-        extraClaims: sanitizedExtraClaims,
-        maxTtlSeconds,
-        createdBy: input.createdBy,
-      })
-      .returning();
-    return row;
+    const { rows } = await db.execute(sql`
+      INSERT INTO uts.oidc_trust_policies (
+        org_id, bot_user_id, name, issuer, audience,
+        subject_pattern, extra_claims, max_ttl_seconds, created_by
+      )
+      VALUES (
+        ${input.orgId}, ${input.botUserId}, ${input.name.trim()}, ${normalizedIssuer},
+        ${input.audience?.trim() || null}, ${input.subjectPattern},
+        ${JSON.stringify(sanitizedExtraClaims)}::jsonb, ${maxTtlSeconds}, ${input.createdBy}
+      )
+      RETURNING
+        id,
+        org_id AS "orgId",
+        bot_user_id AS "botUserId",
+        name,
+        issuer,
+        audience,
+        subject_pattern AS "subjectPattern",
+        extra_claims AS "extraClaims",
+        max_ttl_seconds AS "maxTtlSeconds",
+        created_by AS "createdBy",
+        created_at::text AS "createdAt",
+        revoked_at::text AS "revokedAt",
+        revoked_by AS "revokedBy",
+        last_used_at::text AS "lastUsedAt",
+        status
+    `);
+    return rows[0] as typeof oidcTrustPolicies.$inferSelect | undefined;
   });
   if (!inserted) {
     throw new Error('Failed to create OIDC trust policy');

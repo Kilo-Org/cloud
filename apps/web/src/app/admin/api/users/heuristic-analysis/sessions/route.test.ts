@@ -37,7 +37,9 @@ async function insertUsage(
 }
 
 function request(route: 'raw' | 'sessions', query: string) {
-  return new NextRequest(`http://localhost:3000/admin/api/users/heuristic-analysis/${route}?${query}`);
+  return new NextRequest(
+    `http://localhost:3000/admin/api/users/heuristic-analysis/${route}?${query}`
+  );
 }
 
 describe('session and filtered usage routes', () => {
@@ -97,9 +99,7 @@ describe('session and filtered usage routes', () => {
   });
 
   test('raw view lists one session oldest first', async () => {
-    const response = await getRaw(
-      request('raw', `userId=${userId}&since=all&sessionId=session-a`)
-    );
+    const response = await getRaw(request('raw', `userId=${userId}&since=all&sessionId=session-a`));
     const body = (await response.json()) as PaginatedRawDataResponse;
     expect(body.data.map(row => row.id)).toEqual([ids.a1, ids.a2]);
   });

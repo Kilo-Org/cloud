@@ -84,7 +84,9 @@ export function usageFilterConditions(userId: string, filters: UsageFilters): SQ
   if (filters.from) conditions.push(gte(view.created_at, filters.from.toISOString()));
   if (filters.to) conditions.push(lt(view.created_at, filters.to.toISOString()));
   if (filters.interval) {
-    conditions.push(gte(view.created_at, sql`NOW() - ${sql.raw(`INTERVAL '${filters.interval}'`)}`));
+    conditions.push(
+      gte(view.created_at, sql`NOW() - ${sql.raw(`INTERVAL '${filters.interval}'`)}`)
+    );
   }
   if (filters.model) conditions.push(eq(view.model, filters.model));
   if (filters.sessionId) conditions.push(eq(view.session_id, filters.sessionId));

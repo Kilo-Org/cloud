@@ -76,7 +76,7 @@ export function scmFailureKind(platform: ScmPlatform, reason: string): ScmFailur
  * and only the broker can choose the installation. It must not reach the user
  * as a repository-access denial.
  */
-function isAmbiguousInstallation(
+export function isAmbiguousInstallation(
   reason: string,
   rejectionProvenance: GitHubBrokerRejectionProvenance | undefined
 ): boolean {

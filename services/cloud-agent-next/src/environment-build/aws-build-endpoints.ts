@@ -1,7 +1,7 @@
 import type { RunnerAuth, RunnerRefusal } from './coordinator.js';
 import type { BuildRow } from './store.js';
 import type { AwsEnvironmentBuildServices } from './aws-build.js';
-import { AwsBuildInactiveError } from './aws-build-context.js';
+import { BuildInactiveError } from './builder-errors.js';
 
 /** Authenticated build callbacks; compute and coordinator interfaces carry no egress transport. */
 export function createAwsBuildEndpoints(deps: {
@@ -19,7 +19,7 @@ export function createAwsBuildEndpoints(deps: {
         aws.retireScm(build.id);
         return 'ok';
       } catch (error) {
-        return { refused: error instanceof AwsBuildInactiveError ? 'gone' : 'unavailable' };
+        return { refused: error instanceof BuildInactiveError ? 'gone' : 'unavailable' };
       }
     },
   };

@@ -22,6 +22,14 @@ export class BuilderStateInvalidError extends Error {
   }
 }
 
+/** The build can no longer hold repository authority: it left `preparing`, or its allocation changed. */
+export class BuildInactiveError extends Error {
+  constructor() {
+    super('Environment build is inactive');
+    this.name = 'BuildInactiveError';
+  }
+}
+
 /** A current build constraint changed after allocation. */
 export type BuilderRefusal =
   | 'actor_unauthorized'

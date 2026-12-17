@@ -57,7 +57,7 @@ import { admitLiveEnvironmentBuildTarget, sandboxV1Enabled } from '../v1/admissi
 import migrations from './drizzle/migrations';
 import { ENVIRONMENT_SECRET_READ_TTL_MS } from '../environment-secret-reads.js';
 import { networkSecretInfrastructureUrls } from '../network-secrets/grants.js';
-import { builderNetworkSecretEnvironmentId } from '../network-secrets/builder-scope.js';
+import { builderCredentialEnvironmentId } from '../network-secrets/builder-scope.js';
 import { parseControlPlaneCredential } from '../shared/control-plane-credential.js';
 import { resolveBuilderNetworkSecret } from './network-secrets.js';
 import type { NetworkSecretResolution } from '../network-secrets/contract.js';
@@ -410,7 +410,7 @@ export class EnvironmentBuild extends DurableObject<Env> {
     await this.initialized;
     const alias = parseControlPlaneCredential(input.credential);
     const environmentId =
-      alias?.purpose === 'secret' ? builderNetworkSecretEnvironmentId(alias.sandboxId) : null;
+      alias?.purpose === 'secret' ? builderCredentialEnvironmentId(alias.sandboxId) : null;
     if (environmentId === null || this.store.environment()?.environmentId !== environmentId)
       return null;
     try {

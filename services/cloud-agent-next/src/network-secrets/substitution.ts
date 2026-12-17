@@ -3,7 +3,7 @@ import {
   type NetworkSecretRouting,
 } from '@kilocode/worker-utils/network-secret-substitution';
 import { parseControlPlaneCredential } from '../shared/control-plane-credential.js';
-import { builderNetworkSecretEnvironmentId } from './builder-scope.js';
+import { builderCredentialEnvironmentId } from './builder-scope.js';
 
 export type {
   NetworkSecretAudit,
@@ -25,7 +25,7 @@ export function substituteNetworkSecrets(
     classify(alias) {
       const credential = parseControlPlaneCredential(alias);
       if (credential?.purpose !== 'secret') return null;
-      return builderNetworkSecretEnvironmentId(credential.sandboxId) ? 'build' : 'runtime';
+      return builderCredentialEnvironmentId(credential.sandboxId) ? 'build' : 'runtime';
     },
     resolve: credential =>
       resolve({

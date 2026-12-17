@@ -3,8 +3,11 @@ import { EC2_TEST_CONFIG } from '../../test/fixtures/aws-ec2.js';
 import { ByocAwsProviderError } from '../byoc/aws-errors.js';
 import { ScmCapabilityIssueError } from '../scm-broker/failure.js';
 import { awsEc2FilesystemBase } from '../byoc/aws-ec2-provider.js';
-import { AwsBuildInactiveError } from './aws-build-context.js';
-import { BuilderStateInvalidError, BuilderTargetMismatchError } from './builder-errors.js';
+import {
+  BuildInactiveError,
+  BuilderStateInvalidError,
+  BuilderTargetMismatchError,
+} from './builder-errors.js';
 import { createBuilderPreparation } from './builder-preparation.js';
 import type { BuildInputRecord, BuildRow } from './store.js';
 
@@ -72,6 +75,6 @@ describe('AWS builder input preparation', () => {
     await expect(
       prepareWith(new ScmCapabilityIssueError('github', 'repository_not_installed'))
     ).resolves.toEqual({ refused: 'repository_unauthorized' });
-    await expect(prepareWith(new AwsBuildInactiveError())).resolves.toEqual({ refused: 'gone' });
+    await expect(prepareWith(new BuildInactiveError())).resolves.toEqual({ refused: 'gone' });
   });
 });

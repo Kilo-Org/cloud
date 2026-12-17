@@ -3,7 +3,8 @@ import { EC2_TEST_CONFIG } from '../../test/fixtures/aws-ec2.js';
 import { awsEc2FilesystemBase } from '../byoc/aws-ec2-provider.js';
 import type { Env } from '../types.js';
 import { awsBuildEgressContext } from './aws-build.js';
-import { AwsBuildInactiveError, createAwsBuildContexts } from './aws-build-context.js';
+import { createAwsBuildContexts } from './aws-build-context.js';
+import { BuildInactiveError } from './builder-errors.js';
 import type { BuildScmGrant } from './scm-credentials.js';
 import type { BuildInputRecord, BuildRow } from './store.js';
 
@@ -103,7 +104,7 @@ describe('awsBuildEgressContext', () => {
 describe('createAwsBuildContexts', () => {
   it('treats a build that left preparing as inactive', async () => {
     await expect(contextsFor(buildRow('capturing')).active(buildId)).rejects.toBeInstanceOf(
-      AwsBuildInactiveError
+      BuildInactiveError
     );
   });
 });

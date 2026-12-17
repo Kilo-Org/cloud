@@ -12,7 +12,6 @@ import { awsEc2Ref } from '../sandbox-control/aws-ec2-lifecycle.js';
 import { readAwsBuildState } from './aws-build-state.js';
 import {
   createAwsBuildContexts,
-  AwsBuildInactiveError,
   type AwsBuildContextDeps,
   type AwsPinnedBuild,
 } from './aws-build-context.js';
@@ -27,7 +26,7 @@ import {
   type BuildScmGrant,
 } from './scm-credentials.js';
 import { buildInputMembers } from './build-input.js';
-import { BuilderStateInvalidError } from './builder-errors.js';
+import { BuildInactiveError, BuilderStateInvalidError } from './builder-errors.js';
 import type { BuilderProvider } from './builder-provider.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 
@@ -118,7 +117,7 @@ export function createAwsEnvironmentBuildServices(
         deps.store.providerState(initial.build.id),
         initial.allocation
       );
-      if (state.scm === 'retired') throw new AwsBuildInactiveError();
+      if (state.scm === 'retired') throw new BuildInactiveError();
       deps.store.setProviderState(
         initial.build.id,
         readAwsBuildState({ ...state, scm: grant }, initial.allocation)
@@ -131,7 +130,7 @@ export function createAwsEnvironmentBuildServices(
     try {
       context = await contexts.active(buildId);
     } catch (error) {
-      if (!(error instanceof AwsBuildInactiveError)) throw error;
+      if (!(error instanceof BuildInactiveError)) throw error;
       context = contexts.pinned(buildId);
       available = false;
     }
@@ -200,9 +199,9 @@ export function createAwsEnvironmentBuildServices(
     },
     async input(buildId: string): Promise<EnvironmentBuildGit[]> {
       const initial = await contexts.active(buildId);
-      if (initial.state.workspace?.phase !== 'active') throw new AwsBuildInactiveError();
+      if (initial.state.workspace?.phase !== 'active') throw new BuildInactiveError();
       let grant = initial.state.scm;
-      if (grant === 'retired') throw new AwsBuildInactiveError();
+      if (grant === 'retired') throw new BuildInactiveError();
       if (!grant) {
         const issued = await issueBuildScmGrant({
           env: deps.env,
@@ -231,7 +230,7 @@ export function createAwsEnvironmentBuildServices(
         });
         grant = readAwsBuildState(stored, initial.allocation).scm;
       }
-      if (grant === 'retired') throw new AwsBuildInactiveError();
+      if (grant === 'retired') throw new BuildInactiveError();
       if (!grant) throw new BuilderStateInvalidError();
       const sources = grantScmEntries(grant).map(entry => {
         if (entry.repository.type === 'git' || !entry.scm.alias)
@@ -252,7 +251,7 @@ export function createAwsEnvironmentBuildServices(
     assertReady(buildId: string): void {
       const context = contexts.pinned(buildId);
       contexts.assertActive(context);
-      if (context.state.scm !== 'retired') throw new AwsBuildInactiveError();
+      if (context.state.scm !== 'retired') throw new BuildInactiveError();
     },
     audit: (buildId: string, proof: AwsEgressProof, value: unknown) =>
       admission(buildId).audit(proof, value),

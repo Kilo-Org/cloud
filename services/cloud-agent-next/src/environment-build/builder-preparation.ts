@@ -4,8 +4,11 @@ import type {
 } from '../shared/environment-build-protocol.js';
 import { ScmCapabilityIssueError } from '../scm-broker/failure.js';
 import type { BuilderGitSource, resolveBuilderGitSource } from './access.js';
-import { AwsBuildInactiveError } from './aws-build-context.js';
-import { BuilderStateInvalidError, BuilderTargetMismatchError } from './builder-errors.js';
+import {
+  BuildInactiveError,
+  BuilderStateInvalidError,
+  BuilderTargetMismatchError,
+} from './builder-errors.js';
 import type { AwsEnvironmentBuildServices } from './aws-build.js';
 import { buildInputMembers, environmentBuildRunnerInput } from './build-input.js';
 import { buildNetworkSecretEnvironment } from './network-secrets.js';
@@ -73,7 +76,7 @@ export function createBuilderPreparation(deps: PreparationDeps): BuilderPreparat
             sources,
           });
         } catch (error) {
-          if (error instanceof AwsBuildInactiveError) return { refused: 'gone' };
+          if (error instanceof BuildInactiveError) return { refused: 'gone' };
           if (error instanceof ScmCapabilityIssueError && error.kind === 'denied')
             return { refused: 'repository_unauthorized' };
           if (

@@ -9,14 +9,8 @@ import { builderSandboxIdForBuild } from './builder-identity.js';
 import { createBuilderLifecycleState } from './builder-state.js';
 import { readAwsBuildState } from './aws-build-state.js';
 import { parseBuildInput, type BuildStore } from './store.js';
-import { BuilderStateInvalidError } from './builder-errors.js';
+import { BuildInactiveError, BuilderStateInvalidError } from './builder-errors.js';
 
-export class AwsBuildInactiveError extends Error {
-  constructor() {
-    super('AWS environment build is inactive');
-    this.name = 'AwsBuildInactiveError';
-  }
-}
 export type AwsBuildContextDeps = {
   env: Env;
   store: Pick<BuildStore, 'build' | 'environment' | 'providerState' | 'setProviderState'>;
@@ -42,7 +36,7 @@ export function createAwsBuildContexts(deps: AwsBuildContextDeps) {
   }
   function pinned(buildId: string) {
     const build = deps.store.build(buildId);
-    if (!build || !build.allocation_id) throw new AwsBuildInactiveError();
+    if (!build || !build.allocation_id) throw new BuildInactiveError();
     const input = parseBuildInput(build);
     const target = awsEc2BuildTargetSchema.safeParse(input.target);
     const environment = deps.store.environment();
@@ -89,15 +83,15 @@ export function createAwsBuildContexts(deps: AwsBuildContextDeps) {
       environment.environmentId !== initial.allocation.environmentId ||
       environment.deletedAt != null
     )
-      throw new AwsBuildInactiveError();
+      throw new BuildInactiveError();
   }
   async function refuse(context: Context, reason: BuilderRefusal): Promise<never> {
     await deps.refuse(context.build.id, reason);
-    throw new AwsBuildInactiveError();
+    throw new BuildInactiveError();
   }
   async function active(buildId: string): Promise<Context> {
     const initial = pinned(buildId);
-    if (initial.build.state !== 'preparing') throw new AwsBuildInactiveError();
+    if (initial.build.state !== 'preparing') throw new BuildInactiveError();
     if (initial.build.deadline_at <= now()) return refuse(initial, 'deadline');
     if (deps.store.environment()?.deletedAt != null) return refuse(initial, 'environment_deleted');
     const owner = initial.allocation.owner;

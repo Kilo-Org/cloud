@@ -691,6 +691,12 @@ export const kilocode_users = pgTable(
     uniqueIndex('UQ_kilocode_users_vercel_downstream_safety_identifier')
       .on(table.vercel_downstream_safety_identifier)
       .where(sql`${table.vercel_downstream_safety_identifier} IS NOT NULL`),
+    index('IDX_kilocode_users_missing_safety_identifiers')
+      .on(table.id)
+      .where(
+        sql`${table.openrouter_upstream_safety_identifier} IS NULL OR ${table.openrouter_downstream_safety_identifier} IS NULL OR ${table.vercel_downstream_safety_identifier} IS NULL`
+      )
+      .concurrently(),
     index('IDX_kilocode_users_normalized_email').on(table.normalized_email),
     index('IDX_kilocode_users_lower_google_user_email')
       .on(sql`lower(${table.google_user_email})`)

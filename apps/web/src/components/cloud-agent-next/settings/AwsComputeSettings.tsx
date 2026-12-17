@@ -665,8 +665,11 @@ function ConnectedSummary({
       setTimeout(() => setCopiedField(current => (current === field ? null : current)), 2_000);
     } catch {
       if (field === 'template') {
-        templateInput.current?.focus();
-        templateInput.current?.select();
+        const input = templateInput.current;
+        const details = input?.closest('details');
+        if (details) details.open = true;
+        input?.focus();
+        input?.select();
       } else if (commandDetails.current) {
         commandDetails.current.open = true;
       }

@@ -402,6 +402,32 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
     ) {
       return await view('untick', orgField.status === 'present' ? submittedOrg : undefined, ticked);
     }
+    const saField = form.params.one('service_account_id');
+    if (saField.status === 'repeated') return { status: 'denied' };
+    const rawSa = saField.status === 'present' ? saField.value.trim() : '';
+    let serviceAccountId: string | null = null;
+    if (rawSa.length > 0) {
+      const isCanonicalSa =
+        /^bot-sa-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(rawSa);
+      const isInferenceOnly =
+        pending.scopes.length === 1 && pending.scopes[0] === KILO_GATEWAY_INFERENCE_SCOPE;
+      if (!isCanonicalSa || !isInferenceOnly || orgId === null || !deps.orgs) {
+        return { status: 'denied' };
+      }
+      const callerMembership = await orgMembershipOf(deps.orgs, session.accountId, orgId);
+      if (
+        callerMembership.kind !== 'ok' ||
+        (callerMembership.membership.role !== 'owner' &&
+          callerMembership.membership.role !== 'admin')
+      ) {
+        return { status: 'denied' };
+      }
+      const saMembership = await orgMembershipOf(deps.orgs, rawSa, orgId);
+      if (saMembership.kind !== 'ok') {
+        return { status: 'denied' };
+      }
+      serviceAccountId = rawSa;
+    }
     const cookie = sessionCookieValue(request);
     if (cookie === null) return { status: 'denied' };
     let granted;
@@ -414,6 +440,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
           clientId: client.clientId,
           orgId,
           scopes: pending.scopes,
+          serviceAccountId,
         })
       );
     } catch (error) {
@@ -421,7 +448,12 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
     }
     switch (granted.outcome) {
       case 'granted':
-        return approved(session, { ...pending, orgHint: orgId }, granted.consentId);
+        return approved(
+          session,
+          { ...pending, orgHint: orgId },
+          granted.consentId,
+          serviceAccountId
+        );
       case 'gate_required':
         return await view('gate', orgId, ticked);
       case 'no_session': {
@@ -446,7 +478,8 @@ function signInAgainUrl(requestUrl: string): string {
 function approved(
   session: BrowserSession,
   pending: PendingAuthorization,
-  consentId: string
+  consentId: string,
+  serviceAccountId: string | null = null
 ): HandoffResult {
   return {
     status: 'approved',
@@ -458,6 +491,7 @@ function approved(
       authTime: session.authTime,
       amr: session.amr,
       orgId: pending.orgHint,
+      serviceAccountId,
     },
   };
 }

@@ -29,8 +29,12 @@ export const JWKS_REFRESH_AFTER_MS = 4 * 60_000;
 export const JWKS_MAX_STALE_MS = 24 * 60 * 60_000;
 /** An unknown `kid` refreshes the set at most once per 5 minutes. */
 export const UNKNOWN_KID_REFRESH_INTERVAL_MS = 5 * 60_000;
-/** A key-set fetch that has not answered by then counts as a failure. */
-export const JWKS_FETCH_TIMEOUT_MS = 5_000;
+/**
+ * A key-set fetch that has not answered by then counts as a failure. It outlasts STS's own wait
+ * for its key-set object (`TOKEN_KEY_SET_DEADLINE_MS` in services/sts, 6 s), so a slow STS answer
+ * still lands before the verifier gives up on it.
+ */
+export const JWKS_FETCH_TIMEOUT_MS = 7_500;
 /**
  * A request that holds a last good UTS set waits this long for the refresh of an expired set. An
  * issuer that has not answered by then counts as unreachable for that request, which then uses
@@ -187,7 +191,7 @@ function fetchJwksSource(url: string, fetcher: FetchLike): JwksSource {
     const type: string = response.type;
     if (response.status !== 200 || response.redirected || type === 'opaqueredirect') {
       await response.body?.cancel();
-      throw new Error(`key set answered HTTP ${response.status}`);
+      throw new KeySetStatusError(response.status);
     }
     const body: unknown = await readBoundedJwksJson(response);
     const age = headerSeconds(response.headers, 'age');
@@ -212,6 +216,40 @@ function fetchJwksSource(url: string, fetcher: FetchLike): JwksSource {
   };
 }
 
+/** A key-set answer other than a plain 200; the status is all it carries. */
+class KeySetStatusError extends Error {
+  constructor(readonly status: number) {
+    super(`key set answered HTTP ${status}`);
+    this.name = 'KeySetStatusError';
+  }
+}
+
+/** A key-set answer whose body or headers the verifier refuses. */
+class KeySetMalformedError extends Error {
+  override name = 'KeySetMalformedError';
+}
+
+/**
+ * Why a key-set fetch failed, for the warning log: the class and, for a non-200 answer, the
+ * status. Never a message, header, body or URL. `malformed` covers a body, header or key set the
+ * verifier refuses; `network` every other fetch failure.
+ */
+type KeySetFailure = {
+  failure: 'timeout' | 'http_status' | 'malformed' | 'network';
+  status: number | null;
+};
+
+function keySetFailure(error: unknown, answered: boolean): KeySetFailure {
+  if (error instanceof KeySetStatusError) return { failure: 'http_status', status: error.status };
+  const name = error instanceof Error || error instanceof DOMException ? error.name : null;
+  if (name === 'TimeoutError' || name === 'AbortError') return { failure: 'timeout', status: null };
+  // A body the source could not parse, or a set it answered that does not import or age.
+  if (answered || error instanceof KeySetMalformedError || error instanceof SyntaxError) {
+    return { failure: 'malformed', status: null };
+  }
+  return { failure: 'network', status: null };
+}
+
 /** Streams a key-set body under `JWKS_MAX_BODY_BYTES`, cancelling the reader past the bound. */
 async function readBoundedJwksJson(response: Response): Promise<unknown> {
   if (response.body === null) throw new SyntaxError('key set body is empty');
@@ -224,7 +262,9 @@ async function readBoundedJwksJson(response: Response): Promise<unknown> {
       if (done) break;
       if (value.byteLength === 0) continue;
       size += value.byteLength;
-      if (size > JWKS_MAX_BODY_BYTES) throw new Error('key set body exceeds the byte bound');
+      if (size > JWKS_MAX_BODY_BYTES) {
+        throw new KeySetMalformedError('key set body exceeds the byte bound');
+      }
       let offset = 0;
       while (offset < value.byteLength) {
         let slab = slabs[slabs.length - 1];
@@ -257,7 +297,9 @@ async function readBoundedJwksJson(response: Response): Promise<unknown> {
 function headerSeconds(headers: Headers, name: string): number | null {
   const value = headers.get(name);
   if (value === null) return null;
-  if (!/^[0-9]+$/.test(value)) throw new Error(`key set answered a malformed ${name} header`);
+  if (!/^[0-9]+$/.test(value)) {
+    throw new KeySetMalformedError(`key set answered a malformed ${name} header`);
+  }
   return Number(value);
 }
 
@@ -267,7 +309,9 @@ function headerSigners(headers: Headers): number[] | null {
   if (value === null) return null;
   const parts = value.split(',').map(part => part.trim());
   if (parts.some(part => !/^[0-9]{1,2}$/.test(part) || Number(part) >= UTS_SIGNER_COUNT)) {
-    throw new Error(`key set answered a malformed ${KEY_SET_INCOMPLETE_SIGNERS_HEADER} header`);
+    throw new KeySetMalformedError(
+      `key set answered a malformed ${KEY_SET_INCOMPLETE_SIGNERS_HEADER} header`
+    );
   }
   return [...new Set(parts.map(Number))].sort((a, b) => a - b);
 }
@@ -553,9 +597,11 @@ export function createKeySetCache(source: JwksSource, kind: KeySetKind): KeySetC
       failuresBefore: refresh.state === 'failed' ? refresh.consecutive : 0,
     };
     startOwned(scope, started, JWKS_FETCH_TIMEOUT_MS, async answer => {
+      let answeredSet = false;
       try {
         const { body, age, oldestAge, oldestReadAtSeconds, incompleteSigners } =
           await withTimeoutSignal(JWKS_FETCH_TIMEOUT_MS, signal => source(signal));
+        answeredSet = true;
         // Importing reuses the keys of the held set: an unchanged key keeps its `CryptoKey`.
         const keys = await importKeySet(body, kind, set?.reuse);
         // STS sends no `Age`, but a proxy in between may add one; it never sends the oldest age.
@@ -588,12 +634,25 @@ export function createKeySetCache(source: JwksSource, kind: KeySetKind): KeySetC
           ),
           Date.now()
         );
-      } catch {
+      } catch (error) {
         fail(started, Date.now());
+        // A lookup past the timeout may have failed this attempt first; a later one replaces it.
+        if (refresh.state === 'failed' && refresh.attempt.id === started.id) {
+          warnFailedFetch(keySetFailure(error, answeredSet), refresh.consecutive);
+        }
       }
       answer();
     });
     return started;
+  }
+
+  /**
+   * Logs a failed fetch at the 1st, 2nd, 4th, 8th... consecutive failure, so an outage logs a
+   * few lines per isolate however long it lasts, and a recovery restarts the count.
+   */
+  function warnFailedFetch({ failure, status }: KeySetFailure, consecutive: number): void {
+    if ((consecutive & (consecutive - 1)) !== 0) return;
+    console.warn('verify: key set fetch failed', { kind, failure, status, consecutive });
   }
 
   /**

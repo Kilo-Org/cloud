@@ -427,7 +427,7 @@ describe('unknown kid', () => {
     h.stsJwks.mode = 'hang';
     const token = await sign(stranger, stsClaims());
     const results: Promise<VerifyResult>[] = [];
-    // 1.5 s apart: past the 1 s abandonment mark, inside the 5 s fetch timeout, for 3 minutes.
+    // 1.5 s apart: past the 1 s abandonment mark, inside the 7.5 s fetch timeout, for 3 minutes.
     for (let step = 0; step < 120; step++) {
       results.push(h.verifier.verify(bearer(token), { issuer: 'sts', scope: SCOPE }, h.ctx));
       advance(1_500);

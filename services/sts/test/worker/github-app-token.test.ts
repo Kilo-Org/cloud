@@ -2117,6 +2117,74 @@ dynamic:
     ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
   });
 
+  it('mints for the pinned kwf-publisher up to 240 an hour and keeps any other identity at 60', async () => {
+    const pubIndex = loadPolicies({
+      'kwf-publisher.yaml': `
+workload: kwf-publisher
+environments: [production]
+identity:
+  kind: gcp-oidc
+  serviceAccountEmail: kwf-publisher@kilocode.iam.gserviceaccount.com
+  subject: '105242345012212103847'
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kwf-publisher
+    repositories: [Kilo-Org/bouncer]
+    permissions:
+      contents: write
+    maxPerHour: 240
+`,
+    });
+    const pinned = pubIndex.get('production', 'kwf-publisher');
+    const pubGrant = pinned === null ? undefined : githubAppTokenGrant(pinned);
+    if (pinned === null || pubGrant === undefined) throw new Error('no kwf-publisher grant');
+    fake();
+    const caller = {
+      workload: 'kwf-publisher',
+      identity: 'gcp',
+      channel: 'http',
+      run: null,
+    } as const;
+    const mintWith = async (policy: typeof pinned, grant: GithubAppTokenGrant) => {
+      const index: PolicyIndex = {
+        ...pubIndex,
+        get: (_environment, workload) => (workload === 'kwf-publisher' ? policy : null),
+      };
+      GithubAppTokenDO.policyIndexOverride = index;
+      return await getGithubAppTokenStub(env, config).mint({
+        environment: config.environment,
+        policyIdentityDigest: await fixtureIdentityDigest(index, 'production', 'kwf-publisher'),
+        caller,
+        grant,
+        repositories: ['Kilo-Org/bouncer'],
+        permissions: { contents: 'write' },
+        requestedAt: Date.now(),
+      });
+    };
+
+    expect((await mintWith(pinned, pubGrant)).status).toBe('minted');
+    // A grant the loader would refuse is refused by the object too.
+    const over = { ...pubGrant, maxPerHour: 241 };
+    expect(await mintWith({ ...pinned, dynamic: [over] }, over)).toEqual({
+      status: 'denied',
+      reason: 'request_exceeds_grant',
+    });
+    // A kwf-publisher-named policy under another GCP subject keeps the 60/hour ceiling.
+    const spoofed = {
+      ...pinned,
+      identity: {
+        kind: 'gcp-oidc' as const,
+        serviceAccountEmail: 'kwf-publisher@kilocode.iam.gserviceaccount.com',
+        subject: '999999999999999999999',
+      },
+    };
+    expect(await mintWith(spoofed, pubGrant)).toEqual({
+      status: 'denied',
+      reason: 'request_exceeds_grant',
+    });
+  });
+
   it('refuses a synthetic kwf-publisher grant over the runtime cap and a non-publisher GCP caller, even if the loader were bypassed', async () => {
     const pubIndex = loadPolicies({
       'kwf-publisher.yaml': `

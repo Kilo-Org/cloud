@@ -1,6 +1,7 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { isCronAuthorizationValid } from '@/lib/cron-auth';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import { cronAuthorizationRefusal, isCronAuthorizationValid } from '@/lib/cron-auth';
 
 describe('cron authorization', () => {
   it('accepts only the exact bearer secret', () => {
@@ -18,6 +19,29 @@ describe('cron authorization', () => {
 
   it('rejects every header when no secret is configured', () => {
     expect(isCronAuthorizationValid('Bearer ', '')).toBe(false);
+  });
+});
+
+describe('cron authorization refusal', () => {
+  const request = (authorization: string) =>
+    new Request('http://localhost/api/cron/fixture', { headers: { authorization } });
+
+  afterEach(() => {
+    globalThis.__kilocodeServerSecretRead = undefined;
+  });
+
+  it('admits the exact bearer and refuses any other as unauthorized', async () => {
+    installServerSecretRead(async () => 'cron-secret');
+    expect(await cronAuthorizationRefusal(request('Bearer cron-secret'))).toBeNull();
+    const refusal = await cronAuthorizationRefusal(request('Bearer wrong-secret'));
+    expect(refusal?.status).toBe(401);
+  });
+
+  it('answers a retryable 503 when the secret cannot be read', async () => {
+    installServerSecretRead(Object.assign(async () => '', { fromSts: () => true }));
+    const refusal = await cronAuthorizationRefusal(request('Bearer cron-secret'));
+    expect(refusal?.status).toBe(503);
+    expect(refusal?.headers.get('Retry-After')).toBe('30');
   });
 });
 

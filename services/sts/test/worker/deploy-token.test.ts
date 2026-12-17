@@ -4490,9 +4490,9 @@ dynamic:${value.grant}
       'maxActive is above 3',
     ],
     [
-      'maxPerHour above 12',
-      { grant: base.grant.replace('maxPerHour: 2', 'maxPerHour: 13') },
-      'maxPerHour is above 12',
+      'maxPerHour above 30',
+      { grant: base.grant.replace('maxPerHour: 2', 'maxPerHour: 31') },
+      'maxPerHour is above 30',
     ],
     [
       'maxPerRun above 64',

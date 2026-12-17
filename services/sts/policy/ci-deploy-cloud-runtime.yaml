@@ -26,4 +26,4 @@ dynamic:
     intendedScripts: []
     ttlSeconds: 3600
     maxActive: 1
-    maxPerHour: 12
+    maxPerHour: 30

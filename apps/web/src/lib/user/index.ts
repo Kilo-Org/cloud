@@ -249,6 +249,7 @@ import { bareIpLiteral } from '@kilocode/web-shared/lib/bouncer/inference';
 import { getDomain } from 'tldts';
 import {
   authPassesDeletionFence,
+  deletionFenceVerdict,
   precomputeDeletionEmailHmac,
 } from '@/lib/user/deletion-queue/deletion-identity-fence';
 import { deleteUserPasskeys, revokeUserSessions } from '@/lib/user/session-revocation';
@@ -1479,15 +1480,14 @@ export async function createOrUpdateUser(
       );
       if (!dedupResult.success) return dedupResult;
 
-      if (
-        !(await authPassesDeletionFence({
-          email: args.google_user_email,
-          executor: tx,
-          precomputed: precomputedSignupHmac,
-        }))
-      ) {
-        return failureResult('SYSTEM_ERROR');
-      }
+      const fence = await deletionFenceVerdict({
+        email: args.google_user_email,
+        executor: tx,
+        precomputed: precomputedSignupHmac,
+      });
+      // A fence that could not be evaluated is retryable; only an active deletion refuses.
+      if (fence === 'unavailable') return failureResult('SIGNUP-UNAVAILABLE');
+      if (fence === 'active') return failureResult('SYSTEM_ERROR');
 
       const [inserted] = await tx
         .insert(kilocode_users)

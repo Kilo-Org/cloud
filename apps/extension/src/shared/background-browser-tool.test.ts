@@ -202,7 +202,9 @@ describe('background browser tool branch', () => {
     const tabs = new Map([[41, { id: 41, title: 'Example', url: 'https://example.com/page' }]]);
     const { api: tabsApi } = createFakeTabsApi(tabs);
     const scriptingApi: BrowserScriptingApi = {
-      executeScript: async () => [{ documentId: 'doc-1', result: [] }],
+      executeScript: async () => [
+        { documentId: 'doc-1', result: { origin: 'https://example.com', tools: [] } },
+      ],
     };
 
     const response = await handleTabDebuggerRequest({

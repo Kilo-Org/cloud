@@ -728,9 +728,10 @@ describe('tab debugger helpers', () => {
           },
         ]),
     });
+    const { origin } = document.location;
     const tabsApi: BrowserTabsApi = {
-      get: tabId => ({ id: tabId, title: 'Example', url: 'https://example.com/page' }),
-      query: async () => [],
+      get: tabId => ({ id: tabId, title: 'Example', url: `${origin}/page` }),
+      query: () => [],
     };
 
     await expect(
@@ -739,10 +740,10 @@ describe('tab debugger helpers', () => {
         tabId: 7,
         tabsApi,
       })
-    ).resolves.toMatchObject({ ok: true, value: { tabOrigin: 'https://example.com' } });
+    ).resolves.toMatchObject({ ok: true, value: { tabOrigin: origin } });
   });
 
-  it('omits the tab origin when the tab navigates during discovery', async () => {
+  it('omits the tab origin when the injected document origin differs from the tab URL', async () => {
     setModelContext({
       getTools: () =>
         resolved([
@@ -755,28 +756,88 @@ describe('tab debugger helpers', () => {
           },
         ]),
     });
-    let reads = 0;
     const tabsApi: BrowserTabsApi = {
-      get: tabId => {
-        reads += 1;
-        return {
-          id: tabId,
-          title: 'Navigation',
-          url: reads === 1 ? 'https://example.com/page' : 'https://bank.example.com/account',
-        };
-      },
-      query: async () => [],
+      get: tabId => ({
+        id: tabId,
+        title: 'Navigation',
+        url: 'https://bank.example.com/account',
+      }),
+      query: () => [],
     };
 
-    const result = await discoverWebMcpToolsInTab({
-      scriptingApi: createWebMcpScriptingApi({ documentId: 'doc-1' }),
-      tabId: 7,
-      tabsApi,
+    await expect(
+      discoverWebMcpToolsInTab({
+        scriptingApi: createWebMcpScriptingApi({ documentId: 'doc-1' }),
+        tabId: 7,
+        tabsApi,
+      })
+    ).resolves.toStrictEqual({
+      ok: true,
+      value: {
+        documentId: 'doc-1',
+        tools: [
+          {
+            description: 'Double',
+            inputSchema: '{}',
+            name: 'double',
+            origin: 'https://example.com',
+            title: 'Double',
+          },
+        ],
+      },
     });
+  });
 
-    expect(reads).toBe(2);
-    expect(result).toMatchObject({ ok: true, value: { documentId: 'doc-1' } });
-    expect(result.ok && result.value).not.toHaveProperty('tabOrigin');
+  it('omits the tab origin when a document says another origin under an unchanged tab URL', async () => {
+    const tabsApi: BrowserTabsApi = {
+      get: tabId => ({ id: tabId, title: 'Example', url: 'https://example.com/page' }),
+      query: () => [],
+    };
+    const scriptingApi: BrowserScriptingApi = {
+      executeScript: () => [
+        {
+          documentId: 'doc-1',
+          result: { origin: 'https://bank.example.com', tools: [] },
+        },
+      ],
+    };
+
+    await expect(
+      discoverWebMcpToolsInTab({
+        scriptingApi,
+        tabId: 7,
+        tabsApi,
+      })
+    ).resolves.toStrictEqual({
+      ok: true,
+      value: { documentId: 'doc-1', tools: [] },
+    });
+  });
+
+  it('omits the tab origin when the injected document reports an opaque origin', async () => {
+    const tabsApi: BrowserTabsApi = {
+      get: tabId => ({ id: tabId, title: 'Example', url: 'https://example.com/page' }),
+      query: () => [],
+    };
+    const scriptingApi: BrowserScriptingApi = {
+      executeScript: () => [
+        {
+          documentId: 'doc-1',
+          result: { origin: 'null', tools: [] },
+        },
+      ],
+    };
+
+    await expect(
+      discoverWebMcpToolsInTab({
+        scriptingApi,
+        tabId: 7,
+        tabsApi,
+      })
+    ).resolves.toStrictEqual({
+      ok: true,
+      value: { documentId: 'doc-1', tools: [] },
+    });
   });
 
   it('copies only name, title, description, origin, and inputSchema from each tool', async () => {

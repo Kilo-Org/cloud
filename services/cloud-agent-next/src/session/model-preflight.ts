@@ -9,6 +9,7 @@ import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
 import type { DOReplayBudget } from '../utils/do-replay-budget.js';
 import { hasModernRuntimeAuthorization } from './runtime-authorization-persistence.js';
 import { retiredRuntimeMessage } from '../persistence/session-metadata.js';
+import { secretReadFailure } from '../secrets.js';
 
 type StoredSessionPreflightInput = {
   env: PersistenceEnv;
@@ -62,6 +63,13 @@ async function assertModelFromStoredContext(
     const outcome = await getSandboxSessionStub(input.env, input.userId, input.cloudAgentSessionId)
       .getRuntimeToken(destination, 'return-revoked')
       .catch((error: unknown) => {
+        if (secretReadFailure(error)?.retryable) {
+          throw new TRPCError({
+            code: 'SERVICE_UNAVAILABLE',
+            message: 'Could not check model availability for this session',
+            cause: error,
+          });
+        }
         const isOpaquePlatformError =
           error instanceof Error && /^internal error; reference = \S+$/.test(error.message);
         if (!isOpaquePlatformError && !isTransientDurableObjectFailure(error)) throw error;
@@ -71,6 +79,12 @@ async function assertModelFromStoredContext(
           cause: error,
         });
       });
+    if (typeof outcome === 'object' && outcome?.type === 'unavailable') {
+      throw new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Could not check model availability for this session',
+      });
+    }
     if (!outcome || typeof outcome !== 'string') {
       throw new TRPCError({
         code: 'FORBIDDEN',

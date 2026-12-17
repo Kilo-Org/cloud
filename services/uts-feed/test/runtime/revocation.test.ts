@@ -765,7 +765,100 @@ describe('lists', () => {
     expect(repeated.listCalls).toEqual([{ feed: 0, hash: repeatedHash }]);
   });
 
-  it('refuses an oversized batch of distinct zone-cache hits while collecting them', async () => {
+  it('bounds stalled zone-cache bodies and keeps the secondary feed after a primary timeout', async () => {
+    const entries = [
+      await listEntry('stalled', 'g-stalled'),
+      await listEntry('secondary', 'g-secondary'),
+    ];
+    const hashes = entries.map(entry => entry.hash);
+    const served = new Map(entries.map(entry => [entry.hash, entry.text]));
+    vi.useFakeTimers({ now: Date.now() });
+    const matchSpy = vi.spyOn(caches.default, 'match').mockImplementation(
+      async () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            pull() {
+              return new Promise(() => undefined);
+            },
+          })
+        )
+    );
+    const reads = batchReads([
+      () => new Promise(() => undefined),
+      async requested => ({
+        status: 'ok',
+        lists: requested.map(hash => ({ status: 'ok' as const, list: served.get(hash) ?? '' })),
+      }),
+    ]);
+    try {
+      const pending = lists(reads.binding, hashes);
+      await vi.advanceTimersByTimeAsync(5_000);
+      const result = await pending;
+      expect(result.status).toBe('ok');
+      if (result.status !== 'ok') throw new Error(result.status);
+      expect(
+        result.lists.map(entry =>
+          entry.status === 'ok' ? new TextDecoder().decode(entry.bytes) : entry.status
+        )
+      ).toEqual([entries[0]?.text, entries[1]?.text]);
+      expect(matchSpy).toHaveBeenCalledTimes(1);
+      expect(reads.calls).toEqual(['lists 0', 'lists 1']);
+    } finally {
+      matchSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('falls back to authoritative reads when a cache exception occurs under a reduced budget', async () => {
+    const padLength = UTS_FEED_LIST_BODY_LIMIT - 256;
+    const bigText = JSON.stringify({
+      revoked_before: {},
+      revoked_sids: ['x'.repeat(padLength)],
+      revoked_kids: [],
+      revoked_pat_ids: [],
+      blocked_accounts: [],
+    });
+    const bigBytes = new Uint8Array(new TextEncoder().encode(bigText));
+    const bigHash = await feedListHash(bigBytes);
+    const smallText = JSON.stringify({ v: 1, entries: ['small-d'] });
+    const smallHash = await feedListHash(new Uint8Array(new TextEncoder().encode(smallText)));
+    expect(bigBytes.byteLength).toBeLessThanOrEqual(UTS_FEED_LIST_BODY_LIMIT);
+    expect(FEED_LISTS_MAX_TOTAL_BYTES - bigBytes.byteLength).toBeLessThan(UTS_FEED_LIST_BODY_LIMIT);
+    vi.useFakeTimers({ now: Date.now() });
+    const matchSpy = vi.spyOn(caches.default, 'match').mockImplementation(async req => {
+      const url = typeof req === 'string' ? req : req instanceof URL ? req.href : req.url;
+      if (url.endsWith(`/list/${bigHash}`)) return new Response(bigText);
+      if (url.endsWith(`/list/${smallHash}`)) throw new Error('cache unavailable');
+      return undefined;
+    });
+    const reads = batchReads([
+      async hashes => ({
+        status: 'ok',
+        lists: hashes.map(hash =>
+          hash === smallHash
+            ? { status: 'ok' as const, list: smallText }
+            : { status: 'ok' as const, list: bigText }
+        ),
+      }),
+    ]);
+    try {
+      const result = await lists(reads.binding, [bigHash, smallHash]);
+      expect(result.status).toBe('ok');
+      if (result.status !== 'ok') throw new Error(result.status);
+      const [first, second] = result.lists;
+      if (first?.status !== 'ok' || second?.status !== 'ok') throw new Error('missing lists');
+      expect(first.bytes.byteLength).toBe(bigBytes.byteLength);
+      expect(new TextDecoder().decode(second.bytes)).toBe(smallText);
+      expect(matchSpy).toHaveBeenCalledTimes(2);
+      expect(reads.calls).toEqual(['list 0']);
+      expect(reads.listCalls).toEqual([{ feed: 0, hash: smallHash }]);
+    } finally {
+      matchSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('still refuses an oversized batch of distinct zone-cache hits after authoritative fallback', async () => {
     const padLength = Math.floor(FEED_LISTS_MAX_TOTAL_BYTES / 4) + 1024;
     const textFor = (char: string) =>
       JSON.stringify({
@@ -775,20 +868,30 @@ describe('lists', () => {
         revoked_pat_ids: [],
         blocked_accounts: [],
       });
-    const entries: Array<{ char: string; hash: string }> = [];
+    const entries: Array<{ char: string; hash: string; text: string }> = [];
     for (const char of ['a', 'b', 'c', 'd']) {
       const text = textFor(char);
       entries.push({
         char,
         hash: await feedListHash(new Uint8Array(new TextEncoder().encode(text))),
+        text,
       });
     }
+    vi.useFakeTimers({ now: Date.now() });
     const matchSpy = vi.spyOn(caches.default, 'match').mockImplementation(async req => {
       const url = typeof req === 'string' ? req : req instanceof URL ? req.href : req.url;
       const entry = entries.find(item => url.endsWith(`/list/${item.hash}`));
-      return entry === undefined ? undefined : new Response(textFor(entry.char));
+      return entry === undefined ? undefined : new Response(entry.text);
     });
-    const reads = batchReads([]);
+    const reads = batchReads([
+      async hashes => ({
+        status: 'ok',
+        lists: hashes.map(hash => ({
+          status: 'ok' as const,
+          list: entries.find(entry => entry.hash === hash)?.text ?? '',
+        })),
+      }),
+    ]);
     try {
       expect(
         await lists(
@@ -798,10 +901,11 @@ describe('lists', () => {
       ).toEqual({
         status: 'too_large',
       });
-      // Refused while collecting zone-cache hits: no feed-object call was made.
-      expect(reads.calls).toEqual([]);
+      expect(reads.calls).toEqual(['list 0']);
+      expect(reads.listCalls).toEqual([{ feed: 0, hash: entries[3]?.hash }]);
     } finally {
       matchSpy.mockRestore();
+      vi.useRealTimers();
     }
   });
 

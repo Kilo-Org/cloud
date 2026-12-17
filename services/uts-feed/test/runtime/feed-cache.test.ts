@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   UTS_ENDPOINTS,
   UTS_FEED_LIST_BODY_LIMIT,
@@ -24,6 +24,17 @@ const config: FeedConfig = {
   https: { status: 'unconfigured' },
   feedRpcKey: { status: 'absent' },
 };
+
+beforeEach(() => {
+  vi.spyOn(crypto, 'getRandomValues').mockImplementation(array => {
+    if (array instanceof Uint8Array) array.fill(2);
+    return array;
+  });
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 describe('feed zone cache keys', () => {
   it('keys lists by content hash without the deployment segment', () => {

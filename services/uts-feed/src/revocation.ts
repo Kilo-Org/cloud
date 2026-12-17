@@ -167,6 +167,8 @@ export function feedCacheKey(config: FeedConfig, path: string): Request {
 }
 
 const HTTPS_READ_DEADLINE_MS = UTS_FEED_COUNT * FEED_OBJECT_TIMEOUT_MS + 500;
+/** Kept free of zone-cache probes for admission and timer overhead beyond both object attempts. */
+const ZONE_CACHE_PROBE_MARGIN_MS = 100;
 const HTTPS_RESULT_MS = 1_000;
 const HTTPS_LIST_SLOTS = 96;
 /** The most list bytes this isolate holds or answers inline, in bytes (512 KiB). */
@@ -1040,6 +1042,43 @@ function reserveListSlots(
   return reserved;
 }
 
+/**
+ * One verified zone-cache list read, bounded end to end (match, body read and hash verification)
+ * by the probe time left so a slow cache cannot consume time reserved for the feed-object attempts.
+ * A failure, oversized body, hash mismatch or timeout answers null and objects answer instead.
+ */
+async function probeZoneCacheList(
+  config: FeedConfig,
+  hash: string,
+  cap: number,
+  timeoutMs: number
+): Promise<Uint8Array<ArrayBuffer> | null> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<null>(resolve => {
+    timer = setTimeout(() => {
+      controller.abort();
+      resolve(null);
+    }, timeoutMs);
+  });
+  const lookup = (async () => {
+    const cached = await caches.default.match(feedCacheKey(config, `list/${hash}`));
+    if (cached === undefined) return null;
+    if (controller.signal.aborted) {
+      await cached.body?.cancel().catch(() => undefined);
+      return null;
+    }
+    const bytes = await readCapped(cached, cap, controller.signal);
+    if (controller.signal.aborted) return null;
+    return (await feedListHash(bytes)) === hash ? bytes : null;
+  })().catch(() => null);
+  try {
+    return await Promise.race([lookup, expired]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 async function listsFromCacheOrObjects(
   reads: FeedReadsBinding,
   config: FeedConfig,
@@ -1058,35 +1097,35 @@ async function listsFromCacheOrObjects(
     zoneCacheListReadsInFlight += 1;
     try {
       const remaining: string[] = [];
-      for (const hash of hashes) {
+      // Keep enough of the fill deadline for both feed-object attempts, even when cache probes
+      // are slow: after this cutoff the remaining hashes go straight to the objects.
+      const probeDeadline =
+        deadline - UTS_FEED_COUNT * FEED_OBJECT_TIMEOUT_MS - ZONE_CACHE_PROBE_MARGIN_MS;
+      for (const [index, hash] of hashes.entries()) {
+        const probeMs = probeDeadline - Date.now();
+        if (probeMs <= 0) {
+          remaining.push(...hashes.slice(index));
+          break;
+        }
         const cap =
           budget === undefined
             ? UTS_FEED_LIST_BODY_LIMIT
             : Math.min(UTS_FEED_LIST_BODY_LIMIT, budget.remaining);
         if (cap <= 0) return LISTS_TOO_LARGE;
-        try {
-          const cached = await caches.default.match(feedCacheKey(config, `list/${hash}`));
-          if (cached !== undefined) {
-            const bytes = await readCapped(cached, cap);
-            if ((await feedListHash(bytes)) === hash) {
-              if (budget !== undefined) {
-                if (
-                  bytes.byteLength > UTS_FEED_LIST_BODY_LIMIT ||
-                  bytes.byteLength > budget.remaining
-                ) {
-                  return LISTS_TOO_LARGE;
-                }
-                budget.remaining -= bytes.byteLength;
-              }
-              listL1Put(listL1Key(config, hash), bytes);
-              outcomes.set(hash, { status: 'ok', bytes });
-              continue;
+        const bytes = await probeZoneCacheList(config, hash, cap, probeMs);
+        if (bytes !== null) {
+          if (budget !== undefined) {
+            if (
+              bytes.byteLength > UTS_FEED_LIST_BODY_LIMIT ||
+              bytes.byteLength > budget.remaining
+            ) {
+              return LISTS_TOO_LARGE;
             }
+            budget.remaining -= bytes.byteLength;
           }
-        } catch {
-          // A batch that cannot fit the next cached body in its remaining budget refuses as
-          // too large; otherwise this is an oversized or malformed entry and objects answer.
-          if (budget !== undefined && cap < UTS_FEED_LIST_BODY_LIMIT) return LISTS_TOO_LARGE;
+          listL1Put(listL1Key(config, hash), bytes);
+          outcomes.set(hash, { status: 'ok', bytes });
+          continue;
         }
         remaining.push(hash);
       }

@@ -358,7 +358,80 @@ describe('GET /api/auth/[...nextauth]', () => {
     expect(await response.text()).toContain('The sign-in moved. Start the sign-in again.');
   });
 
-  test.each(['google', 'email'])(
+  test.each([
+    ['a form post', {}, 303],
+    ['the NextAuth client (json=true)', { json: 'true' }, 200],
+  ] as const)(
+    'a plain provider sign-in POST from %s starts at UTS',
+    async (_case, extra, status) => {
+      const response = await POST(
+        new NextRequest('https://app.kilo.ai/api/auth/signin/google', {
+          method: 'POST',
+          headers: { origin: 'https://app.kilo.ai' },
+          body: new URLSearchParams({ callbackUrl: 'https://app.kilo.ai/profile', ...extra }),
+        }),
+        context(['signin', 'google'])
+      );
+      const start = 'https://app.kilo.ai/api/auth/uts/start?callbackPath=%2Fprofile';
+      expect(response.status).toBe(status);
+      if (status === 303) expect(response.headers.get('location')).toBe(start);
+      else expect(await response.json()).toEqual({ url: start });
+      expect(response.headers.getSetCookie()).toEqual([]);
+      expect(mockNextAuthHttpHandler).not.toHaveBeenCalled();
+    }
+  );
+
+  test('a provider sign-in POST with a pending account link stays on the link check', async () => {
+    const response = await POST(
+      new NextRequest('https://app.kilo.ai/api/auth/signin/google', {
+        method: 'POST',
+        headers: { origin: 'https://app.kilo.ai', cookie: 'account-linking-session=fixture' },
+        body: new URLSearchParams({ callbackUrl: '/profile', json: 'true' }),
+      }),
+      context(['signin', 'google'])
+    );
+    expect(response.status).toBe(503);
+    expect(mockNextAuthHttpHandler).not.toHaveBeenCalled();
+  });
+
+  test('a magic link POST reaches the NextAuth email callback', async () => {
+    mockNextAuthHttpHandler.mockResolvedValueOnce(
+      Response.json({ url: 'https://app.kilo.ai/profile' })
+    );
+    const response = await POST(
+      new NextRequest('https://app.kilo.ai/api/auth/callback/email', {
+        method: 'POST',
+        headers: { origin: 'https://app.kilo.ai' },
+        body: new URLSearchParams({
+          token: 'fixture-token',
+          callbackUrl: '/profile',
+          csrfToken: 'fixture',
+          json: 'true',
+        }),
+      }),
+      context(['callback', 'email'])
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ url: 'https://app.kilo.ai/profile' });
+    expect(mockNextAuthHttpHandler).toHaveBeenCalledTimes(1);
+    expect(response.headers.get('x-frame-options')).toBe('DENY');
+  });
+
+  test.each([
+    ['GET', 'error'],
+    ['POST', '_log'],
+  ] as const)('a scoped browser reaches NextAuth %s /%s', async (method, action) => {
+    const request = new NextRequest(`https://app.kilo.ai/api/auth/${action}`, {
+      method,
+      headers: { cookie: 'kilo-web-authority-fixture=value' },
+      ...(method === 'POST' ? { body: new URLSearchParams({ level: 'error' }) } : {}),
+    });
+    const response = await (method === 'GET' ? GET : POST)(request, context([action]));
+    expect(response.status).toBe(200);
+    expect(mockNextAuthHttpHandler).toHaveBeenCalledTimes(1);
+  });
+
+  test.each(['email'])(
     'an unbound %s POST cannot start a legacy sign-in',
     async provider => {
       const response = await POST(

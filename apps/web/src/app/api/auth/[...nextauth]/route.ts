@@ -43,6 +43,7 @@ import {
   utsBrowserSessionEnvironment,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
+import { LINKING_COOKIE_NAME } from '@/lib/account-linking-session';
 import { NextRequest, NextResponse } from 'next/server';
 
 // GitHub recently started appending `&iss=https://github.com/login/oauth` to
@@ -281,6 +282,14 @@ async function handlerInner(
       ? signInNotConfirmedResponse()
       : browserSessionResponse({ status: 503 });
   if (nextauth.length === 1 && action === 'session') return nonRenewingSession();
+  // NextAuth's error page and client logger touch no session, so any browser reaches them.
+  if (
+    nextauth.length === 1 &&
+    ((action === 'error' && request.method === 'GET') ||
+      (action === '_log' && request.method === 'POST'))
+  ) {
+    return nextAuthHttpHandler(request, context);
+  }
   // The provider-link client needs metadata and CSRF even when an app session already exists.
   if (
     request.method === 'GET' &&
@@ -290,9 +299,33 @@ async function handlerInner(
     if (action === 'providers') return nextAuthHttpHandler(request, context);
     return withLegacyBrowserAttempt(request, nextauth, () => nextAuthHttpHandler(request, context));
   }
+  // A provider sign-in POST is a legacy link only while an account-linking session is pending;
+  // otherwise it is a plain sign-in, which starts at UTS like a navigation.
+  const plainSignInPost =
+    action === 'signin' &&
+    request.method === 'POST' &&
+    provider !== undefined &&
+    provider !== 'email' &&
+    provider !== 'passkey' &&
+    !scopedOpenAi &&
+    cookieValues(cookie, LINKING_COOKIE_NAME).length === 0 &&
+    !(await isScoped());
   // Browser sign-in starts at UTS, independent of any older session still on the request.
-  if (action === 'signin' && (request.method === 'GET' || provider === undefined)) {
-    const callbackUrl = request.nextUrl.searchParams.get('callbackUrl');
+  if (
+    action === 'signin' &&
+    (request.method === 'GET' || provider === undefined || plainSignInPost)
+  ) {
+    const form =
+      request.method === 'POST'
+        ? await request
+            .clone()
+            .formData()
+            .catch(() => null)
+        : null;
+    const [formCallback, duplicate] = form?.getAll('callbackUrl') ?? [];
+    const callbackUrl =
+      request.nextUrl.searchParams.get('callbackUrl') ??
+      (typeof formCallback === 'string' && duplicate === undefined ? formCallback : null);
     let callbackPath: string | null = null;
     if (callbackUrl !== null) {
       try {
@@ -304,16 +337,21 @@ async function handlerInner(
         // A malformed callback must not stop sign-in.
       }
     }
-    return browserSessionResponse({
-      status: 303,
-      location: `${request.nextUrl.origin}${utsStartHref({ callbackPath })}`,
-    });
+    const location = `${request.nextUrl.origin}${utsStartHref({ callbackPath })}`;
+    // NextAuth's client `signIn` posts `json=true` and follows the `url` it answers.
+    return request.method === 'POST' &&
+      (form?.get('json') === 'true' || request.headers.has('x-auth-return-redirect'))
+      ? browserSessionResponse({ status: 200, json: { url: location } })
+      : browserSessionResponse({ status: 303, location });
   }
   const scoped = await isScoped();
   const link =
     provider !== undefined &&
     (action === 'signin' || (action === 'callback' && hasScopedOAuthAttempt(cookie)));
-  if (!scoped && !link && action === 'callback') {
+  // A magic link (or support recovery link) finishes on NextAuth's email credentials callback.
+  const magicLink =
+    !scoped && action === 'callback' && provider === 'email' && request.method === 'POST';
+  if (!scoped && !link && !magicLink && action === 'callback') {
     return browserProblemResponse({
       status: 400,
       title: 'The sign-in moved',
@@ -335,24 +373,26 @@ async function handlerInner(
   return withWebSignInDevice(
     request,
     async () => {
-      if (!scoped && !link) return nextAuthHttpHandler(authRequest, context);
-      const response = await withLegacyBrowserAttempt(
-        request,
-        nextauth,
-        async (attempt, secure = false) => {
-          if (attempt === undefined) {
-            return scopedOpenAi
-              ? request.method === 'GET'
-                ? signInNotConfirmedResponse()
-                : browserSessionResponse({ status: 503 })
-              : nextAuthHttpHandler(authRequest, context);
-          }
-          return nextAuthHttpHandler(authRequest, context, options =>
-            legacyOAuthAttemptOptions(options, attempt, secure)
+      if (!scoped && !link && !magicLink) return nextAuthHttpHandler(authRequest, context);
+      const response = magicLink
+        ? await nextAuthHttpHandler(authRequest, context)
+        : await withLegacyBrowserAttempt(
+            request,
+            nextauth,
+            async (attempt, secure = false) => {
+              if (attempt === undefined) {
+                return scopedOpenAi
+                  ? request.method === 'GET'
+                    ? signInNotConfirmedResponse()
+                    : browserSessionResponse({ status: 503 })
+                  : nextAuthHttpHandler(authRequest, context);
+              }
+              return nextAuthHttpHandler(authRequest, context, options =>
+                legacyOAuthAttemptOptions(options, attempt, secure)
+              );
+            },
+            link ? 'link' : 'reauth'
           );
-        },
-        link ? 'link' : 'reauth'
-      );
       const environment = utsBrowserSessionEnvironment();
       return environment === null ||
         cookieValues(cookie, browserSessionCookieNames(environment).session).length === 0

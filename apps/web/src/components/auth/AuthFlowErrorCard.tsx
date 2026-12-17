@@ -44,8 +44,15 @@ export type AuthErrorClass =
   | { kind: 'blocked' }
   | { kind: 'failed'; specificGuidance: boolean; retryable: boolean };
 
+/** The error code as the app tables spell it: an app error in any letter case reads as its upper-case key. */
+export function canonicalAuthErrorCode(errorCode: string): string {
+  const upper = errorCode.toUpperCase();
+  return Object.hasOwn(APP_ERROR_RETRYABLE, upper) ? upper : errorCode;
+}
+
 /** How a sign-in or sign-up error bounce is shown: blocked, or failed with or without a retry. */
-export function classifyAuthError(errorCode: string): AuthErrorClass {
+export function classifyAuthError(rawErrorCode: string): AuthErrorClass {
+  const errorCode = canonicalAuthErrorCode(rawErrorCode);
   if (errorCode === 'BLOCKED') return { kind: 'blocked' };
   if (Object.hasOwn(APP_ERROR_RETRYABLE, errorCode)) {
     return { kind: 'failed', specificGuidance: true, retryable: APP_ERROR_RETRYABLE[errorCode] };
@@ -90,7 +97,7 @@ export function AuthFlowErrorCard({
   /** Shown above the error, such as the local-only sign-out notice. */
   notice?: ReactNode;
 }) {
-  const errorCode = typeof params.error === 'string' ? params.error : '';
+  const errorCode = canonicalAuthErrorCode(typeof params.error === 'string' ? params.error : '');
   const stepUpMethods = params[SIGNUP_STEP_UP_METHODS_PARAM];
   const classified = classifyAuthError(errorCode);
   const copy = FLOW_COPY[flow];

@@ -22,6 +22,7 @@ async function publish(io, bytes, unsigned) {
   const signature = await io.sign(canonicalProxyReleasePayload(unsigned));
   const raw = JSON.stringify({ ...unsigned, signature });
   validate(io, raw);
+  io.failureCode = 'proxy_publication_failed';
   await io.upload(sha256, bytes);
   await io.checkArtifact(sha256);
   return raw;
@@ -104,7 +105,7 @@ async function baseline(io, target, next, protocol) {
   const raw = await io.read(target);
   const previous = validate(io, raw);
   requireRelease(
-    (previous.sha256 === next.sha256) === (previous.version === next.version),
+    previous.sha256 === next.sha256 || previous.version !== next.version,
     'ambiguous version'
   );
   await io.checkArtifact(previous.sha256, previous.url);
@@ -117,7 +118,23 @@ async function baseline(io, target, next, protocol) {
       compatible(health, protocol),
     'baseline or compatibility'
   );
-  return { target, raw, protocol: link.protocol };
+  const unchanged = previous.sha256 === next.sha256;
+  requireRelease(
+    !unchanged || link.protocol === protocol,
+    'unexpected protocol for matching bytes'
+  );
+  return { target, raw, protocol: link.protocol, unchanged };
+}
+
+function healthy(health, entry, now) {
+  const link = health?.link;
+  return (
+    compatible(health, entry.protocol) &&
+    compatible(health, entry.other) &&
+    fresh(link, now) &&
+    link.protocol === entry.protocol &&
+    link.version === JSON.parse(entry.raw).version
+  );
 }
 
 // Sample all stacks in the wave together. A reconnect or stalled heartbeat resets the window.
@@ -127,18 +144,12 @@ async function sustain(io, entries, after) {
   while (io.now() < deadline) {
     await io.sleep(15000);
     const ready = await Promise.all(
-      entries.map(async ({ target, raw, protocol, other }) => {
+      entries.map(async entry => {
+        const { target } = entry;
         const health = await io.health(target).catch(() => null);
         const link = health?.link;
         const last = samples.get(target);
-        if (
-          !compatible(health, protocol) ||
-          !compatible(health, other) ||
-          !fresh(link, io.now()) ||
-          link.heartbeat <= after ||
-          link.protocol !== protocol ||
-          link.version !== JSON.parse(raw).version
-        ) {
+        if (!healthy(health, entry, io.now()) || link.heartbeat <= after) {
           samples.delete(target);
           return false;
         }
@@ -163,6 +174,7 @@ async function sustain(io, entries, after) {
 }
 
 async function restore(io, state) {
+  io.failureCode = 'proxy_recovery_failed';
   console.log('Restoring affected stacks');
   const restored = [];
   for (const entry of state.pending) {
@@ -175,7 +187,7 @@ async function restore(io, state) {
       restored.push({ ...entry, other: entry.protocol });
     } catch {
       // Continue restoring independent stacks. Retain the entire journal for recovery.
-      console.error('Stack restore failed');
+      console.error(JSON.stringify({ code: 'proxy_stack_restore_failed' }));
     }
   }
   if (restored.length) await sustain(io, restored, io.now());
@@ -185,6 +197,7 @@ async function restore(io, state) {
 }
 
 export async function release(io, request) {
+  io.failureCode = 'proxy_journal_failed';
   const state = await io.load();
   requireRelease(
     Number.isSafeInteger(state.run) && Array.isArray(state.pending),
@@ -193,6 +206,7 @@ export async function release(io, request) {
   if (state.pending.length) {
     inventory(state.pending.map(entry => entry.target));
     await restore(io, state);
+    io.failureCode = 'proxy_interruption_recovered';
     if (request) throw new Error('interrupted release recovered');
   }
   if (!request) return;
@@ -201,17 +215,20 @@ export async function release(io, request) {
     Number.isSafeInteger(run) && run > state.run && Number.isSafeInteger(protocol) && protocol > 0,
     'stale release'
   );
+  io.failureCode = 'proxy_preflight_failed';
   const targets = inventory(request.targets);
   const next = manifest(io, bytes, protocol, keyId);
+  io.failureCode = 'proxy_compatibility_failed';
   const plan = [];
   for (const target of targets) plan.push(await baseline(io, target, next, protocol));
   const pending = [];
+  io.failureCode = 'proxy_journal_failed';
   await io.save({ run, pending });
-  if (
-    plan.every(entry => JSON.parse(entry.raw).sha256 === next.sha256 && entry.protocol === protocol)
-  )
-    return;
+  if (plan.every(entry => entry.unchanged)) return;
+  io.failureCode = 'proxy_signing_failed';
   const candidate = { raw: await publish(io, bytes, next), protocol };
+  const promoted = [];
+  io.failureCode = 'proxy_rollout_failed';
   try {
     for (let i = 0; i < plan.length;) {
       const wave = plan.slice(i, i + (i === 0 ? 1 : 2));
@@ -222,24 +239,36 @@ export async function release(io, request) {
           current.raw === entry.raw && current.protocol === entry.protocol,
           'baseline changed'
         );
+      }
+      // Preflight can take several network round trips. Check the prior waves again at the write boundary.
+      const checks = await Promise.all(promoted.map(entry => io.health(entry.target)));
+      requireRelease(
+        checks.every((health, index) => healthy(health, promoted[index], io.now())),
+        'prior wave unhealthy'
+      );
+      for (const entry of wave) {
         // Include unchanged stacks for a stable internal-first recovery order.
         pending.push(entry);
         await io.save({ run, pending, candidate });
-        if (entry.raw !== candidate.raw) await io.write(entry.target, candidate.raw);
+        if (!entry.unchanged) await io.write(entry.target, candidate.raw);
+        promoted.push({
+          target: entry.target,
+          raw: entry.unchanged ? entry.raw : candidate.raw,
+          protocol,
+          other: entry.protocol,
+        });
       }
-      await sustain(
-        io,
-        pending.map(e => ({ target: e.target, ...candidate, other: e.protocol })),
-        io.now()
-      );
+      await sustain(io, promoted, io.now());
       i += wave.length;
     }
     await io.save({ run, pending: [] });
     console.log('Production rollout verified');
   } catch (error) {
     // Reload after an ambiguous write, including the final commit.
+    io.failureCode = 'proxy_recovery_failed';
     const latest = await io.load();
     if (latest.run === run && latest.pending.length) await restore(io, latest);
+    io.failureCode = 'proxy_rollout_failed';
     throw error;
   }
 }

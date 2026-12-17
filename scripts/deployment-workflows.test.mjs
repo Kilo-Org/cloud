@@ -7447,6 +7447,26 @@ test('proxy promotion follows recorded production and recovery cannot build a ca
   const { build, release } = proxy.jobs;
   assert.match(build.if, /inputs.source_sha != ''/);
   assert.match(build.if, /deploy-production.yml@refs\/heads\/main/);
+  const github = {
+    workflow_ref: 'Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main',
+    repository: 'Kilo-Org/cloud',
+    ref: 'refs/heads/main',
+    run_attempt: 2,
+  };
+  const vars = { BYOC_PROXY_RELEASE_ENABLED: 'true' };
+  const recorded = result =>
+    runInNewContext(caller.if.replace('needs.record-deployment', "needs['record-deployment']"), {
+      github,
+      vars,
+      cancelled: () => false,
+      needs: { 'record-deployment': { result } },
+    });
+  assert.equal(recorded('failure'), false);
+  assert.equal(recorded('success'), true);
+  assert.equal(
+    runInNewContext(build.if, { github, vars, inputs: { source_sha: 'candidate' } }),
+    true
+  );
   assert.equal(build.steps[0].with.ref, '${{ inputs.source_sha }}');
   assert.equal(proxy.permissions['id-token'], undefined);
   assert.equal(build.permissions, undefined);

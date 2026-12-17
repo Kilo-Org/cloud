@@ -1,5 +1,7 @@
 import { createHash, generateKeyPairSync } from 'node:crypto';
-import { env, reset, runInDurableObject } from 'cloudflare:test';
+import { exportJWK, generateKeyPair, SignJWT } from 'jose';
+import worker from '../../src/server.js';
+import { createExecutionContext, env, reset, runInDurableObject } from 'cloudflare:test';
 import { encryptKeyedEnvelope, parseKeyedEnvelope } from '@kilocode/encryption';
 import {
   awsEc2ConfigurationEnvelope,
@@ -119,6 +121,84 @@ describe('AWS stack proxy DO', () => {
   afterEach(async () => {
     vi.unstubAllGlobals();
     await reset();
+  });
+
+  it('authenticates promotion and recovery at the production release health route', async () => {
+    await proxy.configure(stack);
+    const link = await connect(proxy);
+    const { nonce } = await link.next('challenge');
+    link.send({
+      type: 'proof',
+      protocolVersion: 3,
+      proxyVersion: 'fixture',
+      proof: await createAwsStackProxyProof({ credentials, region: stack.region, nonce }),
+    });
+    await link.next('snapshot');
+    link.send({ type: 'heartbeat' });
+    await link.next('renew');
+    const { publicKey, privateKey } = await generateKeyPair('RS256');
+    const jwk = await exportJWK(publicKey);
+    const issuer = 'https://token.actions.githubusercontent.com';
+    vi.stubGlobal('fetch', async (url: string) => {
+      expect(String(url)).toBe(issuer + '/.well-known/jwks');
+      return Response.json({ keys: [{ ...jwk, kid: 'fixture' }] });
+    });
+    const repository = 'Kilo-Org/cloud';
+    const ref = 'refs/heads/main';
+    const workflow = repository + '/.github/workflows/byoc-proxy-release.yml@' + ref;
+    const request = async (claims: Record<string, string>) => {
+      const token = await new SignJWT({
+        iss: issuer,
+        aud: 'byoc-proxy-health',
+        repository,
+        ref,
+        environment: 'byoc-proxy-production',
+        workflow_ref: workflow,
+        ...claims,
+      })
+        .setProtectedHeader({ alg: 'RS256', kid: 'fixture' })
+        .setExpirationTime('2m')
+        .sign(privateKey);
+      return worker.fetch(
+        new Request('https://example.com/internal/aws-stack-proxy/health', {
+          method: 'POST',
+          headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            installation: installationId,
+            account: stack.accountId,
+            region: stack.region,
+          }),
+        }),
+        Object.assign({}, env, { ENVIRONMENT: 'production' }) as Env,
+        createExecutionContext()
+      );
+    };
+    for (const claims of [
+      {
+        workflow_ref: workflow.replace('byoc-proxy-release', 'deploy-production'),
+        job_workflow_ref: workflow,
+      },
+      { workflow_ref: workflow },
+    ]) {
+      const response = await request(claims);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        min: expect.any(Number),
+        max: expect.any(Number),
+        link: { protocol: 3, version: 'fixture', heartbeat: expect.any(Number) },
+      });
+    }
+    for (const field of [
+      'repository',
+      'ref',
+      'environment',
+      'job_workflow_ref',
+      'workflow_ref',
+      'aud',
+      'iss',
+    ]) {
+      expect((await request({ [field]: 'wrong' })).status).toBe(404);
+    }
   });
 
   it('refuses a link before setup records the stack', async () => {

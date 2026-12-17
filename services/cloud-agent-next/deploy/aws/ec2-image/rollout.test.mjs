@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { signProxyRelease } from './sign-proxy-release.mjs';
 import { digest, release } from './rollout.mjs';
 
-function fixture() {
+function fixture(matching = []) {
   const { privateKey, publicKey } = generateKeyPairSync('ed25519');
   const url = sha => 'https://example.com/proxy/' + sha + '/stack-proxy.mjs';
   const targets = Array.from({ length: 4 }, (_, i) => ({
@@ -17,7 +17,7 @@ function fixture() {
   }));
   const artifacts = new Map();
   const previous = targets.map((_, i) => {
-    const bytes = Buffer.from('export default ' + i);
+    const bytes = Buffer.from('export default ' + (matching.includes(i) ? 42 : i));
     artifacts.set(digest(bytes), bytes);
     return JSON.stringify(
       signProxyRelease({
@@ -63,7 +63,7 @@ function fixture() {
         max: 4,
         link: {
           version,
-          protocol: version.startsWith('previous') ? 3 : 4,
+          protocol: version.startsWith('previous') && !matching.includes(index(t)) ? 3 : 4,
           connectedAt: 1,
           heartbeat: clock,
         },
@@ -236,4 +236,42 @@ test('late internal outage during customer soak stops the next wave and restores
   );
   assert.deepEqual(current, previous);
   assert.deepEqual(io.state.pending, []);
+});
+
+test('matching signed bytes keep their original versions without signing or writes', async () => {
+  const { io, request, current, previous, writes } = fixture([0, 1, 2, 3]);
+  io.sign = () => assert.fail('unexpected signing');
+  await release(io, request);
+  assert.deepEqual(current, previous);
+  assert.deepEqual(writes, []);
+  await assert.rejects(release(io, request), /stale release/);
+});
+
+test('mixed waves monitor original versions and update only changed digests', async () => {
+  const { io, request, current, previous, writes } = fixture([0, 2]);
+  await release(io, request);
+  assert.deepEqual(
+    writes.map(w => w.i),
+    [1, 3]
+  );
+  assert.equal(current[0], previous[0]);
+  assert.equal(current[2], previous[2]);
+});
+
+test('loss of internal health during customer preflight prevents customer writes', async () => {
+  const { io, request, current, previous, writes } = fixture();
+  const read = io.health;
+  let lost = false;
+  io.health = async t => {
+    if (writes.length === 1 && t === request.targets[2]) lost = true;
+    if (lost && writes.length === 1 && t === request.targets[0]) return null;
+    return read(t);
+  };
+  await assert.rejects(release(io, request));
+  assert.equal(lost, true);
+  assert.deepEqual(
+    writes.map(w => w.i),
+    [0, 0]
+  );
+  assert.deepEqual(current, previous);
 });

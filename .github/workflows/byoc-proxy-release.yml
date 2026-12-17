@@ -20,7 +20,7 @@ jobs:
     if: >-
       inputs.source_sha != '' && github.workflow_ref == 'Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main' &&
       github.repository == 'Kilo-Org/cloud' &&
-      github.ref == 'refs/heads/main' && github.run_attempt == 1 &&
+      github.ref == 'refs/heads/main' &&
       vars.BYOC_PROXY_RELEASE_ENABLED == 'true'
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 15
@@ -36,6 +36,7 @@ jobs:
       - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f
         with:
           node-version-file: .nvmrc
+          cache: pnpm
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
           bun-version: 1.4.4

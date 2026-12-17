@@ -187,7 +187,7 @@ try {
   } else requireRelease(process.argv[2] === 'recover', 'unknown operation');
   await release(io, request);
 } catch {
-  console.error('Proxy operation failed. Check journal and recovery status before retrying.');
+  console.error(JSON.stringify({ code: io.failureCode ?? 'proxy_setup_failed' }));
   process.exitCode = 1;
 } finally {
   rmSync(dir, { recursive: true, force: true });

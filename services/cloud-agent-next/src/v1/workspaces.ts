@@ -52,6 +52,7 @@ import {
 } from './sandbox-layers.js';
 import { V1Failure, conflict, forbidden, invalid, notFound, unavailable } from './errors.js';
 import { readCloudAgentNextSecret } from '../secrets.js';
+import { ScmCapabilityIssueError } from '../scm-broker/failure.js';
 import { mergeEnvVarsWithSecrets, type EncryptedSecrets } from '../utils/encryption.js';
 import {
   FINAL_SANDBOX_ERROR_CODES,
@@ -721,6 +722,40 @@ async function repositoryDefaultBranch(
   return branch;
 }
 
+/**
+ * Authorizes a GitHub repository for the exact owner the Sandbox DO issues the clone credential
+ * for: the organization's own installation for an organization sandbox, never a member's personal
+ * one. A refusal answers before registration and compute. The token is repository-only and reads
+ * the default branch; it never leaves the Worker.
+ */
+async function managedGitHubCredential(
+  env: Env,
+  auth: V1Auth,
+  repository: SandboxRepositoryRequest
+): Promise<SandboxGitCredential> {
+  const lookup = env.GIT_TOKEN_SERVICE.getCloudAgentAuthForRepo;
+  // No fallback to the generic lookup: it accepts an installation the Sandbox DO would refuse.
+  if (lookup === undefined)
+    throw unavailable('git_credential_unavailable', 'The Git credential is unavailable', 2);
+  const result = await lookup.call(env.GIT_TOKEN_SERVICE, {
+    githubRepo: repository.fullName,
+    userId: auth.principal.userId,
+    ...(auth.principal.orgId === null ? {} : { orgId: auth.principal.orgId }),
+    accessPurpose: 'workflow',
+    allowUserAuthorization: false,
+  });
+  if (result.success) return { token: result.githubToken };
+  const refusal = new ScmCapabilityIssueError('github', result.reason, result.rejectionProvenance);
+  // More than one eligible installation is the broker's ambiguity, not missing access.
+  if (refusal.kind === 'denied' && !refusal.ambiguousInstallation) {
+    throw forbidden(
+      'repository_not_authorized',
+      'Connect the repository integration for this account before creating the sandbox'
+    );
+  }
+  throw unavailable('git_credential_unavailable', 'The Git credential is unavailable', 2);
+}
+
 async function gitCredential(
   env: Env,
   auth: V1Auth,
@@ -733,18 +768,8 @@ async function gitCredential(
     );
   }
   try {
-    if (repository.platform === 'github') {
-      const result = await env.GIT_TOKEN_SERVICE.getTokenForRepo({
-        githubRepo: repository.fullName,
-        userId: auth.principal.userId,
-        ...(auth.principal.orgId === null ? {} : { orgId: auth.principal.orgId }),
-      });
-      if (result.success) return { token: result.token };
-      throw forbidden(
-        'repository_not_authorized',
-        'Connect the repository integration for this account before creating the sandbox'
-      );
-    }
+    if (repository.platform === 'github')
+      return await managedGitHubCredential(env, auth, repository);
     const cloneUrl = repository.cloneUrl ?? repositoryUrl('gitlab', repository.fullName);
     const token = await env.GIT_TOKEN_SERVICE.getGitLabToken({
       userId: auth.principal.userId,

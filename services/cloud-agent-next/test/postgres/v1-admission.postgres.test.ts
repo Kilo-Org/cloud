@@ -125,7 +125,21 @@ const prepare = vi.fn(
   }
 );
 
+// The generic lookup also accepts an installation a member owns personally.
 const freshGitCredential = vi.fn(async () => ({ success: true, token: 'fixture-git-value' }));
+// The exact-owner lookup the Sandbox DO also issues with.
+const managedGitAuth = vi.fn<NonNullable<Env['GIT_TOKEN_SERVICE']['getCloudAgentAuthForRepo']>>(
+  async () => ({
+    success: true,
+    githubToken: 'fixture-git-value',
+    installationId: '1',
+    accountLogin: 'acme',
+    appType: 'standard',
+    source: 'installation',
+    ownedByOrganizationId: null,
+    gitAuthor: { name: 'Fixture', email: 'fixture@example.test' },
+  })
+);
 const writeFile = vi.fn(async (_path: string, bytes: Uint8Array) => ({
   ok: true,
   value: { size: bytes.byteLength },
@@ -155,7 +169,10 @@ const env = {
     registerCloudAgentWorkspace: register,
     deleteHostedWorkspaceSession: deleteHosted,
   },
-  GIT_TOKEN_SERVICE: { getTokenForRepo: freshGitCredential },
+  GIT_TOKEN_SERVICE: {
+    getTokenForRepo: freshGitCredential,
+    getCloudAgentAuthForRepo: managedGitAuth,
+  },
   SANDBOX_SESSION: {
     idFromName: (id: string) => id,
     get: () => ({
@@ -377,6 +394,60 @@ it('resolves the repository default branch for a create without a branch', async
   expect(summaries.get(sandboxId)?.workspace?.spec.repositories).toEqual([
     { fullName: 'o/r', branch: 'trunk' },
   ]);
+});
+
+it('refuses an organization repository that only a personal installation covers, before registration', async () => {
+  await client.db
+    .insert(organization_memberships)
+    .values({ organization_id: orgId, kilo_user_id: userId, role: 'member' });
+  auth.principal.orgId = orgId;
+  try {
+    managedGitAuth.mockResolvedValueOnce({
+      success: false,
+      reason: 'no_installation_found',
+      rejectionProvenance: 'managed_lookup_miss',
+    });
+    const response = await http('POST', '/v1/sandboxes', {
+      repositories: [{ platform: 'github', fullName: 'o/r', branch: 'main' }],
+    });
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({
+      error: { code: 'repository_not_authorized', retryable: false },
+    });
+    // The Worker asks for the same exact owner the Sandbox DO issues the clone credential for.
+    expect(managedGitAuth).toHaveBeenCalledExactlyOnceWith({
+      githubRepo: 'o/r',
+      userId,
+      orgId,
+      accessPurpose: 'workflow',
+      allowUserAuthorization: false,
+    });
+    expect(freshGitCredential).not.toHaveBeenCalled();
+    expect(register).not.toHaveBeenCalled();
+    expect(prepare).not.toHaveBeenCalled();
+  } finally {
+    auth.principal.orgId = null;
+    await client.db
+      .delete(organization_memberships)
+      .where(eq(organization_memberships.organization_id, orgId));
+  }
+});
+
+it('answers a retryable 503 when more than one GitHub installation is eligible', async () => {
+  managedGitAuth.mockResolvedValueOnce({
+    success: false,
+    reason: 'no_installation_found',
+    rejectionProvenance: 'ambiguous_eligible_installations',
+  });
+  const response = await http('POST', '/v1/sandboxes', {
+    repositories: [{ platform: 'github', fullName: 'o/r' }],
+  });
+  expect(response.status).toBe(503);
+  expect(await response.json()).toMatchObject({
+    error: { code: 'git_credential_unavailable', retryable: true },
+  });
+  expect(branchLookupUrls).toEqual([]);
+  expect(register).not.toHaveBeenCalled();
 });
 
 it('answers a retryable 503 when the default branch lookup fails', async () => {
@@ -777,7 +848,7 @@ it.each(['start', 'file'] as const)(
     if (!summary?.workspace) throw new Error('Missing workspace fixture');
     summary.status = 'sleeping';
     summary.workspace.desiredState = 'stopped';
-    freshGitCredential.mockClear();
+    managedGitAuth.mockClear();
     wake.mockImplementation(async id => {
       await prepare(id);
       return { generation: randomUUID(), preparing: true };
@@ -792,6 +863,7 @@ it.each(['start', 'file'] as const)(
           });
     expect(response.status).toBe(route === 'start' ? 202 : 200);
     // The Sandbox DO issues the clone credential itself, so the wake reads no token.
+    expect(managedGitAuth).not.toHaveBeenCalled();
     expect(freshGitCredential).not.toHaveBeenCalled();
     expect(wake).toHaveBeenCalledExactlyOnceWith(sandboxId, {});
     expect(summary.workspace.desiredState).toBe('ready');

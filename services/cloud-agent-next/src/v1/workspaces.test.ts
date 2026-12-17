@@ -442,6 +442,7 @@ describe('starting a pinned environment or profile workspace', () => {
 
   it('reports a credential refusal of a repository workspace without sending a Git token', async () => {
     const getTokenForRepo = vi.fn();
+    const getCloudAgentAuthForRepo = vi.fn();
     const wake = vi.fn(async () => ({
       generation: '',
       preparing: false,
@@ -451,13 +452,17 @@ describe('starting a pinned environment or profile workspace', () => {
 
     await expect(
       startSandbox(
-        { ...managedEnv, GIT_TOKEN_SERVICE: { getTokenForRepo } } as unknown as Env,
+        {
+          ...managedEnv,
+          GIT_TOKEN_SERVICE: { getTokenForRepo, getCloudAgentAuthForRepo },
+        } as unknown as Env,
         auth,
         handle
       )
     ).rejects.toMatchObject({ status: 409, code: 'credential_expired' });
     // The Sandbox DO issues the clone credential itself, so a retry with a Worker token is gone.
     expect(getTokenForRepo).not.toHaveBeenCalled();
+    expect(getCloudAgentAuthForRepo).not.toHaveBeenCalled();
     expect(wake).toHaveBeenCalledExactlyOnceWith({});
   });
 

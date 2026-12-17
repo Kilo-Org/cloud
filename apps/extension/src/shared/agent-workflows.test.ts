@@ -11,6 +11,7 @@ import {
   findMissingRequiredParams,
   formatAgentWorkflowIndex,
   formatMissingParamsError,
+  formatWorkflowScope,
   hashWorkflowScript,
   isWorkflowApproved,
   matchesWorkflowScope,
@@ -498,5 +499,25 @@ describe('cross-site workflow search', () => {
   it('still lists only in-scope workflows without a query', () => {
     const results = searchAgentWorkflows([flights, local], 'https://shop.example.com/page');
     expect(results.map(entry => entry.id)).toStrictEqual(['cart']);
+  });
+});
+
+describe('workflow scope formatting', () => {
+  it('joins the scope origin and path prefix', () => {
+    expect(
+      formatWorkflowScope({ pathPrefix: '/admin', scopeOrigin: 'https://shop.example.com' })
+    ).toBe('https://shop.example.com/admin');
+  });
+
+  it('omits absent, empty, or null path prefixes', () => {
+    expect(formatWorkflowScope({ scopeOrigin: 'https://shop.example.com' })).toBe(
+      'https://shop.example.com'
+    );
+    expect(formatWorkflowScope({ pathPrefix: '', scopeOrigin: 'https://shop.example.com' })).toBe(
+      'https://shop.example.com'
+    );
+    expect(formatWorkflowScope({ pathPrefix: null, scopeOrigin: 'https://shop.example.com' })).toBe(
+      'https://shop.example.com'
+    );
   });
 });

@@ -67,7 +67,7 @@ function storedModel(id: string, providerNames: string[]): GatewayModelWithEndpo
 const metadata: GatewayModelMap = {
   'anthropic/claude-fixture': storedModel('anthropic/claude-fixture', ['anthropic', 'bedrock']),
   'openai/gpt-fixture': storedModel('openai/gpt-fixture', ['openai']),
-  'mistral/codestral-fixture': storedModel('mistral/codestral-fixture', ['mistral']),
+  'mistral/mistral-fixture': storedModel('mistral/mistral-fixture', ['mistral']),
   [GEMMA_4_26B_A4B_IT_FREE_ID]: storedModel(GEMMA_4_26B_A4B_IT_FREE_ID, ['anthropic']),
 };
 
@@ -85,17 +85,17 @@ describe('addUserByokAvailability', () => {
     const models = [
       makeModel('anthropic/claude-fixture'),
       makeModel('openai/gpt-fixture'),
-      makeModel('mistral/codestral-fixture'),
+      makeModel('mistral/mistral-fixture'),
       makeModel('absent/model'),
     ];
 
-    const result = await addUserByokAvailability(models, ['anthropic', 'codestral']);
+    const result = await addUserByokAvailability(models, ['anthropic', 'mistral']);
 
     expect(mockedGetVercelModelsMetadata).toHaveBeenCalledTimes(1);
     expect(result.map(model => [model.id, model.hasUserByokAvailable])).toEqual([
       ['anthropic/claude-fixture', true],
       ['openai/gpt-fixture', false],
-      ['mistral/codestral-fixture', true],
+      ['mistral/mistral-fixture', true],
       ['absent/model', false],
     ]);
     expect(result.map(model => model.name)).toEqual(models.map(model => model.name));
@@ -126,10 +126,10 @@ describe('addUserByokAvailability', () => {
     const models = [
       { ...makeModel('anthropic/claude-fixture'), isFree: true },
       { ...makeModel('openai/gpt-fixture'), isFree: true },
-      { ...makeModel('mistral/codestral-fixture'), isFree: false },
+      { ...makeModel('mistral/mistral-fixture'), isFree: false },
     ];
 
-    const result = await addUserByokAvailability(models, ['anthropic', 'codestral']);
+    const result = await addUserByokAvailability(models, ['anthropic', 'mistral']);
 
     expect(result.map(model => [model.hasUserByokAvailable, model.isFree])).toEqual([
       [true, false],
@@ -301,7 +301,7 @@ describe('hasInferenceProviderUserByokForModel', () => {
       hasInferenceProviderUserByokForModel('anthropic/claude-fixture', ['bedrock'])
     ).resolves.toBe(false);
     await expect(
-      hasInferenceProviderUserByokForModel('mistral/codestral-fixture', ['codestral', 'mistral'])
+      hasInferenceProviderUserByokForModel('mistral/mistral-fixture', ['mistral'])
     ).resolves.toBe(false);
   });
 
@@ -361,11 +361,10 @@ describe('isInferenceProviderUserByok', () => {
 });
 
 describe('getModelUserByokProviders', () => {
-  test('returns the deduped providers with codestral first', async () => {
+  test('returns the deduped providers', async () => {
     mockedGetVercelModelsMetadata.mockResolvedValue(metadata);
 
-    await expect(getModelUserByokProviders('mistral/codestral-fixture')).resolves.toEqual([
-      'codestral',
+    await expect(getModelUserByokProviders('mistral/mistral-fixture')).resolves.toEqual([
       'mistral',
     ]);
     await expect(getModelUserByokProviders('anthropic/claude-fixture')).resolves.toEqual([

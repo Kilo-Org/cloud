@@ -430,7 +430,6 @@
       "testIncomplete": "プロバイダーがテストを完了する前に終了しました。もう一度お試しください。",
       "testUnsupportedProvider": "このプロバイダーは今後サポートされません。キーを削除してください。",
       "testUnreadableKey": "保存されたキーを読み取れませんでした。後でもう一度お試しください。",
-      "testDeprecatedProvider": "このプロバイダーは非推奨のため、そのキーはテストできません。",
       "keyManagedByCodingPlan": "このプロバイダーのキーはコーディングプランで管理されているため、読み取り専用です。独自のキーを追加するには、コーディングプランをキャンセルしてください。",
       "providerUnavailable": "このプロバイダーはまだ利用できないため、キーを追加できません。",
       "testFailed": "キーテストに失敗しました。もう一度お試しください。",
@@ -447,7 +446,6 @@
       "privateKeyBlockRequired": "BEGINの行からENDの行まで、キーブロック全体を貼り付けてください。",
       "privateKeyEncrypted": "このキーブロックはパスフレーズで保護されています。パスフレーズが設定されていないサービスアカウントの秘密鍵を貼り付けてください。",
       "names": {
-        "codestral": "レガシーCodestral専用",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI（ChatGPTでサインイン）",
         "xiaomi": "Xiaomi（従量課金）",

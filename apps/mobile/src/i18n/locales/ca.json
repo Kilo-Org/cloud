@@ -432,7 +432,6 @@
       "testIncomplete": "El proveïdor ha finalitzat la prova abans que acabés. Torna-ho a provar.",
       "testUnsupportedProvider": "Aquest proveïdor ja no és compatible. Elimina la clau.",
       "testUnreadableKey": "No s'ha pogut llegir la clau desada. Torna-ho a provar més tard.",
-      "testDeprecatedProvider": "Aquest proveïdor està obsolet, així que la seva clau no es pot provar.",
       "keyManagedByCodingPlan": "El teu pla de programació gestiona la clau d'aquest proveïdor i la clau és només de lectura. Cancel·la el pla de programació per afegir la teva pròpia clau.",
       "providerUnavailable": "Aquest proveïdor encara no està disponible, així que no hi pots afegir cap clau.",
       "testFailed": "La prova de la clau ha fallat. Torna-ho a provar.",
@@ -449,7 +448,6 @@
       "privateKeyBlockRequired": "Enganxa tot el bloc de clau, des de la línia BEGIN fins a la línia END.",
       "privateKeyEncrypted": "Aquest bloc de clau està protegit amb una frase de contrasenya. Enganxa una clau del compte de servei que no tingui cap frase de contrasenya.",
       "names": {
-        "codestral": "Només Codestral antic",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Inicia la sessió amb ChatGPT)",
         "xiaomi": "Xiaomi (pagament per ús)",

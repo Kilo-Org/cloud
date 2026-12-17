@@ -430,7 +430,6 @@
       "testIncomplete": "提供商在测试完成前结束了测试。请重试。",
       "testUnsupportedProvider": "此提供商已不再受支持。请移除该密钥。",
       "testUnreadableKey": "无法读取已存储的密钥。请稍后重试。",
-      "testDeprecatedProvider": "此提供商已弃用，因此其密钥无法测试。",
       "keyManagedByCodingPlan": "编程套餐管理着此提供商的密钥，该密钥为只读。要添加你自己的密钥，请先取消编程套餐。",
       "providerUnavailable": "此提供商尚未开放，因此无法为其添加密钥。",
       "testFailed": "密钥测试失败。请重试。",
@@ -447,7 +446,6 @@
       "privateKeyBlockRequired": "请粘贴完整密钥块，从 BEGIN 行到 END 行。",
       "privateKeyEncrypted": "此密钥块受口令保护。请粘贴不含口令的服务账号密钥。",
       "names": {
-        "codestral": "旧版仅 Codestral",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI（使用 ChatGPT 登录）",
         "xiaomi": "Xiaomi（按量付费）",

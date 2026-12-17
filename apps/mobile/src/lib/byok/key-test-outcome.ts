@@ -38,10 +38,6 @@ export function announceTestOutcome(result: TestResult): void {
       announcingToast.error(i18n.t('profile.providerKeys.testUnreadableKey'));
       break;
     }
-    case 'deprecated-provider': {
-      announcingToast.error(i18n.t('profile.providerKeys.testDeprecatedProvider'));
-      break;
-    }
     case 'failed': {
       announcingToast.error(i18n.t('profile.providerKeys.testFailed'));
       break;

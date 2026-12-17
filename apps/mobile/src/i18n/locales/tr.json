@@ -431,7 +431,6 @@
       "testIncomplete": "Sağlayıcı testi bitmeden sonlandırdı. Tekrar dene.",
       "testUnsupportedProvider": "Bu sağlayıcı artık desteklenmiyor. Anahtarı kaldır.",
       "testUnreadableKey": "Kayıtlı anahtar okunamadı. Daha sonra tekrar dene.",
-      "testDeprecatedProvider": "Bu sağlayıcı kullanımdan kaldırıldı, bu yüzden anahtarı test edilemez.",
       "keyManagedByCodingPlan": "Bu sağlayıcının anahtarını bir kodlama planı yönetir ve anahtar salt okunurdur. Kendi anahtarını eklemek için kodlama planını iptal et.",
       "providerUnavailable": "Bu sağlayıcı henüz kullanıma açık olmadığı için ona anahtar ekleyemezsin.",
       "testFailed": "Anahtar testi başarısız oldu. Tekrar dene.",
@@ -448,7 +447,6 @@
       "privateKeyBlockRequired": "Anahtar bloğunun tamamını BEGIN satırından END satırına kadar yapıştır.",
       "privateKeyEncrypted": "Bu anahtar bloğu parola korumalı. Parolası olmayan bir hizmet hesabı anahtarı yapıştır.",
       "names": {
-        "codestral": "Yalnızca eski Codestral",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (ChatGPT ile oturum aç)",
         "xiaomi": "Xiaomi (kullandıkça öde)",

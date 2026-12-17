@@ -434,7 +434,6 @@
       "testIncomplete": "Il-fornitur temm it-test qabel ma tlesta. Erġa' pprova.",
       "testUnsupportedProvider": "Dan il-fornitur m'għadux appoġġjat. Neħħi ċ-ċavetta.",
       "testUnreadableKey": "Iċ-ċavetta maħżuna ma setgħetx tinqara. Erġa' pprova aktar tard.",
-      "testDeprecatedProvider": "Dan il-fornitur huwa skadut, għalhekk iċ-ċavetta tiegħu ma tistax tiġi ttestjata.",
       "keyManagedByCodingPlan": "Pjan tal-ikkowdjar jimmaniġġja ċ-ċavetta ta' dan il-fornitur, u ċ-ċavetta hija biss għall-qari. Ikkanċella l-pjan tal-ikkowdjar biex iżżid ċavetta tiegħek.",
       "providerUnavailable": "Dan il-fornitur għadu mhux disponibbli, għalhekk ma tistax iżżid ċavetta għalih.",
       "testFailed": "It-test taċ-ċavetta falla. Erġa' pprova.",
@@ -451,7 +450,6 @@
       "privateKeyBlockRequired": "Waħħal il-blokka kollha taċ-ċavetta, mil-linja BEGIN sal-linja END.",
       "privateKeyEncrypted": "Dan il-blokk taċ-ċavetta huwa protett b'passphrase. Waħħal ċavetta tal-kont tas-servizz mingħajr passphrase.",
       "names": {
-        "codestral": "Codestral antik biss",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Idħol b'ChatGPT)",
         "xiaomi": "Xiaomi (ħlas skont l-użu)",

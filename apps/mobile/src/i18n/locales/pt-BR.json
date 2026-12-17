@@ -433,7 +433,6 @@
       "testIncomplete": "O provedor encerrou o teste antes de ele terminar. Tente novamente.",
       "testUnsupportedProvider": "Este provedor não é mais suportado. Remova a chave.",
       "testUnreadableKey": "Não foi possível ler a chave armazenada. Tente novamente mais tarde.",
-      "testDeprecatedProvider": "Este provedor está obsoleto, então a chave dele não pode ser testada.",
       "keyManagedByCodingPlan": "Um plano de programação gerencia a chave deste provedor, e a chave é somente leitura. Cancele o plano de programação para adicionar a sua própria chave.",
       "providerUnavailable": "Este provedor ainda não está disponível, então não é possível adicionar uma chave para ele.",
       "testFailed": "O teste da chave falhou. Tente novamente.",
@@ -450,7 +449,6 @@
       "privateKeyBlockRequired": "Cole o bloco inteiro da chave, da linha BEGIN até a linha END.",
       "privateKeyEncrypted": "Este bloco de chave está protegido por frase secreta. Cole uma chave de conta de serviço que não tenha frase secreta.",
       "names": {
-        "codestral": "Somente Codestral antigo",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Entrar com o ChatGPT)",
         "xiaomi": "Xiaomi (pagamento conforme o uso)",

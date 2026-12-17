@@ -12,11 +12,11 @@ describe('providerKeyName', () => {
   it('translates a descriptive provider name in the app language', async () => {
     await i18n.changeLanguage('pt-BR');
 
-    // The legacy key's server name is a fixed English sentence. The row shows
-    // the catalog's own name for it, which the row's sentence then wraps.
-    const name = providerKeyName('codestral', 'Legacy Codestral-only key');
-    expect(name).toBe(i18n.t('profile.providerKeys.names.codestral'));
-    expect(name).not.toContain(' key');
+    // The server name is a fixed English sentence. The row shows the catalog's
+    // own name for it, which the row's sentence then wraps.
+    const name = providerKeyName('xiaomi', 'Xiaomi (pay as you go)');
+    expect(name).toBe(i18n.t('profile.providerKeys.names.xiaomi'));
+    expect(name).not.toBe('Xiaomi (pay as you go)');
   });
 
   it('keeps a brand name as the server sent it', () => {

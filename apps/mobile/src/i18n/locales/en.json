@@ -533,7 +533,6 @@
       "testIncomplete": "The provider ended the test before it finished. Try again.",
       "testUnsupportedProvider": "This provider is no longer supported. Remove the key.",
       "testUnreadableKey": "The stored key could not be read. Try again later.",
-      "testDeprecatedProvider": "This provider is deprecated, so its key cannot be tested.",
       "keyManagedByCodingPlan": "A coding plan manages this provider's key, and the key is read-only. Cancel the coding plan to add your own.",
       "providerUnavailable": "This provider is not available yet, so you cannot add a key for it.",
       "testFailed": "The key test failed. Try again.",
@@ -550,7 +549,6 @@
       "privateKeyBlockRequired": "Paste the whole key block, from the BEGIN line to the END line.",
       "privateKeyEncrypted": "This key block is passphrase-protected. Paste a service account key that has no passphrase.",
       "names": {
-        "codestral": "Legacy Codestral-only",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Sign in with ChatGPT)",
         "xiaomi": "Xiaomi (pay as you go)",

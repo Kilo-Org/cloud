@@ -431,7 +431,6 @@
       "testIncomplete": "Inihinto ng provider ang pagsubok bago ito matapos. Subukan muli.",
       "testUnsupportedProvider": "Hindi na sinusuportahan ang provider na ito. Alisin ang key.",
       "testUnreadableKey": "Hindi mabasa ang nakaimbak na key. Subukan muli mamaya.",
-      "testDeprecatedProvider": "Lipas na ang provider na ito, kaya hindi na masusubukan ang key nito.",
       "keyManagedByCodingPlan": "Pinamamahalaan ng coding plan ang key ng provider na ito, at ang key ay hindi mababago. Kanselahin ang coding plan para makapagdagdag ka ng sarili mong key.",
       "providerUnavailable": "Hindi pa available ang provider na ito, kaya hindi ka pa makakapagdagdag ng key para dito.",
       "testFailed": "Bigo ang pagsubok ng key. Subukan muli.",
@@ -448,7 +447,6 @@
       "privateKeyBlockRequired": "I-paste ang buong key block, mula sa linyang BEGIN hanggang sa linyang END.",
       "privateKeyEncrypted": "Protektado ng passphrase ang key block na ito. I-paste ang service account key na walang passphrase.",
       "names": {
-        "codestral": "Codestral na luma lamang",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Mag-sign in gamit ang ChatGPT)",
         "xiaomi": "Xiaomi (bayad sa bawat paggamit)",

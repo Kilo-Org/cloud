@@ -431,7 +431,6 @@
       "testIncomplete": "Founisè a fini tès la anvan li te konplete. Eseye ankò.",
       "testUnsupportedProvider": "Founisè sa a pa sipòte ankò. Retire kle a.",
       "testUnreadableKey": "Kle ki anrejistre a pa t kapab li. Eseye ankò pita.",
-      "testDeprecatedProvider": "Founisè sa a pa rekòmande ankò, kidonk kle li pa ka teste.",
       "keyManagedByCodingPlan": "Yon plan kodaj jere kle founisè sa a, epi kle a se lekti sèlman. Anile plan kodaj la pou ajoute pwòp kle ou.",
       "providerUnavailable": "Founisè sa a poko disponib, kidonk ou pa ka ajoute yon kle pou li.",
       "testFailed": "Tès kle a echwe. Eseye ankò.",
@@ -448,7 +447,6 @@
       "privateKeyBlockRequired": "Kole tout blòk kle a, soti nan liy BEGIN rive nan liy END.",
       "privateKeyEncrypted": "Blòk kle sa a pwoteje pa yon pasfraz. Kole yon kle kont sèvis ki pa gen pasfraz.",
       "names": {
-        "codestral": "Ansyen Codestral sèlman",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Konekte ak ChatGPT)",
         "xiaomi": "Xiaomi (peye selon itilizasyon)",

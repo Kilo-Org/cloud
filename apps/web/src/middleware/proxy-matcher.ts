@@ -20,14 +20,14 @@
  * `/api/organizations/:id/user-tokens`, `/api/uploads`) still run the proxy.
  */
 export const PROXY_MATCHER = [
-  '/api/((?!gateway(?:/|$)|openrouter(?:/|$)|fim/completions/?$|organizations/[^/]+/models(?:/validate)?/?$|internal(?:/|$)|cron(?:/|$)|webhooks(?:/|$)|stripe/webhook/?$|up/?$).*)',
+  '/api/((?!gateway(?:/|$)|openrouter(?:/|$)|organizations/[^/]+/models(?:/validate)?/?$|internal(?:/|$)|cron(?:/|$)|webhooks(?:/|$)|stripe/webhook/?$|up/?$).*)',
   '/admin/:path*',
   // A path carrying a `%` never takes the static-asset exclusion: an encoded
   // spelling of an admin path named with an image extension must still run
   // the proxy (and its admin edge guard) instead of skipping it as an asset.
   // The AI Gateway / M2M exclusions are repeated here so the catch-all cannot
   // re-include a path the `/api` entry above correctly excludes.
-  '/((?!_next/static|_next/image|favicon.ico|[^%]*\\.(?:svg|png|jpg|jpeg|gif|webp)$|api/gateway(?:/|$)|api/openrouter(?:/|$)|api/fim/completions/?$|api/organizations/[^/]+/models(?:/validate)?/?$|api/internal(?:/|$)|api/cron(?:/|$)|api/webhooks(?:/|$)|api/stripe/webhook/?$|api/up/?$).*)',
+  '/((?!_next/static|_next/image|favicon.ico|[^%]*\\.(?:svg|png|jpg|jpeg|gif|webp)$|api/gateway(?:/|$)|api/openrouter(?:/|$)|api/organizations/[^/]+/models(?:/validate)?/?$|api/internal(?:/|$)|api/cron(?:/|$)|api/webhooks(?:/|$)|api/stripe/webhook/?$|api/up/?$).*)',
 ] as const;
 
 const ASSET_SUFFIX = /\.(?:svg|png|jpg|jpeg|gif|webp)$/;
@@ -40,7 +40,7 @@ const API_PREFIX_EXCLUSIONS = [
   '/api/webhooks',
 ] as const;
 
-const API_EXACT_EXCLUSIONS = new Set(['/api/fim/completions', '/api/stripe/webhook', '/api/up']);
+const API_EXACT_EXCLUSIONS = new Set(['/api/stripe/webhook', '/api/up']);
 
 const ORGANIZATIONS_MODELS = /^\/api\/organizations\/[^/]+\/models(?:\/validate)?\/?$/;
 

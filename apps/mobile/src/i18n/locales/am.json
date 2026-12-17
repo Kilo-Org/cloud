@@ -431,7 +431,6 @@
       "testIncomplete": "አቅራቢው ሙከራው ከመጠናቀቁ በፊት አቆመው። እንደገና ይሞክሩ።",
       "testUnsupportedProvider": "ይህ አቅራቢ ከእንግዲህ አይደገፍም። ቁልፉን ይወግዱ።",
       "testUnreadableKey": "የተቀመጠው ቁልፍ ሊነበብ አልቻለም። በኋላ እንደገና ይሞክሩ።",
-      "testDeprecatedProvider": "ይህ አቅራቢ ጊዜው ያለፈበት ነው፣ ስለዚህ ቁልፉ ሊሞከር አይችልም።",
       "keyManagedByCodingPlan": "የዚህ አቅራቢ ቁልፍ በኮዲንግ ዕቅድ የሚተዳደር ሲሆን ቁልፉ ለንባብ ብቻ ነው። የራስዎን ቁልፍ ለመጨመር የኮዲንግ ዕቅዱን ይሰርዙ።",
       "providerUnavailable": "ይህ አቅራቢ ገና አይገኝም፣ ስለዚህ ለእሱ ቁልፍ መጨመር አይቻልም።",
       "testFailed": "የቁልፍ ሙከራው አልተሳካም። እንደገና ይሞክሩ።",
@@ -448,7 +447,6 @@
       "privateKeyBlockRequired": "ሙሉውን የቁልፍ ብሎክ ከBEGIN መስመር እስከ END መስመር ይለጥፉ።",
       "privateKeyEncrypted": "ይህ የቁልፍ ብሎክ በፓስፍሬዝ የተጠበቀ ነው። ፓስፍሬዝ የሌለው የአገልግሎት መለያ ቁልፍ ይለጥፉ።",
       "names": {
-        "codestral": "የቆየ Codestral-ብቻ",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (በChatGPT ይግቡ)",
         "xiaomi": "Xiaomi (በአጠቃቀም መጠን ይክፈሉ)",

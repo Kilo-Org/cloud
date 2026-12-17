@@ -431,7 +431,6 @@
       "testIncomplete": "Mtoa huduma amemaliza jaribio kabla ya kukamilika. Jaribu tena.",
       "testUnsupportedProvider": "Mtoa huduma huyu hauungwi mkono tena. Ondoa ufunguo.",
       "testUnreadableKey": "Ufunguo uliohifadhiwa haukuweza kusomwa. Jaribu tena baadaye.",
-      "testDeprecatedProvider": "Mtoa huduma huyu amepitwa na wakati, kwa hivyo ufunguo wake hauwezi kujaribiwa.",
       "keyManagedByCodingPlan": "Mpango wa uandishi wa msimbo unasimamia ufunguo wa mtoa huduma huyu, na ufunguo huo ni wa kusoma pekee. Ghairi mpango wa uandishi wa msimbo ili kuongeza ufunguo wako mwenyewe.",
       "providerUnavailable": "Mtoa huduma huyu bado hapatikani, kwa hivyo huwezi kuongeza ufunguo wake.",
       "testFailed": "Jaribio la ufunguo limeshindwa. Jaribu tena.",
@@ -448,7 +447,6 @@
       "privateKeyBlockRequired": "Bandika kizuizi kizima cha ufunguo, kutoka mstari wa BEGIN hadi mstari wa END.",
       "privateKeyEncrypted": "Kizuizi hiki cha ufunguo kinalindwa kwa kaulisiri. Bandika ufunguo wa akaunti ya huduma ambao hauna kaulisiri.",
       "names": {
-        "codestral": "Codestral ya zamani pekee",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Ingia na ChatGPT)",
         "xiaomi": "Xiaomi (malipo kwa matumizi)",

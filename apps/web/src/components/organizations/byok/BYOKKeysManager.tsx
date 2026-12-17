@@ -54,7 +54,6 @@ import { OPENAI_CHATGPT_PROVIDER_ID } from '@kilocode/web-shared/lib/ai-gateway/
 import { getCodingPlanManagedKeyLabel } from '@/components/subscriptions/coding-plans/coding-plan-provider';
 import { BYOKRoutingPreview } from '@/components/organizations/byok/BYOKRoutingPreview';
 import {
-  ADD_BYOK_PROVIDERS,
   BYOK_PROVIDERS,
   DIRECT_BYOK_PROVIDERS_LIST,
   getByokProviderDisplayName,
@@ -377,10 +376,6 @@ function byokKeyTestMessage(result: BYOKKeyTestResult, providerId: string | unde
         : 'This provider is no longer supported.';
     case 'unreadable-key':
       return 'API key test failed: the stored key could not be read. Try again later.';
-    case 'deprecated-provider':
-      return providerId
-        ? `${getByokProviderDisplayName(providerId)} is deprecated and its API key can no longer be tested.`
-        : 'This provider is deprecated and its API key can no longer be tested.';
     case 'rejected':
       return providerId
         ? `API key test failed: ${getByokProviderDisplayName(providerId)} rejected this API key. Check that the key is correct and has not been revoked.`
@@ -1027,7 +1022,7 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
                     <SelectValue placeholder="Select provider" />
                   </SelectTrigger>
                   <SelectContent>
-                    {(editingKeyId ? BYOK_PROVIDERS : ADD_BYOK_PROVIDERS).map(provider => {
+                    {BYOK_PROVIDERS.map(provider => {
                       const isDisabled = !editingKeyId && hasExistingKey(provider.id);
                       return (
                         <SelectItem

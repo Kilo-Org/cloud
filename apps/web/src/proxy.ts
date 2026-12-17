@@ -119,8 +119,8 @@ export const config = {
    * array to the runtime `proxyMatcherMatches` definition.
    */
   matcher: [
-    '/api/((?!gateway(?:/|$)|openrouter(?:/|$)|fim/completions/?$|organizations/[^/]+/models(?:/validate)?/?$|internal(?:/|$)|cron(?:/|$)|webhooks(?:/|$)|stripe/webhook/?$|up/?$).*)',
+    '/api/((?!gateway(?:/|$)|openrouter(?:/|$)|organizations/[^/]+/models(?:/validate)?/?$|internal(?:/|$)|cron(?:/|$)|webhooks(?:/|$)|stripe/webhook/?$|up/?$).*)',
     '/admin/:path*',
-    '/((?!_next/static|_next/image|favicon.ico|[^%]*\\.(?:svg|png|jpg|jpeg|gif|webp)$|api/gateway(?:/|$)|api/openrouter(?:/|$)|api/fim/completions/?$|api/organizations/[^/]+/models(?:/validate)?/?$|api/internal(?:/|$)|api/cron(?:/|$)|api/webhooks(?:/|$)|api/stripe/webhook/?$|api/up/?$).*)',
+    '/((?!_next/static|_next/image|favicon.ico|[^%]*\\.(?:svg|png|jpg|jpeg|gif|webp)$|api/gateway(?:/|$)|api/openrouter(?:/|$)|api/organizations/[^/]+/models(?:/validate)?/?$|api/internal(?:/|$)|api/cron(?:/|$)|api/webhooks(?:/|$)|api/stripe/webhook/?$|api/up/?$).*)',
   ],
 };

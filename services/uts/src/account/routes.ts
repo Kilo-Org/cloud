@@ -348,6 +348,7 @@ async function createBotKey(
         id: result.id,
         token: credential.token,
         org: orgId,
+        ...(body.value.bot_user_id ? { bot_user_id: body.value.bot_user_id } : {}),
         name,
         audience: audienceOfScope(scope),
         scope,

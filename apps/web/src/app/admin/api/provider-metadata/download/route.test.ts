@@ -9,7 +9,7 @@ import {
   microdollar_usage_metadata,
   type User,
 } from '@kilocode/db/schema';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import type { FailureResult } from '@kilocode/web-shared/lib/maybe-result';
 import type { FakeR2ClientModule } from '@kilocode/web-shared/tests/helpers/fake-r2.helper';
@@ -261,6 +261,72 @@ describe('GET /admin/api/provider-metadata/download', () => {
     expect(response.status).toBe(400);
     expect(await response.json()).toEqual({ error });
     expect(mockedRecordAdminAction).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      'missing date bounds without a direct lookup',
+      { userId: TEST_USER_ID, startDate: '', endDate: '' },
+    ],
+    ['a model prefix without a selective filter', { userId: '', model: 'anthropic/' }],
+    [
+      'an unscoped export over one day',
+      { userId: '', model: '', startDate: '2026-08-01', endDate: '2026-08-02' },
+    ],
+    [
+      'a user-scoped export over 31 days',
+      { userId: TEST_USER_ID, model: '', startDate: '2026-08-01', endDate: '2026-09-01' },
+    ],
+  ])('rejects %s before querying rows or auditing', async (_label, overrides) => {
+    const selectSpy = jest.spyOn(readDb, 'select');
+
+    const response = await GET(createRequest(overrides));
+
+    expect(response.status).toBe(400);
+    const usageSelects = selectSpy.mock.calls.filter(([fields]) =>
+      Object.values(fields as Record<string, unknown>).some(
+        field =>
+          field !== null &&
+          typeof field === 'object' &&
+          'table' in field &&
+          field.table === microdollar_usage
+      )
+    );
+    expect(usageSelects).toHaveLength(0);
+    expect(mockedRecordAdminAction).not.toHaveBeenCalled();
+  });
+
+  it('allows direct id lookups without date bounds', async () => {
+    const [row] = await insertUsage([{}]);
+
+    const response = await GET(
+      createRequest({ id: row.id, userId: '', model: '', startDate: '', endDate: '' })
+    );
+
+    expect(response.status).toBe(200);
+    const entries = unzipSync(new Uint8Array(await response.arrayBuffer()));
+    expect(exportedIds(entries)).toEqual([row.id]);
+  });
+
+  it('allows direct session lookups without date bounds', async () => {
+    const [row] = await insertUsage([{}]);
+    await db.insert(microdollar_usage_metadata).values({
+      id: row.id,
+      session_id: 'session-direct-lookup',
+    });
+
+    const response = await GET(
+      createRequest({
+        userId: '',
+        startDate: '',
+        endDate: '',
+        sessionId: 'session-direct-lookup',
+      })
+    );
+
+    expect(response.status).toBe(200);
+    const entries = unzipSync(new Uint8Array(await response.arrayBuffer()));
+    expect(exportedIds(entries)).toEqual([row.id]);
   });
 
   it('returns 404 without auditing when no usage matches', async () => {

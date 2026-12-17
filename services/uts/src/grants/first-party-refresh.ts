@@ -394,7 +394,7 @@ export async function introspectRefresh(
       outcome: 'active',
       kind: 'third_party',
       grantId: grant.id,
-      subjectId: grant.accountId,
+      subjectId: grant.serviceAccountId ?? grant.accountId,
       scopes: grant.scopes,
       issuedAt: new Date(grant.issuedAt),
       expiresAt: new Date(grant.deadline),

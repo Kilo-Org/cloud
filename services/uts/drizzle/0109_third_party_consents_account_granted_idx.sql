@@ -1,0 +1,1 @@
+CREATE INDEX CONCURRENTLY "third_party_consents_account_granted_idx" ON "uts"."third_party_consents" USING btree ("account_id","granted_at" DESC NULLS LAST,"id") WHERE (status = 'active'::uts.credential_status);

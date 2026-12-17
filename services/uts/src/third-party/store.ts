@@ -619,7 +619,21 @@ export function identityStoreThirdParty(
           })
           .from(thirdPartyConsents)
           .innerJoin(thirdPartyClients, eq(thirdPartyClients.clientId, thirdPartyConsents.clientId))
-          .where(eq(thirdPartyConsents.status, 'active'))
+          .where(
+            and(
+              eq(thirdPartyConsents.accountId, browserSessions.accountId),
+              eq(thirdPartyConsents.status, 'active'),
+              // Sargable keyset boundary: the leading range can seek the ordered partial index
+              // while the id tie-break only filters exact microsecond ties.
+              ...(cursor === null || cursor === undefined
+                ? []
+                : [
+                    sql`${thirdPartyConsents.grantedAt} <= ${cursor.grantedAt}::timestamptz AND (${thirdPartyConsents.grantedAt} < ${cursor.grantedAt}::timestamptz OR ${thirdPartyConsents.id} > ${cursor.consentId}::uuid)`,
+                  ])
+            )
+          )
+          .orderBy(sql`${thirdPartyConsents.grantedAt} DESC NULLS LAST`, thirdPartyConsents.id)
+          .limit(201)
           .as('active_consents');
         const rows = await db
           .select({
@@ -638,17 +652,7 @@ export function identityStoreThirdParty(
           })
           .from(browserSessions)
           .innerJoin(accounts, eq(accounts.id, browserSessions.accountId))
-          .leftJoin(
-            consents,
-            and(
-              eq(consents.accountId, browserSessions.accountId),
-              ...(cursor === null || cursor === undefined
-                ? []
-                : [
-                    sql`(${consents.grantedAt} < ${cursor.grantedAt}::timestamptz OR (${consents.grantedAt} = ${cursor.grantedAt}::timestamptz AND ${consents.consentId} > ${cursor.consentId}::uuid))`,
-                  ])
-            )
-          )
+          .leftJoinLateral(consents, sql`true`)
           .where(
             and(
               sql`${browserSessions.tokenHash} = ${sessionTokenHash}`,
@@ -659,8 +663,7 @@ export function identityStoreThirdParty(
               subjectNotRevoked(db, browserSessions.accountId, browserSessions.createdAt)
             )
           )
-          .orderBy(sql`${consents.grantedAt} DESC NULLS LAST`, consents.consentId)
-          .limit(201);
+          .orderBy(sql`${consents.grantedAt} DESC NULLS LAST`, consents.consentId);
         if (rows.length === 0) return null;
         // The `/signin/apps` listing reads only a session whose stored SSO proof still names
         // its live authority; a missing or unavailable authority fails closed.

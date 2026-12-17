@@ -237,6 +237,18 @@ function base64UrlDecode(token: string): Uint8Array | null {
 }
 
 /**
+ * The imported direct primary key for another domain-separated HMAC use (the DPoP server nonces,
+ * src/oauth/dpop-nonce.ts). Only the plain Worker secret, never the STS bundle, so the token
+ * endpoint's refresh never waits on STS. Null while it is absent or malformed (logged).
+ */
+export async function directDoRpcSigningKey(
+  env: Pick<SecretsEnv, 'UTS_DO_RPC_HMAC_KEY'>
+): Promise<CryptoKey | null> {
+  const direct = keyValue('UTS_DO_RPC_HMAC_KEY', env.UTS_DO_RPC_HMAC_KEY);
+  return direct.state === 'valid' ? await hmacKey(direct.value) : null;
+}
+
+/**
  * Log non-verified outcomes; verified calls stay silent on the signing hot path.
  */
 function logAuth(

@@ -27,7 +27,7 @@ import { maskedAddress } from './email/address';
 import { CHEVRON_MARK, EMAIL_MARK, PASSKEY_MARK, PROVIDER_MARKS, SSO_MARK } from './icons';
 import type { LastMethod } from './last-method';
 import { SIGNIN_SCRIPT_URL } from './script';
-import type { PendingDevice, UserCodeSource } from './store';
+import type { PasskeySignal, PendingDevice, UserCodeSource } from './store';
 import { SIGNIN_NOSCRIPT_STYLE_URL, SIGNIN_STYLE_URL } from './style';
 
 /**
@@ -915,11 +915,32 @@ export function emailLinkLandingPage(nextHref: string | null = null): Response {
 }
 
 /**
+ * What the script hands the browser's passkey provider through the WebAuthn Level 3 signals: the
+ * account's address (`data-name`) for each user handle (`data-user-ids`, space-separated), and,
+ * only where UTS is the account's passkey authority, the credentials each handle still has
+ * (`data-accepted`, `<userId>:<credentialId>,…` entries). Base64url never holds a space, `:` or
+ * `,`. An account without a passkey for the relying party has nothing to signal.
+ */
+function passkeySignalMarkup(signal: PasskeySignal | null): string {
+  if (signal === null || signal.users.length === 0) return '';
+  const userIds = signal.users.map(user => user.userId).join(' ');
+  const accepted = signal.accepted
+    ? ` data-accepted="${escapeHtml(signal.users.map(user => `${user.userId}:${user.credentialIds.join(',')}`).join(' '))}"`
+    : '';
+  return `\n<div id="passkey-signal" data-name="${escapeHtml(signal.name)}" data-user-ids="${escapeHtml(userIds)}"${accepted} hidden></div>`;
+}
+
+/**
  * The page where a signed-in user adds a passkey (a tier A action, design 5.11). A browser that
  * cannot use the relying party's passkeys here cannot add one either: the page says so and asks
- * for no challenge (design 5.14).
+ * for no challenge (design 5.14). `signal` names the account's passkeys for the browser's passkey
+ * provider (`passkeySignalMarkup`).
  */
-export function passkeysPage(rpId: string, profileHref: string | null = null): Response {
+export function passkeysPage(
+  rpId: string,
+  profileHref: string | null = null,
+  signal: PasskeySignal | null = null
+): Response {
   return render(
     'Add a passkey',
     'passkeys',
@@ -932,7 +953,7 @@ export function passkeysPage(rpId: string, profileHref: string | null = null): R
 </div>
 <button type="submit" id="passkey-register">Add a passkey</button>
 </div>
-</form>${profileHref === null ? '' : `\n<p><a href="${escapeHtml(profileHref)}" class="back-link">Return to account settings</a></p>`}`,
+</form>${passkeySignalMarkup(signal)}${profileHref === null ? '' : `\n<p><a href="${escapeHtml(profileHref)}" class="back-link">Return to account settings</a></p>`}`,
     200,
     {
       rpId,
@@ -1067,9 +1088,17 @@ export function deviceApprovalPage(
   /** The first-party page's proof of the code, source and browser it showed (src/signin/script.ts). */
   approvalBinding?: string,
   /** The organization a first-party code is bound to (`org`), when it names one. */
-  organization?: DeviceOrganizationView
+  organization?: DeviceOrganizationView,
+  /** The approving browser's country, compared with the requesting device's (RFC 10027). */
+  approverCountry: string | null = null
 ): Response {
   const place = [device.city, device.country].filter(part => part !== null).join(', ');
+  // RFC 10027: a code relayed by an attacker is requested from the attacker's network. Flag a
+  // requester country that differs from this browser's; either side unknown shows no flag.
+  const locationMismatch =
+    device.country !== null && approverCountry !== null && device.country !== approverCountry
+      ? `\n<p class="notice notice-error" id="device-location-mismatch" role="alert">This sign-in was requested from ${escapeHtml(device.country)}, but you are in ${escapeHtml(approverCountry)}. If you are not using a VPN or a remote machine, deny it.</p>`
+      : '';
   // An organization-only request with no eligible membership cannot be approved: render the
   // refusal instead of an Approve button the decision would always refuse.
   const noEligibleOrganization =
@@ -1179,7 +1208,8 @@ ${
       thirdParty === undefined
         ? 'Only approve this if you started the sign-in yourself and the code matches your device.'
         : 'Only approve if you started this sign-in yourself on another device'
-    }</p>${linkNotice}
+    }</p>
+<p class="notice notice-warning" id="device-phishing-warning">Never approve a code someone sent you or asked you to enter, even if they say they are from Kilo. Approving gives them access to your account.</p>${locationMismatch}${linkNotice}
 <div class="account">
 <p>Signed in as <strong>${escapeHtml(device.accountEmail)}</strong></p>
 <form method="post" action="${UTS_DEVICE_SIGN_OUT_PATH}" id="device-sign-out-form">

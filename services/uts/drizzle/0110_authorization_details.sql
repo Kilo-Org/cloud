@@ -1,6 +1,6 @@
 -- Add the nullable RFC 9396 `authorization_details` column to `uts.authorization_codes` and
 -- `uts.third_party_grant_families` without rewriting either heap (plain `jsonb` + NOT VALID
--- checks; 0110 validates the checks and grants INSERT to uts_app).
+-- checks; 0111 validates the checks and grants INSERT to uts_app).
 SET LOCAL ROLE uts_owner;
 --> statement-breakpoint
 DO $$

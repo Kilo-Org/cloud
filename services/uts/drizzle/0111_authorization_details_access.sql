@@ -1,4 +1,4 @@
--- Validate the NOT VALID RFC 9396 `authorization_details` checks added by 0109 under SHARE UPDATE
+-- Validate the NOT VALID RFC 9396 `authorization_details` checks added by 0110 under SHARE UPDATE
 -- EXCLUSIVE and grant INSERT (authorization_details) on both tables to uts_app.
 SET LOCAL ROLE uts_owner;
 --> statement-breakpoint

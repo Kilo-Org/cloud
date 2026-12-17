@@ -113,6 +113,18 @@ describe('AWS builder input preparation', () => {
     });
   });
 
+  it('retries a build whose repository has more than one eligible GitHub installation', async () => {
+    const ambiguous = new ScmCapabilityIssueError(
+      'github',
+      'no_installation_found',
+      'ambiguous_eligible_installations'
+    );
+    await expect(prepareWith(ambiguous)).resolves.toEqual({ refused: 'unavailable' });
+    await expect(
+      prepareWith(new EnvironmentMemberCredentialError('acme/other', { cause: ambiguous }))
+    ).resolves.toEqual({ refused: 'unavailable' });
+  });
+
   it('prefers a final repository failure over an earlier retryable one', async () => {
     const members = (...causes: unknown[]) =>
       new AggregateError(

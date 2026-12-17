@@ -66,6 +66,9 @@ function refusalOf(error: unknown): PreparationRefusal {
     );
   const cause = error instanceof EnvironmentMemberCredentialError ? error.cause : error;
   if (cause instanceof BuildInactiveError) return { refused: 'gone' };
+  // More than one eligible installation is no access denial; workspace grants retry it too.
+  if (cause instanceof ScmCapabilityIssueError && cause.ambiguousInstallation)
+    return { refused: 'unavailable' };
   if (cause instanceof ScmCapabilityIssueError && cause.kind === 'denied')
     return { refused: 'repository_unauthorized' };
   if (cause instanceof ScmCapabilityIssueError && cause.unservableGitLab)

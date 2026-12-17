@@ -9,8 +9,6 @@ export const INTERNAL_READ_PROXY_AXIOM_ALLOWED_DATASETS = [
   'vercel',
   'kilo-audit',
   'cloudflare-workers-uts',
-  'supabase-production',
-  'supabase-identity-store',
   'byok-encryption',
 ] as const;
 export const INTERNAL_READ_PROXY_AXIOM_MAX_SPAN_MS = 7 * 24 * 60 * 60 * 1000;

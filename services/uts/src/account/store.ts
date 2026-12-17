@@ -307,12 +307,6 @@ async function patAdmission(
   return { kind: 'allowed', sso: authority, ...version };
 }
 
-/**
- * The live authority of the WorkOS connection the caller's session was minted under, resolved
- * before the transaction from the session target: `undefined` when no live target named one (the
- * transaction then answers invalid itself), so every account read and write refuses a session
- * whose original connection has since been disabled or rotated.
- */
 type Settled<T> = { ok: true; value: T } | { ok: false; error: unknown };
 
 function settle<T>(promise: Promise<T>): Promise<Settled<T>> {
@@ -327,6 +321,12 @@ function unwrapSettled<T>(result: Settled<T>): T {
   return result.value;
 }
 
+/**
+ * The live authority of the WorkOS connection the caller's session was minted under, resolved
+ * before the transaction from the session target: `undefined` when no live target named one (the
+ * transaction then answers invalid itself), so every account read and write refuses a session
+ * whose original connection has since been disabled or rotated.
+ */
 async function sessionSsoOf(
   store: IdentityStore,
   ports: AccountPorts,
@@ -367,30 +367,32 @@ export function identityStoreAccount(store: IdentityStore, ports: AccountPorts):
     },
 
     async createBotKey(input) {
-      const admissionPromise = botKeyAdmission(ports, input.accountId, input.orgId);
-      const ssoPromise = settle(sessionSsoOf(store, ports, input));
-      const botMembershipPromise = input.botUserId
-        ? settle(orgMembershipOf(ports.orgs, input.botUserId, input.orgId))
-        : null;
-      const admission = await admissionPromise;
+      const [admission, ssoResult, botMembershipResult] = await Promise.all([
+        botKeyAdmission(ports, input.accountId, input.orgId),
+        settle(sessionSsoOf(store, ports, input)),
+        input.botUserId
+          ? settle(orgMembershipOf(ports.orgs, input.botUserId, input.orgId))
+          : Promise.resolve(null),
+      ]);
       if (admission.kind !== 'allowed') return { outcome: admission.kind };
-      if (botMembershipPromise !== null) {
-        const botMembership = unwrapSettled(await botMembershipPromise);
+      if (botMembershipResult !== null) {
+        const botMembership = unwrapSettled(botMembershipResult);
         if (botMembership.kind === 'unavailable') return { outcome: 'unavailable' };
         if (botMembership.kind !== 'ok') return { outcome: 'not_org_admin' };
       }
-      const sessionSso = unwrapSettled(await ssoPromise);
+      const sessionSso = unwrapSettled(ssoResult);
       return store.transaction(tx =>
         createBotKey(tx, input, admission.sso, sessionSso, admission.authorityVersion)
       );
     },
 
     async listBotKeys(session) {
-      const admissionPromise = botKeyAdmission(ports, session.accountId, session.orgId);
-      const ssoPromise = settle(sessionSsoOf(store, ports, session));
-      const admission = await admissionPromise;
+      const [admission, ssoResult] = await Promise.all([
+        botKeyAdmission(ports, session.accountId, session.orgId),
+        settle(sessionSsoOf(store, ports, session)),
+      ]);
       if (admission.kind !== 'allowed') return { outcome: admission.kind };
-      const sessionSso = unwrapSettled(await ssoPromise);
+      const sessionSso = unwrapSettled(ssoResult);
       const row = await store.transaction(tx =>
         readBotKeys(tx, session, admission.sso, sessionSso)
       );
@@ -400,33 +402,36 @@ export function identityStoreAccount(store: IdentityStore, ports: AccountPorts):
     },
 
     async revokeBotKey(input) {
-      const admissionPromise = botKeyAdmission(ports, input.accountId, input.orgId);
-      const ssoPromise = settle(sessionSsoOf(store, ports, input));
-      const admission = await admissionPromise;
+      const [admission, ssoResult] = await Promise.all([
+        botKeyAdmission(ports, input.accountId, input.orgId),
+        settle(sessionSsoOf(store, ports, input)),
+      ]);
       if (admission.kind !== 'allowed') return { outcome: admission.kind, feedEntries: [] };
-      const sessionSso = unwrapSettled(await ssoPromise);
+      const sessionSso = unwrapSettled(ssoResult);
       return store.transaction(tx =>
         revokeBotKey(tx, input, admission.sso, sessionSso, admission.authorityVersion)
       );
     },
 
     async keepBotKey(input) {
-      const admissionPromise = botKeyAdmission(ports, input.accountId, input.orgId);
-      const ssoPromise = settle(sessionSsoOf(store, ports, input));
-      const admission = await admissionPromise;
+      const [admission, ssoResult] = await Promise.all([
+        botKeyAdmission(ports, input.accountId, input.orgId),
+        settle(sessionSsoOf(store, ports, input)),
+      ]);
       if (admission.kind !== 'allowed') return admission.kind;
-      const sessionSso = unwrapSettled(await ssoPromise);
+      const sessionSso = unwrapSettled(ssoResult);
       return store.transaction(tx =>
         keepBotKey(tx, input, admission.sso, sessionSso, admission.authorityVersion)
       );
     },
 
     async listOidcPolicies(session, botUserId) {
-      const admissionPromise = botKeyAdmission(ports, session.accountId, session.orgId);
-      const ssoPromise = settle(sessionSsoOf(store, ports, session));
-      const admission = await admissionPromise;
+      const [admission, ssoResult] = await Promise.all([
+        botKeyAdmission(ports, session.accountId, session.orgId),
+        settle(sessionSsoOf(store, ports, session)),
+      ]);
       if (admission.kind !== 'allowed') return { outcome: admission.kind };
-      const sessionSso = unwrapSettled(await ssoPromise);
+      const sessionSso = unwrapSettled(ssoResult);
       const check = await store.transaction(tx =>
         readBotKeys(tx, session, admission.sso, sessionSso)
       );
@@ -436,19 +441,18 @@ export function identityStoreAccount(store: IdentityStore, ports: AccountPorts):
     },
 
     async createOidcPolicy(input) {
-      const admissionPromise = botKeyAdmission(ports, input.accountId, input.orgId);
-      const ssoPromise = settle(sessionSsoOf(store, ports, input));
-      const botMembershipPromise = settle(
-        orgMembershipOf(ports.orgs, input.botUserId, input.orgId)
-      );
-      const admission = await admissionPromise;
+      const [admission, ssoResult, botMembershipResult] = await Promise.all([
+        botKeyAdmission(ports, input.accountId, input.orgId),
+        settle(sessionSsoOf(store, ports, input)),
+        settle(orgMembershipOf(ports.orgs, input.botUserId, input.orgId)),
+      ]);
       if (admission.kind !== 'allowed') return { outcome: admission.kind };
-      const sessionSso = unwrapSettled(await ssoPromise);
+      const sessionSso = unwrapSettled(ssoResult);
       const check = await store.transaction(tx =>
         readBotKeys(tx, input, admission.sso, sessionSso)
       );
       if (check.outcome !== 'listed') return check;
-      const botMembership = unwrapSettled(await botMembershipPromise);
+      const botMembership = unwrapSettled(botMembershipResult);
       if (botMembership.kind === 'unavailable') return { outcome: 'unavailable' };
       if (botMembership.kind !== 'ok') return { outcome: 'not_org_admin' };
       try {
@@ -474,11 +478,12 @@ export function identityStoreAccount(store: IdentityStore, ports: AccountPorts):
     },
 
     async revokeOidcPolicy(input) {
-      const admissionPromise = botKeyAdmission(ports, input.accountId, input.orgId);
-      const ssoPromise = settle(sessionSsoOf(store, ports, input));
-      const admission = await admissionPromise;
+      const [admission, ssoResult] = await Promise.all([
+        botKeyAdmission(ports, input.accountId, input.orgId),
+        settle(sessionSsoOf(store, ports, input)),
+      ]);
       if (admission.kind !== 'allowed') return admission.kind;
-      const sessionSso = unwrapSettled(await ssoPromise);
+      const sessionSso = unwrapSettled(ssoResult);
       const check = await store.transaction(tx =>
         readBotKeys(tx, input, admission.sso, sessionSso)
       );

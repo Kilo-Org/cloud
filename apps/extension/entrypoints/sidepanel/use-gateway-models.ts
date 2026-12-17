@@ -38,6 +38,7 @@ export const useGatewayModels = ({
         token: await credential.tokenFor('kilo-gateway:inference'),
       }),
     queryKey: getGatewayModelsQueryKey({ organizationId, token: auth.identity }),
+    staleTime: 5 * 60_000,
   });
 
   return {

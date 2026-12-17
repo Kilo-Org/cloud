@@ -1251,6 +1251,65 @@ describe('sensitive steps', () => {
     });
   });
 
+  it('fails closed when the focused owner node matches no child frame', async () => {
+    const result = await run({
+      args: { key: 'Enter' },
+      authorized: [{ class: 'act', origin: 'https://app.example.com' }],
+      session: createSession({
+        focusedNodeName: 'IFRAME',
+        nestedFrames: [
+          {
+            frameId: 'f1',
+            ownerBackendNodeId: 99,
+            securityOrigin: 'https://pay.example.com',
+            url: 'https://pay.example.com/widget',
+          },
+        ],
+      }),
+      toolName: 'browser_press_key',
+    });
+
+    expect(failureOf(result)).toStrictEqual({
+      items: [{ class: 'act', frame: true, origin: 'opaque:null' }],
+      kind: 'needs_permission',
+    });
+
+    const refusedStep = await run({
+      args: { key: 'Enter' },
+      session: createSession({
+        focusedNodeName: 'IFRAME',
+        nestedFrames: [
+          {
+            frameId: 'f1',
+            ownerBackendNodeId: 99,
+            securityOrigin: 'https://pay.example.com',
+            url: 'https://pay.example.com/widget',
+          },
+        ],
+      }),
+      toolName: 'browser_press_key',
+    });
+
+    expect(failureOf(refusedStep)).toStrictEqual({
+      items: [{ class: 'act', frame: true, origin: 'opaque:null' }],
+      kind: 'needs_permission',
+    });
+  });
+
+  it('fails closed when the focused owner node has no child frames', async () => {
+    const result = await run({
+      args: { key: 'Enter' },
+      authorized: [{ class: 'act', origin: 'https://app.example.com' }],
+      session: createSession({ focusedNodeName: 'IFRAME', nestedFrames: [] }),
+      toolName: 'browser_press_key',
+    });
+
+    expect(failureOf(result)).toStrictEqual({
+      items: [{ class: 'act', frame: true, origin: 'opaque:null' }],
+      kind: 'needs_permission',
+    });
+  });
+
   it('names the frame from the focused element handle, not a page index', async () => {
     const result = await run({
       args: { key: 'Enter' },

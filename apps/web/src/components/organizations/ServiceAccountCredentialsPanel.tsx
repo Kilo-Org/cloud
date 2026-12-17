@@ -37,6 +37,7 @@ interface OidcPreset {
   id: string;
   label: string;
   issuer: string;
+  issuerPlaceholder: string;
   audiencePlaceholder: string;
   subjectPlaceholder: string;
   starterClaims: ExtraClaimRow[];
@@ -47,6 +48,7 @@ const OIDC_PRESETS: readonly OidcPreset[] = [
     id: 'github',
     label: 'GitHub Actions',
     issuer: 'https://token.actions.githubusercontent.com',
+    issuerPlaceholder: 'https://token.actions.githubusercontent.com',
     audiencePlaceholder: 'https://uts.kiloapps.io (default)',
     subjectPlaceholder: 'repo:acme/app:ref:refs/heads/main',
     starterClaims: [
@@ -58,6 +60,7 @@ const OIDC_PRESETS: readonly OidcPreset[] = [
     id: 'gitlab',
     label: 'GitLab CI',
     issuer: 'https://gitlab.com',
+    issuerPlaceholder: 'https://gitlab.com',
     audiencePlaceholder: 'https://uts.kiloapps.io (default)',
     subjectPlaceholder: 'project_path:acme/app:ref_type:branch:ref:main',
     starterClaims: [
@@ -69,6 +72,7 @@ const OIDC_PRESETS: readonly OidcPreset[] = [
     id: 'gcp',
     label: 'Google Cloud / GKE',
     issuer: 'https://accounts.google.com',
+    issuerPlaceholder: 'https://accounts.google.com',
     audiencePlaceholder: 'https://uts.kiloapps.io (default)',
     subjectPlaceholder: '109876543210987654321',
     starterClaims: [{ key: 'email', value: '' }],
@@ -77,6 +81,7 @@ const OIDC_PRESETS: readonly OidcPreset[] = [
     id: 'aws-eks',
     label: 'AWS EKS / Kubernetes',
     issuer: '',
+    issuerPlaceholder: 'https://oidc.eks.<region>.amazonaws.com/id/<cluster-id>',
     audiencePlaceholder: 'https://uts.kiloapps.io (default)',
     subjectPlaceholder: 'system:serviceaccount:default:my-worker',
     starterClaims: [],
@@ -84,7 +89,8 @@ const OIDC_PRESETS: readonly OidcPreset[] = [
   {
     id: 'circleci',
     label: 'CircleCI',
-    issuer: 'https://oidc.circleci.com/org/',
+    issuer: '',
+    issuerPlaceholder: 'https://oidc.circleci.com/org/<circleci-org-uuid>',
     audiencePlaceholder: '<circleci-org-uuid> (required by CircleCI)',
     subjectPlaceholder: 'org/<org-uuid>/project/<project-uuid>/user/*',
     starterClaims: [],
@@ -92,7 +98,9 @@ const OIDC_PRESETS: readonly OidcPreset[] = [
   {
     id: 'bitbucket',
     label: 'Bitbucket Pipelines',
-    issuer: 'https://api.bitbucket.org/2.0/workspaces/<workspace>/pipelines-config/identity/oidc',
+    issuer: '',
+    issuerPlaceholder:
+      'https://api.bitbucket.org/2.0/workspaces/<workspace>/pipelines-config/identity/oidc',
     audiencePlaceholder: 'ari:cloud:bitbucket::workspace/<workspace-uuid>',
     subjectPlaceholder: '{<repo-uuid>}:*',
     starterClaims: [],
@@ -100,7 +108,8 @@ const OIDC_PRESETS: readonly OidcPreset[] = [
   {
     id: 'azure',
     label: 'Azure / Entra ID',
-    issuer: 'https://login.microsoftonline.com/<tenant-id>/v2.0',
+    issuer: '',
+    issuerPlaceholder: 'https://login.microsoftonline.com/<tenant-id>/v2.0',
     audiencePlaceholder: 'api://AzureADTokenExchange',
     subjectPlaceholder: '<managed-identity-object-id>',
     starterClaims: [{ key: 'tid', value: '' }],
@@ -108,7 +117,8 @@ const OIDC_PRESETS: readonly OidcPreset[] = [
   {
     id: 'vercel',
     label: 'Vercel',
-    issuer: 'https://oidc.vercel.com/<team-slug>',
+    issuer: '',
+    issuerPlaceholder: 'https://oidc.vercel.com/<team-slug>',
     audiencePlaceholder: 'https://uts.kiloapps.io (default)',
     subjectPlaceholder: 'owner:<team>:project:<project>:environment:production',
     starterClaims: [],
@@ -117,6 +127,7 @@ const OIDC_PRESETS: readonly OidcPreset[] = [
     id: 'terraform',
     label: 'Terraform Cloud',
     issuer: 'https://app.terraform.io',
+    issuerPlaceholder: 'https://app.terraform.io',
     audiencePlaceholder: 'https://uts.kiloapps.io (default)',
     subjectPlaceholder: 'organization:<org>:project:<proj>:workspace:<ws>:run_phase:*',
     starterClaims: [{ key: 'terraform_organization_id', value: '' }],
@@ -125,6 +136,7 @@ const OIDC_PRESETS: readonly OidcPreset[] = [
     id: 'custom',
     label: 'Custom HTTPS OIDC Issuer',
     issuer: '',
+    issuerPlaceholder: 'https://idp.example.com',
     audiencePlaceholder: 'https://uts.kiloapps.io (default)',
     subjectPlaceholder: 'my-service:*',
     starterClaims: [],
@@ -617,7 +629,7 @@ export function ServiceAccountCredentialsPanel({
                   id={`sa-oidc-issuer-${botUserId}`}
                   value={issuer}
                   onChange={e => setIssuer(e.target.value)}
-                  placeholder="https://token.actions.githubusercontent.com"
+                  placeholder={activePreset.issuerPlaceholder}
                 />
               </div>
               <div>

@@ -254,7 +254,7 @@ describe('External OIDC JWT verification (ES256)', () => {
       )
     ).toBe(true);
     expect(matchOidcExtraClaims({ groups: 'root' }, payload)).toBe(false);
-    expect(matchOidcExtraClaims({ __proto__: 'polluted' }, payload)).toBe(false);
+    expect(matchOidcExtraClaims({ ['__proto__']: 'polluted' }, payload)).toBe(false);
     expect(matchOidcExtraClaims({ 'google.__proto__.x': 'y' }, payload)).toBe(false);
   });
 

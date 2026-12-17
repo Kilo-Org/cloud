@@ -994,6 +994,48 @@ describe('sensitive steps', () => {
     });
   });
 
+  it('resolves and attributes each target at most once across preflight passes', async () => {
+    const base = createSession({
+      frameIdForBackendNode: frameIdForTestNode,
+      probeByObject: { 'obj-12': passwordProbe },
+    });
+    const resolveCounts = new Map<string, number>();
+    const describedNodes: string[] = [];
+    const session: FakeGateSession = {
+      ...base,
+      resolveTarget: async (target: string) => {
+        resolveCounts.set(target, (resolveCounts.get(target) ?? 0) + 1);
+
+        return base.resolveTarget(target);
+      },
+      send: async (method, params) => {
+        if (method === 'DOM.describeNode') {
+          describedNodes.push(String(params?.['backendNodeId'] ?? params?.['nodeId']));
+        }
+
+        return base.send(method, params);
+      },
+    };
+    const result = await run({
+      args: {
+        fields: [
+          { name: 'Name', target: 'e11', type: 'textbox', value: 'Igor' },
+          { name: 'Password', target: 'e12', type: 'textbox', value: 'hunter2' },
+        ],
+      },
+      session,
+      toolName: 'browser_fill_form',
+    });
+
+    expect(sensitiveOf(result)).toStrictEqual({
+      element: 'e12',
+      origin: 'https://pay.example.com',
+      reason: SENSITIVE_REASON.password,
+    });
+    expect(Object.fromEntries(resolveCounts)).toStrictEqual({ e11: 1, e12: 1 });
+    expect(describedNodes.sort()).toStrictEqual(['11', '12']);
+  });
+
   it('labels the approval with the sensitive element\u2019s own frame origin', async () => {
     const passwords = { 'obj-12': passwordProbe };
     const result = await run({

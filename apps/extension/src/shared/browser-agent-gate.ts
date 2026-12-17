@@ -38,7 +38,11 @@ import {
   sensitiveTargetsOf,
 } from './browser-agent-probes';
 import type { BrowserToolPageSession } from './browser-tool-snapshot';
-import type { BrowserToolDownload, BrowserToolSession } from './browser-tool-session';
+import type {
+  BrowserToolDownload,
+  BrowserToolResolvedTarget,
+  BrowserToolSession,
+} from './browser-tool-session';
 import type { WebMcpToolDescriptor } from './tab-debugger';
 
 /**
@@ -142,10 +146,13 @@ interface TargetFrame {
  * The element references a call carries, without human-readable descriptions:
  * a description may coincide with several elements and must not be resolved.
  */
-const targetReferencesOf = (args: Record<string, unknown>): readonly string[] => {
+const targetTextsForKeys = (
+  args: Record<string, unknown>,
+  keys: readonly string[]
+): readonly string[] => {
   const texts: string[] = [];
 
-  for (const key of ['target', 'startTarget', 'endTarget']) {
+  for (const key of keys) {
     const text = argumentString(args, key);
 
     if (text !== undefined) {
@@ -167,33 +174,19 @@ const targetReferencesOf = (args: Record<string, unknown>): readonly string[] =>
 };
 
 /**
+ * The element references a call carries, without human-readable descriptions:
+ * a description may coincide with several elements and must not be resolved.
+ */
+const targetReferencesOf = (args: Record<string, unknown>): readonly string[] =>
+  targetTextsForKeys(args, ['target', 'startTarget', 'endTarget']);
+
+/**
  * Every reference a call could target, including the legacy `ref`/`selector`
  * keys, for the frame and sensitive checks. A human-readable description is not
  * a reference and is never resolved.
  */
-const targetTextsOf = (args: Record<string, unknown>): readonly string[] => {
-  const texts: string[] = [];
-
-  for (const key of ['target', 'ref', 'selector', 'startTarget', 'endTarget']) {
-    const text = argumentString(args, key);
-
-    if (text !== undefined) {
-      texts.push(text);
-    }
-  }
-
-  const fields = formFieldTargetsSchema.safeParse(args['fields']);
-
-  for (const field of fields.success ? fields.data : []) {
-    const text = argumentString(field, 'target');
-
-    if (text !== undefined) {
-      texts.push(text);
-    }
-  }
-
-  return [...new Set(texts)];
-};
+const targetTextsOf = (args: Record<string, unknown>): readonly string[] =>
+  targetTextsForKeys(args, ['target', 'ref', 'selector', 'startTarget', 'endTarget']);
 
 const resolveNodeSchema = z.object({
   object: z.object({ objectId: z.string().optional() }).optional(),
@@ -711,12 +704,31 @@ export const preflightAgentCall = async (input: AgentPreflightInput): Promise<Ag
   }
 
   const targetTexts = grantClass === 'navigate' ? [] : targetTextsOf(input.args);
+  const resolvedTargets = new Map<string, BrowserToolResolvedTarget | undefined>();
+  const cachedResolveTarget = async (
+    target: string
+  ): Promise<BrowserToolResolvedTarget | undefined> => {
+    if (!resolvedTargets.has(target)) {
+      resolvedTargets.set(target, await input.session.resolveTarget(target));
+    }
+
+    return resolvedTargets.get(target);
+  };
+  const session: GateSession = { ...input.session, resolveTarget: cachedResolveTarget };
+  const targetFrameCache = new Map<string, TargetFrame | undefined>();
+  const cachedTargetFrameOf = async (target: string): Promise<TargetFrame | undefined> => {
+    if (!targetFrameCache.has(target)) {
+      targetFrameCache.set(target, await targetFrameOf(session, frames, target));
+    }
+
+    return targetFrameCache.get(target);
+  };
 
   const targetFrames: TargetFrame[] = [];
 
   for (const text of targetTexts) {
     // eslint-disable-next-line no-await-in-loop -- one target's frame per round trip, in argument order
-    const targetFrame = await targetFrameOf(input.session, frames, text);
+    const targetFrame = await cachedTargetFrameOf(text);
 
     if (targetFrame !== undefined) {
       targetFrames.push(targetFrame);
@@ -770,7 +782,7 @@ export const preflightAgentCall = async (input: AgentPreflightInput): Promise<Ag
   // The call is granted: only now spend a DOM read on cardinality. A selector that names several elements, or a ref no snapshot holds any more, cannot run, so it is refused plainly with the tool's own error before any sensitive-step ask instead of prompting for a call that would fail.
   for (const text of targetReferencesOf(input.args)) {
     // eslint-disable-next-line no-await-in-loop -- one resolution per reference, in argument order
-    const resolved = await input.session.resolveTarget(text);
+    const resolved = await cachedResolveTarget(text);
 
     if (resolved?.kind === 'ambiguous') {
       return {
@@ -796,7 +808,7 @@ export const preflightAgentCall = async (input: AgentPreflightInput): Promise<Ag
     frames,
     origin,
     pageUrl,
-    session: input.session,
+    session,
     toolName: input.toolName,
   });
 
@@ -822,9 +834,7 @@ export const preflightAgentCall = async (input: AgentPreflightInput): Promise<Ag
 
   // The approval is labelled with the sensitive element's own frame origin, not the first target's: a password field may live in another frame than the form.
   const sensitiveFrame =
-    sensitive.element === undefined
-      ? undefined
-      : await targetFrameOf(input.session, frames, sensitive.element);
+    sensitive.element === undefined ? undefined : await cachedTargetFrameOf(sensitive.element);
   // A focused cross-origin press carries its own frame origin and no element.
   const sensitiveOrigin =
     sensitive.element === undefined ? sensitive.origin : (sensitiveFrame?.origin ?? origin);

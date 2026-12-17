@@ -2,7 +2,6 @@ import { DurableObject } from 'cloudflare:workers';
 import {
   APPROVAL_CHALLENGE_TTL_MS,
   MAX_ACTIVE_REQUESTS_PER_REQUESTER,
-  PENDING_REQUEST_TTL_MS,
   type SecretChangeOperation,
   type SecretChangeReasonCode,
   type SecretChangeRequestView,
@@ -37,7 +36,6 @@ import {
   applyReleaseDeleteClaim,
   applyReleaseExecution,
   approversStillAllowed,
-  EXECUTING_GRACE_MS,
   expireIfStale,
   toView,
   type SecretChangeRow,
@@ -619,8 +617,8 @@ export class SecretCrudDO extends DurableObject<Env> {
 
   /**
    * Active rows page separately from history so an old pending request can never fall out
-   * of the approval queue. Stale rows are expired in SQL BEFORE paging, so the page never
-   * spends slots on dead rows; `activeHasMore`/`activeCursor` say when more active rows
+   * of the approval queue. Stale rows are expired via `expireIfStale` BEFORE paging, so the
+   * page never spends slots on dead rows; `activeHasMore`/`activeCursor` say when more active rows
    * remain past this page instead of dropping them silently.
    */
   async list(
@@ -648,29 +646,15 @@ export class SecretCrudDO extends DurableObject<Env> {
     if (params.staffSub === undefined) throw new Error('secret-crud list requires a staff subject');
     const reason = this.#staffRefusal(params.staffSub);
     if (reason !== null) return { reason };
-    // Candidates are selected with the same inclusive boundaries `expireIfStale`
-    // applies (`slot_expires_at <= now`; an execution's grace counted from its claim,
-    // the row's last update), and the persisted transition AND its audit payload both
-    // come from that one transition result — no second SQL predicate decides what expired.
+    // Load every active row and let `expireIfStale` decide what is stale, so the ledger's
+    // bulk expiry can never drift from the canonical state machine. The persisted
+    // transition AND its audit record both come from that one transition result.
     const expiring = this.ctx.storage.sql
-      .exec<StoredRow>(
-        `SELECT * FROM secret_change_requests
-         WHERE (status = 'approved_awaiting_write' AND slot_expires_at IS NOT NULL AND slot_expires_at <= ?)
-            OR (status = 'executing' AND updated_at + ? <= ?)
-            OR (status = 'pending_approvals' AND (created_at + ? <= ?))`,
-        params.now,
-        EXECUTING_GRACE_MS,
-        params.now,
-        PENDING_REQUEST_TTL_MS,
-        params.now
-      )
+      .exec<StoredRow>(`SELECT * FROM secret_change_requests WHERE status IN ${ACTIVE_STATUSES}`)
       .toArray()
       .map(fromStored)
       .map(row => expireIfStale(row, params.now))
       .filter(row => row.status === 'expired' || row.status === 'failed');
-    const expire = () => {
-      for (const row of expiring) this.#save(row);
-    };
     if (expiring.length > 0) {
       await this.#commitAudit(
         expiring.map(row =>
@@ -685,10 +669,10 @@ export class SecretCrudDO extends DurableObject<Env> {
             }
           )
         ),
-        expire
+        () => {
+          for (const row of expiring) this.#save(row);
+        }
       );
-    } else {
-      expire();
     }
     const read = (sql: string, ...args: (string | number)[]) =>
       this.ctx.storage.sql

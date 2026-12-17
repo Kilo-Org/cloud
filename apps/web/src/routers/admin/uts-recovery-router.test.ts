@@ -227,7 +227,7 @@ describe('admin.utsRecovery.clear', () => {
           ).rejects.toMatchObject({
             code: 'PRECONDITION_FAILED',
             message:
-              'A credential removal is still queued for this account. Let it settle before clearing, or it would recreate the quarantine.',
+              'A sign-in method change is still queued for this account. Let it settle before clearing, or it would recreate the quarantine.',
           });
           expect(clearCredentialRecovery).not.toHaveBeenCalled();
         })

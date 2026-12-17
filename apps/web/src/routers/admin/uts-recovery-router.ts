@@ -137,7 +137,7 @@ async function readRecoveryPreconditions(tx: DrizzleTransaction, userId: string)
     throw new TRPCError({
       code: 'PRECONDITION_FAILED',
       message:
-        'A credential removal is still queued for this account. Let it settle before clearing, or it would recreate the quarantine.',
+        'A sign-in method change is still queued for this account. Let it settle before clearing, or it would recreate the quarantine.',
     });
   }
   return webAuthorityEnabled() ? (authority?.sourceVersion ?? 0) : 0;

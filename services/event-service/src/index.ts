@@ -92,6 +92,26 @@ type RequestDurationLine = {
 function logRequestDuration(line: RequestDurationLine): void {
   console.log(JSON.stringify(line));
 }
+
+/**
+ * Report an uncaught request failure with fixed labels only. Hono's default
+ * handler printed the raw error, and our `onError` replaces it; keep the error
+ * class and route pattern so defects stay observable without leaking request
+ * data or raw error text.
+ */
+function logUnhandledRequestFailure(
+  error: unknown,
+  request: { method: string; routePath: string }
+): void {
+  console.error(
+    JSON.stringify({
+      event: 'unhandled_request_error',
+      method: request.method,
+      route: request.routePath || 'unknown',
+      errorClass: error instanceof Error ? error.name : typeof error,
+    })
+  );
+}
 const ALLOWED_BROWSER_ORIGINS = ['https://kilo.ai', 'https://app.kilo.ai', 'http://localhost:3000'];
 const LOCALHOST_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
 
@@ -466,6 +486,14 @@ app.get('/connect', async c => {
     response = await stub.fetch(upstreamRequest);
   } catch (error) {
     if (isTransientDurableObjectFailure(error) || isDurableObjectRetryDeadline(error)) {
+      console.error(
+        JSON.stringify({
+          event: 'session_do_unavailable',
+          receiver: 'event-service',
+          stage: 'ticket_redeem',
+          errorClass: error instanceof Error ? error.name : typeof error,
+        })
+      );
       return c.json({ error: 'Service temporarily unavailable' }, 503);
     }
     throw error;
@@ -484,6 +512,7 @@ app.get('/connect', async c => {
 });
 
 app.onError((err, c) => {
+  logUnhandledRequestFailure(err, { method: c.req.method, routePath: c.req.routePath });
   if (isTransientDurableObjectFailure(err) || isDurableObjectRetryDeadline(err)) {
     return c.json({ error: 'Service temporarily unavailable' }, 503);
   }

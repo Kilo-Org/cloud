@@ -672,6 +672,7 @@ describe('event-service WebSocket connection tickets', () => {
         throw new Error('Durable Object is overloaded. Too much data queued.');
       },
     } as unknown as ReturnType<typeof namespace.get>);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     try {
       const { ticket } = await storeTicket({
         userId: 'user-ticket-transient-do',
@@ -681,7 +682,17 @@ describe('event-service WebSocket connection tickets', () => {
       const res = await connect(ticket);
       expect(res.status).toBe(503);
       await expect(res.json()).resolves.toEqual({ error: 'Service temporarily unavailable' });
+      expect(error).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'session_do_unavailable',
+          receiver: 'event-service',
+          stage: 'ticket_redeem',
+          errorClass: 'Error',
+        })
+      );
+      expect(JSON.stringify(error.mock.calls)).not.toContain('user-ticket-transient-do');
     } finally {
+      error.mockRestore();
       get.mockRestore();
     }
   });
@@ -693,6 +704,7 @@ describe('event-service WebSocket connection tickets', () => {
         throw new Error('Session storage is corrupt');
       },
     } as unknown as ReturnType<typeof namespace.get>);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     try {
       const { ticket } = await storeTicket({
         userId: 'user-ticket-rejected-do',
@@ -702,7 +714,17 @@ describe('event-service WebSocket connection tickets', () => {
       const res = await connect(ticket);
       expect(res.status).toBe(500);
       await expect(res.json()).resolves.toEqual({ error: 'Internal server error' });
+      expect(error).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'unhandled_request_error',
+          method: 'GET',
+          route: '/connect',
+          errorClass: 'Error',
+        })
+      );
+      expect(JSON.stringify(error.mock.calls)).not.toContain('Session storage is corrupt');
     } finally {
+      error.mockRestore();
       get.mockRestore();
     }
   });

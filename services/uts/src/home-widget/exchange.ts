@@ -51,7 +51,10 @@ import {
  * replaced grant's entry within seconds (design 5.6).
  */
 
-export type HomeWidgetDeps = Pick<TokenDeps, 'config' | 'grants' | 'sign' | 'scopes' | 'publish'>;
+export type HomeWidgetDeps = Pick<
+  TokenDeps,
+  'config' | 'grants' | 'sign' | 'scopes' | 'publish' | 'dpopNonce'
+>;
 
 const FORBIDDEN_PARAMS = ['actor_token', 'actor_token_type', 'audience'] as const;
 const OrgIdSchema = z.uuid();
@@ -105,7 +108,7 @@ export async function handleHomeWidgetExchange(
   const proof = await firstPartyProof(
     request,
     tokenEndpointUrl(deps.config),
-    deps.config.dpopNonce
+    deps.dpopNonce
   );
   if (proof instanceof Response) return proof;
 

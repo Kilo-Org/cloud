@@ -53,6 +53,7 @@ import {
   targetMismatch,
 } from './params';
 import { CodeVerifierSchema, s256Challenge } from './pkce';
+import type { DpopNonceRead } from './dpop-nonce';
 import { firstPartyProof, refuseThirdPartyProof, replayedDpopProof } from './proof';
 import { type TokenRefusals, auditTokenRefusal, tokenErrorKeepsRefusalSlot } from './refusals';
 
@@ -74,9 +75,10 @@ import { type TokenRefusals, auditTokenRefusal, tokenErrorKeepsRefusalSlot } fro
  * token, revokes the family. A code exchange of a client that needs device attestation
  * (`kilo-mobile`) first runs the attestation step (src/attest/gate.ts): two more statements and,
  * for Android, one Play Integrity call, once per code; a retry of an attested exchange runs one.
- * Only the device grant and that attestation step read the runtime secrets (src/secrets.ts), so a
- * refresh never waits for STS; a device grant or attestation whose secret STS cannot deliver
- * answers a retryable 503.
+ * Only the device grant and that attestation step read the runtime secrets (src/secrets.ts); a
+ * device grant or attestation whose secret STS cannot deliver answers a retryable 503. The DPoP
+ * nonce key (src/oauth/dpop-nonce.ts) is read the DO RPC way: the direct Worker secret with no
+ * STS hop, else the isolate's cached bundle within the DO RPC key-read bound.
  *
  * A refused exchange or third-party refresh whose statement revoked a grant (a second use of a
  * code, a reused rotated token) publishes the statement's feed entries before it answers; a failed
@@ -156,6 +158,8 @@ export type TokenDeps = {
    * refuses the client; `unavailable` answers a retryable 503.
    */
   attestation: () => Promise<AttestationService>;
+  /** The request's DPoP server-nonce handling (src/oauth/dpop-nonce.ts); absent turns it off. */
+  dpopNonce?: DpopNonceRead;
 };
 
 /** The token endpoint on the issuer origin: the `htu` of every token request's DPoP proof. */
@@ -722,7 +726,7 @@ async function exchangeCode(request: Request, params: Params, deps: TokenDeps): 
     const proof = await firstPartyProof(
       request,
       tokenEndpointUrl(deps.config),
-      deps.config.dpopNonce
+      deps.dpopNonce
     );
     if (proof instanceof Response) return proof;
     if (identity.client.attestation === 'required') {
@@ -839,7 +843,7 @@ async function refresh(request: Request, params: Params, deps: TokenDeps): Promi
     const proof = await firstPartyProof(
       request,
       tokenEndpointUrl(deps.config),
-      deps.config.dpopNonce
+      deps.dpopNonce
     );
     if (proof instanceof Response) return proof;
     const result = await deps.grants(async grants =>

@@ -65,7 +65,14 @@ async function firstPartyDeviceRefreshToken(
 export function deviceCodeGrant(
   tokenDeps: Pick<
     TokenDeps,
-    'config' | 'sign' | 'scopes' | 'publish' | 'recordMintCompletion' | 'refusals' | 'releaseStore'
+    | 'config'
+    | 'sign'
+    | 'scopes'
+    | 'publish'
+    | 'recordMintCompletion'
+    | 'refusals'
+    | 'releaseStore'
+    | 'dpopNonce'
   >,
   signIn: SignInAccess,
   thirdPartyClients: ThirdPartyClients
@@ -92,7 +99,7 @@ export function deviceCodeGrant(
       const proof = await firstPartyProof(
         request,
         tokenEndpointUrl(tokenDeps.config),
-        tokenDeps.config.dpopNonce
+        tokenDeps.dpopNonce
       );
       if (proof instanceof Response) return proof;
       const grantId = await grantIdOfCode(deviceCode);

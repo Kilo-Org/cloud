@@ -237,6 +237,21 @@ function base64UrlDecode(token: string): Uint8Array | null {
 }
 
 /**
+ * The imported primary key for another domain-separated HMAC use (the DPoP server nonces,
+ * src/oauth/dpop-nonce.ts), resolved exactly as a mint resolves it: the direct Worker secret,
+ * else the STS bundle. Null while the key is absent, unreadable or malformed (logged).
+ */
+export async function readDoRpcSigningKey(
+  env: SecretsEnv,
+  config: Pick<UtsConfig, 'environment'>,
+  ctx: SecretsExecutionContext | undefined
+): Promise<CryptoKey | null> {
+  const keys = await readRpcKeysSafe(env, config, ctx);
+  if (keys.status !== 'read' || keys.primary === undefined) return null;
+  return await hmacKey(keys.primary);
+}
+
+/**
  * Log non-verified outcomes; verified calls stay silent on the signing hot path.
  */
 function logAuth(

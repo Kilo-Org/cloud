@@ -800,7 +800,8 @@ describe('OAuth 2.1 standards compliance', () => {
       formRequest('/token', { ...fields, client_id: 'kilo-cli' }, { Authorization: basic }),
       oauthDeps(dualGrants.access)
     );
-    expect(dual.status).toBe(400);
+    expect(dual.status).toBe(401);
+    expect(dual.headers.get('WWW-Authenticate')).toBe('Basic realm="uts"');
     expect(await errorOf(dual)).toBe('invalid_client');
     expect(dualGrants.calls).toEqual([]);
   });

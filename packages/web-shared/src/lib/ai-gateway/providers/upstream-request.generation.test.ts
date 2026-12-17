@@ -1,5 +1,6 @@
 import { fetchWithBackoff } from '../../fetchWithBackoff';
 import { captureException, captureMessage } from '@sentry/nextjs';
+import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { createUserOpenRouterProvider, OPENROUTER } from './definitions/openrouter';
 import { fetchGeneration } from './upstream-request';
@@ -9,6 +10,11 @@ import { VERCEL_AI_GATEWAY } from './definitions/vercel';
 jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
   captureMessage: jest.fn(),
+}));
+
+jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
+  errorExceptInTest: jest.fn(),
+  warnExceptInTest: jest.fn(),
 }));
 
 jest.mock('../../fetchWithBackoff', () => ({
@@ -38,6 +44,7 @@ describe('fetchGeneration', () => {
     mockFetchWithBackoff.mockReset();
     jest.mocked(captureException).mockClear();
     jest.mocked(captureMessage).mockClear();
+    jest.mocked(warnExceptInTest).mockClear();
   });
 
   afterEach(() => {
@@ -179,6 +186,11 @@ describe('fetchGeneration', () => {
     expect(cancel).toHaveBeenCalledTimes(1);
     expect(captureException).not.toHaveBeenCalled();
     expect(captureMessage).not.toHaveBeenCalled();
+    expect(warnExceptInTest).toHaveBeenCalledTimes(1);
+    expect(warnExceptInTest).toHaveBeenCalledWith('Timed out fetching openrouter generation', {
+      source: 'openrouter_generation_fetch',
+      status: 429,
+    });
   });
 
   it.each([

@@ -574,7 +574,7 @@ export async function runCreate(
       ) {
         try {
           const projection = await owners.provider.adapter().getBillingProjection?.();
-          const generation = projection?.context?.generation;
+          const generation = projection?.admittedGeneration;
           if (generation !== undefined && generation.length > 0) {
             owners.lease.recordBillingAdmission({
               allocationId,

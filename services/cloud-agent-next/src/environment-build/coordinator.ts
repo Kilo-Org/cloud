@@ -444,11 +444,15 @@ export class EnvironmentBuildCoordinator {
             billing_admission: JSON.stringify(recorded),
           });
         } else if (generation?.kind === 'unavailable') {
-          this.deps.log('Environment build billing generation is unavailable; retrying', {
+          const reason = 'billing_generation_unavailable';
+          this.deps.log('Environment build entitlement check is unavailable; retrying', {
             environmentId: this.environmentId,
             buildId: build.id,
-            reason: 'billing_generation_unavailable',
+            reason,
+            retryInMs: V1_ADMISSION_RETRY_MS,
           });
+          await this.deps.armAlarm(this.deps.now() + V1_ADMISSION_RETRY_MS);
+          return { kind: 'unavailable', reason };
         }
       }
     }

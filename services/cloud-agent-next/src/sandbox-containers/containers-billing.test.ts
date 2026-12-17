@@ -202,6 +202,7 @@ class FakeContainer {
   startCalls: ContainerStartupOptions[] = [];
   destroyCalls = 0;
   destroyBehavior: 'ok' | 'reject' = 'ok';
+  beforeDestroy?: () => void;
   startBehavior: StartBehavior = 'ok';
   execHandler: (cmd: string[]) => ExecProcess = () => execProcess(0);
   // PID 1 identity through `/proc/1/cmdline`. A manual `running = true` models the
@@ -241,6 +242,7 @@ class FakeContainer {
 
   async destroy(): Promise<void> {
     this.destroyCalls += 1;
+    this.beforeDestroy?.();
     if (this.destroyBehavior === 'reject') throw new Error('container destroy failed');
     this.running = false;
   }
@@ -568,6 +570,21 @@ describe('ContainersBilling identity and admission', () => {
   });
 });
 
+describe('ContainersBilling acknowledged admission generation', () => {
+  it('reports the admitted generation only after the meter acknowledges the start', async () => {
+    const { instance, storage } = setup();
+    await admit(instance, 'standard-4');
+    const generation = readGeneration(storage);
+    await expect(instance.getBillingRuntimeStatus()).resolves.toMatchObject({
+      admittedGeneration: generation,
+    });
+    await storage.delete(START_ACK_KEY);
+    const status = await instance.getBillingRuntimeStatus();
+    expect(status?.context?.generation).toBe(generation);
+    expect(status?.admittedGeneration).toBeUndefined();
+  });
+});
+
 describe('ContainersBilling terminal shadow admission denial', () => {
   const deniedStart: RecordStartResult = {
     success: false,
@@ -576,13 +593,7 @@ describe('ContainersBilling terminal shadow admission denial', () => {
   const PENDING_ATTRIBUTION_KEY = 'container-usage:pending-attribution:v1';
   const PENDING_STOP_REASON_KEY = 'container-usage:pending-stop-reason:v1';
   const TERMINAL_STOP_CALLBACK = 'billingTerminalStop';
-
-  interface TerminalStopRequest {
-    stopBillingContainer(budget?: {
-      code?: 'BILLING_UNAVAILABLE';
-      terminalAdmissionDenial?: true;
-    }): Promise<void>;
-  }
+  const TERMINAL_STOP_INTENT_KEY = 'containers:terminal-billing-stop:v1';
 
   it('retries a denied running container after a failed stop with its billing context', async () => {
     const { instance, container, storage, meter, pendingTasks, billingStopRequests } = setup({
@@ -593,6 +604,10 @@ describe('ContainersBilling terminal shadow admission denial', () => {
     meter.startResult = deniedStart;
     container.running = true;
     container.destroyBehavior = 'reject';
+    let intentBeforeDestroy = false;
+    container.beforeDestroy = () => {
+      intentBeforeDestroy = storage.map.has(TERMINAL_STOP_INTENT_KEY);
+    };
     container.execHandler = () => execProcess(2);
     storage.map.set(RECORD_KEY, {
       ...readRecord(storage),
@@ -605,6 +620,7 @@ describe('ContainersBilling terminal shadow admission denial', () => {
     );
     await flushPending(pendingTasks);
 
+    expect(intentBeforeDestroy).toBe(true);
     expect(billingStopRequests).toHaveLength(1);
     expect(container.running).toBe(true);
     expect(container.destroyCalls).toBe(1);
@@ -612,10 +628,14 @@ describe('ContainersBilling terminal shadow admission denial', () => {
     expect(storage.map.get(START_ACK_KEY)).toBeUndefined();
     expect(storage.map.get(PENDING_ATTRIBUTION_KEY)).toBeUndefined();
     expect(storage.map.get(PENDING_STOP_REASON_KEY)).toBeUndefined();
+    expect(storage.map.get(TERMINAL_STOP_INTENT_KEY)).toMatchObject({
+      allocationRef: REF_A,
+      attempts: 1,
+    });
     expect(meter.recordStartInputs).toHaveLength(2);
     const retry = readSchedules(storage)?.[TERMINAL_STOP_CALLBACK];
     expect(retry).toMatchObject({
-      payload: { allocationRef: REF_A, attempts: 2 },
+      payload: { allocationRef: REF_A, attempts: 1 },
     });
     if (retry === undefined) throw new Error('Expected a terminal stop retry schedule');
 
@@ -627,34 +647,46 @@ describe('ContainersBilling terminal shadow admission denial', () => {
     expect(container.running).toBe(false);
     expect(readRecord(storage)).toMatchObject({ state: 'idle', allocationRef: null });
     expect(readSchedules(storage)?.[TERMINAL_STOP_CALLBACK]).toBeUndefined();
+    expect(storage.map.get(TERMINAL_STOP_INTENT_KEY)).toBeUndefined();
     expect(storage.map.get(BILLING_CONTEXT_KEY)).toBeUndefined();
     expect(meter.recordStartInputs).toHaveLength(2);
   });
 
-  it('retries a denied running container when the billing context was already cleared', async () => {
+  it('stops a denied running container through scheduled heartbeat abandonment and retries destroy', async () => {
     const { instance, container, storage, meter, pendingTasks, billingStopRequests } = setup();
     await admit(instance, 'standard-4');
     await launch(instance, REF_A, 'standard-4');
     await flushPending(pendingTasks);
-    storage.map.delete(BILLING_CONTEXT_KEY);
+    const heartbeat = readSchedules(storage)?.billingHeartbeatTick;
+    if (heartbeat === undefined) throw new Error('Expected a scheduled heartbeat');
+    await storage.delete(START_ACK_KEY);
+    meter.startResult = deniedStart;
     container.destroyBehavior = 'reject';
-    const context = storage.map.get(BILLING_CONTEXT_KEY);
+    let intentBeforeDestroy = false;
+    container.beforeDestroy = () => {
+      intentBeforeDestroy = storage.map.has(TERMINAL_STOP_INTENT_KEY);
+    };
 
-    await expect(
-      (instance as unknown as TerminalStopRequest).stopBillingContainer({
-        code: 'BILLING_UNAVAILABLE',
-        terminalAdmissionDenial: true,
-      })
-    ).rejects.toThrow('Native terminal billing stop remained retryable');
+    vi.setSystemTime(heartbeat.dueAtMs);
+    await instance.alarm();
+    await flushPending(pendingTasks);
 
-    expect(context).toBeUndefined();
-    expect(billingStopRequests).toHaveLength(0);
+    expect(intentBeforeDestroy).toBe(true);
     expect(container.running).toBe(true);
     expect(container.destroyCalls).toBe(1);
-    expect(meter.recordStartInputs).toHaveLength(1);
+    expect(storage.map.get(BILLING_CONTEXT_KEY)).toBeUndefined();
+    expect(storage.map.get(START_ACK_KEY)).toBeUndefined();
+    expect(storage.map.get(PENDING_ATTRIBUTION_KEY)).toBeUndefined();
+    expect(readSchedules(storage)?.billingHeartbeatTick).toBeUndefined();
+    expect(billingStopRequests).toHaveLength(0);
+    expect(storage.map.get(TERMINAL_STOP_INTENT_KEY)).toMatchObject({
+      allocationRef: REF_A,
+      attempts: 1,
+    });
+    expect(meter.recordStartInputs).toHaveLength(2);
     const retry = readSchedules(storage)?.[TERMINAL_STOP_CALLBACK];
     expect(retry).toMatchObject({
-      payload: { allocationRef: REF_A, attempts: 2 },
+      payload: { allocationRef: REF_A, attempts: 1 },
     });
     if (retry === undefined) throw new Error('Expected a terminal stop retry schedule');
 
@@ -666,8 +698,10 @@ describe('ContainersBilling terminal shadow admission denial', () => {
     expect(container.running).toBe(false);
     expect(readRecord(storage)).toMatchObject({ state: 'idle', allocationRef: null });
     expect(readSchedules(storage)?.[TERMINAL_STOP_CALLBACK]).toBeUndefined();
+    expect(readSchedules(storage)?.billingHeartbeatTick).toBeUndefined();
+    expect(storage.map.get(TERMINAL_STOP_INTENT_KEY)).toBeUndefined();
     expect(storage.map.get(BILLING_CONTEXT_KEY)).toBeUndefined();
-    expect(meter.recordStartInputs).toHaveLength(1);
+    expect(meter.recordStartInputs).toHaveLength(2);
   });
 
   it('keeps retrying after a failed terminal stop retry until the allocation stops', async () => {
@@ -675,14 +709,14 @@ describe('ContainersBilling terminal shadow admission denial', () => {
     await admit(instance, 'standard-4');
     await launch(instance, REF_A, 'standard-4');
     await flushPending(pendingTasks);
-    storage.map.delete(BILLING_CONTEXT_KEY);
+    const heartbeat = readSchedules(storage)?.billingHeartbeatTick;
+    if (heartbeat === undefined) throw new Error('Expected a scheduled heartbeat');
+    await storage.delete(START_ACK_KEY);
+    meter.startResult = deniedStart;
     container.destroyBehavior = 'reject';
-    await expect(
-      (instance as unknown as TerminalStopRequest).stopBillingContainer({
-        code: 'BILLING_UNAVAILABLE',
-        terminalAdmissionDenial: true,
-      })
-    ).rejects.toThrow('Native terminal billing stop remained retryable');
+    vi.setSystemTime(heartbeat.dueAtMs);
+    await instance.alarm();
+    await flushPending(pendingTasks);
 
     const first = readSchedules(storage)?.[TERMINAL_STOP_CALLBACK];
     if (first === undefined) throw new Error('Expected a terminal stop retry schedule');
@@ -691,9 +725,13 @@ describe('ContainersBilling terminal shadow admission denial', () => {
     await flushPending(pendingTasks);
 
     const second = readSchedules(storage)?.[TERMINAL_STOP_CALLBACK];
-    expect(second).toMatchObject({ payload: { allocationRef: REF_A, attempts: 3 } });
+    expect(second).toMatchObject({ payload: { allocationRef: REF_A, attempts: 2 } });
+    expect(storage.map.get(TERMINAL_STOP_INTENT_KEY)).toMatchObject({
+      allocationRef: REF_A,
+      attempts: 2,
+    });
     expect(container.running).toBe(true);
-    expect(meter.recordStartInputs).toHaveLength(1);
+    expect(meter.recordStartInputs).toHaveLength(2);
   });
 });
 

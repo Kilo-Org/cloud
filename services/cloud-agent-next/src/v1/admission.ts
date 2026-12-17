@@ -731,6 +731,15 @@ export async function admitEnvironmentBuildTarget(
         }
       } catch {
         policyAdmission = null;
+        logControlDiagnostic(
+          'cloud_agent_environment_build_policy_unavailable',
+          {
+            reason: 'billing_policy_unavailable',
+            hasOrganization: principal.orgId !== null,
+            allowlisted: true,
+          },
+          'warn'
+        );
       }
       return {
         policy: policyAdmission?.policy ?? null,

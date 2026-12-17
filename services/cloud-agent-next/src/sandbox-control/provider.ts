@@ -193,6 +193,8 @@ export type ProviderBillingProjection = {
   sandboxClassName: SandboxClassName;
   blocked: boolean;
   context?: BillingContext;
+  /** Only a meter-acknowledged generation may be recorded as admitted. */
+  admittedGeneration?: string;
 };
 
 /** The admitted billing generation a fresh meter admission opened, when the provider has one. */

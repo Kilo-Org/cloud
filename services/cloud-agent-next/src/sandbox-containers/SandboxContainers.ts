@@ -19,6 +19,9 @@ import type { BillingStopDetails } from '../metered-billing-lifecycle.js';
 const BILLING_TERMINAL_STOP_CALLBACK = 'billingTerminalStop';
 const BILLING_TERMINAL_STOP_RETRY_SECONDS = 5;
 const BILLING_TERMINAL_STOP_MAX_RETRY_SECONDS = 60;
+const TERMINAL_STOP_INTENT_KEY = 'containers:terminal-billing-stop:v1';
+
+type TerminalStopIntent = { allocationRef: string; attempts: number };
 import { getSandboxControlStub } from '../sandbox-control/stub.js';
 import { CONTROL_PROCESS_MATCH } from '../sandbox-control/container-paths.js';
 import { CONTROL_WRAPPER_LOG_READ_PATHS } from '../sandbox-control/control-wrapper-log.js';
@@ -319,6 +322,16 @@ export class SandboxContainers extends DurableObject<Env> {
         }
       });
     }
+    void this.ctx.blockConcurrencyWhile(async () => {
+      try {
+        const intent = await this.readTerminalStopIntent();
+        if (intent !== undefined) {
+          await this.scheduleTerminalStopRetry(intent.allocationRef, intent.attempts);
+        }
+      } catch {
+        // A later alarm or request re-arms the persisted terminal stop intent.
+      }
+    });
   }
 
   async [readSentryIdentity]() {
@@ -1864,7 +1877,8 @@ export class SandboxContainers extends DurableObject<Env> {
   }
 
   /**
-   * A terminal admission denial must confirm the physical stop. Notify the
+   * A terminal admission denial must confirm the physical stop. Persist the
+   * allocation-scoped stop intent before attempting destroy, notify the
    * workspace control plane when the billing context still exists, then stop
    * the exact allocation directly and keep a durable retry until the stop is
    * terminal. The retry never opens another billing generation.
@@ -1874,6 +1888,22 @@ export class SandboxContainers extends DurableObject<Env> {
     context: BillingContext | undefined,
     budget: BillingStopDetails
   ): Promise<void> {
+    await this.ctx.storage.put(TERMINAL_STOP_INTENT_KEY, {
+      allocationRef,
+      attempts: 1,
+    } satisfies TerminalStopIntent);
+    let retryScheduled = false;
+    try {
+      await this.scheduleTerminalStopRetry(allocationRef, 1);
+      retryScheduled = true;
+    } catch (error) {
+      logger
+        .withFields({
+          allocationRef,
+          errorName: error instanceof Error ? error.name : 'UnknownError',
+        })
+        .warn('Terminal admission stop retry schedule failed');
+    }
     if (context !== undefined) {
       const request = {
         allocationRef,
@@ -1911,9 +1941,41 @@ export class SandboxContainers extends DurableObject<Env> {
         .warn('Native terminal billing stop failed');
       stopResult = 'retryable';
     }
-    if (stopResult === 'terminal') return;
-    await this.scheduleTerminalStopRetry(allocationRef, 2);
+    if (stopResult === 'terminal') {
+      await this.clearTerminalStopIntent();
+      this.deleteSchedules(BILLING_TERMINAL_STOP_CALLBACK);
+      return;
+    }
+    if (!retryScheduled) {
+      try {
+        await this.scheduleTerminalStopRetry(allocationRef, 2);
+      } catch {
+        // The persisted intent re-arms on the next instance start.
+      }
+    }
     throw new Error('Native terminal billing stop remained retryable');
+  }
+
+  private async readTerminalStopIntent(): Promise<TerminalStopIntent | undefined> {
+    const stored = await this.ctx.storage.get<unknown>(TERMINAL_STOP_INTENT_KEY);
+    if (typeof stored !== 'object' || stored === null) return undefined;
+    const allocationRef =
+      'allocationRef' in stored && typeof stored.allocationRef === 'string'
+        ? stored.allocationRef
+        : null;
+    if (allocationRef === null || allocationRef.length === 0) return undefined;
+    const attempts =
+      'attempts' in stored &&
+      typeof stored.attempts === 'number' &&
+      Number.isSafeInteger(stored.attempts) &&
+      stored.attempts > 0
+        ? stored.attempts
+        : 1;
+    return { allocationRef, attempts };
+  }
+
+  private async clearTerminalStopIntent(): Promise<void> {
+    await this.ctx.storage.delete(TERMINAL_STOP_INTENT_KEY);
   }
 
   private async scheduleTerminalStopRetry(allocationRef: string, attempts: number): Promise<void> {
@@ -1927,38 +1989,35 @@ export class SandboxContainers extends DurableObject<Env> {
     });
   }
 
-  async billingTerminalStop(payload?: unknown): Promise<void> {
-    if (typeof payload !== 'object' || payload === null) return;
-    const allocationRef =
-      'allocationRef' in payload && typeof payload.allocationRef === 'string'
-        ? payload.allocationRef
-        : null;
-    if (allocationRef === null || allocationRef.length === 0) return;
-    const attempts =
-      'attempts' in payload &&
-      typeof payload.attempts === 'number' &&
-      Number.isSafeInteger(payload.attempts) &&
-      payload.attempts > 0
-        ? payload.attempts
-        : 1;
+  async billingTerminalStop(_payload?: unknown): Promise<void> {
+    const intent = await this.readTerminalStopIntent();
+    if (intent === undefined) return;
     let stopResult: 'terminal' | 'retryable';
     try {
-      stopResult = await this.stop(allocationRef);
+      stopResult = await this.stop(intent.allocationRef);
     } catch (error) {
       logger
         .withFields({
-          allocationRef,
-          attempts,
+          allocationRef: intent.allocationRef,
+          attempts: intent.attempts,
           errorName: error instanceof Error ? error.name : 'UnknownError',
         })
         .warn('Terminal admission stop retry failed');
       stopResult = 'retryable';
     }
-    if (stopResult === 'terminal') return;
+    if (stopResult === 'terminal') {
+      await this.clearTerminalStopIntent();
+      return;
+    }
+    const attempts = intent.attempts + 1;
+    await this.ctx.storage.put(TERMINAL_STOP_INTENT_KEY, {
+      allocationRef: intent.allocationRef,
+      attempts,
+    } satisfies TerminalStopIntent);
     logger
-      .withFields({ allocationRef, attempts })
+      .withFields({ allocationRef: intent.allocationRef, attempts })
       .warn('Terminal admission stop retry remains pending');
-    await this.scheduleTerminalStopRetry(allocationRef, attempts + 1);
+    await this.scheduleTerminalStopRetry(intent.allocationRef, attempts);
   }
 
   private async destroyBillingContainer(): Promise<void> {

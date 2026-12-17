@@ -41,7 +41,7 @@ function harness(options?: {
       : {
           sandboxClassName: 'SandboxContainersStandard3' as const,
           blocked: false,
-          context: { generation: options.currentGeneration },
+          admittedGeneration: options.currentGeneration,
         };
   });
   const owners = {
@@ -102,6 +102,23 @@ describe('workspaceComputeAdmission recorded admission', () => {
       retryable: true,
     });
     expect(h.lease.admit).not.toHaveBeenCalled();
+  });
+
+  it('returns retryable when the projection fails while recording fresh admission', async () => {
+    const h = harness({ projectionUnavailable: true });
+    h.lease.admit.mockResolvedValue({
+      ok: true,
+      freshAdmission: { policy: 'charged', admitted: true },
+    });
+
+    await expect(
+      workspaceComputeAdmission(h.platform as never, {} as never, h.owners as never, 'alloc-1')
+    ).resolves.toEqual({
+      ok: false,
+      reason: 'billing_generation_unavailable',
+      retryable: true,
+    });
+    expect(h.lease.recordBillingAdmission).not.toHaveBeenCalled();
   });
 
   it('requires fresh admission and a new record after a replacement generation', async () => {

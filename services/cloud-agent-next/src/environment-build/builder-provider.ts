@@ -223,7 +223,7 @@ export function createBuilderProvider(deps: {
       if (allocation.provider !== 'cloudflare-containers') return undefined;
       try {
         const projection = await adapterFor(allocation).getBillingProjection?.();
-        const generation = projection?.context?.generation;
+        const generation = projection?.admittedGeneration;
         return generation === undefined || generation.length === 0
           ? undefined
           : { kind: 'generation', generation };

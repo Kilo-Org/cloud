@@ -188,12 +188,21 @@ export class MeteredBillingLifecycle {
     running: boolean;
     blocked: boolean;
     context?: BillingContext;
+    /** The billing generation the meter acknowledged for this interval, when known. */
+    admittedGeneration?: string;
   }> {
+    const context = await getBillingContext(this.host.storage);
+    const acknowledgedGeneration = await this.host.storage.get<string>(
+      START_ACK_GENERATION_STORAGE_KEY
+    );
     return {
       sandboxClassName: identity.sandboxClassName,
       running: this.host.isContainerRunning(),
       blocked: (await this.getBillingBlock()) !== undefined,
-      context: await getBillingContext(this.host.storage),
+      context,
+      ...(context !== undefined && acknowledgedGeneration === context.generation
+        ? { admittedGeneration: context.generation }
+        : {}),
     };
   }
 
@@ -231,7 +240,15 @@ export class MeteredBillingLifecycle {
             remainingMicrodollars: block.remainingMicrodollars,
           };
         }
-        return { success: true, billingGeneration: active.generation };
+        const acknowledgedGeneration = await this.host.storage.get<string>(
+          START_ACK_GENERATION_STORAGE_KEY
+        );
+        return {
+          success: true,
+          ...(acknowledgedGeneration === active.generation
+            ? { billingGeneration: active.generation }
+            : {}),
+        };
       }
 
       if (this.host.isContainerRunning()) {

@@ -199,7 +199,7 @@ export async function workspaceComputeAdmission(
   const currentGeneration = async (): Promise<BillingGenerationRead> => {
     try {
       const projection = await owners.provider.adapter().getBillingProjection?.();
-      const generation = projection?.context?.generation;
+      const generation = projection?.admittedGeneration;
       return generation === undefined || generation.length === 0
         ? { kind: 'none' }
         : { kind: 'generation', generation };
@@ -266,6 +266,7 @@ export async function workspaceComputeAdmission(
         { sandboxId: platform.sandboxId, allocationId, phase: 'record' },
         'warn'
       );
+      return { ok: false, reason: 'billing_generation_unavailable', retryable: true };
     }
   }
   return result;

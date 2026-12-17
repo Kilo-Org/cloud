@@ -177,6 +177,13 @@ export function credentialRemovalAuthorityEvent(
   };
 }
 
+export function credentialResetAuthorityEvent(mailbox: string, actor: string): UserAuthorityEvent {
+  return {
+    kind: 'credential-reset',
+    body: { actor, primary_email: getDeliveredEmailAddress(mailbox) },
+  };
+}
+
 export function providerRemovalEvent(
   row: { provider: string; provider_account_id: string },
   actor: string
@@ -575,6 +582,7 @@ export async function revokeInternalReadProxyOnAuthorityEvents(
     if (
       ev.kind !== 'revoke' &&
       ev.kind !== 'credential-removal' &&
+      ev.kind !== 'credential-reset' &&
       ev.kind !== 'email' &&
       ev.kind !== 'revoke-api-credentials'
     )

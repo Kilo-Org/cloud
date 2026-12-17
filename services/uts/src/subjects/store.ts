@@ -8,6 +8,7 @@ import {
   type AuthorityHoldPrepare,
   type AuthorityHoldReference,
   type CredentialRemovalRequest,
+  type CredentialResetRequest,
   type MembershipRemovedRequest,
   type SubjectOperation,
   type UtsEnvironment,
@@ -29,6 +30,7 @@ import {
   type SsoRequirement,
 } from './credential-authority';
 import { syncCredentialRemoval } from './credential-removal';
+import { syncCredentialReset } from './credential-reset';
 import { authorityHold, cancelHold } from './hold-store';
 import { syncPrimaryEmail } from './mailbox-sync';
 import { syncMembershipRemoval } from './membership-removal';
@@ -118,6 +120,8 @@ export type CredentialRemovalInput = Caller & {
   mirrorReconciliation?: boolean;
 };
 
+export type CredentialResetInput = Caller & { request: CredentialResetRequest };
+
 export type MembershipRemovalInput = Caller & { request: MembershipRemovedRequest };
 
 export type SyncRow =
@@ -155,6 +159,7 @@ export type SubjectStore = {
   ): Promise<MirrorImportRow>;
   syncPrimaryEmail(input: EmailSyncInput): Promise<SyncRow>;
   syncCredentialRemoval(input: CredentialRemovalInput): Promise<SyncRow>;
+  syncCredentialReset(input: CredentialResetInput): Promise<SyncRow>;
   syncMembershipRemoval(input: MembershipRemovalInput): Promise<SyncRow>;
   authorityHold(input: AuthorityHoldInput): Promise<AuthorityHoldAnswer>;
   cancelHold(
@@ -392,6 +397,28 @@ export function identityStoreSubjects(
           email
         );
         if (input.workload === 'web' && 'feedEntries' in result)
+          await advanceWebInvalidationFloor(
+            tx,
+            input.request.subject,
+            input.request.source_version,
+            input.request.operation_id
+          );
+        return result;
+      });
+    },
+
+    syncCredentialReset: async input => {
+      const required = await requiredSsoOrganization(
+        ports.sso ?? null,
+        input.request.primary_email
+      );
+      return await store.transaction(async tx => {
+        const result = await syncCredentialReset(
+          tx,
+          input,
+          required.kind === 'unavailable' ? null : required
+        );
+        if ('feedEntries' in result)
           await advanceWebInvalidationFloor(
             tx,
             input.request.subject,

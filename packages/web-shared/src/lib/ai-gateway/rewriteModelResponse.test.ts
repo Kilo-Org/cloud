@@ -3158,7 +3158,7 @@ describe('rewriteModelResponse', () => {
       kind: 'responses',
       isFree: true,
       userByok: false,
-      customLlmPricing: null,
+      pricing: null,
       logging: makeLogging({
         user: null,
         request: { kind: 'responses', body: { model: 'requested-model', input: 'Hello' } },

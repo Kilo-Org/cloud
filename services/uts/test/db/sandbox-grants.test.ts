@@ -5,6 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
+import type { AuthorityPorts } from '../../src/sso-authority/ports';
 import { identityStoreSubjects, type SubjectStore } from '../../src/subjects/store';
 import {
   type SandboxGrantInput,
@@ -72,6 +73,16 @@ function input(overrides: Partial<SandboxGrantInput> = {}): SandboxGrantInput {
     ttlSeconds: 3600,
     requestedAt: new Date(),
     ...overrides,
+  };
+}
+
+function portsAtVersion(version: number): AuthorityPorts {
+  return {
+    orgs: async input => {
+      const answer = await authorityFixture.orgs(input);
+      return answer.outcome === 'ok' ? { ...answer, authority_version: version } : answer;
+    },
+    sso: authorityFixture.sso,
   };
 }
 
@@ -657,6 +668,81 @@ describe('sandbox grant issue and mint', () => {
     } finally {
       await connection.end();
     }
+  });
+
+  it('holds the shared subject lock while a mint waits for the grant row', async () => {
+    const issued = await store.issue(input());
+    if (issued.outcome !== 'issued') throw new Error('expected issued');
+    const holder = await db.connect('uts_app_a');
+    try {
+      await holder.query('BEGIN');
+      await holder.query('SELECT 1 FROM uts.sandbox_grants WHERE id = $1 FOR UPDATE', [
+        issued.grantId,
+      ]);
+      const minter = identityStoreSandboxGrants(
+        new IdentityStore(await db.connect('uts_app_a')),
+        authorityFixture.ports,
+        'development'
+      );
+      const minted = minter.mint({ grantId: issued.grantId, scope: SCOPES[0] });
+      await untilBlocked(1, minted);
+      const { rows } = await owner.query<{ mode: string }>(
+        `SELECT advisory.mode
+         FROM pg_locks AS advisory
+         WHERE advisory.locktype = 'advisory'
+           AND advisory.granted
+           AND advisory.pid = (
+             SELECT waiting.pid FROM pg_locks AS waiting
+             JOIN pg_stat_activity AS activity USING (pid)
+             WHERE NOT waiting.granted AND activity.datname = current_database()
+             LIMIT 1
+           )`
+      );
+      expect(rows).toEqual([{ mode: 'ShareLock' }]);
+      await holder.query('COMMIT');
+      expect(await minted).toMatchObject({ outcome: 'issued' });
+    } finally {
+      await holder.end();
+    }
+  });
+
+  it('fences a mint against a newer subject operation in the consolidated lookup', async () => {
+    const accountId = `user-${randomBytes(6).toString('hex')}`;
+    const orgId = randomUUID();
+    await owner.query('INSERT INTO uts.accounts (id, primary_email) VALUES ($1, $2)', [
+      accountId,
+      `${accountId}@example.com`,
+    ]);
+    authorityFixture.member(accountId, orgId, 'member');
+    const issuing = identityStoreSandboxGrants(
+      new IdentityStore(await db.connect('uts_app_a')),
+      portsAtVersion(1),
+      'development'
+    );
+    const issued = await issuing.issue(input({ accountId, orgId }));
+    if (issued.outcome !== 'issued') throw new Error(`expected issued, got ${issued.outcome}`);
+    await owner.query(
+      `INSERT INTO uts.subject_operations
+         (operation_id, operation, target, source_version, feed_entries, created_at, expires_at)
+       VALUES ($1, 'membership_sync', $2, 2, '[]'::jsonb, now(), now() + interval '7 days')`,
+      [randomUUID(), accountId]
+    );
+    const stale = identityStoreSandboxGrants(
+      new IdentityStore(await db.connect('uts_app_a')),
+      portsAtVersion(1),
+      'development'
+    );
+    await expect(stale.mint({ grantId: issued.grantId, scope: SCOPES[0] })).rejects.toMatchObject({
+      sqlState: '40001',
+    });
+    const fresh = identityStoreSandboxGrants(
+      new IdentityStore(await db.connect('uts_app_a')),
+      portsAtVersion(2),
+      'development'
+    );
+    expect(await fresh.mint({ grantId: issued.grantId, scope: SCOPES[0] })).toMatchObject({
+      outcome: 'issued',
+    });
   });
 
   // A Worker clock ahead of the store, within the 10-second bound, must not let the launch through.

@@ -182,7 +182,12 @@ describe('clientAttesters', () => {
     expect(
       clientAttesters({
         UTS_CLIENT_ATTESTERS: JSON.stringify({
-          [ATTESTER]: { keys: [{ ...jwk, kid: 'same' }, { ...otherJwk, kid: 'same' }] },
+          [ATTESTER]: {
+            keys: [
+              { ...jwk, kid: 'same' },
+              { ...otherJwk, kid: 'same' },
+            ],
+          },
         }),
       }).status
     ).toBe('invalid');
@@ -223,9 +228,7 @@ describe('clientAttestationRefusal', () => {
     const unread = () => {
       throw new Error('the attester config was read');
     };
-    expect(await clientAttestationRefusal(await request(false), params, ISSUER, unread)).toBe(
-      null
-    );
+    expect(await clientAttestationRefusal(await request(false), params, ISSUER, unread)).toBe(null);
   });
 
   it('accepts a valid pair under a ready config', async () => {

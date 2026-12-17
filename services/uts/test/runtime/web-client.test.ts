@@ -1869,10 +1869,7 @@ describe('authorization-server metadata for kilo-web', () => {
         },
       })
     );
-    expect(ready.token_endpoint_auth_methods_supported).toEqual([
-      'none',
-      'attest_jwt_client_auth',
-    ]);
+    expect(ready.token_endpoint_auth_methods_supported).toEqual(['none', 'attest_jwt_client_auth']);
     expect(ready).toMatchObject({
       client_attestation_signing_alg_values_supported: ['EdDSA', 'ES256'],
       client_attestation_pop_signing_alg_values_supported: ['EdDSA', 'ES256'],

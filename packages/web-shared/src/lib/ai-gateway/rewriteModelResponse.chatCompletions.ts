@@ -49,6 +49,7 @@ export async function rewriteModelResponse_ChatCompletions({
   reasoningEffort,
   vercelRequestId,
   responseTransforms,
+  streamObserver,
   keepAliveUntilFirstByte,
 }: RewriteChatCompletionsResponseParams) {
   const headers = getOutputHeaders(response);
@@ -131,6 +132,8 @@ export async function rewriteModelResponse_ChatCompletions({
             return;
           }
           const json = JSON.parse(event.data) as ChatCompletionChunk & ResponseMetadata;
+          if ('error' in json && json.error != null) streamObserver?.onError(json.error);
+          else if (event.event === 'error') streamObserver?.onError(json);
           if (generationId === undefined && json.id) {
             generationId = json.id;
             capture?.setGenerationId(generationId);
@@ -142,6 +145,11 @@ export async function rewriteModelResponse_ChatCompletions({
 
           providerMetadata = json.provider_metadata ?? json.providerMetadata ?? providerMetadata;
           for (const choice of json.choices ?? []) {
+            // OpenRouter extends OpenAI's finish reasons with mid-generation errors.
+            const finishReason: unknown = choice.finish_reason;
+            if (finishReason === 'error') {
+              streamObserver?.onError('error' in choice ? choice.error : choice);
+            }
             const delta = choice.delta as typeof choice.delta & ResponseMetadata;
             if (!delta) {
               continue;
@@ -219,10 +227,12 @@ export async function rewriteModelResponse_ChatCompletions({
         capture,
         capturedChunks,
         reasoningEffort,
-        keepAlive
+        keepAlive,
+        streamObserver
       );
     },
     cancel() {
+      streamObserver?.onCancel();
       keepAlive?.stop();
       capture?.setReadError(
         new Error('response stream was cancelled'),

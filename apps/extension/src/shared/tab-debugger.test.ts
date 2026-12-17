@@ -24,7 +24,25 @@ import type {
   BrowserTabsApi,
   ChromeDebuggerApi,
   ChromeDebuggerTargetInfo,
+  TabEvalSend,
+  TabIsolatedWorldCache,
 } from './tab-debugger';
+
+const createEvalSend = ({
+  createWorld = () => ({ executionContextId: 17 }),
+  evaluate,
+}: {
+  readonly createWorld?: () => Record<string, unknown>;
+  readonly evaluate: Record<string, unknown>;
+}): TabEvalSend['send'] => {
+  const responses = new Map<string, Record<string, unknown>>([
+    ['Page.getFrameTree', { frameTree: { frame: { id: 'main' } } }],
+    ['Runtime.evaluate', evaluate],
+  ]);
+
+  return method =>
+    Promise.resolve(method === 'Page.createIsolatedWorld' ? createWorld() : responses.get(method));
+};
 
 const createDebuggerApi = ({
   sendCommand,
@@ -152,18 +170,12 @@ describe('tab debugger helpers', () => {
 
   it('evaluates dangerous-mode code through the tab session send in an isolated world', async () => {
     const calls: unknown[] = [];
+    const baseSend = createEvalSend({
+      evaluate: { result: { type: 'number', value: 12_345 } },
+    });
     const send = (method: string, params?: Record<string, unknown>) => {
       calls.push({ method, params });
-
-      if (method === 'Page.getFrameTree') {
-        return Promise.resolve({ frameTree: { frame: { id: 'main' } } });
-      }
-
-      if (method === 'Page.createIsolatedWorld') {
-        return Promise.resolve({ executionContextId: 17 });
-      }
-
-      return Promise.resolve({ result: { type: 'number', value: 12_345 } });
+      return baseSend(method, params);
     };
 
     await expect(
@@ -191,8 +203,56 @@ describe('tab debugger helpers', () => {
     ]);
   });
 
+  it('reuses the isolated world for the same document and creates a new one after invalidation', async () => {
+    const methods: string[] = [];
+    const contextIds: unknown[] = [];
+    let nextContextId = 16;
+    const baseSend = createEvalSend({
+      createWorld: () => {
+        nextContextId += 1;
+        return { executionContextId: nextContextId };
+      },
+      evaluate: { result: { type: 'number', value: 42 } },
+    });
+    const send = (method: string, params?: Record<string, unknown>) => {
+      methods.push(method);
+      contextIds.push(params?.['contextId']);
+      return baseSend(method, params);
+    };
+    const isolatedWorld: TabIsolatedWorldCache = { executionContextId: undefined };
+
+    await expect(
+      evaluateTabCode({ code: 'return 1;', isolatedWorld, send })
+    ).resolves.toStrictEqual({ ok: true, value: 42 });
+    await expect(
+      evaluateTabCode({ code: 'return 2;', isolatedWorld, send })
+    ).resolves.toStrictEqual({ ok: true, value: 42 });
+    expect({
+      contextIds: [...contextIds],
+      creates: methods.filter(method => method === 'Page.createIsolatedWorld').length,
+    }).toStrictEqual({
+      contextIds: [undefined, undefined, 17, 17],
+      creates: 1,
+    });
+
+    isolatedWorld.executionContextId = undefined;
+    await expect(
+      evaluateTabCode({ code: 'return 3;', isolatedWorld, send })
+    ).resolves.toStrictEqual({ ok: true, value: 42 });
+    expect({
+      contextIds: [...contextIds],
+      creates: methods.filter(method => method === 'Page.createIsolatedWorld').length,
+    }).toStrictEqual({
+      contextIds: [undefined, undefined, 17, 17, undefined, undefined, 18],
+      creates: 2,
+    });
+  });
+
   it('runs Chrome eval in the main world only when explicitly requested', async () => {
-    const calls: { readonly method: string; readonly params?: Record<string, unknown> }[] = [];
+    const calls: {
+      readonly method: string;
+      readonly params: Record<string, unknown> | undefined;
+    }[] = [];
     const send = (method: string, params?: Record<string, unknown>) => {
       calls.push({ method, params });
       return Promise.resolve({ result: { type: 'number', value: 42 } });
@@ -230,14 +290,13 @@ describe('tab debugger helpers', () => {
 
   it('fails closed when the isolated world cannot be created', async () => {
     const methods: string[] = [];
+    const baseSend = createEvalSend({
+      createWorld: () => ({ executionContextId: 'invalid' }),
+      evaluate: {},
+    });
     const send = (method: string) => {
       methods.push(method);
-
-      return Promise.resolve(
-        method === 'Page.getFrameTree'
-          ? { frameTree: { frame: { id: 'main' } } }
-          : { executionContextId: 'invalid' }
-      );
+      return baseSend(method);
     };
 
     await expect(evaluateTabCode({ code: 'return 42;', send })).resolves.toStrictEqual({
@@ -248,17 +307,12 @@ describe('tab debugger helpers', () => {
   });
 
   it('returns eval errors without detaching the shared attachment', async () => {
-    const send = (method: string) =>
-      Promise.resolve(
-        method === 'Page.getFrameTree'
-          ? { frameTree: { frame: { id: 'main' } } }
-          : method === 'Page.createIsolatedWorld'
-            ? { executionContextId: 17 }
-            : {
-                exceptionDetails: { text: 'ReferenceError: missingValue is not defined' },
-                result: { type: 'object' },
-              }
-      );
+    const send = createEvalSend({
+      evaluate: {
+        exceptionDetails: { text: 'ReferenceError: missingValue is not defined' },
+        result: { type: 'object' },
+      },
+    });
 
     await expect(
       evaluateTabCode({
@@ -283,14 +337,9 @@ describe('tab debugger helpers', () => {
 
   it('summarizes huge eval string results', async () => {
     const hugeValue = 'x'.repeat(8001);
-    const send = (method: string) =>
-      Promise.resolve(
-        method === 'Page.getFrameTree'
-          ? { frameTree: { frame: { id: 'main' } } }
-          : method === 'Page.createIsolatedWorld'
-            ? { executionContextId: 17 }
-            : { result: { type: 'string', value: hugeValue } }
-      );
+    const send = createEvalSend({
+      evaluate: { result: { type: 'string', value: hugeValue } },
+    });
 
     await expect(
       evaluateTabCode({
@@ -476,14 +525,8 @@ describe('tab debugger helpers', () => {
   it('does not JSON.stringify primitives or oversized strings in eval results', async () => {
     const hugeValue = 'x'.repeat(8001);
     const stringifySpy = vi.spyOn(JSON, 'stringify');
-    const send = (value: unknown) => (method: string) =>
-      Promise.resolve(
-        method === 'Page.getFrameTree'
-          ? { frameTree: { frame: { id: 'main' } } }
-          : method === 'Page.createIsolatedWorld'
-            ? { executionContextId: 17 }
-            : { result: { type: 'string', value } }
-      );
+    const send = (value: unknown) =>
+      createEvalSend({ evaluate: { result: { type: 'string', value } } });
     let numberResult: Awaited<ReturnType<typeof evaluateTabCode>> | null = null;
     let hugeResult: Awaited<ReturnType<typeof evaluateTabCode>> | null = null;
     let stringifyCalls = 0;
@@ -514,14 +557,9 @@ describe('tab debugger helpers', () => {
 
   it('skips JSON.stringify for CDP returnByValue eval objects', async () => {
     const value = { lines: ['- button "Go" [ref=e1]'], refs: [{ ref: 'e1' }] };
-    const send = (method: string) =>
-      Promise.resolve(
-        method === 'Page.getFrameTree'
-          ? { frameTree: { frame: { id: 'main' } } }
-          : method === 'Page.createIsolatedWorld'
-            ? { executionContextId: 17 }
-            : { result: { type: 'object', value } }
-      );
+    const send = createEvalSend({
+      evaluate: { result: { type: 'object', value } },
+    });
     const stringifySpy = vi.spyOn(JSON, 'stringify');
     let result: Awaited<ReturnType<typeof evaluateTabCode>> | null = null;
     let stringifyCalls = 0;

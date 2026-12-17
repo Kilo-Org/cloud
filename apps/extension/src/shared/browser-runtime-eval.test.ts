@@ -69,17 +69,28 @@ describe('browser runtime workflow eval', () => {
     const { leases, runtime, worlds } = createRuntime();
     const run = workflow('run-1');
 
-    await expect(
-      runtime.evalInTab({ caller: run, code: 'return 1;', tabId: TAB_ID })
-    ).resolves.toMatchObject({ ok: true });
-    expect(worlds).toStrictEqual(['ISOLATED']);
+    const first = await runtime.evalInTab({ caller: run, code: 'return 1;', tabId: TAB_ID });
+    expect({
+      holder: leases.holder(TAB_ID)?.caller,
+      result: first,
+      worlds: [...worlds],
+    }).toMatchObject({
+      holder: run,
+      result: { ok: true },
+      worlds: ['ISOLATED'],
+    });
 
     // Between pages the run still owns the tab; the next page is the same caller, so it is granted.
-    expect(leases.holder(TAB_ID)?.caller).toStrictEqual(run);
-    await expect(
-      runtime.evalInTab({ caller: run, code: 'return 2;', tabId: TAB_ID })
-    ).resolves.toMatchObject({ ok: true });
-    expect(worlds).toStrictEqual(['ISOLATED', 'ISOLATED']);
+    const second = await runtime.evalInTab({ caller: run, code: 'return 2;', tabId: TAB_ID });
+    expect({
+      holder: leases.holder(TAB_ID)?.caller,
+      result: second,
+      worlds: [...worlds],
+    }).toMatchObject({
+      holder: run,
+      result: { ok: true },
+      worlds: ['ISOLATED', 'ISOLATED'],
+    });
 
     // A different caller queues behind the run: the run still holds the tab, which is why the second page above worked.
     const other = runtime.evalInTab({

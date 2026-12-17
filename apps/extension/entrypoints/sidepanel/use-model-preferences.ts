@@ -12,6 +12,7 @@ import {
 import { createSerialAsyncChain } from '@/src/shared/serial-async-chain';
 import {
   getModelPreferencesQueryKey,
+  getModelPreferencesQueryKeyPrefix,
   MODEL_PREFERENCES_STALE_TIME_MS,
 } from '@/src/shared/side-panel-query-options';
 import {
@@ -125,11 +126,13 @@ export const useModelPreferences = ({
       /* Capture at enqueue: stale-guard UI; cache ops keep this query key. */
       const enqueuedFingerprint = keyFingerprint;
       const enqueuedQueryKey = [...queryKey];
+      const enqueuedTokenPrefix = [...getModelPreferencesQueryKeyPrefix(auth.identity)];
 
       void chainRef.current.enqueue(async () => {
         const cached = queryClient.getQueryData<{ favorites: readonly string[] }>(enqueuedQueryKey);
         const isFavorite = (cached?.favorites ?? []).includes(model.id);
         const result = await runOptimisticFavoriteToggle({
+          invalidateQueryKey: enqueuedTokenPrefix,
           modelId: model.id,
           mutate: async () => {
             const token = await credential.tokenFor('kilo-api:model-preferences.write');

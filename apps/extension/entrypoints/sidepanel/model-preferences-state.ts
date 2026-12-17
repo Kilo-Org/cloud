@@ -118,11 +118,13 @@ export const applyFavoriteToggleCompletionUi = ({
 };
 
 export const runOptimisticFavoriteToggle = async ({
+  invalidateQueryKey,
   modelId,
   mutate,
   queryClient,
   queryKey,
 }: {
+  readonly invalidateQueryKey?: QueryKey;
   readonly modelId: string;
   readonly mutate: () => Promise<void>;
   readonly queryClient: Pick<
@@ -150,6 +152,6 @@ export const runOptimisticFavoriteToggle = async ({
   } finally {
     /* Reconcile outside the serial chain (app parity): awaiting the refetch
        would delay the next queued toggle by the refetch's retry/backoff. */
-    void queryClient.invalidateQueries({ queryKey });
+    void queryClient.invalidateQueries({ queryKey: invalidateQueryKey ?? queryKey });
   }
 };

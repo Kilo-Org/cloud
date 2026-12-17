@@ -4,19 +4,23 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { renderHook, waitFor } from '@testing-library/react';
 import { createElement } from 'react';
 import type { ReactNode } from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AccountCredential } from '@/src/shared/account-credential';
-import { MODEL_PREFERENCES_STALE_TIME_MS } from '@/src/shared/side-panel-query-options';
+import {
+  getModelPreferencesQueryKey,
+  MODEL_PREFERENCES_STALE_TIME_MS,
+} from '@/src/shared/side-panel-query-options';
 import { AccountCredentialProvider } from './account-credential-context';
 import { useModelPreferences } from './use-model-preferences';
 
-const { fetchModelPreferences } = vi.hoisted(() => ({
+const { addModelFavorite, fetchModelPreferences } = vi.hoisted(() => ({
+  addModelFavorite: vi.fn(),
   fetchModelPreferences: vi.fn(),
 }));
 
 vi.mock('@/src/shared/model-preferences-client', async importOriginal => {
   const actual = await importOriginal<Record<string, unknown>>();
-  return { ...actual, fetchModelPreferences };
+  return { ...actual, addModelFavorite, fetchModelPreferences };
 });
 
 const credential: AccountCredential = {
@@ -52,6 +56,10 @@ const renderPreferences = ({
         ),
     }
   );
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 describe('useModelPreferences query caching', () => {
   it('reuses fresh preferences across remounts instead of refetching', async () => {
@@ -110,5 +118,48 @@ describe('useModelPreferences query caching', () => {
     });
 
     expect(fetchModelPreferences).toHaveBeenCalledTimes(3);
+  });
+
+  it('invalidates every organization scope for the user after a favorite toggle', async () => {
+    fetchModelPreferences.mockReset();
+    fetchModelPreferences.mockResolvedValue({ favorites: [], lastSelected: null });
+    addModelFavorite.mockReset();
+    addModelFavorite.mockResolvedValue(undefined);
+    const queryClient = createQueryClient();
+
+    const rendered = renderPreferences({ organizationId: 'org-1', queryClient });
+    await waitFor(() => {
+      expect(rendered.result.current.status).toBe('ready');
+    });
+    rendered.rerender({ organizationId: 'org-2' });
+    await waitFor(() => {
+      expect(fetchModelPreferences).toHaveBeenCalledTimes(2);
+    });
+    await waitFor(() => {
+      expect(rendered.result.current.status).toBe('ready');
+    });
+
+    rendered.result.current.toggleFavorite({
+      id: 'model-a',
+      isPreferred: false,
+      name: 'Model A',
+      variants: [],
+    });
+    await waitFor(() => {
+      expect(addModelFavorite).toHaveBeenCalledTimes(1);
+      expect(fetchModelPreferences).toHaveBeenCalledTimes(3);
+    });
+    const orgOneKey = getModelPreferencesQueryKey({
+      organizationId: 'org-1',
+      token: credential.identity,
+    });
+    await waitFor(() => {
+      expect(queryClient.getQueryState(orgOneKey)?.isInvalidated).toBe(true);
+    });
+
+    rendered.rerender({ organizationId: 'org-1' });
+    await waitFor(() => {
+      expect(fetchModelPreferences).toHaveBeenCalledTimes(4);
+    });
   });
 });

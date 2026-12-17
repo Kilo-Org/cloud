@@ -260,7 +260,7 @@ describe('internal-read-proxy multi-service ledgers', () => {
       state.storage.sql.exec(
         `INSERT INTO read_proxy_token (token_id, token_hash, subject, service, name, last_four,
            permission_generation, created_at, expires_at)
-         VALUES (?, ?, ?, 'posthog', 'Legacy', 'AAAA', 1, ?, ?)`,
+         VALUES (?, ?, ?, 'unknown-legacy', 'Legacy', 'AAAA', 1, ?, ?)`,
         crypto.randomUUID(),
         'f'.repeat(64),
         'user-unknown-row',

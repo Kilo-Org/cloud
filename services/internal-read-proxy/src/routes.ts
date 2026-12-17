@@ -20,6 +20,7 @@ import {
 } from './db/query';
 import { analyzeSingleStatementSql, type AnalyzedSql } from './db/sql-sanitize';
 import type { Env } from './env';
+import { posthogRoutes } from './posthog/routes';
 import { r2Routes } from './r2/routes';
 import { pylonRoutes } from './pylon/routes';
 import { sentryRoutes } from './sentry/routes';
@@ -267,6 +268,7 @@ const ROUTES: ReadonlyMap<string, ProxyRoute> = new Map<string, ProxyRoute>([
   [INTERNAL_READ_PROXY_PATHS.axiomApl, defineRoute(axiomAplRoute)],
   ...sentryRoutes(defineRoute),
   ...r2Routes(defineRoute),
+  ...posthogRoutes(defineRoute),
   ...pylonRoutes(defineRoute),
 ]);
 

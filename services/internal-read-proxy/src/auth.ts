@@ -157,13 +157,14 @@ export async function verifyStsWorkload(
 }
 
 /**
- * Verifies an STS workload JWT for an admitted read-only data-plane route (`/v1/axiom/apl` or
- * `/v1/db/explain`). Pins issuer (`sts`), credential (`access_token`), expected scope, named
- * service workload, and UUID `jti` (used as the audit `tokenId`).
+ * Verifies an STS workload JWT for an admitted read-only data-plane route. Pins issuer (`sts`),
+ * credential (`access_token`), expected scope, a caller workload from the route's allowlist, and
+ * UUID `jti` (used as the audit `tokenId`). The matched workload is returned for audit, rate
+ * limiting, and the execution lease.
  */
 export async function verifyQueryWorkloadToken(
   request: Request,
-  expected: { scope: string; workload: string },
+  expected: { scope: string; workloads: readonly string[] },
   verifier: Verifier<false>,
   waitUntil: WaitUntil
 ): Promise<QueryWorkloadAuthResult> {
@@ -183,7 +184,7 @@ export async function verifyQueryWorkloadToken(
     result.credential !== 'access_token' ||
     result.issuerKind !== 'sts' ||
     result.caller.kind !== 'service' ||
-    result.caller.workload !== expected.workload
+    !expected.workloads.includes(result.caller.workload)
   ) {
     return { ok: false, kind: 'unauthorized' };
   }

@@ -81,7 +81,8 @@ describe('internal-read-proxy contracts', () => {
     for (const service of INTERNAL_READ_PROXY_KNOWN_SERVICES) {
       expect(INTERNAL_READ_PROXY_TOKEN_PATTERN.test(tokenOf(service))).toBe(true);
     }
-    expect(INTERNAL_READ_PROXY_TOKEN_PATTERN.test(tokenOf('posthog'))).toBe(false);
+    expect(INTERNAL_READ_PROXY_TOKEN_PATTERN.test(tokenOf('posthog'))).toBe(true);
+    expect(INTERNAL_READ_PROXY_TOKEN_PATTERN.test(tokenOf('datadog'))).toBe(false);
 
     expect(
       InternalReadProxyMintRequestSchema.safeParse({
@@ -94,7 +95,7 @@ describe('internal-read-proxy contracts', () => {
     expect(isInternalReadProxyServiceEnabled('axiom')).toBe(true);
     expect(
       InternalReadProxyMintRequestSchema.safeParse({
-        service: 'posthog',
+        service: 'datadog',
         name: 'Unknown',
         permissionGeneration: 1,
       }).success
@@ -409,7 +410,8 @@ describe('internal-read-proxy contracts', () => {
     for (const service of ['axiom', 'sentry', 'r2', 'analytics-engine', 'pylon']) {
       expect(isValidInternalReadProxyStreamRest(`ledger:${service}`)).toBe(true);
     }
-    expect(isValidInternalReadProxyStreamRest('ledger:posthog')).toBe(false);
+    expect(isValidInternalReadProxyStreamRest('ledger:posthog')).toBe(true);
+    expect(isValidInternalReadProxyStreamRest('ledger:datadog')).toBe(false);
     expect(isValidInternalReadProxyStreamRest('ledger:db:extra')).toBe(false);
     expect(INTERNAL_READ_PROXY_AUDIT_STREAMS.ledger('production', 'analytics-engine')).toBe(
       'internal-read-proxy:production:ledger:analytics-engine'
@@ -529,7 +531,7 @@ describe('internal-read-proxy contracts', () => {
         })
       )
     ).toBe(true);
-    for (const service of ['axiom', 'sentry', 'r2', 'analytics-engine', 'pylon']) {
+    for (const service of ['axiom', 'sentry', 'r2', 'analytics-engine', 'pylon', 'posthog']) {
       expect(
         isInternalReadProxyAuditEvent(
           eventWith('ai.kilo.internal_read_proxy.token.issued', {

@@ -165,7 +165,7 @@ describe('admin.readProxy router', () => {
     expect(mockList).toHaveBeenLastCalledWith(context, { service: 'axiom' });
 
     await expect(
-      caller.admin.readProxy.mintToken({ service: 'posthog' as 'db', name: 'Unknown', ttlDays: 7 })
+      caller.admin.readProxy.mintToken({ service: 'unknown' as 'db', name: 'Unknown', ttlDays: 7 })
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     expect(mockMint).not.toHaveBeenCalled();
 

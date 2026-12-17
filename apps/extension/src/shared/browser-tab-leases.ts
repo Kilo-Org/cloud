@@ -341,8 +341,6 @@ export const createTabLeaseRegistry = ({
     if (caller.kind === 'agent' && takenBetweenCalls.get(tabId) === caller.sessionHandle) {
       takenBetweenCalls.delete(tabId);
     }
-
-    persist();
   };
 
   const removeQueued = (tabId: number, predicate: (waiter: QueuedWaiter) => boolean): void => {
@@ -396,8 +394,8 @@ export const createTabLeaseRegistry = ({
     }
 
     holders.delete(tabId);
-    persist();
     grantNext(tabId);
+    persist();
   };
 
   const acquire = async (
@@ -451,6 +449,7 @@ export const createTabLeaseRegistry = ({
       }
 
       grant(tabId, caller, options?.title);
+      persist();
       return { kind: 'granted' };
     }
 
@@ -475,6 +474,7 @@ export const createTabLeaseRegistry = ({
       }
 
       grant(tabId, caller, options.title);
+      persist();
       return { kind: 'granted', takeover: holder };
     }
 
@@ -511,6 +511,7 @@ export const createTabLeaseRegistry = ({
   const releaseCaller = (caller: BrowserCaller): number => {
     const key = browserCallerKey(caller);
     let released = 0;
+    let changed = false;
 
     noteReleased({
       key,
@@ -521,7 +522,7 @@ export const createTabLeaseRegistry = ({
       for (const [tabId, sessionHandle] of takenBetweenCalls) {
         if (sessionHandle === caller.sessionHandle) {
           takenBetweenCalls.delete(tabId);
-          persist();
+          changed = true;
         }
       }
     }
@@ -529,10 +530,14 @@ export const createTabLeaseRegistry = ({
     for (const [tabId, holder] of holders) {
       if (holder.key === key) {
         holders.delete(tabId);
-        persist();
         released += 1;
+        changed = true;
         grantNext(tabId);
       }
+    }
+
+    if (changed) {
+      persist();
     }
 
     for (const tabId of queues.keys()) {

@@ -13538,6 +13538,10 @@ export const operation_ledgers = pgTable(
     index('IDX_operation_ledgers_provider_ref')
       .on(table.provider_ref)
       .where(sql`${table.provider_ref} IS NOT NULL`),
+    index('IDX_operation_ledgers_code_review_operation_key')
+      .on(table.operation_key)
+      .concurrently()
+      .where(sql`${table.domain} = 'code_review'`),
   ]
 );
 

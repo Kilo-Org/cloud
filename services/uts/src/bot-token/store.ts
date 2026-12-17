@@ -10,6 +10,7 @@ import { writeAuditEvent } from '../audit/write';
 import {
   IdentityStoreError,
   type IdentityStore,
+  type UtsDb,
   type WaitUntil,
   withIdentityStore,
 } from '../db/client';
@@ -44,7 +45,9 @@ export type BotTokenAccess = <Result>(
   work: (store: BotTokenStore) => Promise<Result>
 ) => Promise<Result>;
 
-export function identityStoreBotTokens(store: IdentityStore, orgs: OrgsDirectory): BotTokenStore {
+type RunBotTokenTransaction = <Result>(work: (tx: UtsDb) => PromiseLike<Result>) => Promise<Result>;
+
+function botTokenStore(orgs: OrgsDirectory, runTransaction: RunBotTokenTransaction): BotTokenStore {
   return {
     async mint(input) {
       if (
@@ -76,7 +79,7 @@ export function identityStoreBotTokens(store: IdentityStore, orgs: OrgsDirectory
       // revocation is read for every bot (not only ensurable ones), under the subject lock
       // that orders it against this mint.
       const revocable = true;
-      return store.transaction<BotTokenResult>(async tx => {
+      return runTransaction<BotTokenResult>(async tx => {
         let accountStatus: string | undefined | null;
         let revoked = false;
         if (revocable) {
@@ -161,14 +164,20 @@ export function identityStoreBotTokens(store: IdentityStore, orgs: OrgsDirectory
   };
 }
 
-/** Each call opens one identity-store connection for its work and closes it in the background. */
+export function identityStoreBotTokens(store: IdentityStore, orgs: OrgsDirectory): BotTokenStore {
+  return botTokenStore(orgs, work => store.transaction(work));
+}
+
+/** Opens one identity-store connection per mint, after input validation and the org lookup. */
 export function botTokenAccess(
   connectionString: string,
   context: WaitUntil,
   orgs: OrgsDirectory
 ): BotTokenAccess {
   return work =>
-    withIdentityStore(connectionString, context, store =>
-      work(identityStoreBotTokens(store, orgs))
+    work(
+      botTokenStore(orgs, work =>
+        withIdentityStore(connectionString, context, store => store.transaction(work))
+      )
     );
 }

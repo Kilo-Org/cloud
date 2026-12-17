@@ -127,6 +127,10 @@ export const STS_INTERNAL_READ_PROXY_BILLING_READ = stsScope(
   INTERNAL_READ_PROXY_AUDIENCE,
   'billing.read'
 );
+export const STS_INTERNAL_READ_PROXY_PYLON_READ = stsScope(
+  INTERNAL_READ_PROXY_AUDIENCE,
+  'pylon.read'
+);
 
 export const STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ = stsScope(
   'web',

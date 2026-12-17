@@ -3,10 +3,20 @@ import 'server-only';
 import { and, eq, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 
-import { kilocode_users, organization_memberships, organizations } from '@kilocode/db/schema';
+import {
+  kilocode_users,
+  organization_memberships,
+  organization_sso_domains,
+  organizations,
+} from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
-import type { OperatorBatchContext, OperatorBatchResult } from '@/lib/operator/operator-route';
+import {
+  OperatorBatchError,
+  type OperatorBatchContext,
+  type OperatorBatchResult,
+} from '@/lib/operator/operator-route';
+import { isWorkosNotFound } from '@/lib/organizations/workos-authority';
 import {
   backfillSearchableDisplayName,
   preferredProfileDisplayName,
@@ -72,13 +82,23 @@ export type BackfillBatchPlan = {
   updates: PlannedDisplayNameUpdate[];
 };
 
+export type WorkosDirectoryRecord = {
+  id: string;
+  state?: string | null;
+};
+
+export type WorkosOrganizationRecord = {
+  id: string;
+  externalId: string | null;
+};
+
 export type WorkosDirectorySyncClient = {
   listDirectories: (options: {
     organizationId: string;
     after?: string;
     limit?: number;
   }) => Promise<{
-    data: readonly { id: string }[];
+    data: readonly WorkosDirectoryRecord[];
     listMetadata?: { after?: string | null };
   }>;
   listUsers: (options: { directory: string; after?: string; limit?: number }) => Promise<{
@@ -87,15 +107,29 @@ export type WorkosDirectorySyncClient = {
   }>;
 };
 
+export type WorkosOrganizationsClient = {
+  getOrganizationByExternalId: (externalId: string) => Promise<WorkosOrganizationRecord>;
+  listOrganizations: (options: {
+    domains?: string[];
+    limit?: number;
+  }) => Promise<{ data: readonly WorkosOrganizationRecord[] }>;
+};
+
+export type WorkosBackfillClient = {
+  directorySync: WorkosDirectorySyncClient;
+  organizations: WorkosOrganizationsClient;
+};
+
 export type OrganizationDirectoryBinding = {
   id: string;
   directoryId: string | null;
   externalOrgId: string | null;
+  ssoDomains?: readonly string[];
 };
 
 export type BackfillWorkosDisplayNamesDeps = {
   getOrganization: (organizationId: string) => Promise<OrganizationDirectoryBinding | null>;
-  getDirectorySyncClient: () => Promise<WorkosDirectorySyncClient>;
+  getWorkosClient: () => Promise<WorkosBackfillClient>;
   loadCandidateMembers: (
     organizationId: string,
     externalIds: readonly string[],
@@ -292,61 +326,110 @@ export function planWorkosDisplayNameBatch(
   return { counts, updates };
 }
 
+function isActiveDirectoryState(state: string | null | undefined): boolean {
+  return state === undefined || state === null || state === 'active' || state === 'linked';
+}
+
+async function resolveWorkosOrganizationId(
+  organization: OrganizationDirectoryBinding,
+  workosOrganizations: WorkosOrganizationsClient
+): Promise<string> {
+  if (organization.externalOrgId !== null) {
+    return organization.externalOrgId;
+  }
+
+  const normalizedOrgId = organization.id.toLowerCase();
+  const byExternalId = await workosOrganizations
+    .getOrganizationByExternalId(organization.id)
+    .catch((error: unknown) => {
+      if (isWorkosNotFound(error)) return null;
+      throw error;
+    });
+  if (byExternalId !== null) {
+    if (byExternalId.externalId?.toLowerCase() !== normalizedOrgId) {
+      throw new OperatorBatchError('workos_organization_mismatch', 409);
+    }
+    return byExternalId.id;
+  }
+
+  const domains = [
+    ...new Set((organization.ssoDomains ?? []).map(d => d.trim().toLowerCase()).filter(Boolean)),
+  ];
+  if (domains.length > 0) {
+    const byDomains = await workosOrganizations.listOrganizations({ domains, limit: 10 });
+    if (byDomains.data.length > 1) {
+      throw new OperatorBatchError('workos_organization_ambiguous', 409);
+    }
+    const [onlyOrg] = byDomains.data;
+    if (onlyOrg) {
+      if (onlyOrg.externalId !== null && onlyOrg.externalId.toLowerCase() !== normalizedOrgId) {
+        throw new OperatorBatchError('workos_organization_mismatch', 409);
+      }
+      return onlyOrg.id;
+    }
+  }
+
+  throw new OperatorBatchError('organization_has_no_workos_directory', 422);
+}
+
 export async function resolveOrganizationDirectoryId(
   organization: OrganizationDirectoryBinding,
   requestedDirectoryId: string | undefined,
-  directorySync: WorkosDirectorySyncClient
+  workos: WorkosBackfillClient
 ): Promise<string> {
   if (organization.directoryId !== null) {
     if (requestedDirectoryId !== undefined && requestedDirectoryId !== organization.directoryId) {
-      throw new Error('directory_mismatch');
+      throw new OperatorBatchError('directory_mismatch', 400);
     }
     return organization.directoryId;
   }
 
-  if (organization.externalOrgId === null) {
-    throw new Error('organization_has_no_workos_directory');
-  }
+  const workosOrganizationId = await resolveWorkosOrganizationId(
+    organization,
+    workos.organizations
+  );
 
-  const directoryIds = new Set<string>();
+  const activeDirectoryIds = new Set<string>();
   const seenCursors = new Set<string>();
   let after: string | null = null;
 
   for (let pageIndex = 0; pageIndex < MAX_DIRECTORY_LIST_PAGES; pageIndex += 1) {
-    const page = await directorySync.listDirectories({
-      organizationId: organization.externalOrgId,
+    const page = await workos.directorySync.listDirectories({
+      organizationId: workosOrganizationId,
       ...(after !== null ? { after } : {}),
       limit: DIRECTORY_LIST_PAGE_LIMIT,
     });
     for (const entry of page.data) {
-      directoryIds.add(entry.id);
       if (requestedDirectoryId !== undefined && entry.id === requestedDirectoryId) {
         return requestedDirectoryId;
       }
-      if (requestedDirectoryId === undefined && directoryIds.size > 1) {
-        throw new Error('directory_ambiguous');
+      if (requestedDirectoryId === undefined && isActiveDirectoryState(entry.state)) {
+        activeDirectoryIds.add(entry.id);
+        if (activeDirectoryIds.size > 1) {
+          throw new OperatorBatchError('directory_ambiguous', 409);
+        }
       }
     }
 
     const nextAfter = page.data.length === 0 ? null : normalizeCursor(page.listMetadata?.after);
     if (nextAfter === null) break;
     if (nextAfter === after || seenCursors.has(nextAfter)) {
-      throw new Error('workos_pagination_stalled');
+      throw new OperatorBatchError('workos_pagination_stalled', 502);
     }
     seenCursors.add(nextAfter);
     after = nextAfter;
   }
 
   if (requestedDirectoryId !== undefined) {
-    throw new Error('directory_mismatch');
+    throw new OperatorBatchError('directory_mismatch', 400);
   }
 
-  if (directoryIds.size === 0) {
-    throw new Error('directory_not_found');
+  if (activeDirectoryIds.size === 0) {
+    throw new OperatorBatchError('directory_not_found', 404);
   }
-  const [directoryId] = directoryIds;
+  const [directoryId] = activeDirectoryIds;
   if (!directoryId) {
-    throw new Error('directory_not_found');
+    throw new OperatorBatchError('directory_not_found', 404);
   }
   return directoryId;
 }
@@ -362,15 +445,25 @@ const defaultDeps: BackfillWorkosDisplayNamesDeps = {
       .from(organizations)
       .where(and(eq(organizations.id, organizationId), isNull(organizations.deleted_at)))
       .limit(1);
-    return row ?? null;
+    if (!row) return null;
+    if (row.directoryId !== null || row.externalOrgId !== null) {
+      return row;
+    }
+    const domainRows = await db
+      .select({ domain: organization_sso_domains.domain })
+      .from(organization_sso_domains)
+      .where(eq(organization_sso_domains.organization_id, row.id));
+    return {
+      ...row,
+      ssoDomains: domainRows.map(entry => entry.domain),
+    };
   },
 
-  async getDirectorySyncClient() {
-    const workos = await getWorkOsClient({
+  async getWorkosClient() {
+    return getWorkOsClient({
       timeout: WORKOS_TIMEOUT_MS,
       maxRetries: WORKOS_MAX_RETRIES,
     });
-    return workos.directorySync;
   },
 
   async loadCandidateMembers(organizationId, externalIds, emails) {
@@ -425,17 +518,17 @@ export async function runWorkosDisplayNameBackfillBatch(
 ): Promise<OperatorBatchResult> {
   const organization = await deps.getOrganization(context.args.organizationId);
   if (!organization) {
-    throw new Error('organization_not_found');
+    throw new OperatorBatchError('organization_not_found', 404);
   }
 
-  const directorySync = await deps.getDirectorySyncClient();
+  const workos = await deps.getWorkosClient();
   const directoryId = await resolveOrganizationDirectoryId(
     organization,
     context.args.directoryId,
-    directorySync
+    workos
   );
 
-  const page = await directorySync.listUsers({
+  const page = await workos.directorySync.listUsers({
     directory: directoryId,
     ...(context.cursor !== null ? { after: context.cursor } : {}),
     limit: context.args.limit,
@@ -465,7 +558,7 @@ export async function runWorkosDisplayNameBackfillBatch(
 
   const rawAfter = normalizeCursor(page.listMetadata.after);
   if (page.data.length > 0 && rawAfter !== null && rawAfter === context.cursor) {
-    throw new Error('workos_pagination_stalled');
+    throw new OperatorBatchError('workos_pagination_stalled', 502);
   }
 
   return {

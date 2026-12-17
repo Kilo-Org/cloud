@@ -2,7 +2,7 @@
 # Calls Web's reverse eligibility endpoint (`web:internal-read-proxy.eligibility.read`) on every
 # query to verify the admin is still unblocked and eligible at the token's permission generation.
 # The secrets are read-only upstream credentials under `/workloads/internal-read-proxy`, one per
-# upstream service (Axiom, Sentry, R2, Analytics Engine). A service stays unreachable until its
+# upstream service (Axiom, Sentry, R2, Analytics Engine, Pylon). A service stays unreachable until its
 # route ships and `INTERNAL_READ_PROXY_SERVICES` enables it; until a value is published the
 # route answers `not_configured`.
 workload: internal-read-proxy
@@ -21,6 +21,7 @@ secrets:
   - IRP_AWS_COST_ACCESS_KEY_ID
   - IRP_AWS_COST_SECRET_ACCESS_KEY
   - IRP_AXIOM_AUDIT_READ_TOKEN
+  - IRP_PYLON_READ_TOKEN
   - IRP_DO_RPC_HMAC_KEY
   - IRP_DO_RPC_HMAC_KEY_PREVIOUS
 scopes:

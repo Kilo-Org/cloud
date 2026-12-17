@@ -432,7 +432,7 @@ describe('home-widget exchange: refusals before the statement', () => {
       400,
       'unauthorized_client',
     ],
-    ['an unknown client', { client_id: 'kilo-unknown' }, 401, 'invalid_client'],
+    ['an unknown client', { client_id: 'kilo-unknown' }, 400, 'invalid_client'],
     [
       'a refresh token as the requested type',
       { requested_token_type: UTS_REFRESH_TOKEN_TYPE_URN },

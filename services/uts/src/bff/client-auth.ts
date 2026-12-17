@@ -119,7 +119,7 @@ const Seconds = z.number().int().positive();
 const ClientAssertionClaimsSchema = z.looseObject({
   iss: z.literal(KILO_WEB_CLIENT_ID),
   sub: z.literal(KILO_WEB_CLIENT_ID),
-  aud: z.string().min(1),
+  aud: z.union([z.string().min(1), z.array(z.string().min(1)).length(1)]),
   iat: Seconds,
   exp: Seconds,
   jti: JtiSchema,
@@ -223,7 +223,9 @@ export async function authenticateWebClient(
   const claims = ClientAssertionClaimsSchema.safeParse(verified.claims);
   if (
     !claims.success ||
-    claims.data.aud !== audience ||
+    (Array.isArray(claims.data.aud)
+      ? claims.data.aud.length !== 1 || claims.data.aud[0] !== audience
+      : claims.data.aud !== audience) ||
     !lifetimeOk(
       claims.data.iat,
       claims.data.exp,

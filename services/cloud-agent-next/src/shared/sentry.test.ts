@@ -3,7 +3,11 @@ import type { ErrorEvent } from '@sentry/core';
 import { TRPCError } from '@trpc/server';
 import { TRPC_ERROR_CODES_BY_KEY } from '@trpc/server/unstable-core-do-not-import';
 import { DrizzleQueryError } from 'drizzle-orm/errors';
-import { getSentryConfig, sanitizeSentryEvent } from './sentry.js';
+import {
+  confirmedTransientCloudflareErrorKind,
+  getSentryConfig,
+  sanitizeSentryEvent,
+} from './sentry.js';
 
 describe('Cloud Agent Sentry configuration', () => {
   it('is disabled without a valid trusted HTTPS DSN', () => {
@@ -668,6 +672,22 @@ describe('Cloud Agent Sentry error facts', () => {
     });
     expect(sanitized?.fingerprint).toEqual(['cf', kind, 'send']);
     expect(JSON.stringify(sanitized)).not.toContain(message);
+  });
+
+  it('confirms only exact, non-excluded network_lost errors as transient', () => {
+    expect(confirmedTransientCloudflareErrorKind(new Error('Network connection lost.'))).toBe(
+      'network_lost'
+    );
+    for (const excluded of [
+      'Network connection lost.',
+      null,
+      Object.assign(new Error('Network connection lost.'), { overloaded: true }),
+      Object.assign(new Error('Network connection lost.'), { remote: true }),
+      new Error('Network connection lost'),
+      new Error('Network connection lost. Retry later.'),
+    ]) {
+      expect(confirmedTransientCloudflareErrorKind(excluded)).toBeUndefined();
+    }
   });
 
   it('omits a non-boolean flag from a recognized Cloudflare error', () => {

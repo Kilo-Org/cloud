@@ -7,6 +7,7 @@ import {
   clientMetadataFetchBudget,
   fetchClientMetadata,
   isAllowedThirdPartyRedirect,
+  matchesRegisteredThirdPartyRedirect,
 } from '../../src/third-party/metadata';
 
 /** Client ID Metadata Documents: the URL guards, the redirect rule and the fetch checks. */
@@ -109,10 +110,46 @@ describe('third-party redirect URIs', () => {
     'https://user@client.example.com/callback',
     'HTTPS://client.example.com/callback',
     'relative/callback',
-    // The confirm page's `form-action` cannot name an IPv6 literal origin.
-    'http://[::1]:33418/callback',
   ])('refuses %s', uri => {
     expect(isAllowedThirdPartyRedirect(uri)).toBe(false);
+  });
+
+  it('accepts IPv6 loopback redirects and matches ephemeral loopback ports per RFC 8252', () => {
+    expect(isAllowedThirdPartyRedirect('http://[::1]:33418/callback')).toBe(true);
+    expect(isAllowedThirdPartyRedirect('http://[::1]/callback')).toBe(true);
+    expect(
+      matchesRegisteredThirdPartyRedirect(
+        ['http://127.0.0.1/callback'],
+        'http://127.0.0.1:54321/callback'
+      )
+    ).toBe(true);
+    expect(
+      matchesRegisteredThirdPartyRedirect(['http://[::1]/callback'], 'http://[::1]:54321/callback')
+    ).toBe(true);
+    expect(
+      matchesRegisteredThirdPartyRedirect(
+        ['http://localhost:8080/callback'],
+        'http://localhost:54321/callback'
+      )
+    ).toBe(true);
+    expect(
+      matchesRegisteredThirdPartyRedirect(
+        ['http://127.0.0.1/callback'],
+        'http://127.0.0.1:54321/other'
+      )
+    ).toBe(false);
+    expect(
+      matchesRegisteredThirdPartyRedirect(
+        ['http://127.0.0.1/callback'],
+        'http://[::1]:54321/callback'
+      )
+    ).toBe(false);
+    expect(
+      matchesRegisteredThirdPartyRedirect(
+        ['https://client.example.com/callback'],
+        'https://client.example.com:8443/callback'
+      )
+    ).toBe(false);
   });
 });
 
@@ -189,11 +226,6 @@ describe('metadata fetch', () => {
     [
       'a refused redirect URI',
       json(document({ redirect_uris: ['javascript:alert(1)'] })),
-      'document does not validate',
-    ],
-    [
-      'an IPv6 loopback redirect URI',
-      json(document({ redirect_uris: ['http://[::1]:33418/callback'] })),
       'document does not validate',
     ],
     [

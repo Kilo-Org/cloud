@@ -469,6 +469,7 @@ describe('STS scope registry', () => {
           'internal-read-proxy:axiom.read',
           'internal-read-proxy:billing.read',
           'internal-read-proxy:db.explain',
+          'internal-read-proxy:pylon.read',
         ],
       },
 

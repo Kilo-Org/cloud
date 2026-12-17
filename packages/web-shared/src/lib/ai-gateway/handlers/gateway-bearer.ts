@@ -201,6 +201,48 @@ function stripGatewayAccountPrivileges<T extends typeof kilocode_users.$inferSel
   };
 }
 
+type ServiceAccountAccessProbe =
+  | { ok: true; membershipId: string | null; status: string | null }
+  | { ok: false };
+
+async function readServiceAccountAccess(
+  subject: string,
+  organizationId: string
+): Promise<ServiceAccountAccessProbe> {
+  try {
+    const [row] = await readDb
+      .select({
+        membershipId: organization_memberships.id,
+        status: organization_service_accounts.status,
+      })
+      .from(organizations)
+      .leftJoin(
+        organization_memberships,
+        and(
+          eq(organization_memberships.organization_id, organizations.id),
+          eq(organization_memberships.kilo_user_id, subject)
+        )
+      )
+      .leftJoin(
+        organization_service_accounts,
+        and(
+          eq(organization_service_accounts.organization_id, organizations.id),
+          eq(organization_service_accounts.kilo_user_id, subject),
+          isNull(organization_service_accounts.deleted_at)
+        )
+      )
+      .where(and(eq(organizations.id, organizationId), isNull(organizations.deleted_at)))
+      .limit(1);
+    return {
+      ok: true,
+      membershipId: row?.membershipId ?? null,
+      status: row?.status ?? null,
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
 async function getGatewayUtsAccount(
   subject: string,
   organizationId: string | undefined,
@@ -208,7 +250,13 @@ async function getGatewayUtsAccount(
   interactiveSso?: GatewayInteractiveSso
 ) {
   try {
-    const user = await findUserById(subject, readDb);
+    const validOrgId =
+      organizationId !== undefined && ORGANIZATION_ID.safeParse(organizationId).success;
+    const saAccessPromise =
+      subject.startsWith('bot-sa-') && validOrgId && interactiveSso === undefined
+        ? readServiceAccountAccess(subject, organizationId)
+        : null;
+    const [user, saAccess] = await Promise.all([findUserById(subject, readDb), saAccessPromise]);
     if (!user) return refuse({ status: 401, error: 'invalid_token', reason: 'user_missing' });
     if (botRefusal && !user.is_bot) return refuse({ status: 403, ...botRefusal });
     if (await isUserBlacklistedByDomain(user, readDb)) {
@@ -228,7 +276,7 @@ async function getGatewayUtsAccount(
       });
     }
     if (organizationId !== undefined) {
-      if (!ORGANIZATION_ID.safeParse(organizationId).success) {
+      if (!validOrgId) {
         return refuse({ status: 400, error: 'invalid_request', reason: 'invalid_organization' });
       }
       if (interactiveSso !== undefined) {
@@ -258,13 +306,27 @@ async function getGatewayUtsAccount(
         if (access === 'sso_required') {
           return refuse({ status: 403, error: 'access_denied', reason: 'sso_required' });
         }
+      } else if (user.is_bot && saAccess !== null) {
+        if (!saAccess.ok) {
+          throw new Error('service account access check unavailable');
+        }
+        if (saAccess.membershipId === null) {
+          return refuse({ status: 403, error: 'org_mismatch', reason: 'organization_membership' });
+        }
+        if (saAccess.status !== 'active') {
+          return refuse({
+            status: 403,
+            error: 'access_denied',
+            reason: 'service_account_suspended',
+          });
+        }
       } else if (
         !(await hasEffectiveOrganizationAccess(readDb, { kiloUserId: subject, organizationId }))
       ) {
         return refuse({ status: 403, error: 'org_mismatch', reason: 'organization_membership' });
       }
     }
-    if (user.is_bot && subject.startsWith('bot-sa-')) {
+    if (user.is_bot && subject.startsWith('bot-sa-') && saAccess === null) {
       if (organizationId === undefined) {
         return refuse({
           status: 403,

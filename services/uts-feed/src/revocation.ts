@@ -589,10 +589,20 @@ async function headFromObjects(
 ): Promise<HeadRead> {
   const state = failuresFor(config.environment);
   let misconfigured = 0;
+  const timedOut: number[] = [];
+  const logTimedOut = (level: 'warn' | 'error') => {
+    for (const timedOutFeed of timedOut.splice(0)) {
+      const line = JSON.stringify({ event: 'uts_feed.head.timed_out', feed: timedOutFeed });
+      if (level === 'warn') console.warn(line);
+      else console.error(line);
+    }
+  };
   const order = readOrder(state, Date.now());
   for (const feed of order) {
-    if (deadline !== undefined && Date.now() + FEED_OBJECT_TIMEOUT_MS > deadline)
+    if (deadline !== undefined && Date.now() + FEED_OBJECT_TIMEOUT_MS > deadline) {
+      logTimedOut('error');
       return UNAVAILABLE;
+    }
     // Only a caller that asked for the list passes `{ list: true }`: an older mint Worker
     // ignores the extra argument and answers head-only, and a newer one then sends the list
     // its head covers. Either way the caller falls back to `serveList` when no list arrived.
@@ -603,12 +613,15 @@ async function headFromObjects(
         ),
       FeedReadsHeadSchema,
       FEED_OBJECT_TIMEOUT_MS,
-      'uts_feed.head'
+      'uts_feed.head',
+      { context: { feed }, timeoutLogLevel: 'none' }
     );
+    if (timed.status === 'timed_out') timedOut.push(feed);
     const answer = timed.status === 'ok' ? timed.data : null;
     const now = Date.now();
     if (answer?.status === 'ok' && servable(answer.issuedAt, now)) {
       state.failedAt[feed] = null;
+      logTimedOut('warn');
       if (answer.list === undefined) return answer;
       // The same integrity check `serveList` runs on a list read: the bytes must hash to the
       // head's `list_hash` before they are trusted, cached or served. A mismatch drops the
@@ -651,6 +664,7 @@ async function headFromObjects(
     }
     state.failedAt[feed] = now;
   }
+  logTimedOut('error');
   return misconfigured === order.length ? { status: 'misconfigured' } : { status: 'unavailable' };
 }
 
@@ -1154,7 +1168,7 @@ async function readListsFromObject(
   config: FeedConfig,
   feed: number,
   requested: readonly string[]
-): Promise<FeedReadsLists | null> {
+): Promise<{ answer: FeedReadsLists | null; timedOut: boolean }> {
   const only = requested.length === 1 ? requested[0] : undefined;
   if (only === undefined) {
     const timed = await timedRpcCall(
@@ -1164,9 +1178,13 @@ async function readListsFromObject(
         ),
       FeedReadsListsSchema,
       FEED_OBJECT_TIMEOUT_MS,
-      'uts_feed.list'
+      'uts_feed.list',
+      { context: { feed }, timeoutLogLevel: 'none' }
     );
-    return timed.status === 'ok' ? timed.data : null;
+    return {
+      answer: timed.status === 'ok' ? timed.data : null,
+      timedOut: timed.status === 'timed_out',
+    };
   }
   const timed = await timedRpcCall(
     () =>
@@ -1175,13 +1193,18 @@ async function readListsFromObject(
       ),
     FeedReadsListSchema,
     FEED_OBJECT_TIMEOUT_MS,
-    'uts_feed.list'
+    'uts_feed.list',
+    { context: { feed }, timeoutLogLevel: 'none' }
   );
-  if (timed.status !== 'ok') return null;
+  if (timed.status !== 'ok') {
+    return { answer: null, timedOut: timed.status === 'timed_out' };
+  }
   const answer = timed.data;
-  if (answer.status === 'not_found') return { status: 'ok', lists: [{ status: 'not_found' }] };
-  if (answer.status !== 'ok') return answer;
-  return { status: 'ok', lists: [answer] };
+  if (answer.status === 'not_found') {
+    return { answer: { status: 'ok', lists: [{ status: 'not_found' }] }, timedOut: false };
+  }
+  if (answer.status !== 'ok') return { answer, timedOut: false };
+  return { answer: { status: 'ok', lists: [answer] }, timedOut: false };
 }
 
 /**
@@ -1201,6 +1224,14 @@ async function listsFromObjects(
   const order = readOrder(state, Date.now());
   const outcomes = new Map<string, ListRead>();
   let remaining = [...hashes];
+  const timedOut: number[] = [];
+  const logTimedOut = (level: 'warn' | 'error') => {
+    for (const timedOutFeed of timedOut.splice(0)) {
+      const line = JSON.stringify({ event: 'uts_feed.list.timed_out', feed: timedOutFeed });
+      if (level === 'warn') console.warn(line);
+      else console.error(line);
+    }
+  };
   const allNotFound = new Set(remaining);
   const allMisconfigured = new Set(remaining);
   for (const feed of order) {
@@ -1213,10 +1244,12 @@ async function listsFromObjects(
       break;
     }
     const requested = [...remaining];
-    const answer = await readListsFromObject(reads, config, feed, requested);
+    const read = await readListsFromObject(reads, config, feed, requested);
+    const answer = read.answer;
+    if (read.timedOut) timedOut.push(feed);
     if (answer?.status === 'ok') {
       if (answer.lists.length !== requested.length) {
-        console.error(JSON.stringify({ event: 'uts_feed.list.invalid_answer' }));
+        console.error(JSON.stringify({ event: 'uts_feed.list.invalid_answer', feed }));
         for (const hash of remaining) {
           allNotFound.delete(hash);
           allMisconfigured.delete(hash);
@@ -1241,6 +1274,7 @@ async function listsFromObjects(
             entry.list.length > UTS_FEED_LIST_BODY_LIMIT ||
             entry.list.length > budget.remaining
           ) {
+            logTimedOut('error');
             return LISTS_TOO_LARGE;
           }
         } else if (entry.list.length > UTS_FEED_LIST_BODY_LIMIT) {
@@ -1255,6 +1289,7 @@ async function listsFromObjects(
           budget !== undefined &&
           (bytes.byteLength > UTS_FEED_LIST_BODY_LIMIT || bytes.byteLength > budget.remaining)
         ) {
+          logTimedOut('error');
           return LISTS_TOO_LARGE;
         }
         if ((await feedListHash(bytes)) === hash) {
@@ -1272,6 +1307,7 @@ async function listsFromObjects(
       if (failedAny) state.failedAt[feed] = Date.now();
       else if (verifiedAny) state.failedAt[feed] = null;
     } else if (answer?.status === 'too_large') {
+      logTimedOut('error');
       return LISTS_TOO_LARGE;
     } else if (answer?.status === 'misconfigured' || answer?.status === 'refused') {
       for (const hash of remaining) allNotFound.delete(hash);
@@ -1285,6 +1321,7 @@ async function listsFromObjects(
     }
     remaining = remaining.filter(hash => !outcomes.has(hash));
   }
+  logTimedOut(remaining.length === 0 ? 'warn' : 'error');
   for (const hash of remaining) {
     if (allNotFound.has(hash)) outcomes.set(hash, { status: 'not_found' });
     else if (allMisconfigured.has(hash)) outcomes.set(hash, { status: 'misconfigured' });

@@ -11,6 +11,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { retryable } from 'cloudflare:durable-objects';
 import type { KiloClawEnv } from '../../types';
+import { kiloChatSandboxDestroyAuth } from '../../kilo-chat-binding';
 import { getInstanceById, getInstanceByIdIncludingDestroyed, getWorkerDb } from '../../db';
 import type { OpenclawFileWriteValidation } from '../gateway-controller-types';
 import type {
@@ -2756,7 +2757,10 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
     // for this sandbox. Failure is non-fatal — orphaned data is unreachable.
     if (this.env.KILO_CHAT && this.s.sandboxId) {
       try {
-        const result = await this.env.KILO_CHAT.destroySandboxData(this.s.sandboxId);
+        const result = await this.env.KILO_CHAT.destroySandboxData(
+          this.s.sandboxId,
+          await kiloChatSandboxDestroyAuth(this.env, this.ctx)
+        );
         if (!result.ok) {
           doWarn(this.s, 'kilo-chat sandbox cleanup partially failed (non-fatal)', {
             failedConversations: result.failedConversations,

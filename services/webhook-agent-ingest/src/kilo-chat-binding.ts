@@ -11,7 +11,11 @@
 import type { PostMessageAsUserParams, PostMessageAsUserResult } from '@kilocode/kilo-chat';
 
 export type KiloChatBinding = Fetcher & {
-  postMessageAsUser(params: PostMessageAsUserParams): Promise<PostMessageAsUserResult>;
+  /** `auth` is the caller's raw `kilo-chat:messages.post-as-user` STS token. */
+  postMessageAsUser(
+    params: PostMessageAsUserParams,
+    auth?: string
+  ): Promise<PostMessageAsUserResult>;
 };
 
 export function getKiloChat(env: { KILO_CHAT: unknown }): KiloChatBinding {

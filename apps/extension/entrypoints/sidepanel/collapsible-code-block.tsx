@@ -1,12 +1,7 @@
 import { ChevronDown, ChevronUp } from 'lucide-react';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import type { JSX } from 'react';
-import {
-  countCodeLines,
-  isCollapsible,
-  previewCode,
-  resolveCodeBlockChrome,
-} from './collapsible-code-block';
+import { summarizeCodeBlock } from './collapsible-code-block';
 
 interface CollapsibleCodeBlockProps {
   readonly code: string;
@@ -35,15 +30,18 @@ export const CollapsibleCodeBlock = ({
   // Threshold, and forceExpanded can flip true→false at finalize. Conditional hooks
   // Would break order and drop expand state at that handoff.
   const [expanded, setExpanded] = useState(false);
-  const collapsible = isCollapsible(code);
-  const chrome = resolveCodeBlockChrome({ collapsible, forceExpanded });
+  // Streaming blocks always render raw code, so skip scanning them entirely.
+  const summary = useMemo(
+    () => (forceExpanded ? null : summarizeCodeBlock(code)),
+    [code, forceExpanded]
+  );
 
-  if (chrome === 'plain' || chrome === 'expanded-no-chrome') {
+  if (forceExpanded || summary === null || !summary.collapsible) {
     return <CodePre languageClassName={languageClassName}>{code}</CodePre>;
   }
 
-  const lineCount = countCodeLines(code);
-  const displayCode = expanded ? code : previewCode(code);
+  const { lineCount, preview } = summary;
+  const displayCode = expanded ? code : preview;
 
   return (
     <div className="relative min-w-0">

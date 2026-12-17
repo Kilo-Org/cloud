@@ -24,6 +24,7 @@ import { readSignInConfig } from '../../src/signin/providers/config';
 import type { PendingDevice } from '../../src/signin/store';
 import { type FlatSettings, signInInput } from '../secrets-support';
 import { SIGNIN_SCRIPT_URL } from '../../src/signin/script';
+import { SIGNIN_STYLE_URL, signInStyle } from '../../src/signin/style';
 import { config } from './test-env';
 
 const RP_ID = 'app.kilo.ai';
@@ -786,7 +787,14 @@ const SSO_ON: FlatSettings = {
 describe('sign-in page tiles', () => {
   it('puts Anaconda, Google, GitHub, ChatGPT and Claude first, and the rest under Other', async () => {
     const html = await configuredPage(EVERY_PROVIDER);
-    const [main, disclosure] = html.split('<details class="more-providers">');
+    expect(html).toContain('<div class="provider-views" id="provider-views" data-view="main">');
+    expect(html).not.toContain('<details');
+    const [, afterMain] = html.split(
+      '<div class="provider-view provider-view-main" id="provider-view-main">'
+    );
+    const [main, other] = afterMain.split(
+      '<div class="provider-view provider-view-other" id="provider-view-other">'
+    );
     expect(tileLabels(main)).toEqual([
       'Continue with Anaconda',
       'Continue with Google',
@@ -794,7 +802,7 @@ describe('sign-in page tiles', () => {
       'Continue with ChatGPT',
       'Continue with Claude',
     ]);
-    expect(tileLabels(disclosure.split('</details>')[0])).toEqual([
+    expect(tileLabels(other.split('</div>')[0])).toEqual([
       'Continue with Apple',
       'Continue with GitLab',
       'Continue with Discord',
@@ -805,13 +813,11 @@ describe('sign-in page tiles', () => {
       expect(main).toContain(`href="/signin/oauth/${provider}/start?return_to=%2Fsignin%2Fdone"`);
     }
     for (const provider of ['apple', 'gitlab', 'discord', 'linkedin']) {
-      expect(disclosure).toContain(
-        `href="/signin/oauth/${provider}/start?return_to=%2Fsignin%2Fdone"`
-      );
+      expect(other).toContain(`href="/signin/oauth/${provider}/start?return_to=%2Fsignin%2Fdone"`);
     }
   });
 
-  it('shows only configured providers, and no disclosure without another provider', async () => {
+  it('shows only configured providers, and no switcher without both lists', async () => {
     const some = await configuredPage({
       SIGNIN_GITHUB_CLIENT_ID: 'github-client',
       SIGNIN_GITHUB_CLIENT_SECRET: 'github-secret',
@@ -819,15 +825,13 @@ describe('sign-in page tiles', () => {
       SIGNIN_GOOGLE_CLIENT_SECRET: 'google-secret',
     });
     expect(tileLabels(some)).toEqual(['Continue with Google', 'Continue with GitHub']);
-    expect(some).not.toContain('<details');
+    expect(some).not.toContain('id="provider-views"');
     const otherOnly = await configuredPage({
       SIGNIN_DISCORD_CLIENT_ID: 'discord-client',
       SIGNIN_DISCORD_CLIENT_SECRET: 'discord-secret',
     });
-    expect(tileLabels(otherOnly.split('<details class="more-providers">')[1])).toEqual([
-      'Continue with Discord',
-    ]);
-    expect(tileLabels(otherOnly.split('<details class="more-providers">')[0])).toEqual([]);
+    expect(tileLabels(otherOnly)).toEqual(['Continue with Discord']);
+    expect(otherOnly).not.toContain('id="provider-views"');
     expect(await configuredPage({})).not.toContain('class="providers"');
   });
 
@@ -858,27 +862,39 @@ describe('sign-in page tiles', () => {
     expect(html).toContain('placeholder="you@corp.example"');
   });
 
-  it('keeps the marks decorative, the disclosure native, and every field labelled', async () => {
+  it('keeps the marks decorative, the switcher accessible, and every field labelled', async () => {
     const html = await configuredPage({
       ...EVERY_PROVIDER,
       SIGNIN_WORKOS_CLIENT_ID: 'client_workos',
       SIGNIN_WORKOS_API_KEY: 'sk_test',
     });
     const marks = html.match(/<svg\b[^>]*>/g) ?? [];
-    // The Kilo brand mark, nine providers, the chevron, the SSO note, the email and the passkey.
-    expect(marks).toHaveLength(14);
+    // The Kilo brand mark, nine providers, two chevrons, the SSO note, the email and the passkey.
+    expect(marks).toHaveLength(15);
     for (const mark of marks) expect(mark).toMatch(/ aria-hidden="true" focusable="false"/);
     // The page's style-src 'self' would block an inline style; the marks use attributes only.
     expect(html).not.toMatch(/\sstyle=/);
     expect(html).toContain(
-      '<details class="more-providers">\n<summary class="button button-outline"><span>Other sign-in options</span>'
+      '<button type="button" class="button-outline provider-views-toggle" id="other-providers-open" aria-controls="provider-view-other"><span>Other sign-in options</span>'
     );
-    expect(html).not.toMatch(/<details[^>]* open/);
+    expect(html).toContain(
+      '<button type="button" class="button-outline provider-views-toggle provider-views-back" id="other-providers-close" aria-controls="provider-view-main">'
+    );
+    // Never emit `inert` statically, so scripting-disabled browsers keep every provider link usable.
+    expect(html).not.toContain(' inert');
     for (const [, id] of html.matchAll(/<input id="([^"]+)"/g)) {
       expect(html).toContain(`<label for="${id}">`);
     }
     expect(html).toContain('<span>Sign in with a passkey</span>');
     expect(html).toContain('<span>Continue with email</span>');
+  });
+
+  it('stacks provider views in one grid cell and reveals both without scripting', async () => {
+    const css = await signInStyle(new Request(`https://uts.test${SIGNIN_STYLE_URL}`)).text();
+    expect(css).toContain('.provider-views { display: grid; }');
+    expect(css).toContain('grid-area: 1 / 1;');
+    expect(css).toContain('@media (scripting: none)');
+    expect(css).not.toContain('.more-providers');
   });
 });
 
@@ -898,14 +914,14 @@ describe('last used badge', () => {
     );
   });
 
-  it('badges the last provider and opens Other when the provider sits in it', async () => {
+  it('badges the last provider and starts on Other when the provider sits in it', async () => {
     const html = await configuredPage(EVERY_PROVIDER, `${LAST_METHOD_COOKIE}=linkedin`);
     expect(html.match(/class="badge"/g)).toHaveLength(1);
     expect(html).toContain(`<span>Continue with LinkedIn</span>${BADGE}</a>`);
-    expect(html).toContain('<details class="more-providers" open>');
+    expect(html).toContain('<div class="provider-views" id="provider-views" data-view="other">');
     const google = await configuredPage(EVERY_PROVIDER, `${LAST_METHOD_COOKIE}=google`);
     expect(google).toContain(`<span>Continue with Google</span>${BADGE}</a>`);
-    expect(google).toContain('<details class="more-providers">');
+    expect(google).toContain('<div class="provider-views" id="provider-views" data-view="main">');
   });
 
   it('badges the address button for email and SSO, and the passkey tile for a passkey', async () => {
@@ -937,7 +953,7 @@ describe('last used badge', () => {
       `${LAST_METHOD_COOKIE}=linkedin`
     );
     expect(html).not.toContain('class="badge"');
-    expect(html).not.toContain('<details');
+    expect(html).not.toContain('id="provider-views"');
   });
 });
 

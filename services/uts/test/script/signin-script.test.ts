@@ -46,6 +46,7 @@ type FakeElement = {
   tag: string;
   id: string | null;
   hidden: boolean;
+  inert: boolean;
   disabled: boolean;
   /** A checkbox's state, as the script reads it when it builds a decision. */
   checked: boolean;
@@ -151,10 +152,12 @@ function parse(
   let body: FakeElement | null = null;
   let currentForm: FakeElement | null = null;
   let currentSelect: FakeElement | null = null;
+  let currentProviderView: FakeElement | null = null;
   for (const tag of html.matchAll(/<(\/?)([a-z][a-z0-9]*)\b([^>]*)>/g)) {
     if (tag[1] === '/') {
       if (tag[2] === 'form') currentForm = null;
       if (tag[2] === 'select') currentSelect = null;
+      if (tag[2] === 'div' && currentProviderView !== null) currentProviderView = null;
       continue;
     }
     const attributes = new Map<string, string>();
@@ -172,6 +175,7 @@ function parse(
       tag: tag[2],
       id: attributes.get('id') ?? null,
       hidden: attributes.has('hidden'),
+      inert: attributes.has('inert'),
       disabled: false,
       checked: false,
       textContent: '',
@@ -262,6 +266,9 @@ function parse(
         if (selector === 'option[data-step-up]') {
           return element.options.find(option => option.attributes.has('data-step-up')) ?? null;
         }
+        if (selector === 'a') {
+          return element.children.find(child => child.tag === 'a') ?? null;
+        }
         return null;
       },
     };
@@ -282,6 +289,15 @@ function parse(
     if (currentForm !== null) {
       currentForm.children.push(element);
       element.parentElement = currentForm;
+    }
+    if (currentProviderView !== null) {
+      currentProviderView.children.push(element);
+    }
+    if (
+      tag[2] === 'div' &&
+      (element.id === 'provider-view-main' || element.id === 'provider-view-other')
+    ) {
+      currentProviderView = element;
     }
     if (tag[2] === 'form') {
       currentForm = element;
@@ -539,8 +555,8 @@ async function load(response: Response, browser: Browser) {
     if (found === undefined) throw new Error(`no element ${id}`);
     return found;
   };
-  const click = async (id: string) => {
-    for (const listener of element(id).listeners) await listener();
+  const click = async (id: string, event?: unknown) => {
+    for (const listener of element(id).listeners) await listener(event);
     await settle();
   };
   /** A navigation that changes only the fragment: the page stays, `hashchange` fires. */
@@ -603,6 +619,7 @@ async function load(response: Response, browser: Browser) {
     pageShow,
     hiddenInputs: () => appended.filter(item => item.tag === 'input' && !item.removed),
     focused: () => body.dataset.focus ?? null,
+    active: () => activeElement,
     forms,
     requests,
     requestHeaders,
@@ -3355,5 +3372,76 @@ describe('passkey SSO required', () => {
       'Your organization requires single sign-on. Continue through your organization instead.'
     );
     expect(page.element('passkey-sign-in').disabled).toBe(false);
+  });
+});
+
+describe('provider view switcher', () => {
+  const pageWithSwitcher = (lastUsed: 'google' | 'linkedin' | null = null) =>
+    signInPage({
+      returnTo: '/signin/done',
+      clientOrigin: null,
+      rpId: RP_ID,
+      providers: [
+        { provider: 'anaconda', name: 'Anaconda' },
+        { provider: 'google', name: 'Google' },
+      ],
+      otherProviders: [
+        { provider: 'apple', name: 'Apple' },
+        { provider: 'linkedin', name: 'LinkedIn' },
+      ],
+      email: { turnstileSiteKey: null },
+      sso: false,
+      device: null,
+      lastUsed,
+    });
+
+  it('swaps between main and other provider views with inert and focus management', async () => {
+    const page = await load(pageWithSwitcher(), { capabilities: { relatedOrigins: true } });
+    expect(page.element('provider-views').dataset.view).toBe('main');
+    expect(page.element('provider-view-main').inert).toBe(false);
+    expect(page.element('provider-view-other').inert).toBe(true);
+
+    // Mouse click keeps focus on the back button in the same slot without highlighting a link.
+    await page.click('other-providers-open', { detail: 1 });
+    expect(page.element('provider-views').dataset.view).toBe('other');
+    expect(page.element('provider-view-main').inert).toBe(true);
+    expect(page.element('provider-view-other').inert).toBe(false);
+    expect(page.focused()).toBe('other-providers-close');
+
+    // Clicking Back restores the main view and returns focus to the open button.
+    await page.click('other-providers-close', { detail: 1 });
+    expect(page.element('provider-views').dataset.view).toBe('main');
+    expect(page.element('provider-view-main').inert).toBe(false);
+    expect(page.element('provider-view-other').inert).toBe(true);
+    expect(page.focused()).toBe('other-providers-open');
+
+    // Keyboard activation focuses the first secondary provider link for forward tab order.
+    await page.click('other-providers-open', { detail: 0 });
+    expect(page.element('provider-views').dataset.view).toBe('other');
+    expect(page.active()?.attributes.get('href')).toBe(
+      '/signin/oauth/apple/start?return_to=%2Fsignin%2Fdone'
+    );
+
+    // Escape inside the secondary view returns to the main view and restores focus.
+    await page.fire('provider-view-other', 'keydown', { key: 'Escape' });
+    expect(page.element('provider-views').dataset.view).toBe('main');
+    expect(page.element('provider-view-main').inert).toBe(false);
+    expect(page.element('provider-view-other').inert).toBe(true);
+    expect(page.focused()).toBe('other-providers-open');
+  });
+
+  it('starts inert on the main view when the last used provider sits in Other', async () => {
+    const page = await load(pageWithSwitcher('linkedin'), {
+      capabilities: { relatedOrigins: true },
+    });
+    expect(page.element('provider-views').dataset.view).toBe('other');
+    expect(page.element('provider-view-main').inert).toBe(true);
+    expect(page.element('provider-view-other').inert).toBe(false);
+
+    await page.click('other-providers-close', { detail: 1 });
+    expect(page.element('provider-views').dataset.view).toBe('main');
+    expect(page.element('provider-view-main').inert).toBe(false);
+    expect(page.element('provider-view-other').inert).toBe(true);
+    expect(page.focused()).toBe('other-providers-open');
   });
 });

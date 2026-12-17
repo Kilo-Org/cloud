@@ -91,11 +91,35 @@ strong { color: var(--foreground); font-weight: 600; }
   border-block-start: 1px solid var(--border);
 }
 .icon { flex: none; inline-size: 1.25rem; block-size: 1.25rem; }
-.more-providers > summary { list-style: none; inline-size: 100%; }
-.more-providers > summary::-webkit-details-marker { display: none; }
-.more-providers > summary .icon { transition: transform 150ms ease-out; }
-.more-providers[open] > summary .icon { transform: rotate(180deg); }
-.more-providers > .providers { margin-block-start: 0.75rem; }
+/* Primary and secondary providers share one grid cell so switching between them keeps the
+   card's exact height and moves nothing above, below, or under the pointer. */
+.provider-views { display: grid; }
+.provider-view {
+  grid-area: 1 / 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 0.75rem;
+  min-inline-size: 0;
+}
+.provider-views-toggle { inline-size: 100%; }
+.provider-views-toggle .icon { transform: rotate(-90deg); }
+.provider-views-back .icon { transform: rotate(90deg); }
+.provider-views[data-view='main'] .provider-view-other,
+.provider-views[data-view='other'] .provider-view-main {
+  visibility: hidden;
+  pointer-events: none;
+}
+@media (scripting: none) {
+  .provider-views { gap: 0.75rem; }
+  .provider-view { grid-area: auto; }
+  .provider-views[data-view='main'] .provider-view-other,
+  .provider-views[data-view='other'] .provider-view-main {
+    visibility: visible;
+    pointer-events: auto;
+  }
+  .provider-views-toggle { display: none; }
+}
 .hint { display: flex; align-items: flex-start; gap: 0.5rem; font-size: 0.75rem; line-height: 1.4; }
 .hint .icon { inline-size: 1rem; block-size: 1rem; }
 [data-page='sign-in'] .card :is(button, .button) { font-size: 0.875rem; }
@@ -284,9 +308,6 @@ a:hover { color: var(--link-hover); }
 .app-list ul { padding-inline-start: 1rem; }
 .app-list button { justify-self: start; }
 
-@media (prefers-reduced-motion: reduce) {
-  .more-providers > summary .icon { transition: none; }
-}
 @media (max-width: 30rem) {
   .card { padding: 1rem; }
   input:not([type='checkbox'], [type='hidden']), select { font-size: 1rem; }

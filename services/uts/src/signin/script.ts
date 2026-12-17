@@ -1695,6 +1695,47 @@ const SCRIPT = `'use strict';
       }
     });
   }
+
+  // In-place swap between primary and secondary provider tiles: both views share one CSS grid
+  // cell so toggling changes neither the card's height nor any surrounding element's position.
+  // \`inert\` is set here (never in static HTML) so browsers with scripting disabled keep every
+  // provider link interactive under \`@media (scripting: none)\`.
+  const providerViews = document.getElementById('provider-views');
+  const providerViewMain = document.getElementById('provider-view-main');
+  const providerViewOther = document.getElementById('provider-view-other');
+  const otherProvidersOpen = document.getElementById('other-providers-open');
+  const otherProvidersClose = document.getElementById('other-providers-close');
+  if (
+    providerViews &&
+    providerViewMain &&
+    providerViewOther &&
+    otherProvidersOpen &&
+    otherProvidersClose
+  ) {
+    const setProviderView = (view, focusTarget = null) => {
+      const showOther = view === 'other';
+      providerViews.dataset.view = showOther ? 'other' : 'main';
+      providerViewMain.inert = showOther;
+      providerViewOther.inert = !showOther;
+      if (focusTarget && typeof focusTarget.focus === 'function') {
+        focusTarget.focus({ preventScroll: true });
+      }
+    };
+    setProviderView(providerViews.dataset.view === 'other' ? 'other' : 'main');
+    otherProvidersOpen.addEventListener('click', event => {
+      const firstOtherLink =
+        event && event.detail === 0 ? providerViewOther.querySelector('a') : null;
+      setProviderView('other', firstOtherLink || otherProvidersClose);
+    });
+    otherProvidersClose.addEventListener('click', () => {
+      setProviderView('main', otherProvidersOpen);
+    });
+    providerViewOther.addEventListener('keydown', event => {
+      if (event && event.key === 'Escape') {
+        setProviderView('main', otherProvidersOpen);
+      }
+    });
+  }
 })();
 `;
 

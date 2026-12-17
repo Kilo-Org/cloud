@@ -219,9 +219,9 @@ async function open(page: Page, identity: Identity) {
     timeout: 60_000,
   });
   const name = identity.provider === 'google' ? 'Continue with Google' : 'Continue with LinkedIn';
-  // LinkedIn sits under the page's "Other sign-in options" disclosure.
+  // LinkedIn sits under the page's "Other sign-in options" view.
   if (identity.provider !== 'google') {
-    await page.locator('summary', { hasText: 'Other sign-in options' }).click();
+    await page.getByRole('button', { name: 'Other sign-in options' }).click();
   }
   await signInStart();
   const [callback] = await Promise.all([

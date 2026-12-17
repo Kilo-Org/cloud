@@ -74,6 +74,7 @@ import { FeatureAdoptionView } from './FeatureAdoptionView';
 import { RecommendationsView } from './RecommendationsView';
 import { UsageViewNavigation, resolveUsageView, usageViewTabs } from './UsageViewNavigation';
 import { SpendAlertsPanel } from '@/components/spend-alerts/SpendAlertsPanel';
+import { AutoModelDashboardView } from './auto-model/AutoModelDashboardView';
 import { ComputeUsageSection } from './ComputeUsageSection';
 import { UsageHistoryNotice } from './UsageHistoryNotice';
 import { BenchmarkChargesCard } from './BenchmarkChargesCard';
@@ -892,7 +893,17 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
                 )
               }
             >
-              {activeView === 'spend-alerts' ? (
+              {activeView === 'auto-model' ? (
+                <AutoModelDashboardView
+                  organizationId={effectiveOrgId}
+                  organizationIds={effectiveOrganizationIds}
+                  organizationName={organizationName}
+                  isOrgWideView={isOrgContext ? canViewAllOrgUsers : false}
+                  canReadOrgRequestLogs={
+                    isOrgContext ? canManageOrganizationBilling(roleForEffectiveOrg) : true
+                  }
+                />
+              ) : activeView === 'spend-alerts' ? (
                 org ? (
                   <SpendAlertsPanel
                     organizationId={org.organizationId}

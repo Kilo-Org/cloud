@@ -43,7 +43,10 @@ export function usageViewTabs({
   const spendAlertTabs: UsageViewTab[] = canManageSpendAlerts
     ? [{ value: 'spend-alerts', label: 'Spend alerts' }]
     : [];
-  return [...usageTabs, ...computeTabs, ...spendAlertTabs];
+  const autoModelTabs: UsageViewTab[] = isSalesDemo
+    ? []
+    : [{ value: 'auto-model', label: 'Auto Model' }];
+  return [...usageTabs, ...computeTabs, ...spendAlertTabs, ...autoModelTabs];
 }
 
 /**

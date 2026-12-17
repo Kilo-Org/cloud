@@ -3,6 +3,10 @@ import { KILO_API_MCP_READ_SCOPE, KILO_API_UTS_SCOPES } from '@kilocode/uts-cont
 import * as z from 'zod';
 import { ORGANIZATION_MODEL_AUDIENCES } from '@kilocode/app-shared/organizations';
 import {
+  AutoModelPreviewInputSchema,
+  AutoModelPreviewResultSchema,
+} from '@kilocode/auto-routing-contracts';
+import {
   baseProcedure,
   createTRPCRouter,
   type TRPCContext,
@@ -17,6 +21,62 @@ import { getModelsByProviderSnapshot } from '@kilocode/web-shared/lib/ai-gateway
 import { requestCountryCode } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/country-deny-list';
 import { loadAvailableModelsForOrganization } from '@kilocode/web-shared/routers/organizations/organization-available-models-procedure';
 import { resolveOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import { createAutoModelPreviewCache } from '@/lib/auto-model-preview/cache';
+import {
+  fetchGatewayAutoRoutingPreview,
+  mapGatewayAutoRoutingPreviewToResult,
+} from '@/lib/auto-model-preview/gateway-client';
+import {
+  isAutoModelId,
+  normalizePreviewModelId,
+  normalizePreviewVariant,
+  profileForAutoModel,
+} from '@/lib/auto-model-preview/model-utils';
+
+const autoModelPreviewCache = createAutoModelPreviewCache();
+
+async function resolveCatalogModelNames(
+  modelIds: readonly string[],
+  organizationId: string | undefined,
+  ctx: TRPCContext
+): Promise<ReadonlyMap<string, string>> {
+  const uniqueIds = [...new Set(modelIds.map(id => id.trim()).filter(Boolean))];
+  if (uniqueIds.length === 0) return new Map();
+
+  try {
+    const catalog = organizationId
+      ? await loadAvailableModelsForOrganization({
+          userId: ctx.user.id,
+          organizationId,
+          audience: 'member',
+          headersList: ctx.headersList,
+          fromDb: ctx.fromDb,
+        })
+      : await getPersonalModelList({
+          user: ctx.user,
+          countryCode: requestCountryCode(ctx.headersList),
+          fromDb: ctx.fromDb,
+        });
+    const namesById = new Map<string, string>();
+    for (const item of catalog.data) {
+      const displayName = item.name?.trim();
+      if (!displayName) continue;
+      namesById.set(item.id, displayName);
+      const normalized = normalizePreviewModelId(item.id);
+      if (normalized && !namesById.has(normalized)) {
+        namesById.set(normalized, displayName);
+      }
+    }
+    const resolved = new Map<string, string>();
+    for (const modelId of uniqueIds) {
+      const name = namesById.get(modelId) ?? namesById.get(normalizePreviewModelId(modelId));
+      if (name) resolved.set(modelId, name);
+    }
+    return resolved;
+  } catch {
+    return new Map();
+  }
+}
 
 async function loadSelectorList(
   input: {
@@ -134,5 +194,67 @@ export const modelsRouter = createTRPCRouter({
         }
         throw error;
       }
+    }),
+
+  /**
+   * Previews how Auto Model classifies a prompt, which model it would pick, and
+   * published benchmark candidate comparisons using the live AI gateway draft
+   * preview endpoint (`POST /api/v1/auto-routing/preview`).
+   */
+  autoModelPreview: baseProcedure
+    .input(
+      AutoModelPreviewInputSchema.extend({
+        organizationId: z.uuid().optional(),
+      })
+    )
+    .output(AutoModelPreviewResultSchema)
+    .query(async ({ ctx, input }) => {
+      if (input.organizationId) {
+        await resolveOrganizationAccess(ctx, input.organizationId);
+      }
+      const profile = input.profile ?? profileForAutoModel(input.currentModel?.id) ?? 'efficient';
+      const normalizedCurrentId = normalizePreviewModelId(input.currentModel?.id);
+      const gatewayCurrentModel =
+        normalizedCurrentId && !isAutoModelId(normalizedCurrentId)
+          ? {
+              model: normalizedCurrentId,
+              variant: normalizePreviewVariant(input.currentModel?.variant),
+            }
+          : undefined;
+      const scope = `${ctx.user.id}:${input.organizationId ?? ''}`;
+      return autoModelPreviewCache.getOrCompute(
+        scope,
+        {
+          prompt: input.prompt,
+          profile,
+          ...(gatewayCurrentModel ? { currentModel: gatewayCurrentModel } : {}),
+        },
+        async ({ prompt, profile: targetProfile, currentModel }) => {
+          const gateway = await fetchGatewayAutoRoutingPreview({
+            user: ctx.user,
+            headersList: ctx.headersList,
+            organizationId: input.organizationId,
+            prompt,
+            profile: targetProfile,
+            ...(currentModel ? { currentModel } : {}),
+          });
+          const modelIdsToResolve = [
+            ...(gateway.model ? [gateway.model] : []),
+            ...(gateway.comparisons?.status === 'available'
+              ? gateway.comparisons.candidates.map(candidate => candidate.model)
+              : []),
+          ];
+          const resolvedNames = await resolveCatalogModelNames(
+            modelIdsToResolve,
+            input.organizationId,
+            ctx
+          );
+          return mapGatewayAutoRoutingPreviewToResult({
+            profile: targetProfile,
+            gateway,
+            resolveModelName: modelId => resolvedNames.get(modelId),
+          });
+        }
+      );
     }),
 });

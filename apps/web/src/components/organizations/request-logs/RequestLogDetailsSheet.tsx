@@ -91,6 +91,42 @@ export function RequestSummary({
   );
 }
 
+export function AutoRoutingSection({
+  autoRouting,
+}: {
+  autoRouting: NonNullable<RequestLogDetails['request']['auto_routing']>;
+}) {
+  const humanizeCode = (value: string | null | undefined) =>
+    value ? value.replace(/_/g, ' ').replace(/^\w/, ch => ch.toUpperCase()) : ABSENT;
+
+  return (
+    <DetailSection title="Auto routing">
+      <DetailGrid
+        items={[
+          { label: 'Task', value: humanizeCode(autoRouting.task_type) },
+          { label: 'Subtask', value: humanizeCode(autoRouting.subtask_type) },
+          copyableItem('Picked model', autoRouting.picked_model),
+          { label: 'Picked variant', value: autoRouting.picked_variant ?? ABSENT },
+          { label: 'Routing outcome', value: humanizeCode(autoRouting.routing_outcome) },
+          { label: 'Model switched', value: yesNo(autoRouting.model_switched) },
+          ...(autoRouting.switch_reason
+            ? [{ label: 'Switch reason', value: humanizeCode(autoRouting.switch_reason) }]
+            : []),
+          ...(autoRouting.fresh_pick_model
+            ? [copyableItem('Fresh pick', autoRouting.fresh_pick_model)]
+            : []),
+          { label: 'Context complexity', value: humanizeCode(autoRouting.context_complexity) },
+          { label: 'Reasoning complexity', value: humanizeCode(autoRouting.reasoning_complexity) },
+          { label: 'Risk', value: humanizeCode(autoRouting.risk_level) },
+          { label: 'Execution mode', value: humanizeCode(autoRouting.execution_mode) },
+          { label: 'Tools required', value: yesNo(autoRouting.requires_tools) },
+          copyableItem('Routing table', autoRouting.routing_table_version),
+        ]}
+      />
+    </DetailSection>
+  );
+}
+
 export function copyableItem(label: string, value: string | null | undefined): DetailItem {
   return value ? { label, value, mono: true, copyValue: value } : { label, value: ABSENT };
 }
@@ -186,6 +222,9 @@ export function RequestLogDetailsSheet({
           body: (
             <>
               <RequestSummary row={row} details={detailsQuery.data} />
+              {detailsQuery.data?.request.auto_routing && (
+                <AutoRoutingSection autoRouting={detailsQuery.data.request.auto_routing} />
+              )}
               {detailsQuery.isPending && <DetailsSkeleton />}
               {detailsQuery.error && (
                 <Alert variant="destructive">

@@ -41,6 +41,7 @@ const VALID_USAGE_VIEWS: UsageView[] = [
   'overview',
   'feature-adoption',
   'ai-usage',
+  'auto-model',
   'compute',
   'spend-alerts',
 ];

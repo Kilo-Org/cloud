@@ -307,6 +307,32 @@ const getToolExchangeResultText = (
   return result.ok ? formatToolValue(result.value) : (result.error ?? '');
 };
 
+const getToolExchangeTabId = (item: GroupedConversationItem): number | undefined => {
+  if (item.type !== 'tool-exchange') {
+    return undefined;
+  }
+
+  const { toolCall } = item;
+
+  if (!('tabId' in toolCall)) {
+    return undefined;
+  }
+
+  return browserToolTitleByKiloName.has(toolCall.name) || toolCall.name === 'run_workflow'
+    ? toolCall.tabId
+    : undefined;
+};
+
+/** The one tab label a tool-exchange row renders, so memo comparators can ignore unrelated tab updates. */
+export const getConversationItemTabLabel = (
+  item: GroupedConversationItem,
+  tabLabels: ReadonlyMap<number, string> | undefined
+): string | undefined => {
+  const tabId = getToolExchangeTabId(item);
+
+  return tabId === undefined ? undefined : tabLabels?.get(tabId);
+};
+
 const ToolExchangeEvent = ({
   item,
   tabLabels,
@@ -345,11 +371,7 @@ const ToolExchangeEvent = ({
 
   const screenshotDataUrl =
     result?.ok === true ? getViewportScreenshotDataUrl(toolCall.name, result.value) : undefined;
-  const tabLabel =
-    'tabId' in toolCall &&
-    (browserToolTitleByKiloName.has(toolCall.name) || toolCall.name === 'run_workflow')
-      ? tabLabels?.get(toolCall.tabId)
-      : undefined;
+  const tabLabel = getConversationItemTabLabel(item, tabLabels);
 
   return (
     <ToolExchangePanel
@@ -432,7 +454,7 @@ export const withRetryOnlyOnLatestError = (
   );
 
   return events.map((event, index) => {
-    if (event.type !== 'error' || index > lastUserIndex) {
+    if (event.type !== 'error' || index > lastUserIndex || event.retry === undefined) {
       return event;
     }
 

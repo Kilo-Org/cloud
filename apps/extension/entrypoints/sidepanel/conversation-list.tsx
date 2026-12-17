@@ -1,14 +1,18 @@
 /* eslint-disable max-lines */
 import { ArrowDown } from 'lucide-react';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, JSX } from 'react';
 import { elementScroll, useVirtualizer } from '@tanstack/react-virtual';
 import { getConversationScrollKey } from '@/src/shared/agent-conversation';
 import type {
+  AgentConversationEvent,
   ConversationErrorEvent,
   GroupedConversationItem,
 } from '@/src/shared/agent-conversation';
-import { AgentConversationItemView } from './agent-conversation-events';
+import {
+  AgentConversationItemView,
+  getConversationItemTabLabel,
+} from './agent-conversation-events';
 
 /**
  * Distance from the end that still counts as "at the bottom". Mobile uses the
@@ -91,7 +95,139 @@ const getConversationEnds = (items: GroupedConversationItem[]): ConversationEnds
     : { firstKey: getConversationItemKey(first), lastKey: getConversationItemKey(last) };
 };
 
-const ConversationVirtualRow = ({
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Compares arbitrary event and tool payloads by runtime shape.
+  typeof value === 'object' && value !== null;
+
+const areFlatRecordsEqual = (
+  left: Record<string, unknown>,
+  right: Record<string, unknown>
+): boolean => {
+  const leftKeys = Object.keys(left);
+  const rightKeys = Object.keys(right);
+
+  if (leftKeys.length !== rightKeys.length) {
+    return false;
+  }
+
+  return leftKeys.every(key => Object.hasOwn(right, key) && Object.is(left[key], right[key]));
+};
+
+const areFieldValuesEqual = (left: unknown, right: unknown): boolean => {
+  if (Object.is(left, right)) {
+    return true;
+  }
+
+  if (Array.isArray(left) && Array.isArray(right)) {
+    return (
+      left.length === right.length && left.every((item, index) => Object.is(item, right[index]))
+    );
+  }
+
+  return isRecord(left) && isRecord(right) && areFlatRecordsEqual(left, right);
+};
+
+const areConversationEventsEqual = (
+  left: AgentConversationEvent,
+  right: AgentConversationEvent
+): boolean => {
+  if (left === right) {
+    return true;
+  }
+
+  if (left.type !== right.type) {
+    return false;
+  }
+
+  const leftFields = left as Record<string, unknown>;
+  const rightFields = right as Record<string, unknown>;
+  const leftKeys = Object.keys(leftFields);
+  const rightKeys = Object.keys(rightFields);
+
+  if (leftKeys.length !== rightKeys.length) {
+    return false;
+  }
+
+  return leftKeys.every(
+    key => Object.hasOwn(rightFields, key) && areFieldValuesEqual(leftFields[key], rightFields[key])
+  );
+};
+
+const areConversationItemsEqual = (
+  left: GroupedConversationItem,
+  right: GroupedConversationItem
+): boolean => {
+  if (left === right) {
+    return true;
+  }
+
+  if (left.type !== right.type) {
+    return false;
+  }
+
+  if (left.type === 'event' && right.type === 'event') {
+    return areConversationEventsEqual(left.event, right.event);
+  }
+
+  if (left.type !== 'tool-exchange' || right.type !== 'tool-exchange') {
+    return false;
+  }
+
+  if (!areConversationEventsEqual(left.toolCall, right.toolCall)) {
+    return false;
+  }
+
+  if (left.result === right.result) {
+    return true;
+  }
+
+  return (
+    left.result !== undefined &&
+    right.result !== undefined &&
+    areConversationEventsEqual(left.result, right.result)
+  );
+};
+
+// eslint-disable-next-line typescript-eslint/consistent-type-definitions -- AGENTS.md prefers type
+type AgentConversationItemViewProps = {
+  item: GroupedConversationItem;
+  onRetryError?: ((event: ConversationErrorEvent) => void) | undefined;
+  streamingMessageId?: string | undefined;
+  tabLabels?: ReadonlyMap<number, string> | undefined;
+};
+
+const areAgentConversationItemViewPropsEqual = (
+  left: AgentConversationItemViewProps,
+  right: AgentConversationItemViewProps
+): boolean =>
+  left.onRetryError === right.onRetryError &&
+  left.streamingMessageId === right.streamingMessageId &&
+  getConversationItemTabLabel(left.item, left.tabLabels) ===
+    getConversationItemTabLabel(right.item, right.tabLabels) &&
+  areConversationItemsEqual(left.item, right.item);
+
+const MemoizedAgentConversationItemView = memo(
+  AgentConversationItemView,
+  areAgentConversationItemViewPropsEqual
+);
+
+type ConversationVirtualRowProps = AgentConversationItemViewProps & {
+  index: number;
+  measureElement: (element: HTMLElement) => void;
+  start: number;
+};
+
+const areConversationVirtualRowPropsEqual = (
+  left: ConversationVirtualRowProps,
+  right: ConversationVirtualRowProps
+): boolean =>
+  left.index === right.index &&
+  left.start === right.start &&
+  left.measureElement === right.measureElement &&
+  areAgentConversationItemViewPropsEqual(left, right);
+
+// eslint-disable-next-line prefer-arrow-callback -- named function expression preserves component identity in React DevTools
+const ConversationVirtualRow = memo(function ConversationVirtualRow({
   index,
   item,
   measureElement,
@@ -99,15 +235,7 @@ const ConversationVirtualRow = ({
   start,
   streamingMessageId,
   tabLabels,
-}: {
-  index: number;
-  item: GroupedConversationItem;
-  measureElement: (element: HTMLElement) => void;
-  onRetryError?: ((event: ConversationErrorEvent) => void) | undefined;
-  start: number;
-  streamingMessageId?: string | undefined;
-  tabLabels?: ReadonlyMap<number, string> | undefined;
-}): JSX.Element => {
+}: ConversationVirtualRowProps): JSX.Element {
   const rowRef = useRef<HTMLDivElement | null>(null);
 
   useLayoutEffect(() => {
@@ -138,7 +266,7 @@ const ConversationVirtualRow = ({
       ref={rowRef}
       style={getVirtualRowStyle(start)}
     >
-      <AgentConversationItemView
+      <MemoizedAgentConversationItemView
         item={item}
         onRetryError={onRetryError}
         streamingMessageId={streamingMessageId}
@@ -146,7 +274,7 @@ const ConversationVirtualRow = ({
       />
     </div>
   );
-};
+}, areConversationVirtualRowPropsEqual);
 
 export const ConversationList = ({
   emptyHint,
@@ -170,6 +298,11 @@ export const ConversationList = ({
   const forcePinRef = useRef(true);
   const conversationEndsRef = useRef<ConversationEnds | null>(null);
   const [showJumpButton, setShowJumpButton] = useState(false);
+  const onRetryErrorRef = useRef(onRetryError);
+  onRetryErrorRef.current = onRetryError;
+  const handleRetryError = useCallback((event: ConversationErrorEvent): void => {
+    onRetryErrorRef.current?.(event);
+  }, []);
   const scrollKey = useMemo(() => getConversationScrollKey(items), [items]);
   /*
    * Deliberately no `anchorTo: 'end'`: `pinToBottom` below re-glues the end off
@@ -405,15 +538,26 @@ export const ConversationList = ({
               return null;
             }
 
+            const rowStreamingMessageId =
+              item.type === 'event' &&
+              item.event.type === 'message' &&
+              item.event.id === streamingMessageId
+                ? streamingMessageId
+                : undefined;
+            const rowOnRetryError =
+              onRetryError !== undefined && item.type === 'event' && item.event.type === 'error'
+                ? handleRetryError
+                : undefined;
+
             return (
               <ConversationVirtualRow
                 index={virtualItem.index}
                 item={item}
                 key={getConversationItemKey(item)}
                 measureElement={virtualizer.measureElement}
-                onRetryError={onRetryError}
+                onRetryError={rowOnRetryError}
                 start={virtualItem.start}
-                streamingMessageId={streamingMessageId}
+                streamingMessageId={rowStreamingMessageId}
                 tabLabels={tabLabels}
               />
             );

@@ -565,4 +565,17 @@ describe('error retry scope', () => {
     expect(kept[1]).not.toHaveProperty('retry');
     expect(kept[3]).toMatchObject({ retry: 'turn', type: 'error' });
   });
+
+  it('preserves the original reference of an already-superseded error without retry', () => {
+    const alreadySuperseded = createConversationErrorEvent({ title: 'Old failure.' });
+    const latest = createConversationErrorEvent({ retry: 'turn', title: 'New failure.' });
+    const kept = withRetryOnlyOnLatestError([
+      createUserMessage('first question'),
+      alreadySuperseded,
+      createUserMessage('second question'),
+      latest,
+    ]);
+
+    expect(kept[1]).toBe(alreadySuperseded);
+  });
 });

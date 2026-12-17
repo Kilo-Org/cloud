@@ -3,11 +3,14 @@ import { signInProvider } from '../db/schema';
 import { isAllowedOidcHttpsUrl } from '../oidc-exchange/ssrf-jwks';
 
 /**
- * The trusted SSF transmitters (`SSF_TRANSMITTERS`): a JSON array of `{ issuer, provider }`.
- * `issuer` is the transmitter's public HTTPS issuer, whose `/.well-known/ssf-configuration` names
- * the key set its SETs are signed with; `provider` is the UTS sign-in provider whose accounts it
- * speaks for, so a transmitter reaches only the accounts that sign in through it. Absent, empty or
- * malformed keeps the receiver off: every SET is refused before any key fetch.
+ * The trusted SSF transmitters (`SSF_TRANSMITTERS`): a JSON array of
+ * `{ issuer, provider, workosConnectionId? }`. `issuer` is the transmitter's public HTTPS issuer,
+ * whose `/.well-known/ssf-configuration` names the key set its SETs are signed with; `provider` is
+ * the UTS sign-in provider whose accounts it speaks for, so a transmitter reaches only the accounts
+ * that sign in through it. A `workos` transmitter is one organization's IdP behind one WorkOS
+ * connection, so it names that `workosConnectionId` and reaches only that connection's methods;
+ * no other provider names one. Absent, empty or malformed keeps the receiver off: every SET is
+ * refused before any key fetch.
  */
 const MAX_TRANSMITTERS = 16;
 
@@ -17,14 +20,20 @@ const IssuerSchema = z
   .refine(value => isAllowedOidcHttpsUrl(value) !== null, 'a public https issuer')
   .transform(value => new URL(value).toString().replace(/\/+$/, ''));
 
-const TransmitterSchema = z.strictObject({
-  issuer: IssuerSchema,
-  // `email` is UTS's own mailbox sign-in, which no external transmitter speaks for.
-  provider: z.enum(signInProvider.enumValues).exclude(['email']),
-});
+const TransmitterSchema = z
+  .strictObject({
+    issuer: IssuerSchema,
+    // `email` is UTS's own mailbox sign-in, which no external transmitter speaks for.
+    provider: z.enum(signInProvider.enumValues).exclude(['email']),
+    workosConnectionId: z.string().min(1).max(255).optional(),
+  })
+  .refine(
+    transmitter =>
+      (transmitter.provider === 'workos') === (transmitter.workosConnectionId !== undefined),
+    'a workos transmitter names its workosConnectionId, and only a workos transmitter does'
+  );
 
 export type SsfTransmitter = z.infer<typeof TransmitterSchema>;
-export type SsfProvider = SsfTransmitter['provider'];
 
 const TransmittersSchema = z
   .array(TransmitterSchema)

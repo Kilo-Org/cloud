@@ -9,7 +9,7 @@ import type { FeedPublish } from '../revocation/publish';
 import { RETRY_AFTER_SECONDS } from '../subjects/operations';
 import { SSF_SIGNAL } from '../subjects/revoke-store';
 import type { OperationInput, OperationRow } from '../subjects/store';
-import type { SsfProvider, SsfTransmitter } from './config';
+import type { SsfTransmitter } from './config';
 import {
   CAEP_ASSURANCE_LEVEL_CHANGE,
   CAEP_CREDENTIAL_CHANGE,
@@ -37,11 +37,12 @@ const PUSH_DELIVERY_METHOD = 'urn:ietf:rfc:8935';
 const MAX_SET_BYTES = 64 * 1024;
 const SESSION_OPERATIONS = ['end-browser-sessions', 'end-device-sessions'] as const;
 
-/** How a subject names its accounts: a provider subject of the transmitter, or a mailbox. */
+/** How a subject names its accounts: a provider subject, or a lower-case verified address. */
 export type SubjectLookup = { kind: 'provider_subject' | 'email'; value: string };
 
 export type SsfStore = {
-  accounts(provider: SsfProvider, lookup: SubjectLookup): Promise<string[]>;
+  /** The accounts behind the transmitter's own sign-in methods that `lookup` names. */
+  accounts(transmitter: SsfTransmitter, lookup: SubjectLookup): Promise<string[]>;
   /** Applies each subject operation in order, over one identity-store connection. */
   applyOperations(inputs: readonly OperationInput[]): Promise<OperationRow[]>;
   publish: FeedPublish;
@@ -227,7 +228,7 @@ async function endSessions(
   const store = deps.store;
   if (store === null) return unavailable();
   try {
-    const accounts = await store.accounts(transmitter.provider, lookup);
+    const accounts = await store.accounts(transmitter, lookup);
     const inputs: OperationInput[] = [];
     for (const account of accounts) {
       for (const operation of SESSION_OPERATIONS) {

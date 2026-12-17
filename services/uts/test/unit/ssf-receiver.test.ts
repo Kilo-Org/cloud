@@ -6,7 +6,7 @@ import {
   type JwksDocument,
 } from '../../src/oidc-exchange/ssrf-jwks';
 import type { FeedEntry } from '../../src/revocation/entries';
-import { ssfTransmitters } from '../../src/ssf/config';
+import { type SsfTransmitter, ssfTransmitters } from '../../src/ssf/config';
 import {
   handleSsfEvents,
   ssfConfiguration,
@@ -64,16 +64,22 @@ function post(body: string, contentType = 'application/secevent+jwt'): Request {
 }
 
 function harness(
-  options: { accounts?: string[]; publish?: 'published' | 'unpublished'; noStore?: true } = {}
+  options: {
+    accounts?: string[];
+    publish?: 'published' | 'unpublished';
+    noStore?: true;
+    transmitter?: SsfTransmitter;
+  } = {}
 ) {
   const lookups: SubjectLookup[] = [];
+  const asked: SsfTransmitter[] = [];
   const applied: OperationInput[] = [];
   const published: FeedEntry[][] = [];
   const jwksRefreshes: boolean[] = [];
   const deps: SsfDeps = {
     environment: 'development',
     audience: AUDIENCE,
-    transmitters: [{ issuer: ISSUER, provider: 'google' }],
+    transmitters: [options.transmitter ?? { issuer: ISSUER, provider: 'google' }],
     jwks: async (_issuer, forceRefresh) => {
       jwksRefreshes.push(forceRefresh);
       return jwks;
@@ -81,7 +87,8 @@ function harness(
     store: options.noStore
       ? null
       : {
-          accounts: async (_provider, lookup) => {
+          accounts: async (transmitter, lookup) => {
+            asked.push(transmitter);
             lookups.push(lookup);
             return options.accounts ?? ['acct-1'];
           },
@@ -107,7 +114,7 @@ function harness(
         },
     nowSeconds: () => NOW,
   };
-  return { deps, lookups, applied, published, jwksRefreshes };
+  return { deps, lookups, asked, applied, published, jwksRefreshes };
 }
 
 async function errorOf(response: Response) {
@@ -167,6 +174,10 @@ describe('SSF push receiver: CAEP events end sessions through the subject operat
       { kind: 'provider_subject', value: 's-2' },
     ]);
 
+    expect(h.asked.every(t => t.provider === 'google' && t.workosConnectionId === undefined)).toBe(
+      true
+    );
+
     const foreign = harness();
     const token = await signSet({
       sub_id: { format: 'iss_sub', iss: 'https://other.example.com', sub: 'google-sub-1' },
@@ -174,6 +185,19 @@ describe('SSF push receiver: CAEP events end sessions through the subject operat
     expect((await handleSsfEvents(post(token), foreign.deps)).status).toBe(202);
     expect(foreign.lookups).toEqual([]);
     expect(foreign.applied).toEqual([]);
+  });
+
+  it('asks the store for the workos transmitter of its own connection only', async () => {
+    const transmitter: SsfTransmitter = {
+      issuer: ISSUER,
+      provider: 'workos',
+      workosConnectionId: 'conn_org_a',
+    };
+    const h = harness({ transmitter });
+    const token = await signSet({ sub_id: { format: 'email', email: 'member@org-a.example' } });
+    expect((await handleSsfEvents(post(token), h.deps)).status).toBe(202);
+    expect(h.asked).toEqual([transmitter]);
+    expect(h.lookups).toEqual([{ kind: 'email', value: 'member@org-a.example' }]);
   });
 
   it('acts on credential, assurance and compliance changes only when they lower trust', async () => {
@@ -352,7 +376,15 @@ describe('SSF transmitter configuration and discovery', () => {
     expect(ssfTransmitters(JSON.stringify([{ issuer: `${ISSUER}/`, provider: 'google' }]))).toEqual(
       [{ issuer: ISSUER, provider: 'google' }]
     );
+    expect(
+      ssfTransmitters(
+        JSON.stringify([{ issuer: ISSUER, provider: 'workos', workosConnectionId: 'conn_a' }])
+      )
+    ).toEqual([{ issuer: ISSUER, provider: 'workos', workosConnectionId: 'conn_a' }]);
     for (const raw of [
+      JSON.stringify([{ issuer: ISSUER, provider: 'workos' }]),
+      JSON.stringify([{ issuer: ISSUER, provider: 'workos', workosConnectionId: '' }]),
+      JSON.stringify([{ issuer: ISSUER, provider: 'google', workosConnectionId: 'conn_a' }]),
       undefined,
       '',
       'not json',

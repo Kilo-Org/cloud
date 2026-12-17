@@ -1930,10 +1930,13 @@ feed object answers, terminal deletion and the audit rows.
 ## Shared Signals receiver (SSF 1.0, CAEP 1.0)
 
 `POST /ssf/events` is an RFC 8935 push receiver (`src/ssf/`). It is served only once
-`SSF_TRANSMITTERS` lists a transmitter, as a JSON array of `{ "issuer", "provider" }`: the public
-HTTPS issuer of the transmitter and the UTS sign-in provider whose accounts it speaks for. Absent,
-empty or malformed keeps both routes `404`. `GET /.well-known/ssf-configuration` then names the push
-endpoint and the supported events.
+`SSF_TRANSMITTERS` lists a transmitter, as a JSON array of
+`{ "issuer", "provider", "workosConnectionId"? }`: the public HTTPS issuer of the transmitter and
+the UTS sign-in provider whose accounts it speaks for. A `workos` transmitter must name the WorkOS
+connection of its organization's IdP, and only a `workos` transmitter may name one, so one
+organization's IdP never reaches another organization's members. Absent, empty or malformed keeps
+both routes `404`. `GET /.well-known/ssf-configuration` then names the push endpoint and the
+supported events.
 
 Each request carries one Security Event Token (`Content-Type: application/secevent+jwt`, `typ`
 `secevent+jwt`) with exactly one event. The unverified `iss` only selects a configured transmitter:
@@ -1948,11 +1951,13 @@ An invalid SET answers `400 { err, description }` (`invalid_request`, `invalid_i
 and device session of the accounts the `sub_id` names, as the `end-browser-sessions` and
 `end-device-sessions` subject operations (workload `ssf`, reason `ssf_signal`, which no `/internal/`
 caller can send), and publish the feed entries. `iss_sub` (of the transmitter's own issuer) and
-`opaque` subjects match a sign-in method of the provider; `email` matches an account's primary
-email that also has such a method; a `complex` subject is read through `user`. The operation id
-derives from the issuer, `jti`, operation and account, so a retransmitted SET replays its stored
-result. The SSF `verification` event and every other event are accepted and change nothing. A
-store or feed failure, or an unreachable key set, answers `503` with `Retry-After`.
+`opaque` subjects match a sign-in method of the provider (and, for `workos`, of the configured
+connection); `email` matches the address that provider verified on such a method
+(`verified_email`), never the account's primary email; a `complex` subject is read through
+`user`. The operation id derives from the issuer, `jti`, operation and account, so a retransmitted
+SET replays its stored result. The SSF `verification` event and every other event are accepted and
+change nothing. A store or feed failure, or an unreachable key set, answers `503` with
+`Retry-After`.
 
 ## Tests
 

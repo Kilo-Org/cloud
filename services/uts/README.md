@@ -1172,12 +1172,17 @@ A page that needs JavaScript for a step says which one in its `<noscript>` notic
 The `kilo-web` authorization is always served. Web remains responsible for account
 creation and method enrollment during account copy. A provider subject not yet present in UTS can
 sign in as its existing Web account only if the exact subject is already linked there. If a new
-subject's email already belongs to an account, the issuer offers an existing sign-in method or a
+subject's email already belongs to an account, the issuer offers that account's sign-in providers
+when none of its methods confirmed the address, and otherwise an existing sign-in method or a
 separate email sign-in link. A new identity and email proceed to ordinary Web signup.
 
 If your provider cannot confirm the email on your Kilo account, enter that address when prompted.
 Open the emailed link or enter the code in the browser where you started. If the link or code
 expires, start again with your original provider.
+
+If you sign in by email first and no method of your account confirmed that address, the issuer
+shows your account's sign-in providers. Continue with one of them in the same browser within 10
+minutes to finish signing in without a second email.
 
 The loopback browser proof is `scripts/lazy-signin-e2e.ts`. Run it in an isolated checkout with
 egress disabled outside loopback, a local migrated Web database (`UTS_E2E_WEB_DB_URL`), and a

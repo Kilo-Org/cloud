@@ -7,6 +7,7 @@ import {
   UTS_SIGN_IN_CREATE_SCOPE,
   UTS_SIGN_IN_RESOLVE_CAPABILITIES_HEADER,
   UTS_SIGN_IN_RESOLVE_CAPABILITY_MAILBOX_UNVERIFIED,
+  UTS_SIGN_IN_RESOLVE_CAPABILITY_OAUTH_STEP_UP,
   UTS_SIGN_IN_RESOLVE_PATH,
   UTS_SIGN_IN_RESOLVE_SCOPE,
   UtsSignInCreateResponseSchema,
@@ -70,6 +71,8 @@ export type SignInResolveContext = {
   /** When UTS's provider exchange completed, so Web records the real observation instant. */
   observedAt?: string;
   mailboxRecovery?: 'offer' | { accountId: string; email: string };
+  /** The browser can render the account's own OAuth providers as the next step. */
+  oauthStepUp?: true;
 };
 
 export type SignInResolver = (
@@ -135,10 +138,13 @@ export function signInResolver(
       headers: {
         // Web answers `mailbox_unverified` only to a caller that names it: a Worker deployed
         // before that answer would parse it as invalid and retry.
-        [UTS_SIGN_IN_RESOLVE_CAPABILITIES_HEADER]:
-          signIn?.mailboxRecovery === undefined
-            ? UTS_SIGN_IN_RESOLVE_CAPABILITY_MAILBOX_UNVERIFIED
-            : `${UTS_SIGN_IN_RESOLVE_CAPABILITY_MAILBOX_UNVERIFIED},${UTS_SIGN_IN_RESOLVE_CAPABILITY_BOUND_MAILBOX_RECOVERY}`,
+        [UTS_SIGN_IN_RESOLVE_CAPABILITIES_HEADER]: [
+          UTS_SIGN_IN_RESOLVE_CAPABILITY_MAILBOX_UNVERIFIED,
+          ...(signIn?.mailboxRecovery === undefined
+            ? []
+            : [UTS_SIGN_IN_RESOLVE_CAPABILITY_BOUND_MAILBOX_RECOVERY]),
+          ...(signIn?.oauthStepUp ? [UTS_SIGN_IN_RESOLVE_CAPABILITY_OAUTH_STEP_UP] : []),
+        ].join(','),
         ...(typeof signIn?.mailboxRecovery !== 'object'
           ? {}
           : {

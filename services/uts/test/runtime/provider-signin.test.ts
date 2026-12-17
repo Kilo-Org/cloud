@@ -10,6 +10,7 @@ import {
 } from '../../src/signin/device/continuation';
 import { handleDevicePage } from '../../src/signin/device/verification';
 import type { EmailSignIn } from '../../src/signin/email/delivery';
+import { CLEARED_MAILBOX_PROOF, issueMailboxProof } from '../../src/signin/email/recovery';
 import type { SignInEmail } from '../../src/signin/email/mailer';
 import { handleEmailRequest } from '../../src/signin/email/routes';
 import {
@@ -353,7 +354,7 @@ function methodsWith(
     consumeFlow: async (stateHash, binderHash, provider) => {
       calls.push({ method: 'consumeFlow', input: { stateHash, binderHash, provider } });
       if (implementation.consumeFlow === undefined) throw new Error('unexpected consumeFlow call');
-      await implementation.consumeFlow(stateHash, binderHash, provider);
+      return await implementation.consumeFlow(stateHash, binderHash, provider);
     },
     // A callback compares a renewal's bound session with this read; the default finds none.
     readRenewalSession: implementation.readRenewalSession ?? (async () => null),
@@ -865,7 +866,12 @@ describe('provider routes', () => {
       else
         expect(resolve).toHaveBeenCalledExactlyOnceWith(
           { provider, subject: 'unknown-subject', emailHint: email },
-          { providerClientId: undefined, observedAt: expect.any(String), mailboxRecovery: 'offer' }
+          {
+            providerClientId: undefined,
+            observedAt: expect.any(String),
+            mailboxRecovery: 'offer',
+            oauthStepUp: true,
+          }
         );
     }
   );
@@ -919,7 +925,7 @@ describe('provider routes', () => {
     const { methods } = methodsWith({
       verifyEmailCode: async input => {
         expect(input.redeemOnly).toBe(true);
-        return { outcome: 'redeemed_email', turnstilePassed: false, returnTo, email };
+        return { outcome: 'redeemed_email', turnstilePassed: false, bound: true, returnTo, email };
       },
       localSignInOwner: async () => undefined,
       finishResolvedEmail: async input => {
@@ -948,7 +954,10 @@ describe('provider routes', () => {
       '/signin/email/code',
       { ...methods, resolve }
     );
-    expect(resolve).toHaveBeenCalledExactlyOnceWith({ provider: 'email', subject: email });
+    expect(resolve).toHaveBeenCalledExactlyOnceWith(
+      { provider: 'email', subject: email },
+      { oauthStepUp: true }
+    );
     expect(response?.headers.get('Location')).toBe(returnTo);
     expect(response?.headers.get('Set-Cookie')).toBeTruthy();
   });
@@ -1346,6 +1355,7 @@ describe('provider routes', () => {
       verifyEmailCode: async () => ({
         outcome: 'redeemed_email',
         turnstilePassed: false,
+        bound: true,
         returnTo: sealed,
         email,
       }),
@@ -3915,6 +3925,7 @@ describe('email routes', () => {
                 returnTo: stored,
                 email,
                 turnstilePassed: true,
+                bound: true,
                 mailboxRecovery: sealed,
               },
         finishResolvedEmail: async input =>
@@ -4825,5 +4836,432 @@ describe('transient callback and link failures', () => {
     const getHtml = await get.response.text();
     expect(getHtml).toContain('href="/authorize?client_id=kilo-cli&amp;state=s"');
     expect(getHtml).not.toContain('prompt=consent');
+  });
+});
+
+describe('existing-method step-up', () => {
+  const settings = readSignInConfig(
+    signInInput({
+      SIGNIN_GOOGLE_CLIENT_ID: 'google-client',
+      SIGNIN_GOOGLE_CLIENT_SECRET: 'google-secret',
+      SIGNIN_GITHUB_CLIENT_ID: 'github-client',
+      SIGNIN_GITHUB_CLIENT_SECRET: 'github-secret',
+      SIGNIN_EMAIL_HASH_KEY: HASH_KEY,
+    }),
+    config
+  );
+  const methodsOf = (implementation: ProviderFixture) => {
+    const harness = methodsWith(implementation);
+    return { ...harness, methods: { ...harness.methods, settings } };
+  };
+  const email = 'person@example.test';
+  const original = 'original-account';
+  const returnTo = webReturnTo();
+  const state = 'S'.repeat(43);
+  const session = {
+    sessionId: crypto.randomUUID(),
+    accountId: original,
+    accountCreated: false,
+    methodLinked: false,
+    authTime: new Date(),
+    amr: ['oauth'] as const,
+  };
+  const google = async () =>
+    ({
+      status: 'ok',
+      identity: {
+        subject: 'google-subject',
+        email: 'private@relay.example',
+        emailProven: true,
+        workosConnectionId: null,
+        workosOrganizationId: null,
+      },
+    }) as const;
+
+  async function proofCookie(accountId = original, observedAt = Date.now() - 60_000) {
+    const cookie = await issueMailboxProof(new Uint8Array(32), {
+      accountId,
+      email,
+      method: 'email_link',
+      observedAt: new Date(observedAt).toISOString(),
+      returnTo,
+    });
+    if (cookie === null) throw new Error('fixture proof did not seal');
+    return cookie;
+  }
+
+  async function callback(
+    methods: SignInMethods,
+    resolve: NonNullable<SignInMethods['resolve']>,
+    cookie = ''
+  ) {
+    const binder = `${flowCookieName(await sha256(state))}=${'B'.repeat(43)}`;
+    return await finishFlow(
+      new Request(`${ISSUER}/signin/oauth/google/callback`, {
+        headers: { Cookie: cookie === '' ? binder : `${binder}; ${cookiePair(cookie)}` },
+      }),
+      { ...methods, resolve },
+      'google',
+      state,
+      google
+    );
+  }
+
+  const flow = {
+    readFlow: async () => ({
+      intent: 'sign_in' as const,
+      returnTo,
+      connection: null,
+      organization: null,
+      appOrganizationId: null,
+    }),
+    localSignInOwner: async () => undefined,
+  };
+
+  let posted = 0;
+  /** A same-origin form post from its own client address, so no test spends another's window. */
+  const emailPost = (path: string, body: Record<string, string>) =>
+    new Request(`${ISSUER}${path}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Origin: ISSUER,
+        'CF-Connecting-IP': `198.19.${Math.floor(++posted / 256)}.${posted % 256}`,
+      },
+      body: new URLSearchParams(body),
+    });
+  const stepUpAnswer = vi.fn<NonNullable<SignInMethods['resolve']>>(async () => ({
+    outcome: 'mailbox_step_up',
+    accountId: original,
+    providers: ['google'],
+  }));
+
+  async function expectUnboundRefusal(response: Response) {
+    expect(response.status).toBe(409);
+    const html = await response.text();
+    expect(html).toContain('An account with this email address already exists.');
+    expect(html).not.toContain('data-page="oauth-step-up"');
+    expect(html).not.toContain('/signin/oauth/');
+    expect(setCookies(response).some(value => value.startsWith('__Host-uts_mailbox_proof'))).toBe(
+      false
+    );
+  }
+
+  it('refuses an email code redeemed outside the starting browser without sealing a proof', async () => {
+    const { methods } = methodsOf({
+      verifyEmailCode: async () => ({
+        outcome: 'redeemed_email',
+        turnstilePassed: false,
+        bound: false,
+        returnTo: '/signin/done',
+        email,
+      }),
+      localSignInOwner: async () => undefined,
+    });
+    const response =
+      (await handleEmailRequest(
+        emailPost('/signin/email/code', { email, code: '123456' }),
+        '/signin/email/code',
+        { ...methods, resolve: stepUpAnswer }
+      )) ?? new Response();
+    await expectUnboundRefusal(response);
+  });
+
+  it('refuses an email link confirmed in another browser without sealing a proof', async () => {
+    const { methods, calls } = methodsOf({
+      completeEmailLink: async () => ({
+        outcome: 'redeemed_email',
+        turnstilePassed: false,
+        bound: false,
+        returnTo: '/signin/done',
+        email,
+      }),
+      localSignInOwner: async () => undefined,
+    });
+    const response =
+      (await handleEmailRequest(
+        emailPost('/signin/email/link', {
+          step: 'confirm',
+          token: 'A'.repeat(43),
+          other_browser: 'confirmed',
+        }),
+        '/signin/email/link',
+        { ...methods, resolve: stepUpAnswer }
+      )) ?? new Response();
+    expect(calls[0]).toMatchObject({
+      method: 'completeEmailLink',
+      input: { otherBrowser: true, binderHash: null },
+    });
+    await expectUnboundRefusal(response);
+  });
+
+  it('keeps a device code through the email-first step-up and its provider callback', async () => {
+    const sealed = await sealedReturnPath(new Uint8Array(32), 'BCDFGHJK');
+    const emailed = methodsOf({
+      verifyEmailCode: async () => ({
+        outcome: 'redeemed_email',
+        turnstilePassed: false,
+        bound: true,
+        returnTo: sealed,
+        email,
+      }),
+      localSignInOwner: async () => undefined,
+    });
+    const stepped =
+      (await handleEmailRequest(
+        emailPost('/signin/email/code', { email, code: '123456' }),
+        '/signin/email/code',
+        { ...emailed.methods, resolve: stepUpAnswer }
+      )) ?? new Response();
+    expect(stepped.status).toBe(200);
+    const html = await stepped.text();
+    const tile = /href="\/signin\/oauth\/google\/start\?([^"]+)"/.exec(html)?.[1] ?? '';
+    const device = new URLSearchParams(tile.replaceAll('&amp;', '&')).get('return_to') ?? '';
+    expect(device).toMatch(/^\/device\?flow=[0-9a-f]{32}$/);
+    expect(html).not.toMatch(/BCDF-?GHJK|continuation=/i);
+    const cookies = setCookies(stepped);
+    const proof = cookies.find(value => value.startsWith('__Host-uts_mailbox_proof=')) ?? '';
+    expect(proof).not.toBe('');
+    expect(cookies).toContainEqual(
+      expect.stringMatching(
+        new RegExp(`^__Host-uts_device_${device.slice('/device?flow='.length)}=BCDFGHJK;`)
+      )
+    );
+
+    const { methods, calls } = methodsOf({
+      ...flow,
+      readFlow: async () => ({
+        intent: 'sign_in' as const,
+        returnTo: device,
+        connection: null,
+        organization: null,
+        appOrganizationId: null,
+      }),
+      consumeFlow: async () => true,
+      finishResolvedEmail: async input => ({
+        outcome: 'signed_in',
+        returnTo: input.proof.returnTo,
+        signedIn: session,
+      }),
+    });
+    const resolve = vi
+      .fn<NonNullable<SignInMethods['resolve']>>()
+      .mockResolvedValueOnce({ outcome: 'mailbox_unverified', accountId: original })
+      .mockResolvedValueOnce({ outcome: 'ready', accountId: original, mailboxRecovery: true });
+    const signedIn = await callback(methods, resolve, proof);
+    expect(signedIn.status).toBe(303);
+    expect(signedIn.headers.get('Location')).toBe(device);
+    expect(setCookies(signedIn)).toContain(CLEARED_MAILBOX_PROOF);
+    expect(calls.map(call => call.method)).toEqual(['consumeFlow', 'finishResolvedEmail']);
+    expect(calls[1].input).toMatchObject({ proof: { returnTo: device, bound: true } });
+  });
+
+  it('offers the account providers after an email code and seals the proved mailbox', async () => {
+    const { methods, calls } = methodsOf({
+      verifyEmailCode: async () => ({
+        outcome: 'redeemed_email',
+        turnstilePassed: false,
+        bound: true,
+        returnTo,
+        email,
+      }),
+      localSignInOwner: async () => undefined,
+    });
+    const resolve = vi.fn<NonNullable<SignInMethods['resolve']>>(async () => ({
+      outcome: 'mailbox_step_up',
+      accountId: original,
+      providers: ['linkedin', 'github', 'unknown', 'anthropic', 'google', 'github'],
+    }));
+    const response =
+      (await handleEmailRequest(
+        new Request(`${ISSUER}/signin/email/code`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded', Origin: ISSUER },
+          body: new URLSearchParams({ email, code: '123456' }),
+        }),
+        '/signin/email/code',
+        { ...methods, resolve }
+      )) ?? new Response();
+    expect(resolve).toHaveBeenCalledExactlyOnceWith(
+      { provider: 'email', subject: email },
+      { oauthStepUp: true }
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Location')).toBeNull();
+    const html = await response.text();
+    expect(html).toContain('data-page="oauth-step-up"');
+    expect(html).toContain('Your email address is confirmed.');
+    expect(html).not.toContain('<details');
+    expect(html).not.toContain('<form');
+    const query = new URLSearchParams({ return_to: returnTo }).toString().replaceAll('&', '&amp;');
+    const tiles = [...html.matchAll(/href="(\/signin\/oauth\/[a-z]+\/start)\?([^"]+)"/g)];
+    expect(tiles.map(([, path, rest]) => [path, rest])).toEqual([
+      ['/signin/oauth/google/start', query],
+      ['/signin/oauth/github/start', query],
+    ]);
+    const cookies = setCookies(response);
+    expect(cookies).toHaveLength(1);
+    expect(cookies[0]).toMatch(
+      /^__Host-uts_mailbox_proof=[A-Za-z0-9_-]+; Path=\/; Max-Age=600; Secure; HttpOnly; SameSite=None$/
+    );
+    expect(calls.map(call => call.method)).toEqual(['verifyEmailCode']);
+  });
+
+  it('refuses with the generic copy when Web names no provider this server offers', async () => {
+    const { methods } = methodsWith({
+      verifyEmailCode: async () => ({
+        outcome: 'redeemed_email',
+        turnstilePassed: false,
+        bound: true,
+        returnTo,
+        email,
+      }),
+      localSignInOwner: async () => undefined,
+    });
+    const response =
+      (await handleEmailRequest(
+        new Request(`${ISSUER}/signin/email/code`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded', Origin: ISSUER },
+          body: new URLSearchParams({ email, code: '123456' }),
+        }),
+        '/signin/email/code',
+        {
+          ...methods,
+          resolve: async () => ({
+            outcome: 'mailbox_step_up',
+            accountId: original,
+            providers: ['linkedin', 'anthropic'],
+          }),
+        }
+      )) ?? new Response();
+    expect(response.status).toBe(409);
+    expect(await response.text()).toContain(
+      'including any under &quot;Other sign-in options&quot;'
+    );
+    expect(response.headers.get('Set-Cookie')).toBeNull();
+  });
+
+  it('finishes the email sign-in on the provider callback that proves the same account', async () => {
+    const proof = await proofCookie();
+    const proofObservedAt = new Date(Date.now() - 60_000);
+    const { methods, calls } = methodsWith({
+      ...flow,
+      consumeFlow: async () => true,
+      finishResolvedEmail: async input => ({
+        outcome: 'signed_in',
+        returnTo: input.proof.returnTo,
+        signedIn: session,
+      }),
+    });
+    const resolve = vi
+      .fn<NonNullable<SignInMethods['resolve']>>()
+      .mockResolvedValueOnce({ outcome: 'mailbox_unverified', accountId: original })
+      .mockResolvedValueOnce({ outcome: 'ready', accountId: original, mailboxRecovery: true });
+    const response = await callback(methods, resolve, proof);
+    expect(response.status).toBe(303);
+    expect(response.headers.get('Location')).toBe(returnTo);
+    const cookies = setCookies(response);
+    expect(cookies[0]).toMatch(/^__Host-uts_session=/);
+    expect(cookies).toContain(CLEARED_MAILBOX_PROOF);
+    expect(cookies.some(cookie => cookie.startsWith('__Host-uts_recovery_'))).toBe(false);
+    const [, settle] = resolve.mock.calls;
+    expect(settle[0]).toEqual({ provider: 'google', subject: 'google-subject' });
+    const observedAt = settle[1]?.observedAt ?? '';
+    expect(Math.abs(Date.parse(observedAt) - proofObservedAt.getTime())).toBeLessThan(1000);
+    expect(settle[1]).toEqual({
+      observedAt,
+      mailboxRecovery: { accountId: original, email },
+    });
+    expect(calls.map(call => call.method)).toEqual(['consumeFlow', 'finishResolvedEmail']);
+    expect(calls[1].input).toMatchObject({
+      proof: {
+        outcome: 'redeemed_email',
+        email,
+        returnTo,
+        mailboxRecovery: cookiePair(proof).slice('__Host-uts_mailbox_proof='.length),
+      },
+      method: 'email_link',
+      expectedAccount: original,
+      recoveryObservedAt: observedAt,
+    });
+  });
+
+  it('falls back to the email recovery form when the proof names another account', async () => {
+    const { methods, calls } = methodsWith(flow);
+    const resolve = vi
+      .fn<NonNullable<SignInMethods['resolve']>>()
+      .mockResolvedValueOnce({ outcome: 'mailbox_unverified', accountId: original });
+    const response = await callback(methods, resolve, await proofCookie('another-account'));
+    expect(response.status).toBe(409);
+    expect(await response.text()).toContain('action="/signin/email/recovery/start"');
+    const cookies = setCookies(response);
+    expect(cookies.some(cookie => cookie.startsWith('__Host-uts_recovery_'))).toBe(true);
+    expect(cookies).not.toContain(CLEARED_MAILBOX_PROOF);
+    expect(resolve).toHaveBeenCalledTimes(1);
+    expect(calls).toEqual([]);
+  });
+
+  it('keeps the proof for a retry and clears it on a refusal', async () => {
+    for (const [settled, status, keeps] of [
+      [{ outcome: 'retry' }, 503, true],
+      [{ outcome: 'ready', accountId: original }, 503, true],
+      [{ outcome: 'ready', accountId: 'another-account', mailboxRecovery: true }, 409, false],
+      [{ outcome: 'refused' }, 409, false],
+    ] as const) {
+      const { methods, calls } = methodsWith(flow);
+      const resolve = vi
+        .fn<NonNullable<SignInMethods['resolve']>>()
+        .mockResolvedValueOnce({ outcome: 'mailbox_unverified', accountId: original })
+        .mockResolvedValueOnce(settled);
+      const response = await callback(methods, resolve, await proofCookie());
+      expect(response.status).toBe(status);
+      expect(setCookies(response).includes(CLEARED_MAILBOX_PROOF)).toBe(!keeps);
+      expect(calls).toEqual([]);
+    }
+  });
+
+  it('refuses a spent flow before any session exists', async () => {
+    const { methods, calls } = methodsWith({ ...flow, consumeFlow: async () => false });
+    const resolve = vi
+      .fn<NonNullable<SignInMethods['resolve']>>()
+      .mockResolvedValueOnce({ outcome: 'mailbox_unverified', accountId: original })
+      .mockResolvedValueOnce({ outcome: 'ready', accountId: original, mailboxRecovery: true });
+    const response = await callback(methods, resolve, await proofCookie());
+    expect(response.status).toBe(400);
+    expect(setCookies(response)).toContain(CLEARED_MAILBOX_PROOF);
+    expect(calls.map(call => call.method)).toEqual(['consumeFlow']);
+  });
+
+  it('answers a provider collision with the colliding account providers, not an email form', async () => {
+    const { methods, calls } = methodsOf(flow);
+    const response = await callback(methods, async () => ({
+      outcome: 'email_in_use',
+      providers: ['linkedin', 'github'],
+    }));
+    expect(response.status).toBe(409);
+    const html = await response.text();
+    expect(html).toContain('role="alert"');
+    expect(html).toContain('You already have a Kilo account with this email (p…@relay.example).');
+    expect(html).toContain('href="/signin/oauth/github/start?');
+    expect(html).not.toContain('/signin/oauth/linkedin/start');
+    expect(html).not.toContain('email-recovery-form');
+    expect(html).not.toContain('<details');
+    expect(setCookies(response).some(cookie => cookie.startsWith('__Host-uts_mailbox_proof'))).toBe(
+      false
+    );
+    expect(calls).toEqual([]);
+  });
+
+  it('refuses a provider collision with the generic copy when no named provider is offered', async () => {
+    const { methods } = methodsWith(flow);
+    const response = await callback(methods, async () => ({
+      outcome: 'email_in_use',
+      providers: ['linkedin'],
+    }));
+    expect(response.status).toBe(409);
+    const html = await response.text();
+    expect(html).toContain('An account with this email address already exists.');
+    expect(html).not.toContain('email-recovery-form');
   });
 });

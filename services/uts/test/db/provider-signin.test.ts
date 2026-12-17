@@ -363,7 +363,7 @@ it('transfers one OAuth flow and keeps its challenge separate from ordinary emai
         purpose: 'sign_in',
         codeHash: ordinaryHash,
       })
-    ).toEqual({ outcome: 'redeemed_email', email, returnTo, turnstilePassed: true });
+    ).toEqual({ outcome: 'redeemed_email', email, returnTo, turnstilePassed: true, bound: true });
     const redeemed = await Promise.all([
       one.verifyEmailCode({ ...code, binderHashes: [binderHash] }),
       two.completeEmailLink({ ...follow, binderHash }),
@@ -374,6 +374,7 @@ it('transfers one OAuth flow and keeps its challenge separate from ordinary emai
         email,
         returnTo,
         turnstilePassed: true,
+        bound: true,
         mailboxRecovery: recovery.sealed,
       },
     ]);
@@ -2535,7 +2536,7 @@ describe('email sign-in', () => {
           unboundReturnTo: UNBOUND_RETURN,
           redeemOnly: true,
         })
-      ).toMatchObject({ outcome: 'redeemed_email', turnstilePassed });
+      ).toMatchObject({ outcome: 'redeemed_email', turnstilePassed, bound: false });
     }
   });
 

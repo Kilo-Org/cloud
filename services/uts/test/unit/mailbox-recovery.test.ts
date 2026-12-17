@@ -1,8 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { openContinuation, sealContinuation } from '../../src/signin/continuation-seal';
 import {
+  CLEARED_MAILBOX_PROOF,
+  issueMailboxProof,
   issueMailboxRecovery,
   openMailboxRecovery,
+  readMailboxProof,
   readMailboxRecovery,
 } from '../../src/signin/email/recovery';
 
@@ -84,6 +87,67 @@ describe('mailbox recovery', () => {
       ).toBeNull();
       time.mockReturnValue(now + 600_000);
       expect(await openMailboxRecovery(key, sealed)).toBeNull();
+    } finally {
+      time.mockRestore();
+    }
+  });
+});
+
+describe('mailbox proof', () => {
+  const proof = {
+    accountId: 'original-account',
+    email: 'person@example.com',
+    method: 'email_code' as const,
+    observedAt: new Date(now).toISOString(),
+    returnTo: '/authorize?client_id=fixture',
+  };
+
+  async function issuedProof(observedAt = proof.observedAt) {
+    const cookie = await issueMailboxProof(key, { ...proof, observedAt });
+    if (cookie === null) throw new Error('fixture proof did not seal');
+    const pair = cookie.split(';')[0];
+    return { cookie, pair, sealed: pair.slice(pair.indexOf('=') + 1) };
+  }
+
+  it('rides a cross-site provider callback for ten minutes and clears with the same attributes', async () => {
+    const time = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      const { cookie, sealed } = await issuedProof();
+      expect(cookie).toBe(
+        `__Host-uts_mailbox_proof=${sealed}; Path=/; Max-Age=600; Secure; HttpOnly; SameSite=None`
+      );
+      expect(CLEARED_MAILBOX_PROOF).toBe(
+        '__Host-uts_mailbox_proof=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=None'
+      );
+    } finally {
+      time.mockRestore();
+    }
+  });
+
+  it('opens only one cookie for its own return path, purpose and lifetime', async () => {
+    const time = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      const { pair, sealed } = await issuedProof();
+      const { returnTo, ...claims } = proof;
+      expect(await readMailboxProof(request(pair), key, returnTo)).toEqual({
+        sealed,
+        claims: { ...claims, returnToHash: expect.any(String) },
+      });
+      const recovery = (await issued()).sealed;
+      for (const [header, path] of [
+        ['', returnTo],
+        [`${pair}; ${pair}`, returnTo],
+        [pair, '/authorize?client_id=changed'],
+        [`__Host-uts_mailbox_proof=${recovery}`, returnTo],
+        [`__Host-uts_mailbox_proof=${sealed}*`, returnTo],
+        [`__Host-uts_mailbox_proof=${'A'.repeat(3801)}`, returnTo],
+      ] as const)
+        expect(await readMailboxProof(request(header), key, path)).toBeNull();
+      expect(await readMailboxProof(request(pair), new Uint8Array(32), returnTo)).toBeNull();
+      const future = (await issuedProof(new Date(now + 1).toISOString())).pair;
+      expect(await readMailboxProof(request(future), key, returnTo)).toBeNull();
+      time.mockReturnValue(now + 600_000);
+      expect(await readMailboxProof(request(pair), key, returnTo)).toBeNull();
     } finally {
       time.mockRestore();
     }

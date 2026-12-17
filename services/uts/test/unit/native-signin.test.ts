@@ -379,6 +379,7 @@ function settlingEmailDeps() {
     verifyEmailCode: async () => ({
       outcome: 'redeemed_email',
       turnstilePassed: false,
+      bound: true,
       email: EMAIL,
       returnTo: '/signin/done',
     }),
@@ -1069,6 +1070,7 @@ describe('native sign-in token', () => {
       verifyEmailCode: async () => ({
         outcome: 'redeemed_email',
         turnstilePassed: false,
+        bound: true,
         email: EMAIL,
         returnTo: '/signin/done',
       }),
@@ -1151,6 +1153,7 @@ describe('native sign-in token', () => {
       verifyEmailCode: async () => ({
         outcome: 'redeemed_email',
         turnstilePassed: false,
+        bound: true,
         email: EMAIL,
         returnTo: '/signin/done',
       }),
@@ -1335,6 +1338,7 @@ describe('native sign-in token', () => {
       verifyEmailCode: async () => ({
         outcome: 'redeemed_email',
         turnstilePassed: false,
+        bound: true,
         email: EMAIL,
         returnTo: '/signin/done',
       }),

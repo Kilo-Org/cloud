@@ -9,7 +9,12 @@ import {
 } from './organization-membership.js';
 import type { Platform } from './platform.js';
 import { parsePersistedPrepareSpec } from './prepare-spec.js';
-import { readWorkspaceSpec, type WorkspaceSpecRecord } from './workspace-spec.js';
+import type { GrantRepositories } from '../../sandbox-control/session-credential-members.js';
+import {
+  isSandboxV1Workspace,
+  readWorkspaceSpec,
+  type WorkspaceSpecRecord,
+} from './workspace-spec.js';
 import {
   issueWorkspaceScmGrant,
   readWorkspaceScmGrant,
@@ -35,6 +40,20 @@ import {
  * use, and when it is renewed or revoked. Storage and capability rules live in
  * `workspace-scm-grant.ts`.
  */
+
+/**
+ * Which grant holds the repositories of a chat on this sandbox. On a sandbox v1 workspace the
+ * workspace grant does, and the chat mints none (spec: Repository credentials rule 6).
+ */
+export type ChatRepositories =
+  /** Not a sandbox v1 workspace: the chat's own grant holds its repositories. */
+  | { kind: 'session' }
+  /** A sandbox v1 workspace that clones nothing. */
+  | { kind: 'none' }
+  /** The current workspace grant's repositories, with its aliases. */
+  | { kind: 'workspace'; repositories: GrantRepositories }
+  /** A sandbox v1 workspace that clones repositories, with no grant for this allocation. */
+  | { kind: 'unavailable' };
 
 /** The allocation still serves a grant issued for `allocationId`. */
 function serves(state: Pick<AllocationState, 'kind' | 'allocationId'>, allocationId: string) {
@@ -184,6 +203,30 @@ export function createWorkspaceScm(
     return grant;
   }
 
+  function chatRepositories(
+    state: Pick<AllocationState, 'kind' | 'allocationId'>
+  ): ChatRepositories {
+    const workspace = readWorkspaceSpec(db);
+    if (workspace === null || !isSandboxV1Workspace(workspace)) return { kind: 'session' };
+    const prepared =
+      workspace.prepareSpecJson === null
+        ? null
+        : parsePersistedPrepareSpec(workspace.prepareSpecJson);
+    if (prepared !== null && workspaceScmTargets(prepared).length === 0) return { kind: 'none' };
+    const grant = authority(state);
+    if (prepared === null || grant === null) return { kind: 'unavailable' };
+    return {
+      kind: 'workspace',
+      repositories: {
+        repository: grant.repository,
+        scm: grant.scm,
+        ...(grant.additionalRepositories === undefined
+          ? {}
+          : { additionalRepositories: grant.additionalRepositories }),
+      },
+    };
+  }
+
   /**
    * The grant a preparation on `allocationId` clones with, or null when it clones nothing.
    * Runs outside the serial queue; the caller persists it at its handoff fence. A transient
@@ -276,6 +319,7 @@ export function createWorkspaceScm(
   return {
     issueForPrepare,
     authority,
+    chatRepositories,
     /** Stores a capability that admission renewed for the grant it read. */
     persist(grant: WorkspaceScmGrant): void {
       if (sameGrant(readWorkspaceScmGrant(db), grant)) writeWorkspaceScmGrant(db, grant);

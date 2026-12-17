@@ -50,9 +50,11 @@ import { awsEc2Ref } from '../../src/sandbox-control/aws-ec2-lifecycle.js';
 import { parseControlPlaneCredential } from '../../src/sandbox-control/managed-credential.js';
 import {
   readWorkspaceScmGrant,
+  revokeWorkspaceScmGrant,
   writeWorkspaceScmGrant,
   type WorkspaceScmGrant,
 } from '../../src/control-plane/sandbox/workspace-scm-grant.js';
+import { listScopeGrants, writeScopeGrant } from '../../src/control-plane/sandbox/scope-grants.js';
 import { awsEc2WorkspaceStorage } from '../../src/control-plane/sandbox/aws-ec2-storage.js';
 import type { AwsEc2Workspace } from '../../src/sandbox-control/aws-ec2-lifecycle.js';
 import { createControlPlaneCredential } from '../../src/sandbox-control/managed-credential.js';
@@ -3981,7 +3983,7 @@ describe('sandbox v1 workspace SCM admission', () => {
       expect((await stub.getWorkspaceSandboxStatus()).workspace?.desiredState).toBe('ready')
     );
     const refused = kind === 'aws-ec2' ? expect.objectContaining({ ok: false }) : null;
-    return { stub, alias, admit, admitted, refused };
+    return { stub, wrapper, alias, admit, admitted, refused };
   }
 
   async function changeGrant(
@@ -4212,6 +4214,155 @@ describe('sandbox v1 workspace SCM admission', () => {
       const sandbox = await readySandbox(kind);
       await expect(sandbox.admit(sandbox.alias)).resolves.toEqual(sandbox.admitted);
       await expect(attempt(sandbox)).resolves.toEqual(sandbox.refused);
+    });
+
+    /** Registers one chat on the ready repository sandbox, as the v1 chat route builds it. */
+    async function prepareChat(stub: Sandbox['stub']) {
+      const kiloSessionId = 'ses_bbbbbbbbbbbbbbbbbbbbbbbbbb';
+      await runInDurableObject(stub, async instance => {
+        const peer = createRuntimeProxyMintingPeer(instance.env, () => ({
+          userId: USER_ID,
+          kiloSessionId,
+        }));
+        Object.assign(instance, {
+          sessionPeerFor: (_ownerId: string, sessionId: string) => peer(sessionId),
+        });
+      });
+      const sandboxId = 'ses-0123456789abcdef';
+      const metadata = chatMetadata({
+        auth: { principal: { userId: USER_ID, orgId: null } } as never,
+        handle: {
+          row: {
+            worktreeId: WORKSPACE_ID,
+            userId: USER_ID,
+            orgId: null,
+            runtimeLocations: [],
+            gitUrl: 'https://github.com/o/r',
+            gitBranch: null,
+            deletionStartedAt: null,
+            deletionCompletedAt: null,
+            createdAt: '2026-12-10T00:00:00.000Z',
+            updatedAt: '2026-12-10T00:00:00.000Z',
+          },
+          control: {} as never,
+          status: 'running',
+          sandboxId: sandboxId as never,
+          runtime: null,
+          summaryUnavailable: false,
+        },
+        spec: spec({
+          mode: 'repository',
+          repositories: [{ fullName: 'o/r' }],
+          ...(kind === 'aws-ec2' ? ec2Placement : {}),
+        }),
+        cloudAgentSessionId: 'workspace_66666666-6666-4666-8666-666666666666',
+        kiloSessionId,
+        runtimeAuth: { kilocodeToken: FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN } as never,
+        model: 'kilo/test',
+      });
+      return stub.prepare(
+        buildControlPlaneSessionRegistration(
+          metadata,
+          buildControlPlaneSandboxSelection(metadata, env as never, sandboxId as never)
+        )
+      );
+    }
+
+    const scopeGrants = (stub: Sandbox['stub']) =>
+      runInDurableObject(stub, async (_instance, state) =>
+        listScopeGrants(drizzle(state.storage, { logger: false }))
+      );
+
+    it('gives a chat the workspace alias and mints no repository authority for it', async () => {
+      let issued = 0;
+      const broker = createFakeCredentialBroker();
+      const { stub, wrapper, alias, admit, admitted } = await readySandbox(kind, {
+        GIT_TOKEN_SERVICE: {
+          ...broker,
+          issueGitHubSessionCapability: (params: { githubRepo?: string }) => {
+            issued += 1;
+            return broker.issueGitHubSessionCapability(params);
+          },
+        },
+      });
+      const issuedForWorkspace = issued;
+      await expect(prepareChat(stub)).resolves.toMatchObject({ state: 'preparing' });
+      const frame = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit'], 5000);
+      if (frame?.type !== 'session.prepare') throw new Error('Expected a chat preparation');
+      // The chat writes the same Git record the sandbox preparation wrote.
+      expect(frame.spec.git?.token).toBe(alias);
+      expect(frame.credentials?.git?.token).toBe(alias);
+      expect(frame.spec.env?.GH_TOKEN).toBe(alias);
+      expect(issued).toBe(issuedForWorkspace);
+      const grants = await scopeGrants(stub);
+      expect(grants).toHaveLength(1);
+      expect(grants[0]).not.toHaveProperty('repository');
+      expect(grants[0]).not.toHaveProperty('scm');
+      expect(grants[0]).not.toHaveProperty('additionalRepositories');
+      await expect(admit(alias)).resolves.toEqual(admitted);
+    });
+
+    it('fails a chat at once when the workspace grant is gone', async () => {
+      const { stub, alias, admit, refused } = await readySandbox(kind);
+      await runInDurableObject(stub, async (_instance, state) => {
+        revokeWorkspaceScmGrant(drizzle(state.storage, { logger: false }));
+      });
+      await expect(prepareChat(stub)).resolves.toMatchObject({
+        state: 'failed',
+        reason: 'repository_access_failed',
+      });
+      expect(await scopeGrants(stub)).toEqual([]);
+      await expect(admit(alias)).resolves.toEqual(refused);
+    });
+
+    /** A ready chat on the sandbox, whose grant is then moved inside its renewal window. */
+    async function readyChat(sandbox: Sandbox, patch: (db: ReturnType<typeof drizzle>) => void) {
+      await expect(prepareChat(sandbox.stub)).resolves.toMatchObject({ state: 'preparing' });
+      const frame = await sandbox.wrapper.nextSkipping(
+        ['heartbeat_ack', 'sandbox.process.credit'],
+        5000
+      );
+      if (frame?.type !== 'session.prepare') throw new Error('Expected a chat preparation');
+      const sessionId = frame.spec.sessionId;
+      sandbox.wrapper.send({ type: 'session.ready', sessionId });
+      await waitFor(async () =>
+        expect((await sandbox.stub.status({ sessionId })).view.state).toBe('ready')
+      );
+      await runInDurableObject(sandbox.stub, async (_instance, state) => {
+        const db = drizzle(state.storage, { logger: false });
+        patch(db);
+        const [grant] = listScopeGrants(db);
+        writeScopeGrant(db, { ...grant, expiresAt: Date.now() + 60_000 });
+      });
+      return sessionId;
+    }
+
+    it('retires a repository alias a chat held before this change at its next renewal', async () => {
+      const sandbox = await readySandbox(kind);
+      const { stub, wrapper, alias, admit, admitted, refused } = sandbox;
+      // Before this change, a chat grant held its own alias for the workspace's repository.
+      const legacy = `${alias.slice(0, -1)}${alias.endsWith('0') ? '1' : '0'}`;
+      await readyChat(sandbox, db => {
+        const workspace = readWorkspaceScmGrant(db);
+        if (workspace === null) throw new Error('Expected a workspace grant');
+        const [grant] = listScopeGrants(db);
+        writeScopeGrant(db, {
+          ...grant,
+          repository: workspace.repository,
+          scm: { ...workspace.scm, alias: legacy },
+        });
+      });
+      await expect(admit(legacy)).resolves.toEqual(admitted);
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      const frame = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit'], 5000);
+      // The renewal rewrites the chat's Git record with the workspace alias.
+      expect(frame).toMatchObject({ type: 'session.credentials', git: { token: alias } });
+      const [renewed] = await scopeGrants(stub);
+      expect(renewed?.expiresAt).toBeGreaterThan(Date.now() + 60_000);
+      expect(renewed).not.toHaveProperty('repository');
+      expect(renewed).not.toHaveProperty('scm');
+      await expect(admit(legacy)).resolves.toEqual(refused);
+      await expect(admit(alias)).resolves.toEqual(admitted);
     });
   });
 });

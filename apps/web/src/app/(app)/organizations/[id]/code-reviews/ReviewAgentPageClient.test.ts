@@ -58,8 +58,12 @@ jest.mock('@/components/auth/GitHubLogo', () => ({ GitHubLogo: () => null }));
 jest.mock('@/components/auth/GitLabLogo', () => ({ GitLabLogo: () => null }));
 jest.mock('@/components/auth/BitbucketLogo', () => ({ BitbucketLogo: () => null }));
 jest.mock('@/components/code-reviews/ReviewConfigForm', () => ({
-  ReviewConfigForm: ({ platform }: { platform: string }) =>
-    createElement('div', { 'data-testid': 'review-config', 'data-platform': platform }),
+  ReviewConfigForm: ({ platform, canManage }: { platform: string; canManage?: boolean }) =>
+    createElement('div', {
+      'data-testid': 'review-config',
+      'data-platform': platform,
+      'data-can-manage': String(canManage),
+    }),
 }));
 jest.mock('@/components/code-reviews/BitbucketReviewConfigForm', () => ({
   BitbucketReviewConfigForm: () => createElement('div', { 'data-testid': 'bitbucket-config' }),
@@ -84,7 +88,8 @@ jest.mock('@/lib/integrations/validate-return-path', () => ({
   validateReturnPath: (path: string) => path,
 }));
 jest.mock('@kilocode/app-shared/organizations', () => ({
-  canManageOrganizationBilling: () => true,
+  canManageOrganizationBilling: (role?: string) =>
+    role === 'owner' || role === 'admin' || role === 'billing_manager',
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   isLocalCodeReviewDevelopmentEnabled: () => false,
@@ -198,7 +203,7 @@ describe('ReviewAgentPageClient URL tab state', () => {
     });
   }
 
-  async function pageClientProps(search: Record<string, string | undefined>) {
+  async function pageClientProps(search: Record<string, string | undefined>, role = 'owner') {
     const { default: ReviewAgentPage } = await import('./page');
     const element = await ReviewAgentPage({
       params: Promise.resolve({ id: 'org-1' }),
@@ -211,7 +216,7 @@ describe('ReviewAgentPageClient URL tab state', () => {
     };
     return render({
       organization: { id: 'org-1', name: 'Acme' },
-      role: 'owner',
+      role,
     }).props;
   }
 
@@ -261,6 +266,30 @@ describe('ReviewAgentPageClient URL tab state', () => {
     expect(mockPush).toHaveBeenLastCalledWith('/organizations/org-1/code-reviews');
     expect(container.querySelector('[data-testid="review-config"]')).not.toBeNull();
   });
+
+  it.each(['github', 'gitlab'] as const)(
+    'forwards the billing permission to ReviewConfigForm on the %s config tab',
+    async platform => {
+      const ownerProps = await pageClientProps({ platform }, 'owner');
+      expect(ownerProps.canManageGitLab).toBe(true);
+      renderClient(ownerProps);
+      const ownerForm = container.querySelector('[data-testid="review-config"]');
+      expect(ownerForm?.getAttribute('data-platform')).toBe(platform);
+      expect(ownerForm?.getAttribute('data-can-manage')).toBe('true');
+
+      if (root) act(() => root?.unmount());
+      root = undefined;
+      cleanup?.();
+      cleanup = undefined;
+
+      const memberProps = await pageClientProps({ platform }, 'member');
+      expect(memberProps.canManageGitLab).toBe(false);
+      renderClient(memberProps);
+      const memberForm = container.querySelector('[data-testid="review-config"]');
+      expect(memberForm?.getAttribute('data-platform')).toBe(platform);
+      expect(memberForm?.getAttribute('data-can-manage')).toBe('false');
+    }
+  );
 
   it('preserves platform and returnTo when switching GitLab tabs', async () => {
     renderClient({

@@ -1413,6 +1413,7 @@ export type OrganizationPicker = {
   organizations: readonly {
     id: string;
     name: string;
+    canManageServiceAccounts?: boolean;
     serviceAccounts?: readonly { kiloUserId: string; name: string }[];
   }[];
   selected: string | null;
@@ -1454,9 +1455,9 @@ function organizationPicker(
   // The selected organization decides whether Allow needs the step-up, so the option itself says
   // it: a browser without the script keeps the gate, and the script moves it with the selection.
   const options = picker.organizations
-    .map(({ id, name }) => {
+    .map(({ id, name, canManageServiceAccounts }) => {
       const binding = bindings?.get(id);
-      return `<option value="${escapeHtml(id)}"${picker.requireExplicitChoice === true || picker.selected !== id ? '' : ' selected'}${binding === undefined ? '' : ` data-approval-binding="${escapeHtml(binding)}"`}${stepUp?.required === true && stepUp.consentedOrgs?.has(id) !== true ? ' data-step-up="true"' : ''}>${escapeHtml(name.length > 0 ? name : id)}</option>`;
+      return `<option value="${escapeHtml(id)}"${picker.requireExplicitChoice === true || picker.selected !== id ? '' : ' selected'}${binding === undefined ? '' : ` data-approval-binding="${escapeHtml(binding)}"`}${stepUp?.required === true && stepUp.consentedOrgs?.has(id) !== true ? ' data-step-up="true"' : ''}${canManageServiceAccounts === true ? ' data-can-manage-sa="true"' : ''}>${escapeHtml(name.length > 0 ? name : id)}</option>`;
     })
     .join('');
   const explicit = picker.requireExplicitChoice === true;
@@ -1511,6 +1512,7 @@ export type ConsentView = {
   allowServiceAccount?: boolean;
   /** Submitted Service Account ID preserved across form re-renders. */
   serviceAccountId?: string;
+  newServiceAccountName?: string;
 };
 
 function consentBoxes(lines: ConsentView['lines'], checkedScopes?: ReadonlySet<string>): string {
@@ -1610,6 +1612,10 @@ export function consentPage(view: ConsentView): Response {
             organization.serviceAccounts !== undefined && organization.serviceAccounts.length > 0
         )
       : [];
+  const hasAnyManageableOrg =
+    view.allowServiceAccount &&
+    picker !== undefined &&
+    picker.organizations.some(organization => organization.canManageServiceAccounts === true);
   const serviceAccountOptions = orgsWithServiceAccounts
     .map(organization => {
       const label = organization.name.length > 0 ? organization.name : organization.id;
@@ -1622,15 +1628,27 @@ export function consentPage(view: ConsentView): Response {
       return `<optgroup label="${escapeHtml(label)}" data-org-id="${escapeHtml(organization.id)}">${items}</optgroup>`;
     })
     .join('');
+  const createOption = hasAnyManageableOrg
+    ? `<option value="__create__"${view.serviceAccountId === '__create__' ? ' selected' : ''}>+ Create new Service Account…</option>`
+    : '';
+  const showNewNameInitially = view.serviceAccountId === '__create__';
   const serviceAccountField =
-    view.allowServiceAccount && orgsWithServiceAccounts.length > 0
+    view.allowServiceAccount && (orgsWithServiceAccounts.length > 0 || hasAnyManageableOrg)
       ? `<fieldset id="consent-service-account-fieldset" class="picker">
 <legend>Act as Organization Service Account (optional)</legend>
 <label for="consent-service-account">Account</label>
 <select id="consent-service-account" name="service_account_id" aria-describedby="consent-service-account-hint"${requiresStepUp ? ' data-session-stale="true"' : ''}>
-<option value="">My own account</option>${serviceAccountOptions}
+<option value="">My own account</option>${serviceAccountOptions}${createOption}
 </select>
-<p class="hint" id="consent-service-account-hint">Org owners/admins: select an active Service Account to connect this app as an org bot instead of your personal account.</p>
+${
+  hasAnyManageableOrg
+    ? `<div id="consent-new-service-account-row"${showNewNameInitially ? '' : ' hidden'}>
+<label for="consent-new-service-account-name">New Service Account name</label>
+<input id="consent-new-service-account-name" name="new_service_account_name" type="text" maxlength="100" autocomplete="off" placeholder="e.g. Agency Automation Bot"${view.newServiceAccountName ? ` value="${escapeHtml(view.newServiceAccountName)}"` : ''}${showNewNameInitially ? ' required' : ''} />
+</div>`
+    : ''
+}
+<p class="hint" id="consent-service-account-hint">Org owners/admins: select an active Service Account or create a new one inline to connect this app as an org bot instead of your personal account.</p>
 </fieldset>`
       : '';
   const formBody = noEligibleOrganization

@@ -3,7 +3,10 @@ import { NextResponse } from 'next/server';
 import { TRPCError } from '@trpc/server';
 import type { GetAuthResponse } from '@kilocode/web-shared/lib/user/server';
 import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  assertSignedOrganizationScope,
+  ensureMemberOrganizationAccess,
+} from '@kilocode/web-shared/routers/organizations/utils';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import { safeCallbackContext } from '@/lib/integrations/oauth/callback-safety';
@@ -131,6 +134,16 @@ async function handleLinearBotLinkCallback(
     return htmlPage('Link Failed', 'No matching Linear integration was found.', 404);
   }
 
+  try {
+    assertSignedOrganizationScope(auth, integration.owned_by_organization_id);
+  } catch (error) {
+    if (!(error instanceof TRPCError)) throw error;
+    if (error.code === 'FORBIDDEN') {
+      return htmlPage('Link Failed', error.message, 403);
+    }
+    throw error;
+  }
+
   if (!(await getBotPlatform(PLATFORM.LINEAR)).isEnabledForBot(integration)) {
     return htmlPage('Link Unavailable', 'Linear linking is not enabled for this integration.', 404);
   }
@@ -246,6 +259,24 @@ export async function handleLinearOAuthCallback(request: NextRequest) {
     const code = searchParams.get('code');
     const error = searchParams.get('error');
     const verifiedOwner = verified?.owner ?? null;
+    const verifiedOwnerParsed = verifiedOwner ? parseOAuthStateOwner(verifiedOwner) : null;
+
+    if (actor.status === 'web_session') {
+      try {
+        assertSignedOrganizationScope(
+          actor.auth,
+          verifiedOwnerParsed?.type === 'org' ? verifiedOwnerParsed.id : undefined
+        );
+      } catch (error) {
+        if (!(error instanceof TRPCError)) throw error;
+        if (error.code === 'FORBIDDEN') {
+          return NextResponse.redirect(
+            new URL(oauthCallbackRedirectPath(request, '/integrations?error=unauthorized'), APP_URL)
+          );
+        }
+        throw error;
+      }
+    }
 
     if (error) {
       await cancelMissingCodeProviderOAuthAttempt({ state, user, provider: 'linear' });

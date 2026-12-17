@@ -34,6 +34,9 @@ const mockConsumeProviderOAuthAttempt = jest.fn(async (_input: unknown) => true)
 
 jest.mock('@kilocode/web-shared/lib/user/server');
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
+  ...jest.requireActual<Record<string, unknown>>(
+    '@kilocode/web-shared/routers/organizations/utils'
+  ),
   ensureMemberOrganizationAccess: jest.fn(),
 }));
 jest.mock('@/lib/slack-bot/model-allow-list', () => ({
@@ -45,6 +48,7 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   SLACK_CLIENT_ID: 'test-slack-client-id',
 }));
 jest.mock('@sentry/nextjs', () => ({
+  ...jest.requireActual<object>('@sentry/nextjs'),
   captureException: jest.fn(),
   captureMessage: jest.fn(),
 }));

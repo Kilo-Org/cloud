@@ -4,6 +4,7 @@ import { TRPCError } from '@trpc/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { assertSignedOrganizationScope } from '@kilocode/web-shared/routers/organizations/utils';
 import { buildInteractiveOrganizationSsoContext } from '@/lib/integrations/oauth/common';
 import { createLinearBotLinkState } from '@/lib/bot/linear-link-state';
 import { verifyLinearLinkToken } from '@/lib/bot/linear-link-token';
@@ -81,6 +82,16 @@ export async function GET(request: NextRequest) {
 
   if (integration.platform_installation_id !== verifiedToken.organizationId) {
     return errorPage('Link Failed', 'No matching Linear integration was found.', 404);
+  }
+
+  try {
+    assertSignedOrganizationScope(auth, integration.owned_by_organization_id);
+  } catch (error) {
+    if (!(error instanceof TRPCError)) throw error;
+    if (error.code === 'FORBIDDEN') {
+      return errorPage('Access Denied', error.message, 403);
+    }
+    throw error;
   }
 
   if (!(await getBotPlatform(PLATFORM.LINEAR)).isEnabledForBot(integration)) {

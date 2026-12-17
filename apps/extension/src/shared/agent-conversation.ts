@@ -391,18 +391,31 @@ export const groupConversationEvents = (
   return groupedItems;
 };
 
+const getConversationItemScrollSignature = (item: GroupedConversationItem): string => {
+  if (item.type === 'tool-exchange') {
+    return `${item.toolCall.id}:${item.result?.id ?? 'running'}`;
+  }
+
+  const { event } = item;
+
+  return event.type === 'message' || event.type === 'thinking'
+    ? `${event.id}:${event.text.length}`
+    : event.id;
+};
+
 /* eslint-disable max-lines */
-export const getConversationScrollKey = (items: GroupedConversationItem[]): string =>
-  items
-    .map(item => {
-      if (item.type === 'tool-exchange') {
-        return `${item.toolCall.id}:${item.result?.id ?? 'running'}`;
-      }
+export const getConversationScrollKey = (items: GroupedConversationItem[]): string => {
+  if (items.length === 0) {
+    return '';
+  }
 
-      const { event } = item;
+  const tail = items.at(-1);
 
-      return event.type === 'message' || event.type === 'thinking'
-        ? `${event.id}:${event.text.length}`
-        : event.id;
-    })
-    .join('|');
+  if (tail === undefined) {
+    return '';
+  }
+
+  const tailSignature = getConversationItemScrollSignature(tail);
+
+  return items.length === 1 ? tailSignature : `${items.length}|${tailSignature}`;
+};

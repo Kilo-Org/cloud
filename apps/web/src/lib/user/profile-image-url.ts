@@ -186,7 +186,10 @@ export function validateEditableDisplayName(
   if (/[@＠]/u.test(trimmed)) {
     return { ok: false, error: 'Display name cannot contain @' };
   }
-  if (!isSearchableDisplayName(trimmed)) {
+  if (
+    !isSearchableDisplayName(trimmed) ||
+    !/[\p{L}\p{N}]/u.test(trimmed.replace(/[\u115f\u1160\u2800\u3164\uffa0]/g, ''))
+  ) {
     return { ok: false, error: 'Enter a valid display name' };
   }
   return { ok: true, value: trimmed };
@@ -195,7 +198,8 @@ export function validateEditableDisplayName(
 /**
  * Syncs `kilocode_users.google_user_name` from an interactive WorkOS SSO profile.
  * When `userEdited` is false, valid non-fallback IdP renames replace the stored name.
- * When `userEdited` is true, the user's chosen name is preserved unless it is non-searchable.
+ * When `userEdited` is true, any searchable user-chosen name (including one matching an
+ * email local part) is preserved; only non-searchable stored names are repaired.
  */
 export function syncSsoDisplayName(
   existingName: unknown,
@@ -204,6 +208,7 @@ export function syncSsoDisplayName(
   options: { userEdited: boolean; incomingHandle?: string | null } = { userEdited: false }
 ): string | null {
   if (options.userEdited) {
+    if (isSearchableDisplayName(existingName)) return null;
     return backfillSearchableDisplayName(existingName, incomingName, email, options.incomingHandle);
   }
   if (typeof incomingName !== 'string' || !isSearchableDisplayName(incomingName)) return null;

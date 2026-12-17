@@ -303,9 +303,12 @@ describe('syncSsoDisplayName', () => {
     ).toBeNull();
   });
 
-  test('preserves a user-edited display name across SSO renames while still repairing unsearchable names', () => {
+  test('preserves a user-edited display name across SSO renames (including local-part choices) while still repairing unsearchable names', () => {
     expect(
       syncSsoDisplayName('Ada Custom', 'Ada Lovelace', 'ada@example.com', { userEdited: true })
+    ).toBeNull();
+    expect(
+      syncSsoDisplayName('ada', 'Ada Lovelace', 'ada@example.com', { userEdited: true })
     ).toBeNull();
     expect(
       syncSsoDisplayName('ada@example.com', 'Ada Lovelace', 'ada@example.com', {
@@ -327,10 +330,14 @@ describe('validateEditableDisplayName', () => {
     });
   });
 
-  test('rejects blank, overlong, email-like, and placeholder names', () => {
+  test('rejects blank, invisible-blank, overlong, email-like, and placeholder names', () => {
     expect(validateEditableDisplayName('   ')).toEqual({
       ok: false,
       error: 'Display name is required',
+    });
+    expect(validateEditableDisplayName('\u3164\u2800')).toEqual({
+      ok: false,
+      error: 'Enter a valid display name',
     });
     expect(validateEditableDisplayName('a'.repeat(MAX_SELF_SERVE_DISPLAY_NAME_LENGTH + 1))).toEqual(
       {

@@ -91,7 +91,7 @@ export function UserProfileCard({
         displayName={name}
         linkedinUrl={linkedinUrl}
         githubUrl={githubUrl}
-        githubLinkedViaOAuth={githubOAuthDisplayName !== null}
+        githubLinkedViaOAuth={Boolean(githubOAuthDisplayName)}
       />
     </>
   );

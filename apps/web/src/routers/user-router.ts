@@ -21,10 +21,7 @@ import {
   unlinkAuthProviderFromUser,
 } from '@/lib/user';
 import { capitalize } from '@/lib/utils';
-import {
-  isSearchableDisplayName,
-  MAX_SELF_SERVE_DISPLAY_NAME_LENGTH,
-} from '@/lib/user/profile-image-url';
+import { validateEditableDisplayName } from '@/lib/user/profile-image-url';
 import {
   sendAccountDeletionConfirmationEmail,
   sendAccountDeletionSupportNotification,
@@ -2103,18 +2100,13 @@ export const userRouter = createTRPCRouter({
       z.object({
         display_name: z
           .string()
-          .trim()
-          .min(1, 'Display name is required')
-          .max(
-            MAX_SELF_SERVE_DISPLAY_NAME_LENGTH,
-            `Display name must be ${MAX_SELF_SERVE_DISPLAY_NAME_LENGTH} characters or fewer`
-          )
-          .refine(val => !/[@＠]/u.test(val), {
-            message: 'Display name cannot contain @',
+          .superRefine((val, ctx) => {
+            const result = validateEditableDisplayName(val);
+            if (!result.ok) {
+              ctx.addIssue({ code: z.ZodIssueCode.custom, message: result.error });
+            }
           })
-          .refine(val => isSearchableDisplayName(val), {
-            message: 'Enter a valid display name',
-          })
+          .transform(val => val.trim())
           .optional(),
         linkedin_url: z
           .string()

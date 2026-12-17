@@ -26,6 +26,7 @@ import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import {
   backfillSearchableDisplayName,
+  isSearchableDisplayName,
   syncSsoDisplayName,
   validHttpsImageUrl,
 } from './profile-image-url';
@@ -528,6 +529,7 @@ export async function findAndSyncExistingUser(args: CreateOrUpdateUserArgs) {
   const validatedImageUrl = validHttpsImageUrl(args.google_user_image_url);
   const imageUrlChanged =
     validatedImageUrl !== null && existingUser.google_user_image_url !== validatedImageUrl;
+  const userEditedName = existingUser.display_name_edited_at !== null;
   const backfilledName =
     args.provider === 'workos' && args.hosted_domain !== null
       ? syncSsoDisplayName(
@@ -535,23 +537,24 @@ export async function findAndSyncExistingUser(args: CreateOrUpdateUserArgs) {
           args.google_user_name,
           [existingUser.google_user_email, args.google_user_email],
           {
-            userEdited: existingUser.display_name_edited_at !== null,
+            userEdited: userEditedName,
             incomingHandle: args.display_name,
           }
         )
-      : backfillSearchableDisplayName(
-          existingUser.google_user_name,
-          args.google_user_name,
-          [existingUser.google_user_email, args.google_user_email],
-          args.display_name
-        );
-  if (hostedDomainChanged || imageUrlChanged || backfilledName !== null) {
+      : userEditedName && isSearchableDisplayName(existingUser.google_user_name)
+        ? null
+        : backfillSearchableDisplayName(
+            existingUser.google_user_name,
+            args.google_user_name,
+            [existingUser.google_user_email, args.google_user_email],
+            args.display_name
+          );
+  if (hostedDomainChanged || imageUrlChanged) {
     await db
       .update(kilocode_users)
       .set({
         ...(hostedDomainChanged ? { hosted_domain: args.hosted_domain } : {}),
         ...(imageUrlChanged ? { google_user_image_url: validatedImageUrl } : {}),
-        ...(backfilledName !== null ? { google_user_name: backfilledName } : {}),
       })
       .where(eq(kilocode_users.id, existingUser.id));
     if (hostedDomainChanged) {
@@ -564,7 +567,18 @@ export async function findAndSyncExistingUser(args: CreateOrUpdateUserArgs) {
     if (imageUrlChanged) {
       existingUser.google_user_image_url = validatedImageUrl;
     }
-    if (backfilledName !== null) {
+  }
+  if (backfilledName !== null) {
+    // Guard unlocked writes against racing with a concurrent user.updateProfile edit.
+    const nameWhere = userEditedName
+      ? eq(kilocode_users.id, existingUser.id)
+      : and(eq(kilocode_users.id, existingUser.id), isNull(kilocode_users.display_name_edited_at));
+    const [updatedName] = await db
+      .update(kilocode_users)
+      .set({ google_user_name: backfilledName })
+      .where(nameWhere)
+      .returning({ id: kilocode_users.id });
+    if (updatedName) {
       existingUser.google_user_name = backfilledName;
     }
   }
@@ -827,10 +841,12 @@ export async function settleWorkosMethod(
             incomingHandle: args.display_name,
           }
         )
-      : backfillSearchableDisplayName(user.google_user_name, args.google_user_name, [
-          user.google_user_email,
-          args.google_user_email,
-        ]);
+      : user.display_name_edited_at !== null && isSearchableDisplayName(user.google_user_name)
+        ? null
+        : backfillSearchableDisplayName(user.google_user_name, args.google_user_name, [
+            user.google_user_email,
+            args.google_user_email,
+          ]);
   const [linked] = await tx
     .insert(user_auth_provider)
     .values({
@@ -1703,12 +1719,16 @@ export async function linkAccountToExistingUser(
   const validatedImageUrl = validHttpsImageUrl(authProviderData.google_user_image_url);
   const imageUrlChanged =
     validatedImageUrl !== null && existingUser.google_user_image_url !== validatedImageUrl;
-  const backfilledName = backfillSearchableDisplayName(
-    existingUser.google_user_name,
-    authProviderData.google_user_name,
-    [existingUser.google_user_email, authProviderData.google_user_email],
-    authProviderData.display_name
-  );
+  const backfilledName =
+    existingUser.display_name_edited_at !== null &&
+    isSearchableDisplayName(existingUser.google_user_name)
+      ? null
+      : backfillSearchableDisplayName(
+          existingUser.google_user_name,
+          authProviderData.google_user_name,
+          [existingUser.google_user_email, authProviderData.google_user_email],
+          authProviderData.display_name
+        );
   if (hostedDomainChanged || imageUrlChanged || backfilledName !== null) {
     await db
       .update(kilocode_users)

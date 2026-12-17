@@ -13,7 +13,10 @@ function parseUtcDateMs(date: string): number {
   return roundTrip === date ? parsed : Number.NaN;
 }
 
-function refineDateWindow(value: { startDate: string; endDate: string }, ctx: z.RefinementCtx): void {
+function refineDateWindow(
+  value: { startDate: string; endDate: string },
+  ctx: z.RefinementCtx
+): void {
   const startMs = parseUtcDateMs(value.startDate);
   const endMs = parseUtcDateMs(value.endDate);
   if (!Number.isFinite(startMs)) {
@@ -25,7 +28,11 @@ function refineDateWindow(value: { startDate: string; endDate: string }, ctx: z.
     return;
   }
   if (endMs < startMs) {
-    ctx.addIssue({ code: 'custom', path: ['endDate'], message: 'endDate must be on or after startDate' });
+    ctx.addIssue({
+      code: 'custom',
+      path: ['endDate'],
+      message: 'endDate must be on or after startDate',
+    });
     return;
   }
   const spanDays = Math.round((endMs - startMs) / (24 * 60 * 60 * 1000)) + 1;

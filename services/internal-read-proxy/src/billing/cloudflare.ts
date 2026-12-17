@@ -385,9 +385,7 @@ export async function executeCloudflareBilling(args: {
               'User-Agent': 'kilo-internal-read-proxy/1.0',
               'Content-Type': 'application/json',
             },
-            body: JSON.stringify(
-              buildGraphqlRequest(kind, args.body.startDate, args.body.endDate)
-            ),
+            body: JSON.stringify(buildGraphqlRequest(kind, args.body.startDate, args.body.endDate)),
             signal,
           };
     let response: Response;

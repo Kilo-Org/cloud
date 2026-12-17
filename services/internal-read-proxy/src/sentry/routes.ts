@@ -371,7 +371,12 @@ export function sentryRoutes(
               ...projectsOutput,
               rowCount: 0,
               encodedBody: new TextEncoder().encode(
-                JSON.stringify({ status: 'ok', durationMs: projectsOutput.durationMs, rowCount: 0, stats: [] })
+                JSON.stringify({
+                  status: 'ok',
+                  durationMs: projectsOutput.durationMs,
+                  rowCount: 0,
+                  stats: [],
+                })
               ),
             };
           }

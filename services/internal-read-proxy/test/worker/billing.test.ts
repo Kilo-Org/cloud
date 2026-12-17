@@ -324,7 +324,12 @@ describe('billing & sentry stats IRP routes for kwf-scanner', () => {
     });
     const { response, json } = await callRoute(
       PATHS.billingAwsCost,
-      { startDate: '2026-12-01', endDate: '2026-12-07', granularity: 'MONTHLY', groupBy: 'service_usage_type' },
+      {
+        startDate: '2026-12-01',
+        endDate: '2026-12-07',
+        granularity: 'MONTHLY',
+        groupBy: 'service_usage_type',
+      },
       fetchMock,
       {
         IRP_AWS_COST_ACCESS_KEY_ID: ['SYNTHETIC', 'CE', 'ACCESS', 'KEY'].join('_'),
@@ -360,7 +365,11 @@ describe('billing & sentry stats IRP routes for kwf-scanner', () => {
                 { name: 'totalBytes', type: 'int64' },
                 { name: 'hours', type: 'int64' },
               ],
-              columns: [['vercel', 'cloudflare-logpush'], [5000000000, 3000000000], [168, 168]],
+              columns: [
+                ['vercel', 'cloudflare-logpush'],
+                [5000000000, 3000000000],
+                [168, 168],
+              ],
             },
           ],
         }),
@@ -419,8 +428,14 @@ describe('billing & sentry stats IRP routes for kwf-scanner', () => {
       return new Response(
         JSON.stringify({
           groups: [
-            { by: { project: 101, category: 'error', outcome: 'accepted' }, totals: { 'sum(quantity)': 9001 } },
-            { by: { project: 999, category: 'error', outcome: 'accepted' }, totals: { 'sum(quantity)': 7777 } },
+            {
+              by: { project: 101, category: 'error', outcome: 'accepted' },
+              totals: { 'sum(quantity)': 9001 },
+            },
+            {
+              by: { project: 999, category: 'error', outcome: 'accepted' },
+              totals: { 'sum(quantity)': 7777 },
+            },
           ],
         }),
         { status: 200, headers: { 'content-type': 'application/json' } }

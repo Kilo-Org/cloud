@@ -8,11 +8,7 @@ import {
 } from '@kilocode/sts-contracts';
 import type { ProxyRoute, ProxyRouteDefinition } from '../routes';
 import { sha256Hex } from '../token-ledger';
-import {
-  readRequiredProxySecret,
-  readRequiredProxySecrets,
-  utf8ByteLength,
-} from '../upstream';
+import { readRequiredProxySecret, readRequiredProxySecrets, utf8ByteLength } from '../upstream';
 import { executeAwsCostExplorer } from './aws';
 import { executeAxiomIngestBilling } from './axiom';
 import { executeCloudflareBilling } from './cloudflare';

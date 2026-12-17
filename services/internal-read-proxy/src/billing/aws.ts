@@ -46,7 +46,9 @@ function nextDayDate(dateStr: string): string {
   return new Date(ms + 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
 }
 
-function groupBySpec(groupBy: InternalReadProxyBillingAwsGroupBy): readonly { Type: 'DIMENSION'; Key: string }[] {
+function groupBySpec(
+  groupBy: InternalReadProxyBillingAwsGroupBy
+): readonly { Type: 'DIMENSION'; Key: string }[] {
   switch (groupBy) {
     case 'service':
       return [{ Type: 'DIMENSION', Key: 'SERVICE' }];

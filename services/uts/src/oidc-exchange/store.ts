@@ -152,6 +152,7 @@ export async function listOidcPoliciesForOrg(
       .where(
         and(
           eq(oidcTrustPolicies.orgId, orgId),
+          sql`${oidcTrustPolicies.status} = 'active'`,
           ...(botUserId ? [eq(oidcTrustPolicies.botUserId, botUserId)] : [])
         )
       )

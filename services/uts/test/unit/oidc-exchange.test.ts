@@ -1,4 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import type { IdentityStore } from '../../src/db/client';
 import {
   isValidOidcSubjectPattern,
   matchOidcExtraClaims,
@@ -11,6 +14,7 @@ import {
   isAllowedOidcJwksUrl,
   type JwkKey,
 } from '../../src/oidc-exchange/ssrf-jwks';
+import { listOidcPoliciesForOrg } from '../../src/oidc-exchange/store';
 import {
   decodeUnverifiedOidcIssuer,
   verifyExternalOidcJwt,
@@ -129,6 +133,91 @@ describe('SSRF-safe OIDC URL validation and JWKS fetching', () => {
     await expect(fetchIssuerJwks('https://redirect.example.com', { fetcher })).rejects.toThrow(
       /refused redirect HTTP 302/
     );
+  });
+});
+
+function capturingOidcStore(rows: Record<string, unknown>[]) {
+  const dialect = new PgDialect();
+  const compiled = { sql: '', params: [] as unknown[] };
+  const store = {
+    async drizzle<Result>(work: (db: unknown) => PromiseLike<Result>): Promise<Result> {
+      let condition: SQL | undefined;
+      const query = {
+        select: () => query,
+        from: () => query,
+        where(where: SQL) {
+          condition = where;
+          return query;
+        },
+        orderBy(order: SQL) {
+          if (condition === undefined) throw new Error('expected a WHERE clause');
+          const whereQuery = dialect.sqlToQuery(condition);
+          const orderQuery = dialect.sqlToQuery(order);
+          compiled.sql = `${whereQuery.sql} ORDER BY ${orderQuery.sql}`;
+          compiled.params = [...whereQuery.params, ...orderQuery.params];
+          return Promise.resolve(rows);
+        },
+      };
+      return work({ select: () => query });
+    },
+  };
+  return { store: store as unknown as IdentityStore, compiled };
+}
+
+function oidcPolicyRow(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'policy-1',
+    orgId: 'org-1',
+    botUserId: 'bot-sa-1',
+    name: 'CI',
+    issuer: 'https://issuer.example.com',
+    audience: 'https://uts.example.com',
+    subjectPattern: 'repo:acme/*',
+    extraClaims: { repository_id: '123' },
+    maxTtlSeconds: 600,
+    createdBy: 'user-1',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    revokedAt: null,
+    revokedBy: null,
+    lastUsedAt: null,
+    status: 'active',
+    ...overrides,
+  };
+}
+
+describe('OIDC trust policy listing SQL', () => {
+  it('filters active policies for an org in SQL without a bot filter when botUserId is absent', async () => {
+    const { store, compiled } = capturingOidcStore([oidcPolicyRow()]);
+    const policies = await listOidcPoliciesForOrg(store, 'org-1');
+    expect(compiled.sql).toMatch(/"oidc_trust_policies"\."org_id" = \$\d+/);
+    expect(compiled.sql).toMatch(/"oidc_trust_policies"\."status" = 'active'/);
+    expect(compiled.sql).not.toContain('bot_user_id');
+    expect(compiled.sql).toMatch(/ORDER BY "uts"\."oidc_trust_policies"\."created_at" desc/);
+    expect(compiled.params).toEqual(['org-1']);
+    expect(policies).toHaveLength(1);
+    expect(policies[0]).toMatchObject({
+      id: 'policy-1',
+      orgId: 'org-1',
+      status: 'active',
+    });
+    expect(policies[0]?.extraClaims).toEqual({ repository_id: '123' });
+  });
+
+  it('adds the bot_user_id predicate when botUserId is present and omits it when empty', async () => {
+    const withBot = capturingOidcStore([]);
+    await listOidcPoliciesForOrg(withBot.store, 'org-1', 'bot-sa-1');
+    expect(withBot.compiled.sql).toMatch(/"oidc_trust_policies"\."org_id" = \$\d+/);
+    expect(withBot.compiled.sql).toMatch(/"oidc_trust_policies"\."status" = 'active'/);
+    expect(withBot.compiled.sql).toMatch(/"oidc_trust_policies"\."bot_user_id" = \$\d+/);
+    expect(withBot.compiled.sql).toMatch(
+      /ORDER BY "uts"\."oidc_trust_policies"\."created_at" desc/
+    );
+    expect(withBot.compiled.params).toEqual(['org-1', 'bot-sa-1']);
+
+    const emptyBot = capturingOidcStore([]);
+    await listOidcPoliciesForOrg(emptyBot.store, 'org-1', '');
+    expect(emptyBot.compiled.sql).not.toContain('bot_user_id');
+    expect(emptyBot.compiled.params).toEqual(['org-1']);
   });
 });
 

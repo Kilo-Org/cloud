@@ -404,9 +404,7 @@ export function identityStoreAccount(store: IdentityStore, ports: AccountPorts):
         readBotKeys(tx, session, admission.sso, sessionSso)
       );
       if (check.outcome !== 'listed') return check;
-      const policies = (await listOidcPoliciesForOrg(store, session.orgId, botUserId)).filter(
-        p => p.status === 'active'
-      );
+      const policies = await listOidcPoliciesForOrg(store, session.orgId, botUserId);
       return { outcome: 'listed', policies };
     },
 

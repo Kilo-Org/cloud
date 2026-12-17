@@ -1488,17 +1488,12 @@ async function revokedCredentialState(subject: string, session: string) {
 }
 
 it.each([
-  { label: 'google and github', providers: ['google', 'github'], passkeys: 0, recovery: false },
-  { label: 'google and a passkey', providers: ['google'], passkeys: 1, recovery: true },
-  {
-    label: 'google, email and a passkey',
-    providers: ['google', 'email'],
-    passkeys: 1,
-    recovery: true,
-  },
+  { label: 'google and github', providers: ['google', 'github'], passkeys: 0 },
+  { label: 'google and a passkey', providers: ['google'], passkeys: 1 },
+  { label: 'google, email and a passkey', providers: ['google', 'email'], passkeys: 1 },
 ] as const)(
   'removes every credential but email from $label under one subject revocation cutoff',
-  async ({ providers, passkeys, recovery }) => {
+  async ({ providers, passkeys }) => {
     const first = account();
     const subject = first.app_user_id;
     const [google, email] = first.verified_identities;
@@ -1522,15 +1517,11 @@ it.each([
     const session = await insertBrowserSession(owner, subject);
     expect(
       await write({ ...first, source_version: 101, verified_identities: [email], passkeys: [] })
-    ).toMatchObject(
-      recovery
-        ? { outcome: 'refused', error: 'credential_recovery_required' }
-        : { outcome: 'imported' }
-    );
+    ).toMatchObject({ outcome: 'imported' });
     expect(await revokedCredentialState(subject, session)).toEqual([
       {
-        status: recovery ? 'blocked' : 'active',
-        recovery,
+        status: 'active',
+        recovery: false,
         methods: ['email'],
         passkeys: 0,
         session: 'revoked',

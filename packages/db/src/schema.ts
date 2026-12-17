@@ -5418,6 +5418,10 @@ export const platform_integrations = pgTable(
     index('IDX_platform_integrations_owned_by_org_id').on(table.owned_by_organization_id),
     index('IDX_platform_integrations_owned_by_user_id').on(table.owned_by_user_id),
     index('IDX_platform_integrations_platform_inst_id').on(table.platform_installation_id),
+    index('IDX_platform_integrations_github_installation_id')
+      .on(table.github_installation_id)
+      .concurrently()
+      .where(sql`${table.github_installation_id} IS NOT NULL`),
     index('IDX_platform_integrations_platform').on(table.platform),
     index('IDX_platform_integrations_owned_by_org_platform').on(
       table.owned_by_organization_id,

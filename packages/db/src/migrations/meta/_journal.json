@@ -3417,6 +3417,13 @@
       "when": 1797484000000,
       "tag": "0487_active_partial_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 488,
+      "version": "7",
+      "when": 1797484000001,
+      "tag": "0488_platform_integrations_github_installation_id_index",
+      "breakpoints": true
     }
   ]
 }

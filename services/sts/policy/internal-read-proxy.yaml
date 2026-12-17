@@ -20,3 +20,4 @@ secrets:
   - IRP_DO_RPC_HMAC_KEY_PREVIOUS
 scopes:
   - web:internal-read-proxy.eligibility.read
+  - uts-feed:revocation.read

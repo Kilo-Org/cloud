@@ -38,6 +38,7 @@ environmentGrants:
       - web:uts-sign-in.create
       - web:uts-sso.resolve
       - web:uts-orgs.list
+      - webhook-agent-ingest:runtime-admission.authorize
     secrets:
       - UTS_RUNTIME_DELEGATION_PEPPER
     aliases:

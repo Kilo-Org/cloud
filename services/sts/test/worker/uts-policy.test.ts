@@ -47,7 +47,7 @@ describe('the uts policy', () => {
       environments: ['production'],
       identity: { kind: 'worker-binding' },
       secrets: expect.arrayContaining([...UTS_SECRET_NAMES]),
-      audiences: ['web'],
+      audiences: ['web', 'webhook-agent-ingest'],
       scopes: [
         'web:security-analysis.principal.resolve',
         'web:work-grant-link.validate',
@@ -56,6 +56,7 @@ describe('the uts policy', () => {
         'web:uts-sign-in.create',
         'web:uts-sso.resolve',
         'web:uts-orgs.list',
+        'webhook-agent-ingest:runtime-admission.authorize',
       ],
       dynamic: [],
       environmentGrants: {},

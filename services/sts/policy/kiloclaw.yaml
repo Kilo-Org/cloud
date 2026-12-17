@@ -10,3 +10,4 @@ secrets: []
 scopes:
   - web:kiloclaw.instance-ready.write
   - web:kiloclaw.scheduled-actions.write
+  - kilo-chat:sandbox.destroy

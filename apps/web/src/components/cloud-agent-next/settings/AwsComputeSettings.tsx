@@ -648,12 +648,14 @@ function ConnectedSummary({
 }) {
   const [copiedField, setCopiedField] = useState<'command' | 'template' | null>(null);
   const templateInput = useRef<HTMLInputElement>(null);
+  const commandDetails = useRef<HTMLDetailsElement>(null);
   const matchingStack =
     loadedUpdate?.stackId === status.stackId &&
     loadedUpdate.region === status.region &&
     loadedUpdate.accountId === status.accountId;
   const updateInstructions = matchingStack ? loadedUpdate : undefined;
-  const updateNeeded = updateInstructions?.updateAvailable === true;
+  const changeSetCommand = updateInstructions?.changeSetCommand;
+  const cloudShellUrl = `https://${status.region}.console.aws.amazon.com/cloudshell/home?region=${status.region}`;
   const stackUrl = `https://${status.region}.console.aws.amazon.com/cloudformation/home?region=${status.region}#/stacks/stackinfo?stackId=${encodeURIComponent(status.stackId)}`;
 
   async function copyValue(field: 'command' | 'template', value: string) {
@@ -663,28 +665,51 @@ function ConnectedSummary({
       setTimeout(() => setCopiedField(current => (current === field ? null : current)), 2_000);
     } catch {
       if (field === 'template') {
-        templateInput.current?.focus();
-        templateInput.current?.select();
+        const input = templateInput.current;
+        const details = input?.closest('details');
+        if (details) details.open = true;
+        input?.focus();
+        input?.select();
+      } else if (commandDetails.current) {
+        commandDetails.current.open = true;
       }
     }
   }
 
   return (
     <>
-      <dl className="bg-background grid min-w-0 grid-cols-1 gap-x-4 gap-y-2 rounded-lg border p-4 text-sm sm:grid-cols-[auto_minmax(0,1fr)]">
-        <dt className="text-muted-foreground">Account</dt>
-        <dd className="min-h-11 font-mono sm:min-h-9">{status.accountId}</dd>
-        <dt className="text-muted-foreground">Role</dt>
-        <dd className="min-w-0 font-mono break-all">{status.roleArn}</dd>
-        <dt className="text-muted-foreground">Region</dt>
-        <dd className="font-mono">{status.region}</dd>
-        <dt className="text-muted-foreground">Egress IP</dt>
-        <dd className="font-mono">{status.egressIp}</dd>
-        <dt className="text-muted-foreground">Last checked</dt>
-        <dd>{new Date(status.lastVerifiedAt).toLocaleString()}</dd>
-      </dl>
+      <div className="@container space-y-2">
+        <dl className="bg-border grid grid-cols-2 gap-px overflow-hidden rounded-lg border @xl:grid-cols-4">
+          <div className="bg-muted min-w-0 px-3 py-2.5">
+            <dt className="text-muted-foreground text-xs">Account</dt>
+            <dd className="mt-1 font-mono text-sm break-all">{status.accountId}</dd>
+          </div>
+          <div className="bg-muted min-w-0 px-3 py-2.5">
+            <dt className="text-muted-foreground text-xs">Region</dt>
+            <dd className="mt-1 font-mono text-sm break-all">{status.region}</dd>
+          </div>
+          <div className="bg-muted min-w-0 px-3 py-2.5">
+            <dt className="text-muted-foreground text-xs">Egress IP</dt>
+            <dd className="mt-1 font-mono text-sm break-all">{status.egressIp}</dd>
+          </div>
+          <div className="bg-muted min-w-0 px-3 py-2.5">
+            <dt className="text-muted-foreground text-xs">Last checked</dt>
+            <dd className="mt-1 text-sm">
+              <time dateTime={status.lastVerifiedAt}>
+                {new Date(status.lastVerifiedAt).toLocaleString()}
+              </time>
+            </dd>
+          </div>
+        </dl>
+        <details className="space-y-2 text-xs">
+          <summary className="text-muted-foreground cursor-pointer">Connection details</summary>
+          <dl className="bg-background space-y-1 rounded-md border p-3">
+            <dt className="text-muted-foreground">Role ARN</dt>
+            <dd className="font-mono break-all">{status.roleArn}</dd>
+          </dl>
+        </details>
+      </div>
       <div className="flex flex-wrap gap-2">
-        {updateNeeded && <Badge variant="secondary">Update available</Badge>}
         <Button
           className="min-h-11 sm:min-h-9"
           variant="outline"
@@ -727,62 +752,15 @@ function ConnectedSummary({
       )}
       {updateInstructions && (
         <div className="bg-background space-y-3 rounded-lg border p-4 text-sm">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h5 className="font-medium">
-              {updateInstructions.requiresStagedMigration
-                ? 'Migration not available yet'
-                : updateInstructions.updateAvailable
-                  ? updateInstructions.changeSetCommand
-                    ? 'Stack update ready'
-                    : 'In-place update not offered'
-                  : 'No image or tier update detected'}
-            </h5>
-            <Badge variant={updateInstructions.updateAvailable ? 'secondary' : 'new'}>
-              Template {updateInstructions.currentTemplateVersion} →{' '}
-              {updateInstructions.latestTemplateVersion}
-            </Badge>
-          </div>
-          <p className="flex flex-wrap items-center gap-2 text-xs">
-            <span className="text-muted-foreground">Proxy</span>
-            <Badge
-              variant={
-                updateInstructions.proxy.unavailable
-                  ? 'secondary'
-                  : updateInstructions.proxy.connected
-                    ? 'new'
-                    : 'destructive'
-              }
-            >
-              {updateInstructions.proxy.unavailable
-                ? 'Status unavailable'
-                : updateInstructions.proxy.connected
-                  ? 'Connected'
-                  : 'Disconnected'}
-            </Badge>
-            {updateInstructions.proxy.proxyVersion && (
-              <span className="text-muted-foreground font-mono">
-                {updateInstructions.proxy.proxyVersion}
-              </span>
-            )}
-          </p>
-          <p className="text-muted-foreground text-xs">
-            CloudFormation status{' '}
-            <span className="font-mono">{updateInstructions.stackStatus}</span>
-          </p>
-          <dl className="text-muted-foreground grid gap-x-3 gap-y-1 text-xs sm:grid-cols-[auto_minmax(0,1fr)]">
-            <dt>Host AMI (current → published)</dt>
-            <dd className="font-mono break-all">
-              {updateInstructions.currentHostAmiId} → {updateInstructions.latestHostAmiId}
-            </dd>
-            {updateInstructions.currentProxyAmiId && updateInstructions.latestProxyAmiId && (
-              <>
-                <dt>Proxy AMI (current → published)</dt>
-                <dd className="font-mono break-all">
-                  {updateInstructions.currentProxyAmiId} → {updateInstructions.latestProxyAmiId}
-                </dd>
-              </>
-            )}
-          </dl>
+          <h5 className="font-medium">
+            {updateInstructions.requiresStagedMigration
+              ? 'Migration not available yet'
+              : updateInstructions.updateAvailable
+                ? changeSetCommand
+                  ? 'Stack update available'
+                  : 'In-place update not offered'
+                : 'No image or tier update detected'}
+          </h5>
           {updateInstructions.rolledBack && (
             <Alert variant="destructive">
               <AlertDescription>
@@ -801,12 +779,7 @@ function ConnectedSummary({
                 <span className="font-mono">{updateInstructions.egressAllocationId}</span>).
               </AlertDescription>
             </Alert>
-          ) : !updateInstructions.updateAvailable ? (
-            <p className="text-muted-foreground text-xs">
-              This check compares AMIs and sandbox tier support. An AMI override can differ from the
-              published AMI.
-            </p>
-          ) : !updateInstructions.changeSetCommand ? (
+          ) : !updateInstructions.updateAvailable ? null : !changeSetCommand ? (
             <Alert variant="destructive">
               <AlertDescription>
                 Kilo does not offer a Change Set for this stack. In-place updates need Template v2
@@ -818,99 +791,142 @@ function ConnectedSummary({
             </Alert>
           ) : (
             <>
-              <ol className="text-muted-foreground list-decimal space-y-2 pl-4 text-xs">
-                <li>
-                  In the AWS stack, select <strong>Stack actions</strong>, then{' '}
-                  <strong>Create a change set</strong>. Select{' '}
-                  <strong>Replace existing template</strong>. Paste the template URL into{' '}
-                  <strong>Amazon S3 URL</strong>.
-                </li>
-                <li>
-                  Keep the existing stack parameter values. To use the proxy code from the selected
-                  AMI, set <code>ProxyRelease</code> to <code>baked</code>. This replaces any signed
-                  release configured on the stack.
-                </li>
-                <li>
-                  Acknowledge the IAM capabilities and review the change set. Keep{' '}
-                  <code>EgressAllocationId</code> as-is, including a blank value. Stop if AWS shows
-                  removal or replacement of <code>EgressAddress</code>.
-                </li>
-                <li>
-                  Execute the change set. When AWS finishes, select{' '}
-                  <strong>Check connection</strong>, then <strong>Check stack for updates</strong>.
-                  Confirm the egress IP is still <code>{updateInstructions.egressIp}</code> and the
-                  proxy runs the expected release.
-                </li>
-              </ol>
+              <p>
+                Run the command in AWS CloudShell for account <code>{status.accountId}</code>. It
+                creates a change set and keeps your stack settings.
+              </p>
               <div className="flex flex-wrap items-center gap-2">
-                <Button className="min-h-11 sm:min-h-9" asChild size="sm">
-                  <a href={stackUrl} target="_blank" rel="noopener noreferrer">
-                    Review update in AWS
-                    <ExternalLink className="size-4" />
-                  </a>
-                </Button>
                 <Button
                   type="button"
                   size="sm"
-                  variant="outline"
                   className="min-h-11 sm:min-h-9"
-                  onClick={() => void copyValue('template', updateInstructions.templateUrl)}
+                  onClick={() => void copyValue('command', changeSetCommand)}
                 >
-                  {copiedField === 'template' ? (
+                  {copiedField === 'command' ? (
                     <Check className="size-4" />
                   ) : (
                     <Copy className="size-4" />
                   )}
-                  {copiedField === 'template' ? 'Template URL copied' : 'Copy template URL'}
+                  {copiedField === 'command' ? 'Command copied' : 'Copy update command'}
+                </Button>
+                <Button className="min-h-11 sm:min-h-9" asChild size="sm" variant="outline">
+                  <a href={cloudShellUrl} target="_blank" rel="noopener noreferrer">
+                    Open CloudShell
+                    <ExternalLink className="size-4" />
+                  </a>
+                </Button>
+                <Button className="min-h-11 sm:min-h-9" asChild size="sm" variant="ghost">
+                  <a href={updateInstructions.consoleUrl} target="_blank" rel="noopener noreferrer">
+                    Open AWS change sets
+                    <ExternalLink className="size-4" />
+                  </a>
                 </Button>
               </div>
-              <Input
-                ref={templateInput}
-                aria-label="CloudFormation template URL"
-                value={updateInstructions.templateUrl}
-                onFocus={event => event.currentTarget.select()}
-                readOnly
-              />
+              <p className="text-muted-foreground text-xs">
+                If the command fails, stop. Review only the change set it returns. Stop if AWS will
+                remove or replace <code>EgressAddress</code>.
+              </p>
+              <p className="text-muted-foreground text-xs">
+                After the update, select <strong>Check connection</strong>, then{' '}
+                <strong>Check stack for updates</strong>. Open <strong>Stack details</strong> to
+                verify the images and proxy release. Confirm the egress IP is{' '}
+                <code>{updateInstructions.egressIp}</code>.
+              </p>
+              <details ref={commandDetails} className="space-y-2 text-xs">
+                <summary className="text-muted-foreground cursor-pointer">
+                  Show update command
+                </summary>
+                <pre className="bg-muted/40 overflow-x-auto rounded-md border p-2.5 font-mono whitespace-pre-wrap break-all">
+                  {changeSetCommand}
+                </pre>
+              </details>
               <details className="space-y-2 text-xs">
-                <summary className="text-muted-foreground cursor-pointer">AWS CLI option</summary>
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-muted-foreground text-xs font-medium">
-                      AWS CLI command (keeps existing parameters)
-                    </span>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      className="h-7 px-2 text-xs"
-                      onClick={() =>
-                        void copyValue('command', updateInstructions.changeSetCommand ?? '')
-                      }
-                    >
-                      {copiedField === 'command' ? (
-                        <Check className="size-3.5" />
-                      ) : (
-                        <Copy className="size-3.5" />
-                      )}
-                      {copiedField === 'command' ? 'Copied' : 'Copy command'}
-                    </Button>
-                  </div>
-                  <pre className="bg-muted/40 overflow-x-auto rounded-md border p-2.5 font-mono text-xs whitespace-pre-wrap break-all">
-                    {updateInstructions.changeSetCommand}
-                  </pre>
+                <summary className="text-muted-foreground cursor-pointer">
+                  Manual AWS console steps
+                </summary>
+                <ol className="text-muted-foreground list-decimal space-y-2 pl-4">
+                  <li>
+                    In the AWS stack, select <strong>Stack actions → Create a change set</strong>.
+                  </li>
+                  <li>
+                    Select <strong>Replace existing template</strong>. Paste the template URL into{' '}
+                    <strong>Amazon S3 URL</strong>.
+                  </li>
+                  <li>
+                    Keep <code>EgressAllocationId</code> and the other parameters as-is. Set{' '}
+                    <code>ProxyRelease</code> to <code>baked</code> only to replace the configured
+                    release with the one built into the image.
+                  </li>
+                  <li>Acknowledge the IAM capabilities. Review and execute the change set.</li>
+                </ol>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button className="min-h-11 sm:min-h-9" asChild size="sm" variant="outline">
+                    <a href={stackUrl} target="_blank" rel="noopener noreferrer">
+                      Open AWS stack
+                      <ExternalLink className="size-4" />
+                    </a>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="min-h-11 sm:min-h-9"
+                    onClick={() => void copyValue('template', updateInstructions.templateUrl)}
+                  >
+                    {copiedField === 'template' ? 'Template URL copied' : 'Copy template URL'}
+                  </Button>
                 </div>
-                <a
-                  href={updateInstructions.consoleUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-muted-foreground inline-flex items-center gap-1 underline"
-                >
-                  Open AWS change sets
-                  <ExternalLink className="size-3" />
-                </a>
+                <Input
+                  ref={templateInput}
+                  aria-label="CloudFormation template URL"
+                  value={updateInstructions.templateUrl}
+                  onFocus={event => event.currentTarget.select()}
+                  readOnly
+                />
               </details>
             </>
           )}
+          <details className="space-y-2 text-xs">
+            <summary className="text-muted-foreground cursor-pointer">Stack details</summary>
+            {!updateInstructions.updateAvailable && (
+              <p className="text-muted-foreground">
+                This check compares AMIs and sandbox tier support. An AMI override can differ from
+                the published AMI.
+              </p>
+            )}
+            <dl className="text-muted-foreground grid gap-x-3 gap-y-1 sm:grid-cols-[auto_minmax(0,1fr)]">
+              <dt>CloudFormation status</dt>
+              <dd className="font-mono">{updateInstructions.stackStatus}</dd>
+              <dt>Template (current → published)</dt>
+              <dd className="font-mono">
+                {updateInstructions.currentTemplateVersion} →{' '}
+                {updateInstructions.latestTemplateVersion}
+              </dd>
+              <dt>Proxy</dt>
+              <dd>
+                {updateInstructions.proxy.unavailable
+                  ? 'Status unavailable'
+                  : updateInstructions.proxy.connected
+                    ? 'Connected'
+                    : 'Disconnected'}
+                {updateInstructions.proxy.proxyVersion && (
+                  <span className="ml-2 font-mono">{updateInstructions.proxy.proxyVersion}</span>
+                )}
+              </dd>
+              <dt>Host AMI (current → published)</dt>
+              <dd className="font-mono break-all">
+                {updateInstructions.currentHostAmiId} → {updateInstructions.latestHostAmiId}
+              </dd>
+              {updateInstructions.currentProxyAmiId && updateInstructions.latestProxyAmiId && (
+                <>
+                  <dt>Proxy AMI (current → published)</dt>
+                  <dd className="font-mono break-all">
+                    {updateInstructions.currentProxyAmiId} → {updateInstructions.latestProxyAmiId}
+                  </dd>
+                </>
+              )}
+            </dl>
+          </details>
         </div>
       )}
       {checked && (

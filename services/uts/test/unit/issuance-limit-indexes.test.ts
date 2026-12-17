@@ -10,12 +10,19 @@ import {
   loadMigrations,
   type Migration,
 } from '../../scripts/migrator';
-import { authorizationCodes, refreshGrants, thirdPartyGrantFamilies } from '../../src/db/tables';
+import {
+  authorizationCodes,
+  deviceCodes,
+  refreshGrants,
+  thirdPartyGrantFamilies,
+} from '../../src/db/tables';
 
 const ACCOUNT_EXPIRES = 'authorization_codes_account_expires_idx';
 const REFRESH_REVOKED = 'refresh_grants_account_revoked_idx';
 const THIRD_PARTY_REVOKED = 'third_party_grant_families_account_revoked_idx';
+const DEVICE_ACCOUNT_APPROVED = 'device_codes_account_approved_idx';
 
+const DEVICE_STATEMENT = `CREATE INDEX CONCURRENTLY "${DEVICE_ACCOUNT_APPROVED}" ON "uts"."device_codes" USING btree ("account_id","approved_at" DESC NULLS FIRST) WHERE (approved_at IS NOT NULL);`;
 const STATEMENTS = [
   `CREATE INDEX CONCURRENTLY "${ACCOUNT_EXPIRES}" ON "uts"."authorization_codes" USING btree ("account_id","expires_at");`,
   `CREATE INDEX CONCURRENTLY "${REFRESH_REVOKED}" ON "uts"."refresh_grants" USING btree ("account_id","revoked_at" DESC NULLS FIRST) WHERE (revoked_at IS NOT NULL);`,
@@ -25,6 +32,7 @@ const QUALIFIED: Record<string, string> = {
   [ACCOUNT_EXPIRES]: `"uts"."${ACCOUNT_EXPIRES}"`,
   [REFRESH_REVOKED]: `"uts"."${REFRESH_REVOKED}"`,
   [THIRD_PARTY_REVOKED]: `"uts"."${THIRD_PARTY_REVOKED}"`,
+  [DEVICE_ACCOUNT_APPROVED]: `"uts"."${DEVICE_ACCOUNT_APPROVED}"`,
 };
 const isBuild = (text: string) => STATEMENTS.some(statement => text.trim() === statement);
 
@@ -66,6 +74,15 @@ function fakeClient(options: { valid?: Record<string, boolean>; failOnCreate?: b
     return { rows: [] };
   };
   return { client: { query } as unknown as pg.Client, queries, applied };
+}
+
+async function migration0100(): Promise<Migration> {
+  const migrations = await loadMigrations();
+  const migration = migrations.find(({ name }) =>
+    name.startsWith('drizzle/0100_device_codes_account_approved_idx.sql')
+  );
+  if (!migration) throw new Error('0100 migration is missing from the Drizzle manifest');
+  return migration;
 }
 
 async function migration0099(): Promise<Migration> {
@@ -219,6 +236,85 @@ describe('issuance limit indexes', () => {
     expect(invalidRun.queries.some(query => query.text.trim() === STATEMENTS[0])).toBe(false);
     expect(invalidRun.queries.some(query => query.text.trim() === STATEMENTS[2])).toBe(true);
     expect(invalidRun.applied).toEqual([{ name: migration.name, checksum: migration.checksum }]);
+  });
+
+  it('declares the partial account/approved_at index on device_codes', () => {
+    const config = indexConfig(deviceCodes, DEVICE_ACCOUNT_APPROVED);
+    expect(config.unique).toBe(false);
+    expect(config.method).toBe('btree');
+    expect(columns(config)).toEqual([
+      { name: 'account_id', option: 0 },
+      { name: 'approved_at', option: 3 },
+    ]);
+    expect(config.where).toBeDefined();
+    expect(new PgDialect().sqlToQuery(config.where!).sql).toBe('(approved_at IS NOT NULL)');
+  });
+
+  it('ships migration 0100 as a single concurrent index build and records it once', async () => {
+    const journal = JSON.parse(
+      await readFile(path.join(DRIZZLE_DIR, 'meta', '_journal.json'), 'utf8')
+    ) as {
+      entries: { idx: number; version: string; when: number; tag: string; breakpoints: boolean }[];
+    };
+    const entry = journal.entries.find(({ idx }) => idx === 100);
+    expect(entry).toMatchObject({
+      idx: 100,
+      version: '7',
+      tag: '0100_device_codes_account_approved_idx',
+      breakpoints: true,
+    });
+    expect(entry!.when).toBeGreaterThan(journal.entries.find(({ idx }) => idx === 99)!.when);
+    const sql = await readFile(path.join(DRIZZLE_DIR, `${entry!.tag}.sql`), 'utf8');
+    expect(sql.trim()).toBe(DEVICE_STATEMENT);
+    expect(sql).not.toContain('IF NOT EXISTS');
+    expect(sql).not.toContain('statement-breakpoint');
+
+    const migration = await migration0100();
+    const { client, queries, applied } = fakeClient();
+    await applyMigrations(client, [migration]);
+    expect(queries.some(query => query.text === 'BEGIN')).toBe(false);
+    const create = queries.findIndex(query => query.text.trim() === DEVICE_STATEMENT);
+    const insert = queries.findIndex(query => query.text.startsWith('INSERT INTO uts_migrations'));
+    expect(create).toBeGreaterThan(-1);
+    expect(insert).toBeGreaterThan(create);
+    expect(applied).toEqual([{ name: migration.name, checksum: migration.checksum }]);
+
+    const validRun = fakeClient({
+      valid: { [QUALIFIED[DEVICE_ACCOUNT_APPROVED]]: true },
+    });
+    await applyMigrations(validRun.client, [migration]);
+    expect(validRun.queries.some(query => query.text.trim() === DEVICE_STATEMENT)).toBe(false);
+    expect(validRun.queries.some(query => query.text.startsWith('DROP INDEX'))).toBe(false);
+    expect(validRun.applied).toEqual([{ name: migration.name, checksum: migration.checksum }]);
+
+    const invalidRun = fakeClient({
+      valid: { [QUALIFIED[DEVICE_ACCOUNT_APPROVED]]: false },
+    });
+    await applyMigrations(invalidRun.client, [migration]);
+    const qualified = QUALIFIED[DEVICE_ACCOUNT_APPROVED];
+    const drop = invalidRun.queries.findIndex(
+      query => query.text === `DROP INDEX CONCURRENTLY IF EXISTS ${qualified}`
+    );
+    const rebuild = invalidRun.queries.findIndex(query => query.text.trim() === DEVICE_STATEMENT);
+    expect(drop).toBeGreaterThan(-1);
+    expect(rebuild).toBeGreaterThan(drop);
+    expect(invalidRun.applied).toEqual([{ name: migration.name, checksum: migration.checksum }]);
+
+    const failedRun = fakeClient({ failOnCreate: true });
+    await expect(applyMigrations(failedRun.client, [migration])).rejects.toThrow(
+      'interrupted index build'
+    );
+    const failedCreate = failedRun.queries.findIndex(
+      query => query.text.trim() === DEVICE_STATEMENT
+    );
+    expect(failedCreate).toBeGreaterThan(-1);
+    for (const text of ['RESET lock_timeout', 'RESET statement_timeout', 'RESET ROLE']) {
+      const reset = failedRun.queries.findIndex(query => query.text === text);
+      expect(reset).toBeGreaterThan(failedCreate);
+    }
+    expect(
+      failedRun.queries.some(query => query.text.startsWith('INSERT INTO uts_migrations'))
+    ).toBe(false);
   });
 
   it('resets session state and records nothing when an index build fails', async () => {

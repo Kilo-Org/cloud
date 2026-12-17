@@ -36,6 +36,15 @@ export function createV2ShellBlock(): V2ShellBlock {
   return { allowed_shells: [...v2ShellIdentifiers], fallback: 'ask', rules: [] };
 }
 
+function isDefaultShellBlock(shell: V2ShellBlock | undefined) {
+  if (!shell || shell.rules.length || shell.fallback !== 'ask') return false;
+  const defaults = createV2ShellBlock().allowed_shells;
+  return (
+    shell.allowed_shells.length === defaults.length &&
+    defaults.every(identifier => shell.allowed_shells.includes(identifier))
+  );
+}
+
 export function getV2PermissionScope(
   document: AgentPermissionsV2Document,
   scope: PermissionScope
@@ -280,10 +289,11 @@ export function applyKiloPermissionsV2(
   const currentTools = current.tools ?? {};
   const importedTools = imported.tools ?? {};
   const conflicts = Object.keys(importedTools).filter(name => Object.hasOwn(currentTools, name));
+  const hasExistingShell = current.shell !== undefined && !isDefaultShellBlock(current.shell);
   if (
     !conflicts.includes('bash') &&
-    ((imported.shell && (current.shell || currentTools.bash)) ||
-      (importedTools.bash && current.shell))
+    ((imported.shell && (hasExistingShell || currentTools.bash)) ||
+      (importedTools.bash && hasExistingShell))
   ) {
     conflicts.push('bash');
   }

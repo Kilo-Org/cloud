@@ -123,6 +123,7 @@ export function PermissionRulesEditor({
   const searchInput = useRef<HTMLInputElement>(null);
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<PermissionScope>('all');
+  const [editedRule, setEditedRule] = useState<V2ShellRule | null>(null);
   const [patternOrder, setPatternOrder] = useState<Record<string, V2ShellRule[]>>({});
   const [moveError, setMoveError] = useState<string | null>(null);
   const query = search.trim().toLowerCase();
@@ -136,8 +137,19 @@ export function PermissionRulesEditor({
   );
   const matches = (...values: (string | undefined)[]) =>
     !query || values.some(value => value?.toLowerCase().includes(query));
+  const exceedsToolLimit = (tools: V2PermissionSet['tools'], keys: string[]) => {
+    const current = tools ?? {};
+    return (
+      Object.keys(current).length + keys.filter(key => !Object.hasOwn(current, key)).length > 100
+    );
+  };
 
   function updateToolDefault(scope: PermissionScope, keys: string[], fallback: Action | undefined) {
+    const permissionSet = getV2PermissionScope(document, scope);
+    if (fallback !== undefined && exceedsToolLimit(permissionSet.tools, keys)) {
+      setMoveError(`This would exceed the permissions limit for ${permissionScopeLabels[scope]}.`);
+      return;
+    }
     let next = document;
     for (const key of keys) {
       const entry = getV2PermissionScope(next, scope).tools?.[key];
@@ -148,7 +160,12 @@ export function PermissionRulesEditor({
   }
 
   function updateToolRules(scope: PermissionScope, key: string, rules: V2ShellRule[]) {
-    const entry = getV2PermissionScope(document, scope).tools?.[key];
+    const permissionSet = getV2PermissionScope(document, scope);
+    if (rules.length > 100 || (rules.length && exceedsToolLimit(permissionSet.tools, [key]))) {
+      setMoveError(`This would exceed the permissions limit for ${permissionScopeLabels[scope]}.`);
+      return;
+    }
+    const entry = permissionSet.tools?.[key];
     setMoveError(null);
     onChange(withToolEntry(document, scope, key, nextToolEntry(entry, rules, toolDefault(entry))));
   }
@@ -160,7 +177,8 @@ export function PermissionRulesEditor({
     destinationIndex: number
   ) {
     const sourceEntry = getV2PermissionScope(document, row.os).tools?.[key];
-    const destinationEntry = getV2PermissionScope(document, destination).tools?.[key];
+    const destinationSet = getV2PermissionScope(document, destination);
+    const destinationEntry = destinationSet.tools?.[key];
     const sourceRules = [...toolRules(sourceEntry)];
     const [rule] = sourceRules.splice(row.index, 1);
     if (!rule) {
@@ -168,6 +186,12 @@ export function PermissionRulesEditor({
       return;
     }
     const destinationRules = [...toolRules(destinationEntry)];
+    if (destinationRules.length >= 100 || exceedsToolLimit(destinationSet.tools, [key])) {
+      setMoveError(
+        `Moving this rule would exceed the permissions limit for ${permissionScopeLabels[destination]}.`
+      );
+      return;
+    }
     destinationRules.splice(destinationIndex, 0, rule);
     let next = withToolEntry(
       document,
@@ -196,10 +220,16 @@ export function PermissionRulesEditor({
 
   function renderPatternTool(tool: PatternTool) {
     const rows = patternRows(tool.key);
-    const labelMatches = matches(tool.key, tool.label, tool.description);
+    const addScopeValue = getV2PermissionScope(document, filter);
+    const labelMatches = matches(
+      tool.key,
+      tool.label,
+      tool.description,
+      ...visibleScopes.map(({ value }) => toolDefault(value.tools?.[tool.key]))
+    );
     const matchesRule = labelMatches
       ? undefined
-      : (rule: V2ShellRule) => matches(rule.pattern, rule.action);
+      : (rule: V2ShellRule) => editedRule === rule || matches(rule.pattern, rule.action);
     if (
       matchesRule &&
       !rows.some(row => (filter === 'all' || row.os === filter) && matchesRule(row.rule))
@@ -219,9 +249,11 @@ export function PermissionRulesEditor({
           order={patternOrder[tool.key] ?? []}
           filter={filter}
           addScope={filter}
+          addDisabled={exceedsToolLimit(addScopeValue.tools, [tool.key])}
           matchesRule={matchesRule}
           disabled={disabled}
           embedded
+          onEdit={rule => setEditedRule(rule)}
           onOrderChange={order => setPatternOrder(current => ({ ...current, [tool.key]: order }))}
           onChange={(scope, rules) => updateToolRules(scope, tool.key, rules)}
           onMoveScope={(row, destination, index) => moveToolRule(tool.key, row, destination, index)}
@@ -237,7 +269,7 @@ export function PermissionRulesEditor({
                 target={`default for ${tool.label}${scope === 'all' ? '' : ` in ${permissionScopeLabels[scope]}`}`}
                 value={fallback}
                 options={permissionActions}
-                disabled={disabled}
+                disabled={disabled || exceedsToolLimit(value.tools, [tool.key])}
                 onChange={action => updateToolDefault(scope, [tool.key], action)}
                 onReset={() => updateToolDefault(scope, [tool.key], undefined)}
               />
@@ -283,7 +315,7 @@ export function PermissionRulesEditor({
           target={`default for ${row.keys[0]}${scope === 'all' ? '' : ` in ${permissionScopeLabels[scope]}`}`}
           value={fallback}
           options={permissionActions}
-          disabled={disabled}
+          disabled={disabled || exceedsToolLimit(value.tools, row.keys)}
           onChange={action => updateToolDefault(scope, row.keys, action)}
           onReset={() => updateToolDefault(scope, row.keys, undefined)}
         />
@@ -295,11 +327,11 @@ export function PermissionRulesEditor({
     'bash',
     'powershell',
     'zsh',
-    ...scopes.map(({ value }) => value.shell?.fallback)
+    getV2PermissionScope(document, filter).shell?.fallback
   );
   const shellRuleMatches = shellMatches
     ? undefined
-    : (rule: V2ShellRule) => matches(rule.pattern, rule.action);
+    : (rule: V2ShellRule) => editedRule === rule || matches(rule.pattern, rule.action);
   const showShell =
     shellMatches ||
     scopes.some(
@@ -327,7 +359,10 @@ export function PermissionRulesEditor({
             className="h-8 pl-8 pointer-coarse:h-11"
             placeholder="Search by tool, pattern, or action"
             value={search}
-            onChange={event => setSearch(event.target.value)}
+            onChange={event => {
+              setSearch(event.target.value);
+              setEditedRule(null);
+            }}
           />
         </div>
         <div>
@@ -340,6 +375,7 @@ export function PermissionRulesEditor({
             disabled={disabled}
             onChange={scope => {
               setMoveError(null);
+              setEditedRule(null);
               setFilter(scope);
             }}
           />
@@ -358,6 +394,7 @@ export function PermissionRulesEditor({
           filter={filter}
           disabled={disabled}
           matchesRule={shellRuleMatches}
+          onEdit={rule => setEditedRule(rule)}
           onMoveOutsideFilter={() =>
             requestAnimationFrame(() => searchInput.current?.focus({ preventScroll: true }))
           }

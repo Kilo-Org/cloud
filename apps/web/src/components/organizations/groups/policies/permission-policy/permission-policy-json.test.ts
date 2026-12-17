@@ -292,7 +292,10 @@ describe('schema v2 Kilo permissions import', () => {
   it('rejects shell and tool conflicts atomically', () => {
     const document: AgentPermissionsV2Document = {
       tools: { edit: 'deny' },
-      shell: createV2ShellBlock(),
+      shell: {
+        ...createV2ShellBlock(),
+        rules: [{ pattern: 'git *', action: 'deny' }],
+      },
     };
     const imported = parseKiloPermissions(
       '{"permission":{"edit":"allow","bash":{"git status *":"allow"}}}'
@@ -305,6 +308,25 @@ describe('schema v2 Kilo permissions import', () => {
       error: expect.stringContaining('edit, bash'),
     });
     expect(JSON.stringify(document)).toBe(before);
+  });
+
+  it('treats the seeded default shell block as non-conflicting when adding bash rules', () => {
+    const policy = newNamedPolicy('agent_permissions', []);
+    if (policy.kind !== 'agent_permissions') throw new Error('Expected agent permissions policy');
+    const imported = parseKiloPermissions('{"permission":{"edit":"deny","bash":{"git *":"ask"}}}');
+    if (!imported.ok) throw new Error(imported.error);
+
+    expect(applyKiloPermissionsV2(policy.document, 'all', imported.value, 'add')).toEqual({
+      ok: true,
+      value: {
+        tools: { edit: 'deny' },
+        shell: {
+          allowed_shells: ['bash', 'powershell', 'zsh'],
+          fallback: 'ask',
+          rules: [{ pattern: 'git *', action: 'ask' }],
+        },
+      },
+    });
   });
 
   it.each([

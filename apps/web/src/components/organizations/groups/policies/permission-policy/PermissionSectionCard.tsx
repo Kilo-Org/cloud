@@ -15,7 +15,7 @@ export function PermissionSectionCard({
         <h3 className="type-body font-medium">{title}</h3>
         <p className="type-label text-muted-foreground">{description}</p>
       </header>
-      <div className="bg-background overflow-hidden rounded-xl border">{children}</div>
+      <div className="bg-background rounded-xl border">{children}</div>
     </section>
   );
 }

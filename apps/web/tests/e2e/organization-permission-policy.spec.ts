@@ -562,6 +562,7 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
           'true'
         );
       }
+      await button(canceledEditor, 'Allow Bash shell').click();
       await expect(
         button(canceledEditor, 'Ask default for shell commands in All OS')
       ).toHaveAttribute('aria-pressed', 'true');
@@ -660,10 +661,19 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
       await currentRules.click();
 
       const searchRules = currentEditor.getByRole('searchbox', { name: 'Search rules' });
+      const operatingSystem = currentEditor.getByLabel('Operating system', { exact: true });
       await searchRules.fill('External Directory');
       await expect(currentEditor.getByText('External Directory', { exact: true })).toBeVisible();
       await expect(currentEditor.getByText('Shell commands', { exact: true })).toHaveCount(0);
       await searchRules.clear();
+
+      await operatingSystem.click();
+      await page.getByRole('option', { name: 'Windows', exact: true }).click();
+      await searchRules.fill('deny');
+      await expect(currentEditor.getByRole('region', { name: 'Shell commands' })).toHaveCount(0);
+      await searchRules.clear();
+      await operatingSystem.click();
+      await page.getByRole('option', { name: 'All OS', exact: true }).click();
 
       await button(currentEditor, 'Ask default for External Directory').click();
       const externalDirectory = currentEditor.getByRole('table', {
@@ -676,6 +686,9 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
       await button(externalDirectory, 'Allow pattern 1 for External Directory').click();
 
       await button(currentEditor, 'Deny default for Read').click();
+      await searchRules.fill('deny');
+      await expect(currentEditor.getByRole('region', { name: 'Read' })).toBeVisible();
+      await searchRules.clear();
       const readRules = currentEditor.getByRole('table', { name: 'Read rules' });
       await currentEditor
         .getByRole('region', { name: 'Read' })
@@ -683,6 +696,14 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
         .click();
       await readRules.getByRole('textbox', { name: 'Pattern 1 for Read' }).fill('src/**/*.ts');
       await button(readRules, 'Allow pattern 1 for Read').click();
+      await searchRules.fill('src/**/*.ts');
+      const readPattern = readRules.getByRole('textbox', { name: 'Pattern 1 for Read' });
+      await expect(readPattern).toBeVisible();
+      await readPattern.fill('other/**');
+      await expect(readPattern).toBeVisible();
+      await expect(readPattern).toBeFocused();
+      await readPattern.fill('src/**/*.ts');
+      await searchRules.clear();
 
       await button(currentEditor, 'Ask default for Edit').click();
       const editRules = currentEditor.getByRole('table', { name: 'Edit rules' });
@@ -732,7 +753,6 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
       await expect(firstCommand).toHaveValue('git *');
       await expect(secondCommand).toHaveValue('git status*');
 
-      const operatingSystem = currentEditor.getByLabel('Operating system', { exact: true });
       await operatingSystem.click();
       await page.getByRole('option', { name: 'macOS', exact: true }).click();
       for (const shell of ['Bash', 'PowerShell', 'zsh']) {
@@ -935,6 +955,81 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
     }
   );
 
+  permissionPolicyTest(
+    'guards tool limits and clears shell move errors after filter changes',
+    { tag: '@permission-policy-write' },
+    async ({ baseURL, page, permissionFixture }) => {
+      permissionPolicyTest.setTimeout(120_000);
+      const { admin, managed } = permissionFixture;
+      await signInWithSessionCookie(
+        page,
+        baseURL,
+        await permissionFixture.browserSessionCookie(admin.id),
+        groupsPath(managed)
+      );
+      const editor = await openPolicyCreator(page, 'agent_permissions');
+      const json = await openPolicyJson(editor);
+      const shellBlock = {
+        allowed_shells: ['bash', 'powershell', 'zsh'],
+        fallback: 'ask',
+      };
+      const customTools = (count: number) =>
+        Object.fromEntries(
+          Array.from({ length: count }, (_, index) => [`custom_${index}`, 'deny'])
+        );
+      const linuxRules = Array.from({ length: 100 }, (_, index) => ({
+        pattern: `linux-${index}`,
+        action: 'deny',
+      }));
+      const sourceRule = { pattern: 'source *', action: 'ask' };
+      await json.fill(
+        JSON.stringify({
+          tools: {
+            external_directory: { rules: [sourceRule] },
+            ...customTools(99),
+          },
+          shell: { ...shellBlock, rules: [sourceRule] },
+          by_os: {
+            linux: {
+              tools: customTools(100),
+              shell: { ...shellBlock, rules: linuxRules },
+            },
+          },
+        })
+      );
+      await editor.getByRole('tab', { name: 'Rules', exact: true }).click();
+      const readRegion = editor.getByRole('region', { name: 'Read' });
+      await expect(button(readRegion, 'Add path')).toBeDisabled();
+      await expect(button(readRegion, 'Ask default for Read')).toBeDisabled();
+      const shellTable = editor.getByRole('table', { name: 'Shell commands rules', exact: true });
+      await button(shellTable, 'Operating system for pattern 1 for Shell commands: All OS').click();
+      await page.getByRole('menuitemradio', { name: 'Linux', exact: true }).click();
+      await expect(editor.getByRole('alert')).toHaveText(
+        'Moving this rule would exceed the permissions limit for Linux.'
+      );
+      const operatingSystem = editor.getByLabel('Operating system', { exact: true });
+      await operatingSystem.click();
+      await page.getByRole('option', { name: 'macOS', exact: true }).click();
+      await expect(editor.getByRole('alert')).toHaveCount(0);
+      await expect(operatingSystem).toContainText('macOS');
+      await button(editor, 'Ask default for External Directory').click();
+      const externalTable = editor.getByRole('table', { name: 'External Directory rules' });
+      await button(editor.getByRole('region', { name: 'External Directory' }), 'Add path').click();
+      const externalPattern = externalTable.getByRole('textbox', {
+        name: 'Pattern 1 for External Directory',
+      });
+      await externalPattern.fill('source *');
+      await button(
+        externalTable,
+        'Operating system for pattern 1 for External Directory: macOS'
+      ).click();
+      await page.getByRole('menuitemradio', { name: 'Linux', exact: true }).click();
+      await expect(editor.getByRole('alert')).toHaveText(
+        'Moving this rule would exceed the permissions limit for Linux.'
+      );
+    }
+  );
+
   permissionPolicyTest.describe('touch permission rules', () => {
     permissionPolicyTest(
       'reorders shell commands by touch and restores the order when the gesture is canceled',
@@ -984,6 +1079,7 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
           await handle.scrollIntoViewIfNeeded();
           await expect(handle).toBeInViewport();
           await expect(handle).toHaveCSS('opacity', '1');
+          await handle.click();
           const source = await handle.boundingBox();
           const destination = await firstPath.boundingBox();
           if (!source || !destination) throw new Error('Expected both touch targets to be visible');

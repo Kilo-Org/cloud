@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   DefaultRuleRow,
   PermissionPatternRulesTable,
@@ -30,6 +30,7 @@ export function UnifiedShellRulesEditor({
   filter,
   disabled,
   matchesRule,
+  onEdit,
   onMoveOutsideFilter,
   onChange,
 }: {
@@ -37,11 +38,16 @@ export function UnifiedShellRulesEditor({
   filter: PermissionScope;
   disabled: boolean;
   matchesRule?: (rule: V2ShellRule) => boolean;
+  onEdit?: (rule: V2ShellRule | null) => void;
   onMoveOutsideFilter?: () => void;
   onChange: (document: AgentPermissionsV2Document) => void;
 }) {
   const [patternOrder, setPatternOrder] = useState<V2ShellRule[]>([]);
   const [moveError, setMoveError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setMoveError(null);
+  }, [filter]);
   const displayedShell = getDisplayedV2Shell(document, filter);
   const rows = permissionScopes.flatMap(os =>
     (getV2PermissionScope(document, os).shell?.rules ?? []).map((rule, index) => ({
@@ -57,6 +63,7 @@ export function UnifiedShellRulesEditor({
   }
 
   function toggleShell(identifier: V2ShellIdentifier, enabled: boolean) {
+    if (displayedShell.allowed_shells.includes(identifier) === enabled) return;
     const allowedShells = enabled
       ? [...displayedShell.allowed_shells, identifier]
       : displayedShell.allowed_shells.filter(shell => shell !== identifier);
@@ -128,6 +135,7 @@ export function UnifiedShellRulesEditor({
           matchesRule={matchesRule}
           disabled={disabled}
           embedded
+          onEdit={onEdit}
           onOrderChange={setPatternOrder}
           onChange={setRules}
           onMoveScope={moveRule}

@@ -5,10 +5,16 @@ import {
   SEAT_PRODUCT_IDS,
 } from '@kilocode/web-shared/lib/organizations/stripe-seat-line-items';
 import {
+  SERVICE_FEE_METADATA_TYPE,
+  SERVICE_FEE_VERSION,
+} from '@kilocode/web-shared/lib/service-fees/constants';
+import { buildServiceFeeRefundAllocationMetadata } from '@kilocode/web-shared/lib/service-fees/refund-allocation';
+import {
   evaluatePaidSeatCoverage,
   getSeatServicePeriodSeconds,
   getSeatSubscriptionOrganizationId,
   isSeatSubscriptionInvoice,
+  type PaidSeatCoverageChargeRefundEvidence,
   type PaidSeatCoverageCreditNote,
 } from '@kilocode/web-shared/lib/organizations/paid-seat-coverage';
 
@@ -28,6 +34,7 @@ type LineOptions = {
   discountAmount?: number;
   pretaxCredits?: Stripe.InvoiceLineItem['pretax_credit_amounts'];
   period?: { start: number; end: number };
+  metadata?: Stripe.Metadata;
 };
 
 function invoiceLine(options: LineOptions): Stripe.InvoiceLineItem {
@@ -44,7 +51,7 @@ function invoiceLine(options: LineOptions): Stripe.InvoiceLineItem {
     discounts: [],
     invoice: 'in_paid',
     livemode: false,
-    metadata: {},
+    metadata: options.metadata ?? {},
     parent: null,
     period: options.period ?? { start: periodStart, end: periodEnd },
     pretax_credit_amounts: options.pretaxCredits ?? [],
@@ -88,6 +95,21 @@ function addonLine(overrides: Partial<LineOptions> = {}): Stripe.InvoiceLineItem
   });
 }
 
+function serviceFeeLine(amount = 500): Stripe.InvoiceLineItem {
+  return invoiceLine({
+    id: 'il_service_fee',
+    amount,
+    quantity: 1,
+    priceId: 'price_service_fee',
+    productId: 'prod_service_fee',
+    metadata: {
+      type: SERVICE_FEE_METADATA_TYPE,
+      serviceFeeVersion: SERVICE_FEE_VERSION,
+      serviceFeeAssessmentKey: 'invoice:test_fee',
+    },
+  });
+}
+
 function seatSubscription(overrides: Partial<Stripe.Subscription> = {}): Stripe.Subscription {
   return {
     id: 'sub_seat',
@@ -121,8 +143,28 @@ function paidInvoice(overrides: Partial<Stripe.Invoice> = {}): Stripe.Invoice {
   } as unknown as Stripe.Invoice;
 }
 
-function refund(id: string, amount: number, status = 'succeeded'): Stripe.Refund {
-  return { id, object: 'refund', amount, status } as unknown as Stripe.Refund;
+function refund(
+  id: string,
+  amount: number,
+  status = 'succeeded',
+  metadata?: Stripe.Metadata
+): Stripe.Refund {
+  return {
+    id,
+    object: 'refund',
+    amount,
+    status,
+    ...(metadata ? { metadata } : {}),
+  } as unknown as Stripe.Refund;
+}
+
+function feeOnlyRefund(id: string, feeMinor: number): Stripe.Refund {
+  return refund(
+    id,
+    feeMinor,
+    'succeeded',
+    buildServiceFeeRefundAllocationMetadata({ productMinor: 0, feeMinor })
+  );
 }
 
 function dispute(
@@ -161,6 +203,7 @@ function evaluate(input: {
   disputes?: Stripe.Dispute[];
   creditNotes?: PaidSeatCoverageCreditNote[];
   paymentEvidenceComplete?: boolean;
+  chargeRefunds?: PaidSeatCoverageChargeRefundEvidence[];
 }) {
   return evaluatePaidSeatCoverage({
     invoice: paidInvoice(input.invoice),
@@ -170,6 +213,7 @@ function evaluate(input: {
     disputes: input.disputes ?? [],
     creditNotes: input.creditNotes ?? [],
     paymentEvidenceComplete: input.paymentEvidenceComplete,
+    chargeRefunds: input.chargeRefunds,
   });
 }
 
@@ -966,6 +1010,64 @@ describe('evaluatePaidSeatCoverage', () => {
       ],
     });
     expect(result).toMatchObject({ status: 'active', netPaidAmountCents: 3_400 });
+  });
+
+  test('excludes a verified fee-only refund from standalone seat reductions on a mixed invoice', () => {
+    const feeRefund = feeOnlyRefund('re_fee_only', 500);
+    const result = evaluate({
+      lines: [paidSeatLine({ id: 'il_seat', amount: 10_000, quantity: 5 }), serviceFeeLine(500)],
+      invoice: { amount_paid: 10_500 },
+      refunds: [feeRefund],
+      chargeRefunds: [
+        {
+          charge: { id: 'ch_fee_only', amount: 10_500, amount_refunded: 500 },
+          refunds: [feeRefund],
+        },
+      ],
+    });
+    expect(result).toMatchObject({
+      status: 'active',
+      paidSeatQuantity: 5,
+      netPaidAmountCents: 10_000,
+    });
+  });
+
+  test('revokes coverage for an unverified refund on a mixed seat and fee invoice', () => {
+    const unverifiedRefund = refund('re_unverified', 500);
+    const result = evaluate({
+      lines: [paidSeatLine({ id: 'il_seat', amount: 10_000, quantity: 5 }), serviceFeeLine(500)],
+      invoice: { amount_paid: 10_500 },
+      refunds: [unverifiedRefund],
+      chargeRefunds: [
+        {
+          charge: { id: 'ch_unverified', amount: 10_500, amount_refunded: 500 },
+          refunds: [unverifiedRefund],
+        },
+      ],
+    });
+    expect(result).toMatchObject({
+      status: 'revoked',
+      revokedReason: 'unattributed_payment_reduction',
+    });
+  });
+
+  test('revokes coverage for an over-cap fee refund on a mixed seat and fee invoice', () => {
+    const overCapRefund = feeOnlyRefund('re_over_cap', 600);
+    const result = evaluate({
+      lines: [paidSeatLine({ id: 'il_seat', amount: 10_000, quantity: 5 }), serviceFeeLine(500)],
+      invoice: { amount_paid: 10_600 },
+      refunds: [overCapRefund],
+      chargeRefunds: [
+        {
+          charge: { id: 'ch_over_cap', amount: 10_600, amount_refunded: 600 },
+          refunds: [overCapRefund],
+        },
+      ],
+    });
+    expect(result).toMatchObject({
+      status: 'revoked',
+      revokedReason: 'unattributed_payment_reduction',
+    });
   });
 
   test('revokes coverage for full refunds and ambiguous partial refunds on mixed invoices', () => {

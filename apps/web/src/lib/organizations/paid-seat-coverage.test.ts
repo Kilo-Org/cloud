@@ -13,6 +13,11 @@ import {
   SEAT_PRODUCT_IDS,
 } from '@kilocode/web-shared/lib/organizations/stripe-seat-line-items';
 import { getInvoiceSubscriptionId } from '@kilocode/web-shared/lib/organizations/paid-seat-coverage';
+import {
+  SERVICE_FEE_METADATA_TYPE,
+  SERVICE_FEE_VERSION,
+} from '@kilocode/web-shared/lib/service-fees/constants';
+import { buildServiceFeeRefundAllocationMetadata } from '@kilocode/web-shared/lib/service-fees/refund-allocation';
 import type * as utilsServerModule from '@kilocode/web-shared/lib/utils.server';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
@@ -20,6 +25,7 @@ import {
   handlePaidSeatCoverageChargeRefundEvent,
   handlePaidSeatCoverageCreditNoteEvent,
   handlePaidSeatCoverageDisputeEvent,
+  handlePaidSeatCoverageInvoiceEvent,
   reconcilePaidSeatCoverageForBackfill,
   syncPaidSeatCoverageForInvoice,
   syncPaidSeatCoverageForSubscription,
@@ -179,6 +185,7 @@ function invoiceLine(params: {
   productId?: string;
   discountAmount?: number;
   period?: { start: number; end: number };
+  metadata?: Stripe.Metadata;
 }): Stripe.InvoiceLineItem {
   return {
     id: params.id,
@@ -193,7 +200,7 @@ function invoiceLine(params: {
     discounts: [],
     invoice: 'in_test',
     livemode: false,
-    metadata: {},
+    metadata: params.metadata ?? {},
     parent: null,
     period: params.period ?? { start: PERIOD_START, end: PERIOD_END },
     pretax_credit_amounts: [],
@@ -238,6 +245,20 @@ function passAddOnLine(amount = 2_000): Stripe.InvoiceLineItem {
     amount,
     priceId: PASS_PRICE_ID,
     productId: PASS_PRODUCT_ID,
+  });
+}
+
+function serviceFeeLine(amount = 500): Stripe.InvoiceLineItem {
+  return invoiceLine({
+    id: 'il_service_fee',
+    amount,
+    priceId: 'price_service_fee_test',
+    productId: 'prod_service_fee_test',
+    metadata: {
+      type: SERVICE_FEE_METADATA_TYPE,
+      serviceFeeVersion: SERVICE_FEE_VERSION,
+      serviceFeeAssessmentKey: 'invoice:test_fee',
+    },
   });
 }
 
@@ -314,8 +335,33 @@ function buildSubscription(params: {
   } as unknown as Stripe.Subscription;
 }
 
-function buildRefund(id: string, amount: number, status = 'succeeded'): Stripe.Refund {
-  return { id, object: 'refund', amount, status } as unknown as Stripe.Refund;
+function buildRefund(
+  id: string,
+  amount: number,
+  overrides: Partial<Stripe.Refund> = {}
+): Stripe.Refund {
+  return {
+    id,
+    object: 'refund',
+    amount,
+    status: 'succeeded',
+    ...overrides,
+  } as unknown as Stripe.Refund;
+}
+
+function buildFeeOnlyRefund(id: string, feeMinor: number): Stripe.Refund {
+  return buildRefund(id, feeMinor, {
+    metadata: buildServiceFeeRefundAllocationMetadata({ productMinor: 0, feeMinor }),
+  });
+}
+
+function buildCharge(id: string, amount: number, amountRefunded: number): Stripe.Charge {
+  return {
+    id,
+    object: 'charge',
+    amount,
+    amount_refunded: amountRefunded,
+  } as unknown as Stripe.Charge;
 }
 
 function buildDispute(
@@ -392,6 +438,57 @@ function coverageRows(organizationId: string) {
     .select()
     .from(organization_paid_seat_coverage)
     .where(eq(organization_paid_seat_coverage.organization_id, organizationId));
+}
+
+async function setupMixedSeatFeeInvoice(params: {
+  refunds: Stripe.Refund[];
+  chargeAmountRefunded: number;
+  insertPurchase?: boolean;
+}) {
+  const organizationId = await createTestOrganization('Mixed seat fee organization');
+  const subscriptionId = 'sub_mixed_seat_fee';
+  const invoiceId = 'in_mixed_seat_fee';
+  const chargeId = 'ch_mixed_seat_fee';
+  const seatAmount = 10_000;
+  const feeMinor = 500;
+  if (params.insertPurchase) {
+    await insertActivePurchase({ organizationId, subscriptionStripeId: subscriptionId });
+  }
+  const { stripe, state } = createFakeStripe();
+  state.subscriptions.set(
+    subscriptionId,
+    buildSubscription({ id: subscriptionId, organizationId, latestInvoice: invoiceId })
+  );
+  state.invoices.set(
+    invoiceId,
+    buildInvoice({
+      id: invoiceId,
+      subscriptionId,
+      organizationId,
+      chargeId,
+      lines: [
+        paidSeatLine({ id: 'il_mixed_seat', amount: seatAmount, quantity: 5 }),
+        serviceFeeLine(feeMinor),
+      ],
+      amountPaid: seatAmount + feeMinor,
+    })
+  );
+  state.charges.set(
+    chargeId,
+    buildCharge(chargeId, seatAmount + feeMinor, params.chargeAmountRefunded)
+  );
+  state.refunds.set(chargeId, params.refunds);
+  return {
+    organizationId,
+    subscriptionId,
+    invoiceId,
+    chargeId,
+    seatAmount,
+    feeMinor,
+    invoice: state.invoices.get(invoiceId)!,
+    stripe,
+    state,
+  };
 }
 
 function deferred<T = void>() {
@@ -1134,6 +1231,136 @@ describe('paid seat coverage projection', () => {
       status: 'active',
       net_paid_amount_cents: 3_250,
     });
+  });
+
+  test('keeps mixed seat and fee invoice coverage after a verified fee-only refund webhook delivery', async () => {
+    const fixture = await setupMixedSeatFeeInvoice({
+      refunds: [buildFeeOnlyRefund('re_mixed_fee_only', 500)],
+      chargeAmountRefunded: 500,
+    });
+
+    await handlePaidSeatCoverageChargeRefundEvent({
+      invoice: fixture.invoice,
+      eventCreated: STALE_VERSION,
+      stripe: fixture.stripe,
+    });
+
+    expect(await coverageRows(fixture.organizationId)).toEqual([
+      expect.objectContaining({
+        invoice_stripe_id: fixture.invoiceId,
+        status: 'active',
+        paid_seat_quantity: 5,
+        net_paid_amount_cents: fixture.seatAmount,
+        stripe_event_version: STALE_VERSION,
+      }),
+    ]);
+  });
+
+  test('keeps mixed seat and fee invoice coverage after invoice replay with a verified fee-only refund', async () => {
+    const fixture = await setupMixedSeatFeeInvoice({
+      refunds: [buildFeeOnlyRefund('re_mixed_fee_only', 500)],
+      chargeAmountRefunded: 500,
+    });
+
+    await handlePaidSeatCoverageInvoiceEvent({
+      invoice: fixture.invoice,
+      eventCreated: STALE_VERSION,
+      stripe: fixture.stripe,
+    });
+
+    expect(await coverageRows(fixture.organizationId)).toEqual([
+      expect.objectContaining({
+        invoice_stripe_id: fixture.invoiceId,
+        status: 'active',
+        paid_seat_quantity: 5,
+        net_paid_amount_cents: fixture.seatAmount,
+        stripe_event_version: STALE_VERSION,
+      }),
+    ]);
+  });
+
+  test('keeps mixed seat and fee invoice coverage after backfill with a verified fee-only refund', async () => {
+    const fixture = await setupMixedSeatFeeInvoice({
+      refunds: [buildFeeOnlyRefund('re_mixed_fee_only', 500)],
+      chargeAmountRefunded: 500,
+      insertPurchase: true,
+    });
+
+    const summary = await runPaidSeatCoverageBackfill({
+      execute: true,
+      stripe: fixture.stripe,
+      now: NOW,
+    });
+
+    expect(summary).toMatchObject({ reconciled: 1, skipped: 0, failed: 0 });
+    expect(await coverageRows(fixture.organizationId)).toEqual([
+      expect.objectContaining({
+        invoice_stripe_id: fixture.invoiceId,
+        status: 'active',
+        paid_seat_quantity: 5,
+        net_paid_amount_cents: fixture.seatAmount,
+      }),
+    ]);
+  });
+
+  test('revokes mixed seat and fee invoice coverage for an unverified refund', async () => {
+    const fixture = await setupMixedSeatFeeInvoice({
+      refunds: [buildRefund('re_mixed_unverified', 500)],
+      chargeAmountRefunded: 500,
+    });
+
+    await handlePaidSeatCoverageChargeRefundEvent({
+      invoice: fixture.invoice,
+      eventCreated: STALE_VERSION,
+      stripe: fixture.stripe,
+    });
+
+    expect(await coverageRows(fixture.organizationId)).toEqual([
+      expect.objectContaining({
+        invoice_stripe_id: fixture.invoiceId,
+        status: 'revoked',
+      }),
+    ]);
+  });
+
+  test('revokes mixed seat and fee invoice coverage for an over-cap fee refund', async () => {
+    const fixture = await setupMixedSeatFeeInvoice({
+      refunds: [buildFeeOnlyRefund('re_mixed_over_cap', 600)],
+      chargeAmountRefunded: 600,
+    });
+
+    await handlePaidSeatCoverageChargeRefundEvent({
+      invoice: fixture.invoice,
+      eventCreated: STALE_VERSION,
+      stripe: fixture.stripe,
+    });
+
+    expect(await coverageRows(fixture.organizationId)).toEqual([
+      expect.objectContaining({
+        invoice_stripe_id: fixture.invoiceId,
+        status: 'revoked',
+      }),
+    ]);
+  });
+
+  test('revokes mixed seat and fee invoice coverage when the charge reports unlisted refund principal', async () => {
+    const fixture = await setupMixedSeatFeeInvoice({
+      refunds: [buildFeeOnlyRefund('re_mixed_fee_only', 500)],
+      chargeAmountRefunded: 1_500,
+    });
+
+    await handlePaidSeatCoverageChargeRefundEvent({
+      invoice: fixture.invoice,
+      eventCreated: STALE_VERSION,
+      stripe: fixture.stripe,
+    });
+
+    expect(await coverageRows(fixture.organizationId)).toEqual([
+      expect.objectContaining({
+        invoice_stripe_id: fixture.invoiceId,
+        status: 'revoked',
+      }),
+    ]);
   });
 
   test('carries the pre-payment and post-payment split through the Stripe credit note adapter', async () => {

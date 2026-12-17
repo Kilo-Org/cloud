@@ -16,9 +16,11 @@ import {
   getSeatServicePeriodSeconds,
   getSeatSubscriptionOrganizationId,
   isSeatSubscriptionInvoice,
+  type PaidSeatCoverageChargeRefundEvidence,
   type PaidSeatCoverageCreditNote,
   type PaidSeatCoverageEvaluation,
 } from '@kilocode/web-shared/lib/organizations/paid-seat-coverage';
+import { isServiceFeeInvoiceLine } from '@kilocode/web-shared/lib/service-fees/metadata';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 
 const LOCK_SCOPE = 'organization_paid_seat_coverage';
@@ -436,12 +438,26 @@ async function reconcileInvoiceLocked(
   let refunds: Stripe.Refund[] = [];
   let disputes: Stripe.Dispute[] = [];
   let creditNotes: PaidSeatCoverageCreditNote[] = [];
+  const chargeRefunds: PaidSeatCoverageChargeRefundEvidence[] = [];
   let paymentEvidenceComplete = true;
   if (shouldResolvePaymentEvidence) {
     const settled = await resolveSettledInvoicePayments(stripe, invoice);
     paymentEvidenceComplete = settled.complete;
+    const hasServiceFeeLine = invoiceLines.some(isServiceFeeInvoiceLine);
     for (const chargeId of settled.chargeIds) {
-      refunds = refunds.concat(await listAllRefunds(stripe, chargeId));
+      const refundsForCharge = await listAllRefunds(stripe, chargeId);
+      refunds = refunds.concat(refundsForCharge);
+      if (hasServiceFeeLine && refundsForCharge.length > 0) {
+        const charge = await stripe.charges.retrieve(chargeId);
+        chargeRefunds.push({
+          charge: {
+            id: charge.id,
+            amount: charge.amount,
+            amount_refunded: charge.amount_refunded,
+          },
+          refunds: refundsForCharge,
+        });
+      }
       disputes = disputes.concat(await listAllDisputes(stripe, chargeId));
     }
     creditNotes = await listAllCreditNotes(stripe, invoice.id);
@@ -455,6 +471,7 @@ async function reconcileInvoiceLocked(
     disputes,
     creditNotes,
     paymentEvidenceComplete,
+    chargeRefunds,
   });
   if (!evaluation) return null;
 

@@ -283,33 +283,7 @@ describe('paid seat coverage webhook dispatch', () => {
     }
   );
 
-  test('charge.refunded dispatches the invoice to the coverage handler', async () => {
-    const invoice = seatInvoice();
-    jest.mocked(getStripeChargeInvoice).mockResolvedValue(invoice);
-    const client = await getStripeClient();
-    const retrieveCharge = jest
-      .spyOn(client.charges, 'retrieve')
-      .mockResolvedValue(seatCharge() as never);
-    const charge = seatCharge();
-
-    try {
-      await processStripePaymentEventHook({
-        ...organizationEventBase(),
-        type: 'charge.refunded',
-        data: { object: charge, previous_attributes: {} },
-      } as Stripe.Event);
-
-      expect(handlePaidSeatCoverageChargeRefundEvent).toHaveBeenCalledWith({
-        invoice,
-        eventCreated,
-        stripe: expect.anything(),
-      });
-    } finally {
-      retrieveCharge.mockRestore();
-    }
-  });
-
-  test('charge.refunded skips coverage reconciliation for a service-fee-only refund', async () => {
+  test('charge.refunded dispatches the invoice to the coverage handler even for a fee-only refund', async () => {
     const invoice = seatInvoice();
     jest.mocked(getStripeChargeInvoice).mockResolvedValue(invoice);
     jest
@@ -330,7 +304,11 @@ describe('paid seat coverage webhook dispatch', () => {
       } as Stripe.Event);
 
       expect(isServiceFeeOnlyRefundedCharge).toHaveBeenCalled();
-      expect(handlePaidSeatCoverageChargeRefundEvent).not.toHaveBeenCalled();
+      expect(handlePaidSeatCoverageChargeRefundEvent).toHaveBeenCalledWith({
+        invoice,
+        eventCreated,
+        stripe: expect.anything(),
+      });
     } finally {
       retrieveCharge.mockRestore();
     }

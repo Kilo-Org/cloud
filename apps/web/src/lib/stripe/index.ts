@@ -1797,6 +1797,11 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
 
       const client = await getStripeClient();
       const invoice = await getStripeChargeInvoice(client, charge);
+      await handlePaidSeatCoverageChargeRefundEvent({
+        invoice,
+        eventCreated: event.created,
+        stripe: client,
+      });
       const feeRefund = await observeServiceFeeChargeRefunded({
         store: createServiceFeeStores().assessments,
         charge: { ...charge, invoice: invoice?.id ?? null },
@@ -1812,11 +1817,6 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
       ) {
         break;
       }
-      await handlePaidSeatCoverageChargeRefundEvent({
-        invoice,
-        eventCreated: event.created,
-        stripe: client,
-      });
       await suspendOrganizationKiloPassForAdverseCharge(charge.id);
       const referralAdverseCharge = await getAffiliateDisputeChargeContext(charge.id);
       if (!referralAdverseCharge) {

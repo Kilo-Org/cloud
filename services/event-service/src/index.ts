@@ -12,7 +12,7 @@ import { cors } from 'hono/cors';
 import { useWorkersLogger } from 'workers-tagged-logger';
 import type { MiddlewareHandler } from 'hono';
 import type { ConnectTicketResponse } from '@kilocode/event-service';
-import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import { SecretUnavailableError, type SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   connectTicketQuerySchema,
   RequestDeadlineError,
@@ -62,6 +62,7 @@ type TicketMintStage = BearerAuthStage | 'do_mint';
 type TicketMintFailure =
   | 'device_session_check_failed'
   | 'auth_failed'
+  | 'auth_unavailable'
   | 'mint_rejected'
   | 'mint_unavailable'
   | 'timeout';
@@ -90,6 +91,26 @@ type RequestDurationLine = {
 
 function logRequestDuration(line: RequestDurationLine): void {
   console.log(JSON.stringify(line));
+}
+
+/**
+ * Report an uncaught request failure with fixed labels only. Hono's default
+ * handler printed the raw error, and our `onError` replaces it; keep the error
+ * class and route pattern so defects stay observable without leaking request
+ * data or raw error text.
+ */
+function logUnhandledRequestFailure(
+  error: unknown,
+  request: { method: string; routePath: string }
+): void {
+  console.error(
+    JSON.stringify({
+      event: 'unhandled_request_error',
+      method: request.method,
+      route: request.routePath || 'unknown',
+      errorClass: error instanceof Error ? error.name : typeof error,
+    })
+  );
 }
 const ALLOWED_BROWSER_ORIGINS = ['https://kilo.ai', 'https://app.kilo.ai', 'http://localhost:3000'];
 const LOCALHOST_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
@@ -315,6 +336,8 @@ async function authenticateAndMintTicket(
     const stage = progress.stage;
     if (err instanceof DeviceSessionCheckError)
       return { outcome: 'device_session_check_failed', stage };
+    if (err instanceof SecretUnavailableError && err.reason === 'unavailable')
+      return { outcome: 'auth_unavailable', stage };
     return { outcome: stage === 'do_mint' ? 'mint_rejected' : 'auth_failed', stage };
   }
 }
@@ -358,7 +381,8 @@ app.post('/connect-ticket', async c => {
     const status =
       result.outcome === 'timeout' ||
       result.outcome === 'mint_unavailable' ||
-      result.outcome === 'device_session_check_failed'
+      result.outcome === 'device_session_check_failed' ||
+      result.outcome === 'auth_unavailable'
         ? 503
         : 500;
     logRequestDuration({
@@ -457,7 +481,23 @@ app.get('/connect', async c => {
     method: c.req.raw.method,
     headers: upstreamHeaders,
   });
-  const response = await stub.fetch(upstreamRequest);
+  let response: Response;
+  try {
+    response = await stub.fetch(upstreamRequest);
+  } catch (error) {
+    if (isTransientDurableObjectFailure(error) || isDurableObjectRetryDeadline(error)) {
+      console.error(
+        JSON.stringify({
+          event: 'session_do_unavailable',
+          receiver: 'event-service',
+          stage: 'ticket_redeem',
+          errorClass: error instanceof Error ? error.name : typeof error,
+        })
+      );
+      return c.json({ error: 'Service temporarily unavailable' }, 503);
+    }
+    throw error;
+  }
 
   const responseHeaders = new Headers(response.headers);
   if (shouldEchoProtocol) {
@@ -469,6 +509,14 @@ app.get('/connect', async c => {
     headers: responseHeaders,
     webSocket: response.webSocket,
   });
+});
+
+app.onError((err, c) => {
+  logUnhandledRequestFailure(err, { method: c.req.method, routePath: c.req.routePath });
+  if (isTransientDurableObjectFailure(err) || isDurableObjectRetryDeadline(err)) {
+    return c.json({ error: 'Service temporarily unavailable' }, 503);
+  }
+  return c.json({ error: 'Internal server error' }, 500);
 });
 
 export default class extends WorkerEntrypoint<Env> {

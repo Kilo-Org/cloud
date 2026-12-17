@@ -26,6 +26,7 @@
   // stays the web route's log line (README, "STS canary").
   "observability": {
     "enabled": true,
+    "logs": { "enabled": true, "invocation_logs": false },
     "traces": { "enabled": false },
   },
   // Item 9 internal-auth counter (design section 9.4): each `kilo_internal_auth` line also becomes

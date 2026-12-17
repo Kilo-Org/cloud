@@ -304,8 +304,8 @@ export async function handleSsfEvents(request: Request, deps: SsfDeps): Promise<
   }
   const writer = anonymousWriter(requestNetwork(request).clientIp) ?? 'unknown';
   const retryAfter = refusalRetryAfter(deps.refusals, writer, Date.now());
+  // No log line here: a throttled flood must not become a log flood.
   if (retryAfter !== null) {
-    log({ outcome: 'rate_limited' });
     return jsonResponse(
       { err: 'rate_limited', description: 'too many refused SETs; retry later' },
       429,

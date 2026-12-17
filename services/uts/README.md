@@ -1952,14 +1952,17 @@ after that every request from it answers `429` with `Retry-After` before its bod
 `change_direction: decrease` and `device-compliance-change` to `not-compliant` end every browser
 and device session of the accounts the `sub_id` names, as the `end-browser-sessions` and
 `end-device-sessions` subject operations (workload `ssf`, reason `ssf_signal`, which no `/internal/`
-caller can send), and publish the feed entries. `iss_sub` (of the transmitter's own issuer) and
-`opaque` subjects match a sign-in method of the provider (and, for `workos`, of the configured
-connection); `email` matches the address that provider verified on such a method
-(`verified_email`), never the account's primary email; a `complex` subject is read through
-`user`. The operation id derives from the issuer, `jti`, operation and account, so a retransmitted
-SET replays its stored result. The SSF `verification` event and every other event are accepted and
-change nothing. A retryable store failure, a feed failure, or an unreachable key set answers `503`
-with `Retry-After`; a permanent store failure answers `500`.
+caller can send), and publish the feed entries. Like Apple's consent revocation, the device
+operation also deletes issued first-party native authorization codes, which the authorization-code
+delete guard admits for reason `ssf_signal` (migration `0109`). `iss_sub` (of the transmitter's own
+issuer) and `opaque` subjects match a sign-in method of the provider (and, for `workos`, of the
+configured connection); `email` matches the address that provider verified on such a method
+(`verified_email`). A mirrored `workos` method without a verified email matches its account's
+primary email instead, still only within the configured connection. A `complex` subject is read
+through `user`. The operation id derives from the issuer, `jti`, operation and account, so a
+retransmitted SET replays its stored result. The SSF `verification` event and every other event
+are accepted and change nothing. A retryable store failure, a feed failure, or an unreachable key
+set answers `503` with `Retry-After`; a permanent store failure answers `500`.
 
 ## Tests
 

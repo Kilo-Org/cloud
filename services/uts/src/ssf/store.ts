@@ -1,6 +1,6 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { type WaitUntil, withIdentityStore } from '../db/client';
-import { signInMethods } from '../db/schema';
+import { accounts, signInMethods } from '../db/schema';
 import type { Env, UtsConfig } from '../env';
 import { identityStoreBinding } from '../grants/binding';
 import { fetchIssuerJwks } from '../oidc-exchange/ssrf-jwks';
@@ -21,16 +21,23 @@ const MAX_ACCOUNTS_PER_SUBJECT = 8;
  * itself vouched for: one of its provider and, for a `workos` transmitter, of its own WorkOS
  * connection, so one organization's IdP never reaches another organization's members. A provider
  * subject matches the method's subject (`sign_in_methods_provider_subject_key`); an address
- * matches the email that provider verified on the method, never the account's primary email.
+ * matches the email that provider verified on the method. A WorkOS method the Web mirror copied
+ * can carry no verified email; such a method matches the account's primary email instead, which
+ * stays inside the transmitter's own connection because the method must still belong to it.
  */
 function accountLookup(connectionString: string, context: WaitUntil) {
   return (transmitter: SsfTransmitter, lookup: SubjectLookup): Promise<string[]> =>
     withIdentityStore(connectionString, context, store =>
       store.drizzle(async db => {
         const m = signInMethods;
+        const address =
+          transmitter.workosConnectionId === undefined
+            ? sql`${m.verifiedEmail}::text`
+            : sql`coalesce(${m.verifiedEmail}, ${accounts.primaryEmail})::text`;
         const rows = await db
           .selectDistinct({ id: m.accountId })
           .from(m)
+          .innerJoin(accounts, eq(accounts.id, m.accountId))
           .where(
             and(
               eq(m.provider, transmitter.provider),
@@ -39,7 +46,7 @@ function accountLookup(connectionString: string, context: WaitUntil) {
                 : eq(m.workosConnectionId, transmitter.workosConnectionId),
               lookup.kind === 'provider_subject'
                 ? eq(m.providerSubject, lookup.value)
-                : sql`lower(${m.verifiedEmail}::text) = ${lookup.value}`
+                : sql`lower(${address}) = ${lookup.value}`
             )
           )
           .limit(MAX_ACCOUNTS_PER_SUBJECT);

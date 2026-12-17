@@ -333,7 +333,8 @@ export type Env = {
   WORKFLOW_TOKEN_POLICIES?: string;
   /**
    * The trusted OpenID Shared Signals transmitters (src/ssf/config.ts): a JSON array of
-   * `{ issuer, provider }`. Absent, empty or malformed keeps the SSF receiver off.
+   * `{ issuer, provider, workosConnectionId? }`, where a `workos` transmitter must name its
+   * `workosConnectionId` and no other may. Absent, empty or malformed keeps the SSF receiver off.
    */
   SSF_TRANSMITTERS?: string;
 } & SignInEnv &

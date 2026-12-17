@@ -473,11 +473,22 @@ describe('SSF transmitter configuration and discovery', () => {
       JSON.stringify([{ issuer: ISSUER, provider: 'okta' }]),
       JSON.stringify([
         { issuer: ISSUER, provider: 'google' },
-        { issuer: ISSUER, provider: 'workos' },
+        { issuer: `${ISSUER}/`, provider: 'workos', workosConnectionId: 'conn_a' },
       ]),
     ]) {
       expect(ssfTransmitters(raw)).toEqual([]);
     }
+  });
+
+  it('admits two distinct issuers, so only the shared issuer refuses the pair above', () => {
+    expect(
+      ssfTransmitters(
+        JSON.stringify([
+          { issuer: ISSUER, provider: 'google' },
+          { issuer: 'https://sso.example.com', provider: 'workos', workosConnectionId: 'conn_a' },
+        ])
+      )
+    ).toHaveLength(2);
   });
 
   it('fetches the key set the ssf-configuration names, inserted before the issuer path', async () => {

@@ -555,6 +555,18 @@ it('validates a reserved queued attempt for a user and for an organization', asy
   await expectValid(orgQueued);
 });
 
+it('rejects a soft-deleted organization while preserving personal links', async () => {
+  const orgRow = eq(organizations.id, orgId);
+  try {
+    await db.update(organizations).set({ deleted_at: '2024-01-01T00:00:00Z' }).where(orgRow);
+    await expectNotFound(orgQueued);
+    await expectValid(gitlabQueued);
+  } finally {
+    await db.update(organizations).set({ deleted_at: null }).where(orgRow);
+  }
+  await expectValid(orgQueued);
+});
+
 it('shares the GitLab webhook project allowlist regardless of stored mode', async () => {
   const config = eq(agent_configs.id, gitlabConfigId);
   const integration = eq(integrations.id, gitlabIntegrationId);

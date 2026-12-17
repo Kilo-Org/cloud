@@ -283,7 +283,6 @@ export const renderBrowserAriaSnapshot = (snapshot: BrowserAriaSnapshot): string
 export const buildBrowserAriaSnapshot = (
   nodes: readonly BrowserAriaNode[],
   options: {
-    readonly boxForBackendNodeId?: (backendNodeId: number) => string | undefined;
     readonly depth?: number;
     readonly rootBackendNodeId?: number;
     /** Lines rendered before the walk stops; a snapshot prints `MAX_BROWSER_TOOL_SNAPSHOT_LINES`, a search reads `MAX_BROWSER_TOOL_FIND_LINES`. */
@@ -360,16 +359,11 @@ export const buildBrowserAriaSnapshot = (
           lines.push({ depth, name, role: '', textLeaf: true });
         }
       } else if (role !== '' && (name !== '' || interactive)) {
-        const box =
-          ref !== undefined && backendNodeId !== undefined
-            ? options.boxForBackendNodeId?.(backendNodeId)
-            : undefined;
         lines.push({
           attributes: formatAxAttributes(node),
           depth,
           name,
           role,
-          ...(box === undefined ? {} : { box }),
           ...(ref === undefined ? {} : { ref }),
         });
       }
@@ -401,18 +395,20 @@ export const buildBrowserAriaSnapshot = (
 const readBoxes = async (
   session: BrowserToolPageSession,
   refs: readonly BrowserToolRefEntry[]
-): Promise<Map<number, string>> => {
-  const boxes = new Map<number, string>();
-  const backendNodeIds = refs.flatMap(entry =>
-    entry.backendNodeId === undefined ? [] : [entry.backendNodeId]
+): Promise<Map<string, string>> => {
+  const boxes = new Map<string, string>();
+  const refTargets = refs.flatMap(entry =>
+    entry.backendNodeId === undefined
+      ? []
+      : [{ backendNodeId: entry.backendNodeId, ref: entry.ref }]
   );
 
-  if (backendNodeIds.length === 0) {
+  if (refTargets.length === 0) {
     return boxes;
   }
 
   const measured = await Promise.all(
-    backendNodeIds.map(async backendNodeId => {
+    refTargets.map(async ({ backendNodeId, ref }) => {
       try {
         const parsed = domBoxModelResultSchema.safeParse(
           await session.send('DOM.getBoxModel', { backendNodeId })
@@ -425,7 +421,7 @@ const readBoxes = async (
         }
 
         return [
-          backendNodeId,
+          ref,
           `box=${String(Math.round(content[0] ?? 0))},${String(Math.round(content[1] ?? 0))},${String(Math.round(model.width ?? 0))},${String(Math.round(model.height ?? 0))}`,
         ] as const;
       } catch {
@@ -445,17 +441,62 @@ const readBoxes = async (
 };
 
 /**
- * The page-injected DOM snapshot used when the CDP Accessibility domain is
- * unavailable. It follows the injected page-helper contract used by
- * `agent-workflow-runner.ts`: a self-contained function string evaluated in the
- * page, returning JSON. Refs are selector-backed here because no backend node
- * ids exist without CDP.
+ * Build the page-injected DOM accessibility walker used when the CDP
+ * Accessibility domain is unavailable. The CDP fallback asks for structured
+ * lines and JSON-stringifies the result; the scripting backend asks for
+ * rendered lines with iframe placeholders and ref numbering from `refStart`.
+ * Visibility, roles, names, attributes, selectors and printed-ancestor depth
+ * live here once so the two backends cannot drift.
  */
-const DOM_ARIA_SNAPSHOT_FUNCTION = `function (options) {
-  var maxLines = options.maxLines;
+export const buildDomAriaSnapshotFunction = ({
+  format,
+  iframePlaceholders,
+}: {
+  readonly format: 'rendered' | 'structured';
+  readonly iframePlaceholders: boolean;
+}): string => {
+  const iframeLine =
+    format === 'rendered'
+      ? "lines.push('  '.repeat(depth) + '- iframe [ref=' + frameRef + ']');"
+      : "lines.push({ depth: depth, name: '', ref: frameRef, role: 'iframe' });";
+  const iframeBranch = iframePlaceholders
+    ? `if (element.localName === 'iframe' || element.localName === 'frame') {
+      var frameRef = refFor(element);
+      frames.push({ depth: depth, line: lines.length, owner: owners.indexOf(element), ref: frameRef });
+      ${iframeLine}
+      return;
+    }
+    `
+    : '';
+  const printedLine =
+    format === 'structured'
+      ? `var line = { attributes: attributes, depth: depth, name: name, role: role };
+      if (box !== '') { line.box = box; }
+      if (ref !== undefined) { line.ref = ref; }
+      lines.push(line);`
+      : `var quoted = name === '' ? '' : ' "' + name.split('"').join('') + '"';
+      var refPart = ref === undefined ? '' : ' [ref=' + ref + ']';
+      var boxPart = box === '' ? '' : ' [' + box + ']';
+      lines.push('  '.repeat(depth) + '- ' + role + quoted + refPart + attributes + boxPart);`;
+  const textLeafLine =
+    format === 'structured'
+      ? `lines.push({ depth: depth, name: name, role: '', textLeaf: true });`
+      : `lines.push('  '.repeat(depth) + '- text: ' + name);`;
+  const resultExpression =
+    format === 'structured'
+      ? 'JSON.stringify({ lines: lines, refs: refs, truncated: truncated });'
+      : '{ frames: frames, lines: lines, nextRef: nextRef, refs: refs, truncated: truncated };';
+  const ownersExpression = iframePlaceholders
+    ? "Array.prototype.slice.call(document.querySelectorAll('iframe, frame'))"
+    : '[]';
+
+  return `function (options) {
+  var maxLines = typeof options.maxLines === 'number' ? options.maxLines : null;
   var maxDepth = typeof options.depth === 'number' ? options.depth : null;
   var withBoxes = options.boxes === true;
   var rootSelector = typeof options.rootSelector === 'string' ? options.rootSelector : null;
+  var maxNameLength = typeof options.maxNameLength === 'number' ? options.maxNameLength : ${String(MAX_BROWSER_TOOL_NAME_LENGTH)};
+  var refStart = typeof options.refStart === 'number' ? options.refStart : 0;
   var INTERACTIVE_ROLES = ['button','checkbox','combobox','link','listbox','menuitem','option','radio','searchbox','slider','spinbutton','switch','tab','textbox','treeitem'];
   var ROLE_BY_TAG = {
     a: 'link', button: 'button', h1: 'heading', h2: 'heading', h3: 'heading', h4: 'heading',
@@ -464,43 +505,76 @@ const DOM_ARIA_SNAPSHOT_FUNCTION = `function (options) {
     th: 'columnheader', tr: 'row', ul: 'list'
   };
   var INPUT_ROLES = { button: 'button', checkbox: 'checkbox', radio: 'radio', range: 'slider', reset: 'button', search: 'searchbox', submit: 'button' };
+  var ownRole = function (roles, key) {
+    return Object.prototype.hasOwnProperty.call(roles, key) ? roles[key] : '';
+  };
   var lines = [];
   var refs = [];
-  var counter = 0;
+  var nextRef = refStart;
   var truncated = false;
+  var owners = ${ownersExpression};
+  var frames = [];
   var collapse = function (value) { return String(value == null ? '' : value).replace(/\\s+/gu, ' ').trim(); };
+  var visible = function (element) {
+    if (element.getAttribute('aria-hidden') === 'true') { return false; }
+    var style = window.getComputedStyle(element);
+    return style.display !== 'none' && style.visibility !== 'hidden';
+  };
   var roleOf = function (element) {
     var explicit = collapse(element.getAttribute('role'));
     if (explicit !== '') { return explicit; }
     var tag = element.tagName.toLowerCase();
     if (tag === 'input') {
-      return INPUT_ROLES[(element.getAttribute('type') || 'text').toLowerCase()] || 'textbox';
+      var type = (element.getAttribute('type') || 'text').toLowerCase();
+      return ownRole(INPUT_ROLES, type) || 'textbox';
     }
-    return ROLE_BY_TAG[tag] || '';
+    return ownRole(ROLE_BY_TAG, tag);
   };
-  var nameOf = function (element) {
-    var candidates = [
-      element.getAttribute('aria-label'), element.getAttribute('alt'), element.getAttribute('placeholder'),
-      element.value, element.textContent
-    ];
-    for (var index = 0; index < candidates.length; index++) {
-      var candidate = collapse(candidates[index]);
-      if (candidate !== '') { return candidate.slice(0, options.maxNameLength); }
+  var textOf = function (element) { return collapse(element.textContent); };
+  var labelOf = function (element) {
+    var labelledBy = element.getAttribute('aria-labelledby');
+    if (labelledBy !== null && labelledBy.trim() !== '') {
+      var named = labelledBy.trim().split(/\\s+/u).map(function (id) { return document.getElementById(id); }).filter(function (node) { return node !== null; }).map(textOf).join(' ').trim();
+      if (named !== '') { return named; }
     }
-    return '';
+    var labels = element.labels ? Array.prototype.slice.call(element.labels) : [];
+    return labels.map(function (label) {
+      var copy = label.cloneNode(true);
+      Array.prototype.forEach.call(copy.querySelectorAll('input, select, textarea, button'), function (control) { control.remove(); });
+      return textOf(copy);
+    }).filter(function (text) { return text !== ''; }).join(' ');
+  };
+  var accessibleNameOf = function (element) {
+    var labelled = collapse(element.getAttribute('aria-label'));
+    if (labelled !== '') { return labelled.slice(0, maxNameLength); }
+    var fromLabel = collapse(labelOf(element));
+    if (fromLabel !== '') { return fromLabel.slice(0, maxNameLength); }
+    var alt = collapse(element.getAttribute('alt'));
+    if (alt !== '') { return alt.slice(0, maxNameLength); }
+    var tag = element.tagName.toLowerCase();
+    if (tag === 'input' || tag === 'select' || tag === 'textarea') {
+      var type = (element.getAttribute('type') || '').toLowerCase();
+      if (tag === 'input' && (type === 'button' || type === 'submit' || type === 'reset')) { return collapse(element.value).slice(0, maxNameLength); }
+      var placeholder = collapse(element.getAttribute('placeholder'));
+      if (placeholder !== '') { return placeholder.slice(0, maxNameLength); }
+      var title = element.getAttribute('title');
+      return title === null ? '' : collapse(title).slice(0, maxNameLength);
+    }
+    return textOf(element).slice(0, maxNameLength);
   };
   var selectorOf = function (element) {
     var parts = [];
     var node = element;
-    while (node && node.nodeType === 1 && parts.length < 10) {
-      var part = node.tagName.toLowerCase();
-      if (node.id) { parts.unshift(part + '#' + node.id); break; }
+    while (node !== null && node.nodeType === 1) {
+      var tag = node.tagName.toLowerCase();
       var parent = node.parentElement;
-      if (parent) {
-        var siblings = Array.prototype.filter.call(parent.children, function (child) { return child.tagName === node.tagName; });
-        if (siblings.length > 1) { part += ':nth-of-type(' + (siblings.indexOf(node) + 1) + ')'; }
+      if (parent === null) {
+        parts.unshift(tag);
+        break;
       }
-      parts.unshift(part);
+      var siblings = Array.prototype.filter.call(parent.children, function (child) { return child.tagName === node.tagName; });
+      var position = siblings.indexOf(node) + 1;
+      parts.unshift(siblings.length > 1 ? tag + ':nth-of-type(' + position + ')' : tag);
       node = parent;
     }
     return parts.join(' > ');
@@ -519,43 +593,46 @@ const DOM_ARIA_SNAPSHOT_FUNCTION = `function (options) {
     if (document.activeElement === element) { parts.push('[active]'); }
     return parts.join('');
   };
-  var visible = function (element) {
-    var style = window.getComputedStyle(element);
-    return style.display !== 'none' && style.visibility !== 'hidden';
+  var refFor = function (element) {
+    nextRef += 1;
+    var ref = 'e' + nextRef;
+    refs.push({ ref: ref, selector: selectorOf(element) });
+    return ref;
   };
   var walk = function (element, depth) {
-    if (lines.length >= maxLines) { truncated = true; return; }
+    if (maxLines !== null && lines.length >= maxLines) { truncated = true; return; }
     if (maxDepth !== null && depth > maxDepth) { return; }
     if (!visible(element)) { return; }
-    var role = roleOf(element);
-    var name = nameOf(element);
+    ${iframeBranch}var role = roleOf(element);
+    var name = accessibleNameOf(element);
     var interactive = INTERACTIVE_ROLES.indexOf(role) !== -1;
-    var ref;
-    if (interactive) {
-      counter += 1;
-      ref = 'e' + counter;
-      refs.push({ ref: ref, selector: selectorOf(element) });
-    }
-    var children = Array.prototype.filter.call(element.children, visible);
+    var ref = interactive ? refFor(element) : undefined;
+    var attributes = attributesOf(element);
+    var children = element.children;
     var linesBefore = lines.length;
-    if (role === '' && name !== '' && children.length === 0) {
-      lines.push({ depth: depth, name: name, role: '', textLeaf: true });
-    } else if (role !== '' && (name !== '' || interactive)) {
-      var line = { attributes: attributesOf(element), depth: depth, name: name, role: role };
-      if (ref !== undefined) { line.ref = ref; }
+    if (role !== '' && (name !== '' || interactive)) {
+      var box = '';
       if (withBoxes) {
         var rect = element.getBoundingClientRect();
-        line.box = 'box=' + Math.round(rect.left) + ',' + Math.round(rect.top) + ',' + Math.round(rect.width) + ',' + Math.round(rect.height);
+        box = 'box=' + Math.round(rect.left) + ',' + Math.round(rect.top) + ',' + Math.round(rect.width) + ',' + Math.round(rect.height);
       }
-      lines.push(line);
+      ${printedLine}
+    } else if (role === '' && name !== '' && children.length === 0) {
+      ${textLeafLine}
     }
     var childDepth = lines.length > linesBefore ? depth + 1 : depth;
-    for (var index = 0; index < element.children.length; index++) { walk(element.children[index], childDepth); }
+    for (var index = 0; index < children.length; index++) { walk(children[index], childDepth); }
   };
-  var root = rootSelector === null ? (document.body || document.documentElement) : document.querySelector(rootSelector);
+  var root = options.root || (rootSelector === null ? (document.body || document.documentElement) : document.querySelector(rootSelector));
   if (root) { walk(root, 0); }
-  return JSON.stringify({ lines: lines, refs: refs, truncated: truncated });
+  return ${resultExpression}
 }`;
+};
+
+const DOM_ARIA_SNAPSHOT_FUNCTION = buildDomAriaSnapshotFunction({
+  format: 'structured',
+  iframePlaceholders: false,
+});
 
 const buildDomSnapshotExpression = (options: {
   readonly boxes?: boolean;
@@ -625,11 +702,16 @@ const captureDomAriaSnapshot = async (
   return { lines, refs, truncated: parsed.data.truncated === true };
 };
 
-/** Resolves a snapshot target to its CDP backend node id (a ref already carries it). */
-export const resolveTargetBackendNodeId = async (
+interface ResolvedSnapshotTarget {
+  readonly backendNodeId: number;
+  readonly selector?: string;
+}
+
+/** Resolves a target once for both the accessibility tree and the DOM fallback. */
+const resolveSnapshotTarget = async (
   session: BrowserToolPageSession,
   target: string
-): Promise<number> => {
+): Promise<ResolvedSnapshotTarget> => {
   const resolved = await session.resolveTarget(target);
 
   if (resolved?.kind === 'ambiguous') {
@@ -643,7 +725,7 @@ export const resolveTargetBackendNodeId = async (
   }
 
   if (resolved.kind === 'ref') {
-    return resolved.backendNodeId;
+    return { backendNodeId: resolved.backendNodeId };
   }
 
   const parsed = domDescribeNodeResultSchema.safeParse(
@@ -657,23 +739,17 @@ export const resolveTargetBackendNodeId = async (
     );
   }
 
-  return backendNodeId;
+  return { backendNodeId, selector: resolved.selector };
 };
 
-/** The fallback walker keys off a selector, so a target must resolve to one. */
-const resolveTargetSelector = async (
+/** Resolves a snapshot target to its CDP backend node id (a ref already carries it). */
+export const resolveTargetBackendNodeId = async (
   session: BrowserToolPageSession,
   target: string
-): Promise<string> => {
-  const resolved = await session.resolveTarget(target);
+): Promise<number> => {
+  const resolved = await resolveSnapshotTarget(session, target);
 
-  if (resolved !== undefined && resolved.kind === 'selector') {
-    return resolved.selector;
-  }
-
-  throw new Error(
-    `Target "${target}" cannot be resolved without accessibility support. Take a fresh snapshot or pass a CSS selector.`
-  );
+  return resolved.backendNodeId;
 };
 
 /**
@@ -715,11 +791,17 @@ const captureAxTreeSnapshot = async (
     }
 
     const boxes = await readBoxes(session, initial.refs);
+    const lines = [...initial.lines];
 
-    return buildBrowserAriaSnapshot(nodes, {
-      ...treeOptions,
-      boxForBackendNodeId: backendNodeId => boxes.get(backendNodeId),
-    });
+    for (const [index, line] of lines.entries()) {
+      const box = line.ref === undefined ? undefined : boxes.get(line.ref);
+
+      if (box !== undefined) {
+        lines[index] = { ...line, box };
+      }
+    }
+
+    return { ...initial, lines };
   } catch (error) {
     if (error instanceof Error && error.message.startsWith('The accessibility tree has no node')) {
       throw error;
@@ -740,24 +822,31 @@ export const captureBrowserAriaSnapshot = async (
   options: BrowserSnapshotCaptureOptions,
   registration: { readonly mergeRefs?: boolean } = {}
 ): Promise<BrowserAriaSnapshotCapture> => {
-  const rootBackendNodeId =
-    options.target === undefined || options.target === ''
-      ? undefined
-      : await resolveTargetBackendNodeId(session, options.target);
-  const snapshot = await captureAxTreeSnapshot(session, options, rootBackendNodeId);
+  const target = options.target === undefined || options.target === '' ? undefined : options.target;
+  const resolvedTarget =
+    target === undefined ? undefined : await resolveSnapshotTarget(session, target);
+  const snapshot = await captureAxTreeSnapshot(session, options, resolvedTarget?.backendNodeId);
 
-  const resolvedSnapshot =
-    snapshot ??
-    (await captureDomAriaSnapshot(session, {
+  let resolvedSnapshot = snapshot;
+
+  if (resolvedSnapshot === undefined) {
+    const rootSelector = target === undefined ? undefined : resolvedTarget?.selector;
+
+    if (target !== undefined && rootSelector === undefined) {
+      throw new Error(
+        `Target "${target}" cannot be resolved without accessibility support. Take a fresh snapshot or pass a CSS selector.`
+      );
+    }
+
+    resolvedSnapshot = await captureDomAriaSnapshot(session, {
       ...(options.boxes === undefined ? {} : { boxes: options.boxes }),
       ...(options.depth === undefined ? {} : { depth: options.depth }),
       ...(options.maxLines === undefined ? {} : { maxLines: options.maxLines }),
-      ...(options.target === undefined || options.target === ''
-        ? {}
-        : { rootSelector: await resolveTargetSelector(session, options.target) }),
-    }));
+      ...(rootSelector === undefined ? {} : { rootSelector }),
+    });
+  }
 
-  const targeted = options.target !== undefined && options.target !== '';
+  const targeted = target !== undefined;
   session.registerRefs(resolvedSnapshot.refs, {
     merge: targeted || registration.mergeRefs === true,
   });

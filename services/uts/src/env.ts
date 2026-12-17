@@ -265,6 +265,8 @@ export type Env = {
   /** Dedicated direct Worker secrets for calls from uts-feed, never read from the STS bundle. */
   UTS_FEED_RPC_HMAC_KEY?: string;
   UTS_FEED_RPC_HMAC_KEY_PREVIOUS?: string;
+  /** Rollout switch for pairwise feed RPC proofs: `expand` (default) or `enforce`. */
+  UTS_FEED_RPC_AUTH_MODE?: string;
   UTS_ACCOUNT_IMPORT_BULK_RECEIVER?: string;
   UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS?: string;
   /** `on` enforces the synced SSO domain policy at the account import boundary. */

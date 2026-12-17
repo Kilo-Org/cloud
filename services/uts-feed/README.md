@@ -28,7 +28,11 @@ rotation, the key that retired (54 keys right after every object rotates togethe
     `stale-if-error=86100`.
 - The keys come from `signerKeys()` on the mint Worker's `SignerKeys` entrypoint, called over the
   `UTS_MINT` service binding. The binding carries this Worker's deployed name as `props.caller`;
-  the mint Worker refuses any other caller. Placement does not apply to a named entrypoint, so the
+  the mint Worker refuses any other caller. When the direct Worker secret `UTS_FEED_RPC_HMAC_KEY`
+  is provisioned on `uts-feed`, every call to `UTS_MINT` (`SignerKeys/jwks`), `UTS_FEED_READS`
+  (`FeedReads/head`, `FeedReads/list`), and `UTS_WIDGET_GRANTS` (`WidgetGrantReads/status`)
+  attaches a fresh 30-second pairwise HMAC proof as a trailing argument; an unset key preserves the
+  legacy argument count, and a malformed key fails closed (`unavailable`) without contacting `uts`. Placement does not apply to a named entrypoint, so the
   entrypoint runs where this Worker runs and asks one of the mint Worker's 8 key-set shards in the
   EU, which reads the 16 signer objects at most once per 2 seconds (`services/uts/README.md`). The
   answer lists each signer with its keys and the time they were read from the signer object, or

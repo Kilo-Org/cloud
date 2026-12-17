@@ -174,4 +174,49 @@ describe('UTS feed RPC caller admission', () => {
     );
     await waitOnExecutionContext(ctx);
   });
+
+  it('enforces proofs when UTS_FEED_RPC_AUTH_MODE is enforce and fails closed on missing key or invalid mode', async () => {
+    const ctx = callerContext();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const enforcedEnv = { ...configuredEnv, UTS_FEED_RPC_AUTH_MODE: 'enforce' };
+    expect(await new FeedReads(ctx, enforcedEnv).list(0, hash, await proof(list))).toEqual({
+      status: 'not_found',
+    });
+    expect(await new FeedReads(ctx, enforcedEnv).list(0, hash)).toEqual({ status: 'refused' });
+    expect(warn).toHaveBeenCalledWith(
+      JSON.stringify({
+        event: 'uts.feed_rpc.auth_refused',
+        ...list,
+        caller: CALLER,
+        environment: config.environment,
+      })
+    );
+    expect(
+      await new FeedReads(ctx, { ...env, UTS_FEED_RPC_AUTH_MODE: 'enforce' }).list(
+        0,
+        hash,
+        await proof(list)
+      )
+    ).toEqual({ status: 'unavailable' });
+    expect(error).toHaveBeenCalledWith(
+      JSON.stringify({
+        event: 'uts.feed_rpc.key_missing',
+        ...list,
+        caller: CALLER,
+        environment: config.environment,
+      })
+    );
+    expect(
+      await new FeedReads(ctx, { ...configuredEnv, UTS_FEED_RPC_AUTH_MODE: 'invalid' }).list(
+        0,
+        hash,
+        await proof(list)
+      )
+    ).toEqual({ status: 'unavailable' });
+    expect(error).toHaveBeenCalledWith(
+      JSON.stringify({ event: 'uts.feed_rpc.misconfigured_mode' })
+    );
+    await waitOnExecutionContext(ctx);
+  });
 });

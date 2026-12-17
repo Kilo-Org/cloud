@@ -113,6 +113,13 @@ export type TokenDeps = {
   grants: GrantsAccess;
   /** The denied rows of refused grants (src/oauth/refusals.ts). */
   refusals: TokenRefusals;
+  /**
+   * Runs a grant handler in the request's identity-store reuse scope so consecutive statements
+   * share one pg.Client. Absent for standalone callers, which open one per statement.
+   */
+  withStoreScope?: <Result>(work: () => Promise<Result>) => Promise<Result>;
+  /** Ends the request's held identity-store connection before an external HTTP or DO RPC call. */
+  releaseStore?: () => void;
   sign: SignerAccess;
   scopes: ScopeRegistry;
   publish: FeedPublish;
@@ -541,13 +548,15 @@ function registeredRefreshMint(minted: Minted, registry: ScopeRegistry): Minted 
 
 /** Signs the minted tokens and answers the token response. */
 export async function completeMint(
-  deps: Pick<TokenDeps, 'config' | 'sign' | 'scopes' | 'recordMintCompletion'>,
+  deps: Pick<TokenDeps, 'config' | 'sign' | 'scopes' | 'recordMintCompletion' | 'releaseStore'>,
   client: MintClient,
   grantId: string,
   minted: Minted,
   refresh: { token: string; expiresAt: Date } | null,
   flow: CompletionFlow['flow']
 ): Promise<Response> {
+  // Signing is a Signer DO RPC: never hold the identity-store connection across it.
+  deps.releaseStore?.();
   // Keep old grants usable after a scope disappears, without relaxing any still-registered policy.
   const current = flow === 'refresh_token' ? registeredRefreshMint(minted, deps.scopes) : minted;
   if (current === null) return oauthError('invalid_scope', 400, 'no registered scopes remain');
@@ -695,6 +704,8 @@ async function exchangeCode(request: Request, params: Params, deps: TokenDeps): 
     })
   );
   if (result.outcome !== 'issued') {
+    // A non-empty publish calls the Feed DO: release the store connection before it.
+    if (result.feedEntries.length > 0) deps.releaseStore?.();
     await deps.publish(result.feedEntries);
     const audited = result.deniedAudited === true;
     return refuseStoredGrant(deps, 'authorization_code', client, result.outcome, audited);
@@ -787,6 +798,8 @@ async function refresh(request: Request, params: Params, deps: TokenDeps): Promi
     });
   }
   if (result.outcome !== 'issued') {
+    // A non-empty publish calls the Feed DO: release the store connection before it.
+    if (result.feedEntries.length > 0) deps.releaseStore?.();
     await deps.publish(result.feedEntries);
     return refuseStoredGrant(deps, 'refresh_token', client, result.outcome);
   }
@@ -842,15 +855,25 @@ export async function handleToken(request: Request, deps: TokenDeps): Promise<Re
     } else {
       switch (grantType.value) {
         case UTS_GRANT_TYPES.authorizationCode:
-          response = await exchangeCode(request, form.params, deps);
+          response =
+            deps.withStoreScope === undefined
+              ? await exchangeCode(request, form.params, deps)
+              : await deps.withStoreScope(() => exchangeCode(request, form.params, deps));
           break;
         case UTS_GRANT_TYPES.refreshToken:
-          response = await refresh(request, form.params, deps);
+          response =
+            deps.withStoreScope === undefined
+              ? await refresh(request, form.params, deps)
+              : await deps.withStoreScope(() => refresh(request, form.params, deps));
           break;
         case UTS_GRANT_TYPES.deviceCode: {
           const device = await deps.deviceCodeGrant();
-          if (device.status === 'served') response = await device.grant(request, form.params);
-          else if (device.status === 'unavailable') response = temporarilyUnavailable();
+          if (device.status === 'served') {
+            response =
+              deps.withStoreScope === undefined
+                ? await device.grant(request, form.params)
+                : await deps.withStoreScope(() => device.grant(request, form.params));
+          } else if (device.status === 'unavailable') response = temporarilyUnavailable();
           else response = oauthError('unsupported_grant_type', 400);
           break;
         }

@@ -65,7 +65,7 @@ async function firstPartyDeviceRefreshToken(
 export function deviceCodeGrant(
   tokenDeps: Pick<
     TokenDeps,
-    'config' | 'sign' | 'scopes' | 'publish' | 'recordMintCompletion' | 'refusals'
+    'config' | 'sign' | 'scopes' | 'publish' | 'recordMintCompletion' | 'refusals' | 'releaseStore'
   >,
   signIn: SignInAccess,
   thirdPartyClients: ThirdPartyClients
@@ -117,7 +117,11 @@ export function deviceCodeGrant(
         ...selection,
       })
     );
-    if (result.outcome !== 'issued') await tokenDeps.publish(result.feedEntries);
+    if (result.outcome !== 'issued') {
+      // A non-empty publish calls the Feed DO: release the store connection before it.
+      if (result.feedEntries.length > 0) tokenDeps.releaseStore?.();
+      await tokenDeps.publish(result.feedEntries);
+    }
     switch (result.outcome) {
       case 'issued': {
         const response = await completeMint(

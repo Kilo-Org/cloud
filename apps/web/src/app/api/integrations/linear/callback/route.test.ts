@@ -722,6 +722,86 @@ describe('GET /api/integrations/linear/callback organization authority', () => {
     expect(mockedEnsureMemberOrganizationAccess).not.toHaveBeenCalled();
     expect(mockConsumeProviderOAuthAttempt).toHaveBeenCalledTimes(1);
   });
+
+  test('rejects an organization install for a different signed organization before membership', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      signedOrganizationId: 'org-other',
+    } as never);
+    const state = await createOrgProviderState();
+
+    const response = await callLinearCallback(
+      makeRequest(`/api/integrations/linear/callback?code=abc&state=${state}`)
+    );
+
+    expectRedirectLocation(response, '/integrations?error=unauthorized');
+    expect(mockedEnsureMemberOrganizationAccess).not.toHaveBeenCalled();
+    expect(mockConsumeProviderOAuthAttempt).not.toHaveBeenCalled();
+    expect(mockedExchangeLinearOAuthCode).not.toHaveBeenCalled();
+    expect(mockedUpsertLinearInstallation).not.toHaveBeenCalled();
+  });
+
+  test('rejects a personal install for a signed organization', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      signedOrganizationId: 'org-other',
+    } as never);
+    const state = await createProviderState();
+
+    const response = await callLinearCallback(
+      makeRequest(`/api/integrations/linear/callback?code=abc&state=${state}`)
+    );
+
+    expectRedirectLocation(response, '/integrations?error=unauthorized');
+    expect(mockedEnsureMemberOrganizationAccess).not.toHaveBeenCalled();
+    expect(mockConsumeProviderOAuthAttempt).not.toHaveBeenCalled();
+    expect(mockedExchangeLinearOAuthCode).not.toHaveBeenCalled();
+  });
+
+  test('accepts a signed organization matching the install owner case-insensitively', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      signedOrganizationId: ORGANIZATION_ID.toUpperCase(),
+    } as never);
+    const state = await createOrgProviderState();
+
+    const response = await callLinearCallback(
+      makeRequest(`/api/integrations/linear/callback?code=abc&state=${state}`)
+    );
+
+    expectRedirectLocation(
+      response,
+      `/organizations/${ORGANIZATION_ID}/integrations/linear?success=installed`
+    );
+    expect(mockedEnsureMemberOrganizationAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ id: USER_ID }),
+      ORGANIZATION_ID,
+      ORGANIZATION_BILLING_ROLES
+    );
+  });
+
+  test('does not cancel an attempt when the signed organization does not match the state owner', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      signedOrganizationId: 'org-other',
+    } as never);
+    const state = await createOrgProviderState();
+
+    const response = await callLinearCallback(
+      makeRequest(`/api/integrations/linear/callback?error=access_denied&state=${state}`)
+    );
+
+    expectRedirectLocation(
+      response,
+      `/organizations/${ORGANIZATION_ID}/integrations/linear?error=access_denied`
+    );
+    expect(mockedEnsureMemberOrganizationAccess).not.toHaveBeenCalled();
+    expect(mockCancelProviderOAuthAttempt).not.toHaveBeenCalled();
+  });
 });
 
 describe('GET /api/integrations/linear/callback bot-link flow', () => {
@@ -949,5 +1029,62 @@ describe('GET /api/integrations/linear/callback bot-link flow', () => {
 
     expect(mockedGetConflictingLinearInstallation).not.toHaveBeenCalled();
     expect(mockedUpsertLinearInstallation).not.toHaveBeenCalled();
+  });
+
+  test('returns 403 for a signed organization that does not own the integration', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      signedOrganizationId: 'org_2',
+    } as never);
+
+    const response = await callLinearCallback(
+      makeRequest('/api/integrations/linear/callback?code=abc&state=signed-bot-link')
+    );
+
+    expect(response.status).toBe(403);
+    expect(mockedCanKiloUserAccessPlatformIntegration).not.toHaveBeenCalled();
+    expect(mockedExchangeLinearOAuthCode).not.toHaveBeenCalled();
+    expect(mockedLinkKiloUser).not.toHaveBeenCalled();
+  });
+
+  test('returns 403 for a signed organization when the integration is user-owned', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      signedOrganizationId: 'org_1',
+    } as never);
+    mockedGetPlatformIntegrationById.mockResolvedValue({
+      id: PLATFORM_INTEGRATION_ID,
+      platform: PLATFORM.LINEAR,
+      platform_installation_id: ORGANIZATION_ID,
+      owned_by_organization_id: null,
+      owned_by_user_id: USER_ID,
+      metadata: { bot_enabled: true },
+    } as never);
+
+    const response = await callLinearCallback(
+      makeRequest('/api/integrations/linear/callback?code=abc&state=signed-bot-link')
+    );
+
+    expect(response.status).toBe(403);
+    expect(mockedCanKiloUserAccessPlatformIntegration).not.toHaveBeenCalled();
+    expect(mockedExchangeLinearOAuthCode).not.toHaveBeenCalled();
+    expect(mockedLinkKiloUser).not.toHaveBeenCalled();
+  });
+
+  test('accepts a signed organization matching the integration owner case-insensitively', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      signedOrganizationId: 'ORG_1',
+    } as never);
+
+    const response = await callLinearCallback(
+      makeRequest('/api/integrations/linear/callback?code=abc&state=signed-bot-link')
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockedLinkKiloUser).toHaveBeenCalledTimes(1);
   });
 });

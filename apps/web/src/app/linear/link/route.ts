@@ -11,6 +11,7 @@ import {
 import { getBotPlatform } from '@/lib/bot/platforms';
 import { getLinearUserOAuthUrl } from '@/lib/integrations/linear-service';
 import { PLATFORM } from '@/lib/integrations/core/constants';
+import { matchesSignedOrganizationScope } from '@/lib/integrations/oauth/common';
 
 function errorPage(title: string, message: string, status: number): Response {
   return new Response(
@@ -55,7 +56,9 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  const { user, authFailedResponse } = await getUserFromAuth({ adminOnly: false });
+  const { user, authFailedResponse, signedOrganizationId } = await getUserFromAuth({
+    adminOnly: false,
+  });
 
   if (authFailedResponse) {
     const signInUrl = new URL('/users/sign_in', APP_URL);
@@ -77,6 +80,10 @@ export async function GET(request: NextRequest) {
 
   if (integration.platform_installation_id !== verifiedToken.organizationId) {
     return errorPage('Link Failed', 'No matching Linear integration was found.', 404);
+  }
+
+  if (!matchesSignedOrganizationScope(signedOrganizationId, integration.owned_by_organization_id)) {
+    return errorPage('Access Denied', 'You do not have access to this Linear integration.', 403);
   }
 
   if (!(await getBotPlatform(PLATFORM.LINEAR)).isEnabledForBot(integration)) {

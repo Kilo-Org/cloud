@@ -198,4 +198,42 @@ describe('resolveOAuthCallbackActor', () => {
     }
     expect(mockFindUserById).not.toHaveBeenCalled();
   });
+
+  test('preserves signedOrganizationId on a web_session actor', async () => {
+    const user = shellUser(USER_ID);
+    mockGetUserFromAuth.mockResolvedValue({
+      user,
+      authFailedResponse: null,
+      signedOrganizationId: 'org-signed',
+    } as never);
+
+    await expect(
+      resolveOAuthCallbackActor({
+        request: callbackRequest(),
+        rawState: RAW_STATE,
+        verified: null,
+      })
+    ).resolves.toEqual({
+      status: 'web_session',
+      user,
+      signedOrganizationId: 'org-signed',
+    });
+  });
+
+  test('omits signedOrganizationId on an unscoped web_session actor', async () => {
+    const user = shellUser(USER_ID);
+    mockGetUserFromAuth.mockResolvedValue({
+      user,
+      authFailedResponse: null,
+    } as never);
+
+    const actor = await resolveOAuthCallbackActor({
+      request: callbackRequest(),
+      rawState: RAW_STATE,
+      verified: null,
+    });
+
+    expect(actor).toEqual({ status: 'web_session', user });
+    expect(actor).not.toHaveProperty('signedOrganizationId');
+  });
 });

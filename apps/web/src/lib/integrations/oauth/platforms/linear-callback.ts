@@ -39,6 +39,7 @@ import {
   buildIntegrationOAuthRedirectPathFromOwner,
   parseOAuthStateOwner,
   cancelMissingCodeProviderOAuthAttempt,
+  matchesSignedOrganizationScope,
   organizationAccessDenialErrorCode,
 } from '@/lib/integrations/oauth/common';
 import { consumeProviderOAuthAttempt } from '@/lib/integrations/provider-oauth-attempts';
@@ -72,9 +73,10 @@ function htmlPage(title: string, message: string, status = 200): Response {
  */
 async function handleLinearBotLinkCallback(
   request: NextRequest,
-  user: { id: string },
+  actor: { user: { id: string }; signedOrganizationId?: string },
   state: VerifiedLinearBotLinkState
 ): Promise<Response> {
+  const user = actor.user;
   const searchParams = request.nextUrl.searchParams;
   const error = searchParams.get('error');
   const code = searchParams.get('code');
@@ -124,6 +126,15 @@ async function handleLinearBotLinkCallback(
     integration.platform_installation_id !== state.organizationId
   ) {
     return htmlPage('Link Failed', 'No matching Linear integration was found.', 404);
+  }
+
+  if (
+    !matchesSignedOrganizationScope(
+      actor.signedOrganizationId,
+      integration.owned_by_organization_id
+    )
+  ) {
+    return htmlPage('Link Failed', 'You do not have access to this Linear integration.', 403);
   }
 
   if (!(await getBotPlatform(PLATFORM.LINEAR)).isEnabledForBot(integration)) {
@@ -204,6 +215,8 @@ export async function handleLinearOAuthCallback(request: NextRequest) {
       );
     }
     const user = actor.user;
+    const signedOrganizationId =
+      actor.status === 'web_session' ? actor.signedOrganizationId : undefined;
 
     // Bot-link branch: dispatch on the discriminator-bearing state shape
     // BEFORE running install-flow logic. The two HMACs are over different
@@ -217,7 +230,7 @@ export async function handleLinearOAuthCallback(request: NextRequest) {
           new URL(oauthCallbackRedirectPath(request, '/integrations?error=unauthorized'), APP_URL)
         );
       }
-      return await handleLinearBotLinkCallback(request, user, botLinkState);
+      return await handleLinearBotLinkCallback(request, actor, botLinkState);
     }
 
     const code = searchParams.get('code');
@@ -225,7 +238,12 @@ export async function handleLinearOAuthCallback(request: NextRequest) {
     const verifiedOwner = verified?.owner ?? null;
 
     if (error) {
-      await cancelMissingCodeProviderOAuthAttempt({ state, user, provider: 'linear' });
+      await cancelMissingCodeProviderOAuthAttempt({
+        state,
+        user,
+        provider: 'linear',
+        signedOrganizationId,
+      });
       captureMessage('Linear OAuth error', {
         level: 'warning',
         tags: { endpoint: 'linear/callback', source: 'linear_oauth' },
@@ -245,7 +263,12 @@ export async function handleLinearOAuthCallback(request: NextRequest) {
     }
 
     if (!code) {
-      await cancelMissingCodeProviderOAuthAttempt({ state, user, provider: 'linear' });
+      await cancelMissingCodeProviderOAuthAttempt({
+        state,
+        user,
+        provider: 'linear',
+        signedOrganizationId,
+      });
       captureMessage('Linear callback missing code', {
         level: 'warning',
         tags: { endpoint: 'linear/callback', source: 'linear_oauth' },
@@ -296,6 +319,14 @@ export async function handleLinearOAuthCallback(request: NextRequest) {
       });
       return NextResponse.redirect(
         new URL(oauthCallbackRedirectPath(request, '/integrations?error=invalid_state'), APP_URL)
+      );
+    }
+
+    if (
+      !matchesSignedOrganizationScope(signedOrganizationId, owner.type === 'org' ? owner.id : null)
+    ) {
+      return NextResponse.redirect(
+        new URL(oauthCallbackRedirectPath(request, '/integrations?error=unauthorized'), APP_URL)
       );
     }
 

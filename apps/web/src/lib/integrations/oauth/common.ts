@@ -91,16 +91,39 @@ export function parseOAuthStateOwner(owner: string): Owner | null {
   return null;
 }
 
+/**
+ * A credential that signs an organization binds the request to that tenant.
+ * Unscoped browser sessions carry no signed organization and keep their
+ * existing behavior, while a signed credential must match the target owner.
+ */
+export function matchesSignedOrganizationScope(
+  signedOrganizationId: string | undefined,
+  targetOrganizationId: string | null | undefined
+): boolean {
+  if (signedOrganizationId === undefined) return true;
+  if (!targetOrganizationId) return false;
+  return signedOrganizationId.toLowerCase() === targetOrganizationId.toLowerCase();
+}
+
 export async function cancelMissingCodeProviderOAuthAttempt(input: {
   state: string | null;
   user: AuthenticatedOAuthUser;
   provider: ReservedOAuthProvider;
+  signedOrganizationId?: string;
 }): Promise<boolean> {
   const verified = await verifyOAuthState(input.state);
   if (!input.state || !verified || verified.purpose !== 'provider_install') return false;
   if (verified.userId !== input.user.id) return false;
   const owner = parseOAuthStateOwner(verified.owner);
   if (!owner) return false;
+  if (
+    !matchesSignedOrganizationScope(
+      input.signedOrganizationId,
+      owner.type === 'org' ? owner.id : null
+    )
+  ) {
+    return false;
+  }
   if (owner.type === 'org') await ensureMemberOrganizationAccess(input.user, owner.id);
   else if (owner.id !== input.user.id) return false;
   return cancelProviderOAuthAttempt({
@@ -368,7 +391,11 @@ function appShellConnectFailureRedirect(
 }
 
 export type OAuthCallbackActor =
-  | { status: 'web_session'; user: AuthenticatedOAuthUser }
+  | {
+      status: 'web_session';
+      user: AuthenticatedOAuthUser;
+      signedOrganizationId?: string;
+    }
   | { status: 'app_shell'; user: AuthenticatedOAuthUser }
   | { status: 'unauthenticated' };
 
@@ -384,8 +411,14 @@ export async function resolveOAuthCallbackActor(input: {
   verified: { userId: string; appShell?: boolean } | null;
 }): Promise<OAuthCallbackActor> {
   if (!input.verified?.appShell) {
-    const { user } = await getUserFromAuth({ adminOnly: false });
-    return user ? { status: 'web_session', user } : { status: 'unauthenticated' };
+    const { user, signedOrganizationId } = await getUserFromAuth({ adminOnly: false });
+    return user
+      ? {
+          status: 'web_session',
+          user,
+          ...(signedOrganizationId !== undefined && { signedOrganizationId }),
+        }
+      : { status: 'unauthenticated' };
   }
   if (!input.rawState) return { status: 'unauthenticated' };
 

@@ -197,4 +197,62 @@ describe('GET /linear/link', () => {
     });
     expect(mockedGetLinearUserOAuthUrl).toHaveBeenCalledWith('signed-state');
   });
+
+  test('rejects a signed organization that does not own the integration', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      signedOrganizationId: 'org_2',
+    } as never);
+
+    const { GET } = await import('./route');
+    const response = await GET(makeRequest('/linear/link?token=signed-token'));
+
+    expect(response.status).toBe(403);
+    await expect(response.text()).resolves.toContain('You do not have access');
+    expect(mockedCanKiloUserAccessPlatformIntegration).not.toHaveBeenCalled();
+    expect(mockedCreateLinearBotLinkState).not.toHaveBeenCalled();
+    expect(mockedGetLinearUserOAuthUrl).not.toHaveBeenCalled();
+  });
+
+  test('rejects a signed organization for a user-owned integration', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      signedOrganizationId: 'org_2',
+    } as never);
+    mockedGetPlatformIntegrationById.mockResolvedValue({
+      id: PLATFORM_INTEGRATION_ID,
+      platform: PLATFORM.LINEAR,
+      platform_installation_id: ORGANIZATION_ID,
+      owned_by_organization_id: null,
+      owned_by_user_id: USER_ID,
+      metadata: { bot_enabled: true },
+    } as never);
+
+    const { GET } = await import('./route');
+    const response = await GET(makeRequest('/linear/link?token=signed-token'));
+
+    expect(response.status).toBe(403);
+    expect(mockedCanKiloUserAccessPlatformIntegration).not.toHaveBeenCalled();
+    expect(mockedCreateLinearBotLinkState).not.toHaveBeenCalled();
+  });
+
+  test('accepts a signed organization matching the integration owner case-insensitively', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      signedOrganizationId: 'ORG_1',
+    } as never);
+
+    const { GET } = await import('./route');
+    const response = await GET(makeRequest('/linear/link?token=signed-token'));
+
+    expect(response.status).toBe(307);
+    expect(mockedCanKiloUserAccessPlatformIntegration).toHaveBeenCalledWith(
+      expect.objectContaining({ owned_by_organization_id: 'org_1' }),
+      USER_ID
+    );
+    expect(mockedCreateLinearBotLinkState).toHaveBeenCalledTimes(1);
+  });
 });

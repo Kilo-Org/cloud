@@ -33,6 +33,7 @@ import type { ExchangeService } from '../exchange/endpoint';
 import { newExchangeWindows } from '../exchange/limits';
 import { grantsAccess, identityStoreBinding } from '../grants/binding';
 import type { GrantsAccess } from '../grants/store';
+import { withIdentityStore } from '../db/client';
 import { handleHomeWidgetExchange } from '../home-widget/exchange';
 import {
   handleWorkloadOidcGrant,
@@ -353,6 +354,7 @@ export function oauthService(
       sign: signer,
       scopes,
       publish,
+      workloadOidc: work => withIdentityStore(binding.connectionString, ctx, work),
       tickets: {
         config,
         tickets: ticketAccess(binding.connectionString, ctx, ports, config.personalDomainSsoMode),

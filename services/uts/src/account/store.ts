@@ -178,7 +178,12 @@ export type AccountStore = {
   revokeOidcPolicy(
     input: OrgSession & { policyId: string }
   ): Promise<
-    'revoked' | 'not_found' | 'invalid_session' | 'not_org_admin' | 'org_sso_required' | 'unavailable'
+    | 'revoked'
+    | 'not_found'
+    | 'invalid_session'
+    | 'not_org_admin'
+    | 'org_sso_required'
+    | 'unavailable'
   >;
 };
 

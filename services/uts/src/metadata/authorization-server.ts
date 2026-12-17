@@ -93,9 +93,10 @@ export function authorizationServerMetadata(
  * tokens (`EdDSA` only), subjects are the public account id, and the claims are those the
  * `openid` and `email` scopes release. UTS takes no request objects and no `claims` parameter;
  * `request_uri_parameter_supported` defaults to true when omitted, so all three are published as
- * false. `end_session_endpoint` is RP-Initiated Logout 1.0 (src/oauth/end-session.ts); the
- * back-channel members say Logout Tokens are `logout+jwt` with `sid`
- * (src/oauth/backchannel-logout.ts).
+ * false. `end_session_endpoint` is RP-Initiated Logout 1.0 (src/oauth/end-session.ts).
+ * Back-Channel Logout stays advertised as unsupported until a client can register its
+ * `backchannel_logout_uri` and ID Tokens carry `sid`; until then no session end sends a Logout
+ * Token (src/oauth/backchannel-logout.ts holds only the signing and delivery).
  */
 export function openIdProviderMetadata(
   config: UtsConfig,
@@ -125,7 +126,7 @@ export function openIdProviderMetadata(
     request_uri_parameter_supported: false,
     claims_parameter_supported: false,
     end_session_endpoint: `${config.endpoints.issuer}${UTS_END_SESSION_PATH}`,
-    backchannel_logout_supported: true,
-    backchannel_logout_session_supported: true,
+    backchannel_logout_supported: false,
+    backchannel_logout_session_supported: false,
   };
 }

@@ -247,8 +247,8 @@ describe('OIDC Discovery: /.well-known/openid-configuration', () => {
       request_uri_parameter_supported: false,
       claims_parameter_supported: false,
       end_session_endpoint: `${ISSUER}/logout`,
-      backchannel_logout_supported: true,
-      backchannel_logout_session_supported: true,
+      backchannel_logout_supported: false,
+      backchannel_logout_session_supported: false,
     });
     expect(document.claims_supported).toEqual(
       expect.arrayContaining(['sub', 'nonce', 'at_hash', 'auth_time', 'email', 'email_verified'])

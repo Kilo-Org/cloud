@@ -146,7 +146,8 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
     const view = async (
       state: ConsentView['state'],
       submitted?: string | null,
-      checkedScopes?: ReadonlySet<string>
+      checkedScopes?: ReadonlySet<string>,
+      submittedServiceAccountId?: string
     ): Promise<HandoffResult> => {
       try {
         const showPicker = selected === undefined;
@@ -480,7 +481,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
           serviceAccountId
         );
       case 'gate_required':
-        return await view('gate', orgId, ticked, undefined, serviceAccountId ?? undefined);
+        return await view('gate', orgId, ticked, serviceAccountId ?? undefined);
       case 'no_session': {
         const { pathname, search } = new URL(request.url);
         return interaction(

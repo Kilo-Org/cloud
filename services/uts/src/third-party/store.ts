@@ -451,6 +451,7 @@ export function identityStoreThirdParty(
               // status, and no selected SSO activation, so a picker offers exactly what it reuses.
               sql`${thirdPartyConsents.scopes} = ${sql.param(scopes)}::text[]`,
               isNull(thirdPartyConsents.selectedSsoActivation),
+              isNull(thirdPartyConsents.serviceAccountId),
               eq(thirdPartyConsents.status, 'active')
             )
           );

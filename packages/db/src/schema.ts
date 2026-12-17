@@ -7324,6 +7324,21 @@ export const cloud_agent_code_reviews = pgTable(
     // Indexes for ownership lookups
     index('idx_cloud_agent_code_reviews_owned_by_org_id').on(table.owned_by_organization_id),
     index('idx_cloud_agent_code_reviews_owned_by_user_id').on(table.owned_by_user_id),
+    // In-flight owner work: dispatch counts active rows and reserves pending or
+    // stale-queued candidates by owner while holding a per-owner advisory lock,
+    // so terminal history is excluded from the scan.
+    index('idx_cloud_agent_code_reviews_org_in_flight')
+      .on(table.owned_by_organization_id, table.status, table.created_at)
+      .concurrently()
+      .where(
+        sql`${table.owned_by_organization_id} IS NOT NULL AND ${table.status} IN ('pending', 'queued', 'running')`
+      ),
+    index('idx_cloud_agent_code_reviews_user_in_flight')
+      .on(table.owned_by_user_id, table.status, table.created_at)
+      .concurrently()
+      .where(
+        sql`${table.owned_by_user_id} IS NOT NULL AND ${table.status} IN ('pending', 'queued', 'running')`
+      ),
     // Indexes for session and status lookups
     index('idx_cloud_agent_code_reviews_session_id').on(table.session_id),
     index('idx_cloud_agent_code_reviews_cli_session_id').on(table.cli_session_id),

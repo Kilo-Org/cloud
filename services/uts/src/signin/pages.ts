@@ -1410,7 +1410,11 @@ function thirdPartyClientDetails(clientId: string): string {
 
 export type OrganizationPicker = {
   /** The account's organizations, each with the name the picker shows. */
-  organizations: readonly { id: string; name: string }[];
+  organizations: readonly {
+    id: string;
+    name: string;
+    serviceAccounts?: readonly { kiloUserId: string; name: string }[];
+  }[];
   selected: string | null;
   allowPersonal: boolean;
   /**
@@ -1599,14 +1603,36 @@ export function consentPage(view: ConsentView): Response {
 <a class="button" data-step-up-blocked="${bothActions}" id="consent-sign-in-again" href="${escapeHtml(view.signInAgainHref)}"${stepUpBlocked ? '' : ' hidden'}>Sign in again to allow</a>`
       : ''
   }`;
-  const serviceAccountField = view.allowServiceAccount
-    ? `<fieldset class="picker">
-<legend>Organization Service Account (optional)</legend>
-<label for="consent-service-account">Service Account ID</label>
-<input id="consent-service-account" name="service_account_id" type="text" placeholder="bot-sa-00000000-0000-0000-0000-000000000000" autocomplete="off"${view.serviceAccountId ? ` value="${escapeHtml(view.serviceAccountId)}"` : ''} />
-<p class="hint">Org owners/admins: enter a Service Account ID to connect this app to an org bot instead of your personal account.</p>
+  const orgsWithServiceAccounts =
+    view.allowServiceAccount && picker !== undefined
+      ? picker.organizations.filter(
+          organization =>
+            organization.serviceAccounts !== undefined && organization.serviceAccounts.length > 0
+        )
+      : [];
+  const serviceAccountOptions = orgsWithServiceAccounts
+    .map(organization => {
+      const label = organization.name.length > 0 ? organization.name : organization.id;
+      const items = (organization.serviceAccounts ?? [])
+        .map(account => {
+          const isSelected = view.serviceAccountId === account.kiloUserId;
+          return `<option value="${escapeHtml(account.kiloUserId)}"${isSelected ? ' selected' : ''}>${escapeHtml(account.name)} (${escapeHtml(account.kiloUserId)})</option>`;
+        })
+        .join('');
+      return `<optgroup label="${escapeHtml(label)}" data-org-id="${escapeHtml(organization.id)}">${items}</optgroup>`;
+    })
+    .join('');
+  const serviceAccountField =
+    view.allowServiceAccount && orgsWithServiceAccounts.length > 0
+      ? `<fieldset id="consent-service-account-fieldset" class="picker">
+<legend>Act as Organization Service Account (optional)</legend>
+<label for="consent-service-account">Account</label>
+<select id="consent-service-account" name="service_account_id" aria-describedby="consent-service-account-hint"${requiresStepUp ? ' data-session-stale="true"' : ''}>
+<option value="">My own account</option>${serviceAccountOptions}
+</select>
+<p class="hint" id="consent-service-account-hint">Org owners/admins: select an active Service Account to connect this app as an org bot instead of your personal account.</p>
 </fieldset>`
-    : '';
+      : '';
   const formBody = noEligibleOrganization
     ? `${confirmationField(view.confirmation)}<div class="actions">
 <button type="submit" class="button-outline" name="decision" value="deny" id="consent-deny" formnovalidate>Deny</button>

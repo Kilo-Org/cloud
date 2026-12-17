@@ -26,8 +26,22 @@ export const UTS_ORGS_LIST_PATH = '/api/internal/uts/orgs/list';
  */
 export const UTS_AUTHORITY_VERSION_HEADER = 'x-uts-authority-version';
 
+/**
+ * Zero-downtime opt-in header for returning active org Service Accounts on owner/admin org items
+ * in `/api/internal/uts/orgs/list` for the OAuth 2.1 consent screen picker.
+ */
+export const UTS_SERVICE_ACCOUNTS_HEADER = 'x-uts-service-accounts';
+
 /** The most organizations one answer carries; a picker beyond this lists the first names. */
 export const UTS_ORGS_LIST_MAX = 500;
+
+export const UTS_ORG_SERVICE_ACCOUNTS_MAX = 100;
+
+export const UtsOrgServiceAccountSchema = z.strictObject({
+  kiloUserId: z.string().min(1).max(128),
+  name: z.string().min(1).max(100),
+});
+export type UtsOrgServiceAccount = z.output<typeof UtsOrgServiceAccountSchema>;
 
 /**
  * The account whose organizations the answer lists: a Web user id, which UTS passes through.
@@ -51,6 +65,7 @@ export const UtsOrgsListItemSchema = z.strictObject({
   name: UtsOrganizationNameSchema,
   role: OrgRoleSchema,
   ssoEnforcement: SsoEnforcementSchema,
+  serviceAccounts: z.array(UtsOrgServiceAccountSchema).max(UTS_ORG_SERVICE_ACCOUNTS_MAX).optional(),
 });
 export type UtsOrgsListItem = z.output<typeof UtsOrgsListItemSchema>;
 

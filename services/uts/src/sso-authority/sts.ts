@@ -1,5 +1,6 @@
 import {
   UTS_AUTHORITY_VERSION_HEADER,
+  UTS_SERVICE_ACCOUNTS_HEADER,
   UTS_ORGS_LIST_PATH,
   UTS_ORGS_LIST_SCOPE,
   UTS_ORGS_PURPOSE_HEADER,
@@ -182,7 +183,10 @@ export function stsOrgsDirectory(
         scope: UTS_ORGS_LIST_SCOPE,
         path: UTS_ORGS_LIST_PATH,
         body: input,
-        headers: { [UTS_AUTHORITY_VERSION_HEADER]: '1' },
+        headers: {
+          [UTS_AUTHORITY_VERSION_HEADER]: '1',
+          [UTS_SERVICE_ACCOUNTS_HEADER]: '1',
+        },
       },
       'uts.orgs_directory.failed',
       brokerProof

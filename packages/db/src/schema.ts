@@ -5073,6 +5073,9 @@ export const organization_seats_purchases = pgTable(
     index('IDX_organization_seats_updated_at').on(table.updated_at),
     unique('UQ_organization_seats_idempotency_key').on(table.idempotency_key),
     index('IDX_organization_seats_starts_at').on(table.starts_at),
+    index('IDX_organization_seats_org_created_status')
+      .on(table.organization_id, table.created_at.desc().nullsFirst(), table.subscription_status)
+      .concurrently(),
   ]
 );
 

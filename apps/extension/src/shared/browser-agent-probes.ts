@@ -138,7 +138,12 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
   var HIDDEN = [];
   var seen = new Set();
   var collapse = function (value) { return String(value == null ? '' : value).replace(/\\s+/g, ' ').trim(); };
-  var add = function (value) { var text = collapse(value); if (!CANDIDATES.has(text) || seen.has(text)) { return; } seen.add(text); HIDDEN.push(text); };
+  var add = function (value) {
+    var text = collapse(value);
+    if (text === '' || !CANDIDATES.has(text) || seen.has(text)) { return; }
+    seen.add(text);
+    HIDDEN.push(text);
+  };
   var styles = new Map();
   var styleOf = function (element) {
     var style = styles.get(element);
@@ -146,7 +151,7 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
     return style;
   };
   var backgrounds = new Map();
-  var isTransparent = function (background) { return background === '' || background === 'transparent' || /rgba\\(\\s*\\d+\\s*,\\s*\\d+\\s*,\\s*\\d+\\s*,\\s*0\\s*\\)/.test(background); };
+  var isTransparent = function (background) { return background === '' || background === 'transparent' || background === 'rgba(0, 0, 0, 0)' || /rgba\\(\\s*\\d+\\s*,\\s*\\d+\\s*,\\s*\\d+\\s*,\\s*0\\s*\\)/.test(background); };
   var backgroundOf = function (element) {
     var chain = [];
     var node = element;
@@ -165,22 +170,47 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
     var background = backgroundOf(element);
     return background !== null && styleOf(element).color === background;
   };
+  var ariaHidden = new Map();
+  var isAriaHidden = function (element) {
+    var chain = [];
+    var node = element;
+    var hidden = false;
+    while (node !== null && node.nodeType === 1) {
+      var cached = ariaHidden.get(node);
+      if (cached !== undefined) { hidden = cached; break; }
+      chain.push(node);
+      if (node.getAttribute('aria-hidden') === 'true') { hidden = true; break; }
+      node = node.parentElement;
+    }
+    for (var index = 0; index < chain.length; index += 1) { ariaHidden.set(chain[index], hidden); }
+    return hidden;
+  };
+  var viewport = null;
+  var viewportOf = function () {
+    if (viewport !== null) { return viewport; }
+    var doc = document.documentElement;
+    viewport = {
+      scrollHeight: Math.max(doc ? doc.scrollHeight : 0, window.innerHeight || 0),
+      scrollWidth: Math.max(doc ? doc.scrollWidth : 0, window.innerWidth || 0),
+      scrollX: window.scrollX || 0,
+      scrollY: window.scrollY || 0
+    };
+    return viewport;
+  };
   var verdicts = new Map();
   var checkHiddenElement = function (element) {
-    if (element.closest('[aria-hidden="true"]') !== null) { return true; }
+    if (isAriaHidden(element)) { return true; }
     var style = styleOf(element);
     if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') { return true; }
     var rects = element.getClientRects();
     if (rects.length === 0) { return true; }
     var rect = rects[0];
     if (rect.width === 0 || rect.height === 0) { return true; }
-    var doc = document.documentElement;
-    var scrollHeight = Math.max(doc ? doc.scrollHeight : 0, window.innerHeight || 0);
-    var scrollWidth = Math.max(doc ? doc.scrollWidth : 0, window.innerWidth || 0);
-    var left = rect.left + (window.scrollX || 0);
-    var top = rect.top + (window.scrollY || 0);
+    var bounds = viewportOf();
+    var left = rect.left + bounds.scrollX;
+    var top = rect.top + bounds.scrollY;
     if (left + rect.width < 0 || top + rect.height < 0) { return true; }
-    if (left > scrollWidth || top > scrollHeight) { return true; }
+    if (left > bounds.scrollWidth || top > bounds.scrollHeight) { return true; }
     return colorEqualsBackground(element);
   };
   var isHiddenElement = function (element) {
@@ -191,13 +221,34 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
   var root = document.body || document.documentElement;
   if (root === null || CANDIDATES.size === 0) { return JSON.stringify({ hidden: [] }); }
   if (isHiddenElement(root)) { add(root.textContent); return JSON.stringify({ hidden: HIDDEN }); }
+  var minCandidateLength = Infinity;
+  var normalizedCandidates = new Set();
+  CANDIDATES.forEach(function (candidate) {
+    if (candidate === '') { return; }
+    if (candidate.length < minCandidateLength) { minCandidateLength = candidate.length; }
+    if (candidate === candidate.trim() && !/[^\\S ]|  /.test(candidate)) { normalizedCandidates.add(candidate); }
+  });
   var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
   var node = walker.nextNode();
   while (node !== null) {
-    var parent = node.parentElement;
-    if (parent !== null) {
-      var text = collapse(node.data);
-      if (CANDIDATES.has(text) && !seen.has(text) && isHiddenElement(parent)) { add(text); }
+    var raw = node.data;
+    if (raw.length >= minCandidateLength) {
+      var text = normalizedCandidates.has(raw) ? raw : null;
+      if (text === null) {
+        var trimmed = raw.trim();
+        if (trimmed.length >= minCandidateLength) {
+          var collapsed = /[^\\S ]|  /.test(trimmed) ? trimmed.replace(/\\s+/g, ' ') : trimmed;
+          if (CANDIDATES.has(collapsed)) { text = collapsed; }
+        }
+      }
+      if (text !== null && !seen.has(text)) {
+        var parent = node.parentElement;
+        if (parent !== null && isHiddenElement(parent)) {
+          seen.add(text);
+          HIDDEN.push(text);
+          if (seen.size === CANDIDATES.size) { break; }
+        }
+      }
     }
     node = walker.nextNode();
   }

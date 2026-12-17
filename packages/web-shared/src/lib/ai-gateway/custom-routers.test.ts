@@ -26,6 +26,20 @@ describe('listUsableCustomRouters', () => {
     await cleanupDbForTest();
   });
 
+  test('keeps ordinary pins but removes stale variant pins from saved pool definitions', async () => {
+    const servingPin = { model: MODEL, pinnedAt: '2026-11-20T00:00:00.000Z' };
+    const alias = { kind: 'gateway' as const, model: '~vendor/latest', servingPin };
+    const variant = { ...alias, model: '~vendor/latest:tee' };
+    await db.insert(auto_routing_custom_routers).values({
+      ...DEFINITION,
+      owned_by_user_id: user.id,
+      entries: [alias, variant],
+      default_entry_key: `gateway:${alias.model}`,
+    });
+    const [router] = await listUsableCustomRouters({ userId: user.id, organizationId: null });
+    expect(router?.entries).toEqual([alias, { kind: 'gateway', model: variant.model }]);
+  });
+
   test('lists every personal and organization router', async () => {
     const organization = await createTestOrganization('Owner', user.id, 0);
     await db.insert(auto_routing_custom_routers).values([

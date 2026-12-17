@@ -1,5 +1,6 @@
 import type { CustomRouterDefinition, OwnerType } from '@kilocode/auto-routing-contracts';
 import { auto_routing_custom_routers, type AutoRoutingCustomRouter } from '@kilocode/db/schema';
+import { withoutVariantServingPin } from '@kilocode/worker-utils/gateway-alias-targets';
 import { and, asc, eq, or } from 'drizzle-orm';
 import { readDb, type db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 
@@ -27,7 +28,7 @@ export function toCustomRouterDefinition(row: AutoRoutingCustomRouter): CustomRo
     name: row.name,
     baseRouter: row.base_router,
     mode: row.mode,
-    entries: row.entries,
+    entries: row.entries.map(withoutVariantServingPin),
     defaultEntryKey: row.default_entry_key,
   };
 }

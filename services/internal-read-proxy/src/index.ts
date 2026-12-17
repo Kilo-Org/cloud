@@ -73,10 +73,16 @@ const LEDGER_UNAVAILABLE: InternalReadProxyManageResult = {
   retryAfterSeconds: 10,
 };
 
-const WORKLOAD_DATA_ROUTES: ReadonlyMap<
+type WorkloadDataRoute = Readonly<{
+  service: 'axiom' | 'db' | 'sentry';
+  scope: string;
+  workload: string;
+}>;
+
+const WORKLOAD_DATA_ROUTES: ReadonlyMap<string, WorkloadDataRoute> = new Map<
   string,
-  Readonly<{ service: 'axiom' | 'db' | 'sentry'; scope: string; workload: string }>
-> = new Map([
+  WorkloadDataRoute
+>([
   [
     INTERNAL_READ_PROXY_PATHS.axiomApl,
     {
@@ -103,17 +109,17 @@ const WORKLOAD_DATA_ROUTES: ReadonlyMap<
       INTERNAL_READ_PROXY_PATHS.sentryReleasesGet,
     ] as const
   ).map(
-    path =>
-      [
-        path,
-        {
-          service: 'sentry' as const,
-          scope: STS_INTERNAL_READ_PROXY_SENTRY_READ.scope,
-          workload: 'kwf-scanner',
-        },
-      ] as const
+    (path): readonly [string, WorkloadDataRoute] => [
+      path,
+      {
+        service: 'sentry',
+        scope: STS_INTERNAL_READ_PROXY_SENTRY_READ.scope,
+        workload: 'kwf-scanner',
+      },
+    ]
   ),
 ]);
+
 
 function ledgerAuth(
   env: Env,

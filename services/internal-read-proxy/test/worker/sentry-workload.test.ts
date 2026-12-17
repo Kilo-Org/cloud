@@ -180,7 +180,7 @@ describe('Sentry STS workload authentication', () => {
       (_instance, state) =>
         state.storage.sql
           .exec<{ token_id: string; count: number }>(
-            "SELECT token_id, count FROM token_rate_window WHERE token_id = 'workload:kwf-scanner'"
+            "SELECT token_id, count FROM token_rate_window WHERE token_id = 'workload:kwf-scanner:sentry'"
           )
           .toArray()
     );
@@ -200,7 +200,7 @@ describe('Sentry STS workload authentication', () => {
       (_instance, state) =>
         state.storage.sql
           .exec<{ token_id: string; count: number }>(
-            "SELECT token_id, count FROM token_rate_window WHERE token_id = 'workload:kwf-scanner'"
+            "SELECT token_id, count FROM token_rate_window WHERE token_id = 'workload:kwf-scanner:sentry'"
           )
           .toArray()
     );

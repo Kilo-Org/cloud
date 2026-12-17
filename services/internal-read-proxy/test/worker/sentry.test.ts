@@ -566,7 +566,8 @@ describe('Sentry internal read proxy', () => {
     expect(result.text).not.toContain(email);
     expect(result.text).not.toContain(opaque);
     expect(urlOf(fetchUpstream.mock.calls[0]?.[0])).toBe(
-      `https://sentry.io/api/0/projects/anaconda-nq/web/events/${EVENT_ID}/`
+      `https://sentry.io/api/0/projects/anaconda-nq/kilocode-web/events/${EVENT_ID}/`
+
     );
   });
 

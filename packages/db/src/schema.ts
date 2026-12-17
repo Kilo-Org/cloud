@@ -3970,6 +3970,12 @@ export const organizations = pgTable(
       .on(table.stripe_customer_id)
       .where(sql`${table.stripe_customer_id} IS NOT NULL`)
       .concurrently(),
+    index('IDX_organizations_active_oss_sponsorship_name')
+      .on(table.name)
+      .where(
+        sql`${table.settings}->>'oss_sponsorship_tier' IS NOT NULL AND ${table.deleted_at} IS NULL`
+      )
+      .concurrently(),
   ]
 );
 

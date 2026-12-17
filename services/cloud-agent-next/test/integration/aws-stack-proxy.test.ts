@@ -314,6 +314,154 @@ describe('AWS stack proxy DO', () => {
     }
   });
 
+  it('logs protocol 5 listener capacity every interval and warns on sustained high utilization', async () => {
+    await proxy.configure(stack);
+    const link = await connect(proxy);
+    const fields = vi.spyOn(logger, 'withFields').mockReturnValue(logger);
+    const info = vi.spyOn(logger, 'info').mockImplementation(() => {});
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    try {
+      await link.prove(5);
+      link.send({
+        type: 'egress_diagnostics',
+        diagnostics: {
+          intervalMs: 60_000,
+          endedAt: '2026-01-01T00:03:00.000Z',
+          counts: [],
+          capacity: [
+            {
+              protocol: 'http',
+              limit: 32,
+              activeSockets: 0,
+              peakSockets: 0,
+              peakUtilization: 0,
+              rejected: 0,
+              sustainedHighUtilization: false,
+            },
+            {
+              protocol: 'https',
+              limit: 40,
+              activeSockets: 2,
+              peakSockets: 32,
+              peakUtilization: 0.8,
+              rejected: 1,
+              sustainedHighUtilization: true,
+            },
+          ],
+        },
+      });
+      link.send({ type: 'heartbeat' });
+      expect(await link.next('renew')).toMatchObject({ type: 'renew' });
+      await vi.waitFor(() => {
+        const logged = fields.mock.calls.map(([value]) => value);
+        expect(logged).toContainEqual({
+          logTag: 'aws_stack_proxy_listener_capacity',
+          protocol: 'http',
+          limit: 32,
+          activeSockets: 0,
+          peakSockets: 0,
+          peakUtilization: 0,
+          rejected: 0,
+          sustainedHighUtilization: false,
+          intervalMs: 60_000,
+          endedAt: '2026-01-01T00:03:00.000Z',
+        });
+        expect(logged).toContainEqual({
+          logTag: 'aws_stack_proxy_listener_capacity',
+          protocol: 'https',
+          limit: 40,
+          activeSockets: 2,
+          peakSockets: 32,
+          peakUtilization: 0.8,
+          rejected: 1,
+          sustainedHighUtilization: true,
+          intervalMs: 60_000,
+          endedAt: '2026-01-01T00:03:00.000Z',
+        });
+        expect(logged).toContainEqual({
+          logTag: 'aws_stack_proxy_listener_capacity_warning',
+          protocol: 'https',
+          limit: 40,
+          activeSockets: 2,
+          peakSockets: 32,
+          peakUtilization: 0.8,
+          rejected: 1,
+          intervalMs: 60_000,
+          endedAt: '2026-01-01T00:03:00.000Z',
+        });
+      });
+      expect(info).toHaveBeenCalledTimes(2);
+      expect(info).toHaveBeenCalledWith('AWS stack proxy listener capacity');
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith('AWS stack proxy listener capacity high');
+    } finally {
+      fields.mockRestore();
+      info.mockRestore();
+      warn.mockRestore();
+    }
+  });
+
+  it('ignores capacity fields from protocol 4 diagnostics without closing the link', async () => {
+    await proxy.configure(stack);
+    const link = await connect(proxy);
+    const fields = vi.spyOn(logger, 'withFields').mockReturnValue(logger);
+    const info = vi.spyOn(logger, 'info').mockImplementation(() => {});
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    try {
+      await link.prove(4);
+      link.send({
+        type: 'egress_diagnostics',
+        diagnostics: {
+          intervalMs: 60_000,
+          endedAt: '2026-01-01T00:04:00.000Z',
+          counts: [
+            {
+              reason: 'listener_max_connections',
+              destinationBucket: 'unknown',
+              protocol: 'https',
+              count: 1,
+            },
+          ],
+          capacity: [
+            {
+              protocol: 'https',
+              limit: 40,
+              activeSockets: 0,
+              peakSockets: 0,
+              peakUtilization: 0,
+              rejected: 1,
+              sustainedHighUtilization: false,
+            },
+          ],
+        },
+      });
+      link.send({ type: 'heartbeat' });
+      expect(await link.next('renew')).toMatchObject({ type: 'renew' });
+      await vi.waitFor(() =>
+        expect(fields.mock.calls.map(([value]) => value)).toContainEqual({
+          logTag: 'aws_stack_proxy_egress_failures',
+          reason: 'listener_max_connections',
+          destinationBucket: 'unknown',
+          protocol: 'https',
+          count: 1,
+          intervalMs: 60_000,
+          endedAt: '2026-01-01T00:04:00.000Z',
+        })
+      );
+      expect(
+        fields.mock.calls
+          .map(([value]) => value)
+          .some(value => 'logTag' in value && value.logTag === 'aws_stack_proxy_listener_capacity')
+      ).toBe(false);
+      expect(info).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledWith('AWS stack proxy egress failure diagnostics');
+    } finally {
+      fields.mockRestore();
+      info.mockRestore();
+      warn.mockRestore();
+    }
+  });
+
   it('ignores egress diagnostics below protocol 4 without closing the link', async () => {
     await proxy.configure(stack);
     const link = await connect(proxy);

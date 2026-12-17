@@ -125,6 +125,7 @@ export function createTransparentHttpServer(input: {
     });
   });
   server.maxConnections = maxConnections;
+  diagnostics.registerListener('http', server.maxConnections);
   const perSource = new Map<string, number>();
   let activeSockets = 0;
   server.on('connection', socket => {
@@ -141,11 +142,13 @@ export function createTransparentHttpServer(input: {
     }
     perSource.set(source, active + 1);
     activeSockets += 1;
+    diagnostics.connectionOpened('http');
     let released = false;
     socket.once('close', () => {
       if (released) return;
       released = true;
       activeSockets -= 1;
+      diagnostics.connectionClosed('http');
       const remaining = (perSource.get(source) ?? 1) - 1;
       if (remaining <= 0) perSource.delete(source);
       else perSource.set(source, remaining);

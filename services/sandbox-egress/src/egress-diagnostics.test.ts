@@ -2,8 +2,11 @@ import { describe, expect, it } from 'vitest';
 import type { AwsStackProxyEgressDiagnostics } from '@kilocode/worker-utils/aws-stack-proxy';
 import { EgressTransportError } from './destination.js';
 import {
+  EGRESS_CAPACITY_WARNING_INTERVALS,
+  EGRESS_CAPACITY_WARNING_UTILIZATION,
   classifyDestination,
   createEgressDiagnostics,
+  isEgressCapacityHigh,
   withDnsDiagnostics,
 } from './egress-diagnostics.js';
 import { createPublicResolver } from './resolver.js';
@@ -185,5 +188,169 @@ describe('egress diagnostics', () => {
       },
     ]);
     c.diagnostics.close();
+  });
+
+  it('reports quiet listener capacity without failures and resets peaks between intervals', () => {
+    const c = collector();
+    c.diagnostics.registerListener('https', 4);
+    c.diagnostics.registerListener('http', 2);
+    expect(c.diagnostics.flush()).toEqual({
+      intervalMs: 3_600_000,
+      endedAt: '2026-01-01T00:00:00.000Z',
+      counts: [],
+      capacity: [
+        {
+          protocol: 'http',
+          limit: 2,
+          activeSockets: 0,
+          peakSockets: 0,
+          peakUtilization: 0,
+          rejected: 0,
+          sustainedHighUtilization: false,
+        },
+        {
+          protocol: 'https',
+          limit: 4,
+          activeSockets: 0,
+          peakSockets: 0,
+          peakUtilization: 0,
+          rejected: 0,
+          sustainedHighUtilization: false,
+        },
+      ],
+    });
+
+    for (let index = 0; index < 3; index += 1) c.diagnostics.connectionOpened('https');
+    c.diagnostics.connectionOpened('http');
+    c.diagnostics.connectionOpened('http');
+    c.diagnostics.record('listener_max_connections', undefined, 'https');
+    const busy = c.diagnostics.flush();
+    expect(busy?.counts).toEqual([
+      {
+        reason: 'listener_max_connections',
+        destinationBucket: 'unknown',
+        protocol: 'https',
+        count: 1,
+      },
+    ]);
+    expect(busy?.capacity).toEqual([
+      {
+        protocol: 'http',
+        limit: 2,
+        activeSockets: 2,
+        peakSockets: 2,
+        peakUtilization: 1,
+        rejected: 0,
+        sustainedHighUtilization: false,
+      },
+      {
+        protocol: 'https',
+        limit: 4,
+        activeSockets: 3,
+        peakSockets: 3,
+        peakUtilization: 0.75,
+        rejected: 1,
+        sustainedHighUtilization: false,
+      },
+    ]);
+    // The rejection is counted once in the existing reason and mirrored, not added again.
+    expect(busy?.capacity?.[1].rejected).toBe(busy?.counts[0].count);
+
+    c.diagnostics.connectionClosed('https');
+    const draining = c.diagnostics.flush();
+    expect(draining?.capacity?.[1]).toMatchObject({
+      activeSockets: 2,
+      peakSockets: 3,
+      peakUtilization: 0.75,
+      rejected: 0,
+    });
+    c.diagnostics.connectionClosed('https');
+    c.diagnostics.connectionClosed('https');
+    c.diagnostics.connectionClosed('http');
+    c.diagnostics.connectionClosed('http');
+    expect(c.diagnostics.flush()?.capacity?.[1]).toMatchObject({
+      activeSockets: 0,
+      peakSockets: 2,
+      peakUtilization: 0.5,
+    });
+    const idle = c.diagnostics.flush();
+    expect(idle?.counts).toEqual([]);
+    expect(idle?.capacity?.[1]).toMatchObject({
+      activeSockets: 0,
+      peakSockets: 0,
+      peakUtilization: 0,
+      rejected: 0,
+    });
+    c.diagnostics.close();
+  });
+
+  it('warns for sustained high utilization and resets the streak below the threshold', () => {
+    expect(EGRESS_CAPACITY_WARNING_UTILIZATION).toBe(0.8);
+    expect(EGRESS_CAPACITY_WARNING_INTERVALS).toBe(2);
+    expect(isEgressCapacityHigh(3, 5)).toBe(false);
+    expect(isEgressCapacityHigh(4, 5)).toBe(true);
+    expect(isEgressCapacityHigh(1, 0)).toBe(false);
+
+    const high = collector();
+    high.diagnostics.registerListener('https', 5);
+    for (let index = 0; index < 4; index += 1) high.diagnostics.connectionOpened('https');
+    const first = high.diagnostics.flush();
+    expect(first?.capacity?.[0]).toMatchObject({
+      peakSockets: 4,
+      peakUtilization: 0.8,
+      sustainedHighUtilization: false,
+    });
+    expect(high.logs).toEqual([]);
+    const second = high.diagnostics.flush();
+    expect(second?.capacity?.[0].sustainedHighUtilization).toBe(true);
+    expect(high.logs.map(line => JSON.parse(line))).toEqual([
+      {
+        event: 'aws_stack_proxy_listener_capacity_warning',
+        protocol: 'https',
+        limit: 5,
+        activeSockets: 4,
+        peakSockets: 4,
+        peakUtilization: 0.8,
+        rejected: 0,
+      },
+    ]);
+    high.diagnostics.close();
+
+    const low = collector();
+    low.diagnostics.registerListener('https', 5);
+    for (let index = 0; index < 3; index += 1) low.diagnostics.connectionOpened('https');
+    expect(low.diagnostics.flush()?.capacity?.[0].sustainedHighUtilization).toBe(false);
+    expect(low.diagnostics.flush()?.capacity?.[0].sustainedHighUtilization).toBe(false);
+    expect(low.logs).toEqual([]);
+    low.diagnostics.close();
+  });
+
+  it('resets the sustained warning streak after an interval below the threshold', () => {
+    const c = collector();
+    c.diagnostics.registerListener('https', 5);
+    for (let index = 0; index < 4; index += 1) c.diagnostics.connectionOpened('https');
+    expect(c.diagnostics.flush()?.capacity?.[0].sustainedHighUtilization).toBe(false);
+    expect(c.diagnostics.flush()?.capacity?.[0].sustainedHighUtilization).toBe(true);
+    expect(
+      c.logs
+        .map(line => JSON.parse(line) as Record<string, unknown>)
+        .filter(line => line.event === 'aws_stack_proxy_listener_capacity_warning')
+    ).toHaveLength(1);
+    for (let index = 0; index < 4; index += 1) c.diagnostics.connectionClosed('https');
+    expect(c.diagnostics.flush()?.capacity?.[0].sustainedHighUtilization).toBe(true);
+    expect(c.diagnostics.flush()?.capacity?.[0].sustainedHighUtilization).toBe(false);
+    for (let index = 0; index < 4; index += 1) c.diagnostics.connectionOpened('https');
+    expect(c.diagnostics.flush()?.capacity?.[0].sustainedHighUtilization).toBe(false);
+    expect(c.diagnostics.flush()?.capacity?.[0].sustainedHighUtilization).toBe(true);
+    c.diagnostics.close();
+  });
+
+  it('does not advance the sustained warning streak on a close flush', () => {
+    const c = collector();
+    c.diagnostics.registerListener('https', 5);
+    for (let index = 0; index < 4; index += 1) c.diagnostics.connectionOpened('https');
+    expect(c.diagnostics.flush()?.capacity?.[0].sustainedHighUtilization).toBe(false);
+    c.diagnostics.close();
+    expect(c.logs).toEqual([]);
   });
 });

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  AWS_STACK_PROXY_EGRESS_CAPACITY_MIN_PROTOCOL_VERSION,
   AWS_STACK_PROXY_EGRESS_DIAGNOSTICS_MIN_PROTOCOL_VERSION,
   AWS_STACK_PROXY_GIT_SIGN_MIN_PROTOCOL_VERSION,
   AWS_STACK_PROXY_MAX_GIT_SIGN_COMMIT_BASE64_CHARS,
@@ -25,6 +26,9 @@ describe('AWS stack proxy signing protocol', () => {
     );
     expect(AWS_STACK_PROXY_PROTOCOL_VERSION).toBeGreaterThanOrEqual(
       AWS_STACK_PROXY_EGRESS_DIAGNOSTICS_MIN_PROTOCOL_VERSION
+    );
+    expect(AWS_STACK_PROXY_PROTOCOL_VERSION).toBeGreaterThanOrEqual(
+      AWS_STACK_PROXY_EGRESS_CAPACITY_MIN_PROTOCOL_VERSION
     );
     expect(awsStackProxySupportsGitSigning(AWS_STACK_PROXY_GIT_SIGN_MIN_PROTOCOL_VERSION)).toBe(
       true
@@ -163,6 +167,63 @@ describe('AWS stack proxy signing protocol', () => {
       { ...diagnostics, endedAt: '2026-01-01T00:00:00Z' },
       { ...diagnostics, endedAt: '2026-13-01T00:00:00.000Z' },
       { ...diagnostics, hostname: 'example.com' },
+    ];
+    for (const value of invalid)
+      expect(
+        awsStackProxyMessageSchema.safeParse({ type: 'egress_diagnostics', diagnostics: value })
+          .success
+      ).toBe(false);
+  });
+
+  it('accepts bounded protocol 5 listener capacity diagnostics without identifiers', () => {
+    const capacity = {
+      protocol: 'https',
+      limit: 50,
+      activeSockets: 3,
+      peakSockets: 41,
+      peakUtilization: 41 / 50,
+      rejected: 2,
+      sustainedHighUtilization: true,
+    };
+    const diagnostics = {
+      intervalMs: 60_000,
+      endedAt: '2026-01-01T00:00:00.000Z',
+      counts: [],
+      capacity: [
+        capacity,
+        {
+          protocol: 'http',
+          limit: 30,
+          activeSockets: 0,
+          peakSockets: 0,
+          peakUtilization: 0,
+          rejected: 0,
+          sustainedHighUtilization: false,
+        },
+      ],
+    };
+    expect(
+      awsStackProxyMessageSchema.safeParse({ type: 'egress_diagnostics', diagnostics }).success
+    ).toBe(true);
+    // Protocol 4 proxies send only failure counts and stay valid.
+    const { capacity: _capacity, ...legacy } = diagnostics;
+    expect(
+      awsStackProxyMessageSchema.safeParse({
+        type: 'egress_diagnostics',
+        diagnostics: legacy,
+      }).success
+    ).toBe(true);
+    const invalid = [
+      { ...diagnostics, capacity: [capacity, capacity] },
+      { ...diagnostics, capacity: [{ ...capacity, protocol: 'tcp' }] },
+      { ...diagnostics, capacity: [{ ...capacity, limit: 0 }] },
+      { ...diagnostics, capacity: [{ ...capacity, activeSockets: -1 }] },
+      { ...diagnostics, capacity: [{ ...capacity, peakSockets: 1_000_001 }] },
+      { ...diagnostics, capacity: [{ ...capacity, peakUtilization: 1.01 }] },
+      { ...diagnostics, capacity: [{ ...capacity, rejected: -1 }] },
+      { ...diagnostics, capacity: [{ ...capacity, sustainedHighUtilization: 'yes' }] },
+      { ...diagnostics, capacity: [{ ...capacity, hostname: 'example.com' }] },
+      { ...diagnostics, capacity: [capacity, { ...capacity, protocol: 'http' }, capacity] },
     ];
     for (const value of invalid)
       expect(

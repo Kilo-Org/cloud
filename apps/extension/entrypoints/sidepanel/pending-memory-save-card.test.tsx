@@ -57,15 +57,13 @@ const createWrapper = (store: ReturnType<typeof createStore>) =>
 
 describe('memory save card selection preview', () => {
   let store = createStore();
-  let currentDraft: PendingAgentMemoryDraft | undefined;
 
   const setDraft = (draft: PendingAgentMemoryDraft | undefined): void => {
-    currentDraft = draft;
     mockUseAgentMemories.mockReturnValue({
       isLoaded: true,
       loadError: false,
       memories: emptyMemories,
-      pendingDraft: currentDraft,
+      pendingDraft: draft,
       reload: vi.fn(),
     });
   };
@@ -101,7 +99,7 @@ describe('memory save card selection preview', () => {
 
   it('discloses hidden lines and expands to the full selection', () => {
     const hiddenNotice =
-      '2 more lines (19 characters) hidden. Show full selection to review all saved text.';
+      '2 more lines (20 characters) hidden. Show full selection to review all saved text.';
     const { container, getByRole, getByText, queryByText } = render(
       createElement(PendingMemorySaveCard),
       {

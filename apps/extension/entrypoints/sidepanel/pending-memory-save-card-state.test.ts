@@ -174,11 +174,31 @@ describe('save error classification', () => {
 describe('draft selection preview', () => {
   it('returns the first three lines and hidden content metadata', () => {
     expect(buildDraftSelectionPreview('a\nb\nc\nd\ne')).toStrictEqual({
-      hiddenChars: 3,
+      hiddenChars: 4,
       hiddenLines: 2,
       isTruncated: true,
       preview: 'a\nb\nc',
       totalLines: 5,
+    });
+  });
+
+  it('counts CRLF characters in the hidden portion', () => {
+    expect(buildDraftSelectionPreview('a\r\nb\r\nc\r\nd\r\ne')).toStrictEqual({
+      hiddenChars: 6,
+      hiddenLines: 2,
+      isTruncated: true,
+      preview: 'a\nb\nc',
+      totalLines: 5,
+    });
+  });
+
+  it('does not treat a trailing newline as a hidden line', () => {
+    expect(buildDraftSelectionPreview('a\nb\nc\n')).toStrictEqual({
+      hiddenChars: 0,
+      hiddenLines: 0,
+      isTruncated: false,
+      preview: 'a\nb\nc',
+      totalLines: 3,
     });
   });
 

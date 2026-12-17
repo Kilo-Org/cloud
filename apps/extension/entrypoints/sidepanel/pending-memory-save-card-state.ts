@@ -27,11 +27,22 @@ export interface DraftSelectionPreview {
 /** First ~3 lines of selection text plus metadata about hidden content. */
 export const buildDraftSelectionPreview = (text: string): DraftSelectionPreview => {
   const lines = text.split(/\r?\n/);
+  if (lines.length > MEMORY_DRAFT_PREVIEW_LINE_COUNT && lines.at(-1) === '') {
+    lines.pop();
+  }
   const visibleLines = lines.slice(0, MEMORY_DRAFT_PREVIEW_LINE_COUNT);
   const hiddenLines = lines.slice(MEMORY_DRAFT_PREVIEW_LINE_COUNT);
 
+  let visibleChars = 0;
+  for (let index = 0; index < visibleLines.length; index += 1) {
+    visibleChars += visibleLines[index]?.length ?? 0;
+    if (index < visibleLines.length - 1) {
+      visibleChars += text[visibleChars] === '\r' ? 2 : 1;
+    }
+  }
+
   return {
-    hiddenChars: hiddenLines.join('\n').length,
+    hiddenChars: hiddenLines.length > 0 ? text.length - visibleChars : 0,
     hiddenLines: hiddenLines.length,
     isTruncated: hiddenLines.length > 0,
     preview: visibleLines.join('\n'),

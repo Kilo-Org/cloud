@@ -528,6 +528,43 @@ describe('runWorkflow function', () => {
     });
   });
 
+  it('dry run keeps recorded actions when the run stops between pages', async () => {
+    const workflow = await buildApprovedWorkflow({
+      script: `return { navigate: 'https://shop.example.com/page2', state: {} };`,
+    });
+    const controller = new AbortController();
+    const deps = createDeps({
+      evalResponses: [
+        {
+          ok: true,
+          value: {
+            dryRunActions: [{ action: 'click', selector: '.next' }],
+            ok: true,
+            value: { navigate: 'https://shop.example.com/page2', state: {} },
+          },
+        },
+      ],
+    });
+    const originalNavigateTab = deps.navigateTab;
+    deps.navigateTab = (tabId, url): Promise<void> => {
+      void originalNavigateTab(tabId, url);
+      controller.abort();
+      return Promise.resolve();
+    };
+
+    const result = await runWorkflow(deps, {
+      dryRun: true,
+      signal: controller.signal,
+      tabId: 1,
+      workflow,
+    });
+    expect(result).toStrictEqual({
+      dryRunActions: [{ action: 'click', selector: '.next' }],
+      error: 'Run stopped.',
+      ok: false,
+    });
+  });
+
   it('dry run still applies the approval gate', async () => {
     const workflow = await buildApprovedWorkflow({ approvedScriptHash: undefined });
     const deps = createDeps();
@@ -859,7 +896,7 @@ describe('workflow params and input', () => {
     expect(result).toStrictEqual({ ok: true, pagesVisited: 1, result: 'ok' });
   });
 
-  it.each(['SFO', [['SFO']], 42])(
+  it.each(['SFO', [['SFO']], 42, null])(
     'rejects non-object input %j with an actionable message',
     async badInput => {
       const workflow = await buildApprovedWorkflow();

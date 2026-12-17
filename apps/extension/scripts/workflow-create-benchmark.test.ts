@@ -1,11 +1,20 @@
 /* eslint-disable import/no-nodejs-modules -- Creates and inspects real profile directories. */
-/* eslint-disable typescript/no-unsafe-type-assertion -- cleanupAttempt only calls close() on the context; a real BrowserContext needs a browser. */
-import type { BrowserContext } from '@playwright/test';
+/* eslint-disable max-lines, sort-keys -- Expected records mirror the attempt record field order. */
+/* eslint-disable typescript/no-unsafe-type-assertion -- Fixtures are narrowed fakes; a real BrowserContext/Page needs a browser. */
+import type { BrowserContext, Page } from '@playwright/test';
 import { access, chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { cleanupAttempt, CleanupBlockerError } from './workflow-create-benchmark.ts';
+import type { BenchEvent } from '../src/shared/agent-workflow-bench-scoring';
+import {
+  buildAttemptRecord,
+  cleanupAttempt,
+  CleanupBlockerError,
+  createConversationStoreReader,
+  snapshotTurn,
+  StorageParseError,
+} from './workflow-create-benchmark.ts';
 
 const operatorAction = 'delete the throwaway profile and revoke the Kilo session this run used';
 
@@ -31,7 +40,7 @@ const probe = async (path: string): Promise<string> => {
 };
 
 /** The rejection reason, or null when the call resolves. */
-const captureFailure = async (op: Promise<void>): Promise<unknown> => {
+const captureFailure = async <Value>(op: Promise<Value>): Promise<unknown> => {
   try {
     await op;
     return null;
@@ -48,6 +57,361 @@ const removeDir = async (dir: string): Promise<void> => {
   }
   await rm(dir, { force: true, recursive: true });
 };
+
+/** A panel whose only evaluate() is the extension local-storage reader. */
+const storagePage = (items: Readonly<Record<string, unknown>>, calls: string[]): Page =>
+  ({
+    evaluate: (_pageFunction: unknown, key: string) => {
+      calls.push(key);
+      return Promise.resolve(items[key]);
+    },
+  }) as unknown as Page;
+
+/** A settled panel with no stop button and no open dialog. */
+const snapshotPanel = (): Page =>
+  ({
+    getByRole: () => ({ count: () => Promise.resolve(0) }),
+    locator: () => ({ count: () => Promise.resolve(0) }),
+  }) as unknown as Page;
+
+const makeRequests = () => [
+  {
+    index: 0,
+    offsetMs: 1000,
+    durationMs: 100,
+    requestBytes: 100,
+    status: 200,
+    orgIdHash: 'hash-a',
+    phase: null as 'create' | 'verify' | null,
+  },
+  {
+    index: 1,
+    offsetMs: 3000,
+    durationMs: 200,
+    requestBytes: 200,
+    status: 200,
+    orgIdHash: 'hash-a',
+    phase: null as 'create' | 'verify' | null,
+  },
+];
+
+const makeEvents = (): BenchEvent[] => [
+  { id: 'msg-1', type: 'message', role: 'assistant', text: 'secret answer' },
+  {
+    id: 'call-1',
+    type: 'tool-call',
+    name: 'run_workflow',
+    arguments: { input: { query: 'kilo' }, dryRun: false },
+  },
+  {
+    id: 'result-1',
+    type: 'tool-result',
+    toolCallId: 'call-1',
+    ok: true,
+    value: { text: 'secret result' },
+  },
+];
+
+const makeOffsets = (): Map<string, number> =>
+  new Map([
+    ['msg-1', 1000],
+    ['call-1', 2000],
+    ['result-1', 3500],
+  ]);
+
+const redactedTranscript = [
+  { type: 'message', role: 'assistant', offsetSeconds: 1, text: '<text: 13 chars>' },
+  { type: 'tool-call', name: 'run_workflow', offsetSeconds: 2, arguments: { dryRun: false } },
+  { type: 'tool-result', name: 'run_workflow', offsetSeconds: 4, ok: true, resultChars: 24 },
+];
+
+describe('benchmark conversation storage', () => {
+  it('resolves and caches the scoped conversation storage key per attempt', async () => {
+    const scoped = { activeConversationId: 'conv-1', conversations: [] };
+    const storage = {
+      kiloAccountOwner: JSON.stringify({ subject: 'user-1' }),
+      'kiloAgentConversations:user-1': scoped,
+    };
+    const calls: string[] = [];
+    const reader = createConversationStoreReader(storagePage(storage, calls));
+
+    await expect(reader()).resolves.toStrictEqual(scoped);
+    await expect(reader()).resolves.toStrictEqual(scoped);
+
+    expect(calls).toStrictEqual([
+      'kiloAccountOwner',
+      'kiloAgentConversations:user-1',
+      'kiloAgentConversations:user-1',
+    ]);
+  });
+
+  it('falls back to the unscoped conversation store when no scoped store exists', async () => {
+    const fallback = { activeConversationId: 'conv-2', conversations: [] };
+    const storage = { kiloAccountOwner: { subject: 'user-2' }, kiloAgentConversations: fallback };
+    const calls: string[] = [];
+    const reader = createConversationStoreReader(storagePage(storage, calls));
+
+    await expect(reader()).resolves.toStrictEqual(fallback);
+    await expect(reader()).resolves.toStrictEqual(fallback);
+
+    expect(calls).toStrictEqual([
+      'kiloAccountOwner',
+      'kiloAgentConversations:user-2',
+      'kiloAgentConversations',
+      'kiloAgentConversations',
+    ]);
+  });
+
+  it('does not share a cached storage key between attempts', async () => {
+    const firstCalls: string[] = [];
+    const secondCalls: string[] = [];
+    const first = createConversationStoreReader(
+      storagePage(
+        {
+          kiloAccountOwner: { subject: 'user-a' },
+          'kiloAgentConversations:user-a': { activeConversationId: 'a' },
+        },
+        firstCalls
+      )
+    );
+    const second = createConversationStoreReader(
+      storagePage(
+        {
+          kiloAccountOwner: { subject: 'user-b' },
+          'kiloAgentConversations:user-b': { activeConversationId: 'b' },
+        },
+        secondCalls
+      )
+    );
+
+    await expect(first()).resolves.toStrictEqual({ activeConversationId: 'a' });
+    await expect(second()).resolves.toStrictEqual({ activeConversationId: 'b' });
+
+    expect(firstCalls).toStrictEqual(['kiloAccountOwner', 'kiloAgentConversations:user-a']);
+    expect(secondCalls).toStrictEqual(['kiloAccountOwner', 'kiloAgentConversations:user-b']);
+  });
+
+  it('validates and strips conversation events once at the storage boundary', async () => {
+    const store = {
+      activeConversationId: 'conv-1',
+      conversations: [
+        {
+          id: 'conv-1',
+          updatedAt: '2026-01-01T00:00:00.000Z',
+          events: [
+            { id: 'msg-1', type: 'message', role: 'assistant', text: 'hello', extra: 'drop-me' },
+            {
+              id: 'call-1',
+              type: 'tool-call',
+              name: 'save_workflow',
+              arguments: { name: 'Workflow' },
+              extra: 'drop-me',
+            },
+          ],
+        },
+      ],
+    };
+
+    const snapshot = await snapshotTurn(snapshotPanel(), () => Promise.resolve(store));
+
+    expect(snapshot.eventCount).toBe(2);
+    expect(snapshot.events).toStrictEqual([
+      { id: 'msg-1', type: 'message', role: 'assistant', text: 'hello' },
+      { id: 'call-1', type: 'tool-call', name: 'save_workflow', arguments: { name: 'Workflow' } },
+    ]);
+    expect(snapshot.lastEvent).toStrictEqual({
+      id: 'call-1',
+      type: 'tool-call',
+      name: 'save_workflow',
+      arguments: { name: 'Workflow' },
+    });
+    expect(snapshot.updatedAt).toBe('2026-01-01T00:00:00.000Z');
+  });
+
+  it('throws StorageParseError for a malformed conversation event', async () => {
+    const store = {
+      activeConversationId: 'conv-1',
+      conversations: [
+        {
+          id: 'conv-1',
+          events: [{ id: 'msg-1', type: 'message', role: 'system' }],
+        },
+      ],
+    };
+
+    const failure = await captureFailure(
+      snapshotTurn(snapshotPanel(), () => Promise.resolve(store))
+    );
+
+    expect(failure).toBeInstanceOf(StorageParseError);
+  });
+});
+
+describe('benchmark attempt records', () => {
+  it('builds a failure record through the unified builder', () => {
+    const record = buildAttemptRecord({
+      attempt: 3,
+      scenarioId: 'scenario-x',
+      mode: 'safe',
+      headless: true,
+      startedAtIso: '2026-01-01T00:00:00.000Z',
+      gitHead: 'abc123',
+      followUpDate: '2026-02-15',
+      creditAccount: '',
+      requests: makeRequests(),
+      savedAtOffsetMs: 2500,
+      createSentOffsetMs: 1000,
+      attemptStartMs: Date.now() - 5000,
+      followUpSent: false,
+      events: makeEvents(),
+      offsetByEventId: makeOffsets(),
+      turnTotalSeconds: null,
+      correctness: null,
+      success: false,
+      failureReason: 'deadline',
+    });
+
+    expect(record).toStrictEqual({
+      attempt: 3,
+      scenarioId: 'scenario-x',
+      headless: true,
+      startedAtIso: '2026-01-01T00:00:00.000Z',
+      gitHead: 'abc123',
+      modelId: 'kilo-auto/efficient',
+      mode: 'safe',
+      settings: {
+        allowWorkflowsInSafeMode: true,
+        autoApproveWorkflowChanges: true,
+        autoApproveWorkflowRuns: true,
+      },
+      followUpDate: '2026-02-15',
+      creditAccountLabel: null,
+      orgIdHash: 'hash-a',
+      createToSavedSeconds: 2,
+      savedAtOffsetMs: 2500,
+      turnTotalSeconds: null,
+      wallClockSeconds: 5,
+      llmRequestCount: 2,
+      llmCreateRequestCount: 1,
+      llmRequests: [
+        {
+          index: 0,
+          offsetMs: 1000,
+          durationMs: 100,
+          requestBytes: 100,
+          status: 200,
+          orgIdHash: 'hash-a',
+          phase: 'create',
+        },
+        {
+          index: 1,
+          offsetMs: 3000,
+          durationMs: 200,
+          requestBytes: 200,
+          status: 200,
+          orgIdHash: 'hash-a',
+          phase: 'verify',
+        },
+      ],
+      toolCallCount: 1,
+      toolErrorCount: 0,
+      toolErrors: [],
+      toolCallsByName: { run_workflow: 1 },
+      snapshotResultBytes: [],
+      readCallsBeforeFirstSave: 0,
+      saveWorkflowCallCount: 0,
+      autoRunObserved: true,
+      followUpSent: false,
+      correctness: null,
+      success: false,
+      failureReason: 'deadline',
+      transcript: redactedTranscript,
+    });
+  });
+
+  it('builds a completion record through the unified builder', () => {
+    const correctness = { passed: true, predicates: {}, resultCheck: 'real' as const };
+    const record = buildAttemptRecord({
+      attempt: 4,
+      scenarioId: 'scenario-y',
+      mode: 'dangerous',
+      headless: false,
+      startedAtIso: '2026-01-02T00:00:00.000Z',
+      gitHead: 'def456',
+      followUpDate: '2026-03-01',
+      creditAccount: 'Kilo',
+      requests: makeRequests(),
+      savedAtOffsetMs: 4000,
+      createSentOffsetMs: 1000,
+      attemptStartMs: Date.now() - 5000,
+      followUpSent: true,
+      events: makeEvents(),
+      offsetByEventId: makeOffsets(),
+      autoRunObserved: false,
+      turnTotalSeconds: 7,
+      correctness,
+      success: true,
+      failureReason: null,
+    });
+
+    expect(record).toStrictEqual({
+      attempt: 4,
+      scenarioId: 'scenario-y',
+      headless: false,
+      startedAtIso: '2026-01-02T00:00:00.000Z',
+      gitHead: 'def456',
+      modelId: 'kilo-auto/efficient',
+      mode: 'dangerous',
+      settings: {
+        allowWorkflowsInSafeMode: true,
+        autoApproveWorkflowChanges: true,
+        autoApproveWorkflowRuns: true,
+      },
+      followUpDate: '2026-03-01',
+      creditAccountLabel: 'Kilo',
+      orgIdHash: 'hash-a',
+      createToSavedSeconds: 3,
+      savedAtOffsetMs: 4000,
+      turnTotalSeconds: 7,
+      wallClockSeconds: 5,
+      llmRequestCount: 2,
+      llmCreateRequestCount: 2,
+      llmRequests: [
+        {
+          index: 0,
+          offsetMs: 1000,
+          durationMs: 100,
+          requestBytes: 100,
+          status: 200,
+          orgIdHash: 'hash-a',
+          phase: 'create',
+        },
+        {
+          index: 1,
+          offsetMs: 3000,
+          durationMs: 200,
+          requestBytes: 200,
+          status: 200,
+          orgIdHash: 'hash-a',
+          phase: 'create',
+        },
+      ],
+      toolCallCount: 1,
+      toolErrorCount: 0,
+      toolErrors: [],
+      toolCallsByName: { run_workflow: 1 },
+      snapshotResultBytes: [],
+      readCallsBeforeFirstSave: 0,
+      saveWorkflowCallCount: 0,
+      autoRunObserved: false,
+      followUpSent: true,
+      correctness,
+      success: true,
+      failureReason: null,
+      transcript: redactedTranscript,
+    });
+  });
+});
 
 describe('benchmark cleanup', () => {
   it('deletes the profile after the context close exceeds its cap', async () => {

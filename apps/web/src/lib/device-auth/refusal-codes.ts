@@ -18,6 +18,8 @@ export const DEVICE_AUTH_REFUSAL_CODES = {
   pendingLinkExpired: 'PENDING_LINK_EXPIRED',
   /** Too many live pending requests from one address. */
   rateLimited: 'RATE_LIMITED',
+  /** The firewall rate limiter could not answer, so the request was not attempted. */
+  rateLimitUnavailable: 'RATE_LIMIT_UNAVAILABLE',
   /** The body had content, but it is not the JSON pairing request it claims. */
   invalidRequestBody: 'INVALID_REQUEST_BODY',
   /** The body carried a `pendingLinkToken` that fails its schema. */
@@ -63,6 +65,8 @@ const REFUSAL_COPY: Readonly<Record<DeviceAuthRefusalCode, string>> = {
   [DEVICE_AUTH_REFUSAL_CODES.pendingLinkExpired]:
     'This sign-in link has expired. Start the sign-in again.',
   [DEVICE_AUTH_REFUSAL_CODES.rateLimited]: DEVICE_AUTH_PENDING_LIMIT_MESSAGE,
+  [DEVICE_AUTH_REFUSAL_CODES.rateLimitUnavailable]:
+    "We couldn't check sign-in requests right now. Try again in a moment.",
   [DEVICE_AUTH_REFUSAL_CODES.invalidRequestBody]:
     'This sign-in request could not be read. Start the sign-in again.',
   [DEVICE_AUTH_REFUSAL_CODES.pendingLinkInvalid]:

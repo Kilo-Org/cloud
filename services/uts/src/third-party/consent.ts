@@ -504,7 +504,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
           const ssoAdmission = await deps.thirdParty(store =>
             store.checkOrgConsentSso
               ? store.checkOrgConsentSso(preCreateHash, orgId)
-              : Promise.resolve('allowed' as const)
+              : Promise.resolve('org_denied' as const)
           );
           if (ssoAdmission !== 'allowed') {
             return { status: 'denied' };

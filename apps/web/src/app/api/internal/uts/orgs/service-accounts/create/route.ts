@@ -42,8 +42,10 @@ export async function POST(request: Request): Promise<Response> {
   const reply = (body: UtsOrgServiceAccountCreateResponse, status: number) =>
     Response.json(body, { status, headers });
 
+  // Return HTTP 200 for structured domain outcomes (matching /api/internal/uts/orgs/list) so UTS's
+  // readWebAnswer parses created/forbidden/limit_reached/invalid_name cleanly; reserve 503 for retry.
   if (!parsed.success) {
-    return reply({ outcome: 'invalid_name' }, 400);
+    return reply({ outcome: 'invalid_name' }, 200);
   }
 
   const { appUserId, organizationId, name } = parsed.data;
@@ -52,7 +54,7 @@ export async function POST(request: Request): Promise<Response> {
     hasControlChar(name) ||
     name.replace(INVISIBLE_CHAR_RE, '').length === 0
   ) {
-    return reply({ outcome: 'invalid_name' }, 400);
+    return reply({ outcome: 'invalid_name' }, 200);
   }
 
   try {
@@ -67,7 +69,7 @@ export async function POST(request: Request): Promise<Response> {
       .where(eq(users.id, appUserId))
       .limit(1);
     if (!caller || caller.is_bot || isBlockedAccount(caller)) {
-      return reply({ outcome: 'forbidden' }, 403);
+      return reply({ outcome: 'forbidden' }, 200);
     }
 
     const memberships = await loadEffectiveMembershipNames(
@@ -87,7 +89,7 @@ export async function POST(request: Request): Promise<Response> {
       }
     }
     if (highestRole !== 'owner' && highestRole !== 'admin') {
-      return reply({ outcome: 'forbidden' }, 403);
+      return reply({ outcome: 'forbidden' }, 200);
     }
 
     const created = await createOrganizationServiceAccount({
@@ -100,14 +102,14 @@ export async function POST(request: Request): Promise<Response> {
         outcome: 'created',
         serviceAccount: { kiloUserId: created.kilo_user_id, name: created.name },
       },
-      201
+      200
     );
   } catch (error) {
     if (error instanceof ServiceAccountLimitReachedError) {
-      return reply({ outcome: 'limit_reached' }, 409);
+      return reply({ outcome: 'limit_reached' }, 200);
     }
     if (error instanceof ServiceAccountNotFoundError) {
-      return reply({ outcome: 'forbidden' }, 403);
+      return reply({ outcome: 'forbidden' }, 200);
     }
     return reply({ outcome: 'retry' }, 503);
   }

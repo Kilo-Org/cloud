@@ -298,7 +298,11 @@ describe('Pylon PII and secret scrubber', () => {
     ['password pair', 'password: hunter2hunter2', 'hunter2hunter2'],
     ['api key pair', `api_key=${FAKE_KEY}`, FAKE_KEY],
     ['Postgres URL', FAKE_POSTGRES_URL, 'u:p@db'],
-    ['Pylon URL after length-expanding Unicode', '\u0130\u0130 https://app.usepylon.com/x', 'usepylon'],
+    [
+      'Pylon URL after length-expanding Unicode',
+      '\u0130\u0130 https://app.usepylon.com/x',
+      'usepylon',
+    ],
     ['contiguous card number', 'card 4111111111111111 declined', '4111111111111111'],
     ['spaced card number', 'card 4111 1111 1111 1111 declined', '4111 1111'],
     ['Amex card number', 'amex 3782 822463 10005 declined', '822463'],
@@ -523,7 +527,10 @@ describe('Pylon read routes (kwf-scanner workload)', () => {
     const fetchUpstream = vi.fn<typeof fetch>(async () =>
       Response.json({
         data: entries.map(([name, key], index) =>
-          rawMessage({ id: `msg_${index}`, message_html: `<p>my ${name} credential ${key} fails</p>` })
+          rawMessage({
+            id: `msg_${index}`,
+            message_html: `<p>my ${name} credential ${key} fails</p>`,
+          })
         ),
       })
     );

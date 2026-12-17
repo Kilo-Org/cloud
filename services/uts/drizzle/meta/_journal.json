@@ -673,6 +673,13 @@
       "when": 1797504000000,
       "tag": "0095_third_party_oauth_service_accounts",
       "breakpoints": true
+    },
+    {
+      "idx": 96,
+      "version": "7",
+      "when": 1797511200000,
+      "tag": "0096_account_import_receipts_method_index",
+      "breakpoints": true
     }
   ]
 }

@@ -383,6 +383,9 @@ export const accountImportReceipts = uts.table(
   },
   table => [
     primaryKey({ columns: [table.accountId, table.provider, table.providerSubject] }),
+    index('account_import_receipts_method_idx')
+      .using('btree', table.provider, table.providerSubject)
+      .concurrently(),
     foreignKey({
       columns: [table.provider, table.providerSubject],
       foreignColumns: [signInMethods.provider, signInMethods.providerSubject],

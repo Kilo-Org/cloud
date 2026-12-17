@@ -154,7 +154,7 @@ export async function sendUpstreamAttempt({
 
   const extraHeaders: Record<string, string> = {};
   try {
-    await applyProviderSpecificLogic({
+    const rejection = await applyProviderSpecificLogic({
       provider: providerContext.provider,
       requestedModel,
       requestToMutate: request,
@@ -168,6 +168,7 @@ export async function sendUpstreamAttempt({
       isNonTrialEnterprise,
       dataRegion,
     });
+    if (rejection) return { type: 'error', response: rejection, notInvoked: true };
   } catch (error) {
     if (error instanceof GatewayRoutingConfigUnavailableError) {
       return {

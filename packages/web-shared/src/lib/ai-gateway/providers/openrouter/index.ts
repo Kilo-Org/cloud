@@ -385,10 +385,10 @@ async function enrichCatalogModels(
         ...new Set([...providerIds].map(id => normalizeInferenceProviderId(id))),
       ];
       const isPublicCustomLlmModel = publicCustomLlmProviders.has(model.id);
-      // The free class belongs to the model that is served and billed, which a `~` alias names by its target.
       const servedModelId = providerLookupId(model);
-      const isFree = await isFreeModel(servedModelId);
-      const listedFree = model.isFree ?? isFree;
+      const servedFree = await isFreeModel(servedModelId);
+      const listedFree =
+        model.isFree ?? (model.id === servedModelId ? servedFree : await isFreeModel(model.id));
       const addPdf =
         !isPublicCustomLlmModel &&
         isPdfSupportingModel(model.id) &&
@@ -403,8 +403,8 @@ async function enrichCatalogModels(
         name: formatName(
           model,
           preferredIndex,
-          // A free model is never marked expensive, whatever the config lists.
-          !listedFree && expensiveModelIds.has(servedModelId.toLowerCase())
+          // Suppress the price warning if either the listed model or its target is free.
+          !listedFree && !servedFree && expensiveModelIds.has(servedModelId.toLowerCase())
         ),
         retires_on: retirementDate(model, preferredIndex),
         description,
@@ -412,7 +412,7 @@ async function enrichCatalogModels(
         isFree: listedFree,
         mayTrainOnYourPrompts:
           model.mayTrainOnYourPrompts ??
-          (isFree || dataCollectionRequiredModelIds.has(servedModelId)),
+          (servedFree || dataCollectionRequiredModelIds.has(servedModelId)),
         // A custom LLM's protocol comes only from its definition, as in routing.
         opencode: isPublicCustomLlmModel
           ? model.opencode

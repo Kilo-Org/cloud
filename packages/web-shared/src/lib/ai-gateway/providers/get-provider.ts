@@ -717,9 +717,6 @@ export type GetProviderInput = {
   autoModel?: boolean;
 };
 
-/** The model a request is served and billed as, and that model's free class. */
-type ServedModel = { readonly id: string; readonly isFree: boolean };
-
 export async function getProvider(input: GetProviderInput): Promise<GetProviderResult> {
   const { user, organizationId } = input;
   const decision = createRoutingDecisionRecorder({
@@ -733,12 +730,7 @@ export async function getProvider(input: GetProviderInput): Promise<GetProviderR
           byok_kilo_credits_fallback_source: input.autoModel ? 'auto-model' : 'setting',
         }),
   });
-  // The free class belongs to the model that is served and billed, which a `~` alias names by its target.
-  const servedModel = await resolveOpenRouterModelAlias(input.requestedModel);
-  const result = await selectProvider(input, decision, {
-    id: servedModel,
-    isFree: await isFreeModel(servedModel),
-  });
+  const result = await selectProvider(input, decision);
   if (input.onDecision) {
     const decided =
       result.kind === 'provider'
@@ -809,11 +801,10 @@ async function kiloRouteFor(
 
 async function selectProvider(
   input: GetProviderInput,
-  decision: RoutingDecisionRecorder,
-  served: ServedModel
+  decision: RoutingDecisionRecorder
 ): Promise<GetProviderResult> {
   const { requestedModel, request, user, organizationId, botId } = input;
-  const isFree = served.isFree;
+  const isFree = await isFreeModel(requestedModel);
 
   if (isLocalFakeLlmEnabled() && isLocalFakeDeterministicModel(requestedModel)) {
     const localFakeProvider = getLocalFakeLlmProvider();
@@ -1142,7 +1133,7 @@ async function selectProvider(
     if (refusal) return refusal;
     const { kiloIgnoredProviders = [], boundedSpending = false } = input;
     // A `~` latest alias reaches the partner of the catalog model it currently points at.
-    const partner = await findPartnerCustomLlm(served.id);
+    const partner = await findPartnerCustomLlm(await resolveOpenRouterModelAlias(requestedModel));
     if (partner) {
       const inferenceProvider = partner.definition.partner.inference_provider;
       const partnerRoute = await resolvePartnerRoute(partner, input, isFree);

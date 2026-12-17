@@ -182,6 +182,7 @@ describe('setup-internal-read-proxy.sql schema-sync guard', () => {
     // from `kilo_irp_excluded_tables` fails CI (grant-by-default would expose them).
     for (const pinnedTable of [
       'web_session_revoked_sessions',
+      'play_integrity_decode_budget',
       'cloud_agent_environment_setup_runs',
       'work_grant_root_retirements',
       'kiloclaw_cli_runs',
@@ -298,6 +299,10 @@ function suiteFor(label: string, superUrl: string | undefined) {
               session_id_hash text PRIMARY KEY,
               kilo_user_id text NOT NULL,
               expires_at timestamptz NOT NULL DEFAULT now()
+            );
+            CREATE TABLE public.play_integrity_decode_budget (
+              budget_day date PRIMARY KEY,
+              decodes integer NOT NULL
             );
             CREATE TABLE public.stripe_early_fraud_warning_cases (
               id uuid PRIMARY KEY,
@@ -579,6 +584,7 @@ function suiteFor(label: string, superUrl: string | undefined) {
           // Excluded tables AND child partitions of excluded partitioned tables are denied.
           for (const tbl of [
             'web_session_revoked_sessions',
+            'play_integrity_decode_budget',
             'web_browser_authorities',
             'cloud_agent_code_reviews',
             'shared_cloud_agent_sessions',

@@ -199,6 +199,7 @@ INSERT INTO kilo_irp_excluded_tables (relname) VALUES
   ('web_browser_continuations'),
   ('web_session_signout_attempts'),
   ('web_session_revoked_sessions'),
+  ('play_integrity_decode_budget'),
   ('uts_guided_subject_reservations'),
   ('auth_audit_logs'),
   ('stytch_fingerprints'),

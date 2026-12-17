@@ -21,7 +21,9 @@
 --   Stage 2 (`-v apply_runtime_strip=true -v runtime_ddl_relocated=true`): grants each runtime login
 --   direct privileges in `public`, `web_uts_import`, `web_uts_authority` and `web_desktop_auth`,
 --   including the owner-owned `public.microdollar_usage_view` the admin heuristic-analysis routes
---   read, removes `SET role = owner`, revokes its owner membership, and removes any `CREATE` on
+--   read, creates a permissive RLS policy for each runtime login on every table with RLS enabled
+--   (a migration may have enabled RLS before Stage 1 created the logins, leaving default-deny),
+--   removes `SET role = owner`, revokes its owner membership, and removes any `CREATE` on
 --   schema `public` and the database.
 --
 -- STAGE 2 IS BLOCKED UNTIL EVERY OWNERSHIP-DEPENDENT JOB MOVES OUT OF `apps/web`. These production
@@ -765,18 +767,21 @@ ORDER BY r.rolname;
       DECLARE
         v_owner_oid oid := current_user::regrole::oid;
         v_runtime text;
+        v_runtime_oid oid;
         v_schema text;
         v_rel oid;
         v_rel_owner oid;
+        v_rls boolean;
         v_definer boolean;
       BEGIN
         FOREACH v_runtime IN ARRAY ARRAY[current_setting('kilo.web_role'), current_setting('kilo.worker_role')]
         LOOP
+          SELECT oid INTO v_runtime_oid FROM pg_catalog.pg_roles WHERE rolname = v_runtime;
           FOREACH v_schema IN ARRAY ARRAY['public', 'web_uts_import', 'web_uts_authority', 'web_desktop_auth']
           LOOP
             EXECUTE pg_catalog.format('GRANT USAGE ON SCHEMA %I TO %I', v_schema, v_runtime);
-            FOR v_rel, v_rel_owner IN
-              SELECT c.oid, c.relowner
+            FOR v_rel, v_rel_owner, v_rls IN
+              SELECT c.oid, c.relowner, c.relrowsecurity
               FROM pg_catalog.pg_class c
               JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
               WHERE n.nspname = v_schema AND c.relkind IN ('r', 'p')
@@ -791,6 +796,23 @@ ORDER BY r.rolname;
               -- empty, constrain or hook a table never carry into the stripped login.
               EXECUTE pg_catalog.format('REVOKE TRUNCATE, REFERENCES, TRIGGER ON TABLE %s FROM %I',
                 v_rel::regclass, v_runtime);
+              IF v_rls THEN
+                -- The pre-strip owner connection bypasses RLS, so every RLS-enabled table the
+                -- runtime can reach needs a permissive policy for the stripped login. A migration
+                -- that enabled RLS before this role existed could only skip its policy creation
+                -- (e.g. 0501 gates on `to_regrole`), leaving the table default-deny.
+                IF NOT EXISTS (
+                  SELECT 1
+                  FROM pg_catalog.pg_policy p
+                  WHERE p.polrelid = v_rel
+                    AND p.polpermissive
+                    AND (v_runtime_oid = ANY(p.polroles) OR 0::oid = ANY(p.polroles))
+                ) THEN
+                  EXECUTE pg_catalog.format(
+                    'CREATE POLICY %I ON %s FOR ALL TO %I USING (true) WITH CHECK (true)',
+                    'kilo_runtime_' || v_runtime, v_rel::regclass, v_runtime);
+                END IF;
+              END IF;
             END LOOP;
             FOR v_rel IN
               SELECT c.oid
@@ -878,6 +900,7 @@ ORDER BY r.rolname;
         v_runtime text;
         v_runtime_oid oid;
         v_rel_oid oid;
+        v_rel_rls boolean;
         v_definer text;
         v_missing integer;
         v_schema text;
@@ -933,8 +956,8 @@ ORDER BY r.rolname;
           FOREACH v_schema IN ARRAY ARRAY['public', 'web_uts_import', 'web_uts_authority', 'web_desktop_auth']
           LOOP
             v_missing := 0;
-            FOR v_rel_oid IN
-              SELECT c.oid
+            FOR v_rel_oid, v_rel_rls IN
+              SELECT c.oid, c.relrowsecurity
               FROM pg_catalog.pg_class c
               JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
               WHERE n.nspname = v_schema AND c.relkind IN ('r', 'p')
@@ -944,6 +967,18 @@ ORDER BY r.rolname;
                       AND pg_catalog.has_table_privilege(v_runtime_oid, v_rel_oid, 'UPDATE')
                       AND pg_catalog.has_table_privilege(v_runtime_oid, v_rel_oid, 'DELETE')) THEN
                 v_missing := v_missing + 1;
+              END IF;
+              -- RLS-enabled tables default-deny without a policy for the stripped login; the
+              -- grant above is useless to it if the policy is missing.
+              IF v_rel_rls AND NOT EXISTS (
+                SELECT 1
+                FROM pg_catalog.pg_policy p
+                WHERE p.polrelid = v_rel_oid
+                  AND p.polpermissive
+                  AND (v_runtime_oid = ANY(p.polroles) OR 0::oid = ANY(p.polroles))
+              ) THEN
+                RAISE EXCEPTION 'role % has RLS enabled but no permissive policy on table %; re-run Stage 2 to create it',
+                  v_runtime, v_rel_oid::regclass;
               END IF;
             END LOOP;
             IF v_missing <> 0 THEN

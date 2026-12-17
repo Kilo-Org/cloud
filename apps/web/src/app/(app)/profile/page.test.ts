@@ -78,6 +78,11 @@ jest.mock('@/components/auto-routing/AutoRoutingModeCard', () => ({
   AutoRoutingModeCard: () => null,
 }));
 
+jest.mock('next/link', () => ({
+  __esModule: true,
+  default: ({ href, children }: { href: string; children: React.ReactNode }) =>
+    React.createElement('a', { href }, children),
+}));
 jest.mock('@/components/profile/DeleteAccountDialog', () => ({ DeleteAccountDialog: () => null }));
 jest.mock('@/lib/user', () => ({ getOAuthDisplayNames: jest.fn(() => new Map()) }));
 jest.mock('@kilocode/web-shared/lib/organizations/organizations', () => ({
@@ -98,6 +103,75 @@ describe('ProfilePage', () => {
       if (auth.user === null) throw new Error('NEXT_REDIRECT');
       return auth.user;
     });
+  });
+
+  it('renders the delete-account anchor, clarified copy, and subscriptions link', async () => {
+    const user = { id: 'profile-user', personal_account_disabled: false };
+    const auth = { user };
+    mockCredentialIssuance.mockResolvedValue(auth);
+    mockGetCredentialCardReference.mockResolvedValue(null);
+    mockGenerateApiToken.mockResolvedValue('legacy-profile-token');
+    mockGetCustomerInfo.mockResolvedValue({ hasOrganizations: false, hasPaid: false, user });
+    const { default: ProfilePage } = await import('./page');
+
+    const page = await ProfilePage({
+      params: Promise.resolve(undefined),
+      searchParams: Promise.resolve({}),
+    });
+    type ProfileElement = React.ReactElement<{
+      id?: string;
+      href?: string;
+      children?: React.ReactNode;
+    }>;
+    const dangerZones: ProfileElement[] = [];
+    const subscriptionLinks: ProfileElement[] = [];
+    const texts: string[] = [];
+    function collect(node: React.ReactNode) {
+      if (typeof node === 'string' || typeof node === 'number') {
+        texts.push(String(node));
+        return;
+      }
+      if (!React.isValidElement<{ children?: React.ReactNode; href?: string; id?: string }>(node)) {
+        return;
+      }
+      if (node.props.id === 'delete-account') dangerZones.push(node);
+      if (node.props.href === '/subscriptions') subscriptionLinks.push(node);
+      React.Children.forEach(node.props.children, collect);
+    }
+    collect(page);
+
+    expect(dangerZones).toHaveLength(1);
+    expect(subscriptionLinks).toHaveLength(1);
+    const linkText = React.Children.toArray(subscriptionLinks[0].props.children).join('');
+    expect(linkText).toBe('review and cancel your subscriptions');
+    const copy = texts.join(' ');
+    expect(copy).toContain('erases and anonymizes your personal account data across Kilo services');
+    expect(copy).toContain('Marketing emails and newsletters are unsubscribed automatically');
+    expect(copy).toContain('negative credit balance does not block deletion');
+  });
+
+  it('hides the danger zone for org-managed accounts', async () => {
+    const user = { id: 'profile-user', personal_account_disabled: true };
+    const auth = { user };
+    mockCredentialIssuance.mockResolvedValue(auth);
+    mockGetCredentialCardReference.mockResolvedValue(null);
+    mockGenerateApiToken.mockResolvedValue('legacy-profile-token');
+    mockGetCustomerInfo.mockResolvedValue({ hasOrganizations: false, hasPaid: false, user });
+    const { default: ProfilePage } = await import('./page');
+
+    const page = await ProfilePage({
+      params: Promise.resolve(undefined),
+      searchParams: Promise.resolve({}),
+    });
+    const dangerZones: unknown[] = [];
+    function collect(node: React.ReactNode) {
+      if (!React.isValidElement<{ children?: React.ReactNode; id?: string }>(node)) return;
+      if (node.props.id === 'delete-account') dangerZones.push(node);
+      React.Children.forEach(node.props.children, collect);
+    }
+    collect(page);
+
+    expect(dangerZones).toEqual([]);
   });
 
   it('redirects from its one session read without issuing an API token', async () => {

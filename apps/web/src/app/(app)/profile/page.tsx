@@ -1,3 +1,4 @@
+import Link from 'next/link';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Wrench } from 'lucide-react';
 import { Separator } from '@/components/ui/separator';
@@ -180,21 +181,28 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
       />
 
       {!user.personal_account_disabled && (
-        <Card className="w-full rounded-xl border-destructive/40 shadow">
+        <Card id="delete-account" className="w-full rounded-xl border-destructive/40 shadow">
           <CardHeader>
             <CardTitle className="mb-2 flex items-center gap-2">
               <AlertTriangle className="size-5 text-destructive" />
               Danger Zone
             </CardTitle>
             <CardDescription>
-              Account deletion is permanent. Cancel active subscriptions before starting.
+              Account deletion is permanent and erases and anonymizes your personal account data
+              across Kilo services.
             </CardDescription>
           </CardHeader>
           <CardContent>
             <div className="flex flex-col gap-3">
               <p className="text-muted-foreground text-sm">
-                Your account data will be deleted and anonymized. You will be signed out after the
-                deletion request starts.
+                Marketing emails and newsletters are unsubscribed automatically, and a negative
+                credit balance does not block deletion. We will confirm completion by email, and you
+                will be signed out after the deletion request starts. Cancel any active Kilo Pass or
+                KiloClaw subscription before starting:{' '}
+                <Link href="/subscriptions" className="underline underline-offset-4">
+                  review and cancel your subscriptions
+                </Link>
+                .
               </p>
               <DeleteAccountDialog />
             </div>

@@ -4,6 +4,11 @@ import { GitTokenRPCEntrypoint } from '../../../git-token-service/src/index.js';
 import { GitLabSessionCapabilityCodec } from '../../../git-token-service/src/gitlab-session-capability.js';
 import type * as BitbucketResolver from '../../../git-token-service/src/bitbucket-runtime-token-resolver.js';
 import { testSts } from '../../../git-token-service/src/sts-test-fixture.js';
+import {
+  RPC_TEST_PROPS,
+  RPC_TEST_STS_ENV,
+  withCloudAgentRpcTokens,
+} from '../../../git-token-service/src/rpc-test-auth.js';
 import { ContainersOutbound } from '../../src/sandbox-containers/containers-outbound.js';
 import {
   prepareCredentialGrant,
@@ -44,13 +49,17 @@ async function harness(
   gitlabMembers: string[] = []
 ) {
   const binding = 'synthetic-containers-allocation';
-  const service = new GitTokenRPCEntrypoint(createExecutionContext(), {
-    STS: testSts({ SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: KEY }),
-    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-git-token-service-test-broker-key',
-  } as ConstructorParameters<typeof GitTokenRPCEntrypoint>[1]);
+  const entrypoint = new GitTokenRPCEntrypoint(
+    Object.assign(createExecutionContext(), { props: RPC_TEST_PROPS }),
+    {
+      ...RPC_TEST_STS_ENV,
+      STS: testSts({ SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: KEY }),
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-git-token-service-test-broker-key',
+    } as ConstructorParameters<typeof GitTokenRPCEntrypoint>[1]
+  );
   const identity = { accountId: 'synthetic-account', accountLogin: 'synthetic-login' };
   const current = { identity, credentialId: CREDENTIAL, version: 1, connected: true };
-  Object.assign(service, {
+  Object.assign(entrypoint, {
     gitlabLookupService: {
       findGitLabIntegration: async () =>
         current.connected
@@ -73,6 +82,7 @@ async function harness(
       }),
     },
   });
+  const service = withCloudAgentRpcTokens(entrypoint);
   const bitbucketSubject = {
     integrationId: INTEGRATION,
     workspaceUuid: WORKSPACE,

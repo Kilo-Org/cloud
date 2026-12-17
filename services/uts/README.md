@@ -30,12 +30,8 @@ The issuer, key set URL and local ports of each environment live in
   audiences; no producer mints those tickets until its switch is on). The caller names the
   audience, the purpose and the resource (or none) it opens, and only a ticket minted for all
   three redeems; a mismatch leaves the ticket usable (migration 0020). `TicketRedeemer.redeem`
-  also verifies an optional trailing `uts:tickets.redeem` STS service token gated by
-  `UTS_TICKET_RPC_AUTH_MODE` (`expand` default while absent; empty or unrecognized values fail
-  closed as `unavailable`). Under `expand`, any presented token is verified without fallback while
-  omitted tokens log `internal_rpc_legacy_tokenless`; keep `expand` until `cloud-agent-next` and
-  `session-sync` pass STS tokens via `redeemUtsTicket` and logs show zero tokenless redemptions,
-  then switch to `enforce`.
+  also requires a trailing `uts:tickets.redeem` STS service token; tokenless or invalid calls are
+  refused.
 - The mobile app (`kilo-mobile`) needs device attestation (design 5.5), which UTS does not verify
   yet, so the authorization endpoint serves it in development only.
 - Placement runs the fetch handler next to the identity store's primary in Frankfurt:

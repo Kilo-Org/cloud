@@ -1,7 +1,8 @@
-import { env } from 'cloudflare:test';
+import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
 import { describe, it, expect } from 'vitest';
 import type { ConversationDO } from '../do/conversation-do';
 import type { MembershipDO } from '../do/membership-do';
+import { kiloclawRpc } from './rpc-test-auth';
 
 function getConvStub(convId: string): DurableObjectStub<ConversationDO> {
   return env.CONVERSATION_DO.get(env.CONVERSATION_DO.idFromName(convId));
@@ -72,14 +73,9 @@ describe('destroySandboxData', () => {
       at: 1700000000000,
     });
 
-    // Call the RPC method via the self-referencing service binding.
-    // KILO_CHAT_SELF is only in miniflare config, not in the Env type, so cast.
-    const worker = (env as unknown as Record<string, unknown>).KILO_CHAT_SELF as {
-      destroySandboxData(
-        sandboxId: string
-      ): Promise<{ ok: boolean; conversationsDeleted: number; failedConversations: string[] }>;
-    };
-    const result = await worker.destroySandboxData(SANDBOX_ID);
+    const ctx = createExecutionContext();
+    const result = await kiloclawRpc(ctx).destroySandboxData(SANDBOX_ID);
+    await waitOnExecutionContext(ctx);
     expect(result.ok).toBe(true);
     expect(result.conversationsDeleted).toBe(2);
     expect(result.failedConversations).toEqual([]);
@@ -110,12 +106,9 @@ describe('destroySandboxData', () => {
   });
 
   it('returns zero when sandbox has no conversations', async () => {
-    const worker = (env as unknown as Record<string, unknown>).KILO_CHAT_SELF as {
-      destroySandboxData(
-        sandboxId: string
-      ): Promise<{ ok: boolean; conversationsDeleted: number; failedConversations: string[] }>;
-    };
-    const result = await worker.destroySandboxData('sandbox-nonexistent');
+    const ctx = createExecutionContext();
+    const result = await kiloclawRpc(ctx).destroySandboxData('sandbox-nonexistent');
+    await waitOnExecutionContext(ctx);
     expect(result.ok).toBe(true);
     expect(result.conversationsDeleted).toBe(0);
     expect(result.failedConversations).toEqual([]);

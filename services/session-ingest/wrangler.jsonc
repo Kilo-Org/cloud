@@ -29,7 +29,6 @@
     "DIRECT_INGEST_MAX_BYTES": "4194304",
     "SESSION_SHARE_TOKEN_MIN_IAT": "0",
     "WORKER_ENV": "production",
-    "SESSION_INGEST_RPC_AUTH_MODE": "enforce",
     "STS_ENVIRONMENT": "production",
   },
   "observability": {

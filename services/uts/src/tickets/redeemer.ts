@@ -51,7 +51,7 @@ export class TicketRedeemer extends WorkerEntrypoint<Env> {
       ticketRedeemRoute,
       {
         waitUntil: p => this.ctx.waitUntil(p),
-        mode: this.env.UTS_TICKET_RPC_AUTH_MODE,
+        mode: 'enforce',
         expectedCaller: caller,
       }
     );

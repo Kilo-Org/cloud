@@ -39,7 +39,7 @@ function stored(...entries: LatestAliasTarget[]) {
 }
 
 describe('updateLatestAliasTargets', () => {
-  it('drops variant pins and pending switches even when the upstream alias disappears', () => {
+  it('drops stale base pins and delisted variants, even when the upstream alias disappears', () => {
     const tee = `${ALIAS}:tee`;
     const free = `${ALIAS}:free`;
     const target = 'vendor/model';
@@ -62,11 +62,14 @@ describe('updateLatestAliasTargets', () => {
     ).toEqual([{ alias: ALIAS, target }]);
   });
 
-  it('only pins unsuffixed aliases, regardless of the target suffix', () => {
-    const target = 'vendor/model:free';
-    const variants = [`${ALIAS}:free`, `${ALIAS}:tee`, `${ALIAS}:future`];
-    const catalog = models(target, target);
-    for (const id of variants) catalog[id] = model(id, target);
+  it.each([
+    [':free', 'vendor/model', 'vendor/model:free'],
+    [':tee', 'vendor/model:tee', 'vendor/model:tee'],
+    [':future:large', 'vendor/model:other', 'vendor/model:future:large'],
+    ['', 'vendor/model:free', 'vendor/model:free'],
+  ])('pins the exact listed target for suffix "%s" and slug %s', (suffix, slug, target) => {
+    const alias = ALIAS + suffix;
+    const catalog = { [alias]: model(alias, slug), [target]: model(target) };
     expect(
       updateLatestAliasTargets({
         previous: new Map(),
@@ -74,7 +77,78 @@ describe('updateLatestAliasTargets', () => {
         createdAtMs: new Map(),
         nowMs: NOW,
       })
-    ).toEqual([{ alias: ALIAS, target }]);
+    ).toEqual([{ alias, target }]);
+  });
+
+  it('does not pin a base or another variant when the matching suffix is absent', () => {
+    const alias = `${ALIAS}:tee`;
+    const catalog = {
+      [alias]: model(alias, 'vendor/model'),
+      'vendor/model': model('vendor/model'),
+      'vendor/model:free': model('vendor/model:free'),
+    };
+    expect(
+      updateLatestAliasTargets({
+        previous: new Map(),
+        models: catalog,
+        createdAtMs: new Map(),
+        nowMs: NOW,
+      })
+    ).toEqual([]);
+  });
+
+  it('retains a listed variant but drops an unsafe pending switch when the next variant is missing', () => {
+    const alias = `${ALIAS}:tee`;
+    const target = 'vendor/old:tee';
+    const next = 'vendor/new';
+    const pin = { alias, target };
+    expect(
+      updateLatestAliasTargets({
+        previous: stored({
+          ...pin,
+          pending: { target: next, effective_at: new Date(NOW).toISOString() },
+        }),
+        models: { [alias]: model(alias, next), [target]: model(target), [next]: model(next) },
+        createdAtMs: new Map(),
+        nowMs: NOW,
+      })
+    ).toEqual([pin]);
+  });
+
+  it('delays a variant switch using the variant creation time, not the base model age', () => {
+    const alias = `${ALIAS}:free`;
+    const old = 'vendor/old:free';
+    const target = 'vendor/new:free';
+    const catalog = {
+      [alias]: model(alias, 'vendor/new'),
+      [old]: model(old),
+      [target]: model(target),
+      'vendor/new': model('vendor/new'),
+    };
+    const createdAtMs = new Map([
+      ['vendor/new', NOW - 48 * HOUR],
+      [target, NOW - 23 * HOUR],
+    ]);
+    const pending = updateLatestAliasTargets({
+      previous: stored({ alias, target: old }),
+      models: catalog,
+      createdAtMs,
+      nowMs: NOW,
+    });
+    expect(pending).toEqual([
+      { alias, target: old, pending: { target, effective_at: new Date(NOW + HOUR).toISOString() } },
+    ]);
+    expect(applyLatestAliasTargets(catalog, stored(...pending))[alias]?.alias_target?.slug).toBe(
+      old
+    );
+    expect(
+      updateLatestAliasTargets({
+        previous: stored(...pending),
+        models: catalog,
+        createdAtMs,
+        nowMs: NOW + HOUR,
+      })
+    ).toEqual([{ alias, target }]);
   });
 
   it('takes the live target at once for an alias without a stored target', () => {

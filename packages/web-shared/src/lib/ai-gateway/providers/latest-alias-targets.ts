@@ -7,6 +7,7 @@ import {
 import { eq } from 'drizzle-orm';
 import { createCachedFetch } from '@kilocode/web-shared/lib/cached-fetch';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
+import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import type { MetadataDb } from '@kilocode/web-shared/lib/ai-gateway/metadata-cache';
 import {
   isLatestAliasId,
@@ -21,9 +22,33 @@ export const LATEST_ALIAS_TARGET_MIN_AGE_MS = 24 * 60 * 60 * 1000;
 
 export type LatestAliasTargets = ReadonlyMap<string, LatestAliasTarget>;
 
-// OpenRouter's target slug can omit the variant (:free, :tee, etc.). Let it resolve those ids.
-export function canPinAlias(alias: string): boolean {
-  return isLatestAliasId(alias) && !alias.includes(':');
+// OpenRouter can advertise the base slug even when only the variant exists. Keep the entire
+// requested suffix, replacing (not appending to) any variant already present on the target.
+function targetForAlias(alias: string, slug: string): string | undefined {
+  const suffix = alias.indexOf(':');
+  if (suffix === -1) return slug;
+  if (isLatestAliasId(slug)) return undefined;
+  return normalizeModelId(slug) + alias.slice(suffix);
+}
+
+function usablePin(
+  alias: string,
+  targets: LatestAliasTargets,
+  models: GatewayModelMap
+): LatestAliasTarget | undefined {
+  const pin = targets.get(alias);
+  if (!pin || !alias.includes(':')) return pin;
+  if (pin.target !== targetForAlias(alias, pin.target) || !Object.hasOwn(models, pin.target)) {
+    return undefined;
+  }
+  if (
+    pin.pending &&
+    (pin.pending.target !== targetForAlias(alias, pin.pending.target) ||
+      !Object.hasOwn(models, pin.pending.target))
+  ) {
+    return { alias, target: pin.target };
+  }
+  return pin;
 }
 
 /**
@@ -59,7 +84,7 @@ export function applyLatestAliasTargets(
   const result: GatewayModelMap = { ...models };
   for (const [alias, model] of Object.entries(models)) {
     if (!isLatestAliasId(alias)) continue;
-    const pin = canPinAlias(alias) ? targets.get(alias)?.target : undefined;
+    const pin = usablePin(alias, targets, models)?.target;
     const target = pin && Object.hasOwn(models, pin) ? pin : undefined;
     if (model.alias_target?.slug === target) continue;
     result[alias] = { ...model, alias_target: target ? { slug: target } : undefined };
@@ -68,14 +93,14 @@ export function applyLatestAliasTargets(
 }
 
 /**
- * The stored targets for unsuffixed aliases after a refresh. A new alias takes its
+ * The stored targets after a refresh. A new alias takes its
  * live target at once. An alias with a stored target switches to a new live target once that
  * target is `LATEST_ALIAS_TARGET_MIN_AGE_MS` old, counted from its `created` time or, when that is
  * unknown, from when the switch was first seen; until then the switch is kept as `pending`. An
  * alias whose stored target left the catalog switches at once. An alias the refresh reports
  * without a live target, and one the refresh omits entirely, keeps its stored entry — including
  * any pending switch — so a transient upstream omission cannot drop the pin and switch the alias
- * back the moment it reappears.
+ * back the moment it reappears. Variant pins are retained only while the exact variant is listed.
  */
 export function updateLatestAliasTargets(params: {
   previous: LatestAliasTargets;
@@ -89,10 +114,10 @@ export function updateLatestAliasTargets(params: {
   const entries: LatestAliasTarget[] = [];
   const aliases = new Set([...Object.keys(models), ...previous.keys()]);
   for (const alias of aliases) {
-    if (!canPinAlias(alias)) continue;
-    const stored = previous.get(alias);
+    if (!isLatestAliasId(alias)) continue;
+    const stored = usablePin(alias, previous, models);
     const model = Object.hasOwn(models, alias) ? models[alias] : undefined;
-    const liveTarget = model?.alias_target?.slug;
+    const liveTarget = model?.alias_target && targetForAlias(alias, model.alias_target.slug);
     if (liveTarget === undefined || !Object.hasOwn(models, liveTarget)) {
       if (stored) entries.push(stored);
       continue;

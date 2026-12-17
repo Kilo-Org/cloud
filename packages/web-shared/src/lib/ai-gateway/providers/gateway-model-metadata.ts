@@ -341,6 +341,12 @@ export function retainPreviousEntries(
     for (const [modelId, model] of Object.entries(models)) {
       const target = model.alias_target?.slug;
       if (target === undefined || Object.hasOwn(models, target)) continue;
+      // A variant alias can be listed without the advertised base. Keep the alias routable;
+      // applyLatestAliasTargets checks its stored variant against this catalog separately.
+      if (isLatestAliasId(modelId) && modelId.includes(':')) {
+        models[modelId] = { ...model, alias_target: undefined };
+        continue;
+      }
       const previousEntry = Object.hasOwn(previous, modelId) ? previous[modelId] : undefined;
       const previousTarget = previousEntry?.alias_target?.slug;
       if (

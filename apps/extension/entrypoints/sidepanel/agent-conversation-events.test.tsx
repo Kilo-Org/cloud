@@ -583,7 +583,7 @@ describe('error retry scope', () => {
 
 describe('structural item equality', () => {
   it('does not treat an own undefined property as equal to a different key', () => {
-    const previousEvent = createConversationErrorEvent({ title: 'Failure' });
+    const previousEvent = { ...createConversationErrorEvent({ title: 'Failure' }), id: 'err-1' };
     Object.defineProperty(previousEvent, 'retry', { enumerable: true, value: undefined });
     const previous: GroupedConversationItem = {
       event: previousEvent,

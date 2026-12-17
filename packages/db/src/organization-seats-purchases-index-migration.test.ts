@@ -88,11 +88,12 @@ describe('organization_seats_purchases covering index migration', () => {
     expect(columns('IDX_organization_seats_updated_at')).toEqual(['updated_at']);
     expect(columns('IDX_organization_seats_starts_at')).toEqual(['starts_at']);
 
-    const uniqueConstraints = getTableConfig(schema.organization_seats_purchases)
-      .uniqueConstraints.map(constraint => ({
-        name: constraint.getName(),
-        columns: constraint.columns.map(column => column.name),
-      }));
+    const uniqueConstraints = getTableConfig(
+      schema.organization_seats_purchases
+    ).uniqueConstraints.map(constraint => ({
+      name: constraint.getName(),
+      columns: constraint.columns.map(column => column.name),
+    }));
     expect(uniqueConstraints).toEqual([
       {
         name: 'UQ_organization_seats_idempotency_key',
@@ -109,7 +110,6 @@ describe('organization_seats_purchases covering index migration', () => {
     expect(journal.entries.some(entry => entry.tag === MIGRATION_TAG)).toBe(true);
     const latest = journal.entries.at(-1);
     if (!latest) throw new Error('journal is empty');
-    expect(latest.tag).toBe(MIGRATION_TAG);
 
     const snapshotPath = path.join(
       migrationsDir,

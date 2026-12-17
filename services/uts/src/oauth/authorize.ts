@@ -156,6 +156,11 @@ export type PendingAuthorization = {
   /** Canonical: unique and in ascending byte order. */
   scopes: readonly string[];
   audiences: string[];
+  /**
+   * The RFC 8707 resources the request named, canonical: unique and in ascending byte order.
+   * Absent when it named none. A third-party consent is given per resource set (CIMD 10.12).
+   */
+  resources?: readonly string[];
   /** The organization the client asked for (`org`), which the user may change. */
   orgHint: string | null;
   /** A confidential Web recovery must establish a sign-in after this Unix millisecond. */
@@ -635,6 +640,12 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     }
     audiences = named;
   }
+  // One spelling per resource set, so a consent given for it matches the same set named again in
+  // another order or with repeats.
+  const canonicalResources = [...new Set(resources)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  if (canonicalResources.length > 16) {
+    return refuse('invalid_target', 'the authorization names too many resources');
+  }
 
   // RFC 9449 section 10: a first-party code is bound to the DPoP key of its later token request.
   const jktParam = params.one('dpop_jkt');
@@ -784,6 +795,7 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     scopes,
     audiences,
     orgHint,
+    ...(canonicalResources.length === 0 ? {} : { resources: canonicalResources }),
     ...(freshAfterMs === undefined ? {} : { freshAfterMs }),
     ...(signInHint === undefined ? {} : { signInHint }),
     ...(ssoConnectionId === undefined ? {} : { ssoConnectionId }),

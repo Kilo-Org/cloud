@@ -390,6 +390,12 @@ export type MetadataFetchOutcome =
   | { kind: 'unavailable'; reason: string };
 
 /**
+ * The refusal of a document whose `client_id` is not the URL it was fetched from (CIMD section
+ * 6.1). Once a stored client answers it, the identity behind its grants is gone.
+ */
+export const CLIENT_ID_MISMATCH_REASON = 'document names another client id';
+
+/**
  * The cache time of an answer: `s-maxage`, else `max-age`, within the 5-minute to 24-hour bounds,
  * the default without either. UTS is a shared cache, so `s-maxage` overrides `max-age` and
  * `private` forbids storing (RFC 9111 sections 5.2.2.7 and 5.2.2.10). `no-store`, `no-cache`,
@@ -535,7 +541,7 @@ async function fetchClientMetadataWithSignal(
   const parsed = ClientMetadataSchema.safeParse(value);
   if (!parsed.success) return { kind: 'refused', reason: 'document does not validate' };
   if (parsed.data.client_id !== clientId) {
-    return { kind: 'refused', reason: 'document names another client id' };
+    return { kind: 'refused', reason: CLIENT_ID_MISMATCH_REASON };
   }
   const responseEtag = response.headers.get('ETag');
   return {

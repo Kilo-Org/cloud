@@ -3,7 +3,7 @@ import {
   type UtsEnvironment,
   UTS_GRANT_TYPES,
 } from '@kilocode/uts-contracts';
-import { and, desc, eq, gt, isNotNull, isNull, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
 import {
   IdentityStoreError,
   type IdentityStore,
@@ -17,9 +17,12 @@ import {
   stepUps,
   thirdPartyClients,
   thirdPartyConsents,
+  thirdPartyGrantFamilies,
 } from '../db/schema';
 import { recentSignInInterval, subjectNotRevoked } from '../bff/session-queries';
+import { revokeThirdPartyFamilies } from '../grants/end';
 import type { FeedEntry } from '../revocation/entries';
+import { feedEntriesOfTransaction } from '../revocation/store';
 import { requiresSelectedOrgProof, sessionAuthorityTarget } from '../sso-authority/prefetch';
 import type { OrgsDirectory, SsoAuthority } from '../sso-authority/ports';
 import {
@@ -80,6 +83,8 @@ export type GrantConsentInput = {
   /** A canonical scope set: unique and in ascending byte order. */
   scopes: readonly string[];
   serviceAccountId?: string | null;
+  /** The canonical resource set the request named (`PendingAuthorization.resources`). */
+  resources?: readonly string[];
 };
 
 export type GrantConsentResult =
@@ -95,6 +100,8 @@ export type FindConsentInput = {
   clientId: string;
   orgId: string | null;
   scopes: readonly string[];
+  /** The canonical resource set the request named; a consent matches only the same set. */
+  resources?: readonly string[];
   selectedOrganizationBrowser?: { sessionId: string; authTime: Date };
 };
 
@@ -175,17 +182,22 @@ export type ThirdPartyStore = {
       serviceAccounts?: readonly { kiloUserId: string; name: string }[];
     }[]
   >;
-  /** The active consent of the account that covers every scope, or null. */
+  /**
+   * The active consent of the account that covers every scope for exactly these resources (none
+   * named matches only a consent that named none), or null.
+   */
   findConsent(input: FindConsentInput): Promise<string | null>;
   /**
    * The organizations (and `null` for the account itself) whose active consent this client holds
-   * for exactly these scopes, which `grantConsent` reuses without the tier B check. Only consents
-   * the picker offers count: one that names a selected SSO activation is bound to that sign-in.
+   * for exactly these scopes and resources, which `grantConsent` reuses without the tier B check.
+   * Only consents the picker offers count: one that names a selected SSO activation is bound to
+   * that sign-in.
    */
   exactConsentedOrganizations(
     accountId: string,
     clientId: string,
-    scopes: readonly string[]
+    scopes: readonly string[],
+    resources?: readonly string[]
   ): Promise<ReadonlySet<string | null>>;
   /**
    * Whether this browser session holds a gate step-up completed within 10 minutes: the passkey
@@ -209,6 +221,12 @@ export type ThirdPartyStore = {
     cursor?: ConsentCursor | null
   ): Promise<AccountConsents | null>;
   withdrawConsent(input: WithdrawConsentInput): Promise<WithdrawConsentResult>;
+  /**
+   * Revokes every live grant family of a client whose metadata document now names another client
+   * id (CIMD section 6.1), and answers the feed entries of the families it ended, which the caller
+   * publishes.
+   */
+  revokeClientFamilies(clientId: string): Promise<FeedEntry[]>;
 };
 
 export type ThirdPartyAccess = <Result>(
@@ -231,6 +249,11 @@ const clientFields = {
 };
 
 const clientFresh = gt(thirdPartyClients.cacheExpiresAt, sql`now()`);
+
+/** Exactly the canonical resource set a request named, or none when it named none. */
+function sameResources(resources: readonly string[] | undefined): SQL {
+  return sql`${thirdPartyConsents.resources} IS NOT DISTINCT FROM ${sql.param(resources ?? null)}::text[]`;
+}
 
 /**
  * One account's live authority in one organization, read before a consent statement's
@@ -448,7 +471,8 @@ export function identityStoreThirdParty(
           const { rows } = await tx.execute(sql`SELECT id FROM ${thirdPartyConsents}
             WHERE account_id = ${input.accountId} AND client_id = ${input.clientId} AND org_id = ${orgId}
               AND scopes = ${sql.param(input.scopes)}::text[] AND status = 'active'
-              AND selected_sso_activation = ${proof.activation}`);
+              AND selected_sso_activation = ${proof.activation}
+              AND ${sameResources(input.resources)}`);
           return typeof rows[0]?.id === 'string' ? rows[0].id : null;
         });
       }
@@ -463,6 +487,7 @@ export function identityStoreThirdParty(
               sql`${thirdPartyConsents.orgId} IS NOT DISTINCT FROM ${input.orgId}::uuid`,
               sql`${thirdPartyConsents.scopes} @> ${sql.param(input.scopes)}::text[]`,
               sql`${thirdPartyConsents.serviceAccountId} IS NULL`,
+              sameResources(input.resources),
               eq(thirdPartyConsents.status, 'active')
             )
           )
@@ -472,7 +497,7 @@ export function identityStoreThirdParty(
       });
     },
 
-    exactConsentedOrganizations: (accountId, clientId, scopes) =>
+    exactConsentedOrganizations: (accountId, clientId, scopes, resources) =>
       store.drizzle(async db => {
         const rows = await db
           .select({ orgId: thirdPartyConsents.orgId })
@@ -481,9 +506,11 @@ export function identityStoreThirdParty(
             and(
               eq(thirdPartyConsents.accountId, accountId),
               eq(thirdPartyConsents.clientId, clientId),
-              // The statement's own test (`consent-store.ts`): the same scope set, the same
-              // status, and no selected SSO activation, so a picker offers exactly what it reuses.
+              // The statement's own test (`consent-store.ts`): the same scope and resource sets,
+              // the same status, and no selected SSO activation, so a picker offers exactly what
+              // it reuses.
               sql`${thirdPartyConsents.scopes} = ${sql.param(scopes)}::text[]`,
+              sameResources(resources),
               isNull(thirdPartyConsents.selectedSsoActivation),
               isNull(thirdPartyConsents.serviceAccountId),
               eq(thirdPartyConsents.status, 'active')
@@ -666,6 +693,16 @@ export function identityStoreThirdParty(
       const sessionSso = await sessionSsoFor(input.sessionTokenHash);
       return store.transaction(tx => withdrawConsent(tx, input, sessionSso));
     },
+
+    revokeClientFamilies: clientId =>
+      store.transaction(async tx => {
+        await revokeThirdPartyFamilies(
+          tx,
+          eq(thirdPartyGrantFamilies.clientId, clientId),
+          'client_blocked'
+        );
+        return await feedEntriesOfTransaction(tx);
+      }),
   };
 }
 

@@ -70,12 +70,9 @@ const BillableRowUpstreamSchema = z.object({
 });
 
 const BillableEnvelopeSchema = z.object({
-  success: z.boolean().optional(),
+  success: z.boolean(),
   result: z.array(BillableRowUpstreamSchema).nullable().optional(),
-  errors: z
-    .array(z.object({ message: z.string().optional() }))
-    .nullable()
-    .optional(),
+  errors: z.array(z.object({ message: z.string().optional() })).nullable().optional(),
 });
 
 const BILLABLE_MIN_CYCLE_DAYS = 28;

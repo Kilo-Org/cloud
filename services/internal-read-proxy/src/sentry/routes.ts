@@ -334,7 +334,9 @@ export function sentryRoutes(
     [
       INTERNAL_READ_PROXY_PATHS.sentryStatsGet,
       route('stats.get', SentryStatsGetRequestSchema, async (env, deps, body, waitUntil) => {
-        const projections = createSentryProjections();
+        // Internal project-ID resolution: never return raw org projects to the caller, and do not
+        // suppress `nextCursor` on pages containing only non-allowlisted org projects.
+        const projectLookupSchema = z.object({ id: z.string(), slug: z.string() });
         const firstProjectsExecutor = await connectSentryArray(
           env,
           deps,
@@ -343,13 +345,12 @@ export function sentryRoutes(
             segments: [...ORGANIZATION, 'projects'],
             query: { collapse: ['latestDeploys', 'unusedFeatures'] },
           },
-          projections.Project,
-          'projects',
-          { filter: allowedProjectFilter }
+          projectLookupSchema,
+          'projects'
         );
         if (typeof firstProjectsExecutor !== 'function') return firstProjectsExecutor;
         const projectsPageSchema = z.object({
-          projects: z.array(z.object({ id: z.string(), slug: z.string() })),
+          projects: z.array(projectLookupSchema),
           nextCursor: z.string().nullable().optional(),
         });
         const maxProjectPages = 10;
@@ -357,6 +358,7 @@ export function sentryRoutes(
           const slugById = new Map<string, string>();
           let cursor: string | undefined;
           let lastDurationMs = 0;
+          let hitPageCapWithMore = false;
           for (let page = 0; page < maxProjectPages; page += 1) {
             const pageExecutor =
               page === 0
@@ -369,9 +371,8 @@ export function sentryRoutes(
                       segments: [...ORGANIZATION, 'projects'],
                       query: { collapse: ['latestDeploys', 'unusedFeatures'], cursor },
                     },
-                    projections.Project,
-                    'projects',
-                    { filter: allowedProjectFilter }
+                    projectLookupSchema,
+                    'projects'
                   );
             if (typeof pageExecutor !== 'function') {
               return encodeRouteOutput(pageExecutor);
@@ -397,7 +398,14 @@ export function sentryRoutes(
             ) {
               break;
             }
+            if (page === maxProjectPages - 1) {
+              hitPageCapWithMore = true;
+              break;
+            }
             cursor = parsedProjects.data.nextCursor;
+          }
+          if (hitPageCapWithMore) {
+            return encodeRouteOutput(UPSTREAM_UNAVAILABLE);
           }
           const projectIds = [...slugById.keys()];
           if (projectIds.length === 0) {

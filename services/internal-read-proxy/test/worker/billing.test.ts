@@ -440,11 +440,20 @@ describe('billing & sentry stats IRP routes for kwf-scanner', () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = requestUrlOf(input);
       if (url.includes('/projects/')) {
+        if (!url.includes('cursor=0%3A100%3A0')) {
+          return new Response(
+            JSON.stringify([{ id: '999', slug: 'other-org-secret-project', name: 'Other' }]),
+            {
+              status: 200,
+              headers: {
+                'content-type': 'application/json',
+                link: '<https://sentry.io/api/0/organizations/anaconda-nq/projects/?cursor=0:100:0>; rel="next"; results="true"; cursor="0:100:0"',
+              },
+            }
+          );
+        }
         return new Response(
-          JSON.stringify([
-            { id: '101', slug: 'kilocode-web', name: 'Kilo Web' },
-            { id: '999', slug: 'other-org-secret-project', name: 'Other' },
-          ]),
+          JSON.stringify([{ id: '101', slug: 'kilocode-web', name: 'Kilo Web' }]),
           { status: 200, headers: { 'content-type': 'application/json' } }
         );
       }

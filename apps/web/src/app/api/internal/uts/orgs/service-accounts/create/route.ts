@@ -32,11 +32,11 @@ export async function POST(request: Request): Promise<Response> {
   const parsed = UtsOrgServiceAccountCreateRequestSchema.safeParse(
     await request.json().catch(() => null)
   );
+  const reply = (body: UtsOrgServiceAccountCreateResponse, status: number) =>
+    Response.json(body, { status, headers });
+
   if (!parsed.success) {
-    return Response.json(
-      { outcome: 'invalid_name' } satisfies UtsOrgServiceAccountCreateResponse,
-      { status: 400, headers }
-    );
+    return reply({ outcome: 'invalid_name' }, 400);
   }
 
   const { appUserId, organizationId, name } = parsed.data;
@@ -45,10 +45,7 @@ export async function POST(request: Request): Promise<Response> {
     CONTROL_CHAR_RE.test(name) ||
     name.replace(INVISIBLE_CHAR_RE, '').length === 0
   ) {
-    return Response.json(
-      { outcome: 'invalid_name' } satisfies UtsOrgServiceAccountCreateResponse,
-      { status: 400, headers }
-    );
+    return reply({ outcome: 'invalid_name' }, 400);
   }
 
   try {
@@ -58,10 +55,7 @@ export async function POST(request: Request): Promise<Response> {
       .where(eq(users.id, appUserId))
       .limit(1);
     if (!caller || caller.is_bot || isBlockedAccount(caller)) {
-      return Response.json(
-        { outcome: 'forbidden' } satisfies UtsOrgServiceAccountCreateResponse,
-        { status: 403, headers }
-      );
+      return reply({ outcome: 'forbidden' }, 403);
     }
 
     const memberships = await loadEffectiveMembershipNames(
@@ -81,10 +75,7 @@ export async function POST(request: Request): Promise<Response> {
       }
     }
     if (highestRole !== 'owner' && highestRole !== 'admin') {
-      return Response.json(
-        { outcome: 'forbidden' } satisfies UtsOrgServiceAccountCreateResponse,
-        { status: 403, headers }
-      );
+      return reply({ outcome: 'forbidden' }, 403);
     }
 
     const created = await createOrganizationServiceAccount({
@@ -92,29 +83,20 @@ export async function POST(request: Request): Promise<Response> {
       name,
       createdByUserId: appUserId,
     });
-    return Response.json(
+    return reply(
       {
         outcome: 'created',
         serviceAccount: { kiloUserId: created.kilo_user_id, name: created.name },
-      } satisfies UtsOrgServiceAccountCreateResponse,
-      { status: 201, headers }
+      },
+      201
     );
   } catch (error) {
     if (error instanceof ServiceAccountLimitReachedError) {
-      return Response.json(
-        { outcome: 'limit_reached' } satisfies UtsOrgServiceAccountCreateResponse,
-        { status: 409, headers }
-      );
+      return reply({ outcome: 'limit_reached' }, 409);
     }
     if (error instanceof ServiceAccountNotFoundError) {
-      return Response.json(
-        { outcome: 'forbidden' } satisfies UtsOrgServiceAccountCreateResponse,
-        { status: 403, headers }
-      );
+      return reply({ outcome: 'forbidden' }, 403);
     }
-    return Response.json(
-      { outcome: 'retry' } satisfies UtsOrgServiceAccountCreateResponse,
-      { status: 503, headers }
-    );
+    return reply({ outcome: 'retry' }, 503);
   }
 }

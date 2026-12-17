@@ -467,15 +467,19 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
           return { status: 'denied' };
         }
         if (isCreateRequest) {
-          if (!deps.createServiceAccount || sessionCookieValue(request) === null) {
+          const preCreateCookie = sessionCookieValue(request);
+          if (!deps.createServiceAccount || preCreateCookie === null) {
             return { status: 'denied' };
           }
+          const visibleNewSaName = rawNewSaName.replace(
+            /[\s\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufeff]/g,
+            ''
+          );
           if (
             rawNewSaName.length === 0 ||
             rawNewSaName.length > 100 ||
             /[\u0000-\u001f\u007f]/.test(rawNewSaName) ||
-            rawNewSaName.replace(/[\s\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufeff]/g, '').length ===
-              0
+            visibleNewSaName.length === 0
           ) {
             return await view(
               'ask',
@@ -485,6 +489,17 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
               rawNewSaName,
               'Enter a valid Service Account name (1–100 characters) to create one.'
             );
+          }
+          // Check live session & org SSO policy BEFORE creating a Service Account so a non-SSO
+          // session on an SSO-enforced org never writes an orphan Service Account in Web.
+          const preCreateHash = await sha256(preCreateCookie);
+          const ssoAdmission = await deps.thirdParty(store =>
+            store.checkOrgConsentSso
+              ? store.checkOrgConsentSso(preCreateHash, orgId)
+              : Promise.resolve('allowed' as const)
+          );
+          if (ssoAdmission !== 'allowed') {
+            return { status: 'denied' };
           }
           // Check Tier B step-up BEFORE creating a Service Account so a stale session never leaves an orphan row.
           if (needsPasskeyStepUp(session.authTime, now())) {

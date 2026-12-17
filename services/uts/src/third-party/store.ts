@@ -35,7 +35,7 @@ import {
   orgAuthorityUnavailable,
   selectedOrgSsoFromBrowser,
 } from '../subjects/selected-sso';
-import { grantConsent, withdrawConsent } from './consent-store';
+import { checkOrgConsentSso, grantConsent, withdrawConsent } from './consent-store';
 import type { ClientMetadata } from './metadata';
 
 /** A cached third-party client that may authorize. */
@@ -194,6 +194,14 @@ export type ThirdPartyStore = {
   hasFreshGateStepUp(accountId: string, browserSessionId: string): Promise<boolean>;
   /** Whether the account has a passkey for the relying party: a step-up needs one to run. */
   hasPasskey(accountId: string, rpId: string): Promise<boolean>;
+  /**
+   * Read-only pre-check confirming the browser session is live and satisfies the selected
+   * organization's SSO policy before inline Service Account creation writes to Web.
+   */
+  checkOrgConsentSso?(
+    sessionTokenHash: Uint8Array,
+    orgId: string
+  ): Promise<'allowed' | 'org_denied' | 'no_session'>;
   grantConsent(input: GrantConsentInput): Promise<GrantConsentResult>;
   /** The active consents of the account the session cookie names; null without a live session. */
   listConsents(
@@ -533,6 +541,15 @@ export function identityStoreThirdParty(
           ? { serviceAccounts: organization.serviceAccounts }
           : {}),
       }));
+    },
+
+    checkOrgConsentSso: async (sessionTokenHash, orgId) => {
+      const session = await store.drizzle(db => sessionAuthorityTarget(db, sessionTokenHash));
+      const authority = await consentAuthority(orgs, sso, session?.accountId ?? null, orgId, false);
+      const sessionSso = await sessionSsoFor(sessionTokenHash);
+      return await store.drizzle(db =>
+        checkOrgConsentSso(db, sessionTokenHash, orgId, authority, sessionSso)
+      );
     },
 
     grantConsent: async input => {

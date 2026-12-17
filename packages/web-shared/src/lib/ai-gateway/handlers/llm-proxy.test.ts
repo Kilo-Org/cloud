@@ -4695,10 +4695,16 @@ describe('POST /api/v1/chat/completions request handling', () => {
   it('refuses a free alias that moves to a paid model after admission', async () => {
     const alias = '~vendor/latest-free';
     let target = 'vendor/model:free';
+    const onUpstreamFailure = jest.fn();
+    const route = { provider, userByok: null, isFree: true, bypassAccessCheck: false };
+    const fallback = jest.fn(async () => route);
     mockedResolveOpenRouterModelAlias.mockImplementation(async id => (id === alias ? target : id));
     mockedGetProvider.mockImplementationOnce(async () => {
       target = 'vendor/paid';
-      return providerResult({ provider, userByok: null, isFree: true, bypassAccessCheck: false });
+      return {
+        kind: 'provider',
+        routes: [async () => ({ ...route, onUpstreamFailure }), fallback],
+      };
     });
     const { handleLlmProxyRequest } = await import('./llm-proxy');
     const response = await handleLlmProxyRequest(makeRequest(makeBody(alias)));
@@ -4706,6 +4712,8 @@ describe('POST /api/v1/chat/completions request handling', () => {
     expect(response.status).toBe(400);
     await expect(response.json()).resolves.toMatchObject({ error_type: 'invalid_request' });
     expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+    expect(onUpstreamFailure).not.toHaveBeenCalled();
+    expect(fallback).not.toHaveBeenCalled();
   });
 
   it('serves a free alias to a free target with zero credits and no auto top-up', async () => {

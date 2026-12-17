@@ -226,6 +226,10 @@ async function refreshThroughFeed(
 }
 
 beforeEach(() => {
+  vi.spyOn(crypto, 'getRandomValues').mockImplementation(array => {
+    if (array instanceof Uint8Array) array.fill(2);
+    return array;
+  });
   resetFeedFailures();
   vi.spyOn(console, 'error').mockImplementation(() => undefined);
   vi.spyOn(console, 'log').mockImplementation(() => undefined);

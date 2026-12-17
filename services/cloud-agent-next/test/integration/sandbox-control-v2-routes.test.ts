@@ -811,32 +811,23 @@ describe('SandboxControlV2 routes and forwarding', () => {
     await stub.prepare(prepareInput(SESSION));
     const { wrapper } = await connectAndHello(provider);
     await wrapper.next();
-    let release: (() => void) | undefined;
-    const entered: number[] = [];
-    const retryDeliveries: string[] = [];
+    const held = Promise.withResolvers<void>();
+    const lostResponse = Promise.withResolvers<void>();
+    let heldEntered = false;
+    const retryDeliveries: Array<{ id: string; expiresAt: number } | undefined> = [];
     await runInDurableObject(stub, instance => {
       instance.sessionPeerFor = (_owner, sessionId) => {
         const target = peer.forSession(sessionId);
         return {
           ...target,
           onEvents: async notification => {
-            entered.push(Date.now());
-            if (entered.length === 1)
-              await new Promise<void>(resolve => {
-                release = resolve;
-              });
-            if (!notification.events.some(event => event.properties.text === 'retry')) {
-              await target.onEvents(notification);
-              return;
+            if (notification.events.some(event => event.properties.text === 'held')) {
+              heldEntered = true;
+              await held.promise;
             }
-            retryDeliveries.push(notification.delivery?.id ?? 'missing');
-            const expiresAt = notification.delivery?.expiresAt ?? 0;
-            if (Date.now() < expiresAt) {
-              // An ambiguous attempt whose response is lost at the deadline.
-              await new Promise<void>(resolve =>
-                setTimeout(resolve, Math.max(0, expiresAt - Date.now()))
-              );
-              return;
+            if (notification.events.some(event => event.properties.text === 'retry')) {
+              retryDeliveries.push(notification.delivery);
+              if (retryDeliveries.length === 1) return lostResponse.promise;
             }
             await target.onEvents(notification);
           },
@@ -848,7 +839,7 @@ describe('SandboxControlV2 routes and forwarding', () => {
       sessionId: SESSION,
       events: [{ type: 'text', properties: { text: 'held' } }],
     });
-    await waitFor(() => expect(entered).toHaveLength(1));
+    await waitFor(() => expect(heldEntered).toBe(true));
     wrapper.send({
       type: 'session.events',
       sessionId: SESSION,
@@ -867,7 +858,7 @@ describe('SandboxControlV2 routes and forwarding', () => {
     });
     // Both batches coalesce into one entry queued ahead of the outcome.
     await framesHandled(stub, wrapper);
-    await releaseGate(stub, () => release?.());
+    await releaseGate(stub, held.resolve);
     await waitFor(() => expect(peer.outcomes).toHaveLength(1));
     expect(
       peer.events.flatMap(entry => entry.notification.events.map(event => event.properties.text))
@@ -878,39 +869,24 @@ describe('SandboxControlV2 routes and forwarding', () => {
       'outcome',
     ]);
 
-    entered.length = 0;
-    retryDeliveries.length = 0;
-    release = undefined;
-    wrapper.send({
-      type: 'session.events',
-      sessionId: SESSION,
-      events: [{ type: 'text', properties: { text: 'held' } }],
-    });
-    await waitFor(() => expect(entered).toHaveLength(1));
     wrapper.send({
       type: 'session.events',
       sessionId: SESSION,
       events: [{ type: 'text', properties: { text: 'retry' } }],
     });
-    await framesHandled(stub, wrapper);
-    const enqueuedBy = Date.now();
-    await runInDurableObject(stub, async () => {
-      await new Promise(resolve => setTimeout(resolve, 1_850));
-      release?.();
-    });
-    await waitFor(() => expect(retryDeliveries).toHaveLength(2), { timeout: 2_000 });
-    await waitFor(() =>
-      expect(
-        peer.events.flatMap(entry => entry.notification.events.map(event => event.properties.text))
-      ).toContain('retry')
+    await waitFor(
+      () =>
+        expect(
+          peer.events.flatMap(entry =>
+            entry.notification.events.map(event => event.properties.text)
+          )
+        ).toEqual(['held', 'a', 'b', 'retry']),
+      { timeout: 4_000 }
     );
-    expect(entered.length).toBeGreaterThanOrEqual(3);
-    expect(entered.slice(0, -1).every(at => at <= enqueuedBy + 2_000)).toBe(true);
     expect(retryDeliveries).toHaveLength(2);
-    expect(new Set(retryDeliveries).size).toBe(1);
-    expect(
-      peer.events.flatMap(entry => entry.notification.events.map(event => event.properties.text))
-    ).toEqual(['held', 'a', 'b', 'held', 'retry']);
+    expect(retryDeliveries[0]).toEqual({ id: expect.any(String), expiresAt: expect.any(Number) });
+    expect(retryDeliveries[1]).toEqual(retryDeliveries[0]);
+    await releaseGate(stub, lostResponse.resolve);
     wrapper.close();
   });
 

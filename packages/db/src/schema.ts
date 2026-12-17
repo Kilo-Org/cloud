@@ -13546,6 +13546,14 @@ export const analytics_event_outbox = pgTable(
       table.status,
       table.next_attempt_at
     ),
+    index('IDX_analytics_event_outbox_delivered_at')
+      .on(table.delivered_at)
+      .where(sql`${table.status} = 'delivered'`)
+      .concurrently(),
+    index('IDX_analytics_event_outbox_failed_created_at')
+      .on(table.created_at)
+      .where(sql`${table.status} = 'failed'`)
+      .concurrently(),
   ]
 );
 

@@ -32,7 +32,8 @@ export const FEED_MAX_HEAD_AGE_MS = 55_000;
 /**
  * A feed refresh (the head, then the list when its hash changed) that has not answered by then
  * counts as a failure. It must outlast the feed Worker's own fail-over: a head gets 1.4 s per
- * object and hedges to the other after 0.3 s (1.7 s worst case), while a list read waits 1 s per
+ * object and hedges to the other after 0.3 s (1.7 s worst case, or up to 2.0 s when falling back
+ * sequentially to a skipped object while keeping 0.5 s of response margin), while a list read waits 1 s per
  * object sequentially inside the HTTPS read deadline of 2 x 1 s + 0.5 s, so a verifier that gave
  * up early would turn the Worker's normal failover into a 503. 2.5 s covers both objects and a
  * changed-list read under one bounded budget, still far inside the 30 s wait.

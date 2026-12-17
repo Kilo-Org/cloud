@@ -89,6 +89,17 @@ describe('authorizeCloudAgentPresenceRunner client context', () => {
       expect(response.status).toBe(401);
       expect(await response.json()).toMatchObject({ error: { code: 'invalid_credential' } });
     }
+    // A second host in the same /24 shares the network throttle bucket.
+    const sameNetwork = new Request('https://session-sync.test/v1/live/presence/ticket', {
+      method: 'POST',
+      headers: { 'cf-connecting-ip': '203.0.113.88' },
+    });
+    Object.defineProperty(sameNetwork, 'cf', { value: { asn: 14618, country: 'US' } });
+    await authorizeCloudAgentPresenceRunner(sameNetwork, env, 'handle', 'runner', {
+      waitUntil: (work: Promise<unknown>) => {
+        waitUntil(work);
+      },
+    });
     expect(warn.mock.calls).toHaveLength(1);
     expect(waitUntil).toHaveBeenCalledTimes(1);
 

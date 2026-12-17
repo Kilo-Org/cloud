@@ -28,16 +28,20 @@ export const FEED_OBJECT_TIMEOUT_MS = 1000;
 
 /**
  * A feed object gets this long to answer a head read. The verifier gives the whole head stage
- * 2.5 s, and the hedged second object starts after `FEED_HEAD_HEDGE_DELAY_MS`, so the worst-case
- * head fail-over ends 1.7 s after the read starts and fits inside that budget.
+ * 2.5 s; when both objects are healthy, hedging starts after `FEED_HEAD_HEDGE_DELAY_MS` (1.7 s
+ * worst case), and a sequential fallback onto a skipped object reserves `HTTPS_READ_OVERHEAD_MS`
+ * below the slot deadline (2.0 s worst case) so both paths stay well inside the 2.5 s budget.
  */
 export const FEED_HEAD_TIMEOUT_MS = 1400;
 
 /** How long a head read waits for the start feed before also reading the next object. */
 export const FEED_HEAD_HEDGE_DELAY_MS = 300;
 
+/** Response/network margin kept below `HTTPS_READ_DEADLINE_MS` for sequential fallbacks. */
+const HTTPS_READ_OVERHEAD_MS = 500;
+
 /** 2 x 1 s list attempts plus 500 ms overhead: within the verifier's 2.5 s stage. */
-const HTTPS_READ_DEADLINE_MS = UTS_FEED_COUNT * FEED_OBJECT_TIMEOUT_MS + 500;
+const HTTPS_READ_DEADLINE_MS = UTS_FEED_COUNT * FEED_OBJECT_TIMEOUT_MS + HTTPS_READ_OVERHEAD_MS;
 
 /** A feed object that failed is skipped for this long, unless every object failed. */
 export const FEED_FAILED_OBJECT_MS = 30 * 1000;
@@ -634,8 +638,9 @@ async function headFromObjects(
     if (deadline !== undefined) {
       const remaining = deadline - Date.now();
       if (allowShortFallback) {
-        if (remaining <= 0) return false;
-        timeoutMs = Math.min(FEED_HEAD_TIMEOUT_MS, remaining);
+        const budget = remaining - HTTPS_READ_OVERHEAD_MS;
+        if (budget <= 0) return false;
+        timeoutMs = Math.min(FEED_HEAD_TIMEOUT_MS, budget);
       } else if (remaining < FEED_HEAD_TIMEOUT_MS) {
         return false;
       }

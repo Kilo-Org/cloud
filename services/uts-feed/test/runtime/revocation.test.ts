@@ -420,6 +420,32 @@ describe('head', () => {
     }
   });
 
+  it('caps a stalled skipped-object fallback to keep the 500 ms response margin', async () => {
+    vi.useFakeTimers({ now: Date.now() });
+    try {
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const initial = feedReads([failing, okHead('head-1', Math.floor(Date.now() / 1000))]);
+      expect(await head(initial.binding)).toMatchObject({ status: 'ok', head: named('head-1') });
+      await caches.default.delete(feedCacheKey(config, 'head'));
+      await vi.advanceTimersByTimeAsync(6_000);
+      const bothStall = feedReads([
+        () => new Promise(() => undefined),
+        () => new Promise(() => undefined),
+      ]);
+      const ctx = createExecutionContext();
+      const startedAt = Date.now();
+      const pending = serveHead(bothStall.binding, config, ctx);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(await pending).toMatchObject({ status: 'unavailable' });
+      expect(Date.now() - startedAt).toBe(2_000);
+      expect(bothStall.calls).toEqual(['head 1', 'head 0']);
+      await waitOnExecutionContext(ctx);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps the hedged head failover inside the verifier stage budget', () => {
     // The verifier gives a whole head fetch FEED_FETCH_TIMEOUT_MS (packages/verify).
     expect(FEED_HEAD_HEDGE_DELAY_MS + FEED_HEAD_TIMEOUT_MS).toBeLessThanOrEqual(

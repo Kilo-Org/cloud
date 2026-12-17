@@ -10,7 +10,7 @@ import {
   type HostedProducer,
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
-import { clientGeoContext } from '@kilocode/worker-utils/client-geo';
+import { clientGeoContext, networkIdentity } from '@kilocode/worker-utils/client-geo';
 import { withTimeout } from '@kilocode/worker-utils';
 import type { Principal } from './protocol';
 import { jsonResponse } from './metrics';
@@ -41,14 +41,16 @@ export function resetPresenceDenialLogThrottle(): void {
 function throttleNetworkToken(request: Request): string {
   const rawIp =
     request.headers.get('cf-connecting-ip')?.trim() ||
-    request.headers.get('x-forwarded-for')?.split(',')[0]?.trim();
-  if (rawIp) {
+    request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
+    null;
+  const network = networkIdentity(rawIp);
+  if (network !== null) {
     if (presenceThrottleSalt === undefined) {
       presenceThrottleSalt = crypto.getRandomValues(new BigUint64Array(1))[0] ?? 0n;
     }
     let hash = 0xcbf29ce484222325n ^ presenceThrottleSalt;
-    for (let i = 0; i < rawIp.length; i += 1) {
-      hash ^= BigInt(rawIp.charCodeAt(i));
+    for (let i = 0; i < network.length; i += 1) {
+      hash ^= BigInt(network.charCodeAt(i));
       hash = BigInt.asUintN(64, hash * 0x100000001b3n);
     }
     return hash.toString(36);

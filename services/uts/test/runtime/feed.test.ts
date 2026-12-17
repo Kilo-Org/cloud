@@ -523,13 +523,25 @@ describe('FeedReads call budget', () => {
 
   it('caps a cold-mint head call inside the total head window under 1.4 s', async () => {
     const ctx = createExecutionContext();
+    let capturedRetryTimeoutMs: number | undefined;
+    const namespace = new Proxy(env.UTS_FEED_DO, {
+      get(target, property) {
+        if (property !== 'getByName') return Reflect.get(target, property);
+        return (name: string, options?: DurableObjectNamespaceGetDurableObjectOptions) => {
+          capturedRetryTimeoutMs = options?.retry?.timeoutMs;
+          return target.getByName(name, options);
+        };
+      },
+    });
     const startedAt = Date.now();
-    const answer = await headCall(ctx, 400, () => new Promise<never>(() => undefined));
+    const answer = await headCall(ctx, 400, () => new Promise<never>(() => undefined), namespace);
     const elapsed = Date.now() - startedAt;
     await waitOnExecutionContext(ctx);
     expect(answer).toEqual({ status: 'unavailable' });
+    expect(capturedRetryTimeoutMs).toBeDefined();
+    expect(capturedRetryTimeoutMs).toBeLessThanOrEqual(FEED_HEAD_TOTAL_CALL_DEADLINE_MS - 350);
+    expect(capturedRetryTimeoutMs).toBeLessThan(FEED_HEAD_OBJECT_CALL_DEADLINE_MS);
     expect(elapsed).toBeGreaterThanOrEqual(FEED_HEAD_TOTAL_CALL_DEADLINE_MS - 50);
     expect(elapsed).toBeLessThan(FEED_HEAD_TOTAL_CALL_DEADLINE_MS + 350);
-    expect(FEED_HEAD_OBJECT_CALL_DEADLINE_MS).toBeLessThan(FEED_HEAD_TOTAL_CALL_DEADLINE_MS);
   });
 });

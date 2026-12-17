@@ -28,7 +28,7 @@ export const FEED_HEAD_OBJECT_CALL_DEADLINE_MS = 1_100;
  */
 export const FEED_HEAD_TOTAL_CALL_DEADLINE_MS = 1_350;
 
-/** List objects keep the original object window inside the feed Worker's 1 s list timeout. */
+/** Per-object call budget for list and lists reads after the DO RPC bundle mint. */
 export const FEED_OBJECT_CALL_DEADLINE_MS = 800;
 
 type Refused = { status: 'refused' };

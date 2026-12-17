@@ -197,9 +197,17 @@ describe('awsEc2StackVerificationFailure', () => {
   });
 });
 
-describe('awsEc2SetupEnrollment over the STS bundle', () => {
+describe('AWS EC2 setup in production', () => {
   const owner = { userId: 'owner-1' };
   const sha = 'a'.repeat(64);
+  const nextAmi = 'ami-00000000000000002';
+  const nextRelease = {
+    format: 1,
+    templateVersion: 2,
+    imageId: nextAmi,
+    proxyImageId: nextAmi,
+    template: { bucket: 'kilo-releases', key: `${sha}/template.json`, sha256: sha },
+  };
   const withoutBootstrap = {
     AWS_BYOC_KILO_ROLE_ARN: { value: 'arn:aws:iam::999999999999:role/kilo', version: 1 },
     AWS_EC2_BYOC_RELEASE: {
@@ -247,6 +255,60 @@ describe('awsEc2SetupEnrollment over the STS bundle', () => {
       enrolled: true,
       available: true,
     });
+  });
+
+  it('uses the Wrangler release and preserves the previous host image alongside it', async () => {
+    const oldAmi = 'ami-0123456789abcdef0';
+    const env = {
+      ...bundleEnv(granted),
+      AWS_EC2_BYOC_CONFIG: { approvedHostAmiIds: [nextAmi], release: nextRelease },
+    };
+    await expect(awsEc2ApprovedImages(env)).resolves.toBe(`${oldAmi},${nextAmi}`);
+    const binding = { owner, credentialId: crypto.randomUUID(), generation: crypto.randomUUID() };
+    await expect(createAwsEc2SetupIntent(env, binding, '123456789012')).resolves.toMatchObject({
+      release: nextRelease,
+    });
+  });
+
+  it('keeps verification available when the Wrangler release names an unapproved image', async () => {
+    const oldAmi = 'ami-0123456789abcdef0';
+    const env = {
+      ...bundleEnv(granted),
+      AWS_EC2_BYOC_CONFIG: { approvedHostAmiIds: ['ami-00000000000000003'], release: nextRelease },
+    };
+    await expect(awsEc2SetupEnrollment(env, owner)).resolves.toEqual({
+      enrolled: true,
+      available: false,
+    });
+    await expect(awsEc2ApprovedImages(env)).resolves.toBe(`${oldAmi},ami-00000000000000003`);
+  });
+
+  it('rejects a partial Wrangler config even when the legacy bundle is complete', async () => {
+    const env = { ...bundleEnv(granted), AWS_EC2_BYOC_CONFIG: { release: nextRelease } };
+    await expect(awsEc2ApprovedImages(env)).rejects.toMatchObject({
+      code: 'byoc_aws_setup_unavailable',
+    });
+  });
+
+  it('uses Wrangler approvals when the legacy list is absent from an available bundle', async () => {
+    const env = {
+      ...bundleEnv({}),
+      AWS_EC2_BYOC_CONFIG: { approvedHostAmiIds: [nextAmi], release: nextRelease },
+    };
+    await expect(awsEc2ApprovedImages(env)).resolves.toBe(nextAmi);
+  });
+
+  it('restores the legacy offer without dropping the new host approval', async () => {
+    const oldAmi = 'ami-0123456789abcdef0';
+    const env = {
+      ...bundleEnv(granted),
+      AWS_EC2_BYOC_CONFIG: { approvedHostAmiIds: [nextAmi], release: 'legacy' },
+    };
+    const binding = { owner, credentialId: crypto.randomUUID(), generation: crypto.randomUUID() };
+    await expect(createAwsEc2SetupIntent(env, binding, '123456789012')).resolves.toMatchObject({
+      release: { imageId: oldAmi },
+    });
+    await expect(awsEc2ApprovedImages(env)).resolves.toBe(`${oldAmi},${nextAmi}`);
   });
 
   it('reports an enrolled owner with no granted bootstrap principal as unavailable', async () => {

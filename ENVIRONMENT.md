@@ -704,8 +704,9 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 - `CLOUD_AGENT_COMPUTE_ACCOUNT_LIMIT_CODE` - Default-off Cloud Agent Next Worker rollout gate for the dedicated `compute_account_limit_reached` failure classification when a BYOC AWS account quota refuses a sandbox create. Set to exact `1` only after the compatible report-queue consumer and Session DO report outbox readers are deployed on every active revision; absent or any other value keeps the legacy `container_limit_reached` classification. `wrangler.jsonc` does not set it. See `services/cloud-agent-next/docs/runtime-rollout.md`. [SERVER]
 - `AWS_BYOC_KILO_ROLE_ARN` - Fixed Kilo role assumed before the customer role. [SERVER]
 - `AWS_BYOC_CREDENTIALS` - Private bootstrap credentials that can only assume the Kilo role. [SERVER]
-- `AWS_EC2_BYOC_RELEASE` - Operator JSON manifest for the published EC2 template and the release image, from the `BYOC Image Release` workflow summary. A missing manifest disables EC2 setup. [SERVER]
-- `AWS_EC2_HOST_AMI_IDS` - Comma-separated EC2 host AMI IDs approved for setup and runtime launch. [SERVER]
+- `AWS_EC2_BYOC_CONFIG` - Production Wrangler JSON variable with `approvedHostAmiIds` and the current `release` manifest from the `BYOC Image Release` workflow. [SERVER]
+- `AWS_EC2_BYOC_RELEASE` - Legacy release manifest used by environments without `AWS_EC2_BYOC_CONFIG`. [SERVER]
+- `AWS_EC2_HOST_AMI_IDS` - Legacy comma-separated list of approved host AMIs. The Worker keeps these approvals for existing stacks and retained workspaces during the migration. [SERVER]
 - `HOME` - Reserved in `RESERVED_ENV_VARS` for cloud-agent-next session home management. [SYSTEM]
 
 ### Auto Routing Worker

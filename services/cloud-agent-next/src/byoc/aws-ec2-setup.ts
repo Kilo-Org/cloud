@@ -1,6 +1,5 @@
 import { decryptKeyedEnvelope, decryptWithPrivateKey } from '@kilocode/encryption';
 import {
-  awsEc2ByocReleaseSchema,
   awsEc2ConfigurationEnvelope,
   awsEc2SetupEnvelope,
   awsEc2SetupIntentSchema,
@@ -40,6 +39,7 @@ import {
   type AwsEc2TierSupport,
 } from './aws-ec2-stack.js';
 import { createAwsSetupService } from './aws-setup-service.js';
+import { readAwsEc2HostAmiIds, readAwsEc2Release } from './aws-ec2-release-config.js';
 import { readAwsBootstrapConfiguration, readAwsKiloRoleArn } from './aws-account-access.js';
 import { AwsSetupError, ByocAwsProviderError } from './aws-errors.js';
 import { createAwsNetworkSecretWriter } from './aws-network-secret-writer.js';
@@ -53,27 +53,15 @@ function requireAwsSetupEnrollment(env: Env, owner: AwsSetupOwner): void {
     throw new AwsSetupError('byoc_aws_setup_unavailable');
 }
 
-async function release(env: Env, ctx?: SecretsExecutionContext) {
-  const [manifest, approvedImages] = await Promise.all([
-    readCloudAgentNextSecret(env, 'AWS_EC2_BYOC_RELEASE', ctx),
-    readCloudAgentNextSecret(env, 'AWS_EC2_HOST_AMI_IDS', ctx),
-  ]);
-  const selected = awsEc2ByocReleaseSchema.parse(JSON.parse(manifest));
-  if (!isApprovedAwsEc2Image(approvedImages, selected.imageId))
-    throw new AwsSetupError('byoc_aws_setup_unavailable');
-  return selected;
-}
-
 /**
- * The approved host image ids gate every stack verification. A bundle that cannot hand the value
- * over (missing, not granted, expired or a broker outage) is a Kilo setup outage, never a
- * customer stack or role failure.
+ * The approved host image ids gate every stack verification. A missing or invalid list is a
+ * Kilo setup outage, never a customer stack or role failure.
  */
 export async function awsEc2ApprovedImages(
   env: Env,
   ctx?: SecretsExecutionContext
 ): Promise<string> {
-  const images = await readCloudAgentNextSecret(env, 'AWS_EC2_HOST_AMI_IDS', ctx).catch(() => {
+  const images = await readAwsEc2HostAmiIds(env, ctx).catch(() => {
     throw new AwsSetupError('byoc_aws_setup_unavailable');
   });
   if (images.trim() === '') throw new AwsSetupError('byoc_aws_setup_unavailable');
@@ -119,7 +107,7 @@ export async function awsEc2SetupEnrollment(
     return { enrolled: false, available: false };
   }
   try {
-    await release(env, ctx);
+    await readAwsEc2Release(env, ctx);
     const [configuration, privateKey] = await Promise.all([
       readAwsBootstrapConfiguration(env, ctx).catch(() => undefined),
       readCloudAgentNextSecret(env, 'AGENT_ENV_VARS_PRIVATE_KEY', ctx),
@@ -141,7 +129,7 @@ export async function createAwsEc2SetupIntent(
   ctx?: SecretsExecutionContext
 ) {
   requireAwsSetupEnrollment(env, binding.owner);
-  const selected = await release(env, ctx);
+  const selected = await readAwsEc2Release(env, ctx);
   const roleArn = await readAwsKiloRoleArn(env, ctx);
   return awsEc2SetupIntentSchema.parse({
     format: 1,
@@ -583,7 +571,7 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
       const signal = AbortSignal.timeout(45_000);
       const [{ config, credentials }, latest] = await Promise.all([
         controller(binding, envelope, roleArn, signal),
-        release(env, ctx),
+        readAwsEc2Release(env, ctx),
       ]);
       const [stack, templateUrl, proxy] = await Promise.all([
         transport.stack(credentials, config.stackId, signal),

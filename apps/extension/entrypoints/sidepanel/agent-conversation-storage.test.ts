@@ -301,6 +301,7 @@ describe('workflow tool-call persistence round-trip', () => {
     expect(reloaded?.conversations).toHaveLength(1);
   });
 });
+
 describe('stray retired page-tool fields on live safe tool calls', () => {
   it('strips stray retired keys while preserving the live safe tool call', () => {
     const reloaded = normalizeStoredConversationStore({

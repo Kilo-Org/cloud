@@ -8,9 +8,9 @@ import {
   settleWorkosMethod,
 } from '@/lib/user';
 import {
-  backfillSearchableDisplayName,
   isEmailLocalPartFallback,
   isSearchableDisplayName,
+  syncSsoDisplayName,
   validHttpsImageUrl,
 } from '@/lib/user/profile-image-url';
 import { exactProviderKey } from '@/lib/auth/uts-signin-identity';
@@ -142,9 +142,10 @@ function mailboxOwnerRefusal(owner: {
     owner.is_bot ||
     owner.id.startsWith('uts_') ||
     owner.id.startsWith('sales-demo-member-') ||
-    isBlockedAccount(owner)
+    isGoneOrDeletingBlockedReason(owner.blocked_reason)
   )
     return 'account_ineligible';
+  if (isBlockedAccount(owner)) return 'account_blocked';
   if (hasPendingDeletionRequest(owner)) return 'deletion_requested';
   return null;
 }
@@ -310,6 +311,7 @@ type EnrollmentRefusal =
   | 'mailbox_reserved'
   | 'recovery_mismatch'
   | 'account_ineligible'
+  | 'account_blocked'
   | 'deletion_requested'
   | 'mailbox_quarantined'
   | 'sso_required'
@@ -822,10 +824,12 @@ async function reconcileWorkosSignIn(
           { provider: 'workos', provider_account_id: input.subject },
           proof
         );
-        const backfilledName = backfillSearchableDisplayName(locked.google_user_name, input.name, [
-          locked.google_user_email,
-          input.email,
-        ]);
+        const backfilledName = syncSsoDisplayName(
+          locked.google_user_name,
+          input.name,
+          [locked.google_user_email, input.email],
+          { userEdited: locked.display_name_edited_at !== null }
+        );
         const validatedImageUrl = validHttpsImageUrl(input.imageUrl);
         const imageUrlChanged =
           validatedImageUrl !== null && locked.google_user_image_url !== validatedImageUrl;
@@ -1009,11 +1013,13 @@ async function resolve(
   providerObservedAt: string | undefined,
   recovery?: RecoveryOwner
 ): Promise<UtsSignInResolveResponse> {
-  // The reason names no account or credential, only which check refused the copy.
+  // The reason names no account or credential, only which check refused the copy. Only a blocked
+  // account and one whose methods only support can restore get a reason the user can act on; a
+  // prefixed collision reason proves another credential, so it stays a plain refusal.
   const refuse = (
     reason: string,
     outcome: typeof refused | typeof ssoRequired | typeof mailboxUnverified = refused
-  ) => {
+  ): UtsSignInResolveResponse => {
     console.warn(
       JSON.stringify({
         event:
@@ -1024,6 +1030,10 @@ async function resolve(
         reason,
       })
     );
+    if (outcome !== refused) return outcome;
+    if (reason === 'credential_recovery_required')
+      return { outcome: 'refused', reason: 'recovery_required' };
+    if (reason === 'account_blocked') return { outcome: 'refused', reason: 'account_blocked' };
     return outcome;
   };
   let id: string | undefined;
@@ -1196,7 +1206,7 @@ async function resolve(
     },
   });
   if (settled.outcome === 'refused') {
-    return 'reason' in settled ? refuse(settled.reason) : settled;
+    return 'reason' in settled && settled.reason !== undefined ? refuse(settled.reason) : settled;
   }
   if (settled.outcome === 'mailbox_unverified') {
     if ('reason' in settled) refuse(settled.reason, mailboxUnverified);

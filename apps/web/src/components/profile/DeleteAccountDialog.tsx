@@ -3,6 +3,7 @@
 // Default `React` is required by Jest's SWC classic JSX transform; production
 // uses the automatic JSX runtime from tsconfig.
 import React, { useState, type FormEvent } from 'react';
+import Link from 'next/link';
 import { useBrowserSignOut } from '@/lib/auth/browser-sign-out';
 import { useMutation } from '@tanstack/react-query';
 import { toast } from 'sonner';
@@ -90,10 +91,18 @@ export function DeleteAccountDialog() {
         <DialogHeader>
           <DialogTitle>Delete account</DialogTitle>
           <DialogDescription>
-            This permanently deletes and anonymizes your Kilo account and signs you out. Cancel any
-            active Kilo Pass or KiloClaw subscription before continuing.
+            This permanently erases and anonymizes your personal account data across Kilo services
+            and signs you out. Marketing emails and newsletters are unsubscribed automatically, and
+            a negative credit balance does not block deletion. We will confirm completion by email.
+            Cancel any active Kilo Pass or KiloClaw subscription before continuing.
           </DialogDescription>
         </DialogHeader>
+
+        <p className="text-muted-foreground text-sm">
+          <Link href="/subscriptions" className="underline underline-offset-4">
+            Review and cancel your subscriptions
+          </Link>
+        </p>
 
         {step === 'confirm' ? (
           <DialogFooter>

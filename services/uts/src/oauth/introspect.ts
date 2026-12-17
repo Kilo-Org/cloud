@@ -18,8 +18,10 @@ import { publicClientAuthRefusal } from './token-endpoint';
  * matches the grant's bound key. Third-party public clients (`none` auth) are refused with
  * `unauthorized_client`. Every client is public and names itself by `client_id` alone: HTTP Basic,
  * a `client_secret`, a client assertion, or two methods at once answer `invalid_client`
- * (`publicClientAuthRefusal`). An access token, like any unknown, expired, revoked or foreign
- * token, answers `{ active: false }`: services verify access tokens locally (design 7).
+ * (`publicClientAuthRefusal`). The DPoP proof authenticates the caller before any token is read,
+ * so an unauthenticated caller never learns `{ active: false }` for any token shape. For an
+ * authenticated caller, an access token, like any unknown, expired, revoked or foreign token,
+ * answers `{ active: false }`: services verify access tokens locally (design 7).
  */
 
 export type IntrospectDeps = { config: UtsConfig; grants: GrantsAccess };
@@ -45,9 +47,6 @@ export async function handleIntrospect(request: Request, deps: IntrospectDeps): 
     return oauthError('invalid_request', 400, 'token is required once');
   }
 
-  if (grantIdOfFirstPartyRefreshToken(token.value) === null) {
-    return answer(INACTIVE);
-  }
   const retryAfter = anonymousWriteRetryAfter(requestNetwork(request).clientIp, 'token_introspect');
   if (retryAfter !== null) {
     return oauthError('temporarily_unavailable', 429, undefined, {
@@ -60,6 +59,9 @@ export async function handleIntrospect(request: Request, deps: IntrospectDeps): 
     `${deps.config.endpoints.issuer}${UTS_INTROSPECT_PATH}`
   );
   if (proof instanceof Response) return proof;
+  if (grantIdOfFirstPartyRefreshToken(token.value) === null) {
+    return answer(INACTIVE);
+  }
 
   try {
     const result = await deps.grants(async grants =>

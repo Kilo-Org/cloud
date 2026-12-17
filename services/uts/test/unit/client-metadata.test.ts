@@ -189,6 +189,14 @@ describe('cache time', () => {
     // A qualified `no-cache` names header fields only (RFC 9111 section 5.2.2.4).
     ['no-cache="set-cookie", max-age=600', 600],
     ['max-age=abc', 3600],
+    // UTS is a shared cache: `s-maxage` overrides `max-age`, and `private` forbids storing.
+    ['max-age=600, s-maxage=7200', 7200],
+    ['s-maxage=1200, max-age=600', 1200],
+    ['s-maxage=10, max-age=7200', 300],
+    ['s-maxage=999999', 86_400],
+    ['private', 300],
+    ['private, max-age=7200', 300],
+    ['public, s-maxage=7200, private', 300],
   ])('reads %s as %i seconds', (header, seconds) => {
     expect(cacheSecondsOf(header)).toBe(seconds);
   });
@@ -280,6 +288,23 @@ describe('metadata fetch', () => {
     ).toMatchObject({ kind: 'document' });
   });
 
+  it('accepts a declared private_key_jwt method that the supported list names beside none', async () => {
+    expect(
+      await fetchClientMetadata(
+        CLIENT_ID,
+        null,
+        answering(
+          json(
+            document({
+              token_endpoint_auth_method: 'private_key_jwt',
+              token_endpoint_auth_methods_supported: ['private_key_jwt', 'none'],
+            })
+          )
+        ).fetcher
+      )
+    ).toMatchObject({ kind: 'document' });
+  });
+
   it('accepts a published key set of public keys', async () => {
     const jwks = { keys: [{ kty: 'OKP', crv: 'Ed25519', x: 'synthetic-public-x', kid: 'k1' }] };
     expect(
@@ -360,6 +385,21 @@ describe('metadata fetch', () => {
     [
       'a supported auth method list without none',
       json(document({ token_endpoint_auth_methods_supported: ['private_key_jwt'] })),
+      'document does not validate',
+    ],
+    [
+      'a declared private_key_jwt method without a supported list',
+      json(document({ token_endpoint_auth_method: 'private_key_jwt' })),
+      'document does not validate',
+    ],
+    [
+      'a declared private_key_jwt method the supported list leaves out',
+      json(
+        document({
+          token_endpoint_auth_method: 'private_key_jwt',
+          token_endpoint_auth_methods_supported: ['none'],
+        })
+      ),
       'document does not validate',
     ],
     [

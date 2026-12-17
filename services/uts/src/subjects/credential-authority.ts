@@ -211,14 +211,14 @@ export async function remainingMethods(
     )
       sso = true;
   }
-  if (sso) return { ...found, ssoRequired, sso: true, ssoUnknown: false, usable: true };
+  if (sso) return { ...found, ssoRequired, sso: true, usable: true };
   // A local method that already makes the account usable decides on its own, so a failed live read
   // of a WorkOS connection never blocks an operation it cannot affect. It never stands in for the
   // SSO strength a live answer proves.
   if (!ssoRequired && (found.passkey || found.method))
-    return { ...found, ssoRequired, sso: false, ssoUnknown: sawRetry, usable: true };
+    return { ...found, ssoRequired, sso: false, usable: true };
   if (sawRetry) throw remainingAuthorityUnavailable();
-  return { ...found, ssoRequired, sso: false, ssoUnknown: false, usable: false };
+  return { ...found, ssoRequired, sso: false, usable: false };
 }
 
 export async function containCredentialRecovery(

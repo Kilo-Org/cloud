@@ -1,7 +1,11 @@
 import { jsonResponse } from '../responses';
 
-/** RFC 6750 section 3: the challenge of a missing or unusable bearer credential. */
+/** RFC 6750 section 3.1: a request without a bearer credential gets a challenge with no `error`. */
 export const BEARER_CHALLENGE = { 'WWW-Authenticate': 'Bearer realm="uts"' };
+/** RFC 6750 section 3.1: an expired, malformed or otherwise invalid bearer credential. */
+export const INVALID_TOKEN_CHALLENGE = {
+  'WWW-Authenticate': 'Bearer realm="uts", error="invalid_token"',
+};
 /** RFC 6750 section 3.1: a valid token the route refuses still answers a `Bearer` challenge. */
 export const REFUSED_CHALLENGE = {
   'WWW-Authenticate': 'Bearer realm="uts", error="insufficient_scope"',
@@ -74,10 +78,9 @@ export const NO_VERIFIER_RETRY_SECONDS = 60;
 export function serviceTokenFailure(check: ServiceTokenNonCaller, scope: string): Response {
   switch (check.status) {
     case 'missing':
+      return jsonResponse({ error: 'invalid_token' }, 401, BEARER_CHALLENGE);
     case 'invalid':
-      return jsonResponse({ error: 'invalid_token' }, 401, {
-        'WWW-Authenticate': 'Bearer error="invalid_token"',
-      });
+      return jsonResponse({ error: 'invalid_token' }, 401, INVALID_TOKEN_CHALLENGE);
     case 'insufficient_scope':
       return jsonResponse({ error: 'insufficient_scope' }, 403, {
         'WWW-Authenticate': `Bearer error="insufficient_scope", scope="${scope}"`,
@@ -98,8 +101,9 @@ export function serviceTokenFailure(check: ServiceTokenNonCaller, scope: string)
 export function callerFailure(caller: ServiceTokenCheck): Response {
   switch (caller.status) {
     case 'missing':
-    case 'invalid':
       return jsonResponse({ error: 'invalid_token' }, 401, BEARER_CHALLENGE);
+    case 'invalid':
+      return jsonResponse({ error: 'invalid_token' }, 401, INVALID_TOKEN_CHALLENGE);
     case 'unavailable':
       return jsonResponse({ error: 'temporarily_unavailable' }, 503, {
         'Retry-After': String(caller.retryAfterSeconds),

@@ -127,6 +127,7 @@ export async function exchangeWorkloadOidcToken(params: {
   let matchedPolicy: (typeof policies)[number] | null = null;
   let issuerUnavailable = false;
   let refreshedThisRequest = false;
+  const requireIat = request.subjectTokenType === UTS_ID_TOKEN_TYPE_URN;
   for (const policy of policies) {
     const expectedAudience = policy.audience ?? utsIssuer;
     let jwks;
@@ -140,6 +141,7 @@ export async function exchangeWorkloadOidcToken(params: {
     let outcome = await verifyExternalOidcJwtDetailed(request.subjectToken, jwks, {
       issuer: policy.issuer,
       audience: expectedAudience,
+      requireIat,
     });
     if (!outcome.ok && outcome.refreshable && !refreshedThisRequest) {
       // Retry at most once per request with cooldown-throttled forceRefresh ONLY when jose
@@ -153,6 +155,7 @@ export async function exchangeWorkloadOidcToken(params: {
         outcome = await verifyExternalOidcJwtDetailed(request.subjectToken, refreshedJwks, {
           issuer: policy.issuer,
           audience: expectedAudience,
+          requireIat,
         });
       } catch {
         // Do not convert a definitive token failure into 503 if forceRefresh fails.

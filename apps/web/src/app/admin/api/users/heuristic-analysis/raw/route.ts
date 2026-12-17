@@ -3,9 +3,9 @@ import { NextResponse } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { microdollar_usage_view } from '@kilocode/db/schema';
-import { eq, desc, and, gte, sql } from 'drizzle-orm';
+import { asc, desc } from 'drizzle-orm';
 import type { HeuristicAnalysisResponse } from '../types';
-import { parseTimeWindow, timeWindowToInterval } from '../timeWindow';
+import { parseUsageFilters, usageFilterConditions } from '../filters';
 
 export async function GET(request: NextRequest): Promise<NextResponse<HeuristicAnalysisResponse>> {
   const { authFailedResponse } = await getUserFromAuth({ adminOnly: true });
@@ -15,20 +15,21 @@ export async function GET(request: NextRequest): Promise<NextResponse<HeuristicA
   const userId = searchParams.get('userId');
   const page = Math.max(1, parseInt(searchParams.get('page') || '1'));
   const limit = Math.min(100, Math.max(1, parseInt(searchParams.get('limit') || '100')));
-  const timeWindow = parseTimeWindow(searchParams.get('since'));
-  const interval = timeWindowToInterval(timeWindow);
 
   if (!userId) {
     return NextResponse.json({ error: 'userId is required' }, { status: 400 });
   }
 
-  const conditions = [eq(microdollar_usage_view.kilo_user_id, userId)];
-  if (interval) {
-    conditions.push(
-      gte(microdollar_usage_view.created_at, sql`NOW() - ${sql.raw(`INTERVAL '${interval}'`)}`)
-    );
+  const parsed = parseUsageFilters(searchParams);
+  if (!parsed.ok) {
+    return NextResponse.json({ error: parsed.error }, { status: 400 });
   }
-  const whereCondition = conditions.length === 1 ? conditions[0] : and(...conditions);
+  const { filters } = parsed;
+  const whereCondition = usageFilterConditions(userId, filters);
+  // One session reads as a conversation, so list its turns in order; otherwise newest first.
+  const order = filters.sessionId
+    ? asc(microdollar_usage_view.created_at)
+    : desc(microdollar_usage_view.created_at);
 
   // Fetch limit + 1 to detect whether another page exists, avoiding an
   // unbounded COUNT(*) over the user's full history.
@@ -36,7 +37,7 @@ export async function GET(request: NextRequest): Promise<NextResponse<HeuristicA
     .select()
     .from(microdollar_usage_view)
     .where(whereCondition)
-    .orderBy(desc(microdollar_usage_view.created_at))
+    .orderBy(order, asc(microdollar_usage_view.id))
     .limit(limit + 1)
     .offset((page - 1) * limit);
 

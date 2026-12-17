@@ -52,7 +52,7 @@ describe('OIDC subject glob and extra claims matching', () => {
     expect(matchOidcSubject('repo:acme/*', `repo:acme/${'x'.repeat(1025)}`)).toBe(false);
   });
 
-  it('matches exact string extra claims without type coercion', () => {
+  it('matches exact string, numeric, and boolean extra claims while rejecting objects', () => {
     expect(
       matchOidcExtraClaims(
         { environment: 'prod', repository_owner_id: '123' },
@@ -60,8 +60,9 @@ describe('OIDC subject glob and extra claims matching', () => {
       )
     ).toBe(true);
     expect(matchOidcExtraClaims({ repository_owner_id: '123' }, { repository_owner_id: 123 })).toBe(
-      false
+      true
     );
+    expect(matchOidcExtraClaims({ meta: '[object Object]' }, { meta: { a: 1 } })).toBe(false);
     expect(matchOidcExtraClaims(null, { anything: 'ok' })).toBe(true);
   });
 });

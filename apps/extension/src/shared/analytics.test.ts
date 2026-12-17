@@ -399,6 +399,54 @@ describe('analytics client lifecycle', () => {
     });
   });
 
+  it.each([
+    ['missing API key', { DEV: false, FIREFOX: 'true', VITE_POSTHOG_API_KEY: '' }, EMAIL],
+    ['blank email', { ...productionEnv, FIREFOX: 'true' }, '   '],
+    ['dev build', { ...productionEnv, DEV: true, FIREFOX: 'true' }, EMAIL],
+  ] as const)('short-circuits async reads when %s vetoes', async (_label, env, email) => {
+    await resetModule();
+    const storage = createStorage(false);
+    const storageGet = vi.spyOn(storage, 'getItem');
+    const permissionsReader = vi.fn(() => true);
+    const versionReader = vi.fn(() => EXTENSION_VERSION);
+    __setFirefoxPermissionsReaderForTests(permissionsReader);
+    __setExtensionVersionReaderForTests(versionReader);
+
+    await withEnv(env, async () => {
+      await expect(initAnalytics(storage, email)).resolves.toBe(false);
+      expect(storageGet).not.toHaveBeenCalled();
+      expect(permissionsReader).not.toHaveBeenCalled();
+      expect(versionReader).not.toHaveBeenCalled();
+      expect(mocks.clients).toHaveLength(0);
+    });
+  });
+
+  it('starts all metadata reads concurrently while storage is pending', async () => {
+    await resetModule();
+    const storage = createDeferredStorage();
+    const permissionsReader = vi.fn(() => ({
+      data_collection: ['technicalAndInteraction'],
+    }));
+    const versionReader = vi.fn(() => EXTENSION_VERSION);
+    __setFirefoxPermissionsReaderForTests(permissionsReader);
+    __setExtensionVersionReaderForTests(versionReader);
+    const storageGet = vi.spyOn(storage, 'getItem');
+
+    await withEnv({ ...productionEnv, FIREFOX: 'true' }, async () => {
+      const initPromise = initAnalytics(storage, EMAIL);
+
+      // eslint-disable-next-line vitest/prefer-called-once -- the installed linter also requires CalledTimes
+      expect(storageGet).toHaveBeenCalledTimes(1);
+      // eslint-disable-next-line vitest/prefer-called-once -- the installed linter also requires CalledTimes
+      expect(permissionsReader).toHaveBeenCalledTimes(1);
+      // eslint-disable-next-line vitest/prefer-called-once -- the installed linter also requires CalledTimes
+      expect(versionReader).toHaveBeenCalledTimes(1);
+
+      storage.resolveGet(false);
+      await expect(initPromise).resolves.toBe(true);
+    });
+  });
+
   it('re-init with the same email is a no-op returning true', async () => {
     await resetModule();
     await withEnv(productionEnv, async () => {
@@ -727,6 +775,7 @@ describe('analytics in-flight race guard', () => {
       storage.resolveGet(true);
 
       await expect(initPromise).resolves.toBe(false);
+      expect(mocks.clients).toHaveLength(0);
       expect(mocks.clients.every(client => client.identify.mock.calls.length === 0)).toBe(true);
 
       captureEvent('message_sent', { mode: 'safe' });

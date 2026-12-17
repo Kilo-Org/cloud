@@ -26,7 +26,9 @@ import {
   primaryEmailAuthorityEvent,
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import { resetAccountToMagicLink } from './account-recovery';
 import { blockUser } from './block';
+import { utsRecoveryState } from './uts-recovery-state';
 import { linkAuthProviderToUser, unlinkAuthProviderFromUser } from './index';
 import { disableUserAccessForDeletion } from './deletion-queue/deletion-access';
 import { unblockBulkBlockedUsers } from '@/lib/abuse/bulkBlock';
@@ -516,5 +518,90 @@ proof('Web primary to local UTS receiver', () => {
         attempts: 1,
       })
     ).resolves.toEqual({ state: 'done' });
+  });
+
+  async function settledDrain(subject: string) {
+    let receipt = await drain();
+    // A real local feed can be warming up after its first write. A retry must use the same event.
+    for (let attempt = 0; 'retry' in receipt && receipt.retry > 0 && attempt < 4; attempt++) {
+      await sleep(1_000);
+      await db
+        .update(uts_web_authority_outbox)
+        .set({ due_at: sql`now()` })
+        .where(eq(uts_web_authority_outbox.subject, subject));
+      receipt = await drain();
+    }
+    return receipt;
+  }
+
+  function receiverAccount(subject: string) {
+    return JSON.parse(
+      receiverPg(
+        subject,
+        `SELECT json_build_object('status', status, 'recovery', credential_recovery_required,
+          'methods', (SELECT coalesce(json_agg(json_build_array(provider, provider_subject)), '[]')
+            FROM uts.sign_in_methods WHERE account_id = :'subject'),
+          'passkeys', (SELECT count(*) FROM uts.passkey_credentials WHERE account_id = :'subject'))
+        FROM uts.accounts WHERE id = :'subject';`
+      )
+    );
+  }
+
+  it('resets a Google and passkey account to the mailbox method in UTS', async () => {
+    const user = await setupUser();
+    await db.insert(passkey_credentials).values({
+      kilo_user_id: user.id,
+      credential_id: randomBytes(32).toString('base64url'),
+      public_key: randomBytes(64).toString('base64url'),
+      sign_count: 0,
+      device_type: 'multiDevice',
+      backed_up: true,
+    });
+    await expect(rawImport(await snapshot(user.id))).resolves.toMatchObject({
+      status: 200,
+      body: { outcome: 'imported', account_id: user.id },
+    });
+    expect(receiverAccount(user.id)).toMatchObject({ status: 'active', passkeys: 1 });
+
+    expect(await resetAccountToMagicLink(user.id)).not.toBeNull();
+    await expect(settledDrain(user.id)).resolves.toMatchObject({ done: 1, dead: 0 });
+
+    expect(receiverAccount(user.id)).toEqual({
+      status: 'active',
+      recovery: false,
+      methods: [['email', user.google_user_email.toLowerCase()]],
+      passkeys: 0,
+    });
+    expect(await utsRecoveryState(user.id)).toBe('none');
+  });
+
+  it('quarantines the reset account in UTS when another account holds its mailbox there', async () => {
+    const user = await setupUser();
+    const other = await setupUser();
+    for (const id of [user.id, other.id]) {
+      await expect(rawImport(await snapshot(id))).resolves.toMatchObject({
+        status: 200,
+        body: { outcome: 'imported' },
+      });
+    }
+    const mailbox = user.google_user_email.toLowerCase();
+    receiverPg(
+      other.id,
+      `SET ROLE uts_owner;
+       INSERT INTO uts.sign_in_methods (account_id, provider, provider_subject, verified_email)
+       VALUES (:'subject', 'email', '${mailbox}', '${mailbox}');`
+    );
+
+    expect(await resetAccountToMagicLink(user.id)).not.toBeNull();
+    await expect(settledDrain(user.id)).resolves.toMatchObject({ dead: 1 });
+
+    expect(receiverAccount(user.id)).toEqual({
+      status: 'blocked',
+      recovery: true,
+      methods: [],
+      passkeys: 0,
+    });
+    // The admin user page reads this state to show the quarantine notice and its clear action.
+    expect(await utsRecoveryState(user.id)).toBe('quarantined');
   });
 });

@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { and, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import {
   kilocode_users,
   magic_link_tokens,
@@ -21,6 +21,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
 import { deleteUserPasskeys, revokeUserSessions } from '@/lib/user/session-revocation';
 import {
+  credentialResetAuthorityEvent,
   enqueueUserAuthority,
   revokeInternalReadProxyForSubjects,
   webAuthorityEnabled,
@@ -47,23 +48,35 @@ export class RecoveryMailboxOwnedElsewhereError extends Error {
   }
 }
 
-async function requireMailboxMethodOwner(
+/**
+ * Locks every email method of the delivered `mailbox`, whatever spelling it was stored under: a
+ * magic-link sign-in stores the address as typed, while UTS and the mirror compare delivered
+ * forms. `kept` means this account already holds the method under the delivered spelling.
+ */
+async function lockMailboxMethod(
   tx: DrizzleTransaction,
   kiloUserId: string,
   mailbox: string
-) {
-  const [owner] = await tx
-    .select({ kilo_user_id: user_auth_provider.kilo_user_id })
+): Promise<'owned_elsewhere' | 'kept' | 'absent'> {
+  const rows = await tx
+    .select({
+      kilo_user_id: user_auth_provider.kilo_user_id,
+      provider_account_id: user_auth_provider.provider_account_id,
+    })
     .from(user_auth_provider)
     .where(
       and(
         eq(user_auth_provider.provider, 'email'),
-        eq(user_auth_provider.provider_account_id, mailbox)
+        or(
+          eq(user_auth_provider.provider_account_id, mailbox),
+          sql`lower(${user_auth_provider.email}) = ${mailbox}`
+        ),
+        sql`lower(btrim(${user_auth_provider.provider_account_id})) = ${mailbox}`
       )
     )
     .for('update');
-  if (owner && owner.kilo_user_id !== kiloUserId) throw new RecoveryMailboxOwnedElsewhereError();
-  return owner !== undefined;
+  if (rows.some(row => row.kilo_user_id !== kiloUserId)) return 'owned_elsewhere';
+  return rows.some(row => row.provider_account_id === mailbox) ? 'kept' : 'absent';
 }
 
 /**
@@ -77,11 +90,16 @@ async function requireMailboxMethodOwner(
  * which sign in by credential id alone. A failure in any step rolls back the
  * provider deletion with it.
  *
- * Removed methods and passkeys are not retired as standalone authority effects:
- * UTS would apply each removal before it learns of the email method and
- * quarantine the account for having none left. The `revoke` advances the
- * authority version instead, so the next mirror snapshot carries the email
- * method and UTS adds it before it retires what the snapshot no longer lists.
+ * UTS applies the same reset as one `credential-reset` effect: it revokes
+ * everything the account holds, keeps or adds only the mailbox method, and
+ * quarantines the account when it cannot leave that method usable. Standalone
+ * removals would land before UTS knew of the mailbox method and quarantine a
+ * recoverable account, and leaving retirement to the next mirror snapshot
+ * would keep the removed methods signing in whenever UTS refused that snapshot.
+ *
+ * Once a held reset is prepared, UTS holds the subject until the commit, so a
+ * mailbox method another account claims after that point no longer aborts the
+ * reset: the account keeps no method on the Web side, and UTS quarantines it.
  *
  * Returns null when the user does not exist.
  */
@@ -90,9 +108,8 @@ export async function resetAccountToMagicLink(
 ): Promise<MagicLinkRecoveryResult | null> {
   const webSessionRotation = newPepperRotation();
   const actor = 'system:account-recovery';
-  const revocation = { kind: 'revoke', body: { actor, reason: 'account_recovery' } } as const;
   const sourceProviders = eq(user_auth_provider.kilo_user_id, kiloUserId);
-  const apply = async (tx: DrizzleTransaction, capture = true) => {
+  const apply = async (tx: DrizzleTransaction, held: boolean) => {
     const [user] = await tx
       .update(kilocode_users)
       .set({ web_session_pepper: webSessionRotation.pepper, api_token_pepper: randomUUID() })
@@ -167,7 +184,9 @@ export async function resetAccountToMagicLink(
       await revokeInternalReadProxyForSubjects(tx, [kiloUserId], 'permission_revoked');
     }
     const mailbox = getDeliveredEmailAddress(user.email);
-    const keepsMailbox = await requireMailboxMethodOwner(tx, kiloUserId, mailbox);
+    const reset = credentialResetAuthorityEvent(mailbox, actor);
+    const method = await lockMailboxMethod(tx, kiloUserId, mailbox);
+    if (method === 'owned_elsewhere' && !held) throw new RecoveryMailboxOwnedElsewhereError();
     const removed = await tx
       .delete(user_auth_provider)
       .where(
@@ -177,14 +196,23 @@ export async function resetAccountToMagicLink(
         )
       )
       .returning({ provider: user_auth_provider.provider });
-    if (!keepsMailbox) {
-      await tx.insert(user_auth_provider).values({
-        kilo_user_id: kiloUserId,
-        provider: 'email',
-        provider_account_id: mailbox,
-        email: mailbox,
-        avatar_url: '',
-      });
+    if (method === 'absent') {
+      // The row lock above cannot cover a row that does not exist yet, so a concurrent sign-in
+      // can still create it: settle that race on the key instead of surfacing a raw 23505.
+      const [inserted] = await tx
+        .insert(user_auth_provider)
+        .values({
+          kilo_user_id: kiloUserId,
+          provider: 'email',
+          provider_account_id: mailbox,
+          email: mailbox,
+          avatar_url: '',
+        })
+        .onConflictDoNothing()
+        .returning({ kilo_user_id: user_auth_provider.kilo_user_id });
+      if (!inserted && !held && (await lockMailboxMethod(tx, kiloUserId, mailbox)) !== 'kept') {
+        throw new RecoveryMailboxOwnedElsewhereError();
+      }
     }
 
     const revokedSessionIds = await revokeUserSessions(tx, kiloUserId, {
@@ -192,16 +220,18 @@ export async function resetAccountToMagicLink(
       deviceSession: 'account_recovery',
     });
     const removedPasskeyCount = await deleteUserPasskeys(tx, kiloUserId);
-    if (capture && webAuthorityEnabled()) {
-      await enqueueUserAuthority(tx, kiloUserId, revocation);
-    }
+    if (!held && webAuthorityEnabled()) await enqueueUserAuthority(tx, kiloUserId, reset);
 
     return {
       removedProviders: removed.map(row => row.provider),
       removedPasskeyCount,
       revokedSessionIds,
+      reset,
     };
   };
+  // The hold plans once to prepare UTS and again inside the commit. Only the first plan may
+  // refuse the reset; after the prepare, `apply` lets UTS contain a late mailbox conflict.
+  let planned = false;
   const outcome = (await requiresWebAuthorityHold(kiloUserId))
     ? await runHeldWebAuthorityMutation({
         subject: kiloUserId,
@@ -216,8 +246,10 @@ export async function resetAccountToMagicLink(
             .where(eq(kilocode_users.id, kiloUserId))
             .for('update');
           if (!user) return null;
-          // Refuse before UTS holds the subject, not after it prepared.
-          await requireMailboxMethodOwner(tx, kiloUserId, getDeliveredEmailAddress(user.email));
+          const mailbox = getDeliveredEmailAddress(user.email);
+          if (!planned && (await lockMailboxMethod(tx, kiloUserId, mailbox)) === 'owned_elsewhere')
+            throw new RecoveryMailboxOwnedElsewhereError();
+          planned = true;
           const providers = await tx
             .select({
               provider: user_auth_provider.provider,
@@ -232,6 +264,7 @@ export async function resetAccountToMagicLink(
             .select({ id: passkey_credentials.credential_id })
             .from(passkey_credentials)
             .where(eq(passkey_credentials.kilo_user_id, kiloUserId))
+            .orderBy(passkey_credentials.credential_id)
             .for('update');
           return {
             mutation: [
@@ -240,15 +273,15 @@ export async function resetAccountToMagicLink(
               user.pepper,
               ...providers.flatMap(row => [row.provider, row.provider_account_id, row.created]),
             ],
-            effects: [revocation],
+            effects: [credentialResetAuthorityEvent(mailbox, actor)],
           };
         },
         async apply(tx) {
-          const value = await apply(tx, false);
-          return { value, effects: value ? [revocation] : [] };
+          const value = await apply(tx, true);
+          return { value, effects: value ? [value.reset] : [] };
         },
       })
-    : await withWebAuthorityWriter(apply);
+    : await withWebAuthorityWriter(tx => apply(tx, false));
 
   if (!outcome) return null;
 

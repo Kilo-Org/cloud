@@ -21,7 +21,8 @@ BEGIN
   FROM pg_class c
   JOIN pg_namespace n ON n.oid = c.relnamespace
   LEFT JOIN pg_temp.browser_protected_relations p ON (p.schema_name, p.relation_name) = (n.nspname, c.relname)
-  WHERE starts_with(c.relname::text, 'web_browser_')
+  WHERE (starts_with(c.relname::text, 'web_browser_')
+    OR starts_with(c.relname::text, 'web_session_'))
     AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
     AND p.relation_name IS NULL
   ORDER BY n.nspname, c.relname
@@ -29,6 +30,30 @@ BEGIN
   IF FOUND THEN
     RAISE EXCEPTION 'unclassified browser relation %', unclassified;
   END IF;
+
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    CROSS JOIN LATERAL pg_catalog.pg_options_to_table(c.reloptions) o
+    WHERE n.nspname = 'public'
+      AND c.relname = 'microdollar_usage_view'
+      AND c.relkind = 'v'
+      AND o.option_name = 'security_invoker'
+      AND o.option_value = 'true'
+  ) THEN
+    RAISE EXCEPTION 'public.microdollar_usage_view must have security_invoker = true';
+  END IF;
+
+  FOREACH relation IN ARRAY ARRAY[
+    'public.play_integrity_decode_budget'::regclass,
+    'public.web_session_revoked_sessions'::regclass,
+    'public.web_session_signout_attempts'::regclass
+  ] LOOP
+    IF NOT (SELECT relrowsecurity FROM pg_catalog.pg_class WHERE oid = relation) THEN
+      RAISE EXCEPTION 'relation % must have row level security enabled', relation;
+    END IF;
+  END LOOP;
 
   SELECT array_agg(pg_catalog.format('%I.%I', schema_name, relation_name)::regclass ORDER BY schema_name, relation_name)
   INTO protected_tables FROM pg_temp.browser_protected_relations;

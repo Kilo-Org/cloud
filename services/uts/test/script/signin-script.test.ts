@@ -333,6 +333,8 @@ type Browser = {
   get?: (options: { mediation?: string; signal?: AbortSignal }) => Promise<unknown>;
   /** The width every element's `getBoundingClientRect()` gives; 400 when absent. */
   width?: number;
+  /** Whether `CSS.supports('selector(:has(*))')` answers true; defaults to true. */
+  cssHas?: boolean;
   create?: () => Promise<unknown>;
   replies?: Record<string, (Reply | Promise<Reply>)[]>;
   /** What Turnstile's API does: records each render and answers a widget id. */
@@ -514,6 +516,10 @@ async function load(response: Response, browser: Browser) {
       requestHeaders.push(init.headers ?? {});
       const reply = await (queues.get(path)?.shift() ?? { status: 200, data: {} });
       return { ok: reply.status < 400, json: async () => reply.data };
+    },
+    CSS: {
+      supports: (condition: string) =>
+        condition === 'selector(:has(*))' ? (browser.cssHas ?? true) : false,
     },
     atob,
     btoa,
@@ -3488,5 +3494,14 @@ describe('provider view switcher', () => {
     expect(page.element('provider-view-main').inert).toBe(false);
     expect(page.element('provider-view-other').inert).toBe(true);
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('leaves both views interactive when the browser lacks CSS :has() support', async () => {
+    const page = await load(pageWithSwitcher(), {
+      capabilities: { relatedOrigins: true },
+      cssHas: false,
+    });
+    expect(page.element('provider-view-main').inert).toBe(false);
+    expect(page.element('provider-view-other').inert).toBe(false);
   });
 });

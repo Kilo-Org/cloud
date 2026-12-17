@@ -74,11 +74,21 @@ const SCRIPT = `'use strict';
   // so nothing later can block Enter/Escape support, aria-expanded, focus management or inert
   // synchronization. \`inert\` is set here (never in static HTML) so scripting-disabled browsers
   // keep every link interactive under the noscript fallback rules.
+  const hasSelectorSupport =
+    typeof CSS !== 'undefined' &&
+    typeof CSS.supports === 'function' &&
+    CSS.supports('selector(:has(*))');
   const providerViews = document.getElementById('provider-views');
   const providerViewsState = document.getElementById('other-providers-state');
   const providerViewMain = document.getElementById('provider-view-main');
   const providerViewOther = document.getElementById('provider-view-other');
-  if (providerViews && providerViewsState && providerViewMain && providerViewOther) {
+  if (
+    hasSelectorSupport &&
+    providerViews &&
+    providerViewsState &&
+    providerViewMain &&
+    providerViewOther
+  ) {
     let keyboardToggle = false;
     const syncProviderViews = (focusMode = null) => {
       const showOther = Boolean(providerViewsState.checked);

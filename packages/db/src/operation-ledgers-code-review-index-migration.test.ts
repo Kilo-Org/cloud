@@ -130,11 +130,7 @@ describe('operation_ledgers code_review operation_key partial index', () => {
     ) as { id: string };
     const currentSnapshot = JSON.parse(
       fs.readFileSync(
-        path.join(
-          migrationsDir,
-          'meta',
-          `${entry.idx.toString().padStart(4, '0')}_snapshot.json`
-        ),
+        path.join(migrationsDir, 'meta', `${entry.idx.toString().padStart(4, '0')}_snapshot.json`),
         'utf-8'
       )
     ) as {

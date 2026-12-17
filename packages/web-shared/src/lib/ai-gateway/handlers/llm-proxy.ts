@@ -717,17 +717,23 @@ export async function handleLlmProxyRequest(
   if (terminalStatus !== null) {
     recordTerminalNoChargeReceipt(usageContext, terminalStatus, logMicrodollarUsage, after);
   }
-  if (attempt.type === 'unknown-gateway-model') {
-    return unknownModelResponse(effectiveModelIdLowerCased);
-  }
-  if (modelResolution.kind === 'routed' && modelResolution.autoFreeStickiness) {
-    if (attempt.response.status >= 500) {
-      forgetAutoFreeStickyModel(modelResolution.autoFreeStickiness);
-    } else if (attempt.type === 'success' && attempt.response.ok) {
-      rememberAutoFreeStickyModel(modelResolution.autoFreeStickiness);
+  const stickiness =
+    modelResolution.kind === 'routed' ? modelResolution.autoFreeStickiness : undefined;
+  const finishAttempt = (response: NextResponseType<unknown>) => {
+    // Leave the pin and its expiry alone so the client can retry a 429 on the same model.
+    if (!stickiness || response.status === 429) return response;
+    const upstream = attempt.type === 'success' ? attempt.response : undefined;
+    if (response.status >= 400 || (upstream && upstream.status >= 400 && upstream.status !== 429)) {
+      forgetAutoFreeStickyModel(stickiness);
+    } else if (upstream?.ok && response.ok) {
+      rememberAutoFreeStickyModel(stickiness);
     }
+    return response;
+  };
+  if (attempt.type === 'unknown-gateway-model') {
+    return finishAttempt(unknownModelResponse(effectiveModelIdLowerCased));
   }
-  if (attempt.type === 'error') return attempt.response;
+  if (attempt.type === 'error') return finishAttempt(attempt.response);
   usageContext.provider = providerContext.provider.type;
   // A Kilo-credits fallback after failed BYOK attempts is billed like any Kilo-paid request. Its
   // free class matches the BYOK route's, since catalog-mode keys never serve free models.
@@ -738,7 +744,7 @@ export async function handleLlmProxyRequest(
     ? resolveRequestPricing(customPricing, requestStartDate)
     : null;
 
-  return await respondToUpstream({
+  const response = await respondToUpstream({
     upstream: attempt,
     request: sentRequest,
     model: effectiveModelIdLowerCased,
@@ -752,5 +758,9 @@ export async function handleLlmProxyRequest(
     briefingSettlementToken: request.headers.get(BRIEFING_SETTLEMENT_HEADER),
     logging: { ...requestLogging, request: sentRequest },
     keepAliveUntilFirstByte: caller.kind === 'signed-in' && caller.cloudAgentRuntimeProxied,
+  }).catch((error: unknown) => {
+    if (stickiness) forgetAutoFreeStickyModel(stickiness);
+    throw error;
   });
+  return finishAttempt(response);
 }

@@ -11,6 +11,10 @@ import type { UtsConfig } from '../env';
  * under that key, and that `iss` is this environment's issuer. The specification asks the OP to
  * accept an ID Token whose `exp` has passed, which is often the only one the RP holds, so time is
  * not checked. The hint names the client (`aud`); nothing else is read from it.
+ *
+ * A well-formed token `kid` the key set no longer holds is `retired`, not `invalid`: an RP may
+ * keep an ID Token past its signing key's 70-minute retirement window, and its user must still be
+ * able to sign out. The caller then ignores the hint, which proves nothing.
  */
 
 /** A UTS ID Token is far shorter; a longer value is refused before any decode. */
@@ -21,6 +25,8 @@ const HintClaimsSchema = z.looseObject({ iss: z.string(), aud: z.string().min(1)
 export type IdTokenHint =
   | { status: 'valid'; clientId: string }
   | { status: 'invalid' }
+  /** A token `kid` the signer key set no longer publishes; the hint cannot be checked. */
+  | { status: 'retired' }
   /** The signer key set could not be read; a retry can succeed. */
   | { status: 'unavailable' };
 
@@ -42,7 +48,7 @@ export async function verifyIdTokenHint(
   }
   const found = await keys(kid.data);
   if (found.status === 'unavailable') return { status: 'unavailable' };
-  if (found.status === 'unknown') return { status: 'invalid' };
+  if (found.status === 'unknown') return { status: 'retired' };
   let payload: unknown;
   try {
     const verified = await compactVerify(hint, await importKeyCached(kid.data, found.key), {

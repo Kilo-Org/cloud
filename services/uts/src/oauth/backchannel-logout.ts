@@ -19,6 +19,9 @@ import {
  * - the answer's body is never read.
  */
 
+/** The longest `backchannel_logout_uri` UTS reads, as for a registered redirect URI. */
+export const BACKCHANNEL_LOGOUT_URI_MAX_LENGTH = 2048;
+
 /** The whole delivery, headers included, ends by then. */
 export const BACKCHANNEL_LOGOUT_TIMEOUT_MS = 5_000;
 
@@ -27,6 +30,7 @@ export type BackchannelFetcher = (url: string, init: RequestInit) => Promise<Res
 
 /** Why `uri` cannot be a `backchannel_logout_uri` UTS delivers to, or null when it can. */
 export function backchannelLogoutUriProblem(uri: string): string | null {
+  if (uri.length > BACKCHANNEL_LOGOUT_URI_MAX_LENGTH) return 'too long';
   let url: URL;
   try {
     url = new URL(uri);

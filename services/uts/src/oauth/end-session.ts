@@ -31,7 +31,8 @@ import { type Params, paramsOf, readForm } from './params';
  *
  * The return is checked before anything else and fails closed: `post_logout_redirect_uri` needs a
  * client, named by `client_id` or by the `aud` of a verified `id_token_hint` (both must agree when
- * both are sent), and must be one of the redirect URIs that client registered, checked exactly as
+ * both are sent; a hint under a retired signer key cannot be verified and counts as absent), and
+ * must be one of the redirect URIs that client registered, checked exactly as
  * the authorization endpoint checks `redirect_uri`. Any other value is refused with a page and
  * never followed, so the endpoint is no open redirector.
  *
@@ -153,12 +154,13 @@ async function checkLogout(
   if (hint !== null) {
     const verified = await verifyIdTokenHint(hint, deps.config, deps.keys);
     if (verified.status === 'unavailable') return retryLater(503, 2);
-    if (verified.status === 'invalid')
-      return refusal('id_token_hint is not an ID Token from Kilo.');
-    if (clientId !== null && clientId !== verified.clientId) {
-      return refusal('client_id does not match id_token_hint.');
+    if (verified.status === 'invalid') return refusal('id_token_hint is not an ID Token from Kilo.');
+    if (verified.status === 'valid') {
+      if (clientId !== null && clientId !== verified.clientId) {
+        return refusal('client_id does not match id_token_hint.');
+      }
+      clientId = verified.clientId;
     }
-    clientId = verified.clientId;
   }
   const postLogoutRedirectUri = value('post_logout_redirect_uri');
   if (postLogoutRedirectUri === null) return { clientId, postLogoutRedirectUri: null, state: null };

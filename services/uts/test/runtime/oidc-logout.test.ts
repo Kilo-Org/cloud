@@ -1,5 +1,9 @@
 import { Buffer } from 'node:buffer';
-import { OIDC_BACKCHANNEL_LOGOUT_EVENT, UTS_END_SESSION_PATH } from '@kilocode/uts-contracts';
+import {
+  OIDC_BACKCHANNEL_LOGOUT_EVENT,
+  UTS_END_SESSION_PATH,
+  tokenKid,
+} from '@kilocode/uts-contracts';
 import { createLocalJWKSet, decodeJwt, decodeProtectedHeader, jwtVerify } from 'jose';
 import { describe, expect, it } from 'vitest';
 import { getSignerStub } from '../../src/dos/stubs';
@@ -209,6 +213,47 @@ describe('OIDC RP-Initiated Logout: /logout', () => {
     expect(calls).toEqual([]);
   });
 
+  it('treats a hint under a retired signer key as absent, so the user can still sign out', async () => {
+    const hint = await idToken();
+    const [, payload, signature] = hint.split('.');
+    const retiredHeader = Buffer.from(
+      JSON.stringify({ alg: 'EdDSA', typ: 'JWT', kid: tokenKid(3, 'R'.repeat(43)) })
+    ).toString('base64url');
+    const retired = [retiredHeader, payload, signature].join('.');
+    const { deps, calls } = logoutDeps();
+
+    // With `client_id`, the registered return is checked against it and the user confirms.
+    const confirm = await call(
+      browserGet({
+        id_token_hint: retired,
+        client_id: CLIENT_ID,
+        post_logout_redirect_uri: REDIRECT,
+        state: 'rp-state',
+      }),
+      deps
+    );
+    expect(confirm.status).toBe(200);
+    expect(hiddenFields(await confirm.text())).toMatchObject({
+      client_id: CLIENT_ID,
+      post_logout_redirect_uri: REDIRECT,
+      state: 'rp-state',
+    });
+
+    // The unverifiable hint names no client, so a return without `client_id` is still refused.
+    const noClient = await call(
+      browserGet({ id_token_hint: retired, post_logout_redirect_uri: REDIRECT }),
+      deps
+    );
+    expect(noClient.status).toBe(400);
+    expect(noClient.headers.get('Location')).toBeNull();
+
+    // Without a return, it is the plain sign-out confirmation.
+    const plain = await call(browserGet({ id_token_hint: retired }), deps);
+    expect(plain.status).toBe(200);
+    expect(await plain.text()).toContain('id="logout-form"');
+    expect(calls).toEqual([]);
+  });
+
   it('never ends a session on a cross-site post: it repeats the checked request as a GET', async () => {
     const hint = await idToken();
     const { deps, calls } = logoutDeps();
@@ -393,6 +438,7 @@ describe('OIDC Back-Channel Logout', () => {
       'https://userinfo@client.example.com/backchannel',
       'https://client.example.com/backchannel#fragment',
       'https://CLIENT.example.com/backchannel',
+      `https://client.example.com/${'a'.repeat(2048)}`,
       'not a url',
     ]) {
       expect(backchannelLogoutUriProblem(uri), uri).not.toBeNull();

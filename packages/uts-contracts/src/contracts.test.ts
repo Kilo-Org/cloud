@@ -1699,7 +1699,26 @@ describe('OpenIdProviderMetadataSchema', () => {
       backchannel_logout_supported: true,
       backchannel_logout_session_supported: true,
     };
-    expect(OpenIdProviderMetadataSchema.parse(withLogout)).toEqual(withLogout);
+    const parsed = OpenIdProviderMetadataSchema.parse(withLogout);
+    expect(parsed).toEqual(withLogout);
+    expect(parsed.backchannel_logout_supported).toBe(true);
+    expect(parsed.backchannel_logout_session_supported).toBe(true);
+    const unsupported = OpenIdProviderMetadataSchema.parse({
+      ...withLogout,
+      backchannel_logout_supported: false,
+      backchannel_logout_session_supported: false,
+    });
+    expect(unsupported.backchannel_logout_supported).toBe(false);
+    expect(unsupported.backchannel_logout_session_supported).toBe(false);
+    for (const member of [
+      'backchannel_logout_supported',
+      'backchannel_logout_session_supported',
+    ] as const) {
+      expect(
+        OpenIdProviderMetadataSchema.safeParse({ ...withLogout, [member]: 'true' }).success,
+        member
+      ).toBe(false);
+    }
     expect(OpenIdProviderMetadataSchema.safeParse(document).success).toBe(true);
     expect(
       OpenIdProviderMetadataSchema.safeParse({ ...document, end_session_endpoint: '/logout' })

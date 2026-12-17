@@ -91,6 +91,8 @@ const turnStoppedMessage = (signal: AbortSignal | undefined): string =>
 // One transparent retry tier for failures the user cannot act on: a stalled stream, a transient network failure, or a retriable gateway status.
 const MAX_STREAM_ATTEMPTS = 3;
 const STREAM_RETRY_DELAYS_MS = [1000, 4000];
+// Trailing-throttle window for streamed content/reasoning updates: the first delta renders immediately, later deltas coalesce into one store/UI update per window.
+const STREAM_UPDATE_COALESCE_MS = 50;
 
 const isRetriableStreamError = (error: unknown): boolean => {
   if (error instanceof KiloGatewayStreamStalledError || error instanceof TruncatedCompletionError) {
@@ -297,50 +299,88 @@ export const runLlmTurn = async <ToolCall extends ToolCallEvent>({
     // A retry replaces the streamed text only when its own first delta arrives; a retry that fails outright leaves the previous text in place instead of a permanently empty bubble.
     let resetStreamedTextOnNextDelta = false;
     let resetThinkingTextOnNextDelta = false;
+    let pendingAssistantUpdate = false;
+    let pendingThinkingUpdate = false;
+    let coalesceTimer: ReturnType<typeof setTimeout> | undefined = undefined;
+
+    const flushStreamUpdates = (): void => {
+      if (coalesceTimer !== undefined) {
+        clearTimeout(coalesceTimer);
+        coalesceTimer = undefined;
+      }
+      if (pendingThinkingUpdate && streamedThinkingEventId !== undefined) {
+        pendingThinkingUpdate = false;
+        updateThinkingBlock(streamedThinkingEventId, streamedThinkingText);
+      }
+      if (pendingAssistantUpdate && streamedAssistantEventId !== undefined) {
+        pendingAssistantUpdate = false;
+        updateAssistantMessage(streamedAssistantEventId, streamedText);
+      }
+    };
+
+    const scheduleStreamUpdate = (): void => {
+      if (coalesceTimer !== undefined) {
+        return;
+      }
+      coalesceTimer = setTimeout(() => {
+        coalesceTimer = undefined;
+        flushStreamUpdates();
+      }, STREAM_UPDATE_COALESCE_MS);
+    };
 
     try {
-      const streamOnce = (): Promise<Awaited<ReturnType<typeof getGatewayChatCompletion>>> =>
-        getGatewayChatCompletion(
-          nextEvents,
-          delta => {
-            if (resetStreamedTextOnNextDelta) {
-              resetStreamedTextOnNextDelta = false;
-              streamedText = '';
+      const streamOnce = async (): Promise<
+        Awaited<ReturnType<typeof getGatewayChatCompletion>>
+      > => {
+        try {
+          return await getGatewayChatCompletion(
+            nextEvents,
+            delta => {
+              if (resetStreamedTextOnNextDelta) {
+                resetStreamedTextOnNextDelta = false;
+                streamedText = '';
+              }
+              streamedText += delta;
+
+              if (streamedAssistantEventId === undefined) {
+                const assistantEvent = createAssistantMessage(streamedText);
+
+                streamedAssistantEventId = assistantEvent.id;
+                didStartAssistantStreaming = true;
+                onAssistantStreaming?.(assistantEvent.id);
+                completionEvents.push(assistantEvent);
+                appendEvents([assistantEvent]);
+                return;
+              }
+
+              pendingAssistantUpdate = true;
+              scheduleStreamUpdate();
+            },
+            delta => {
+              if (resetThinkingTextOnNextDelta) {
+                resetThinkingTextOnNextDelta = false;
+                streamedThinkingText = '';
+              }
+              streamedThinkingText += delta;
+
+              if (streamedThinkingEventId === undefined) {
+                const thinkingEvent = createThinkingBlock(streamedThinkingText);
+
+                streamedThinkingEventId = thinkingEvent.id;
+                completionEvents.push(thinkingEvent);
+                appendEvents([thinkingEvent]);
+                return;
+              }
+
+              pendingThinkingUpdate = true;
+              scheduleStreamUpdate();
             }
-            streamedText += delta;
-
-            if (streamedAssistantEventId === undefined) {
-              const assistantEvent = createAssistantMessage(streamedText);
-
-              streamedAssistantEventId = assistantEvent.id;
-              didStartAssistantStreaming = true;
-              onAssistantStreaming?.(assistantEvent.id);
-              completionEvents.push(assistantEvent);
-              appendEvents([assistantEvent]);
-              return;
-            }
-
-            updateAssistantMessage(streamedAssistantEventId, streamedText);
-          },
-          delta => {
-            if (resetThinkingTextOnNextDelta) {
-              resetThinkingTextOnNextDelta = false;
-              streamedThinkingText = '';
-            }
-            streamedThinkingText += delta;
-
-            if (streamedThinkingEventId === undefined) {
-              const thinkingEvent = createThinkingBlock(streamedThinkingText);
-
-              streamedThinkingEventId = thinkingEvent.id;
-              completionEvents.push(thinkingEvent);
-              appendEvents([thinkingEvent]);
-              return;
-            }
-
-            updateThinkingBlock(streamedThinkingEventId, streamedThinkingText);
-          }
-        );
+          );
+        } finally {
+          // Every attempt flushes pending coalesced text and cancels its timer so completion, retry, abort, or error never drops characters.
+          flushStreamUpdates();
+        }
+      };
 
       // Retry keeps the already-created streamed events and re-streams into them: text resets to empty, ids stay stable, so the UI never shows a duplicated or half-doubled message.
       let lastTruncatedCompletion:
@@ -448,11 +488,13 @@ export const runLlmTurn = async <ToolCall extends ToolCallEvent>({
       // Calls first, then resolved results: an interleaved refusal would split the assistant tool_calls message and leave a call unanswered.
       completionEvents.push(...turnToolCallEvents, ...resolvedToolResultEvents);
 
-      appendEvents(
-        completionEvents.filter(
-          event => event.id !== streamedAssistantEventId && event.id !== streamedThinkingEventId
-        )
+      const nonStreamedEvents = completionEvents.filter(
+        event => event.id !== streamedAssistantEventId && event.id !== streamedThinkingEventId
       );
+
+      if (nonStreamedEvents.length > 0) {
+        appendEvents(nonStreamedEvents);
+      }
 
       return {
         completionEvents,
@@ -461,6 +503,7 @@ export const runLlmTurn = async <ToolCall extends ToolCallEvent>({
         toolCallEvents,
       };
     } finally {
+      flushStreamUpdates();
       if (didStartAssistantStreaming) {
         // Explicit clear: callers key collapse chrome off this id being undefined.
         const cleared: string | undefined = undefined;

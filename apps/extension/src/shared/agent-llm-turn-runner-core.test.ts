@@ -1,5 +1,5 @@
-/* eslint-disable max-lines, sort-keys, no-promise-executor-return, promise/avoid-new, promise/prefer-await-to-then, jest/no-conditional-in-test, consistent-type-imports, jest/no-untyped-mock-factory, vitest/prefer-import-in-mock -- Retry fixtures need attempt-conditional fakes and raw promises; the typed stream-client mock needs importOriginal. */
-import { describe, expect, it, vi } from 'vitest';
+/* eslint-disable max-lines, sort-keys, no-promise-executor-return, promise/avoid-new, promise/prefer-await-to-then, jest/no-conditional-in-test, consistent-type-imports, jest/no-untyped-mock-factory, vitest/prefer-import-in-mock, vitest/max-expects, vitest/no-hooks, no-await-in-loop, unicorn/no-useless-undefined, max-params -- Retry fixtures need attempt-conditional fakes and raw promises; the typed stream-client mock needs importOriginal; streaming tests need fake timers and sequential drain loops. */
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { createToolCall, createToolResult, createUserMessage } from './agent-conversation';
 import type { AgentConversationEvent } from './agent-conversation';
@@ -1564,6 +1564,310 @@ describe('target tab closed during a turn', () => {
     await runLlmTurn({ ...tabClosedOptions(abort.signal, appended), fetch });
 
     expect(appended.at(-1)).toMatchObject({ role: 'assistant', text: STOPPED_MESSAGE });
+  });
+});
+
+describe('streaming delta coalescing', () => {
+  const encoder = new TextEncoder();
+
+  const sseDelta = (delta: Record<string, unknown>, finishReason?: string): string =>
+    `data: ${JSON.stringify({
+      choices: [
+        {
+          ...(finishReason === undefined ? {} : { finish_reason: finishReason }),
+          delta,
+        },
+      ],
+    })}\n\n`;
+
+  const doneChunk = 'data: [DONE]\n\n';
+
+  const drainMicrotasks = async (): Promise<void> => {
+    for (let index = 0; index < 20; index += 1) {
+      await vi.advanceTimersByTimeAsync(0);
+    }
+  };
+
+  const waitForCondition = async (predicate: () => boolean): Promise<void> => {
+    for (let index = 0; index < 100; index += 1) {
+      if (predicate()) {
+        return;
+      }
+      await drainMicrotasks();
+    }
+    throw new Error('Expected condition was not reached.');
+  };
+
+  const createControlledStream = () => {
+    let streamController: ReadableStreamDefaultController<Uint8Array> | undefined = undefined;
+    const response = () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            streamController = controller;
+          },
+        }),
+        { headers: { 'Content-Type': 'text/event-stream' }, status: 200 }
+      );
+    const controller = (): ReadableStreamDefaultController<Uint8Array> => {
+      if (streamController === undefined) {
+        throw new Error('Stream was not started.');
+      }
+      return streamController;
+    };
+    return { controller, response };
+  };
+
+  const createTurnOptions = (
+    fetch: FetchLike,
+    appendedEvents: AgentConversationEvent[],
+    assistantUpdates: { id: string; text: string }[],
+    thinkingUpdates: { id: string; text: string }[],
+    extras: {
+      readonly onAssistantStreaming?: ((eventId: string | undefined) => void) | undefined;
+      readonly signal?: AbortSignal | undefined;
+    } = {}
+  ) => ({
+    apiBaseUrl: 'https://app.kilo.ai',
+    appendEvents: (events: AgentConversationEvent[]) => {
+      appendedEvents.push(...events);
+    },
+    conversationEvents: [createUserMessage('Hello')],
+    executeToolCall: () => Promise.resolve({ ok: true as const, value: { text: '' } }),
+    fetch,
+    getToken: () => Promise.resolve('token'),
+    maxToolRounds: 4,
+    model: 'kilo-auto/efficient',
+    noResponseMessage: 'No response.',
+    onAssistantStreaming: extras.onAssistantStreaming,
+    signal: extras.signal,
+    toToolCallEvents: () => [],
+    tooManyToolRoundsMessage: 'Too many rounds.',
+    tools: [],
+    updateAssistantMessage: (eventId: string, text: string) => {
+      assistantUpdates.push({ id: eventId, text });
+    },
+    updateThinkingBlock: (eventId: string, text: string) => {
+      thinkingUpdates.push({ id: eventId, text });
+    },
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('coalesces content and reasoning bursts while keeping first-delta immediacy and trailing-window flushes', async () => {
+    vi.useFakeTimers();
+    const controlled = createControlledStream();
+    const appended: AgentConversationEvent[] = [];
+    const assistantUpdates: { id: string; text: string }[] = [];
+    const thinkingUpdates: { id: string; text: string }[] = [];
+    const streamingCalls: (string | undefined)[] = [];
+    const run = runLlmTurn(
+      createTurnOptions(
+        () => Promise.resolve(controlled.response()),
+        appended,
+        assistantUpdates,
+        thinkingUpdates,
+        { onAssistantStreaming: eventId => streamingCalls.push(eventId) }
+      )
+    );
+
+    await drainMicrotasks();
+    const stream = controlled.controller();
+    stream.enqueue(encoder.encode(sseDelta({ reasoning: 'Think' })));
+    await waitForCondition(() => appended.some(event => event.type === 'thinking'));
+    stream.enqueue(encoder.encode(sseDelta({ content: 'Hello' })));
+    await waitForCondition(() => appended.some(event => event.type === 'message'));
+    expect(appended.find(event => event.type === 'message')).toMatchObject({ text: 'Hello' });
+    const assistantEvent = appended.find(
+      (event): event is Extract<AgentConversationEvent, { type: 'message' }> =>
+        event.type === 'message'
+    );
+    const thinkingEvent = appended.find(
+      (event): event is Extract<AgentConversationEvent, { type: 'thinking' }> =>
+        event.type === 'thinking'
+    );
+    expect(streamingCalls).toStrictEqual([assistantEvent?.id]);
+
+    // Burst: subsequent reasoning and content deltas within one throttle window.
+    stream.enqueue(encoder.encode(sseDelta({ reasoning: 'ing' })));
+    stream.enqueue(encoder.encode(sseDelta({ reasoning: '!' })));
+    stream.enqueue(encoder.encode(sseDelta({ content: ' world' })));
+    stream.enqueue(encoder.encode(sseDelta({ content: '!' })));
+    await drainMicrotasks();
+    expect(assistantUpdates).toStrictEqual([]);
+    expect(thinkingUpdates).toStrictEqual([]);
+
+    // A delta arriving at 30ms must not reset the already-armed 50ms timer.
+    await vi.advanceTimersByTimeAsync(30);
+    stream.enqueue(encoder.encode(sseDelta({ content: ' again' })));
+    await drainMicrotasks();
+    expect(assistantUpdates).toStrictEqual([]);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(assistantUpdates).toStrictEqual([
+      { id: assistantEvent?.id, text: 'Hello world! again' },
+    ]);
+    expect(thinkingUpdates).toStrictEqual([{ id: thinkingEvent?.id, text: 'Thinking!' }]);
+
+    // Closing the stream flushes the final pending text exactly once and clears timers.
+    stream.enqueue(encoder.encode(sseDelta({ content: ' end' }, 'stop')));
+    stream.enqueue(encoder.encode(doneChunk));
+    stream.close();
+    await run;
+
+    expect(assistantUpdates).toStrictEqual([
+      { id: assistantEvent?.id, text: 'Hello world! again' },
+      { id: assistantEvent?.id, text: 'Hello world! again end' },
+    ]);
+    expect(thinkingUpdates).toHaveLength(1);
+    expect(streamingCalls).toStrictEqual([assistantEvent?.id, undefined]);
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(assistantUpdates).toHaveLength(2);
+  });
+
+  it('flushes pending coalesced text immediately when the stream errors', async () => {
+    vi.useFakeTimers();
+    const appended: AgentConversationEvent[] = [];
+    const assistantUpdates: { id: string; text: string }[] = [];
+    const thinkingUpdates: { id: string; text: string }[] = [];
+    const chunks = [sseDelta({ content: 'Partial' }), sseDelta({ content: ' text' })];
+    let pullIndex = 0;
+    const fetch: FetchLike = () =>
+      Promise.resolve(
+        new Response(
+          new ReadableStream<Uint8Array>({
+            pull(controller) {
+              const chunk = chunks[pullIndex];
+              pullIndex += 1;
+              if (chunk === undefined) {
+                controller.error(new Error('stream broke'));
+                return;
+              }
+              controller.enqueue(encoder.encode(chunk));
+            },
+          }),
+          { headers: { 'Content-Type': 'text/event-stream' }, status: 200 }
+        )
+      );
+
+    await runLlmTurn(createTurnOptions(fetch, appended, assistantUpdates, thinkingUpdates));
+
+    const assistantEvent = appended.find(
+      (event): event is Extract<AgentConversationEvent, { type: 'message' }> =>
+        event.type === 'message'
+    );
+    expect(assistantUpdates).toStrictEqual([{ id: assistantEvent?.id, text: 'Partial text' }]);
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(assistantUpdates).toHaveLength(1);
+  });
+
+  it('flushes pending coalesced text immediately when the turn is aborted', async () => {
+    vi.useFakeTimers();
+    const abortController = new AbortController();
+    const controlled = createControlledStream();
+    const appended: AgentConversationEvent[] = [];
+    const assistantUpdates: { id: string; text: string }[] = [];
+    const thinkingUpdates: { id: string; text: string }[] = [];
+    const run = runLlmTurn(
+      createTurnOptions(
+        () => Promise.resolve(controlled.response()),
+        appended,
+        assistantUpdates,
+        thinkingUpdates,
+        { signal: abortController.signal }
+      )
+    );
+
+    await drainMicrotasks();
+    const stream = controlled.controller();
+    stream.enqueue(encoder.encode(sseDelta({ content: 'Hello' })));
+    await waitForCondition(() => appended.some(event => event.type === 'message'));
+    stream.enqueue(encoder.encode(sseDelta({ content: ' world' })));
+    await drainMicrotasks();
+    abortController.abort();
+    await run;
+
+    const assistantEvent = appended.find(
+      (event): event is Extract<AgentConversationEvent, { type: 'message' }> =>
+        event.type === 'message' && event.role === 'assistant'
+    );
+    expect(assistantUpdates).toStrictEqual([{ id: assistantEvent?.id, text: 'Hello world' }]);
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(assistantUpdates).toHaveLength(1);
+  });
+
+  it('does not issue redundant updates for a single-delta completion and skips empty appendEvents', async () => {
+    vi.useFakeTimers();
+    const appended: AgentConversationEvent[] = [];
+    const assistantUpdates: { id: string; text: string }[] = [];
+    const thinkingUpdates: { id: string; text: string }[] = [];
+    const appendCalls: AgentConversationEvent[][] = [];
+    const fetch: FetchLike = () =>
+      streamResponse([sseDelta({ content: 'Done.' }, 'stop'), doneChunk]);
+    const options = createTurnOptions(fetch, appended, assistantUpdates, thinkingUpdates);
+
+    await runLlmTurn({
+      ...options,
+      appendEvents: events => {
+        appendCalls.push(events);
+        appended.push(...events);
+      },
+    });
+
+    expect(assistantUpdates).toStrictEqual([]);
+    expect(thinkingUpdates).toStrictEqual([]);
+    expect(appendCalls).toHaveLength(1);
+    expect(appendCalls.every(events => events.length > 0)).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('preserves stream retry semantics while flushing partial text and reusing the streamed event id', async () => {
+    vi.useFakeTimers();
+    const appended: AgentConversationEvent[] = [];
+    const assistantUpdates: { id: string; text: string }[] = [];
+    const thinkingUpdates: { id: string; text: string }[] = [];
+    const appendCalls: AgentConversationEvent[][] = [];
+    let attempt = 0;
+    const fetch: FetchLike = () => {
+      attempt += 1;
+      if (attempt === 1) {
+        return streamResponse([
+          sseDelta({ content: 'Half' }),
+          sseDelta({ content: ' partial' }),
+          doneChunk,
+        ]);
+      }
+      return streamResponse([sseDelta({ content: 'Recovered.' }, 'stop'), doneChunk]);
+    };
+    const options = createTurnOptions(fetch, appended, assistantUpdates, thinkingUpdates);
+    const run = runLlmTurn({
+      ...options,
+      appendEvents: events => {
+        appendCalls.push(events);
+        appended.push(...events);
+      },
+    });
+
+    await waitForCondition(() => assistantUpdates.length === 1);
+    expect(assistantUpdates).toStrictEqual([
+      { id: appended.find(event => event.type === 'message')?.id, text: 'Half partial' },
+    ]);
+    await vi.advanceTimersByTimeAsync(1000);
+    await run;
+
+    const assistantEventId = appended.find(event => event.type === 'message')?.id;
+    expect(attempt).toBe(2);
+    expect(assistantUpdates).toStrictEqual([
+      { id: assistantEventId, text: 'Half partial' },
+      { id: assistantEventId, text: 'Recovered.' },
+    ]);
+    expect(assistantUpdates.some(update => update.text === '')).toBe(false);
+    expect(appendCalls.every(events => events.length > 0)).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
 

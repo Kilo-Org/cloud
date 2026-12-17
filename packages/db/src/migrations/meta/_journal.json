@@ -3396,6 +3396,13 @@
       "when": 1797479626255,
       "tag": "0484_github_branch_prs_webhook_and_pending_review_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 485,
+      "version": "7",
+      "when": 1797480000000,
+      "tag": "0485_credit_transactions_kilo_pass_and_org_balance_indexes",
+      "breakpoints": true
     }
   ]
 }

@@ -450,6 +450,16 @@ export const credit_transactions = pgTable(
       table.coinbase_credit_block_id
     ),
     index('IDX_credit_transactions_organization_id').on(table.organization_id),
+    index('IDX_credit_transactions_user_kiloclaw_deductions')
+      .on(table.kilo_user_id, table.created_at, table.amount_microdollars)
+      .where(
+        sql`${table.organization_id} IS NULL AND ${table.amount_microdollars} < 0 AND ${table.credit_category} LIKE 'kiloclaw-subscription%'`
+      )
+      .concurrently(),
+    index('IDX_credit_transactions_org_positive_credits')
+      .on(table.organization_id, table.is_free)
+      .where(sql`${table.organization_id} IS NOT NULL AND ${table.amount_microdollars} > 0`)
+      .concurrently(),
     index('IDX_credit_transactions_source_transaction_id')
       .on(table.source_transaction_id)
       .concurrently(),

@@ -7,6 +7,7 @@ import {
   createEmailDomainBlacklistCache,
   emailDomainSuffixes,
   findBlacklistedDomains,
+  findOrganizationPayerFamily,
   isEmailBlacklistedByDomain,
   organizationMemberBalance,
   requestOrganizationId,
@@ -154,6 +155,29 @@ describe('account access rules', () => {
 });
 
 const dialect = new PgDialect();
+
+describe('organization paid-credit predicate', () => {
+  it('includes an explicit non-null organization restriction for partial index matching', async () => {
+    let renderedSql = '';
+    const db = {
+      select: (fields: Record<string, SQL>) => {
+        const rendered = dialect.sqlToQuery(fields.payerTrustedOrganization as SQL);
+        renderedSql = rendered.sql;
+        return {
+          from: () => ({
+            innerJoinLateral: () => ({
+              where: () => ({ limit: async () => [] }),
+            }),
+          }),
+        };
+      },
+    };
+    await findOrganizationPayerFamily(db as never, 'org-1');
+    expect(renderedSql).toContain('paid.organization_id is not null');
+    expect(renderedSql).toContain('paid.is_free = false');
+    expect(renderedSql).toContain('paid.amount_microdollars > 0');
+  });
+});
 
 // Answers `select domain from blacklisted_domains where domain in (...)` from the given rows,
 // recording each lookup's rendered SQL and domains.

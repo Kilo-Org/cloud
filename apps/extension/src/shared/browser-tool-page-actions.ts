@@ -71,8 +71,6 @@ export const BROWSER_TOOL_NO_DIALOG_ERROR = 'No dialog is currently open.';
  * enables `Page.setInterceptFileChooserEnabled`, so no chooser is ever
  * intercepted and this tool has none to answer. The message names that
  * platform limit so the model does not retry after clicking an upload control.
- * The `takeFileChooser` branch below stays for a session that later wires
- * interception; today it is unreachable in production.
  */
 export const BROWSER_TOOL_NO_FILE_CHOOSER_ERROR =
   'browser_file_upload is not available: the Kilo extension does not intercept the page file chooser, so there is no chooser to set files on. This tool cannot be backed by the extension in Chrome or Firefox.';
@@ -81,15 +79,9 @@ export const MAX_BROWSER_EVALUATE_STRING_LENGTH = 8000;
 const DEFAULT_PAGE_LOAD_TIMEOUT_MS = 15_000;
 const PAGE_LOAD_POLL_INTERVAL_MS = 100;
 
-export interface BrowserToolFileChooser {
-  readonly backendNodeId?: number;
-  readonly nodeId?: number;
-}
-
 /**
  * The slice of `BrowserToolSession` the page and lifecycle tools need: the CDP
- * command channel, the snapshot ref registry, the buffered dialog and — when
- * the session intercepts one — the pending file chooser. A full
+ * command channel, the snapshot ref registry, and the buffered dialog. A full
  * `BrowserToolSession` satisfies it structurally.
  */
 export interface BrowserToolPageActionSession {
@@ -100,7 +92,6 @@ export interface BrowserToolPageActionSession {
     params?: Record<string, unknown>
   ) => Promise<Record<string, unknown> | undefined>;
   readonly takeDialog: () => BrowserToolDialog | undefined;
-  readonly takeFileChooser?: () => BrowserToolFileChooser | undefined;
   /**
    * The tab's viewport identity. Every caller view of a tab shares the tab
    * session's object, so a resize override belongs to the tab. A session
@@ -148,7 +139,6 @@ export interface BrowserToolPageActionOptions {
 const stringSchema = z.string();
 const numberSchema = z.coerce.number();
 const booleanSchema = z.boolean();
-const stringArraySchema = z.array(z.string());
 const integerSchema = z.coerce.number().int();
 
 const cdpRemoteObjectSchema = z.object({
@@ -214,15 +204,6 @@ const getIndexArgument = (args: Record<string, unknown>, name: string): number |
   const parsed = integerSchema.safeParse(args[name]);
 
   return parsed.success && parsed.data >= 0 ? parsed.data : undefined;
-};
-
-const getStringArrayArgument = (
-  args: Record<string, unknown>,
-  name: string
-): string[] | undefined => {
-  const parsed = stringArraySchema.safeParse(args[name]);
-
-  return parsed.success ? parsed.data : undefined;
 };
 
 const getExceptionMessage = (exceptionDetails: unknown): string => {
@@ -530,35 +511,6 @@ const runHandleDialog = async (
 
   // The message was shown with the modal state, to a caller allowed to read it; echoing it here would show it to all.
   return done({ accepted: accept, type: dialog.type });
-};
-
-const runFileUpload = async (
-  session: BrowserToolPageActionSession,
-  args: Record<string, unknown>
-): Promise<EvalTabResult> => {
-  const paths = getStringArrayArgument(args, 'paths');
-  const chooser = session.takeFileChooser?.();
-
-  if (chooser === undefined) {
-    return fail(BROWSER_TOOL_NO_FILE_CHOOSER_ERROR);
-  }
-
-  let reference: { readonly backendNodeId?: number; readonly nodeId?: number } | undefined =
-    undefined;
-
-  if (chooser.backendNodeId !== undefined) {
-    reference = { backendNodeId: chooser.backendNodeId };
-  } else if (chooser.nodeId !== undefined) {
-    reference = { nodeId: chooser.nodeId };
-  }
-
-  if (reference === undefined) {
-    return fail(BROWSER_TOOL_NO_FILE_CHOOSER_ERROR);
-  }
-
-  await session.send('DOM.setFileInputFiles', { files: paths ?? [], ...reference });
-
-  return paths === undefined ? done({ cancelled: true }) : done({ files: paths });
 };
 
 const runEvaluate = async (
@@ -979,7 +931,7 @@ export const runPageBrowserTool = async (
         return await runHandleDialog(session, args);
       }
       case 'browser_file_upload': {
-        return await runFileUpload(session, args);
+        return fail(BROWSER_TOOL_NO_FILE_CHOOSER_ERROR);
       }
       case 'browser_evaluate': {
         return await runEvaluate(session, args);

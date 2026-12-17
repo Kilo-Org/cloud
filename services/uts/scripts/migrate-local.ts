@@ -18,7 +18,7 @@ const client = new pg.Client({
   user: 'uts_admin',
   password: 'uts-local-admin',
   ssl: false,
-  options: '-c search_path=public',
+  options: '-c search_path=public -c lock_timeout=5s',
   connectionTimeoutMillis: 10_000,
 });
 try {

@@ -42,6 +42,14 @@ const journalSchema = z.strictObject({
 /** An arbitrary constant that serializes concurrent migration runs on one database. */
 const MIGRATION_LOCK_KEY = 7_420_310_551;
 
+/** The bounded default lock wait for migration sessions and transactional migrations. */
+export const DEFAULT_LOCK_TIMEOUT = '5s';
+
+const NO_TRANSACTION_DIRECTIVE = /^--\s*migrator:\s*no-transaction\s*$/i;
+const TRANSACTION_CONTROL = /^(begin|start|commit|end|rollback|abort|savepoint|release|prepare)\b/i;
+const SET_LOCAL = /^set\s+local\b/i;
+const IDENTIFIER_OR_PUNCT = /[A-Za-z_][A-Za-z0-9_$]*|[(),]/g;
+
 export type Migration = { name: string; sql: string; checksum: string };
 
 export type MigrationRun = { applied: string[]; alreadyApplied: string[] };
@@ -67,16 +75,17 @@ function assertWithinWindow(deadline: number | undefined): void {
 
 /** Takes the migration lock, waiting for it at most until `deadline` (epoch milliseconds). */
 async function takeLock(client: pg.Client, deadline: number | undefined): Promise<void> {
-  if (deadline === undefined) {
-    await client.query('SELECT pg_catalog.pg_advisory_lock($1)', [MIGRATION_LOCK_KEY]);
-    return;
-  }
+  // Poll with pg_try_advisory_lock: a session lock_timeout would otherwise abort a blocking wait.
   for (;;) {
     const { rows } = await client.query<{ locked: boolean }>(
       'SELECT pg_catalog.pg_try_advisory_lock($1) AS locked',
       [MIGRATION_LOCK_KEY]
     );
     if (rows[0]?.locked) return;
+    if (deadline === undefined) {
+      await sleep(100);
+      continue;
+    }
     const left = deadline - Date.now();
     if (left <= 0) throw new MigrationLockTimeoutError('The migration lock was not free in time');
     await sleep(Math.min(left, 1000));
@@ -209,16 +218,255 @@ function statementStart(text: string): string {
   }
 }
 
-async function applyDrizzleMigration(client: pg.Client, source: string): Promise<void> {
-  const statements = source.split('--> statement-breakpoint').map(statementStart).filter(Boolean);
-  if (statements.length === 0) throw new MigrationStateError('Empty Drizzle migration');
+/** A leading `-- migrator: no-transaction` comment opts out before any SQL statement. */
+function optsOutOfTransaction(sql: string): boolean {
+  let rest = sql.replace(/^\uFEFF/, '').trimStart();
+  for (;;) {
+    if (rest === '') return false;
+    if (rest.startsWith('--')) {
+      const end = rest.indexOf('\n');
+      const line = (end === -1 ? rest : rest.slice(0, end)).trim();
+      if (NO_TRANSACTION_DIRECTIVE.test(line)) return true;
+      rest = end === -1 ? '' : rest.slice(end + 1).trimStart();
+    } else if (rest.startsWith('/*')) {
+      let depth = 1;
+      let end = 0;
+      for (const token of rest.slice(2).matchAll(/\/\*|\*\//g)) {
+        depth += token[0] === '/*' ? 1 : -1;
+        if (depth !== 0) continue;
+        end = token.index + 4;
+        break;
+      }
+      if (!end) return false;
+      rest = rest.slice(end).trimStart();
+    } else {
+      return false;
+    }
+  }
+}
+
+/** Replace comments, string literals, and quoted identifiers with spaces for syntax checks. */
+function stripSqlNoise(text: string): string {
+  let out = '';
+  let i = 0;
+  while (i < text.length) {
+    const char = text[i];
+    const next = text[i + 1];
+    if (char === '-' && next === '-') {
+      while (i < text.length && text[i] !== '\n') {
+        out += ' ';
+        i++;
+      }
+      continue;
+    }
+    if (char === '/' && next === '*') {
+      let depth = 1;
+      out += '  ';
+      i += 2;
+      while (i < text.length && depth > 0) {
+        if (text[i] === '/' && text[i + 1] === '*') {
+          depth++;
+          out += '  ';
+          i += 2;
+        } else if (text[i] === '*' && text[i + 1] === '/') {
+          depth--;
+          out += '  ';
+          i += 2;
+        } else {
+          out += text[i] === '\n' ? '\n' : ' ';
+          i++;
+        }
+      }
+      continue;
+    }
+    if (char === "'") {
+      const escape = i > 0 && /[eE]/.test(text[i - 1] ?? '');
+      out += ' ';
+      i++;
+      while (i < text.length) {
+        if (escape && text[i] === '\\') {
+          out += ' ';
+          i += 2;
+          continue;
+        }
+        if (text[i] === "'") {
+          if (text[i + 1] === "'") {
+            out += '  ';
+            i += 2;
+            continue;
+          }
+          out += ' ';
+          i++;
+          break;
+        }
+        out += text[i] === '\n' ? '\n' : ' ';
+        i++;
+      }
+      continue;
+    }
+    if (char === '"') {
+      out += ' ';
+      i++;
+      while (i < text.length) {
+        if (text[i] === '"') {
+          if (text[i + 1] === '"') {
+            out += '  ';
+            i += 2;
+            continue;
+          }
+          out += ' ';
+          i++;
+          break;
+        }
+        out += text[i] === '\n' ? '\n' : ' ';
+        i++;
+      }
+      continue;
+    }
+    if (char === '$') {
+      const tag = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(text.slice(i));
+      if (tag) {
+        const delimiter = tag[0];
+        const end = text.indexOf(delimiter, i + delimiter.length);
+        const length = end === -1 ? text.length - i : end + delimiter.length - i;
+        out += ' '.repeat(length);
+        i += length;
+        continue;
+      }
+    }
+    out += char;
+    i++;
+  }
+  return out;
+}
+
+/**
+ * True only for index statements that PostgreSQL requires outside a transaction block:
+ * CREATE [UNIQUE] INDEX CONCURRENTLY, DROP INDEX CONCURRENTLY, and REINDEX with
+ * CONCURRENTLY in its option list or after its target kind.
+ */
+function isConcurrentIndexStatement(text: string): boolean {
+  const tokens = (stripSqlNoise(text).match(IDENTIFIER_OR_PUNCT) ?? []).map(token =>
+    token.toLowerCase()
+  );
+  if (tokens[0] === 'create') {
+    const index = tokens[1] === 'unique' ? 2 : 1;
+    return tokens[index] === 'index' && tokens[index + 1] === 'concurrently';
+  }
+  if (tokens[0] === 'drop') {
+    return tokens[1] === 'index' && tokens[2] === 'concurrently';
+  }
+  if (tokens[0] !== 'reindex') return false;
+  let i = 1;
+  if (tokens[i] === '(') {
+    let depth = 0;
+    const start = i;
+    for (; i < tokens.length; i++) {
+      if (tokens[i] === '(') depth++;
+      else if (tokens[i] === ')' && --depth === 0) {
+        i++;
+        break;
+      }
+    }
+    for (let k = start + 1; k < i - 1; k++) {
+      if (tokens[k] === 'concurrently' && tokens[k + 1] !== 'false') return true;
+    }
+    if (depth !== 0) return false;
+  }
+  if (!['index', 'table', 'schema', 'database', 'system'].includes(tokens[i] ?? '')) return false;
+  return tokens[i + 1] === 'concurrently' && tokens[i + 2] !== 'false';
+}
+
+function splitStatements(source: string): string[] {
+  return source.split('--> statement-breakpoint').map(statementStart).filter(Boolean);
+}
+
+type PreparedMigration = {
+  migration: Migration;
+  nonTransactional: boolean;
+  statements: string[];
+};
+
+function prepareMigration(migration: Migration): PreparedMigration {
+  const nonTransactional = optsOutOfTransaction(migration.sql);
+  const drizzle = migration.name.startsWith('drizzle/');
+  if (!nonTransactional && !drizzle) {
+    return { migration, nonTransactional, statements: [] };
+  }
+  const statements = splitStatements(migration.sql);
+  if (statements.length === 0) {
+    throw new MigrationStateError(
+      drizzle ? 'Empty Drizzle migration' : 'Empty non-transactional migration'
+    );
+  }
+  for (const text of statements) {
+    if (TRANSACTION_CONTROL.test(text)) {
+      throw new MigrationStateError(
+        drizzle
+          ? 'Drizzle migrations may not control transactions'
+          : 'Non-transactional migrations may not control transactions'
+      );
+    }
+    if (nonTransactional) {
+      if (SET_LOCAL.test(text)) {
+        throw new MigrationStateError('Non-transactional migrations may not use SET LOCAL');
+      }
+    } else if (isConcurrentIndexStatement(text)) {
+      throw new MigrationStateError(
+        'Drizzle migrations with CONCURRENTLY index statements must opt in with -- migrator: no-transaction'
+      );
+    }
+  }
+  return { migration, nonTransactional, statements };
+}
+
+async function applyDrizzleMigration(
+  client: pg.Client,
+  statements: readonly string[]
+): Promise<void> {
   await client.query('SET LOCAL ROLE uts_owner');
   for (const text of statements) {
-    if (/^(begin|start|commit|end|rollback|abort|savepoint|release|prepare)\b/i.test(text)) {
-      throw new MigrationStateError('Drizzle migrations may not control transactions');
-    }
     // The extended protocol rejects a second statement, including hidden transaction control.
     await client.query({ text, queryMode: 'extended' });
+  }
+}
+
+async function applyNonTransactionalMigration(
+  client: pg.Client,
+  migration: Migration,
+  statements: readonly string[],
+  deadline: number | undefined
+): Promise<void> {
+  const drizzle = migration.name.startsWith('drizzle/');
+  let roleNeedsReset = true;
+  try {
+    if (drizzle) await client.query('SET ROLE uts_owner');
+    for (const text of statements) {
+      assertWithinWindow(deadline);
+      if (isConcurrentIndexStatement(text)) {
+        await client.query('SET lock_timeout = 0');
+        await client.query('SET statement_timeout = 0');
+        try {
+          await client.query({ text, queryMode: 'extended' });
+        } finally {
+          await client.query(`SET lock_timeout = '${DEFAULT_LOCK_TIMEOUT}'`);
+          await client.query('RESET statement_timeout');
+        }
+      } else {
+        await client.query({ text, queryMode: 'extended' });
+      }
+    }
+    // Record as the admin role only after every statement succeeded.
+    await client.query('RESET ROLE');
+    roleNeedsReset = false;
+    await client.query('INSERT INTO uts_migrations.applied (name, checksum) VALUES ($1, $2)', [
+      migration.name,
+      migration.checksum,
+    ]);
+  } finally {
+    if (roleNeedsReset) await client.query('RESET ROLE');
+    await client.query(`SET lock_timeout = '${DEFAULT_LOCK_TIMEOUT}'`);
+    await client.query('RESET statement_timeout');
   }
 }
 
@@ -302,6 +550,7 @@ export async function applyMigrations(
 ): Promise<MigrationRun> {
   await takeLock(client, lockDeadline);
   try {
+    await client.query(`SET lock_timeout = '${DEFAULT_LOCK_TIMEOUT}'`);
     const prefixLength = await readAppliedPrefixLength(client, migrations);
     const alreadyApplied = migrations.slice(0, prefixLength).map(({ name }) => name);
     const pending = migrations.slice(prefixLength);
@@ -310,6 +559,7 @@ export async function applyMigrations(
       return { alreadyApplied, applied: [] };
     }
     assertWithinWindow(lockDeadline);
+    const prepared = pending.map(prepareMigration);
 
     if (migrations.some(({ name }) => name.endsWith(BASELINE_MARKER))) {
       await assertOwnerDefaults(client, alreadyApplied.includes('0001_identity.sql'));
@@ -330,13 +580,18 @@ export async function applyMigrations(
          )`
       );
     }
-    for (const migration of pending) {
+    for (const { migration, nonTransactional, statements } of prepared) {
       assertWithinWindow(lockDeadline);
+      if (nonTransactional) {
+        await applyNonTransactionalMigration(client, migration, statements, lockDeadline);
+        continue;
+      }
       await client.query('BEGIN');
       try {
         assertWithinWindow(lockDeadline);
+        await client.query(`SET LOCAL lock_timeout = '${DEFAULT_LOCK_TIMEOUT}'`);
         if (migration.name.startsWith('drizzle/')) {
-          await applyDrizzleMigration(client, migration.sql);
+          await applyDrizzleMigration(client, statements);
         } else {
           await client.query(migration.sql);
         }

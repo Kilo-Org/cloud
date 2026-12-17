@@ -19,12 +19,45 @@ import { z } from 'zod';
 import { operatorClientConfig } from './connection.ts';
 import {
   type Migration,
+  DEFAULT_LOCK_TIMEOUT,
   applyMigrations,
   loadMigrations,
   migrationName,
   MigrationLockTimeoutError,
   readAppliedPrefixLength,
 } from './migrator.ts';
+
+export function migrateClientOptions(apply: boolean): string {
+  return apply
+    ? `-c search_path=public -c lock_timeout=${DEFAULT_LOCK_TIMEOUT}`
+    : `-c search_path=public -c default_transaction_read_only=on -c lock_timeout=${DEFAULT_LOCK_TIMEOUT}`;
+}
+
+export async function pinMigrationSession(client: pg.Client, apply: boolean): Promise<void> {
+  if (apply) {
+    // The session pooler drops startup options, so pin the path in the session and check it,
+    // mirroring the read-only branch: reviewed DDL must never run on a pooler-default path.
+    await client.query('SET search_path = public');
+    const { rows } = await client.query<{ search_path: string }>('SHOW search_path');
+    if (rows[0]?.search_path !== 'public') {
+      throw new Error('The session search path is not pinned to public');
+    }
+  } else {
+    // The session pooler drops startup options, so set read-only in the session and check it.
+    await client.query('SET default_transaction_read_only = on');
+    const { rows } = await client.query<{ default_transaction_read_only: string }>(
+      'SHOW default_transaction_read_only'
+    );
+    if (rows[0]?.default_transaction_read_only !== 'on') {
+      throw new Error('The session is not read-only');
+    }
+  }
+  await client.query(`SET lock_timeout = '${DEFAULT_LOCK_TIMEOUT}'`);
+  const { rows } = await client.query<{ lock_timeout: string }>('SHOW lock_timeout');
+  if (rows[0]?.lock_timeout !== DEFAULT_LOCK_TIMEOUT) {
+    throw new Error(`The session lock timeout is not pinned to ${DEFAULT_LOCK_TIMEOUT}`);
+  }
+}
 
 const checkout = realpathSync(fileURLToPath(new URL('../../../', import.meta.url).href));
 
@@ -162,130 +195,126 @@ function pinnedConnection(url: URL): pg.ClientConfig {
   });
 }
 
-let failure = 'Invalid migration arguments or database connection policy.';
-try {
-  const { values } = parseArgs({
-    options: {
-      status: { type: 'boolean' },
-      expect: { type: 'string' },
-      apply: { type: 'boolean' },
-      deadline: { type: 'string' },
-      'main-url': { type: 'string' },
-    },
-  });
-  if (values.status ? values.expect !== undefined || values.apply : values.expect === undefined) {
-    throw new Error('Use --status alone or supply --expect with optional --apply');
-  }
-  if (!values.apply && (values.deadline !== undefined || values['main-url'] !== undefined)) {
-    throw new Error('Invalid migration approval options');
-  }
-  const expected = values.expect ? z.array(migrationName).parse(values.expect.split(',')) : [];
-  const deadline =
-    values.deadline === undefined ? undefined : deadlineSchema.parse(values.deadline);
-  const mainUrl =
-    values['main-url'] === undefined ? undefined : mainUrlSchema.parse(values['main-url']);
-  const url = new URL(z.string().parse(process.env.UTS_MIGRATION_DATABASE_URL));
-  const config = pinnedConnection(url);
-
-  failure = 'Could not load migration files.';
-  const migrations = await loadMigrations();
-  failure = 'Could not establish the required database connection.';
-  const client = new pg.Client({
-    ...config,
-    options: values.apply
-      ? '-c search_path=public'
-      : '-c search_path=public -c default_transaction_read_only=on',
-    connectionTimeoutMillis: 10_000,
-  });
-  client.on('error', () => {
-    console.error('The database connection was lost. Check the ledger before retrying.');
-    process.exitCode = 1;
-  });
+function isMainModule(): boolean {
+  const entry = process.argv[1];
+  if (entry === undefined) return false;
   try {
-    await client.connect();
-    if (values.apply) {
-      failure = 'Could not pin the database session search path.';
-      // The session pooler drops startup options, so pin the path in the session and check it,
-      // mirroring the read-only branch: reviewed DDL must never run on a pooler-default path.
-      await client.query('SET search_path = public');
-      const { rows } = await client.query<{ search_path: string }>('SHOW search_path');
-      if (rows[0]?.search_path !== 'public') {
-        throw new Error('The session search path is not pinned to public');
-      }
-    }
-    if (!values.apply) {
-      failure = 'Could not make the database session read-only.';
-      // The session pooler drops startup options, so set read-only in the session and check it.
-      await client.query('SET default_transaction_read_only = on');
-      const { rows } = await client.query<{ default_transaction_read_only: string }>(
-        'SHOW default_transaction_read_only'
-      );
-      if (rows[0]?.default_transaction_read_only !== 'on') {
-        throw new Error('The session is not read-only');
-      }
-    }
-    const matchesExpected = (pending: readonly string[]): boolean => {
-      for (const name of pending) console.log(`pending ${name}`);
-      if (pending.length === expected.length && pending.every((name, i) => name === expected[i])) {
-        return true;
-      }
-      console.error('Pending migrations do not match the expected ordered list.');
-      process.exitCode = 1;
-      return false;
-    };
+    return realpathSync(entry) === realpathSync(fileURLToPath(new URL(import.meta.url).href));
+  } catch {
+    return false;
+  }
+}
 
-    if (!values.apply) {
-      failure = 'Could not read a ledger that matches this release checkout.';
-      const prefixLength = await readAppliedPrefixLength(client, migrations);
-      if (values.status) {
-        for (const [index, { name, checksum }] of migrations.entries()) {
-          console.log(index < prefixLength ? `applied ${name} ${checksum}` : `pending ${name}`);
+async function main(): Promise<void> {
+  let failure = 'Invalid migration arguments or database connection policy.';
+  try {
+    const { values } = parseArgs({
+      options: {
+        status: { type: 'boolean' },
+        expect: { type: 'string' },
+        apply: { type: 'boolean' },
+        deadline: { type: 'string' },
+        'main-url': { type: 'string' },
+      },
+    });
+    if (values.status ? values.expect !== undefined || values.apply : values.expect === undefined) {
+      throw new Error('Use --status alone or supply --expect with optional --apply');
+    }
+    if (!values.apply && (values.deadline !== undefined || values['main-url'] !== undefined)) {
+      throw new Error('Invalid migration approval options');
+    }
+    const expected = values.expect ? z.array(migrationName).parse(values.expect.split(',')) : [];
+    const deadline =
+      values.deadline === undefined ? undefined : deadlineSchema.parse(values.deadline);
+    const mainUrl =
+      values['main-url'] === undefined ? undefined : mainUrlSchema.parse(values['main-url']);
+    const url = new URL(z.string().parse(process.env.UTS_MIGRATION_DATABASE_URL));
+    const config = pinnedConnection(url);
+
+    failure = 'Could not load migration files.';
+    const migrations = await loadMigrations();
+    failure = 'Could not establish the required database connection.';
+    const client = new pg.Client({
+      ...config,
+      options: migrateClientOptions(values.apply === true),
+      connectionTimeoutMillis: 10_000,
+    });
+    client.on('error', () => {
+      console.error('The database connection was lost. Check the ledger before retrying.');
+      process.exitCode = 1;
+    });
+    try {
+      await client.connect();
+      failure = 'Could not pin the database migration session.';
+      await pinMigrationSession(client, values.apply === true);
+      const matchesExpected = (pending: readonly string[]): boolean => {
+        for (const name of pending) console.log(`pending ${name}`);
+        if (
+          pending.length === expected.length &&
+          pending.every((name, i) => name === expected[i])
+        ) {
+          return true;
         }
-      } else {
-        matchesExpected(migrations.slice(prefixLength).map(({ name }) => name));
-      }
-    } else {
-      failure = 'Migration did not complete. Check the ledger before retrying.';
-      const { rows } = await client.query<{ writable: boolean }>(
-        `SELECT NOT pg_catalog.pg_is_in_recovery()
-            AND pg_catalog.current_setting('transaction_read_only') = 'off' AS writable`
-      );
-      if (!rows[0]?.writable) {
-        failure = 'The pinned database is not a writable primary.';
-        throw new Error(failure);
-      }
-      // Under the lock, right before the first write: the list, the window, main, the window again.
-      const refuse = (message: string): false => {
-        console.error(message);
+        console.error('Pending migrations do not match the expected ordered list.');
         process.exitCode = 1;
         return false;
       };
-      const windowOver = (): boolean => deadline !== undefined && Date.now() >= deadline;
-      const approve = async (pending: readonly string[]): Promise<boolean> => {
-        if (!matchesExpected(pending)) return false;
-        if (windowOver()) return refuse('The migration window has ended; nothing was applied.');
-        if (mainUrl !== undefined) {
-          const timeout = deadline === undefined ? 30_000 : Math.max(1, deadline - Date.now());
-          if (!(await mainMigrationsMatch(mainUrl, timeout, migrations).catch(() => false))) {
-            return refuse(
-              'main has changed the migrations since this commit; nothing was applied.'
-            );
+
+      if (!values.apply) {
+        failure = 'Could not read a ledger that matches this release checkout.';
+        const prefixLength = await readAppliedPrefixLength(client, migrations);
+        if (values.status) {
+          for (const [index, { name, checksum }] of migrations.entries()) {
+            console.log(index < prefixLength ? `applied ${name} ${checksum}` : `pending ${name}`);
           }
+        } else {
+          matchesExpected(migrations.slice(prefixLength).map(({ name }) => name));
         }
-        if (windowOver()) return refuse('The migration window has ended; nothing was applied.');
-        return true;
-      };
-      const run = await applyMigrations(client, migrations, approve, deadline);
-      for (const name of run.applied) console.log(`applied ${name}`);
+      } else {
+        failure = 'Migration did not complete. Check the ledger before retrying.';
+        const { rows } = await client.query<{ writable: boolean }>(
+          `SELECT NOT pg_catalog.pg_is_in_recovery()
+              AND pg_catalog.current_setting('transaction_read_only') = 'off' AS writable`
+        );
+        if (!rows[0]?.writable) {
+          failure = 'The pinned database is not a writable primary.';
+          throw new Error(failure);
+        }
+        // Under the lock, right before the first write: the list, the window, main, the window again.
+        const refuse = (message: string): false => {
+          console.error(message);
+          process.exitCode = 1;
+          return false;
+        };
+        const windowOver = (): boolean => deadline !== undefined && Date.now() >= deadline;
+        const approve = async (pending: readonly string[]): Promise<boolean> => {
+          if (!matchesExpected(pending)) return false;
+          if (windowOver()) return refuse('The migration window has ended; nothing was applied.');
+          if (mainUrl !== undefined) {
+            const timeout = deadline === undefined ? 30_000 : Math.max(1, deadline - Date.now());
+            if (!(await mainMigrationsMatch(mainUrl, timeout, migrations).catch(() => false))) {
+              return refuse(
+                'main has changed the migrations since this commit; nothing was applied.'
+              );
+            }
+          }
+          if (windowOver()) return refuse('The migration window has ended; nothing was applied.');
+          return true;
+        };
+        const run = await applyMigrations(client, migrations, approve, deadline);
+        for (const name of run.applied) console.log(`applied ${name}`);
+      }
+    } finally {
+      await client.end();
     }
-  } finally {
-    await client.end();
+  } catch (error) {
+    console.error(
+      error instanceof MigrationLockTimeoutError
+        ? 'The migration lock was not free before the deadline; nothing was applied.'
+        : failure
+    );
+    process.exitCode = 1;
   }
-} catch (error) {
-  console.error(
-    error instanceof MigrationLockTimeoutError
-      ? 'The migration lock was not free before the deadline; nothing was applied.'
-      : failure
-  );
-  process.exitCode = 1;
 }
+
+if (isMainModule()) await main();

@@ -287,9 +287,34 @@ describe('updateLatestAliasTargets', () => {
     });
     expect(next).toEqual([{ alias, target }]);
   });
+
+  it('keeps the free pin and its pending switch during a paid upstream misreport', async () => {
+    const alias = `${ALIAS}:free`;
+    const entry = {
+      alias,
+      target: 'vendor/old:free',
+      pending: { target: 'vendor/new:free', effective_at: new Date(NOW + HOUR).toISOString() },
+    };
+    const next = await updateLatestAliasTargets({
+      previous: stored(entry),
+      models: { [alias]: model(alias, 'vendor/paid'), 'vendor/paid': model('vendor/paid') },
+      createdAtMs: new Map(),
+      nowMs: NOW,
+    });
+    expect(next).toEqual([entry]);
+  });
 });
 
 describe('applyLatestAliasTargets', () => {
+  it('applies a stored pin when a listed alias temporarily has no target', async () => {
+    const target = 'vendor/old';
+    const result = await applyLatestAliasTargets(
+      { [ALIAS]: model(ALIAS), [target]: model(target) },
+      stored({ alias: ALIAS, target })
+    );
+    expect(result[ALIAS]?.alias_target?.slug).toBe(target);
+  });
+
   it('points an alias at its stored target', async () => {
     const live = models('vendor/new', 'vendor/old', 'vendor/new');
     const result = await applyLatestAliasTargets(

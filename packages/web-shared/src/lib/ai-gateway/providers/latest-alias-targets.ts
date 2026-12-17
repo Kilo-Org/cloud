@@ -67,10 +67,10 @@ export async function applyLatestAliasTargets(
 ): Promise<GatewayModelMap> {
   const result: GatewayModelMap = { ...models };
   for (const [alias, model] of Object.entries(models)) {
-    if (!isLatestAliasId(alias) || !model.alias_target) continue;
+    if (!isLatestAliasId(alias)) continue;
     const stored = await validStoredAliasTarget(targets.get(alias));
     const target = stored && Object.hasOwn(models, stored.target) ? stored.target : undefined;
-    if (model.alias_target.slug === target) continue;
+    if (model.alias_target?.slug === target) continue;
     result[alias] = { ...model, alias_target: target ? { slug: target } : undefined };
   }
   return result;
@@ -103,9 +103,12 @@ export async function updateLatestAliasTargets(params: {
   for (const alias of aliases) {
     const model = Object.hasOwn(models, alias) ? models[alias] : undefined;
     const liveTarget = model?.alias_target?.slug;
-    if (liveTarget && (await isFreeModel(alias)) && !(await isFreeModel(liveTarget))) continue;
     const stored = await validStoredAliasTarget(previous.get(alias));
-    if (liveTarget === undefined || !Object.hasOwn(models, liveTarget)) {
+    if (
+      liveTarget === undefined ||
+      !Object.hasOwn(models, liveTarget) ||
+      ((await isFreeModel(alias)) && !(await isFreeModel(liveTarget)))
+    ) {
       if (stored) entries.push(stored);
       continue;
     }

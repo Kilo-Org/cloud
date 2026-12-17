@@ -887,6 +887,26 @@ describe('isValidOpenRouterModelId', () => {
     expect(execute).toHaveBeenCalledTimes(2);
   });
 
+  it('recovers pins after a cold config failure without waiting for a catalog refresh', async () => {
+    const alias = '~vendor/recover-latest';
+    const target = 'vendor/recovered';
+    const cold = await loadColdGatewayModelsCache();
+    await storeOpenRouterModels([
+      { ...textModel(alias), alias_target: { slug: target } },
+      textModel(target),
+    ]);
+    await db
+      .insert(ai_gateway_config)
+      .values({ latest_alias_targets: { aliases: [{ alias, target }] } });
+    jest.spyOn(readDb, 'select').mockImplementationOnce(() => {
+      throw new Error('temporary read failure');
+    });
+    await expect(cold.resolveOpenRouterModelAlias(alias)).resolves.toBe(alias);
+    await expect(cold.isValidOpenRouterModelId(alias)).resolves.toBe(true);
+    clockOffsetMs += FAILURE_BACKOFF_MS + 1;
+    await expect(cold.resolveOpenRouterModelAlias(alias)).resolves.toBe(target);
+  });
+
   it('keeps a free alias routable under its own id despite a stale paid pin', async () => {
     const alias = '~vendor/model-latest:free';
     const target = 'vendor/model';

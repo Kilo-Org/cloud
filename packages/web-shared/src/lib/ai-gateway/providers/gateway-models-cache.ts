@@ -28,6 +28,7 @@ import {
 import {
   applyLatestAliasTargets,
   getLatestAliasTargets,
+  type LatestAliasTargets,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/latest-alias-targets';
 import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 
@@ -38,12 +39,7 @@ const TTL_MS = 300_000;
  * are not stored yet keeps its previous entry, or is left out until the refresh job stores them. A
  * list or joined catalog that looks truncated throws, so callers keep the last good map.
  */
-function createGatewayModelsFetcher(
-  gateway: Provider,
-  source: GatewayModelsSource,
-  name: string,
-  finalize: (models: GatewayModelMap) => Promise<GatewayModelMap> = async models => models
-) {
+function createGatewayModelsFetcher(gateway: Provider, source: GatewayModelsSource, name: string) {
   let previous: GatewayModelMap = {};
   return createCachedFetch<GatewayModelMap>(
     async () => {
@@ -59,7 +55,7 @@ function createGatewayModelsFetcher(
         );
       }
       previous = retainPreviousEntries(joined, previous);
-      return finalize(previous);
+      return previous;
     },
     TTL_MS,
     {},
@@ -73,13 +69,41 @@ export const getVercelModelsMetadataFromDatabase = createGatewayModelsFetcher(
   'Vercel'
 );
 
-/** Raw OpenRouter targets are inputs to provider sync, not a fallback for missing pins. */
-export const getOpenRouterModelsMetadataFromDatabase = createGatewayModelsFetcher(
+const getRawOpenRouterModels = createGatewayModelsFetcher(
   OPENROUTER,
   openRouterGatewayModelsSource,
-  'OpenRouter',
-  async models => applyLatestAliasTargets(models, await getLatestAliasTargets())
+  'OpenRouter'
 );
+
+// A cold pin read retries sooner than the catalog. Reuse the effective map only while both
+// snapshots are unchanged, so a failed pin read neither hides the catalog nor freezes it unpinned.
+let effective:
+  | {
+      models: GatewayModelMap;
+      targets: LatestAliasTargets;
+      value: Promise<GatewayModelMap>;
+    }
+  | undefined;
+
+async function readOpenRouterModels(): Promise<CachedFetchResult<GatewayModelMap>> {
+  const [models, targets] = await Promise.all([
+    readCachedWithSource(getRawOpenRouterModels),
+    readCachedWithSource(getLatestAliasTargets),
+  ]);
+  if (!effective || effective.models !== models.value || effective.targets !== targets.value) {
+    effective = {
+      models: models.value,
+      targets: targets.value,
+      value: applyLatestAliasTargets(models.value, targets.value),
+    };
+  }
+  return { value: await effective.value, coldDefault: models.coldDefault || targets.coldDefault };
+}
+
+export const getOpenRouterModelsMetadataFromDatabase: CachedFetchGetter<
+  GatewayModelMap
+> = async () => (await readOpenRouterModels()).value;
+getOpenRouterModelsMetadataFromDatabase.getWithSource = readOpenRouterModels;
 
 export async function resolveOpenRouterModelAlias(modelId: string): Promise<string> {
   if (!isLatestAliasId(modelId)) {

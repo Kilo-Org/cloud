@@ -3417,6 +3417,13 @@
       "when": 1797484000000,
       "tag": "0487_active_partial_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 488,
+      "version": "7",
+      "when": 1797488325260,
+      "tag": "0488_cli_sessions_v2_live_roster_partial_index",
+      "breakpoints": true
     }
   ]
 }

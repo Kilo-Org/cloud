@@ -8067,6 +8067,14 @@ export const cli_sessions_v2 = pgTable(
     index('IDX_cli_sessions_v2_git_url_pr_number')
       .on(table.git_url, table.pr_number)
       .concurrently(),
+    // Supports live-roster reads and organization claim invalidation, which
+    // filter by user and tenant without session_id. Partial so historical
+    // sessions without an active claim stay out of the index. Built
+    // concurrently — `cli_sessions_v2` is large.
+    index('IDX_cli_sessions_v2_live_roster_active')
+      .on(table.kilo_user_id, table.organization_id, table.live_roster_lease_expires_at)
+      .where(isNotNull(table.live_roster_claim_incarnation))
+      .concurrently(),
   ]
 );
 

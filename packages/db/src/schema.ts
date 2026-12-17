@@ -8874,6 +8874,10 @@ export const device_auth_requests = pgTable(
       .on(table.user_code)
       .concurrently()
       .where(sql`${table.user_code} IS NOT NULL`),
+    index('IDX_device_auth_requests_pending_ip_expires_at')
+      .on(table.ip_address, table.expires_at)
+      .concurrently()
+      .where(sql`${table.status} = 'pending' AND ${table.ip_address} IS NOT NULL`),
   ]
 );
 

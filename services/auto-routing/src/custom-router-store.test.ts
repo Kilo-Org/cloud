@@ -207,26 +207,6 @@ describe('serving definition read', () => {
     expect(Object.keys(freshness).sort()).toEqual(['aliasTargets', 'observedAtMs', 'router']);
   });
 
-  it('drops variant pins before benchmarking without dropping the ordinary alias pin', async () => {
-    const variant = `${ALIAS}:tee`;
-    state.rows = [
-      storedRow([pinnedAliasEntry, { ...pinnedAliasEntry, model: variant }, clientEntry]),
-    ];
-    state.aliasTargets = {
-      aliases: [
-        { alias: ALIAS, target: SONNET },
-        { alias: variant, target: SONNET },
-      ],
-    };
-    const serving = await findServingCustomRouter(env, OWNER, 'mine');
-    expect(serving?.aliasTargets).toEqual(new Map([[ALIAS, SONNET]]));
-    expect(serving?.router.entries).toEqual([
-      pinnedAliasEntry,
-      { kind: 'gateway', model: variant },
-      clientEntry,
-    ]);
-  });
-
   it('ignores an unreadable stored alias target config', async () => {
     state.rows = [storedRow([aliasEntry])];
     state.aliasTargets = { aliases: [{ alias: 'not-an-alias', target: SONNET }] };

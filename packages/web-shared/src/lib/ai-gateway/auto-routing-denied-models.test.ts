@@ -1167,24 +1167,6 @@ describe('deniedAutoRoutingModelIdsForMember with organization gateway settings'
     ]);
   });
 
-  it('checks the variant alias itself when OpenRouter is disabled', async () => {
-    const member = await setUp({ settings: { disable_openrouter: true } });
-    const variant = '~vendor/latest:tee';
-    jest
-      .mocked(gatewaySettingsIneligibleCandidates)
-      .mockImplementation(async (_, ids) => ids.filter(id => id === variant));
-    await expect(
-      deniedAutoRoutingModelIdsForMember({
-        ...member,
-        modelIds: [variant, 'vendor/available'],
-      })
-    ).resolves.toEqual([variant]);
-    expect(gatewaySettingsIneligibleCandidates).toHaveBeenCalledWith(expect.anything(), [
-      variant,
-      'vendor/available',
-    ]);
-  });
-
   it('does not region-deny a latest alias, whose pin is in the region and live target is not', async () => {
     const member = await setUp({ settings: { data_region: 'eu' } });
     jest

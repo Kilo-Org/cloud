@@ -7,7 +7,6 @@ import {
 import { eq } from 'drizzle-orm';
 import { createCachedFetch } from '@kilocode/web-shared/lib/cached-fetch';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
-import { canPinAlias } from '@kilocode/worker-utils/gateway-alias-targets';
 import type { MetadataDb } from '@kilocode/web-shared/lib/ai-gateway/metadata-cache';
 import {
   isLatestAliasId,
@@ -21,6 +20,11 @@ import {
 export const LATEST_ALIAS_TARGET_MIN_AGE_MS = 24 * 60 * 60 * 1000;
 
 export type LatestAliasTargets = ReadonlyMap<string, LatestAliasTarget>;
+
+// OpenRouter's target slug can omit the variant (:free, :tee, etc.). Let it resolve those ids.
+export function canPinAlias(alias: string): boolean {
+  return isLatestAliasId(alias) && !alias.includes(':');
+}
 
 /**
  * Throws on an invalid stored config, so the cached getter keeps its last valid value. Accepts a

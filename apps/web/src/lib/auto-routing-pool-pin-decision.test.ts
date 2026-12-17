@@ -43,20 +43,6 @@ function servingPinOf(entry: CustomRouterEntry | undefined): CustomRouterServing
 }
 
 describe('decideServingPins', () => {
-  test('skips a variant without blocking a valid alias in the same settlement', () => {
-    const variant = `${ALIAS}:tee`;
-    const result = decide({
-      pool: [gateway(variant), gateway(ALIAS)],
-      aliases: [
-        { model: variant, target: OLD_TARGET },
-        { model: ALIAS, target: NEW_TARGET },
-      ],
-    });
-    expect(result.skipped).toEqual([{ model: variant, reason: 'variant_alias' }]);
-    expect(servingPinOf(result.entries[0])).toBeUndefined();
-    expect(servingPinOf(result.entries[1])?.model).toBe(NEW_TARGET);
-  });
-
   test('re-pins a moved alias with the applicable later confirmation, keeping the old pin until then', () => {
     const outcome = decide({});
 

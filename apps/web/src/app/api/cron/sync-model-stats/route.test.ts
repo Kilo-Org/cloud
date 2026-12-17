@@ -124,21 +124,6 @@ describe('GET /api/cron/sync-model-stats', () => {
     jest.restoreAllMocks();
   });
 
-  it('tracks exact variant capabilities without recommending aliases or importing their targets', async () => {
-    const ordinary = catalogModel('~vendor/latest');
-    const variant = catalogModel('~vendor/latest:tee');
-    const hidden = catalogModel('~vendor/hidden:free');
-    const data = [monitoredModel, ordinary, variant, hidden];
-    jest.mocked(getRawOpenRouterModels).mockResolvedValue({
-      data: [monitoredModel, ordinary, { ...variant, alias_target: 'vendor/base' }, hidden],
-    });
-    jest
-      .mocked(getEnhancedOpenRouterModels)
-      .mockResolvedValue({ data: [monitoredModel, ordinary, variant] });
-    expect((await GET(request())).status).toBe(200);
-    expect(syncOpenRouterModels).toHaveBeenCalledWith(data, [monitoredModel.id], [variant.id]);
-  });
-
   it('emits a success event with aggregate model counters', async () => {
     const response = await GET(request());
 

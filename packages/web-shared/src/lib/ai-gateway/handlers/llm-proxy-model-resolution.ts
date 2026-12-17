@@ -60,7 +60,7 @@ import {
   gatewaySettingsIneligibleCandidates,
   type GatewaySettingsRouting,
 } from '@kilocode/web-shared/lib/ai-gateway/gateway-settings-candidates';
-import { canPinAlias } from '@kilocode/worker-utils/gateway-alias-targets';
+import { isLatestAliasId } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import { isNonTrialEnterpriseOrganization } from '@kilocode/web-shared/lib/organizations/non-trial-enterprise';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { AUTO_ROUTING_DECISION_SECRET } from '@kilocode/web-shared/lib/config.server';
@@ -477,10 +477,10 @@ async function resolveAutoModelId(
             async () => {
               const routing = await getGatewaySettingsRouting();
               if (!routing) return [];
-              // Pinned targets are checked separately. A variant alias runs under its own id.
+              // Check pins and live targets separately; denying an alias would block a usable pin.
               return gatewaySettingsIneligibleCandidates(
                 routing,
-                servedIds.filter(id => !canPinAlias(id))
+                servedIds.filter(id => !isLatestAliasId(id))
               );
             }
           )

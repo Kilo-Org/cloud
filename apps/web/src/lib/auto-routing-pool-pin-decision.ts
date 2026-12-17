@@ -4,7 +4,6 @@ import {
   type CustomRouterPoolPinsResponse,
   type CustomRouterServingPin,
 } from '@kilocode/auto-routing-contracts';
-import { canPinAlias } from '@kilocode/worker-utils/gateway-alias-targets';
 
 function confirmedAtOf(pin: CustomRouterServingPin | undefined): number {
   // A pin written before confirmations were recorded is the oldest, so any confirmation beats it.
@@ -56,11 +55,6 @@ export function decideServingPins(input: {
     current.map((entry, index) => [customRouterEntryKey(entry), index] as const)
   );
   for (const alias of aliases) {
-    // A settlement from an older catalog can still name variants alongside valid aliases.
-    if (alias.model.startsWith('~') && !canPinAlias(alias.model)) {
-      skipped.push({ model: alias.model, reason: 'variant_alias' });
-      continue;
-    }
     const index = indexesByKey.get(customRouterEntryKey({ kind: 'gateway', model: alias.model }));
     const entry = index === undefined ? undefined : entries[index];
     if (index === undefined || entry === undefined) {

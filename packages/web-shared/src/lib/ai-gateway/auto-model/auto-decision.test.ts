@@ -448,29 +448,6 @@ describe('checkAutoDecision against a saved serving pin', () => {
     });
   });
 
-  it.each([true, false])(
-    'ignores a variant serving pin with entry identity: %s',
-    async withEntry => {
-      const alias = `${ALIAS}:free`;
-      mockedFindCustomRouter.mockResolvedValue({
-        ...teamPool,
-        entries: [
-          { kind: 'gateway', model: alias, servingPin: { model: SONNET, pinnedAt: PINNED_AT } },
-        ],
-        defaultEntryKey: `gateway:${alias}`,
-      });
-      const identity = withEntry ? { entryModel: alias } : {};
-      expect(await checkSigned({ ...identity, model: SONNET })).toEqual({
-        kind: 'rejected',
-        reason: 'pool_mismatch',
-      });
-      expect(await checkSigned({ ...identity, model: alias })).toMatchObject({
-        kind: 'ok',
-        resolved: { model: alias },
-      });
-    }
-  );
-
   it('accepts an entry model while the pool has not pinned it', async () => {
     expect(await checkSigned({ entryModel: HAIKU, model: HAIKU })).toMatchObject({ kind: 'ok' });
   });
@@ -525,19 +502,6 @@ describe('checkAutoDecision against a bare alias', () => {
     expect(mockedReadLatestAliasTargets.mock.calls[0]?.[0]).toBe(
       mockedFindCustomRouter.mock.calls[0]?.[2]
     );
-  });
-
-  it('keeps a variant alias when the signed pool snapshot still has a target', async () => {
-    const alias = `${ALIAS}:tee`;
-    mockedFindCustomRouter.mockResolvedValue({
-      ...teamPool,
-      entries: [...teamPool.entries, { kind: 'gateway', model: alias }],
-    });
-    mockedReadLatestAliasTargets.mockResolvedValue(new Map([[alias, { alias, target: SONNET }]]));
-    expect(await checkSigned({ entryModel: alias, model: alias })).toMatchObject({
-      kind: 'ok',
-      resolved: { model: alias },
-    });
   });
 
   it('keeps the alias when the snapshot has no stored target', async () => {

@@ -10,11 +10,10 @@ import {
   getWorkerDb,
   type AutoRoutingCustomRouter,
 } from '@kilocode/db';
-import { GatewayModelListConfigSchema } from '@kilocode/db/schema-types';
 import {
-  storedAliasTargets,
-  withoutVariantServingPin,
-} from '@kilocode/worker-utils/gateway-alias-targets';
+  GatewayModelListConfigSchema,
+  LatestAliasTargetsConfigSchema,
+} from '@kilocode/db/schema-types';
 import { isDirectByokModelId } from '@kilocode/worker-utils/direct-byok-model';
 import { and, eq, sql, type SQL } from 'drizzle-orm';
 
@@ -70,7 +69,7 @@ export function toCustomRouterDefinition(row: AutoRoutingCustomRouter): CustomRo
       `custom router ${row.id} is invalid: ${parsed.error.issues[0]?.message ?? 'unknown'}`
     );
   }
-  return { ...parsed.data, entries: parsed.data.entries.map(withoutVariantServingPin) };
+  return parsed.data;
 }
 
 function ownerSlugWhere(owner: CustomRouterOwner, slug: string): SQL | undefined {
@@ -164,6 +163,13 @@ type AuthoritativeCustomRouter = {
   aliasTargets: ReadonlyMap<string, string>;
   observedAtMs: number;
 };
+
+function storedAliasTargets(config: unknown): ReadonlyMap<string, string> {
+  if (config === null || config === undefined) return new Map();
+  const parsed = LatestAliasTargetsConfigSchema.safeParse(config);
+  if (!parsed.success) return new Map();
+  return new Map(parsed.data.aliases.map(alias => [alias.alias, alias.target] as const));
+}
 
 /**
  * The saved pool and the stored alias targets read in one statement, so a caller signs what one

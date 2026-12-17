@@ -8751,28 +8751,6 @@ describe('auto routing with organization gateway settings', () => {
       });
     });
 
-    it('checks an unpinned variant itself before selecting a regional pool entry', async () => {
-      regionEnabled();
-      useActualResolution();
-      const variant = `${alias}:free`;
-      mockedFindDecisionPool.mockResolvedValue({
-        router: {
-          ...routerPool,
-          entries: [
-            { kind: 'gateway', model: variant },
-            { kind: 'gateway', model: inRegionModel },
-          ],
-        },
-        aliasTargets: new Map(),
-      });
-      await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/custom/regional')));
-      expect(mockedGatewaySettingsIneligibleCandidates).toHaveBeenCalledWith(expect.anything(), [
-        variant,
-        inRegionModel,
-      ]);
-      expect(mockedFetchCustomRouterDecision.mock.calls[0]?.[0].deniedModelIds).toEqual([variant]);
-    });
-
     it('is not denied for the region, while its pin and live target are checked as models of their own', async () => {
       regionEnabled();
       useActualResolution();

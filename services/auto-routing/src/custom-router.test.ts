@@ -1403,33 +1403,6 @@ describe('public custom router decide', () => {
     expect(decision).toMatchObject({ model: 'client:ollama/qwen3:32b', fallback: true });
   });
 
-  it('signs a variant-only pool under the exact alias using its own capability row', async () => {
-    const model = `${ALIAS}:tee`;
-    findServingCustomRouter.mockResolvedValue({
-      router: customRouter({
-        entries: [{ kind: 'gateway', model }],
-        defaultEntryKey: `gateway:${model}`,
-      }),
-      aliasTargets: new Map(),
-    });
-    capabilityRows.clear();
-    capabilityRows.set(model, {
-      inputModalities: new Set(['text']),
-      contextLength: 32768,
-      isActive: true,
-    });
-    classifyNormalizedInput.mockRejectedValue(new Error('classifier down'));
-    const { decision, decisionId } = await decisionOf(
-      await post(CUSTOM_ROUTER_DECIDE_PATH, decideBody())
-    );
-    expect(decision.model).toBe(model);
-    expect(decision.servingPin).toBeUndefined();
-    expect(await verifyAutoDecision(decisionId, DECISION_SECRET, Date.now())).toMatchObject({
-      ok: true,
-      payload: { model },
-    });
-  });
-
   it('fails with custom_router_unavailable when the only entry has no capability row', async () => {
     findCustomRouter.mockResolvedValue(customRouter({ entries: [sonnet] }));
     capabilityRows.clear();

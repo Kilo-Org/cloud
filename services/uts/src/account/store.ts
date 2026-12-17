@@ -165,7 +165,10 @@ export type AccountStore = {
     }
   ): Promise<
     | { outcome: 'created'; policy: StoredOidcTrustPolicy }
-    | { outcome: 'not_org_admin' | 'org_sso_required' | 'unavailable' | 'invalid_request'; message?: string }
+    | {
+        outcome: 'not_org_admin' | 'org_sso_required' | 'unavailable' | 'invalid_request';
+        message?: string;
+      }
   >;
   revokeOidcPolicy(
     input: OrgSession & { policyId: string }
@@ -418,7 +421,12 @@ export function identityStoreAccount(store: IdentityStore, ports: AccountPorts):
     async revokeOidcPolicy(input) {
       const admission = await botKeyAdmission(ports, input.accountId, input.orgId);
       if (admission.kind !== 'allowed') return admission.kind;
-      const revoked = await revokeOidcTrustPolicy(store, input.orgId, input.policyId, input.accountId);
+      const revoked = await revokeOidcTrustPolicy(
+        store,
+        input.orgId,
+        input.policyId,
+        input.accountId
+      );
       return revoked ? 'revoked' : 'not_found';
     },
   };

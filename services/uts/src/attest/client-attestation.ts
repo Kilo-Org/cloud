@@ -164,7 +164,8 @@ export async function verifyClientAttestation(
   try {
     // `cnf.jwk` need not carry `alg`; the PoP header names it, and jwtVerify re-checks it.
     const alg = decodeProtectedHeader(pop).alg;
-    if (alg === undefined || !ALGORITHMS.includes(alg)) return invalid('client attestation PoP alg');
+    if (alg === undefined || !ALGORITHMS.includes(alg))
+      return invalid('client attestation PoP alg');
     const key = await importJWK(claims.data.cnf.jwk, alg);
     if (!(key instanceof CryptoKey)) return invalid('cnf.jwk is not an asymmetric key');
     instanceKey = key;
@@ -182,7 +183,8 @@ export async function verifyClientAttestation(
   if (popClaims.data.iat > Math.floor(now.getTime() / 1000) + CLOCK_TOLERANCE_SECONDS) {
     return invalid('client attestation PoP iat is in the future');
   }
-  if (popClaims.data.iss !== input.clientId) return invalid('client attestation PoP iss is not client_id');
+  if (popClaims.data.iss !== input.clientId)
+    return invalid('client attestation PoP iss is not client_id');
   if (input.challenge != null && popClaims.data.challenge !== input.challenge) {
     return invalid('client attestation PoP challenge');
   }

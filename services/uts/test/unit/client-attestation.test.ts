@@ -50,7 +50,13 @@ function attestation(
 }
 
 function pop(
-  overrides: { iss?: string; aud?: string; typ?: string; iat?: number; key?: Pair['privateKey'] } = {}
+  overrides: {
+    iss?: string;
+    aud?: string;
+    typ?: string;
+    iat?: number;
+    key?: Pair['privateKey'];
+  } = {}
 ): Promise<string> {
   return new SignJWT({ jti: crypto.randomUUID() })
     .setProtectedHeader({ alg: 'ES256', typ: overrides.typ ?? 'oauth-client-attestation-pop+jwt' })
@@ -62,7 +68,10 @@ function pop(
 
 async function verify(att: string, popJwt: string) {
   return verifyClientAttestation({
-    headers: new Headers({ 'OAuth-Client-Attestation': att, 'OAuth-Client-Attestation-PoP': popJwt }),
+    headers: new Headers({
+      'OAuth-Client-Attestation': att,
+      'OAuth-Client-Attestation-PoP': popJwt,
+    }),
     clientId: CLIENT_ID,
     issuer: ISSUER,
     attesterKey: keyOf,

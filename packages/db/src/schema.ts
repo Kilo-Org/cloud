@@ -13552,6 +13552,14 @@ export const analytics_event_outbox = pgTable(
       table.status,
       table.next_attempt_at
     ),
+    index('IDX_analytics_event_outbox_delivered_at_delivered')
+      .on(table.delivered_at)
+      .where(sql`${table.status} = 'delivered'`)
+      .concurrently(),
+    index('IDX_analytics_event_outbox_created_at_failed')
+      .on(table.created_at)
+      .where(sql`${table.status} = 'failed'`)
+      .concurrently(),
   ]
 );
 
@@ -13601,6 +13609,14 @@ export const device_session_realtime_closes = pgTable(
       table.status,
       table.next_attempt_at
     ),
+    index('IDX_device_session_realtime_closes_delivered_at_delivered')
+      .on(table.delivered_at)
+      .where(sql`${table.status} = 'delivered'`)
+      .concurrently(),
+    index('IDX_device_session_realtime_closes_created_at_failed')
+      .on(table.created_at)
+      .where(sql`${table.status} = 'failed'`)
+      .concurrently(),
     check(
       'device_session_realtime_closes_receiver_check',
       sql`${table.receiver} IN ('session-ingest', 'event-service')`
@@ -13725,6 +13741,14 @@ export const bouncer_credit_event_outbox = pgTable(
       table.next_attempt_at
     ),
     index('IDX_bouncer_credit_event_outbox_user_id').on(table.user_id),
+    index('IDX_bouncer_credit_event_outbox_delivered_at_delivered')
+      .on(table.delivered_at)
+      .where(sql`${table.status} = 'delivered'`)
+      .concurrently(),
+    index('IDX_bouncer_credit_event_outbox_created_at_failed')
+      .on(table.created_at)
+      .where(sql`${table.status} = 'failed'`)
+      .concurrently(),
   ]
 );
 
@@ -13774,6 +13798,14 @@ export const bouncer_usage_event_outbox = pgTable(
       table.next_attempt_at
     ),
     index('IDX_bouncer_usage_event_outbox_user_id').on(table.user_id),
+    index('IDX_bouncer_usage_event_outbox_delivered_at_delivered')
+      .on(table.delivered_at)
+      .where(sql`${table.status} = 'delivered'`)
+      .concurrently(),
+    index('IDX_bouncer_usage_event_outbox_created_at_failed')
+      .on(table.created_at)
+      .where(sql`${table.status} = 'failed'`)
+      .concurrently(),
   ]
 );
 

@@ -380,7 +380,7 @@ async function purgeTerminalRows(
     .where(sql`${bouncer_credit_event_outbox.id} IN (
       SELECT ${bouncer_credit_event_outbox.id}
       FROM ${bouncer_credit_event_outbox}
-      WHERE ${bouncer_credit_event_outbox.status} = ${params.status}
+      WHERE ${bouncer_credit_event_outbox.status} = ${sql.raw(`'${params.status}'`)}
         AND ${timestamp} < now() - make_interval(days => ${params.retentionDays})
       ORDER BY ${timestamp} ASC
       LIMIT ${params.limit}

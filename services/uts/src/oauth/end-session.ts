@@ -154,7 +154,8 @@ async function checkLogout(
   if (hint !== null) {
     const verified = await verifyIdTokenHint(hint, deps.config, deps.keys);
     if (verified.status === 'unavailable') return retryLater(503, 2);
-    if (verified.status === 'invalid') return refusal('id_token_hint is not an ID Token from Kilo.');
+    if (verified.status === 'invalid')
+      return refusal('id_token_hint is not an ID Token from Kilo.');
     if (verified.status === 'valid') {
       if (clientId !== null && clientId !== verified.clientId) {
         return refusal('client_id does not match id_token_hint.');

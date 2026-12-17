@@ -439,7 +439,9 @@ describe('OIDC authorization code flow', () => {
       })
     );
     expect(locationOf(fresh).searchParams.get('code')).not.toBeNull();
-    expect((freshGrants.calls[0]?.input as IssueCodeInput).scopes).toEqual([UTS_OPENID_SCOPE]);
+    expect((freshGrants.calls[0]?.input as IssueCodeInput | undefined)?.scopes).toEqual([
+      UTS_OPENID_SCOPE,
+    ]);
 
     // `max_age=0` asks for the same fresh sign-in.
     const zero = locationOf(

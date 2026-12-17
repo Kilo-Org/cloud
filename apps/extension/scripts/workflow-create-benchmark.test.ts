@@ -511,7 +511,12 @@ describe('benchmark attempt records', () => {
     };
 
     const withRaw = buildAttemptResult(input, { includeRaw: true });
-    expect('raw' in withRaw ? withRaw.raw : undefined).toStrictEqual({ events });
+    expect(withRaw).toMatchObject({
+      kind: 'record',
+      record: { failureReason: 'deadline', success: false },
+      raw: { events },
+    });
+    expect(withRaw).not.toHaveProperty('raw.workflows');
 
     const withoutRaw = buildAttemptResult(input, { includeRaw: false });
     expect('raw' in withoutRaw).toBe(false);

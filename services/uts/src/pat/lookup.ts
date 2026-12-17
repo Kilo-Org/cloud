@@ -192,13 +192,17 @@ async function lookupHash<Row>(
         await slept.promise;
       }
       if (target.done && target.outcome !== undefined) {
-        // A positive outcome is never shared: the owner's read may predate a revocation
-        // committed while this waiter queued, so the waiter runs its own lookup instead.
-        // Negative/unavailable outcomes (no credential to resurrect) may coalesce.
-        if (target.outcome.status === 'row') return null;
         return target.outcome as LookupOutcome<Row>;
       }
       return null;
+    };
+    // A waiter that gave up only because its own caller deadline elapsed must not evict another
+    // request's still-live slot; only a done or deadline-lapsed slot may be removed.
+    const dropIfStale = (target: LookupInflight): void => {
+      if (limiter.inflight.get(inflightKey) !== target) return;
+      if (target.done || currentTime() - target.startedAt >= PAT_LOOKUP_DEADLINE_MS) {
+        limiter.inflight.delete(inflightKey);
+      }
     };
     const existing = limiter.inflight.get(inflightKey);
     if (existing !== undefined) {
@@ -206,7 +210,7 @@ async function lookupHash<Row>(
         const shared = await waitOnSlot(existing);
         if (shared !== null) return shared;
       }
-      if (limiter.inflight.get(inflightKey) === existing) limiter.inflight.delete(inflightKey);
+      dropIfStale(existing);
       const afterWait = currentTime();
       if (afterWait >= callerDeadline) {
         return { status: 'unavailable', retryAfterSeconds: UNAVAILABLE_RETRY_SECONDS };
@@ -217,7 +221,7 @@ async function lookupHash<Row>(
       if (replacement !== undefined) {
         const shared = await waitOnSlot(replacement);
         if (shared !== null) return shared;
-        if (limiter.inflight.get(inflightKey) === replacement) limiter.inflight.delete(inflightKey);
+        dropIfStale(replacement);
       }
     }
     const remainingMs = callerDeadline - currentTime();

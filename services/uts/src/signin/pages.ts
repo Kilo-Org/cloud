@@ -1592,17 +1592,12 @@ export function consentPage(view: ConsentView): Response {
       return `<optgroup label="${escapeHtml(label)}" data-org-id="${escapeHtml(organization.id)}">${items}</optgroup>`;
     })
     .join('');
-  const initialSelectedOrg =
-    picker !== undefined && picker.requireExplicitChoice !== true ? picker.selected : null;
-  const hideServiceAccountFieldInitially =
-    initialSelectedOrg === null ||
-    !orgsWithServiceAccounts.some(organization => organization.id === initialSelectedOrg);
   const serviceAccountField =
     view.allowServiceAccount && orgsWithServiceAccounts.length > 0
-      ? `<fieldset id="consent-service-account-fieldset" class="picker"${hideServiceAccountFieldInitially ? ' hidden' : ''}>
+      ? `<fieldset id="consent-service-account-fieldset" class="picker">
 <legend>Act as Organization Service Account (optional)</legend>
 <label for="consent-service-account">Account</label>
-<select id="consent-service-account" name="service_account_id"${requiresStepUp ? ' data-session-stale="true"' : ''}>
+<select id="consent-service-account" name="service_account_id" aria-describedby="consent-service-account-hint"${requiresStepUp ? ' data-session-stale="true"' : ''}>
 <option value="">My own account</option>${serviceAccountOptions}
 </select>
 <p class="hint" id="consent-service-account-hint">Org owners/admins: select an active Service Account to connect this app as an org bot instead of your personal account.</p>

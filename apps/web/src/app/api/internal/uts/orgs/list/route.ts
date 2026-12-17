@@ -192,11 +192,15 @@ async function listOrganizations(
               asc(organization_service_accounts.name),
               asc(organization_service_accounts.kilo_user_id)
             );
+          let totalServiceAccounts = 0;
+          const totalLimit = 500;
           for (const row of saRows) {
+            if (totalServiceAccounts >= totalLimit) break;
             const bucket = serviceAccountsByOrg.get(row.organizationId) ?? [];
             if (bucket.length < UTS_ORG_SERVICE_ACCOUNTS_MAX) {
               bucket.push({ kiloUserId: row.kiloUserId, name: row.name });
               serviceAccountsByOrg.set(row.organizationId, bucket);
+              totalServiceAccounts += 1;
             }
           }
         }

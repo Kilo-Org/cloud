@@ -3480,6 +3480,13 @@
       "when": 1797500001000,
       "tag": "0496_kilocode_users_user_numeric_id_covering_index",
       "breakpoints": true
+    },
+    {
+      "idx": 497,
+      "version": "7",
+      "when": 1797503933913,
+      "tag": "0497_web_browser_continuations_retirement_index",
+      "breakpoints": true
     }
   ]
 }

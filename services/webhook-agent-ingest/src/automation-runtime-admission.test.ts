@@ -128,10 +128,10 @@ describe.each(['expand', 'enforce'])('%s mode', mode => {
     h.expectNoLookup();
   });
 
-  it('refuses a presented token when JWKS is unavailable', async () => {
+  it('throws unavailable on a presented token when JWKS is unavailable', async () => {
     const h = await harness('cloud-agent-next', mode, 503);
-    await expect(h.rpc.authorizeDispatch(request, await token('cloud-agent-next'))).resolves.toBe(
-      false
+    await expect(h.rpc.authorizeDispatch(request, await token('cloud-agent-next'))).rejects.toThrow(
+      'Webhook runtime admission authentication unavailable'
     );
     expect(h.fetchJwks).toHaveBeenCalled();
     h.expectNoLookup();
@@ -161,11 +161,13 @@ it.each([
   h.expectNoLookup();
 });
 
-it.each(['', 'invalid'])('fails closed with an invalid mode %j', async mode => {
+it.each(['', 'invalid'])('throws unavailable with an invalid mode %j', async mode => {
   const h = await harness('cloud-agent-next', mode);
-  await expect(h.rpc.authorizeDispatch(request)).resolves.toBe(false);
-  await expect(h.rpc.authorizeDispatch(request, await token('cloud-agent-next'))).resolves.toBe(
-    false
+  await expect(h.rpc.authorizeDispatch(request)).rejects.toThrow(
+    'Webhook runtime admission authentication unavailable'
+  );
+  await expect(h.rpc.authorizeDispatch(request, await token('cloud-agent-next'))).rejects.toThrow(
+    'Webhook runtime admission authentication unavailable'
   );
   h.expectNoLookup();
 });

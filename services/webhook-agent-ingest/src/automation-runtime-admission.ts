@@ -30,6 +30,9 @@ export class WebhookRuntimeAdmission extends WorkerEntrypoint<Env> {
       mode: this.env.WEBHOOK_RPC_AUTH_MODE,
       expectedCaller: caller.data.caller,
     });
+    if (admission.status === 'unavailable') {
+      throw new Error('Webhook runtime admission authentication unavailable');
+    }
     if (admission.status !== 'admitted') return false;
 
     const stub = this.env.TRIGGER_DO.get(this.env.TRIGGER_DO.idFromName(source.target));

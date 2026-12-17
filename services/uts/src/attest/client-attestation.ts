@@ -8,6 +8,7 @@ import {
   type JWTVerifyGetKey,
   createLocalJWKSet,
   decodeJwt,
+  decodeProtectedHeader,
   importJWK,
   jwtVerify,
 } from 'jose';
@@ -161,7 +162,10 @@ export async function verifyClientAttestation(
 
   let instanceKey: CryptoKey;
   try {
-    const key = await importJWK(claims.data.cnf.jwk);
+    // `cnf.jwk` need not carry `alg`; the PoP header names it, and jwtVerify re-checks it.
+    const alg = decodeProtectedHeader(pop).alg;
+    if (alg === undefined || !ALGORITHMS.includes(alg)) return invalid('client attestation PoP alg');
+    const key = await importJWK(claims.data.cnf.jwk, alg);
     if (!(key instanceof CryptoKey)) return invalid('cnf.jwk is not an asymmetric key');
     instanceKey = key;
   } catch {

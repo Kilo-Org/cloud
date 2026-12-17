@@ -63,6 +63,7 @@ export async function handleWorkloadOidcGrant(
         const signed = await deps.sign(grantId, [
           {
             iss: deps.config.endpoints.issuer,
+            env: deps.config.environment,
             sub: claims.sub,
             aud: claims.aud,
             org: claims.org,

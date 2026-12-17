@@ -19,9 +19,7 @@ const ACCOUNT_INDEX_QUALIFIED = `"uts"."${ACCOUNT_INDEX}"`;
 
 type RecordedQuery = { text: string; values?: unknown[] };
 
-function fakeClient(
-  options: { valid?: Record<string, boolean>; failOnCreate?: boolean } = {}
-): {
+function fakeClient(options: { valid?: Record<string, boolean>; failOnCreate?: boolean } = {}): {
   client: pg.Client;
   queries: RecordedQuery[];
   applied: { name: string; checksum: string }[];
@@ -118,9 +116,7 @@ describe('secret_crud_confirmations foreign-key indexes', () => {
 
     expect(queries.some(query => query.text === 'BEGIN')).toBe(false);
     const setRole = queries.findIndex(query => query.text === 'SET ROLE uts_owner');
-    const statementTimeout = queries.findIndex(
-      query => query.text === 'SET statement_timeout = 0'
-    );
+    const statementTimeout = queries.findIndex(query => query.text === 'SET statement_timeout = 0');
     const lockTimeout = queries.findIndex(query => query.text === 'SET lock_timeout = 0');
     const creates = queries
       .map((query, index) => (query.text.startsWith('CREATE INDEX CONCURRENTLY') ? index : -1))
@@ -199,6 +195,64 @@ ALTER TABLE "uts"."t" ADD COLUMN "y" integer;`,
       'may not mix CREATE INDEX CONCURRENTLY with other statements'
     );
     expect(queries.some(query => query.text === 'SET ROLE uts_owner')).toBe(false);
+  });
+
+  it('parses ON ONLY targets and qualifies the index by the table schema', async () => {
+    const only: Migration = {
+      name: 'drizzle/0098_only.sql',
+      sql: 'CREATE INDEX CONCURRENTLY "idx" ON ONLY "uts"."t" ("c");',
+      checksum: 'only',
+    };
+    const { client, queries } = fakeClient({ valid: { '"uts"."idx"': false } });
+
+    await applyMigrations(client, [only]);
+
+    const validityLookups = queries.filter(query =>
+      query.text.includes('FROM pg_catalog.pg_index')
+    );
+    expect(validityLookups.map(query => query.values)).toEqual([['"uts"."idx"']]);
+    const drop = queries.findIndex(
+      query => query.text === 'DROP INDEX CONCURRENTLY IF EXISTS "uts"."idx"'
+    );
+    const create = queries.findIndex(query => query.text === only.sql);
+    expect(drop).toBeGreaterThan(-1);
+    expect(create).toBeGreaterThan(drop);
+  });
+
+  it('parses ON ONLY targets without a separating space', async () => {
+    const only: Migration = {
+      name: 'drizzle/0098_only_nospace.sql',
+      sql: 'CREATE INDEX CONCURRENTLY "idx" ON ONLY"uts"."t" ("c");',
+      checksum: 'only_nospace',
+    };
+    const { client, queries } = fakeClient({ valid: { '"uts"."idx"': false } });
+
+    await applyMigrations(client, [only]);
+
+    const validityLookups = queries.filter(query =>
+      query.text.includes('FROM pg_catalog.pg_index')
+    );
+    expect(validityLookups.map(query => query.values)).toEqual([['"uts"."idx"']]);
+  });
+
+  it('rejects table identifiers that continue past the concurrent index target', async () => {
+    for (const statement of [
+      'CREATE INDEX CONCURRENTLY "idx" ON "uts"."t"extra ("c");',
+      'CREATE INDEX CONCURRENTLY "idx" ON ONLY "uts"."t"extra ("c");',
+      'CREATE INDEX CONCURRENTLY "idx" ON ONLY "db"."uts"."t" ("c");',
+    ]) {
+      const invalid: Migration = {
+        name: 'drizzle/0098_target.sql',
+        sql: statement,
+        checksum: 'target',
+      };
+      const { client, queries } = fakeClient();
+
+      await expect(applyMigrations(client, [invalid])).rejects.toThrow(
+        'Invalid CREATE INDEX CONCURRENTLY statement'
+      );
+      expect(queries.some(query => query.text.startsWith('CREATE INDEX CONCURRENTLY'))).toBe(false);
+    }
   });
 
   it('still rejects transaction control in Drizzle migrations', async () => {

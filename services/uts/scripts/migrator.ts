@@ -8,7 +8,12 @@ import { z } from 'zod';
 
 /**
  * Applies legacy numbered SQL, then post-baseline Drizzle journal entries in order. Each file
- * runs in its own transaction and is recorded with its SHA-256 in the same ledger.
+ * runs in its own transaction and is recorded with its SHA-256 in the same ledger, except a
+ * Drizzle migration made up only of CREATE INDEX CONCURRENTLY statements: those statements run
+ * outside a transaction as `uts_owner`, with statement and lock timeouts disabled, skipping an
+ * already valid index and dropping an INVALID one before rebuilding it. A failed or deadline-
+ * stopped concurrent-index migration can leave indexes behind (valid or INVALID) while its
+ * ledger row stays absent, so a pending entry does not guarantee that none of its DDL ran.
  *
  * The production launcher connects as the database's admin login with verified TLS, directly or
  * through the project's session pooler. It never sends these transactions through the Worker.
@@ -212,7 +217,7 @@ function statementStart(text: string): string {
 const CREATE_CONCURRENT_INDEX = /^CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\b/i;
 const IDENT = String.raw`(?:"(?:[^"]|"")+"|[A-Za-z_][A-Za-z0-9_$]*)`;
 const CONCURRENT_INDEX_TARGET = new RegExp(
-  `^CREATE\\s+(?:UNIQUE\\s+)?INDEX\\s+CONCURRENTLY\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?(${IDENT})(?:\\.(${IDENT}))?\\s+ON\\s+(${IDENT})(?:\\.(${IDENT}))?`,
+  `^CREATE\\s+(?:UNIQUE\\s+)?INDEX\\s+CONCURRENTLY\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?(${IDENT})(?:\\.(${IDENT}))?\\s+ON\\s+(?:ONLY(?:\\s+|(?=")))?(?!ONLY(?![A-Za-z0-9_$]))(${IDENT})(?:\\.(${IDENT}))?(?![A-Za-z0-9_$."])`,
   'i'
 );
 
@@ -243,9 +248,7 @@ function parseConcurrentIndex(text: string): ConcurrentIndexStatement {
         ? unquoteIdent(tableFirst)
         : undefined;
   const qualifiedName =
-    schema === undefined
-      ? quoteIdent(indexName)
-      : `${quoteIdent(schema)}.${quoteIdent(indexName)}`;
+    schema === undefined ? quoteIdent(indexName) : `${quoteIdent(schema)}.${quoteIdent(indexName)}`;
   return { text, qualifiedName };
 }
 
@@ -450,10 +453,10 @@ export async function applyMigrations(
       const concurrent = drizzle && concurrentIndexStatements(drizzle);
       if (concurrent) {
         await applyConcurrentIndexMigration(client, concurrent, lockDeadline);
-        await client.query(
-          'INSERT INTO uts_migrations.applied (name, checksum) VALUES ($1, $2)',
-          [migration.name, migration.checksum]
-        );
+        await client.query('INSERT INTO uts_migrations.applied (name, checksum) VALUES ($1, $2)', [
+          migration.name,
+          migration.checksum,
+        ]);
         continue;
       }
       await client.query('BEGIN');

@@ -7,7 +7,7 @@ import {
   UTS_SIGNIN_CHOICE_PARAM,
   isPreregisteredThirdPartyClientId,
 } from '@kilocode/uts-contracts';
-import { IdentityStoreError } from '../db/errors';
+import { IdentityStoreError } from '../db/store';
 import { orgMembershipOf, type OrgsDirectory } from '../sso-authority/ports';
 import { z } from 'zod';
 import type { UtsConfig } from '../env';

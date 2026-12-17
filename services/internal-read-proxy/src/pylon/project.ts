@@ -42,6 +42,8 @@ const BLOCK_TAGS: Readonly<Record<string, true>> = {
   h5: true,
   h6: true,
 };
+/** Table and definition cells: both tags separate words so a label never glues to a value. */
+const CELL_TAGS: Readonly<Record<string, true>> = { td: true, th: true, dt: true, dd: true };
 const NAMED_ENTITIES: Readonly<Record<string, string>> = {
   amp: '&',
   lt: '<',
@@ -51,12 +53,22 @@ const NAMED_ENTITIES: Readonly<Record<string, string>> = {
   nbsp: ' ',
   commat: '@',
   period: '.',
+  // Invisible format characters decode to nothing (see `FORMAT_CHAR_RE`).
+  shy: '',
+  zwnj: '',
+  zwj: '',
+  lrm: '',
+  rlm: '',
+  zerowidthspace: '',
+  nobreak: '',
 };
-// HTML5 also decodes numeric references without the trailing `;` (`&#64corp`).
-const ENTITY_RE = /&(?:#(\d{1,7});?|#[xX]([0-9a-fA-F]{1,6});?|([A-Za-z]{2,6});)/g;
-// Soft hyphen, zero-width space/joiners, word joiner, and BOM: invisible glue that would split an
-// email or key into pieces the scrubber no longer recognises, so it is removed, not spaced.
-const INVISIBLE_RE = /[\u00ad\u200b-\u200d\u2060\ufeff]/g;
+// HTML5 also decodes numeric references without the trailing `;` (`&#64corp`). Names are
+// looked up lowercased, so `&ZeroWidthSpace;` hits `zerowidthspace`.
+const ENTITY_RE = /&(?:#(\d{1,7});?|#[xX]([0-9a-fA-F]{1,6});?|([A-Za-z]{2,16});)/g;
+// Unicode format characters (soft hyphen, zero-width space/joiners, word joiner, BOM, bidi
+// marks and controls): invisible glue that would split an email or key into pieces the scrubber
+// no longer recognises, so they are removed, not spaced.
+const FORMAT_CHAR_RE = /\p{Cf}/gu;
 
 /** Cuts `value` to `max` chars, then back to the last whitespace so no token is split. */
 function capRaw(value: string, max: number): string {
@@ -104,6 +116,7 @@ function stripRawTextBlocks(html: string): string {
 
 function decodeEntities(text: string): string {
   if (text.indexOf('&') === -1) return text;
+  ENTITY_RE.lastIndex = 0;
   return text.replace(ENTITY_RE, (match, dec?: string, hex?: string, name?: string) => {
     if (name !== undefined) {
       const lower = name.toLowerCase();
@@ -119,8 +132,29 @@ function decodeEntities(text: string): string {
 }
 
 /**
- * Pure HTML to plain text: drops `<script>`/`<style>` blocks and every tag, turns block tags
- * into newlines, decodes the common named and numeric entities, and collapses whitespace.
+ * The index just past the `>` closing the tag opened at `open`, skipping `>` inside quoted
+ * attribute values (`title="a > b"`); `-1` when no unquoted `>` follows. One forward scan.
+ */
+function tagEnd(source: string, open: number): number {
+  let quote = '';
+  for (let i = open + 1; i < source.length; i += 1) {
+    const char = source[i];
+    if (quote !== '') {
+      if (char === quote) quote = '';
+    } else if (char === '"' || char === "'") {
+      quote = char;
+    } else if (char === '>') {
+      return i + 1;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Pure HTML to plain text: drops `<script>`/`<style>` blocks, comments, and every tag, turns
+ * block tags into newlines and cells into spaces, decodes the common named and numeric
+ * entities, removes format characters, and collapses whitespace. Every character is visited a
+ * bounded number of times: an unclosed comment or tag ends the scan instead of rescanning.
  */
 export function htmlToText(html: string): string {
   const source = stripRawTextBlocks(html);
@@ -128,13 +162,30 @@ export function htmlToText(html: string): string {
   let cursor = 0;
   while (cursor < source.length) {
     const open = source.indexOf('<', cursor);
-    // No `<` left, or no tag can close past it: the rest is text (`<` stays a literal).
-    const close = open === -1 ? -1 : source.indexOf('>', open + 1);
-    if (close === -1) {
+    if (open === -1) {
       out += source.slice(cursor);
       break;
     }
     out += source.slice(cursor, open);
+    if (source.startsWith('<!--', open)) {
+      const commentEnd = source.indexOf('-->', open + 4);
+      // An unclosed comment hides the rest of the text, as it does in a browser.
+      if (commentEnd === -1) break;
+      cursor = commentEnd + 3;
+      continue;
+    }
+    // Only `<` followed by a tag-name start opens a tag; `a < b` keeps its literal `<`.
+    if (!/[A-Za-z/!?]/.test(source[open + 1] ?? '')) {
+      out += '<';
+      cursor = open + 1;
+      continue;
+    }
+    const close = tagEnd(source, open);
+    if (close === -1) {
+      // No unquoted `>` anywhere after this point: the rest is text (`<` stays a literal).
+      out += source.slice(open);
+      break;
+    }
     const closing = source[open + 1] === '/';
     const nameStart = closing ? open + 2 : open + 1;
     let nameEnd = nameStart;
@@ -143,10 +194,11 @@ export function htmlToText(html: string): string {
     // Inline tags (`<b>`, `<a>`, `<span>`) vanish so `<b>x</b>,` stays `x,`.
     if (name === 'br' || name === 'hr') out += '\n';
     else if (Object.hasOwn(BLOCK_TAGS, name)) out += closing ? '\n' : ' ';
-    cursor = close + 1;
+    else if (Object.hasOwn(CELL_TAGS, name)) out += ' ';
+    cursor = close;
   }
   return decodeEntities(out)
-    .replace(INVISIBLE_RE, '')
+    .replace(FORMAT_CHAR_RE, '')
     .replace(/\r\n?/g, '\n')
     .replace(/[ \t\f\v\u00a0]+/g, ' ')
     .replace(/ ?\n ?/g, '\n')
@@ -185,27 +237,68 @@ function redactPylonUrls(text: string): string {
 // Prefix-anchored with bounded bodies, so each position costs O(1).
 const PROVIDER_KEY_RE =
   /(?<![A-Za-z0-9])(?:AIza[0-9A-Za-z_-]{35}|gsk_[A-Za-z0-9]{20,128}|xai-[A-Za-z0-9]{20,128}|hf_[A-Za-z0-9]{20,128}|(?:AKIA|ASIA)[A-Z0-9]{16}|[sr]k_(?:live|test)_[A-Za-z0-9]{10,128}|xox[abprs]-[A-Za-z0-9-]{10,128}|glpat-[A-Za-z0-9_-]{20,128}|gh[ousr]_[A-Za-z0-9]{20,128})/g;
-const IBAN_RE = /\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{4}){2,7}[ ]?[A-Z0-9]{1,4}\b/g;
-const CARD_CANDIDATE_RE = /\b\d(?:[ -]?\d){12,18}\b/g;
+const IBAN_RE = /(?<![A-Z0-9])[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{4}){2,7}[ ]?[A-Z0-9]{1,4}\b/g;
+// A maximal run of digit groups joined by single spaces or hyphens. No trailing condition, so
+// the match never backtracks: linear in the text.
+const DIGIT_RUN_RE = /\d(?:[ -]?\d)*/g;
+const DIGIT_GROUP_RE = /\d+/g;
+const CARD_MIN_DIGITS = 13;
+const CARD_MAX_DIGITS = 19;
 
-/** Luhn checksum over the digits of `candidate` (separators ignored). */
-function passesLuhn(candidate: string): boolean {
+function passesLuhn(digits: string): boolean {
   let sum = 0;
   let double = false;
-  let digits = 0;
-  for (let i = candidate.length - 1; i >= 0; i -= 1) {
-    const code = candidate.charCodeAt(i);
-    if (code < 48 || code > 57) continue;
-    let digit = code - 48;
+  for (let i = digits.length - 1; i >= 0; i -= 1) {
+    let digit = digits.charCodeAt(i) - 48;
     if (double) {
       digit *= 2;
       if (digit > 9) digit -= 9;
     }
     sum += digit;
     double = !double;
-    digits += 1;
   }
-  return digits >= 13 && digits <= 19 && sum % 10 === 0;
+  return sum % 10 === 0;
+}
+
+/**
+ * Replaces every Luhn-valid card number inside one digit run with `[card]`. Card numbers sit
+ * next to unrelated digits (`4242… 12/26 123`, `#1 4242…`), so the run is split into groups
+ * and, from the earliest group, the longest span of whole groups holding 13-19 digits that
+ * passes Luhn is redacted; only that span is replaced and scanning resumes after it. A span
+ * holds at most 19 groups, so the work per group is bounded and the pass stays linear.
+ */
+function redactCardsInRun(run: string): string {
+  const groups: { start: number; end: number; digits: string }[] = [];
+  DIGIT_GROUP_RE.lastIndex = 0;
+  for (let match = DIGIT_GROUP_RE.exec(run); match !== null; match = DIGIT_GROUP_RE.exec(run)) {
+    groups.push({ start: match.index, end: DIGIT_GROUP_RE.lastIndex, digits: match[0] });
+  }
+  let out = '';
+  let copiedUntil = 0;
+  let index = 0;
+  while (index < groups.length) {
+    let digits = '';
+    let found = -1;
+    for (let last = index; last < groups.length; last += 1) {
+      digits += groups[last].digits;
+      if (digits.length > CARD_MAX_DIGITS) break;
+      if (digits.length >= CARD_MIN_DIGITS && passesLuhn(digits)) found = last;
+    }
+    if (found === -1) {
+      index += 1;
+      continue;
+    }
+    out += `${run.slice(copiedUntil, groups[index].start)}[card]`;
+    copiedUntil = groups[found].end;
+    index = found + 1;
+  }
+  return copiedUntil === 0 ? run : out + run.slice(copiedUntil);
+}
+
+function redactCards(text: string): string {
+  return text.replace(DIGIT_RUN_RE, run =>
+    run.length < CARD_MIN_DIGITS ? run : redactCardsInRun(run)
+  );
 }
 
 const UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
@@ -231,7 +324,7 @@ export function scrubPylonText(text: string): string {
   let out = projectText(redactPylonUrls(text)).replace(PROVIDER_KEY_RE, '[secret]');
   if (out.indexOf('-') !== -1) out = out.replace(UUID_RE, '[uuid]');
   out = out.replace(IBAN_RE, '[iban]');
-  out = out.replace(CARD_CANDIDATE_RE, candidate => (passesLuhn(candidate) ? '[card]' : candidate));
+  out = redactCards(out);
   if (out.indexOf('ses_') !== -1) out = out.replace(KILO_SESSION_RE, '[session]');
   if (out.indexOf('_') !== -1) out = out.replace(STRIPE_ID_RE, '[stripe-id]');
   if (out.indexOf('#') !== -1) out = out.replace(RECEIPT_ID_RE, '[receipt-id]');
@@ -252,16 +345,16 @@ export function projectPylonHtml(html: string, max: number): string {
   return truncate(scrubPylonText(htmlToText(capRaw(html, RAW_TEXT_MAX_CHARS))), max);
 }
 
-/** A short metadata value (state, source, tag): plain text, scrubbed, single line, capped. */
+/**
+ * A short metadata value (state, source, tag, custom field): entities decoded and format
+ * characters removed before scrubbing, so they cannot hide an email or key; single line, capped.
+ */
 function projectMeta(value: string, max: number): string {
-  return truncate(
-    scrubPylonText(
-      capRaw(value, 4 * max)
-        .replace(/\s+/g, ' ')
-        .trim()
-    ),
-    max
-  );
+  const plain = decodeEntities(capRaw(value, 4 * max))
+    .replace(FORMAT_CHAR_RE, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return truncate(scrubPylonText(plain), max);
 }
 
 const OptionalText = z.string().nullish();

@@ -242,12 +242,30 @@ describe('Pylon HTML-to-text projection', () => {
     expect(htmlToText('\u0130<STYLE>x{}</STYLE><p>kept</p>')).toBe('\u0130 kept');
   });
 
+  it('skips quoted `>` in attributes and drops comments', () => {
+    expect(htmlToText('<div title="a > Secret">hello</div>')).toBe('hello');
+    expect(htmlToText("<span data-x='1 > 2'>ok</span>")).toBe('ok');
+    expect(htmlToText('<!-- a > b Secret -->visible')).toBe('visible');
+    expect(htmlToText('shown <!-- unclosed Secret')).toBe('shown');
+    expect(htmlToText('<b>bold</b> < 3')).toBe('bold < 3');
+  });
+
+  it('separates table cells so labels never glue to card numbers or IBANs', () => {
+    expect(projectPylonHtml('<td>Card</td><td>4242424242424242</td>', 3_000)).toBe('Card [card]');
+    expect(projectPylonHtml('<td>IBAN</td><td>DE89370400440532013000</td>', 3_000)).toBe(
+      'IBAN [iban]'
+    );
+  });
+
   it.each([
     ['zero-width space entity', 'john&#8203;@corp.com'],
     ['word joiner', 'john\u2060@corp.com'],
     ['soft hyphen', 'jo\u00adhn@corp.com'],
     ['HTML5 named entities', 'john&commat;corp&period;com'],
     ['numeric entity without semicolon', 'john&#64corp.com'],
+    ['soft hyphen entity', 'jane&shy;@corp.com'],
+    ['mixed-case zero-width entity', 'jane&ZeroWidthSpace;@corp.com'],
+    ['left-to-right mark', 'jane\u200e@corp.com'],
   ])('scrubs an email hidden by %s', (_label, html) => {
     const text = projectPylonHtml(html, 3_000);
     expect(text).toBe('[email]');
@@ -322,6 +340,15 @@ describe('Pylon PII and secret scrubber', () => {
     expect(scrubPylonText('\u0130\u0130 card 4111111111111111 ok')).toBe(
       '\u0130\u0130 card [card] ok'
     );
+  });
+
+  it.each([
+    ['4242424242424242 12/26 123', '[card] 12/26 123'],
+    ['#1 4242424242424242', '#1 [card]'],
+    ['Card4242424242424242', 'Card[card]'],
+    ['4242 4242 4242 4242 12/26', '[card] 12/26'],
+  ])('redacts only the card span inside adjacent digits: %s', (input, expected) => {
+    expect(scrubPylonText(input)).toBe(expected);
   });
 });
 
@@ -588,6 +615,47 @@ describe('Pylon read routes (kwf-scanner workload)', () => {
       expect(res.body).toMatchObject({ status: 'unavailable' });
     }
   );
+
+  it.each([PATHS.pylonIssuesSearch, PATHS.pylonIssuesMessages])(
+    'fails closed when %s returns a cursor without has_next_page',
+    async path => {
+      const fetchUpstream = vi.fn<typeof fetch>(async () =>
+        Response.json({ data: [], pagination: { cursor: 'next-page' } })
+      );
+      const proxy = await setup(fetchUpstream);
+      const res = await proxy.post(
+        path,
+        path === PATHS.pylonIssuesSearch ? SEARCH_BODY : { issueId: '4321' }
+      );
+      expect(res.status).toBe(503);
+      expect(res.body).toMatchObject({ status: 'unavailable' });
+    }
+  );
+
+  it('scrubs entity- and format-character-obfuscated emails from tags and custom fields', async () => {
+    const fetchUpstream = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        data: [
+          rawIssue({
+            tags: ['jane&#8203;@corp.com', 'jo\u200bhn&commat;corp&period;com'],
+            custom_fields: {
+              question_type: { value: 'ja\u2060ne&shy;@corp.com' },
+              campaign: { value: 'jane&ZeroWidthSpace;@corp.com' },
+            },
+          }),
+        ],
+      })
+    );
+    const proxy = await setup(fetchUpstream);
+    const res = await proxy.post(PATHS.pylonIssuesSearch, SEARCH_BODY);
+    expect(res.status).toBe(200);
+    expect(res.body.issues[0].tags).toEqual(['[email]', '[email]']);
+    expect(res.body.issues[0].customFields).toEqual({
+      campaign: '[email]',
+      question_type: '[email]',
+    });
+    expect(res.text).not.toContain('corp');
+  });
 
   it.each([
     [PATHS.pylonIssuesSearch, { startTime: SEARCH_BODY.startTime }],

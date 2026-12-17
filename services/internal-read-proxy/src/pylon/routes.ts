@@ -30,11 +30,14 @@ type PageResponse = z.infer<typeof PageResponseSchema>;
 
 /**
  * The next page's cursor, `null` on the last page, and `undefined` when Pylon promises another
- * page but its cursor is unusable: the route fails closed instead of silently ending paging.
+ * page with an unusable cursor, or returns a cursor without saying whether another page exists:
+ * the route fails closed instead of silently ending paging.
  */
 function nextPageCursor(pagination: PageResponse['pagination']): string | null | undefined {
-  if (pagination?.has_next_page !== true) return null;
-  return PylonCursorSchema.safeParse(pagination.cursor).data;
+  if (pagination === null || pagination === undefined) return null;
+  if (pagination.has_next_page === true) return PylonCursorSchema.safeParse(pagination.cursor).data;
+  if (pagination.has_next_page === false) return null;
+  return pagination.cursor ? undefined : null;
 }
 
 /** Request fields bound by the audit hash; the preview carries only non-identifying values. */

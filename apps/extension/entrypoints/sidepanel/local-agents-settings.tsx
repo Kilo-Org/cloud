@@ -1,4 +1,4 @@
-/* eslint-disable import/max-dependencies -- the section reads settings, controllers, status, the pairing notice, and the command channel */
+/* eslint-disable import/max-dependencies, max-lines -- the section reads settings, controllers, status, the pairing notice, and the command channel */
 import { browser, storage } from '#imports';
 import type { JSX } from 'react';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -55,6 +55,15 @@ const secondaryButtonClass =
 /* Chrome can leave the permission prompt unanswered, so the switch must not wait on it forever. */
 const PERMISSION_WAIT_MS = 2000;
 
+type LoadSliceKey = 'controllers' | 'pairingNotice' | 'settings' | 'status';
+
+const NO_LOAD_ERRORS = {
+  controllers: false,
+  pairingNotice: false,
+  settings: false,
+  status: false,
+} satisfies Record<LoadSliceKey, boolean>;
+
 /**
  * Requests the two optional permissions from the toggle's own user gesture:
  * `nativeMessaging` for the native host and `downloads`, which the browser
@@ -88,55 +97,109 @@ export const LocalAgentsSettings = (): JSX.Element => {
   /* When the status was read: a paired CLI's reachability is judged against it, not against render time. */
   const [statusReadAt, setStatusReadAt] = useState(0);
   const [pairingNotice, setPairingNotice] = useState<LocalAgentPairingNotice | null>(null);
-  const [loadError, setLoadError] = useState(false);
+  const [loadErrors, setLoadErrors] = useState<Record<LoadSliceKey, boolean>>(NO_LOAD_ERRORS);
   const [saveError, setSaveError] = useState(false);
   /* Not tied to the rows: the background clears them before the step that can fail, so the error outlives them. */
   const [commandError, setCommandError] = useState<LocalAgentsCommand['kind'] | null>(null);
   const saveChainRef = useRef(createSerialAsyncChain());
+  const mountedRef = useRef(true);
+  const loadSequenceRef = useRef<Record<LoadSliceKey, number>>({
+    controllers: 0,
+    pairingNotice: 0,
+    settings: 0,
+    status: 0,
+  });
 
-  const refresh = useCallback(async () => {
-    try {
-      const [settings, nextAgents, nextStatus, nextNotice] = await Promise.all([
-        loadLocalAgentSettings(storage),
-        loadLocalAgentConnectedAgents(storage),
-        loadLocalAgentStatus(storage),
-        loadPairingNotice(storage),
-      ]);
+  const loadSlice = useCallback(
+    async <Value,>(
+      key: LoadSliceKey,
+      load: () => Promise<Value>,
+      apply: (value: Value) => void
+    ): Promise<void> => {
+      const sequence = ++loadSequenceRef.current[key];
+      const isCurrent = () => mountedRef.current && loadSequenceRef.current[key] === sequence;
 
-      setEnabled(settings.enabled);
-      setAgents(nextAgents);
-      setStatus(nextStatus);
-      setStatusReadAt(Date.now());
-      setPairingNotice(nextNotice);
-      setLoadError(false);
-    } catch {
-      setLoadError(true);
-    }
-  }, []);
+      try {
+        const value = await load();
+
+        if (!isCurrent()) {
+          return;
+        }
+
+        apply(value);
+        setLoadErrors(previous => (previous[key] ? { ...previous, [key]: false } : previous));
+      } catch {
+        if (!isCurrent()) {
+          return;
+        }
+
+        setLoadErrors(previous => (previous[key] ? previous : { ...previous, [key]: true }));
+      }
+    },
+    []
+  );
 
   useEffect(() => {
-    void refresh();
+    mountedRef.current = true;
 
-    const unwatchSettings = storage.watch(LOCAL_AGENT_SETTINGS_STORAGE_KEY, () => {
-      void refresh();
-    });
-    const unwatchControllers = storage.watch(LOCAL_AGENT_CONTROLLERS_STORAGE_KEY, () => {
-      void refresh();
-    });
-    const unwatchStatus = storage.watch(LOCAL_AGENT_STATUS_STORAGE_KEY, () => {
-      void refresh();
-    });
-    const unwatchNotice = storage.watch(LOCAL_AGENT_PAIRING_NOTICE_STORAGE_KEY, () => {
-      void refresh();
-    });
+    const loadSettings = () => {
+      void loadSlice(
+        'settings',
+        () => loadLocalAgentSettings(storage),
+        settings => {
+          setEnabled(settings.enabled);
+        }
+      );
+    };
+    const loadControllers = () => {
+      void loadSlice(
+        'controllers',
+        () => loadLocalAgentConnectedAgents(storage),
+        nextAgents => {
+          setAgents(nextAgents);
+        }
+      );
+    };
+    const loadStatus = () => {
+      void loadSlice(
+        'status',
+        () => loadLocalAgentStatus(storage),
+        nextStatus => {
+          setStatus(nextStatus);
+          setStatusReadAt(Date.now());
+        }
+      );
+    };
+    const loadNotice = () => {
+      void loadSlice(
+        'pairingNotice',
+        () => loadPairingNotice(storage),
+        nextNotice => {
+          setPairingNotice(nextNotice);
+        }
+      );
+    };
+
+    loadSettings();
+    loadControllers();
+    loadStatus();
+    loadNotice();
+
+    const unwatchSettings = storage.watch(LOCAL_AGENT_SETTINGS_STORAGE_KEY, loadSettings);
+    const unwatchControllers = storage.watch(LOCAL_AGENT_CONTROLLERS_STORAGE_KEY, loadControllers);
+    const unwatchStatus = storage.watch(LOCAL_AGENT_STATUS_STORAGE_KEY, loadStatus);
+    const unwatchNotice = storage.watch(LOCAL_AGENT_PAIRING_NOTICE_STORAGE_KEY, loadNotice);
 
     return () => {
+      mountedRef.current = false;
       unwatchSettings();
       unwatchControllers();
       unwatchStatus();
       unwatchNotice();
     };
-  }, [refresh]);
+  }, [loadSlice]);
+
+  const loadError = Object.values(loadErrors).some(Boolean);
 
   const onToggle = useCallback(() => {
     if (enabled === undefined) {

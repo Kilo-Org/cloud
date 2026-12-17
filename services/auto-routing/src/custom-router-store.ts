@@ -10,10 +10,8 @@ import {
   getWorkerDb,
   type AutoRoutingCustomRouter,
 } from '@kilocode/db';
-import {
-  GatewayModelListConfigSchema,
-  LatestAliasTargetsConfigSchema,
-} from '@kilocode/db/schema-types';
+import { GatewayModelListConfigSchema } from '@kilocode/db/schema-types';
+import { storedAliasTargets } from '@kilocode/worker-utils/gateway-alias-targets';
 import { isDirectByokModelId } from '@kilocode/worker-utils/direct-byok-model';
 import { and, eq, sql, type SQL } from 'drizzle-orm';
 
@@ -164,13 +162,6 @@ type AuthoritativeCustomRouter = {
   observedAtMs: number;
 };
 
-function storedAliasTargets(config: unknown): ReadonlyMap<string, string> {
-  if (config === null || config === undefined) return new Map();
-  const parsed = LatestAliasTargetsConfigSchema.safeParse(config);
-  if (!parsed.success) return new Map();
-  return new Map(parsed.data.aliases.map(alias => [alias.alias, alias.target] as const));
-}
-
 /**
  * The saved pool and the stored alias targets read in one statement, so a caller signs what one
  * database snapshot said: a promotion writes the observed pin and the new target in one
@@ -189,6 +180,7 @@ async function findAuthoritativeCustomRouter(
     .select({
       router: auto_routing_custom_routers,
       aliasTargets: ai_gateway_config.latest_alias_targets,
+      freeModels: sql<unknown>`${ai_gateway_config.custom_pricing}->'free_models'`,
       observedAtMs: sql<number>`(extract(epoch FROM clock_timestamp()) * 1000)::float8`,
     })
     .from(auto_routing_custom_routers)
@@ -202,7 +194,7 @@ async function findAuthoritativeCustomRouter(
   }
   return {
     router: toCustomRouterDefinition(row.router),
-    aliasTargets: storedAliasTargets(row.aliasTargets),
+    aliasTargets: storedAliasTargets(row.aliasTargets, row.freeModels),
     observedAtMs,
   };
 }

@@ -19,6 +19,7 @@ const state = vi.hoisted(() => ({
   rows: [] as unknown[],
   observedAtMs: 1_766_000_000_000 as number | null,
   aliasTargets: null as unknown,
+  freeModels: [] as string[],
   unavailableModels: null as unknown,
   selections: [] as unknown[],
   reads: 0,
@@ -63,6 +64,7 @@ vi.mock('@kilocode/db', async importOriginal => {
                     ? {
                         router: item,
                         aliasTargets: state.aliasTargets,
+                        freeModels: state.freeModels,
                         observedAtMs: state.observedAtMs,
                       }
                     : item
@@ -142,6 +144,7 @@ beforeEach(() => {
   clearCustomRouterCache();
   state.rows = [];
   state.aliasTargets = null;
+  state.freeModels = [];
   state.unavailableModels = null;
   state.observedAtMs = 1_766_000_000_000;
   state.selections = [];
@@ -204,7 +207,25 @@ describe('serving definition read', () => {
     const serving = await findServingCustomRouter(env, OWNER, 'mine');
     expect(serving?.aliasTargets.get(ALIAS)).toBe(SONNET);
     const freshness = state.selections[state.selections.length - 1] as Record<string, unknown>;
-    expect(Object.keys(freshness).sort()).toEqual(['aliasTargets', 'observedAtMs', 'router']);
+    expect(Object.keys(freshness).sort()).toEqual([
+      'aliasTargets',
+      'freeModels',
+      'observedAtMs',
+      'router',
+    ]);
+  });
+
+  it('ignores a paid pin for a free alias unless the snapshot marks the target free', async () => {
+    const alias = `${ALIAS}:free`;
+    state.rows = [storedRow([{ kind: 'gateway', model: alias }])];
+    state.aliasTargets = { aliases: [{ alias, target: SONNET }] };
+    expect((await findServingCustomRouter(env, OWNER, 'mine'))?.aliasTargets.has(alias)).toBe(
+      false
+    );
+    state.freeModels = [SONNET];
+    expect((await findServingCustomRouter(env, OWNER, 'mine'))?.aliasTargets.get(alias)).toBe(
+      SONNET
+    );
   });
 
   it('ignores an unreadable stored alias target config', async () => {

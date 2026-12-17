@@ -73,6 +73,7 @@
     "./control-plane-credential": "./src/control-plane-credential.ts",
     "./cloud-agent-workspace-artifacts": "./src/cloud-agent-workspace-artifacts.ts",
     "./cloud-agent-commits": "./src/cloud-agent-commits.ts",
+    "./gateway-alias-targets": "./src/gateway-alias-targets.ts",
     "./kilo-model-id": "./src/kilo-model-id.ts",
     "./extract-bearer-token": "./src/extract-bearer-token.ts",
     "./cloud-agent-queue-report": "./src/cloud-agent-queue-report.ts",

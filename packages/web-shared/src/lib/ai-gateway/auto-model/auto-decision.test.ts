@@ -504,6 +504,19 @@ describe('checkAutoDecision against a bare alias', () => {
     );
   });
 
+  it('keeps a free alias when the signed pool snapshot still has a paid target', async () => {
+    const alias = `${ALIAS}:free`;
+    mockedFindCustomRouter.mockResolvedValue({
+      ...teamPool,
+      entries: [...teamPool.entries, { kind: 'gateway', model: alias }],
+    });
+    mockedReadLatestAliasTargets.mockResolvedValue(new Map([[alias, { alias, target: SONNET }]]));
+    expect(await checkSigned({ entryModel: alias, model: alias })).toMatchObject({
+      kind: 'ok',
+      resolved: { model: alias },
+    });
+  });
+
   it('keeps the alias when the snapshot has no stored target', async () => {
     expect(await checkSigned({ entryModel: ALIAS, model: ALIAS })).toEqual({
       kind: 'ok',

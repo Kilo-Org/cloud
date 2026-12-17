@@ -13,7 +13,11 @@ import {
   findCustomRouter,
   type CustomRouterOwner,
 } from '@kilocode/web-shared/lib/ai-gateway/custom-routers';
-import { readLatestAliasTargets } from '@kilocode/web-shared/lib/ai-gateway/providers/latest-alias-targets';
+import {
+  readLatestAliasTargets,
+  validStoredAliasTarget,
+  type LatestAliasTargets,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/latest-alias-targets';
 import { isLatestAliasId } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 
@@ -99,11 +103,11 @@ function savedPoolDecision(
  * The concrete model a stored alias target names, or null when the alias has no stored target or
  * stores another alias. A null result is "unproven": the gateway cannot say what the alias serves.
  */
-function storedAliasTarget(
-  targets: ReadonlyMap<string, { target: string }>,
+async function storedAliasTarget(
+  targets: LatestAliasTargets,
   alias: string
-): string | null {
-  const target = targets.get(alias)?.target;
+): Promise<string | null> {
+  const target = (await validStoredAliasTarget(targets.get(alias)))?.target;
   if (target === undefined || isLatestAliasId(target) || isVirtualAutoModelId(target)) return null;
   return target;
 }
@@ -141,7 +145,7 @@ async function checkSavedPool(params: {
   if (!resolvesAlias) return { ok: true, dispatchModel: payload.model };
 
   const stable = snapshot.aliasTargets
-    ? storedAliasTarget(snapshot.aliasTargets, payload.model)
+    ? await storedAliasTarget(snapshot.aliasTargets, payload.model)
     : null;
   if (payload.servingFallback !== true) {
     return { ok: true, dispatchModel: stable ?? payload.model };

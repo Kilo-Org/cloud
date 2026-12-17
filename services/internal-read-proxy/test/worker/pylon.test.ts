@@ -334,7 +334,7 @@ describe('Pylon read routes (kwf-scanner workload)', () => {
       'User-Agent': 'kilo-internal-read-proxy/1.0',
       Accept: 'application/json',
     });
-    expect(JSON.parse(String(init?.body))).toEqual({
+    expect(JSON.parse(typeof init?.body === 'string' ? init.body : '')).toEqual({
       filter: {
         operator: 'and',
         subfilters: [
@@ -377,7 +377,8 @@ describe('Pylon read routes (kwf-scanner workload)', () => {
     const res = await proxy.post(PATHS.pylonIssuesSearch, SEARCH_BODY);
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ status: 'ok', durationMs: expect.any(Number), nextCursor: null, issues: [] });
-    const sent = JSON.parse(String(fetchUpstream.mock.calls[0]?.[1]?.body));
+    const rawBody = fetchUpstream.mock.calls[0]?.[1]?.body;
+    const sent = JSON.parse(typeof rawBody === 'string' ? rawBody : '');
     expect(sent.limit).toBe(100);
     expect(sent.filter.subfilters[0].field).toBe('updated_at');
     expect('cursor' in sent).toBe(false);

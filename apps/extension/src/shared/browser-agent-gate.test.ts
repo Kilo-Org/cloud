@@ -1022,6 +1022,57 @@ describe('sensitive steps', () => {
     ]);
   });
 
+  it('reuses one main-frame isolated world across fill_form targets', async () => {
+    const session = createSession({
+      selectors: { '#first': { nodeId: 1 }, '#second': { nodeId: 2 } },
+    });
+    const result = await run({
+      args: {
+        fields: [
+          { name: 'Name', target: '#first', type: 'textbox', value: 'Igor' },
+          { name: 'Password', target: '#second', type: 'textbox', value: 'hunter2' },
+        ],
+      },
+      readFrames: async () => ({
+        childSessions: new Map(),
+        complete: true,
+        frames: [{ id: 'main', origin: 'https://app.example.com', url: MAIN_URL }],
+      }),
+      session,
+      toolName: 'browser_fill_form',
+    });
+
+    expect(result.ok).toBe(true);
+    expect(session.sends.filter(entry => entry.method === 'Page.getFrameTree')).toStrictEqual([]);
+    const worlds = session.sends.filter(entry => entry.method === 'Page.createIsolatedWorld');
+
+    expect(worlds).toHaveLength(1);
+    expect(worlds[0]?.params).toMatchObject({ frameId: 'main' });
+  });
+
+  it('reuses one main-frame isolated world across drag targets', async () => {
+    const session = createSession({
+      selectors: { '#first': { nodeId: 1 }, '#second': { nodeId: 2 } },
+    });
+    const result = await run({
+      args: { endTarget: '#second', startTarget: '#first' },
+      readFrames: async () => ({
+        childSessions: new Map(),
+        complete: true,
+        frames: [{ id: 'main', origin: 'https://app.example.com', url: MAIN_URL }],
+      }),
+      session,
+      toolName: 'browser_drag',
+    });
+
+    expect(result.ok).toBe(true);
+    expect(session.sends.filter(entry => entry.method === 'Page.getFrameTree')).toStrictEqual([]);
+    const worlds = session.sends.filter(entry => entry.method === 'Page.createIsolatedWorld');
+
+    expect(worlds).toHaveLength(1);
+    expect(worlds[0]?.params).toMatchObject({ frameId: 'main' });
+  });
+
   it('labels the approval with the sensitive element\u2019s own frame origin', async () => {
     const passwords = { 'obj-12': passwordProbe };
     const result = await run({

@@ -244,6 +244,10 @@ export const OAUTH_ERROR_CODES = [
   'login_required',
   /** OIDC Core 1.0 section 3.1.2.6: `prompt=none` and the client holds no consent for the scope. */
   'consent_required',
+  /** OIDC Core 1.0 section 6.1: the client sent a `request` object parameter. */
+  'request_not_supported',
+  /** OIDC Core 1.0 section 6.2: the client sent a `request_uri` parameter. */
+  'request_uri_not_supported',
 ] as const;
 export type OAuthErrorCode = (typeof OAUTH_ERROR_CODES)[number];
 

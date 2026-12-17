@@ -709,7 +709,14 @@ async function resolveScopedBrowserSession(
   const { credential, authority: current } = authority;
   const preloadedUser = preloaded?.kind === 'current' ? preloaded : undefined;
   const authorityRead: BrowserAuthorityRead =
-    preloadedUser === undefined ? authority : { kind: 'current', authority: current, credential };
+    preloadedUser === undefined
+      ? authority
+      : {
+          kind: 'current',
+          authority: current,
+          credential,
+          ...(authority.superseded && { superseded: authority.superseded }),
+        };
   const ended = () => ({ ...browserSignedOut(), authorityRead });
   if (current.user_id === null) return ended();
   if (current.family === 'uts') {

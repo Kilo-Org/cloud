@@ -92,7 +92,7 @@ async function assertionFields(audience: string) {
     exp: now + 120,
     jti: `jti-${crypto.randomUUID()}`,
   })
-    .setProtectedHeader({ alg: 'EdDSA', kid: KEY.kid })
+    .setProtectedHeader({ alg: 'EdDSA', kid: KEY.kid, typ: 'client-authentication+jwt' })
     .sign(KEY.privateKey);
   return { client_assertion_type: UTS_CLIENT_ASSERTION_TYPE, client_assertion: assertion };
 }
@@ -288,7 +288,7 @@ describe('POST /account/workflow-grants', () => {
         session_handle: handleOf(),
         purpose: 'code-review',
         scope: SCOPE,
-        ...(await assertionFields(`${config.endpoints.issuer}${UTS_WORKFLOW_GRANTS_PATH}`)),
+        ...(await assertionFields(config.endpoints.issuer)),
         ...fields,
       }),
       UTS_WORKFLOW_GRANTS_PATH,
@@ -659,7 +659,7 @@ describe('POST /internal/workflow-tokens', () => {
           session_handle: handleOf(),
           purpose: 'git-forge',
           scope: forgeScope,
-          ...(await assertionFields(`${config.endpoints.issuer}${UTS_WORKFLOW_GRANTS_PATH}`)),
+          ...(await assertionFields(config.endpoints.issuer)),
           ...fields,
         }),
         UTS_WORKFLOW_GRANTS_PATH,

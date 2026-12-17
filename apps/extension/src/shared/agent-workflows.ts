@@ -82,40 +82,12 @@ export const agentWorkflowParamSchema = z
 
 const workflowParamsSchema = z.array(agentWorkflowParamSchema).max(MAX_WORKFLOW_PARAM_COUNT);
 
-export const agentWorkflowSchema = z
+/**
+ * Single source of truth for shared workflow field definitions and constraints.
+ * Every workflow schema below derives from this base so validation rules cannot drift.
+ */
+export const agentWorkflowBaseSchema = z
   .object({
-    approvedScriptHash: z.string().optional(),
-    createdAt: z.number(),
-    description: z.string().max(MAX_WORKFLOW_DESCRIPTION_LENGTH),
-    id: z.string().min(1),
-    name: z.string().max(MAX_WORKFLOW_NAME_LENGTH),
-    params: workflowParamsSchema.optional(),
-    pathPrefix: z.string().optional(),
-    scopeOrigin: z.string(),
-    script: z.string().max(MAX_WORKFLOW_SCRIPT_LENGTH),
-    startUrl: z.string().optional(),
-    updatedAt: z.number(),
-  })
-  .strip();
-
-export const agentWorkflowMetadataSchema = z
-  .object({
-    approvedScriptHash: z.string().optional(),
-    createdAt: z.number(),
-    description: z.string().max(MAX_WORKFLOW_DESCRIPTION_LENGTH),
-    id: z.string().min(1),
-    name: z.string().max(MAX_WORKFLOW_NAME_LENGTH),
-    params: workflowParamsSchema.optional(),
-    pathPrefix: z.string().optional(),
-    scopeOrigin: z.string(),
-    startUrl: z.string().optional(),
-    updatedAt: z.number(),
-  })
-  .strip();
-
-export const agentWorkflowInputSchema = z
-  .object({
-    approvedScriptHash: z.string().optional(),
     description: z.string().max(MAX_WORKFLOW_DESCRIPTION_LENGTH),
     name: z.string().max(MAX_WORKFLOW_NAME_LENGTH),
     params: workflowParamsSchema.optional(),
@@ -123,6 +95,31 @@ export const agentWorkflowInputSchema = z
     scopeOrigin: z.string(),
     script: z.string().max(MAX_WORKFLOW_SCRIPT_LENGTH),
     startUrl: z.string().optional(),
+  })
+  .strip();
+
+export const agentWorkflowSchema = agentWorkflowBaseSchema
+  .extend({
+    approvedScriptHash: z.string().optional(),
+    createdAt: z.number(),
+    id: z.string().min(1),
+    updatedAt: z.number(),
+  })
+  .strip();
+
+export const agentWorkflowMetadataSchema = agentWorkflowBaseSchema
+  .omit({ script: true })
+  .extend({
+    approvedScriptHash: z.string().optional(),
+    createdAt: z.number(),
+    id: z.string().min(1),
+    updatedAt: z.number(),
+  })
+  .strip();
+
+export const agentWorkflowInputSchema = agentWorkflowBaseSchema
+  .extend({
+    approvedScriptHash: z.string().optional(),
   })
   .strip();
 
@@ -141,15 +138,11 @@ export const storedWorkflowMetadataIndexSchema = z
   })
   .strip();
 
-export const pendingAgentWorkflowDraftSchema = z
-  .object({
+export const pendingAgentWorkflowDraftSchema = agentWorkflowBaseSchema
+  .omit({ pathPrefix: true, startUrl: true })
+  .extend({
     createdAt: z.number(),
-    description: z.string().max(MAX_WORKFLOW_DESCRIPTION_LENGTH),
-    name: z.string().max(MAX_WORKFLOW_NAME_LENGTH),
-    params: workflowParamsSchema.optional(),
     pathPrefix: z.string().nullable().optional(),
-    scopeOrigin: z.string(),
-    script: z.string().max(MAX_WORKFLOW_SCRIPT_LENGTH),
     startUrl: z.string().nullable().optional(),
     workflowId: z.string().optional(),
   })
@@ -220,8 +213,10 @@ const sortByUpdatedAtDesc = <TItem extends { updatedAt: number }>(
   items: readonly TItem[]
 ): TItem[] => [...items].toSorted((left, right) => right.updatedAt - left.updatedAt);
 
-const formatWorkflowScope = (workflow: Pick<AgentWorkflow, 'scopeOrigin' | 'pathPrefix'>): string =>
-  workflow.scopeOrigin + (workflow.pathPrefix ?? '');
+export const formatWorkflowScope = (workflow: {
+  pathPrefix?: string | null | undefined;
+  scopeOrigin: string;
+}): string => workflow.scopeOrigin + (workflow.pathPrefix ?? '');
 
 /**
  * Search workflows, filtered by an optional query.

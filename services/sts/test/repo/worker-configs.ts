@@ -220,6 +220,7 @@ export const INERT_ENVIRONMENT_KEYS: readonly string[] = [
   'containers',
   'd1_databases',
   'define',
+  'federated_credentials',
   'find_additional_modules',
   'first_party_worker',
   'flagship',

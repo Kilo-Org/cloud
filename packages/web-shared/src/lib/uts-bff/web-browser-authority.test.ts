@@ -514,11 +514,89 @@ describe('scoped browser binding selection', () => {
       responsePair(second.result),
     ];
     mockLimit.mockResolvedValueOnce([second.row, first.row]);
-    expect(await readBrowserAuthority(both.join('; '), true)).toEqual({ kind: 'unavailable' });
+    const competing = await readBrowserAuthority(both.join('; '), true);
+    expect(competing).toEqual({ kind: 'unavailable', competing: true });
+    expect(staleBrowserAuthorityCookies(competing, both.join('; '), true)).toEqual([]);
+    // An ended row that still names a subject is a row fault, not a clean ended binding.
     mockLimit.mockResolvedValueOnce([first.row, { ...second.row, state: 'ended' }]);
     expect(await readBrowserAuthority(both.slice(0, 3).reverse().join('; '), true)).toEqual({
       kind: 'unavailable',
     });
+  });
+
+  async function liveBesideEnded() {
+    const a = await bootstrap();
+    const b = await bootstrap();
+    const live = await publish(a.row, OLD_GENERATION, responsePair(a.result));
+    const ended: BrowserAuthority = { ...b.row, state: 'ended', generation: NEW_GENERATION };
+    const endedBinding = responsePair(b.result);
+    const jar: Jar = new Map();
+    apply(jar, b.result);
+    apply(jar, a.result);
+    apply(jar, live.result);
+    return { live, ended, endedBinding, jar };
+  }
+
+  test('a sole live binding is selected beside a clean ended one, whose cookie alone is expired', async () => {
+    const { live, ended, endedBinding, jar } = await liveBesideEnded();
+    const header = cookieHeader(jar);
+    mockLimit.mockResolvedValueOnce([ended, live.row]);
+    const selected = await readBrowserAuthority(header, true);
+    expect(selected).toEqual({
+      kind: 'current',
+      authority: live.row,
+      credential: live.credential,
+      superseded: [ended.binding_hash],
+    });
+    expect(staleBrowserAuthorityCookies(selected, header, true)).toEqual([
+      `${endedBinding.slice(0, endedBinding.indexOf('='))}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure`,
+    ]);
+
+    apply(jar, response(staleBrowserAuthorityCookies(selected, header, true)));
+    expect(cookieHeader(jar)).not.toContain(endedBinding);
+    mockLimit.mockResolvedValueOnce([live.row]);
+    expect(await readBrowserAuthority(cookieHeader(jar), true)).toEqual({
+      kind: 'current',
+      authority: live.row,
+      credential: live.credential,
+    });
+  });
+
+  test('an ended binding with a publication in flight still competes with a live one', async () => {
+    const { live, ended, jar } = await liveBesideEnded();
+    const header = cookieHeader(jar);
+    mockLimit.mockResolvedValueOnce([
+      live.row,
+      {
+        ...ended,
+        reservation_hash: 'synthetic-reservation',
+        reservation_action: 'issue',
+        reservation_expires_at: new Date(now + 60_000).toISOString(),
+      },
+    ]);
+    const selected = await readBrowserAuthority(header, true);
+    expect(selected).toEqual({ kind: 'unavailable', competing: true });
+    expect(staleBrowserAuthorityCookies(selected, header, true)).toEqual([]);
+  });
+
+  test('only clean ended bindings select the most recently ended one and expire the rest', async () => {
+    const a = await bootstrap();
+    const b = await bootstrap();
+    const older: BrowserAuthority = { ...a.row, state: 'ended', generation: OLD_GENERATION };
+    const newer: BrowserAuthority = {
+      ...b.row,
+      state: 'ended',
+      generation: NEW_GENERATION,
+      expires_at: new Date(now + DAY).toISOString(),
+    };
+    const olderBinding = responsePair(a.result);
+    const header = `${olderBinding}; ${responsePair(b.result)}`;
+    mockLimit.mockResolvedValueOnce([older, newer]);
+    const selected = await readBrowserAuthority(header, true);
+    expect(selected).toEqual({ kind: 'ended', authority: newer, superseded: [older.binding_hash] });
+    expect(staleBrowserAuthorityCookies(selected, header, true)).toEqual([
+      `${olderBinding.slice(0, olderBinding.indexOf('='))}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure`,
+    ]);
   });
 
   test('malformed markers, invalid name binding, duplicates and excess candidates do not query primary', async () => {
@@ -641,10 +719,14 @@ describe('scoped browser binding selection', () => {
     ).toEqual([]);
     const other = await bootstrap();
     mockLimit.mockResolvedValueOnce([latest.row, { ...other.row, state: 'ended' }]);
-    const ambiguous = `${responsePair(other.result)}; ${header}`;
+    const otherBinding = responsePair(other.result);
+    const withEnded = `${otherBinding}; ${header}`;
     expect(
-      staleBrowserAuthorityCookies(await readBrowserAuthority(ambiguous, true), ambiguous, true)
-    ).toEqual([]);
+      staleBrowserAuthorityCookies(await readBrowserAuthority(withEnded, true), withEnded, true)
+    ).toEqual([
+      `${otherBinding.slice(0, otherBinding.indexOf('='))}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure`,
+      `__Host-kilo-web-authority-${NEW_GENERATION}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure`,
+    ]);
   });
 });
 

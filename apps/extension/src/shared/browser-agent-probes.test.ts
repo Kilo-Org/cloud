@@ -5,6 +5,7 @@ import {
   classifyFocusedElement,
   classifyProbeValue,
   classifyTargetElement,
+  sensitiveTargetsOf,
 } from './browser-agent-probes';
 import type { BrowserToolPageSession } from './browser-tool-snapshot';
 
@@ -124,6 +125,38 @@ const evaluateDomHandlers = (
     },
     ...overrides,
   });
+
+describe('sensitive target arguments', () => {
+  it('collects every target key and fill_form target once in argument order', () => {
+    expect(
+      sensitiveTargetsOf('browser_fill_form', {
+        fields: [{ target: 'e2' }, { target: 'e1' }],
+        startTarget: 'e3',
+        target: 'e1',
+      })
+    ).toStrictEqual(['e1', 'e3', 'e2']);
+  });
+});
+
+describe('page-side target probe source', () => {
+  it('classifies a focused label by the password field it names', async () => {
+    const dom = new JSDOM(
+      '<!doctype html><body><form><label id="pw-label">Password <input type="password"></label></form></body>'
+    );
+    const label = queryElement<HTMLElement>(dom.window.document, '#pw-label');
+
+    Object.defineProperty(dom.window.document, 'activeElement', {
+      configurable: true,
+      value: label,
+    });
+    const { session } = createSession(evaluateDomHandlers(dom));
+
+    await expect(classifyFocusedElement(session, 'main')).resolves.toStrictEqual({
+      kind: 'sensitive',
+      reason: 'typing a password',
+    });
+  });
+});
 
 describe('sensitive classification', () => {
   it('classifies a well-formed payload or says the element is plain', () => {

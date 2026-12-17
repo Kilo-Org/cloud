@@ -6,10 +6,7 @@ import type { BrowserCaller } from '@/src/shared/browser-caller';
 import type { EvalTabResult } from '@/src/shared/tab-debugger';
 import {
   MAX_WORKFLOW_COUNT,
-  MAX_WORKFLOW_NAME_LENGTH,
-  MAX_WORKFLOW_SCRIPT_LENGTH,
-  agentWorkflowParamSchema,
-  MAX_WORKFLOW_PARAM_COUNT,
+  agentWorkflowBaseSchema,
   searchAgentWorkflows,
   matchesWorkflowScope,
 } from '@/src/shared/agent-workflows';
@@ -57,21 +54,18 @@ export interface WorkflowToolContext {
   readonly getTabUrl: (tabId: number) => Promise<string>;
 }
 
-const saveWorkflowArgsSchema = z.object({
-  description: z.string().max(300),
-  name: z.string().max(MAX_WORKFLOW_NAME_LENGTH),
-  params: z.array(agentWorkflowParamSchema).max(MAX_WORKFLOW_PARAM_COUNT).optional(),
-  pathPrefix: z.string().optional(),
-  scopeOrigin: z.string(),
-  // Optional so an update (workflowId set) can keep the stored script.
-  script: z.string().max(MAX_WORKFLOW_SCRIPT_LENGTH).optional(),
-  startUrl: z.string().optional(),
-  // A model often sends workflowId: "" for a create; a blank id means "no id", so coerce it to undefined instead of failing the update lookup.
-  workflowId: z
-    .string()
-    .optional()
-    .transform(value => (value === undefined || value.trim() === '' ? undefined : value)),
-});
+const saveWorkflowArgsSchema = agentWorkflowBaseSchema
+  .omit({ script: true })
+  .extend({
+    // Optional so an update (workflowId set) can keep the stored script.
+    script: agentWorkflowBaseSchema.shape.script.optional(),
+    // A model often sends workflowId: "" for a create; a blank id means "no id", so coerce it to undefined instead of failing the update lookup.
+    workflowId: z
+      .string()
+      .optional()
+      .transform(value => (value === undefined || value.trim() === '' ? undefined : value)),
+  })
+  .strip();
 
 const searchWorkflowsArgsSchema = z.object({
   query: z.string().optional(),

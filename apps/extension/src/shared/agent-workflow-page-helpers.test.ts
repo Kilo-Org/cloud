@@ -8,24 +8,17 @@
  */
 import { beforeEach, describe, expect, it } from 'vitest';
 import { buildWorkflowPageCode } from './agent-workflow-runner';
-
-interface Envelope {
-  dryRunActions: { action: string; selector: string }[];
-  dryRunUnverified?: boolean;
-  error?: string;
-  ok: boolean;
-  value?: unknown;
-}
+import type { WorkflowScriptEnvelope } from './agent-workflow-runner';
 
 const runPageCode = async (
   script: string,
   { dryRun = false, input = {} }: { dryRun?: boolean; input?: unknown } = {}
-): Promise<Envelope> => {
+): Promise<WorkflowScriptEnvelope> => {
   const code = buildWorkflowPageCode(script, { input }, dryRun, input);
   // eslint-disable-next-line eslint/no-new-func, typescript-eslint/no-implied-eval -- mirrors the tab injection path
   const value = await (new Function(`return (async () => { ${code} })()`)() as Promise<unknown>);
   // eslint-disable-next-line typescript-eslint/no-unsafe-type-assertion -- test-only envelope
-  return value as Envelope;
+  return value as WorkflowScriptEnvelope;
 };
 
 beforeEach(() => {

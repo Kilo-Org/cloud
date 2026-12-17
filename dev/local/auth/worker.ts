@@ -119,6 +119,7 @@ const nonInherited = [
   'workflows',
   'containers',
   'secrets_store_secrets',
+  'federated_credentials',
   'version_metadata',
   'ratelimits',
   'pipelines',

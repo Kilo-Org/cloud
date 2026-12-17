@@ -8,6 +8,7 @@ import {
   readIsolatedSensitivePresence,
   readIsolatedTargetProbe,
 } from './browser-agent-isolated-probe';
+import { runIsolatedAgentProbe } from './browser-agent-isolated-probe-script';
 
 /**
  * Page probes an agent call runs at action time: what the page hides, which
@@ -80,6 +81,42 @@ const mainFrameId = async (
 const probeJsonSchema = z.string();
 
 /**
+ * Runs one probe expression in an execution context and decodes the JSON
+ * string it returns with the probe's own schema, so every caller receives a
+ * validated value and no `unknown` leaves this module.
+ */
+const readProbePayloadInContext = async <Parsed>(input: {
+  readonly executionContextId: number;
+  readonly expression: string;
+  readonly schema: z.ZodType<Parsed>;
+  readonly session: Pick<BrowserToolPageSession, 'send'>;
+}): Promise<Parsed | undefined> => {
+  try {
+    const response = runtimeEvaluateSchema.safeParse(
+      await input.session.send('Runtime.evaluate', {
+        awaitPromise: false,
+        contextId: input.executionContextId,
+        expression: input.expression,
+        returnByValue: true,
+      })
+    );
+    const raw = probeJsonSchema.safeParse(
+      response.success ? response.data.result?.value : undefined
+    );
+
+    if (!raw.success) {
+      return undefined;
+    }
+
+    const parsed = input.schema.safeParse(JSON.parse(raw.data));
+
+    return parsed.success ? parsed.data : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+/**
  * Runs one probe expression in a frame's isolated world and decodes the JSON
  * string it returns with the probe's own schema, so every caller reads a
  * validated payload and no `unknown` leaves this module.
@@ -96,27 +133,12 @@ const readProbePayload = async <Parsed>(input: {
     return undefined;
   }
 
-  const response = runtimeEvaluateSchema.safeParse(
-    await input.session.send('Runtime.evaluate', {
-      awaitPromise: false,
-      contextId,
-      expression: input.expression,
-      returnByValue: true,
-    })
-  );
-  const raw = probeJsonSchema.safeParse(response.success ? response.data.result?.value : undefined);
-
-  if (!raw.success) {
-    return undefined;
-  }
-
-  try {
-    const parsed = input.schema.safeParse(JSON.parse(raw.data));
-
-    return parsed.success ? parsed.data : undefined;
-  } catch {
-    return undefined;
-  }
+  return readProbePayloadInContext({
+    executionContextId: contextId,
+    expression: input.expression,
+    schema: input.schema,
+    session: input.session,
+  });
 };
 
 /**
@@ -238,28 +260,8 @@ export const readFrameHiddenText = async (
  * frame, so a value that leaked into tool text is replaced with `[masked]`.
  */
 export const SENSITIVE_VALUES_PROBE_EXPRESSION = `(() => {
-  var kindOf = function (input) {
-    var type = String(input.type || '').toLowerCase();
-    if (type === 'password') { return 'password'; }
-    var autocomplete = String(input.getAttribute('autocomplete') || '').toLowerCase().split(/\\s+/);
-    for (var index = 0; index < autocomplete.length; index += 1) {
-      var token = autocomplete[index];
-      if (token === 'one-time-code') { return 'one-time-code'; }
-      if (token.indexOf('cc-') === 0) { return 'payment'; }
-    }
-    var name = String(input.getAttribute('name') || '').toLowerCase();
-    if (/(^|[-_])(cc|card)([-_]|$)/.test(name) || name === 'cardnumber') { return 'payment'; }
-    return null;
-  };
-  var values = [];
-  var inputs = document.querySelectorAll('input, textarea, select');
-  for (var index = 0; index < inputs.length; index += 1) {
-    var input = inputs[index];
-    if (kindOf(input) === null) { continue; }
-    var value = String(input.value == null ? '' : input.value);
-    if (value !== '') { values.push(value); }
-  }
-  return JSON.stringify({ values: values });
+  var probe = ${runIsolatedAgentProbe.toString()};
+  return probe('values', '');
 })()`;
 
 const sensitiveValuesPayloadSchema = z.object({ values: z.array(z.string()).optional() });
@@ -282,6 +284,51 @@ export const readFrameSensitiveValues = async (
   }
 };
 
+export interface FrameAgentProbes {
+  readonly hiddenText: ReadonlySet<string>;
+  readonly sensitiveValues: readonly string[];
+}
+
+/**
+ * Both per-frame snapshot probes in one isolated world: a single
+ * `Page.createIsolatedWorld` call supplies the context for the hidden-text and
+ * sensitive-value evaluations, which run concurrently. A frame that cannot be
+ * probed yields empty results instead of failing the snapshot.
+ */
+export const readFrameAgentProbes = async (
+  session: Pick<BrowserToolPageSession, 'send'>,
+  frameId: string,
+  candidates: readonly string[]
+): Promise<FrameAgentProbes> => {
+  const executionContextId = await frameExecutionContext(session, frameId);
+
+  if (executionContextId === undefined) {
+    return { hiddenText: new Set(), sensitiveValues: [] };
+  }
+
+  const [hiddenPayload, sensitivePayload] = await Promise.all([
+    candidates.length === 0
+      ? undefined
+      : readProbePayloadInContext({
+          executionContextId,
+          expression: hiddenTextProbeExpression(candidates),
+          schema: hiddenTextPayloadSchema,
+          session,
+        }),
+    readProbePayloadInContext({
+      executionContextId,
+      expression: SENSITIVE_VALUES_PROBE_EXPRESSION,
+      schema: sensitiveValuesPayloadSchema,
+      session,
+    }),
+  ]);
+
+  return {
+    hiddenText: new Set((hiddenPayload?.hidden ?? []).filter(text => text !== '')),
+    sensitiveValues: (sensitivePayload?.values ?? []).filter(value => value !== ''),
+  };
+};
+
 /**
  * Playwright's `follow-label` retarget (`InjectedScript.retarget` in the
  * pinned release): a node inside a button-like control acts on that control,
@@ -290,16 +337,8 @@ export const readFrameSensitiveValues = async (
  * classify the same element.
  */
 export const RETARGET_TO_CONTROL_FUNCTION = `function (node) {
-  var element = node.nodeType === 1 ? node : node.parentElement;
-  if (!element) { return null; }
-  if (!element.matches('input, textarea, select') && !element.isContentEditable) {
-    element = element.closest('button, [role=button], [role=checkbox], [role=radio]') || element;
-  }
-  if (!element.matches('a, input, textarea, button, select, [role=link], [role=button], [role=checkbox], [role=radio]') && !element.isContentEditable) {
-    var label = element.closest('label');
-    if (label && label.control) { element = label.control; }
-  }
-  return element;
+  var probe = ${runIsolatedAgentProbe.toString()};
+  return probe('retarget', '', node);
 }`;
 
 /**
@@ -310,38 +349,8 @@ export const RETARGET_TO_CONTROL_FUNCTION = `function (node) {
  * control too.
  */
 export const SENSITIVE_TARGET_PROBE_FUNCTION = `function () {
-  var element = (${RETARGET_TO_CONTROL_FUNCTION})(this) || this;
-  var kindOf = function (input) {
-    var type = String(input.type || '').toLowerCase();
-    if (type === 'password') { return 'password'; }
-    var autocomplete = String(input.getAttribute('autocomplete') || '').toLowerCase().split(/\\s+/);
-    for (var index = 0; index < autocomplete.length; index += 1) {
-      var token = autocomplete[index];
-      if (token === 'one-time-code') { return 'one-time-code'; }
-      if (token.indexOf('cc-') === 0) { return 'payment'; }
-    }
-    var name = String(input.getAttribute('name') || '').toLowerCase();
-    if (/(^|[-_])(cc|card)([-_]|$)/.test(name) || name === 'cardnumber') { return 'payment'; }
-    return null;
-  };
-  var fields = [];
-  var candidates = element === this ? [element] : [this, element];
-  for (var candidate = 0; candidate < candidates.length; candidate += 1) {
-    var kind = kindOf(candidates[candidate]);
-    if (kind !== null) { fields.push({ kind: kind }); }
-  }
-  var form = element.closest ? element.closest('form') : null;
-  var tag = String(element.tagName || '').toUpperCase();
-  var role = element.getAttribute ? String(element.getAttribute('role') || '') : '';
-  var isSubmit = tag === 'BUTTON' || (tag === 'INPUT' && /^(submit|image)$/i.test(String(element.type || ''))) || (role === 'button' && form !== null);
-  var paymentFormSubmit = false;
-  if (isSubmit && form !== null) {
-    var inputs = form.querySelectorAll('input, select, textarea');
-    for (var index = 0; index < inputs.length; index += 1) {
-      if (kindOf(inputs[index]) === 'payment') { paymentFormSubmit = true; break; }
-    }
-  }
-  return JSON.stringify({ fields: fields, paymentFormSubmit: paymentFormSubmit });
+  var probe = ${runIsolatedAgentProbe.toString()};
+  return probe('classify', '', this);
 }`;
 
 const focusedEvaluateSchema = z.object({
@@ -493,11 +502,14 @@ export const classifyFocusedElement = async (
     }
 
     const expression = `(() => {
+      var htmlName = function (element) {
+        return element.namespaceURI === 'http://www.w3.org/1999/xhtml' ? element.localName : '';
+      };
       var doc = document;
       var element = doc.activeElement;
       while (element) {
-        var tag = String(element.tagName || '').toUpperCase();
-        if (tag !== 'IFRAME' && tag !== 'FRAME') {
+        var name = htmlName(element);
+        if (name !== 'iframe' && name !== 'frame') {
           return (${SENSITIVE_TARGET_PROBE_FUNCTION}).call(element);
         }
         var child = null;
@@ -614,6 +626,17 @@ export const classifyTargetElement = async (
 };
 
 const argumentTextSchema = z.string().min(1);
+
+/** A non-empty argument string, or nothing when the key is absent or not a string. */
+export const argumentStringOf = (
+  args: Record<string, unknown>,
+  key: string
+): string | undefined => {
+  const parsed = argumentTextSchema.safeParse(args[key]);
+
+  return parsed.success ? parsed.data : undefined;
+};
+
 /** A `browser_fill_form` field as the vendored contract carries it: `target` is the element reference. */
 const fillFormFieldsSchema = z.array(
   z.object({
@@ -624,6 +647,37 @@ const fillFormFieldsSchema = z.array(
     value: z.string().optional(),
   })
 );
+
+/**
+ * The element references a call carries under `keys`, plus each
+ * `browser_fill_form` field's `target`, in argument order without duplicates.
+ */
+export const targetArgumentsOf = (
+  args: Record<string, unknown>,
+  keys: readonly string[]
+): readonly string[] => {
+  const texts: string[] = [];
+
+  for (const key of keys) {
+    const text = argumentStringOf(args, key);
+
+    if (text !== undefined) {
+      texts.push(text);
+    }
+  }
+
+  const fields = fillFormFieldsSchema.safeParse(args['fields']);
+
+  for (const field of fields.success ? fields.data : []) {
+    const text = argumentStringOf(field, 'target');
+
+    if (text !== undefined) {
+      texts.push(text);
+    }
+  }
+
+  return [...new Set(texts)];
+};
 
 /** The tools whose target element decides whether the step is sensitive. */
 const TARGETED_TOOLS: ReadonlySet<string> = new Set([
@@ -642,33 +696,10 @@ const TARGETED_TOOLS: ReadonlySet<string> = new Set([
 export const sensitiveTargetsOf = (
   toolName: string,
   args: Record<string, unknown>
-): readonly string[] => {
-  if (!TARGETED_TOOLS.has(toolName)) {
-    return [];
-  }
-
-  const targets: string[] = [];
-
-  for (const key of ['target', 'ref', 'selector', 'startTarget', 'endTarget']) {
-    const target = argumentTextSchema.safeParse(args[key]);
-
-    if (target.success) {
-      targets.push(target.data);
-    }
-  }
-
-  const fields = fillFormFieldsSchema.safeParse(args['fields']);
-
-  for (const field of fields.success ? fields.data : []) {
-    const target = argumentTextSchema.safeParse(field.target);
-
-    if (target.success) {
-      targets.push(target.data);
-    }
-  }
-
-  return targets;
-};
+): readonly string[] =>
+  TARGETED_TOOLS.has(toolName)
+    ? targetArgumentsOf(args, ['target', 'ref', 'selector', 'startTarget', 'endTarget'])
+    : [];
 
 const sensitiveFieldPresencePayloadSchema = z.object({
   closed: z.boolean().optional(),
@@ -687,36 +718,8 @@ const sensitiveFieldPresencePayloadSchema = z.object({
  * it as sensitive rather than absent.
  */
 export const SENSITIVE_FIELD_PRESENCE_PROBE_EXPRESSION = `(() => {
-  var kindOf = function (input) {
-    var type = String(input.type || '').toLowerCase();
-    if (type === 'password') { return 'password'; }
-    var autocomplete = String(input.getAttribute('autocomplete') || '').toLowerCase().split(/\\s+/);
-    for (var index = 0; index < autocomplete.length; index += 1) {
-      var token = autocomplete[index];
-      if (token === 'one-time-code') { return 'one-time-code'; }
-      if (token.indexOf('cc-') === 0) { return 'payment'; }
-    }
-    var name = String(input.getAttribute('name') || '').toLowerCase();
-    if (/(^|[-_])(cc|card)([-_]|$)/.test(name) || name === 'cardnumber') { return 'payment'; }
-    return null;
-  };
-  var found = { closed: false, present: false };
-  var scan = function (root) {
-    var inputs = root.querySelectorAll('input, textarea, select');
-    for (var index = 0; index < inputs.length; index += 1) {
-      if (kindOf(inputs[index]) !== null) { found.present = true; return; }
-    }
-    var elements = root.querySelectorAll('*');
-    for (var index = 0; index < elements.length; index += 1) {
-      var element = elements[index];
-      var shadow = element.shadowRoot;
-      if (shadow !== null) { scan(shadow); if (found.present) { return; } continue; }
-      // A hyphenated tag is a custom element: with no open root it may hold a closed one.
-      if (String(element.tagName).indexOf('-') !== -1) { found.closed = true; }
-    }
-  };
-  scan(document);
-  return JSON.stringify(found);
+  var probe = ${runIsolatedAgentProbe.toString()};
+  return probe('presence', '');
 })()`;
 
 /**
@@ -758,29 +761,8 @@ export const readFrameSensitiveFields = async (
  * reaches an agent as pixels either.
  */
 export const SENSITIVE_FIELD_BOXES_PROBE_EXPRESSION = `(() => {
-  var kindOf = function (input) {
-    var type = String(input.type || '').toLowerCase();
-    if (type === 'password') { return 'password'; }
-    var autocomplete = String(input.getAttribute('autocomplete') || '').toLowerCase().split(/\\s+/);
-    for (var index = 0; index < autocomplete.length; index += 1) {
-      var token = autocomplete[index];
-      if (token === 'one-time-code') { return 'one-time-code'; }
-      if (token.indexOf('cc-') === 0) { return 'payment'; }
-    }
-    var name = String(input.getAttribute('name') || '').toLowerCase();
-    if (/(^|[-_])(cc|card)([-_]|$)/.test(name) || name === 'cardnumber') { return 'payment'; }
-    return null;
-  };
-  var boxes = [];
-  var inputs = document.querySelectorAll('input');
-  for (var index = 0; index < inputs.length; index += 1) {
-    var input = inputs[index];
-    if (kindOf(input) === null) { continue; }
-    var rect = input.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) { continue; }
-    boxes.push({ height: rect.height, width: rect.width, x: rect.left, y: rect.top });
-  }
-  return JSON.stringify({ boxes: boxes, scrollX: window.scrollX || 0, scrollY: window.scrollY || 0 });
+  var probe = ${runIsolatedAgentProbe.toString()};
+  return probe('field-boxes', '');
 })()`;
 
 const sensitiveBoxesPayloadSchema = z.object({

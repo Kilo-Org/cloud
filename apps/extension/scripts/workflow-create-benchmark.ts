@@ -2050,8 +2050,8 @@ export const buildAttemptRecord = (input: {
   events: readonly BenchEvent[];
   offsetByEventId: ReadonlyMap<string, number>;
   autoRunObserved?: boolean;
-  turnTotalSeconds: number | null;
-  correctness: BenchCorrectnessResult | BenchTaskCorrectnessResult | null;
+  turnTotalSeconds?: number | null;
+  correctness?: BenchCorrectnessResult | BenchTaskCorrectnessResult | null;
   success: boolean;
   failureReason: string | null;
 }): AttemptRecord => {
@@ -2077,7 +2077,7 @@ export const buildAttemptRecord = (input: {
         ? null
         : Math.round((input.savedAtOffsetMs - input.createSentOffsetMs) / 1000),
     savedAtOffsetMs: input.savedAtOffsetMs,
-    turnTotalSeconds: input.turnTotalSeconds,
+    turnTotalSeconds: input.turnTotalSeconds ?? null,
     wallClockSeconds: Math.round((Date.now() - input.attemptStartMs) / 1000),
     llmRequestCount: input.requests.length,
     llmCreateRequestCount: input.requests.filter(request => request.phase === 'create').length,
@@ -2091,7 +2091,7 @@ export const buildAttemptRecord = (input: {
     saveWorkflowCallCount: metrics.saveWorkflowCallCount,
     autoRunObserved,
     followUpSent: input.followUpSent,
-    correctness: input.correctness,
+    correctness: input.correctness ?? null,
     success: input.success,
     failureReason: input.failureReason,
     transcript: redactTranscript(input.events, input.offsetByEventId, correlation),
@@ -2100,9 +2100,21 @@ export const buildAttemptRecord = (input: {
 
 // ── One attempt ─────────────────────────────────────────────────────────────
 
-type AttemptRunResult =
+export type AttemptRunResult =
   | { kind: 'record'; record: AttemptRecord; raw?: unknown }
   | { kind: 'blocker'; blocker: BlockerRecord };
+
+export const buildAttemptResult = (
+  recordInput: Parameters<typeof buildAttemptRecord>[0],
+  { includeRaw, workflows }: { includeRaw: boolean; workflows?: readonly BenchWorkflow[] }
+): AttemptRunResult => {
+  const raw = { events: recordInput.events, ...(workflows === undefined ? {} : { workflows }) };
+  return {
+    kind: 'record',
+    ...(includeRaw ? { raw } : {}),
+    record: buildAttemptRecord(recordInput),
+  };
+};
 
 const runAttempt = async (input: {
   attempt: number;
@@ -2151,31 +2163,33 @@ const runAttempt = async (input: {
 
   // The captured fields are `let`s read at call time, so every failure sees
   // the current attempt state.
-  const fail = (failureReason: string): AttemptRunResult => ({
-    kind: 'record',
-    ...(writeRawArtifacts ? { raw: { events: collector.events } } : {}),
-    record: buildAttemptRecord({
-      attempt,
-      scenarioId: scenario.id,
-      mode: scenarioMode(scenario),
-      headless,
-      startedAtIso,
-      gitHead,
-      followUpDate,
-      creditAccount,
-      requests,
-      savedAtOffsetMs,
-      createSentOffsetMs,
-      attemptStartMs,
-      followUpSent,
-      events: collector.events,
-      offsetByEventId: collector.offsetByEventId,
-      turnTotalSeconds: null,
-      correctness: null,
-      success: false,
-      failureReason,
-    }),
+  const attemptState = () => ({
+    attempt,
+    scenarioId: scenario.id,
+    mode: scenarioMode(scenario),
+    headless,
+    startedAtIso,
+    gitHead,
+    followUpDate,
+    creditAccount,
+    requests,
+    savedAtOffsetMs,
+    createSentOffsetMs,
+    attemptStartMs,
+    followUpSent,
+    offsetByEventId: collector.offsetByEventId,
   });
+
+  const fail = (failureReason: string): AttemptRunResult =>
+    buildAttemptResult(
+      {
+        ...attemptState(),
+        events: collector.events,
+        success: false,
+        failureReason,
+      },
+      { includeRaw: writeRawArtifacts }
+    );
 
   try {
     const launched = await launchContext(userDataDir);
@@ -2337,33 +2351,18 @@ const runAttempt = async (input: {
           followUpValues: followUpSent && followUp !== null ? followUp.values : undefined,
         });
 
-    const record = buildAttemptRecord({
-      attempt,
-      scenarioId: scenario.id,
-      mode: scenarioMode(scenario),
-      headless,
-      startedAtIso,
-      gitHead,
-      followUpDate,
-      creditAccount,
-      requests,
-      savedAtOffsetMs,
-      createSentOffsetMs,
-      attemptStartMs,
-      followUpSent,
-      events: finalBenchEvents,
-      offsetByEventId: collector.offsetByEventId,
-      autoRunObserved,
-      turnTotalSeconds,
-      correctness,
-      success: correctness.passed,
-      failureReason: correctness.passed ? null : 'correctness-failed',
-    });
-    return {
-      kind: 'record',
-      record,
-      ...(writeRawArtifacts ? { raw: { events: finalBenchEvents, workflows } } : {}),
-    };
+    return buildAttemptResult(
+      {
+        ...attemptState(),
+        events: finalBenchEvents,
+        autoRunObserved,
+        turnTotalSeconds,
+        correctness,
+        success: correctness.passed,
+        failureReason: correctness.passed ? null : 'correctness-failed',
+      },
+      { includeRaw: writeRawArtifacts, workflows }
+    );
   } catch (error) {
     if (error instanceof BatchBlockerError) {
       return {

@@ -24,7 +24,25 @@ import type {
   BrowserTabsApi,
   ChromeDebuggerApi,
   ChromeDebuggerTargetInfo,
+  TabEvalSend,
+  TabIsolatedWorldCache,
 } from './tab-debugger';
+
+const createEvalSend = ({
+  createWorld = () => ({ executionContextId: 17 }),
+  evaluate,
+}: {
+  readonly createWorld?: () => Record<string, unknown>;
+  readonly evaluate: Record<string, unknown>;
+}): TabEvalSend['send'] => {
+  const responses = new Map<string, Record<string, unknown>>([
+    ['Page.getFrameTree', { frameTree: { frame: { id: 'main' } } }],
+    ['Runtime.evaluate', evaluate],
+  ]);
+
+  return method =>
+    Promise.resolve(method === 'Page.createIsolatedWorld' ? createWorld() : responses.get(method));
+};
 
 const createDebuggerApi = ({
   sendCommand,
@@ -150,11 +168,14 @@ describe('tab debugger helpers', () => {
     ]);
   });
 
-  it('evaluates dangerous-mode code through the tab session send', async () => {
+  it('evaluates dangerous-mode code through the tab session send in an isolated world', async () => {
     const calls: unknown[] = [];
+    const baseSend = createEvalSend({
+      evaluate: { result: { type: 'number', value: 12_345 } },
+    });
     const send = (method: string, params?: Record<string, unknown>) => {
       calls.push({ method, params });
-      return Promise.resolve({ result: { type: 'number', value: 12_345 } });
+      return baseSend(method, params);
     };
 
     await expect(
@@ -164,10 +185,16 @@ describe('tab debugger helpers', () => {
       })
     ).resolves.toStrictEqual({ ok: true, value: 12_345 });
     expect(calls).toStrictEqual([
+      { method: 'Page.getFrameTree', params: undefined },
+      {
+        method: 'Page.createIsolatedWorld',
+        params: { frameId: 'main', grantUniveralAccess: false, worldName: 'kilo-page-eval' },
+      },
       {
         method: 'Runtime.evaluate',
         params: {
           awaitPromise: true,
+          contextId: 17,
           expression: '(async () => { return document.documentElement.outerHTML.length; })()',
           returnByValue: true,
           timeout: 5000,
@@ -176,12 +203,116 @@ describe('tab debugger helpers', () => {
     ]);
   });
 
+  it('reuses the isolated world for the same document and creates a new one after invalidation', async () => {
+    const methods: string[] = [];
+    const contextIds: unknown[] = [];
+    let nextContextId = 16;
+    const baseSend = createEvalSend({
+      createWorld: () => {
+        nextContextId += 1;
+        return { executionContextId: nextContextId };
+      },
+      evaluate: { result: { type: 'number', value: 42 } },
+    });
+    const send = (method: string, params?: Record<string, unknown>) => {
+      methods.push(method);
+      contextIds.push(params?.['contextId']);
+      return baseSend(method, params);
+    };
+    const isolatedWorld: TabIsolatedWorldCache = { executionContextId: undefined };
+
+    await expect(
+      evaluateTabCode({ code: 'return 1;', isolatedWorld, send })
+    ).resolves.toStrictEqual({ ok: true, value: 42 });
+    await expect(
+      evaluateTabCode({ code: 'return 2;', isolatedWorld, send })
+    ).resolves.toStrictEqual({ ok: true, value: 42 });
+    expect({
+      contextIds: [...contextIds],
+      creates: methods.filter(method => method === 'Page.createIsolatedWorld').length,
+    }).toStrictEqual({
+      contextIds: [undefined, undefined, 17, 17],
+      creates: 1,
+    });
+
+    isolatedWorld.executionContextId = undefined;
+    await expect(
+      evaluateTabCode({ code: 'return 3;', isolatedWorld, send })
+    ).resolves.toStrictEqual({ ok: true, value: 42 });
+    expect({
+      contextIds: [...contextIds],
+      creates: methods.filter(method => method === 'Page.createIsolatedWorld').length,
+    }).toStrictEqual({
+      contextIds: [undefined, undefined, 17, 17, undefined, undefined, 18],
+      creates: 2,
+    });
+  });
+
+  it('runs Chrome eval in the main world only when explicitly requested', async () => {
+    const calls: {
+      readonly method: string;
+      readonly params: Record<string, unknown> | undefined;
+    }[] = [];
+    const send = (method: string, params?: Record<string, unknown>) => {
+      calls.push({ method, params });
+      return Promise.resolve({ result: { type: 'number', value: 42 } });
+    };
+
+    await expect(
+      evaluateTabCode({ code: 'return 42;', send, world: 'MAIN' })
+    ).resolves.toStrictEqual({ ok: true, value: 42 });
+    expect(calls).toStrictEqual([
+      {
+        method: 'Runtime.evaluate',
+        params: {
+          awaitPromise: true,
+          expression: '(async () => { return 42; })()',
+          returnByValue: true,
+          timeout: 5000,
+        },
+      },
+    ]);
+  });
+
+  it('fails closed when the top-level frame cannot be resolved', async () => {
+    const methods: string[] = [];
+    const send = (method: string) => {
+      methods.push(method);
+      return Promise.resolve({});
+    };
+
+    await expect(evaluateTabCode({ code: 'return 42;', send })).resolves.toStrictEqual({
+      error: 'Debugger returned an invalid frame tree for page evaluation.',
+      ok: false,
+    });
+    expect(methods).toStrictEqual(['Page.getFrameTree']);
+  });
+
+  it('fails closed when the isolated world cannot be created', async () => {
+    const methods: string[] = [];
+    const baseSend = createEvalSend({
+      createWorld: () => ({ executionContextId: 'invalid' }),
+      evaluate: {},
+    });
+    const send = (method: string) => {
+      methods.push(method);
+      return baseSend(method);
+    };
+
+    await expect(evaluateTabCode({ code: 'return 42;', send })).resolves.toStrictEqual({
+      error: 'Failed to create an isolated world for page evaluation.',
+      ok: false,
+    });
+    expect(methods).toStrictEqual(['Page.getFrameTree', 'Page.createIsolatedWorld']);
+  });
+
   it('returns eval errors without detaching the shared attachment', async () => {
-    const send = () =>
-      Promise.resolve({
+    const send = createEvalSend({
+      evaluate: {
         exceptionDetails: { text: 'ReferenceError: missingValue is not defined' },
         result: { type: 'object' },
-      });
+      },
+    });
 
     await expect(
       evaluateTabCode({
@@ -206,10 +337,9 @@ describe('tab debugger helpers', () => {
 
   it('summarizes huge eval string results', async () => {
     const hugeValue = 'x'.repeat(8001);
-    const send = () =>
-      Promise.resolve({
-        result: { type: 'string', value: hugeValue },
-      });
+    const send = createEvalSend({
+      evaluate: { result: { type: 'string', value: hugeValue } },
+    });
 
     await expect(
       evaluateTabCode({
@@ -271,9 +401,24 @@ describe('tab debugger helpers', () => {
       {
         args: ['return await Promise.resolve(12_345);'],
         target: { tabId: 7 },
-        world: 'MAIN',
+        world: 'ISOLATED',
       },
     ]);
+  });
+
+  it('runs Firefox scripting eval in the main world only when explicitly requested', async () => {
+    const worlds: ('ISOLATED' | 'MAIN')[] = [];
+    const scriptingApi: BrowserScriptingApi = {
+      executeScript: details => {
+        worlds.push(details.world);
+        return [{ result: 42 }];
+      },
+    };
+
+    await expect(
+      evalInTabWithScripting({ code: 'return 42;', scriptingApi, tabId: 7, world: 'MAIN' })
+    ).resolves.toStrictEqual({ ok: true, value: 42 });
+    expect(worlds).toStrictEqual(['MAIN']);
   });
 
   it('times out Firefox scripting eval requests', async () => {
@@ -380,7 +525,8 @@ describe('tab debugger helpers', () => {
   it('does not JSON.stringify primitives or oversized strings in eval results', async () => {
     const hugeValue = 'x'.repeat(8001);
     const stringifySpy = vi.spyOn(JSON, 'stringify');
-    const send = (value: unknown) => () => Promise.resolve({ result: { type: 'string', value } });
+    const send = (value: unknown) =>
+      createEvalSend({ evaluate: { result: { type: 'string', value } } });
     let numberResult: Awaited<ReturnType<typeof evaluateTabCode>> | null = null;
     let hugeResult: Awaited<ReturnType<typeof evaluateTabCode>> | null = null;
     let stringifyCalls = 0;
@@ -411,7 +557,9 @@ describe('tab debugger helpers', () => {
 
   it('skips JSON.stringify for CDP returnByValue eval objects', async () => {
     const value = { lines: ['- button "Go" [ref=e1]'], refs: [{ ref: 'e1' }] };
-    const send = () => Promise.resolve({ result: { type: 'object', value } });
+    const send = createEvalSend({
+      evaluate: { result: { type: 'object', value } },
+    });
     const stringifySpy = vi.spyOn(JSON, 'stringify');
     let result: Awaited<ReturnType<typeof evaluateTabCode>> | null = null;
     let stringifyCalls = 0;
@@ -740,6 +888,131 @@ describe('tab debugger helpers', () => {
     await expect(
       discoverWebMcpToolsInTab({ scriptingApi: createWebMcpScriptingApi(), tabId: 7 })
     ).resolves.toStrictEqual({ ok: true, value: { documentId: '', tools: [] } });
+  });
+
+  it('reports the verified tab origin when it is stable across discovery', async () => {
+    setModelContext({
+      getTools: () =>
+        resolved([
+          {
+            description: 'Double',
+            inputSchema: '{}',
+            name: 'double',
+            origin: 'https://example.com',
+            title: 'Double',
+          },
+        ]),
+    });
+    const { origin } = document.location;
+    const tabsApi: BrowserTabsApi = {
+      get: tabId => ({ id: tabId, title: 'Example', url: `${origin}/page` }),
+      query: () => [],
+    };
+
+    await expect(
+      discoverWebMcpToolsInTab({
+        scriptingApi: createWebMcpScriptingApi({ documentId: 'doc-1' }),
+        tabId: 7,
+        tabsApi,
+      })
+    ).resolves.toMatchObject({ ok: true, value: { tabOrigin: origin } });
+  });
+
+  it('omits the tab origin when the injected document origin differs from the tab URL', async () => {
+    setModelContext({
+      getTools: () =>
+        resolved([
+          {
+            description: 'Double',
+            inputSchema: '{}',
+            name: 'double',
+            origin: 'https://example.com',
+            title: 'Double',
+          },
+        ]),
+    });
+    const tabsApi: BrowserTabsApi = {
+      get: tabId => ({
+        id: tabId,
+        title: 'Navigation',
+        url: 'https://bank.example.com/account',
+      }),
+      query: () => [],
+    };
+
+    await expect(
+      discoverWebMcpToolsInTab({
+        scriptingApi: createWebMcpScriptingApi({ documentId: 'doc-1' }),
+        tabId: 7,
+        tabsApi,
+      })
+    ).resolves.toStrictEqual({
+      ok: true,
+      value: {
+        documentId: 'doc-1',
+        tools: [
+          {
+            description: 'Double',
+            inputSchema: '{}',
+            name: 'double',
+            origin: 'https://example.com',
+            title: 'Double',
+          },
+        ],
+      },
+    });
+  });
+
+  it('omits the tab origin when a document says another origin under an unchanged tab URL', async () => {
+    const tabsApi: BrowserTabsApi = {
+      get: tabId => ({ id: tabId, title: 'Example', url: 'https://example.com/page' }),
+      query: () => [],
+    };
+    const scriptingApi: BrowserScriptingApi = {
+      executeScript: () => [
+        {
+          documentId: 'doc-1',
+          result: { origin: 'https://bank.example.com', tools: [] },
+        },
+      ],
+    };
+
+    await expect(
+      discoverWebMcpToolsInTab({
+        scriptingApi,
+        tabId: 7,
+        tabsApi,
+      })
+    ).resolves.toStrictEqual({
+      ok: true,
+      value: { documentId: 'doc-1', tools: [] },
+    });
+  });
+
+  it('omits the tab origin when the injected document reports an opaque origin', async () => {
+    const tabsApi: BrowserTabsApi = {
+      get: tabId => ({ id: tabId, title: 'Example', url: 'https://example.com/page' }),
+      query: () => [],
+    };
+    const scriptingApi: BrowserScriptingApi = {
+      executeScript: () => [
+        {
+          documentId: 'doc-1',
+          result: { origin: 'null', tools: [] },
+        },
+      ],
+    };
+
+    await expect(
+      discoverWebMcpToolsInTab({
+        scriptingApi,
+        tabId: 7,
+        tabsApi,
+      })
+    ).resolves.toStrictEqual({
+      ok: true,
+      value: { documentId: 'doc-1', tools: [] },
+    });
   });
 
   it('copies only name, title, description, origin, and inputSchema from each tool', async () => {

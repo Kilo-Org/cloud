@@ -121,10 +121,12 @@ export async function refreshFirstParty(
   authority: OrgAuthorityAnswer | null,
   personal: PersonalGrantSso = noPersonalGrantSso
 ): Promise<FirstPartyRefreshResult> {
-  // Every grant, personal ones included, is read under its row lock (no-wait, so a concurrent
-  // revocation answers retryable instead of queueing): liveness decided from an unlocked
-  // snapshot could still mint after that revocation commits.
-  const grant = await readFirstPartyRefresh(tx, input.tokenHash, 'no_wait');
+  // Every grant, personal ones included, is read under its row lock with a bounded 500 ms wait:
+  // a concurrent refresh or revocation commits in milliseconds and the locked read sees its
+  // committed row (a revoked grant answers `invalid_grant`); a stalled transaction aborts at the
+  // bound with retryable `55P03`. Liveness decided from an unlocked snapshot could still mint
+  // after a revocation commits.
+  const grant = await readFirstPartyRefresh(tx, input.tokenHash, 'bounded_update');
   // The proof check runs on the locked grant row before every other refusal: a grant whose
   // organization authority changed is refused before hold and liveness answers hide it.
   if (grant && grant.clientId === input.clientId) authorityForBoundRow(grant.orgId, authority);
@@ -358,7 +360,9 @@ export async function introspectRefresh(
   authority: OrgAuthorityAnswer | null,
   personal: PersonalGrantSso = noPersonalGrantSso
 ): Promise<IntrospectResult> {
-  const grant = await readFirstPartyRefresh(tx, input.tokenHash, 'share_no_wait', {
+  // Shared bounded read: a concurrent revocation commits in milliseconds and is read as
+  // `inactive`; a stalled transaction aborts at the bound with retryable `55P03`.
+  const grant = await readFirstPartyRefresh(tx, input.tokenHash, 'bounded_share', {
     clientId: input.clientId,
     jkt: input.proof.jkt,
   });

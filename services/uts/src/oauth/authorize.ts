@@ -74,7 +74,13 @@ import { CodeChallengeSchema } from './pkce';
 import { prefersHtml } from '../http-negotiation';
 import { openContinuation, sealContinuation } from '../signin/continuation-seal';
 import { uniqueCookie } from '../signin/cookies';
-import { appOriginOf, escapeHtml, ipv6LoopbackRedirectPage, page } from '../signin/pages';
+import {
+  appOriginOf,
+  escapeHtml,
+  grantLimitDescription,
+  ipv6LoopbackRedirectPage,
+  page,
+} from '../signin/pages';
 
 /**
  * GET /authorize: OAuth 2.1 authorization code with PKCE S256 (design 5.4). The client id and the
@@ -99,6 +105,9 @@ const AUTHORIZATION_REQUEST_PARAMS: ReadonlySet<string> = new Set([
   'client_id',
   'redirect_uri',
   'response_type',
+  'response_mode',
+  'request',
+  'request_uri',
   'state',
   'scope',
   'code_challenge',
@@ -692,6 +701,30 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     return refuse('invalid_request', 'state must appear once and hold at most 1024 characters');
   }
   if (unserved !== null) return fail(unserved.error, unserved.description);
+  // OIDC Core 1.0 section 3.1.2.6 / OAuth 2.0 Multiple Response Type Encoding Practices: an
+  // unsupported response_mode must answer HTTP 400 directly without redirecting, because the
+  // server cannot assume how the client expects response parameters to be encoded.
+  const responseMode = params.one('response_mode');
+  if (
+    responseMode.status === 'repeated' ||
+    (responseMode.status === 'present' && responseMode.value !== 'query')
+  ) {
+    return directError(
+      effectiveRequest,
+      appOriginOf(deps.config.environment),
+      'invalid_request',
+      'response_mode must be query'
+    );
+  }
+  // OIDC Core 1.0 sections 6.1 and 6.2: discovery publishes `request_parameter_supported: false`
+  // and `request_uri_parameter_supported: false`, so requests carrying either parameter MUST be
+  // refused with the corresponding error code rather than silently processing outer parameters.
+  if (params.all('request').length > 0) {
+    return refuse('request_not_supported', 'request objects are not supported');
+  }
+  if (params.all('request_uri').length > 0) {
+    return refuse('request_uri_not_supported', 'request_uri is not supported');
+  }
   // RFC 6749 section 4.1.2.1: a missing or repeated parameter is a malformed request; only a
   // single value other than `code` is an unsupported response type.
   const responseType = params.one('response_type');
@@ -1163,7 +1196,13 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     return fail('invalid_scope', 'a requested scope needs another role in the organization');
   }
   if (outcome.outcome === 'grant_limit') {
-    return fail('access_denied', 'too many grants; disconnect an existing sign-in and retry');
+    return fail(
+      'access_denied',
+      grantLimitDescription(
+        deps.config.environment,
+        client.kind === 'third_party' ? 'third_party' : 'first_party'
+      )
+    );
   }
   if (outcome.outcome !== 'issued') {
     return outcome.outcome === 'consent_required'

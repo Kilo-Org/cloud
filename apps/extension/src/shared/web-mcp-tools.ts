@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { WebMcpToolCallEvent } from './agent-conversation';
-import { originPatternMatches } from './browser-agent-checks';
+import { originPatternMatches, toBrowserOrigin } from './browser-agent-checks';
 import { KILO_BROWSER_TOOL_PREFIX } from './browser-tool-contract';
 import type { KiloGatewayToolDefinition, WebMcpGatewayToolName } from './kilo-gateway-chat-client';
 import { discoverWebMcpToolsInTab, executeWebMcpToolInTab } from './tab-debugger';
@@ -210,12 +210,23 @@ export const buildWebMcpDefinitionSignature = ({
 export const buildWebMcpToolDefinitions = ({
   tabId,
   documentId,
+  tabOrigin,
   tools,
 }: {
   readonly tabId: number;
   readonly documentId: string;
+  readonly tabOrigin: string | undefined;
   readonly tools: readonly WebMcpToolDescriptor[];
 }): WebMcpToolBuildResult => {
+  const verifiedTabOrigin = toBrowserOrigin(tabOrigin);
+
+  if (verifiedTabOrigin === undefined) {
+    return {
+      routes: new Map(),
+      tools: [],
+    };
+  }
+
   if (tools.length > MAX_WEB_MCP_TOOLS) {
     return {
       routes: new Map(),
@@ -232,23 +243,24 @@ export const buildWebMcpToolDefinitions = ({
   for (const tool of tools) {
     const name = normalizeString(tool.name);
     const normalizedSchema = normalizeInputSchema(tool.inputSchema);
+    const origin = normalizeString(tool.origin);
 
     const hasInvalidName = !isWebMcpGatewayToolName(name) || seenNames.has(name);
+    const hasUnverifiedOrigin = origin === '' || origin !== verifiedTabOrigin;
 
-    if (hasInvalidName || normalizedSchema === undefined) {
+    if (hasInvalidName || normalizedSchema === undefined || hasUnverifiedOrigin) {
       omittedNames.push(name);
     } else {
       seenNames.add(name);
 
       const title = normalizeString(tool.title);
       const description = normalizeString(tool.description);
-      const origin = normalizeString(tool.origin);
       const definitionSignature = buildWebMcpDefinitionSignature(tool);
 
       routes.set(name, {
         definitionSignature,
         documentId,
-        origin,
+        origin: verifiedTabOrigin,
         tabId,
       });
       gatewayTools.push({

@@ -88,7 +88,6 @@ import { useGatewayModels } from './use-gateway-models';
 import { loadRemoteMcpStore } from '@/src/shared/remote-mcp-storage';
 import { buildRemoteMcpToolDefinitions } from '@/src/shared/remote-mcp-tools';
 import { connectAndPersistRemoteMcpServer } from './remote-mcp-client';
-import { toRemoteMcpToolCallEvents } from './agent-tool-call-events';
 import { executeRemoteMcpToolCall } from './agent-remote-mcp-tool-runtime';
 import { useAgentMemories } from './use-agent-memories';
 import { useAgentWorkflows } from './use-agent-workflows';
@@ -871,13 +870,12 @@ export const AgentChatPanel = ({
         },
         onUsage: runState.updateRunUsage,
         organizationId,
+        remoteMcpRoutes,
         remoteMcpTools,
         selectedTabId: runSelectedTabId,
         signal: runState.abort.signal,
         supportsImages: runSelectedModel?.supportsImages === true,
         thinkingEffort: runThinkingEffort,
-        toRemoteMcpToolCallEvents: toolCalls =>
-          toRemoteMcpToolCallEvents(toolCalls, remoteMcpRoutes),
         updateAssistantMessage: runState.updateRunAssistantMessage,
         updateThinkingBlock: runState.updateRunThinkingBlock,
         workflowToolContext: {

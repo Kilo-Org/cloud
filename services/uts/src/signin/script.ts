@@ -382,7 +382,8 @@ const SCRIPT = `'use strict';
     unknown_code: 'That code is unknown or has expired. Check the code on your device.',
     too_many_attempts: 'Too many wrong codes. Try again in an hour.',
     rate_limited: 'Too many recent authorizations. Wait a minute and retry.',
-    grant_limit: 'Too many grants. Disconnect an existing sign-in and retry.',
+    grant_limit:
+      'This account has too many active sign-ins and apps. Remove one you no longer use, wait about 20 minutes, then start a new sign-in on your device.',
     session_changed: 'Your sign-in changed. Go back and enter the code again.',
     gate_required: 'This sign-in needs a passkey check first. Try again.',
     consent_required: 'Tick each box to allow this access.',
@@ -396,6 +397,7 @@ const SCRIPT = `'use strict';
     const code = typeof data.error === 'string' ? data.error : 'failed';
     const error = new Error(DECISION_ERRORS[code] || 'The decision did not go through.');
     error.settled = DECISION_SETTLED.includes(code);
+    if (typeof data.manage_url === 'string') error.manageUrl = data.manage_url;
     return error;
   };
 
@@ -723,6 +725,7 @@ const SCRIPT = `'use strict';
   const deviceApprove = document.getElementById('device-approve');
   const deviceActions = document.getElementById('device-actions');
   const deviceConsent = document.getElementById('device-consent');
+  const deviceManage = document.getElementById('device-manage-devices');
   const signOutForm = document.getElementById('device-sign-out-form');
   // The approval controls of a third-party page: nothing there can be ticked or chosen once the
   // session cannot approve, while Deny stays usable.
@@ -809,6 +812,11 @@ const SCRIPT = `'use strict';
   const deviceDecision = async (approve, source) => {
     if (deviceInFlight || deviceDecided) return;
     deviceInFlight = true;
+    // Only the refusal that names a management page shows it: every attempt starts without one.
+    if (deviceManage) {
+      deviceManage.hidden = true;
+      deviceManage.removeAttribute('href');
+    }
     deviceSet(true);
     if (deviceActions) deviceActions.setAttribute('aria-busy', 'true');
     try {
@@ -853,6 +861,10 @@ const SCRIPT = `'use strict';
         showUnavailable();
       } else {
         status('That did not work: ' + passkeyMessage(error));
+        if (deviceManage && error instanceof Error && typeof error.manageUrl === 'string') {
+          deviceManage.setAttribute('href', error.manageUrl);
+          deviceManage.hidden = false;
+        }
       }
       if (settled) deviceSettle();
       else {

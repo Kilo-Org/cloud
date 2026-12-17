@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- One page-side probe answers every Firefox gate read; splitting its branches would split the serialized function. */
 /**
  * The page side of the agent gate's probes on a browser without a debugger
  * protocol (Firefox), run by `scripting.executeScript` in the content-script
@@ -18,16 +19,19 @@ interface ProbeBox {
   readonly width: number;
 }
 
-export const runIsolatedAgentProbe = (kind: string, selector: string): string => {
-  const { runtime } =
-    (
-      globalThis as typeof globalThis & {
-        browser?: { runtime?: { getFrameId?: (target: unknown) => number } };
-      }
-    ).browser ?? {};
-  const frameIdOf = (target: unknown): number | null => {
+export const runIsolatedAgentProbe = (
+  kind: string,
+  selector: string,
+  target?: unknown
+): string | Element | null => {
+  const frameIdOf = (frameNode: unknown): number | null => {
     try {
-      const id = runtime?.getFrameId?.(target);
+      const runtime = (
+        globalThis as typeof globalThis & {
+          browser?: { runtime?: { getFrameId?: (target: unknown) => number } };
+        }
+      ).browser?.runtime;
+      const id = runtime?.getFrameId?.(frameNode);
 
       return id === undefined || id < 0 ? null : id;
     } catch {
@@ -37,6 +41,44 @@ export const runIsolatedAgentProbe = (kind: string, selector: string): string =>
   // `tagName` is upper case only for HTML documents; an XHTML page reports `iframe`, so names come from the namespace.
   const htmlNameOf = (element: Element): string =>
     element.namespaceURI === 'http://www.w3.org/1999/xhtml' ? element.localName : '';
+  // Playwright's `follow-label` retarget: a node inside a button-like control acts on that control, and a label, or a node inside one, acts on the control the label names.
+  const retarget = (node: Node): Element | null => {
+    // eslint-disable-next-line typescript/no-unsafe-type-assertion -- nodeType 1 is an Element
+    let element = node.nodeType === 1 ? (node as Element) : node.parentElement;
+
+    if (!element) {
+      return null;
+    }
+
+    if (
+      !element.matches('input, textarea, select') &&
+      // eslint-disable-next-line typescript/no-unsafe-type-assertion -- isContentEditable is on HTMLElement
+      !(element as HTMLElement).isContentEditable
+    ) {
+      element = element.closest('button, [role=button], [role=checkbox], [role=radio]') ?? element;
+    }
+
+    if (
+      !element.matches(
+        'a, input, textarea, button, select, [role=link], [role=button], [role=checkbox], [role=radio]'
+      ) &&
+      // eslint-disable-next-line typescript/no-unsafe-type-assertion -- isContentEditable is on HTMLElement
+      !(element as HTMLElement).isContentEditable
+    ) {
+      const label = element.closest('label');
+
+      if (label !== null) {
+        // eslint-disable-next-line typescript/no-unsafe-type-assertion -- closest('label') is an HTMLLabelElement
+        const { control } = label as HTMLLabelElement;
+
+        if (control) {
+          element = control;
+        }
+      }
+    }
+
+    return element;
+  };
   const kindOf = (element: Element): string | null => {
     const type = (element.getAttribute('type') ?? '').toLowerCase();
 
@@ -61,13 +103,24 @@ export const runIsolatedAgentProbe = (kind: string, selector: string): string =>
       : null;
   };
   const classify = (element: Element) => {
-    const own = kindOf(element);
-    const form = element.closest('form');
-    const role = element.getAttribute('role') ?? '';
-    const type = (element.getAttribute('type') ?? '').toLowerCase();
+    const control = retarget(element) ?? element;
+    const fields: { kind: string }[] = [];
+    const candidates = control === element ? [element] : [element, control];
+
+    for (const candidate of candidates) {
+      const fieldKind = kindOf(candidate);
+
+      if (fieldKind !== null) {
+        fields.push({ kind: fieldKind });
+      }
+    }
+
+    const form = control.closest('form');
+    const role = control.getAttribute('role') ?? '';
+    const type = (control.getAttribute('type') ?? '').toLowerCase();
     const isSubmit =
-      htmlNameOf(element) === 'button' ||
-      (htmlNameOf(element) === 'input' && (type === 'submit' || type === 'image')) ||
+      htmlNameOf(control) === 'button' ||
+      (htmlNameOf(control) === 'input' && (type === 'submit' || type === 'image')) ||
       (role === 'button' && form !== null);
     const paymentFormSubmit =
       isSubmit &&
@@ -76,7 +129,7 @@ export const runIsolatedAgentProbe = (kind: string, selector: string): string =>
         input => kindOf(input) === 'payment'
       );
 
-    return { fields: own === null ? [] : [{ kind: own }], paymentFormSubmit };
+    return { fields, paymentFormSubmit };
   };
   const boxOf = (element: Element): ProbeBox => {
     const rect = element.getBoundingClientRect();
@@ -118,13 +171,21 @@ export const runIsolatedAgentProbe = (kind: string, selector: string): string =>
   }
 
   if (kind === 'focused') {
-    let element = document.activeElement;
+    let current: Document = document;
+    let element: Element | null = current.activeElement;
 
-    while (element instanceof HTMLIFrameElement) {
+    while (element !== null) {
+      const name = htmlNameOf(element);
+
+      if (name !== 'iframe' && name !== 'frame') {
+        return JSON.stringify({ probe: classify(element) });
+      }
+
       let inner: Document | null = null;
 
       try {
-        inner = element.contentDocument;
+        // eslint-disable-next-line typescript/no-unsafe-type-assertion -- only iframe/frame elements reach this branch
+        inner = (element as HTMLIFrameElement).contentDocument;
       } catch {
         inner = null;
       }
@@ -133,10 +194,59 @@ export const runIsolatedAgentProbe = (kind: string, selector: string): string =>
         return JSON.stringify({ frameId: frameIdOf(element) });
       }
 
-      element = inner.activeElement;
+      current = inner;
+      element = current.activeElement;
     }
 
-    return JSON.stringify(element === null ? {} : { probe: classify(element) });
+    return JSON.stringify({});
+  }
+
+  if (kind === 'values') {
+    const values: string[] = [];
+    const inputs = [...document.querySelectorAll('input, textarea, select')];
+
+    for (const input of inputs) {
+      if (kindOf(input) !== null) {
+        // eslint-disable-next-line typescript/no-unsafe-type-assertion -- input, textarea and select all carry value
+        const value = String((input as HTMLInputElement).value);
+
+        if (value !== '') {
+          values.push(value);
+        }
+      }
+    }
+
+    return JSON.stringify({ values });
+  }
+
+  if (kind === 'classify') {
+    // eslint-disable-next-line typescript/no-unsafe-type-assertion -- Runtime.callFunctionOn passes the element
+    return JSON.stringify(classify(target as Element));
+  }
+
+  if (kind === 'retarget') {
+    // eslint-disable-next-line typescript/no-unsafe-type-assertion -- Runtime.callFunctionOn passes the node
+    return retarget(target as Node);
+  }
+
+  if (kind === 'field-boxes') {
+    // eslint-disable-next-line id-length -- a frame box carries x/y, like the CDP box model it comes from
+    const boxes: { height: number; width: number; x: number; y: number }[] = [];
+    const inputs = [...document.querySelectorAll('input')];
+
+    for (const input of inputs) {
+      if (kindOf(input) !== null) {
+        const rect = input.getBoundingClientRect();
+
+        if (rect.width > 0 && rect.height > 0) {
+          // eslint-disable-next-line id-length -- a frame box carries x/y, like the CDP box model it comes from
+          boxes.push({ height: rect.height, width: rect.width, x: rect.left, y: rect.top });
+        }
+      }
+    }
+
+    // oxlint-disable-next-line unicorn/prefer-global-this -- the debugger probe expression runs with the page's `window`.
+    return JSON.stringify({ boxes, scrollX: window.scrollX || 0, scrollY: window.scrollY || 0 });
   }
 
   if (kind === 'presence') {

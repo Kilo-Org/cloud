@@ -136,7 +136,7 @@ describe('GitHub signing key cleanup outbox (simulated KMS manager)', () => {
     await expect(db.select().from(github_signing_key_cleanups)).resolves.toEqual([]);
   });
 
-  it.each(['InvalidKeyAdminCredentials', 'InvalidKeyAdminRole', 'KmsKeyNotAllowed'])(
+  it.each(['WebIdentityRejected', 'InvalidKeyAdminRole', 'KmsKeyNotAllowed'])(
     'preserves and retries a cleanup after %s',
     async code => {
       await enqueueGitHubSigningKeyCleanup(db, KEY_ARN_1, 'replaced');

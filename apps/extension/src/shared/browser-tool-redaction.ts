@@ -137,7 +137,7 @@ const jsonValueUnion = z.union([
 /** A zod schema matching the JSON value union, built once at module init. */
 const jsonValueSchema: z.ZodType<JsonValue> = z.lazy(() => jsonValueUnion as z.ZodType<JsonValue>);
 
-const isJsonContainer = (value: JsonValue): value is Exclude<JsonValue, null> =>
+const isJsonContainer = (value: JsonValue): value is JsonValue[] | JsonObject =>
   value !== null && (Array.isArray(value) || value instanceof Object);
 
 /** A parsed JSON string leaf, as opposed to a number, boolean, null, array, or object. */
@@ -156,7 +156,7 @@ interface RedactedJson {
   readonly value: JsonValue;
 }
 
-const redactJsonContainer = (value: Exclude<JsonValue, null>): RedactedJson => {
+const redactJsonContainer = (value: JsonValue[] | JsonObject): RedactedJson => {
   if (Array.isArray(value)) {
     let changed = false;
 
@@ -183,9 +183,7 @@ const redactJsonContainer = (value: Exclude<JsonValue, null>): RedactedJson => {
   let changed = false;
   const result: JsonObject = {};
 
-  for (const [key, rawEntry] of Object.entries(value)) {
-    const entry: JsonValue = jsonValueSchema.parse(rawEntry);
-
+  for (const [key, entry] of Object.entries(value)) {
     if (matchesAnyFragment(key, REPLACED_BODY_KEY_FRAGMENTS)) {
       result[key] = BODY_MASK;
       changed = true;

@@ -82,6 +82,25 @@ describe('body redaction', () => {
     );
   });
 
+  it('redacts nested JSON objects across arbitrary depth', () => {
+    expect(
+      redactSensitiveBody(
+        '{"outer":{"inner":{"token":"t-1","label":"kept"},"list":[{"secret":"s-1"}]}}'
+      )
+    ).toBe(
+      JSON.stringify(
+        {
+          outer: {
+            inner: { token: '[REDACTED]', label: 'kept' },
+            list: [{ secret: '[REDACTED]' }],
+          },
+        },
+        null,
+        2
+      )
+    );
+  });
+
   it('replaces every private-key field spelling in JSON bodies', () => {
     expect(
       redactSensitiveBody(

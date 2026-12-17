@@ -629,7 +629,7 @@
         "intendedScripts": [],
         "ttlSeconds": 3600,
         "maxActive": 1,
-        "maxPerHour": 12
+        "maxPerHour": 30
       }
     ]
   },
@@ -3181,7 +3181,7 @@
           "statuses": "read",
           "workflows": "write"
         },
-        "maxPerHour": 60
+        "maxPerHour": 240
       },
       {
         "grant": "github-app-token",
@@ -3197,7 +3197,7 @@
           "statuses": "read",
           "workflows": "write"
         },
-        "maxPerHour": 60
+        "maxPerHour": 240
       },
       {
         "grant": "github-app-token",
@@ -3212,7 +3212,7 @@
           "checks": "read",
           "statuses": "read"
         },
-        "maxPerHour": 60
+        "maxPerHour": 240
       }
     ]
   },

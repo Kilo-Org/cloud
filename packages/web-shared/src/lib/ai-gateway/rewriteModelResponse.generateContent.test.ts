@@ -14,7 +14,7 @@ const freeUsageContext = {
   requested_model: 'requested-model',
   provider: 'openrouter',
   is_free: true,
-  custom_llm_pricing: null,
+  pricing: null,
   user_byok: false,
   api_kind: 'generate_content',
 } satisfies RewriteResponseParams['usageContext'];
@@ -182,7 +182,7 @@ describe('rewriteModelResponse_GenerateContent JSON', () => {
           is_free: false,
           provider: 'direct-byok',
           user_byok: true,
-          direct_byok_pricing: priced
+          pricing: priced
             ? [
                 {
                   start_context_length: 0,
@@ -192,7 +192,7 @@ describe('rewriteModelResponse_GenerateContent JSON', () => {
                   cache_read: 0.5,
                 },
               ]
-            : undefined,
+            : null,
         },
       });
       expect((await result.json()).usageMetadata).toMatchObject({

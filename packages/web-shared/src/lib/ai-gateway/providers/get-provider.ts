@@ -140,10 +140,8 @@ export type ProviderRoute = {
    *  outside Kilo credits pays for the request, such as the ChatGPT
    *  subscription, while abuse and organization policy checks still apply. */
   skipBalanceCheck?: boolean;
-  /** What Kilo bills for the route instead of the model's own pricing. Set on partner routes. */
-  customLlmPricing?: ModelPricing;
-  /** The serving key's upstream rates, for reporting only. */
-  directByokPricing?: ModelPricing;
+  /** Direct BYOK rates estimate missing quotes; custom and partner rates set the billed price. */
+  pricing?: ModelPricing;
   /** What the organization policy checks when a direct BYOK key serves a catalog id. */
   directByokPolicyTarget?: DirectByokPolicyTarget;
   /** Called when the route's upstream answers with a failure the client did not cause by leaving. */
@@ -292,7 +290,7 @@ async function directByokRoute(
   });
   return {
     provider: createDirectByokGatewayProvider(directByok, directByokModel, upstream),
-    directByokPricing: directByokModel.pricing,
+    pricing: directByokModel.pricing,
     userByok: [{ decryptedAPIKey: credential.decryptedAPIKey, providerId: credential.providerId }],
     // The key's owner pays its upstream, never Kilo, whatever the id looks like: a bespoke id is
     // named by its provider or organization, and catalog-mode keys never serve free models.
@@ -487,6 +485,7 @@ async function resolveCustomLlmProvider(
   );
   return servedBy({
     provider: isPublic ? withoutPaidServerFeatures(provider) : provider,
+    pricing: definition.pricing,
     userByok: null,
     isFree: await isFreeModel(customLlm.public_id),
     bypassAccessCheck: !isPublic,
@@ -640,7 +639,7 @@ async function resolvePartnerRoute(
     userByok: null,
     isFree,
     bypassAccessCheck: false,
-    customLlmPricing: definition.pricing,
+    pricing: definition.pricing,
     ...(session ? { onUpstreamFailure: () => rememberPartnerUpstreamError(session) } : {}),
   };
 }

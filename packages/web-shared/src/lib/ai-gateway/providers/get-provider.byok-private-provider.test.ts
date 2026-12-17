@@ -262,7 +262,7 @@ describe('getProvider for a private provider model id', () => {
         inferenceProviderId: PRIVATE_PROVIDER_ID,
       },
       userByok: [{ decryptedAPIKey: CREDENTIALS, providerId: PRIVATE_PROVIDER_ID }],
-      directByokPricing: definition.models[0].pricing,
+      pricing: definition.models[0].pricing,
       isFree: false,
       bypassAccessCheck: true,
     });

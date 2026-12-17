@@ -603,7 +603,6 @@ export async function handleLlmProxyRequest(
     provider: route.provider.type,
     requested_model: effectiveModelIdLowerCased,
     is_free: route.isFree,
-    custom_llm_pricing: route.customLlmPricing ?? customLlm?.definition.pricing ?? null,
     promptInfo,
     reasoning_setting: extractReasoningSetting(requestBodyParsed.body),
     isStreaming: requestBodyParsed.body.stream === true,
@@ -751,13 +750,8 @@ export async function handleLlmProxyRequest(
   // A Kilo-credits fallback after failed BYOK attempts is billed like any Kilo-paid request. Its
   // free class matches the BYOK route's, since catalog-mode keys never serve free models.
   usageContext.user_byok = !!providerContext.userByok;
-  usageContext.direct_byok_pricing = providerContext.directByokPricing
-    ? resolveRequestPricing(providerContext.directByokPricing, requestStartDate)
-    : undefined;
-  // A partner route bills its own pricing; the gateway route it fails over to bills the model's.
-  const customPricing = providerContext.customLlmPricing ?? customLlm?.definition.pricing;
-  usageContext.custom_llm_pricing = customPricing
-    ? resolveRequestPricing(customPricing, requestStartDate)
+  usageContext.pricing = providerContext.pricing
+    ? resolveRequestPricing(providerContext.pricing, requestStartDate)
     : null;
 
   return await respondToUpstream({

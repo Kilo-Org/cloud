@@ -1063,7 +1063,7 @@ describe('usage accounting error reports', () => {
       reasoning_setting: null,
       inference_region: null,
       ttfb_ms: null,
-      custom_llm_pricing: null,
+      pricing: null,
       organizationId: undefined,
       ...overrides,
     });
@@ -1265,7 +1265,7 @@ describe('logMicrodollarUsage', () => {
       project_id: null,
       requested_model: 'anthropic/claude-3.7-sonnet',
       is_free: false,
-      custom_llm_pricing: null,
+      pricing: null,
       promptInfo: { system_prompt_kind: null },
       status_code: 200,
       editor_name: null,
@@ -1528,7 +1528,7 @@ describe('logMicrodollarUsage', () => {
         {
           ...context,
           provider: 'vercel',
-          custom_llm_pricing: [
+          pricing: [
             {
               start_context_length: 0,
               input: 0,
@@ -3137,7 +3137,7 @@ describe('logMicrodollarUsage', () => {
         provider: 'custom',
         requested_model: 'acme/priced-custom-model',
         is_free: false,
-        custom_llm_pricing: [
+        pricing: [
           {
             start_context_length: 0,
             input: 2,
@@ -3202,7 +3202,7 @@ describe('logMicrodollarUsage', () => {
           provider: 'partner',
           requested_model: 'moonshotai/kimi-k2.6',
           is_free: false,
-          custom_llm_pricing: [
+          pricing: [
             {
               start_context_length: 0,
               input: 2,
@@ -3363,7 +3363,7 @@ describe('logMicrodollarUsage', () => {
         user_byok: true,
         isStreaming: false,
         requested_model: 'opencode-go/deepseek-v4.1-flash',
-        direct_byok_pricing: [{ start_context_length: 0, input: 0.15, output: 0.6 }],
+        pricing: [{ start_context_length: 0, input: 0.15, output: 0.6 }],
       },
       undefined,
       { ...OPENROUTER, type: 'direct-byok', inferenceProviderId: 'opencode-go' }
@@ -3465,7 +3465,7 @@ describe('logMicrodollarUsage', () => {
             user_byok: true,
             isStreaming,
             requested_model: 'neuralwatt/upstream-model',
-            direct_byok_pricing: [
+            pricing: [
               {
                 start_context_length: 0,
                 input: 0.75,
@@ -3710,7 +3710,7 @@ describe('logMicrodollarUsage', () => {
       google_user_email: 'byok-non-inference-custom-pricing@example.com',
     });
     const usageStats = { ...BASE_USAGE_STATS, messageId: null, cost_mUsd: 12_316 };
-    const customLlmPricing: ModelPricing = [
+    const pricing: ModelPricing = [
       {
         start_context_length: 0,
         input: 2,
@@ -3718,18 +3718,17 @@ describe('logMicrodollarUsage', () => {
         cache_read: 0.5,
       },
     ];
-    const customInferenceCost_mUsd = calculateTieredCost_mUsd(
-      customLlmPricing,
-      'acme/custom-priced',
-      { ...usageStats, cost_mUsd: 5316 }
-    );
+    const customInferenceCost_mUsd = calculateTieredCost_mUsd(pricing, 'acme/custom-priced', {
+      ...usageStats,
+      cost_mUsd: 5316,
+    });
 
     const result = await processTokenData(
       { ...usageStats, nonInferenceCost_mUsd: 7000 },
       {
         ...createBaseUsageContext(user),
         requested_model: 'acme/custom-priced',
-        custom_llm_pricing: customLlmPricing,
+        pricing,
       }
     );
 
@@ -3964,7 +3963,7 @@ describe('toInsertableDbUsageRecord NUL-byte sanitization', () => {
       project_id: null,
       requested_model: 'provider/requested-model',
       is_free: false,
-      custom_llm_pricing: null,
+      pricing: null,
       promptInfo: { system_prompt_kind: null },
       status_code: null,
       editor_name: 'vscode',
@@ -4170,7 +4169,7 @@ describe('toInsertableDbUsageRecord header-derived metadata bounds', () => {
     project_id: null,
     requested_model: 'provider/requested-model',
     is_free: false,
-    custom_llm_pricing: null,
+    pricing: null,
     promptInfo: { system_prompt_kind: null },
     status_code: 200,
     editor_name: null,

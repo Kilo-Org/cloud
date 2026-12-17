@@ -68,7 +68,7 @@ const freeUsageContext = {
   requested_model: 'upstream-model',
   provider: 'openrouter',
   is_free: true,
-  custom_llm_pricing: null,
+  pricing: null,
   user_byok: false,
   api_kind: 'chat_completions',
 } satisfies RewriteResponseParams['usageContext'];
@@ -435,7 +435,7 @@ describe.each(timeoutEffortRequests)('$name timeout effort guidance', ({ request
       kind: request.kind,
       isFree: false,
       userByok: false,
-      customLlmPricing: null,
+      pricing: null,
       logging: {
         usage_id: crypto.randomUUID(),
         user: null,
@@ -2334,7 +2334,7 @@ describe('Vercel provider metadata rewriting', () => {
             kind: shape.kind,
             isFree: false,
             userByok: false,
-            customLlmPricing: null,
+            pricing: null,
             logging: makeLogging(),
             responseTransforms: null,
           });
@@ -2365,7 +2365,7 @@ describe('Vercel provider metadata rewriting', () => {
         kind: 'chat_completions',
         isFree: false,
         userByok: false,
-        customLlmPricing: null,
+        pricing: null,
         logging: makeLogging(),
         responseTransforms: null,
       });
@@ -2388,7 +2388,7 @@ describe('Vercel provider metadata rewriting', () => {
       kind: 'chat_completions',
       isFree: false,
       userByok: false,
-      customLlmPricing: null,
+      pricing: null,
       logging: makeLogging(),
       responseTransforms: null,
     });
@@ -2428,7 +2428,7 @@ describe.each(usageShapes)('$kind custom model reasoning prices', shape => {
         api_kind: shape.kind,
         user_byok: false,
         is_free: false,
-        custom_llm_pricing: [{ start_context_length: 0, input: 1, output: 2, reasoning: 5 }],
+        pricing: [{ start_context_length: 0, input: 1, output: 2, reasoning: 5 }],
       },
       { ...shape.tokens, ...details }
     );
@@ -2450,8 +2450,7 @@ describe.each(usageShapes)('$kind billed usage normalization', shape => {
           is_free: false,
           user_byok: true,
           api_kind: shape.kind,
-          custom_llm_pricing: null,
-          direct_byok_pricing: [{ ...CUSTOM_LLM_TIERS[0], reasoning: 4.75 }],
+          pricing: [{ ...CUSTOM_LLM_TIERS[0], reasoning: 4.75 }],
         },
         {
           ...shape.tokens,
@@ -2477,8 +2476,7 @@ describe.each(usageShapes)('$kind billed usage normalization', shape => {
           is_free: false,
           user_byok: true,
           api_kind: shape.kind,
-          custom_llm_pricing: null,
-          direct_byok_pricing: CUSTOM_LLM_TIERS,
+          pricing: CUSTOM_LLM_TIERS,
         },
         { ...shape.tokens, opencode: { list_cost: 0.0000001 } },
         { provider_metadata: { gateway: { marketCost: '0.5' } } }
@@ -2501,8 +2499,7 @@ describe.each(usageShapes)('$kind billed usage normalization', shape => {
           is_free: false,
           user_byok: true,
           api_kind: shape.kind,
-          custom_llm_pricing: null,
-          direct_byok_pricing: CUSTOM_LLM_TIERS,
+          pricing: CUSTOM_LLM_TIERS,
         },
         { ...shape.tokens, cost: 0, opencode }
       );
@@ -2533,8 +2530,7 @@ describe.each(usageShapes)('$kind billed usage normalization', shape => {
           is_free: false,
           user_byok: true,
           api_kind: shape.kind,
-          custom_llm_pricing: null,
-          direct_byok_pricing: CUSTOM_LLM_TIERS,
+          pricing: CUSTOM_LLM_TIERS,
         },
         { ...shape.tokens },
         { provider_metadata: { gateway } }
@@ -2561,8 +2557,7 @@ describe.each(usageShapes)('$kind billed usage normalization', shape => {
             is_free: false,
             user_byok: true,
             api_kind: shape.kind,
-            custom_llm_pricing: null,
-            direct_byok_pricing: CUSTOM_LLM_TIERS,
+            pricing: CUSTOM_LLM_TIERS,
           },
           {
             ...shape.tokens,
@@ -2593,7 +2588,7 @@ describe.each(usageShapes)('$kind billed usage normalization', shape => {
             model: 'acme/custom-model',
             isFree: false,
             userByok: false,
-            customLlmPricing: CUSTOM_LLM_TIERS,
+            pricing: CUSTOM_LLM_TIERS,
             cost: 2.419167,
           },
           {
@@ -2601,10 +2596,10 @@ describe.each(usageShapes)('$kind billed usage normalization', shape => {
             model: 'acme/custom-model',
             isFree: false,
             userByok: true,
-            customLlmPricing: CUSTOM_LLM_TIERS,
+            pricing: CUSTOM_LLM_TIERS,
             cost: 0,
           },
-        ])('$name', async ({ model, isFree, userByok, customLlmPricing, cost }) => {
+        ])('$name', async ({ model, isFree, userByok, pricing, cost }) => {
           const usesMetadataCost = provider === 'vercel' && shape.kind !== 'chat_completions';
           // On BYOK, OpenRouter charges its 5% fee and Vercel charges nothing.
           const gatewayCost = upstreamByok ? (provider === 'openrouter' ? 0.06 : 0) : 1.2;
@@ -2643,7 +2638,7 @@ describe.each(usageShapes)('$kind billed usage normalization', shape => {
               requested_model: model,
               provider,
               is_free: isFree,
-              custom_llm_pricing: customLlmPricing ?? null,
+              pricing: pricing ?? null,
               user_byok: userByok,
               api_kind: shape.kind,
             },
@@ -2701,7 +2696,7 @@ describe.each(usageShapes)('$kind billed usage normalization', shape => {
             requested_model: 'openai/gpt-5',
             provider,
             is_free: false,
-            custom_llm_pricing: null,
+            pricing: null,
             user_byok: false,
             api_kind: shape.kind,
           },
@@ -2727,7 +2722,7 @@ describe.each(usageShapes)('$kind billed usage normalization', shape => {
             requested_model: model,
             provider,
             is_free: false,
-            custom_llm_pricing: null,
+            pricing: null,
             user_byok: false,
             api_kind: shape.kind,
           },
@@ -2758,7 +2753,7 @@ describe.each(usageShapes)('$kind billed usage normalization', shape => {
             requested_model: 'openai/gpt-5',
             provider: 'vercel',
             is_free: false,
-            custom_llm_pricing: null,
+            pricing: null,
             user_byok: false,
             api_kind: shape.kind,
           },
@@ -2794,7 +2789,7 @@ describe.each(usageShapes)('$kind billed usage normalization', shape => {
             requested_model: 'openai/gpt-5',
             provider: 'vercel',
             is_free: false,
-            custom_llm_pricing: null,
+            pricing: null,
             user_byok: userByok,
             api_kind: shape.kind,
           },
@@ -2869,7 +2864,7 @@ test.each(['openrouter', 'vercel'] as const)(
         requested_model: 'acme/custom-model',
         provider,
         is_free: false,
-        custom_llm_pricing: CUSTOM_LLM_TIERS,
+        pricing: CUSTOM_LLM_TIERS,
         user_byok: false,
         api_kind: 'messages',
       },
@@ -2910,7 +2905,7 @@ test.each(['provider_metadata', 'providerMetadata'])(
         requested_model: 'requested-model',
         provider: 'vercel',
         is_free: false,
-        custom_llm_pricing: null,
+        pricing: null,
         user_byok: false,
         api_kind: 'messages',
       },
@@ -2986,7 +2981,7 @@ describe.each(usageShapes.filter(shape => shape.kind !== 'chat_completions'))(
             requested_model: 'requested-model',
             provider: 'vercel',
             is_free: false,
-            custom_llm_pricing: null,
+            pricing: null,
             user_byok: false,
             api_kind: shape.kind,
           },
@@ -3111,7 +3106,7 @@ describe('rewriteModelResponse', () => {
         kind: shape.kind,
         isFree,
         userByok,
-        customLlmPricing: null,
+        pricing: null,
         logging: makeLogging({
           request: {
             kind: shape.kind,
@@ -3143,7 +3138,7 @@ describe('rewriteModelResponse', () => {
       kind: 'chat_completions',
       isFree: false,
       userByok: false,
-      customLlmPricing: null,
+      pricing: null,
       logging: makeLogging({ organization_id: KILO_ORGANIZATION_ID }),
       responseTransforms: null,
     });
@@ -3173,7 +3168,7 @@ describe('rewriteModelResponse', () => {
       kind: 'chat_completions',
       isFree: false,
       userByok: false,
-      customLlmPricing: null,
+      pricing: null,
       logging: makeLogging({ organization_id: '00000000-0000-0000-0000-000000000000' }),
       responseTransforms: null,
     });
@@ -3198,7 +3193,7 @@ describe('rewriteModelResponse', () => {
       kind: 'chat_completions',
       isFree: true,
       userByok: false,
-      customLlmPricing: null,
+      pricing: null,
       logging: makeLogging(),
       responseTransforms: null,
     });
@@ -3218,7 +3213,7 @@ describe('rewriteModelResponse', () => {
       kind: 'chat_completions',
       isFree: true,
       userByok: false,
-      customLlmPricing: null,
+      pricing: null,
       logging: makeLogging(),
       responseTransforms: null,
     });
@@ -3240,7 +3235,7 @@ describe('rewriteModelResponse', () => {
       kind: 'chat_completions',
       isFree: false,
       userByok: false,
-      customLlmPricing: CUSTOM_LLM_TIERS,
+      pricing: CUSTOM_LLM_TIERS,
       logging: makeLogging(),
       responseTransforms: null,
     });
@@ -3260,7 +3255,7 @@ describe('rewriteModelResponse', () => {
       kind: 'chat_completions',
       isFree: false,
       userByok: false,
-      customLlmPricing: null,
+      pricing: null,
       logging: makeLogging({ organization_id: '00000000-0000-0000-0000-000000000000' }),
       responseTransforms: null,
     });
@@ -3277,7 +3272,7 @@ describe('rewriteModelResponse', () => {
       kind: 'chat_completions',
       isFree: false,
       userByok: false,
-      customLlmPricing: null,
+      pricing: null,
       logging: makeLogging(),
       responseTransforms: null,
     });
@@ -3296,7 +3291,7 @@ describe('rewriteModelResponse', () => {
         kind: 'chat_completions',
         isFree: false,
         userByok: false,
-        customLlmPricing: null,
+        pricing: null,
         logging: makeLogging({
           user: { id: 'test-user', google_user_email: email } as RequestLoggingParams['user'],
         }),
@@ -3316,7 +3311,7 @@ describe('rewriteModelResponse', () => {
       kind: 'chat_completions',
       isFree: true,
       userByok: false,
-      customLlmPricing: null,
+      pricing: null,
       logging: makeLogging(),
       responseTransforms: null,
     });
@@ -3334,7 +3329,7 @@ describe('rewriteModelResponse', () => {
       kind: 'chat_completions',
       isFree: true,
       userByok: false,
-      customLlmPricing: null,
+      pricing: null,
       logging: makeLogging(),
       responseTransforms: null,
     });
@@ -3502,7 +3497,7 @@ describe('api_request_log_2 storage', () => {
         kind,
         isFree: true,
         userByok: false,
-        customLlmPricing: null,
+        pricing: null,
         logging,
         responseTransforms: null,
       });
@@ -3542,7 +3537,7 @@ describe('api_request_log_2 storage', () => {
       kind: 'responses',
       isFree: false,
       userByok: true,
-      customLlmPricing: null,
+      pricing: null,
       logging: storageLogging({
         request: { kind: 'responses', body: { model, input: 'Hello', stream } },
       }),
@@ -3659,7 +3654,7 @@ describe('api_request_log_2 storage', () => {
       kind: request.kind,
       isFree: true,
       userByok: false,
-      customLlmPricing: null,
+      pricing: null,
       logging: storageLogging({ request, enkrypt }),
       responseTransforms: null,
     });
@@ -3706,7 +3701,7 @@ describe('api_request_log_2 storage', () => {
         kind: 'chat_completions',
         isFree: true,
         userByok: false,
-        customLlmPricing: null,
+        pricing: null,
         logging: storageLogging({ enkrypt }),
         responseTransforms: null,
       });
@@ -3739,7 +3734,7 @@ describe('api_request_log_2 storage', () => {
       kind: 'chat_completions',
       isFree: true,
       userByok: false,
-      customLlmPricing: null,
+      pricing: null,
       logging,
       responseTransforms: null,
     });
@@ -4802,7 +4797,7 @@ describe('response ids', () => {
             kind,
             isFree: false,
             userByok: false,
-            customLlmPricing: null,
+            pricing: null,
             logging,
             responseTransforms: null,
           });

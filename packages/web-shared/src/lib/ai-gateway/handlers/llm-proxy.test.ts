@@ -9486,10 +9486,12 @@ describe('custom LLM requests', () => {
     mockedIsAutoTopUpInFlight.mockResolvedValue(false);
   }
 
-  function resolveCustomProvider(isFree: boolean, bypassAccessCheck: boolean) {
+  function resolveCustomProvider(model: CustomLlm, isFree: boolean, bypassAccessCheck: boolean) {
+    mockCustomLlm(model);
     mockedGetProvider.mockResolvedValue(
       providerResult({
         provider: customProvider,
+        pricing: model.definition.pricing,
         userByok: null,
         isFree,
         bypassAccessCheck,
@@ -9499,8 +9501,7 @@ describe('custom LLM requests', () => {
 
   it('blocks a user without balance from a private custom LLM with pricing', async () => {
     setBalance(0);
-    mockCustomLlm(pricedCustomLlm('acme/private-model', false));
-    resolveCustomProvider(false, true);
+    resolveCustomProvider(pricedCustomLlm('acme/private-model', false), false, true);
 
     const response = await handleLlmProxyRequest(
       makeRequest(makeBody('acme/private-model')) as never
@@ -9512,8 +9513,7 @@ describe('custom LLM requests', () => {
 
   it('bills a user with balance for a private custom LLM with pricing', async () => {
     setBalance(1000);
-    mockCustomLlm(pricedCustomLlm('acme/private-model', false));
-    resolveCustomProvider(false, true);
+    resolveCustomProvider(pricedCustomLlm('acme/private-model', false), false, true);
 
     const response = await handleLlmProxyRequest(
       makeRequest(makeBody('acme/private-model')) as never
@@ -9524,17 +9524,16 @@ describe('custom LLM requests', () => {
     expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
       provider: 'custom',
       is_free: false,
-      custom_llm_pricing: pricing,
+      pricing,
     });
     expect(mockedRewriteModelResponse).toHaveBeenCalledWith(
-      expect.objectContaining({ isFree: false, customLlmPricing: pricing })
+      expect.objectContaining({ isFree: false, pricing })
     );
   });
 
   it('serves a private custom LLM with a free id to a user without balance', async () => {
     setBalance(0);
-    mockCustomLlm(customLlm('acme/private-model-free', false));
-    resolveCustomProvider(true, true);
+    resolveCustomProvider(customLlm('acme/private-model-free', false), true, true);
 
     const response = await handleLlmProxyRequest(
       makeRequest(makeBody('acme/private-model-free')) as never
@@ -9544,7 +9543,7 @@ describe('custom LLM requests', () => {
     expect(mockedUpstreamRequest).toHaveBeenCalledTimes(1);
     expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
       is_free: true,
-      custom_llm_pricing: null,
+      pricing: null,
     });
   });
 
@@ -9565,8 +9564,7 @@ describe('custom LLM requests', () => {
   });
 
   it('does not apply free-model rate limiting to a public custom LLM with pricing', async () => {
-    mockCustomLlm(pricedCustomLlm('acme/public-model', true));
-    resolveCustomProvider(false, false);
+    resolveCustomProvider(pricedCustomLlm('acme/public-model', true), false, false);
     mockedIsFreeModelRateLimited.mockResolvedValue(true);
 
     try {
@@ -12235,7 +12233,7 @@ describe('BYOK failover', () => {
       kind: 'provider',
       providerSlug: 'z-ai',
     });
-    direct.directByokPricing = [
+    direct.pricing = [
       {
         start_context_length: 0,
         input: 1,
@@ -12256,9 +12254,9 @@ describe('BYOK failover', () => {
         .mockResolvedValueOnce(upstreamWithStatus(200));
       const response = await handleLlmProxyRequest(makeRequest(makeBody()));
       expect(response.status).toBe(200);
-      const rates = mockedAccountForMicrodollarUsage.mock.calls[0]?.[1].direct_byok_pricing;
+      const rates = mockedAccountForMicrodollarUsage.mock.calls[0]?.[1].pricing;
       expect(rates).toMatchObject([{ input: 2, output: 4 }]);
-      expect(mockedRewriteModelResponse.mock.calls[0]?.[0].directByokPricing).toBe(rates);
+      expect(mockedRewriteModelResponse.mock.calls[0]?.[0].pricing).toBe(rates);
     } finally {
       clock.mockRestore();
     }
@@ -12277,7 +12275,7 @@ describe('BYOK failover', () => {
         kind: 'provider',
         providerSlug: 'z-ai',
       });
-      failoverRoute.directByokPricing = [
+      failoverRoute.pricing = [
         {
           start_context_length: 0,
           input: 1,
@@ -12323,13 +12321,13 @@ describe('BYOK failover', () => {
           provider: 'direct-byok',
           user_byok: true,
           status_code: 200,
-          direct_byok_pricing: failoverRoute.directByokPricing,
+          pricing: failoverRoute.pricing,
         }),
         expect.anything(),
         failoverProvider
       );
       expect(mockedRewriteModelResponse).toHaveBeenCalledWith(
-        expect.objectContaining({ directByokPricing: failoverRoute.directByokPricing })
+        expect.objectContaining({ pricing: failoverRoute.pricing })
       );
     }
   );
@@ -12511,7 +12509,7 @@ describe('BYOK failover', () => {
         userByok: null,
         isFree: false,
         bypassAccessCheck: false,
-        customLlmPricing: partnerPricing,
+        pricing: partnerPricing,
       };
     }
 
@@ -12537,10 +12535,10 @@ describe('BYOK failover', () => {
       expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
         provider: 'partner',
         is_free: false,
-        custom_llm_pricing: partnerPricing,
+        pricing: partnerPricing,
       });
       expect(mockedRewriteModelResponse).toHaveBeenCalledWith(
-        expect.objectContaining({ customLlmPricing: partnerPricing })
+        expect.objectContaining({ pricing: partnerPricing })
       );
     });
 
@@ -12560,10 +12558,10 @@ describe('BYOK failover', () => {
         expect(sentApiKeys()).toEqual(['partner-key', 'kilo-key']);
         expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
           provider: 'openrouter',
-          custom_llm_pricing: null,
+          pricing: null,
         });
         expect(mockedRewriteModelResponse).toHaveBeenCalledWith(
-          expect.objectContaining({ customLlmPricing: null })
+          expect.objectContaining({ pricing: null })
         );
         expect(console.warn).toHaveBeenCalledWith(
           '[route-failover] Upstream failed, trying the next route',
@@ -12742,9 +12740,17 @@ describe('BYOK failover', () => {
       expect(passedSetting()).toBe(expected);
     });
 
-    it('retries a 429 from the BYOK key on Kilo’s route and bills Kilo for it', async () => {
+    it('retries a 429 on Kilo’s route without carrying over the BYOK rates', async () => {
       setOwner({ userSetting: true });
-      const primary = byokRoute('openai', byokProvider('primary-byok-key'));
+      const primary = byokRoute(
+        'zai-coding',
+        byokProvider('primary-byok-key', { type: 'direct-byok' }),
+        {
+          kind: 'provider',
+          providerSlug: 'z-ai',
+        }
+      );
+      primary.pricing = [{ start_context_length: 0, input: 1, output: 2 }];
       const kilo = kiloFallbackRoute();
       mockedGetProvider.mockResolvedValue({
         kind: 'provider',
@@ -12762,9 +12768,12 @@ describe('BYOK failover', () => {
       expect(mockedAccountForMicrodollarUsage).toHaveBeenCalledTimes(1);
       expect(mockedAccountForMicrodollarUsage).toHaveBeenCalledWith(
         expect.anything(),
-        expect.objectContaining({ user_byok: false, status_code: 200 }),
+        expect.objectContaining({ user_byok: false, status_code: 200, pricing: null }),
         expect.anything(),
         kilo.provider
+      );
+      expect(mockedRewriteModelResponse).toHaveBeenCalledWith(
+        expect.objectContaining({ pricing: null })
       );
     });
 

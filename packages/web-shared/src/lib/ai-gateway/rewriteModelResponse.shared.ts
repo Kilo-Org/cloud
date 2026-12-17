@@ -125,13 +125,7 @@ export type RewriteResponseParams = {
 
 export type ResponseUsageContext = Pick<
   MicrodollarUsageContext,
-  | 'requested_model'
-  | 'provider'
-  | 'is_free'
-  | 'user_byok'
-  | 'api_kind'
-  | 'custom_llm_pricing'
-  | 'direct_byok_pricing'
+  'requested_model' | 'provider' | 'is_free' | 'user_byok' | 'api_kind' | 'pricing'
 >;
 
 export type ResponseUsage = {

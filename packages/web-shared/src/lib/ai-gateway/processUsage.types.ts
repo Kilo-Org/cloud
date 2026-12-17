@@ -151,10 +151,8 @@ export type MicrodollarUsageContext = SharedUsageRecordFields & {
   requested_model: string;
   /** Context is immutable and always known; the row column is nullable. */
   readonly is_free: boolean;
-  /** The requested custom LLM's pricing, which takes precedence over custom pricing. */
-  custom_llm_pricing: ModelPricing | null;
-  /** Estimated market rates for a direct BYOK route, never billing overrides. */
-  direct_byok_pricing?: ModelPricing;
+  /** The serving route's rates at request start, after applying any UTC schedule. */
+  pricing: ModelPricing | null;
   promptInfo: PromptInfo;
   /** The row stores the same fact as `streamed`. */
   isStreaming: boolean;

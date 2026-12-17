@@ -16,7 +16,7 @@ const context = {
   api_kind: 'embeddings',
   is_free: false,
   user_byok: false,
-  custom_llm_pricing: null,
+  pricing: null,
 } satisfies ResponseUsageContext;
 
 const upstreamIds: string[] = [];
@@ -344,7 +344,7 @@ describe('rewriteUsageEndpointBody', () => {
       {
         ...context,
         api_kind: 'audio_transcriptions',
-        custom_llm_pricing: [
+        pricing: [
           {
             start_context_length: 0,
             input: 2,
@@ -383,7 +383,7 @@ describe('rewriteUsageEndpointBody', () => {
       body,
       {
         ...context,
-        custom_llm_pricing: [
+        pricing: [
           {
             start_context_length: 0,
             input: 2,
@@ -657,7 +657,7 @@ describe('responseUsageContext', () => {
       requested_model: 'typesafe/jev-1.13',
       is_free: false,
       user_byok: false,
-      custom_llm_pricing: null,
+      pricing: null,
       kiloUserId: 'user-1',
     } as MicrodollarUsageContext;
 
@@ -667,7 +667,7 @@ describe('responseUsageContext', () => {
       requested_model: 'typesafe/jev-1.13',
       is_free: false,
       user_byok: false,
-      custom_llm_pricing: null,
+      pricing: null,
     });
   });
 });

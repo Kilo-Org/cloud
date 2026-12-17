@@ -29,6 +29,6 @@ jobs:
           # workspace, so dissociate copies mirror objects into .git/objects.
           dissociate: true
       - name: Secret Scanning
-        uses: trufflesecurity/trufflehog@7f4e37db2d928c18ddd7ddf0604f8f7d1f5793ec # v3.93.0
+        uses: trufflesecurity/trufflehog@4ef51f69ca6347aaa76a5e64a87eac9c0c909f71 # v3.100.1
         with:
           extra_args: --results=verified,unknown --exclude-paths=.github/trufflehog-exclude-paths.txt

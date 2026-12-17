@@ -55,18 +55,18 @@ jobs:
       - name: Cache the installed trees
         id: ws_cache
         if: steps.detect.outputs.run_migrate != 'false'
-        uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ${{ runner.temp }}/uts-migrate-workspace.tar.zst
           key: ${{ runner.os }}-${{ runner.arch }}-uts-migrate-ws-${{ hashFiles('.nvmrc', '.npmrc', '.pnpmfile.cjs', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', 'services/uts/package.json', 'packages/*/package.json', 'patches/**') }}
 
       - name: Setup pnpm
         if: steps.detect.outputs.run_migrate != 'false' && steps.ws_cache.outputs.cache-hit != 'true'
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Setup Node
         if: steps.detect.outputs.run_migrate != 'false' && steps.ws_cache.outputs.cache-hit != 'true'
-        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: '.nvmrc'
 
@@ -80,7 +80,7 @@ jobs:
         if: steps.detect.outputs.run_migrate != 'false' && steps.ws_cache.outputs.cache-hit != 'true'
         run: find . -path ./.git -prune -o -type d -name node_modules -prune -print | tar --zstd -cf "$RUNNER_TEMP/uts-migrate-workspace.tar.zst" -T -
 
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.detect.outputs.run_migrate != 'false'
         with:
           name: uts-migrate-workspace
@@ -128,7 +128,7 @@ jobs:
 
       - name: Setup Node
         if: needs.build.outputs.run_migrate != 'false'
-        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: '.nvmrc'
 

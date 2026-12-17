@@ -1,8 +1,11 @@
 import { describe, expect, it, jest } from '@jest/globals';
+import { drizzle } from 'drizzle-orm/pg-proxy';
 import {
   computeCreditLotAllocations,
   computeExpiration,
   earliestUnexpiredExpiry,
+  reconcileCreditExpirationsInTransaction,
+  type DrizzleTransaction,
   type ExpiringTransaction,
 } from './credit-expiration';
 
@@ -440,5 +443,185 @@ describe('credit expiration structural work bounds', () => {
     } finally {
       parseSpy.mockRestore();
     }
+  });
+});
+
+describe('credit expiration reconciliation query shape', () => {
+  type ReconcileOwner = {
+    id: string;
+    microdollars_used: number;
+    total_microdollars_acquired: number;
+    next_credit_expiration_at: string | null;
+  };
+  type RecordedQuery = { sql: string; params: unknown[]; method: string };
+
+  function fakeReconcileDb(owner: ReconcileOwner, lots: ExpiringTransaction[]) {
+    const queries: RecordedQuery[] = [];
+    const tx = drizzle(async (sql, params, method) => {
+      queries.push({ sql, params, method });
+      const normalized = sql.toLowerCase();
+      if (normalized.includes('for no key update')) {
+        return {
+          rows: [
+            [
+              owner.id,
+              owner.microdollars_used,
+              owner.total_microdollars_acquired,
+              owner.next_credit_expiration_at,
+            ],
+          ],
+        };
+      }
+      if (normalized.includes('left join lateral')) {
+        let rows = lots.filter(lot => lot.amount_microdollars > 0);
+        if (/expiry_date"?\s+is\s+not\s+null/.test(normalized)) {
+          rows = rows.filter(lot => lot.expiry_date !== null);
+        } else if (/expiry_date"?\s+is\s+null/.test(normalized)) {
+          rows = rows.filter(lot => lot.expiry_date === null);
+        }
+        return {
+          rows: rows.map(lot => [
+            lot.id,
+            lot.amount_microdollars,
+            lot.expiration_baseline_microdollars_used ?? null,
+            lot.consumed_microdollars ?? 0,
+            lot.retired_microdollars ?? 0,
+            lot.paid_credit_policy ?? null,
+            lot.credit_source ?? null,
+            lot.source_transaction_id ?? null,
+            lot.expiry_date ?? null,
+            lot.description ?? null,
+            lot.is_free ?? true,
+          ]),
+        };
+      }
+      return { rows: [] };
+    });
+    return { tx: tx as unknown as DrizzleTransaction, queries };
+  }
+
+  it('loads all open lots in one query and shifts null-expiry baselines', async () => {
+    const owner: ReconcileOwner = {
+      id: 'user-1',
+      microdollars_used: 30,
+      total_microdollars_acquired: 100,
+      next_credit_expiration_at: '2026-01-01T00:00:00.000Z',
+    };
+    const lots = [
+      makeLot({
+        id: 'lot-expired',
+        amount_microdollars: 20,
+        expiration_baseline_microdollars_used: 0,
+        expiry_date: '2026-01-01T00:00:00.000Z',
+      }),
+      makeLot({
+        id: 'lot-future',
+        amount_microdollars: 10,
+        expiration_baseline_microdollars_used: 0,
+        expiry_date: '2026-06-01T00:00:00.000Z',
+      }),
+      makeLot({
+        id: 'lot-never',
+        amount_microdollars: 10,
+        expiration_baseline_microdollars_used: 5,
+        expiry_date: null,
+      }),
+    ];
+    const { tx, queries } = fakeReconcileDb(owner, lots);
+
+    const state = await reconcileCreditExpirationsInTransaction(
+      { type: 'user', id: owner.id },
+      tx,
+      NOW,
+      { onlyIfDue: true }
+    );
+
+    const lotQueries = queries.filter(query =>
+      query.sql.toLowerCase().includes('left join lateral')
+    );
+    expect(lotQueries).toHaveLength(1);
+    expect(lotQueries[0]?.sql).not.toMatch(/expiry_date"?\s+is\s+(?:not\s+)?null/i);
+
+    expect(state.next_credit_expiration_at).toBe('2026-06-01T00:00:00.000Z');
+    const inserts = queries.filter(query =>
+      query.sql.toLowerCase().includes('insert into "credit_transactions"')
+    );
+    expect(inserts).toHaveLength(1);
+    expect(JSON.stringify(inserts[0]?.params)).toContain('lot-expired');
+
+    const baselineUpdates = queries.filter(query =>
+      query.sql.toLowerCase().includes('jsonb_to_recordset')
+    );
+    expect(baselineUpdates).toHaveLength(1);
+    const updates = JSON.parse(String(baselineUpdates[0]?.params[0])) as {
+      id: string;
+      baseline: number;
+    }[];
+    expect(updates.sort((left, right) => left.id.localeCompare(right.id))).toEqual([
+      { id: 'lot-future', baseline: 20 },
+      { id: 'lot-never', baseline: 20 },
+    ]);
+  });
+
+  it('skips expiration work and owner updates when no lot is due', async () => {
+    const owner: ReconcileOwner = {
+      id: 'user-1',
+      microdollars_used: 30,
+      total_microdollars_acquired: 100,
+      next_credit_expiration_at: '2026-06-01T00:00:00.000Z',
+    };
+    const lots = [
+      makeLot({
+        id: 'lot-future',
+        amount_microdollars: 10,
+        expiration_baseline_microdollars_used: 0,
+        expiry_date: '2026-06-01T00:00:00.000Z',
+      }),
+      makeLot({
+        id: 'lot-never',
+        amount_microdollars: 10,
+        expiration_baseline_microdollars_used: 5,
+        expiry_date: null,
+      }),
+    ];
+    const { tx, queries } = fakeReconcileDb(owner, lots);
+
+    const state = await reconcileCreditExpirationsInTransaction(
+      { type: 'user', id: owner.id },
+      tx,
+      NOW
+    );
+
+    expect(
+      queries.filter(query => query.sql.toLowerCase().includes('left join lateral'))
+    ).toHaveLength(1);
+    expect(
+      queries.filter(
+        query =>
+          query.sql.toLowerCase().includes('credit_transactions') &&
+          !query.sql.toLowerCase().includes('left join lateral')
+      )
+    ).toEqual([]);
+    expect(state).toEqual(owner);
+  });
+
+  it('returns without credit_transactions queries when onlyIfDue is future', async () => {
+    const owner: ReconcileOwner = {
+      id: 'user-1',
+      microdollars_used: 0,
+      total_microdollars_acquired: 0,
+      next_credit_expiration_at: '2026-06-01T00:00:00.000Z',
+    };
+    const { tx, queries } = fakeReconcileDb(owner, []);
+
+    const state = await reconcileCreditExpirationsInTransaction(
+      { type: 'user', id: owner.id },
+      tx,
+      NOW,
+      { onlyIfDue: true }
+    );
+
+    expect(queries).toHaveLength(1);
+    expect(state).toEqual(owner);
   });
 });

@@ -137,7 +137,27 @@ describe('credit transactions refund principal indexes', () => {
       'IDX_credit_transactions_unique_category',
       'IDX_credit_transactions_user_refund_principal',
       'IDX_credit_transactions_org_refund_principal',
+      'IDX_credit_transactions_user_positive_expiry',
+      'IDX_credit_transactions_org_positive_expiry',
     ]);
+    expect(indexes.get('IDX_credit_transactions_user_refund_principal')).toEqual({
+      columns: ['kilo_user_id', 'created_at', 'id'],
+      unique: false,
+      concurrently: true,
+      where: {
+        sql: '"credit_transactions"."organization_id" IS NULL AND "credit_transactions"."refund_principal_microdollars" IS NOT NULL',
+        params: [],
+      },
+    });
+    expect(indexes.get('IDX_credit_transactions_org_refund_principal')).toEqual({
+      columns: ['organization_id', 'created_at', 'id'],
+      unique: false,
+      concurrently: true,
+      where: {
+        sql: '"credit_transactions"."organization_id" IS NOT NULL AND "credit_transactions"."refund_principal_microdollars" IS NOT NULL',
+        params: [],
+      },
+    });
     expect(indexes.get('IDX_credit_transactions_kilo_user_id')).toEqual({
       columns: ['kilo_user_id'],
       unique: false,

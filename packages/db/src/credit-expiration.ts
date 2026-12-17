@@ -5,7 +5,7 @@ import {
   organizations,
 } from './schema';
 import type { WorkerDb } from './client';
-import { and, eq, gt, inArray, isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 
 /**
@@ -516,39 +516,35 @@ export async function reconcileCreditExpirationsInTransaction(
           isNull(creditTransactionsTable.organization_id)
         )
       : eq(creditTransactionsTable.organization_id, owner.id);
-  const loadOpenLots = (expiryCondition: SQL) =>
-    tx
-      .select(expiringTransactionColumns)
-      .from(creditTransactionsTable)
-      .leftJoinLateral(
-        expiredCredits,
-        inArray(expiredCredits.credit_category, [
-          'credits_expired',
-          'orb_credit_expired',
-          'orb_credit_voided',
-        ])
+  const transactions = await tx
+    .select(expiringTransactionColumns)
+    .from(creditTransactionsTable)
+    .leftJoinLateral(
+      expiredCredits,
+      inArray(expiredCredits.credit_category, [
+        'credits_expired',
+        'orb_credit_expired',
+        'orb_credit_voided',
+      ])
+    )
+    .where(
+      and(
+        ownerCondition,
+        gt(creditTransactionsTable.amount_microdollars, 0),
+        isNull(expiredCredits.original_transaction_id)
       )
-      .where(
-        and(
-          ownerCondition,
-          gt(creditTransactionsTable.amount_microdollars, 0),
-          expiryCondition,
-          isNull(expiredCredits.original_transaction_id)
-        )
-      );
-  const expiringLots = await loadOpenLots(isNotNull(creditTransactionsTable.expiry_date));
-  const somethingDue = expiringLots.some(
+    );
+  const somethingDue = transactions.some(
     lot => lot.expiry_date !== null && new Date(lot.expiry_date) <= now
   );
-  const transactions = somethingDue
-    ? [...expiringLots, ...(await loadOpenLots(isNull(creditTransactionsTable.expiry_date)))]
-    : expiringLots;
-  const result = computeExpiration(
-    transactions,
-    entity,
-    now,
-    owner.type === 'user' ? owner.id : ORGANIZATION_CREDIT_ACTOR
-  );
+  const result: ExpirationResult = somethingDue
+    ? computeExpiration(
+        transactions,
+        entity,
+        now,
+        owner.type === 'user' ? owner.id : ORGANIZATION_CREDIT_ACTOR
+      )
+    : { newTransactions: [], newBaselines: new Map() };
   const expiredIds = new Set(
     result.newTransactions.map(transaction => transaction.original_transaction_id)
   );
@@ -582,7 +578,7 @@ export async function reconcileCreditExpirationsInTransaction(
       WHERE credit_transaction.id = update_values.id
     `);
   }
-  if (result.newTransactions.length > 0 || entity.next_credit_expiration_at !== nextExpiration) {
+  if (somethingDue || entity.next_credit_expiration_at !== nextExpiration) {
     if (owner.type === 'user') {
       await tx
         .update(kilocode_users)

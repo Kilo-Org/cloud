@@ -93,7 +93,6 @@ export type WorkSources = {
   }): Promise<{ outcome: 'revoked' | 'not_found'; feed_entries: FeedEntry[] }>;
 };
 
-const parentSource = alias(sources, 'parent_source');
 const grantRow = alias(workflowGrants, 'grant_row');
 
 /** The Webhook bot account an organization's inbound triggers act as. */
@@ -151,40 +150,66 @@ function authorityAdmits(
   });
 }
 
-async function liveSource(
+type SourceFences = {
+  heldAuthorizer: string | null;
+  fencedAnswer: { authorizer: string; version: number | null } | null;
+};
+
+/**
+ * The authority reads a locked work source needs: the subject hold under its shared lock and the
+ * answer's version fence. A derived exchange checks its ancestor and child; when both rows share
+ * an authorizer (and, for the version fence, an organization presence and authority version) the
+ * second check reuses the first read.
+ */
+async function sourceAdmitted(
   tx: UtsDb,
-  input: RootLookup,
+  current: SourceRow,
   authority: OrgAuthorityAnswer | null,
-  ancestorAuthority: OrgAuthorityAnswer | null | undefined,
-  exchange?: ExchangeInput
-): Promise<LiveSource | null> {
+  rule: WorkGrantExchangeRule,
+  exchanging: boolean,
+  fences: SourceFences
+): Promise<boolean> {
+  if (fences.heldAuthorizer !== current.authorizer) {
+    fences.heldAuthorizer = current.authorizer;
+    if (await subjectAuthorityHeld(tx, current.authorizer)) return false;
+  }
+  if (current.orgId !== null) {
+    const version =
+      authority === null || authority.kind === 'unavailable'
+        ? null
+        : (authority.authorityVersion ?? null);
+    const prior = fences.fencedAnswer;
+    if (prior === null || prior.authorizer !== current.authorizer || prior.version !== version) {
+      fences.fencedAnswer = { authorizer: current.authorizer, version };
+      if (await authorityAnswerFenced(tx, current.authorizer, authority)) return false;
+    }
+  }
+  return authorityAdmits(current, authority, rule, exchanging);
+}
+
+function sourceQuery(tx: UtsDb, input: RootLookup, exchange?: ExchangeInput) {
   const { environment, grantId, actor, rule } = input;
   const grant = grantRow;
-  const identity = and(
-    eq(grant.id, grantId),
-    eq(grant.requestingWorkload, actor),
-    eq(grant.status, 'active')
-  );
-
-  const query = tx
+  return tx
     .select({
+      grantId: grant.id,
       target: sources.target,
       orgId: grant.orgId,
       authorizer: grant.accountId,
       createdAt: grant.createdAt,
       principal: sources.principal,
       parentGrantId: sources.parentGrantId,
-      root: parentSource.target,
       ssoConnectionId: sources.ssoConnectionId,
       ssoOrganizationId: sources.ssoOrganizationId,
     })
     .from(grant)
     .innerJoin(sources, eq(sources.grantId, grant.id))
     .innerJoin(accounts, eq(accounts.id, grant.accountId))
-    .leftJoin(parentSource, eq(parentSource.grantId, sources.parentGrantId))
     .where(
       and(
-        identity,
+        eq(grant.id, grantId),
+        eq(grant.requestingWorkload, actor),
+        eq(grant.status, 'active'),
         eq(sources.environment, environment),
         eq(grant.purpose, rule.purpose),
         exchange === undefined
@@ -205,30 +230,47 @@ async function liveSource(
           and ${revocations.revokedBefore} >= ${grant.createdAt})`
       )
     );
-  if (exchange !== undefined) {
-    // Take the ancestor lock before the child, then recheck the child after waiting.
-    const [matched] = await query;
-    if (matched === undefined) return null;
-    if (matched.parentGrantId !== null) {
-      // The ancestor's authority was read before the transaction; a deeper chain refuses.
-      if (ancestorAuthority === undefined) return null;
-      if (
-        (await liveSource(
-          tx,
-          { ...input, grantId: matched.parentGrantId },
-          ancestorAuthority,
-          undefined
-        )) === null
-      )
-        return null;
-    }
+}
+
+async function liveSource(
+  tx: UtsDb,
+  input: RootLookup,
+  authority: OrgAuthorityAnswer | null,
+  ancestorAuthority: OrgAuthorityAnswer | null | undefined,
+  exchange?: ExchangeInput,
+  ancestorGrantId?: string
+): Promise<LiveSource | null> {
+  const grant = grantRow;
+  if (exchange === undefined) {
+    const [current] = await sourceQuery(tx, input).for('share', { of: grant });
+    if (current === undefined) return null;
+    const fences: SourceFences = { heldAuthorizer: null, fencedAnswer: null };
+    return (await sourceAdmitted(tx, current, authority, input.rule, false, fences))
+      ? { ...current, root: null }
+      : null;
   }
-  const [current] = await query.for('share', { of: grant });
+  if (ancestorGrantId !== undefined) {
+    // Lock the ancestor root before the child, then verify the child still names it.
+    const [ancestor] = await sourceQuery(tx, { ...input, grantId: ancestorGrantId }).for('share', {
+      of: grant,
+    });
+    if (ancestor === undefined) return null;
+    const [current] = await sourceQuery(tx, input, exchange).for('share', { of: grant });
+    if (current === undefined) return null;
+    if (current.parentGrantId !== ancestor.grantId) return null;
+    const fences: SourceFences = { heldAuthorizer: null, fencedAnswer: null };
+    if (!(await sourceAdmitted(tx, ancestor, ancestorAuthority ?? null, input.rule, false, fences)))
+      return null;
+    if (!(await sourceAdmitted(tx, current, authority, input.rule, true, fences))) return null;
+    return { ...current, root: ancestor.target };
+  }
+  const [current] = await sourceQuery(tx, input, exchange).for('share', { of: grant });
   if (current === undefined) return null;
-  if (await subjectAuthorityHeld(tx, current.authorizer)) return null;
-  if (current.orgId !== null && (await authorityAnswerFenced(tx, current.authorizer, authority)))
-    return null;
-  return authorityAdmits(current, authority, rule, exchange !== undefined) ? current : null;
+  if (current.parentGrantId !== null) return null;
+  const fences: SourceFences = { heldAuthorizer: null, fencedAnswer: null };
+  return (await sourceAdmitted(tx, current, authority, input.rule, true, fences))
+    ? { ...current, root: null }
+    : null;
 }
 
 export async function lockLiveWorkSourceRoot(
@@ -240,19 +282,26 @@ export async function lockLiveWorkSourceRoot(
   return (await liveSource(tx, input, authority, ancestorAuthority)) !== null;
 }
 
-type LiveSource = {
+type SourceRow = {
+  grantId: string;
   target: string;
   orgId: string | null;
   authorizer: string;
   createdAt: string;
   principal: string;
   parentGrantId: string | null;
-  root: string | null;
   ssoConnectionId: string | null;
   ssoOrganizationId: string | null;
 };
 
-type ChainEntry = { accountId: string; orgId: string | null; answer: OrgAuthorityAnswer | null };
+type LiveSource = SourceRow & { root: string | null };
+
+type ChainEntry = {
+  grantId: string;
+  accountId: string;
+  orgId: string | null;
+  answer: OrgAuthorityAnswer | null;
+};
 
 /**
  * The authority chain a work source check walks, read on the request's connection before its
@@ -266,6 +315,7 @@ async function chainAuthorities(
   const chain = await store.drizzle(db => workSourceChain(db, grantId));
   return await Promise.all(
     chain.map(async binding => ({
+      grantId: binding.grantId,
       accountId: binding.accountId,
       orgId: binding.orgId,
       answer: await resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId),
@@ -401,11 +451,10 @@ export function workSources(
       const { environment, grantId, actor, rule, target } = input;
       return withIdentityStore(connectionString, context, async store => {
         const [binding, parent] = await chainAuthorities(store, ports, grantId);
-        if (binding === undefined) return null;
+        if (binding === undefined || parent !== undefined) return null;
         return store.transaction(async tx => {
           await lockSubject(tx, binding.accountId);
           await assertAuthorityFence(tx, binding.accountId, binding.answer);
-          if (parent !== undefined) await assertAuthorityFence(tx, parent.accountId, parent.answer);
           const g = grantRow;
           const [root] = await tx
             .select({
@@ -420,18 +469,25 @@ export function workSources(
             })
             .from(g)
             .innerJoin(sources, and(eq(sources.grantId, g.id), eq(sources.kind, 'root')))
+            .innerJoin(accounts, eq(accounts.id, g.accountId))
             .where(
               and(
                 eq(g.id, grantId),
                 eq(g.requestingWorkload, actor),
-                eq(g.accountId, binding.accountId)
+                eq(g.accountId, binding.accountId),
+                eq(g.status, 'active'),
+                eq(sources.environment, environment),
+                eq(g.purpose, rule.purpose),
+                sql`${rule.targetScope} = any(${g.allowedScopes})`,
+                eq(accounts.status, 'active'),
+                sql`(${accounts.revokedBefore} is null or ${accounts.revokedBefore} < ${g.createdAt})`,
+                sql`not exists (select 1 from ${revocations}
+                where ${revocations.kind} = 'subject' and ${revocations.subjectId} = ${g.accountId}
+                  and ${revocations.revokedBefore} >= ${g.createdAt})`
               )
             )
             .for('update', { of: g });
-          if (
-            root === undefined ||
-            (await liveSource(tx, input, binding.answer, parent?.answer)) === null
-          )
+          if (root === undefined || !authorityAdmits(root, binding.answer, rule, false))
             return null;
 
           const [existing] = await tx
@@ -491,7 +547,7 @@ export function workSources(
       return withIdentityStore(connectionString, context, async store => {
         const chain = await chainAuthorities(store, ports, grantId);
         const authority = chain[0]?.answer ?? null;
-        const ancestor = chain[1]?.answer;
+        const ancestor = chain[1];
         // The subject's live membership is read before the transaction; a failed read refuses.
         const membership = await exchangedMembership(
           ports,
@@ -500,7 +556,14 @@ export function workSources(
           resolvedSubject
         );
         return store.transaction<WorkSourceExchange>(async tx => {
-          const source = await liveSource(tx, input, authority, ancestor, input);
+          const source = await liveSource(
+            tx,
+            input,
+            authority,
+            ancestor?.answer,
+            input,
+            ancestor?.grantId
+          );
           if (source === null) return { outcome: 'invalid_grant' };
           if (source.parentGrantId !== null && !linkValidated) {
             if (source.root === null) throw new Error('Validated ancestor has no root target');

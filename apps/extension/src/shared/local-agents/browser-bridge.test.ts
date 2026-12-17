@@ -926,6 +926,19 @@ describe('local agent browser bridge', () => {
     });
   });
 
+  it('clears the stopped state when a session handle is reopened', async () => {
+    const fake = createFakeRuntime();
+    const bridge = createRuntimeBrowserBridge({ runtime: () => fake.runtime });
+
+    await openAndShare(bridge);
+    await bridge.closeSession({ controllerId: CONTROLLER, sessionHandle: HANDLE });
+    await bridge.openSession({ controllerId: CONTROLLER, sessionHandle: HANDLE, title: 'Work' });
+
+    await expect(bridge.callTool(CONTROLLER, snapshotParams())).resolves.toMatchObject({
+      content: [{ type: 'text' }],
+    });
+  });
+
   it('ends every session on Stop all', async () => {
     const fake = createFakeRuntime();
     const bridge = createRuntimeBrowserBridge({ runtime: () => fake.runtime });

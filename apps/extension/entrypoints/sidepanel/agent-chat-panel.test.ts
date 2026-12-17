@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- Cohesive chat panel unit suite */
 import { describe, expect, it, vi } from 'vitest';
 import { TARGET_TAB_UNAVAILABLE_ABORT_REASON } from '@/src/shared/agent-llm-turn-runner-core';
 
@@ -17,10 +18,12 @@ vi.mock('#imports', () => ({
 // eslint-disable-next-line import/first
 import {
   abortRunsWithoutInspectableTab,
+  createWorkflowToolContext,
   formatSelectedTabSystemEnvironment,
   formatSystemEnvironment,
   getInitialInspectableTabId,
   getSelectedInspectableTabId,
+  loadSafeModeTurnSettings,
   runOwesTabLease,
 } from './agent-chat-panel';
 
@@ -54,6 +57,107 @@ describe('turn-end tab lease release', () => {
   it('keeps the lease for a run a newer turn of the same conversation replaced', () => {
     // Same caller key: the newer run releases it at its own turn end.
     expect(runOwesTabLease({ currentRunToken: 5, runToken: 4 })).toBe(false);
+  });
+});
+
+describe('safe-mode turn settings', () => {
+  it('reads no safe-mode settings in dangerous mode', async () => {
+    const loadWebMcpSettings = vi.fn(() => Promise.resolve({ allowWebMcpInSafeMode: true }));
+    const loadWorkflowSettings = vi.fn(() => Promise.resolve({ allowWorkflowsInSafeMode: true }));
+
+    await expect(
+      loadSafeModeTurnSettings({
+        allowWorkflowsInSafeMode: true,
+        loadWebMcpSettings,
+        loadWorkflowSettings,
+        mode: 'dangerous',
+      })
+    ).resolves.toStrictEqual({ allowWebMcpInSafeMode: false, allowWorkflowsInSafeMode: false });
+    expect(loadWebMcpSettings).not.toHaveBeenCalled();
+    expect(loadWorkflowSettings).not.toHaveBeenCalled();
+  });
+
+  it('loads both settings in parallel and falls back WebMCP to false on failure', async () => {
+    const loadWebMcpSettings = vi.fn(() => Promise.reject(new Error('storage unavailable')));
+    const loadWorkflowSettings = vi.fn(() => Promise.resolve({ allowWorkflowsInSafeMode: true }));
+
+    const pending = loadSafeModeTurnSettings({
+      loadWebMcpSettings,
+      loadWorkflowSettings,
+      mode: 'safe',
+    });
+
+    // eslint-disable-next-line vitest/prefer-called-once -- conflicts with prefer-called-times
+    expect(loadWebMcpSettings).toHaveBeenCalledTimes(1);
+    // eslint-disable-next-line vitest/prefer-called-once -- conflicts with prefer-called-times
+    expect(loadWorkflowSettings).toHaveBeenCalledTimes(1);
+
+    await expect(pending).resolves.toStrictEqual({
+      allowWebMcpInSafeMode: false,
+      allowWorkflowsInSafeMode: true,
+    });
+  });
+
+  it('reuses a preloaded workflow flag instead of reading it again', async () => {
+    const loadWebMcpSettings = vi.fn(() => Promise.resolve({ allowWebMcpInSafeMode: true }));
+    const loadWorkflowSettings = vi.fn(() => Promise.resolve({ allowWorkflowsInSafeMode: false }));
+
+    await expect(
+      loadSafeModeTurnSettings({
+        allowWorkflowsInSafeMode: true,
+        loadWebMcpSettings,
+        loadWorkflowSettings,
+        mode: 'safe',
+      })
+    ).resolves.toStrictEqual({ allowWebMcpInSafeMode: true, allowWorkflowsInSafeMode: true });
+    expect(loadWorkflowSettings).not.toHaveBeenCalled();
+  });
+});
+
+describe('workflow tool context builder', () => {
+  it('preserves the selected tab and run signal for workflow tools', () => {
+    const controller = new AbortController();
+    const callers = {
+      conversationId: 'conversation-1',
+      kind: 'panel' as const,
+      panelId: 'panel-1',
+    };
+
+    const context = createWorkflowToolContext({
+      allowWorkflowsInSafeMode: true,
+      browserCaller: callers,
+      mode: 'safe',
+      selectedTab: { title: 'Example', url: 'https://example.com/' },
+      selectedTabId: 7,
+      signal: controller.signal,
+    });
+
+    expect(context).toMatchObject({
+      allowWorkflowsInSafeMode: true,
+      mode: 'safe',
+      selectedTabId: 7,
+      selectedTabTitle: 'Example',
+      selectedTabUrl: 'https://example.com/',
+      signal: controller.signal,
+    });
+    expect(context.storage).toBeDefined();
+  });
+
+  it('defaults missing selected tab labels to empty strings', () => {
+    const context = createWorkflowToolContext({
+      allowWorkflowsInSafeMode: false,
+      browserCaller: {
+        conversationId: 'conversation-1',
+        kind: 'panel',
+        panelId: 'panel-1',
+      },
+      mode: 'dangerous',
+      selectedTabId: 7,
+      signal: new AbortController().signal,
+    });
+
+    expect(context.selectedTabTitle).toBe('');
+    expect(context.selectedTabUrl).toBe('');
   });
 });
 

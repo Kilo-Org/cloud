@@ -3452,6 +3452,13 @@
       "when": 1797491020793,
       "tag": "0492_organizations_active_oss_sponsorship_name_index",
       "breakpoints": true
+    },
+    {
+      "idx": 493,
+      "version": "7",
+      "when": 1797491020794,
+      "tag": "0493_agent_env_profile_repo_bindings_indexes",
+      "breakpoints": true
     }
   ]
 }

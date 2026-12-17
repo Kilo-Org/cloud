@@ -1,0 +1,12 @@
+COMMIT;--> statement-breakpoint
+SET statement_timeout = 0;--> statement-breakpoint
+SET lock_timeout = 0;--> statement-breakpoint
+DROP INDEX CONCURRENTLY IF EXISTS "IDX_agent_env_profile_repo_bindings_user";--> statement-breakpoint
+CREATE INDEX CONCURRENTLY "IDX_agent_env_profile_repo_bindings_user" ON "agent_environment_profile_repo_bindings" USING btree ("owned_by_user_id","repo_full_name") WHERE "agent_environment_profile_repo_bindings"."owned_by_user_id" is not null;--> statement-breakpoint
+DROP INDEX CONCURRENTLY IF EXISTS "IDX_agent_env_profile_repo_bindings_org";--> statement-breakpoint
+CREATE INDEX CONCURRENTLY "IDX_agent_env_profile_repo_bindings_org" ON "agent_environment_profile_repo_bindings" USING btree ("owned_by_organization_id","repo_full_name") WHERE "agent_environment_profile_repo_bindings"."owned_by_organization_id" is not null;--> statement-breakpoint
+DROP INDEX CONCURRENTLY IF EXISTS "IDX_agent_env_profile_repo_bindings_profile_id";--> statement-breakpoint
+CREATE INDEX CONCURRENTLY "IDX_agent_env_profile_repo_bindings_profile_id" ON "agent_environment_profile_repo_bindings" USING btree ("profile_id");--> statement-breakpoint
+RESET lock_timeout;--> statement-breakpoint
+RESET statement_timeout;--> statement-breakpoint
+BEGIN;

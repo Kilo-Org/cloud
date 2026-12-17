@@ -20,24 +20,22 @@ REVOKE ALL ON FUNCTION uts.list_unbound_org_bot_key_orgs(uuid, integer) FROM PUB
 GRANT EXECUTE ON FUNCTION uts.list_unbound_org_bot_key_orgs(uuid, integer) TO uts_app;
 --> statement-breakpoint
 CREATE FUNCTION uts.bind_org_bot_keys_service_account(p_org_id uuid, p_bot_user_id text)
-RETURNS integer
+RETURNS TABLE (bot_key_id uuid, created_by text)
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
-DECLARE
-  v_updated integer;
 BEGIN
   IF p_org_id IS NULL OR p_bot_user_id IS NULL OR p_bot_user_id !~ '^bot-sa-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN
     RAISE EXCEPTION 'invalid service account binding target' USING ERRCODE = '22023';
   END IF;
-  UPDATE uts.org_bot_keys
+  RETURN QUERY
+  UPDATE uts.org_bot_keys k
   SET bot_user_id = p_bot_user_id
-  WHERE org_id = p_org_id
-    AND bot_user_id IS NULL
-    AND status IN ('active', 'kept');
-  GET DIAGNOSTICS v_updated = ROW_COUNT;
-  RETURN v_updated;
+  WHERE k.org_id = p_org_id
+    AND k.bot_user_id IS NULL
+    AND k.status IN ('active', 'kept')
+  RETURNING k.id, k.created_by::text;
 END;
 $$;
 --> statement-breakpoint

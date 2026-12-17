@@ -1088,7 +1088,7 @@ async function handleMintRequest(
             binding.connectionString,
             ctx,
             config.environment,
-            mintOf().orgs
+            lightPorts().orgs
           )
         : null
     );

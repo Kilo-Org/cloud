@@ -39,8 +39,9 @@ const ListRowSchema = z.object({
   key_count: z.coerce.number().int().min(1),
 });
 
-const BindRowSchema = z.object({
-  updated: z.coerce.number().int().min(0),
+const BoundKeyRowSchema = z.object({
+  bot_key_id: z.string().uuid(),
+  created_by: z.string().min(1).nullable(),
 });
 
 export function identityStoreBackfillBotKeys(
@@ -73,26 +74,26 @@ export function identityStoreBackfillBotKeys(
       return withIdentityStore(connectionString, context, store =>
         store.transaction(async tx => {
           const result = await tx.execute(
-            sql`SELECT uts.bind_org_bot_keys_service_account(${orgId}::uuid, ${botUserId}::text) AS updated`
+            sql`SELECT bot_key_id::text AS bot_key_id, created_by FROM uts.bind_org_bot_keys_service_account(${orgId}::uuid, ${botUserId}::text)`
           );
-          const updated =
-            result.rows[0] === undefined ? 0 : BindRowSchema.parse(result.rows[0]).updated;
-          if (updated > 0) {
+          const boundKeys = result.rows.map(row => BoundKeyRowSchema.parse(row));
+          for (const key of boundKeys) {
             await writeAuditEvent(tx, {
               environment,
               type: 'ai.kilo.uts.bot_key.backfilled',
               classUid: 3001,
               activityId: 3,
               outcome: 'success',
-              actor: { kind: 'service', id: 'web' },
+              actor: { kind: 'workload', id: 'web' },
               attributes: {
                 org: orgId,
+                botKeyId: key.bot_key_id,
+                createdBy: key.created_by,
                 botUserId,
-                updatedCount: updated,
               },
             });
           }
-          return updated;
+          return boundKeys.length;
         })
       );
     },

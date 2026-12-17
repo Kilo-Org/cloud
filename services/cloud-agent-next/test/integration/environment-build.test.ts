@@ -542,47 +542,60 @@ describe('repository aliases for Cloudflare builders', () => {
     expect((await status(h)).latestBuild).toMatchObject({ buildId, state: 'succeeded' });
   });
 
-  it('does not restore authority when retirement races a renewal', async () => {
-    const h = await setup();
-    const { buildId, auth } = await readyBuild(h);
-    const alias = await deliveredAlias(h, auth);
-    let renewals = 0;
-    let release = () => {};
-    const held = new Promise<void>(resolve => {
-      release = resolve;
-    });
-    await runInDurableObject(h.stub, async instance => {
-      const host = instance as unknown as {
-        store: BuildStore;
-        env: { GIT_TOKEN_SERVICE?: unknown };
-      };
-      // Expire the cached capability so the next request renews it at the broker.
-      const state = host.store.providerState(buildId) as {
-        scm: { scm: { capability: { issuedAt: number; expiresAt: number } } };
-      };
-      state.scm.scm.capability.issuedAt = Date.now() - 2_000;
-      state.scm.scm.capability.expiresAt = Date.now() - 1_000;
-      host.store.setProviderState(buildId, state);
-      host.env.GIT_TOKEN_SERVICE = {
-        issueGitHubSessionCapability: async (params: { githubRepo?: string }) => {
-          renewals += 1;
-          await held;
-          return h.broker.issueGitHubSessionCapability(params);
-        },
-      };
-    });
-    const request = await aliasRequest(h, alias);
-    const renewal = resolveOutboundCredential(env, request);
-    await vi.waitFor(() => expect(renewals).toBe(1));
-    await expect(h.stub.runnerRetireScm(auth)).resolves.toBe('ok');
-    release();
-    expect(await renewal).toBeNull();
-    expect(
-      await runInDurableObject(h.stub, instance =>
+  it.each(['retirement', 'cancellation'] as const)(
+    'does not restore authority when %s races a renewal',
+    async fence => {
+      const h = await setup();
+      const { buildId, auth } = await readyBuild(h);
+      const alias = await deliveredAlias(h, auth);
+      let renewals = 0;
+      let release = () => {};
+      const held = new Promise<void>(resolve => {
+        release = resolve;
+      });
+      await runInDurableObject(h.stub, async instance => {
+        const host = instance as unknown as {
+          store: BuildStore;
+          env: { GIT_TOKEN_SERVICE?: unknown };
+        };
+        // Expire the cached capability so the next request renews it at the broker.
+        const state = host.store.providerState(buildId) as {
+          scm: { scm: { capability: { issuedAt: number; expiresAt: number } } };
+        };
+        state.scm.scm.capability.issuedAt = Date.now() - 2_000;
+        state.scm.scm.capability.expiresAt = Date.now() - 1_000;
+        host.store.setProviderState(buildId, state);
+        host.env.GIT_TOKEN_SERVICE = {
+          issueGitHubSessionCapability: async (params: { githubRepo?: string }) => {
+            renewals += 1;
+            await held;
+            return h.broker.issueGitHubSessionCapability(params);
+          },
+        };
+      });
+      const request = await aliasRequest(h, alias);
+      const renewal = resolveOutboundCredential(env, request);
+      await vi.waitFor(() => expect(renewals).toBe(1));
+      if (fence === 'retirement') {
+        await expect(h.stub.runnerRetireScm(auth)).resolves.toBe('ok');
+      } else {
+        await h.stub.cancel({ environmentId: h.environmentId, buildId });
+      }
+      const fenced = await runInDurableObject(h.stub, instance =>
         (instance as unknown as { store: BuildStore }).store.providerState(buildId)
-      )
-    ).toEqual({ format: 1, scm: 'retired' });
-  });
+      );
+      release();
+      expect(await renewal).toBeNull();
+      // The renewal stored nothing: the state is the one the fence left.
+      expect(
+        await runInDurableObject(h.stub, instance =>
+          (instance as unknown as { store: BuildStore }).store.providerState(buildId)
+        )
+      ).toEqual(fenced);
+      if (fence === 'retirement') expect(fenced).toEqual({ format: 1, scm: 'retired' });
+      else expect(await resolveOutboundCredential(env, request)).toBeNull();
+    }
+  );
 });
 
 describe('sandbox v1 build admission', () => {

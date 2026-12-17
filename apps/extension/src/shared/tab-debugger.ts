@@ -627,15 +627,63 @@ export const getInspectableTab = async ({
   }
 };
 
+const pngDataUrlPrefix = 'data:image/png;base64,';
+const pngHeaderBase64Length = 32;
+const pngHeaderScanLength = 64;
+const pngSignature = [137, 80, 78, 71, 13, 10, 26, 10] as const;
+const isAsciiWhitespace = (character: string): boolean =>
+  character === ' ' ||
+  character === '\t' ||
+  character === '\n' ||
+  character === '\r' ||
+  character === '\f';
+
 const getPngDimensions = (dataUrl: string): { height: number; width: number } | undefined => {
   try {
-    const bytes = Uint8Array.from(
-      atob(dataUrl.slice('data:image/png;base64,'.length)),
-      character => character.codePointAt(0) ?? 0
-    );
-    const view = new DataView(bytes.buffer);
+    const payloadStart = pngDataUrlPrefix.length;
+    const scanEnd = Math.min(dataUrl.length, payloadStart + pngHeaderScanLength);
+    let headerBase64 = '';
 
-    return { height: view.getUint32(20), width: view.getUint32(16) };
+    // The PNG header is the first 24 bytes: signature, chunk header, then IHDR width and height.
+    for (
+      let index = payloadStart;
+      index < scanEnd && headerBase64.length < pngHeaderBase64Length;
+      index += 1
+    ) {
+      const character = dataUrl[index] ?? '';
+
+      if (character !== '' && !isAsciiWhitespace(character)) {
+        headerBase64 += character;
+      }
+    }
+
+    if (headerBase64.length < pngHeaderBase64Length) {
+      return undefined;
+    }
+
+    const header = atob(headerBase64);
+
+    if (header.length < 24) {
+      return undefined;
+    }
+
+    for (let index = 0; index < pngSignature.length; index += 1) {
+      if (header.codePointAt(index) !== pngSignature[index]) {
+        return undefined;
+      }
+    }
+
+    const readUint32 = (offset: number): number => {
+      let value = 0;
+
+      for (let index = 0; index < 4; index += 1) {
+        value = value * 256 + (header.codePointAt(offset + index) ?? 0);
+      }
+
+      return value;
+    };
+
+    return { height: readUint32(20), width: readUint32(16) };
   } catch {
     return undefined;
   }
@@ -760,11 +808,23 @@ const extractInjectionErrorText = (error: unknown): string | undefined => {
   return undefined;
 };
 const evalStringValueSchema = z.string();
-const toSerializableEvalResult = (value: unknown): EvalTabResult => {
-  try {
-    JSON.stringify(value);
-  } catch {
+const toSerializableEvalResult = (
+  value: unknown,
+  { skipSerializabilityCheck = false }: { readonly skipSerializabilityCheck?: boolean } = {}
+): EvalTabResult => {
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- the eval result arrives as an untyped page value; bigint cannot cross the JSON boundary.
+  if (typeof value === 'bigint') {
     return { error: 'Eval result was not JSON-serializable.', ok: false };
+  }
+
+  // Primitives except bigint never throw from JSON.stringify; only objects can fail serialization.
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- same untyped eval result: primitives skip the object serializability check.
+  if (!skipSerializabilityCheck && typeof value === 'object' && value !== null) {
+    try {
+      JSON.stringify(value);
+    } catch {
+      return { error: 'Eval result was not JSON-serializable.', ok: false };
+    }
   }
 
   const stringValue = evalStringValueSchema.safeParse(value);
@@ -1016,7 +1076,7 @@ export const evaluateTabCode = async ({
     }
 
     const normalizedResult = Object.hasOwn(result, 'value')
-      ? toSerializableEvalResult(result.value)
+      ? toSerializableEvalResult(result.value, { skipSerializabilityCheck: true })
       : ({ ok: true } satisfies EvalTabResult);
 
     return normalizedResult.ok && result.description !== undefined
@@ -1034,6 +1094,7 @@ export const evalInTabWithScripting = async ({
   code,
   frameId,
   scriptingApi,
+  skipSerializabilityCheck = false,
   tabId,
   timeoutMs = DEFAULT_EVAL_TIMEOUT_MS,
 }: {
@@ -1041,6 +1102,11 @@ export const evalInTabWithScripting = async ({
   /** One frame of the tab; absent runs in the top-level document. */
   readonly frameId?: number;
   readonly scriptingApi: BrowserScriptingApi;
+  /**
+   * Skips the JSON.stringify round-trip for already JSON-compatible
+   * extension-authored page script results. Defaults to checking.
+   */
+  readonly skipSerializabilityCheck?: boolean;
   readonly tabId: number;
   readonly timeoutMs?: number;
 }): Promise<EvalTabResult> => {
@@ -1073,7 +1139,7 @@ export const evalInTabWithScripting = async ({
       };
     }
 
-    return toSerializableEvalResult(response?.result);
+    return toSerializableEvalResult(response?.result, { skipSerializabilityCheck });
   } catch (error) {
     return {
       error: error instanceof Error ? error.message : 'Page evaluation failed.',

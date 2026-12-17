@@ -2,7 +2,7 @@
  * Guards the concurrent unconditional index for sleeping workspace rate and
  * interval reopen lookups:
  * `IDX_container_usage_interval_instance_started` on
- * `container_usage_interval (instance_id, started_at DESC)`.
+ * `container_usage_interval (instance_id, started_at DESC NULLS FIRST)`.
  * Like `migration-journal.test.ts` this reads the generated files and schema
  * definitions only, so it runs without a database.
  */
@@ -18,7 +18,7 @@ const MIGRATION_TAG = '0493_container_usage_interval_instance_started_index';
 const MIGRATION_FILE = `${MIGRATION_TAG}.sql`;
 const INDEX_NAME = 'IDX_container_usage_interval_instance_started';
 
-type IndexColumn = { name: string; order: string };
+type IndexColumn = { name: string; order: string; nulls: string };
 type ColumnIndexConfig = { order?: string; nulls?: string };
 
 function indexDefinitions(table: PgTable) {
@@ -70,25 +70,36 @@ function planInstanceLatestLookup(
   instanceId: string
 ) {
   const leading = index.columns[0];
-  if (leading?.name !== 'instance_id' || index.where !== null) {
-    return { indexProbes: 0, heapFetches: rows.length, total: rows.length };
-  }
   const ordered = index.columns[1];
-  if (ordered?.name !== 'started_at' || ordered.order !== 'desc') {
+  const matchesOrder =
+    ordered?.name === 'started_at' && ordered.order === 'desc' && ordered.nulls === 'first';
+  if (leading?.name !== 'instance_id' || index.where !== null) {
     const matching = rows.filter(row => row.instance_id === instanceId);
-    return { indexProbes: 0, heapFetches: matching.length, total: matching.length };
+    const sortComparisons = Math.max(0, matching.length - 1);
+    return {
+      indexProbes: 0,
+      heapFetches: rows.length,
+      sortComparisons,
+      total: rows.length + sortComparisons,
+    };
   }
   const matching = rows.filter(row => row.instance_id === instanceId);
-  return { indexProbes: matching.length, heapFetches: matching.length, total: matching.length };
+  const sortComparisons = matchesOrder ? 0 : Math.max(0, matching.length - 1);
+  return {
+    indexProbes: matching.length,
+    heapFetches: matching.length,
+    sortComparisons,
+    total: matching.length + matching.length + sortComparisons,
+  };
 }
 
 describe('container usage interval instance_started index', () => {
-  it('declares the concurrent unconditional index on instance_id and started_at DESC', () => {
+  it('declares the concurrent unconditional index on instance_id and started_at DESC NULLS FIRST', () => {
     const indexes = indexDefinitions(schema.container_usage_interval);
     expect(indexes.get(INDEX_NAME)).toEqual({
       columns: [
         { name: 'instance_id', order: 'asc', nulls: 'last' },
-        { name: 'started_at', order: 'desc', nulls: 'last' },
+        { name: 'started_at', order: 'desc', nulls: 'first' },
       ],
       unique: false,
       concurrently: true,
@@ -201,7 +212,7 @@ describe('container usage interval instance_started index', () => {
       name: INDEX_NAME,
       columns: [
         { expression: 'instance_id', isExpression: false, asc: true, nulls: 'last' },
-        { expression: 'started_at', isExpression: false, asc: false, nulls: 'last' },
+        { expression: 'started_at', isExpression: false, asc: false, nulls: 'first' },
       ],
       isUnique: false,
       concurrently: true,
@@ -243,7 +254,7 @@ describe('container usage interval instance_started index', () => {
       'SET statement_timeout = 0;',
       'SET lock_timeout = 0;',
       `DROP INDEX CONCURRENTLY IF EXISTS "${INDEX_NAME}";`,
-      `CREATE INDEX CONCURRENTLY "${INDEX_NAME}" ON "container_usage_interval" USING btree ("instance_id","started_at" DESC NULLS LAST);`,
+      `CREATE INDEX CONCURRENTLY "${INDEX_NAME}" ON "container_usage_interval" USING btree ("instance_id","started_at" DESC NULLS FIRST);`,
       'RESET lock_timeout;',
       'RESET statement_timeout;',
       'BEGIN;',
@@ -279,12 +290,14 @@ describe('container usage interval instance_started index', () => {
     expect(planInstanceLatestLookup(unconditional, rows, 'instance-3')).toEqual({
       indexProbes: 20,
       heapFetches: 20,
-      total: 20,
+      sortComparisons: 0,
+      total: 40,
     });
     expect(planInstanceLatestLookup(openSubject, rows, 'instance-3')).toEqual({
       indexProbes: 0,
       heapFetches: 2000,
-      total: 2000,
+      sortComparisons: 19,
+      total: 2019,
     });
 
     const usableIndexes = [...indexes.entries()].filter(
@@ -292,6 +305,7 @@ describe('container usage interval instance_started index', () => {
         index.columns[0]?.name === 'instance_id' &&
         index.columns[1]?.name === 'started_at' &&
         index.columns[1]?.order === 'desc' &&
+        index.columns[1]?.nulls === 'first' &&
         index.where === null
     );
     const best = Math.min(

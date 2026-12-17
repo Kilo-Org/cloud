@@ -131,11 +131,32 @@ export async function fetchSessionWithNotFoundRetry(
   }
 }
 
-async function defaultFetchSessionSleep(ms: number): Promise<void> {
+async function defaultFetchSessionSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal === undefined) {
+    // eslint-disable-next-line promise/avoid-new -- setTimeout wrapper is the simplest cross-runtime sleep
+    await new Promise<void>(resolve => {
+      setTimeout(resolve, ms);
+    });
+    return;
+  }
+  signal.throwIfAborted();
   // eslint-disable-next-line promise/avoid-new -- setTimeout wrapper is the simplest cross-runtime sleep
-  await new Promise<void>(resolve => {
-    setTimeout(resolve, ms);
+  await new Promise<void>((resolve, reject) => {
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      // eslint-disable-next-line typescript/prefer-promise-reject-errors -- propagate the AbortSignal's exact abort reason
+      reject(signal.reason);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener('abort', onAbort, { once: true });
   });
+}
+
+function hasWatermarkEventId(result: SessionMessagesPageResult): boolean {
+  return result.watermarkEventId !== null && result.watermarkEventId !== undefined;
 }
 
 function isHistoryPage(history: KiloSdkMessageHistory): history is KiloSdkMessageHistoryPage {
@@ -178,26 +199,32 @@ async function readActiveHistoryWithRetry(
     fetchActiveSessions,
     isSessionWorking,
     queryPage,
+    signal,
   }: {
     queryPage: () => Promise<SessionMessagesPageResult>;
     fetchActiveSessions: () => Promise<ActiveSessionsResult>;
     isSessionWorking: (active: ActiveSessionsResult) => boolean;
+    signal?: AbortSignal | undefined;
   }
 ): Promise<SessionMessagesPageResult> {
   let result = initialResult;
   for (let attempt = 0; attempt < ACTIVE_HISTORY_MAX_RETRIES; attempt += 1) {
+    signal?.throwIfAborted();
     // eslint-disable-next-line no-await-in-loop -- retry persistence after a fixed delay
-    await defaultFetchSessionSleep(FETCH_SESSION_NOT_FOUND_RETRY_DELAY_MS);
+    await defaultFetchSessionSleep(FETCH_SESSION_NOT_FOUND_RETRY_DELAY_MS, signal);
+    signal?.throwIfAborted();
     // eslint-disable-next-line no-await-in-loop -- retries must observe ordered history
     result = await queryPage();
-    if (!isPageWithoutPersistedMessages(pageHistory(result))) {
+    signal?.throwIfAborted();
+    if (!isPageWithoutPersistedMessages(pageHistory(result)) || hasWatermarkEventId(result)) {
       return result;
     }
     if ((attempt + 1) % ACTIVE_HISTORY_RECHECK_INTERVAL === 0) {
       // eslint-disable-next-line no-await-in-loop -- ordered liveness recheck between retries
       const current = await fetchActiveSessions();
+      signal?.throwIfAborted();
       if (!isSessionWorking(current)) {
-        return readPageInEndGraceWindow(result, queryPage);
+        return readPageInEndGraceWindow(result, queryPage, signal);
       }
     }
   }
@@ -212,15 +239,19 @@ async function readActiveHistoryWithRetry(
  */
 async function readPageInEndGraceWindow(
   initialResult: SessionMessagesPageResult,
-  queryPage: () => Promise<SessionMessagesPageResult>
+  queryPage: () => Promise<SessionMessagesPageResult>,
+  signal?: AbortSignal
 ): Promise<SessionMessagesPageResult> {
   let result = initialResult;
   for (let grace = 0; grace < ACTIVE_HISTORY_END_GRACE_READS; grace += 1) {
+    signal?.throwIfAborted();
     // eslint-disable-next-line no-await-in-loop -- bounded grace reads after turn end
-    await defaultFetchSessionSleep(FETCH_SESSION_NOT_FOUND_RETRY_DELAY_MS);
+    await defaultFetchSessionSleep(FETCH_SESSION_NOT_FOUND_RETRY_DELAY_MS, signal);
+    signal?.throwIfAborted();
     // eslint-disable-next-line no-await-in-loop -- bounded grace reads after turn end
     result = await queryPage();
-    if (!isPageWithoutPersistedMessages(pageHistory(result))) {
+    signal?.throwIfAborted();
+    if (!isPageWithoutPersistedMessages(pageHistory(result)) || hasWatermarkEventId(result)) {
       break;
     }
   }
@@ -249,15 +280,19 @@ async function readActiveHistoryWithLivenessGrace(
     fetchActiveSessions,
     isSessionWorking,
     queryPage,
+    signal,
   }: {
     fetchActiveSessions: () => Promise<ActiveSessionsResult>;
     isSessionWorking: (active: ActiveSessionsResult) => boolean;
     queryPage: () => Promise<SessionMessagesPageResult>;
+    signal?: AbortSignal | undefined;
   }
 ): Promise<SessionMessagesPageResult> {
   for (let attempt = 0; attempt < ACTIVE_HISTORY_LIVENESS_GRACE_READS; attempt += 1) {
+    signal?.throwIfAborted();
     // eslint-disable-next-line no-await-in-loop -- bounded liveness re-reads before latching empty
-    await defaultFetchSessionSleep(FETCH_SESSION_NOT_FOUND_RETRY_DELAY_MS);
+    await defaultFetchSessionSleep(FETCH_SESSION_NOT_FOUND_RETRY_DELAY_MS, signal);
+    signal?.throwIfAborted();
     /*
      * A rejected grace liveness read leaves the session's working state
      * unknown. Resolve the original empty page without the probe, matching
@@ -265,7 +300,13 @@ async function readActiveHistoryWithLivenessGrace(
      * rejection block the transcript.
      */
     // eslint-disable-next-line no-await-in-loop -- bounded liveness re-reads before latching empty
-    const current = await fetchActiveSessions().catch(() => null);
+    const current = await fetchActiveSessions().catch((error: unknown) => {
+      if (signal?.aborted === true) {
+        throw error;
+      }
+      return null;
+    });
+    signal?.throwIfAborted();
     if (current === null) {
       return initialResult;
     }
@@ -274,6 +315,7 @@ async function readActiveHistoryWithLivenessGrace(
         fetchActiveSessions,
         isSessionWorking,
         queryPage,
+        signal,
       });
     }
   }
@@ -337,23 +379,42 @@ function pinPageToSession(
 async function fetchExtensionSessionSnapshotPage(
   trpcClient: TrpcClient,
   kiloSessionId: KiloSessionId,
-  options: { cursor?: string; organizationId: string | null }
+  options: {
+    cursor?: string;
+    organizationId: string | null;
+    signal?: AbortSignal | undefined;
+  }
 ): Promise<SessionSnapshotPageOutcome | null> {
-  const queryPage = (): Promise<SessionMessagesPageResult> =>
-    trpcClient.cliSessionsV2.getSessionMessagesPage.query({
+  const { signal } = options;
+  signal?.throwIfAborted();
+  const queryPage = (): Promise<SessionMessagesPageResult> => {
+    const input = {
       session_id: kiloSessionId,
       ...(options.cursor === undefined ? {} : { cursor: options.cursor }),
-    });
-  const fetchActiveSessions = (): Promise<ActiveSessionsResult> =>
-    trpcClient.activeSessions.list.query({
+    };
+    return signal === undefined
+      ? trpcClient.cliSessionsV2.getSessionMessagesPage.query(input)
+      : trpcClient.cliSessionsV2.getSessionMessagesPage.query(input, { signal });
+  };
+  const fetchActiveSessions = (): Promise<ActiveSessionsResult> => {
+    const input = {
       includeCloudAgentSessions: true,
       organizationId: options.organizationId,
-    });
+    };
+    return signal === undefined
+      ? trpcClient.activeSessions.list.query(input)
+      : trpcClient.activeSessions.list.query(input, { signal });
+  };
   const isSessionWorking = (active: ActiveSessionsResult): boolean =>
     active.sessions.some(session => session.id === kiloSessionId && session.status !== 'idle');
 
   let result = await queryPage();
-  if (options.cursor === undefined && isPageWithoutPersistedMessages(pageHistory(result))) {
+  signal?.throwIfAborted();
+  if (
+    options.cursor === undefined &&
+    isPageWithoutPersistedMessages(pageHistory(result)) &&
+    !hasWatermarkEventId(result)
+  ) {
     /*
      * An empty first page can mean a freshly created idle session (empty by
      * definition, whose first prompt is sent immediately after this page
@@ -383,7 +444,10 @@ async function fetchExtensionSessionSnapshotPage(
     let active: ActiveSessionsResult | null = null;
     try {
       active = await fetchActiveSessions();
-    } catch {
+    } catch (error) {
+      if (signal?.aborted === true) {
+        throw error;
+      }
       /*
        * A rejected liveness read leaves the session's working state unknown.
        * Treat it as inactive so the empty page stays usable: resolve the
@@ -393,22 +457,23 @@ async function fetchExtensionSessionSnapshotPage(
        * their own failures.
        */
     }
+    signal?.throwIfAborted();
     if (active !== null && !isSessionWorking(active)) {
       result = await readActiveHistoryWithLivenessGrace(result, {
         fetchActiveSessions,
         isSessionWorking,
         queryPage,
+        signal,
       });
-    } else if (
-      active !== null &&
-      isSessionWorking(active) &&
-      (result.watermarkEventId === null || result.watermarkEventId === undefined)
-    ) {
+      signal?.throwIfAborted();
+    } else if (active !== null && isSessionWorking(active)) {
       result = await readActiveHistoryWithRetry(result, {
         fetchActiveSessions,
         isSessionWorking,
         queryPage,
+        signal,
       });
+      signal?.throwIfAborted();
     }
   }
 
@@ -622,11 +687,18 @@ export function createExtensionAgentSessionManager({
       };
     },
 
-    fetchSnapshot: async (id: KiloSessionId) => {
-      const [sessionData, messagesResult] = await Promise.all([
-        trpcClient.cliSessionsV2.get.query({ session_id: id }),
-        trpcClient.cliSessionsV2.getSessionMessages.query({ session_id: id }),
-      ]);
+    fetchSnapshot: async (id: KiloSessionId, options?: { signal?: AbortSignal | undefined }) => {
+      const signal = options?.signal;
+      signal?.throwIfAborted();
+      const getSession =
+        signal === undefined
+          ? trpcClient.cliSessionsV2.get.query({ session_id: id })
+          : trpcClient.cliSessionsV2.get.query({ session_id: id }, { signal });
+      const getMessages =
+        signal === undefined
+          ? trpcClient.cliSessionsV2.getSessionMessages.query({ session_id: id })
+          : trpcClient.cliSessionsV2.getSessionMessages.query({ session_id: id }, { signal });
+      const [sessionData, messagesResult] = await Promise.all([getSession, getMessages]);
       const snapshotInfo = messagesResult.info as Partial<SessionSnapshot['info']>;
       const parentID = snapshotInfo.parentID ?? sessionData.parent_session_id ?? undefined;
       return {

@@ -646,6 +646,32 @@ describe('createExtensionAgentSessionManager', () => {
       expect(snapshot.info.model).toStrictEqual({ id: 'gpt', providerID: 'kilo' });
       expect(snapshot.messages).toStrictEqual([{ info: { role: 'user', time: {} }, parts: [] }]);
     });
+
+    it('forwards the signal to fetchSnapshot queries and rejects pre-aborted signals', async () => {
+      const trpc = makeTrpcMock();
+      const opts = { ...makeDefaultOptions(), trpcClient: trpc as never };
+      createExtensionAgentSessionManager(opts);
+      const controller = new AbortController();
+      const { signal } = controller;
+
+      await capturedConfig!.fetchSnapshot!(SESSION_ID, { signal });
+      expect(trpc.cliSessionsV2.get.query).toHaveBeenCalledWith(
+        { session_id: SESSION_ID },
+        { signal }
+      );
+      expect(trpc.cliSessionsV2.getSessionMessages.query).toHaveBeenCalledWith(
+        { session_id: SESSION_ID },
+        { signal }
+      );
+
+      trpc.cliSessionsV2.get.query.mockClear();
+      trpc.cliSessionsV2.getSessionMessages.query.mockClear();
+      const reason = new Error('snapshot cancelled');
+      controller.abort(reason);
+      await expect(capturedConfig!.fetchSnapshot!(SESSION_ID, { signal })).rejects.toBe(reason);
+      expect(trpc.cliSessionsV2.get.query).not.toHaveBeenCalled();
+      expect(trpc.cliSessionsV2.getSessionMessages.query).not.toHaveBeenCalled();
+    });
   });
 
   describe('fetchSnapshotPage', () => {
@@ -950,9 +976,127 @@ describe('createExtensionAgentSessionManager', () => {
         omittedItemCount: 0,
         watermarkEventId: 42,
       });
-      // The confirmed-running session with a watermark must not start the delayed-page retry.
+      // A usable watermark resolves the empty page without any liveness lookup or delayed-page retry.
       expect(pageQuery).toHaveBeenCalledTimes(1);
-      expect(listQuery).toHaveBeenCalledTimes(1);
+      expect(listQuery).not.toHaveBeenCalled();
+    });
+
+    it('takes the watermark fast path for an idle empty page with watermark 0 without querying active sessions', async () => {
+      const trpc = makeTrpcMock();
+      const listQuery = mockQuery({ sessions: [{ id: SESSION_ID, status: 'idle' }] });
+      trpc.activeSessions.list.query = listQuery;
+      trpc.cliSessionsV2.getSessionMessagesPage.query = mockQuery({
+        history: null,
+        kiloSessionId: SESSION_ID,
+        watermarkEventId: 0,
+      });
+      const opts = { ...makeDefaultOptions(), trpcClient: trpc as never };
+      createExtensionAgentSessionManager(opts);
+
+      const result = await capturedConfig!.fetchSnapshotPage!(SESSION_ID, {});
+      expect(result).toStrictEqual({
+        info: { id: SESSION_ID },
+        kind: 'success',
+        messages: [],
+        nextCursor: null,
+        omittedItemCount: 0,
+        watermarkEventId: 0,
+      });
+      expect(listQuery).not.toHaveBeenCalled();
+      expect(trpc.cliSessionsV2.getSessionMessagesPage.query).toHaveBeenCalledTimes(1);
+    });
+
+    it('rejects a pre-aborted snapshot page without issuing any tRPC query', async () => {
+      const trpc = makeTrpcMock();
+      const pageQuery = mockQuery({ history: null, kiloSessionId: SESSION_ID });
+      trpc.cliSessionsV2.getSessionMessagesPage.query = pageQuery;
+      const opts = { ...makeDefaultOptions(), trpcClient: trpc as never };
+      createExtensionAgentSessionManager(opts);
+      const controller = new AbortController();
+      const reason = new Error('snapshot cancelled');
+      controller.abort(reason);
+
+      await expect(
+        capturedConfig!.fetchSnapshotPage!(SESSION_ID, { signal: controller.signal })
+      ).rejects.toBe(reason);
+      expect(pageQuery).not.toHaveBeenCalled();
+      expect(trpc.activeSessions.list.query).not.toHaveBeenCalled();
+    });
+
+    it('forwards the abort signal and cancels the pending sleep in the liveness grace probe', async () => {
+      vi.useFakeTimers();
+      try {
+        const trpc = makeTrpcMock();
+        const pageQuery = mockQuery({ history: null, kiloSessionId: SESSION_ID });
+        trpc.cliSessionsV2.getSessionMessagesPage.query = pageQuery;
+        const listQuery = mockQuery({ sessions: [] });
+        trpc.activeSessions.list.query = listQuery;
+        const opts = { ...makeDefaultOptions(), trpcClient: trpc as never };
+        createExtensionAgentSessionManager(opts);
+        const controller = new AbortController();
+        const reason = new Error('snapshot cancelled');
+        const { signal } = controller;
+
+        const resultPromise = capturedConfig!.fetchSnapshotPage!(SESSION_ID, { signal });
+        // Flush the initial page and liveness reads so the grace probe is sleeping.
+        await vi.advanceTimersByTimeAsync(0);
+        expect(pageQuery).toHaveBeenCalledWith({ session_id: SESSION_ID }, { signal });
+        expect(listQuery).toHaveBeenCalledWith(
+          { includeCloudAgentSessions: true, organizationId: null },
+          { signal }
+        );
+
+        const rejectionExpectation = (async () => {
+          await expect(resultPromise).rejects.toBe(reason);
+        })();
+        controller.abort(reason);
+        // The abort must reject immediately without advancing the pending timer.
+        await vi.advanceTimersByTimeAsync(0);
+        await rejectionExpectation;
+        // The cancelled timer must not fire further grace probe reads.
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(pageQuery).toHaveBeenCalledTimes(1);
+        expect(listQuery).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('stops the active-history retry when a later empty page carries watermark 0', async () => {
+      vi.useFakeTimers();
+      try {
+        const trpc = makeTrpcMock();
+        const listQuery = mockQuery({ sessions: [{ id: SESSION_ID, status: 'busy' }] });
+        trpc.activeSessions.list.query = listQuery;
+        const pageQuery = vi
+          .fn()
+          .mockResolvedValueOnce({ history: null, kiloSessionId: SESSION_ID })
+          .mockResolvedValueOnce({ history: null, kiloSessionId: SESSION_ID })
+          .mockResolvedValueOnce({
+            history: null,
+            kiloSessionId: SESSION_ID,
+            watermarkEventId: 0,
+          });
+        trpc.cliSessionsV2.getSessionMessagesPage.query = pageQuery;
+        const opts = { ...makeDefaultOptions(), trpcClient: trpc as never };
+        createExtensionAgentSessionManager(opts);
+
+        const resultPromise = capturedConfig!.fetchSnapshotPage!(SESSION_ID, {});
+        await vi.advanceTimersByTimeAsync(2000);
+
+        await expect(resultPromise).resolves.toStrictEqual({
+          info: { id: SESSION_ID },
+          kind: 'success',
+          messages: [],
+          nextCursor: null,
+          omittedItemCount: 0,
+          watermarkEventId: 0,
+        });
+        expect(pageQuery).toHaveBeenCalledTimes(3);
+        expect(listQuery).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('retries a confirmed-running empty page without a watermark until persisted messages appear', async () => {
@@ -1101,7 +1245,7 @@ describe('createExtensionAgentSessionManager', () => {
         watermarkEventId: 9,
       });
       expect(pageQuery).toHaveBeenCalledTimes(1);
-      expect(listQuery).toHaveBeenCalledTimes(1);
+      expect(listQuery).not.toHaveBeenCalled();
     });
 
     it('keeps checking liveness when the first lookup misses the active row', async () => {

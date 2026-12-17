@@ -645,6 +645,9 @@ export const kilocode_users = pgTable(
   table => [
     unique('UQ_b1afacbcf43f2c7c4cb9f7e7faa').on(table.google_user_email),
     uniqueIndex('UQ_kilocode_users_user_numeric_id').on(table.user_numeric_id).concurrently(),
+    index('IDX_kilocode_users_user_numeric_id_id')
+      .on(table.user_numeric_id, table.id)
+      .concurrently(),
     index('IDX_kilocode_users_anthropic_user_profile_id')
       .on(table.anthropic_user_profile_id)
       .where(sql`${table.anthropic_user_profile_id} IS NOT NULL`)

@@ -506,7 +506,7 @@ export async function resolveProviderAndPolicy(
     }
   }
 
-  // The free class belongs to the model that is served and billed, which a `~` alias names by its target.
+  // Privacy restrictions follow the model receiving the prompt, even for a paid alias.
   // Direct BYOK routes drop the provider object before the request leaves, so Kilo neither
   // verifies nor enforces `zdr` or prompt retention at an organization's private provider, even
   // when it serves a catalog id.

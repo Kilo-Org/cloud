@@ -2,14 +2,16 @@ import { after, NextResponse, type NextRequest } from 'next/server';
 import { createUsageId } from '@kilocode/worker-utils/usage-id';
 import { z } from 'zod';
 import { getGatewayUserFromAuth, resolveGatewayBearer } from '../handlers/gateway-bearer';
-import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import {
   resolveOrganizationDefaultModelDecision,
   resolveOrganizationMemberModelDecision,
 } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
 import { providerOptionsNotSupportedResponse } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
-import { inferenceProvidersNotAllowedResponse } from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
+import {
+  freeAliasTargetMismatchResponse,
+  inferenceProvidersNotAllowedResponse,
+} from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
 import {
   credentialUnreadableResponse,
   byokKiloCreditsFallbackRefusedResponse,
@@ -30,6 +32,7 @@ import {
   gatewayUsageContextBase,
   organizationProviderPreferences,
   paidUsageRejection,
+  readGatewayBalance,
   resolveGatewayCaller,
 } from '@kilocode/web-shared/lib/ai-gateway/gateway-admission';
 import {
@@ -205,32 +208,28 @@ export async function handleSystemOneRequest(request: NextRequest) {
       404
     );
   }
-  // The free class belongs to the model that is served and billed, which a `~` alias names by its target.
+  const isFree = await isFreeModel(requestedModel);
   const resolvedModel = await resolveOpenRouterModelAlias(requestedModel);
-  const isFree = await isFreeModel(resolvedModel);
+  if (isFree && resolvedModel !== requestedModel && !(await isFreeModel(resolvedModel))) {
+    return freeAliasTargetMismatchResponse();
+  }
   const feature = validateFeatureHeader(request.headers.get(FEATURE_HEADER) || '');
   if (isFree) {
     const rateLimited = await freeModelRateLimitRejection({
       request,
       caller,
-      model: resolvedModel,
+      model: requestedModel,
       feature,
     });
     if (rateLimited) return rateLimited;
   }
 
-  // Unlike `readGatewayBalance`, System One funds free models from usage and
-  // blocks them at a zero balance too.
   const organizationBot = caller.kind === 'signed-in' && isOrganizationBot(caller.botId);
   const providerHashUser =
     organizationBot && organizationId ? organizationBotUsageUserId(organizationId) : user.id;
-  const account = await getBalanceAndOrgSettings(
-    organizationId,
-    user,
-    readDb,
-    'usage',
-    organizationBot
-  );
+  const account = await readGatewayBalance(user, organizationId, requestedModel, {
+    organizationBot,
+  });
   const { balance, settings, plan, payer } = account;
   const gatewaySettings = getOrganizationGatewaySettings({ id: organizationId, plan, settings });
   // The member's provider routes decide which of the owner's keys may serve the request.
@@ -279,37 +278,37 @@ export async function handleSystemOneRequest(request: NextRequest) {
   const isVercelRoute = route.provider.type === 'vercel';
   const userByok = route.userByok;
   const isByok = !!userByok;
-  // The owner of a key pays for its requests, so a zero balance does not block them.
+  // Free models and owner-funded routes do not require credits.
   const creditsBlocked = paidUsageRejection({
     user,
     organizationId,
     account,
-    exempt: isByok,
+    exempt: isFree || isByok,
     organizationBot,
   });
   if (creditsBlocked) return await creditsBlocked();
 
-  // Admit the request when the balance covers the cost bound: the schema bounds the bytes it can
-  // carry, and the bound prices those bytes plus the answer generation at the model's current
-  // rates.
-  const catalog = await getOpenRouterModelsMetadataFromDatabase();
-  const metadata = catalog[resolvedModel] ?? catalog[requestedModel];
-  const estimatedMaxCostMicrodollars = metadata
-    ? systemOneRequestCostBound(metadata, parsed.data)
-    : null;
-  if (estimatedMaxCostMicrodollars === null) {
-    errorExceptInTest(
-      'System One request cost unavailable',
-      metadata ? `unusable pricing for '${resolvedModel}'` : `no metadata for '${resolvedModel}'`
-    );
-    return errorResponse('Service temporarily unavailable', 'temporarily_unavailable', 503);
-  }
-  if (!isByok && estimatedMaxCostMicrodollars > Math.floor(balance * 1_000_000)) {
-    return errorResponse(
-      'This request can cost more than the available balance covers. Add credits or send a smaller request.',
-      'insufficient_credits',
-      402
-    );
+  if (!isFree) {
+    // The bound prices the request's input bytes and answer generation at the model's rates.
+    const catalog = await getOpenRouterModelsMetadataFromDatabase();
+    const metadata = catalog[resolvedModel] ?? catalog[requestedModel];
+    const estimatedMaxCostMicrodollars = metadata
+      ? systemOneRequestCostBound(metadata, parsed.data)
+      : null;
+    if (estimatedMaxCostMicrodollars === null) {
+      errorExceptInTest(
+        'System One request cost unavailable',
+        metadata ? `unusable pricing for '${resolvedModel}'` : `no metadata for '${resolvedModel}'`
+      );
+      return errorResponse('Service temporarily unavailable', 'temporarily_unavailable', 503);
+    }
+    if (!isByok && estimatedMaxCostMicrodollars > Math.floor(balance * 1_000_000)) {
+      return errorResponse(
+        'This request can cost more than the available balance covers. Add credits or send a smaller request.',
+        'insufficient_credits',
+        402
+      );
+    }
   }
 
   const preferences = organizationProviderPreferences({

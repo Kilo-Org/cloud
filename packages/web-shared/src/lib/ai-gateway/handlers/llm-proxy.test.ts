@@ -4640,7 +4640,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
     }
   });
 
-  it('applies free-model rate limiting to a latest alias by the free model it serves', async () => {
+  it('requires authentication for an ordinary alias even when its target is free', async () => {
     setAnonymousAuth();
     mockedResolveOpenRouterModelAlias.mockImplementation(async modelId =>
       modelId === '~vendor/latest' ? 'test/free-model:free' : modelId
@@ -4650,37 +4650,91 @@ describe('POST /api/v1/chat/completions request handling', () => {
     const { handleLlmProxyRequest } = await import('./llm-proxy');
     const response = await handleLlmProxyRequest(makeRequest(makeBody('~vendor/latest')) as never);
 
-    expect(response.status).toBe(429);
-    expect(mockedIsFreeModelRateLimited).toHaveBeenCalledWith(expect.anything(), {
-      kind: 'ip',
-      ipAddress: '127.0.0.1',
-    });
+    expect(response.status).toBe(401);
+    expect(mockedIsFreeModelRateLimited).not.toHaveBeenCalled();
+    expect(mockedUpstreamRequest).not.toHaveBeenCalled();
   });
 
-  it('reads the balance for a latest alias as the free model it serves', async () => {
-    setUserAuth();
+  it('requires credits for an ordinary alias even when its target is free', async () => {
+    mockedGetBalanceAndOrgSettings.mockResolvedValue({ balance: 0 });
+    mockedIsAutoTopUpInFlight.mockResolvedValue(false);
     mockedResolveOpenRouterModelAlias.mockImplementation(async modelId =>
       modelId === '~vendor/latest' ? 'test/free-model:free' : modelId
     );
 
     const { handleLlmProxyRequest } = await import('./llm-proxy');
-    const freeResponse = await handleLlmProxyRequest(
-      makeRequest(makeBody('~vendor/latest')) as never
-    );
+    const response = await handleLlmProxyRequest(makeRequest(makeBody('~vendor/latest')));
 
-    expect(freeResponse.status).toBe(200);
-    expect(mockedGetBalanceAndOrgSettings).toHaveBeenCalledTimes(1);
-    // Free models are not usage-funded, so the read requests no auto top-up.
-    expect(mockedGetBalanceAndOrgSettings.mock.calls[0]?.[3]).toBeUndefined();
-
-    mockedGetBalanceAndOrgSettings.mockClear();
-    mockedResolveOpenRouterModelAlias.mockImplementation(async modelId => modelId);
-    const paidResponse = await handleLlmProxyRequest(
-      makeRequest(makeBody('openai/gpt-4o')) as never
-    );
-
-    expect(paidResponse.status).toBe(200);
+    expect(response.status).toBe(402);
     expect(mockedGetBalanceAndOrgSettings.mock.calls[0]?.[3]).toBe('usage');
+    expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+  });
+
+  it.each(['signed-in', 'anonymous'])(
+    'rejects a free alias pointing to a paid model for %s callers',
+    async caller => {
+      if (caller === 'anonymous') setAnonymousAuth();
+      const alias = '~vendor/latest-free';
+      mockedResolveOpenRouterModelAlias.mockImplementation(async id =>
+        id === alias ? 'vendor/paid' : id
+      );
+      const { handleLlmProxyRequest } = await import('./llm-proxy');
+      const response = await handleLlmProxyRequest(makeRequest(makeBody(alias)));
+
+      expect(response.status).toBe(400);
+      await expect(response.json()).resolves.toMatchObject({
+        error_type: 'invalid_request',
+        message: expect.stringContaining('paid model'),
+      });
+      expect(mockedGetProvider).not.toHaveBeenCalled();
+      expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+      expect(mockedAccountForMicrodollarUsage).not.toHaveBeenCalled();
+    }
+  );
+
+  it('refuses a free alias that moves to a paid model after admission', async () => {
+    const alias = '~vendor/latest-free';
+    let target = 'vendor/model:free';
+    const onUpstreamFailure = jest.fn();
+    const route = { provider, userByok: null, isFree: true, bypassAccessCheck: false };
+    const fallback = jest.fn(async () => route);
+    mockedResolveOpenRouterModelAlias.mockImplementation(async id => (id === alias ? target : id));
+    mockedGetProvider.mockImplementationOnce(async () => {
+      target = 'vendor/paid';
+      return {
+        kind: 'provider',
+        routes: [async () => ({ ...route, onUpstreamFailure }), fallback],
+      };
+    });
+    const { handleLlmProxyRequest } = await import('./llm-proxy');
+    const response = await handleLlmProxyRequest(makeRequest(makeBody(alias)));
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({ error_type: 'invalid_request' });
+    expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+    expect(onUpstreamFailure).not.toHaveBeenCalled();
+    expect(fallback).not.toHaveBeenCalled();
+  });
+
+  it('serves a free alias to a free target with zero credits and no auto top-up', async () => {
+    const alias = '~vendor/latest-free';
+    mockedGetBalanceAndOrgSettings.mockResolvedValue({ balance: 0 });
+    mockedResolveOpenRouterModelAlias.mockImplementation(async id =>
+      id === alias ? 'vendor/model:free' : id
+    );
+    mockedGetProvider.mockResolvedValue(
+      providerResult({ provider, userByok: null, isFree: true, bypassAccessCheck: false })
+    );
+    const { handleLlmProxyRequest } = await import('./llm-proxy');
+    const response = await handleLlmProxyRequest(makeRequest(makeBody(alias)));
+
+    expect(response.status).toBe(200);
+    expect(mockedGetBalanceAndOrgSettings.mock.calls[0]?.[3]).toBeUndefined();
+    expect(mockedIsFreeModelRateLimited).toHaveBeenCalled();
+    expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
+      requested_model: alias,
+      is_free: true,
+    });
   });
 
   it.each([

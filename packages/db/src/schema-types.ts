@@ -4697,8 +4697,7 @@ export type ByokOnlyProvidersConfig = z.infer<typeof ByokOnlyProvidersConfigSche
 export const CUSTOM_PRICING_MAX_FREE_MODELS = 500;
 export const CUSTOM_PRICING_MAX_EXPENSIVE_MODELS = 500;
 
-/** A list of exact model ids without duplicates. A latest alias is classified by the model it
- * resolves to, so the list names that target model instead. */
+/** A list of exact, non-alias model ids without duplicates. */
 function customPricingModelListSchema(max: number, aliasClass: string) {
   return z
     .array(GatewayModelIdSchema)
@@ -4712,7 +4711,7 @@ function customPricingModelListSchema(max: number, aliasClass: string) {
         if (model.startsWith('~')) {
           ctx.addIssue({
             code: 'custom',
-            message: `"${model}" is a latest alias. Aliases are ${aliasClass} when their target model is, so add the target model instead.`,
+            message: `"${model}" is a latest alias. Use a concrete model ID in ${aliasClass}_models.`,
             path: [index],
           });
         }

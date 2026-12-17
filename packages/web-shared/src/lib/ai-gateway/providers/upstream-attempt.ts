@@ -100,6 +100,8 @@ export type SendUpstreamAttemptResult =
       response: NextResponse;
       /** The gateway proved nothing was dialled; see `UpstreamFetchResult['notInvoked']`. */
       notInvoked?: true;
+      /** No route can serve the requested model under the admitted terms. */
+      modelUnavailable?: true;
     }
   | {
       type: 'success';
@@ -154,7 +156,7 @@ export async function sendUpstreamAttempt({
 
   const extraHeaders: Record<string, string> = {};
   try {
-    await applyProviderSpecificLogic({
+    const rejection = await applyProviderSpecificLogic({
       provider: providerContext.provider,
       requestedModel,
       requestToMutate: request,
@@ -168,6 +170,8 @@ export async function sendUpstreamAttempt({
       isNonTrialEnterprise,
       dataRegion,
     });
+    if (rejection)
+      return { type: 'error', response: rejection, notInvoked: true, modelUnavailable: true };
   } catch (error) {
     if (error instanceof GatewayRoutingConfigUnavailableError) {
       return {

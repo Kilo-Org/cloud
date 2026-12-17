@@ -419,15 +419,33 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
       if (!isCanonicalSa || !isInferenceOnly || orgId === null || !deps.orgs) {
         return { status: 'denied' };
       }
-      const callerMembership = await orgMembershipOf(deps.orgs, session.accountId, orgId);
-      if (
-        callerMembership.kind !== 'ok' ||
-        (callerMembership.organization.role !== 'owner' &&
-          callerMembership.organization.role !== 'admin')
-      ) {
-        return { status: 'denied' };
+      let callerMembership;
+      let saMembership;
+      try {
+        callerMembership = await orgMembershipOf(deps.orgs, session.accountId, orgId);
+        if (callerMembership.kind === 'unavailable') {
+          return failed(
+            new Error('orgs_unavailable'),
+            orgField.status === 'present' ? submittedOrg : undefined
+          );
+        }
+        if (
+          callerMembership.kind !== 'ok' ||
+          (callerMembership.organization.role !== 'owner' &&
+            callerMembership.organization.role !== 'admin')
+        ) {
+          return { status: 'denied' };
+        }
+        saMembership = await orgMembershipOf(deps.orgs, rawSa, orgId);
+        if (saMembership.kind === 'unavailable') {
+          return failed(
+            new Error('orgs_unavailable'),
+            orgField.status === 'present' ? submittedOrg : undefined
+          );
+        }
+      } catch (error) {
+        return failed(error, orgField.status === 'present' ? submittedOrg : undefined);
       }
-      const saMembership = await orgMembershipOf(deps.orgs, rawSa, orgId);
       if (saMembership.kind !== 'ok') {
         return { status: 'denied' };
       }

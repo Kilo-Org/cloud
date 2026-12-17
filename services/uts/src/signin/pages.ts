@@ -1475,6 +1475,8 @@ export type ConsentView = {
   warning?: string;
   /** True when an org admin can delegate this inference-only consent to a Service Account. */
   allowServiceAccount?: boolean;
+  /** Submitted Service Account ID preserved across form re-renders. */
+  serviceAccountId?: string;
 };
 
 function consentBoxes(lines: ConsentView['lines'], checkedScopes?: ReadonlySet<string>): string {
@@ -1571,7 +1573,7 @@ export function consentPage(view: ConsentView): Response {
     ? `<fieldset class="picker">
 <legend>Organization Service Account (optional)</legend>
 <label for="consent-service-account">Service Account ID</label>
-<input id="consent-service-account" name="service_account_id" type="text" placeholder="bot-sa-00000000-0000-0000-0000-000000000000" autocomplete="off" />
+<input id="consent-service-account" name="service_account_id" type="text" placeholder="bot-sa-00000000-0000-0000-0000-000000000000" autocomplete="off"${view.serviceAccountId ? ` value="${escapeHtml(view.serviceAccountId)}"` : ''} />
 <p class="hint">Org owners/admins: enter a Service Account ID to connect this app to an org bot instead of your personal account.</p>
 </fieldset>`
     : '';

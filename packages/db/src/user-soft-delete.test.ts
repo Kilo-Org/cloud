@@ -1,4 +1,6 @@
 import { describe, expect, it } from '@jest/globals';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import { kilocode_users } from './schema';
 import {
   DELETION_IN_PROGRESS_BLOCK_REASON_PREFIX,
   RETIRED_INTERNAL_BOT_BLOCK_REASON_PREFIX,
@@ -10,6 +12,7 @@ import {
   isGoneOrDeletingBlockedReason,
   isRetiredInternalBotBlockedReason,
   isSoftDeletedBlockedReason,
+  goneOrDeletingBlockedReasonSql,
 } from './user-soft-delete';
 
 describe('user-soft-delete blocked-reason helpers', () => {
@@ -44,6 +47,16 @@ describe('user-soft-delete blocked-reason helpers', () => {
     ).toBe(true);
     expect(isRetiredInternalBotBlockedReason(createSoftDeletedBlockedReason(at))).toBe(false);
     expect(isRetiredInternalBotBlockedReason(null)).toBe(false);
+  });
+
+  it('emits escaped SQL string literals with no bound parameters for the gone-or-deleting SQL form', () => {
+    const query = new PgDialect().sqlToQuery(
+      goneOrDeletingBlockedReasonSql(kilocode_users.blocked_reason)
+    );
+    expect(query).toEqual({
+      sql: `("kilocode_users"."blocked_reason" LIKE 'soft-deleted at %' OR "kilocode_users"."blocked_reason" LIKE 'deletion-in-progress at %')`,
+      params: [],
+    });
   });
 
   it('treats only soft-deleted and deleting prefixes as gone-or-deleting', () => {

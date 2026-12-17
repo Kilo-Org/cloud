@@ -38,6 +38,7 @@ import {
   type AnyPgColumn,
 } from 'drizzle-orm/pg-core';
 import { isNotNull, isNull, sql } from 'drizzle-orm';
+import { GONE_OR_DELETING_BLOCK_REASON_PREFIXES } from './user-soft-delete-reasons';
 import * as z from 'zod';
 import type {
   SessionLiveSummary,
@@ -682,8 +683,43 @@ export const kilocode_users = pgTable(
       .concurrently(),
     index('IDX_kilocode_users_email_domain').on(table.email_domain),
     index('IDX_kilocode_users_stripe_customer_id').on(table.stripe_customer_id).concurrently(),
+    index('IDX_kilocode_users_email_domain_backfill')
+      .on(table.id)
+      .where(
+        sql`${table.email_domain} IS NULL AND (${table.blocked_reason} IS NULL OR ${notGoneOrDeletingSql(table.blocked_reason)})`
+      )
+      .concurrently(),
+    index('IDX_kilocode_users_blocked_at_backfill')
+      .on(table.id)
+      .where(
+        sql`${table.blocked_reason} IS NOT NULL AND ${table.blocked_at} IS NULL AND ${notGoneOrDeletingSql(table.blocked_reason)}`
+      )
+      .concurrently(),
+    index('IDX_kilocode_users_blocked_user_pepper_backfill')
+      .on(table.id)
+      .where(sql`${table.blocked_reason} IS NOT NULL AND ${table.api_token_pepper} IS NULL`)
+      .concurrently(),
+    index('IDX_kilocode_users_safety_identifiers_backfill')
+      .on(table.id)
+      .where(
+        sql`${table.openrouter_upstream_safety_identifier} IS NULL OR ${table.openrouter_downstream_safety_identifier} IS NULL OR ${table.vercel_downstream_safety_identifier} IS NULL`
+      )
+      .concurrently(),
   ]
 );
+
+function notGoneOrDeletingSql(column: AnyPgColumn) {
+  return sql`NOT (${sql.join(
+    GONE_OR_DELETING_BLOCK_REASON_PREFIXES.map(
+      prefix => sql`${column} LIKE ${sql.raw(sqlStringLiteral(`${prefix}%`))}`
+    ),
+    sql` OR `
+  )})`;
+}
+
+function sqlStringLiteral(value: string) {
+  return `'${value.replaceAll("'", "''")}'`;
+}
 
 export type User = typeof kilocode_users.$inferSelect;
 

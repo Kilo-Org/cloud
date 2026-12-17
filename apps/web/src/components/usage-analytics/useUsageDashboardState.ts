@@ -34,6 +34,43 @@ export type DashboardState = {
 export const ORG_SCOPE_SELF = 'self';
 export const ORG_SCOPE_ALL_ORGS = 'all-orgs';
 
+/**
+ * Resolve the default org scope from the caller-provided defaults. Personal or
+ * non-admin organization views default to `'self'`; admins pass the page
+ * organization id so the dashboard opens organization-wide.
+ */
+export function resolveDefaultOrgScope(defaultState?: Partial<DashboardState>): string {
+  return defaultState?.orgScope ?? ORG_SCOPE_SELF;
+}
+
+/**
+ * Resolve the scope URL parameter, falling back to the caller's default rather
+ * than always `'self'`. Used for both initial state and popstate restoration.
+ */
+export function resolveOrgScopeFromParams(
+  params: URLSearchParams,
+  defaultOrgScope: string
+): string {
+  return params.get('scope') ?? defaultOrgScope;
+}
+
+/**
+ * Write or clear the `scope` query parameter. The default scope stays out of
+ * the URL so default links remain clean, while an admin explicitly selecting
+ * My Usage persists `?scope=self`.
+ */
+export function serializeOrgScopeParam(
+  params: URLSearchParams,
+  orgScope: string,
+  defaultOrgScope: string
+): void {
+  if (orgScope && orgScope !== defaultOrgScope) {
+    params.set('scope', orgScope);
+  } else {
+    params.delete('scope');
+  }
+}
+
 const VALID_PERIODS: PeriodOption[] = ['today', 'yesterday', '7d', '30d', '1y'];
 const VALID_GRANULARITIES: Granularity[] = ['hour', 'day', 'week', 'month'];
 const VALID_DIMENSIONS: Dimension[] = ['feature', 'model', 'mode', 'user', 'provider', 'project'];
@@ -189,6 +226,7 @@ export function useUsageDashboardState(defaultState?: Partial<DashboardState>): 
 } {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const defaultOrgScope = resolveDefaultOrgScope(defaultState);
   const [state, setStateInternal] = useState<DashboardState>(() => {
     const params = new URLSearchParams(searchParams.toString());
 
@@ -215,7 +253,7 @@ export function useUsageDashboardState(defaultState?: Partial<DashboardState>): 
     const personalView =
       params.get('personalView') ?? defaultState?.personalView ?? 'personal-only';
 
-    const orgScope = params.get('scope') ?? defaultState?.orgScope ?? ORG_SCOPE_SELF;
+    const orgScope = resolveOrgScopeFromParams(params, defaultOrgScope);
 
     const usageViewRaw = params.get('view');
     const usageView = VALID_USAGE_VIEWS.includes(usageViewRaw as UsageView)
@@ -292,7 +330,7 @@ export function useUsageDashboardState(defaultState?: Partial<DashboardState>): 
           ? (groupByRaw as Dimension | 'none')
           : state.groupBy;
       const personalView = params.get('personalView') ?? state.personalView;
-      const orgScope = params.get('scope') ?? state.orgScope;
+      const orgScope = resolveOrgScopeFromParams(params, defaultOrgScope);
       const usageViewRaw = params.get('view');
       const usageView = VALID_USAGE_VIEWS.includes(usageViewRaw as UsageView)
         ? (usageViewRaw as UsageView)
@@ -321,6 +359,7 @@ export function useUsageDashboardState(defaultState?: Partial<DashboardState>): 
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, [
+    defaultOrgScope,
     state.period,
     state.granularity,
     state.costSource,
@@ -363,11 +402,7 @@ export function useUsageDashboardState(defaultState?: Partial<DashboardState>): 
       params.delete('personalView');
     }
 
-    if (state.orgScope && state.orgScope !== ORG_SCOPE_SELF) {
-      params.set('scope', state.orgScope);
-    } else {
-      params.delete('scope');
-    }
+    serializeOrgScopeParam(params, state.orgScope, defaultOrgScope);
     // Drop the legacy org-wide param once migrated to `scope` (see dashboard).
     params.delete('viewAs');
 

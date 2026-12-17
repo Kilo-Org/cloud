@@ -26,6 +26,7 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { policyChangedEvent } from '../../src/audit/events';
 import { resolveWorkloadSecrets } from '../../src/bundle/resolve';
+import { CLOUDFLARE_DEPLOY_PINS, type CloudflareDeployPins } from '../../src/constants';
 import { loadPolicies } from '../../src/policy/load';
 import { policyIndex } from '../../src/policy';
 import { PolicySnapshotSchema, bundleFolder } from '../../src/policy/schema';
@@ -621,6 +622,16 @@ dynamic:
       loadPolicies({
         'ci-deploy-sts.yaml': deploy('ci-deploy-sts', 'deploy-sts.yml', 'sts', tag),
       })
+    ).toThrow(/must map its reserved script sts to the reserved script tag/);
+    expect(() =>
+      loadPolicies({
+        'ci-deploy-sts.yaml': deploy(
+          'ci-deploy-sts',
+          'deploy-sts.yml',
+          'sts',
+          '1c85818c62ee49379f27b2592db9330a'
+        ),
+      })
     ).not.toThrow();
     // The dedicated tag VALUES are pinned too: another workload may not borrow the sts
     // production tag under a different script name, in any environment.
@@ -715,16 +726,31 @@ dynamic:
     maxActive: 2
     maxPerHour: 12
 `;
-    const base = loadPolicies({
-      'ci-deploy-x.yaml': deploy('Workers Containers Write'),
+    const pinsWithName = (name: string): CloudflareDeployPins => ({
+      ...CLOUDFLARE_DEPLOY_PINS,
+      allowedGroups: [
+        ...CLOUDFLARE_DEPLOY_PINS.allowedGroups.filter(
+          group => group.id !== 'bdbcd690c763475a985e8641dddc09f7'
+        ),
+        { id: 'bdbcd690c763475a985e8641dddc09f7', name, scope: 'account' },
+      ],
     });
-    const renamed = loadPolicies({
-      'ci-deploy-x.yaml': deploy('Workers Routes Write'),
-    });
+    const base = loadPolicies(
+      { 'ci-deploy-x.yaml': deploy('Workers Containers Write') },
+      { cloudflareDeployPins: pinsWithName('Workers Containers Write') }
+    );
+    const renamed = loadPolicies(
+      { 'ci-deploy-x.yaml': deploy('Workers Routes Write') },
+      { cloudflareDeployPins: pinsWithName('Workers Routes Write') }
+    );
     expect(base.snapshot('production')[0]?.dynamic).not.toEqual(
       renamed.snapshot('production')[0]?.dynamic
     );
     expect(await base.hash('production')).not.toBe(await renamed.hash('production'));
+    // Under the default canonical pins, a declared name that differs from the pinned name is refused.
+    expect(() => loadPolicies({ 'ci-deploy-x.yaml': deploy('Workers Routes Write') })).toThrow(
+      'is not an allowed deploy group'
+    );
   });
 
   it('moves the policy hash for a limit or tag change, and not for grant list order', async () => {

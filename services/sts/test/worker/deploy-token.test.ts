@@ -125,12 +125,13 @@ const PINNED_GROUP = '7'.repeat(32);
 const TEST_PINS: CloudflareDeployPins = {
   forbiddenGroupIds: [PINNED_GROUP],
   allowedGroups: [
-    { id: D1_GROUP, scope: 'account' },
-    { id: SCRIPTS_GROUP, scope: 'account' },
-    { id: CONTAINERS_GROUP, scope: 'account' },
-    { id: ROUTES_GROUP, scope: 'zone' },
+    { id: D1_GROUP, name: 'D1 Write', scope: 'account' },
+    { id: SCRIPTS_GROUP, name: 'Workers Scripts Write', scope: 'account' },
+    { id: CONTAINERS_GROUP, name: 'Containers Write', scope: 'account' },
+    { id: ROUTES_GROUP, name: 'Workers Routes Write', scope: 'zone' },
   ],
   allowedZones: { development: [ZONE_ID, ...MORE_ZONES], production: [ZONE_ID] },
+  namedZones: {},
   scriptsWriteGroupId: SCRIPTS_GROUP,
   perWorkerScriptsGroup: { id: PER_WORKER_GROUP, name: PER_WORKER_NAME },
   reservedScriptTags: {
@@ -1346,6 +1347,18 @@ describe('mint', () => {
         status: 'minted',
       });
       expect(cloudflare.creates()).toHaveLength(1);
+      // A reserved script name outside its owner is refused even when its tag is not reserved.
+      DeployTokenDO.cloudflareDeployPins = {
+        ...TEST_PINS,
+        reservedScriptTags: {
+          [OTHER_SCRIPT_TAG]: { script: 'bouncer', ownerWorkload: 'ci-deploy-sts' },
+        },
+      };
+      expect(await getDeployTokenStub(env, config).mint(request)).toEqual({
+        status: 'refused',
+        reason: 'script_not_allowed',
+      });
+      expect(cloudflare.creates()).toHaveLength(1);
     } finally {
       DeployTokenDO.cloudflareDeployPins = TEST_PINS;
     }
@@ -2074,6 +2087,15 @@ describe('mint', () => {
       {
         ...TEST_PINS,
         allowedGroups: TEST_PINS.allowedGroups.map(group => ({ ...group, scope: 'zone' as const })),
+      },
+    ],
+    [
+      'an allowed group under another name',
+      {
+        ...TEST_PINS,
+        allowedGroups: TEST_PINS.allowedGroups.map(group =>
+          group.id === D1_GROUP ? { ...group, name: 'Workers Routes Write' } : group
+        ),
       },
     ],
     [
@@ -4602,7 +4624,7 @@ secrets: [${CLOUDFLARE_MINTING_TOKEN_SECRET}]
     ],
     [
       'an allowed group under another scope',
-      { ...TEST_PINS, allowedGroups: [{ id: D1_GROUP, scope: 'zone' }] },
+      { ...TEST_PINS, allowedGroups: [{ id: D1_GROUP, name: 'D1 Write', scope: 'zone' }] },
       'is not an allowed deploy group',
     ],
   ])('refuses %s', (_name, pins, message) => {
@@ -4618,7 +4640,7 @@ secrets: [${CLOUDFLARE_MINTING_TOKEN_SECRET}]
     });
     const pins: CloudflareDeployPins = {
       ...TEST_PINS,
-      allowedGroups: [{ id: D1_GROUP, scope: 'zone' }],
+      allowedGroups: [{ id: D1_GROUP, name: 'D1 Write', scope: 'zone' }],
       allowedZones: { development: [], production: [ZONE_ID] },
     };
     expect(() =>

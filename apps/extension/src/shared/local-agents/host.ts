@@ -299,9 +299,19 @@ export const startLocalAgentsHost = (
   let settingsLoaded = false;
   let stopped = false;
 
+  /* The last successfully persisted status snapshot; a failed write leaves it unchanged so the next publish retries. */
+  let lastPublishedStatus: string | null = null;
   const publishStatus = (): Promise<void> =>
     publish(async () => {
-      await saveLocalAgentStatus(storage, statusOf(connections, lastConnectedAt));
+      const endpoints = statusOf(connections, lastConnectedAt);
+      const snapshot = JSON.stringify(endpoints);
+
+      if (snapshot === lastPublishedStatus) {
+        return;
+      }
+
+      await saveLocalAgentStatus(storage, endpoints);
+      lastPublishedStatus = snapshot;
     });
 
   /** Connection-driven bookkeeping must never surface as an unhandled rejection. */
@@ -309,9 +319,8 @@ export const startLocalAgentsHost = (
     void (async (): Promise<void> => {
       try {
         await task();
-        await publishStatus();
       } catch {
-        // Transient bookkeeping and status failures surface through the connection state.
+        // Transient bookkeeping failures surface through the connection state.
       }
     })();
   };

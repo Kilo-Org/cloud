@@ -12,7 +12,7 @@ import type {
   LocalAgentStorageKey,
   LocalAgentStorageWatch,
 } from './storage';
-import { loadLocalAgentStatus } from './status';
+import { LOCAL_AGENT_STATUS_STORAGE_KEY, loadLocalAgentStatus } from './status';
 import { LocalAgentRpcError, LOCAL_AGENT_ERROR_CODES } from './jsonrpc';
 import { startLocalAgentsHost } from './host';
 import { LOCAL_AGENTS_COMMAND_MESSAGE } from './commands';
@@ -87,6 +87,15 @@ const createMemoryStorage = (): MemoryStorage => {
     },
     watch,
   };
+};
+
+const nextMacrotask = (): Promise<void> => {
+  const deferred = Promise.withResolvers<void>();
+  setTimeout(() => {
+    deferred.resolve();
+  }, 0);
+
+  return deferred.promise;
 };
 
 const framesOf = (sent: string[]) => sent.map(text => recordSchema.parse(JSON.parse(text)));
@@ -1407,6 +1416,160 @@ describe('paired CLI state', () => {
     await vi.waitFor(async () => {
       await expect(loopbackStatus(harness)).resolves.toMatchObject({ hubId: NEXT_HUB_ID });
     });
+    host.stop();
+  });
+});
+
+describe('local agent status writes', () => {
+  it('skips unchanged status writes during JSON-RPC requests and idle watchdog ticks', async () => {
+    const harness = createHarness();
+    seedEnabledWithEndpoint(harness.storage);
+    let statusWrites = 0;
+    let endpointReads = 0;
+    let holdNextEndpointRead = false;
+    let pruneStarted = false;
+    let releasePrune: () => void = () => {};
+    const setItem = harness.storage.setItem.bind(harness.storage);
+    harness.storage.setItem = (key, value) => {
+      if (key === LOCAL_AGENT_STATUS_STORAGE_KEY) {
+        statusWrites += 1;
+      }
+
+      return setItem(key, value);
+    };
+    const getItem = harness.storage.getItem.bind(harness.storage);
+    harness.storage.getItem = key => {
+      if (key === LOCAL_AGENT_ENDPOINTS_STORAGE_KEY) {
+        endpointReads += 1;
+
+        if (holdNextEndpointRead) {
+          holdNextEndpointRead = false;
+          pruneStarted = true;
+          const deferred = Promise.withResolvers<unknown>();
+          releasePrune = () => {
+            deferred.resolve(getItem(key));
+          };
+
+          return deferred.promise;
+        }
+      }
+
+      return getItem(key);
+    };
+    const host = startHost(harness);
+    await host.ready;
+    const socket = await connectSocketIfNeeded(harness);
+    await completeHandshake(socket);
+    await vi.waitFor(async () => {
+      const status = await loadLocalAgentStatus(harness.storage);
+      expect(
+        status.some(
+          endpoint => endpoint.transport === 'loopback' && endpoint.state.kind === 'connected'
+        )
+      ).toBe(true);
+    });
+    await nextMacrotask();
+    const settled = statusWrites;
+    await openSession(socket, { cliVersion: '1', cwd: '/tmp', title: 't' });
+    await nextMacrotask();
+    expect(statusWrites).toBe(settled);
+
+    const readsBefore = endpointReads;
+    holdNextEndpointRead = true;
+    harness.listeners.alarm?.({ name: 'kilo-local-agents-watchdog' });
+    await vi.waitFor(() => {
+      expect(pruneStarted).toBe(true);
+    });
+    expect(endpointReads).toBeGreaterThan(readsBefore);
+    releasePrune();
+    // Let the reconcile continuation finish its publishStatus() call.
+    await nextMacrotask();
+    expect(statusWrites).toBe(settled);
+
+    // A real connection state change still persists its new status snapshot.
+    harness.clock.now = 9000;
+    socket.handlers.onClose();
+    await vi.waitFor(() => {
+      expect(statusWrites).toBeGreaterThan(settled);
+    });
+    await vi.waitFor(async () => {
+      const status = await loadLocalAgentStatus(harness.storage);
+      expect(
+        status.some(
+          endpoint =>
+            endpoint.transport === 'loopback' &&
+            endpoint.state.kind === 'backoff' &&
+            endpoint.lastConnectedAt === 9000
+        )
+      ).toBe(true);
+    });
+    host.stop();
+  });
+
+  it('retries persistence after a failed status write leaves the snapshot stale', async () => {
+    const harness = createHarness();
+    seedEnabledWithEndpoint(harness.storage);
+    // Keep the native transport handshaking so reconcile() has no unrelated endpoint state changes.
+    Object.assign(harness.runtime, {
+      connectNative: () => ({
+        disconnect: () => {},
+        onDisconnect: { addListener: () => {} },
+        onMessage: { addListener: () => {} },
+        postMessage: () => {},
+      }),
+    });
+    let statusAttempts = 0;
+    let failStatusWrite = false;
+    const setItem = harness.storage.setItem.bind(harness.storage);
+    harness.storage.setItem = (key, value) => {
+      if (key === LOCAL_AGENT_STATUS_STORAGE_KEY) {
+        statusAttempts += 1;
+
+        if (failStatusWrite) {
+          failStatusWrite = false;
+
+          return Promise.reject(new Error('storage unavailable'));
+        }
+      }
+
+      return setItem(key, value);
+    };
+    const host = startHost(harness);
+    await host.ready;
+    const socket = await connectSocketIfNeeded(harness);
+    await completeHandshake(socket);
+    await vi.waitFor(async () => {
+      const status = await loadLocalAgentStatus(harness.storage);
+      expect(
+        status.some(
+          endpoint => endpoint.transport === 'loopback' && endpoint.state.kind === 'connected'
+        )
+      ).toBe(true);
+    });
+    await nextMacrotask();
+
+    const attemptsBefore = statusAttempts;
+    harness.storage.items.set(LOCAL_AGENT_ENDPOINTS_STORAGE_KEY, {
+      endpoints: [{ hubId: HUB_ID, key: KEY, lastConnectedAt: 5000, ws: WS }],
+    });
+    failStatusWrite = true;
+    harness.storage.notify(LOCAL_AGENT_SETTINGS_STORAGE_KEY);
+    await vi.waitFor(() => {
+      expect(statusAttempts).toBe(attemptsBefore + 1);
+    });
+    const afterFailure = await loadLocalAgentStatus(harness.storage);
+    expect(afterFailure.find(endpoint => endpoint.transport === 'loopback')?.lastConnectedAt).toBe(
+      1000
+    );
+
+    harness.storage.notify(LOCAL_AGENT_SETTINGS_STORAGE_KEY);
+    await vi.waitFor(async () => {
+      const status = await loadLocalAgentStatus(harness.storage);
+      expect(status.find(endpoint => endpoint.transport === 'loopback')?.lastConnectedAt).toBe(
+        5000
+      );
+    });
+    expect(statusAttempts).toBe(attemptsBefore + 2);
     host.stop();
   });
 });

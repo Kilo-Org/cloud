@@ -165,69 +165,172 @@ export const createLocalAgentControllerRegistry = ({
   now: () => number;
   storage: LocalAgentStorageArea;
 }): LocalAgentControllerRegistry => {
-  const runExclusive = createSerialTaskQueue();
+  const runSerial = createSerialTaskQueue();
 
   const writeState = async (state: LocalAgentRegistryState): Promise<void> => {
     await storage.setItem(LOCAL_AGENT_CONTROLLERS_STORAGE_KEY, state);
+  };
+
+  let current: LocalAgentRegistryState | null = null;
+  let hydration: Promise<LocalAgentRegistryState> | null = null;
+  /* Settles after every scheduled write, so readers see linearizable state. */
+  let writeTail: Promise<void> = Promise.resolve();
+  const revokedSet = new Set<string>();
+  const stoppedSet = new Set<string>();
+  const sessionOwners = new Map<string, string>();
+
+  const adopt = (state: LocalAgentRegistryState): LocalAgentRegistryState => {
+    current = state;
+    revokedSet.clear();
+    for (const controllerId of state.revoked) {
+      revokedSet.add(controllerId);
+    }
+    stoppedSet.clear();
+    for (const sessionHandle of state.stopped) {
+      stoppedSet.add(sessionHandle);
+    }
+    sessionOwners.clear();
+    for (const controller of state.controllers) {
+      for (const session of controller.sessions) {
+        sessionOwners.set(session.sessionHandle, controller.controllerId);
+      }
+    }
+
+    return state;
+  };
+
+  const hydrate = (): Promise<LocalAgentRegistryState> => {
+    if (current !== null) {
+      return Promise.resolve(current);
+    }
+
+    hydration ??= (async () => {
+      try {
+        return adopt(await loadRegistryState(storage));
+      } finally {
+        hydration = null;
+      }
+    })();
+
+    return hydration;
+  };
+
+  const awaitQuietly = async (promise: Promise<unknown>): Promise<void> => {
+    try {
+      await promise;
+    } catch {
+      // Callers observe the rejection through the original promise.
+    }
+  };
+
+  const runExclusive = <Value>(
+    task: (
+      state: LocalAgentRegistryState
+    ) =>
+      | { next?: LocalAgentRegistryState; value: Value }
+      | Promise<{ next?: LocalAgentRegistryState; value: Value }>
+  ): Promise<Value> => {
+    const result = runSerial(async (): Promise<Value> => {
+      const state = await hydrate();
+      const { next, value } = await task(state);
+
+      if (next === undefined) {
+        return value;
+      }
+
+      // Persist before committing: a failed write leaves memory at the last persisted state.
+      await writeState(next);
+      adopt(next);
+
+      return value;
+    });
+
+    writeTail = awaitQuietly(result);
+
+    return result;
+  };
+
+  const read = async <Value>(reader: (state: LocalAgentRegistryState) => Value): Promise<Value> => {
+    await writeTail;
+
+    return reader(await hydrate());
   };
 
   /**
    * Drops the controller's row; `refuse` keeps it out until its CLI connection
    * ends and remembers its sessions as stopped by the user.
    */
-  const dropController = (controllerId: string, refuse: boolean) =>
-    runExclusive(async () => {
-      const state = await loadRegistryState(storage);
+  const dropController = (
+    controllerId: string,
+    refuse: boolean
+  ): Promise<LocalAgentController | null> =>
+    runExclusive(state => {
       const removed = state.controllers.find(entry => entry.controllerId === controllerId) ?? null;
       const revoked = state.revoked.filter(entry => entry !== controllerId);
+      const nextRevoked = refuse
+        ? [...revoked, controllerId].slice(-REVOKED_CONTROLLER_LIMIT)
+        : revoked;
+      const nextStopped = refuse
+        ? withStopped(state.stopped, removed?.sessions ?? [])
+        : state.stopped;
+      const changed =
+        removed !== null ||
+        nextRevoked.length !== state.revoked.length ||
+        nextRevoked.some((entry, index) => entry !== state.revoked[index]) ||
+        nextStopped.length !== state.stopped.length ||
+        nextStopped.some((entry, index) => entry !== state.stopped[index]);
 
-      await writeState({
-        controllers: state.controllers.filter(entry => entry.controllerId !== controllerId),
-        revoked: refuse ? [...revoked, controllerId].slice(-REVOKED_CONTROLLER_LIMIT) : revoked,
-        stopped: refuse ? withStopped(state.stopped, removed?.sessions ?? []) : state.stopped,
-      });
+      if (!changed) {
+        return { value: null };
+      }
 
-      return removed;
+      return {
+        next: {
+          controllers: state.controllers.filter(entry => entry.controllerId !== controllerId),
+          revoked: nextRevoked,
+          stopped: nextStopped,
+        },
+        value: removed,
+      };
     });
 
   return {
     closeSession: (controllerId, sessionHandle) =>
-      runExclusive(async () => {
-        const state = await loadRegistryState(storage);
+      runExclusive(state => {
         const controller = state.controllers.find(entry => entry.controllerId === controllerId);
         const remaining = controller?.sessions.filter(
           session => session.sessionHandle !== sessionHandle
         );
 
         if (controller === undefined || remaining === undefined) {
-          return false;
+          return { value: false };
         }
 
-        const closed = remaining.length !== controller.sessions.length;
+        if (remaining.length === controller.sessions.length) {
+          return { value: false };
+        }
 
-        if (closed) {
-          await writeState({
+        return {
+          next: {
             ...state,
             controllers: state.controllers.map(entry =>
               entry.controllerId === controllerId ? replaceSessions(entry, remaining) : entry
             ),
-          });
-        }
-
-        return closed;
+          },
+          value: true,
+        };
       }),
 
-    listConnectedAgents: async () => connectedAgentsOf(await loadLocalAgentControllers(storage)),
+    listConnectedAgents: () => read(state => connectedAgentsOf(state.controllers)),
 
-    listControllers: () => loadLocalAgentControllers(storage),
+    listControllers: () => read(state => [...state.controllers]),
 
     openSession: (controllerId, input) =>
-      runExclusive(async () => {
-        const state = await loadRegistryState(storage);
+      runExclusive(state => {
         const controller = state.controllers.find(entry => entry.controllerId === controllerId);
 
         if (controller === undefined) {
-          throw state.revoked.includes(controllerId)
+          throw revokedSet.has(controllerId)
             ? new LocalAgentRpcError(
                 LOCAL_AGENT_ERROR_CODES.userStopped,
                 LOCAL_AGENT_DISCONNECTED_MESSAGE
@@ -239,31 +342,36 @@ export const createLocalAgentControllerRegistry = ({
         }
 
         const sessionHandle = createHandle();
-        await writeState({
-          ...state,
-          controllers: state.controllers.map(entry =>
-            entry.controllerId === controllerId
-              ? replaceSessions(entry, [
-                  ...entry.sessions,
-                  { ...input, openedAt: now(), sessionHandle },
-                ])
-              : entry
-          ),
-        });
 
-        return { sessionHandle };
+        return {
+          next: {
+            ...state,
+            controllers: state.controllers.map(entry =>
+              entry.controllerId === controllerId
+                ? replaceSessions(entry, [
+                    ...entry.sessions,
+                    { ...input, openedAt: now(), sessionHandle },
+                  ])
+                : entry
+            ),
+          },
+          value: { sessionHandle },
+        };
       }),
 
     registerController: input =>
-      runExclusive(async () => {
-        const state = await loadRegistryState(storage);
-
-        if (state.revoked.includes(input.controllerId)) {
-          return false;
+      runExclusive(state => {
+        if (revokedSet.has(input.controllerId)) {
+          return { value: false };
         }
 
         const existing = state.controllers.find(entry => entry.controllerId === input.controllerId);
-        const next: LocalAgentController = existing ?? {
+
+        if (existing !== undefined) {
+          return { value: true };
+        }
+
+        const next: LocalAgentController = {
           connectedAt: now(),
           controllerId: input.controllerId,
           sessions: [],
@@ -271,33 +379,23 @@ export const createLocalAgentControllerRegistry = ({
           ...(input.hubId === undefined ? {} : { hubId: input.hubId }),
         };
 
-        await writeState({
-          ...state,
-          controllers: [
-            ...state.controllers.filter(entry => entry.controllerId !== input.controllerId),
-            next,
-          ],
-        });
-
-        return true;
+        return {
+          next: {
+            ...state,
+            controllers: [...state.controllers, next],
+          },
+          value: true,
+        };
       }),
 
     removeController: controllerId => dropController(controllerId, false),
 
     revokeController: controllerId => dropController(controllerId, true),
 
-    sessionOwner: sessionHandle =>
-      runExclusive(async () => {
-        const controllers = await loadLocalAgentControllers(storage);
-
-        return controllers.find(controller =>
-          controller.sessions.some(session => session.sessionHandle === sessionHandle)
-        )?.controllerId;
-      }),
+    sessionOwner: sessionHandle => read(() => sessionOwners.get(sessionHandle)),
 
     takeAllSessions: () =>
-      runExclusive(async () => {
-        const state = await loadRegistryState(storage);
+      runExclusive(state => {
         const revoked = state.controllers.flatMap(controller =>
           controller.sessions.map(session => ({
             controllerId: controller.controllerId,
@@ -305,25 +403,30 @@ export const createLocalAgentControllerRegistry = ({
           }))
         );
 
-        await writeState({
-          ...state,
-          controllers: [],
-          stopped: withStopped(state.stopped, revoked),
-        });
-
-        return revoked;
-      }),
-
-    wasStopped: sessionHandle =>
-      runExclusive(async () => {
-        // Every request asks this first: storage trouble must not turn every agent call into an internal error.
-        try {
-          const { stopped } = await loadRegistryState(storage);
-
-          return stopped.includes(sessionHandle);
-        } catch {
-          return false;
+        if (state.controllers.length === 0) {
+          return { value: revoked };
         }
+
+        return {
+          next: {
+            ...state,
+            controllers: [],
+            stopped: withStopped(state.stopped, revoked),
+          },
+          value: revoked,
+        };
       }),
+
+    wasStopped: async sessionHandle => {
+      // Every request asks this first: storage trouble must not turn every agent call into an internal error.
+      try {
+        await writeTail;
+        await hydrate();
+
+        return stoppedSet.has(sessionHandle);
+      } catch {
+        return false;
+      }
+    },
   };
 };

@@ -91,7 +91,12 @@ export async function handleWorkloadOidcGrant(
   );
 
   if (!result.ok) {
-    return oauthError(result.error, result.status, result.description);
+    return oauthError(
+      result.error,
+      result.status,
+      result.description,
+      result.status === 503 ? { 'Retry-After': '2' } : undefined
+    );
   }
 
   return jsonResponse(

@@ -1629,7 +1629,7 @@ describe('browser tool session scripting backend', () => {
   it.each([
     'https:allowed.example/path',
     'https:/allowed.example/path',
-    'https:\\allowed.example/path',
+    String.raw`https:\allowed.example/path`,
   ])('parses %s without a base before falling back to the current tab URL', async url => {
     type Updated = (tabId: number, changeInfo: { readonly status?: string }) => void;
     const listeners: Updated[] = [];
@@ -1664,6 +1664,7 @@ describe('browser tool session scripting backend', () => {
       expect(updates).toStrictEqual([{ url: 'https://allowed.example/path' }]);
     });
     for (const listener of listeners) {
+      listener(7, { status: 'loading' });
       listener(7, { status: 'complete' });
     }
 

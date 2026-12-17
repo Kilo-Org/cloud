@@ -14,6 +14,8 @@ export const ENKRYPT_USAGE_WINDOW_HOURS = 24;
 export const RequestLogAutoModelSchema = z.enum(['kilo-auto/efficient', 'kilo-auto/frontier']);
 export type RequestLogAutoModel = z.infer<typeof RequestLogAutoModelSchema>;
 
+export const REQUEST_LOG_AUTO_MODELS = RequestLogAutoModelSchema.options;
+
 /** `flagged` is an allowed call on which a log-only detector fired. */
 export const ENKRYPT_USAGE_OUTCOMES = ['allowed', 'flagged', 'blocked', 'error'] as const;
 export type EnkryptUsageOutcome = (typeof ENKRYPT_USAGE_OUTCOMES)[number];
@@ -45,6 +47,7 @@ export const RequestLogListFiltersSchema = z.object({
     .refine(value => value.isWellFormed() && !value.includes('\0'))
     .optional(),
   autoModel: RequestLogAutoModelSchema.optional(),
+  autoOnly: z.boolean().optional(),
   taskType: ClassifierTaskTypeSchema.optional(),
   subtask: ClassifierSubtaskTypeSchema.optional(),
 });

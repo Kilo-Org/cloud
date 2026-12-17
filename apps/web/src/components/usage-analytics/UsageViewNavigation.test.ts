@@ -27,19 +27,20 @@ describe('usageViewTabs', () => {
     }
   );
 
-  test('gives compute charges and spend alerts their own tabs', () => {
-    expect(values({})).toEqual(['overview', 'compute', 'spend-alerts']);
+  test('gives auto model, compute charges, and spend alerts their own tabs', () => {
+    expect(values({})).toEqual(['overview', 'auto-model', 'compute', 'spend-alerts']);
     expect(values({ hasEnterpriseUsageViews: true })).toEqual([
       'overview',
       'feature-adoption',
       'ai-usage',
+      'auto-model',
       'compute',
       'spend-alerts',
     ]);
   });
 
   test('offers spend alerts only to callers who can manage them', () => {
-    expect(values({ canManageSpendAlerts: false })).toEqual(['overview', 'compute']);
+    expect(values({ canManageSpendAlerts: false })).toEqual(['overview', 'auto-model', 'compute']);
   });
 
   test('trims compute charges and the enterprise reports from the sales demo', () => {

@@ -39,6 +39,7 @@ import { archivedKiloFacts, isUpstreamIdRecord } from '@kilocode/web-shared/lib/
 import { and, desc, eq, gt, inArray, isNull, lte, sql, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import {
+  REQUEST_LOG_AUTO_MODELS,
   REQUEST_LOGS_LIMIT,
   REQUEST_LOGS_WINDOW_HOURS,
   type RequestLogListFilters,
@@ -206,6 +207,10 @@ export async function listRequestLogs(
           user_email: kilocode_users.google_user_email,
           model: microdollar_usage.model,
           requested_model: microdollar_usage.requested_model,
+          auto_model: auto_model.auto_model,
+          mode: mode.mode,
+          task_type: microdollar_usage_metadata.task_type,
+          subtask_type: microdollar_usage_metadata.subtask_type,
           provider: microdollar_usage.provider,
           inference_provider: microdollar_usage.inference_provider,
           user_agent: http_user_agent.http_user_agent,
@@ -230,6 +235,11 @@ export async function listRequestLogs(
           eq(http_user_agent.http_user_agent_id, microdollar_usage_metadata.http_user_agent_id)
         )
         .leftJoin(feature, eq(feature.feature_id, microdollar_usage_metadata.feature_id))
+        .leftJoin(mode, eq(mode.mode_id, microdollar_usage_metadata.mode_id))
+        .leftJoin(
+          auto_model,
+          eq(auto_model.auto_model_id, microdollar_usage_metadata.auto_model_id)
+        )
         .leftJoin(kilocode_users, eq(kilocode_users.id, microdollar_usage.kilo_user_id))
         .where(
           and(
@@ -242,15 +252,23 @@ export async function listRequestLogs(
             filters.projectId === undefined
               ? undefined
               : eq(microdollar_usage.project_id, filters.projectId),
-            filters.autoModel === undefined
-              ? undefined
-              : eq(
+            filters.autoModel !== undefined
+              ? eq(
                   microdollar_usage_metadata.auto_model_id,
                   tx
                     .select({ id: auto_model.auto_model_id })
                     .from(auto_model)
                     .where(eq(auto_model.auto_model, filters.autoModel))
-                ),
+                )
+              : filters.autoOnly
+                ? inArray(
+                    microdollar_usage_metadata.auto_model_id,
+                    tx
+                      .select({ id: auto_model.auto_model_id })
+                      .from(auto_model)
+                      .where(inArray(auto_model.auto_model, [...REQUEST_LOG_AUTO_MODELS]))
+                  )
+                : undefined,
             filters.taskType === undefined
               ? undefined
               : eq(microdollar_usage_metadata.task_type, TASK_TYPE_CODES[filters.taskType]),
@@ -272,6 +290,11 @@ export async function listRequestLogs(
     created_at: toIsoTimestamp(row.created_at),
     user: { id: row.kilo_user_id, name: row.user_name, email: row.user_email },
     model: row.requested_model ?? row.model,
+    served_model: row.model,
+    auto_model: row.auto_model,
+    mode: row.mode,
+    task_type: routingLabel(TASK_TYPE_CODES, row.task_type),
+    subtask_type: routingLabel(SUBTASK_TYPE_CODES, row.subtask_type),
     provider: formatRequestLogProvider(row.inference_provider, privateProviderNames),
     user_agent_name: getUserAgentName(row.user_agent),
     cost_microdollars: row.cost,

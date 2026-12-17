@@ -11,7 +11,13 @@ export type CostSource = 'cost' | 'market';
  * Tabs of the usage page. `feature-adoption` and `ai-usage` exist only for
  * enterprise organizations; elsewhere `overview` is the usage tab itself.
  */
-export type UsageView = 'overview' | 'feature-adoption' | 'ai-usage' | 'compute' | 'spend-alerts';
+export type UsageView =
+  | 'overview'
+  | 'feature-adoption'
+  | 'ai-usage'
+  | 'auto-model'
+  | 'compute'
+  | 'spend-alerts';
 
 export type Dimension = 'feature' | 'model' | 'mode' | 'user' | 'provider' | 'project';
 

@@ -10,12 +10,14 @@ const mockOrgBotChain: {
   leftJoin: jest.Mock;
   where: jest.Mock;
   orderBy: jest.Mock;
+  limit: jest.Mock;
 } = {
   from: jest.fn(() => mockOrgBotChain),
   innerJoin: jest.fn(() => mockOrgBotChain),
   leftJoin: jest.fn(() => mockOrgBotChain),
   where: jest.fn(() => mockOrgBotChain),
   orderBy: jest.fn(() => ({ limit: jest.fn(async () => mockOrgBotRows()) })),
+  limit: jest.fn(async () => mockOrgBotRows()),
 };
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
@@ -767,6 +769,46 @@ describe('gateway system-one route bearer policy', () => {
     expect(systemOne).toMatchObject({
       kind: 'refused',
       auth: { authFailedResponse: expect.objectContaining({ status: 403 }) },
+    });
+  });
+
+  test('runs bot-sa membership+status read in parallel with findUserById and refuses non-member or suspended service accounts', async () => {
+    const botSaId = 'bot-sa-11111111-1111-4111-8111-111111111111';
+    const bearerFixture: GatewayBearer = {
+      kind: 'uts-org-bot',
+      organizationId: ORG,
+      botUserId: botSaId,
+    };
+
+    const userDeferred = Promise.withResolvers<Awaited<ReturnType<typeof defineTestUser>> | null>();
+    mockFindUserById.mockImplementationOnce(() => userDeferred.promise);
+    mockOrgBotRows.mockResolvedValueOnce([{ membershipId: 'mem-1', status: 'active' }]);
+    jest.mocked(readDb.select).mockClear();
+
+    const pendingAuth = getGatewayUserFromAuth(organizationHeaders(), bearerFixture);
+    // The combined membership+status read must start before findUserById settles.
+    expect(readDb.select).toHaveBeenCalledTimes(1);
+    userDeferred.resolve(defineTestUser({ id: botSaId, is_bot: true }));
+    const active = await pendingAuth;
+    expect(active.authFailedResponse).toBeNull();
+    expect(active.user?.id).toBe(botSaId);
+
+    // Non-member -> 403 org_mismatch
+    mockFindUserById.mockResolvedValueOnce(defineTestUser({ id: botSaId, is_bot: true }));
+    mockOrgBotRows.mockResolvedValueOnce([{ membershipId: null, status: 'active' }]);
+    const nonMember = await getGatewayUserFromAuth(organizationHeaders(), bearerFixture);
+    expect(nonMember.authFailedResponse?.status).toBe(403);
+    await expect(nonMember.authFailedResponse?.json()).resolves.toMatchObject({
+      error: 'org_mismatch',
+    });
+
+    // Suspended -> 403 service_account_suspended
+    mockFindUserById.mockResolvedValueOnce(defineTestUser({ id: botSaId, is_bot: true }));
+    mockOrgBotRows.mockResolvedValueOnce([{ membershipId: 'mem-1', status: 'suspended' }]);
+    const suspended = await getGatewayUserFromAuth(organizationHeaders(), bearerFixture);
+    expect(suspended.authFailedResponse?.status).toBe(403);
+    await expect(suspended.authFailedResponse?.json()).resolves.toMatchObject({
+      error: 'access_denied',
     });
   });
 });

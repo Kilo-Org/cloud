@@ -5,8 +5,7 @@ import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import {
   OrganizationIdInputSchema,
   organizationAdminMutationProcedure,
-  organizationMemberProcedure,
-  ensureOrganizationAccess,
+  organizationAdminProcedure,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import {
   createOrganizationServiceAccount,
@@ -44,12 +43,9 @@ function mapServiceAccountError(err: unknown): never {
 }
 
 export const organizationServiceAccountsRouter = createTRPCRouter({
-  list: organizationMemberProcedure
+  list: organizationAdminProcedure
     .input(OrganizationIdInputSchema)
-    .query(async ({ ctx, input }) => {
-      await ensureOrganizationAccess(ctx, input.organizationId, ['owner', 'admin']);
-      return listOrganizationServiceAccounts(input.organizationId);
-    }),
+    .query(async ({ input }) => listOrganizationServiceAccounts(input.organizationId)),
 
   create: organizationAdminMutationProcedure
     .input(

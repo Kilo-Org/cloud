@@ -61,7 +61,8 @@ export async function handleWorkloadOidcGrant(
       },
       isServiceAccountActive: async (orgId, botUserId) => {
         const membership = await orgMembershipOf(deps.ports.orgs, botUserId, orgId);
-        return membership.kind === 'ok';
+        if (membership.kind === 'unavailable') return 'unavailable';
+        return membership.kind === 'ok' ? 'active' : 'inactive';
       },
       signInferenceToken: async claims => {
         const now = Math.floor(Date.now() / 1000);
@@ -90,7 +91,12 @@ export async function handleWorkloadOidcGrant(
   );
 
   if (!result.ok) {
-    return oauthError(result.error, result.status, result.description);
+    return oauthError(
+      result.error,
+      result.status,
+      result.description,
+      result.status === 503 ? { 'Retry-After': '2' } : undefined
+    );
   }
 
   return jsonResponse(

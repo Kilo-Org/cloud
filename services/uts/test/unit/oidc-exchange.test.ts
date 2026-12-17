@@ -11,9 +11,11 @@ import {
   isAllowedOidcJwksUrl,
   type JwkKey,
 } from '../../src/oidc-exchange/ssrf-jwks';
+import { exchangeWorkloadOidcToken } from '../../src/oidc-exchange/endpoint';
 import {
   decodeUnverifiedOidcIssuer,
   verifyExternalOidcJwt,
+  verifyExternalOidcJwtDetailed,
 } from '../../src/oidc-exchange/verify-jwt';
 
 function bytesToBase64Url(bytes: Uint8Array): string {
@@ -300,5 +302,251 @@ describe('External OIDC JWT verification (ES256)', () => {
     expect(verified).not.toBeNull();
     expect(verified?.header.alg).toBe('ES384');
     expect(verified?.payload.sub).toBe('worker-prod');
+  });
+
+  it('marks only key-mismatch and signature errors as JWKS-refreshable', async () => {
+    const keyPair = (await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
+      'sign',
+      'verify',
+    ])) as CryptoKeyPair;
+    const publicJwk = (await crypto.subtle.exportKey('jwk', keyPair.publicKey)) as JwkKey;
+    publicJwk.kid = 'kid-1';
+    publicJwk.use = 'sig';
+
+    const now = 1_800_000_000;
+    const sign = async (header: object, payload: object) => {
+      const input = `${jsonToBase64Url(header)}.${jsonToBase64Url(payload)}`;
+      const sig = await crypto.subtle.sign(
+        { name: 'ECDSA', hash: 'SHA-256' },
+        keyPair.privateKey,
+        new TextEncoder().encode(input)
+      );
+      return `${input}.${bytesToBase64Url(new Uint8Array(sig))}`;
+    };
+
+    const expiredJwt = await sign(
+      { alg: 'ES256', kid: 'kid-1', typ: 'JWT' },
+      {
+        iss: 'https://issuer.example.com',
+        sub: 'svc-1',
+        aud: 'https://uts.kiloapps.io',
+        iat: now - 600,
+        exp: now - 100,
+      }
+    );
+    expect(
+      await verifyExternalOidcJwtDetailed(
+        expiredJwt,
+        { keys: [publicJwk] },
+        {
+          issuer: 'https://issuer.example.com',
+          audience: 'https://uts.kiloapps.io',
+          nowSeconds: now,
+        }
+      )
+    ).toEqual({ ok: false, refreshable: false });
+
+    const wrongAudJwt = await sign(
+      { alg: 'ES256', kid: 'kid-1', typ: 'JWT' },
+      {
+        iss: 'https://issuer.example.com',
+        sub: 'svc-1',
+        aud: 'https://other.example.com',
+        iat: now,
+        exp: now + 300,
+      }
+    );
+    expect(
+      await verifyExternalOidcJwtDetailed(
+        wrongAudJwt,
+        { keys: [publicJwk] },
+        {
+          issuer: 'https://issuer.example.com',
+          audience: 'https://uts.kiloapps.io',
+          nowSeconds: now,
+        }
+      )
+    ).toEqual({ ok: false, refreshable: false });
+
+    const unknownKidJwt = await sign(
+      { alg: 'ES256', kid: 'kid-rotated', typ: 'JWT' },
+      {
+        iss: 'https://issuer.example.com',
+        sub: 'svc-1',
+        aud: 'https://uts.kiloapps.io',
+        iat: now,
+        exp: now + 300,
+      }
+    );
+    expect(
+      await verifyExternalOidcJwtDetailed(
+        unknownKidJwt,
+        { keys: [publicJwk] },
+        {
+          issuer: 'https://issuer.example.com',
+          audience: 'https://uts.kiloapps.io',
+          nowSeconds: now,
+        }
+      )
+    ).toEqual({ ok: false, refreshable: true });
+  });
+
+  it('avoids redundant JWKS refreshes across policies, starts SA check in parallel, and maps unavailable to 503', async () => {
+    clearOidcJwksCache();
+    const keyPair = (await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
+      'sign',
+      'verify',
+    ])) as CryptoKeyPair;
+    const publicJwk = (await crypto.subtle.exportKey('jwk', keyPair.publicKey)) as JwkKey;
+    publicJwk.kid = 'k1';
+    publicJwk.use = 'sig';
+
+    const issuer = 'https://oidc-perf.example.com';
+    const now = Math.floor(Date.now() / 1000);
+    const makeJwt = async (aud: string, exp = now + 300) => {
+      const input = `${jsonToBase64Url({ alg: 'ES256', kid: 'k1', typ: 'JWT' })}.${jsonToBase64Url({
+        iss: issuer,
+        sub: 'repo:acme/app:main',
+        aud,
+        iat: now,
+        exp,
+      })}`;
+      const sig = await crypto.subtle.sign(
+        { name: 'ECDSA', hash: 'SHA-256' },
+        keyPair.privateKey,
+        new TextEncoder().encode(input)
+      );
+      return `${input}.${bytesToBase64Url(new Uint8Array(sig))}`;
+    };
+
+    const orgId = '11111111-1111-4111-8111-111111111111';
+    const botUserId = 'bot-sa-22222222-2222-4222-8222-222222222222';
+    const policyRows = [
+      {
+        id: 'pol-1',
+        orgId,
+        botUserId,
+        name: 'other-aud',
+        issuer,
+        audience: 'https://different-aud.example.com',
+        subjectPattern: 'repo:acme/*',
+        extraClaims: {},
+        maxTtlSeconds: 300,
+        status: 'active',
+        createdBy: 'u1',
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        revokedAt: null,
+        lastUsedAt: null,
+      },
+      {
+        id: 'pol-2',
+        orgId,
+        botUserId,
+        name: 'matching-aud',
+        issuer,
+        audience: 'https://uts.kiloapps.io',
+        subjectPattern: 'repo:acme/*',
+        extraClaims: {},
+        maxTtlSeconds: 300,
+        status: 'active',
+        createdBy: 'u1',
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        revokedAt: null,
+        lastUsedAt: null,
+      },
+    ];
+
+    const fakeStore = {
+      drizzle: async (fn: (db: unknown) => Promise<unknown>) =>
+        fn({
+          select: () => ({ from: () => ({ where: async () => policyRows }) }),
+          update: () => ({
+            set: () => ({
+              where: () => ({ returning: async () => [{ id: 'pol-2' }] }),
+            }),
+          }),
+        }),
+    } as never;
+
+    let fetchCount = 0;
+    const jwksStarted = Promise.withResolvers<void>();
+    const jwksGate = Promise.withResolvers<void>();
+    const activeCalls: string[] = [];
+    const fetcher = (async (url: string) => {
+      fetchCount++;
+      if (url.endsWith('/.well-known/openid-configuration')) {
+        jwksStarted.resolve();
+        await jwksGate.promise;
+        return new Response(JSON.stringify({ jwks_uri: `${issuer}/jwks` }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ keys: [publicJwk] }), { status: 200 });
+    }) as typeof fetch;
+
+    const validJwt = await makeJwt('https://uts.kiloapps.io');
+    const pendingExchange = exchangeWorkloadOidcToken({
+      store: fakeStore,
+      utsIssuer: 'https://uts.kiloapps.io',
+      request: {
+        subjectToken: validJwt,
+        subjectTokenType: 'urn:ietf:params:oauth:token-type:id_token',
+        serviceAccountId: botUserId,
+      },
+      isServiceAccountActive: async (org, bot) => {
+        activeCalls.push(`${org}:${bot}`);
+        return 'active';
+      },
+      signInferenceToken: async () => 'minted-jwt',
+      fetchImpl: fetcher,
+    });
+
+    await jwksStarted.promise;
+    // Speculative service-account check must already have been started while JWKS is still pending.
+    expect(activeCalls).toEqual([`${orgId}:${botUserId}`]);
+    jwksGate.resolve();
+
+    const minted = await pendingExchange;
+    expect(minted).toMatchObject({ ok: true, accessToken: 'minted-jwt', policyId: 'pol-2' });
+    // Exactly 2 fetches (discovery + JWKS), NOT 4 (wrong audience on pol-1 must NOT force-refresh).
+    expect(fetchCount).toBe(2);
+
+    // Expired JWT on warm cache triggers 0 additional fetches and never exposes speculative failure.
+    const expiredJwt = await makeJwt('https://uts.kiloapps.io', now - 600);
+    const expiredRes = await exchangeWorkloadOidcToken({
+      store: fakeStore,
+      utsIssuer: 'https://uts.kiloapps.io',
+      request: {
+        subjectToken: expiredJwt,
+        subjectTokenType: 'urn:ietf:params:oauth:token-type:id_token',
+        serviceAccountId: botUserId,
+      },
+      isServiceAccountActive: async () => {
+        throw new Error('upstream down');
+      },
+      signInferenceToken: async () => 'minted-jwt',
+      fetchImpl: fetcher,
+    });
+    expect(expiredRes).toMatchObject({ ok: false, status: 400, error: 'invalid_grant' });
+    expect(fetchCount).toBe(2);
+
+    // When Web is unavailable on a valid JWT, return retryable 503 instead of 400 invalid_grant.
+    const unavailableRes = await exchangeWorkloadOidcToken({
+      store: fakeStore,
+      utsIssuer: 'https://uts.kiloapps.io',
+      request: {
+        subjectToken: validJwt,
+        subjectTokenType: 'urn:ietf:params:oauth:token-type:id_token',
+        serviceAccountId: botUserId,
+      },
+      isServiceAccountActive: async () => 'unavailable',
+      signInferenceToken: async () => 'minted-jwt',
+      fetchImpl: fetcher,
+    });
+    expect(unavailableRes).toMatchObject({
+      ok: false,
+      status: 503,
+      error: 'temporarily_unavailable',
+    });
   });
 });

@@ -40,7 +40,11 @@ export interface CreateOidcTrustPolicyInput {
 
 const MULTI_TENANT_ISSUER_RULES: Record<
   string,
-  { subjectPattern: RegExp; requiredNumericClaims: readonly string[] }
+  {
+    subjectPattern: RegExp;
+    requiredNumericClaims?: readonly string[];
+    requiredNonEmptyClaims?: readonly string[];
+  }
 > = {
   'https://token.actions.githubusercontent.com': {
     subjectPattern: /^repo:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+:/,
@@ -49,6 +53,14 @@ const MULTI_TENANT_ISSUER_RULES: Record<
   'https://gitlab.com': {
     subjectPattern: /^project_path:[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+:ref_type:/,
     requiredNumericClaims: ['project_id', 'namespace_id'],
+  },
+  'https://accounts.google.com': {
+    // Require exact numeric Google subject ID (no wildcards) so any Google account cannot match.
+    subjectPattern: /^\d{10,30}$/,
+  },
+  'https://app.terraform.io': {
+    subjectPattern: /^organization:[A-Za-z0-9_-]+:/,
+    requiredNonEmptyClaims: ['terraform_organization_id'],
   },
 };
 
@@ -61,11 +73,27 @@ export function validateMultiTenantSubjectPinning(
   const rule = MULTI_TENANT_ISSUER_RULES[normalized];
   if (!rule) return true;
   if (!rule.subjectPattern.test(subjectPattern)) return false;
-  return rule.requiredNumericClaims.every(claim => {
-    if (!Object.hasOwn(extraClaims, claim)) return false;
-    const val = extraClaims[claim];
-    return typeof val === 'string' && /^\d+$/.test(val);
-  });
+  if (
+    rule.requiredNumericClaims &&
+    !rule.requiredNumericClaims.every(claim => {
+      if (!Object.hasOwn(extraClaims, claim)) return false;
+      const val = extraClaims[claim];
+      return typeof val === 'string' && /^\d+$/.test(val);
+    })
+  ) {
+    return false;
+  }
+  if (
+    rule.requiredNonEmptyClaims &&
+    !rule.requiredNonEmptyClaims.every(claim => {
+      if (!Object.hasOwn(extraClaims, claim)) return false;
+      const val = extraClaims[claim];
+      return typeof val === 'string' && val.trim().length > 0;
+    })
+  ) {
+    return false;
+  }
+  return true;
 }
 
 function parseExtraClaims(raw: unknown): Record<string, string> {

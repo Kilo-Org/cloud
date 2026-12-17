@@ -1221,8 +1221,11 @@ describe('credential removal authority', () => {
     };
     const key = passkey();
     const ssoFirst = enroll([key]);
+    const firstKey = passkey();
+    const passkeyFirst = enroll([firstKey]);
     const ssoOnly = enroll([]);
-    for (const { request } of [ssoFirst, ssoOnly])
+    const accounts = [ssoFirst, passkeyFirst, ssoOnly];
+    for (const { request } of accounts)
       expect(await importAccount(request)).toEqual({ outcome: 'imported' });
     expect(await removal(ssoFirst.request.app_user_id, ssoFirst.workos, 1)).toMatchObject({
       outcome: 'applied',
@@ -1234,10 +1237,20 @@ describe('credential removal authority', () => {
         2
       )
     ).toMatchObject({ outcome: 'applied' });
+    expect(
+      await removal(
+        passkeyFirst.request.app_user_id,
+        { kind: 'passkey', credential_id: firstKey.credential_id },
+        1
+      )
+    ).toMatchObject({ outcome: 'applied' });
+    expect(await removal(passkeyFirst.request.app_user_id, passkeyFirst.workos, 2)).toMatchObject({
+      outcome: 'applied',
+    });
     expect(await removal(ssoOnly.request.app_user_id, ssoOnly.workos, 1)).toMatchObject({
       outcome: 'applied',
     });
-    for (const { request, google } of [ssoFirst, ssoOnly]) {
+    for (const { request, google } of accounts) {
       expect(await accountRow(request.app_user_id)).toMatchObject({
         status: 'active',
         blocked_at: null,
@@ -1247,9 +1260,9 @@ describe('credential removal authority', () => {
     const audit = await owner.query<{ attributes: Record<string, unknown> }>(
       `SELECT event #> '{data,attributes}' AS attributes FROM uts.audit_events
        WHERE account_id = ANY($1) AND event_type = 'ai.kilo.uts.credential_removal.synced'`,
-      [[ssoFirst.request.app_user_id, ssoOnly.request.app_user_id]]
+      [accounts.map(({ request }) => request.app_user_id)]
     );
-    expect(audit.rows).toHaveLength(3);
+    expect(audit.rows).toHaveLength(5);
     for (const row of audit.rows) {
       expect(row.attributes).toMatchObject({ removed: true, recoveryRequired: false });
       expect(row.attributes).not.toHaveProperty('strongestClassLost');

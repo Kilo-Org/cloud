@@ -113,7 +113,7 @@ describe('the response pause', () => {
   });
 });
 
-describe('the settle that keeps the pause armed', () => {
+describe('the settle that bounds only the call wait', () => {
   const answered = (...ids: readonly string[]) => new Set(ids);
   const reading = (
     overrides: Partial<InterceptWaitReading> & { readonly now: number }
@@ -123,7 +123,7 @@ describe('the settle that keeps the pause armed', () => {
     ...overrides,
   });
 
-  it('releases at once for a call that started no Document, after one confirming poll', () => {
+  it('settles at once for a call that started no Document, after one confirming poll', () => {
     const start: InterceptWaitState = { kind: 'entered', since: 1000 };
 
     // The very first read confirms: the call's own navigation request can be recorded after the tool answered.
@@ -132,18 +132,17 @@ describe('the settle that keeps the pause armed', () => {
       step: 'hold',
     });
     expect(interceptWait(start, reading({ now: 1000 + INTERCEPT_POLL_MS }))).toStrictEqual({
-      state: { kind: 'released' },
-      step: 'release',
+      state: { kind: 'settled' },
+      step: 'settle',
     });
   });
 
   /**
    * The defect this covers: a link click on an attachment answers its tool as soon as the click is dispatched, and the
-   * response the browser would save arrives afterwards. Releasing the pause then answers that response with
-   * `continueResponse` — the file lands and the model is told nothing — so the settle holds while the call's own
-   * Document still owes its answer.
+   * response the browser would save arrives afterwards. Settling the call's poll then would report nothing for the
+   * file, so the settle keeps polling while the call's own Document still owes its answer.
    */
-  it('holds an unanswered Document the call started, and releases once the interceptor answered it', () => {
+  it('holds an unanswered Document the call started, and settles once the interceptor answered it', () => {
     const start: InterceptWaitState = { kind: 'entered', since: 1000 };
     const first = 1000 + INTERCEPT_POLL_MS;
     const owedReading = reading({ documents: [{ requestId: 'nav-1' }], now: first });
@@ -167,26 +166,26 @@ describe('the settle that keeps the pause armed', () => {
         answeredIds: answered('nav-1'),
         now: first + INTERCEPT_POLL_MS * 6,
       })
-    ).toStrictEqual({ state: { kind: 'released' }, step: 'release' });
+    ).toStrictEqual({ state: { kind: 'settled' }, step: 'settle' });
   });
 
-  it('releases an unanswered Document at the bound rather than holding the page forever', () => {
+  it('settles an unanswered Document at the bound rather than holding the page forever', () => {
     const documents = [{ requestId: 'nav-1' }];
     const state: InterceptWaitState = { deadline: 2000, kind: 'owed' };
 
     expect(interceptWait(state, reading({ documents, now: 1999 })).step).toBe('hold');
     expect(interceptWait(state, reading({ documents, now: 2000 }))).toStrictEqual({
-      state: { kind: 'released' },
-      step: 'release',
+      state: { kind: 'settled' },
+      step: 'settle',
     });
   });
 
-  it('stays released whatever a later read says', () => {
+  it('stays settled whatever a later read says', () => {
     expect(
       interceptWait(
-        { kind: 'released' },
+        { kind: 'settled' },
         reading({ documents: [{ requestId: 'nav-1' }], now: 1001 })
       )
-    ).toStrictEqual({ state: { kind: 'released' }, step: 'release' });
+    ).toStrictEqual({ state: { kind: 'settled' }, step: 'settle' });
   });
 });

@@ -2587,6 +2587,12 @@ importers:
 
   packages/worker-uts-auth:
     dependencies:
+      '@kilocode/service-token-client':
+        specifier: workspace:*
+        version: link:../service-token-client
+      '@kilocode/sts-contracts':
+        specifier: workspace:*
+        version: link:../sts-contracts
       '@kilocode/uts-contracts':
         specifier: workspace:*
         version: link:../uts-contracts
@@ -2594,6 +2600,9 @@ importers:
         specifier: workspace:*
         version: link:../verify
     devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 24.12.4
       '@typescript/native-preview':
         specifier: 'catalog:'
         version: 7.0.0-dev.20260707.2
@@ -2602,7 +2611,7 @@ importers:
         version: 7.0.2
       vitest:
         specifier: catalog:vitest5
-        version: 5.1.0(@edge-runtime/vm@3.2.0)(@opentelemetry/api@1.9.1)(@types/node@25.5.2)(@vitest/coverage-v8@5.1.0)(@vitest/ui@5.1.0)(jsdom@29.1.1(@noble/hashes@2.0.1))(vite@8.1.7(@types/node@25.5.2)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.3)(tsx@4.23.15)(yaml@2.9.1))
+        version: 5.1.0(@edge-runtime/vm@3.2.0)(@opentelemetry/api@1.9.1)(@types/node@24.12.4)(@vitest/coverage-v8@5.1.0)(@vitest/ui@5.1.0)(jsdom@29.1.1(@noble/hashes@2.0.1))(vite@8.1.7(@types/node@24.12.4)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.3)(tsx@4.23.15)(yaml@2.9.1))
 
   services/ai-attribution:
     dependencies:
@@ -3324,6 +3333,9 @@ importers:
       '@kilocode/worker-utils':
         specifier: workspace:*
         version: link:../../packages/worker-utils
+      '@kilocode/worker-uts-auth':
+        specifier: workspace:*
+        version: link:../../packages/worker-uts-auth
       aws4fetch:
         specifier: 'catalog:'
         version: 1.0.20
@@ -3467,6 +3479,9 @@ importers:
       '@kilocode/verify':
         specifier: workspace:*
         version: link:../../packages/verify
+      '@kilocode/worker-uts-auth':
+        specifier: workspace:*
+        version: link:../../packages/worker-uts-auth
       drizzle-orm:
         specifier: 0.45.4
         version: 0.45.4(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)

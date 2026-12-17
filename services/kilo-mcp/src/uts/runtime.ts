@@ -17,6 +17,7 @@ import {
   utsScopeEntry,
   type FeedReaderBinding,
 } from '@kilocode/uts-contracts';
+import { runWithFeedAuthWaitUntil, stsFeedAuthFromEnv } from '@kilocode/worker-uts-auth';
 import { AUTH_PATHS } from '../auth/http';
 import { isUtsBearer } from './bearer';
 import { createKiloMcpUts, resourceMetadataUrlOf } from './reader';
@@ -64,7 +65,10 @@ function configuration(env: McpUtsEnv) {
 const reader = createKiloMcpUts((env: McpUtsEnv, waitUntil) => {
   const config = configuration(env);
   if (config === null) return null;
-  const sources = feedReaderSources(config.feed);
+  const sources = feedReaderSources(
+    config.feed,
+    stsFeedAuthFromEnv(env, config.environment, 'kilo-mcp')
+  );
   return {
     environment: config.environment,
     issuer: config.issuer,
@@ -127,12 +131,21 @@ export async function readUtsRequest(
 ): Promise<UtsForwardedAuth | Response | null> {
   const bearer = /^Bearer (\S+)$/i.exec(request.headers.get('authorization') ?? '')?.[1];
   if (!bearer || !isUtsBearer(bearer)) return null;
-  const result = await reader.read(bearer, request, env, promise => ctx.waitUntil(promise));
-  if (result.kind === 'refused') return result.response;
-  return (
-    reader.forwardedAuth(result.props, env, promise => ctx.waitUntil(promise)) ??
-    new Response(null, { status: 503 })
-  );
+  const config = configuration(env);
+  const feedAuth =
+    config === null ? undefined : stsFeedAuthFromEnv(env, config.environment, 'kilo-mcp');
+  const waitUntil = (promise: Promise<unknown>) => ctx.waitUntil(promise);
+  return await runWithFeedAuthWaitUntil(feedAuth, waitUntil, async () => {
+    const result = await reader.read(bearer, request, env, waitUntil);
+    if (result.kind === 'refused') return result.response;
+    const forwarded = reader.forwardedAuth(result.props, env, waitUntil);
+    if (forwarded === null) return new Response(null, { status: 503 });
+    return {
+      ...forwarded,
+      kiloApiAuthorization: target =>
+        runWithFeedAuthWaitUntil(feedAuth, waitUntil, () => forwarded.kiloApiAuthorization(target)),
+    };
+  });
 }
 
 export function utsChallenge(request: Request, env: McpUtsEnv, response: Response): Response {

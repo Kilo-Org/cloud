@@ -26,6 +26,7 @@ import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-servi
 import { stsBrokerProof, readCloudAgentNextSecret } from '../secrets.js';
 import { logControlDiagnostic } from '../sandbox-control/diagnostics.js';
 import type { Env } from '../types.js';
+import { cloudAgentFeedEnv } from '../uts/feed-auth.js';
 import { V1Failure, authenticationUnavailable, forbidden, unauthorized } from './errors.js';
 import {
   V1_ENTITLEMENT_EXEMPT_ROUTES,
@@ -76,8 +77,7 @@ function utsEnvironment(env: Env): UtsEnvironment | null {
 
 function gateEnvOf(env: Env, ctx?: HonoExecutionContext): GateEnv {
   return {
-    environment: env.ENVIRONMENT,
-    feed: env.UTS_FEED,
+    ...cloudAgentFeedEnv(env),
     workerEnv: env,
     ...(ctx === undefined ? {} : { ctx }),
   };

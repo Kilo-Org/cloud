@@ -48,8 +48,21 @@ export {
   type UtsFeedBinding,
 };
 
+import { runWithFeedAuthWaitUntil } from './feed-auth';
+export {
+  createStsFeedAuth,
+  runWithFeedAuthWaitUntil,
+  stsFeedAuthFromEnv,
+  type FeedAuth,
+  type StsFeedEnv,
+} from './feed-auth';
+
 /** A deployment whose UTS configuration is complete. */
-type UtsConfig = { environment: UtsEnvironment; resourceOrigin: string; feed: UtsFeedBinding };
+type UtsConfig = UserBearerEnv & {
+  environment: UtsEnvironment;
+  resourceOrigin: string;
+  feed: UtsFeedBinding;
+};
 
 /**
  * One user route's UTS contract, fixed in route code. `requiresSession` is explicit on the route,
@@ -268,16 +281,24 @@ export function createUtsUserGate<Route extends string>(
   }
   const registry = config.scopeRegistry ?? utsScopeEntry;
   const scopeRegistry: UtsScopeRegistry = utsVerifierScopeRegistry(registry);
-  const verifiers = new Map<UtsEnvironment, Verifier<false>>();
+  const verifiers = new WeakMap<
+    ReturnType<typeof feedReaderSources>,
+    Map<UtsEnvironment, Verifier<false>>
+  >();
 
   /**
    * The environment's verifier. The first request of the isolate supplies the feed binding; the
    * binding is the Worker's own, so every later request would supply the same one.
    */
   function verifierFor(configured: UtsConfig): Verifier<false> {
-    const held = verifiers.get(configured.environment);
+    const sources = feedReaderSources(configured.feed, configured.feedAuth);
+    let byEnvironment = verifiers.get(sources);
+    if (byEnvironment === undefined) {
+      byEnvironment = new Map();
+      verifiers.set(sources, byEnvironment);
+    }
+    const held = byEnvironment.get(configured.environment);
     if (held !== undefined) return held;
-    const sources = feedReaderSources(configured.feed);
     // UTS issuer only and no PAT port: an STS token fails its issuer check and a PAT gets 401.
     // The library refuses a token whose `env` claim is not this environment.
     const verifier = createVerifier({
@@ -293,7 +314,7 @@ export function createUtsUserGate<Route extends string>(
         scopeRegistry,
       },
     });
-    verifiers.set(configured.environment, verifier);
+    byEnvironment.set(configured.environment, verifier);
     return verifier;
   }
 
@@ -309,17 +330,19 @@ export function createUtsUserGate<Route extends string>(
       throw new Error(`route ${route.scope} acts for the user alone and reads no organization`);
     }
     const metadataUrl = `${configured.resourceOrigin}${RESOURCE_METADATA_PATH}`;
-    const result = await verifierFor(configured).verify(
-      authorization,
-      {
-        issuer: 'uts',
-        scope: route.scope,
-        requiresSession: route.requiresSession,
-        ...(route.feed === 'refresh' && { feed: route.feed }),
-        ...(requestOrg !== undefined && { org: requestOrg }),
-      },
-      { waitUntil },
-      inspection ?? undefined
+    const result = await runWithFeedAuthWaitUntil(configured.feedAuth, waitUntil, () =>
+      verifierFor(configured).verify(
+        authorization,
+        {
+          issuer: 'uts',
+          scope: route.scope,
+          requiresSession: route.requiresSession,
+          ...(route.feed === 'refresh' && { feed: route.feed }),
+          ...(requestOrg !== undefined && { org: requestOrg }),
+        },
+        { waitUntil },
+        inspection ?? undefined
+      )
     );
     if (!result.ok) {
       return {
@@ -421,7 +444,7 @@ export function createUtsUserGate<Route extends string>(
     const resourceOrigin = originOf(environment);
     if (resourceOrigin === null) return { error: 'no_resource_origin' };
     if (env.feed === undefined) return { error: 'no_feed_binding' };
-    return { environment, resourceOrigin, feed: env.feed };
+    return { environment, resourceOrigin, feed: env.feed, feedAuth: env.feedAuth };
   }
 
   /**
@@ -482,7 +505,9 @@ export function createUtsUserGate<Route extends string>(
       if ('error' in configured) {
         return { ok: false, status: 503, reason: 'revocation_unavailable' };
       }
-      return await verifierFor(configured).checkUtsTokenRecord(record, { waitUntil, feed });
+      return await runWithFeedAuthWaitUntil(configured.feedAuth, waitUntil, () =>
+        verifierFor(configured).checkUtsTokenRecord(record, { waitUntil, feed })
+      );
     },
 
     async checkSession(record, env, ctx) {
@@ -490,7 +515,9 @@ export function createUtsUserGate<Route extends string>(
       if ('error' in configured) {
         return { ok: false, status: 503, reason: 'revocation_unavailable' };
       }
-      return verifierFor(configured).checkBrowserSession(record, ctx);
+      return await runWithFeedAuthWaitUntil(configured.feedAuth, ctx.waitUntil, () =>
+        verifierFor(configured).checkBrowserSession(record, ctx)
+      );
     },
 
     metadata(env) {
@@ -538,7 +565,8 @@ const WIDGET_REVOCATIONS_UNAVAILABLE: WidgetGrantRevocations = {
 export async function readWidgetGrantRevocations(
   feed: UtsFeedBinding | undefined,
   sids: readonly string[],
-  options?: { held?: boolean }
+  options?: { held?: boolean },
+  auth?: UserBearerEnv['feedAuth']
 ): Promise<WidgetGrantRevocations> {
   if (feed?.widgetRevocations === undefined || sids.length === 0) {
     return WIDGET_REVOCATIONS_UNAVAILABLE;
@@ -547,7 +575,14 @@ export async function readWidgetGrantRevocations(
   const handle = setTimeout(() => controller.abort(), WIDGET_GRANT_REVOCATIONS_TIMEOUT_MS);
   try {
     return await rpcCall(
-      () => feed.widgetRevocations?.(sids, options) ?? Promise.resolve(undefined),
+      auth === undefined
+        ? () => feed.widgetRevocations?.(sids, options) ?? Promise.resolve(undefined)
+        : async () => {
+            const token = await auth(controller.signal);
+            controller.signal.throwIfAborted();
+            if (token === undefined) throw new Error('STS widget feed token is missing');
+            return feed.widgetRevocations?.(sids, options, token);
+          },
       WidgetGrantRevocationsSchema,
       controller.signal
     );

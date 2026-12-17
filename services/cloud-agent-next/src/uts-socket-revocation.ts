@@ -1,5 +1,5 @@
 import { createUtsUserGate } from '@kilocode/worker-uts-auth';
-import type { UtsFeedBinding } from '@kilocode/worker-uts-auth';
+import { cloudAgentFeedEnv, type CloudAgentFeedEnv } from './uts/feed-auth.js';
 import { z } from 'zod';
 import { closeWebSocketQuietly } from './shared/websocket-close.js';
 
@@ -116,12 +116,12 @@ export function utsSocketRecheckDue(state: UtsSocketLivenessState, now: number):
 
 /** Rechecks one record against the UTS revocation feed. */
 export async function checkUtsSocketRevocation(
-  env: { ENVIRONMENT?: string; UTS_FEED?: UtsFeedBinding },
+  env: CloudAgentFeedEnv,
   waitUntil: (promise: Promise<unknown>) => void,
   record: UtsSocketRecord
 ): Promise<UtsSocketRevocationOutcome> {
   const { sub, sid, issuedAt, kid } = record;
-  const config = { environment: env.ENVIRONMENT, feed: env.UTS_FEED };
+  const config = cloudAgentFeedEnv(env);
   const result =
     kid === undefined
       ? await gate.checkSession({ sub, sid, issuedAt }, config, { waitUntil })

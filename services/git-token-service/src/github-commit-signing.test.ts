@@ -99,7 +99,10 @@ function encryptFixture(value: string, aad: string): string {
   return encryptKeyedEnvelope(
     value,
     SCHEME,
-    { keyId: 'active', publicKeyPem: activePublicKey },
+    {
+      keyId: 'active',
+      publicKeyPem: activePublicKey,
+    },
     aad
   );
 }
@@ -124,7 +127,10 @@ function makeRow(overrides: Record<string, unknown> = {}) {
     signing_key_encrypted: encryptKeyedEnvelope(
       signingKey.privateKeyPem,
       SCHEME,
-      { keyId: 'active', publicKeyPem: activePublicKey },
+      {
+        keyId: 'active',
+        publicKeyPem: activePublicKey,
+      },
       signingKeyAad()
     ),
     signing_public_key: signingKey.publicKey,
@@ -155,6 +161,7 @@ function createService(
 ) {
   return new GitHubUserAuthorizationService(
     {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       HYPERDRIVE: { connectionString: 'postgres://unused' },
       USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID: 'active',
       USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY: Buffer.from(activePublicKey).toString('base64'),
@@ -181,7 +188,10 @@ function verifySignature(signature: string, commit: Uint8Array) {
       execFileSync(
         'ssh-keygen',
         ['-Y', 'verify', '-f', allowedPath, '-I', EMAIL, '-n', 'git', '-s', signaturePath],
-        { input: Buffer.from(commit), stdio: ['pipe', 'pipe', 'pipe'] }
+        {
+          input: Buffer.from(commit),
+          stdio: ['pipe', 'pipe', 'pipe'],
+        }
       );
     } catch (error) {
       // Some environments (minimal CI containers) lack OpenSSH and cannot
@@ -253,7 +263,9 @@ describe('GitHubUserAuthorizationService.signCommitForUser', () => {
   it('refuses a delisted user even with a matching stored key and tuple', async () => {
     const result = await createService(
       {},
-      { GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS: 'another-user' }
+      {
+        GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS: 'another-user',
+      }
     ).signCommitForUser({
       kiloUserId: KILO_USER_ID,
       githubUserId: GITHUB_USER_ID,
@@ -352,7 +364,9 @@ describe('GitHubUserAuthorizationService.signCommitForUser', () => {
   it('enables a listed user id without reading membership', async () => {
     const result = await createService(
       {},
-      { GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS: ORGANIZATION_ID }
+      {
+        GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS: ORGANIZATION_ID,
+      }
     ).signCommitForUser({
       kiloUserId: KILO_USER_ID,
       githubUserId: GITHUB_USER_ID,
@@ -641,7 +655,9 @@ describe('GitHubUserAuthorizationService.selectUserAuthorization', () => {
     database.organizationMembership = false;
     const selection = await createService(
       {},
-      { GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS: ORGANIZATION_ID }
+      {
+        GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS: ORGANIZATION_ID,
+      }
     ).selectUserAuthorization({
       userId: KILO_USER_ID,
       githubRepo: 'acme/repo',

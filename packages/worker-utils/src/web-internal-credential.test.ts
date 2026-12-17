@@ -12,9 +12,26 @@ import {
   STS_WEB_USER_DATA_EXPORT_READY,
   isWebProductionOrigin,
   webInternalSender,
-  webInternalCredential,
+  webInternalCredential as resolveCredential,
   webStsCredential,
 } from './web-internal-credential';
+
+const BROKER_PROOF: BrokerProofOptions = {
+  key: 'web-test-broker-key-that-is-long-enough-01234567890',
+  caller: 'web-credential-test',
+  environment: 'production',
+};
+
+type CredentialArgs = Parameters<typeof resolveCredential>;
+function webInternalCredential(
+  env: CredentialArgs[0],
+  target: CredentialArgs[1],
+  legacy: CredentialArgs[2],
+  url?: CredentialArgs[3],
+  options?: Partial<CredentialArgs[4]>
+) {
+  return resolveCredential(env, target, legacy, url, { brokerProof: BROKER_PROOF, ...options });
+}
 
 function issuing(): MintBinding & { requests: MintRequest[] } {
   const requests: MintRequest[] = [];
@@ -152,7 +169,7 @@ describe('web credential broker proofs', () => {
       if (!(await verifyBrokerCallerProof(key, 'mintTokens', environment, caller, proof))) {
         return { status: 'identity_rejected' };
       }
-      return issuer.mintTokens(request);
+      return issuer.mintTokens(request, proof);
     };
 
     await expect(resolve({ mintTokens }, { key, caller, environment })).resolves.toEqual({
@@ -198,11 +215,17 @@ describe('webInternalCredential', () => {
     const binding = issuing();
     const legacy = legacySecret('shared-secret');
 
+    const brokerProof = vi.fn(() => {
+      throw new Error('proof is required only for STS');
+    });
     const credential = await webInternalCredential(
       { auth: 'legacy', STS: binding },
       STS_WEB_SCIM_SYNC,
-      legacy
+      legacy,
+      undefined,
+      { brokerProof }
     );
+    expect(brokerProof).not.toHaveBeenCalled();
 
     expect(credential).toEqual({
       kind: 'ready',

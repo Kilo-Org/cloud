@@ -66,6 +66,7 @@ function makeEnv(vars: Record<string, string | undefined>) {
     missing: [],
   };
   const env = {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     O11Y_KILO_GATEWAY_CLIENT_SECRET: {
       async get() {
         reads.push('O11Y_KILO_GATEWAY_CLIENT_SECRET');

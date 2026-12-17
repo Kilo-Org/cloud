@@ -178,6 +178,7 @@ function createParams(retrySandboxOnly: boolean, cloudAgentFetch: typeof fetch, 
       KILOCODE_BACKEND_BASE_URL: 'https://backend.test',
       SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL: 'https://security-analysis.test',
       CLOUD_AGENT_NEXT: { fetch: cloudAgentFetch },
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-security-auto-analysis-test-broker-key',
       STS: { mintTokens: vi.fn(mintPrepareToken) },
       GIT_TOKEN_SERVICE: { getToken: async () => 'github-token' },
     } as unknown as CloudflareEnv,
@@ -289,9 +290,10 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
       },
     });
 
-    expect(params.env.STS?.mintTokens).toHaveBeenCalledExactlyOnceWith({
-      tokens: [{ audience: 'cloud-agent-next', scope: 'cloud-agent-next:session.prepare' }],
-    });
+    expect(params.env.STS?.mintTokens).toHaveBeenCalledExactlyOnceWith(
+      { tokens: [{ audience: 'cloud-agent-next', scope: 'cloud-agent-next:session.prepare' }] },
+      expect.any(String)
+    );
     const prepare = requests[0];
     expect(prepare?.headers.get('authorization')).toBe('Bearer control-token');
     expect(prepare?.headers.get('x-kilo-service-authorization')).toBe(

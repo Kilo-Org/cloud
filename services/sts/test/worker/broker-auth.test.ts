@@ -24,23 +24,8 @@ afterEach(() => {
 });
 
 describe('verifyBrokerCaller', () => {
-  it.each(['http://localhost:8827/', 'http://127.0.0.1:8825', 'https://sts.sts-test.invalid'])(
-    'allows unsigned development calls without a key map at %s',
-    async issuer => {
-      const config = { ...LOCAL, issuer };
-      await expect(
-        verifyBrokerCaller({}, config, 'getBundle', 'o11y', undefined, NOW)
-      ).resolves.toEqual({ mode: 'local' });
-    }
-  );
-
-  it.each([
-    PROD,
-    { ...PROD, issuer: LOCAL.issuer },
-    { ...LOCAL, issuer: PROD.issuer },
-    { ...LOCAL, issuer: 'http://localhost.example.com:8825' },
-  ])(
-    'refuses a missing key map outside local development ($environment, $issuer)',
+  it.each([PROD, LOCAL, { ...LOCAL, issuer: 'https://sts.sts-test.invalid' }])(
+    'refuses a missing key map in every environment ($environment, $issuer)',
     async config => {
       const proof = await mintBrokerCallerProof(
         O11Y_KEY,

@@ -7,6 +7,7 @@ export default defineConfig({
       wrangler: { configPath: './wrangler.jsonc' },
       remoteBindings: false,
       miniflare: {
+        bindings: { STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key' },
         // Worker unit tests resolve the STS binding to the stub below instead of the deployed
         // broker. The binding names the `SecretsBroker` entrypoint, so the stub exports it.
         serviceBindings: { STS: 'sts-stub' },

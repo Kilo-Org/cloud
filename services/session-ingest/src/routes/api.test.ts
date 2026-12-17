@@ -113,6 +113,7 @@ type TestBindings = {
   };
   DIRECT_INGEST_MAX_BYTES: string;
   STS: ReturnType<typeof testSts>;
+  STS_BROKER_CALLER_HMAC_KEY?: string;
   SESSION_SHARE_TOKEN_MIN_IAT: string;
   STS_ENVIRONMENT?: string;
   SESSION_SYNC?: Fetcher;
@@ -120,6 +121,7 @@ type TestBindings = {
 
 function makeTestEnv(overrides: Partial<TestBindings> = {}): TestBindings {
   return {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     HYPERDRIVE: { connectionString: 'postgres://test' },
     SESSION_INGEST_R2: {
       put: vi.fn(async () => undefined),
@@ -239,6 +241,7 @@ function r2StagingStub(env: Parameters<typeof getSessionIngestDO>[0]) {
 /** A frozen hosted share reads its publication revision from Session Sync. */
 function shareCreationEnv(): TestBindings {
   return makeTestEnv({
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     SESSION_SYNC: {
       fetch: async () =>
         Response.json({
@@ -5873,6 +5876,7 @@ describe('api routes', () => {
         method: 'POST',
       }),
       makeTestEnv({
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         STS: { getBundle: async () => ({ status: 'denied', reason: 'identity_rejected' }) },
       })
     );

@@ -28,21 +28,33 @@ function freshBinding(bundle = okBundle({ NEXTAUTH_SECRET: 'bundle-nextauth' }))
 describe('readAiAttributionSecret', () => {
   it.each(NAMES)('reads %s from the bundle', async name => {
     const sts = freshBinding(okBundle({ [name]: 'bundle-value' }));
-    expect(await readAiAttributionSecret({ STS: sts.binding }, name)).toBe('bundle-value');
+    expect(
+      await readAiAttributionSecret(
+        { STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', STS: sts.binding },
+        name
+      )
+    ).toBe('bundle-value');
     expect(sts.getBundle).toHaveBeenCalledTimes(1);
   });
 
   it('refuses a name the bundle does not serve', async () => {
     const sts = freshBinding(okBundle({}, ['AI_ATTRIBUTION_ADMIN_SECRET']));
     await expect(
-      readAiAttributionSecret({ STS: sts.binding }, 'AI_ATTRIBUTION_ADMIN_SECRET')
+      readAiAttributionSecret(
+        { STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', STS: sts.binding },
+        'AI_ATTRIBUTION_ADMIN_SECRET'
+      )
     ).rejects.toBeInstanceOf(SecretUnavailableError);
   });
 
   it('fails closed without the STS binding', async () => {
     await expect(
       readAiAttributionSecret(
-        { ENVIRONMENT: 'production', NEXTAUTH_SECRET: 'unused-dev-value' },
+        {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          ENVIRONMENT: 'production',
+          NEXTAUTH_SECRET: 'unused-dev-value',
+        },
         'NEXTAUTH_SECRET'
       )
     ).rejects.toThrow(/STS service binding is missing/);
@@ -51,6 +63,7 @@ describe('readAiAttributionSecret', () => {
   it('keeps the existing dev binding names without consulting STS', async () => {
     const sts = freshBinding();
     const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ENVIRONMENT: 'development',
       NEXTAUTH_SECRET: 'dev-jwt-value',
       ADMIN_SECRET: { get: async () => 'dev-admin-value' },
@@ -65,7 +78,10 @@ describe('readAiAttributionSecret', () => {
 
   it('serves every read in an isolate from one bundle call', async () => {
     const sts = freshBinding(okBundle({ NEXTAUTH_SECRET: 'bundle-nextauth' }));
-    const env = { STS: sts.binding };
+    const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS: sts.binding,
+    };
     expect(await readAiAttributionSecret(env, 'NEXTAUTH_SECRET')).toBe('bundle-nextauth');
     expect(await readAiAttributionSecret(env, 'NEXTAUTH_SECRET')).toBe('bundle-nextauth');
     expect(sts.getBundle).toHaveBeenCalledTimes(1);

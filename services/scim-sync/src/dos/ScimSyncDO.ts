@@ -183,7 +183,7 @@ export class ScimSyncDO extends DurableObject<Env> {
               secret: () => this.secret('INTERNAL_API_SECRET'),
             },
             this.env.BACKEND_API_URL,
-            { brokerProof: stsBrokerProof(this.env) }
+            { brokerProof: () => stsBrokerProof(this.env) }
           ),
       };
 

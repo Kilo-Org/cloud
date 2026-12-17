@@ -3,6 +3,7 @@ import {
   type BundleBinding,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
+import { brokerProofFromEnv, type BrokerProofEnv } from '@kilocode/sts-contracts';
 import type { UtsConfig } from '../env';
 import { localSecretBundle, stsSecrets } from '../secrets';
 import type { LoginName } from './config';
@@ -40,8 +41,15 @@ export type SeedRead =
   | { status: 'missing' }
   | { status: 'unreachable' | 'refused'; detail: string };
 
-export function rotationCredentials(binding: BundleBinding, ctx: SecretsExecutionContext) {
-  const secrets = stsSecrets(binding);
+export function rotationCredentials(
+  binding: BundleBinding,
+  ctx: SecretsExecutionContext,
+  env: BrokerProofEnv,
+  environment: UtsConfig['environment']
+) {
+  const secrets = stsSecrets(binding, {
+    brokerProof: brokerProofFromEnv(env, 'uts-login-rotation', environment),
+  });
   return {
     switchToken: () => secrets.get(SWITCH_TOKEN, ctx),
     readLoginSeed: async (login: LoginName): Promise<SeedRead> => {

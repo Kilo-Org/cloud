@@ -1039,7 +1039,7 @@ export async function dispatchReadyNotifications(
         STS_WEB_USER_DATA_EXPORT_READY,
         legacy,
         callbackUrl.href,
-        { brokerProof: userDataExportBrokerProof(env) }
+        { brokerProof: () => userDataExportBrokerProof(env) }
       );
     } catch (error) {
       // An unreadable shared key is a credential problem, not a failed sweep: report it the way the

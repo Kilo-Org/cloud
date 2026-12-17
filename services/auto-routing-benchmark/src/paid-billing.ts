@@ -66,7 +66,7 @@ async function deliverPaidPoolPins(
       secret: () => readAutoRoutingBenchmarkSecret(env, 'INTERNAL_API_SECRET', ctx),
     },
     url,
-    { brokerProof: stsBrokerProof(env) }
+    { brokerProof: () => stsBrokerProof(env) }
   );
   if (credential.kind === 'unavailable') {
     return { ok: false, error: `pool pins credential ${credential.reason}` };

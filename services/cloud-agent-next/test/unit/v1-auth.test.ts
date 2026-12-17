@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { TRPCError } from '@trpc/server';
-import { createUtsFixture, FIXTURE_SESSION } from '@kilocode/worker-uts-auth/testing';
+import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
 import { SANDBOX_V1_SCOPES, type UtsPatLookupResult } from '@kilocode/uts-contracts';
 import { createPatString } from '@kilocode/verify';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -113,6 +113,7 @@ const env = {
   CONTAINER_USAGE_METER: { getBillingMode: mocks.billing },
   HYPERDRIVE: { connectionString: 'postgres://fixture' },
   UTS_FEED: fixture.feed,
+  STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
   STS: {},
   SANDBOX_SESSION: {
     idFromName: (name: string) => name,
@@ -154,9 +155,11 @@ async function personalAccessToken(overrides: Partial<UtsPatRecord> = {}) {
   return { token, patId };
 }
 
+let interactiveSession = crypto.randomUUID();
 const interactive = (org?: string, exp?: number) =>
   fixture.mint({
     sub: USER,
+    sid: interactiveSession,
     aud: 'cloud-agent-next',
     scope: SANDBOX_V1_SCOPES.use,
     ...(org === undefined ? {} : { org, amr: ['sso'] }),
@@ -164,6 +167,7 @@ const interactive = (org?: string, exp?: number) =>
   });
 
 beforeEach(async () => {
+  interactiveSession = crypto.randomUUID();
   records.clear();
   for (const mock of Object.values(mocks)) mock.mockReset();
   mocks.billing.mockResolvedValue('paid');
@@ -322,7 +326,11 @@ it('refuses a missing client address, legacy and bot credentials, and a missing 
   mocks.pepper.mockResolvedValue({ pepper: null, blocked: false });
   await expect(admit(token)).rejects.toMatchObject({ status: 401 });
   expect(mocks.serviceToken).toHaveBeenCalledWith(env.STS, expect.any(Object), ctx, {
-    brokerProof: undefined,
+    brokerProof: {
+      key: env.STS_BROKER_CALLER_HMAC_KEY,
+      caller: 'cloud-agent-next',
+      environment: 'production',
+    },
   });
 });
 
@@ -361,7 +369,7 @@ it.each(['UTS', 'PAT'] as const)(
     expect(await auth?.revalidate()).toBe(true);
     await nextHead();
     if (kind === 'PAT') await fixture.setRevokedPats([pat.patId]);
-    else await fixture.setRevokedSessions([FIXTURE_SESSION]);
+    else await fixture.setRevokedSessions([interactiveSession]);
     expect(await auth?.revalidate()).toBe(false);
     if (!auth) throw new Error('Missing authorization');
     expect(
@@ -1003,7 +1011,7 @@ it.each(['expired UTS', 'revoked UTS', 'revoked PAT'] as const)(
       } else {
         await nextHead();
         if (authority === 'revoked PAT') await fixture.setRevokedPats([pat.patId]);
-        else await fixture.setRevokedSessions([FIXTURE_SESSION]);
+        else await fixture.setRevokedSessions([interactiveSession]);
         vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 5_100);
       }
       const exit = await reader.read();

@@ -338,7 +338,7 @@ export type Env = z.input<typeof EnvVarsSchema> & {
   /**
    * Per-workload `SecretsBroker` caller HMAC keys (`src/broker-auth.ts`) as JSON
    * `{"<workload>": "<key>" | ["<current>", "<previous>"]}`. A Worker secret, never an
-   * Infisical bundle value. Required except for unkeyed local development and tests.
+   * Infisical bundle value. Required in every environment: without it every broker call refuses.
    */
   STS_BROKER_CALLER_HMAC_KEYS?: string;
   STS_BUNDLE_DO: DurableObjectNamespace<BundleDO>;

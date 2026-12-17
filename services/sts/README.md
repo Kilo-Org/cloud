@@ -457,7 +457,7 @@ steps. Do the swap only with a tool that writes both secrets in one version.
 
 ### Broker caller proofs
 
-Production STS unconditionally requires a per-workload caller proof for every `SecretsBroker`
+STS unconditionally requires a per-workload caller proof for every `SecretsBroker`
 RPC (`getBundle`, `mintTokens`, `secretCrudChallenge`). The trailing RPC argument carries a
 base64url HMAC-SHA256 over the method, STS environment, caller name and a 30-second bucket.
 Cloudflare Workers Secret Syncs (`cloudflare-workers`) sync both Worker secrets from Infisical
@@ -468,10 +468,9 @@ or logs them or the proofs.
 
 STS refuses a missing or invalid proof, a caller without a usable key, or a missing or malformed
 key map before any bundle, signer or ledger hop. A malformed map refuses all callers; a malformed
-key entry refuses only that workload. A development STS with an HTTP loopback issuer
-(`localhost` or `127.0.0.1`) or the dedicated test issuer can run without proofs only when
-`STS_BROKER_CALLER_HMAC_KEYS` is unset. A configured key map requires a valid proof in every
-environment.
+key entry refuses only that workload. Every environment, local development and tests included,
+requires the key map and a valid proof. The local development stack generates a synthetic key per
+local caller and writes both secrets for `sts-local` and each local Worker.
 
 To rotate one workload's key, sync its map entry to `["<new>", "<old>"]` on STS first. Then sync
 the new `STS_BROKER_CALLER_HMAC_KEY` to the caller. Wait for old caller isolates to drain before

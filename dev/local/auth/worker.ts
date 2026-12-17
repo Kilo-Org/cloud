@@ -6,6 +6,7 @@ import { parseArgs, parseEnv } from 'node:util';
 import { z } from 'zod';
 import { parseJsonc } from '../env-sync/parse';
 import { getWranglerRegistryPath } from '../wrangler-registry';
+import { localBrokerCallerKey, localDirectBrokerCallers } from './broker-keys';
 import { localWorkloads } from './local-workloads';
 import { identityDbPort, stsOrigin, utsOrigin } from './paths';
 import {
@@ -242,6 +243,19 @@ export function renderLocalWorker(
   if (service === 'kilo-mcp') {
     vars.UTS_TOKEN_ENDPOINT = `${utsOrigin}/token`;
     vars.KILO_MCP_PUBLIC_URL = origin;
+  }
+  if (service === 'sts') {
+    const callers = new Set([
+      ...Object.values(localDirectBrokerCallers),
+      ...Object.values(localWorkers).flatMap(worker =>
+        worker.caller === undefined ? [] : [worker.caller]
+      ),
+    ]);
+    vars.STS_BROKER_CALLER_HMAC_KEYS = JSON.stringify(
+      Object.fromEntries([...callers].map(caller => [caller, localBrokerCallerKey(caller)]))
+    );
+  } else if (local.caller !== undefined) {
+    vars.STS_BROKER_CALLER_HMAC_KEY = localBrokerCallerKey(local.caller);
   }
   const bindings = (config.services ?? []).filter(
     binding => binding.binding !== 'STS' && binding.binding !== 'UTS_FEED'

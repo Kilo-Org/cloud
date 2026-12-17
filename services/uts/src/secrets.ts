@@ -37,7 +37,7 @@ export type SecretsEnv = {
   STS?: BundleBinding;
   /**
    * This Worker's per-workload `SecretsBroker` caller HMAC key (caller `uts`), held as its own
-   * Worker secret. Absent until provisioned; `getBundle` then carries no caller proof.
+   * Worker secret. Required when calling the broker.
    */
   STS_BROKER_CALLER_HMAC_KEY?: string;
   /**

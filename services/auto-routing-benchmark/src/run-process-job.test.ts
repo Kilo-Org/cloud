@@ -361,6 +361,7 @@ const successfulCliResult = {
 } satisfies CliRunResult;
 
 const env = {
+  STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
   INTERNAL_API_SECRET_PROD: { get: tokenGet },
   STS: mintingStsBinding({
     BENCHMARK_CASE_CAPABILITY_SECRET: 'capability-secret',
@@ -640,14 +641,22 @@ beforeEach(async () => {
         if (claim && typeof claim.now === 'number') {
           caseStartedAt.set(caseSlotKey({ ...claim.key, runId: claim.executor.runId }), claim.now);
         }
-        return { results: [], success: true, meta: { changes: 1 } };
+        return {
+          results: [],
+          success: true,
+          meta: { changes: 1 },
+        };
       }
       if (sql.startsWith(LEDGER_RESTART_SQL)) {
         // A retry moves the same generation's ledger start to its new paid call. The
         // bound values are the new start followed by the execution key.
         const [restartedAt, runId, model, variant, rep, caseId] = statement.params;
         if (!fixtureRetryRestart) {
-          return { results: [], success: true, meta: { changes: 0 } };
+          return {
+            results: [],
+            success: true,
+            meta: { changes: 0 },
+          };
         }
         if (typeof restartedAt === 'number') {
           caseStartedAt.set(
@@ -661,10 +670,18 @@ beforeEach(async () => {
             restartedAt
           );
         }
-        return { results: [], success: true, meta: { changes: 1 } };
+        return {
+          results: [],
+          success: true,
+          meta: { changes: 1 },
+        };
       }
       if (sql.startsWith(CASE_RUN_RESTART_SQL)) {
-        return { results: [], success: true, meta: { changes: 1 } };
+        return {
+          results: [],
+          success: true,
+          meta: { changes: 1 },
+        };
       }
       if (
         sql.replace(/\s+/g, ' ').includes("SET status = 'queued', executor_run_id = NULL") &&
@@ -673,7 +690,11 @@ beforeEach(async () => {
         // The unbilled-release batch: release writes `queued`, then the ledger and
         // pending-output deletes are gated on that post-state, so they match too. Only the
         // release's own result decides `released` vs `quarantined`, and the fixture grants it.
-        return { results: [], success: true, meta: { changes: 1 } };
+        return {
+          results: [],
+          success: true,
+          meta: { changes: 1 },
+        };
       }
       if (sql.startsWith('DELETE FROM scheduler_executions')) {
         // The release batch's ledger delete: `run_id, model, variant, rep, case_id, token`
@@ -689,15 +710,31 @@ beforeEach(async () => {
             caseId: String(caseIdDeleted),
           })
         );
-        return { results: [], success: true, meta: { changes: 1 } };
+        return {
+          results: [],
+          success: true,
+          meta: { changes: 1 },
+        };
       }
       if (sql.startsWith('SELECT * FROM benchmark_case_runs')) {
-        return { results: [paidCaseRunRow()], success: true, meta: { changes: 0 } };
+        return {
+          results: [paidCaseRunRow()],
+          success: true,
+          meta: { changes: 0 },
+        };
       }
       if (sql.startsWith('INSERT INTO benchmark_case_runs')) {
-        return { results: [], success: true, meta: { changes: 1 } };
+        return {
+          results: [],
+          success: true,
+          meta: { changes: 1 },
+        };
       }
-      return { results: [], success: true, meta: { changes: 0 } };
+      return {
+        results: [],
+        success: true,
+        meta: { changes: 0 },
+      };
     });
     // A claim that loses the fence writes nothing: every statement reports no change.
     return fixtureGrant
@@ -4041,7 +4078,10 @@ describe('publishPlatformRoutingTable — a live pair that lost its measurement'
     const published = await publishPlatformRoutingTable(env, fetch, 'efficient');
     const events = log.mock.calls.map(([message]) => JSON.parse(String(message)));
     log.mockRestore();
-    return { published, events };
+    return {
+      published,
+      events,
+    };
   }
 
   it('drops a settled failed pair and publishes the rest of the table', async () => {
@@ -4286,6 +4326,7 @@ describe('processJob — R17 funding decisions on the production path (real D1)'
 
   function realEnv() {
     return {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       INTERNAL_API_SECRET_PROD: { get: async () => 'internal-secret' },
       STS: mintingStsBinding({
         BENCHMARK_CASE_CAPABILITY_SECRET: 'capability-secret',

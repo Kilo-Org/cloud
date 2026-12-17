@@ -16,6 +16,12 @@ import {
   selectedOrgAuthorityIsCurrent,
 } from '../../src/subjects/selected-sso';
 
+const BROKER_PROOF = {
+  key: 'synthetic-uts-sso-authority-test-broker-key',
+  caller: 'uts',
+  environment: 'production',
+} as const;
+
 /**
  * The one authority read every gated statement hoists, and the proof predicates it feeds. A
  * required policy whose live authority cannot be resolved is a retryable failure, never a terminal
@@ -154,7 +160,8 @@ describe('authority version propagation', () => {
       const orgs = stsOrgsDirectory(
         binding as unknown as Parameters<typeof stsOrgsDirectory>[0],
         config,
-        ctx
+        ctx,
+        BROKER_PROOF
       );
       fetchSpy.mockResolvedValueOnce(
         Response.json({ outcome: 'ok', organizations: [], authority_version: 77 })
@@ -170,7 +177,8 @@ describe('authority version propagation', () => {
       const sso = stsSsoAuthority(
         binding as unknown as Parameters<typeof stsSsoAuthority>[0],
         config,
-        ctx
+        ctx,
+        BROKER_PROOF
       );
       fetchSpy.mockResolvedValueOnce(
         Response.json({ ...authority('required'), organization_authority_version: 9 })
@@ -304,7 +312,8 @@ describe('stsSignInOrgAdmission', () => {
       const admission = stsSignInOrgAdmission(
         stsBinding as unknown as Parameters<typeof stsSignInOrgAdmission>[0],
         config,
-        ctx
+        ctx,
+        BROKER_PROOF
       );
 
       fetchSpy.mockResolvedValueOnce(
@@ -350,7 +359,8 @@ describe('stsSignInOrgAdmission', () => {
       const admission = stsSignInOrgAdmission(
         stsBinding as unknown as Parameters<typeof stsSignInOrgAdmission>[0],
         config,
-        ctx
+        ctx,
+        BROKER_PROOF
       );
 
       fetchSpy.mockResolvedValueOnce(
@@ -385,7 +395,8 @@ describe('stsSignInOrgAdmission', () => {
       const admission = stsSignInOrgAdmission(
         stsBinding as unknown as Parameters<typeof stsSignInOrgAdmission>[0],
         config,
-        ctx
+        ctx,
+        BROKER_PROOF
       );
 
       fetchSpy.mockResolvedValueOnce(

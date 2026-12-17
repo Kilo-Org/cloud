@@ -113,6 +113,7 @@ const env = {
   NEXTAUTH_SECRET: 'synthetic-intent-key',
   UTS_FEED: fixture.feed,
   STS: { mintTokens: async () => ({ status: 'unavailable' }) },
+  STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
   KILOCODE_BACKEND_BASE_URL: 'http://127.0.0.1:8811',
   SESSION_INGEST: { createSessionForCloudAgent: async () => undefined },
   CONTAINER_USAGE_METER: { getBillingMode: async () => 'shadow' },

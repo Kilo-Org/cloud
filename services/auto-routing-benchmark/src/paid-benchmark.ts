@@ -1311,7 +1311,7 @@ async function readUsageReceipts(
       secret: () => readAutoRoutingBenchmarkSecret(env, 'INTERNAL_API_SECRET', ctx),
     },
     url,
-    { ctx, signal, brokerProof: stsBrokerProof(env) }
+    { ctx, signal, brokerProof: () => stsBrokerProof(env) }
   );
   if (credential.kind === 'unavailable') return null;
   let response: Response;

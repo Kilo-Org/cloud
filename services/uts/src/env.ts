@@ -252,7 +252,7 @@ export type Env = {
   STS?: SecretsEnv['STS'] & Partial<PrincipalMintBinding> & Partial<SecretCrudChallengeBinding>;
   /**
    * This Worker's per-workload `SecretsBroker` caller HMAC key (caller `uts`), held as its own
-   * Worker secret. Absent until provisioned; broker calls then carry no caller proof.
+   * Worker secret. Required when calling the broker.
    */
   STS_BROKER_CALLER_HMAC_KEY?: string;
   /**

@@ -58,7 +58,7 @@ export async function billingSideEffectsCredential(
       secret: () => readKiloclawBillingSecret(env, 'INTERNAL_API_SECRET', ctx),
     },
     url,
-    { ctx, brokerProof: kiloclawBillingBrokerProof(env) }
+    { ctx, brokerProof: () => kiloclawBillingBrokerProof(env) }
   );
   if (credential.kind === 'unavailable') {
     throw new SenderCredentialError(credential.reason, credential.reason === 'token_unavailable');

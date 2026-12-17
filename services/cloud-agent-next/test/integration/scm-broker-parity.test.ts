@@ -46,6 +46,7 @@ async function harness(
   const binding = 'synthetic-containers-allocation';
   const service = new GitTokenRPCEntrypoint(createExecutionContext(), {
     STS: testSts({ SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: KEY }),
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-git-token-service-test-broker-key',
   } as ConstructorParameters<typeof GitTokenRPCEntrypoint>[1]);
   const identity = { accountId: 'synthetic-account', accountLogin: 'synthetic-login' };
   const current = { identity, credentialId: CREDENTIAL, version: 1, connected: true };

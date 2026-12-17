@@ -53,6 +53,7 @@ function createMeter(env: BillingConfigEnv = {}) {
 
 function billingFixture(sts: BundleBinding) {
   return createMeter({
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     WORKER_ENV: 'production',
     STS: sts,
     CONTAINER_BILLING_SERVICES: 'cloud-agent-next',

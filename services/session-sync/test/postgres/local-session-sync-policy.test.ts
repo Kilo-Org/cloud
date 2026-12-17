@@ -60,6 +60,7 @@ beforeAll(async () => {
   url.password = READER_PASSWORD;
   readerUrl = url.toString();
   env = {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     STS: stsBinding({ NEXTAUTH_SECRET, SESSION_SYNC_SECRET: GRANT_SECRET }),
     HYPERDRIVE: { connectionString: readerUrl } as Hyperdrive,
     ENVIRONMENT: 'development',

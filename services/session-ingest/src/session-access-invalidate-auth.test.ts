@@ -102,6 +102,7 @@ function stubFetch() {
 function makeEnv(vars: Record<string, string | undefined>) {
   let reads = 0;
   const env = {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     STS: testSts({
       INTERNAL_API_SECRET: async () => {
         reads += 1;
@@ -480,7 +481,10 @@ describe('invalidation while the UTS user receiver is active', () => {
       STS_ENVIRONMENT: 'production',
     });
     const fixture = await createUtsFixture('production');
-    const env = { ...vars, UTS_FEED: fixture.feed };
+    const env = {
+      ...vars,
+      UTS_FEED: fixture.feed,
+    };
     const minted = await fixture.mint({
       aud: 'session-ingest',
       scope: 'session-ingest:sessions.read',

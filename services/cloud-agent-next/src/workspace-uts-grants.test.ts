@@ -7,7 +7,10 @@ const sessionId = 'workspace_12345678-1234-4234-8234-123456789abc';
 const worktreeId = 'worktree_12345678-1234-4234-8234-123456789abc';
 const now = new Date('2026-10-13T19:00:00Z');
 // No STS binding: any attempt to register at UTS fails as unavailable.
-const env = { ENVIRONMENT: 'development' } as const;
+const env = {
+  ENVIRONMENT: 'development',
+  STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+} as const;
 const ctx = { waitUntil() {} };
 const admission = 'fixture-parent-admission';
 const authorization: RuntimeAuthorization = {

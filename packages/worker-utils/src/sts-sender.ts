@@ -17,7 +17,7 @@ import { z } from 'zod';
  * casting between the two shapes.
  */
 export type StsBinding = MintBinding & {
-  getBundle(request: BundleRequest): Promise<BundleResult>;
+  getBundle(request: BundleRequest, proof: string): Promise<BundleResult>;
 };
 
 /** The `waitUntil` surface every Hono request's `executionCtx` exposes. */
@@ -91,16 +91,18 @@ export type StsTokenRead =
 export async function readStsToken(
   binding: MintBinding | undefined,
   request: ServiceTokenRequest,
-  ctx?: ServiceTokensExecutionContext,
-  options?: ServiceTokenReadOptions & WorkerServiceTokensOptions
+  ctx: ServiceTokensExecutionContext | undefined,
+  options: ServiceTokenReadOptions & WorkerServiceTokensOptions
 ): Promise<StsTokenRead> {
   if (binding === undefined) return { kind: 'unavailable', reason: 'sts_binding_missing' };
   try {
     return {
       kind: 'token',
-      token: await workerServiceTokensFor(binding, {
-        ...(options?.brokerProof === undefined ? {} : { brokerProof: options.brokerProof }),
-      }).get(request, ctx, options),
+      token: await workerServiceTokensFor(binding, { brokerProof: options.brokerProof }).get(
+        request,
+        ctx,
+        options
+      ),
     };
   } catch (error) {
     if (error instanceof ServiceTokenError && error.reason === 'denied') {

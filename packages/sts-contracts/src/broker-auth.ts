@@ -24,15 +24,15 @@ function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
  *
  * A Worker binding's `props.caller` is deploy-level trust: any same-account Worker that binds
  * `SecretsBroker` with `props: { caller: '<victim>' }` would otherwise be authorized as that
- * victim. Each broker RPC therefore can carry a short-lived HMAC proof keyed by a per-workload
+ * victim. Each broker RPC therefore carries a short-lived HMAC proof keyed by a per-workload
  * secret the caller holds as its own Worker secret and STS holds in its caller-key map:
  * `base64url(HMAC-SHA256(key, "v1\nSecretsBroker\n<method>\n<environment>\n<caller>\n` +
  * `<floor(nowMs/30000)>"))`. The proof binds the method, the STS environment and the caller
  * name, so a proof minted for one workload, method or environment never verifies for another,
  * and it lives at most three 30-second buckets.
  *
- * The proof travels as a trailing optional RPC argument, never inside a request body, so the
- * strict request schemas stay untouched and an older STS simply ignores it.
+ * The proof travels as a trailing RPC argument, never inside a request body, so the strict
+ * request schemas stay untouched. STS refuses every call without a valid proof.
  */
 
 /** The `SecretsBroker` RPC methods a caller proof can bind. */
@@ -274,27 +274,24 @@ export function validateBrokerProofOptions(options: BrokerProofOptions): BrokerP
 }
 
 /**
- * The proof settings a workload's env carries, or `undefined` when no key is provisioned yet
- * (absent or empty: the pre-rollout state, calls carry no proof). A present-but-malformed key
- * throws at construction, so a mistyped secret is a loud deploy error, never a silent
- * unauthenticated call.
+ * The proof settings a workload's env carries. A missing, empty or malformed key throws, so an
+ * unprovisioned or mistyped secret is a loud deploy error, never an unauthenticated call.
  */
 export function brokerProofFromEnv(
   env: BrokerProofEnv,
   caller: string,
   environment: StsEnvironment
-): BrokerProofOptions | undefined {
+): BrokerProofOptions {
   const key = env.STS_BROKER_CALLER_HMAC_KEY;
-  if (key === undefined || key === '') return undefined;
+  if (key === undefined || key === '') throw new Error(`${BROKER_CALLER_KEY_ENV} is missing`);
   return validateBrokerProofOptions({ key, caller, environment });
 }
 
-/** A fresh proof for one broker RPC under validated settings, or `undefined` when unprovisioned. */
+/** A fresh proof for one broker RPC under validated settings. */
 export async function mintBrokerProof(
-  options: BrokerProofOptions | undefined,
+  options: BrokerProofOptions,
   method: BrokerMethod,
   nowMs: number = Date.now()
-): Promise<string | undefined> {
-  if (options === undefined) return undefined;
+): Promise<string> {
   return mintBrokerCallerProof(options.key, method, options.environment, options.caller, nowMs);
 }

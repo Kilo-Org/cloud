@@ -80,6 +80,7 @@ function harness() {
     })
   );
   const env = {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     ALERT_CONFIG_DO: {
       idFromName: () => 'global',
       get: () => {

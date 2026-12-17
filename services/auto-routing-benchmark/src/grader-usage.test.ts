@@ -43,6 +43,7 @@ describe('writeGraderUsage', () => {
     fetchMock.mockResolvedValueOnce(recorded(usage));
     const outcome = await writeGraderUsage(
       {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
         STS: stsBinding({ INTERNAL_API_SECRET: 'secret' }),
       },
@@ -62,6 +63,7 @@ describe('writeGraderUsage', () => {
       reason: 'environment_mismatch',
     });
     const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
       INTERNAL_API_SECRET_PROD: { get: async () => 'legacy-only-fixture' },
       STS,
@@ -77,6 +79,7 @@ describe('writeGraderUsage', () => {
     const minted: unknown[] = [];
     const outcome = await writeGraderUsage(
       {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
         STS_ISSUER: LOCAL_STS_ISSUER,
         STS: {
@@ -104,7 +107,9 @@ describe('writeGraderUsage', () => {
     expect(headersOfCall(0).has('x-internal-api-key')).toBe(false);
     expect(readBundle).not.toHaveBeenCalled();
     expect(minted).toEqual([
-      { tokens: [{ audience: 'web', scope: 'web:usage.benchmark-grader.record' }] },
+      {
+        tokens: [{ audience: 'web', scope: 'web:usage.benchmark-grader.record' }],
+      },
     ]);
   });
 
@@ -115,6 +120,7 @@ describe('writeGraderUsage', () => {
     const minted: unknown[] = [];
     const outcome = await writeGraderUsage(
       {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
         STS_ENVIRONMENT: 'production',
         STS: {
@@ -142,7 +148,9 @@ describe('writeGraderUsage', () => {
     expect(headersOfCall(0).has('x-internal-api-key')).toBe(false);
     expect(readBundle).not.toHaveBeenCalled();
     expect(minted).toEqual([
-      { tokens: [{ audience: 'web', scope: 'web:usage.benchmark-grader.record' }] },
+      {
+        tokens: [{ audience: 'web', scope: 'web:usage.benchmark-grader.record' }],
+      },
     ]);
   });
 
@@ -152,6 +160,7 @@ describe('writeGraderUsage', () => {
     await expect(
       writeGraderUsage(
         {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
           STS_ENVIRONMENT: 'production',
         },

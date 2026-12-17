@@ -60,6 +60,7 @@ vi.mock('./dos/SessionAccessCacheDO', () => ({ getSessionAccessCacheDO: vi.fn() 
 const { app } = await import('./app');
 
 const env = {
+  STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
   HYPERDRIVE: { connectionString: 'postgres://test' },
   STS: testSts({ NEXTAUTH_SECRET: JWT_SECRET, INTERNAL_API_SECRET: INTERNAL_SECRET }),
 } as Env;

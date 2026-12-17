@@ -29,21 +29,33 @@ function stsBinding(bundle = okBundle({ WORKOS_API_KEY: 'bundle-internal' })) {
 describe('readScimSyncSecret', () => {
   it.each(NAMES)('reads %s from the bundle', async name => {
     const sts = stsBinding(okBundle({ [name]: 'bundle-value' }));
-    expect(await readScimSyncSecret({ STS: sts.binding }, name)).toBe('bundle-value');
+    expect(
+      await readScimSyncSecret(
+        { STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', STS: sts.binding },
+        name
+      )
+    ).toBe('bundle-value');
     expect(sts.getBundle).toHaveBeenCalledOnce();
   });
 
   it('refuses a name the bundle does not serve', async () => {
     const sts = stsBinding(okBundle({}, ['WORKOS_API_KEY']));
-    await expect(readScimSyncSecret({ STS: sts.binding }, 'WORKOS_API_KEY')).rejects.toBeInstanceOf(
-      SecretUnavailableError
-    );
+    await expect(
+      readScimSyncSecret(
+        { STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', STS: sts.binding },
+        'WORKOS_API_KEY'
+      )
+    ).rejects.toBeInstanceOf(SecretUnavailableError);
   });
 
   it('fails closed without the STS binding', async () => {
     await expect(
       readScimSyncSecret(
-        { ENVIRONMENT: 'production', WORKOS_API_KEY: 'unused-staging-value' },
+        {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          ENVIRONMENT: 'production',
+          WORKOS_API_KEY: 'unused-staging-value',
+        },
         'WORKOS_API_KEY'
       )
     ).rejects.toThrow(/STS service binding is missing/);
@@ -53,7 +65,14 @@ describe('readScimSyncSecret', () => {
     const sts = stsBinding(okBundle({ INTERNAL_API_SECRET: 'bundle-internal' }));
 
     await expect(
-      readScimSyncSecret({ ENVIRONMENT: 'production', STS: sts.binding }, 'INTERNAL_API_SECRET')
+      readScimSyncSecret(
+        {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          ENVIRONMENT: 'production',
+          STS: sts.binding,
+        },
+        'INTERNAL_API_SECRET'
+      )
     ).rejects.toMatchObject({ reason: 'not_granted' });
     expect(sts.getBundle).not.toHaveBeenCalled();
   });
@@ -63,6 +82,7 @@ describe('readScimSyncSecret', () => {
     async name => {
       const sts = stsBinding(okBundle({ WORKOS_API_KEY: 'bundle-workos' }));
       const env = {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         ENVIRONMENT: 'development',
         [name]: 'development-value',
         STS: sts.binding,
@@ -76,6 +96,7 @@ describe('readScimSyncSecret', () => {
   it('reads WORKOS_API_KEY from STS in development when no direct binding is present', async () => {
     const sts = stsBinding(okBundle({ WORKOS_API_KEY: 'bundle-workos' }));
     const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ENVIRONMENT: 'development',
       STS: sts.binding,
     };
@@ -86,7 +107,10 @@ describe('readScimSyncSecret', () => {
 
   it('serves every read in an isolate from one bundle call', async () => {
     const sts = stsBinding(okBundle({ WORKOS_API_KEY: 'bundle-internal' }));
-    const env = { STS: sts.binding };
+    const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS: sts.binding,
+    };
     expect(await readScimSyncSecret(env, 'WORKOS_API_KEY')).toBe('bundle-internal');
     expect(await readScimSyncSecret(env, 'WORKOS_API_KEY')).toBe('bundle-internal');
     expect(sts.getBundle).toHaveBeenCalledOnce();

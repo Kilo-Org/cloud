@@ -125,6 +125,7 @@ async function harness() {
     ENVIRONMENT: 'development',
     UTS_FEED: (await fixture).feed,
     SESSION_INGEST: ingest,
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
     STS: {
       mintTokens: async () => ({
         status: 'ok',

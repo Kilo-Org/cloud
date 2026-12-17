@@ -35,15 +35,12 @@ function unavailableReason(reason: WebInternalCredentialFailure): WebInternalUna
 }
 
 /**
- * The credential of one request to `url` (`@kilocode/worker-utils/web-internal-credential`): in
- * `production`, an STS token for `token` when the URL is on a web production origin; elsewhere,
- * local Web requests keep the internal API secret that `legacySecret` resolves in
- * `x-internal-api-key`. A failed or empty legacy read is `internal_secret_missing`; nothing here
- * ever throws.
+ * Sends an STS token in production, or the legacy internal API secret outside production.
+ * A failed or empty legacy read is `internal_secret_missing`.
  */
 export async function webInternalCredential(input: {
   sts: MintBinding | undefined;
-  brokerProof?: BrokerProofOptions;
+  brokerProof: () => BrokerProofOptions;
   production: boolean;
   url: string;
   token: ServiceTokenRequest;

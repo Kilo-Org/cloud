@@ -92,6 +92,7 @@ function configuredEnv(
       })
   );
   return {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     STS: {
       mintTokens:
         mint ??
@@ -175,7 +176,14 @@ describe('session-sync lifecycle minting', () => {
   it('tombstones through the STS binding itself', async () => {
     const sts = strictSts();
     await expect(
-      tombstoneSessionSyncSession({ env: { STS: sts, SESSION_SYNC: sessionSync() }, ...input })
+      tombstoneSessionSyncSession({
+        env: {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          STS: sts,
+          SESSION_SYNC: sessionSync(),
+        },
+        ...input,
+      })
     ).resolves.toBe('deleted');
     expect(sts.mints).toBe(1);
   });
@@ -184,7 +192,11 @@ describe('session-sync lifecycle minting', () => {
     const sts = strictSts();
     await expect(
       updateSessionSyncMetadata({
-        env: { STS: sts, SESSION_SYNC: sessionSync() },
+        env: {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          STS: sts,
+          SESSION_SYNC: sessionSync(),
+        },
         ...input,
         title: 'Renamed',
       })

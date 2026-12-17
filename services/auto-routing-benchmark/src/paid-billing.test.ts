@@ -134,6 +134,7 @@ function refusedPins(
 
 function env() {
   return {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     BENCH_DB: db,
     KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
     STS: stsBinding({ INTERNAL_API_SECRET: 'secret' }),

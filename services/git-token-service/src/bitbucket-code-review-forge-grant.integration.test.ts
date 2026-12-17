@@ -381,6 +381,7 @@ describe.skipIf(!databaseUrl)('Bitbucket Code Reviewer operations under a git-fo
     provider = [];
     hooks = new Map();
     env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       HYPERDRIVE: { connectionString: databaseUrl },
       WORKER_ENV: uts.environment,
       UTS_FEED: uts.feed,

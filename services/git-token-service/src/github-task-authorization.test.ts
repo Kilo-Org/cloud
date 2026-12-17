@@ -27,6 +27,7 @@ const auth: GetCloudAgentAuthForRepoSuccess = {
   gitAuthor: { name: 'Person', email: 'person@example.test' },
 };
 const env = {
+  STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
   GITHUB_APP_CLIENT_ID: 'synthetic-client',
   STS: testSts({ GITHUB_APP_CLIENT_SECRET: 'synthetic-secret' }),
 };

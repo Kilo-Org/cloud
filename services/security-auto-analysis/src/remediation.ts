@@ -2465,7 +2465,7 @@ export async function dispatchSecurityLifecycleEventForFinding(params: {
         secret: () => readSecurityAutoAnalysisInternalApiSecret(params.env),
       },
       url,
-      { brokerProof: stsBrokerProof(params.env) }
+      { brokerProof: () => stsBrokerProof(params.env) }
     );
     if (credential.kind === 'unavailable') return;
     const response = await fetch(url, {

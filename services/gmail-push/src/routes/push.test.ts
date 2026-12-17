@@ -232,6 +232,7 @@ describe('POST /push/user/:userId in production', () => {
     );
     const legacyGet = vi.fn(() => Promise.resolve('legacy-internal-secret'));
     const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       WORKER_ENV: 'production',
       KILOCLAW_PLATFORM_AUTH: 'legacy',
       STS: { getBundle, mintTokens },

@@ -305,7 +305,7 @@ export async function fetchProductionAutoMetrics(
         format: secret => `Bearer ${secret}`,
       },
       url,
-      { brokerProof: stsBrokerProof(env) }
+      { brokerProof: () => stsBrokerProof(env) }
     );
     if (credential.kind === 'unavailable') return null;
     const response = await fetch(url, {

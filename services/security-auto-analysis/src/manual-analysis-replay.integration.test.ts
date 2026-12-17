@@ -206,6 +206,7 @@ afterAll(async () => {
 
 function analysisEnv(): CloudflareEnv {
   return {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     HYPERDRIVE: { connectionString },
     GIT_TOKEN_SERVICE: {
       getTokenForRepo: async () => ({

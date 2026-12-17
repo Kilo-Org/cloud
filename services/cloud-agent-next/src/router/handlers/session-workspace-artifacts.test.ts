@@ -422,7 +422,11 @@ describe('Worker workspace artifact procedures', () => {
         missing: [],
       }));
       const harness = setup({
-        env: { ENVIRONMENT: 'production', STS: { getBundle, mintTokens: vi.fn() } },
+        env: {
+          ENVIRONMENT: 'production',
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+          STS: { getBundle, mintTokens: vi.fn() },
+        },
       });
 
       await harness.caller.getWorkspaceArtifactDownloadUrl({
@@ -451,7 +455,11 @@ describe('Worker workspace artifact procedures', () => {
         missing: ['R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID'],
       }));
       const harness = setup({
-        env: { ENVIRONMENT: 'production', STS: { getBundle, mintTokens: vi.fn() } },
+        env: {
+          ENVIRONMENT: 'production',
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+          STS: { getBundle, mintTokens: vi.fn() },
+        },
       });
 
       await harness.caller.getWorkspaceArtifactDownloadUrl({

@@ -45,6 +45,7 @@ function unexpectedBindingCall(): never {
 
 function exportEnv(overrides: Partial<ExportEnv> = {}): ExportEnv {
   return {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-user-data-export-test-broker-key',
     PRIMARY_STATE_DB: { connectionString: 'postgres://state.invalid/export_fixture' },
     EXPORT_WAREHOUSE_DB: { connectionString: 'postgres://warehouse.invalid/export_fixture' },
     EXPORT_BUCKET: {

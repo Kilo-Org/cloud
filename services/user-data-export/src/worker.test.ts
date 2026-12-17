@@ -911,6 +911,7 @@ describe('dispatchReadyNotifications', () => {
         USER_DATA_EXPORT_WEB_URL: 'https://api.kilo.ai',
         STS_ISSUER: LOCAL_STS_ISSUER,
         STS: sts(minted),
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-user-data-export-test-broker-key',
       },
       pending
     );
@@ -940,6 +941,7 @@ describe('dispatchReadyNotifications', () => {
       {
         USER_DATA_EXPORT_WEB_URL: 'https://api.kilo.ai',
         STS: { ...sts(minted), getBundle },
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-user-data-export-test-broker-key',
       },
       pending
     );
@@ -993,6 +995,7 @@ describe('dispatchReadyNotifications', () => {
         USER_DATA_EXPORT_WEB_URL: 'https://api.kilo.ai',
         WORKER_ENV: 'production',
         STS: sts(minted),
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-user-data-export-test-broker-key',
       },
       state
     );
@@ -1019,13 +1022,15 @@ describe('dispatchReadyNotifications', () => {
         USER_DATA_EXPORT_WEB_URL: 'https://api.kilo.ai',
         WORKER_ENV: 'production',
         STS: { getBundle, mintTokens },
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-user-data-export-test-broker-key',
       },
       pending
     );
 
-    expect(mintTokens).toHaveBeenCalledWith({
-      tokens: [{ audience: 'web', scope: 'web:user-data-exports.ready' }],
-    });
+    expect(mintTokens).toHaveBeenCalledWith(
+      { tokens: [{ audience: 'web', scope: 'web:user-data-exports.ready' }] },
+      expect.any(String)
+    );
     expect(fetchMock).not.toHaveBeenCalled();
     expect(getBundle).not.toHaveBeenCalled();
   });

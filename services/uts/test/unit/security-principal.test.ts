@@ -111,7 +111,11 @@ it.each([302, 307])(
         config,
         callers: async () => ({ status: 'verified', workload: 'web' }),
         store: { create: vi.fn(), findRoot: vi.fn(), derive: vi.fn(), exchange: vi.fn(), revoke },
-        validateWebRevocation: workGrantLinkValidator(binding, config, createExecutionContext()),
+        validateWebRevocation: workGrantLinkValidator(binding, config, createExecutionContext(), {
+          key: 'synthetic-uts-work-grant-test-broker-key',
+          caller: 'uts',
+          environment: config.environment,
+        }),
         publish,
       }
     );

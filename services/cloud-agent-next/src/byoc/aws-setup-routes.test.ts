@@ -139,6 +139,7 @@ describe('internal AWS setup STS admission', () => {
     ...env,
     ENVIRONMENT: 'production',
     STS_ENVIRONMENT: 'production',
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
     STS: {
       getBundle: async () => ({
         status: 'ok' as const,

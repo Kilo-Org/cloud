@@ -66,7 +66,7 @@ export async function fetchAwsByocConnection(
   const url = `${base}/api/internal/byoc/connections?${query.toString()}`;
   const credential = await webInternalCredential({
     sts: env.STS,
-    brokerProof: stsBrokerProof(env),
+    brokerProof: () => stsBrokerProof(env),
     production: env.ENVIRONMENT === 'production',
     url,
     token: STS_WEB_BYOC_CREDENTIALS_READ,

@@ -113,7 +113,7 @@ async function requestWorkspacePullRequestRefresh(
   const url = `${backendUrl}${REFRESH_PATH}`;
   const credential = await webInternalCredential({
     sts: env.STS,
-    brokerProof: stsBrokerProof(env),
+    brokerProof: () => stsBrokerProof(env),
     production: env.ENVIRONMENT === 'production',
     url,
     token: STS_WEB_HOSTED_WORKSPACE_PULL_REQUESTS_REFRESH,

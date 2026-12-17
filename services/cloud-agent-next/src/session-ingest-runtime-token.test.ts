@@ -57,7 +57,14 @@ function strictSts() {
 
 function mintEnv() {
   const sts = strictSts();
-  return { env: { ENVIRONMENT: 'development', STS: sts }, sts };
+  return {
+    env: {
+      ENVIRONMENT: 'development',
+      STS: sts,
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+    },
+    sts,
+  };
 }
 
 function answer(status: number, token = 'runtime-1', expiresIn = 300) {

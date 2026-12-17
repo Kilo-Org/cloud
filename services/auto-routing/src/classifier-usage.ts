@@ -149,7 +149,7 @@ export async function writeClassifierUsage(
       STS_WEB_USAGE_RECORD_CLASSIFIER,
       () => readAutoRoutingSecret(env, 'INTERNAL_API_SECRET', ctx),
       url,
-      { brokerProof: stsBrokerProof(env) }
+      { brokerProof: () => stsBrokerProof(env) }
     );
     if (credential.kind === 'unavailable') return { kind: 'unavailable', reason: 'missing_config' };
     return await recordLlmUsage(

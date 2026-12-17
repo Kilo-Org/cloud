@@ -47,7 +47,11 @@ function legacyEnv(
   name: SecurityAutoAnalysisSecretName,
   secret: { get(): Promise<string> }
 ): SecurityAutoAnalysisSecretsEnv {
-  return { ENVIRONMENT: 'development', [BINDING[name]]: secret };
+  return {
+    ENVIRONMENT: 'development',
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-security-auto-analysis-test-broker-key',
+    [BINDING[name]]: secret,
+  };
 }
 
 describe('secretsSource', () => {
@@ -142,7 +146,11 @@ describe('readSecurityAutoAnalysisSecret', () => {
 
   it('serves every read in an isolate from one bundle call', async () => {
     const sts = stsBinding(okBundle({ CALLBACK_TOKEN_SECRET: 'bundle-callback' }));
-    const env = { STS: sts.binding, ENVIRONMENT: 'production' };
+    const env = {
+      STS: sts.binding,
+      ENVIRONMENT: 'production',
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-security-auto-analysis-test-broker-key',
+    };
 
     expect(await readSecurityAutoAnalysisSecret(env, 'CALLBACK_TOKEN_SECRET')).toBe(
       'bundle-callback'
@@ -175,6 +183,7 @@ describe('readSecurityAutoAnalysisInternalApiSecret', () => {
     for (const environment of ['production', 'staging', undefined]) {
       await expect(
         readSecurityAutoAnalysisInternalApiSecret({
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           ENVIRONMENT: environment,
           STS: sts.binding,
           INTERNAL_API_SECRET: 'plain',

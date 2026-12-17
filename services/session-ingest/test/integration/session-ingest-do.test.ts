@@ -287,6 +287,7 @@ describe('SessionIngestDO integration', () => {
         });
         vi.stubGlobal('fetch', fetchExport);
         const callbackEnv = {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           HYPERDRIVE: { connectionString: 'postgres://postgres@127.0.0.1:5432/postgres' },
           ENVIRONMENT: 'development',
           NEXTAUTH_SECRET: { get: async () => crypto.randomUUID() },

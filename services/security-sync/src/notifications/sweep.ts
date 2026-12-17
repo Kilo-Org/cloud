@@ -1193,7 +1193,7 @@ export async function runSecurityNotificationSweep(
           secret: () => readInternalSecret(env),
         },
         `${backendUrl}/api/internal/security-agent/notifications`,
-        { brokerProof: stsBrokerProof(env) }
+        { brokerProof: () => stsBrokerProof(env) }
       )
     : undefined;
   if (!backendUrl || credential?.kind !== 'ready') {

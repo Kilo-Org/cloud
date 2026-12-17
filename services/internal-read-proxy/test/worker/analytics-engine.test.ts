@@ -72,7 +72,7 @@ async function post(
       },
       body: JSON.stringify(body),
     }),
-    { ...env, STS: secret },
+    { STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', ...env, STS: secret },
 
     ctx,
     { authDeps: () => fakeAuthDeps({}, subject), fetch: fetchImpl }

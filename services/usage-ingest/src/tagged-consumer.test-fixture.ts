@@ -9,7 +9,12 @@ import {
   unstable_startWorker,
   type Unstable_Config as Config,
 } from 'wrangler';
-import { devOptions, startStsStandIn, stsService } from './sts-stand-in.test-fixture';
+import {
+  STS_STAND_IN_BROKER_KEY,
+  devOptions,
+  startStsStandIn,
+  stsService,
+} from './sts-stand-in.test-fixture';
 
 type ServiceConfig = Pick<Config, 'compatibility_date' | 'compatibility_flags' | 'vars'>;
 
@@ -62,6 +67,7 @@ export async function withTaggedConsumerRuntime(
           ...vars,
           // A loopback writer is a local destination: the production environment refuses it.
           STS_ENVIRONMENT: 'development',
+          STS_BROKER_CALLER_HMAC_KEY: STS_STAND_IN_BROKER_KEY,
           USAGE_WRITER_URL: `http://127.0.0.1:${address.port}/api/internal/usage/record`,
           USAGE_WRITER_PROTECTION_BYPASS: 'synthetic-bypass-secret',
         },

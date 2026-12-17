@@ -32,7 +32,7 @@ export async function notifyOrganizationBalanceAlert(
         secret: () => readContainerUsageMeterSecret(env),
       },
       url.href,
-      { brokerProof: containerUsageMeterBrokerProof(env) }
+      { brokerProof: () => containerUsageMeterBrokerProof(env) }
     );
     if (credential.kind === 'unavailable') {
       throw new Error('Internal service authentication is unavailable');

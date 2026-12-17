@@ -126,11 +126,11 @@ describe('session event public projection', () => {
   it.each([
     [
       'Failed to load the Kilo model catalog (HTTP 404). Check your connection and credentials.',
-      'The Kilo model catalog could not be loaded',
+      'The Kilo model catalog could not be loaded (HTTP 404)',
     ],
     [
       'Failed to load the Kilo model catalog (network). Check your connection and credentials.',
-      'The Kilo model catalog could not be loaded',
+      'The Kilo model catalog could not be loaded (network error)',
     ],
     [
       'Failed to load the Kilo model catalog (HTTP 503). Check your connection and credentials.',

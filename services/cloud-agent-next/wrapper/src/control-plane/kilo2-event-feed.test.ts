@@ -900,7 +900,7 @@ it.each([
   expect(failure.reason).toBe(reason);
   if (reason === 'model_unavailable') expect(failure.terminalCode).toBe('model_missing');
   if (reason === 'model_catalog_unavailable') {
-    expect(failure.safeMessage).toBe('The Kilo model catalog could not be loaded');
+    expect(classifyAssistantFailure(failure.safeMessage)).toEqual(failure);
     expect(failure.terminalCode).toBeUndefined();
   }
   if (reason === 'variant_unsupported') {

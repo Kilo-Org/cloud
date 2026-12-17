@@ -6,6 +6,7 @@ import {
   isWorkflowToolName,
   toBrowserToolTurnEvents,
   toDangerousToolCallEvents,
+  toSafeToolCallEvents,
   toWebMcpToolCallEvents,
   toWorkflowToolCallEvent,
   toWorkflowToolCallEvents,
@@ -114,6 +115,38 @@ describe('workflow tool call events', () => {
     expect(isRemoteMcpToolName('search_workflows')).toBe(false);
     expect(isRemoteMcpToolName('run_workflow')).toBe(false);
     expect(isRemoteMcpToolName('mcp_test_search_workflows')).toBe(true);
+  });
+});
+
+describe('safe tool call events', () => {
+  it('keeps only memoryId and query and drops retired page-tool arguments', () => {
+    const events = toSafeToolCallEvents(
+      [
+        {
+          arguments: {
+            elementId: 'e12',
+            memoryId: 'memory-42',
+            query: 'checkout',
+            snapshotId: 'snapshot-1',
+            textStart: 100,
+          },
+          id: 'call-safe-1',
+          name: 'get_memory',
+        },
+      ],
+      7
+    );
+
+    expect(events).toHaveLength(1);
+    expect(events[0]).toStrictEqual({
+      id: events[0]?.id,
+      memoryId: 'memory-42',
+      name: 'get_memory',
+      providerToolCallId: 'call-safe-1',
+      query: 'checkout',
+      tabId: 7,
+      type: 'tool-call',
+    });
   });
 });
 

@@ -301,6 +301,46 @@ describe('workflow tool-call persistence round-trip', () => {
     expect(reloaded?.conversations).toHaveLength(1);
   });
 });
+describe('stray retired page-tool fields on live safe tool calls', () => {
+  it('strips stray retired keys while preserving the live safe tool call', () => {
+    const reloaded = normalizeStoredConversationStore({
+      activeConversationId: 'conversation-1',
+      conversations: [
+        {
+          events: [
+            {
+              elementId: 'e12',
+              id: 'ev-memory',
+              memoryId: 'memory-42',
+              name: 'get_memory',
+              query: 'saved',
+              snapshotId: 'snapshot-1',
+              tabId: 7,
+              textStart: 100,
+              type: 'tool-call',
+            },
+          ],
+          id: 'conversation-1',
+          title: 'Stray fields chat',
+          updatedAt: '2026-06-30T00:00:00.000Z',
+        },
+      ],
+      openConversationIds: ['conversation-1'],
+    });
+
+    expect(reloaded?.conversations[0]?.events).toStrictEqual([
+      {
+        id: 'ev-memory',
+        memoryId: 'memory-42',
+        name: 'get_memory',
+        query: 'saved',
+        tabId: 7,
+        type: 'tool-call',
+      },
+    ]);
+  });
+});
+
 describe('retired browser tool migration on load', () => {
   it('loads a conversation persisted with the retired page tools and eval', () => {
     const store = {

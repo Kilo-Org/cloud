@@ -10,6 +10,7 @@ import { KILO_BROWSER_TOOL_NAMES, KILO_SAFE_BROWSER_TOOL_NAMES } from './browser
 import {
   createAssistantMessage,
   createRemoteMcpToolCall,
+  createSafeToolCall,
   createThinkingBlock,
   createToolCall,
   createToolResult,
@@ -43,6 +44,30 @@ describe('agent LLM harness', () => {
     expect(EXTENSION_AGENT_SYSTEM_PROMPT).toContain(
       'Remote MCP tools may be available by name. Use them according to their tool descriptions.'
     );
+  });
+
+  it('serializes only memoryId and query for live safe tool calls', () => {
+    const toolCall = createSafeToolCall({
+      memoryId: 'memory-42',
+      name: 'get_memory',
+      providerToolCallId: 'call_safe_1',
+      query: 'checkout',
+      tabId: 7,
+    });
+
+    const messages = buildGatewayMessagesFromEvents([toolCall]);
+    const assistantMessage = messages.find(message => message.role === 'assistant');
+
+    expect(assistantMessage?.tool_calls).toStrictEqual([
+      {
+        function: {
+          arguments: '{"memoryId":"memory-42","query":"checkout"}',
+          name: 'get_memory',
+        },
+        id: 'call_safe_1',
+        type: 'function',
+      },
+    ]);
   });
 
   it('serializes a remote MCP tool-call event into a gateway tool-call message', () => {

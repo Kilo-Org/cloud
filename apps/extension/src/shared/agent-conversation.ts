@@ -34,16 +34,13 @@ export type AgentConversationEvent =
       readonly type: 'thinking';
     }
   | {
-      readonly elementId?: string;
       readonly id: string;
       readonly memoryId?: string;
       readonly name: SafeToolName;
       readonly providerToolCallId?: string;
       readonly query?: string;
       readonly reasoningDetails?: readonly unknown[];
-      readonly snapshotId?: string;
       readonly tabId: number;
-      readonly textStart?: number;
       readonly type: 'tool-call';
     }
   | {
@@ -155,14 +152,11 @@ export type GroupedConversationItem =
     };
 
 interface CreateSafeToolCallOptions {
-  readonly elementId?: string;
   readonly memoryId?: string;
   readonly name: SafeToolName;
   readonly providerToolCallId?: string;
   readonly query?: string;
-  readonly snapshotId?: string;
   readonly tabId: number;
-  readonly textStart?: number;
 }
 
 interface CreateRemoteMcpToolCallOptions {
@@ -239,24 +233,18 @@ export const createThinkingBlock = (
 });
 
 export const createSafeToolCall = ({
-  elementId,
   memoryId,
   name,
   providerToolCallId,
   query,
-  snapshotId,
   tabId,
-  textStart,
 }: CreateSafeToolCallOptions): SafeToolCallEvent => ({
   id: createEventId(),
   name,
-  ...(elementId === undefined ? {} : { elementId }),
   ...(memoryId === undefined ? {} : { memoryId }),
   ...(providerToolCallId === undefined ? {} : { providerToolCallId }),
   ...(query === undefined ? {} : { query }),
-  ...(snapshotId === undefined ? {} : { snapshotId }),
   tabId,
-  ...(textStart === undefined ? {} : { textStart }),
   type: 'tool-call',
 });
 

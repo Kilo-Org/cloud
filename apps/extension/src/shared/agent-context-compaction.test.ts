@@ -99,6 +99,17 @@ describe('render events as transcript', () => {
     expect(text).toContain('Tool call (get_memory): memory-42');
   });
 
+  it('renders query for live safe search tool calls', () => {
+    const text = renderEventsAsTranscript([
+      createSafeToolCall({
+        name: 'search_memories',
+        query: 'api key',
+        tabId: 1,
+      }),
+    ]);
+    expect(text).toContain('Tool call (search_memories): api key');
+  });
+
   it('labels a WebMCP tool call with its origin', () => {
     const text = renderEventsAsTranscript([
       createWebMcpToolCall({

@@ -81,11 +81,7 @@ type UnarmedLookup = {
  * an index leading with `kilo_user_id` whose predicate admits `erase_after IS
  * NULL` can avoid scanning all lifetime retirements for the user.
  */
-function planUnarmedLookup(
-  index: IndexDefinition,
-  rows: RetirementRow[],
-  lookup: UnarmedLookup
-) {
+function planUnarmedLookup(index: IndexDefinition, rows: RetirementRow[], lookup: UnarmedLookup) {
   const admitsUnarmed = index.where === null || index.where.includes('"erase_after" IS NULL');
   if (index.columns[0]?.name !== 'kilo_user_id' || !admitsUnarmed) {
     return { indexProbes: 0, heapFetches: rows.length, total: rows.length };
@@ -195,9 +191,7 @@ describe('cli_session_retirements unarmed tree index', () => {
       tables: Record<string, { indexes: Record<string, unknown> }>;
     };
     expect(currentSnapshot.prevId).toBe(previousSnapshot.id);
-    expect(
-      currentSnapshot.tables['public.cli_session_retirements']?.indexes[INDEX_NAME]
-    ).toEqual({
+    expect(currentSnapshot.tables['public.cli_session_retirements']?.indexes[INDEX_NAME]).toEqual({
       name: INDEX_NAME,
       columns: [
         { expression: 'kilo_user_id', isExpression: false, asc: true, nulls: 'last' },

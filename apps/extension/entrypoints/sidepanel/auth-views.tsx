@@ -50,7 +50,7 @@ export const SignedInView = ({
   const [headerBeforeSettings, setHeaderBeforeSettings] = useState<ReactNode>();
   const [mode, setMode] = useState<SidePanelMode>('browser');
   const userSelectedMode = useRef(false);
-  const { organizationOptions, selectOrganization, selectedOrganizationId } =
+  const { isHydrated, organizationOptions, selectOrganization, selectedOrganizationId } =
     useOrganizationCreditAccount(credential, auth.identity);
 
   // Hydrate persisted panel mode on mount (async WXT storage).
@@ -105,12 +105,14 @@ export const SignedInView = ({
             <PendingWorkflowSaveCard />
           </>
         ) : null}
-        <AgentChatPanel
-          auth={auth}
-          isVisible={mode === 'browser'}
-          onHeaderBeforeSettingsChange={setHeaderBeforeSettings}
-          organizationId={selectedOrganizationId === '' ? undefined : selectedOrganizationId}
-        />
+        {isHydrated ? (
+          <AgentChatPanel
+            auth={auth}
+            isVisible={mode === 'browser'}
+            onHeaderBeforeSettingsChange={setHeaderBeforeSettings}
+            organizationId={selectedOrganizationId === '' ? undefined : selectedOrganizationId}
+          />
+        ) : null}
         <div
           className={mode === 'agents' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}
           data-mode={mode}
@@ -138,14 +140,16 @@ export const SignedInView = ({
               ) : null}
             </div>
           ) : null}
-          <ExtensionAgentsProvider
-            credential={agentsCredential}
-            isActive={mode === 'agents'}
-            key={`${auth.identity}:${selectedOrganizationId}:${orgGrant.grant?.grantId ?? 'personal'}`}
-            organizationId={agentsOrgId}
-          >
-            <AgentsMode />
-          </ExtensionAgentsProvider>
+          {isHydrated ? (
+            <ExtensionAgentsProvider
+              credential={agentsCredential}
+              isActive={mode === 'agents'}
+              key={`${auth.identity}:${selectedOrganizationId}:${orgGrant.grant?.grantId ?? 'personal'}`}
+              organizationId={agentsOrgId}
+            >
+              <AgentsMode />
+            </ExtensionAgentsProvider>
+          ) : null}
         </div>
       </Shell>
     </AccountCredentialProvider>

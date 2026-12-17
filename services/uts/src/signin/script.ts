@@ -1363,14 +1363,20 @@ const SCRIPT = `'use strict';
   // token. The form locks and says it is checking; it posts itself once the token is there, and
   // after about 3 seconds posts without it, so the server routes the address: an SSO domain needs
   // no check, and the email branch answers with its check step. The check step's form
-  // (\`data-turnstile="required"\`) never posts without the token; it stops waiting and says so.
-  // Editing the form cancels the wait. Without this script the form posts at once, as before.
+  // (\`data-turnstile="required"\`) waits longer (10 seconds) and never posts without the token;
+  // it stops waiting and says so. Editing the form cancels the wait. Without this script the form
+  // posts at once, as before.
   const TURNSTILE_POLL_MS = 250;
   const TURNSTILE_WAIT_TICKS = 12;
+  const TURNSTILE_REQUIRED_WAIT_TICKS = 40;
+  const TURNSTILE_STOPPED_MESSAGE =
+    'The check did not finish. Try again, or go back and sign in another way.';
+  const turnstileWaits = new Map();
   const lockForm = form => {
     let locked = false;
     let choice = null;
     let waiting = null;
+    let waitingSubmitter = null;
     let untokened = false;
     const widget = form.querySelector('.cf-turnstile');
     const required = form.getAttribute('data-turnstile') === 'required';
@@ -1388,6 +1394,7 @@ const SCRIPT = `'use strict';
       locked = false;
       clearInterval(waiting);
       waiting = null;
+      waitingSubmitter = null;
       dropChoice(choice);
       choice = null;
       form.removeAttribute('aria-busy');
@@ -1398,6 +1405,20 @@ const SCRIPT = `'use strict';
       release();
       status('');
     };
+    const failWaiting = () => {
+      if (waiting === null) return;
+      if (!required) {
+        const submitter = waitingSubmitter;
+        untokened = true;
+        stopWaiting();
+        form.requestSubmit(submitter);
+        untokened = false;
+        return;
+      }
+      stopWaiting();
+      status(TURNSTILE_STOPPED_MESSAGE);
+    };
+    if (widget !== null) turnstileWaits.set(form, failWaiting);
     onRestore(() => {
       if (waiting !== null) status('');
       release();
@@ -1411,8 +1432,15 @@ const SCRIPT = `'use strict';
       if (widget && token() === '' && !untokened) {
         event.preventDefault();
         const submitter = event.submitter;
+        const held = turnstileWidgets.get(widget);
+        if (held !== undefined && held.failed) {
+          held.failed = false;
+          if (typeof window.turnstile.reset === 'function') window.turnstile.reset(held.id);
+        }
         lock();
         status('Checking your browser…');
+        const maxTicks = required ? TURNSTILE_REQUIRED_WAIT_TICKS : TURNSTILE_WAIT_TICKS;
+        waitingSubmitter = submitter;
         let ticks = 0;
         waiting = setInterval(() => {
           ticks += 1;
@@ -1421,9 +1449,11 @@ const SCRIPT = `'use strict';
             stopWaiting();
             form.requestSubmit(submitter);
             untokened = false;
-          } else if (ticks >= TURNSTILE_WAIT_TICKS) {
+          } else if (ticks >= maxTicks) {
+            const stopped = turnstileWidgets.get(widget);
+            if (stopped !== undefined) stopped.failed = true;
             stopWaiting();
-            status('The check did not finish. Try again, or go back and sign in another way.');
+            status(TURNSTILE_STOPPED_MESSAGE);
           }
         }, TURNSTILE_POLL_MS);
         return;
@@ -1448,15 +1478,42 @@ const SCRIPT = `'use strict';
   const renderTurnstile = box => {
     const size = turnstileSize(box);
     box.setAttribute('data-size', size);
-    const id = window.turnstile.render('#' + box.id, {
+    const form = typeof box.closest === 'function' ? box.closest('form') : box.parentElement;
+    const clearToken = () => {
+      if (form === null || typeof form.querySelector !== 'function') return;
+      const name = box.dataset.responseFieldName || 'cf-turnstile-response';
+      const field = form.querySelector('input[name="' + name + '"]');
+      if (field !== null) field.value = '';
+    };
+    const state = { id: '', size, failed: false };
+    const fail = () => {
+      const held = turnstileWidgets.get(box);
+      if (held !== undefined && held !== state) return;
+      state.failed = true;
+      clearToken();
+      const waiting = form === null ? undefined : turnstileWaits.get(form);
+      if (waiting !== undefined) waiting();
+    };
+    state.id = window.turnstile.render('#' + box.id, {
       sitekey: box.dataset.sitekey,
       action: box.dataset.action,
       'response-field-name': box.dataset.responseFieldName,
       theme: box.dataset.theme,
       size,
       ...(box.dataset.appearance === undefined ? {} : { appearance: box.dataset.appearance }),
+      callback: () => {
+        state.failed = false;
+      },
+      'error-callback': fail,
+      'expired-callback': () => {
+        const held = turnstileWidgets.get(box);
+        if (held !== undefined && held !== state) return;
+        clearToken();
+        if (typeof window.turnstile.reset === 'function') window.turnstile.reset(state.id);
+      },
+      'timeout-callback': fail,
     });
-    turnstileWidgets.set(box, { id, size });
+    turnstileWidgets.set(box, state);
   };
   const followTurnstile = box => {
     const check = () => {

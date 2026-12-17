@@ -375,6 +375,8 @@ export function cookieHeaderBinder(
 export type SignInRefusal =
   | 'invalid_state'
   | 'link_required'
+  | 'mailbox_step_up_unbound'
+  | 'mailbox_step_up_unavailable'
   | 'email_required'
   | 'email_unverified'
   | 'sso_required'
@@ -403,6 +405,16 @@ const REFUSALS: Record<SignInRefusal, { status: number; message: string }> = {
     status: 409,
     message:
       'An account with this email address already exists. Sign in with a method that account already uses, including any under "Other sign-in options", then add this one in your account settings.',
+  },
+  mailbox_step_up_unbound: {
+    status: 409,
+    message:
+      'This email confirmation must finish in the same browser where you started signing in. Open the email link or enter the code in that browser, or sign in directly with a method your Kilo account already uses.',
+  },
+  mailbox_step_up_unavailable: {
+    status: 409,
+    message:
+      'Your email address is confirmed, but no matching sign-in method is available on this sign-in server. Sign in directly with a method your Kilo account already uses, or contact support.',
   },
   account_managed_by_web: {
     status: 409,
@@ -503,7 +515,7 @@ export function lazyImportRefusal(
   missingReason: LazyImportMissingReason = 'signup_unavailable',
   /** Whether this server runs the WorkOS SSO start the continuation page posts to. */
   ssoEnabled = false,
-  provider?: FlowProvider
+  provider?: FlowProvider | 'email'
 ): Response {
   const back = plainReturnPath(returnTo);
   const address = mailAddress(email ?? null);
@@ -527,6 +539,14 @@ export function lazyImportRefusal(
     return unavailablePage(true, back);
   }
   if (outcome === 'email_in_use') {
+    if (provider === 'email') {
+      return messagePage(
+        'Sign in to Kilo',
+        'You already have a Kilo account with this email. Sign in with a method that account already uses, then add this one in your account settings.',
+        409,
+        back
+      );
+    }
     const message =
       'You already have a Kilo account with this email. Sign in with your existing method or with an email link' +
       (address ? ` to ${maskedAddress(address)}.` : '.');
@@ -537,6 +557,14 @@ export function lazyImportRefusal(
       : messagePage('Sign in to Kilo', message, 409, back);
   }
   if (outcome !== 'missing') {
+    if (outcome === 'refused' && provider === 'email') {
+      return messagePage(
+        'Sign in to Kilo',
+        'This Kilo account cannot sign in with an email link or code right now. Sign in with another method that account already uses, or contact support.',
+        409,
+        back
+      );
+    }
     return refusalPage(
       outcome === 'refused' && provider === 'workos' ? 'sso_access_denied' : 'link_required',
       back

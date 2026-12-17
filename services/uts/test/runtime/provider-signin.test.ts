@@ -4939,7 +4939,9 @@ describe('existing-method step-up', () => {
   async function expectUnboundRefusal(response: Response) {
     expect(response.status).toBe(409);
     const html = await response.text();
-    expect(html).toContain('An account with this email address already exists.');
+    expect(html).toContain('must finish in the same browser where you started signing in');
+    expect(html).not.toContain('including any under &quot;Other sign-in options&quot;');
+    expect(html).not.toContain('An account with this email address already exists.');
     expect(html).not.toContain('data-page="oauth-step-up"');
     expect(html).not.toContain('/signin/oauth/');
     expect(setCookies(response).some(value => value.startsWith('__Host-uts_mailbox_proof'))).toBe(
@@ -5107,7 +5109,7 @@ describe('existing-method step-up', () => {
     expect(calls.map(call => call.method)).toEqual(['verifyEmailCode']);
   });
 
-  it('refuses with the generic copy when Web names no provider this server offers', async () => {
+  it('refuses with specific guidance when Web names no provider this server offers', async () => {
     const { methods } = methodsWith({
       verifyEmailCode: async () => ({
         outcome: 'redeemed_email',
@@ -5136,11 +5138,94 @@ describe('existing-method step-up', () => {
         }
       )) ?? new Response();
     expect(response.status).toBe(409);
-    expect(await response.text()).toContain(
-      'including any under &quot;Other sign-in options&quot;'
-    );
+    const html = await response.text();
+    expect(html).toContain('no matching sign-in method is available on this sign-in server');
+    expect(html).not.toContain('Other sign-in options');
+    expect(html).not.toContain('An account with this email address already exists.');
     expect(response.headers.get('Set-Cookie')).toBeNull();
   });
+
+  it('refuses with specific guidance when email sign-in is unavailable for the step-up', async () => {
+    const { methods } = methodsOf({
+      verifyEmailCode: async () => ({
+        outcome: 'redeemed_email',
+        turnstilePassed: false,
+        bound: true,
+        returnTo,
+        email,
+      }),
+      localSignInOwner: async () => undefined,
+    });
+    const holder: { passed?: SignInMethods } = {};
+    const passed: SignInMethods = {
+      ...methods,
+      resolve: async () => {
+        if (holder.passed !== undefined) holder.passed.email = { status: 'off' };
+        return {
+          outcome: 'mailbox_step_up',
+          accountId: original,
+          providers: ['google'],
+        };
+      },
+    };
+    holder.passed = passed;
+    const response =
+      (await handleEmailRequest(
+        emailPost('/signin/email/code', { email, code: '123456' }),
+        '/signin/email/code',
+        passed
+      )) ?? new Response();
+    expect(response.status).toBe(409);
+    const html = await response.text();
+    expect(html).toContain('no matching sign-in method is available on this sign-in server');
+    expect(html).not.toContain('data-page="oauth-step-up"');
+    expect(setCookies(response).some(value => value.startsWith('__Host-uts_mailbox_proof'))).toBe(
+      false
+    );
+  });
+
+  it.each([
+    {
+      outcome: 'email_in_use' as const,
+      guidance:
+        'You already have a Kilo account with this email. Sign in with a method that account already uses, then add this one in your account settings.',
+    },
+    {
+      outcome: 'refused' as const,
+      guidance:
+        'This Kilo account cannot sign in with an email link or code right now. Sign in with another method that account already uses, or contact support.',
+    },
+  ])(
+    'renders non-circular email guidance for an email sign-in with $outcome',
+    async ({ outcome, guidance }) => {
+      const { methods } = methodsOf({
+        verifyEmailCode: async () => ({
+          outcome: 'redeemed_email',
+          turnstilePassed: false,
+          bound: true,
+          returnTo,
+          email,
+        }),
+        localSignInOwner: async () => undefined,
+      });
+      const response =
+        (await handleEmailRequest(
+          emailPost('/signin/email/code', { email, code: '123456' }),
+          '/signin/email/code',
+          {
+            ...methods,
+            resolve: async () =>
+              outcome === 'email_in_use' ? { outcome: 'email_in_use' } : { outcome: 'refused' },
+          }
+        )) ?? new Response();
+      expect(response.status).toBe(409);
+      const html = await response.text();
+      expect(html).toContain(guidance);
+      expect(html).not.toContain('An account with this email address already exists.');
+      expect(html).not.toContain('or with an email link');
+      expect(html).not.toContain('Other sign-in options');
+    }
+  );
 
   it('finishes the email sign-in on the provider callback that proves the same account', async () => {
     const proof = await proofCookie();

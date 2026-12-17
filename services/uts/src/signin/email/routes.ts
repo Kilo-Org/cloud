@@ -844,7 +844,7 @@ async function completeRedeemedEmail(
         if (!proof.bound) {
           logStepUp('oauth_step_up_unbound', 'email');
           return refusalPage(
-            'link_required',
+            'mailbox_step_up_unbound',
             plainReturnPath(proof.returnTo),
             null,
             appSignInHref(session.environment)
@@ -854,7 +854,7 @@ async function completeRedeemedEmail(
         const mail = methods.email;
         if (offered.length === 0 || mail.status !== 'on') {
           logStepUp('oauth_step_up_unavailable', 'email');
-          return refusalPage('link_required', plainReturnPath(proof.returnTo));
+          return refusalPage('mailbox_step_up_unavailable', plainReturnPath(proof.returnTo));
         }
         // The provider callback that finishes this sign-in has no sealed value to open, so the
         // device code opens here into this browser's continuation.
@@ -916,7 +916,8 @@ async function completeRedeemedEmail(
           proof.email,
           false,
           'signup_unavailable',
-          methods.settings.sso.status === 'on'
+          methods.settings.sso.status === 'on',
+          'email'
         );
       }
       expectedAccount = resolved.accountId;

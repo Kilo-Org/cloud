@@ -1439,6 +1439,42 @@ describe('lazy import refusal', () => {
     expect(await google.text()).toContain('already exists');
   });
 
+  it('gives email lazy-import refusals specific, non-circular guidance', async () => {
+    const collision = lazyImportRefusal(
+      'email_in_use',
+      returnTo,
+      'person@example.test',
+      false,
+      'signup_unavailable',
+      true,
+      'email'
+    );
+    expect(collision.status).toBe(409);
+    const collisionHtml = await collision.text();
+    expect(collisionHtml).toContain(
+      'You already have a Kilo account with this email. Sign in with a method that account already uses, then add this one in your account settings.'
+    );
+    expect(collisionHtml).not.toContain('or with an email link');
+    expect(collisionHtml).not.toContain('email-recovery-form');
+
+    const refused = lazyImportRefusal(
+      'refused',
+      returnTo,
+      'person@example.test',
+      false,
+      'signup_unavailable',
+      true,
+      'email'
+    );
+    expect(refused.status).toBe(409);
+    const refusedHtml = await refused.text();
+    expect(refusedHtml).toContain(
+      'This Kilo account cannot sign in with an email link or code right now. Sign in with another method that account already uses, or contact support.'
+    );
+    expect(refusedHtml).not.toContain('An account with this email address already exists.');
+    expect(refusedHtml).not.toContain('Other sign-in options');
+  });
+
   describe('styled surfaces and next steps', () => {
     it('hides the empty passkey step-up dataset marker', async () => {
       const html = await passkeyStepUpPage(

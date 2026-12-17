@@ -256,8 +256,9 @@ function parse(
             ) ?? null
           );
         }
-        if (selector === 'input[name="cf-turnstile-response"]') {
-          return element.children.find(child => child.name === 'cf-turnstile-response') ?? null;
+        const inputName = /^input\[name="([^"]+)"\]$/.exec(selector);
+        if (inputName !== null) {
+          return element.children.find(child => child.name === inputName[1]) ?? null;
         }
         if (selector === 'option[data-step-up]') {
           return element.options.find(option => option.attributes.has('data-step-up')) ?? null;
@@ -321,8 +322,9 @@ type Browser = {
   replies?: Record<string, (Reply | Promise<Reply>)[]>;
   /** What Turnstile's API does: records each render and answers a widget id. */
   turnstile?: {
-    render: (selector: string, params: Record<string, string>) => string;
+    render: (selector: string, params: { size: string } & Record<string, unknown>) => string;
     remove: (id: string) => void;
+    reset?: (id: string) => void;
   };
 };
 
@@ -2811,7 +2813,7 @@ describe('address form with Turnstile', () => {
     expect(form.requestedSubmits).toBe(0);
   });
 
-  it('never posts the check step without the token, and says the check did not finish', async () => {
+  it('waits the extended window on the check step and never posts without the token', async () => {
     const check = () =>
       emailCheckPage({
         email: 'a@example.com',
@@ -2823,7 +2825,10 @@ describe('address form with Turnstile', () => {
     const page = await load(check(), { capabilities: { relatedOrigins: true } });
     const form = page.element('email-check-form');
     await page.submitForm('email-check-form');
-    for (let round = 0; round < 12; round++) await page.tick();
+    for (let round = 0; round < 39; round++) await page.tick();
+    expect(form.requestedSubmits).toBe(0);
+    expect(page.intervals()).toBe(1);
+    await page.tick();
     expect(form.requestedSubmits).toBe(0);
     expect(page.intervals()).toBe(0);
     expect(form.buttons.every(button => !button.disabled)).toBe(true);
@@ -2849,8 +2854,12 @@ describe('address form with Turnstile', () => {
     const page = await load(card('google'), { capabilities: { relatedOrigins: true } });
     const form = page.element('signup-form');
     await page.submitForm('signup-form');
-    for (let round = 0; round < 12; round++) await page.tick();
+    for (let round = 0; round < 39; round++) await page.tick();
     expect(form.requestedSubmits).toBe(0);
+    expect(page.intervals()).toBe(1);
+    await page.tick();
+    expect(form.requestedSubmits).toBe(0);
+    expect(page.intervals()).toBe(0);
     expect(page.element('status').textContent).toBe(
       'The check did not finish. Try again, or go back and sign in another way.'
     );
@@ -2884,6 +2893,139 @@ describe('address form with Turnstile', () => {
       expect(sizes).toEqual([size]);
       expect(widget?.getAttribute('data-size')).toBe(size);
     }
+  });
+
+  it('registers widget callbacks, fails fast on errors and resets on retry on the required check step', async () => {
+    const rendered: Record<string, unknown>[] = [];
+    const resets: string[] = [];
+    const page = await load(
+      emailCheckPage({
+        email: 'a@example.com',
+        returnTo: '/signin/done',
+        deviceCode: null,
+        siteKey: '1x00000000000000000000AA',
+        refused: false,
+      }),
+      {
+        capabilities: { relatedOrigins: true },
+        turnstile: {
+          render: (_selector, params) => {
+            rendered.push(params);
+            return 'w1';
+          },
+          remove: () => undefined,
+          reset: id => resets.push(id),
+        },
+      }
+    );
+    page.turnstileReady();
+    expect(rendered).toHaveLength(1);
+    const params = rendered[0];
+    for (const name of ['callback', 'error-callback', 'expired-callback', 'timeout-callback']) {
+      expect(typeof params[name]).toBe('function');
+    }
+    const form = page.element('email-check-form');
+    await page.submitForm('email-check-form');
+    expect(page.intervals()).toBe(1);
+    (params['error-callback'] as () => void)();
+    expect(page.intervals()).toBe(0);
+    expect(form.requestedSubmits).toBe(0);
+    expect(form.buttons.every(button => !button.disabled)).toBe(true);
+    expect(page.element('status').textContent).toBe(
+      'The check did not finish. Try again, or go back and sign in another way.'
+    );
+    // Retrying resets the failed widget once.
+    await page.submitForm('email-check-form');
+    expect(resets).toEqual(['w1']);
+    expect(page.intervals()).toBe(1);
+    // A widget timeout fails the wait just as fast and still never posts without the token.
+    (params['timeout-callback'] as () => void)();
+    expect(page.intervals()).toBe(0);
+    expect(form.requestedSubmits).toBe(0);
+    expect(form.buttons.every(button => !button.disabled)).toBe(true);
+    expect(page.element('status').textContent).toBe(
+      'The check did not finish. Try again, or go back and sign in another way.'
+    );
+  });
+
+  it('posts an optional form without a token when Turnstile errors or times out', async () => {
+    for (const callback of ['error-callback', 'timeout-callback'] as const) {
+      const rendered: Record<string, unknown>[] = [];
+      const page = await load(withTurnstile(), {
+        capabilities: { relatedOrigins: true },
+        turnstile: {
+          render: (_selector, params) => {
+            rendered.push(params);
+            return 'w1';
+          },
+          remove: () => undefined,
+          reset: () => undefined,
+        },
+      });
+      page.turnstileReady();
+      const form = page.element('email-form');
+      await page.submitForm('email-form');
+      expect(page.intervals()).toBe(1);
+      (rendered[0][callback] as () => void)();
+      expect(page.intervals()).toBe(0);
+      // The SSO domain still routes: the untokened submit went through the lock and is posting.
+      expect(form.requestedSubmits).toBe(1);
+      expect(form.buttons.every(button => button.disabled)).toBe(true);
+      expect(page.element('status').textContent).toBe('');
+    }
+  });
+
+  it('clears the widget response field it was configured with on expiry', async () => {
+    const rendered: Record<string, unknown>[] = [];
+    const resets: string[] = [];
+    const page = await load(withTurnstile(), {
+      capabilities: { relatedOrigins: true },
+      turnstile: {
+        render: (_selector, params) => {
+          rendered.push(params);
+          return 'w1';
+        },
+        remove: () => undefined,
+        reset: id => resets.push(id),
+      },
+    });
+    const form = page.element('email-form');
+    const widget = form.querySelector('.cf-turnstile');
+    if (widget === null) throw new Error('no widget');
+    widget.dataset.responseFieldName = 'custom-turnstile-response';
+    const [field] = parse(
+      '<body><input type="hidden" name="custom-turnstile-response" value="stale-token"></body>',
+      []
+    ).elements.filter(item => item.tag === 'input');
+    form.children.push(field);
+    page.turnstileReady();
+    (rendered[0]['expired-callback'] as () => void)();
+    expect(resets).toEqual(['w1']);
+    expect(field.value).toBe('');
+  });
+
+  it('resets an expired widget and clears its stale token before submitting', async () => {
+    const rendered: Record<string, unknown>[] = [];
+    const resets: string[] = [];
+    const page = await load(withTurnstile(), {
+      capabilities: { relatedOrigins: true },
+      turnstile: {
+        render: (_selector, params) => {
+          rendered.push(params);
+          return 'w1';
+        },
+        remove: () => undefined,
+        reset: id => resets.push(id),
+      },
+    });
+    page.turnstileReady();
+    page.passTurnstile('email-form', 'stale-token');
+    (rendered[0]['expired-callback'] as () => void)();
+    expect(resets).toEqual(['w1']);
+    const field = page.element('email-form').querySelector('input[name="cf-turnstile-response"]');
+    expect(field?.value).toBe('');
+    expect((await page.submitForm('email-form')).defaultPrevented).toBe(true);
+    expect(page.intervals()).toBe(1);
   });
 
   it('re-renders the widget when a live card crosses 300px, so it never overflows', async () => {

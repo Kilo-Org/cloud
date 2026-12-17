@@ -1263,10 +1263,7 @@ export async function createOrUpdateUser(
                   })
                   .from(user_auth_provider)
                   .where(eq(user_auth_provider.kilo_user_id, userByEmail.id))
-                  .orderBy(
-                    user_auth_provider.provider,
-                    user_auth_provider.provider_account_id
-                  )
+                  .orderBy(user_auth_provider.provider, user_auth_provider.provider_account_id)
                   .for('update');
                 return {
                   mutation: [

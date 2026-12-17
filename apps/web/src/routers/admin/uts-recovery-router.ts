@@ -128,7 +128,7 @@ async function readRecoveryPreconditions(tx: DrizzleTransaction, userId: string)
       and(
         eq(uts_web_authority_outbox.stream, 'user'),
         eq(uts_web_authority_outbox.subject, userId),
-        inArray(uts_web_authority_outbox.kind, ['credential-removal', 'email']),
+        inArray(uts_web_authority_outbox.kind, ['credential-removal', 'email', 'workos-relink']),
         isNull(uts_web_authority_outbox.dead_reason)
       )
     )

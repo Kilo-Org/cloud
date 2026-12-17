@@ -52,7 +52,11 @@ import {
   type UtsSignInResolveResponse,
 } from '@kilocode/uts-contracts';
 import { isEmailBlacklisted } from '@kilocode/web-shared/lib/blacklist-domains-config';
-import { db, type DrizzleConnection, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import {
+  db,
+  type DrizzleConnection,
+  type DrizzleTransaction,
+} from '@kilocode/web-shared/lib/drizzle';
 import {
   getDeliveredEmailAddress,
   getLowerDomainFromEmail,
@@ -648,11 +652,7 @@ async function lockWorkosReconcile(
   deliveredEmail: string,
   precomputedHmac: PrecomputedDeletionHmac,
   accountId: string
-): Promise<
-  | WorkosReconcileReady
-  | { outcome: 'refused'; reason: string }
-  | typeof retry
-> {
+): Promise<WorkosReconcileReady | { outcome: 'refused'; reason: string } | typeof retry> {
   await lockOrganizationMembershipMutation(tx, input.appOrganizationId, accountId);
   const memberBefore = await tx.query.organization_memberships.findFirst({
     where: and(
@@ -674,10 +674,7 @@ async function lockWorkosReconcile(
   if (!locked) return { outcome: 'refused', reason: 'account_missing' } as const;
 
   const authority = await resolveSsoAuthorityForDomain(input.domain, tx);
-  if (
-    authority.status !== 'required' ||
-    authority.sourceOrganizationId !== input.appOrganizationId
-  )
+  if (authority.status !== 'required' || authority.sourceOrganizationId !== input.appOrganizationId)
     return { outcome: 'refused', reason: 'sso_policy_changed' } as const;
 
   const methodOwner = await tx.query.user_auth_provider.findFirst({
@@ -698,8 +695,7 @@ async function lockWorkosReconcile(
       .from(users)
       .where(and(primaryMailboxIndex(deliveredEmail), ne(users.id, locked.id)))
       .limit(1);
-    if (ambiguous.length !== 0)
-      return { outcome: 'refused', reason: 'account_ambiguous' } as const;
+    if (ambiguous.length !== 0) return { outcome: 'refused', reason: 'account_ambiguous' } as const;
     if (methodOwner && !alreadyLinked)
       return { outcome: 'refused', reason: 'workos_subject_taken' } as const;
   }
@@ -769,8 +765,7 @@ async function lockWorkosReconcile(
       ) AS has_removal
   `);
   const lockFence = fenceRows[0];
-  if (lockFence?.auth_deleted)
-    return { outcome: 'refused', reason: 'account_deleted' } as const;
+  if (lockFence?.auth_deleted) return { outcome: 'refused', reason: 'account_deleted' } as const;
   if (lockFence?.auth_mailbox_unconfirmed)
     return { outcome: 'refused', reason: 'mailbox_unconfirmed' } as const;
   if (lockFence?.pending_authority) return retry;

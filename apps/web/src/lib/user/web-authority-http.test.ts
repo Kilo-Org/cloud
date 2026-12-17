@@ -520,7 +520,7 @@ proof('Web primary to local UTS receiver', () => {
 
   it('relinks a Google and passkey account to its WorkOS row in UTS and quarantines an unqualified connection', async () => {
     const domain = `workos-${randomUUID().slice(0, 8)}.test`;
-    const connection = `conn_${randomUUID()}`;
+    const connection = `conn_${randomUUID().replaceAll('-', '')}`;
     const fixture = await fetch(new URL('/__dev/authority/organizations', issuer), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -568,8 +568,8 @@ proof('Web primary to local UTS receiver', () => {
           .set({ due_at: sql`now()` })
           .where(eq(uts_web_authority_outbox.subject, subject));
         const receipt = await drain();
-        if (receipt.claimed === 0) return;
-        if ('retry' in receipt && receipt.retry > 0) await sleep(1_000);
+        if (!('claimed' in receipt) || receipt.claimed === 0) return;
+        if (receipt.retry > 0) await sleep(1_000);
       }
     };
 
@@ -578,6 +578,13 @@ proof('Web primary to local UTS receiver', () => {
         google_user_email: `${randomUUID()}@${domain}`,
       });
       fixtureIds.push(user.id);
+      await db.insert(user_auth_provider).values({
+        kilo_user_id: user.id,
+        provider: 'email',
+        provider_account_id: user.google_user_email,
+        email: user.google_user_email,
+        avatar_url: '',
+      });
       await db.insert(passkey_credentials).values({
         kilo_user_id: user.id,
         credential_id: randomBytes(32).toString('base64url'),
@@ -623,7 +630,7 @@ proof('Web primary to local UTS receiver', () => {
         .where(eq(uts_web_authority_outbox.subject, linked.user.id))
     ).toEqual([]);
 
-    const quarantined = await relink(`conn_${randomUUID()}`);
+    const quarantined = await relink(`conn_${randomUUID().replaceAll('-', '')}`);
     expect(receiverState(quarantined.user.id)).toEqual({
       status: 'blocked',
       recovery: true,

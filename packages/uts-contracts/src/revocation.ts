@@ -209,8 +209,8 @@ export type FeedReadsList = z.infer<typeof FeedReadsListSchema>;
 
 /** The `FeedReads` entrypoint as the feed Worker's binding exposes it; results are validated. */
 export type FeedReadsBinding = {
-  head(feed: number, options?: FeedHeadOptions): Promise<unknown>;
-  list(feed: number, listHash: string): Promise<unknown>;
+  head(feed: number, options?: FeedHeadOptions, auth?: string): Promise<unknown>;
+  list(feed: number, listHash: string, auth?: string): Promise<unknown>;
 };
 
 /**
@@ -297,7 +297,7 @@ export const WidgetGrantStatusOptionsSchema = z.object({ held: z.boolean().optio
 
 /** The `WidgetGrantReads` entrypoint as the feed Worker's binding exposes it. */
 export type WidgetGrantReadsBinding = {
-  status(sids: readonly string[], options?: { held?: boolean }): Promise<unknown>;
+  status(sids: readonly string[], options?: { held?: boolean }, auth?: string): Promise<unknown>;
 };
 
 /** The `FeedReader` entrypoint as a verifier's binding exposes it; results are validated. */

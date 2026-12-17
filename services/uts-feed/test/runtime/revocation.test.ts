@@ -12,9 +12,12 @@ import {
   UTS_FEED_WIDGET_SCOPE,
   UTS_JWKS_INCOMPLETE_SIGNERS_HEADER,
   UtsBootstrapWireSchema,
+  verifyFeedRpcProof,
   type FeedReaderBinding,
+  type FeedRpcOperation,
   type FeedReadsBinding,
   type SignerKeysBinding,
+  type WidgetGrantReadsBinding,
 } from '@kilocode/uts-contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { serveBootstrap } from '../../src/bootstrap';
@@ -367,6 +370,136 @@ describe('combined head and list', () => {
     await waitOnExecutionContext(ctx);
     return read;
   }
+
+  const rpcKey = '0123456789abcdef0123456789abcdef';
+  const sid = '00000000-0000-4000-8000-000000000001';
+
+  function pairwiseRpcFixture(key?: string) {
+    const signerKeys = vi.fn<SignerKeysBinding['signerKeys']>(async () => keySetAnswer());
+    const head = vi.fn<FeedReadsBinding['head']>(async () => okHead('proof-head')());
+    const list = vi.fn<FeedReadsBinding['list']>(async (_feed, hash) => okList(hash));
+    const status = vi.fn<WidgetGrantReadsBinding['status']>(async () => ({
+      status: 'ok',
+      revoked: [sid],
+    }));
+    const env: Env = {
+      UTS_ENVIRONMENT: 'development',
+      ...(key === undefined ? {} : { UTS_FEED_RPC_HMAC_KEY: key }),
+      UTS_MINT: { signerKeys },
+      UTS_FEED_READS: { head, list },
+      UTS_WIDGET_GRANTS: { status },
+      CF_VERSION_METADATA: VERSION,
+    };
+    const ctx = Object.assign(createExecutionContext(), { props: { caller: 'notifications' } });
+    return { env, ctx, reader: new FeedReader(ctx, env), signerKeys, head, list, status };
+  }
+
+  it.each(['configured', 'absent'])(
+    'preserves the bootstrap and widget reads with a %s feed RPC key',
+    async mode => {
+      const key = mode === 'configured' ? rpcKey : undefined;
+      const fixture = pairwiseRpcFixture(key);
+      const read = await serveBootstrap(fixture.env, readConfig(fixture.env), fixture.ctx);
+      if (read.status !== 'ok') throw new Error(read.status);
+      expect(new TextDecoder().decode(read.list)).toBe(LIST);
+      expect(await fixture.reader.widgetRevocations([sid], { held: true })).toEqual({
+        status: 'ok',
+        revoked: [sid],
+      });
+      await waitOnExecutionContext(fixture.ctx);
+
+      async function check(
+        operation: FeedRpcOperation,
+        calls: readonly unknown[][],
+        legacyArgs: readonly unknown[]
+      ) {
+        if (key === undefined) {
+          expect(calls).toEqual([legacyArgs]);
+        } else {
+          expect(calls).toHaveLength(1);
+          const args = calls[0] ?? [];
+          expect(args.slice(0, -1)).toEqual(legacyArgs);
+          expect(
+            await verifyFeedRpcProof(
+              [key],
+              {
+                ...operation,
+                environment: 'development',
+                caller: 'uts-feed-local',
+              },
+              args.at(-1)
+            )
+          ).toBe(true);
+        }
+      }
+
+      await check({ entrypoint: 'SignerKeys', method: 'jwks' }, fixture.signerKeys.mock.calls, [
+        { feeds: true },
+      ]);
+      await check({ entrypoint: 'FeedReads', method: 'head' }, fixture.head.mock.calls, [
+        0,
+        { list: true },
+      ]);
+      await check({ entrypoint: 'FeedReads', method: 'list' }, fixture.list.mock.calls, [
+        0,
+        listHash,
+      ]);
+      await check({ entrypoint: 'WidgetGrantReads', method: 'status' }, fixture.status.mock.calls, [
+        [sid],
+        { held: true },
+      ]);
+    }
+  );
+
+  it('mints another proof when a later widget read crosses the acceptance window', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(210_000);
+    const fixture = pairwiseRpcFixture(rpcKey);
+    const target = {
+      entrypoint: 'WidgetGrantReads',
+      method: 'status',
+      environment: 'development',
+      caller: 'uts-feed-local',
+    } as const;
+    expect(await fixture.reader.widgetRevocations([sid])).toEqual({ status: 'ok', revoked: [sid] });
+    const first = fixture.status.mock.calls[0]?.[2];
+    clock.mockReturnValue(270_000);
+    expect(await fixture.reader.widgetRevocations([sid])).toEqual({ status: 'ok', revoked: [sid] });
+    const next = fixture.status.mock.calls[1]?.[2];
+    expect(await verifyFeedRpcProof([rpcKey], target, first)).toBe(false);
+    expect(await verifyFeedRpcProof([rpcKey], target, first, 210_000)).toBe(true);
+    expect(await verifyFeedRpcProof([rpcKey], target, next)).toBe(true);
+    await waitOnExecutionContext(fixture.ctx);
+  });
+
+  it('answers unavailable without contacting the mint Worker when the feed RPC key is malformed', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const badValue = 'fixture-bad-key';
+    const fixture = pairwiseRpcFixture(badValue);
+    const config = readConfig(fixture.env);
+    expect(await fixture.reader.jwks()).toMatchObject({ status: 'unavailable' });
+    expect(await serveHead(fixture.env.UTS_FEED_READS, config, fixture.ctx)).toEqual({
+      status: 'unavailable',
+    });
+    expect(await serveList(fixture.env.UTS_FEED_READS, config, listHash, fixture.ctx)).toEqual({
+      status: 'unavailable',
+    });
+    expect(await fixture.reader.widgetRevocations([sid])).toMatchObject({
+      status: 'unavailable',
+    });
+    expect(fixture.signerKeys).not.toHaveBeenCalled();
+    expect(fixture.head).not.toHaveBeenCalled();
+    expect(fixture.list).not.toHaveBeenCalled();
+    expect(fixture.status).not.toHaveBeenCalled();
+    expect(errorSpy).toHaveBeenCalledWith(
+      JSON.stringify({
+        event: 'uts_feed.feed_rpc.misconfigured_key',
+        name: 'UTS_FEED_RPC_HMAC_KEY',
+        length: badValue.length,
+      })
+    );
+    expect(errorSpy).not.toHaveBeenCalledWith(expect.stringContaining(badValue));
+    await waitOnExecutionContext(fixture.ctx);
+  });
 
   it('answers a cold bootstrap from the combined head and list, with no list round trip', async () => {
     const reads = feedReads([okHeadWithList('head-0')], [okList]);

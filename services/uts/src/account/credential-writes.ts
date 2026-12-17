@@ -319,9 +319,9 @@ export async function createBotKey(
   if (recent.size >= UTS_CREDENTIAL_CREATES_PER_HOUR) return { outcome: 'rate_limited' };
   const gatePassId = await insertPass(tx, accountId, held, 'bot_key_create', checks);
   const { rows } = await tx.execute(sql`
-    insert into ${keys} (org_id, name, created_by, token_hash, last_four, scope, audience, gate_pass_id, expires_at)
+    insert into ${keys} (org_id, name, created_by, token_hash, last_four, scope, audience, gate_pass_id, expires_at, bot_user_id)
     values (${orgId}, ${name}, ${accountId}, ${byteaParameter(tokenHash)}, ${lastFour}, ${scope},
-      ${scope.split(':', 1)[0]}, ${gatePassId}, now() + make_interval(days => ${lifetimeDays}))
+      ${scope.split(':', 1)[0]}, ${gatePassId}, now() + make_interval(days => ${lifetimeDays}), ${input.botUserId ?? null})
     returning id, created_at::text as "createdAt", expires_at::text as "expiresAt"
   `);
   return recordCreate(tx, input, held, 'bot_key', CreatedRow.parse(rows[0]), gatePassId, checks);

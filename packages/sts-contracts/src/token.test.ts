@@ -473,6 +473,7 @@ describe('STS scope registry', () => {
 
       kiloclaw: {
         scopes: [
+          'kiloclaw:platform.web.call',
           'kiloclaw:platform.status.read',
           'kiloclaw:platform.gateway-token.read',
           'kiloclaw:platform.gmail-history.write',

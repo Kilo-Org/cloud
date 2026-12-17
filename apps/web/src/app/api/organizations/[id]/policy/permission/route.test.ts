@@ -31,7 +31,9 @@ import { GET as getResourceMetadata } from '@/app/.well-known/oauth-protected-re
 import {
   ai_gateway_config,
   kilocode_users,
+  organization_default_policy_links,
   organization_group_memberships,
+  organization_group_policy_links,
   organization_groups,
   organization_memberships,
   organization_named_policies,
@@ -69,7 +71,6 @@ let organizationId: string;
 const userIds: string[] = [];
 const organizationIds: string[] = [];
 let originalGatewayConfig: Record<string, unknown> | null | undefined;
-const originalV2Switch = process.env.ORG_PERMISSION_POLICY_V2;
 
 async function createUser(): Promise<User> {
   const account = await insertTestUser({
@@ -130,6 +131,47 @@ async function seed(
   return result.id;
 }
 
+async function seedLegacy(
+  kind: 'agent_permissions' | 'client_configuration',
+  name: string,
+  document: unknown,
+  id = organizationId,
+  restrictToOrganization = false
+) {
+  const [policy] = await db
+    .insert(organization_named_policies)
+    .values({
+      organization_id: id,
+      kind,
+      name,
+      document,
+      schema_version: 1,
+      restrict_to_organization: restrictToOrganization,
+    })
+    .returning({ id: organization_named_policies.id });
+  return policy.id;
+}
+
+async function linkStored(
+  scope: { type: 'default' } | { type: 'group'; groupId: string },
+  kind: 'agent_permissions' | 'client_configuration',
+  policyId: string,
+  id = organizationId
+) {
+  if (scope.type === 'default') {
+    await db
+      .insert(organization_default_policy_links)
+      .values({ organization_id: id, kind, policy_id: policyId });
+    return;
+  }
+  await db.insert(organization_group_policy_links).values({
+    organization_id: id,
+    group_id: scope.groupId,
+    kind,
+    policy_id: policyId,
+  });
+}
+
 async function link(
   scope: { type: 'default' } | { type: 'group'; groupId: string },
   kind: 'agent_permissions' | 'client_configuration',
@@ -140,7 +182,6 @@ async function link(
 }
 
 beforeEach(async () => {
-  delete process.env.ORG_PERMISSION_POLICY_V2;
   // Discovery now runs on every bearer 401 (no mode gate): an unconfigured verifier is the
   // neutral state for tests that do not exercise UTS.
   mockVerifierState.mockReturnValue({ status: 'unconfigured', reason: 'test' });
@@ -153,8 +194,6 @@ beforeEach(async () => {
 
 afterEach(async () => {
   jest.restoreAllMocks();
-  if (originalV2Switch === undefined) delete process.env.ORG_PERMISSION_POLICY_V2;
-  else process.env.ORG_PERMISSION_POLICY_V2 = originalV2Switch;
   if (originalGatewayConfig === null) {
     await db.delete(ai_gateway_config).where(eq(ai_gateway_config.id, 1));
   } else if (originalGatewayConfig !== undefined) {
@@ -293,8 +332,8 @@ describe('organization permission policy with UTS', () => {
       policy: {
         agent_permissions: {
           layers: [
-            { schema_version: 1, tools: { browser_open: 'ask' } },
-            { schema_version: 1, tools: { browser_open: 'deny' } },
+            { schema_version: 2, tools: { browser_open: 'ask' } },
+            { schema_version: 2, tools: { browser_open: 'deny' } },
           ],
         },
       },
@@ -566,8 +605,7 @@ function requestProfile({
   return getProfile(new NextRequest(url, { headers }));
 }
 
-test('keeps the neutral v1 envelope under the v2 switch and matches only the exact opaque tag', async () => {
-  process.env.ORG_PERMISSION_POLICY_V2 = 'on';
+test('keeps the neutral v1 envelope and matches only the exact opaque tag', async () => {
   const token = await accountToken(member);
   const headers = { 'Accept-Encoding': 'br' };
   const initial = await request({ token, headers });
@@ -632,21 +670,20 @@ test('selects generic and matching OS layers from named policies', async () => {
 
   const windows = await (await request({ token, query: '?os=windows' })).json();
   expect(windows.policy.agent_permissions.layers).toEqual([
-    { schema_version: 1, tools: { browser_open: 'ask' } },
-    { schema_version: 1, tools: { browser_open: 'deny' } },
+    { schema_version: 2, tools: { browser_open: 'ask' } },
+    { schema_version: 2, tools: { browser_open: 'deny' } },
   ]);
 
   for (const query of ['', '?os=linux', '?os=other']) {
     const generic = await (await request({ token, query })).json();
     expect(generic.policy.agent_permissions.layers).toEqual([
-      { schema_version: 1, tools: { browser_open: 'ask' } },
+      { schema_version: 2, tools: { browser_open: 'ask' } },
     ]);
   }
 });
 
 test('serves managed v2 layers with strong revalidation', async () => {
   await setAllowlist();
-  process.env.ORG_PERMISSION_POLICY_V2 = 'on';
   const current = await seed('agent_permissions', 'V2 browser', {
     tools: { browser_open: 'ask' },
     shell: {
@@ -697,32 +734,12 @@ test('serves managed v2 layers with strong revalidation', async () => {
   expect(await revalidated.text()).toBe('');
 });
 
-test('changes only the managed schema representation when cutting over strong validators', async () => {
+test('fails closed without an ETag for a directly seeded attached v1 policy', async () => {
   await setAllowlist();
-  const token = await accountToken(member);
-  const v1 = await request({ token });
-  const v1Tag = requireTag(v1);
-  const v1Body = await v1.json();
-  expect(v1Body).toMatchObject({ schema_version: 1, managed: true, policy: {} });
-
-  process.env.ORG_PERMISSION_POLICY_V2 = 'on';
-  const v2 = await request({ token, tag: v1Tag });
-  expect(v2.status).toBe(200);
-  const v2Tag = requireTag(v2);
-  expect(v2Tag).not.toBe(v1Tag);
-  expect(await v2.json()).toEqual({ ...v1Body, schema_version: 2 });
-  const revalidated = await request({ token, tag: v2Tag });
-  expect(revalidated.status).toBe(304);
-  expect(await revalidated.text()).toBe('');
-});
-
-test('fails closed without an ETag for an attached v1 policy under the v2 switch', async () => {
-  await setAllowlist();
-  const legacy = await seed('agent_permissions', 'Legacy attachment', {
+  const legacy = await seedLegacy('agent_permissions', 'Legacy attachment', {
     tools: { browser_open: 'ask' },
   });
-  await link({ type: 'default' }, 'agent_permissions', legacy);
-  process.env.ORG_PERMISSION_POLICY_V2 = 'on';
+  await linkStored({ type: 'default' }, 'agent_permissions', legacy);
 
   const response = await request({ token: await accountToken(member) });
   expect(response.status).toBe(500);
@@ -733,7 +750,6 @@ test('fails closed without an ETag for an attached v1 policy under the v2 switch
 test('resolves organization locks from v2 client configuration records', async () => {
   jest.replaceProperty(process, 'env', {
     ...process.env,
-    ORG_PERMISSION_POLICY_V2: 'on',
     KILO_ORG_LOCK_ENABLED: 'true',
   });
   await setAllowlist();
@@ -757,20 +773,20 @@ test('resolves organization locks from v2 client configuration records', async (
   });
 });
 
-test('preserves v1 organization locks and ignores malformed non-lock rows after v2 activation', async () => {
+test('preserves directly seeded v1 organization locks and ignores malformed non-lock rows', async () => {
   jest.replaceProperty(process, 'env', {
     ...process.env,
     KILO_ORG_LOCK_ENABLED: 'true',
   });
   await setAllowlist();
-  const lock = await seed(
+  const lock = await seedLegacy(
     'client_configuration',
     'Legacy organization lock',
     { disable_telemetry: true },
     organizationId,
     true
   );
-  const neutral = await seed('client_configuration', 'Legacy non-lock', {});
+  const neutral = await seedLegacy('client_configuration', 'Legacy non-lock', {});
   const [{ id: groupId }] = await db
     .insert(organization_groups)
     .values({ organization_id: organizationId, name: 'Legacy client configuration' })
@@ -781,14 +797,12 @@ test('preserves v1 organization locks and ignores malformed non-lock rows after 
     kilo_user_id: member.id,
     assigned_by_kilo_user_id: owner.id,
   });
-  await link({ type: 'default' }, 'client_configuration', lock);
-  await link({ type: 'group', groupId }, 'client_configuration', neutral);
+  await linkStored({ type: 'default' }, 'client_configuration', lock);
+  await linkStored({ type: 'group', groupId }, 'client_configuration', neutral);
   await db
     .update(organization_named_policies)
     .set({ document: { invalid: true } })
     .where(eq(organization_named_policies.id, neutral));
-  process.env.ORG_PERMISSION_POLICY_V2 = 'on';
-
   const token = await accountToken(member);
   expect(await (await requestProfile({ token })).json()).toMatchObject({
     clientContext: { status: 'available', lockedOrganizationId: organizationId },
@@ -920,7 +934,7 @@ test('does not classify Enterprise organizations as unmanaged when enrollment ca
   });
 });
 
-test('locks only affected members of allowlisted organizations without changing the v1 policy document', async () => {
+test('locks only affected members of allowlisted organizations without changing the policy document', async () => {
   jest.replaceProperty(process, 'env', { ...process.env, KILO_ORG_LOCK_ENABLED: 'true' });
   await setAllowlist();
   const unlisted = await createOrganization();
@@ -1122,7 +1136,7 @@ test('keeps a direct membership lock when the organization is omitted from the p
   });
 });
 
-test('lock rollout is default off and legacy policy edits cannot erase a stored lock', async () => {
+test('lock rollout is default off and policy edits cannot erase a stored lock', async () => {
   await setAllowlist();
   const token = await accountToken(member);
   const name = 'Legacy-compatible lock';
@@ -1138,7 +1152,7 @@ test('lock rollout is default off and legacy policy edits cannot erase a stored 
     .select()
     .from(organization_named_policies)
     .where(eq(organization_named_policies.id, policyId));
-  expect(row).toMatchObject({ restrict_to_organization: true, schema_version: 1 });
+  expect(row).toMatchObject({ restrict_to_organization: true, schema_version: 2 });
   expect(row.document).toEqual(document);
   const { result } = await updateNamedOrganizationPolicy(adminAccess(organizationId), policyId, {
     document: { disable_telemetry: false },

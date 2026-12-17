@@ -13,6 +13,12 @@ export const UTS_MINT_DEPLOYMENTS: Readonly<Record<UtsEnvironment, string>> = {
   development: 'uts-local',
 };
 
+/** The feed Worker's deployed name and its `props.caller` on bindings to the mint Worker. */
+export const FEED_DEPLOYMENTS: Readonly<Record<UtsEnvironment, string>> = {
+  production: 'uts-feed',
+  development: 'uts-feed-local',
+};
+
 /** Path of the UTS key set on the feed Worker's origin. */
 export const UTS_JWKS_PATH = '/.well-known/jwks.json';
 

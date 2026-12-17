@@ -11,7 +11,7 @@ import {
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import type { FeedConfig } from './env';
-import { timedRpcCall } from './rpc';
+import { callWithFeedRpcProof, timedRpcCall } from './rpc';
 
 /**
  * The feed Worker's side of the revocation feed (design 5.6, "Reading"): it reads a head from the
@@ -526,7 +526,10 @@ async function headFromObjects(
     // ignores the extra argument and answers head-only, and a newer one then sends the list
     // its head covers. Either way the caller falls back to `serveList` when no list arrived.
     const timed = await timedRpcCall(
-      () => reads.head(feed, withList ? { list: true } : undefined),
+      () =>
+        callWithFeedRpcProof(config, { entrypoint: 'FeedReads', method: 'head' }, (...auth) =>
+          reads.head(feed, withList ? { list: true } : undefined, ...auth)
+        ),
       FeedReadsHeadSchema,
       FEED_OBJECT_TIMEOUT_MS,
       'uts_feed.head'
@@ -634,6 +637,7 @@ export async function serveHead(
   https?: HttpsReadOptions,
   options?: { list?: boolean; owner?: string }
 ): Promise<HeadRead> {
+  if (config.feedRpcKey.status === 'misconfigured') return UNAVAILABLE;
   const now = Date.now();
   const held = headL1Get(config, now);
   if (held !== null) {
@@ -679,6 +683,7 @@ export async function serveList(
   https?: HttpsReadOptions,
   owner?: string
 ): Promise<ListRead> {
+  if (config.feedRpcKey.status === 'misconfigured') return UNAVAILABLE;
   const hash = FeedListHashSchema.safeParse(listHash);
   if (!hash.success) return { status: 'not_found' };
   const l1Key = listL1Key(config, hash.data);
@@ -765,7 +770,10 @@ async function listFromObjects(
     if (deadline !== undefined && Date.now() + FEED_OBJECT_TIMEOUT_MS > deadline)
       return UNAVAILABLE;
     const timed = await timedRpcCall(
-      () => reads.list(feed, hash),
+      () =>
+        callWithFeedRpcProof(config, { entrypoint: 'FeedReads', method: 'list' }, (...auth) =>
+          reads.list(feed, hash, ...auth)
+        ),
       FeedReadsListSchema,
       FEED_OBJECT_TIMEOUT_MS,
       'uts_feed.list'

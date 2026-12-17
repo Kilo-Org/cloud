@@ -456,13 +456,13 @@ describe('kilo-web client authentication', () => {
     expect(sessions.calls).toHaveLength(1);
   });
 
-  it.each([
-    ['HTTP Basic', {}, { Authorization: `Basic ${btoa('kilo-web:secret')}` }],
-    ['an Authorization header of another scheme', {}, { Authorization: 'Bearer token' }],
-    ['a client_secret', { client_secret: 'secret' }, {}],
+  it.each<[string, Record<string, string>, Record<string, string>, number, string | null]>([
+    ['HTTP Basic', {}, { Authorization: `Basic ${btoa('kilo-web:secret')}` }, 401, 'Basic realm="uts"'],
+    ['an Authorization header of another scheme', {}, { Authorization: 'Bearer token' }, 400, null],
+    ['a client_secret', { client_secret: 'secret' }, {}, 400, null],
   ])(
-    'refuses a valid assertion beside %s with 400 invalid_client before any statement',
-    async (_name, fields, headers) => {
+    'refuses a valid assertion beside %s with invalid_client before any statement',
+    async (_name, fields, headers, status, challenge) => {
       const sessions = fakeSessions({ exchangeCode: async () => ({ outcome: 'invalid_grant' }) });
       const response = await call(
         formRequest(
@@ -472,14 +472,14 @@ describe('kilo-web client authentication', () => {
         ),
         webDeps(sessions)
       );
-      expect(response.status).toBe(400);
+      expect(response.status).toBe(status);
       expect(await errorOf(response)).toBe('invalid_client');
-      expect(response.headers.get('WWW-Authenticate')).toBeNull();
+      expect(response.headers.get('WWW-Authenticate')).toBe(challenge);
       expect(sessions.calls).toEqual([]);
     }
   );
 
-  it('answers HTTP Basic alone 401 with a Basic challenge, and Basic beside client_id 400', async () => {
+  it('answers HTTP Basic alone and beside client_id with 401 and a Basic challenge', async () => {
     const basic = { Authorization: `basic ${btoa('kilo-web:secret')}` };
     const alone = await call(formRequest('/token', exchangeFields, basic), webDeps(fakeSessions()));
     expect(alone.status).toBe(401);
@@ -489,9 +489,9 @@ describe('kilo-web client authentication', () => {
       formRequest('/token', { ...exchangeFields, client_id: 'kilo-cli' }, basic),
       webDeps(fakeSessions())
     );
-    expect(both.status).toBe(400);
+    expect(both.status).toBe(401);
     expect(await errorOf(both)).toBe('invalid_client');
-    expect(both.headers.get('WWW-Authenticate')).toBeNull();
+    expect(both.headers.get('WWW-Authenticate')).toBe('Basic realm="uts"');
   });
 
   it('answers a replayed assertion invalid_client, and refuses refresh for the web client', async () => {

@@ -346,24 +346,29 @@ const BASIC_CHALLENGE = 'Basic realm="uts"';
 const BASIC_SCHEME = /^basic(?:\s|$)/i;
 
 /** A request that authenticates its client in more than one way (RFC 7521 section 4.2.1). */
-export function multipleClientAuthentication(): Response {
+export function multipleClientAuthentication(authorization: string | null = null): Response {
+  if (authorization !== null && BASIC_SCHEME.test(authorization)) {
+    return oauthError('invalid_client', 401, 'use exactly one client authentication method', {
+      'WWW-Authenticate': BASIC_CHALLENGE,
+    });
+  }
   return oauthError('invalid_client', 400, 'use exactly one client authentication method');
 }
 
 /**
  * Refuses a public client's request (`authorization_code`, `refresh_token`, `device_code`,
  * `/revoke`, `/introspect`) that authenticates other than by `client_id` alone (RFC 6749 sections
- * 2.3 and 5.2, OAuth 2.1 sections 2.4 and 3.2.4, RFC 7521 section 4.2.1). HTTP Basic without body
- * credentials answers 401 with a `Basic` challenge; an `Authorization` header beside body
- * credentials, a `client_secret` (every public client, first-party or CIMD, is `none`), or a
- * client assertion answers 400. Null when the request may go on. The RFC 8693 exchanges carry
- * their caller's `Authorization: Bearer` and never come here.
+ * 2.3 and 5.2, OAuth 2.1 sections 2.4 and 3.2.4, RFC 7521 section 4.2.1). HTTP Basic (alone or
+ * beside body credentials) answers 401 with a `Basic` challenge; another `Authorization` header
+ * beside body credentials, a `client_secret` (every public client, first-party or CIMD, is
+ * `none`), or a client assertion answers 400. Null when the request may go on. The RFC 8693
+ * exchanges carry their caller's `Authorization: Bearer` and never come here.
  */
 export function publicClientAuthRefusal(request: Request, params: Params): Response | null {
   const authorization = request.headers.get('Authorization');
   const bodyAuth = BODY_CLIENT_AUTH_PARAMS.some(name => params.all(name).length > 0);
   if (authorization !== null) {
-    if (bodyAuth) return multipleClientAuthentication();
+    if (bodyAuth) return multipleClientAuthentication(authorization);
     return BASIC_SCHEME.test(authorization)
       ? oauthError('invalid_client', 401, 'client authentication failed', {
           'WWW-Authenticate': BASIC_CHALLENGE,
@@ -592,10 +597,19 @@ async function exchangeCode(request: Request, params: Params, deps: TokenDeps): 
   if (code instanceof Response) return code;
   let redirectUri: string | null;
   if (identity.kind === 'first_party') {
-    const requiredRedirect = required(params, 'redirect_uri');
-    if (requiredRedirect instanceof Response) return requiredRedirect;
-    redirectUri = requiredRedirect;
+    const redirectParam = params.one('redirect_uri');
+    if (redirectParam.status === 'present') {
+      redirectUri = redirectParam.value;
+    } else if (
+      redirectParam.status === 'absent' &&
+      identity.client.redirect.kind === 'private_use_scheme'
+    ) {
+      redirectUri = identity.client.redirect.uri;
+    } else {
+      return oauthError('invalid_request', 400, 'redirect_uri is required once');
+    }
   } else {
+
     const redirectParam = params.one('redirect_uri');
     if (redirectParam.status === 'repeated') {
       return oauthError('invalid_request', 400, 'redirect_uri is required once');

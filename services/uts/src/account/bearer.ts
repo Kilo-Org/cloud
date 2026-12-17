@@ -344,8 +344,8 @@ export async function verifyUtsAccessToken(
   try {
     const verified = await jwtVerify(token, await importKeyCached(kid.data, found.key), {
       algorithms: ['EdDSA'],
-      typ: UTS_ACCESS_TOKEN_TYPE,
       issuer: config.endpoints.issuer,
+
       audience,
       clockTolerance: SKEW_SECONDS,
       currentDate: new Date(nowSeconds * 1000),

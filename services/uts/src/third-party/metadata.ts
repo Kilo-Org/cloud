@@ -197,10 +197,11 @@ export function isAllowedThirdPartyRedirect(uri: string): boolean {
   }
   if (
     !isWrittenCanonically(url, uri) ||
-    url.hash !== '' ||
+    uri.includes('#') ||
     url.username !== '' ||
     url.password !== ''
   ) {
+
     return false;
   }
   if (url.protocol === 'https:') return true;

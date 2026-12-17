@@ -432,7 +432,10 @@ describe('billing & sentry stats IRP routes for kwf-scanner', () => {
       });
       for (const event of events) {
         expect(isInternalReadProxyAuditEvent(event)).toBe(true);
-        if ('operation' in event && event.operation === 'axiom.ingest') {
+        if (
+          event.data.attributes.service === 'billing' &&
+          event.data.attributes.operation === 'axiom.ingest'
+        ) {
           axiomIngestAuditCount += 1;
         }
       }

@@ -1,17 +1,34 @@
+/* eslint-disable max-lines, no-unsafe-type-assertion -- fixture names outside the gateway union exercise unknown and unrouted calls */
 import { describe, expect, it } from 'vitest';
 import {
   isKiloBrowserToolCallName,
   isRemoteMcpToolName,
   isWebMcpToolCallEvent,
   isWorkflowToolName,
-  toBrowserToolTurnEvents,
-  toDangerousToolCallEvents,
-  toWebMcpToolCallEvents,
-  toWorkflowToolCallEvent,
-  toWorkflowToolCallEvents,
+  toToolCallEvents,
 } from './agent-tool-call-events';
 import type { KiloGatewayToolCallRequest } from '@/src/shared/kilo-api-client';
+import type { RemoteMcpToolRoute } from '@/src/shared/remote-mcp-tools';
 import type { WebMcpToolRoute } from '@/src/shared/web-mcp-tools';
+
+const gatewayCall = (
+  callId: string,
+  name: string,
+  args: Record<string, unknown> = {}
+): KiloGatewayToolCallRequest =>
+  ({ arguments: args, id: callId, name }) as KiloGatewayToolCallRequest;
+
+const routingContext = ({
+  mode = 'dangerous',
+  remoteMcpRoutes = new Map<string, RemoteMcpToolRoute>(),
+  selectedTabId = 7,
+  webMcpRoutes = new Map<string, WebMcpToolRoute>(),
+}: {
+  mode?: 'dangerous' | 'safe';
+  remoteMcpRoutes?: ReadonlyMap<string, RemoteMcpToolRoute>;
+  selectedTabId?: number;
+  webMcpRoutes?: ReadonlyMap<string, WebMcpToolRoute>;
+} = {}) => ({ mode, remoteMcpRoutes, selectedTabId, webMcpRoutes });
 
 describe('workflow tool call events', () => {
   it('recognizes the first three workflow tool names', () => {
@@ -39,24 +56,21 @@ describe('workflow tool call events', () => {
       id: 'call-1',
       name: 'run_workflow',
     };
-    const event = toWorkflowToolCallEvent(request, 7);
+    const [event] = toToolCallEvents([request], routingContext());
 
-    expect(event).toBeDefined();
-    expect(event?.type).toBe('tool-call');
-    expect(event?.name).toBe('run_workflow');
-    expect(event?.tabId).toBe(7);
-    expect(event?.arguments).toStrictEqual({ workflowId: 'wf-1' });
+    expect(event).toMatchObject({
+      arguments: { workflowId: 'wf-1' },
+      name: 'run_workflow',
+      providerToolCallId: 'call-1',
+      tabId: 7,
+      type: 'tool-call',
+    });
   });
 
-  it('returns undefined for non-workflow tool names', () => {
-    const request: KiloGatewayToolCallRequest = {
-      arguments: {},
-      id: 'call-1',
-      name: 'kilo_browser_snapshot',
-    };
-    const event = toWorkflowToolCallEvent(request, 7);
+  it('drops non-workflow tool names that match no other family', () => {
+    const request = gatewayCall('call-1', 'unknown_tool');
 
-    expect(event).toBeUndefined();
+    expect(toToolCallEvents([request], routingContext())).toStrictEqual([]);
   });
 
   it('converts multiple workflow tool calls', () => {
@@ -65,16 +79,20 @@ describe('workflow tool call events', () => {
       { arguments: { workflowId: 'wf-1' }, id: 'call-2', name: 'get_workflow' },
     ];
 
-    const events = toWorkflowToolCallEvents(requests, 7);
+    const events = toToolCallEvents(requests, routingContext());
 
     expect(events).toHaveLength(2);
-    expect(events[0]?.name).toBe('search_workflows');
-    expect(events[0]?.arguments).toStrictEqual({ query: 'checkout' });
-    expect(events[1]?.name).toBe('get_workflow');
-    expect(events[1]?.arguments).toStrictEqual({ workflowId: 'wf-1' });
+    expect(events[0]).toMatchObject({
+      arguments: { query: 'checkout' },
+      name: 'search_workflows',
+    });
+    expect(events[1]).toMatchObject({
+      arguments: { workflowId: 'wf-1' },
+      name: 'get_workflow',
+    });
   });
 
-  it('routes all six workflow names through the dangerous event converter', () => {
+  it('routes all six workflow names through the unified converter', () => {
     const requests: KiloGatewayToolCallRequest[] = [
       { arguments: { query: 'checkout' }, id: 'call-s', name: 'search_workflows' },
       { arguments: { workflowId: 'wf-1' }, id: 'call-g', name: 'get_workflow' },
@@ -97,16 +115,15 @@ describe('workflow tool call events', () => {
       { arguments: { workflowId: 'wf-1' }, id: 'call-d', name: 'delete_workflow' },
     ];
 
-    const events = toDangerousToolCallEvents(requests, 7);
+    const events = toToolCallEvents(requests, routingContext());
 
-    const eventNames = events.map(event => event.name);
-    expect(eventNames).toStrictEqual([
-      'search_workflows',
-      'get_workflow',
-      'save_workflow',
-      'save_memory',
-      'run_workflow',
-      'delete_workflow',
+    expect(events).toMatchObject([
+      { name: 'search_workflows' },
+      { name: 'get_workflow' },
+      { name: 'save_workflow' },
+      { name: 'save_memory' },
+      { name: 'run_workflow' },
+      { name: 'delete_workflow' },
     ]);
   });
 
@@ -133,10 +150,9 @@ describe('kilo browser tool call events', () => {
       ref: 'e5',
     };
 
-    const events = toBrowserToolTurnEvents(
+    const events = toToolCallEvents(
       [{ arguments: nestedArguments, id: 'call-click', name: 'kilo_browser_click' }],
-      7,
-      'dangerous'
+      routingContext()
     );
 
     expect(events).toHaveLength(1);
@@ -150,10 +166,9 @@ describe('kilo browser tool call events', () => {
   });
 
   it('exposes a read-only browser tool in safe mode', () => {
-    const events = toBrowserToolTurnEvents(
+    const events = toToolCallEvents(
       [{ arguments: {}, id: 'call-snapshot', name: 'kilo_browser_snapshot' }],
-      7,
-      'safe'
+      routingContext({ mode: 'safe' })
     );
 
     expect(events).toHaveLength(1);
@@ -167,10 +182,9 @@ describe('kilo browser tool call events', () => {
   });
 
   it('refuses a non-read-only browser tool in safe mode instead of dropping it', () => {
-    const events = toBrowserToolTurnEvents(
+    const events = toToolCallEvents(
       [{ arguments: { element: 'Save', ref: 'e5' }, id: 'call-click', name: 'kilo_browser_click' }],
-      7,
-      'safe'
+      routingContext({ mode: 'safe' })
     );
 
     expect(events).toHaveLength(2);
@@ -192,16 +206,6 @@ describe('kilo browser tool call events', () => {
       })
     );
   });
-
-  it('ignores names that are not browser tool calls', () => {
-    expect(
-      toBrowserToolTurnEvents(
-        [{ arguments: {}, id: 'call-1', name: 'run_workflow' }],
-        7,
-        'dangerous'
-      )
-    ).toStrictEqual([]);
-  });
 });
 
 describe('web MCP tool call events', () => {
@@ -213,13 +217,12 @@ describe('web MCP tool call events', () => {
   };
 
   it('emits a WebMCP event for a routed name', () => {
-    const request = {
-      arguments: { query: 'kilo' },
-      id: 'call-1',
-      name: 'search',
-    };
+    const request = gatewayCall('call-1', 'search', { query: 'kilo' });
 
-    const events = toWebMcpToolCallEvents([request], new Map([['search', route]]));
+    const events = toToolCallEvents(
+      [request],
+      routingContext({ webMcpRoutes: new Map([['search', route]]) })
+    );
 
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({
@@ -235,13 +238,12 @@ describe('web MCP tool call events', () => {
   });
 
   it('skips an unrouted name', () => {
-    const request = {
-      arguments: { query: 'kilo' },
-      id: 'call-1',
-      name: 'unrouted',
-    };
+    const request = gatewayCall('call-1', 'unrouted');
 
-    const events = toWebMcpToolCallEvents([request], new Map([['search', route]]));
+    const events = toToolCallEvents(
+      [request],
+      routingContext({ webMcpRoutes: new Map([['search', route]]) })
+    );
 
     expect(events).toStrictEqual([]);
   });
@@ -254,5 +256,87 @@ describe('web MCP tool call events', () => {
     expect(isWebMcpToolCallEvent(webMcpCall)).toBe(true);
     expect(isWebMcpToolCallEvent(plainCall)).toBe(false);
     expect(isWebMcpToolCallEvent(workflowCall)).toBe(false);
+  });
+});
+
+describe('unified tool call router', () => {
+  it('routes a mixed-family batch in precedence order and keeps refusal pairing', () => {
+    const webMcpRoute: WebMcpToolRoute = {
+      definitionSignature: 'sig',
+      documentId: 'doc-1',
+      origin: 'https://example.com',
+      tabId: 7,
+    };
+    const toolCalls: KiloGatewayToolCallRequest[] = [
+      { arguments: { element: 'Save' }, id: 'browser-click', name: 'kilo_browser_click' },
+      { arguments: {}, id: 'browser-snap', name: 'kilo_browser_snapshot' },
+      gatewayCall('webmcp-1', 'search', { query: 'kilo' }),
+      { arguments: { workflowId: 'wf-1' }, id: 'workflow-1', name: 'run_workflow' },
+      { arguments: { query: 'hi' }, id: 'mcp-1', name: 'mcp_gone_tool' },
+      {
+        arguments: { memoryId: 'mem-1', query: 'memories', textStart: '3' },
+        id: 'safe-1',
+        name: 'search_memories',
+      },
+      gatewayCall('unknown-1', 'unknown_tool'),
+    ];
+
+    const events = toToolCallEvents(
+      toolCalls,
+      routingContext({
+        mode: 'safe',
+        webMcpRoutes: new Map([['search', webMcpRoute]]),
+      })
+    );
+
+    expect(events).toHaveLength(7);
+    expect(events).toMatchObject([
+      { name: 'kilo_browser_click', type: 'tool-call' },
+      { type: 'tool-result' },
+      { name: 'kilo_browser_snapshot', type: 'tool-call' },
+      { name: 'search', type: 'tool-call' },
+      { name: 'run_workflow', type: 'tool-call' },
+      { name: 'mcp_gone_tool', type: 'tool-call' },
+      { name: 'search_memories', type: 'tool-call' },
+    ]);
+
+    expect(events[0]?.id).toBeTypeOf('string');
+    expect(events[1]).toStrictEqual(
+      expect.objectContaining({
+        error:
+          'kilo_browser_click is not read-only: safe mode exposes only the Playwright MCP tools the upstream server marks with readOnlyHint, and this tool does not carry it. Switch to danger mode to run it.',
+        ok: false,
+        toolCallId: events[0]?.id,
+        type: 'tool-result',
+      })
+    );
+    expect([events[3], events[5], events[6]]).toMatchObject([
+      { webMcpOrigin: 'https://example.com' },
+      { remoteToolName: '', serverId: '', serverName: '' },
+      { memoryId: 'mem-1', query: 'memories', textStart: 3 },
+    ]);
+  });
+
+  it('prefers a browser call over a WebMCP route with the same name', () => {
+    const events = toToolCallEvents(
+      [{ arguments: {}, id: 'call-1', name: 'kilo_browser_snapshot' }],
+      routingContext({
+        webMcpRoutes: new Map([
+          [
+            'kilo_browser_snapshot',
+            {
+              definitionSignature: 'sig',
+              documentId: 'doc-1',
+              origin: 'https://example.com',
+              tabId: 99,
+            },
+          ],
+        ]),
+      })
+    );
+
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ name: 'kilo_browser_snapshot', tabId: 7 });
+    expect(events[0]).not.toHaveProperty('webMcpOrigin');
   });
 });

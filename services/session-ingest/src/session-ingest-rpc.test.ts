@@ -446,7 +446,7 @@ describe('SessionIngestRPC caller authorization', () => {
       { SESSION_INGEST_RPC_AUTH_MODE: 'enforce' } as never
     );
     for (const method of methods) {
-      await expect(Reflect.apply(rpc[method], rpc, [{}, {}])).rejects.toThrow(
+      await expect(Reflect.apply(rpc[method], rpc, [{}])).rejects.toThrow(
         'Session Ingest RPC caller refused'
       );
     }

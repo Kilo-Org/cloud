@@ -82,7 +82,7 @@ export async function generateSessionTitle(
   };
   try {
     const eligible = await withTimeout(
-      sessionIngest(env).canGenerateTitleForCloudAgent(session),
+      sessionIngest(env, ctx).canGenerateTitleForCloudAgent(session),
       5000,
       'Session title eligibility check timed out'
     );
@@ -189,7 +189,7 @@ export async function generateSessionTitle(
 
   try {
     await withTimeout(
-      sessionIngest(env).setGeneratedTitleForCloudAgent({
+      sessionIngest(env, ctx).setGeneratedTitleForCloudAgent({
         ...session,
         title,
       }),

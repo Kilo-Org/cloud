@@ -4,6 +4,10 @@ jest.mock('@/lib/user/next-auth-options', () => ({
   nextAuthHttpHandler: (...args: [NextRequest, unknown]) => mockNextAuthHttpHandler(...args),
 }));
 
+jest.mock('@kilocode/web-shared/lib/tokens', () => ({
+  readNextAuthSecret: jest.fn(async () => 'nextauth-proof-test-secret'),
+}));
+
 const mockGetBrowserSessionState = jest.fn();
 const mockReadBrowserAuthority = jest.fn();
 
@@ -18,6 +22,11 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
 }));
 
 import { NextRequest } from 'next/server';
+import {
+  AFTER_SIGN_IN_ATTRIBUTION_PROOF_COOKIE,
+  claimAfterSignInAttributionProofUser,
+  verifyAfterSignInAttributionProof,
+} from '@/lib/auth/after-sign-in-attribution-proof';
 import { GET, POST } from './route';
 
 const SERVING_ENV = { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' } as const;
@@ -117,6 +126,87 @@ describe('GET /api/auth/[...nextauth]', () => {
       expect(response.headers.getSetCookie()).toContain(
         'next-auth.session-token=fixture; Path=/; HttpOnly'
       );
+    } finally {
+      replaced.restore();
+    }
+  });
+
+  test('issues a sign-in-bound attribution proof cookie when a session redirects to /users/after-sign-in', async () => {
+    const replaced = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      UTS_BROWSER_SESSIONS: undefined,
+    });
+    mockNextAuthHttpHandler.mockImplementationOnce(async () => {
+      claimAfterSignInAttributionProofUser('proof-user');
+      return new Response(null, {
+        status: 302,
+        headers: {
+          location:
+            'https://app.kilo.ai/users/after-sign-in?im_ref=click-1&callbackPath=%2Fprofile',
+          'set-cookie': 'next-auth.session-token=fixture; Path=/; HttpOnly',
+        },
+      });
+    });
+    try {
+      const response = await GET(
+        new NextRequest('https://app.kilo.ai/api/auth/callback/google?code=x&state=y'),
+        context(['callback', 'google'])
+      );
+      expect(response.status).toBe(302);
+      const proofCookie = response.headers
+        .getSetCookie()
+        .find(value => value.startsWith(`${AFTER_SIGN_IN_ATTRIBUTION_PROOF_COOKIE}=`));
+      expect(proofCookie).toContain('Path=/');
+      expect(proofCookie).toContain('HttpOnly');
+      expect(proofCookie).toContain('SameSite=Lax');
+      const token = proofCookie?.split(';')[0]?.split('=')[1];
+      expect(
+        verifyAfterSignInAttributionProof({
+          token,
+          userId: 'proof-user',
+          requestUrl:
+            'https://app.kilo.ai/users/after-sign-in?im_ref=click-1&callbackPath=%2Fprofile',
+          secret: 'nextauth-proof-test-secret',
+        })
+      ).toBe(true);
+    } finally {
+      replaced.restore();
+    }
+  });
+
+  test.each<[string, Record<string, string>]>([
+    [
+      'without a session cookie',
+      {
+        location: 'https://app.kilo.ai/users/after-sign-in?im_ref=click-1',
+      },
+    ],
+    [
+      'for another destination',
+      {
+        location: 'https://app.kilo.ai/profile',
+        'set-cookie': 'next-auth.session-token=fixture; Path=/; HttpOnly',
+      },
+    ],
+  ])('does not emit an attribution proof cookie %s', async (_case, headers) => {
+    const replaced = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      UTS_BROWSER_SESSIONS: undefined,
+    });
+    mockNextAuthHttpHandler.mockImplementationOnce(async () => {
+      claimAfterSignInAttributionProofUser('proof-user');
+      return new Response(null, { status: 302, headers });
+    });
+    try {
+      const response = await GET(
+        new NextRequest('https://app.kilo.ai/api/auth/callback/google?code=x&state=y'),
+        context(['callback', 'google'])
+      );
+      expect(
+        response.headers
+          .getSetCookie()
+          .some(value => value.startsWith(`${AFTER_SIGN_IN_ATTRIBUTION_PROOF_COOKIE}=`))
+      ).toBe(false);
     } finally {
       replaced.restore();
     }

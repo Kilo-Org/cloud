@@ -9,6 +9,7 @@ import {
   signInNotConfirmedResponse,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { runAfterResponse } from '@/lib/after-response';
+import { createAfterSignInAttributionProofCookie } from '@/lib/auth/after-sign-in-attribution-proof';
 import { authAuditRequestFromHeaders, recordAuthEvent } from '@/lib/auth/auth-audit';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { cookieValues } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
@@ -183,12 +184,18 @@ export async function GET(request: NextRequest): Promise<Response> {
         method: 'uts',
         userId: outcome.userId,
       }).catch(() => warnExceptInTest('Could not schedule the UTS sign-in audit'));
+      const attributionProofCookie = await createAfterSignInAttributionProofCookie({
+        userId: outcome.userId,
+        destination: outcome.location,
+        secure,
+      }).catch(() => null);
       return browserSessionResponse({
         status: 303,
         location: outcome.location,
         setCookies: [
           ...setCookies,
           ...outcome.setCookies,
+          ...(attributionProofCookie === null ? [] : [attributionProofCookie]),
           ...(priorHandles.length > 0 &&
           cookieValues(cookieHeader, setup.cookies.session).length > 0
             ? [clearedCookie(setup, setup.cookies.session)]

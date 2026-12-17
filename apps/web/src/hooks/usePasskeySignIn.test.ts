@@ -171,7 +171,11 @@ describe('runPasskeySignIn', () => {
       await runPasskeySignIn('https://foreign.example.test', true);
 
       expect(mockFetch).toHaveBeenCalledTimes(3);
-      expect(callBody(2)).toEqual({ action: 'continue', receipt });
+      expect(callBody(2)).toEqual({
+        action: 'continue',
+        receipt,
+        callbackUrl: 'https://foreign.example.test',
+      });
       expect(assign).toHaveBeenCalledWith('/users/after-sign-in');
       expect(mockSignIn).not.toHaveBeenCalled();
     } finally {

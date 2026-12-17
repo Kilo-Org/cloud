@@ -431,22 +431,19 @@ describe('GET /api/auth/[...nextauth]', () => {
     expect(mockNextAuthHttpHandler).toHaveBeenCalledTimes(1);
   });
 
-  test.each(['email'])(
-    'an unbound %s POST cannot start a legacy sign-in',
-    async provider => {
-      const response = await POST(
-        new NextRequest(`https://app.kilo.ai/api/auth/signin/${provider}`, {
-          method: 'POST',
-          headers: { origin: 'https://app.kilo.ai' },
-          body: new URLSearchParams({ callbackUrl: '/profile' }),
-        }),
-        context(['signin', provider])
-      );
-      expect(response.status).toBe(503);
-      expect(response.headers.getSetCookie()).toEqual([]);
-      expect(mockNextAuthHttpHandler).not.toHaveBeenCalled();
-    }
-  );
+  test.each(['email'])('an unbound %s POST cannot start a legacy sign-in', async provider => {
+    const response = await POST(
+      new NextRequest(`https://app.kilo.ai/api/auth/signin/${provider}`, {
+        method: 'POST',
+        headers: { origin: 'https://app.kilo.ai' },
+        body: new URLSearchParams({ callbackUrl: '/profile' }),
+      }),
+      context(['signin', provider])
+    );
+    expect(response.status).toBe(503);
+    expect(response.headers.getSetCookie()).toEqual([]);
+    expect(mockNextAuthHttpHandler).not.toHaveBeenCalled();
+  });
 
   test.each(['providers', 'csrf'])('a scoped browser can read %s before linking', async action => {
     mockNextAuthHttpHandler.mockResolvedValueOnce(Response.json({ [action]: 'fixture' }));

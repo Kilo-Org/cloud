@@ -1,4 +1,4 @@
-import { canonicalAuthErrorCode, classifyAuthError } from './AuthFlowErrorCard';
+import { canonicalAuthErrorCode, classifyAuthError } from './auth-error-classification';
 
 describe('classifyAuthError', () => {
   test.each(['DIFFERENT-OAUTH', 'different-oauth', 'Different-OAuth'])(

@@ -43,6 +43,13 @@ export function ServiceAccountCredentialsPanel({
     ? { [CREDENTIAL_SESSION_HEADER]: sessionRef }
     : {};
   const [reauthMode, setReauthMode] = useState<'none' | 'reauth' | 'sso'>('none');
+  function applyReauthFromError(code?: string) {
+    if (code === 'org_sso_required') {
+      setReauthMode('sso');
+    } else if (code === 'uts_session_stale' || code === 'insufficient_user_authentication') {
+      setReauthMode('reauth');
+    }
+  }
   const callbackPath = `/organizations/${organizationId}/service-accounts`;
   const reauthHref =
     reauthMode === 'none'
@@ -140,7 +147,7 @@ export function ServiceAccountCredentialsPanel({
     } finally {
       setPoliciesLoading(false);
     }
-  }, [organizationId, botUserId]);
+  }, [organizationId, botUserId, sessionRef]);
 
   useEffect(() => {
     if (openTab === 'keys') {
@@ -177,10 +184,11 @@ export function ServiceAccountCredentialsPanel({
       });
       if (!res.ok) {
         const err = (await res.json().catch(() => ({}))) as { error?: string };
+        applyReauthFromError(err.error);
         setKeysError(
           err.error === 'insufficient_user_authentication'
             ? 'Fresh sign-in or passkey step-up required to mint a bot key.'
-            : `Failed to mint key (${res.status}).`
+            : `Failed to mint key (${err.error ?? res.status}).`
         );
         return;
       }
@@ -205,7 +213,9 @@ export function ServiceAccountCredentialsPanel({
         headers: sessionHeaders,
       });
       if (!res.ok && res.status !== 204) {
-        setKeysError(`Failed to revoke key (${res.status}).`);
+        const err = (await res.json().catch(() => ({}))) as { error?: string };
+        applyReauthFromError(err.error);
+        setKeysError(`Failed to revoke key (${err.error ?? res.status}).`);
         return;
       }
       await loadKeys();
@@ -250,8 +260,12 @@ export function ServiceAccountCredentialsPanel({
         }),
       });
       if (!res.ok) {
+        const err = (await res.json().catch(() => ({}))) as { error?: string };
+        applyReauthFromError(err.error);
         setPoliciesError(
-          `Failed to create OIDC policy (${res.status}). For GitHub Actions / GitLab CI, include immutable repository/project IDs.`
+          err.error
+            ? `Failed to create OIDC policy (${err.error}).`
+            : `Failed to create OIDC policy (${res.status}).`
         );
         return;
       }
@@ -275,7 +289,9 @@ export function ServiceAccountCredentialsPanel({
         headers: sessionHeaders,
       });
       if (!res.ok && res.status !== 204) {
-        setPoliciesError(`Failed to revoke OIDC policy (${res.status}).`);
+        const err = (await res.json().catch(() => ({}))) as { error?: string };
+        applyReauthFromError(err.error);
+        setPoliciesError(`Failed to revoke OIDC policy (${err.error ?? res.status}).`);
         return;
       }
       await loadPolicies();

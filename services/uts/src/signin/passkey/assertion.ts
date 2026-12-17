@@ -194,7 +194,12 @@ export async function signInWithPasskeyAssertion(
     }
     const source = await resolve({ ...exact, phase: 'verify' });
     if (source.outcome === 'retry') return { outcome: 'temporarily_unavailable' };
-    if (source.outcome !== 'credential') return { outcome: 'unknown_passkey' };
+    // Only a credential neither store holds is unknown: the sign-in page then tells the browser's
+    // passkey provider to drop it (WebAuthn Level 3 `signalUnknownCredential`). Web's other
+    // answers (a blocked account, a pending step) name a passkey that exists.
+    if (source.outcome !== 'credential') {
+      return { outcome: source.outcome === 'missing' ? 'unknown_passkey' : 'passkey_refused' };
+    }
     proof = {
       accountId: source.accountId,
       publicKey: Buffer.from(source.publicKey, 'base64url'),

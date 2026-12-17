@@ -2,7 +2,7 @@ import {
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
 } from '@kilocode/uts-contracts';
-import { and, eq, gt, sql } from 'drizzle-orm';
+import { and, eq, gt, inArray, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { clientNetwork } from '../signin/rate-store';
 import type { UtsDb } from '../db/client';
@@ -206,16 +206,18 @@ export async function browserSessionConnectionById(db: UtsDb, sessionId: string)
   return row ?? null;
 }
 
-/** The WorkOS connection a ticket's source (browser session or refresh grant) carries. */
-export async function ticketSessionConnection(db: UtsDb, ticketHash: Uint8Array) {
+/**
+ * The account, organization and source WorkOS connection a ticket binds, read in one lookup
+ * before its transaction.
+ */
+export async function ticketAuthorityTarget(db: UtsDb, ticketHash: Uint8Array) {
   const [row] = await db
     .select({
+      accountId: tickets.accountId,
+      orgId: tickets.orgId,
       connection: sql<
         string | null
       >`coalesce(${browserSessions.ssoConnectionId}, ${refreshGrants.selectedSsoConnection})`,
-      organization: sql<
-        string | null
-      >`coalesce(${browserSessions.ssoOrganizationId}, ${refreshGrants.selectedSsoOrganization})`,
     })
     .from(tickets)
     .leftJoin(browserSessions, eq(browserSessions.id, tickets.webSessionId))
@@ -224,16 +226,22 @@ export async function ticketSessionConnection(db: UtsDb, ticketHash: Uint8Array)
   return row ?? null;
 }
 
-/** The WorkOS connection a preview session's parent browser session carries. */
-export async function previewSessionConnection(db: UtsDb, credentialHash: Uint8Array) {
+/**
+ * The account, organization and parent browser-session WorkOS connection a preview session
+ * binds, read in one lookup before its transaction. `sessionId` distinguishes a missing parent
+ * browser session (null) from a parent whose SSO connection is null.
+ */
+export async function previewSessionAuthorityTarget(db: UtsDb, credentialHash: Uint8Array) {
   const [row] = await db
     .select({
+      accountId: tickets.accountId,
+      orgId: tickets.orgId,
+      sessionId: browserSessions.id,
       connection: browserSessions.ssoConnectionId,
-      organization: browserSessions.ssoOrganizationId,
     })
     .from(previewSessions)
     .innerJoin(tickets, eq(tickets.ticketHash, previewSessions.ticketHash))
-    .innerJoin(browserSessions, eq(browserSessions.id, tickets.webSessionId))
+    .leftJoin(browserSessions, eq(browserSessions.id, tickets.webSessionId))
     .where(eq(previewSessions.credentialHash, bytes(credentialHash)));
   return row ?? null;
 }
@@ -261,15 +269,6 @@ export async function sidebarSessionConnection(db: UtsDb, grantId: string) {
     .from(workspaceSidebarGrants)
     .innerJoin(browserSessions, eq(browserSessions.id, workspaceSidebarGrants.browserSessionId))
     .where(eq(workspaceSidebarGrants.id, grantId));
-  return row ?? null;
-}
-
-/** The account and organization a ticket binds. */
-export async function ticketBinding(db: UtsDb, ticketHash: Uint8Array): Promise<OrgBinding | null> {
-  const [row] = await db
-    .select({ accountId: tickets.accountId, orgId: tickets.orgId })
-    .from(tickets)
-    .where(eq(tickets.ticketHash, bytes(ticketHash)));
   return row ?? null;
 }
 
@@ -412,6 +411,26 @@ export async function workflowGrantBinding(db: UtsDb, grantId: string): Promise<
   return row ?? null;
 }
 
+/** The bindings of several workflow grants, read in one lookup keyed by lowercased grant id. */
+export async function workflowGrantBindings(
+  db: UtsDb,
+  grantIds: readonly string[]
+): Promise<Map<string, OrgBinding>> {
+  const ids = [...new Set(grantIds.map(grantId => grantId.toLowerCase()))];
+  if (ids.length === 0) return new Map();
+  const rows = await db
+    .select({
+      id: workflowGrants.id,
+      accountId: workflowGrants.accountId,
+      orgId: workflowGrants.orgId,
+    })
+    .from(workflowGrants)
+    .where(inArray(workflowGrants.id, ids));
+  return new Map(
+    rows.map(row => [row.id.toLowerCase(), { accountId: row.accountId, orgId: row.orgId }])
+  );
+}
+
 /**
  * The account and organization a Session Ingest runtime parent binds, read only when the
  * supplied tuple names that live parent: probing an unknown or mismatched parent id must
@@ -501,19 +520,6 @@ export async function workSourceChain(db: UtsDb, grantId: string): Promise<OrgBi
   return row.parentAccountId === null
     ? [self]
     : [self, { accountId: row.parentAccountId, orgId: row.parentOrgId }];
-}
-
-/** The organization a preview session's ticket binds. */
-export async function previewSessionBinding(
-  db: UtsDb,
-  credentialHash: Uint8Array
-): Promise<OrgBinding | null> {
-  const [row] = await db
-    .select({ accountId: tickets.accountId, orgId: tickets.orgId })
-    .from(previewSessions)
-    .innerJoin(tickets, eq(tickets.ticketHash, previewSessions.ticketHash))
-    .where(eq(previewSessions.credentialHash, bytes(credentialHash)));
-  return row ?? null;
 }
 
 /** The primary address of an account, read before the transaction that settles its mailbox. */

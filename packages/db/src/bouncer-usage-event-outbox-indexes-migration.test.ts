@@ -1,0 +1,203 @@
+/**
+ * Guards the concurrent partial retention indexes added to
+ * `bouncer_usage_event_outbox` for terminal-row purges. Like
+ * `migration-journal.test.ts` this reads the generated files and schema
+ * definitions only, so it runs without a database.
+ */
+import { describe, expect, it } from '@jest/globals';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect, getTableConfig, type PgTable } from 'drizzle-orm/pg-core';
+import { generateDrizzleJson, generateMigration } from 'drizzle-kit/api';
+import * as fs from 'fs';
+import * as path from 'path';
+import * as schema from './schema';
+
+const MIGRATION_TAG = '0487_bouncer_usage_event_outbox_retention_indexes';
+const MIGRATION_FILE = `${MIGRATION_TAG}.sql`;
+
+type WhereQuery = { sql: string; params: unknown[] };
+
+function indexDefinitions(table: PgTable) {
+  const config = getTableConfig(table);
+  const dialect = new PgDialect();
+  return new Map(
+    config.indexes.map(index => {
+      const where = index.config.where;
+      return [
+        index.config.name,
+        {
+          columns: index.config.columns.map(column => {
+            const name = (column as { name?: unknown }).name;
+            return typeof name === 'string' ? name : dialect.sqlToQuery(column as SQL).sql;
+          }),
+          unique: index.config.unique,
+          concurrently: index.config.concurrently,
+          where: where ? (dialect.sqlToQuery(where) as WhereQuery) : null,
+        },
+      ];
+    })
+  );
+}
+
+function readMigrationSql(): string {
+  return fs.readFileSync(path.join(__dirname, 'migrations', MIGRATION_FILE), 'utf-8');
+}
+
+function readOutboxSource(): string {
+  return fs.readFileSync(path.join(__dirname, 'bouncer-usage-event-outbox.ts'), 'utf-8');
+}
+
+describe('bouncer_usage_event_outbox retention indexes', () => {
+  it('declares both partial indexes as concurrent in the schema', () => {
+    const indexes = indexDefinitions(schema.bouncer_usage_event_outbox);
+
+    const delivered = indexes.get('IDX_bouncer_usage_event_outbox_delivered_purge');
+    expect(delivered?.columns).toEqual(['delivered_at']);
+    expect(delivered?.unique).toBe(false);
+    expect(delivered?.concurrently).toBe(true);
+    expect(delivered?.where).toEqual({
+      sql: `"bouncer_usage_event_outbox"."status" = 'delivered'`,
+      params: [],
+    });
+
+    const failed = indexes.get('IDX_bouncer_usage_event_outbox_failed_purge');
+    expect(failed?.columns).toEqual(['created_at']);
+    expect(failed?.unique).toBe(false);
+    expect(failed?.concurrently).toBe(true);
+    expect(failed?.where).toEqual({
+      sql: `"bouncer_usage_event_outbox"."status" = 'failed'`,
+      params: [],
+    });
+  });
+
+  it('keeps the existing indexes unchanged', () => {
+    const indexes = indexDefinitions(schema.bouncer_usage_event_outbox);
+    expect(indexes.get('UQ_bouncer_usage_event_outbox_request_id')).toEqual({
+      columns: ['request_id'],
+      unique: true,
+      concurrently: undefined,
+      where: null,
+    });
+    expect(indexes.get('IDX_bouncer_usage_event_outbox_status_next_attempt_at')).toEqual({
+      columns: ['status', 'next_attempt_at'],
+      unique: false,
+      concurrently: undefined,
+      where: null,
+    });
+    expect(indexes.get('IDX_bouncer_usage_event_outbox_user_id')).toEqual({
+      columns: ['user_id'],
+      unique: false,
+      concurrently: undefined,
+      where: null,
+    });
+  });
+
+  it('links the generated snapshot to the previous migration and preserves table shape', () => {
+    const migrationsDir = path.join(__dirname, 'migrations');
+    const journal = JSON.parse(
+      fs.readFileSync(path.join(migrationsDir, 'meta', '_journal.json'), 'utf-8')
+    ) as { entries: { idx: number; when: number; tag: string }[] };
+    const entry = journal.entries.find(candidate => candidate.tag === MIGRATION_TAG);
+    expect(entry).toBeDefined();
+    if (!entry) throw new Error('missing journal entry');
+    const previous = journal.entries.find(candidate => candidate.idx === entry.idx - 1);
+    if (!previous) throw new Error('missing previous journal entry');
+    expect(entry.when).toBeGreaterThan(previous.when);
+
+    const previousSnapshot = JSON.parse(
+      fs.readFileSync(
+        path.join(
+          migrationsDir,
+          'meta',
+          `${previous.idx.toString().padStart(4, '0')}_snapshot.json`
+        ),
+        'utf-8'
+      )
+    ) as { id: string };
+    const currentSnapshot = JSON.parse(
+      fs.readFileSync(
+        path.join(migrationsDir, 'meta', `${entry.idx.toString().padStart(4, '0')}_snapshot.json`),
+        'utf-8'
+      )
+    ) as {
+      prevId: string;
+      tables: Record<string, { indexes: Record<string, unknown> }>;
+    };
+    expect(currentSnapshot.prevId).toBe(previousSnapshot.id);
+    expect(
+      Object.keys(currentSnapshot.tables['public.bouncer_usage_event_outbox']?.indexes ?? {})
+    ).toEqual([
+      'IDX_bouncer_usage_event_outbox_delivered_purge',
+      'IDX_bouncer_usage_event_outbox_failed_purge',
+      'IDX_bouncer_usage_event_outbox_status_next_attempt_at',
+      'IDX_bouncer_usage_event_outbox_user_id',
+      'UQ_bouncer_usage_event_outbox_request_id',
+    ]);
+  });
+
+  it('has no pending schema diff against the latest migration snapshot', async () => {
+    const migrationsDir = path.join(__dirname, 'migrations');
+    const journal = JSON.parse(
+      fs.readFileSync(path.join(migrationsDir, 'meta', '_journal.json'), 'utf-8')
+    ) as { entries: { idx: number; tag: string }[] };
+    expect(journal.entries.some(entry => entry.tag === MIGRATION_TAG)).toBe(true);
+    const latest = journal.entries.at(-1);
+    if (!latest) throw new Error('journal is empty');
+
+    const snapshotPath = path.join(
+      migrationsDir,
+      'meta',
+      `${latest.idx.toString().padStart(4, '0')}_snapshot.json`
+    );
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-redundant-type-constituents -- drizzle-kit API types
+    const latestSnapshot: Parameters<typeof generateMigration>[0] & { id: string } = JSON.parse(
+      fs.readFileSync(snapshotPath, 'utf-8')
+    );
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-member-access -- drizzle-kit API types
+    const currentSchema = generateDrizzleJson(schema, latestSnapshot.id);
+    const pending = await generateMigration(latestSnapshot, currentSchema);
+
+    expect(pending).toEqual([]);
+  });
+
+  it('breaks out retry-safe concurrent index builds with no blocking DDL', () => {
+    const sql = readMigrationSql();
+    const tokens = sql.split('--> statement-breakpoint').map(token => token.trim());
+    expect(tokens).toEqual([
+      'COMMIT;',
+      'SET statement_timeout = 0;',
+      'SET lock_timeout = 0;',
+      'DROP INDEX CONCURRENTLY IF EXISTS "IDX_bouncer_usage_event_outbox_delivered_purge";',
+      `CREATE INDEX CONCURRENTLY "IDX_bouncer_usage_event_outbox_delivered_purge" ON "bouncer_usage_event_outbox" USING btree ("delivered_at") WHERE "bouncer_usage_event_outbox"."status" = 'delivered';`,
+      'DROP INDEX CONCURRENTLY IF EXISTS "IDX_bouncer_usage_event_outbox_failed_purge";',
+      `CREATE INDEX CONCURRENTLY "IDX_bouncer_usage_event_outbox_failed_purge" ON "bouncer_usage_event_outbox" USING btree ("created_at") WHERE "bouncer_usage_event_outbox"."status" = 'failed';`,
+      'RESET lock_timeout;',
+      'RESET statement_timeout;',
+      'BEGIN;',
+    ]);
+
+    // Strip the allowed concurrent forms; any remaining CREATE/DROP INDEX is a
+    // blocking build, and no ALTER TABLE may touch the table.
+    const withoutConcurrent = sql
+      .replace(/DROP INDEX CONCURRENTLY IF EXISTS "[^"]+"/g, '')
+      .replace(/CREATE (?:UNIQUE )?INDEX CONCURRENTLY/g, '');
+    expect(withoutConcurrent).not.toMatch(/CREATE (?:UNIQUE )?INDEX\b/);
+    expect(withoutConcurrent).not.toMatch(/DROP INDEX\b/);
+    expect(withoutConcurrent).not.toMatch(/ALTER TABLE\b/);
+    expect(sql).not.toMatch(/CREATE (?:UNIQUE )?INDEX(?! CONCURRENTLY)/);
+  });
+
+  it('matches the index keys and predicates to the purge query predicates', () => {
+    const outbox = readOutboxSource();
+    expect(outbox).toContain(
+      `WHERE \${bouncer_usage_event_outbox.status} = 'delivered'
+        AND \${bouncer_usage_event_outbox.delivered_at} < now() - make_interval(days => \${BOUNCER_USAGE_EVENT_OUTBOX_DELIVERED_RETENTION_DAYS})
+      ORDER BY \${bouncer_usage_event_outbox.delivered_at} ASC`
+    );
+    expect(outbox).toContain(
+      `WHERE \${bouncer_usage_event_outbox.status} = 'failed'
+        AND \${bouncer_usage_event_outbox.created_at} < now() - make_interval(days => \${BOUNCER_USAGE_EVENT_OUTBOX_FAILED_RETENTION_DAYS})
+      ORDER BY \${bouncer_usage_event_outbox.created_at} ASC`
+    );
+  });
+});

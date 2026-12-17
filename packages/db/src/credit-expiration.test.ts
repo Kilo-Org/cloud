@@ -40,8 +40,7 @@ function refSort(transactions: ExpiringTransaction[]): ExpiringTransaction[] {
     .filter(transaction => transaction.amount_microdollars > 0)
     .sort(
       (a, b) =>
-        refExpiryMillis(a.expiry_date) - refExpiryMillis(b.expiry_date) ||
-        a.id.localeCompare(b.id)
+        refExpiryMillis(a.expiry_date) - refExpiryMillis(b.expiry_date) || a.id.localeCompare(b.id)
     );
 }
 

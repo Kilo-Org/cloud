@@ -13280,6 +13280,9 @@ export const container_usage_interval = pgTable(
     uniqueIndex('UQ_container_usage_interval_single_open')
       .on(table.service, table.instance_id)
       .where(sql`${table.status} = 'open'`),
+    index('IDX_container_usage_interval_instance_started')
+      .on(table.instance_id, table.started_at.desc().nullsFirst())
+      .concurrently(),
     check('container_usage_interval_subject_type', sql`${table.subject_type} IN ('user', 'org')`),
     check('container_usage_interval_actor_type', sql`${table.actor_type} IN ('user', 'bot')`),
     check(

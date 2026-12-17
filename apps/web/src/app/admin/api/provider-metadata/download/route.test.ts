@@ -277,6 +277,10 @@ describe('GET /admin/api/provider-metadata/download', () => {
       'a user-scoped export over 31 days',
       { userId: TEST_USER_ID, model: '', startDate: '2026-08-01', endDate: '2026-09-01' },
     ],
+    [
+      'a user-scoped export over 31 days in early years',
+      { userId: TEST_USER_ID, model: '', startDate: '0099-12-01', endDate: '0100-01-02' },
+    ],
   ])('rejects %s before querying rows or auditing', async (_label, overrides) => {
     const selectSpy = jest.spyOn(readDb, 'select');
 

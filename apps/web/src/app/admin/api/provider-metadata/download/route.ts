@@ -87,10 +87,7 @@ function after(row: Row) {
 }
 
 function inclusiveCalendarDays(startDate: string, endDate: string): number {
-  const toUtcDay = (value: string) => {
-    const [year, month, day] = value.split('-').map(Number);
-    return Date.UTC(year, month - 1, day);
-  };
+  const toUtcDay = (value: string) => Date.parse(`${value}T00:00:00.000Z`);
   return Math.floor((toUtcDay(endDate) - toUtcDay(startDate)) / 86_400_000) + 1;
 }
 

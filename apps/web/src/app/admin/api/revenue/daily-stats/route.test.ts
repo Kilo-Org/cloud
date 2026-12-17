@@ -34,6 +34,7 @@ describe('GET /admin/api/revenue/daily-stats', () => {
 
   it.each([
     ['an invalid calendar date', 'startDate=2026-02-30&endDate=2026-03-01'],
+    ['year zero', 'startDate=0000-01-01&endDate=0000-01-01'],
     ['a malformed date', 'startDate=2026/02/01&endDate=2026-03-01'],
     ['a reversed range', 'startDate=2026-03-02&endDate=2026-03-01'],
   ])('rejects %s without querying the database', async (_label, query) => {

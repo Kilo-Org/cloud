@@ -7,6 +7,7 @@ import {
 import { eq } from 'drizzle-orm';
 import { createCachedFetch } from '@kilocode/web-shared/lib/cached-fetch';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
+import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import type { MetadataDb } from '@kilocode/web-shared/lib/ai-gateway/metadata-cache';
 import {
   isLatestAliasId,
@@ -46,21 +47,31 @@ export const getLatestAliasTargets = createCachedFetch<LatestAliasTargets>(
   { name: 'latestAliasTargets' }
 );
 
-/**
- * Points every listed alias with a stored target at that target. An alias without a stored target,
- * or whose stored target is not in the map, keeps the target the gateway reports.
- */
-export function applyLatestAliasTargets(
+// OpenRouter can advertise a paid slug for a free alias while serving the alias itself for free.
+// Check existing pins too: a refresh can be delayed or refused, or pricing may have changed.
+async function validStoredTarget(
+  entry: LatestAliasTarget | undefined
+): Promise<LatestAliasTarget | undefined> {
+  if (!entry || !(await isFreeModel(entry.alias))) return entry;
+  if (!(await isFreeModel(entry.target))) return undefined;
+  if (entry.pending && !(await isFreeModel(entry.pending.target))) {
+    return { alias: entry.alias, target: entry.target };
+  }
+  return entry;
+}
+
+/** Only a usable stored target may replace an alias. Otherwise send the alias itself upstream. */
+export async function applyLatestAliasTargets(
   models: GatewayModelMap,
   targets: LatestAliasTargets
-): GatewayModelMap {
-  if (targets.size === 0) return models;
+): Promise<GatewayModelMap> {
   const result: GatewayModelMap = { ...models };
-  for (const [alias, { target }] of targets) {
-    const model = Object.hasOwn(models, alias) ? models[alias] : undefined;
-    if (!model?.alias_target || !Object.hasOwn(models, target)) continue;
+  for (const [alias, model] of Object.entries(models)) {
+    if (!isLatestAliasId(alias) || !model.alias_target) continue;
+    const stored = await validStoredTarget(targets.get(alias));
+    const target = stored && Object.hasOwn(models, stored.target) ? stored.target : undefined;
     if (model.alias_target.slug === target) continue;
-    result[alias] = { ...model, alias_target: { ...model.alias_target, slug: target } };
+    result[alias] = { ...model, alias_target: target ? { slug: target } : undefined };
   }
   return result;
 }
@@ -75,14 +86,14 @@ export function applyLatestAliasTargets(
  * any pending switch — so a transient upstream omission cannot drop the pin and switch the alias
  * back the moment it reappears.
  */
-export function updateLatestAliasTargets(params: {
+export async function updateLatestAliasTargets(params: {
   previous: LatestAliasTargets;
   /** The gateway's models with their live alias targets. */
   models: GatewayModelMap;
   /** Model creation times in milliseconds since the epoch. */
   createdAtMs: ReadonlyMap<string, number>;
   nowMs: number;
-}): LatestAliasTarget[] {
+}): Promise<LatestAliasTarget[]> {
   const { previous, models, createdAtMs, nowMs } = params;
   const entries: LatestAliasTarget[] = [];
   const aliases = new Set([
@@ -90,9 +101,10 @@ export function updateLatestAliasTargets(params: {
     ...[...previous.keys()].filter(isLatestAliasId),
   ]);
   for (const alias of aliases) {
-    const stored = previous.get(alias);
     const model = Object.hasOwn(models, alias) ? models[alias] : undefined;
     const liveTarget = model?.alias_target?.slug;
+    if (liveTarget && (await isFreeModel(alias)) && !(await isFreeModel(liveTarget))) continue;
+    const stored = await validStoredTarget(previous.get(alias));
     if (liveTarget === undefined || !Object.hasOwn(models, liveTarget)) {
       if (stored) entries.push(stored);
       continue;

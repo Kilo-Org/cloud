@@ -73,7 +73,7 @@ export const getVercelModelsMetadataFromDatabase = createGatewayModelsFetcher(
   'Vercel'
 );
 
-/** Latest aliases resolve to their stored targets, falling back to OpenRouter's live targets. */
+/** Raw OpenRouter targets are inputs to provider sync, not a fallback for missing pins. */
 export const getOpenRouterModelsMetadataFromDatabase = createGatewayModelsFetcher(
   OPENROUTER,
   openRouterGatewayModelsSource,

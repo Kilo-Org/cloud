@@ -3410,6 +3410,13 @@
       "when": 1797483974862,
       "tag": "0486_device_session_realtime_closes_partial_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 487,
+      "version": "7",
+      "when": 1797485000000,
+      "tag": "0487_cloud_agent_pr_watch_activity_delivery_index",
+      "breakpoints": true
     }
   ]
 }

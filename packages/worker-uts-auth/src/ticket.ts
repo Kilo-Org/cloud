@@ -17,7 +17,8 @@ export type UtsTicketRedeemerBinding = {
     audience: string,
     purpose: string,
     resource: string | null,
-    includeSourceExpiry?: boolean
+    includeSourceExpiry?: boolean,
+    auth?: unknown
   ): Promise<unknown>;
 };
 
@@ -58,10 +59,21 @@ export async function redeemUtsTicket(
     audience: string;
     purpose: UtsTicketPurpose;
     resource: string;
-  }
+  },
+  auth?: string
 ): Promise<UtsTicketRedemption> {
   const timed = await raceRpcCall(
-    () => binding.redeem(ticket, expected.audience, expected.purpose, expected.resource, true),
+    () =>
+      auth === undefined
+        ? binding.redeem(ticket, expected.audience, expected.purpose, expected.resource, true)
+        : binding.redeem(
+            ticket,
+            expected.audience,
+            expected.purpose,
+            expected.resource,
+            true,
+            auth
+          ),
     TicketRedeemResultSchema,
     UTS_TICKET_REDEEM_TIMEOUT_MS
   );

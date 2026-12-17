@@ -1,11 +1,24 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
-import { brokerProofFromEnv } from '@kilocode/sts-contracts';
+import { brokerProofFromEnv, STS_UTS_TICKETS_REDEEM } from '@kilocode/sts-contracts';
+import { createInternalRpcReceiver } from '@kilocode/worker-utils/internal-service-receiver';
 import { callerOf } from '../callers';
 import { readConfig, type Env } from '../env';
 import { identityStoreBinding } from '../grants/binding';
 import { stsOrgsDirectory, stsSsoAuthority } from '../sso-authority/sts';
-import { type TicketRedeemResult, redeemTicket } from './routes';
+import { TICKET_REDEEMERS, type TicketRedeemResult, redeemTicket } from './routes';
 import { ticketAccess } from './store';
+
+const ticketRedeemerRpcReceiver = createInternalRpcReceiver({
+  receiver: 'uts',
+  audience: STS_UTS_TICKETS_REDEEM.audience,
+});
+
+const ticketRedeemRoute = {
+  label: 'TicketRedeemer.redeem',
+  scope: STS_UTS_TICKETS_REDEEM.scope,
+  workloads: Object.keys(TICKET_REDEEMERS.production),
+  localWorkloads: Object.keys(TICKET_REDEEMERS.development),
+};
 
 /**
  * The named entrypoint a service that takes tickets binds, with its own deployed name as
@@ -23,12 +36,29 @@ export class TicketRedeemer extends WorkerEntrypoint<Env> {
     audience: unknown,
     purpose: unknown,
     resource: unknown,
-    includeSourceExpiry?: boolean
+    includeSourceExpiry?: boolean,
+    auth?: unknown
   ): Promise<TicketRedeemResult> {
+    const caller = callerOf(this.ctx.props);
+    if (caller === null) return { status: 'refused' };
     const config = readConfig(this.env);
+    const admission = await ticketRedeemerRpcReceiver.admit(
+      auth,
+      {
+        STS_ENVIRONMENT: config.environment,
+        STS_ISSUER: this.env.STS_ISSUER ?? this.env.STS_URL,
+      },
+      ticketRedeemRoute,
+      {
+        waitUntil: p => this.ctx.waitUntil(p),
+        mode: this.env.UTS_TICKET_RPC_AUTH_MODE,
+        expectedCaller: caller,
+      }
+    );
+    if (admission.status !== 'admitted') return { status: admission.status };
+
     const binding = identityStoreBinding(this.env);
     if (binding.kind === 'unprovisioned') return { status: 'refused' };
-    const caller = callerOf(this.ctx.props);
     return await redeemTicket(
       {
         config,

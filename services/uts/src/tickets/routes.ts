@@ -28,6 +28,7 @@ import {
   temporarilyUnavailable,
 } from '../oauth/errors';
 import { readForm } from '../oauth/params';
+import type { DpopNonceRead } from '../oauth/dpop-nonce';
 import { firstPartyProof, replayedDpopProof } from '../oauth/proof';
 import { grantError, required } from '../oauth/token-endpoint';
 import { jsonResponse } from '../responses';
@@ -56,7 +57,12 @@ import type { TicketAccess } from './store';
  *   same `invalid_ticket`, so a caller learns nothing more.
  */
 
-export type TicketDeps = { config: UtsConfig; tickets: TicketAccess };
+export type TicketDeps = {
+  config: UtsConfig;
+  tickets: TicketAccess;
+  /** The request's DPoP server-nonce handling (src/oauth/dpop-nonce.ts); absent turns it off. */
+  dpopNonce?: DpopNonceRead;
+};
 
 /**
  * Ticket requests one network (an IPv4 address or an IPv6 /48, as `anonymousWriter` counts it)
@@ -143,7 +149,7 @@ export async function handleTicketIssue(request: Request, deps: TicketDeps): Pro
       'Retry-After': String(retryAfter),
     });
   }
-  const proof = await firstPartyProof(request, ticketsUrl(deps.config));
+  const proof = await firstPartyProof(request, ticketsUrl(deps.config), deps.dpopNonce);
   if (proof instanceof Response) return proof;
 
   const ticket = randomCredential();

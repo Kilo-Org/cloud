@@ -295,9 +295,16 @@ async function verifySignIn(
   if (result.outcome === 'sso_required') {
     return jsonResponse({ error: 'sso_required', email: result.email }, 403);
   }
-  // An unknown credential answers like a refused one, so the answer never tells which credential
-  // ids exist.
-  if (result.outcome === 'unknown_passkey') return refused('passkey_refused');
+  // An unknown credential keeps a refused one's status and reason. Its one addition lets the page
+  // ask the browser's passkey provider to drop the credential it presented (WebAuthn Level 3
+  // `signalUnknownCredential`): a credential id is at least 16 random bytes, so the hint answers
+  // only for an id the caller already holds, and never names an account.
+  if (result.outcome === 'unknown_passkey') {
+    return jsonResponse(
+      { error: 'passkey_refused', unknown_credential: true },
+      REFUSAL_STATUS.passkey_refused
+    );
+  }
   if (result.outcome !== 'signed_in') return refused(result.outcome);
   const response = jsonResponse({ outcome: 'signed_in' }, 200, {
     'Set-Cookie': sessionCookie(sessionToken),
@@ -398,7 +405,18 @@ async function verifyRegistration(
     name: body.name,
   });
   if (registered.outcome !== 'registered') return refused(registered.outcome);
-  return jsonResponse({ outcome: 'registered', passkey_id: registered.passkeyId }, 201);
+  return jsonResponse(
+    {
+      outcome: 'registered',
+      passkey_id: registered.passkeyId,
+      // Every passkey the account now holds, which the page signals to the browser's provider.
+      accepted: registered.accepted.map(user => ({
+        user_id: user.userId,
+        credential_ids: user.credentialIds,
+      })),
+    },
+    201
+  );
 }
 
 export async function handlePasskeyVerify(request: Request, deps: SignInDeps): Promise<Response> {

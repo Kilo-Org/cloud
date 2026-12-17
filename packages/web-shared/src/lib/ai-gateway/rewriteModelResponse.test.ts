@@ -3017,6 +3017,23 @@ describe.each([
 ] as const)(
   '%s terminal stream errors',
   (_name, kind, rewrite, initialEvent, errorEvent, generationId) => {
+    test('does not report a null error placeholder as a stream failure', async () => {
+      const streamObserver = makeStreamObserver();
+      const result = await rewrite({
+        responseIds: ignoredResponseIds,
+        response: sseResponse('data: {"type":"error","error":null}\n\n'),
+        usageContext: freeUsageContext,
+        capture: null,
+        vercelRequestId: null,
+        reasoningEffort: null,
+        streamObserver,
+      });
+
+      expect(await readOutputStream(result)).toContain('"error":null');
+      expect(streamObserver.onError).not.toHaveBeenCalled();
+      expect(streamObserver.onReadError).not.toHaveBeenCalled();
+    });
+
     test('reports and logs the error event and closes without waiting for EOF', async () => {
       const capture = makeCapture();
       const streamObserver = makeStreamObserver();

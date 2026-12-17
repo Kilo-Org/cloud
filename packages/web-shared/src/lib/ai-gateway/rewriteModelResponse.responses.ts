@@ -31,6 +31,7 @@ type ResponsesApiEvent = {
   type: string;
   sequence_number?: number;
   code?: OpenAI.Responses.ResponseErrorEvent['code'];
+  message?: OpenAI.Responses.ResponseErrorEvent['message'];
   error?: UpstreamStreamError | null;
   response?: OpenAI.Responses.Response & ResponseMetadata & { usage?: OpenRouterUsage | null };
   item?: unknown;
@@ -126,7 +127,9 @@ export async function rewriteModelResponse_Responses({
           const json = JSON.parse(event.data) as ResponsesApiEvent;
           // The rewrite stops at the first terminal event, which can precede response.failed.
           if (json.type === 'error') {
-            streamObserver?.onError(json.error ?? json);
+            if (json.error != null || json.code != null || json.message != null) {
+              streamObserver?.onError(json.error ?? json);
+            }
             captureErrorCode(json.error?.code ?? json.code);
           }
           if (json.type === 'response.failed') {

@@ -34,7 +34,7 @@ export default function ClearUtsRecoveryButton({ userId }: { userId: string }) {
   const clearMutation = useMutation(
     trpc.admin.utsRecovery.clear.mutationOptions({
       onSuccess: () => {
-        forgetOperationId(window.sessionStorage, userId);
+        forgetOperationId(window.localStorage, userId);
         toast.success('Sign-in quarantine cleared');
         setDialogOpen(false);
         router.refresh();
@@ -46,7 +46,7 @@ export default function ClearUtsRecoveryButton({ userId }: { userId: string }) {
     if (clearMutation.isPending) return;
     if (open) {
       setReason('');
-      setOperationId(readOrMintOperationId(window.sessionStorage, userId));
+      setOperationId(readOrMintOperationId(window.localStorage, userId));
       clearMutation.reset();
     }
     setDialogOpen(open);

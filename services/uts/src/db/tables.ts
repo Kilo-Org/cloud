@@ -2077,6 +2077,12 @@ export const notices = uts.table(
     index('notices_due_idx')
       .using('btree', table.nextAttemptAt)
       .where(sql`(delivery = 'pending'::uts.notice_delivery)`),
+    index('notices_pending_created_idx')
+      .using('btree', table.createdAt, table.nextAttemptAt)
+      .where(sql`(delivery = 'pending'::uts.notice_delivery)`),
+    index('notices_due_created_idx')
+      .using('btree', table.nextAttemptAt, table.createdAt)
+      .where(sql`(delivery = 'pending'::uts.notice_delivery)`),
     index('notices_finished_idx')
       .using('btree', table.createdAt)
       .where(

@@ -687,6 +687,13 @@
       "when": 1797518600000,
       "tag": "0097_secret_crud_confirmations_fk_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 98,
+      "version": "7",
+      "when": 1797522200000,
+      "tag": "0098_notices_created_at_indexes",
+      "breakpoints": true
     }
   ]
 }

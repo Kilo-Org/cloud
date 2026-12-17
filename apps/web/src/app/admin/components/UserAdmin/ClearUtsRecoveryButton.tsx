@@ -19,6 +19,7 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { UtsStepUpButton } from '@/components/admin/step-up/UtsStepUpButton';
 import { useTRPC } from '@/lib/trpc/utils';
+import { UTS_RECOVERY_OPERATION_CONFLICT_MESSAGE } from '@/lib/admin/uts-recovery-messages';
 import { forgetOperationId, readOrMintOperationId } from './uts-recovery-operation-id';
 
 const REASON_MAX = 500;
@@ -38,6 +39,13 @@ export default function ClearUtsRecoveryButton({ userId }: { userId: string }) {
         toast.success('Sign-in quarantine cleared');
         setDialogOpen(false);
         router.refresh();
+      },
+      onError: error => {
+        // UTS already committed a clear under this receipt id, so the retry needs a new one.
+        if (error.message === UTS_RECOVERY_OPERATION_CONFLICT_MESSAGE) {
+          forgetOperationId(window.localStorage, userId);
+          setOperationId(readOrMintOperationId(window.localStorage, userId));
+        }
       },
     })
   );

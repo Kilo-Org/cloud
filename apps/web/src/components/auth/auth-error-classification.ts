@@ -36,10 +36,17 @@ export type AuthErrorClass =
   | { kind: 'blocked' }
   | { kind: 'failed'; specificGuidance: boolean; retryable: boolean };
 
-/** The error code as the app tables spell it: an app error in any case reads as its upper-case key. */
+/**
+ * The error code as the tables spell it: an app error in any case reads as its upper-case key.
+ * Provider codes keep their exact spelling, since none of them is an upper-case key.
+ */
 export function canonicalAuthErrorCode(errorCode: string): string {
   const upper = errorCode.toUpperCase();
-  return Object.hasOwn(APP_ERROR_RETRYABLE, upper) ? upper : errorCode;
+  return upper === 'BLOCKED' ||
+    Object.hasOwn(APP_ERROR_RETRYABLE, upper) ||
+    Object.hasOwn(NON_RETRYABLE_FLOW_ERRORS, upper)
+    ? upper
+    : errorCode;
 }
 
 /** How a sign-in or sign-up error bounce is shown: blocked, or failed with or without a retry. */

@@ -348,7 +348,8 @@ async function handlerInner(
   const link =
     provider !== undefined &&
     (action === 'signin' || (action === 'callback' && hasScopedOAuthAttempt(cookie)));
-  // A magic link (or support recovery link) finishes on NextAuth's email credentials callback.
+  // A magic link (or support recovery link) finishes on NextAuth's email credentials callback,
+  // inside an `issue` attempt on the browser's own authority, as the credentials provider requires.
   const magicLink =
     !scoped && action === 'callback' && provider === 'email' && request.method === 'POST';
   if (!scoped && !link && !magicLink && action === 'callback') {
@@ -374,25 +375,23 @@ async function handlerInner(
     request,
     async () => {
       if (!scoped && !link && !magicLink) return nextAuthHttpHandler(authRequest, context);
-      const response = magicLink
-        ? await nextAuthHttpHandler(authRequest, context)
-        : await withLegacyBrowserAttempt(
-            request,
-            nextauth,
-            async (attempt, secure = false) => {
-              if (attempt === undefined) {
-                return scopedOpenAi
-                  ? request.method === 'GET'
-                    ? signInNotConfirmedResponse()
-                    : browserSessionResponse({ status: 503 })
-                  : nextAuthHttpHandler(authRequest, context);
-              }
-              return nextAuthHttpHandler(authRequest, context, options =>
-                legacyOAuthAttemptOptions(options, attempt, secure)
-              );
-            },
-            link ? 'link' : 'reauth'
+      const response = await withLegacyBrowserAttempt(
+        request,
+        nextauth,
+        async (attempt, secure = false) => {
+          if (attempt === undefined) {
+            return scopedOpenAi
+              ? request.method === 'GET'
+                ? signInNotConfirmedResponse()
+                : browserSessionResponse({ status: 503 })
+              : nextAuthHttpHandler(authRequest, context);
+          }
+          return nextAuthHttpHandler(authRequest, context, options =>
+            legacyOAuthAttemptOptions(options, attempt, secure)
           );
+        },
+        magicLink ? 'issue' : link ? 'link' : 'reauth'
+      );
       const environment = utsBrowserSessionEnvironment();
       return environment === null ||
         cookieValues(cookie, browserSessionCookieNames(environment).session).length === 0

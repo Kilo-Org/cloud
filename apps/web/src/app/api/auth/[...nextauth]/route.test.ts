@@ -8,6 +8,17 @@ jest.mock('@kilocode/web-shared/lib/tokens', () => ({
   readNextAuthSecret: jest.fn(async () => 'nextauth-proof-test-secret'),
 }));
 
+const mockWithLegacyBrowserAttempt = jest.fn<
+  Promise<Response>,
+  Parameters<typeof WithLegacyBrowserAttempt>
+>();
+
+jest.mock('@/lib/auth/legacy-browser-attempt', () => ({
+  ...jest.requireActual('@/lib/auth/legacy-browser-attempt'),
+  withLegacyBrowserAttempt: (...args: Parameters<typeof WithLegacyBrowserAttempt>) =>
+    mockWithLegacyBrowserAttempt(...args),
+}));
+
 const mockGetBrowserSessionState = jest.fn();
 const mockReadBrowserAuthority = jest.fn();
 
@@ -22,6 +33,7 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
 }));
 
 import { NextRequest } from 'next/server';
+import type { withLegacyBrowserAttempt as WithLegacyBrowserAttempt } from '@/lib/auth/legacy-browser-attempt';
 import {
   AFTER_SIGN_IN_ATTRIBUTION_PROOF_COOKIE,
   claimAfterSignInAttributionProofUser,
@@ -42,6 +54,11 @@ beforeEach(() => {
   jest.clearAllMocks();
   servingDeployment();
   mockNextAuthHttpHandler.mockResolvedValue(new Response(null, { status: 200 }));
+  mockWithLegacyBrowserAttempt.mockImplementation(
+    jest.requireActual<{ withLegacyBrowserAttempt: typeof WithLegacyBrowserAttempt }>(
+      '@/lib/auth/legacy-browser-attempt'
+    ).withLegacyBrowserAttempt
+  );
   mockGetBrowserSessionState.mockResolvedValue({ status: 'signed_out' });
   mockReadBrowserAuthority.mockReset().mockResolvedValue({ kind: 'initial' });
 });
@@ -391,12 +408,26 @@ describe('GET /api/auth/[...nextauth]', () => {
       context(['signin', 'google'])
     );
     expect(response.status).toBe(503);
+    expect(mockWithLegacyBrowserAttempt.mock.calls[0]?.[3]).toBe('link');
     expect(mockNextAuthHttpHandler).not.toHaveBeenCalled();
   });
 
-  test('a magic link POST reaches the NextAuth email callback', async () => {
-    mockNextAuthHttpHandler.mockResolvedValueOnce(
-      Response.json({ url: 'https://app.kilo.ai/profile' })
+  test('a magic link POST reaches the NextAuth email callback inside an issue attempt', async () => {
+    // The email credentials provider authorizes only inside a browser attempt, so the callback
+    // must run within the attempt the wrapper sets up.
+    let insideAttempt = false;
+    mockWithLegacyBrowserAttempt.mockImplementationOnce(async (_request, _path, handle) => {
+      insideAttempt = true;
+      try {
+        return await handle();
+      } finally {
+        insideAttempt = false;
+      }
+    });
+    mockNextAuthHttpHandler.mockImplementationOnce(async () =>
+      insideAttempt
+        ? Response.json({ url: 'https://app.kilo.ai/profile' })
+        : new Response(null, { status: 401 })
     );
     const response = await POST(
       new NextRequest('https://app.kilo.ai/api/auth/callback/email', {
@@ -413,6 +444,9 @@ describe('GET /api/auth/[...nextauth]', () => {
     );
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ url: 'https://app.kilo.ai/profile' });
+    expect(mockWithLegacyBrowserAttempt).toHaveBeenCalledTimes(1);
+    expect(mockWithLegacyBrowserAttempt.mock.calls[0]?.[1]).toEqual(['callback', 'email']);
+    expect(mockWithLegacyBrowserAttempt.mock.calls[0]?.[3]).toBe('issue');
     expect(mockNextAuthHttpHandler).toHaveBeenCalledTimes(1);
     expect(response.headers.get('x-frame-options')).toBe('DENY');
   });

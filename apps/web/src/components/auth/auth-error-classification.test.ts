@@ -33,6 +33,35 @@ describe('classifyAuthError', () => {
     }
   );
 
+  test.each(['blocked', 'Blocked', 'BLOCKED'])('shows %s as blocked', code => {
+    expect(canonicalAuthErrorCode(code)).toBe('BLOCKED');
+    expect(classifyAuthError(code)).toEqual({ kind: 'blocked' });
+  });
+
+  test.each(['account-deleted', 'Account-Deleted'])(
+    'gives %s the non-retryable ACCOUNT-DELETED outcome',
+    code => {
+      expect(canonicalAuthErrorCode(code)).toBe('ACCOUNT-DELETED');
+      expect(classifyAuthError(code)).toEqual({
+        kind: 'failed',
+        specificGuidance: false,
+        retryable: false,
+      });
+    }
+  );
+
+  test.each(['constructor', '__proto__', 'toString', 'hasOwnProperty'])(
+    'treats the object key %s as an unknown code',
+    code => {
+      expect(canonicalAuthErrorCode(code)).toBe(code);
+      expect(classifyAuthError(code)).toEqual({
+        kind: 'failed',
+        specificGuidance: false,
+        retryable: true,
+      });
+    }
+  );
+
   test('an unknown code stays generic and retryable', () => {
     expect(classifyAuthError('something-else')).toEqual({
       kind: 'failed',

@@ -240,7 +240,20 @@ export async function GET(request: Request) {
 
         await markResetTimestamp(tx, lockedOrg.id, now);
 
-        result.newBalance = currentBalance + creditDeltaMicrodollars;
+        // Re-read after the grant because granting reconciles expired credit
+        // lots, which can lower the persisted balance before the new credits
+        // are added.
+        const [updatedOrg] = await tx
+          .select({
+            total_microdollars_acquired: organizations.total_microdollars_acquired,
+            microdollars_used: organizations.microdollars_used,
+          })
+          .from(organizations)
+          .where(eq(organizations.id, lockedOrg.id));
+
+        result.newBalance = updatedOrg
+          ? updatedOrg.total_microdollars_acquired - updatedOrg.microdollars_used
+          : currentBalance + creditDeltaMicrodollars;
         result.creditsGranted = creditDeltaMicrodollars;
         result.success = true;
         console.log(

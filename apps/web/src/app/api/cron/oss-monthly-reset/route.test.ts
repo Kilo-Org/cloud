@@ -647,6 +647,42 @@ describe('GET /api/cron/oss-monthly-reset', () => {
     }
   });
 
+  it('reports the persisted balance when the grant reconciles an expired credit lot', async () => {
+    const owner = await insertTestUser();
+    const organization = await createTestOrganization('OSS Expiring', owner.id, 40_000_000, {
+      oss_sponsorship_tier: 2,
+      oss_monthly_credit_amount_microdollars: MONTHLY_AMOUNT_MICRODOLLARS,
+      oss_github_url: OSS_GITHUB_URL,
+    });
+    await db.insert(credit_transactions).values({
+      kilo_user_id: owner.id,
+      organization_id: organization.id,
+      amount_microdollars: 10_000_000,
+      expiration_baseline_microdollars_used: 0,
+      original_baseline_microdollars_used: 0,
+      is_free: true,
+      credit_category: 'expired-grant',
+      expiry_date: new Date(Date.now() - 60_000).toISOString(),
+    });
+
+    const { results } = await resultsFor(await GET(createRequest()), organization.id);
+
+    expect(results).toHaveLength(1);
+    expect(results[0]!.success).toBe(true);
+    expect(results[0]!.previousBalance).toBe(40_000_000);
+    expect(results[0]!.creditsGranted).toBe(10_000_000);
+    // The expired 10M lot is reconciled away during the grant, so the stored
+    // balance ends at 40M rather than the pre-reconcile 50M.
+    expect(results[0]!.newBalance).toBe(40_000_000);
+
+    const [reloaded] = await db
+      .select()
+      .from(organizations)
+      .where(eq(organizations.id, organization.id))
+      .limit(1);
+    expect(reloaded!.total_microdollars_acquired - reloaded!.microdollars_used).toBe(40_000_000);
+  });
+
   it('records the reset window without granting when the balance already meets the allocation', async () => {
     const owner = await insertTestUser();
     const organization = await createTestOrganization(

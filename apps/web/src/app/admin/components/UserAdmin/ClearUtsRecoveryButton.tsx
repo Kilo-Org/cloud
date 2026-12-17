@@ -96,8 +96,8 @@ export default function ClearUtsRecoveryButton({ userId }: { userId: string }) {
             {stepUpRequired ? (
               <>
                 <p>
-                  Fresh passkey verification is required. Verify with your passkey or sign in
-                  again, then retry.
+                  Fresh passkey verification is required. Verify with your passkey or sign in again,
+                  then retry.
                 </p>
                 <UtsStepUpButton />
               </>

@@ -111,6 +111,7 @@ async function rotatedFamily(tx: UtsDb, tokenHash: Uint8Array, lock: boolean) {
       id: family.id,
       clientId: family.clientId,
       accountId: family.accountId,
+      serviceAccountId: family.serviceAccountId,
       active: sql<boolean>`${family.status} = 'active' AND ${gt(family.expiresAt, sql`now()`)}`,
     })
     .from(thirdPartyRotatedTokens)
@@ -292,7 +293,7 @@ export async function refreshThirdParty(
   });
   return {
     outcome: 'issued',
-    subjectId: grant.accountId,
+    subjectId: grant.serviceAccountId ?? grant.accountId,
     familyId: grant.id,
     orgId: grant.orgId,
     ssoOrganizationId: grant.ssoOrganizationId,

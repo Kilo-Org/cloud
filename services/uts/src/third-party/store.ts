@@ -79,6 +79,7 @@ export type GrantConsentInput = {
   orgId: string | null;
   /** A canonical scope set: unique and in ascending byte order. */
   scopes: readonly string[];
+  serviceAccountId?: string | null;
 };
 
 export type GrantConsentResult =

@@ -889,6 +889,43 @@ describe('sensitive steps', () => {
     });
   });
 
+  it('shares one isolated world and skips the frame tree across multi-target classification', async () => {
+    const session = createSession({
+      selectors: { '#first': { nodeId: 30 }, '#second': { nodeId: 31 } },
+    });
+    const sends: { readonly method: string }[] = [];
+    const counted: FakeGateSession = {
+      ...session,
+      send: (method, params) => {
+        sends.push({ method });
+
+        return session.send(method, params);
+      },
+    };
+    const frames = (): Promise<AgentFrameInventory> =>
+      Promise.resolve({
+        childSessions: new Map(),
+        complete: true,
+        frames: [{ id: 'main', origin: 'https://app.example.com', url: MAIN_URL }],
+      });
+    const result = await run({
+      args: {
+        fields: [
+          { name: 'First', target: '#first', type: 'textbox', value: 'one' },
+          { name: 'Second', target: '#second', type: 'textbox', value: 'two' },
+        ],
+      },
+      readFrames: frames,
+      session: counted,
+      toolName: 'browser_fill_form',
+    });
+
+    expect(result.ok).toBe(true);
+    expect(sends.some(entry => entry.method === 'Page.getFrameTree')).toBe(false);
+    expect(sends.filter(entry => entry.method === 'Page.createIsolatedWorld')).toHaveLength(1);
+    expect(sends.filter(entry => entry.method === 'DOM.resolveNode')).toHaveLength(2);
+  });
+
   it('refuses typing through a label into the password field it names without a step token', async () => {
     const label = fixtureElement(
       '<form><label id="pw-label" for="pw">Password</label><input id="pw" type="password"></form>',

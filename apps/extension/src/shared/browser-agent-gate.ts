@@ -570,9 +570,35 @@ const sensitiveStepFor = async (input: {
     return { origin: frameOrigin, reason: `typing into a field inside ${frameOrigin}` };
   }
 
+  // The debugger path already has the main frame from the frame list, so it creates one isolated
+  // world per call and shares it across every target instead of re-reading the frame tree each time.
+  const debuggerPath = input.session.isolatedProbe === undefined;
+  const mainFrameId = debuggerPath ? mainFrameOf(input.frames)?.id : undefined;
+  let executionContextId: number | undefined;
+  let contextRead = false;
+
   for (const target of targets) {
+    if (debuggerPath) {
+      if (!contextRead) {
+        contextRead = true;
+        executionContextId =
+          mainFrameId === undefined
+            ? undefined
+            : await frameExecutionContext(input.session, mainFrameId);
+      }
+
+      if (executionContextId === undefined) {
+        return { element: target, origin: input.origin, reason: SENSITIVE_REASON.unknownField };
+      }
+    }
+
+    const contextId = executionContextId;
     // eslint-disable-next-line no-await-in-loop -- one probe per targeted element, in argument order
-    const verdict = await classifyTargetElement(input.session, target);
+    const verdict = await classifyTargetElement(
+      input.session,
+      target,
+      debuggerPath && contextId !== undefined ? { executionContextId: contextId } : undefined
+    );
 
     if (verdict.kind === 'sensitive') {
       return { element: target, origin: input.origin, reason: verdict.reason };

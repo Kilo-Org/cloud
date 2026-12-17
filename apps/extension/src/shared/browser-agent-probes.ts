@@ -540,11 +540,17 @@ export const classifyFocusedElement = async (session: ProbeSession): Promise<Sen
 /**
  * Classifies one target element. It resolves and probes inside the frame's
  * isolated world, so page script cannot shadow `type`/`getAttribute`; any
- * failure is unknown (sensitive), never plain.
+ * failure is unknown (sensitive), never plain. A caller that already knows the
+ * main frame or holds an isolated execution context passes it so the probe does
+ * not issue another `Page.getFrameTree` or `Page.createIsolatedWorld` round-trip.
  */
 export const classifyTargetElement = async (
   session: ProbeSession,
-  target: string
+  target: string,
+  options?: {
+    readonly executionContextId?: number;
+    readonly frameId?: string;
+  }
 ): Promise<SensitiveVerdict> => {
   try {
     const resolved = await session.resolveTarget(target);
@@ -570,16 +576,20 @@ export const classifyTargetElement = async (
         : { cause: 'the target has no selector to probe', kind: 'unknown' };
     }
 
-    const frameId = await mainFrameId(session);
-
-    if (frameId === undefined) {
-      return { cause: 'the target frame could not be read', kind: 'unknown' };
-    }
-
-    const executionContextId = await frameExecutionContext(session, frameId);
+    let executionContextId = options?.executionContextId;
 
     if (executionContextId === undefined) {
-      return { cause: 'the target frame has no isolated world', kind: 'unknown' };
+      const frameId = options?.frameId ?? (await mainFrameId(session));
+
+      if (frameId === undefined) {
+        return { cause: 'the target frame could not be read', kind: 'unknown' };
+      }
+
+      executionContextId = await frameExecutionContext(session, frameId);
+
+      if (executionContextId === undefined) {
+        return { cause: 'the target frame has no isolated world', kind: 'unknown' };
+      }
     }
 
     const resolvedNode = resolveObjectSchema.safeParse(

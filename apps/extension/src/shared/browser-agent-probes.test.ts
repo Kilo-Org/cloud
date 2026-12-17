@@ -181,4 +181,42 @@ describe('sensitive classification', () => {
       reason: 'typing into a field inside a frame the page cannot read',
     });
   });
+
+  it('reuses a provided execution context without reading the frame tree or creating a world', async () => {
+    const { sends, session } = createSession({
+      'DOM.resolveNode': () => ({ object: { objectId: 'obj-9' } }),
+      'Runtime.callFunctionOn': () => ({ result: { value: PASSWORD } }),
+    });
+    const verdict = await classifyTargetElement(session, 'e12', { executionContextId: 42 });
+
+    expect(verdict).toStrictEqual({ kind: 'sensitive', reason: 'typing a password' });
+    expect(sends.some(entry => entry.method === 'Page.getFrameTree')).toBe(false);
+    expect(sends.some(entry => entry.method === 'Page.createIsolatedWorld')).toBe(false);
+    expect(sends).toContainEqual({
+      method: 'DOM.resolveNode',
+      params: { backendNodeId: 12, executionContextId: 42 },
+    });
+  });
+
+  it('creates the isolated world on a provided frame without reading the frame tree', async () => {
+    const { sends, session } = createSession(
+      targetHandlers({
+        'Page.createIsolatedWorld': () => ({ executionContextId: 33 }),
+        'DOM.resolveNode': () => ({ object: { objectId: 'obj-9' } }),
+        'Runtime.callFunctionOn': () => ({ result: { value: PASSWORD } }),
+      })
+    );
+    const verdict = await classifyTargetElement(session, 'e12', { frameId: 'child' });
+
+    expect(verdict).toStrictEqual({ kind: 'sensitive', reason: 'typing a password' });
+    expect(sends.some(entry => entry.method === 'Page.getFrameTree')).toBe(false);
+    expect(sends).toContainEqual({
+      method: 'Page.createIsolatedWorld',
+      params: { frameId: 'child', grantUniveralAccess: false, worldName: 'kilo-agent-probe' },
+    });
+    expect(sends).toContainEqual({
+      method: 'DOM.resolveNode',
+      params: { backendNodeId: 12, executionContextId: 33 },
+    });
+  });
 });

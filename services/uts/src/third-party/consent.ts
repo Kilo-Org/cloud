@@ -414,11 +414,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
       ) {
         return { status: 'denied' };
       }
-      const saMembership = await orgMembershipOf(
-        deps.ports.orgs,
-        requestedServiceAccountId,
-        orgId
-      );
+      const saMembership = await orgMembershipOf(deps.ports.orgs, requestedServiceAccountId, orgId);
       if (saMembership.kind !== 'ok') {
         return { status: 'denied' };
       }

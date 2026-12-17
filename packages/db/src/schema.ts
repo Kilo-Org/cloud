@@ -8566,6 +8566,15 @@ export const cloud_agent_pending_uploads = pgTable(
       .on(table.expires_at)
       .concurrently()
       .where(sql`${table.status} IN ('pending', 'released')`),
+    // The per-account pending ceiling counts live rows with
+    // `kilo_user_id = $1 AND status = 'pending'` while holding a per-user
+    // advisory lock. The composite index above cannot narrow past
+    // `message_uuid`, so this partial index keeps that count from scanning
+    // historical 'linked', 'released', and 'reaped' rows for the user.
+    index('IDX_cloud_agent_pending_uploads_user_pending')
+      .on(table.kilo_user_id)
+      .concurrently()
+      .where(sql`${table.status} = 'pending'`),
     check(
       'cloud_agent_pending_uploads_status_check',
       sql`${table.status} IN ('pending', 'linked', 'released', 'reaped')`

@@ -1273,6 +1273,33 @@ describe('sandbox v1 workspace spec', () => {
       type: 'session.prepare',
       spec: { directory: '/workspace' },
     });
+    if (frame?.type !== 'session.prepare') throw new Error('Expected a chat preparation');
+    // Every repository of the environment uses the workspace grant's alias, and the chat's own
+    // grant holds no repository authority.
+    const { workspaceAliases, chatGrants } = await runInDurableObject(
+      stub,
+      async (_instance, state) => {
+        const db = drizzle(state.storage, { logger: false });
+        const grant = readWorkspaceScmGrant(db);
+        if (grant === null) throw new Error('Expected a workspace grant');
+        return {
+          workspaceAliases: [
+            grant.scm.alias,
+            ...(grant.additionalRepositories ?? []).map(entry => entry.scm.alias),
+          ],
+          chatGrants: listScopeGrants(db),
+        };
+      }
+    );
+    expect(workspaceAliases).toHaveLength(2);
+    expect(frame.spec.git?.token).toBe(workspaceAliases[0]);
+    expect(frame.credentials?.git?.token).toBe(workspaceAliases[0]);
+    // Both repositories are on one host, which gets one Git record.
+    for (const entry of frame.credentials?.gitCredentials ?? [])
+      expect(workspaceAliases).toContain(entry.token);
+    expect(chatGrants).toHaveLength(1);
+    expect(chatGrants[0]).not.toHaveProperty('scm');
+    expect(chatGrants[0]).not.toHaveProperty('additionalRepositories');
     wrapper.close();
   });
 

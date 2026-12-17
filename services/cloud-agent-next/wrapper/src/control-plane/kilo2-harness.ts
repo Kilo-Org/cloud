@@ -66,11 +66,12 @@ function transientCatalogFailureKind(failure: CatalogFailure): ModelCatalogFailu
   return undefined;
 }
 /**
- * The Gateway catalog fetch continues in the background after the first
- * activation wait. Poll a still-settling empty catalog through that window
- * before deciding a review has no recoverable failure.
+ * One elapsed-time budget covers the model reads, status reads and sleeps of a
+ * pre-dispatch catalog check. The Gateway catalog fetch continues in the
+ * background after the first activation wait, so an empty list or an
+ * unavailable status RPC is polled only inside that budget.
  */
-const CATALOG_STATUS_SETTLE_ATTEMPTS = 40;
+const CATALOG_CHECK_BUDGET_MS = 10_000;
 const CATALOG_STATUS_SETTLE_DELAY_MS = 250;
 const mcpServerSchema = z.object({
   name: z.string(),
@@ -84,6 +85,7 @@ export function createKilo2Harness(options: {
   log?: (message: string) => void;
   onTerminalDiagnostic?: ControlDiagnosticReporter;
   wait?: (delayMs: number, signal?: AbortSignal) => Promise<void>;
+  catalogCheckBudgetMs?: number;
 }): Harness {
   const api = createKilo2Api(options.server);
   const { reads, session, list } = createKilo2Reads(api, options.directory);
@@ -127,17 +129,30 @@ export function createKilo2Harness(options: {
     input: HarnessSession & { model: string }
   ): Promise<ModelCatalogCheck> {
     input.signal?.throwIfAborted();
+    const deadline = Date.now() + (options.catalogCheckBudgetMs ?? CATALOG_CHECK_BUDGET_MS);
+    const requestSignal = (): AbortSignal => {
+      const timeout = AbortSignal.timeout(Math.max(1, deadline - Date.now()));
+      return input.signal === undefined ? timeout : AbortSignal.any([input.signal, timeout]);
+    };
     try {
-      for (let attempt = 0; ; attempt++) {
+      for (;;) {
         input.signal?.throwIfAborted();
+        if (Date.now() >= deadline) return { state: 'unavailable' };
         const catalog = modelCatalogSchema.parse(
-          await api.data(`/api/model?${locationQuery(input.directory)}`, { signal: input.signal })
+          await api.data(`/api/model?${locationQuery(input.directory)}`, {
+            signal: requestSignal(),
+          })
         );
         if (findCatalogModel(catalog, input.model)) {
           modelCatalogs.set(input.directory, catalog);
           return { state: 'ready' };
         }
-        const status = await readCatalogStatus(input);
+        if (Date.now() >= deadline) return { state: 'unavailable' };
+        const status = await readCatalogStatus({
+          sessionId: input.sessionId,
+          directory: input.directory,
+          signal: requestSignal(),
+        });
         input.signal?.throwIfAborted();
         const failure = status?.failure ?? undefined;
         if (failure) {
@@ -155,8 +170,9 @@ export function createKilo2Harness(options: {
         // pending startup. An unavailable status RPC or an empty catalog may
         // still move from pending to failed while the Gateway fetch runs.
         if (status !== undefined && catalog.length > 0) return { state: 'unavailable' };
-        if (attempt >= CATALOG_STATUS_SETTLE_ATTEMPTS - 1) return { state: 'unavailable' };
-        await wait(CATALOG_STATUS_SETTLE_DELAY_MS, input.signal);
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) return { state: 'unavailable' };
+        await wait(Math.min(CATALOG_STATUS_SETTLE_DELAY_MS, remaining), input.signal);
       }
     } catch {
       input.signal?.throwIfAborted();

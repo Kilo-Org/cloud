@@ -816,6 +816,12 @@ export function createTurnManager(deps: TurnManagerDeps) {
    * restart through the lifecycle owner, then the catalog is rechecked before
    * the same prompt is dispatched once. Every other path keeps its old result.
    */
+  function recoveryAbortOutcome(signal: AbortSignal): CatalogRecoveryOutcome {
+    return signal.reason instanceof Error && signal.reason.message === 'Prompt delivery timed out'
+      ? 'delivery_failed'
+      : 'cancelled';
+  }
+
   async function recoverReviewCatalogBeforeDispatch(
     turn: Turn,
     pending: PendingPrompt,
@@ -844,8 +850,8 @@ export function createTurnManager(deps: TurnManagerDeps) {
         signal
       );
       if (signal.aborted) {
-        outcome = 'cancelled';
-        log(`turn: catalog recovery cancelled session=${route.sessionId} phase=restart`);
+        outcome = recoveryAbortOutcome(signal);
+        log(`turn: catalog recovery aborted session=${route.sessionId} phase=restart`);
         return client;
       }
       if (restarted !== true) {
@@ -857,7 +863,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
       try {
         next = await runtime.ensure();
       } catch (error) {
-        outcome = signal.aborted ? 'cancelled' : 'restart_failed';
+        outcome = signal.aborted ? recoveryAbortOutcome(signal) : 'restart_failed';
         log(
           `turn: catalog recovery start failed session=${route.sessionId} error=${
             error instanceof Error ? error.message : String(error)
@@ -866,13 +872,13 @@ export function createTurnManager(deps: TurnManagerDeps) {
         return client;
       }
       if (signal.aborted || turns.get(route.sessionId) !== turn) {
-        outcome = 'cancelled';
+        outcome = signal.aborted ? recoveryAbortOutcome(signal) : 'cancelled';
         return next;
       }
       const verified = await probeReviewCatalog(next, route, model, signal);
       if (signal.aborted) {
-        outcome = 'cancelled';
-        log(`turn: catalog recovery cancelled session=${route.sessionId} phase=recheck`);
+        outcome = recoveryAbortOutcome(signal);
+        log(`turn: catalog recovery aborted session=${route.sessionId} phase=recheck`);
         return next;
       }
       outcome = verified.state === 'ready' ? 'recovered' : 'unresolved';

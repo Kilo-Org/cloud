@@ -3400,6 +3400,12 @@ describe('server control log routes', () => {
       status: undefined,
       level: 'warn',
     },
+    {
+      outcome: 'delivery_failed',
+      kind: 'http',
+      status: 500,
+      level: 'warn',
+    },
   ] as const)(
     'projects a catalog recovery outcome with subtype: $outcome',
     async ({ outcome, kind, status, level }) => {

@@ -67,6 +67,7 @@ export const catalogRecoveryOutcomeSchema = z.enum([
   'restart_failed',
   'unresolved',
   'cancelled',
+  'delivery_failed',
 ]);
 export type CatalogRecoveryOutcome = z.infer<typeof catalogRecoveryOutcomeSchema>;
 

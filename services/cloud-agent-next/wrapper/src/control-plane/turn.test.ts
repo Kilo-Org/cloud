@@ -7586,6 +7586,40 @@ describe('Code Review startup catalog recovery', () => {
     expect(h.client(spec).prompts).toHaveLength(0);
   });
 
+  it('records a delivery timeout during restart separately from cancellation', async () => {
+    const restart = Promise.withResolvers<boolean>();
+    const h = createHarness({
+      catalogCheck: async () => ({ state: 'transient_failure', kind: 'network' }),
+      catalogRestart: async () => restart.promise,
+    });
+    h.setExecutionTree(KILO_SESSION, []);
+    const spec = reviewSpec();
+    h.registerRoute(spec);
+    const previous = h.client(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    expect(h.catalogRestarts).toHaveLength(1);
+
+    h.advance(120_000);
+    h.manager.tick();
+    await settle();
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'failed', reason: 'prompt_failed' }]);
+    expect(h.diagnostics).toContainEqual({
+      event: 'wrapper.lifecycle',
+      fields: {
+        phase: 'catalog_recovery',
+        catalogFailureKind: 'network',
+        catalogRecoveryOutcome: 'delivery_failed',
+        sessionId: SESSION_ID,
+        kiloSessionId: KILO_SESSION,
+      },
+    });
+    restart.resolve(true);
+    await settle();
+    expect(previous.prompts).toHaveLength(0);
+    expect(h.client(spec).prompts).toHaveLength(0);
+  });
+
   it('preserves the initial-turn fence across a same-binding re-registration', async () => {
     const h = createHarness({ catalogCheck: async () => ({ state: 'ready' }) });
     h.setExecutionTree(KILO_SESSION, []);

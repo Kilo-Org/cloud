@@ -10,6 +10,7 @@ import {
   getApiRequestLogBlob,
 } from '@kilocode/web-shared/lib/r2/api-request-log';
 import { canCurrentUserExportApiRequestLogs } from '@/lib/admin/admin-permissions';
+import { isAppOriginRequest } from '@kilocode/web-shared/lib/admin/admin-guard';
 import {
   adminActionContextFromHeaders,
   auditedAdminRoute,
@@ -119,6 +120,9 @@ function after(row: Row) {
 export const GET = auditedAdminRoute(
   { kind: 'handler', actions: ['api_request_log.download'] },
   async (request: NextRequest) => {
+    if (!isAppOriginRequest(request.headers)) {
+      return jsonError('Cross-origin request refused', 403);
+    }
     const startedAt = Date.now();
     await connection();
 

@@ -521,15 +521,14 @@ describe('GET /api/organizations/[id]/defaults', () => {
     mockedGetModelIdToProviderSlugsIndex.mockResolvedValue(
       new Map([['example-provider/variant-model', new Set<string>()]])
     );
-    mockedGetProviderSlugsForModels.mockImplementation(async modelIds =>
-      new Map(
-        modelIds.map(modelId => [
-          modelId,
-          modelId === 'example-provider/variant-model'
-            ? new Set<string>()
-            : new Set(['openai']),
-        ])
-      )
+    mockedGetProviderSlugsForModels.mockImplementation(
+      async modelIds =>
+        new Map(
+          modelIds.map(modelId => [
+            modelId,
+            modelId === 'example-provider/variant-model' ? new Set<string>() : new Set(['openai']),
+          ])
+        )
     );
     mockedGetEnhancedOpenRouterModels.mockResolvedValue({
       data: [makeOpenRouterModel('example-provider/variant-model:free')],

@@ -3473,6 +3473,13 @@
       "when": 1797500000000,
       "tag": "0495_web_session_revoked_sessions_kilo_user_id_index",
       "breakpoints": true
+    },
+    {
+      "idx": 496,
+      "version": "7",
+      "when": 1797500000001,
+      "tag": "0496_cloud_agent_pending_uploads_user_pending_index",
+      "breakpoints": true
     }
   ]
 }

@@ -8556,6 +8556,13 @@ export const cloud_agent_pending_uploads = pgTable(
       table.message_uuid,
       table.status
     ),
+    // admitPendingUpload counts a user's pending uploads under a per-user
+    // advisory lock. The composite index above scans every historical row for
+    // that user; this partial index bounds it to active pending uploads.
+    index('IDX_cloud_agent_pending_uploads_user_pending')
+      .on(table.kilo_user_id)
+      .concurrently()
+      .where(sql`${table.status} = 'pending'`),
     // The hourly reaper scans
     // `status IN ('pending', 'released') AND expires_at < now()`, which the
     // composite index above cannot serve.

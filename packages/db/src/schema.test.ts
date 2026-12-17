@@ -1,12 +1,14 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { eq, inArray, sql } from 'drizzle-orm';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect, getTableConfig } from 'drizzle-orm/pg-core';
 import * as fs from 'fs';
 import * as path from 'path';
 import { generateDrizzleJson, generateMigration } from 'drizzle-kit/api';
 import * as schema from './schema';
 import { SCHEMA_CHECK_ENUMS } from './schema';
 import { createDrizzleClient } from './client';
-import { computeDatabaseUrl } from './database-url';
+import { computeDatabaseUrl, selectedPostgresUrlVariable } from './database-url';
 import {
   KiloPassCadence,
   KiloPassPaymentProvider,
@@ -17,8 +19,17 @@ import {
   UserDeletionStepStatus,
 } from './schema-types';
 
+// The database-backed suites only run when POSTGRES_URL is configured. The
+// schema-shape and migration assertions below need no database, so the suite can
+// still run in the DB-less workspace test matrix.
+const hasDatabase = Boolean(process.env[selectedPostgresUrlVariable()]);
+const describeDb = hasDatabase ? describe : describe.skip;
+const itDb = hasDatabase ? it : it.skip;
+
 const schemaTestDb = createDrizzleClient({
-  connectionString: computeDatabaseUrl(),
+  connectionString: hasDatabase
+    ? computeDatabaseUrl()
+    : 'postgres://schema-test:schema-test@localhost:1/schema-test',
   poolConfig: { application_name: 'db-schema-test', max: 1 },
 });
 
@@ -26,7 +37,7 @@ afterAll(async () => {
   await schemaTestDb.pool.end();
 });
 
-describe('kilocode_users pepper default', () => {
+describeDb('kilocode_users pepper default', () => {
   it('gives a new account a pepper so a rotation revokes every token it can mint', async () => {
     const pepperUserId = `oauth/schema-pepper-${crypto.randomUUID()}`;
     try {
@@ -51,7 +62,7 @@ describe('kilocode_users pepper default', () => {
   });
 });
 
-describe('cloud agent stacked workspace schema', () => {
+describeDb('cloud agent stacked workspace schema', () => {
   let userId: string;
   let otherUserId: string;
   let organizationId: string;
@@ -236,6 +247,158 @@ describe('cloud agent stacked workspace schema', () => {
   });
 });
 
+describe('cloud_agent_pending_uploads pending user index', () => {
+  const migrationTag = '0496_cloud_agent_pending_uploads_user_pending_index';
+  const indexName = 'IDX_cloud_agent_pending_uploads_user_pending';
+
+  it('declares the concurrent partial index and keeps existing indexes unchanged', () => {
+    const config = getTableConfig(schema.cloud_agent_pending_uploads);
+    const dialect = new PgDialect();
+    const indexDefinitions = new Map(
+      config.indexes.map(index => {
+        const where = index.config.where;
+        return [
+          index.config.name,
+          {
+            columns: index.config.columns.map(column => {
+              const name = (column as { name?: unknown }).name;
+              return typeof name === 'string' ? name : dialect.sqlToQuery(column as SQL).sql;
+            }),
+            unique: index.config.unique,
+            concurrently: index.config.concurrently,
+            where: where ? dialect.sqlToQuery(where).sql : null,
+          },
+        ];
+      })
+    );
+
+    expect(indexDefinitions.get(indexName)).toEqual({
+      columns: ['kilo_user_id'],
+      unique: false,
+      concurrently: true,
+      where: `"cloud_agent_pending_uploads"."status" = 'pending'`,
+    });
+    expect(indexDefinitions.get('IDX_cloud_agent_pending_uploads_user_message_status')).toEqual({
+      columns: ['kilo_user_id', 'message_uuid', 'status'],
+      unique: false,
+      concurrently: undefined,
+      where: null,
+    });
+    expect(indexDefinitions.get('IDX_cloud_agent_pending_uploads_expired')).toEqual({
+      columns: ['expires_at'],
+      unique: false,
+      concurrently: true,
+      where: `"cloud_agent_pending_uploads"."status" IN ('pending', 'released')`,
+    });
+    expect(config.columns.map(column => column.name)).toEqual([
+      'id',
+      'kilo_user_id',
+      'object_key',
+      'message_uuid',
+      'attachment_id',
+      'byte_size',
+      'status',
+      'created_at',
+      'expires_at',
+    ]);
+    expect(
+      config.checks.map(check => ({
+        name: check.name,
+        condition: dialect.sqlToQuery(check.value).sql,
+      }))
+    ).toContainEqual({
+      name: 'cloud_agent_pending_uploads_status_check',
+      condition: `"cloud_agent_pending_uploads"."status" IN ('pending', 'linked', 'released', 'reaped')`,
+    });
+  });
+
+  it('builds the pending user index retry-safely in migration 0496', () => {
+    const migration = fs.readFileSync(
+      path.join(__dirname, `migrations/${migrationTag}.sql`),
+      'utf8'
+    );
+    const statements = migration
+      .split('--> statement-breakpoint')
+      .map(statement => statement.trim());
+    expect(statements).toEqual([
+      'COMMIT;',
+      'SET statement_timeout = 0;',
+      'SET lock_timeout = 0;',
+      `DROP INDEX CONCURRENTLY IF EXISTS "${indexName}";`,
+      `CREATE INDEX CONCURRENTLY "${indexName}" ON "cloud_agent_pending_uploads" USING btree ("kilo_user_id") WHERE "cloud_agent_pending_uploads"."status" = 'pending';`,
+      'RESET lock_timeout;',
+      'RESET statement_timeout;',
+      'BEGIN;',
+    ]);
+  });
+
+  it('keeps migration 0496, the snapshot, the journal, and schema in sync', async () => {
+    const migrationsDir = path.join(__dirname, 'migrations');
+    const journal = JSON.parse(
+      fs.readFileSync(path.join(migrationsDir, 'meta', '_journal.json'), 'utf-8')
+    ) as { entries: { idx: number; when: number; tag: string }[] };
+    const entry = journal.entries.find(candidate => candidate.tag === migrationTag);
+    expect(entry).toBeDefined();
+    if (!entry) throw new Error('missing journal entry');
+    expect(entry.idx).toBe(496);
+    for (const earlier of journal.entries.slice(0, journal.entries.indexOf(entry))) {
+      expect(entry.when).toBeGreaterThan(earlier.when);
+    }
+
+    const previous = journal.entries.find(candidate => candidate.idx === entry.idx - 1);
+    if (!previous) throw new Error('missing previous journal entry');
+    const previousSnapshot = JSON.parse(
+      fs.readFileSync(
+        path.join(
+          migrationsDir,
+          'meta',
+          `${previous.idx.toString().padStart(4, '0')}_snapshot.json`
+        ),
+        'utf-8'
+      )
+    ) as { id: string };
+    const currentSnapshot = JSON.parse(
+      fs.readFileSync(
+        path.join(migrationsDir, 'meta', `${entry.idx.toString().padStart(4, '0')}_snapshot.json`),
+        'utf-8'
+      )
+    ) as {
+      id: string;
+      prevId: string;
+      tables: Record<string, { indexes: Record<string, unknown> }>;
+    };
+    expect(currentSnapshot.prevId).toBe(previousSnapshot.id);
+    expect(
+      currentSnapshot.tables['public.cloud_agent_pending_uploads']?.indexes[indexName]
+    ).toEqual({
+      name: indexName,
+      columns: [{ expression: 'kilo_user_id', isExpression: false, asc: true, nulls: 'last' }],
+      isUnique: false,
+      where: `"cloud_agent_pending_uploads"."status" = 'pending'`,
+      concurrently: true,
+      method: 'btree',
+      with: {},
+    });
+
+    const latestEntry = journal.entries[journal.entries.length - 1];
+    if (!latestEntry) throw new Error('missing latest journal entry');
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-redundant-type-constituents -- drizzle-kit API types
+    const latestSnapshot: Parameters<typeof generateMigration>[0] & { id: string } = JSON.parse(
+      fs.readFileSync(
+        path.join(
+          migrationsDir,
+          'meta',
+          `${latestEntry.idx.toString().padStart(4, '0')}_snapshot.json`
+        ),
+        'utf-8'
+      )
+    );
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-member-access -- drizzle-kit API types
+    const currentSchema = generateDrizzleJson(schema, latestSnapshot.id);
+    expect(await generateMigration(latestSnapshot, currentSchema)).toEqual([]);
+  });
+});
+
 it('migration 0345 preserves retry safety around its concurrent indexes', () => {
   const migration = fs.readFileSync(
     path.join(__dirname, 'migrations/0345_cloud_agent_stacked_workspaces.sql'),
@@ -392,7 +555,7 @@ describe('migration 0455 makes the webhook event bodies nullable', () => {
     expect(doBlock).toMatch(/END \$\$;$/);
   });
 
-  it('leaves payload and headers nullable on the table and every partition', async () => {
+  itDb('leaves payload and headers nullable on the table and every partition', async () => {
     const columns = await schemaTestDb.db.execute<{
       relation: string;
       name: string;
@@ -413,7 +576,7 @@ describe('migration 0455 makes the webhook event bodies nullable', () => {
     expect(columns.rows.filter(column => column.not_null)).toEqual([]);
   });
 
-  it('takes no lock on a retry and stores NULL bodies', async () => {
+  itDb('takes no lock on a retry and stores NULL bodies', async () => {
     const rollback = new Error('rollback webhook_events_v2 migration retry');
     await expect(
       schemaTestDb.db.transaction(async tx => {
@@ -448,7 +611,7 @@ describe('migration 0455 makes the webhook event bodies nullable', () => {
   });
 });
 
-it('migration 0384 keeps insert-triggered autovacuum frequent on microdollar_usage', async () => {
+itDb('migration 0384 keeps insert-triggered autovacuum frequent on microdollar_usage', async () => {
   const result = await schemaTestDb.db.execute<{ reloptions: string[] | null }>(sql`
     SELECT reloptions FROM pg_class WHERE oid = to_regclass('public.microdollar_usage')
   `);
@@ -460,7 +623,7 @@ it('migration 0384 keeps insert-triggered autovacuum frequent on microdollar_usa
   );
 });
 
-it('migration 0436 freezes usage rows early and throttles their vacuum', async () => {
+itDb('migration 0436 freezes usage rows early and throttles their vacuum', async () => {
   const result = await schemaTestDb.db.execute<{
     relname: string;
     reloptions: string[] | null;
@@ -483,21 +646,23 @@ it('migration 0436 freezes usage rows early and throttles their vacuum', async (
   expect(byName.get('microdollar_usage_metadata')).toEqual(expected);
 });
 
-it('migration 0463 drops the unused abuse classification index', async () => {
+itDb('migration 0463 drops the unused abuse classification index', async () => {
   const result = await schemaTestDb.db.execute<{ index: string | null }>(sql`
     SELECT to_regclass('public.idx_abuse_classification')::text AS index
   `);
   expect(result.rows).toEqual([{ index: null }]);
 });
 
-it('migration 0464 drops the abuse classification column and the index that carried it', async () => {
-  const result = await schemaTestDb.db.execute<{
-    agg_index: string | null;
-    usage_column: boolean;
-    view_column: boolean;
-    has_usage_default: string | null;
-    has_usage_not_null: boolean | null;
-  }>(sql`
+itDb(
+  'migration 0464 drops the abuse classification column and the index that carried it',
+  async () => {
+    const result = await schemaTestDb.db.execute<{
+      agg_index: string | null;
+      usage_column: boolean;
+      view_column: boolean;
+      has_usage_default: string | null;
+      has_usage_not_null: boolean | null;
+    }>(sql`
     SELECT
       to_regclass('public.idx_kilo_user_id_abuse_agg1')::text AS agg_index,
       EXISTS (
@@ -517,18 +682,19 @@ it('migration 0464 drops the abuse classification column and the index that carr
         WHERE table_schema = 'public' AND table_name = 'kilocode_users'
           AND column_name = 'has_usage') AS has_usage_not_null
   `);
-  expect(result.rows).toEqual([
-    {
-      agg_index: null,
-      usage_column: false,
-      view_column: false,
-      has_usage_default: 'false',
-      has_usage_not_null: true,
-    },
-  ]);
-});
+    expect(result.rows).toEqual([
+      {
+        agg_index: null,
+        usage_column: false,
+        view_column: false,
+        has_usage_default: 'false',
+        has_usage_not_null: true,
+      },
+    ]);
+  }
+);
 
-it('migration 0462 builds the production microdollar_usage organization index', async () => {
+itDb('migration 0462 builds the production microdollar_usage organization index', async () => {
   const result = await schemaTestDb.db.execute<{ indexdef: string; indisvalid: boolean }>(sql`
     SELECT pg_get_indexdef(x.indexrelid) AS indexdef, x.indisvalid
     FROM pg_index x
@@ -543,340 +709,354 @@ it('migration 0462 builds the production microdollar_usage organization index', 
   ]);
 });
 
-it('migration 0345 backfills old owners and folders to activity and copies built-in agent overrides', async () => {
-  const migration = fs.readFileSync(
-    path.join(__dirname, 'migrations/0345_cloud_agent_stacked_workspaces.sql'),
-    'utf8'
-  );
-  const backfills = migration
-    .split('-->  statement-breakpoint')
-    .slice(1)
-    .map(statement => statement.trim());
-  expect(backfills).toHaveLength(3);
-  expect(backfills[0]).toContain('INSERT INTO "cloud_agent_user_settings"');
-  expect(backfills[1]).toContain('FROM "cloud_agent_builtin_agent_settings"');
-  expect(backfills[2]).toContain('UPDATE "cloud_agent_workspace_folders"');
+itDb(
+  'migration 0345 backfills old owners and folders to activity and copies built-in agent overrides',
+  async () => {
+    const migration = fs.readFileSync(
+      path.join(__dirname, 'migrations/0345_cloud_agent_stacked_workspaces.sql'),
+      'utf8'
+    );
+    const backfills = migration
+      .split('-->  statement-breakpoint')
+      .slice(1)
+      .map(statement => statement.trim());
+    expect(backfills).toHaveLength(3);
+    expect(backfills[0]).toContain('INSERT INTO "cloud_agent_user_settings"');
+    expect(backfills[1]).toContain('FROM "cloud_agent_builtin_agent_settings"');
+    expect(backfills[2]).toContain('UPDATE "cloud_agent_workspace_folders"');
 
-  await schemaTestDb.db.transaction(async tx => {
-    for (const table of [
-      'cloud_agent_user_settings',
-      'cloud_agent_builtin_agent_settings',
-      'cloud_agent_worktrees',
-      'cloud_agent_workspace_folders',
-    ]) {
-      await tx.execute(
-        sql.raw(`CREATE TEMP TABLE ${table} (LIKE public.${table} INCLUDING ALL) ON COMMIT DROP`)
-      );
-    }
-    const organizationId = crypto.randomUUID();
-    await tx.insert(schema.cloud_agent_worktrees).values([
-      { worktree_id: 'old-personal-one', kilo_user_id: 'oauth/old-owner' },
-      { worktree_id: 'old-personal-two', kilo_user_id: 'oauth/old-owner' },
-      { worktree_id: 'old-org', kilo_user_id: 'oauth/old-owner', organization_id: organizationId },
-      { worktree_id: 'old-other-owner', kilo_user_id: 'oauth/other-owner' },
-      { worktree_id: 'old-explicit-preference', kilo_user_id: 'oauth/explicit-owner' },
-    ]);
-    await tx.insert(schema.cloud_agent_user_settings).values({
-      kilo_user_id: 'oauth/explicit-owner',
-      workspace_order: 'created',
-    });
-    const oldOwnerAgents = { explore: { model: 'kilo/anthropic/claude-haiku-4.5' } };
-    const agentsOnlyAgents = { plan: { disable: true } };
-    await tx.insert(schema.cloud_agent_builtin_agent_settings).values([
-      { user_id: 'oauth/old-owner', agents: oldOwnerAgents },
-      { user_id: 'oauth/agents-only-owner', agents: agentsOnlyAgents },
-    ]);
-    const oldFolders = await tx
-      .insert(schema.cloud_agent_workspace_folders)
-      .values([
-        { kilo_user_id: 'oauth/old-owner', name: 'Old personal', position: 0 },
+    await schemaTestDb.db.transaction(async tx => {
+      for (const table of [
+        'cloud_agent_user_settings',
+        'cloud_agent_builtin_agent_settings',
+        'cloud_agent_worktrees',
+        'cloud_agent_workspace_folders',
+      ]) {
+        await tx.execute(
+          sql.raw(`CREATE TEMP TABLE ${table} (LIKE public.${table} INCLUDING ALL) ON COMMIT DROP`)
+        );
+      }
+      const organizationId = crypto.randomUUID();
+      await tx.insert(schema.cloud_agent_worktrees).values([
+        { worktree_id: 'old-personal-one', kilo_user_id: 'oauth/old-owner' },
+        { worktree_id: 'old-personal-two', kilo_user_id: 'oauth/old-owner' },
         {
+          worktree_id: 'old-org',
           kilo_user_id: 'oauth/old-owner',
           organization_id: organizationId,
-          name: 'Old organization',
-          position: 0,
         },
-        { kilo_user_id: 'oauth/folder-only-owner', name: 'No worktree', position: 0 },
-      ])
-      .returning();
-    for (const statement of backfills) await tx.execute(sql.raw(statement));
-    const settings = await tx.select().from(schema.cloud_agent_user_settings);
-    expect(settings).toHaveLength(4);
-    expect(settings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          kilo_user_id: 'oauth/old-owner',
-          workspace_order: 'activity',
-          builtin_agents: oldOwnerAgents,
-        }),
-        expect.objectContaining({
-          kilo_user_id: 'oauth/other-owner',
-          workspace_order: 'activity',
-          builtin_agents: {},
-        }),
-        expect.objectContaining({
-          kilo_user_id: 'oauth/explicit-owner',
-          workspace_order: 'created',
-          builtin_agents: {},
-        }),
-        expect.objectContaining({
-          kilo_user_id: 'oauth/agents-only-owner',
-          workspace_order: 'manual',
-          builtin_agents: agentsOnlyAgents,
-        }),
-      ])
-    );
-    const updatedFolders = await tx.select().from(schema.cloud_agent_workspace_folders);
-    expect(updatedFolders).toHaveLength(oldFolders.length);
-    for (const folder of oldFolders) {
-      expect(updatedFolders).toContainEqual({ ...folder, sort_mode: 'activity' });
-    }
-    const [newSettings] = await tx
-      .insert(schema.cloud_agent_user_settings)
-      .values({ kilo_user_id: 'oauth/new-owner' })
-      .returning();
-    expect(newSettings).toMatchObject({ workspace_order: 'manual', builtin_agents: {} });
-    const [newFolder] = await tx
-      .insert(schema.cloud_agent_workspace_folders)
-      .values({ kilo_user_id: 'oauth/new-owner', name: 'New folder', position: 0 })
-      .returning();
-    expect(newFolder).toMatchObject({ kind: 'manual', smart_preset: null, sort_mode: 'manual' });
-  });
-});
-
-it('webhook profile migration preserves saved rows and only relaxes the explicit profile requirement', async () => {
-  const migration = fs.readFileSync(
-    path.join(__dirname, 'migrations/0297_white_lenny_balinger.sql'),
-    'utf8'
-  );
-  await schemaTestDb.db.transaction(async tx => {
-    // A temporary clone isolates the migration from the real shared table.
-    await tx.execute(
-      sql.raw(
-        'CREATE TEMP TABLE cloud_agent_webhook_triggers (LIKE public.cloud_agent_webhook_triggers INCLUDING ALL) ON COMMIT DROP'
-      )
-    );
-    await tx.execute(
-      sql.raw(
-        'ALTER TABLE cloud_agent_webhook_triggers DROP CONSTRAINT "CHK_cloud_agent_webhook_triggers_cloud_agent_fields"'
-      )
-    );
-    await tx.execute(
-      sql.raw(
-        `ALTER TABLE cloud_agent_webhook_triggers ADD CONSTRAINT "CHK_cloud_agent_webhook_triggers_cloud_agent_fields" CHECK (target_type != 'cloud_agent' OR (github_repo IS NOT NULL AND profile_id IS NOT NULL))`
-      )
-    );
-    await tx.execute(sql`INSERT INTO cloud_agent_webhook_triggers (trigger_id, user_id, github_repo, profile_id)
-      VALUES ('saved-trigger', 'oauth/migration-user', 'owner/repo', '00000000-0000-4000-8000-000000000001')`);
-    const before = await tx.execute(sql`SELECT * FROM cloud_agent_webhook_triggers`);
-    for (const statement of migration.split('--> statement-breakpoint')) {
-      if (statement.trim()) await tx.execute(sql.raw(statement));
-    }
-    const after = await tx.execute(sql`SELECT * FROM cloud_agent_webhook_triggers`);
-    expect(after.rows).toEqual(before.rows);
-    await tx.execute(sql`INSERT INTO cloud_agent_webhook_triggers (trigger_id, user_id, github_repo)
-      VALUES ('no-profile', 'oauth/migration-user', 'owner/repo')`);
-    const optional = await tx.execute(
-      sql`SELECT profile_id FROM cloud_agent_webhook_triggers WHERE trigger_id = 'no-profile'`
-    );
-    expect(optional.rows).toEqual([{ profile_id: null }]);
-    await expect(
-      tx.transaction(async nested => {
-        await nested.execute(sql`INSERT INTO cloud_agent_webhook_triggers (trigger_id, user_id)
-        VALUES ('no-repo', 'oauth/migration-user')`);
-      })
-    ).rejects.toThrow();
-    await expect(
-      tx.transaction(async nested => {
-        await nested.execute(sql`INSERT INTO cloud_agent_webhook_triggers (trigger_id, github_repo)
-        VALUES ('no-owner', 'owner/repo')`);
-      })
-    ).rejects.toThrow();
-    await expect(
-      tx.transaction(async nested => {
-        await nested.execute(sql`INSERT INTO cloud_agent_webhook_triggers (trigger_id, user_id, target_type)
-        VALUES ('no-instance', 'oauth/migration-user', 'kiloclaw_chat')`);
-      })
-    ).rejects.toThrow();
-  });
-});
-
-it('migration 0239 executes the deterministic GitHub installation backfill idempotently', async () => {
-  const migration = fs.readFileSync(
-    path.join(__dirname, 'migrations/0239_old_hemingway.sql'),
-    'utf8'
-  );
-  const dml = migration
-    .split('-->  statement-breakpoint')
-    .map(statement => statement.trim())
-    .filter(statement => statement.startsWith('WITH eligible AS'));
-  expect(dml).toHaveLength(2);
-  expect(dml[0]).toContain('INSERT INTO github_app_installations');
-  expect(dml[1]).toContain('UPDATE platform_integrations');
-  const rollback = new Error('rollback migration 0238 execution test');
-  await expect(
-    schemaTestDb.db.transaction(async tx => {
-      const userId = `github-migration-${crypto.randomUUID()}`;
-      await tx.insert(schema.kilocode_users).values({
-        id: userId,
-        google_user_email: `${userId}@example.com`,
-        google_user_name: 'GitHub migration test',
-        google_user_image_url: '',
-        stripe_customer_id: `cus_${crypto.randomUUID()}`,
+        { worktree_id: 'old-other-owner', kilo_user_id: 'oauth/other-owner' },
+        { worktree_id: 'old-explicit-preference', kilo_user_id: 'oauth/explicit-owner' },
+      ]);
+      await tx.insert(schema.cloud_agent_user_settings).values({
+        kilo_user_id: 'oauth/explicit-owner',
+        workspace_order: 'created',
       });
-      const otherUserId = `github-migration-${crypto.randomUUID()}`;
-      await tx.insert(schema.kilocode_users).values({
-        id: otherUserId,
-        google_user_email: `${otherUserId}@example.com`,
-        google_user_name: 'GitHub migration peer',
-        google_user_image_url: '',
-        stripe_customer_id: `cus_${crypto.randomUUID()}`,
-      });
-      const prefix = Date.now().toString();
-      const ids = {
-        standard: `${prefix}01`,
-        lite: `${prefix}02`,
-        preexisting: `${prefix}03`,
-        malformed: `bad-${prefix}`,
-        inactive: `${prefix}04`,
-        suspended: `${prefix}05`,
-        authInvalid: `${prefix}06`,
-        disconnected: `${prefix}07`,
-        nonApp: `${prefix}08`,
-        ambiguous: `${prefix}09`,
-        deduplicated: `${prefix}10`,
-      };
-      const [preexisting] = await tx
-        .insert(schema.github_app_installations)
-        .values({
-          github_app_type: 'standard',
-          installation_id: ids.preexisting,
-          lifecycle_state: 'active',
-        })
-        .returning();
-      const base = {
-        owned_by_user_id: userId,
-        platform: 'github',
-        integration_type: 'app',
-        integration_status: 'active',
-      } as const;
-      const fixtures = await tx
-        .insert(schema.platform_integrations)
+      const oldOwnerAgents = { explore: { model: 'kilo/anthropic/claude-haiku-4.5' } };
+      const agentsOnlyAgents = { plan: { disable: true } };
+      await tx.insert(schema.cloud_agent_builtin_agent_settings).values([
+        { user_id: 'oauth/old-owner', agents: oldOwnerAgents },
+        { user_id: 'oauth/agents-only-owner', agents: agentsOnlyAgents },
+      ]);
+      const oldFolders = await tx
+        .insert(schema.cloud_agent_workspace_folders)
         .values([
-          { ...base, platform_installation_id: ids.standard, github_app_type: null },
-          { ...base, platform_installation_id: ids.lite, github_app_type: 'lite' },
-          { ...base, platform_installation_id: ids.preexisting, github_app_type: 'standard' },
-          { ...base, platform_installation_id: ids.malformed, github_app_type: 'standard' },
+          { kilo_user_id: 'oauth/old-owner', name: 'Old personal', position: 0 },
           {
-            ...base,
-            platform_installation_id: ids.inactive,
-            github_app_type: 'standard',
-            integration_status: 'suspended',
+            kilo_user_id: 'oauth/old-owner',
+            organization_id: organizationId,
+            name: 'Old organization',
+            position: 0,
           },
-          {
-            ...base,
-            platform_installation_id: ids.suspended,
-            github_app_type: 'standard',
-            suspended_at: new Date().toISOString(),
-            suspended_by: 'github_suspended',
-          },
-          {
-            ...base,
-            platform_installation_id: ids.authInvalid,
-            github_app_type: 'standard',
-            auth_invalid_at: new Date().toISOString(),
-            auth_invalid_reason: 'test',
-          },
-          {
-            ...base,
-            platform_installation_id: ids.disconnected,
-            github_app_type: 'standard',
-            github_disconnected_at: new Date().toISOString(),
-          },
-          {
-            ...base,
-            platform_installation_id: ids.nonApp,
-            github_app_type: 'standard',
-            integration_type: 'token',
-          },
-          { ...base, platform_installation_id: ids.ambiguous, github_app_type: null },
-          {
-            ...base,
-            owned_by_user_id: otherUserId,
-            platform_installation_id: ids.ambiguous,
-            github_app_type: 'standard',
-          },
-          {
-            ...base,
-            platform_installation_id: null,
-            github_app_type: 'standard',
-            integration_status: 'suspended',
-            suspended_at: new Date().toISOString(),
-            suspended_by: 'migration-0205-github-dedup',
-            metadata: { github_dedup: { original_installation_id: ids.deduplicated } },
-          },
+          { kilo_user_id: 'oauth/folder-only-owner', name: 'No worktree', position: 0 },
         ])
         .returning();
-      for (const statement of dml) await tx.execute(sql.raw(statement));
-      const firstCanonicalCount = await tx
-        .select({ count: sql<number>`count(*)::int` })
-        .from(schema.github_app_installations);
-      const linked = await tx
-        .select()
-        .from(schema.platform_integrations)
-        .where(eq(schema.platform_integrations.owned_by_user_id, userId));
-      const linkedIds = linked
-        .filter(row => row.github_installation_id)
-        .map(row => row.platform_installation_id);
-      expect(linkedIds.sort()).toEqual([ids.lite, ids.preexisting, ids.standard].sort());
-      expect(
-        linked.find(row => row.platform_installation_id === ids.preexisting)?.github_installation_id
-      ).toBe(preexisting.id);
-      const canonicalRows = await tx
-        .select({
-          id: schema.github_app_installations.id,
-          appType: schema.github_app_installations.github_app_type,
-          installationId: schema.github_app_installations.installation_id,
-        })
-        .from(schema.github_app_installations)
-        .where(inArray(schema.github_app_installations.installation_id, Object.values(ids)));
-      expect(
-        canonicalRows
-          .map(row => ({ appType: row.appType, installationId: row.installationId }))
-          .sort((left, right) => left.installationId.localeCompare(right.installationId))
-      ).toEqual(
-        [
-          { appType: 'standard', installationId: ids.standard },
-          { appType: 'lite', installationId: ids.lite },
-          { appType: 'standard', installationId: ids.preexisting },
-        ].sort((left, right) => left.installationId.localeCompare(right.installationId))
+      for (const statement of backfills) await tx.execute(sql.raw(statement));
+      const settings = await tx.select().from(schema.cloud_agent_user_settings);
+      expect(settings).toHaveLength(4);
+      expect(settings).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            kilo_user_id: 'oauth/old-owner',
+            workspace_order: 'activity',
+            builtin_agents: oldOwnerAgents,
+          }),
+          expect.objectContaining({
+            kilo_user_id: 'oauth/other-owner',
+            workspace_order: 'activity',
+            builtin_agents: {},
+          }),
+          expect.objectContaining({
+            kilo_user_id: 'oauth/explicit-owner',
+            workspace_order: 'created',
+            builtin_agents: {},
+          }),
+          expect.objectContaining({
+            kilo_user_id: 'oauth/agents-only-owner',
+            workspace_order: 'manual',
+            builtin_agents: agentsOnlyAgents,
+          }),
+        ])
       );
-      for (const excluded of [
-        ids.malformed,
-        ids.inactive,
-        ids.suspended,
-        ids.authInvalid,
-        ids.disconnected,
-        ids.deduplicated,
-        ids.nonApp,
-        ids.ambiguous,
-      ]) {
-        expect(canonicalRows.some(row => row.installationId === excluded)).toBe(false);
+      const updatedFolders = await tx.select().from(schema.cloud_agent_workspace_folders);
+      expect(updatedFolders).toHaveLength(oldFolders.length);
+      for (const folder of oldFolders) {
+        expect(updatedFolders).toContainEqual({ ...folder, sort_mode: 'activity' });
       }
-      for (const statement of dml) await tx.execute(sql.raw(statement));
-      const secondCanonicalCount = await tx
-        .select({ count: sql<number>`count(*)::int` })
-        .from(schema.github_app_installations);
-      expect(secondCanonicalCount).toEqual(firstCanonicalCount);
-      const rebound = await tx
-        .select()
-        .from(schema.platform_integrations)
-        .where(eq(schema.platform_integrations.id, fixtures[2]?.id ?? ''));
-      expect(rebound[0]?.github_installation_id).toBe(preexisting.id);
-      throw rollback;
-    })
-  ).rejects.toBe(rollback);
-});
+      const [newSettings] = await tx
+        .insert(schema.cloud_agent_user_settings)
+        .values({ kilo_user_id: 'oauth/new-owner' })
+        .returning();
+      expect(newSettings).toMatchObject({ workspace_order: 'manual', builtin_agents: {} });
+      const [newFolder] = await tx
+        .insert(schema.cloud_agent_workspace_folders)
+        .values({ kilo_user_id: 'oauth/new-owner', name: 'New folder', position: 0 })
+        .returning();
+      expect(newFolder).toMatchObject({ kind: 'manual', smart_preset: null, sort_mode: 'manual' });
+    });
+  }
+);
+
+itDb(
+  'webhook profile migration preserves saved rows and only relaxes the explicit profile requirement',
+  async () => {
+    const migration = fs.readFileSync(
+      path.join(__dirname, 'migrations/0297_white_lenny_balinger.sql'),
+      'utf8'
+    );
+    await schemaTestDb.db.transaction(async tx => {
+      // A temporary clone isolates the migration from the real shared table.
+      await tx.execute(
+        sql.raw(
+          'CREATE TEMP TABLE cloud_agent_webhook_triggers (LIKE public.cloud_agent_webhook_triggers INCLUDING ALL) ON COMMIT DROP'
+        )
+      );
+      await tx.execute(
+        sql.raw(
+          'ALTER TABLE cloud_agent_webhook_triggers DROP CONSTRAINT "CHK_cloud_agent_webhook_triggers_cloud_agent_fields"'
+        )
+      );
+      await tx.execute(
+        sql.raw(
+          `ALTER TABLE cloud_agent_webhook_triggers ADD CONSTRAINT "CHK_cloud_agent_webhook_triggers_cloud_agent_fields" CHECK (target_type != 'cloud_agent' OR (github_repo IS NOT NULL AND profile_id IS NOT NULL))`
+        )
+      );
+      await tx.execute(sql`INSERT INTO cloud_agent_webhook_triggers (trigger_id, user_id, github_repo, profile_id)
+      VALUES ('saved-trigger', 'oauth/migration-user', 'owner/repo', '00000000-0000-4000-8000-000000000001')`);
+      const before = await tx.execute(sql`SELECT * FROM cloud_agent_webhook_triggers`);
+      for (const statement of migration.split('--> statement-breakpoint')) {
+        if (statement.trim()) await tx.execute(sql.raw(statement));
+      }
+      const after = await tx.execute(sql`SELECT * FROM cloud_agent_webhook_triggers`);
+      expect(after.rows).toEqual(before.rows);
+      await tx.execute(sql`INSERT INTO cloud_agent_webhook_triggers (trigger_id, user_id, github_repo)
+      VALUES ('no-profile', 'oauth/migration-user', 'owner/repo')`);
+      const optional = await tx.execute(
+        sql`SELECT profile_id FROM cloud_agent_webhook_triggers WHERE trigger_id = 'no-profile'`
+      );
+      expect(optional.rows).toEqual([{ profile_id: null }]);
+      await expect(
+        tx.transaction(async nested => {
+          await nested.execute(sql`INSERT INTO cloud_agent_webhook_triggers (trigger_id, user_id)
+        VALUES ('no-repo', 'oauth/migration-user')`);
+        })
+      ).rejects.toThrow();
+      await expect(
+        tx.transaction(async nested => {
+          await nested.execute(sql`INSERT INTO cloud_agent_webhook_triggers (trigger_id, github_repo)
+        VALUES ('no-owner', 'owner/repo')`);
+        })
+      ).rejects.toThrow();
+      await expect(
+        tx.transaction(async nested => {
+          await nested.execute(sql`INSERT INTO cloud_agent_webhook_triggers (trigger_id, user_id, target_type)
+        VALUES ('no-instance', 'oauth/migration-user', 'kiloclaw_chat')`);
+        })
+      ).rejects.toThrow();
+    });
+  }
+);
+
+itDb(
+  'migration 0239 executes the deterministic GitHub installation backfill idempotently',
+  async () => {
+    const migration = fs.readFileSync(
+      path.join(__dirname, 'migrations/0239_old_hemingway.sql'),
+      'utf8'
+    );
+    const dml = migration
+      .split('-->  statement-breakpoint')
+      .map(statement => statement.trim())
+      .filter(statement => statement.startsWith('WITH eligible AS'));
+    expect(dml).toHaveLength(2);
+    expect(dml[0]).toContain('INSERT INTO github_app_installations');
+    expect(dml[1]).toContain('UPDATE platform_integrations');
+    const rollback = new Error('rollback migration 0238 execution test');
+    await expect(
+      schemaTestDb.db.transaction(async tx => {
+        const userId = `github-migration-${crypto.randomUUID()}`;
+        await tx.insert(schema.kilocode_users).values({
+          id: userId,
+          google_user_email: `${userId}@example.com`,
+          google_user_name: 'GitHub migration test',
+          google_user_image_url: '',
+          stripe_customer_id: `cus_${crypto.randomUUID()}`,
+        });
+        const otherUserId = `github-migration-${crypto.randomUUID()}`;
+        await tx.insert(schema.kilocode_users).values({
+          id: otherUserId,
+          google_user_email: `${otherUserId}@example.com`,
+          google_user_name: 'GitHub migration peer',
+          google_user_image_url: '',
+          stripe_customer_id: `cus_${crypto.randomUUID()}`,
+        });
+        const prefix = Date.now().toString();
+        const ids = {
+          standard: `${prefix}01`,
+          lite: `${prefix}02`,
+          preexisting: `${prefix}03`,
+          malformed: `bad-${prefix}`,
+          inactive: `${prefix}04`,
+          suspended: `${prefix}05`,
+          authInvalid: `${prefix}06`,
+          disconnected: `${prefix}07`,
+          nonApp: `${prefix}08`,
+          ambiguous: `${prefix}09`,
+          deduplicated: `${prefix}10`,
+        };
+        const [preexisting] = await tx
+          .insert(schema.github_app_installations)
+          .values({
+            github_app_type: 'standard',
+            installation_id: ids.preexisting,
+            lifecycle_state: 'active',
+          })
+          .returning();
+        const base = {
+          owned_by_user_id: userId,
+          platform: 'github',
+          integration_type: 'app',
+          integration_status: 'active',
+        } as const;
+        const fixtures = await tx
+          .insert(schema.platform_integrations)
+          .values([
+            { ...base, platform_installation_id: ids.standard, github_app_type: null },
+            { ...base, platform_installation_id: ids.lite, github_app_type: 'lite' },
+            { ...base, platform_installation_id: ids.preexisting, github_app_type: 'standard' },
+            { ...base, platform_installation_id: ids.malformed, github_app_type: 'standard' },
+            {
+              ...base,
+              platform_installation_id: ids.inactive,
+              github_app_type: 'standard',
+              integration_status: 'suspended',
+            },
+            {
+              ...base,
+              platform_installation_id: ids.suspended,
+              github_app_type: 'standard',
+              suspended_at: new Date().toISOString(),
+              suspended_by: 'github_suspended',
+            },
+            {
+              ...base,
+              platform_installation_id: ids.authInvalid,
+              github_app_type: 'standard',
+              auth_invalid_at: new Date().toISOString(),
+              auth_invalid_reason: 'test',
+            },
+            {
+              ...base,
+              platform_installation_id: ids.disconnected,
+              github_app_type: 'standard',
+              github_disconnected_at: new Date().toISOString(),
+            },
+            {
+              ...base,
+              platform_installation_id: ids.nonApp,
+              github_app_type: 'standard',
+              integration_type: 'token',
+            },
+            { ...base, platform_installation_id: ids.ambiguous, github_app_type: null },
+            {
+              ...base,
+              owned_by_user_id: otherUserId,
+              platform_installation_id: ids.ambiguous,
+              github_app_type: 'standard',
+            },
+            {
+              ...base,
+              platform_installation_id: null,
+              github_app_type: 'standard',
+              integration_status: 'suspended',
+              suspended_at: new Date().toISOString(),
+              suspended_by: 'migration-0205-github-dedup',
+              metadata: { github_dedup: { original_installation_id: ids.deduplicated } },
+            },
+          ])
+          .returning();
+        for (const statement of dml) await tx.execute(sql.raw(statement));
+        const firstCanonicalCount = await tx
+          .select({ count: sql<number>`count(*)::int` })
+          .from(schema.github_app_installations);
+        const linked = await tx
+          .select()
+          .from(schema.platform_integrations)
+          .where(eq(schema.platform_integrations.owned_by_user_id, userId));
+        const linkedIds = linked
+          .filter(row => row.github_installation_id)
+          .map(row => row.platform_installation_id);
+        expect(linkedIds.sort()).toEqual([ids.lite, ids.preexisting, ids.standard].sort());
+        expect(
+          linked.find(row => row.platform_installation_id === ids.preexisting)
+            ?.github_installation_id
+        ).toBe(preexisting.id);
+        const canonicalRows = await tx
+          .select({
+            id: schema.github_app_installations.id,
+            appType: schema.github_app_installations.github_app_type,
+            installationId: schema.github_app_installations.installation_id,
+          })
+          .from(schema.github_app_installations)
+          .where(inArray(schema.github_app_installations.installation_id, Object.values(ids)));
+        expect(
+          canonicalRows
+            .map(row => ({ appType: row.appType, installationId: row.installationId }))
+            .sort((left, right) => left.installationId.localeCompare(right.installationId))
+        ).toEqual(
+          [
+            { appType: 'standard', installationId: ids.standard },
+            { appType: 'lite', installationId: ids.lite },
+            { appType: 'standard', installationId: ids.preexisting },
+          ].sort((left, right) => left.installationId.localeCompare(right.installationId))
+        );
+        for (const excluded of [
+          ids.malformed,
+          ids.inactive,
+          ids.suspended,
+          ids.authInvalid,
+          ids.disconnected,
+          ids.deduplicated,
+          ids.nonApp,
+          ids.ambiguous,
+        ]) {
+          expect(canonicalRows.some(row => row.installationId === excluded)).toBe(false);
+        }
+        for (const statement of dml) await tx.execute(sql.raw(statement));
+        const secondCanonicalCount = await tx
+          .select({ count: sql<number>`count(*)::int` })
+          .from(schema.github_app_installations);
+        expect(secondCanonicalCount).toEqual(firstCanonicalCount);
+        const rebound = await tx
+          .select()
+          .from(schema.platform_integrations)
+          .where(eq(schema.platform_integrations.id, fixtures[2]?.id ?? ''));
+        expect(rebound[0]?.github_installation_id).toBe(preexisting.id);
+        throw rollback;
+      })
+    ).rejects.toBe(rollback);
+  }
+);
 
 async function withKiloPassTestUser(
   testFn: (params: { userId: string }) => Promise<void>
@@ -962,7 +1142,7 @@ async function expectStorePurchaseConstraintViolation(
   });
 }
 
-describe('user data export cleanup reasons', () => {
+describeDb('user data export cleanup reasons', () => {
   afterEach(async () => {
     await schemaTestDb.db.execute(sql`
       DELETE FROM user_data_export_object_deletions
@@ -1207,7 +1387,7 @@ async function expectPlatformCredentialConstraintViolation(
   });
 }
 
-describe('database schema', () => {
+describeDb('database schema', () => {
   it('enforces blacklisted domain primary key values', async () => {
     const rollback = new Error('rollback blacklisted domain fixtures');
     await expect(
@@ -3326,7 +3506,7 @@ describe('database schema', () => {
   });
 });
 
-describe('user deletion queue invariants', () => {
+describeDb('user deletion queue invariants', () => {
   async function withDeletionTestUser(
     testFn: (params: { userId: string; email: string }) => Promise<void>
   ): Promise<void> {
@@ -3593,7 +3773,7 @@ describe('user deletion queue invariants', () => {
   });
 });
 
-describe('sandbox operation ledger schema', () => {
+describeDb('sandbox operation ledger schema', () => {
   it('has a valid expiry index limited to sandbox v1 receipts', async () => {
     const { rows } = await schemaTestDb.db.execute(sql`
       SELECT idx.indisvalid AS valid,

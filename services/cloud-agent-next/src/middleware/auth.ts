@@ -19,11 +19,11 @@ import { UTS_AUTOMATION_REQUEST_HEADER } from '@kilocode/uts-contracts';
 import {
   createUtsUserGate,
   userBearerFamily,
-  type UserBearerEnv,
   type UtsAccessTokenClaims,
   type UtsUserRoute,
 } from '@kilocode/worker-uts-auth';
 import type { HonoContext } from '../hono-context.js';
+import { cloudAgentFeedEnv } from '../uts/feed-auth.js';
 import { readCloudAgentNextSecret } from '../secrets.js';
 import { requestContext } from '../request-context.js';
 import { validateKiloToken } from '../validate-kilo-token.js';
@@ -318,12 +318,8 @@ const readerMetadataGate = createUtsUserGate({
   },
 });
 
-function sessionReaderEnv(env: HonoContext['Bindings']): UserBearerEnv {
-  return { environment: env.ENVIRONMENT, feed: env.UTS_FEED };
-}
-
 export function sessionReaderResourceMetadata(c: Context<HonoContext>) {
-  const response = readerMetadataGate.metadata(sessionReaderEnv(c.env));
+  const response = readerMetadataGate.metadata(cloudAgentFeedEnv(c.env));
   return response.status === 404 ? c.notFound() : response;
 }
 
@@ -546,7 +542,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
             : 'worktreeChatCreate.organization';
         const decision = await cloudAgentGate.decide(
           token,
-          sessionReaderEnv(c.env),
+          cloudAgentFeedEnv(c.env),
           worktreeChatRoute,
           promise => executionCtx?.waitUntil(promise),
           requestOrg ?? undefined
@@ -625,7 +621,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
           }
           const decision = await kiloApiGate.decide(
             token,
-            sessionReaderEnv(c.env),
+            cloudAgentFeedEnv(c.env),
             route,
             promise => executionCtx?.waitUntil(promise),
             requestOrg
@@ -805,7 +801,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
             personalRoute !== null ||
             environmentBuildRead !== undefined))
       ) {
-        const env = sessionReaderEnv(c.env);
+        const env = cloudAgentFeedEnv(c.env);
         const waitUntil = (promise: Promise<unknown>) => executionCtx?.waitUntil(promise);
         // A forwarded mobile grant and a browser grant are separate audiences, so the token's
         // audience picks its gate; neither gate widens to the other's scope. Only a delete

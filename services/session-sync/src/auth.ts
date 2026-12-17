@@ -28,6 +28,7 @@ import { z } from 'zod';
 import {
   createUtsUserGate,
   RESOURCE_METADATA_PATH,
+  stsFeedAuthFromEnv,
   userBearerFamily,
   type UserBearerEnv,
   type UtsFeedBinding,
@@ -558,7 +559,11 @@ async function exchangeRequest(
     request.headers.get('CF-Connecting-IP') ?? 'local'
   );
   if (ipDenied) return ipDenied;
-  const bearerEnv: UserBearerEnv = { environment, feed: env.UTS_FEED };
+  const bearerEnv: UserBearerEnv = {
+    environment,
+    feed: env.UTS_FEED,
+    feedAuth: stsFeedAuthFromEnv(env, environment, 'session-sync'),
+  };
   const waitUntil = (promise: Promise<unknown>) => ctx?.waitUntil(promise);
   const token = extractBearerToken(request.headers.get('Authorization'));
   if (!token) return missingCredential(bearerEnv, gate, waitUntil);
@@ -777,7 +782,11 @@ export async function verifyUtsCredential(
     console.error('Session sync auth configuration error', { missing: 'ENVIRONMENT' });
     return failure(503, 'auth_unavailable', 'Authentication is temporarily unavailable');
   }
-  const bearerEnv: UserBearerEnv = { environment, feed: env.UTS_FEED };
+  const bearerEnv: UserBearerEnv = {
+    environment,
+    feed: env.UTS_FEED,
+    feedAuth: stsFeedAuthFromEnv(env, environment, 'session-sync'),
+  };
   const waitUntil = (promise: Promise<unknown>) => void ctx?.waitUntil(promise);
   const { route, org } = utsRouteOf(token);
   try {

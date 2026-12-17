@@ -325,18 +325,22 @@ export function createUtsAuthGate<
     };
   }
 
-  const verifiersByFeed = new WeakMap<UtsFeedBinding, Map<string, Verifier<boolean>>>();
+  const verifiersByFeed = new WeakMap<
+    ReturnType<typeof feedReaderSources>,
+    Map<string, Verifier<boolean>>
+  >();
 
   function verifierFor(
     environment: UtsEnvironment,
     feed: UtsFeedBinding,
+    auth: UserBearerEnv['feedAuth'],
     authority = 'default'
   ): Verifier<boolean> {
+    const sources = feedReaderSources(feed, auth);
     const partitionKey = `${environment}|${authority}`;
-    let byPartition = verifiersByFeed.get(feed);
+    let byPartition = verifiersByFeed.get(sources);
     const held = byPartition?.get(partitionKey);
     if (held !== undefined) return held;
-    const sources = feedReaderSources(feed);
     const origin = originOf(environment);
     const patConfig = config.pat;
     const pat: { workload: string; lookup: PatLookup } | undefined =
@@ -362,7 +366,7 @@ export function createUtsAuthGate<
     }) as Verifier<boolean>;
     if (byPartition === undefined) {
       byPartition = new Map();
-      verifiersByFeed.set(feed, byPartition);
+      verifiersByFeed.set(sources, byPartition);
     } else if (byPartition.size >= MAX_AUTHORITY_PARTITIONS) {
       const oldest = byPartition.keys().next();
       if (oldest.done !== true) byPartition.delete(oldest.value);
@@ -486,7 +490,7 @@ export function createUtsAuthGate<
       }
 
       const authority = config.pat?.authorityKey?.(env) ?? 'default';
-      const verifier = verifierFor(environment, env.feed, authority);
+      const verifier = verifierFor(environment, env.feed, env.feedAuth, authority);
 
       if (isPat) {
         if (route.allowPat !== true || config.pat === undefined) {
@@ -630,10 +634,13 @@ export function createUtsAuthGate<
         return { ok: false, status: 503, reason: 'revocation_unavailable' };
       }
       const authority = config.pat?.authorityKey?.(env) ?? 'default';
-      return await verifierFor(environment, env.feed, authority).checkUtsTokenRecord(record, {
-        waitUntil,
-        feed,
-      });
+      return await verifierFor(environment, env.feed, env.feedAuth, authority).checkUtsTokenRecord(
+        record,
+        {
+          waitUntil,
+          feed,
+        }
+      );
     },
 
     async checkPatRecord(record, env, waitUntil, feed) {
@@ -642,10 +649,13 @@ export function createUtsAuthGate<
         return { ok: false, status: 503, reason: 'revocation_unavailable' };
       }
       const authority = config.pat?.authorityKey?.(env) ?? 'default';
-      return await verifierFor(environment, env.feed, authority).checkUtsPatRecord(record, {
-        waitUntil,
-        feed,
-      });
+      return await verifierFor(environment, env.feed, env.feedAuth, authority).checkUtsPatRecord(
+        record,
+        {
+          waitUntil,
+          feed,
+        }
+      );
     },
 
     metadata(env) {

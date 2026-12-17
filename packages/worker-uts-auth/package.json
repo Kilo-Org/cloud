@@ -16,6 +16,8 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@kilocode/service-token-client": "workspace:*",
+    "@kilocode/sts-contracts": "workspace:*",
     "@kilocode/uts-contracts": "workspace:*",
     "@kilocode/verify": "workspace:*"
   },

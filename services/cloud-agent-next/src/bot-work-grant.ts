@@ -31,6 +31,7 @@ import { WEB_PRODUCTION_ORIGINS } from '@kilocode/worker-utils/web-internal-cred
 import { userBearerFamily, utsEnvironmentOf } from '@kilocode/worker-uts-auth';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { Env } from './types.js';
+import { cloudAgentFeedEnv } from './uts/feed-auth.js';
 import { DEFAULT_BACKEND_URL } from './constants.js';
 import {
   delegationCallerToken,
@@ -92,14 +93,19 @@ export const botLeaseSchema = z.strictObject({
 });
 export type BotLease = z.infer<typeof botLeaseSchema>;
 
-const verifiers = new Map<string, Verifier<false>>();
+const verifiers = new WeakMap<ReturnType<typeof feedReaderSources>, Map<string, Verifier<false>>>();
 function verifierFor(env: Env, audience: string): Verifier<false> {
   const environment = utsEnvironmentOf(env.ENVIRONMENT);
   if (!environment || !env.UTS_FEED) throw botDependencyUnavailable();
   const key = `${environment}:${audience}`;
-  const cached = verifiers.get(key);
+  const sources = feedReaderSources(env.UTS_FEED, cloudAgentFeedEnv(env).feedAuth);
+  let byAudience = verifiers.get(sources);
+  if (byAudience === undefined) {
+    byAudience = new Map();
+    verifiers.set(sources, byAudience);
+  }
+  const cached = byAudience.get(key);
   if (cached) return cached;
-  const sources = feedReaderSources(env.UTS_FEED);
   const resourceOrigin = resourceOriginOf(environment, audience);
   if (resourceOrigin === null) throw botDependencyUnavailable();
   const verifier = createVerifier({
@@ -121,7 +127,7 @@ function verifierFor(env: Env, audience: string): Verifier<false> {
       },
     },
   });
-  verifiers.set(key, verifier);
+  byAudience.set(key, verifier);
   return verifier;
 }
 

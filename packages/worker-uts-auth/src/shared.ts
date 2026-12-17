@@ -5,6 +5,7 @@ import {
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import type { VerifySuccess } from '@kilocode/verify';
+import type { FeedAuth } from './feed-auth';
 
 /** The verified claims of a UTS access token. */
 export type UtsAccessTokenClaims = Extract<VerifySuccess, { credential: 'access_token' }>['claims'];
@@ -22,6 +23,7 @@ export type UserBearerEnv = {
   environment: string | undefined;
   /** `UTS_FEED`; absent in a deployment that has no feed binding. */
   feed: UtsFeedBinding | undefined;
+  feedAuth?: FeedAuth | undefined;
 };
 
 /** RFC 9728 metadata path; the challenge of every UTS 401 names it. */

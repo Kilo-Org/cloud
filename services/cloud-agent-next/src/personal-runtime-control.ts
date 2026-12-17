@@ -18,6 +18,7 @@ import type { HonoContext } from './hono-context.js';
 import { buildTrpcErrorResponse } from './trpc-error.js';
 import { sessionIdSchema, type Env, type ValidatedSessionAccess } from './types.js';
 import { fetchSessionMetadata } from './session/metadata.js';
+import { cloudAgentFeedEnv } from './uts/feed-auth.js';
 
 export const personalRuntimeControlRoutes = Object.fromEntries(
   Object.entries(PERSONAL_RUNTIME_CONTROL_SCOPES).map(([operation, scope]) => [
@@ -56,11 +57,8 @@ export async function admitPersonalRuntimeControl(
   )
     return null;
 
-  const decision = await gate.decide(
-    bearer,
-    { environment: c.env.ENVIRONMENT, feed: c.env.UTS_FEED },
-    operation,
-    promise => ctx?.waitUntil(promise)
+  const decision = await gate.decide(bearer, cloudAgentFeedEnv(c.env), operation, promise =>
+    ctx?.waitUntil(promise)
   );
   if (decision.kind === 'legacy') return null;
   if (decision.kind === 'refused') {

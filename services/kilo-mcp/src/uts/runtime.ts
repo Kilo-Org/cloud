@@ -17,6 +17,7 @@ import {
   utsScopeEntry,
   type FeedReaderBinding,
 } from '@kilocode/uts-contracts';
+import { stsFeedAuthFromEnv } from '@kilocode/worker-uts-auth';
 import { AUTH_PATHS } from '../auth/http';
 import { isUtsBearer } from './bearer';
 import { createKiloMcpUts, resourceMetadataUrlOf } from './reader';
@@ -64,7 +65,10 @@ function configuration(env: McpUtsEnv) {
 const reader = createKiloMcpUts((env: McpUtsEnv, waitUntil) => {
   const config = configuration(env);
   if (config === null) return null;
-  const sources = feedReaderSources(config.feed);
+  const sources = feedReaderSources(
+    config.feed,
+    stsFeedAuthFromEnv(env, config.environment, 'kilo-mcp')
+  );
   return {
     environment: config.environment,
     issuer: config.issuer,

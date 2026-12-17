@@ -475,6 +475,144 @@ export const connectAndPersistRemoteMcpServer = async ({
   return outcome.status === 'applied' ? outcome.result : undefined;
 };
 
+export const REMOTE_MCP_MOUNT_REFRESH_TTL_MS = 5 * 60_000;
+export const REMOTE_MCP_MOUNT_REFRESH_CONCURRENCY = 4;
+
+export const isRemoteMcpServerFresh = (
+  server: RemoteMcpServer,
+  now: number = Date.now()
+): boolean => {
+  if (server.status !== 'connected' || server.lastConnectedAt === undefined) {
+    return false;
+  }
+  const connectedAt = Date.parse(server.lastConnectedAt);
+  if (!Number.isFinite(connectedAt)) {
+    return false;
+  }
+  const age = now - connectedAt;
+  return age >= 0 && age < REMOTE_MCP_MOUNT_REFRESH_TTL_MS;
+};
+
+const hasSameNonOAuthCredentials = (left: RemoteMcpAuth, right: RemoteMcpAuth): boolean => {
+  if (left.type === 'oauth' || right.type === 'oauth') {
+    return left.type === right.type;
+  }
+  switch (left.type) {
+    case 'none':
+      return right.type === 'none';
+    case 'bearer':
+      return right.type === 'bearer' && left.token === right.token;
+    case 'header':
+      return (
+        right.type === 'header' &&
+        left.headerName === right.headerName &&
+        left.headerValue === right.headerValue
+      );
+  }
+};
+
+/*
+ * Refresh only enabled servers without a fresh connection, with bounded
+ * concurrency, then persist every completed outcome in a single serialized
+ * store update. Outcomes are merged onto the latest persisted records so
+ * OAuth tokens written mid-connect and concurrent user edits survive, while
+ * servers deleted or reconfigured mid-refresh are skipped.
+ */
+export const refreshRemoteMcpServersOnMount = async ({
+  fetch: fetchFn,
+  servers,
+  signal,
+  storageArea,
+}: {
+  readonly fetch: FetchLike;
+  readonly servers: readonly RemoteMcpServer[];
+  readonly signal?: AbortSignal;
+  readonly storageArea: RemoteMcpStorageArea;
+}): Promise<readonly RemoteMcpServer[] | undefined> => {
+  const now = Date.now();
+  const targets = servers.filter(server => server.enabled && !isRemoteMcpServerFresh(server, now));
+  if (targets.length === 0 || signal?.aborted) {
+    return undefined;
+  }
+
+  const generation = accountScopeGeneration();
+  // Guard OAuth state writes made during a connect so a scope switch cannot
+  // land the old account's tokens in the new account's store.
+  const refreshStorageArea: RemoteMcpStorageArea = {
+    getItem: key =>
+      accountScopeGeneration() === generation ? storageArea.getItem(key) : undefined,
+    setItem: (key, value) => {
+      if (accountScopeGeneration() !== generation) {
+        return;
+      }
+      return storageArea.setItem(key, value);
+    },
+  };
+  const targetsById = new Map(targets.map(server => [server.id, server]));
+  const outcomes = new Map<string, RemoteMcpServer>();
+  let nextIndex = 0;
+
+  const worker = async (): Promise<void> => {
+    while (nextIndex < targets.length) {
+      if (signal?.aborted || accountScopeGeneration() !== generation) {
+        return;
+      }
+      const server = targets[nextIndex];
+      nextIndex += 1;
+      if (server === undefined) {
+        return;
+      }
+      // eslint-disable-next-line no-await-in-loop
+      const outcome = await connectRemoteMcpServer({
+        fetch: fetchFn,
+        server,
+        ...(signal === undefined ? {} : { signal }),
+        storageArea: refreshStorageArea,
+      });
+      if (signal?.aborted || accountScopeGeneration() !== generation) {
+        return;
+      }
+      outcomes.set(server.id, outcome);
+    }
+  };
+
+  await Promise.all(
+    Array.from({ length: Math.min(REMOTE_MCP_MOUNT_REFRESH_CONCURRENCY, targets.length) }, worker)
+  );
+
+  if (outcomes.size === 0 || signal?.aborted || accountScopeGeneration() !== generation) {
+    return undefined;
+  }
+
+  const update = await updateRemoteMcpStore(storageArea, freshStore => {
+    let nextStore = freshStore;
+    for (const freshServer of freshStore.servers) {
+      const outcome = outcomes.get(freshServer.id);
+      const original = targetsById.get(freshServer.id);
+      if (
+        outcome === undefined ||
+        original === undefined ||
+        freshServer.url !== original.url ||
+        !hasSameNonOAuthCredentials(freshServer.auth, original.auth)
+      ) {
+        continue;
+      }
+      nextStore = upsertRemoteMcpServer(nextStore, {
+        ...freshServer,
+        cachedTools: outcome.cachedTools,
+        lastConnectedAt: outcome.lastConnectedAt,
+        lastError: outcome.lastError,
+        status: outcome.status,
+      });
+    }
+    if (nextStore === freshStore) {
+      return { result: undefined, store: freshStore };
+    }
+    return { result: nextStore.servers, store: nextStore };
+  });
+  return update.status === 'applied' ? update.result : undefined;
+};
+
 /*
  * The tool path is model-initiated, so it must never open the user's browser:
  * an unauthorized server becomes a tool error that asks the user for

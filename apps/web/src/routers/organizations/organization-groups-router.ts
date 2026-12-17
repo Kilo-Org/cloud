@@ -17,6 +17,7 @@ import {
   MAX_NAMED_POLICY_DRAFTS,
   NamedPolicyDraftSchema,
   NamedPolicyKindSchema,
+  NamedPolicyV2DraftDocumentSchema,
 } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/named-policy.schema';
 import {
   createNamedOrganizationPolicy,
@@ -138,13 +139,13 @@ const NamedPolicyLinkSchema = OrganizationIdInputSchema.extend({
 const NamedPolicyCreateSchema = OrganizationIdInputSchema.extend({
   kind: NamedPolicyKindSchema,
   name: z.string().min(1).max(80),
-  document: z.unknown(),
+  document: NamedPolicyV2DraftDocumentSchema,
   restrictToOrganization: z.boolean().optional(),
 }).strict();
 
 const NamedPolicyUpdateSchema = NamedPolicyTargetSchema.extend({
   name: z.string().min(1).max(80).optional(),
-  document: z.unknown().optional(),
+  document: NamedPolicyV2DraftDocumentSchema.optional(),
   restrictToOrganization: z.boolean().optional(),
 }).strict();
 
@@ -256,7 +257,7 @@ export const organizationGroupsRouter = createTRPCRouter({
         assertPermissionPolicyAdminSession(ctx);
         return await getNamedPolicyDiagnostics(namedPolicyAccess(ctx, input.organizationId), {
           kiloUserId: input.userId,
-          executionOs: input.executionOs === 'other' ? undefined : input.executionOs,
+          executionOs: input.executionOs,
         });
       }),
 

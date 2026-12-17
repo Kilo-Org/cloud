@@ -6,6 +6,7 @@ import {
   isCollapsible,
   previewCode,
   resolveCodeBlockChrome,
+  summarizeCodeBlock,
 } from './collapsible-code-block';
 
 const lines = (count: number, ending = '\n'): string =>
@@ -73,6 +74,34 @@ describe('previewCode helper', () => {
 
   it('returns empty for empty input', () => {
     expect(previewCode('')).toBe('');
+  });
+
+  it('normalizes mixed line endings and trailing newlines in the preview prefix', () => {
+    expect(previewCode('a\r\nb\rc\n')).toBe('a\nb\nc');
+    expect(previewCode(lines(20, '\r\n'))).toBe(lines(COLLAPSE_PREVIEW_LINES, ''));
+  });
+});
+
+describe('summarizeCodeBlock helper', () => {
+  it('matches the individual helpers across edge-case inputs', () => {
+    const inputs = [
+      '',
+      '\n',
+      '\r',
+      '\r\n',
+      'a\n\n',
+      'a\r\nb\rc\n',
+      lines(COLLAPSE_LINE_THRESHOLD),
+      lines(COLLAPSE_LINE_THRESHOLD + 1),
+      lines(20, '\r\n'),
+    ];
+
+    for (const input of inputs) {
+      const summary = summarizeCodeBlock(input);
+      expect(summary.lineCount).toBe(countCodeLines(input));
+      expect(summary.collapsible).toBe(isCollapsible(input));
+      expect(summary.preview).toBe(previewCode(input));
+    }
   });
 });
 

@@ -91,6 +91,7 @@ const claim = {
   lease_reclaims: 0,
 } satisfies SchedulerClaim;
 const env = {
+  STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
   BENCH_DB: { prepare: schedulerPrepare } as unknown as D1Database,
   BENCH_QUEUE: { send: queueSend, sendBatch: queueSendBatch },
   BENCHMARK_SCHEDULER_CONFIG: '{}',

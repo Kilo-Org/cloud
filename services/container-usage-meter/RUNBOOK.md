@@ -131,9 +131,9 @@ One heartbeat per running container can exceed the remaining wallet or member al
 Deploy the web internal balance-alert endpoint before the meter, then deploy the native producer.
 The meter uses `KILOCODE_BACKEND_BASE_URL` and, in production, sends a `web:compute-balance-alert.send`
 STS token over the `STS` binding instead of the shared secret. A refused mint sends no alert and logs the
-failure below. Local development (`WORKER_ENV=development`, pinned in `.dev.vars.example`, with
-`WEB_INTERNAL_AUTH=legacy`) reads the `INTERNAL_API_SECRET` Secrets Store binding instead; any other
-`WORKER_ENV` refuses every read. The binding stays configured, so a rollback needs no binding change.
+failure below. The local stack mints the same token from its loopback STS. A standalone development
+run (`WORKER_ENV=development`, pinned in `.dev.vars.example`, without the loopback STS) reads the
+`INTERNAL_API_SECRET` Secrets Store binding instead; any other `WORKER_ENV` refuses every read. The binding stays configured, so a rollback needs no binding change.
 After commit, a minimum-balance crossing sends one best-effort authenticated request with a three-second HTTP timeout.
 The endpoint uses existing configured email and push recipients. Segment replay sends no additional request.
 Monitor `organization_compute_balance_alert_failed`; delivery has no durable outbox or automatic retry.

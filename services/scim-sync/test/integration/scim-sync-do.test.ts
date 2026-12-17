@@ -593,10 +593,9 @@ describe('response classes', () => {
     expect(io.calls[0]?.protectionBypass).toBeNull();
   });
 
-  describe('WEB_INTERNAL_AUTH=sts', () => {
-    // No config sets `sts`, so the generated `Env` types the flag as `legacy` alone.
-    type StsEnv = Omit<Env, 'WEB_INTERNAL_AUTH' | 'STS'> & {
-      WEB_INTERNAL_AUTH?: string;
+  describe('STS credential', () => {
+    type StsEnv = Omit<Env, 'STS'> & {
+      STS_ISSUER?: string;
       STS?: Pick<NonNullable<Env['STS']>, 'getBundle'> & {
         mintTokens?(request: unknown): Promise<unknown>;
       };
@@ -622,12 +621,13 @@ describe('response classes', () => {
       },
     };
 
-    it('sends a web:scim.sync STS token and never the internal secret', async () => {
+    it('sends a web:scim.sync STS token on the local stack and never the internal secret', async () => {
       const target = stub('sts-credential');
       const io = harness({ pages: [[membershipEvent('evt_1', 'dsync.group.user_added')]] });
       const configured = env as unknown as StsEnv;
       const originalSts = configured.STS;
-      configured.WEB_INTERNAL_AUTH = 'sts';
+      const originalIssuer = configured.STS_ISSUER;
+      configured.STS_ISSUER = 'http://localhost:8825';
       configured.STS = fakeSts;
       try {
         const result = await runInDurableObject(target, instance => instance.poll());
@@ -639,19 +639,18 @@ describe('response classes', () => {
         // Several calls of one event share the one held token.
         expect(minted).toEqual([{ tokens: [{ audience: 'web', scope: 'web:scim.sync' }] }]);
       } finally {
-        configured.WEB_INTERNAL_AUTH = 'legacy';
+        configured.STS_ISSUER = originalIssuer;
         configured.STS = originalSts;
       }
     });
 
-    it('sends a web:scim.sync STS token in production whatever WEB_INTERNAL_AUTH says', async () => {
+    it('sends a web:scim.sync STS token in production', async () => {
       const target = stub('sts-production-pin');
       const io = harness({ pages: [[membershipEvent('evt_1', 'dsync.group.user_added')]] });
       const configured = env as unknown as StsEnv;
       const originalSts = configured.STS;
       const originalEnvironment = configured.ENVIRONMENT;
       configured.ENVIRONMENT = 'production';
-      configured.WEB_INTERNAL_AUTH = 'legacy';
       configured.STS = fakeSts;
       try {
         const result = await runInDurableObject(target, instance => instance.poll());
@@ -661,19 +660,19 @@ describe('response classes', () => {
         expect(io.calls.every(c => c.authorization === 'Bearer sts-scim-token')).toBe(true);
         expect(io.calls.every(c => c.apiKey === null)).toBe(true);
       } finally {
-        configured.WEB_INTERNAL_AUTH = 'legacy';
         configured.ENVIRONMENT = originalEnvironment;
         configured.STS = originalSts;
       }
     });
 
-    it('holds the cursor without calling the app when STS cannot mint', async () => {
+    it('holds the cursor without calling the app when production STS cannot mint', async () => {
       const target = stub('sts-no-binding');
       const io = harness({ pages: [[directoryEvent('evt_1')]] });
       const configured = env as unknown as StsEnv;
       const originalSts = configured.STS;
+      const originalEnvironment = configured.ENVIRONMENT;
+      configured.ENVIRONMENT = 'production';
       configured.STS = { getBundle: fakeSts.getBundle };
-      configured.WEB_INTERNAL_AUTH = 'sts';
       vi.spyOn(console, 'warn').mockImplementation(() => {});
       try {
         const result = await runInDurableObject(target, instance => instance.poll());
@@ -683,7 +682,7 @@ describe('response classes', () => {
         expect(result.eventsParked).toBe(0);
         expect(result.eventsApplied).toBe(0);
       } finally {
-        configured.WEB_INTERNAL_AUTH = 'legacy';
+        configured.ENVIRONMENT = originalEnvironment;
         configured.STS = originalSts;
       }
     });

@@ -102,6 +102,7 @@ describe.each(['analysis', 'remediation'] as const)('%s callback transport', kin
       deliverCallbackJob(legacy, payload, 1, {
         env: {
           ENVIRONMENT: 'production',
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
           STS: { mintTokens },
           SECURITY_AUTO_ANALYSIS: { fetch: bindingFetch },
         },

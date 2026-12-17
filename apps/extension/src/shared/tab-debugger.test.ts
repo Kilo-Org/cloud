@@ -12,7 +12,6 @@ import {
   evaluateTabCode,
   executeWebMcpToolInTab,
   getInspectableTab,
-  getPageSnapshotInTabWithScripting,
   getViewportScreenshotWithTabsApi,
   isInspectablePageUrl,
   isTabDebuggerRequest,
@@ -310,19 +309,6 @@ describe('tab debugger helpers', () => {
     });
   });
 
-  it('reports Firefox scripting snapshot errors instead of a phantom success', async () => {
-    const scriptingApi: BrowserScriptingApi = {
-      executeScript: () => [{ error: 'Page snapshot timed out.' }],
-    };
-
-    await expect(
-      getPageSnapshotInTabWithScripting({ scriptingApi, tabId: 7 })
-    ).resolves.toStrictEqual({
-      error: 'Failed to read page snapshot: Page snapshot timed out.',
-      ok: false,
-    });
-  });
-
   it('rejects non-serializable Firefox scripting eval results', async () => {
     const scriptingApi: BrowserScriptingApi = {
       executeScript: () => {
@@ -343,78 +329,6 @@ describe('tab debugger helpers', () => {
       error: 'Eval result was not JSON-serializable.',
       ok: false,
     });
-  });
-
-  it('passes the snapshot timeout into the injected scan', async () => {
-    const calls: Parameters<BrowserScriptingApi['executeScript']>[0][] = [];
-    const scriptingApi: BrowserScriptingApi = {
-      executeScript: details => {
-        calls.push(details);
-        return [
-          { result: { nodes: [], text: 'page text', title: 'Kilo', url: 'https://kilo.ai/' } },
-        ];
-      },
-    };
-
-    await expect(
-      getPageSnapshotInTabWithScripting({
-        scriptingApi,
-        tabId: 7,
-        timeoutMs: 123,
-      })
-    ).resolves.toStrictEqual({
-      ok: true,
-      value: { nodes: [], text: 'page text', title: 'Kilo', url: 'https://kilo.ai/' },
-    });
-    expect(
-      calls.map(call => ({ args: call.args, target: call.target, world: call.world }))
-    ).toStrictEqual([
-      {
-        args: ['123', '24000', '0', ''],
-        target: { tabId: 7 },
-        world: 'MAIN',
-      },
-    ]);
-  });
-
-  it('reports find offsets into the original text when lowercasing changes its length', async () => {
-    // Each İ lowercases to two characters, so offsets taken from the lowered text would drift.
-    document.body.innerHTML = '<p>İİİİ before the match. Kilo extension docs.</p>';
-    const scriptingApi: BrowserScriptingApi = {
-      executeScript: details => [{ result: details.func(...details.args) }],
-    };
-
-    const result = await getPageSnapshotInTabWithScripting({
-      query: 'Kilo extension',
-      scriptingApi,
-      tabId: 7,
-    });
-
-    expect(result.ok).toBe(true);
-    // eslint-disable-next-line typescript-eslint/no-unsafe-type-assertion -- test-only snapshot shape
-    const snapshot = (result as { value: unknown }).value as {
-      text: string;
-      textMatches: { excerpt: string; offset: number }[];
-    };
-    const [match] = snapshot.textMatches;
-    expect(match?.excerpt).toContain('Kilo extension');
-    // The offset must index the ORIGINAL text, not its lowered (longer) form.
-    expect(match?.offset).toBe(snapshot.text.indexOf('Kilo extension'));
-  });
-
-  it('times out Firefox scripting snapshot requests', async () => {
-    const scriptingApi: BrowserScriptingApi = {
-      // eslint-disable-next-line promise/prefer-await-to-then
-      executeScript: () => Promise.race([]),
-    };
-
-    await expect(
-      getPageSnapshotInTabWithScripting({
-        scriptingApi,
-        tabId: 7,
-        timeoutMs: 1,
-      })
-    ).resolves.toStrictEqual({ error: 'Page evaluation timed out.', ok: false });
   });
 
   it('captures a viewport screenshot for the selected tab and restores the active tab', async () => {
@@ -955,6 +869,34 @@ describe('tab debugger helpers', () => {
         type: CLAIM_TAB_MESSAGE,
       })
     ).toBe(true);
+  });
+
+  it('rejects the removed legacy snapshot and viewport screenshot message shapes', () => {
+    expect(isTabDebuggerRequest({ tabId: 7, type: 'kilo.tabs.snapshot' })).toBe(false);
+    expect(
+      isTabDebuggerRequest({
+        query: 'x',
+        tabId: 7,
+        textStart: 0,
+        timeoutMs: 100,
+        type: 'kilo.tabs.snapshot',
+      })
+    ).toBe(false);
+    expect(isTabDebuggerRequest({ tabId: 7, type: 'kilo.tabs.viewportScreenshot' })).toBe(false);
+    expect(
+      isTabDebuggerResponse({
+        ok: true,
+        result: { ok: true, value: null },
+        type: 'kilo.tabs.snapshot',
+      })
+    ).toBe(false);
+    expect(
+      isTabDebuggerResponse({
+        ok: true,
+        result: { ok: true, value: null },
+        type: 'kilo.tabs.viewportScreenshot',
+      })
+    ).toBe(false);
   });
 
   it('reports a browser-internal tab as not inspectable', async () => {

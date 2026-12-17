@@ -23,13 +23,7 @@ export type ResolvedTargetVar = {
   value: string;
   allowPublicName?: string;
   localDerivation?: LocalDerivation;
-};
-
-export type ResolvedManualVar = {
-  key: string;
-  canonicalKey: string;
-  sourceFile: string;
-  description: string;
+  json: boolean;
 };
 
 export type ResolvedTarget = {
@@ -37,17 +31,16 @@ export type ResolvedTarget = {
   definition: TargetDefinition;
   dev: Map<string, ResolvedTargetVar>;
   production: Map<string, ResolvedTargetVar>;
-  manual: Map<string, ResolvedManualVar>;
 };
 
 export type CatalogEntry = {
   canonicalKey: string;
   sourceFile: string;
   description: string;
-  manual: boolean;
   allowPublicName?: string;
   dev?: string;
   production?: string;
+  json?: boolean;
   bindings: Array<{
     target: TargetId;
     key: string;
@@ -104,6 +97,11 @@ function normalizePosixPath(relPath: string): string {
   return path.posix.normalize(relPath.replaceAll('\\', '/'));
 }
 
+function easOwnerKey(def: Extract<TargetDefinition, { kind: 'eas' }>): string {
+  const owner = def.scope === 'shared' ? def.accountName : def.projectId;
+  return `eas:${def.scope}:${owner?.toLowerCase()}`;
+}
+
 /**
  * Canonical physical destination key for a target definition so two logical target IDs can never
  * authoritatively reconcile (and mutually prune) the same destination.
@@ -117,7 +115,7 @@ function physicalDestinationKey(def: TargetDefinition): string {
     case 'github-env':
       return `github-env:${def.repository.toLowerCase()}::${def.environment.toLowerCase()}`;
     case 'eas':
-      return `eas:${def.projectId.toLowerCase()}`;
+      return `${easOwnerKey(def)}::${[...def.environments].sort().join(',')}`;
     case 'worker':
       return `worker:${normalizePosixPath(def.wranglerPath)}::${def.wranglerEnv ?? '<root>'}`;
     case 'local':
@@ -233,7 +231,6 @@ export function loadManifest(manifestPath: string): LoadedManifest {
           definition,
           dev: new Map(),
           production: new Map(),
-          manual: new Map(),
         });
       }
     }
@@ -266,54 +263,6 @@ export function loadManifest(manifestPath: string): LoadedManifest {
       const normalizedBindings = rawBindings.map(normalizeTargetBinding);
       const catalogBindings: CatalogEntry['bindings'] = [];
 
-      if (entry.manual === true) {
-        for (const binding of normalizedBindings) {
-          const target = targets.get(binding.target);
-          if (!target) {
-            issues.push(
-              `${relPath}: variable '${canonicalKey}' references unknown target '${binding.target}'`
-            );
-            continue;
-          }
-          if (binding.localDerivation !== undefined) {
-            issues.push(
-              `${relPath}: manual variable '${canonicalKey}' cannot declare localDerivation`
-            );
-            continue;
-          }
-          if (binding.only !== undefined) {
-            issues.push(
-              `${relPath}: manual variable '${canonicalKey}' cannot declare 'only' (manual exemptions are target-wide)`
-            );
-            continue;
-          }
-          const key = binding.as ?? canonicalKey;
-          if (target.manual.has(key) || target.dev.has(key) || target.production.has(key)) {
-            issues.push(
-              `${relPath}: target '${binding.target}' already defines key '${key}' (from '${canonicalKey}')`
-            );
-            continue;
-          }
-          target.manual.set(key, {
-            key,
-            canonicalKey,
-            sourceFile: relPath,
-            description: entry.description,
-          });
-          catalogBindings.push({ target: binding.target, key, only: binding.only });
-        }
-
-        catalog.push({
-          canonicalKey,
-          sourceFile: relPath,
-          description: entry.description,
-          manual: true,
-          allowPublicName: entry.allowPublicName,
-          bindings: catalogBindings,
-        });
-        continue;
-      }
-
       const devVal = entry.value !== undefined ? entry.value : entry.dev;
       const prodVal = entry.value !== undefined ? entry.value : entry.production;
 
@@ -331,16 +280,15 @@ export function loadManifest(manifestPath: string): LoadedManifest {
           );
           continue;
         }
-
-        const key = binding.as ?? canonicalKey;
-        const allowedEnvs: EnvName[] = binding.only ?? ['dev', 'production'];
-
-        if (target.manual.has(key)) {
+        if (entry.json === true && target.definition.kind !== 'worker') {
           issues.push(
-            `${relPath}: target '${binding.target}' key '${key}' collides with a manual variable`
+            `${relPath}: variable '${canonicalKey}' sets json: true on non-worker target '${binding.target}'`
           );
           continue;
         }
+
+        const key = binding.as ?? canonicalKey;
+        const allowedEnvs: EnvName[] = binding.only ?? ['dev', 'production'];
 
         const assignEnv = (env: EnvName, value: string | undefined): void => {
           if (value === undefined || !allowedEnvs.includes(env)) return;
@@ -386,6 +334,7 @@ export function loadManifest(manifestPath: string): LoadedManifest {
             value,
             allowPublicName: entry.allowPublicName,
             localDerivation: binding.localDerivation,
+            json: entry.json === true,
           });
         };
 
@@ -398,12 +347,31 @@ export function loadManifest(manifestPath: string): LoadedManifest {
         canonicalKey,
         sourceFile: relPath,
         description: entry.description,
-        manual: false,
         allowPublicName: entry.allowPublicName,
         dev: devVal,
         production: prodVal,
+        json: entry.json === true,
         bindings: catalogBindings,
       });
+    }
+  }
+
+  const easBindings = new Map<string, TargetId>();
+  for (const { id, definition, production } of targets.values()) {
+    if (definition.kind !== 'eas' || production.size === 0) continue;
+    const owner = easOwnerKey(definition);
+    for (const environment of definition.environments) {
+      for (const [key, variable] of production) {
+        const bindingKey = `${owner}::${environment}::${key}`;
+        const existingTarget = easBindings.get(bindingKey);
+        if (existingTarget !== undefined) {
+          issues.push(
+            `${variable.sourceFile}: EAS key '${key}' on '${id}' overlaps '${existingTarget}' in '${environment}'`
+          );
+        } else {
+          easBindings.set(bindingKey, id);
+        }
+      }
     }
   }
 

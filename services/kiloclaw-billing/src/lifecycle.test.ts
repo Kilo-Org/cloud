@@ -449,6 +449,7 @@ function createEnvWithQueueMocks(fetchImpl: BillingWorkerEnv['KILOCLAW']['fetch'
 
   return {
     env: {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       HYPERDRIVE: { connectionString: 'postgres://test' },
       LIFECYCLE_QUEUE: {
         send: lifecycleSend,

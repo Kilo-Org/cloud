@@ -1,6 +1,6 @@
 # The auto-routing Worker (services/auto-routing/wrangler.jsonc). Production only. Its classifier
 # records its own LLM usage at the web app's /api/internal/usage/record with a
-# web:usage.classifier.record token over its `STS` SecretsBroker binding (WEB_INTERNAL_AUTH=sts),
+# web:usage.classifier.record token over its `STS` SecretsBroker binding,
 # and it reads the Auto Routing Benchmark's routing tables (src/benchmark-origin.ts) with an
 # auto-routing-benchmark:routing-tables.read token over the same binding.
 # It reads its runtime secrets over the same binding. Four resolve from /shared:
@@ -24,3 +24,4 @@ scopes:
   - auto-routing-benchmark:routing-tables.read
   - auto-routing-benchmark:client-eval.execute
   - ai-gateway:auto-routing.denied-models.read
+  - uts-feed:revocation.read

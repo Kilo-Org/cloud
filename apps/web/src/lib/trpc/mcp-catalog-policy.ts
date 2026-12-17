@@ -14,19 +14,6 @@ const NATIVE_ONLY_PATHS: Record<string, true> = {
   'cloudEnvironments.setupRuns.resolveSecretRequests': true,
   'cloudEnvironments.setupRuns.publish': true,
   'cloudEnvironments.setupRuns.revert': true,
-  // Vercel connection uses raw credentials; teardown and builds require app confirmation.
-  'vercelCompute.add': true,
-  'vercelCompute.discoverProjects': true,
-  'vercelCompute.discoverTeams': true,
-  'vercelCompute.remove': true,
-  'vercelCompute.retrySetup': true,
-  'vercelCompute.upgradeRuntime': true,
-  'organizations.vercelCompute.add': true,
-  'organizations.vercelCompute.discoverProjects': true,
-  'organizations.vercelCompute.discoverTeams': true,
-  'organizations.vercelCompute.remove': true,
-  'organizations.vercelCompute.retrySetup': true,
-  'organizations.vercelCompute.upgradeRuntime': true,
   // AWS onboarding issues signed launch links and binds a customer role in the app only. Stack
   // update commands and disconnect work with the bound customer role behind in-app confirmation.
   'awsCompute.prepare': true,

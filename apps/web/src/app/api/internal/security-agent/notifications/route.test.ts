@@ -142,14 +142,17 @@ async function insertPersonalNotification(params: {
 async function insertOrganizationNotification(params: {
   membershipRole: 'owner' | 'member';
   kind?: SecurityFindingNotificationKind;
+  recipient?: Partial<typeof kilocode_users.$inferInsert>;
+  organizationDeletedAt?: string;
 }) {
   const owner = await insertTestUser();
-  const recipient = await insertTestUser();
+  const recipient = await insertTestUser(params.recipient);
   const [organization] = await db
     .insert(organizations)
     .values({
       name: `Security Notifications ${crypto.randomUUID()}`,
       created_by_kilo_user_id: owner.id,
+      deleted_at: params.organizationDeletedAt ?? null,
     })
     .returning();
   await db.insert(organization_memberships).values([
@@ -348,6 +351,76 @@ describe('POST /api/internal/security-agent/notifications', () => {
       reason: 'recipient_not_authorized',
     });
     expect(mockSendEmail).not.toHaveBeenCalled();
+  });
+
+  it('cancels personal notifications when the recipient is blocked by blocked_at', async () => {
+    const { notification } = await insertPersonalNotification({
+      user: { blocked_at: new Date().toISOString() },
+    });
+
+    const response = await POST(createRequest(notification.id));
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      outcome: 'cancelled',
+      reason: 'recipient_not_authorized',
+    });
+    expect(mockSendEmail).not.toHaveBeenCalled();
+    await drainAfterCallbacks();
+    expect(mockDispatchSecurityFindingPush).not.toHaveBeenCalled();
+  });
+
+  it('cancels personal notifications when the recipient is blocked by blocked_reason', async () => {
+    const { notification } = await insertPersonalNotification({
+      user: { blocked_reason: 'abuse' },
+    });
+
+    const response = await POST(createRequest(notification.id));
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      outcome: 'cancelled',
+      reason: 'recipient_not_authorized',
+    });
+    expect(mockSendEmail).not.toHaveBeenCalled();
+    await drainAfterCallbacks();
+    expect(mockDispatchSecurityFindingPush).not.toHaveBeenCalled();
+  });
+
+  it('cancels organization notifications when the owner recipient is blocked', async () => {
+    const { notification } = await insertOrganizationNotification({
+      membershipRole: 'owner',
+      recipient: { blocked_at: new Date().toISOString() },
+    });
+
+    const response = await POST(createRequest(notification.id));
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      outcome: 'cancelled',
+      reason: 'recipient_not_authorized',
+    });
+    expect(mockSendEmail).not.toHaveBeenCalled();
+    await drainAfterCallbacks();
+    expect(mockDispatchSecurityFindingPush).not.toHaveBeenCalled();
+  });
+
+  it('cancels organization notifications when the organization is soft-deleted', async () => {
+    const { notification } = await insertOrganizationNotification({
+      membershipRole: 'owner',
+      organizationDeletedAt: new Date().toISOString(),
+    });
+
+    const response = await POST(createRequest(notification.id));
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      outcome: 'cancelled',
+      reason: 'recipient_not_authorized',
+    });
+    expect(mockSendEmail).not.toHaveBeenCalled();
+    await drainAfterCallbacks();
+    expect(mockDispatchSecurityFindingPush).not.toHaveBeenCalled();
   });
 
   it('sends organization notifications to current organization owners', async () => {

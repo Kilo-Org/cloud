@@ -52,7 +52,6 @@ beforeEach(() => {
     VERCEL: undefined,
     UTS_BROWSER_SESSIONS: 'on',
     UTS_ACCOUNT_IMPORT_LAZY: undefined,
-    UTS_ACCOUNT_IMPORT_SCRUB: 'on',
   });
 });
 
@@ -240,7 +239,7 @@ it('persists only on the exact owner and method, clears stale mailbox proof and 
   }
 });
 
-it('enqueues without reading OAuth proof only when the scrub gate is on', async () => {
+it('enqueues only when Web account copy is enabled', async () => {
   delete process.env.UTS_BROWSER_SESSIONS;
   process.env.UTS_ACCOUNT_IMPORT_LAZY = 'on';
   const user = await insertTestUser();
@@ -250,12 +249,12 @@ it('enqueues without reading OAuth proof only when the scrub gate is on', async 
       where: eq(uts_account_import_outbox.user_id, user.id),
     });
   try {
-    delete process.env.UTS_ACCOUNT_IMPORT_SCRUB;
-    await recordAcceptedUtsAccountImport(user.id, github, observation);
-    expect(await readQueue()).toBeUndefined();
-    process.env.UTS_ACCOUNT_IMPORT_SCRUB = 'on';
     await recordAcceptedUtsAccountImport(user.id, github, observation);
     expect(observation).not.toHaveBeenCalled();
+    expect(await readQueue()).toBeUndefined();
+    process.env.UTS_BROWSER_SESSIONS = 'on';
+    await recordAcceptedUtsAccountImport(user.id, github, observation);
+    expect(observation).toHaveBeenCalled();
     expect(await readQueue()).toMatchObject({ status: 'pending' });
   } finally {
     await clearUtsCopyFixtures([user.id]);

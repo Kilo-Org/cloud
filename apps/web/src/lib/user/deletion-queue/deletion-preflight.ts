@@ -4,7 +4,10 @@ import { kilocode_users, user_deletion_requests, type User } from '@kilocode/db/
 import { UserDeletionRequestStatus } from '@kilocode/db/schema-types';
 import { isSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import {
+  webAuthorityEnabled,
+  withWebAuthorityWriter,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { assertNoLiveSubscriptionsForSoftDelete, SoftDeletePreconditionError } from '@/lib/user';
 import { persistPreflightOutcomeTx } from '@/lib/user/deletion-queue/deletion-outcomes';
 import { accountDeletedAuthorityEvent } from './deletion-access';
@@ -65,47 +68,58 @@ export async function runDeletionPreflight(requestId: string): Promise<Preflight
   }
 
   let accessDisabledUserId: string | undefined;
-  const result = await withWebAuthorityWriter<PreflightResult | { kind: 'hold'; subject: string }>(
-    async tx => {
-      const [request] = await tx
-        .select()
-        .from(user_deletion_requests)
-        .where(eq(user_deletion_requests.id, requestId))
-        .for('update');
-      if (!request) return { kind: 'skipped', reason: 'not_found' };
+  let result: PreflightResult | { kind: 'hold'; subject: string };
+  try {
+    result = await withWebAuthorityWriter<PreflightResult | { kind: 'hold'; subject: string }>(
+      async tx => {
+        const [request] = await tx
+          .select()
+          .from(user_deletion_requests)
+          .where(eq(user_deletion_requests.id, requestId))
+          .for('update');
+        if (!request) return { kind: 'skipped', reason: 'not_found' };
 
-      if (
-        resolvedTicketEmail &&
-        request.status === UserDeletionRequestStatus.Pending &&
-        !request.target_email
-      ) {
-        const applied = await applyResolvedTicketEmail(tx, request, resolvedTicketEmail);
-        if (applied.kind !== 'applied') {
-          const persisted = await persistPreflightOutcomeTx(tx, request, applied);
-          return toPreflightResult(persisted.kind === 'skipped' ? persisted : applied);
+        if (
+          resolvedTicketEmail &&
+          request.status === UserDeletionRequestStatus.Pending &&
+          !request.target_email
+        ) {
+          const applied = await applyResolvedTicketEmail(tx, request, resolvedTicketEmail);
+          if (applied.kind !== 'applied') {
+            const persisted = await persistPreflightOutcomeTx(tx, request, applied);
+            return toPreflightResult(persisted.kind === 'skipped' ? persisted : applied);
+          }
         }
-      }
 
-      const [fresh] = await tx
-        .select()
-        .from(user_deletion_requests)
-        .where(eq(user_deletion_requests.id, requestId))
-        .for('update');
-      if (!fresh) return { kind: 'skipped', reason: 'not_found' };
+        const [fresh] = await tx
+          .select()
+          .from(user_deletion_requests)
+          .where(eq(user_deletion_requests.id, requestId))
+          .for('update');
+        if (!fresh) return { kind: 'skipped', reason: 'not_found' };
 
-      const outcome = await evaluateDeletionPreflight(tx, fresh);
-      if (
-        outcome.kind === 'promoted' &&
-        outcome.adoptedUserId &&
-        (await requiresWebAuthorityHold(outcome.adoptedUserId, tx))
-      ) {
-        return { kind: 'hold', subject: outcome.adoptedUserId } as const;
+        const outcome = await evaluateDeletionPreflight(tx, fresh);
+        if (
+          outcome.kind === 'promoted' &&
+          outcome.adoptedUserId &&
+          webAuthorityEnabled() &&
+          (await requiresWebAuthorityHold(outcome.adoptedUserId, tx))
+        ) {
+          return { kind: 'hold', subject: outcome.adoptedUserId } as const;
+        }
+        const persisted = await persistPreflightOutcomeTx(tx, fresh, outcome);
+        if (persisted.kind === 'applied') accessDisabledUserId = persisted.accessDisabledUserId;
+        return toPreflightResult(persisted.kind === 'skipped' ? persisted : outcome);
       }
-      const persisted = await persistPreflightOutcomeTx(tx, fresh, outcome);
-      if (persisted.kind === 'applied') accessDisabledUserId = persisted.accessDisabledUserId;
-      return toPreflightResult(persisted.kind === 'skipped' ? persisted : outcome);
-    }
-  );
+    );
+  } catch (error) {
+    if (!(error instanceof WebAuthorityHoldUnavailable)) throw error;
+    await db
+      .update(user_deletion_requests)
+      .set({ last_progress_at: sql`now()` })
+      .where(eq(user_deletion_requests.id, requestId));
+    return { kind: 'skipped', reason: 'retryable' };
+  }
   if (result.kind !== 'hold') {
     if (accessDisabledUserId)
       await scheduleDeviceSessionRealtimeClose({ kiloUserId: accessDisabledUserId });
@@ -163,6 +177,10 @@ export async function runDeletionPreflight(requestId: string): Promise<Preflight
     return heldResult;
   } catch (error) {
     if (!(error instanceof WebAuthorityHoldUnavailable)) throw error;
+    await db
+      .update(user_deletion_requests)
+      .set({ last_progress_at: sql`now()` })
+      .where(eq(user_deletion_requests.id, requestId));
     return { kind: 'skipped', reason: 'retryable' };
   }
 }

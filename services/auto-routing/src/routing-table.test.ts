@@ -75,6 +75,7 @@ function makeEnv(
   } = {}
 ): KvStub {
   return {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     AUTO_ROUTING_CONFIG: {
       get: async (key: string) => {
         opts.onGet?.();
@@ -124,6 +125,7 @@ describe('getRoutingTable', () => {
       json: async () => ({ table: null, publishedAt: null }),
     }));
     const env: KvStub = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       AUTO_ROUTING_CONFIG: {
         get: async () => {
           reads++;

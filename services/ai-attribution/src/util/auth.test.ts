@@ -194,7 +194,10 @@ describe('authMiddleware', () => {
     const binding: Env['STS'] = {
       getBundle: async () => ({ status: 'denied', reason: 'identity_rejected' }),
     };
-    const env = { STS: binding } as Env;
+    const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS: binding,
+    } as Env;
 
     const response = await app.request(
       '/attributions/whoami',
@@ -211,7 +214,10 @@ describe('authMiddleware', () => {
   it('does not call the downstream handler for an invalid audience', async () => {
     const { app, downstreamCalls } = buildApp();
     const token = await organizationToken({ audience: 'another-service' });
-    const env = { STS: stsBinding({ NEXTAUTH_SECRET: TEST_SECRET }) } as Env;
+    const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS: stsBinding({ NEXTAUTH_SECRET: TEST_SECRET }),
+    } as Env;
 
     const response = await app.request(
       '/attributions/whoami',
@@ -240,7 +246,10 @@ describe('authMiddleware', () => {
       audience: AI_ATTRIBUTION_AUDIENCE,
       organizationRole: 'owner',
     });
-    const env = { STS: stsBinding({ NEXTAUTH_SECRET: TEST_SECRET }) } as Env;
+    const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS: stsBinding({ NEXTAUTH_SECRET: TEST_SECRET }),
+    } as Env;
 
     const response = await app.request(
       '/attributions/whoami',
@@ -269,7 +278,10 @@ describe('authMiddleware', () => {
     const checkIdentity = jest.fn(async () => ({ admitted: false as const, refusal }));
     const { app, downstreamCalls } = buildApp(checkIdentity);
     const token = await organizationToken({ audience: AI_ATTRIBUTION_AUDIENCE });
-    const env = { STS: stsBinding({ NEXTAUTH_SECRET: TEST_SECRET }) } as Env;
+    const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS: stsBinding({ NEXTAUTH_SECRET: TEST_SECRET }),
+    } as Env;
 
     const response = await app.request(
       '/attributions/whoami',
@@ -303,7 +315,10 @@ describe('authMiddleware', () => {
       audience: AI_ATTRIBUTION_AUDIENCE,
       pepper: 'pepper-previous',
     });
-    const env = { STS: stsBinding({ NEXTAUTH_SECRET: TEST_SECRET }) } as Env;
+    const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS: stsBinding({ NEXTAUTH_SECRET: TEST_SECRET }),
+    } as Env;
 
     const response = await app.request(
       '/attributions/whoami',
@@ -327,7 +342,10 @@ describe('authMiddleware', () => {
     });
     const { app, downstreamCalls } = buildApp(checkIdentity);
     const token = await organizationToken({ audience: AI_ATTRIBUTION_AUDIENCE });
-    const env = { STS: stsBinding({ NEXTAUTH_SECRET: TEST_SECRET }) } as Env;
+    const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS: stsBinding({ NEXTAUTH_SECRET: TEST_SECRET }),
+    } as Env;
 
     const response = await app.request(
       '/attributions/whoami',
@@ -353,6 +371,7 @@ describe('authMiddleware', () => {
     const { app, downstreamCalls } = buildApp();
     const token = await organizationToken({ audience: AI_ATTRIBUTION_AUDIENCE });
     const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       STS: stsBinding({ NEXTAUTH_SECRET: TEST_SECRET }),
       HYPERDRIVE: { connectionString: 'postgres://hyperdrive-connection' },
     } as unknown as Env;

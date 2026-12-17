@@ -29,6 +29,7 @@ import { readOptionalUserDataExportSecret, readUserDataExportSecret } from './se
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   RESOURCE_METADATA_PATH,
+  stsFeedAuthFromEnv,
   type UserBearerEnv,
   type UtsUserGate,
 } from '@kilocode/worker-uts-auth';
@@ -100,7 +101,11 @@ type Authentication =
   | { status: 'refused'; response: Response };
 
 function userBearerEnv(env: ExportEnv): UserBearerEnv {
-  return { environment: env.WORKER_ENV, feed: env.UTS_FEED };
+  return {
+    environment: env.WORKER_ENV,
+    feed: env.UTS_FEED,
+    feedAuth: stsFeedAuthFromEnv(env, env.WORKER_ENV, 'user-data-export'),
+  };
 }
 
 /** The legacy assertion's user, held to its 5-minute bound; null when it does not verify. */

@@ -21,9 +21,7 @@ import { kiloTokenPayload, RelayGrantClaimSchema } from '@kilocode/worker-utils/
 import { z } from 'zod';
 import { userBearerFamily } from '@kilocode/worker-uts-auth';
 import {
-  SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE,
   SESSION_INGEST_DEV_CONNECTIONS_MANAGE_SCOPE,
-  SESSION_INGEST_LIVE_COMMAND_SCOPE,
   SESSION_INGEST_RENAME_NOTIFY_SCOPE,
   SESSION_INGEST_RUNTIME_WRITE_SCOPE,
   SessionIngestRootSessionIdSchema,
@@ -38,7 +36,6 @@ import { requestContext } from '../request-context';
 import { readKiloUserPepper } from '../services/kilo-user-pepper';
 import { isDbFailureReported } from '../util/db-failure';
 import { resolveConnectionTicket } from '../dos/connection-ticket';
-import { liveRosterEnabled } from '../services/live-roster';
 import type { CliRelayGrant } from '../dos/cli-relay-grant';
 import {
   checkUtsSession,
@@ -119,18 +116,10 @@ export async function userBearerMetadata(env: Env): Promise<Response | null> {
   const metadata = z
     .looseObject({ scopes_supported: z.array(z.string()) })
     .parse(await response.json());
-  // Advertise each mutation scope exactly when its own route accepts the scoped bearer.
-  const rosterEnabled = liveRosterEnabled(env);
-  metadata.scopes_supported = metadata.scopes_supported.filter(scope => {
-    if (scope === SESSION_INGEST_RENAME_NOTIFY_SCOPE) return renameArm(env) === 'ready';
-    if (
-      scope === SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE ||
-      scope === SESSION_INGEST_LIVE_COMMAND_SCOPE ||
-      scope === 'session-ingest:live.register'
-    )
-      return rosterEnabled;
-    return true;
-  });
+  // Advertise the rename scope only while its receiver is ready.
+  metadata.scopes_supported = metadata.scopes_supported.filter(
+    scope => scope !== SESSION_INGEST_RENAME_NOTIFY_SCOPE || renameArm(env) === 'ready'
+  );
   return Response.json(metadata, { headers: response.headers });
 }
 

@@ -51,6 +51,7 @@ import {
   fetchGitHubBranches,
   fetchGitHubInstallationRequests,
   fetchGitHubRepositories,
+  fetchOpenPullRequestByNumber,
   fetchPullRequestByNumber,
   getCollaboratorPermissionLevel,
   GitHubCredentialRejectionError,
@@ -689,6 +690,82 @@ describe('fetchPullRequestByNumber', () => {
         pullRequest: fetched!,
       })
     ).toEqual({ verified: false, reason: 'head_repo_mismatch' });
+  });
+});
+
+describe('fetchOpenPullRequestByNumber', () => {
+  const params = {
+    installationId: '12345',
+    owner: 'kilo',
+    repo: 'repo',
+    number: 7,
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockInstallationAuth.mockReset().mockResolvedValue({
+      token: 'installation-token',
+      expiresAt: '2099-01-01T00:00:00.000Z',
+    });
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('maps one open pull request with the admission fields', async () => {
+    mockPullsGet.mockResolvedValue({
+      data: githubPrPayload({
+        user: { id: 9, login: 'person', avatar_url: 'https://example.com/avatar', type: 'User' },
+        labels: [{ name: 'bug' }],
+        head: {
+          sha: 'head-sha',
+          ref: 'feature/z',
+          repo: {
+            full_name: 'kilo/repo',
+            clone_url: 'https://github.com/kilo/repo.git',
+            html_url: 'https://github.com/kilo/repo',
+          },
+        },
+        base: {
+          sha: 'base-sha',
+          ref: 'main',
+          repo: { id: 42, name: 'repo', full_name: 'kilo/repo' },
+        },
+      }),
+    });
+
+    await expect(fetchOpenPullRequestByNumber(params)).resolves.toEqual({
+      number: 7,
+      title: 'Feature Z',
+      body: null,
+      draft: false,
+      htmlUrl: 'https://github.com/kilo/repo/pull/7',
+      createdAt: '2025-12-31T23:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+      authorId: 9,
+      authorLogin: 'person',
+      authorAvatarUrl: 'https://example.com/avatar',
+      authorType: 'User',
+      labels: ['bug'],
+      headSha: 'head-sha',
+      headRef: 'feature/z',
+      headRepoFullName: 'kilo/repo',
+      headRepoCloneUrl: 'https://github.com/kilo/repo.git',
+      headRepoHtmlUrl: 'https://github.com/kilo/repo',
+      baseSha: 'base-sha',
+      baseRef: 'main',
+      baseRepoId: 42,
+      baseRepoName: 'repo',
+      baseRepoFullName: 'kilo/repo',
+    });
+    expect(mockPullsGet).toHaveBeenCalledWith({ owner: 'kilo', repo: 'repo', pull_number: 7 });
+  });
+
+  it('returns null for a closed pull request', async () => {
+    mockPullsGet.mockResolvedValue({ data: githubPrPayload({ state: 'closed' }) });
+
+    await expect(fetchOpenPullRequestByNumber(params)).resolves.toBeNull();
   });
 });
 

@@ -367,6 +367,48 @@ function checkKeyName(
   }
 }
 
+function collectDecodedJsonStrings(value: unknown, out: string[]): void {
+  if (typeof value === 'string') {
+    out.push(value);
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) collectDecodedJsonStrings(item, out);
+    return;
+  }
+  if (value !== null && typeof value === 'object') {
+    for (const [key, nested] of Object.entries(value)) {
+      out.push(key);
+      collectDecodedJsonStrings(nested, out);
+    }
+  }
+}
+
+function checkDecodedJsonValue(
+  targetId: string,
+  env: EnvName | 'catalog',
+  key: string,
+  sourceFile: string,
+  rawJson: string,
+  isDev: boolean,
+  violations: SecretGuardViolation[]
+): void {
+  let parsed: unknown;
+  let parsedOk = false;
+  try {
+    parsed = JSON.parse(rawJson);
+    parsedOk = true;
+  } catch {
+    parsedOk = false;
+  }
+  if (!parsedOk) return;
+  const decodedStrings: string[] = [];
+  collectDecodedJsonStrings(parsed, decodedStrings);
+  for (const decoded of decodedStrings) {
+    checkValueContent(targetId, env, key, sourceFile, decoded, isDev, violations);
+  }
+}
+
 function checkResolvedVar(
   targetId: string,
   env: EnvName,
@@ -396,6 +438,17 @@ function checkResolvedVar(
     env === 'dev',
     violations
   );
+  if (item.json) {
+    checkDecodedJsonValue(
+      targetId,
+      env,
+      item.key,
+      item.sourceFile,
+      item.value,
+      env === 'dev',
+      violations
+    );
+  }
 }
 
 function checkCatalogEntry(
@@ -404,7 +457,7 @@ function checkCatalogEntry(
   stsSecretNames: ReadonlySet<string>,
   violations: SecretGuardViolation[]
 ): void {
-  // Always screen human-readable description (including manual entries) because docs.ts renders it.
+  // Screen the human-readable description too because docs.ts renders it.
   checkValueContent(
     'catalog',
     'catalog',
@@ -431,10 +484,6 @@ function checkCatalogEntry(
     violations
   );
 
-  if (entry.manual) {
-    return;
-  }
-
   if (entry.dev !== undefined) {
     checkValueContent(
       'catalog',
@@ -445,6 +494,17 @@ function checkCatalogEntry(
       true,
       violations
     );
+    if (entry.json) {
+      checkDecodedJsonValue(
+        'catalog',
+        'dev',
+        entry.canonicalKey,
+        entry.sourceFile,
+        entry.dev,
+        true,
+        violations
+      );
+    }
   }
   if (entry.production !== undefined) {
     checkValueContent(
@@ -456,6 +516,17 @@ function checkCatalogEntry(
       false,
       violations
     );
+    if (entry.json) {
+      checkDecodedJsonValue(
+        'catalog',
+        'production',
+        entry.canonicalKey,
+        entry.sourceFile,
+        entry.production,
+        false,
+        violations
+      );
+    }
   }
 }
 

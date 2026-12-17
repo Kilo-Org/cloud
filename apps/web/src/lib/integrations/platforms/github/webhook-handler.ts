@@ -132,9 +132,25 @@ function reportUnconfiguredWebhookSecret(appType: GitHubAppType): void {
   });
 }
 
-export async function handleGitHubWebhook(
+export type GitHubWebhookRuntimeAuthorization = 'authorized' | 'unauthorized' | 'unchecked';
+
+export interface GitHubWebhookContext {
+  response: Response;
+  rawBody: string;
+  installationId: string | null;
+  runtimeAuthorization: GitHubWebhookRuntimeAuthorization;
+}
+
+interface GitHubWebhookState {
+  rawBody: string;
+  installationId: string | null;
+  runtimeAuthorization: GitHubWebhookRuntimeAuthorization;
+}
+
+async function processGitHubWebhook(
   request: NextRequest,
-  appType: GitHubAppType
+  appType: GitHubAppType,
+  state: GitHubWebhookState
 ): Promise<Response> {
   const logSuffix = appType === 'lite' ? ' (lite app)' : '';
   const sentryPrefix = appType === 'lite' ? 'github_lite_' : 'github_';
@@ -149,6 +165,7 @@ export async function handleGitHubWebhook(
 
   try {
     const rawBody = await request.text();
+    state.rawBody = rawBody;
     const signature = request.headers.get('x-hub-signature-256') || '';
 
     const signatureStatus = await verifyGitHubWebhookSignature(rawBody, signature, appType);
@@ -192,6 +209,7 @@ export async function handleGitHubWebhook(
       typeof envelopeInstallationId === 'number' || typeof envelopeInstallationId === 'string'
         ? envelopeInstallationId.toString()
         : undefined;
+    state.installationId = deliveryInstallationId ?? null;
 
     if (!eventType) {
       return NextResponse.json({ error: 'Missing x-github-event header' }, { status: 400 });
@@ -650,9 +668,11 @@ export async function handleGitHubWebhook(
     }
 
     if (!(await isAvailableForDeferredGitHubDispatch(integration))) {
+      state.runtimeAuthorization = 'unauthorized';
       logExceptInTest(`Integration unavailable, skipping event${logSuffix}`);
       return NextResponse.json({ message: 'Integration unavailable' }, { status: 200 });
     }
+    state.runtimeAuthorization = 'authorized';
 
     const primaryIntegration = integration.owned_by_organization_id
       ? await getIntegrationForOrganization(integration.owned_by_organization_id, PLATFORM.GITHUB)
@@ -1013,4 +1033,30 @@ export async function handleGitHubWebhook(
     });
     return new NextResponse('Internal Server Error', { status: 500 });
   }
+}
+
+export async function handleGitHubWebhookWithContext(
+  request: NextRequest,
+  appType: GitHubAppType
+): Promise<GitHubWebhookContext> {
+  const state: GitHubWebhookState = {
+    rawBody: '',
+    installationId: null,
+    runtimeAuthorization: 'unchecked',
+  };
+  const response = await processGitHubWebhook(request, appType, state);
+  return {
+    response,
+    rawBody: state.rawBody,
+    installationId: state.installationId,
+    runtimeAuthorization: state.runtimeAuthorization,
+  };
+}
+
+export async function handleGitHubWebhook(
+  request: NextRequest,
+  appType: GitHubAppType
+): Promise<Response> {
+  const { response } = await handleGitHubWebhookWithContext(request, appType);
+  return response;
 }

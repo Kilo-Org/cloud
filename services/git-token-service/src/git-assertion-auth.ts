@@ -5,6 +5,8 @@ import {
 } from '@kilocode/sts-contracts';
 import {
   createUtsUserGate,
+  stsFeedAuthFromEnv,
+  type StsFeedEnv,
   userBearerFamily,
   type UtsFeedBinding,
   type UtsUserRoute,
@@ -32,13 +34,14 @@ import {
 } from '@kilocode/worker-utils/internal-service-receiver';
 import { readBoundedBytes } from './lib/bounded-read.js';
 
-export type GitAssertionEnv = InternalReceiverEnv & {
-  GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS?: string;
-  WORKER_ENV?: string;
-  ENVIRONMENT?: string;
-  UTS_FEED?: UtsFeedBinding;
-  HYPERDRIVE?: { connectionString: string };
-};
+export type GitAssertionEnv = InternalReceiverEnv &
+  StsFeedEnv & {
+    GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS?: string;
+    WORKER_ENV?: string;
+    ENVIRONMENT?: string;
+    UTS_FEED?: UtsFeedBinding;
+    HYPERDRIVE?: { connectionString: string };
+  };
 
 type Admission =
   | { kind: 'legacy' }
@@ -201,7 +204,12 @@ const UTS_ASSERTION_ROUTES: Partial<
 };
 
 function utsGateEnv(env: GitAssertionEnv) {
-  return { environment: env.WORKER_ENV ?? env.ENVIRONMENT, feed: env.UTS_FEED };
+  const environment = env.WORKER_ENV ?? env.ENVIRONMENT;
+  return {
+    environment,
+    feed: env.UTS_FEED,
+    feedAuth: stsFeedAuthFromEnv(env, environment, 'git-token-service'),
+  };
 }
 
 /** RFC 9728 metadata for every UTS assertion route this Worker serves. */

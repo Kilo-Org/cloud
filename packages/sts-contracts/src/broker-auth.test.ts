@@ -1,9 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   BROKER_CALLER_BUCKET_MS,
   BrokerCallerKeySchema,
   BrokerCallerProofSchema,
   brokerProofFromEnv,
+  matchBrokerCallerProof,
   mintBrokerCallerProof,
   verifyBrokerCallerProof,
 } from './broker-auth';
@@ -121,6 +122,60 @@ describe('broker caller proof', () => {
     ).resolves.toBe(false);
   });
 
+  it('reports the configured key slot that matched', async () => {
+    const currentProof = await mintBrokerCallerProof(KEY, 'getBundle', 'production', 'o11y', NOW);
+    const previousProof = await mintBrokerCallerProof(
+      PREVIOUS_KEY,
+      'getBundle',
+      'production',
+      'o11y',
+      NOW
+    );
+    const wrongProof = await mintBrokerCallerProof(
+      'attacker-held-key-that-is-long-enough-0123456',
+      'getBundle',
+      'production',
+      'o11y',
+      NOW
+    );
+    await expect(
+      matchBrokerCallerProof(
+        [KEY, PREVIOUS_KEY],
+        'getBundle',
+        'production',
+        'o11y',
+        currentProof,
+        NOW
+      )
+    ).resolves.toBe('current');
+    await expect(
+      matchBrokerCallerProof(
+        [KEY, PREVIOUS_KEY],
+        'getBundle',
+        'production',
+        'o11y',
+        previousProof,
+        NOW
+      )
+    ).resolves.toBe('previous');
+    await expect(
+      matchBrokerCallerProof(
+        [KEY, PREVIOUS_KEY],
+        'getBundle',
+        'production',
+        'o11y',
+        wrongProof,
+        NOW
+      )
+    ).resolves.toBeNull();
+    await expect(
+      matchBrokerCallerProof(KEY, 'getBundle', 'production', 'o11y', currentProof, NOW)
+    ).resolves.toBe('current');
+    await expect(
+      matchBrokerCallerProof([KEY], 'getBundle', 'production', 'o11y', previousProof, NOW)
+    ).resolves.toBeNull();
+  });
+
   it.each([undefined, null, 42, '', 'short', 'A'.repeat(43), `${'A'.repeat(42)}=`])(
     'refuses malformed proof %s',
     async presented => {
@@ -150,14 +205,80 @@ describe('broker caller proof', () => {
       mintBrokerCallerProof('too-short', 'getBundle', 'production', 'o11y', NOW)
     ).rejects.toThrow();
   });
+
+  it('caches imported HMAC keys across all active workloads and rotation slots without thrashing', async () => {
+    const keys = Array.from(
+      { length: 70 },
+      (_, index) => `broker-cache-workload-key-${String(index).padStart(3, '0')}-0123456789`
+    );
+    const proofs = await Promise.all(
+      keys.map((key, index) =>
+        mintBrokerCallerProof(key, 'getBundle', 'production', `workload-${index}`, NOW)
+      )
+    );
+    const importSpy = vi.spyOn(crypto.subtle, 'importKey');
+    try {
+      for (let index = 0; index < keys.length; index += 1) {
+        const key = keys[index];
+        const proof = proofs[index];
+        expect(key).toBeDefined();
+        await expect(
+          verifyBrokerCallerProof(
+            key ?? '',
+            'getBundle',
+            'production',
+            `workload-${index}`,
+            proof,
+            NOW
+          )
+        ).resolves.toBe(true);
+      }
+      expect(importSpy).not.toHaveBeenCalled();
+    } finally {
+      importSpy.mockRestore();
+    }
+  });
+
+  it('evicts the least-recently-used HMAC key once the 128-key cap is exceeded', async () => {
+    const keys = Array.from(
+      { length: 129 },
+      (_, index) => `broker-lru-eviction-key-${String(index).padStart(3, '0')}-01234567890`
+    );
+    const firstKey = keys[0];
+    const secondKey = keys[1];
+    const overflowKey = keys[128];
+    expect(firstKey).toBeDefined();
+    expect(secondKey).toBeDefined();
+    expect(overflowKey).toBeDefined();
+
+    for (let index = 0; index < 128; index += 1) {
+      await mintBrokerCallerProof(keys[index] ?? '', 'getBundle', 'production', 'o11y', NOW);
+    }
+    // Touch key 0 so key 1 becomes the least-recently-used entry before inserting key 128.
+    await mintBrokerCallerProof(firstKey ?? '', 'getBundle', 'production', 'o11y', NOW);
+    await mintBrokerCallerProof(overflowKey ?? '', 'getBundle', 'production', 'o11y', NOW);
+
+    const importSpy = vi.spyOn(crypto.subtle, 'importKey');
+    try {
+      await mintBrokerCallerProof(firstKey ?? '', 'getBundle', 'production', 'o11y', NOW);
+      expect(importSpy).not.toHaveBeenCalled();
+
+      await mintBrokerCallerProof(secondKey ?? '', 'getBundle', 'production', 'o11y', NOW);
+      expect(importSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      importSpy.mockRestore();
+    }
+  });
 });
 
 describe('brokerProofFromEnv', () => {
-  it('reads absent and empty as unprovisioned', () => {
-    expect(brokerProofFromEnv({}, 'o11y', 'production')).toBeUndefined();
-    expect(
+  it('throws on an absent or empty key', () => {
+    expect(() => brokerProofFromEnv({}, 'o11y', 'production')).toThrow(
+      /STS_BROKER_CALLER_HMAC_KEY is missing/
+    );
+    expect(() =>
       brokerProofFromEnv({ STS_BROKER_CALLER_HMAC_KEY: '' }, 'o11y', 'production')
-    ).toBeUndefined();
+    ).toThrow(/STS_BROKER_CALLER_HMAC_KEY is missing/);
   });
 
   it('throws on a present-but-malformed key without naming it', () => {

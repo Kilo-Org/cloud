@@ -19,8 +19,6 @@ const setupScriptSchema = z.string().max(16000);
 const SELECTABLE_SANDBOX_ALLOCATIONS = [
   'cloudflare-containers-standard-3',
   'cloudflare-containers-standard-4',
-  'vercel-small',
-  'vercel-large',
   'aws-ec2-4g',
   'aws-ec2-8g',
   'aws-ec2-8g-4vcpu',

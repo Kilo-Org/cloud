@@ -2,6 +2,8 @@ import { AUTO_ROUTING_UTS_AUDIENCE, AUTO_ROUTING_UTS_SCOPES } from '@kilocode/ut
 import {
   createUtsUserGate,
   mergeProtectedResourceMetadata,
+  stsFeedAuthFromEnv,
+  type StsFeedEnv,
   type UserBearerEnv,
   type UtsFeedBinding,
   type UtsUserRoute,
@@ -45,7 +47,7 @@ export const autoRoutingUserGate = createUtsUserGate({
 });
 
 /** The bindings the custom-router routes read for UTS. */
-export type AutoRoutingUtsEnv = {
+export type AutoRoutingUtsEnv = StsFeedEnv & {
   WORKER_ENV?: string;
   /**
    * The feed Worker's `FeedReader` entrypoint, bound with this Worker's deployed name.
@@ -57,7 +59,11 @@ export type AutoRoutingUtsEnv = {
 
 /** The deployment's user-bearer configuration, from its own bindings only, never the request. */
 export function userBearerEnv(env: AutoRoutingUtsEnv): UserBearerEnv {
-  return { environment: env.WORKER_ENV, feed: env.UTS_FEED as UtsFeedBinding | undefined };
+  return {
+    environment: env.WORKER_ENV,
+    feed: env.UTS_FEED as UtsFeedBinding | undefined,
+    feedAuth: stsFeedAuthFromEnv(env, env.WORKER_ENV, 'auto-routing'),
+  };
 }
 
 /**

@@ -39,6 +39,7 @@ const SECRET = 'test-gateway-secret';
 /** Build an env that has all DO bindings from the test harness plus the secret. */
 function makeEnv(overrides: Partial<Env> = {}): Env {
   return {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     ...env,
     STS: stsBinding({ GATEWAY_TOKEN_SECRET: SECRET }),
     ...overrides,
@@ -88,7 +89,11 @@ async function setupConversation(suffix: string) {
   expect(convRes.status).toBe(201);
   const { conversationId } = await convRes.json<{ conversationId: string }>();
 
-  return { userId, sandboxId, conversationId };
+  return {
+    userId,
+    sandboxId,
+    conversationId,
+  };
 }
 
 const VALID_BODY = {

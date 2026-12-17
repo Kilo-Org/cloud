@@ -2,14 +2,17 @@ import {
   LOCAL_STS_ISSUER,
   STS_ISSUERS,
   STS_NOTIFICATIONS_INTERNAL_CALL,
+  STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH,
 } from '@kilocode/sts-contracts';
 import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { resetInternalAuthObservation } from './internal-auth-observation';
 import {
+  createInternalRpcReceiver,
   createInternalServiceReceiver,
   internalCredentialAcceptance,
   type InternalReceiverEnv,
+  type InternalRpcRouteContract,
   type InternalRouteContract,
   type LegacyInternalRouteContract,
 } from './internal-service-receiver';
@@ -36,7 +39,10 @@ beforeAll(async () => {
   jwks = { keys: [{ ...exported, kid, alg: 'EdDSA', use: 'sig' }] };
 });
 
-async function token(overrides: Record<string, unknown> = {}): Promise<string> {
+async function token(
+  overrides: Record<string, unknown> = {},
+  signingKey = privateKey
+): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
   return new SignJWT({
     iss: ISSUER,
@@ -52,7 +58,7 @@ async function token(overrides: Record<string, unknown> = {}): Promise<string> {
     ...overrides,
   })
     .setProtectedHeader({ typ: 'at+jwt', kid, alg: 'EdDSA' })
-    .sign(privateKey);
+    .sign(signingKey);
 }
 
 function env(mode?: string): InternalReceiverEnv {
@@ -109,12 +115,228 @@ function receiver() {
   });
 }
 
-function stsLines(): Record<string, unknown>[] {
+function jsonLines(): Record<string, unknown>[] {
   return logs
     .filter(line => line.startsWith('{'))
-    .map(line => JSON.parse(line) as Record<string, unknown>)
-    .filter(line => line.event === 'kilo_internal_auth' && line.auth === 'sts');
+    .map(line => JSON.parse(line) as Record<string, unknown>);
 }
+
+function stsLines(): Record<string, unknown>[] {
+  return jsonLines().filter(line => line.event === 'kilo_internal_auth' && line.auth === 'sts');
+}
+
+describe('internal RPC receiver', () => {
+  const route: InternalRpcRouteContract = {
+    label: 'rpc_dispatch',
+    scope: ROUTE.scope,
+    workloads: ['web', 'session-ingest'],
+    localWorkloads: ['dev-stack'],
+  };
+  const labels = { receiver: 'notifications', route: route.label };
+  const production = { STS_ENVIRONMENT: 'production' };
+  const createReceiver = () =>
+    createInternalRpcReceiver({
+      receiver: labels.receiver,
+      audience: STS_NOTIFICATIONS_INTERNAL_CALL.audience,
+    });
+
+  it.each([undefined, 'expand'])('admits omitted tokens without STS in %j mode', async mode => {
+    expect(
+      await createReceiver().admit(undefined, {}, route, {
+        ...options,
+        mode,
+        expectedCaller: 'web',
+      })
+    ).toEqual({ status: 'admitted', mode: 'legacy_tokenless' });
+    expect(jsonLines()).toEqual([
+      { event: 'internal_rpc_legacy_tokenless', ...labels, caller: 'web' },
+    ]);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('refuses an omitted token in enforce mode without contacting STS', async () => {
+    expect(
+      await createReceiver().admit(undefined, {}, route, { ...options, mode: 'enforce' })
+    ).toEqual({ status: 'refused', reason: 'missing_token' });
+    expect(jsonLines()).toEqual([
+      { event: 'internal_rpc_sts_refused', ...labels, reason: 'missing_token' },
+    ]);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each(['', 'sts-only'])('fails closed on auth mode %j with or without a token', async mode => {
+    const r = createReceiver();
+    for (const bearer of [undefined, await token()]) {
+      expect(await r.admit(bearer, production, route, { ...options, mode })).toEqual({
+        status: 'unavailable',
+        reason: 'auth_mode',
+      });
+    }
+    const misconfigured = {
+      event: 'internal_rpc_misconfigured',
+      receiver: labels.receiver,
+      route: route.label,
+      reason: 'auth_mode',
+    };
+    expect(jsonLines()).toEqual([misconfigured, misconfigured]);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  describe.each(['expand', 'enforce'])('%s mode', mode => {
+    it('admits a valid token and observes only the authenticated workload', async () => {
+      const bearer = await token();
+      const sink = vi.fn();
+      expect(
+        await createReceiver().admit(bearer, production, route, {
+          ...options,
+          mode,
+          expectedCaller: 'web',
+          sink,
+        })
+      ).toEqual({ status: 'admitted', mode: 'sts', workload: 'web' });
+      const line = expect.objectContaining({
+        event: 'kilo_internal_auth',
+        ...labels,
+        auth: 'sts',
+        caller: 'web',
+        count: 1,
+      });
+      expect(jsonLines()).toEqual([line]);
+      expect(sink).toHaveBeenCalledExactlyOnceWith(line);
+      expect(logs.join('\n')).not.toContain(bearer);
+    });
+
+    it('refuses malformed and non-string tokens without contacting STS', async () => {
+      const bearer = await token();
+      const r = createReceiver();
+      const malformed = [
+        null,
+        123,
+        { token: bearer },
+        '',
+        `Bearer ${bearer}`,
+        ` ${bearer}`,
+        `${bearer} `,
+        `${bearer}\n`,
+        'not-a-jwt',
+      ];
+      for (const value of malformed) {
+        expect(await r.admit(value, production, route, { ...options, mode })).toEqual({
+          status: 'refused',
+          reason: 'malformed_token',
+        });
+      }
+      expect(jsonLines()).toEqual(
+        malformed.map(() => ({
+          event: 'internal_rpc_sts_refused',
+          ...labels,
+          reason: 'malformed_token',
+        }))
+      );
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(logs.join('\n')).not.toContain(bearer);
+    });
+
+    it('refuses invalid signatures, wrong scopes, and unexpected callers without fallback', async () => {
+      const r = createReceiver();
+      const { privateKey: unrelatedKey } = await generateKeyPair('EdDSA');
+      const cases = [
+        { bearer: await token({}, unrelatedKey), reason: 'signature' },
+        {
+          bearer: await token({ scope: STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH.scope }),
+          reason: 'scope_mismatch',
+        },
+        {
+          bearer: await token({
+            sub: 'service:kilo-chat',
+            client_id: 'kilo-chat',
+            req: 'kilo-chat',
+          }),
+          reason: 'workload_not_allowed',
+        },
+        { bearer: await token(), reason: 'caller_mismatch', expectedCaller: 'session-ingest' },
+      ];
+      for (const { bearer, reason, expectedCaller } of cases) {
+        expect(
+          await r.admit(bearer, production, route, { ...options, mode, expectedCaller })
+        ).toEqual({ status: 'refused', reason });
+        expect(logs.join('\n')).not.toContain(bearer);
+      }
+      expect(jsonLines()).toEqual(
+        cases.map(({ reason }) => ({ event: 'internal_rpc_sts_refused', ...labels, reason }))
+      );
+    });
+
+    it('reports an unavailable key set separately from a refusal', async () => {
+      fetchMock.mockResolvedValue(new Response(null, { status: 503 }));
+      const bearer = await token();
+      expect(await createReceiver().admit(bearer, production, route, { ...options, mode })).toEqual(
+        { status: 'unavailable', reason: 'jwks_unavailable' }
+      );
+      expect(jsonLines()).toEqual([
+        { event: 'internal_rpc_sts_unavailable', ...labels, reason: 'jwks_unavailable' },
+      ]);
+      expect(logs.join('\n')).not.toContain(bearer);
+    });
+  });
+
+  it.each([
+    { settings: {}, reason: 'sts_environment' },
+    { settings: { STS_ENVIRONMENT: '' }, reason: 'sts_environment' },
+    { settings: { STS_ENVIRONMENT: 'staging' }, reason: 'sts_environment' },
+    { settings: { ...production, STS_ISSUER: 'https://other.example.test' }, reason: 'sts_issuer' },
+    { settings: { ...production, STS_ISSUER: LOCAL_STS_ISSUER }, reason: 'sts_issuer' },
+  ])('fails closed on STS configuration $settings', async ({ settings, reason }) => {
+    expect(await createReceiver().admit(await token(), settings, route, options)).toEqual({
+      status: 'unavailable',
+      reason,
+    });
+    expect(jsonLines()).toEqual([
+      {
+        event: 'internal_rpc_misconfigured',
+        receiver: labels.receiver,
+        route: route.label,
+        reason,
+      },
+    ]);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps loopback workloads and verifier state local to the loopback issuer', async () => {
+    fetchMock.mockImplementation(async (input: string) =>
+      [`${LOCAL_STS_ISSUER}/.well-known/jwks.json`, `${ISSUER}/.well-known/jwks.json`].includes(
+        input
+      )
+        ? Response.json(jwks)
+        : new Response(null, { status: 404 })
+    );
+    const r = createReceiver();
+    const driverClaims = { sub: 'service:dev-stack', client_id: 'dev-stack', req: 'dev-stack' };
+    const localClaims = { iss: LOCAL_STS_ISSUER, env: 'development' };
+    const local = { STS_ENVIRONMENT: 'development', STS_ISSUER: LOCAL_STS_ISSUER };
+    expect(
+      await r.admit(await token({ ...localClaims, ...driverClaims }), local, route, options)
+    ).toEqual({ status: 'admitted', mode: 'sts', workload: 'dev-stack' });
+    expect(await r.admit(await token(localClaims), local, route, options)).toEqual({
+      status: 'admitted',
+      mode: 'sts',
+      workload: 'web',
+    });
+    expect(await r.admit(await token(driverClaims), production, route, options)).toEqual({
+      status: 'refused',
+      reason: 'workload_not_allowed',
+    });
+    expect(await r.admit(await token(), production, route, options)).toEqual({
+      status: 'admitted',
+      mode: 'sts',
+      workload: 'web',
+    });
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      `${LOCAL_STS_ISSUER}/.well-known/jwks.json`,
+      `${ISSUER}/.well-known/jwks.json`,
+    ]);
+  });
+});
 
 describe('legacy-only (and unset)', () => {
   it.each([undefined, '', 'legacy-only'])('runs the legacy check unchanged for %j', async mode => {

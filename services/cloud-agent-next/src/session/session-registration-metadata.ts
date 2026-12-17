@@ -96,6 +96,9 @@ function repositoryMetadataFromRegistrationInput(
         ...(repository.pullRequestNumber !== undefined
           ? { pullRequestNumber: repository.pullRequestNumber }
           : {}),
+        ...(repository.expectedHeadSha === undefined
+          ? {}
+          : { expectedHeadSha: repository.expectedHeadSha }),
         upstreamBranch: repository.branch,
         ...(repository.baseBranch === undefined ? {} : { baseBranch: repository.baseBranch }),
         ...(repository.baseSha === undefined ? {} : { baseSha: repository.baseSha }),

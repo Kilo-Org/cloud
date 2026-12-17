@@ -45,7 +45,7 @@ import { getSessionIngestDO } from './dos/SessionIngestDO';
 import { getSessionAccessCacheDO } from './dos/SessionAccessCacheDO';
 import { getUserConnectionDO } from './dos/UserConnectionDO';
 import { getWorkerDb } from '@kilocode/db/client';
-import { clearLiveRosterOrganizationClaims, liveRosterEnabled } from './services/live-roster';
+import { clearLiveRosterOrganizationClaims } from './services/live-roster';
 import { getSessionExport } from './services/session-export';
 import {
   INTERNAL_CALLER_HEADER,
@@ -460,17 +460,15 @@ app.post(
 
     await getUserConnectionDO(c.env, { kiloUserId: parsed.data.kiloUserId }).closeViewerSockets();
 
-    if (liveRosterEnabled(c.env)) {
-      const cleanup = Promise.resolve()
-        .then(() =>
-          clearLiveRosterOrganizationClaims(
-            getWorkerDb(c.env.HYPERDRIVE.connectionString),
-            parsed.data
-          )
+    const cleanup = Promise.resolve()
+      .then(() =>
+        clearLiveRosterOrganizationClaims(
+          getWorkerDb(c.env.HYPERDRIVE.connectionString),
+          parsed.data
         )
-        .catch(() => console.error('Could not clear live roster claims on membership removal'));
-      requestContext(c)?.waitUntil(cleanup);
-    }
+      )
+      .catch(() => console.error('Could not clear live roster claims on membership removal'));
+    requestContext(c)?.waitUntil(cleanup);
 
     return c.body(null, 204);
   }

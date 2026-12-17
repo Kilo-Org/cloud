@@ -1858,7 +1858,9 @@ export async function fetchPullRequestByNumber(params: {
   }
 }
 
-/** One open pull request a recovery sweep may reconsider. */
+/**
+ * One open pull request a recovery sweep may reconsider.
+ */
 export type OpenPullRequest = {
   number: number;
   title: string;
@@ -1883,6 +1885,70 @@ export type OpenPullRequest = {
   baseRepoName: string;
   baseRepoFullName: string;
 };
+
+type GitHubPullRequestForRecovery = {
+  number: number;
+  title: string;
+  body?: string | null;
+  draft?: boolean | null;
+  html_url: string;
+  created_at: string;
+  updated_at: string;
+  user?: {
+    id?: number | null;
+    login?: string | null;
+    avatar_url?: string | null;
+    type?: string | null;
+  } | null;
+  labels?: Array<string | { name?: string | null }>;
+  head: {
+    sha: string;
+    ref: string;
+    repo?: {
+      full_name?: string | null;
+      clone_url?: string | null;
+      html_url?: string | null;
+    } | null;
+  };
+  base: {
+    sha: string;
+    ref: string;
+    repo?: { id?: number | null; name?: string | null; full_name?: string | null } | null;
+  };
+};
+
+function mapOpenPullRequest(pull: GitHubPullRequestForRecovery): OpenPullRequest {
+  const baseRepo = pull.base.repo;
+  if (!baseRepo || typeof baseRepo.id !== 'number') {
+    throw new Error('Pull request response is missing its base repository');
+  }
+  return {
+    number: pull.number,
+    title: pull.title,
+    body: pull.body ?? null,
+    draft: pull.draft === true,
+    htmlUrl: pull.html_url,
+    createdAt: pull.created_at,
+    updatedAt: pull.updated_at,
+    authorId: pull.user?.id ?? 0,
+    authorLogin: pull.user?.login ?? '',
+    authorAvatarUrl: pull.user?.avatar_url ?? '',
+    authorType: pull.user?.type ?? 'User',
+    labels: (pull.labels ?? [])
+      .map(label => (typeof label === 'string' ? label : (label.name ?? '')))
+      .filter(name => name !== ''),
+    headSha: pull.head.sha,
+    headRef: pull.head.ref,
+    headRepoFullName: pull.head.repo?.full_name ?? null,
+    headRepoCloneUrl: pull.head.repo?.clone_url ?? null,
+    headRepoHtmlUrl: pull.head.repo?.html_url ?? null,
+    baseSha: pull.base.sha,
+    baseRef: pull.base.ref,
+    baseRepoId: baseRepo.id,
+    baseRepoName: baseRepo.name ?? '',
+    baseRepoFullName: baseRepo.full_name ?? '',
+  };
+}
 
 /**
  * Lists the most recently updated open pull requests of one repository, newest
@@ -1924,34 +1990,53 @@ export async function fetchOpenPullRequests(params: {
       ...requestOptions,
     });
 
-    return data.map(pull => ({
-      number: pull.number,
-      title: pull.title,
-      body: pull.body ?? null,
-      draft: pull.draft === true,
-      htmlUrl: pull.html_url,
-      createdAt: pull.created_at,
-      updatedAt: pull.updated_at,
-      authorId: pull.user?.id ?? 0,
-      authorLogin: pull.user?.login ?? '',
-      authorAvatarUrl: pull.user?.avatar_url ?? '',
-      authorType: pull.user?.type ?? 'User',
-      labels: pull.labels
-        .map(label => (typeof label === 'string' ? label : (label.name ?? '')))
-        .filter(name => name !== ''),
-      headSha: pull.head.sha,
-      headRef: pull.head.ref,
-      headRepoFullName: pull.head.repo?.full_name ?? null,
-      headRepoCloneUrl: pull.head.repo?.clone_url ?? null,
-      headRepoHtmlUrl: pull.head.repo?.html_url ?? null,
-      baseSha: pull.base.sha,
-      baseRef: pull.base.ref,
-      baseRepoId: pull.base.repo.id,
-      baseRepoName: pull.base.repo.name,
-      baseRepoFullName: pull.base.repo.full_name,
-    }));
+    return data.map(mapOpenPullRequest);
   } catch (error) {
     throw toGitHubRateLimitError(error) ?? error;
+  }
+}
+
+/**
+ * Fetches one open pull request by number. The recovery sweep knows the pull
+ * request from a stored review, so it must not depend on the pull request
+ * remaining inside the repository's most recently updated open list.
+ */
+export async function fetchOpenPullRequestByNumber(params: {
+  installationId: string;
+  owner: string;
+  repo: string;
+  number: number;
+  appType?: GitHubAppType;
+  signal?: AbortSignal;
+}): Promise<OpenPullRequest | null> {
+  const { installationId, owner, repo, number, appType = 'standard', signal } = params;
+
+  const requestOptions = signal ? { request: { signal } } : {};
+  const tokenData = await generateGitHubInstallationToken(
+    installationId,
+    appType,
+    undefined,
+    'workflow',
+    signal
+  ).catch((error: unknown) => {
+    throw toGitHubRateLimitError(error) ?? error;
+  });
+  const octokit = await installationOctokit(installationId, tokenData.token);
+
+  try {
+    const { data: pull } = await octokit.pulls.get({
+      owner,
+      repo,
+      pull_number: number,
+      ...requestOptions,
+    });
+    if (pull.state !== 'open') return null;
+    return mapOpenPullRequest(pull);
+  } catch (error) {
+    const rateLimitError = toGitHubRateLimitError(error);
+    if (rateLimitError) throw rateLimitError;
+    if (isHttpError(error) && error.status === 404) return null;
+    throw error;
   }
 }
 

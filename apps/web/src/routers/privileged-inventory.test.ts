@@ -2191,16 +2191,6 @@ describe('support never-list payment and credential procedures use real membersh
       opening: String.raw`const \{\s*organizationId,\s*id\s*\} = input;\s*if \(organizationId\) \{\s*${member('organizationId', 'ORGANIZATION_BILLING_ROLES')};?\s*\}`,
       inventoryId: null,
     },
-    {
-      key: 'organizations.vercelCompute.add',
-      opening: String.raw`${member(String.raw`input\.organizationId`, 'ORGANIZATION_MANAGE_ROLES')};?\s*return ${call('addForOwner')}`,
-      inventoryId: 'trpc.organizations',
-    },
-    {
-      key: 'organizations.vercelCompute.remove',
-      opening: String.raw`${member(String.raw`input\.organizationId`, 'ORGANIZATION_MANAGE_ROLES')};?\s*return ${call('removeForOwner')}`,
-      inventoryId: 'trpc.organizations',
-    },
   ];
 
   test('each credential resolver checks real membership before it touches the credential', () => {

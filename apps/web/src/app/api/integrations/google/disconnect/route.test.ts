@@ -183,4 +183,65 @@ describe('POST /api/integrations/google/disconnect', () => {
     expect(mockedClearGoogleOAuthConnection).not.toHaveBeenCalled();
     expect(mockedClearKiloClawGoogleOAuthConnection).not.toHaveBeenCalled();
   });
+
+  test('refuses org-scoped token disconnecting personal integration', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      signedOrganizationId: ORG_ID,
+    } as never);
+
+    const { POST } = await import('./route');
+    const response = await POST(makeRequest('/api/integrations/google/disconnect') as never);
+
+    expect(response.status).toBe(403);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+    expect(mockedEnsureMemberOrganizationAccess).not.toHaveBeenCalled();
+    expect(mockedGetActiveOrgInstance).not.toHaveBeenCalled();
+    expect(mockedClearKiloClawGoogleOAuthConnection).not.toHaveBeenCalled();
+    expect(mockedClearGoogleOAuthConnection).not.toHaveBeenCalled();
+    expect(mockedCaptureException).not.toHaveBeenCalled();
+  });
+
+  test('refuses org-scoped token disconnecting another organization', async () => {
+    const otherOrgId = '00000000-0000-0000-0000-000000000001';
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      signedOrganizationId: ORG_ID,
+    } as never);
+
+    const { POST } = await import('./route');
+    const response = await POST(
+      makeRequest(`/api/integrations/google/disconnect?organizationId=${otherOrgId}`) as never
+    );
+
+    expect(response.status).toBe(403);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+    expect(mockedEnsureMemberOrganizationAccess).not.toHaveBeenCalled();
+    expect(mockedClearKiloClawGoogleOAuthConnection).not.toHaveBeenCalled();
+    expect(mockedClearGoogleOAuthConnection).not.toHaveBeenCalled();
+  });
+
+  test('admits org-scoped token targeting its own organization case-insensitively', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      signedOrganizationId: ORG_ID.toUpperCase(),
+    } as never);
+
+    const { POST } = await import('./route');
+    const response = await POST(
+      makeRequest(`/api/integrations/google/disconnect?organizationId=${ORG_ID}`) as never
+    );
+
+    expect(response.status).toBe(303);
+    expectRedirectLocation(
+      response,
+      `/organizations/${ORG_ID}/claw/settings?success=google_disconnected`
+    );
+    expect(mockedClearKiloClawGoogleOAuthConnection).toHaveBeenCalledWith(INSTANCE_ID);
+  });
 });

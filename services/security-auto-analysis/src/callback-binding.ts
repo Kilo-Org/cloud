@@ -23,9 +23,6 @@ export async function receiveSecurityCallback(
   if (!CloudAgentCallerSchema.safeParse(props).success) {
     return new Response(null, { status: 401 });
   }
-  if (env.SECURITY_ANALYSIS_CALLBACK_WORKER_INGRESS_ENABLED === 'false') {
-    return new Response(null, { status: 503 });
-  }
 
   let input: unknown;
   try {

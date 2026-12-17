@@ -36,7 +36,7 @@ async function fixture(): Promise<string> {
 }
 
 describe('Cloud Agent Sentry build artifacts', () => {
-  it('keeps built image, Vercel, and published runtime bytes identical to injected artifacts', async () => {
+  it('keeps built image, dist, and published runtime bytes identical to injected artifacts', async () => {
     execFileSync('bun', ['run', 'build.ts'], {
       cwd: resolve('wrapper'),
       timeout: 30_000,

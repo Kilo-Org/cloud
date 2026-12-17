@@ -14,6 +14,7 @@ import { stsBinding } from './test-support/sts-bundle';
 
 const fetchMock = vi.fn<typeof fetch>();
 const writerEnv = {
+  STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
   KILO_WEB_API_BASE_URL: 'https://web.example.test',
   STS: stsBinding({ INTERNAL_API_SECRET: 'test-secret' }),
 };

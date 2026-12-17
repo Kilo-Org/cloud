@@ -11,6 +11,7 @@ import { signModernKiloToken } from '@kilocode/worker-utils/kilo-token-policy';
 import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { createUtsUserGate, userBearerFamily, type UtsUserRoute } from '@kilocode/worker-uts-auth';
 import type { HonoContext } from '../hono-context.js';
+import { cloudAgentFeedEnv } from '../uts/feed-auth.js';
 import type { HostedTenant } from '../hosted-tenant.js';
 import { logger } from '../logger.js';
 import { requestContext } from '../request-context.js';
@@ -228,7 +229,7 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
   }
   const ctx = requestContext(c);
   try {
-    const feedEnv = { environment: c.env.ENVIRONMENT, feed: c.env.UTS_FEED };
+    const feedEnv = cloudAgentFeedEnv(c.env);
     const waitUntil = (promise: Promise<unknown>) => ctx?.waitUntil(promise);
     const decision =
       requestOrg === undefined

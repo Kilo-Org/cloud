@@ -26,12 +26,13 @@ export type GitHubEgressWorkerExecutionContext = { waitUntil(promise: Promise<un
 export type GitHubEgressWorkerOptions = {
   /** Keeps an STS renewal alive after the request ends. */
   ctx?: GitHubEgressWorkerExecutionContext;
-  brokerProof?: BrokerProofOptions;
-  /** Mints the STS service token; defaults to the `STS` binding. Tests pass a fake. */
-  serviceTokens?: ServiceTokens;
   /** The network transport under the client; tests pass a fake. */
   transport?: GitHubEgressTransport;
-};
+} & (
+  | { brokerProof: BrokerProofOptions; serviceTokens?: undefined }
+  /** Mints the STS service token in place of the `STS` binding. Tests pass a fake. */
+  | { serviceTokens: ServiceTokens; brokerProof?: undefined }
+);
 
 function canMint(binding: Partial<MintBinding> | undefined): binding is MintBinding {
   return typeof binding?.mintTokens === 'function';
@@ -56,7 +57,7 @@ export function createWorkerGitHubEgressFetch(
   env: GitHubEgressWorkerBindings,
   caller: string,
   organizationId: string,
-  options: GitHubEgressWorkerOptions = {}
+  options: GitHubEgressWorkerOptions
 ): GitHubEgressFetch {
   const ctx = options.ctx;
   if (options.serviceTokens === undefined && !canMint(env.STS)) {

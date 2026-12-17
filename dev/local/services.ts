@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 import { authDir, feedOrigin, managerOrigin, stsOrigin, utsOrigin } from './auth/paths';
+import { localBrokerCallerKey, localDirectBrokerCallers } from './auth/broker-keys';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
 
@@ -670,6 +671,11 @@ function buildServiceDefs(): ServiceDef[] {
       continue;
     }
     const dir = meta.dir ?? name;
+    const brokerCaller = localDirectBrokerCallers[name];
+    const brokerProofArgs =
+      brokerCaller === undefined
+        ? []
+        : ['--var', `STS_BROKER_CALLER_HMAC_KEY:${localBrokerCallerKey(brokerCaller)}`];
 
     if (name === 'nextjs') {
       defs.push({
@@ -822,6 +828,7 @@ function buildServiceDefs(): ServiceDef[] {
           '--local',
           '--env-file',
           '.wrangler/.dev.vars.e2e-local',
+          ...brokerProofArgs,
           // `--env dev` is supplied by the package `dev` script
           // (`.wrangler/wrangler.e2e-local.jsonc` keeps `env.dev`), so it must
           // not be repeated here.
@@ -1021,6 +1028,7 @@ function buildServiceDefs(): ServiceDef[] {
       '--ip',
       '0.0.0.0',
       ...(name === 'cloudflare-o11y' ? ['--var', `STS_RESOURCE_ORIGIN:${o11yOrigin}`] : []),
+      ...brokerProofArgs,
     ];
 
     defs.push({

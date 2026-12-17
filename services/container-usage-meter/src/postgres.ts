@@ -5,12 +5,13 @@ import {
   container_usage_segment,
   getWorkerDb,
   kilocode_users,
+  organization_paid_seat_coverage,
   organization_seats_purchases,
   organizations,
   type WorkerDb,
 } from '@kilocode/db';
 import { getOrganizationTrialEndDate } from '@kilocode/organization-entitlement';
-import { and, desc, eq, gt, lt, ne, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, lt, lte, ne, sql } from 'drizzle-orm';
 import type {
   RecordHeartbeatInput,
   RecordStartFailureCode,
@@ -474,6 +475,101 @@ async function hasStartedPayingForSeats(
     .orderBy(desc(organization_seats_purchases.created_at))
     .limit(1);
   return purchase !== undefined && STARTED_PAYING_SEAT_SUBSCRIPTION_STATUSES.has(purchase.status);
+}
+
+export type ActivePaidSeatCoverage = {
+  organizationId: string;
+  subscriptionStripeId: string;
+  invoiceStripeId: string;
+  periodStart: string;
+  periodEnd: string;
+  paidSeatQuantity: number;
+  netPaidAmountCents: number;
+};
+
+/**
+ * Returns the active paid-seat coverage for the billing owner's current seat
+ * subscription when it covers `now`. The seat purchase rows identify the
+ * current subscription and its status only; they are not payment evidence.
+ *
+ * One subscription can have several active rows covering `now`, for example a
+ * full-cycle invoice and a mid-cycle proration invoice. The lookup combines
+ * them deterministically: coverage period is the union of the covering rows,
+ * net paid amounts are summed, and seat quantity comes from the row with the
+ * largest paid seat quantity (the invoice that reflects the full current seat
+ * count). Remaining ties break by period end, update time, and invoice ID.
+ */
+export async function getActivePaidSeatCoverage(
+  database: WorkerDb | Parameters<Parameters<WorkerDb['transaction']>[0]>[0],
+  billingOwnerOrganizationId: string,
+  now: Date
+): Promise<ActivePaidSeatCoverage | null> {
+  const [currentSubscription] = await database
+    .select({
+      subscriptionStripeId: organization_seats_purchases.subscription_stripe_id,
+      status: organization_seats_purchases.subscription_status,
+    })
+    .from(organization_seats_purchases)
+    .where(eq(organization_seats_purchases.organization_id, billingOwnerOrganizationId))
+    .orderBy(desc(organization_seats_purchases.created_at), desc(organization_seats_purchases.id))
+    .limit(1);
+  if (!currentSubscription || currentSubscription.status !== 'active') return null;
+
+  const nowIso = now.toISOString();
+  const coverages = await database
+    .select({
+      organizationId: organization_paid_seat_coverage.organization_id,
+      subscriptionStripeId: organization_paid_seat_coverage.subscription_stripe_id,
+      invoiceStripeId: organization_paid_seat_coverage.invoice_stripe_id,
+      periodStart: organization_paid_seat_coverage.period_start,
+      periodEnd: organization_paid_seat_coverage.period_end,
+      paidSeatQuantity: organization_paid_seat_coverage.paid_seat_quantity,
+      netPaidAmountCents: organization_paid_seat_coverage.net_paid_amount_cents,
+    })
+    .from(organization_paid_seat_coverage)
+    .where(
+      and(
+        eq(organization_paid_seat_coverage.organization_id, billingOwnerOrganizationId),
+        eq(
+          organization_paid_seat_coverage.subscription_stripe_id,
+          currentSubscription.subscriptionStripeId
+        ),
+        eq(organization_paid_seat_coverage.subscription_status, 'active'),
+        eq(organization_paid_seat_coverage.status, 'active'),
+        gt(organization_paid_seat_coverage.paid_seat_quantity, 0),
+        gt(organization_paid_seat_coverage.net_paid_amount_cents, 0),
+        lte(organization_paid_seat_coverage.period_start, nowIso),
+        gt(organization_paid_seat_coverage.period_end, nowIso)
+      )
+    )
+    .orderBy(
+      desc(organization_paid_seat_coverage.paid_seat_quantity),
+      desc(organization_paid_seat_coverage.period_end),
+      desc(organization_paid_seat_coverage.updated_at),
+      asc(organization_paid_seat_coverage.invoice_stripe_id)
+    );
+  const primary = coverages[0];
+  if (!primary) return null;
+
+  let periodStartMs = new Date(primary.periodStart).getTime();
+  let periodEndMs = new Date(primary.periodEnd).getTime();
+  let netPaidAmountCents = 0;
+  for (const coverage of coverages) {
+    netPaidAmountCents += coverage.netPaidAmountCents;
+    const startMs = new Date(coverage.periodStart).getTime();
+    const endMs = new Date(coverage.periodEnd).getTime();
+    if (startMs < periodStartMs) periodStartMs = startMs;
+    if (endMs > periodEndMs) periodEndMs = endMs;
+  }
+  return {
+    organizationId: primary.organizationId,
+    subscriptionStripeId: primary.subscriptionStripeId,
+    invoiceStripeId: primary.invoiceStripeId,
+    periodStart: new Date(periodStartMs).toISOString(),
+    periodEnd: new Date(periodEndMs).toISOString(),
+    paidSeatQuantity: primary.paidSeatQuantity,
+    netPaidAmountCents,
+  };
 }
 
 export async function resolveBillingMode(

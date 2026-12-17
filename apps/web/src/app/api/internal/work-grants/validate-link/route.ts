@@ -29,6 +29,7 @@ import {
   cloud_agent_code_review_attempts as attempts,
   cloud_agent_code_reviews as reviews,
   github_app_installations as installations,
+  organizations,
   platform_integrations as integrations,
   security_analysis_queue as queue,
   security_findings as findings,
@@ -145,6 +146,7 @@ async function activeFinding(input: WorkGrantLink): Promise<boolean> {
       repositoryId,
     })
     .from(findings)
+    .leftJoin(organizations, eq(organizations.id, findings.owned_by_organization_id))
     .innerJoin(queue, eq(queue.finding_id, findings.id))
     .innerJoin(
       integrations,
@@ -170,7 +172,11 @@ async function activeFinding(input: WorkGrantLink): Promise<boolean> {
         eq(findings.id, findingId),
         input.org === null
           ? isNull(findings.owned_by_organization_id)
-          : eq(findings.owned_by_organization_id, input.org),
+          : and(
+              eq(findings.owned_by_organization_id, input.org),
+              isNotNull(organizations.id),
+              isNull(organizations.deleted_at)
+            ),
         eq(findings.status, 'open'),
         sql`${queue.owned_by_organization_id} IS NOT DISTINCT FROM ${findings.owned_by_organization_id}`,
         sql`${queue.owned_by_user_id} IS NOT DISTINCT FROM ${findings.owned_by_user_id}`,
@@ -280,6 +286,7 @@ async function activeReview(input: WorkGrantLink): Promise<boolean> {
     })
     .from(attempts)
     .innerJoin(reviews, eq(reviews.id, attempts.code_review_id))
+    .leftJoin(organizations, eq(organizations.id, reviews.owned_by_organization_id))
     .innerJoin(
       integrations,
       and(
@@ -303,7 +310,11 @@ async function activeReview(input: WorkGrantLink): Promise<boolean> {
         eq(attempts.id, attemptId),
         input.org === null
           ? isNull(reviews.owned_by_organization_id)
-          : eq(reviews.owned_by_organization_id, input.org),
+          : and(
+              eq(reviews.owned_by_organization_id, input.org),
+              isNotNull(organizations.id),
+              isNull(organizations.deleted_at)
+            ),
         eq(reviews.trigger_source, 'webhook'),
         isNotNull(reviews.provider_repository_id),
         eq(integrations.id, integrationId),

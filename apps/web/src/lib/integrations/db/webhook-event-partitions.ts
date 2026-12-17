@@ -79,16 +79,17 @@ export function webhookEventPartitionDay(name: string): Date | null {
   return isoDay(parsed) === `${year}-${month}-${day}` ? parsed : null;
 }
 
-type PartitionState = 'attached' | 'detach_pending' | 'detached';
+export type PartitionState = 'attached' | 'detach_pending' | 'detached';
+export type WebhookEventPartition = { name: string; state: PartitionState };
 
 /**
  * Partitions of the parent, plus tables that carry a partition name but are no
  * longer attached: a run whose detach succeeded and whose drop then failed
  * leaves one behind, and the next run must still drop it.
  */
-async function listPartitions(
+export async function listWebhookEventPartitions(
   fromDb: PartitionExecutor
-): Promise<Array<{ name: string; state: PartitionState }>> {
+): Promise<WebhookEventPartition[]> {
   const { rows } = await fromDb.execute<{ name: string; state: PartitionState }>(sql`
     SELECT c.relname AS name,
       CASE
@@ -116,13 +117,14 @@ export type WebhookEventPartitionProvisioning = {
 /** Ensures today's UTC partition and the next PARTITION_DAYS_AHEAD exist. */
 export async function provisionWebhookEventPartitions(
   fromDb: PartitionDb,
-  now: Date = new Date()
+  now: Date = new Date(),
+  existingPartitions?: WebhookEventPartition[]
 ): Promise<WebhookEventPartitionProvisioning> {
-  const states = new Map(
-    (await listPartitions(fromDb)).map(partition => [partition.name, partition.state])
-  );
+  const partitions = existingPartitions ?? (await listWebhookEventPartitions(fromDb));
+  const states = new Map(partitions.map(partition => [partition.name, partition.state]));
   const created: string[] = [];
   const errors: PartitionError[] = [];
+  let hadCreationRace = false;
   const today = utcDay(now);
   const days = Array.from(
     { length: PARTITION_DAYS_AHEAD + 1 },
@@ -156,16 +158,27 @@ export async function provisionWebhookEventPartitions(
       created.push(name);
     } catch (error) {
       // A concurrent run that created the same day first is not an error.
-      if (postgresErrorCode(error) === '42P07') continue;
+      if (postgresErrorCode(error) === '42P07') {
+        hadCreationRace = true;
+        continue;
+      }
       errors.push({ name, error });
     }
   }
 
-  const attachedAfter = new Set(
-    (await listPartitions(fromDb))
-      .filter(partition => partition.state === 'attached')
-      .map(partition => partition.name)
-  );
+  const attachedAfter =
+    errors.length === 0 && !hadCreationRace
+      ? new Set([
+          ...partitions
+            .filter(partition => partition.state === 'attached')
+            .map(partition => partition.name),
+          ...created,
+        ])
+      : new Set(
+          (await listWebhookEventPartitions(fromDb))
+            .filter(partition => partition.state === 'attached')
+            .map(partition => partition.name)
+        );
   const missingSoon = days
     .slice(0, 2)
     .map(webhookEventPartitionName)
@@ -202,7 +215,8 @@ const RETENTION_ORDER: Record<PartitionState, number> = {
  */
 export async function dropExpiredWebhookEventPartitions(
   fromDb: PartitionDb,
-  now: Date = new Date()
+  now: Date = new Date(),
+  existingPartitions?: WebhookEventPartition[]
 ): Promise<WebhookEventPartitionRetention> {
   const finalized: string[] = [];
   const dropped: string[] = [];
@@ -210,7 +224,7 @@ export async function dropExpiredWebhookEventPartitions(
   const cutoff = now.getTime() - WEBHOOK_EVENTS_RETENTION_DAYS * DAY_MS;
   let detachBlocked = false;
 
-  const partitions = (await listPartitions(fromDb)).sort(
+  const partitions = [...(existingPartitions ?? (await listWebhookEventPartitions(fromDb)))].sort(
     (left, right) => RETENTION_ORDER[left.state] - RETENTION_ORDER[right.state]
   );
 
@@ -268,7 +282,7 @@ export async function pruneExpiredWebhookEventSignatures(
   let deletedCount = 0;
 
   for (let batch = 0; batch < SIGNATURE_PRUNE_MAX_BATCHES; batch++) {
-    const { rows } = await fromDb.execute<{ event_signature: string }>(sql`
+    const result = await fromDb.execute(sql`
       DELETE FROM webhook_event_signatures
       WHERE event_signature IN (
         SELECT event_signature FROM webhook_event_signatures
@@ -276,10 +290,10 @@ export async function pruneExpiredWebhookEventSignatures(
         ORDER BY created_at
         LIMIT ${SIGNATURE_PRUNE_BATCH_SIZE}
       )
-      RETURNING event_signature
     `);
-    deletedCount += rows.length;
-    if (rows.length < SIGNATURE_PRUNE_BATCH_SIZE) return { deletedCount, hasMore: false };
+    const deleted = result.rowCount ?? 0;
+    deletedCount += deleted;
+    if (deleted < SIGNATURE_PRUNE_BATCH_SIZE) return { deletedCount, hasMore: false };
   }
 
   return { deletedCount, hasMore: true };

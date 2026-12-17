@@ -1,0 +1,387 @@
+name: BYOC Image Release
+
+# Bakes the AWS BYOC EC2 sandbox image from main in the BYOC release account, and publishes it
+# after a reviewer approves the publication environment. Each AWS job assumes its own role over
+# GitHub OIDC (deploy/aws/template.release-account.json): the bake role cannot publish an image,
+# and the publish role cannot launch instances. The publication environment requires a reviewer.
+# A repository admin configures the environment protections and the role ARN variables.
+# Updating AWS_EC2_HOST_AMI_IDS and then AWS_EC2_BYOC_RELEASE stays an operator step, with the values
+# in the publish job summary.
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_ami:
+        description: 'Base image in the release account to reuse (ami-...). Empty bakes a new base layer.'
+        required: false
+        default: ''
+        type: string
+      publish:
+        description: 'Queue this candidate for publication approval. False bakes a private rehearsal only.'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: byoc-image-release
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: us-east-1
+
+jobs:
+  bundle:
+    # Only main of the canonical repository: both AWS roles also require refs/heads/main.
+    if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      # With archive: false, the artifact is named after its single file.
+      BUNDLE_ARTIFACT: kilo-ec2-image-bundle-${{ github.run_attempt }}.tar.gz
+    outputs:
+      sha256: ${{ steps.bundle.outputs.sha256 }}
+      filename: ${{ steps.bundle.outputs.filename }}
+    steps:
+      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'pnpm'
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+      - name: Install dependencies
+        run: |
+          for attempt in 1 2 3; do
+            pnpm install --frozen-lockfile --filter 'cloud-agent-next...' --filter '@kilocode/sandbox-egress...' && exit 0
+            echo "::warning::pnpm install failed (attempt $attempt of 3)"
+            [ "$attempt" -lt 3 ] && sleep $((attempt * 20))
+          done
+          exit 1
+      - name: Test image and template tooling
+        run: pnpm --filter cloud-agent-next test:aws-templates
+      # No runtime archives: each VM downloads its runtime on first use, as it does whenever the
+      # Worker's release differs from a baked one.
+      - name: Build the release bundle
+        id: bundle
+        run: |
+          set -euo pipefail
+          bundle="$RUNNER_TEMP/$BUNDLE_ARTIFACT"
+          node services/cloud-agent-next/deploy/aws/ec2-image/build-bundle.mjs --out "$bundle"
+          echo "sha256=$(sha256sum "$bundle" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+          echo "filename=$BUNDLE_ARTIFACT" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ env.BUNDLE_ARTIFACT }}
+          path: ${{ runner.temp }}/${{ env.BUNDLE_ARTIFACT }}
+          archive: false
+          retention-days: 7
+          if-no-files-found: error
+
+  bake:
+    needs: bundle
+    if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    # Two builders of at most 30 minutes each, and two images of at most 20 minutes each.
+    timeout-minutes: 110
+    environment: byoc-image-bake
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      image_id: ${{ steps.release.outputs.image_id }}
+      bundle_sha256: ${{ needs.bundle.outputs.sha256 }}
+      bake_run: ${{ steps.release.outputs.bake_run }}
+      template_sha256: ${{ steps.candidate.outputs.template_sha256 }}
+      release_bucket: ${{ steps.candidate.outputs.release_bucket }}
+    env:
+      BUNDLE_ARTIFACT: ${{ needs.bundle.outputs.filename }}
+      # bake.sh tags its builders with this value; the last step terminates any that remain.
+      KILO_BAKE_RUN_TAG: ${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.nvmrc
+            /services/cloud-agent-next/deploy/aws/ec2-image/
+            /services/cloud-agent-next/deploy/aws/template.ec2.json
+            /services/cloud-agent-next/deploy/aws/release-template.mjs
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: '.nvmrc'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ${{ env.BUNDLE_ARTIFACT }}
+          path: ${{ runner.temp }}/bundle
+          skip-decompress: true
+      - name: Verify the bundle digest
+        env:
+          BUNDLE_SHA256: ${{ needs.bundle.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$BUNDLE_SHA256" =~ ^[a-f0-9]{64}$ ]]
+          printf '%s  %s\n' "$BUNDLE_SHA256" "$RUNNER_TEMP/bundle/$BUNDLE_ARTIFACT" | sha256sum --check --strict
+      - name: Require the bake role and GitHub OIDC
+        env:
+          ROLE_ARN: ${{ vars.AWS_BYOC_RELEASE_BAKE_ROLE_ARN }}
+        run: |
+          : "${ROLE_ARN:?Set AWS_BYOC_RELEASE_BAKE_ROLE_ARN in the bake environment}"
+          : "${ACTIONS_ID_TOKEN_REQUEST_URL:?GitHub OIDC is unavailable}"
+          : "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:?GitHub OIDC is unavailable}"
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        id: aws
+        with:
+          aws-region: us-east-1
+          role-to-assume: ${{ vars.AWS_BYOC_RELEASE_BAKE_ROLE_ARN }}
+          unset-current-credentials: true
+          role-session-name: byoc-image-bake-${{ github.run_id }}-${{ github.run_attempt }}
+          role-duration-seconds: 7200
+      - name: Bake or reuse the base layer
+        id: base
+        env:
+          BASE_AMI: ${{ inputs.base_ami }}
+          KILO_BAKE_SUBNET_ID: ${{ vars.AWS_BYOC_RELEASE_BAKE_SUBNET_ID }}
+          KILO_BAKE_SECURITY_GROUP_ID: ${{ vars.AWS_BYOC_RELEASE_BAKE_SECURITY_GROUP_ID }}
+        run: |
+          set -euo pipefail
+          if [ -n "$BASE_AMI" ]; then
+            [[ "$BASE_AMI" =~ ^ami-([0-9a-f]{8}|[0-9a-f]{17})$ ]] || { echo '::error::base_ami must be an AMI ID'; exit 1; }
+            read -r layer toolset <<<"$(aws ec2 describe-images --owners self --image-ids "$BASE_AMI" --output text \
+              --query 'Images[0].[Tags[?Key==`kilo:image-layer`].Value | [0], Tags[?Key==`kilo:toolset-sha256`].Value | [0]]')"
+            expected_toolset=$(sha256sum services/cloud-agent-next/deploy/aws/ec2-image/toolset.sh | awk '{print $1}')
+            [ "$layer" = base ] && [ "$toolset" = "$expected_toolset" ] || {
+              echo "::error::$BASE_AMI is not a base layer from this account with the current toolset. Clear base_ami to bake a new one."
+              exit 1
+            }
+            image="$BASE_AMI"
+          else
+            debian=$(aws ssm get-parameter --name /aws/service/debian/release/13/latest/amd64 \
+              --query Parameter.Value --output text)
+            sh services/cloud-agent-next/deploy/aws/ec2-image/bake.sh base "$debian" | tee "$RUNNER_TEMP/base.log"
+            image=$(sed -n 's/^Image \(ami-[0-9a-f]*\)$/\1/p' "$RUNNER_TEMP/base.log" | tail -1)
+          fi
+          [[ "$image" =~ ^ami-([0-9a-f]{8}|[0-9a-f]{17})$ ]]
+          echo "image_id=$image" >> "$GITHUB_OUTPUT"
+      - name: Bake the release layer
+        id: release
+        env:
+          BASE_IMAGE_ID: ${{ steps.base.outputs.image_id }}
+          KILO_BAKE_SUBNET_ID: ${{ vars.AWS_BYOC_RELEASE_BAKE_SUBNET_ID }}
+          KILO_BAKE_SECURITY_GROUP_ID: ${{ vars.AWS_BYOC_RELEASE_BAKE_SECURITY_GROUP_ID }}
+          KILO_BAKE_BUCKET: ${{ vars.AWS_BYOC_RELEASE_BUCKET }}
+          KILO_BAKE_INSTANCE_PROFILE: ${{ vars.AWS_BYOC_RELEASE_BUILDER_INSTANCE_PROFILE }}
+        run: |
+          set -euo pipefail
+          sh services/cloud-agent-next/deploy/aws/ec2-image/bake.sh release "$BASE_IMAGE_ID" \
+            "$RUNNER_TEMP/bundle/$BUNDLE_ARTIFACT" | tee "$RUNNER_TEMP/release.log"
+          image=$(sed -n 's/^Image \(ami-[0-9a-f]*\)$/\1/p' "$RUNNER_TEMP/release.log" | tail -1)
+          [[ "$image" =~ ^ami-([0-9a-f]{8}|[0-9a-f]{17})$ ]]
+          echo "image_id=$image" >> "$GITHUB_OUTPUT"
+          echo "bake_run=$KILO_BAKE_RUN_TAG" >> "$GITHUB_OUTPUT"
+      - name: Record the release candidate for review
+        id: candidate
+        env:
+          BASE_IMAGE_ID: ${{ steps.base.outputs.image_id }}
+          IMAGE_ID: ${{ steps.release.outputs.image_id }}
+          BUNDLE_SHA256: ${{ needs.bundle.outputs.sha256 }}
+          RELEASE_BUCKET: ${{ vars.AWS_BYOC_RELEASE_BUCKET }}
+        run: |
+          set -euo pipefail
+          node services/cloud-agent-next/deploy/aws/release-template.mjs \
+            --template services/cloud-agent-next/deploy/aws/template.ec2.json \
+            --image "$IMAGE_ID" --bucket "$RELEASE_BUCKET" \
+            --out "$RUNNER_TEMP/template.ec2.json" > "$RUNNER_TEMP/release.json"
+          template_sha=$(jq -er .sha256 "$RUNNER_TEMP/release.json")
+          bundle="$RUNNER_TEMP/bundle/$BUNDLE_ARTIFACT"
+          proxy_sha=$(tar -xOzf "$bundle" ./stack-proxy.mjs | sha256sum | awk '{print $1}')
+          keys_sha=$(tar -xOzf "$bundle" ./release-keys.json | sha256sum | awk '{print $1}')
+          echo "template_sha256=$template_sha" >> "$GITHUB_OUTPUT"
+          echo "release_bucket=$RELEASE_BUCKET" >> "$GITHUB_OUTPUT"
+          {
+            echo '### BYOC release candidate'
+            echo "- Commit: \`$GITHUB_SHA\`"
+            echo "- Bake run: \`$KILO_BAKE_RUN_TAG\`"
+            echo "- Base image: \`$BASE_IMAGE_ID\`"
+            echo "- Release image (private): \`$IMAGE_ID\`"
+            echo "- Bundle SHA-256: \`$BUNDLE_SHA256\`"
+            echo "- Proxy SHA-256: \`$proxy_sha\`"
+            echo "- Trust store SHA-256: \`$keys_sha\`"
+            echo "- Template SHA-256: \`$template_sha\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+      # bake.sh terminates its builder on exit. This step also covers a cancelled job, a lost
+      # RunInstances response and a failed termination.
+      - name: Terminate this run's builders
+        if: always() && steps.aws.outcome == 'success'
+        run: |
+          set -euo pipefail
+          left=$(aws ec2 describe-instances --output text --query 'Reservations[].Instances[].InstanceId' \
+            --filters "Name=tag:kilo:bake-run,Values=$KILO_BAKE_RUN_TAG" \
+            'Name=instance-state-name,Values=pending,running,stopping,stopped')
+          [ -z "$left" ] && exit 0
+          echo "::warning::Terminating builders that this run left: $left"
+          # shellcheck disable=SC2086 # one argument per instance ID
+          aws ec2 terminate-instances --instance-ids $left > /dev/null
+
+  publish:
+    needs: bake
+    if: >-
+      github.repository == 'Kilo-Org/cloud' &&
+      github.ref == 'refs/heads/main' &&
+      inputs.publish &&
+      needs.bake.result == 'success'
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 20
+    # Requires a reviewer: approval makes the image public to every AWS account.
+    environment: byoc-image-publication
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.nvmrc
+            /services/cloud-agent-next/deploy/aws/template.ec2.json
+            /services/cloud-agent-next/deploy/aws/release-template.mjs
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: '.nvmrc'
+      - name: Require the publication role and GitHub OIDC
+        env:
+          ROLE_ARN: ${{ vars.AWS_BYOC_RELEASE_PUBLISH_ROLE_ARN }}
+        run: |
+          : "${ROLE_ARN:?Set AWS_BYOC_RELEASE_PUBLISH_ROLE_ARN in the publication environment}"
+          : "${ACTIONS_ID_TOKEN_REQUEST_URL:?GitHub OIDC is unavailable}"
+          : "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:?GitHub OIDC is unavailable}"
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        id: aws
+        with:
+          aws-region: us-east-1
+          role-to-assume: ${{ vars.AWS_BYOC_RELEASE_PUBLISH_ROLE_ARN }}
+          unset-current-credentials: true
+          role-session-name: byoc-image-publish-${{ github.run_id }}-${{ github.run_attempt }}
+          role-duration-seconds: 3600
+      - name: Check the image and the account before publication
+        id: check
+        env:
+          IMAGE_ID: ${{ needs.bake.outputs.image_id }}
+          BAKE_RUN: ${{ needs.bake.outputs.bake_run }}
+          BUNDLE_SHA256: ${{ needs.bake.outputs.bundle_sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$IMAGE_ID" =~ ^ami-([0-9a-f]{8}|[0-9a-f]{17})$ ]]
+          [[ "$BAKE_RUN" =~ ^[0-9]+-[0-9]+$ ]]
+          [[ "$BUNDLE_SHA256" =~ ^[a-f0-9]{64}$ ]]
+          read -r state layer encrypted run bundle <<<"$(aws ec2 describe-images --owners self --image-ids "$IMAGE_ID" --output text \
+            --query 'Images[0].[State, Tags[?Key==`kilo:image-layer`].Value | [0], length(BlockDeviceMappings[?Ebs.Encrypted==`true`]), Tags[?Key==`kilo:bake-run`].Value | [0], Tags[?Key==`kilo:bundle-sha256`].Value | [0]]')"
+          [ "$state" = available ] || { echo "::error::$IMAGE_ID is $state"; exit 1; }
+          [ "$layer" = release ] || { echo "::error::$IMAGE_ID is not a release layer"; exit 1; }
+          [ "$run" = "$BAKE_RUN" ] && [ "$bundle" = "$BUNDLE_SHA256" ] || {
+            echo "::error::$IMAGE_ID does not match the reviewed bake run and bundle."
+            exit 1
+          }
+          # AWS refuses to make an image with encrypted snapshots public.
+          [ "$encrypted" = 0 ] || { echo "::error::$IMAGE_ID has encrypted EBS mappings"; exit 1; }
+          blocked=$(aws ec2 get-image-block-public-access-state --query ImageBlockPublicAccessState --output text)
+          [ "$blocked" = unblocked ] || {
+            echo "::error::Image block public access is $blocked in $AWS_REGION. Disable it in the release account first."
+            exit 1
+          }
+      # The template goes first: a failed upload leaves the image private.
+      - name: Publish the template and check the public copy
+        id: template
+        env:
+          IMAGE_ID: ${{ needs.bake.outputs.image_id }}
+          RELEASE_BUCKET: ${{ needs.bake.outputs.release_bucket }}
+          TEMPLATE_SHA256: ${{ needs.bake.outputs.template_sha256 }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/template.ec2.json"
+          node services/cloud-agent-next/deploy/aws/release-template.mjs \
+            --template services/cloud-agent-next/deploy/aws/template.ec2.json \
+            --image "$IMAGE_ID" --bucket "$RELEASE_BUCKET" --out "$out" > "$RUNNER_TEMP/release.json"
+          key=$(jq -r .key "$RUNNER_TEMP/release.json")
+          sha=$(jq -r .sha256 "$RUNNER_TEMP/release.json")
+          [[ "$TEMPLATE_SHA256" =~ ^[a-f0-9]{64}$ ]] && [ "$sha" = "$TEMPLATE_SHA256" ] || {
+            echo '::error::The rendered template digest differs from the reviewed candidate.'
+            exit 1
+          }
+          # The publish role may only create a key, never replace one that setup may already serve. A
+          # rerun finds the key taken, and the digest check below accepts it only with the same bytes.
+          aws s3api put-object --if-none-match '*' --content-type application/json \
+            --bucket "$RELEASE_BUCKET" --key "$key" --body "$out" > /dev/null ||
+            echo "::warning::The template upload did not complete. The digest check of the public copy decides."
+          # Setup reads the template from this URL without credentials and checks its digest.
+          curl -fsS --retry 3 "https://$RELEASE_BUCKET.s3.us-east-1.amazonaws.com/$key" -o "$RUNNER_TEMP/public.json"
+          printf '%s  %s\n' "$sha" "$RUNNER_TEMP/public.json" | sha256sum --check --strict
+      - name: Make the release image public
+        id: public
+        env:
+          IMAGE_ID: ${{ needs.bake.outputs.image_id }}
+        run: |
+          set -euo pipefail
+          aws ec2 modify-image-attribute --image-id "$IMAGE_ID" --launch-permission 'Add=[{Group=all}]'
+          # The launch permission can take a few seconds to show.
+          for _ in $(seq 12); do
+            public=$(aws ec2 describe-image-attribute --image-id "$IMAGE_ID" --attribute launchPermission \
+              --output text --query 'length(LaunchPermissions[?Group==`all`])') || public=error
+            [ "$public" = 1 ] && exit 0
+            sleep 5
+          done
+          echo "::error::$IMAGE_ID is not reported public after 60 seconds ($public)."
+          exit 1
+      # Runs after a failure too, so the summary always says what is public.
+      - name: Write the publication result
+        if: always() && steps.aws.outcome == 'success'
+        env:
+          IMAGE_ID: ${{ needs.bake.outputs.image_id }}
+          TEMPLATE_OUTCOME: ${{ steps.template.outcome }}
+          PUBLIC_OUTCOME: ${{ steps.public.outcome }}
+        run: |
+          set -uo pipefail
+          public=$(aws ec2 describe-image-attribute --image-id "$IMAGE_ID" --attribute launchPermission \
+            --output text --query 'length(LaunchPermissions[?Group==`all`])') || public=error
+          case "$public" in
+          0) visibility=private ;;
+          1) visibility=public ;;
+          *) visibility='unknown: describe-image-attribute failed' ;;
+          esac
+          key=$(jq -r .key "$RUNNER_TEMP/release.json" 2> /dev/null) || key='not rendered'
+          {
+            echo '### BYOC image publication'
+            echo "- Release image: \`$IMAGE_ID\` ($visibility)"
+            echo "- Template: \`$key\` (upload and digest check: $TEMPLATE_OUTCOME)"
+            echo
+            if [ "$TEMPLATE_OUTCOME" = success ] && [ "$PUBLIC_OUTCOME" = success ]; then
+              echo "1. Add \`$IMAGE_ID\` to \`AWS_EC2_HOST_AMI_IDS\`. Keep the existing IDs: retained workspaces"
+              echo '   resume on the image they were created from. Setup refuses a release image that is not in'
+              echo '   this list, so update it first.'
+              echo '2. Merge these fields into the current `AWS_EC2_BYOC_RELEASE` JSON.'
+              echo '   Keep the existing `customerAccounts` field for rollback compatibility.'
+              echo
+              echo '```json'
+              jq .manifest "$RUNNER_TEMP/release.json"
+              echo '```'
+            else
+              echo 'Publication did not finish. Do not change `AWS_EC2_HOST_AMI_IDS` or `AWS_EC2_BYOC_RELEASE`.'
+              echo 'A rerun of this job is safe: it accepts a template already uploaded with the same bytes.'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

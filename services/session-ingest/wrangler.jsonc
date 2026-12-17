@@ -26,7 +26,6 @@
     "mode": "smart",
   },
   "vars": {
-    "DIRECT_INGEST_PERCENT": "100",
     "DIRECT_INGEST_MAX_BYTES": "4194304",
     "SESSION_SHARE_TOKEN_MIN_IAT": "0",
     "WORKER_ENV": "production",
@@ -34,7 +33,6 @@
     // non-interactive DELETE callers have a dedicated authorized path.
     // The account-erasure credential is not that path.
     "STS_ENVIRONMENT": "production",
-    "SESSION_INGEST_LIVE_ROSTER": "on",
   },
   "observability": {
     "enabled": true,

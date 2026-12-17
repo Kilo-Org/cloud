@@ -116,68 +116,24 @@ const toUpstreamToolName = (name: KiloBrowserToolName): string =>
 const toSafeModeRefusal = (name: KiloBrowserToolName): string =>
   `${name} is not read-only: safe mode exposes only the Playwright MCP tools the upstream server marks with readOnlyHint, and this tool does not carry it. Switch to danger mode to run it.`;
 
-export type BrowserToolEvent = KiloBrowserToolCallEvent | ToolResultEvent;
-
-/*
- * An exposed browser tool call becomes a tool call event with its upstream
- * arguments verbatim. A call the current mode does not expose becomes a
- * refusal tool result instead of a silent drop, so the model always gets an
- * answer for the call it made.
- */
-export const toBrowserToolCallEvents = (
-  toolCalls: KiloGatewayToolCallRequest[],
-  selectedTabId: number,
-  mode: AgentMode
-): BrowserToolEvent[] =>
-  toolCalls.flatMap((toolCall): BrowserToolEvent[] => {
-    if (!isKiloBrowserToolCallName(toolCall.name)) {
-      return [];
-    }
-
-    if (mode === 'safe' && !isSafeBrowserToolName(toUpstreamToolName(toolCall.name))) {
-      return [
-        createToolResult({
-          error: toSafeModeRefusal(toolCall.name),
-          ok: false,
-          toolCallId: toolCall.id,
-        }),
-      ];
-    }
-
-    return [
-      createToolCall({
-        arguments: toolCall.arguments,
-        name: toolCall.name,
-        providerToolCallId: toolCall.id,
-        tabId: selectedTabId,
-      }),
-    ];
-  });
-
 export const isRemoteMcpToolName = (name: string): name is RemoteMcpAgentToolName =>
   name.startsWith('mcp_');
 
 /*
  * The turn-runner view of browser calls: every kilo_browser_* call gets a
- * tool-call event, and a safe-mode refusal arrives paired with the call it
- * answers, keyed to the call event's id, so the exchange renders as one card
- * and the model reads the refusal on the next request.
+ * tool-call event with its upstream arguments verbatim, and a safe-mode
+ * refusal arrives paired with the call it answers, keyed to the call event's
+ * id, so the exchange renders as one card and the model reads the refusal on
+ * the next request.
  */
 export const toBrowserToolTurnEvents = (
   toolCalls: KiloGatewayToolCallRequest[],
   selectedTabId: number,
   mode: AgentMode
 ): (KiloBrowserToolCallEvent | ToolResultEvent)[] =>
-  toolCalls.flatMap(toolCall => {
-    const events = toBrowserToolCallEvents([toolCall], selectedTabId, mode);
-    const [event] = events;
-
-    if (event === undefined) {
+  toolCalls.flatMap((toolCall): (KiloBrowserToolCallEvent | ToolResultEvent)[] => {
+    if (!isKiloBrowserToolCallName(toolCall.name)) {
       return [];
-    }
-
-    if (event.type === 'tool-call' || !isKiloBrowserToolCallName(toolCall.name)) {
-      return [event];
     }
 
     const callEvent = createToolCall({
@@ -187,7 +143,18 @@ export const toBrowserToolTurnEvents = (
       tabId: selectedTabId,
     });
 
-    return [callEvent, { ...event, toolCallId: callEvent.id }];
+    if (mode === 'safe' && !isSafeBrowserToolName(toUpstreamToolName(toolCall.name))) {
+      return [
+        callEvent,
+        createToolResult({
+          error: toSafeModeRefusal(toolCall.name),
+          ok: false,
+          toolCallId: callEvent.id,
+        }),
+      ];
+    }
+
+    return [callEvent];
   });
 
 export const isRemoteMcpToolCallEvent = (toolCall: {

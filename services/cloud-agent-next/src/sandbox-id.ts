@@ -162,7 +162,7 @@ type SelectSandboxForNewSessionInput = {
 
 /**
  * Resolves the platform provider or an explicitly selected allocation.
- * Vercel admission belongs to BYOC registration; platform defaults use Cloudflare.
+ * BYOC admission belongs to registration; platform defaults use Cloudflare.
  */
 export function selectSandboxProvider(input: {
   env: SandboxSelectionEnv;

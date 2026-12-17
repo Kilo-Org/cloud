@@ -38,15 +38,11 @@ import {
   DISPOSE_BROWSER_CALLER_MESSAGE,
   EVAL_TAB_MESSAGE,
   LIST_INSPECTABLE_TABS_MESSAGE,
-  PAGE_SNAPSHOT_MESSAGE,
   RELEASE_BROWSER_CALLER_MESSAGE,
-  VIEWPORT_SCREENSHOT_MESSAGE,
   WEB_MCP_DISCOVER_MESSAGE,
   WEB_MCP_EXECUTE_MESSAGE,
   discoverWebMcpToolsInTab,
   executeWebMcpToolInTab,
-  getPageSnapshotInTabWithScripting,
-  getViewportScreenshotWithTabsApi,
   isTabDebuggerRequest,
   listInspectableTabs,
   listInspectableTabsWithTabsApi,
@@ -282,39 +278,6 @@ export const handleTabDebuggerRequest = async ({
       }
 
       return { error: 'Tab listing API is unavailable.', ok: false };
-    }
-
-    if (request.type === PAGE_SNAPSHOT_MESSAGE) {
-      if (scriptingApi) {
-        return {
-          ok: true,
-          result: await getPageSnapshotInTabWithScripting({
-            scriptingApi,
-            tabId: request.tabId,
-            ...(request.query === undefined ? {} : { query: request.query }),
-            ...(request.textStart === undefined ? {} : { textStart: request.textStart }),
-            ...(request.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),
-          }),
-          type: PAGE_SNAPSHOT_MESSAGE,
-        };
-      }
-
-      return { error: 'Page snapshot API is unavailable.', ok: false };
-    }
-
-    if (request.type === VIEWPORT_SCREENSHOT_MESSAGE) {
-      if (tabsApi) {
-        return {
-          ok: true,
-          result: await getViewportScreenshotWithTabsApi({
-            tabId: request.tabId,
-            tabsApi,
-          }),
-          type: VIEWPORT_SCREENSHOT_MESSAGE,
-        };
-      }
-
-      return { error: 'Viewport screenshot API is unavailable.', ok: false };
     }
 
     if (request.type === WEB_MCP_DISCOVER_MESSAGE) {

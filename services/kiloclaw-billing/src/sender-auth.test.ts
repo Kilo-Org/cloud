@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
+import { LOCAL_STS_ISSUER, type MintRequest, type MintResult } from '@kilocode/sts-contracts';
 import {
   SenderCredentialError,
   billingSideEffectsCredential,
@@ -59,9 +59,9 @@ function productionEnv(answer: (request: MintRequest) => MintResult = issue) {
   }));
   const mintTokens = vi.fn(async (request: MintRequest) => answer(request));
   const env = {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     WORKER_ENV: 'production',
-    // The legacy switches point at the shared secret; production must ignore both.
-    WEB_INTERNAL_AUTH: 'legacy',
+    // The legacy switch points at the shared secret; production must ignore it.
     KILOCLAW_PLATFORM_AUTH: 'legacy',
     STS: { getBundle, mintTokens },
   } as unknown as BillingWorkerEnv;
@@ -131,7 +131,10 @@ describe('billing senders in production', () => {
   });
 
   it('fails non-retryably without the STS binding', async () => {
-    const env = { WORKER_ENV: 'production' } as unknown as BillingWorkerEnv;
+    const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      WORKER_ENV: 'production',
+    } as unknown as BillingWorkerEnv;
 
     const failure = await kiloclawPlatformCredential(env).catch((error: unknown) => error);
 
@@ -141,7 +144,10 @@ describe('billing senders in production', () => {
   });
 
   it('fails non-retryably without the STS binding on the billing side-effects sender', async () => {
-    const env = { WORKER_ENV: 'production' } as unknown as BillingWorkerEnv;
+    const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      WORKER_ENV: 'production',
+    } as unknown as BillingWorkerEnv;
 
     const failure = await billingSideEffectsCredential(env, WEB_URL).catch(
       (error: unknown) => error
@@ -157,6 +163,7 @@ describe('billing senders in local development', () => {
   it('keeps the legacy shared-secret header for KiloClaw platform routes', async () => {
     const { env, mintTokens } = productionEnv();
     const devEnv = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ...env,
       WORKER_ENV: 'development',
       STS: {
@@ -175,6 +182,36 @@ describe('billing senders in local development', () => {
     } as unknown as BillingWorkerEnv;
 
     await expect(kiloclawPlatformCredential(devEnv)).resolves.toEqual({
+      header: 'x-internal-api-key',
+      value: 'dev-internal-secret',
+    });
+    expect(mintTokens).not.toHaveBeenCalled();
+  });
+
+  it('keeps the legacy shared-secret header for web billing side effects even with loopback STS', async () => {
+    const { env, mintTokens } = productionEnv();
+    const devEnv = {
+      ...env,
+      WORKER_ENV: 'development',
+      STS_ISSUER: LOCAL_STS_ISSUER,
+      STS: {
+        getBundle: async () => ({
+          status: 'ok' as const,
+          workload: 'kiloclaw-billing',
+          environment: 'production' as const,
+          etag: '"0123456789abcdef"',
+          stale: false,
+          fetchedAt: '2026-11-27T00:00:00.000Z',
+          secrets: { INTERNAL_API_SECRET: { value: 'dev-internal-secret', version: 1 } },
+          missing: [],
+        }),
+        mintTokens,
+      },
+    } as unknown as BillingWorkerEnv;
+
+    await expect(
+      billingSideEffectsCredential(devEnv, 'http://localhost:3000/api/internal/kiloclaw/billing')
+    ).resolves.toEqual({
       header: 'x-internal-api-key',
       value: 'dev-internal-secret',
     });

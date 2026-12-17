@@ -35,8 +35,7 @@ function formatInlineCode(text: string): string {
   return needsPadding ? `${fence} ${text} ${fence}` : `${fence}${text}${fence}`;
 }
 
-function formatValueCell(value: string | undefined, manual: boolean): string {
-  if (manual) return '_manual_';
+function formatValueCell(value: string | undefined): string {
   if (value === undefined) return '—';
   const sanitized = escapeCodeValue(value);
   if (sanitized === '') return '_empty_';
@@ -68,7 +67,7 @@ export function renderEnvironmentCatalogMarkdown(manifest: LoadedManifest): stri
 
   for (const entry of manifest.catalog) {
     lines.push(
-      `| \`${escapeCell(entry.canonicalKey)}\` | ${formatTargetsCell(entry)} | ${formatValueCell(entry.dev, entry.manual)} | ${formatValueCell(entry.production, entry.manual)} | ${escapeCell(entry.description)} |`
+      `| \`${escapeCell(entry.canonicalKey)}\` | ${formatTargetsCell(entry)} | ${formatValueCell(entry.dev)} | ${formatValueCell(entry.production)} | ${escapeCell(entry.description)} |`
     );
   }
 

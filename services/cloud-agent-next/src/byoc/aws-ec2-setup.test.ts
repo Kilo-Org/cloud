@@ -25,6 +25,7 @@ import {
 } from './aws-ec2-setup.js';
 import { assertAwsEc2Stack } from './aws-ec2-stack.js';
 import { AwsSetupError, ByocAwsProviderError } from './aws-errors.js';
+import { ALL_ORGANIZATIONS } from './owner.js';
 
 const configuration = { roleArn: 'arn:aws:iam::123456789012:role/kilo-controller-x' };
 const byocConfiguration = {
@@ -169,6 +170,7 @@ describe('awsEc2StackVerificationFailure', () => {
     const bundle = (secret?: string) =>
       ({
         ENVIRONMENT: 'production',
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
         STS: {
           getBundle: async () => ({
             status: 'ok',
@@ -224,6 +226,7 @@ describe('awsEc2SetupEnrollment over the STS bundle', () => {
     ({
       ENVIRONMENT: 'production',
       BYOC_AWS_IDS: owner.userId,
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
       STS: {
         getBundle: async () => ({
           status: 'ok',
@@ -263,6 +266,21 @@ describe('awsEc2SetupEnrollment over the STS bundle', () => {
         owner
       )
     ).resolves.toEqual({ enrolled: true, available: false });
+  });
+
+  it('enrolls any organization under an organization-only allowlist', async () => {
+    const env = { ...bundleEnv(granted), BYOC_AWS_IDS: ALL_ORGANIZATIONS } as Env;
+    await expect(
+      awsEc2SetupEnrollment(env, { organizationId: '11111111-1111-4111-8111-111111111111' })
+    ).resolves.toEqual({ enrolled: true, available: true });
+  });
+
+  it('keeps a personal account out of an organization-only allowlist', async () => {
+    const env = { ...bundleEnv(granted), BYOC_AWS_IDS: ALL_ORGANIZATIONS } as Env;
+    await expect(awsEc2SetupEnrollment(env, owner)).resolves.toEqual({
+      enrolled: false,
+      available: false,
+    });
   });
 });
 
@@ -618,11 +636,15 @@ describe('updateInstructions staged v1->v2 migration gate', () => {
     expect(result.changeSetCommand).toBeUndefined();
   });
 
-  it('refuses an update when the release does not include the connected account', async () => {
+  it('updates a stack whose account is not in the legacy release customerAccounts list', async () => {
     const f = sealedConnectedFixture(2, { releaseCustomers: ['999999999999'] });
-    await expect(
-      createAwsEc2SetupService(f.env).updateInstructions(f.binding, f.envelope, f.roleArn)
-    ).rejects.toMatchObject({ code: 'byoc_aws_account_not_enabled' });
+    const result = await createAwsEc2SetupService(f.env).updateInstructions(
+      f.binding,
+      f.envelope,
+      f.roleArn
+    );
+    expect(awsUpdateInstructionsSchema.safeParse(result).success).toBe(true);
+    expect(result.accountId).toBe('123456789012');
   });
 
   it('reports a drifted pinned egress allocation with the actionable error', async () => {

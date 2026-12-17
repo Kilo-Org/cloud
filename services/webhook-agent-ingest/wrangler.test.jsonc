@@ -8,7 +8,10 @@
   // the default from 2026-03-03.
   "compatibility_flags": ["nodejs_compat", "service_binding_extra_handlers"],
   "rules": [{ "type": "Text", "globs": ["**/*.sql"], "fallthrough": true }],
-  "vars": { "WORKER_URL": "https://cloud-agent.test" },
+  "vars": {
+    "WORKER_URL": "https://cloud-agent.test",
+    "STS_BROKER_CALLER_HMAC_KEY": "synthetic-sts-worker-test-broker-key",
+  },
 
   // Durable Objects
   "durable_objects": {

@@ -961,6 +961,10 @@ export const AdminActionAuditAction = z.enum([
   'organization.directory.bind',
   'organization.directory.unbind',
   'internal_bot_user.create',
+  'service_account.create',
+  'service_account.update',
+  'service_account.set_status',
+  'service_account.delete',
   'internal_bot_user.ensure_ci_bot',
   'internal_bot_user.provision_ci_bots',
   'internal_bot_user.ensure_internal_bot',
@@ -2291,28 +2295,8 @@ export type ByocCredentialEnvelope = {
   };
 };
 
-export type VercelComputeCredentialEnvelope = ByocCredentialEnvelope & {
-  scheme: 'byoc-vercel-credential-rsa-aes-256-gcm';
-};
-
 export type ByocSetupStatus = 'pending' | 'building' | 'ready' | 'failed';
 export type ByocUpgradeStatus = 'pending' | 'building' | 'failed';
-export type VercelComputeSetupStatus = ByocSetupStatus;
-export type VercelComputeUpgradeStatus = ByocUpgradeStatus;
-
-export type VercelComputeTokenScope = 'team' | 'project';
-
-export type VercelComputeSetupStep =
-  | 'validating_access'
-  | 'create_builder'
-  | 'install_system_dependencies'
-  | 'install_node_dependencies'
-  | 'snapshot_builder'
-  | 'create_validator'
-  | 'launch_validator_wrapper'
-  | 'verify_validator_call_home'
-  | 'stop_validator'
-  | 'confirm_terminal';
 
 // --- AuthProviderId ---
 
@@ -2780,17 +2764,25 @@ export type ReviewGuidelineImport = {
 export const CODE_REVIEW_SANDBOX_ALLOCATIONS = [
   'cloudflare-containers-standard-3',
   'cloudflare-containers-standard-4',
-  'vercel-small',
-  'vercel-large',
   'aws-ec2-4g',
   'aws-ec2-8g',
   'aws-ec2-8g-4vcpu',
   'aws-ec2-16g',
 ] as const;
 
-export const CodeReviewSandboxAllocationSchema = z.enum(CODE_REVIEW_SANDBOX_ALLOCATIONS);
+/**
+ * A stored code-review compute choice. Retired Vercel allocations still decode;
+ * a review with one falls back to the default compute.
+ */
+export const StoredCodeReviewSandboxAllocationSchema = z.enum([
+  ...CODE_REVIEW_SANDBOX_ALLOCATIONS,
+  'vercel-small',
+  'vercel-large',
+]);
 
-export type CodeReviewSandboxAllocation = z.infer<typeof CodeReviewSandboxAllocationSchema>;
+export type StoredCodeReviewSandboxAllocation = z.infer<
+  typeof StoredCodeReviewSandboxAllocationSchema
+>;
 
 export const CodeReviewAgentConfigSchema = z.object({
   review_style: z.enum(REVIEW_STYLES),
@@ -2857,7 +2849,7 @@ export const CodeReviewAgentConfigSchema = z.object({
   // Cloud Agent compute allocation this platform's reviews run on. Absent or null
   // keeps the dedicated Kilo review container. Organization settings only; a
   // personal config never stores one.
-  sandbox_allocation: CodeReviewSandboxAllocationSchema.nullable().optional(),
+  sandbox_allocation: StoredCodeReviewSandboxAllocationSchema.nullable().optional(),
 });
 
 export type CodeReviewAgentConfig = z.infer<typeof CodeReviewAgentConfigSchema>;

@@ -35,7 +35,7 @@ export async function handleModelsByProviderRequest(request: Request) {
     // dedicated `organizations.groups.getPolicyEditorData` endpoint for the full
     // catalog + ceiling instead of this one.
     const policy =
-      bearer?.kind === 'uts-org-bot'
+      bearer?.kind === 'uts-org-bot' && bearer.botUserId === undefined
         ? await resolveOrganizationDefaultModelPolicy({ organizationId: auth.organizationId })
         : await resolveOrganizationMemberModelPolicy({
             organizationId: auth.organizationId,

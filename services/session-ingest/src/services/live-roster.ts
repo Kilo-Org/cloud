@@ -3,7 +3,6 @@ import { cli_sessions_v2, organizations } from '@kilocode/db/schema';
 import { activeOrganizationAccessSql } from '@kilocode/worker-utils';
 import { and, eq, gt, inArray, isNull, lte, or, sql } from 'drizzle-orm';
 import type { InterruptTarget } from '../types/tenant-roster';
-import type { Env } from '../env';
 
 /**
  * A heartbeat is sent at least every 10 s. Three missed beats bound how long a
@@ -11,15 +10,6 @@ import type { Env } from '../env';
  * extend it.
  */
 export const LIVE_ROSTER_LEASE_MS = 30_000;
-
-/**
- * Dormant registration selector. Unset, `off` or any unknown value leaves the
- * legacy heartbeat path untouched: nothing claims a session-row lease and no
- * roster read consults one. Only the exact `on` value registers.
- */
-export function liveRosterEnabled(env: Pick<Env, 'SESSION_INGEST_LIVE_ROSTER'>): boolean {
-  return env.SESSION_INGEST_LIVE_ROSTER === 'on';
-}
 
 /** The exact tenant a socket was admitted for: personal (`null`) or one organization. */
 export type LiveRosterTenant = { organizationId: string | null };

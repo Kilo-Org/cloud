@@ -296,12 +296,62 @@ export type GetProfileOrganizationsOptions = {
   excludeAccessBlocked?: boolean;
 };
 
+function profileOrganizationOrderBy() {
+  return [
+    // Deterministic order so callers can treat the first element as a stable
+    // default selection (e.g. profile `selectedOrganizationId`). Old form was
+    // created_at, id; sales-demo orgs win so profile selectedOrganizationId is
+    // the demo org.
+    desc(sql`COALESCE((${organizations.settings}->>'is_sales_demo')::boolean, false)`),
+    asc(organizations.created_at),
+    asc(organizations.id),
+  ];
+}
+
+function hideParentsWithChildMemberships<T>(
+  rows: T[],
+  organization: (row: T) => Pick<Organization, 'id' | 'parent_organization_id'>
+): T[] {
+  const parentOrganizationIdsWithMembershipInAChild = new Set(
+    rows.flatMap(row => {
+      const parentId = organization(row).parent_organization_id;
+      return parentId ? [parentId] : [];
+    })
+  );
+  return rows.filter(row => !parentOrganizationIdsWithMembershipInAChild.has(organization(row).id));
+}
+
 export async function getProfileOrganizations(
   userId: User['id'],
   options: GetProfileOrganizationsOptions = {}
 ): Promise<ProfileOrganization[]> {
-  const rows = await readProfileOrganizationRows(userId, options);
-  return profileOrganizationsFromRows(rows, options);
+  if (options.excludeAccessBlocked) {
+    const rows = await readProfileOrganizationRows(userId, options);
+    return profileOrganizationsFromRows(rows, options);
+  }
+
+  // The default path returns only id, name, and role, so it neither needs the
+  // billing self-join nor the wide organizations/membership JSONB columns.
+  const rows = await db
+    .select({
+      id: organizations.id,
+      name: organizations.name,
+      parent_organization_id: organizations.parent_organization_id,
+      role: organization_memberships.role,
+    })
+    .from(organizations)
+    .innerJoin(
+      organization_memberships,
+      eq(organization_memberships.organization_id, organizations.id)
+    )
+    .where(userMembershipInLiveOrganization(userId))
+    .orderBy(...profileOrganizationOrderBy());
+
+  return hideParentsWithChildMemberships(rows, row => row).map(row => ({
+    id: row.id,
+    name: row.name,
+    role: row.role,
+  }));
 }
 
 export async function readProfileOrganizationRows(
@@ -332,15 +382,7 @@ export async function readProfileOrganizationRows(
     )
     .leftJoin(billingOrganization, billingOrganizationJoin())
     .where(userMembershipInLiveOrganization(userId))
-    // Deterministic order so callers can treat the first element as a stable
-    // default selection (e.g. profile `selectedOrganizationId`). Old form was
-    // created_at, id; sales-demo orgs win so profile selectedOrganizationId is
-    // the demo org.
-    .orderBy(
-      desc(sql`COALESCE((${organizations.settings}->>'is_sales_demo')::boolean, false)`),
-      asc(organizations.created_at),
-      asc(organizations.id)
-    );
+    .orderBy(...profileOrganizationOrderBy());
 }
 
 export function isProfileOrganizationAccessBlocked(
@@ -360,14 +402,7 @@ export function profileOrganizationsFromRows(
   { excludeAccessBlocked = false }: GetProfileOrganizationsOptions,
   now = new Date()
 ): ProfileOrganization[] {
-  const parentOrganizationIdsWithMembershipInAChild = new Set(
-    results.flatMap(result =>
-      result.organization.parent_organization_id ? [result.organization.parent_organization_id] : []
-    )
-  );
-
-  return results
-    .filter(result => !parentOrganizationIdsWithMembershipInAChild.has(result.organization.id))
+  return hideParentsWithChildMemberships(results, result => result.organization)
     .filter(result => !excludeAccessBlocked || !isProfileOrganizationAccessBlocked(result, now))
     .map(result => ({
       id: result.organization.id,

@@ -28,7 +28,11 @@ function stsBinding(bundle = okBundle({ INTERNAL_API_SECRET: 'bundle-internal' }
 describe('readKiloclawBillingSecret', () => {
   it('rejects an unavailable STS secret even when a legacy value is present', async () => {
     const sts = stsBinding(okBundle({}, ['INTERNAL_API_SECRET']));
-    const env = { STS: sts.binding, INTERNAL_API_SECRET: 'legacy-value' };
+    const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS: sts.binding,
+      INTERNAL_API_SECRET: 'legacy-value',
+    };
 
     await expect(readKiloclawBillingSecret(env, 'INTERNAL_API_SECRET')).rejects.toBeInstanceOf(
       SecretUnavailableError
@@ -45,7 +49,10 @@ describe('readKiloclawBillingSecret', () => {
 
   it('serves every read in an isolate from one bundle call', async () => {
     const sts = stsBinding(okBundle({ INTERNAL_API_SECRET: 'bundle-internal' }));
-    const env = { STS: sts.binding };
+    const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS: sts.binding,
+    };
 
     expect(await readKiloclawBillingSecret(env, 'INTERNAL_API_SECRET')).toBe('bundle-internal');
     expect(await readKiloclawBillingSecret(env, 'INTERNAL_API_SECRET')).toBe('bundle-internal');

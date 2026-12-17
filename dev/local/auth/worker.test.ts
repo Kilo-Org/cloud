@@ -9,6 +9,19 @@ import { localWorkers, renderLocalWorker } from './worker.js';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 
+void test('local broker uses the same caller key as each generated Worker binding', () => {
+  const sts = renderLocalWorker(path.join(repoRoot, 'services/sts'), 0);
+  const keys = JSON.parse(String(sts.vars?.STS_BROKER_CALLER_HMAC_KEYS));
+  for (const [service, worker] of Object.entries(localWorkers)) {
+    if (worker.caller === undefined) continue;
+    const config = renderLocalWorker(path.join(repoRoot, 'services', service), 0);
+    const key = config.vars?.STS_BROKER_CALLER_HMAC_KEY;
+    assert.equal(typeof key, 'string', service);
+    assert.equal(keys[worker.caller], key, service);
+  }
+  assert.notEqual(keys.uts, keys['auto-routing']);
+});
+
 void test('local Code Review keeps the legacy Cloud Agent Next sender', () => {
   const config = renderLocalWorker(path.join(repoRoot, 'services/code-review-infra'), 0);
   assert.equal(
@@ -43,15 +56,6 @@ void test('local Benchmark mints its bot tokens at UTS', () => {
   );
   const offset = renderLocalWorker(path.join(repoRoot, 'services/auto-routing-benchmark'), 7);
   assert.equal(offset.vars?.KILO_CLI_API_URL, 'http://localhost:3007');
-});
-
-void test('local Session Ingest accepts both bearer families without a selector', () => {
-  const config = renderLocalWorker(path.join(repoRoot, 'services/session-ingest'), 0);
-  assert.equal(
-    config.vars?.USER_BEARER_ACCEPT,
-    undefined,
-    'the removed selector must not come back: every receiver accepts both families'
-  );
 });
 
 void test('local Cloud Agent Next runs the UTS handle and sandbox-grant path', () => {

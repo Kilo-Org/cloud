@@ -224,6 +224,7 @@ async function dispatch(
       ],
     } as unknown as MessageBatch<WebhookDeliveryMessage>,
     {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       TRIGGER_DO:
         readFailure === undefined
           ? env.TRIGGER_DO
@@ -354,6 +355,7 @@ it('redelivers a persisted legacy-compatible target through STS and settles once
   });
   await countSettlementWrites(request.trigger);
   const deliveries = observeCallbackQueue({
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     STS: sts,
     ENVIRONMENT: 'production',
   });
@@ -464,6 +466,7 @@ it.each(['legacy', 'sts'] as const)(
     }
 
     const deliveries = observeCallbackQueue({
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       STS: sts,
     });
     await abortAllDurableObjects();
@@ -600,6 +603,7 @@ it('rejects another session without changing either row, then settles the live t
 
 async function completeThroughSts(request: Captured, prepared: Prepared) {
   const deliveries = observeCallbackQueue({
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     STS: sts,
     ENVIRONMENT: 'production',
   });

@@ -239,6 +239,15 @@ export default function OrganizationAppSidebar({
       icon: Cable,
       url: `/organizations/${organizationId}/integrations`,
     },
+    ...(currentRole === 'owner' || currentRole === 'admin'
+      ? [
+          {
+            title: 'Service Accounts',
+            icon: Bot,
+            url: `/organizations/${organizationId}/service-accounts`,
+          },
+        ]
+      : []),
     ...(hasOwnerLevelAccess && currentOrg?.plan === 'enterprise'
       ? [
           {

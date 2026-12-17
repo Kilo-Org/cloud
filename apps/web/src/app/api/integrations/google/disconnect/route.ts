@@ -42,12 +42,24 @@ export async function POST(request: NextRequest) {
     }
 
     // Disconnect revokes stored OAuth credentials, so authenticated owners can perform it after billing access expires.
-    const { user, authFailedResponse } = await getUserFromAuth({ adminOnly: false });
+    const { user, authFailedResponse, signedOrganizationId } = await getUserFromAuth({
+      adminOnly: false,
+    });
     if (authFailedResponse) {
       return NextResponse.redirect(new URL('/users/sign_in', APP_URL), 303);
     }
 
     const organizationIdParam = request.nextUrl.searchParams.get('organizationId');
+    if (
+      signedOrganizationId !== undefined &&
+      (!organizationIdParam ||
+        organizationIdParam.toLowerCase() !== signedOrganizationId.toLowerCase())
+    ) {
+      return NextResponse.json(
+        { error: 'org_mismatch' },
+        { status: 403, headers: { 'cache-control': 'no-store' } }
+      );
+    }
     if (organizationIdParam) {
       const parsedOrgId = OrganizationIdSchema.safeParse(organizationIdParam);
       if (!parsedOrgId.success) {

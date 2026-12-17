@@ -40,7 +40,7 @@ describe('useComputePrice', () => {
 
   it('omits the price for providers that bill compute themselves', () => {
     expect(
-      useComputePrice()({ provider: { id: 'vercel', account: 'byoc' }, instanceType: 'small' })
+      useComputePrice()({ provider: { id: 'aws-ec2', account: 'byoc' }, instanceType: 'm7i.large' })
     ).toBeUndefined();
   });
 });

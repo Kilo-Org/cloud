@@ -1,9 +1,12 @@
 import 'server-only';
 import { createHash, randomBytes } from 'node:crypto';
 import { NextResponse, type NextRequest } from 'next/server';
+import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
-import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { getUserFromAuth, type GetAuthResponse } from '@kilocode/web-shared/lib/user/server';
+import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { assertSignedOrganizationScope } from '@kilocode/web-shared/routers/organizations/utils';
 import type { ClaudeBillingOwner } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
 import { ensureClaudeBillingProfile } from '@/lib/claude-billing/profile';
 import { saveClaudeBillingPending } from '@/lib/claude-billing/pending';
@@ -14,6 +17,9 @@ import {
   claudeBillingOutcomeParam,
 } from '@/lib/claude-billing/constants';
 import { canManageClaudeBillingOrganization } from '@/lib/claude-billing/access';
+import { claudeBillingSsoContext } from '@/lib/claude-billing/sso';
+import { cleanupRemovedClaudeProfilesForUser } from '@/lib/claude-billing/delete';
+import { runAfterResponse } from '@/lib/after-response';
 
 function outcomeRedirect(
   returnPath: string,
@@ -44,14 +50,30 @@ function requestedOwner(request: NextRequest): Pick<ClaudeBillingOwner, 'kind'> 
  */
 async function resolveOwner(
   request: NextRequest,
-  userId: string
+  userId: string,
+  auth: Extract<GetAuthResponse, { authFailedResponse: null }>
 ): Promise<ClaudeBillingOwner | null> {
   const ownerParam = request.nextUrl.searchParams.get('owner') ?? 'personal';
-  if (ownerParam === 'personal') return { kind: 'personal', kiloUserId: userId };
+  if (ownerParam === 'personal') {
+    try {
+      assertSignedOrganizationScope(auth, undefined);
+    } catch (error) {
+      if (error instanceof TRPCError && error.code === 'FORBIDDEN') return null;
+      throw error;
+    }
+    return { kind: 'personal', kiloUserId: userId };
+  }
   const organizationId = z.uuid().safeParse(ownerParam);
   if (!organizationId.success) return null;
-  if (!(await canManageClaudeBillingOrganization(userId, organizationId.data))) return null;
-  return { kind: 'organization', organizationId: organizationId.data };
+  const canonicalOrganizationId = organizationId.data.toLowerCase();
+  try {
+    assertSignedOrganizationScope(auth, canonicalOrganizationId);
+  } catch (error) {
+    if (error instanceof TRPCError && error.code === 'FORBIDDEN') return null;
+    throw error;
+  }
+  if (!(await canManageClaudeBillingOrganization(userId, canonicalOrganizationId))) return null;
+  return { kind: 'organization', organizationId: canonicalOrganizationId };
 }
 
 export async function GET(request: NextRequest) {
@@ -60,20 +82,33 @@ export async function GET(request: NextRequest) {
   // The standard authorized session: an existing account whose recorded session
   // pepper still matches, that a block and the domain blacklist admit. A refused
   // person is reported before any billing write or upstream authorization push.
-  const { user, authFailedResponse, authorizationRefused } = await getUserFromAuth({
+  const auth = await getUserFromAuth({
     adminOnly: false,
   });
-  if (authFailedResponse || !user) {
-    if (authorizationRefused) {
+  if (auth.authFailedResponse || !auth.user) {
+    if (auth.authorizationRefused) {
       return outcomeRedirect(returnPath, requestedOwner(request), 'forbidden');
     }
     return NextResponse.redirect(
       new URL(`/users/sign_in?callbackPath=${encodeURIComponent(returnPath)}`, APP_URL)
     );
   }
-  const owner = await resolveOwner(request, user.id);
+  const { user } = auth;
+  const owner = await resolveOwner(request, user.id, auth);
   if (!owner) {
     return outcomeRedirect(returnPath, requestedOwner(request), 'forbidden');
+  }
+  if (owner.kind === 'organization') {
+    try {
+      await assertOrganizationSso(claudeBillingSsoContext(auth), owner.organizationId);
+    } catch (error) {
+      if (!(error instanceof TRPCError)) throw error;
+      return outcomeRedirect(
+        returnPath,
+        owner,
+        error.code === 'SERVICE_UNAVAILABLE' ? 'failed' : 'forbidden'
+      );
+    }
   }
 
   try {
@@ -94,6 +129,11 @@ export async function GET(request: NextRequest) {
       codeVerifier,
       userProfileId,
       connectionVersion,
+    });
+    await runAfterResponse(async () => {
+      await cleanupRemovedClaudeProfilesForUser(user.id, { limit: 3, timeoutMs: 3_000 }).catch(
+        () => undefined
+      );
     });
     return NextResponse.redirect(authorizeUrl);
   } catch (error) {

@@ -52,6 +52,7 @@ beforeEach(() => {
 
 function env(): AuthEnv {
   return {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     STS: stsBinding({ NEXTAUTH_SECRET, SESSION_SYNC_SECRET: NEXTAUTH_SECRET }),
     HYPERDRIVE: { connectionString: UNREACHABLE_DATABASE } as Hyperdrive,
     ENVIRONMENT: 'production',

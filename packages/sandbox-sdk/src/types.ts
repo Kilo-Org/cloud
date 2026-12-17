@@ -16,6 +16,25 @@ export type ClientOptions = {
   scope?: SandboxV1Scope;
   organizationId?: string;
   fetch?: typeof globalThis.fetch;
+  /**
+   * Opens an authenticated WebSocket for terminals. The default uses the global WebSocket with
+   * request headers, which Node 22+, Bun and Deno support and a browser does not.
+   */
+  webSocket?: (url: string, headers: Record<string, string>) => WebSocketLike;
+};
+
+/** The WebSocket surface the SDK uses. */
+export type WebSocketLike = {
+  binaryType: string;
+  readonly readyState: number;
+  send(data: string | Uint8Array): void;
+  close(code?: number, reason?: string): void;
+  addEventListener(type: 'open' | 'error', listener: () => void): void;
+  addEventListener(type: 'message', listener: (event: { data: unknown }) => void): void;
+  addEventListener(
+    type: 'close',
+    listener: (event: { code: number; reason: string }) => void
+  ): void;
 };
 
 export type RequestOptions = { signal?: AbortSignal; timeoutMs?: number };
@@ -31,7 +50,9 @@ export type DigestQuery = { max?: number };
 export type ChatListQuery = Pick<PageQuery, 'limit'>;
 export type BuildLogQuery = { cursor?: number; limit?: number };
 
-const provider = z.enum(['aws-ec2', 'vercel', 'kilo-managed']);
+const requestProvider = z.enum(['aws-ec2', 'kilo-managed']);
+/** Responses still name the retired `vercel` provider for sandboxes created before it retired. */
+const provider = z.enum([...requestProvider.options, 'vercel']);
 const size = z.enum(['small', 'medium', 'large']);
 const persistence = z.enum(['durable', 'ephemeral']);
 const repository = z.object({
@@ -52,7 +73,7 @@ const repository = z.object({
 });
 const sandboxInput = z
   .strictObject({
-    provider: provider.optional(),
+    provider: requestProvider.optional(),
     size: size.optional(),
     /**
      * One repository without an environment. With an environment, up to one

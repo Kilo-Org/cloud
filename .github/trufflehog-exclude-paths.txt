@@ -162,3 +162,8 @@ apps/web/src/scripts/enkrypt-guardrail-e2e\.ts
 # fully scanned by TruffleHog on this PR, on main, and on every future PR.
 ^packages/env-config/src/secret-guard\.test\.ts$
 ^packages/env-config/src/secret-guard\.ts$
+
+# HTTP operator loop URL-validation fixtures test that an STS origin URL with embedded userinfo
+# is refused. An earlier branch commit held a literal synthetic URI that is now built from parts,
+# so exclude this test file so history does not fail the scan.
+^scripts/prod-operator-http-loop\.test\.mjs$

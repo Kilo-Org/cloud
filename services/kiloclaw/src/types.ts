@@ -30,7 +30,6 @@ export type KiloClawEnv = {
   // Auth secrets
   NEXTAUTH_SECRET?: string;
   INTERNAL_API_SECRET?: string;
-  INTERNAL_CREDENTIAL_ACCEPT?: string;
   STS_ENVIRONMENT?: string;
   STS_ISSUER?: string;
   STS_RESOURCE_ORIGIN?: string;

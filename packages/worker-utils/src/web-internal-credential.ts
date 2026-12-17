@@ -5,22 +5,22 @@ import type {
   ServiceTokensExecutionContext,
 } from '@kilocode/service-token-client';
 import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
-import { readStsToken, senderAuth } from './sts-sender';
+import { readStsToken } from './sts-sender';
 
 /**
  * The credential a Worker presents to one of the web app's `/api/internal/*` routes (design 6.5:
  * the shared internal API secret moves to STS service tokens, one scope per sender boundary).
  *
- * `WEB_INTERNAL_AUTH` is the sender's switch and its rollback (decision D59). It fails safe:
- * - absent, empty or `legacy`: the route's legacy shared-secret header, exactly as before this
- *   switch existed. A Worker deployed without the var keeps working against a secret-only route.
- * - `sts`: an STS service token for the route's scope, minted over the Worker's `STS` binding and
- *   sent as `Authorization: Bearer`. The legacy secret is never read. Set it only once the Worker
- *   has the binding, STS grants the scope, and the receiving route accepts STS.
- * Any other value sends nothing.
+ * The deployment selects the credential (`webInternalSender`):
+ * - production: an STS service token for the route's scope, minted over the Worker's `STS` binding
+ *   and sent as `Authorization: Bearer`. The legacy secret is never read; a Worker without the
+ *   binding sends nothing.
+ * - the local development stack (an `STS` binding to the loopback `LOCAL_STS_ISSUER`): the same
+ *   STS token, minted by `sts-local`.
+ * - any other development deployment, such as a standalone `wrangler dev` without STS: the route's
+ *   legacy shared-secret header.
  */
 export type WebInternalAuthEnv = {
-  WEB_INTERNAL_AUTH?: string;
   /** `{ binding: "STS", service: "sts", entrypoint: "SecretsBroker", props: { caller } }`. */
   STS?: MintBinding;
   /**
@@ -30,18 +30,20 @@ export type WebInternalAuthEnv = {
   STS_ISSUER?: string;
 };
 
+/** The credential a deployment sends, and the STS environment that mints it. */
+export type WebInternalSender = WebInternalAuthEnv & { auth: 'sts' | 'legacy' };
+
 /**
- * The credential environment of a deployment: production pins `sts`, so `WEB_INTERNAL_AUTH` only
- * governs non-production deployments (which keep their `legacy`/`sts` selection and rollback).
- * The caller owns the production test, because each Worker names its deployment environment.
+ * The sender of a deployment: production always sends STS; outside it, only the local development
+ * stack, whose `STS` binding reaches the loopback issuer, does. The caller owns the production
+ * test, because each Worker names its deployment environment.
  */
-export function productionWebInternalAuth(
-  env: WebInternalAuthEnv,
-  production: boolean
-): WebInternalAuthEnv {
+export function webInternalSender(env: WebInternalAuthEnv, production: boolean): WebInternalSender {
   // Production sends only to `WEB_PRODUCTION_ORIGINS`: dropping the loopback issuer leaves no
   // path for the local origin allowance below.
-  return production ? { ...env, WEB_INTERNAL_AUTH: 'sts', STS_ISSUER: undefined } : env;
+  if (production) return { auth: 'sts', STS: env.STS };
+  const local = env.STS !== undefined && env.STS_ISSUER === LOCAL_STS_ISSUER;
+  return { auth: local ? 'sts' : 'legacy', STS: env.STS, STS_ISSUER: env.STS_ISSUER };
 }
 
 // The web-app sender scopes live in `@kilocode/sts-contracts`; re-exported here for the senders
@@ -59,8 +61,6 @@ export {
 } from '@kilocode/sts-contracts';
 
 export type WebInternalCredentialFailure =
-  /** `WEB_INTERNAL_AUTH` holds a value other than `sts` or `legacy`. */
-  | 'auth_misconfigured'
   /** `sts` mode on a Worker deployed without the `STS` binding. */
   | 'sts_binding_missing'
   /** `sts` mode targeting a URL outside the web app's production origins. */
@@ -168,16 +168,14 @@ function unavailable(
  * the caller owns that pin. `options` aborts the wait and hands a renewal to the invocation.
  */
 export async function resolveWebInternalCredential(
-  env: WebInternalAuthEnv,
+  sender: WebInternalSender,
   target: ServiceTokenRequest,
   secret: () => Promise<string | null | undefined>,
-  url?: string,
-  options?: WebCredentialOptions
+  url: string | undefined,
+  options: WebCredentialOptions
 ): Promise<WebInternalServiceCredential> {
-  const mode = senderAuth(env.WEB_INTERNAL_AUTH);
-  if (mode === null) return unavailable(target, 'auth_misconfigured');
-  if (mode === 'legacy') {
-    const signal = options?.signal;
+  if (sender.auth === 'legacy') {
+    const signal = options.signal;
     if (signal?.aborted) return unavailable(target, 'secret_missing');
     let value: string | null | undefined;
     if (signal === undefined) {
@@ -204,21 +202,21 @@ export async function resolveWebInternalCredential(
     }
     return value ? { kind: 'legacy', secret: value } : unavailable(target, 'secret_missing');
   }
-  return resolveWebStsCredential(env, target, url, options);
+  return resolveWebStsCredential(sender, target, url, options);
 }
 
 type WebStsEnv = Pick<WebInternalAuthEnv, 'STS' | 'STS_ISSUER'>;
 type WebCredentialOptions = {
   ctx?: ServiceTokensExecutionContext;
   signal?: AbortSignal;
-  brokerProof?: BrokerProofOptions;
+  brokerProof: BrokerProofOptions | (() => BrokerProofOptions);
 };
 
 async function resolveWebStsCredential(
   env: WebStsEnv,
   target: ServiceTokenRequest,
-  url?: string,
-  options?: WebCredentialOptions
+  url: string | undefined,
+  options: WebCredentialOptions
 ): Promise<Exclude<WebInternalServiceCredential, { kind: 'legacy' }>> {
   // Production is pinned to `WEB_PRODUCTION_ORIGINS`: only a local development stack, which names
   // the loopback STS issuer, may send its token to its own loopback web app.
@@ -226,9 +224,11 @@ async function resolveWebStsCredential(
     const local = env.STS_ISSUER === LOCAL_STS_ISSUER && isLocalWebOrigin(url);
     if (!local) return unavailable(target, 'origin_mismatch');
   }
-  const read = await readStsToken(env.STS, target, options?.ctx, {
-    signal: options?.signal,
-    brokerProof: options?.brokerProof,
+  if (env.STS === undefined) return unavailable(target, 'sts_binding_missing');
+  const proof = options.brokerProof;
+  const read = await readStsToken(env.STS, target, options.ctx, {
+    signal: options.signal,
+    brokerProof: typeof proof === 'function' ? proof() : proof,
   });
   if (read.kind === 'token') return { kind: 'sts', token: read.token };
   switch (read.reason) {
@@ -254,7 +254,7 @@ export async function webStsCredential(
   env: WebStsEnv,
   target: ServiceTokenRequest,
   url: string,
-  options?: WebCredentialOptions
+  options: WebCredentialOptions
 ): Promise<WebInternalCredential> {
   const credential = await resolveWebStsCredential(env, target, url, options);
   return credential.kind === 'sts'
@@ -264,13 +264,19 @@ export async function webStsCredential(
 
 /** `resolveWebInternalCredential` as the header of the route: a bearer, or the legacy header. */
 export async function webInternalCredential(
-  env: WebInternalAuthEnv,
+  sender: WebInternalSender,
   target: ServiceTokenRequest,
   legacy: LegacyWebInternalCredential,
-  url?: string,
-  options?: WebCredentialOptions
+  url: string | undefined,
+  options: WebCredentialOptions
 ): Promise<WebInternalCredential> {
-  const credential = await resolveWebInternalCredential(env, target, legacy.secret, url, options);
+  const credential = await resolveWebInternalCredential(
+    sender,
+    target,
+    legacy.secret,
+    url,
+    options
+  );
   switch (credential.kind) {
     case 'sts':
       return { kind: 'ready', header: 'authorization', value: `Bearer ${credential.token}` };

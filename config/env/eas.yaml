@@ -1,10 +1,66 @@
-# Centralized production-exclusive PUBLIC EAS project environment variables for `kilo-app`.
-# Secrets, sensitive variables, account-shared variables, and multi-environment variables remain
-# outside this manifest and are skipped as protected by `@kilocode/env-config`.
-
 vars:
+  API_BASE_URL:
+    description: Public API base URL for the mobile app.
+    production: https://api.kilo.ai
+    targets:
+      - eas:shared
+  APPSFLYER_APP_ID:
+    description: Public iOS App Store ID for AppsFlyer attribution.
+    production: '6761193135'
+    targets:
+      - eas:shared
+  APPSFLYER_DEV_KEY:
+    description: Public client-side AppsFlyer SDK key bundled into the mobile app binary.
+    allowPublicName: Public mobile SDK attribution key bundled into iOS/Android client binaries.
+    value: jnoVs6KzXanpbKrqXckPu9
+    targets:
+      - target: eas:shared
+        only: [production]
+      - target: local:mobile
+        only: [dev]
+  CI:
+    description: Enables non-interactive CI behavior in mobile builds.
+    production: '1'
+    targets:
+      - eas:mobile-all
+  CLOUD_AGENT_WS_URL:
+    description: Cloud Agent WebSocket URL for the mobile app.
+    production: wss://cloud-agent-next.kilosessions.ai
+    targets:
+      - eas:shared
+  EVENT_SERVICE_URL:
+    description: Event service WebSocket URL for the mobile app.
+    production: wss://events.kiloapps.io
+    targets:
+      - eas:shared
+  EXPO_PUBLIC_SENTRY_ENVIRONMENT:
+    description: Sentry environment label for production mobile builds.
+    production: production
+    targets:
+      - eas:shared-prod
   GOOGLE_PLAY_INTEGRITY_PROJECT_NUMBER:
     description: Google Cloud project number used for Android Play Integrity attestation in production EAS builds.
     production: '477580011579'
     targets:
       - eas:mobile
+  KILO_CHAT_URL:
+    description: Kilo Chat URL for the mobile app.
+    production: https://chat.kiloapps.io
+    targets:
+      - eas:shared
+  NOTIFICATIONS_URL:
+    description: Notifications service URL for the mobile app.
+    production: https://notifications.kiloapps.io
+    targets:
+      - eas:shared
+  POSTHOG_API_KEY:
+    description: Public PostHog project key for mobile analytics ingestion.
+    production: phc_GK2Pxl0HPj5ZPfwhLRjXrtdz8eD7e9MKnXiFrOqnB6z
+    allowPublicName: Public analytics ingestion key bundled in the mobile app.
+    targets:
+      - eas:shared
+  SESSION_INGEST_WS_URL:
+    description: Session ingest WebSocket URL for the mobile app.
+    production: wss://ingest.kilosessions.ai
+    targets:
+      - eas:shared

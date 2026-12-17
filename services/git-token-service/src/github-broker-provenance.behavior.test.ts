@@ -106,6 +106,7 @@ describe('final GitHub broker provenance with real lookup and token issuance', (
       const broker = new GitTokenRPCEntrypoint(
         {} as ExecutionContext,
         {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           HYPERDRIVE: { connectionString: 'postgres://test' },
           GITHUB_APP_ID: 'synthetic-app',
           STS: testSts({

@@ -49,7 +49,11 @@ function binding(hasSecret: boolean): NonNullable<Env['STS']> {
 
 async function postApl(body: unknown, fetchImpl: typeof fetch, hasSecret = true) {
   const subject = `axiom-${crypto.randomUUID()}`;
-  const testEnv = { ...env, STS: binding(hasSecret) };
+  const testEnv = {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+    ...env,
+    STS: binding(hasSecret),
+  };
 
   const authDeps = fakeAuthDeps({}, subject);
   const ctx = createExecutionContext();

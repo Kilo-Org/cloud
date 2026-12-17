@@ -29,7 +29,12 @@ import {
 import type { SessionMetadata } from '../persistence/session-metadata.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { Env } from '../types.js';
-import { internalWorktreeProvider, requireSandbox, type SandboxHandle } from './workspaces.js';
+import {
+  adoptedProvider,
+  internalWorktreeProvider,
+  requireSandbox,
+  type SandboxHandle,
+} from './workspaces.js';
 import type { WorkspaceSpecPayload } from '../control-plane/sandbox/workspace-spec.js';
 import { SandboxProviderBindingSchema } from '../sandbox-provider-binding.js';
 import { sandboxAllocationSchema } from '@kilocode/worker-utils/sandbox-allocation';
@@ -329,7 +334,7 @@ export async function createChat(
     cloudAgentWorktreeId: cloudAgentWorktreeIdSchema.parse(handle.row.worktreeId),
     cloudAgentWorktreeLocation: {
       sandboxId: handle.sandboxId,
-      provider: internalWorktreeProvider(spec.provider),
+      provider: internalWorktreeProvider(adoptedProvider(spec)),
     },
     ...(auth.principal.orgId === null ? {} : { organizationId: auth.principal.orgId }),
     createdOnPlatform: 'sandbox-v1',

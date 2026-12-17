@@ -33,7 +33,12 @@ import type { ExchangeService } from '../exchange/endpoint';
 import { newExchangeWindows } from '../exchange/limits';
 import { grantsAccess, identityStoreBinding } from '../grants/binding';
 import type { GrantsAccess } from '../grants/store';
+import { withIdentityStore } from '../db/client';
 import { handleHomeWidgetExchange } from '../home-widget/exchange';
+import {
+  handleWorkloadOidcGrant,
+  type WorkloadOidcStoreAccess,
+} from '../oidc-exchange/http-handler';
 import type { MintOptions } from '../http';
 import { delegationPepper, runtimeDelegations } from '../exchange/delegations';
 import { type FeedPublish, feedPublisher } from '../revocation/publish';
@@ -157,6 +162,8 @@ export type OAuthDeps = {
   thirdParty: ThirdPartyAccess;
   /** The RFC 8693 broker exchange; null until an STS token verifier is wired. */
   exchange: ExchangeService | null;
+  /** Optional identity-store access for Workload OIDC token exchange. */
+  workloadOidc?: WorkloadOidcStoreAccess;
   /**
    * The secret-reading deps, built on first use in the request, so the refresh, revocation,
    * introspection, ticket and browser-session routes never wait for STS.
@@ -218,13 +225,15 @@ export function oauthService(
   // WorkOS flow read `liveSso` so a change on Web's side is observed at once.
   const liveSso =
     options.ssoAuthority ??
-    stsSsoAuthority(env.STS, config, ctx, brokerProofFromEnv(env, 'uts', config.environment));
+    stsSsoAuthority(env.STS, config, ctx, () => brokerProofFromEnv(env, 'uts', config.environment));
   // Every authorization decision reads this memo, so a failed read is the answer: no stale
   // authority serves a mint, refresh, exchange, ticket or consent.
   const sso = memoizeSsoAuthority(liveSso);
   const freshOrgs =
     options.orgsDirectory ??
-    stsOrgsDirectory(env.STS, config, ctx, brokerProofFromEnv(env, 'uts', config.environment));
+    stsOrgsDirectory(env.STS, config, ctx, () =>
+      brokerProofFromEnv(env, 'uts', config.environment)
+    );
   const orgs = memoizeOrgsDirectory(freshOrgs);
   const ports: AuthorityPorts = { orgs, sso };
   const thirdParty = thirdPartyAccess(binding.connectionString, ctx, freshOrgs, sso);
@@ -238,10 +247,7 @@ export function oauthService(
     orgs: freshOrgs,
     ...(options.orgsDirectory === undefined
       ? {
-          signInOrgAdmission: stsSignInOrgAdmission(
-            env.STS,
-            config,
-            ctx,
+          signInOrgAdmission: stsSignInOrgAdmission(env.STS, config, ctx, () =>
             brokerProofFromEnv(env, 'uts', config.environment)
           ),
         }
@@ -255,23 +261,16 @@ export function oauthService(
     const read = await secrets();
     const settings = signInConfigFor(env, read, config);
     const geoHashKey = read.status === 'read' ? read.values.CLIENT_GEO_HASH_KEY : undefined;
-    const resolve = signInResolver(
-      env.STS,
-      config,
-      ctx,
+    const resolve = signInResolver(env.STS, config, ctx, () =>
       brokerProofFromEnv(env, 'uts', config.environment)
     );
-    const create = signUpCreator(
-      env.STS,
-      config,
-      ctx,
+    const create = signUpCreator(env.STS, config, ctx, () =>
       brokerProofFromEnv(env, 'uts', config.environment)
     );
     const signIn: SignInDeps = {
       config,
       signIn: signInStore,
-      secretCrudChallenge: secretCrudChallengeLookup(
-        env.STS,
+      secretCrudChallenge: secretCrudChallengeLookup(env.STS, () =>
         brokerProofFromEnv(env, 'uts', config.environment)
       ),
       methods: {
@@ -355,6 +354,7 @@ export function oauthService(
       sign: signer,
       scopes,
       publish,
+      workloadOidc: work => withIdentityStore(binding.connectionString, ctx, work),
       tickets: {
         config,
         tickets: ticketAccess(binding.connectionString, ctx, ports, config.personalDomainSsoMode),
@@ -393,16 +393,10 @@ export function oauthService(
               get work() {
                 return {
                   store: workSources(binding.connectionString, ctx, ports),
-                  resolvePrincipal: securityPrincipalResolver(
-                    env.STS,
-                    config,
-                    ctx,
+                  resolvePrincipal: securityPrincipalResolver(env.STS, config, ctx, () =>
                     brokerProofFromEnv(env, 'uts', config.environment)
                   ),
-                  validateLink: workGrantLinkValidator(
-                    env.STS,
-                    config,
-                    ctx,
+                  validateLink: workGrantLinkValidator(env.STS, config, ctx, () =>
                     brokerProofFromEnv(env, 'uts', config.environment)
                   ),
                 };
@@ -523,6 +517,17 @@ export async function handleOAuthRequest(
           handleWebClientToken(tokenRequest, grantType, params, deps.web),
         homeWidgetGrant: (tokenRequest, params) =>
           handleHomeWidgetExchange(tokenRequest, params, deps),
+        ...(deps.workloadOidc
+          ? {
+              workloadOidcGrant: (tokenRequest, params) =>
+                handleWorkloadOidcGrant(
+                  tokenRequest,
+                  params,
+                  deps,
+                  deps.workloadOidc as WorkloadOidcStoreAccess
+                ),
+            }
+          : {}),
       });
     case UTS_REVOKE_PATH:
       return await handleRevoke(request, deps);

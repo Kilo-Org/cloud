@@ -57,8 +57,6 @@ export const USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY = getEnvVariable(
   'USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY'
 );
 export const GIT_TOKEN_SERVICE_API_URL = getEnvVariable('GIT_TOKEN_SERVICE_API_URL') || '';
-export const CONTRIBUTOR_CHAMPION_TEAM_EMAILS =
-  getEnvVariable('CONTRIBUTOR_CHAMPION_TEAM_EMAILS') || '';
 export const GITLAB_CLIENT_ID = getEnvVariable('GITLAB_CLIENT_ID');
 export const BITBUCKET_CLIENT_ID = getEnvVariable('BITBUCKET_CLIENT_ID');
 export const BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID = getEnvVariable(
@@ -78,10 +76,8 @@ export const STS_URL = getEnvVariable('STS_URL') || '';
 export const USER_DATA_EXPORT_WORKER_URL =
   getEnvVariable('USER_DATA_EXPORT_WORKER_URL') ||
   (process.env.NODE_ENV === 'development' ? 'http://127.0.0.1:8818' : '');
-export const IMPACT_ACCOUNT_SID = getEnvVariable('IMPACT_ACCOUNT_SID') || '';
 export const IMPACT_CAMPAIGN_ID = getEnvVariable('IMPACT_CAMPAIGN_ID') || '';
 export const IMPACT_ADVOCATE_TENANT_ALIAS = getEnvVariable('IMPACT_ADVOCATE_TENANT_ALIAS') || '';
-export const IMPACT_ADVOCATE_ACCOUNT_SID = getEnvVariable('IMPACT_ADVOCATE_ACCOUNT_SID') || '';
 export const IMPACT_ADVOCATE_KILO_PASS_PROGRAM_ID =
   getEnvVariable('IMPACT_ADVOCATE_KILO_PASS_PROGRAM_ID') || '';
 export const IMPACT_ADVOCATE_KILO_PASS_WIDGET_ID =
@@ -95,13 +91,6 @@ export const IMPACT_ADVOCATE_DEBUG_LOGGING =
 // the feature can ship dark; set CODING_PLANS_PURCHASE_ENABLED=true to reveal it.
 export const CODING_PLANS_PURCHASE_ENABLED =
   getEnvVariable('CODING_PLANS_PURCHASE_ENABLED') === 'true';
-
-// Optional at module initialization so unrelated web processes can start
-// without BytePlus control-plane credentials. BytePlus operations fail closed
-// when either value is absent.
-export const BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID = getEnvVariable(
-  'BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID'
-);
 
 export function isLocalCodeReviewDevelopmentEnabled(): boolean {
   return (

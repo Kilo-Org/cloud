@@ -6,7 +6,7 @@ import {
   type EgressRequest,
 } from '@kilocode/worker-utils/sandbox-provider-capabilities';
 import type { drizzle } from 'drizzle-orm/durable-sqlite';
-import { ByocVercelProviderError, type ByocVercelSource } from '../../byoc/vercel-provider.js';
+import type { ByocSource } from '../../byoc/owner.js';
 import type { SandboxBillingInput } from '../../container-usage-context.js';
 import type { NetworkSecretGrant } from '../../network-secrets/grants.js';
 import {
@@ -21,7 +21,7 @@ import {
   ProviderCreationError,
   type SandboxProviderConfiguration,
 } from '../../sandbox-control/provider.js';
-import type { VercelProviderLocator } from '../../sandbox-control/vercel-provider.js';
+import { ProviderLifecycleError } from '../../sandbox-control/provider-failure.js';
 import { sandboxKindMatchesKey, type SandboxKind } from '../../sandbox-placement.js';
 import { PROVIDER_DESCRIPTORS } from '../../shared/sandbox-provider.js';
 import { agentSandboxProviderSchema, type AgentSandboxProvider, type Env } from '../../types.js';
@@ -37,11 +37,10 @@ type ProviderPinDatabase = ReturnType<typeof drizzle>;
 type PinContext = { sandboxId: string; env: Env };
 
 export type EnsureAllocationInput = {
-  byoc?: ByocVercelSource;
+  byoc?: ByocSource;
   provider?: AgentSandboxProvider;
   allocationName?: string;
   configuration?: SandboxProviderConfiguration;
-  locator?: VercelProviderLocator;
   billing?: SandboxBillingInput;
   containment?: CredentialContainmentRequirements;
   sandboxKind?: SandboxKind;
@@ -55,7 +54,6 @@ export type LegacyCutover = {
   providerRef: string | null;
   allocationName: string | null;
   configuration: SandboxProviderConfiguration | null;
-  vercelLocator: VercelProviderLocator | null;
   billing: SandboxBillingInput | null;
 };
 
@@ -85,12 +83,11 @@ export function pinFromInput(
   if (input.byoc && !requiresCustomerCredential)
     throw new Error('This provider does not accept customer credentials');
   if (requiresCustomerCredential && !input.byoc)
-    throw new ByocVercelProviderError('byoc_credential_missing');
+    throw new ProviderLifecycleError('byoc_credential_missing');
   return {
     provider,
     allocationName: input.allocationName ?? sandboxId,
     configuration: input.configuration ?? { provider },
-    locator: input.locator ?? null,
     billing: input.byoc ? null : (input.billing ?? null),
     containment: getWorktreeCredentialContainment(),
     ...(input.sandboxKind ? { sandboxKind: input.sandboxKind } : {}),
@@ -152,7 +149,6 @@ export function cutoverPin(sandboxId: string, cutover: LegacyCutover): StoredPro
     provider: cutover.provider,
     allocationName: cutover.allocationName ?? sandboxId,
     configuration: cutover.configuration ?? { provider: cutover.provider },
-    locator: cutover.vercelLocator,
     billing: cutover.billing,
     containment: null,
   };
@@ -162,7 +158,6 @@ export function defaultPin(sandboxId: string, provider: AgentSandboxProvider): S
     provider,
     allocationName: sandboxId,
     configuration: { provider },
-    locator: null,
     billing: null,
     containment: null,
   };

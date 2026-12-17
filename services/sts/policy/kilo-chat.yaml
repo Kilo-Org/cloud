@@ -16,3 +16,5 @@ secrets:
   - R2_ACCESS_KEY_ID
   - R2_SECRET_ACCESS_KEY
 localOnlySecrets: [R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, GATEWAY_TOKEN_SECRET]
+scopes:
+  - uts-feed:revocation.read

@@ -141,6 +141,7 @@ function service(
   envOverrides: Partial<TestAuthorizationEnv> = {}
 ) {
   const env: TestAuthorizationEnv = {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     HYPERDRIVE: {
       connectionString: 'postgres://unused',
       host: 'unused',

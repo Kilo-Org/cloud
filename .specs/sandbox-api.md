@@ -37,8 +37,9 @@ when, and only when, they appear in all capitals, as shown here.
   environment).
 - **Payer**: the account whose compute and usage the workspace bills:
   a user or an organization.
-- **Sandbox provider**: the compute backend. Public values are `aws-ec2`,
-  `vercel`, and `kilo-managed`.
+- **Sandbox provider**: the compute backend. Public values are `aws-ec2` and
+  `kilo-managed`. A read can also report the retired `vercel` provider for a
+  workspace created before Vercel compute retired.
 - **Provider binding**: the exact internal provider record, including whether
   the compute is platform-managed or customer-owned (BYOC) and which credential
   or connection it uses.
@@ -118,23 +119,24 @@ the existing Cloud Agent lifecycle, including deletion with the last chat.
    - Passive environment, profile, and current-build reads MUST accept
      `sandboxes.v1.read`, `sandboxes.v1.use`, or `sandboxes.v1.config`.
    - `GET /v1/me` MUST accept any of the three scopes.
-   - Files, previews, exec, processes, sandbox lifecycle and mutations, and chat
-     mutations and interactions MUST accept ONLY `sandboxes.v1.use`.
+   - Files, previews, exec, processes, terminals, sandbox lifecycle and
+     mutations, and chat mutations and interactions MUST accept ONLY
+     `sandboxes.v1.use`.
    - Environment and profile create, update, and delete, builds, build logs, and
      build cancel MUST accept ONLY `sandboxes.v1.config`.
 3. `sandboxes.v1.read` MUST be the passive-only grant: sandbox, chat, event,
    digest, tool, interaction, options, environment, profile, and current-build
    reads. It MUST NOT allow any `/files` operation, any mutation, previews,
-   exec, or processes.
+   exec, processes, or terminals.
 4. `sandboxes.v1.use` MUST be the composite headless workflow grant: create,
-   files, exec and spawn, previews, sandbox lifecycle and mutations, chat
+   files, exec and spawn, terminals, previews, sandbox lifecycle and mutations, chat
    mutations and interactions, delete, and the passive reads in the route table.
    It MUST NOT allow environment or profile configuration mutations, builds,
    build logs, or build cancellation.
 5. `sandboxes.v1.config` MUST allow environment and profile create, update, and
    delete, builds, build logs, build cancellation, and the passive reads in the
    route table, including current-build and `GET /v1/me`. It MUST NOT allow
-   sandbox, exec, files, previews, processes, or chat operations.
+   sandbox, exec, files, previews, processes, terminals, or chat operations.
 6. The three scopes MUST be PAT-eligible, MUST NOT require an interactive
    session, and MUST declare no delegation to another scope. Existing Cloud
    Agent and Kilo API tokens MUST NOT receive them implicitly.
@@ -166,7 +168,11 @@ allocation:
    egress policy MUST be skipped, and the next rule MUST apply.
 4. A new workspace MUST NOT start on a sandbox that another workspace uses. The
    retired shared sandbox MUST NOT be offered or selected.
-5. On a provider that preserves disks, a stopped workspace MUST resume from its
+5. Vercel compute is retired. It MUST NOT be offered or selected, and a saved
+   Vercel value MUST be skipped. A workspace or environment build on Vercel
+   MUST NOT start compute; it MUST fail with a specific `provider_retired` or
+   `workspace_not_programmable` error.
+6. On a provider that preserves disks, a stopped workspace MUST resume from its
    preserved disk. On a provider that does not preserve disks, a stopped
    workspace MUST resume from its environment snapshot and MUST NOT claim that
    uncommitted changes survived.
@@ -177,10 +183,10 @@ allocation:
 |---|---|---|---|
 | `aws-ec2` (customer-owned) | All three | Durable: the workspace's own volume | Full proxy and network secrets |
 | `kilo-managed` (platform-managed, paid or allowlisted) | All three | Durable | Full proxy and network secrets |
-| `vercel` (customer-owned) | All three | Ephemeral: the dirty disk is not preserved | Allowlisted hosts only |
 
 1. `GET /v1/sandboxes/options` and every sandbox description MUST report
-   `persistence` as `durable` or `ephemeral` for the resolved provider.
+   `persistence` as `durable` or `ephemeral` for the resolved provider. A
+   workspace on the retired `vercel` provider reports `ephemeral`.
 2. A durable provider MUST confirm its disk capture before reporting a stop as
    complete.
 3. A failed restore MUST NOT silently replace the workspace's disk. The
@@ -197,6 +203,34 @@ allocation:
    confirmation and workspace deletion behavior unchanged.
 5. A workspace whose deletion has started MUST refuse new chats and new work.
    Stop, interrupt, and delete MUST remain allowed.
+
+### Terminals
+
+1. A terminal MUST be an interactive login shell on a pseudo-terminal. It MUST
+   run as the workload user, with the same isolation and environment as exec.
+2. A terminal MUST outlive its connection. It MUST keep the newest 64 KiB of
+   output written while no client is attached and send it first on the next
+   connect.
+3. A terminal with no client for 10 minutes, or open for 24 hours, MUST be
+   closed. A sandbox MUST refuse a fifth live terminal.
+4. At most one client MAY be attached. A newer connection MUST replace the
+   older one, which closes with code 4000.
+5. A connection MUST close with code 4001 when its credential expires or is
+   revoked. The terminal MUST keep running, so the client can reconnect with a
+   new credential.
+6. When the shell exits, the server MUST send one exit frame with the exit code
+   and signal, then close with code 1000. A connect to a terminal that does not
+   exist MUST close with code 4004. A client MAY reconnect after any other close
+   without an exit frame.
+7. Creating a terminal is an active mutation and MAY wake compute. A connect
+   MUST NOT wake compute.
+8. Terminal input or output in the last 30 seconds MUST count as workspace
+   activity for the idle stop. An open terminal without input or output MUST
+   NOT keep the sandbox running. A stop, for any reason, MUST end every live
+   terminal before it captures the disk; an attached client gets the exit
+   message.
+9. A sandbox whose runtime cannot run terminals MUST refuse terminal requests
+   with `409 terminal_unsupported` until it restarts.
 
 ### Listing
 
@@ -249,7 +283,7 @@ allocation:
    window to count live containers.
 2. A managed start refused with `container_limit_reached` MUST return
    `quota_exceeded`. A refused start MUST leave no active workspace allocation.
-3. BYOC (`aws-ec2`, `vercel`) uses the customer's provider account. The
+3. BYOC (`aws-ec2`) uses the customer's provider account. The
    customer's provider sets its concurrency limits. The platform adds no BYOC
    concurrency cap.
 
@@ -284,6 +318,16 @@ allocation:
 3. The public SDK and CLI ship after the HTTP surface.
 
 ## Changelog
+
+### 2026-12-16 -- Vercel compute retired
+
+- Removed `vercel` from the selectable providers and the persistence matrix.
+  Reads still report it for older workspaces, which cannot start compute.
+
+### 2026-12-14 -- Terminals
+
+- Added interactive terminals under `sandboxes.v1.use`, their reconnect and
+  close-code contract, and the terminal activity rule.
 
 ### 2026-12-08 -- Initial spec
 

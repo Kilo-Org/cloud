@@ -66,6 +66,7 @@ function fakeEnv(vars: Record<string, unknown>) {
     APNS_KEY_ID: 'KEYID',
     APNS_TOPIC: 'com.example.app',
     STS: { getBundle },
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-notifications-test-broker-key',
     ...vars,
   } as unknown as Env;
   return { env, expoGet, apnsGet, getBundle };

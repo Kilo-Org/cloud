@@ -160,7 +160,7 @@ jest.mock('next/server', () => {
   };
 });
 
-import { handleGitHubWebhook } from './webhook-handler';
+import { handleGitHubWebhook, handleGitHubWebhookWithContext } from './webhook-handler';
 import { GitHubRuntimeAuthorizationError } from '@/lib/integrations/github/runtime-authorization';
 import { normalizeWatchPrEvent } from '@/lib/cloud-agent/watch-pr-events';
 
@@ -1420,5 +1420,71 @@ describe('handleGitHubWebhook', () => {
       expect.objectContaining(payload),
       'standard'
     );
+  });
+
+  it('handleGitHubWebhookWithContext reads the body once and reports the synchronous runtime authorization', async () => {
+    const payload = pullRequestPayload();
+    const rawBody = JSON.stringify(payload);
+    let textCalls = 0;
+    const request = {
+      headers: new Headers({
+        'content-type': 'application/json',
+        'x-github-delivery': 'delivery-pull_request',
+        'x-github-event': 'pull_request',
+        'x-hub-signature-256': 'sha256=test',
+      }),
+      text: async () => {
+        textCalls++;
+        return rawBody;
+      },
+    } as unknown as NextRequest;
+    const parseSpy = jest.spyOn(JSON, 'parse');
+    mockAssertGitHubInstallationRuntimeAuthorized.mockResolvedValue(undefined);
+    try {
+      const result = await handleGitHubWebhookWithContext(request, 'standard');
+
+      expect(result.response.status).toBe(200);
+      expect(result.rawBody).toBe(rawBody);
+      expect(result.installationId).toBe('98765');
+      expect(result.runtimeAuthorization).toBe('authorized');
+      expect(textCalls).toBe(1);
+      expect(parseSpy.mock.calls.filter(([value]) => value === rawBody)).toHaveLength(1);
+    } finally {
+      parseSpy.mockRestore();
+    }
+  });
+
+  it('handleGitHubWebhookWithContext rejects an invalid signature before parsing the body', async () => {
+    mockVerifyGitHubWebhookSignature.mockReturnValueOnce('invalid');
+    const payload = { installation: { id: 98765 } };
+    const rawBody = JSON.stringify(payload);
+    const request = signedGitHubRequest('push', payload);
+    const parseSpy = jest.spyOn(JSON, 'parse');
+    try {
+      const result = await handleGitHubWebhookWithContext(request, 'standard');
+
+      expect(result.response.status).toBe(401);
+      expect(result.rawBody).toBe(rawBody);
+      expect(result.installationId).toBeNull();
+      expect(result.runtimeAuthorization).toBe('unchecked');
+      expect(parseSpy).not.toHaveBeenCalled();
+    } finally {
+      parseSpy.mockRestore();
+    }
+  });
+
+  it('handleGitHubWebhookWithContext reports unauthorized when runtime authorization rejects', async () => {
+    mockAssertGitHubInstallationRuntimeAuthorized.mockRejectedValueOnce(
+      new GitHubRuntimeAuthorizationError('disconnected')
+    );
+
+    const result = await handleGitHubWebhookWithContext(
+      signedGitHubRequest('pull_request', pullRequestPayload()),
+      'standard'
+    );
+
+    expect(result.response.status).toBe(200);
+    expect(result.installationId).toBe('98765');
+    expect(result.runtimeAuthorization).toBe('unauthorized');
   });
 });

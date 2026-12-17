@@ -56,6 +56,7 @@ async function setup(fetchUpstream: typeof fetch, configured = true) {
   };
   const getBundle = vi.fn(async () => bundle);
   const testEnv: Env = {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     ...env,
     STS: {
       getBundle,

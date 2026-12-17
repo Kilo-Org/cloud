@@ -57,6 +57,7 @@ import { organizationsSubscriptionRouter } from '@/routers/organizations/organiz
 import { organizationsSettingsRouter } from '@/routers/organizations/organization-settings-router';
 import { organizationsUsageDetailsRouter } from '@/routers/organizations/organization-usage-details-router';
 import { organizationRequestLogsRouter } from '@/routers/organizations/organization-request-logs-router';
+import { organizationServiceAccountsRouter } from '@/routers/organizations/organization-service-accounts-router';
 import { TRPCError } from '@trpc/server';
 import {
   addAdminAuditMetadata,
@@ -86,7 +87,6 @@ import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organizat
 import PostHogClient from '@kilocode/web-shared/lib/posthog';
 import { organizationReviewAgentRouter } from '@/routers/organizations/organization-code-reviews-router';
 import { organizationCloudAgentNextRouter } from '@/routers/organizations/organization-cloud-agent-next-router';
-import { organizationVercelComputeRouter } from '@/routers/organizations/organization-vercel-compute-router';
 import { organizationSecurityAgentRouter } from '@/routers/organizations/organization-security-agent-router';
 import { organizationSecurityAuditLogRouter } from '@/routers/organizations/organization-security-audit-log-router';
 import { organizationAutoTopUpRouter } from '@/routers/organizations/organization-auto-top-up-router';
@@ -231,7 +231,6 @@ export const organizationsRouter = createTRPCRouter({
   modes: organizationModesRouter,
   reviewAgent: organizationReviewAgentRouter,
   cloudAgentNext: organizationCloudAgentNextRouter,
-  vercelCompute: organizationVercelComputeRouter,
   awsCompute: organizationAwsComputeRouter,
   securityAgent: organizationSecurityAgentRouter,
   securityAuditLog: organizationSecurityAuditLogRouter,
@@ -809,4 +808,6 @@ export const organizationsRouter = createTRPCRouter({
 
       return await getStripeInvoicesPage(stripeId, dateThreshold, opts.input.cursor);
     }),
+
+  serviceAccounts: organizationServiceAccountsRouter,
 });

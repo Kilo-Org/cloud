@@ -6,7 +6,7 @@ Cloudflare Worker that automatically triages and analyzes security findings via 
 
 - `GET /health` — health check
 - `POST /internal/manual-analysis-start` — manual command ingress; `MANUAL_ANALYSIS_COMMAND_ROUTING_ENABLED=false` pauses new Worker commands
-- `POST /internal/security-analysis-callback/:findingId` — callback ingress; `SECURITY_ANALYSIS_CALLBACK_WORKER_INGRESS_ENABLED=false` pauses Worker callback acceptance
+- `POST /internal/security-analysis-callback/:findingId` — callback ingress
 - Cron trigger (`* * * * *`) — discovers owners with queued work and enqueues them
 
 ## Queue
@@ -230,8 +230,7 @@ serving source anymore.
 1. Disable the Cloudflare scheduled trigger for `security-auto-analysis`
 2. Pause the `security-auto-analysis-owner-queue` consumer
 3. Set `MANUAL_ANALYSIS_COMMAND_ROUTING_ENABLED=false` to reject new manual Worker launches
-4. Set `SECURITY_ANALYSIS_CALLBACK_WORKER_INGRESS_ENABLED=false` only when routing callbacks back through compatibility ingress
-5. Verify queued backlog is no longer draining
+4. Verify queued backlog is no longer draining
 
 **Callback routing:**
 

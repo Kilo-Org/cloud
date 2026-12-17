@@ -147,8 +147,7 @@ export function validateGithubPlan(scope: GithubTargetScope, plan: ReconcilePlan
     throw new ProtectedVarConflictError(plan.targetId, plan.conflicts);
   }
   const quotaCap = scope.kind === 'github-repo' ? 500 : 100;
-  const finalCount =
-    plan.unchanged.length + plan.updates.length + plan.creates.length + plan.skippedManual.length;
+  const finalCount = plan.unchanged.length + plan.updates.length + plan.creates.length;
   if (finalCount > quotaCap) {
     throw new Error(
       `GitHub target '${plan.targetId}' final variable count (${String(finalCount)}) exceeds GitHub's ${String(quotaCap)}-variable quota`

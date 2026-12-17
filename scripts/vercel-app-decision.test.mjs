@@ -313,7 +313,7 @@ test('a missing or malformed serving commit stages the app', () =>
     assert.match(decide('app', 'main').reason, /not a SHA/);
   }));
 
-test('removing a manual Vercel env var changes the target digest and stages only that app', () =>
+test('removing a Vercel env var changes the target digest and stages only that app', () =>
   withFixture(({ write, commit, decide }) => {
     write(
       'config/env/env.yaml',
@@ -331,9 +331,9 @@ vars:
     description: Managed app var.
     production: one
     targets: [vercel:kilocode-app]
-  LEGACY_MANUAL_APP_VAR:
-    description: Manual app var later removed so reconciliation prunes it.
-    manual: true
+  LEGACY_APP_VAR:
+    description: App var later removed so reconciliation prunes it.
+    production: legacy
     targets: [vercel:kilocode-app]
   MANAGED_GW_VAR:
     description: Managed gateway var.
@@ -341,7 +341,7 @@ vars:
     targets: [vercel:kilocode-ai-gateway]
 `
     );
-    const live = commit('add manifest with manual var');
+    const live = commit('add manifest with legacy app var');
     write(
       'config/env/env.yaml',
       `targets:
@@ -364,7 +364,7 @@ vars:
     targets: [vercel:kilocode-ai-gateway]
 `
     );
-    commit('remove manual app var');
+    commit('remove legacy app var');
     const appDecision = decide('app', live);
     assert.equal(appDecision.deploy, true, appDecision.reason);
     assert.match(appDecision.reason, /env-config production vars changed for vercel:kilocode-app/);

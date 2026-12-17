@@ -1529,6 +1529,7 @@ describe('case inference capability configuration', () => {
 
   it('answers the marked not-configured stop when the capability secret is absent', async () => {
     const resolved = await createCaseInferenceDeps({
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ...bindings,
       STS_ENVIRONMENT: 'development',
       STS: stsBinding({}),
@@ -1548,6 +1549,7 @@ describe('case inference capability configuration', () => {
 
   it('refuses before payer selection when the legacy signing key is blank', async () => {
     const resolved = await createCaseInferenceDeps({
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ...bindings,
       STS_ENVIRONMENT: 'development',
       STS: stsBinding({
@@ -1572,6 +1574,7 @@ describe('case inference capability configuration', () => {
 
   it('verifies only the dedicated split secret and rejects the shared internal secret', async () => {
     const resolved = await createCaseInferenceDeps({
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ...bindings,
       STS: stsBinding({
         INTERNAL_API_SECRET: SECRET,

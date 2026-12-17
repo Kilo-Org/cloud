@@ -102,6 +102,7 @@ function store(startEmail: ProviderSignInStore['startEmail']): ProviderSignInSto
     completeSignUp: unexpected,
     startEmail,
     verifyEmailCode: unexpected,
+    readRecoveryDeadline: unexpected,
   };
 }
 

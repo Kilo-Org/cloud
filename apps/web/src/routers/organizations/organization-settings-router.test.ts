@@ -253,10 +253,12 @@ describe('organizations settings trpc router', () => {
 
   describe('updateLocalSessionSync', () => {
     let organizationId: string;
-    const originalFlag = process.env.ORG_LOCAL_SESSION_SYNC_POLICY_ENABLED;
+    const originalVercelEnv = process.env.VERCEL_ENV;
+    const originalVercelTargetEnv = process.env.VERCEL_TARGET_ENV;
 
     beforeEach(async () => {
-      process.env.ORG_LOCAL_SESSION_SYNC_POLICY_ENABLED = 'true';
+      process.env.VERCEL_ENV = 'production';
+      process.env.VERCEL_TARGET_ENV = 'production';
       organizationId = (
         await createTestOrganization(
           'Local session sync policy',
@@ -269,8 +271,10 @@ describe('organizations settings trpc router', () => {
     });
 
     afterEach(async () => {
-      if (originalFlag === undefined) delete process.env.ORG_LOCAL_SESSION_SYNC_POLICY_ENABLED;
-      else process.env.ORG_LOCAL_SESSION_SYNC_POLICY_ENABLED = originalFlag;
+      if (originalVercelEnv === undefined) delete process.env.VERCEL_ENV;
+      else process.env.VERCEL_ENV = originalVercelEnv;
+      if (originalVercelTargetEnv === undefined) delete process.env.VERCEL_TARGET_ENV;
+      else process.env.VERCEL_TARGET_ENV = originalVercelTargetEnv;
       await db.delete(organizations).where(eq(organizations.id, organizationId));
     });
 
@@ -376,7 +380,7 @@ describe('organizations settings trpc router', () => {
       expect(await auditRows()).toEqual([]);
     });
 
-    it('rejects unsupported values and requires opt-in outside production', async () => {
+    it('rejects unsupported values and refuses edits outside production', async () => {
       const { updateLocalSessionSync } = (await createCallerForUser(owner.id)).organizations
         .settings;
       // Non-TypeScript callers can supply arbitrary policy values.
@@ -392,7 +396,6 @@ describe('organizations settings trpc router', () => {
         VERCEL_TARGET_ENV: 'preview',
       });
       try {
-        delete process.env.ORG_LOCAL_SESSION_SYNC_POLICY_ENABLED;
         await expect(
           updateLocalSessionSync({ organizationId, localSessionSync: 'deny' })
         ).rejects.toMatchObject({ code: 'FORBIDDEN' });
@@ -403,25 +406,13 @@ describe('organizations settings trpc router', () => {
       }
     });
 
-    it('allows edits by default on the production target and honors an explicit opt-out', async () => {
+    it('allows edits by default on the production target', async () => {
       const { updateLocalSessionSync } = (await createCallerForUser(owner.id)).organizations
         .settings;
-      const env = jest.replaceProperty(process, 'env', {
-        ...process.env,
-        VERCEL_ENV: 'production',
-        VERCEL_TARGET_ENV: 'production',
-      });
-      try {
-        delete process.env.ORG_LOCAL_SESSION_SYNC_POLICY_ENABLED;
-        await updateLocalSessionSync({ organizationId, localSessionSync: 'deny' });
-        process.env.ORG_LOCAL_SESSION_SYNC_POLICY_ENABLED = 'false';
-        await expect(
-          updateLocalSessionSync({ organizationId, localSessionSync: 'allow' })
-        ).rejects.toMatchObject({ code: 'FORBIDDEN' });
-        expect((await policyRow()).settings.localSessionSync).toBe('deny');
-      } finally {
-        env.restore();
-      }
+      await expect(
+        updateLocalSessionSync({ organizationId, localSessionSync: 'deny' })
+      ).resolves.toEqual({ localSessionSync: 'deny' });
+      expect((await policyRow()).settings.localSessionSync).toBe('deny');
     });
 
     it('repairs an explicit JSON null stored in localSessionSync when saving allow', async () => {

@@ -5,7 +5,7 @@ import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import {
   STS_WEB_SCIM_SYNC,
-  productionWebInternalAuth,
+  webInternalSender,
   webInternalCredential,
 } from '@kilocode/worker-utils/web-internal-credential';
 
@@ -176,14 +176,14 @@ export class ScimSyncDO extends DurableObject<Env> {
         credential: () =>
           // Production pins `sts`.
           webInternalCredential(
-            productionWebInternalAuth(this.env, this.env.ENVIRONMENT === 'production'),
+            webInternalSender(this.env, this.env.ENVIRONMENT === 'production'),
             STS_WEB_SCIM_SYNC,
             {
               header: 'x-internal-api-key',
               secret: () => this.secret('INTERNAL_API_SECRET'),
             },
             this.env.BACKEND_API_URL,
-            { brokerProof: stsBrokerProof(this.env) }
+            { brokerProof: () => stsBrokerProof(this.env) }
           ),
       };
 

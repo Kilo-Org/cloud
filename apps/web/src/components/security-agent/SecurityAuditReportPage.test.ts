@@ -1,4 +1,5 @@
 import { describe, expect, it } from '@jest/globals';
+import { TRPCClientError } from '@trpc/client';
 import type {
   SecurityAgentAuditReport,
   SecurityAgentAuditReportEvent,
@@ -16,8 +17,10 @@ import {
   getAuditReportRepositoryHref,
   getAuditReportRepositoryOptions,
   hasSecurityAgentAuditReportOwnerContext,
+  isAuditReportPermissionError,
   normalizeAuditReportRepositoryFilter,
   parseAuditReportFilters,
+  shouldRetryAuditReportQuery,
 } from './SecurityAuditReportPage';
 
 function finding(
@@ -97,6 +100,36 @@ describe('audit report date range', () => {
       startDate: '2026-03-19',
       endDate: '2026-06-16',
     });
+  });
+});
+
+describe('audit report permission errors', () => {
+  function clientError(code: 'UNAUTHORIZED' | 'FORBIDDEN' | 'INTERNAL_SERVER_ERROR') {
+    return TRPCClientError.from({
+      error: {
+        code: -32000,
+        message: code,
+        data: { code, httpStatus: code === 'INTERNAL_SERVER_ERROR' ? 500 : 401, zodError: null },
+      },
+    });
+  }
+
+  it('classifies UNAUTHORIZED and FORBIDDEN tRPC errors as permission errors', () => {
+    expect(isAuditReportPermissionError(clientError('UNAUTHORIZED'))).toBe(true);
+    expect(isAuditReportPermissionError(clientError('FORBIDDEN'))).toBe(true);
+  });
+
+  it('does not classify other failures as permission errors', () => {
+    expect(isAuditReportPermissionError(clientError('INTERNAL_SERVER_ERROR'))).toBe(false);
+    expect(isAuditReportPermissionError(new Error('network'))).toBe(false);
+    expect(isAuditReportPermissionError(null)).toBe(false);
+  });
+
+  it('never retries permission errors while retaining retries for transient failures', () => {
+    expect(shouldRetryAuditReportQuery(0, clientError('UNAUTHORIZED'))).toBe(false);
+    expect(shouldRetryAuditReportQuery(0, clientError('FORBIDDEN'))).toBe(false);
+    expect(shouldRetryAuditReportQuery(0, clientError('INTERNAL_SERVER_ERROR'))).toBe(true);
+    expect(shouldRetryAuditReportQuery(3, clientError('INTERNAL_SERVER_ERROR'))).toBe(false);
   });
 });
 

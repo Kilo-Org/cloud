@@ -81,6 +81,7 @@ const sessions = (env as unknown as { SANDBOX_SESSION: SessionNamespace }).SANDB
 
 const USER_ID = 'user_123';
 const ORG_ID = '11111111-1111-4111-8111-111111111111';
+const BYOC = { organizationId: ORG_ID, credentialId: '22222222-2222-4222-8222-222222222222' };
 let sequence = 0;
 
 function b64url(value: string): string {
@@ -141,7 +142,7 @@ function metadata(input: {
   sessionId: string;
   kiloSessionId: string;
   sandboxId: string;
-  sandboxProvider?: 'cloudflare' | 'vercel' | 'cloudflare-containers';
+  sandboxProvider?: 'cloudflare' | 'aws-ec2' | 'cloudflare-containers';
   kiloToken?: string;
   repository?: Record<string, string>;
   worktreeId?: string;
@@ -172,6 +173,9 @@ function metadata(input: {
       branchName: 'kilo/test-branch',
       sandboxId: input.sandboxId,
       sandboxProvider: input.sandboxProvider ?? 'cloudflare-containers',
+      ...(input.sandboxProvider === 'aws-ec2'
+        ? { sandboxProviderBinding: { kind: 'aws-ec2', source: { kind: 'byoc', ...BYOC } } }
+        : {}),
       ...(input.egressMode === undefined ? {} : { egressMode: input.egressMode }),
       ...(input.egressAllowlist === undefined ? {} : { egressAllowlist: input.egressAllowlist }),
       ...(input.egressAudit === undefined ? {} : { egressAudit: input.egressAudit }),
@@ -1712,6 +1716,66 @@ describe('SandboxSessionV2 worker RPC surface', () => {
     }
   );
 
+  it('rejects a registration replay that differs only in the GitHub expected head commit', async () => {
+    const sessionId = newSessionId();
+    const kiloId = kiloSessionId();
+    const sandboxId = await generateSandboxId(sessionId);
+    const expectedHeadSha = '0123456789abcdef0123456789abcdef01234567';
+    const repository = {
+      type: 'github',
+      repo: 'acme/widgets',
+      upstreamBranch: 'refs/pull/42/head',
+      expectedHeadSha,
+    };
+    const registered = metadata({
+      sessionId,
+      kiloSessionId: kiloId,
+      sandboxId,
+      sandboxProvider: 'cloudflare-containers',
+      repository,
+    });
+    const input = {
+      metadata: registered,
+      sandboxSelection: { provider: 'cloudflare-containers' as const },
+    };
+    let stub = sessions.getByName(sessionId);
+    await expect(stub.registerSessionFromMetadata(input)).resolves.toEqual({ success: true });
+    await evictAllDurableObjects();
+    stub = sessions.getByName(sessionId);
+    await expect(stub.registerSessionFromMetadata(input)).resolves.toEqual({ success: true });
+    const changed = metadata({
+      sessionId,
+      kiloSessionId: kiloId,
+      sandboxId,
+      sandboxProvider: 'cloudflare-containers',
+      repository: { ...repository, expectedHeadSha: 'b'.repeat(40) },
+    });
+    await expect(
+      stub.registerSessionFromMetadata({ ...input, metadata: changed })
+    ).resolves.toMatchObject({
+      success: false,
+      rejectionReason: 'intent_mismatch',
+    });
+
+    const plainSessionId = newSessionId();
+    const plainKiloId = kiloSessionId();
+    const plainSandboxId = await generateSandboxId(plainSessionId);
+    const plainMetadata = metadata({
+      sessionId: plainSessionId,
+      kiloSessionId: plainKiloId,
+      sandboxId: plainSandboxId,
+      sandboxProvider: 'cloudflare-containers',
+      repository: { type: 'github', repo: 'acme/widgets', upstreamBranch: 'refs/pull/42/head' },
+    });
+    const plainInput = {
+      metadata: plainMetadata,
+      sandboxSelection: { provider: 'cloudflare-containers' as const },
+    };
+    await expect(
+      sessions.getByName(plainSessionId).registerSessionFromMetadata(plainInput)
+    ).resolves.toEqual({ success: true });
+  });
+
   it('does not republish a prepared bot session when a delayed registration follows deletion', async () => {
     const sessionId = newSessionId();
     const stub = sessions.getByName(sessionDoName(USER_ID, sessionId));
@@ -2390,10 +2454,9 @@ describe('SandboxSessionV2 worker RPC surface', () => {
         sessionId,
         kiloSessionId: kiloId,
         sandboxId: providedSandboxId,
-        sandboxProvider: 'vercel',
+        sandboxProvider: 'aws-ec2',
         kiloToken: runtimeAuthorizedKiloToken(),
-        // A generic git remote avoids the direct managed-GitHub path, which the
-        // Vercel pin does not use (it has no outbound credential proxy).
+        // A generic git remote avoids the direct managed-GitHub path.
         repository: {
           type: 'git',
           url: 'https://github.com/acme/widgets.git',
@@ -2401,11 +2464,7 @@ describe('SandboxSessionV2 worker RPC surface', () => {
         },
       }),
       message: promptPayload(firstMessageId),
-      sandboxSelection: {
-        provider: 'vercel',
-        allocationName: 'alloc_test',
-        byoc: { organizationId: ORG_ID, credentialId: '22222222-2222-4222-8222-222222222222' },
-      },
+      sandboxSelection: { provider: 'aws-ec2', allocationName: 'alloc_test', byoc: BYOC },
     });
 
     // M2: legacy admission ack shape.
@@ -2420,7 +2479,7 @@ describe('SandboxSessionV2 worker RPC surface', () => {
     const registration = await readRegistration(sessionStub);
     expect(registration?.sandboxId).toBe(providedSandboxId);
     expect(registration?.sandboxSelection).toMatchObject({
-      provider: 'vercel',
+      provider: 'aws-ec2',
       allocationName: 'alloc_test',
     });
     // Low: the raw Kilo token never reaches the route spec.
@@ -2435,10 +2494,10 @@ describe('SandboxSessionV2 worker RPC surface', () => {
       messages: [{ messageId: firstMessageId, state: 'queued' }],
     });
 
-    // Vercel pins each physical allocation under its own immutable name.
+    // AWS pins each physical allocation under its own immutable name.
     const allocation = await sandboxStub.getAllocationState();
     expect(allocation.allocationId).toEqual(expect.any(String));
-    expect(allocation.provider).toBe('vercel');
+    expect(allocation.provider).toBe('aws-ec2');
     const pin = await runInDurableObject(sandboxStub, (_instance, state) =>
       readProviderPinJson(drizzle(state.storage, { logger: false }))
     );
@@ -2733,10 +2792,7 @@ describe('SandboxSessionV2 worker RPC surface', () => {
       sessionStub.createSessionWithInitialAdmission({
         metadata: metadata({ sessionId, kiloSessionId: kiloSessionId(), sandboxId }),
         message: promptPayload(messageId()),
-        sandboxSelection: {
-          provider: 'vercel',
-          byoc: { organizationId: ORG_ID, credentialId: '22222222-2222-4222-8222-222222222222' },
-        },
+        sandboxSelection: { provider: 'aws-ec2', byoc: BYOC },
       })
     ).resolves.toEqual({
       success: false,
@@ -2752,7 +2808,7 @@ describe('SandboxSessionV2 worker RPC surface', () => {
         message: promptPayload(messageId()),
         sandboxSelection: {
           provider: 'cloudflare-containers',
-          configuration: { provider: 'vercel' },
+          configuration: { provider: 'aws-ec2' },
         },
       })
     ).resolves.toMatchObject({

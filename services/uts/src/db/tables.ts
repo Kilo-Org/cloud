@@ -46,6 +46,7 @@ export const attestationType = uts.enum('attestation_type', [
   'app_attest_key',
   'app_attest_assertion',
   'play_integrity',
+  'e2e_ed25519',
 ]);
 export const authMethod = uts.enum('auth_method', [
   'oauth',
@@ -72,7 +73,12 @@ export const deviceCodeStatus = uts.enum('device_code_status', [
 ]);
 export const emailCodeAddress = uts.enum('email_code_address', ['current', 'new']);
 export const emailCodeLimitStatus = uts.enum('email_code_limit_status', ['open', 'stopped']);
-export const emailCodePurpose = uts.enum('email_code_purpose', ['sign_in', 'tier_a']);
+export const EMAIL_SIGN_IN_PURPOSES = ['sign_in', 'mailbox_recovery'] as const;
+export const emailCodePurpose = uts.enum('email_code_purpose', [
+  'sign_in',
+  'tier_a',
+  'mailbox_recovery',
+]);
 export const emailCodeStatus = uts.enum('email_code_status', ['pending', 'consumed', 'exhausted']);
 export const gateCheck = uts.enum('gate_check', [
   'recent_sign_in',
@@ -996,6 +1002,7 @@ export const emailCodes = uts.table(
     returnTo: text('return_to'),
     binderHash: sha256('binder_hash'),
     turnstilePassed: boolean('turnstile_passed').notNull().default(false),
+    mailboxRecovery: text('mailbox_recovery'),
   },
   table => [
     index('email_codes_expires_idx').using('btree', table.expiresAt),
@@ -1015,7 +1022,7 @@ export const emailCodes = uts.table(
     ),
     check(
       'email_codes_account_shape',
-      sql`((purpose = 'sign_in'::uts.email_code_purpose) OR (account_id IS NOT NULL))`
+      sql`((purpose <> 'tier_a'::uts.email_code_purpose) OR (account_id IS NOT NULL))`
     ),
     check(
       'email_codes_status_shape',
@@ -1038,9 +1045,13 @@ END`
       'email_codes_purpose_shape',
       sql`
 CASE purpose
-    WHEN 'sign_in'::uts.email_code_purpose THEN ((email IS NOT NULL) AND (link_hash IS NOT NULL) AND (return_to IS NOT NULL) AND (binder_hash IS NOT NULL))
-    ELSE ((email IS NULL) AND (link_hash IS NULL) AND (return_to IS NULL) AND (binder_hash IS NULL) AND (code_hash IS NOT NULL))
+    WHEN 'tier_a'::uts.email_code_purpose THEN ((email IS NULL) AND (link_hash IS NULL) AND (return_to IS NULL) AND (binder_hash IS NULL) AND (code_hash IS NOT NULL))
+    ELSE ((email IS NOT NULL) AND (link_hash IS NOT NULL) AND (return_to IS NOT NULL) AND (binder_hash IS NOT NULL))
 END`
+    ),
+    check(
+      'email_codes_mailbox_recovery_shape',
+      sql`((purpose = 'mailbox_recovery'::uts.email_code_purpose) = (mailbox_recovery IS NOT NULL))`
     ),
   ]
 );
@@ -1073,6 +1084,7 @@ export const orgBotKeys = uts.table(
     keptAt: timestamp('kept_at', { withTimezone: true, mode: 'string' }),
     revokedAt: timestamp('revoked_at', { withTimezone: true, mode: 'string' }),
     revokedBy: accountId('revoked_by'),
+    botUserId: text('bot_user_id'),
   },
   table => [
     index('org_bot_keys_active_creator_idx')
@@ -1086,6 +1098,10 @@ export const orgBotKeys = uts.table(
     unique('org_bot_keys_token_hash_key').on(table.tokenHash),
     unique('org_bot_keys_gate_pass_key').on(table.gatePassId),
     check('org_bot_keys_name_check', sql`((length(name) >= 1) AND (length(name) <= 100))`),
+    check(
+      'org_bot_keys_bot_user_id_len_check',
+      sql`((bot_user_id IS NULL) OR ((length(bot_user_id) >= 1) AND (length(bot_user_id) <= 128)))`
+    ),
     check('org_bot_keys_last_four_check', sql`(last_four ~ '^[A-Za-z0-9_-]{4}$'::text)`),
     check(
       'org_bot_keys_gate_pass_action_check',
@@ -1093,7 +1109,7 @@ export const orgBotKeys = uts.table(
     ),
     check(
       'org_bot_keys_gate_pass_shape',
-      sql`((gate_pass_id IS NOT NULL) OR (flagged_at IS NOT NULL) OR (revoked_at IS NOT NULL))`
+      sql`((gate_pass_id IS NOT NULL) OR (flagged_at IS NOT NULL) OR (revoked_at IS NOT NULL) OR (bot_user_id IS NOT NULL))`
     ),
     check(
       'org_bot_keys_lifetime',
@@ -2286,7 +2302,7 @@ export const codeAttestations = uts.table(
       sql`
 CASE
     WHEN (attestation_type IS NULL) THEN (key_id IS NULL)
-    ELSE ((attestation_type = 'play_integrity'::uts.attestation_type) = (key_id IS NULL))
+    ELSE ((attestation_type = ANY (ARRAY['play_integrity'::uts.attestation_type, 'e2e_ed25519'::uts.attestation_type])) = (key_id IS NULL))
 END`
     ),
   ]
@@ -3161,6 +3177,78 @@ export const discordRunStreamTickets = uts.table(
     check(
       'discord_run_stream_tickets_terminal_shape',
       sql`(num_nonnulls(consumed_at, superseded_at) <= 1)`
+    ),
+  ]
+);
+
+export const oidcTrustPolicies = uts.table(
+  'oidc_trust_policies',
+  {
+    id: uuid().primaryKey().notNull().defaultRandom(),
+    orgId: uuid('org_id').notNull(),
+    botUserId: text('bot_user_id').notNull(),
+    name: text().notNull(),
+    issuer: text().notNull(),
+    audience: text(),
+    subjectPattern: text('subject_pattern').notNull(),
+    extraClaims: jsonb('extra_claims')
+      .notNull()
+      .default(sql`'{}'::jsonb`),
+    maxTtlSeconds: integer('max_ttl_seconds').notNull().default(600),
+    createdBy: text('created_by').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' })
+      .notNull()
+      .defaultNow(),
+    revokedAt: timestamp('revoked_at', { withTimezone: true, mode: 'string' }),
+    revokedBy: text('revoked_by'),
+    lastUsedAt: timestamp('last_used_at', { withTimezone: true, mode: 'string' }),
+    status: text()
+      .notNull()
+      .default(sql`'active'::text`),
+  },
+  table => [
+    index('oidc_trust_policies_org_bot_active_idx')
+      .using('btree', table.orgId, table.botUserId)
+      .where(sql`(status = 'active'::text)`),
+    index('oidc_trust_policies_bot_issuer_active_idx')
+      .using('btree', table.botUserId, table.issuer)
+      .where(sql`(status = 'active'::text)`),
+    check('oidc_trust_policies_name_check', sql`((length(name) >= 1) AND (length(name) <= 100))`),
+    check(
+      'oidc_trust_policies_issuer_check',
+      sql`((length(issuer) >= 8) AND (length(issuer) <= 512))`
+    ),
+    check(
+      'oidc_trust_policies_audience_check',
+      sql`((audience IS NULL) OR ((length(audience) >= 1) AND (length(audience) <= 512)))`
+    ),
+    check(
+      'oidc_trust_policies_subject_pattern_check',
+      sql`((length(subject_pattern) >= 1) AND (length(subject_pattern) <= 255))`
+    ),
+    check(
+      'oidc_trust_policies_max_ttl_seconds_check',
+      sql`((max_ttl_seconds >= 60) AND (max_ttl_seconds <= 3600))`
+    ),
+    check(
+      'oidc_trust_policies_bot_user_id_check',
+      sql`((length(bot_user_id) >= 1) AND (length(bot_user_id) <= 128))`
+    ),
+    check(
+      'oidc_trust_policies_created_by_check',
+      sql`((length(created_by) >= 1) AND (length(created_by) <= 128))`
+    ),
+    check(
+      'oidc_trust_policies_revoked_by_check',
+      sql`((revoked_by IS NULL) OR ((length(revoked_by) >= 1) AND (length(revoked_by) <= 128)))`
+    ),
+    check(
+      'oidc_trust_policies_status_check',
+      sql`(status = ANY (ARRAY['active'::text, 'revoked'::text]))`
+    ),
+    check(
+      'oidc_trust_policies_revocation_shape_check',
+      sql`(((status = 'active'::text) AND (revoked_at IS NULL) AND (revoked_by IS NULL)) OR ((status = 'revoked'::text) AND (revoked_at IS NOT NULL) AND (revoked_by IS NOT NULL)))`
     ),
   ]
 );

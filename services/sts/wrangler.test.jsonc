@@ -19,6 +19,7 @@
   ],
   "vars": {
     "STS_ENVIRONMENT": "development",
+    "STS_BROKER_CALLER_HMAC_KEYS": "{}",
     "AXIOM_AUDIT_DATASET": "kilo-audit-local",
     "AXIOM_RELAY_SCRIPT": "audit-relay-local",
     "STS_ISSUER": "https://sts.sts-test.invalid",

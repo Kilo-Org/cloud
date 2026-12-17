@@ -622,7 +622,7 @@ describe('sandbox status badge projection (B10)', () => {
     const peer = new FakeSandboxPeer();
     const expected = {
       status: 'active' as const,
-      provider: 'Vercel' as const,
+      provider: 'AWS' as const,
       observedAt: 42,
       detailCode: 'sandbox_ready' as const,
       inactivityTimeoutMs: 600_000,

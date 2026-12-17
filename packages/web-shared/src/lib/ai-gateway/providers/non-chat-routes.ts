@@ -110,9 +110,8 @@ function byokRefusal(
  * - the owner's OpenRouter key, which serves any model OpenRouter does,
  * - the owner's Vercel AI Gateway key, when Vercel serves the mapped model.
  *
- * Direct BYOK keys never serve these endpoints. Free models are Kilo-funded, so gateway keys never
- * serve them, as on chat.
- * Without a key Kilo pays: through OpenRouter, or through Kilo's Vercel AI Gateway when the
+ * Direct BYOK keys never serve these endpoints. As on chat, gateway keys skip free models.
+ * Without a key, Kilo routes through OpenRouter, or through its Vercel AI Gateway when the
  * organization disabled OpenRouter and Vercel serves the mapped model. Kilo's Vercel opt-out list
  * does not apply to these endpoints; the gateway settings decide afterwards whether the route may
  * serve the request.

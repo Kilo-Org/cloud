@@ -142,7 +142,6 @@ function makeRequest(params: {
   const sendCloudAgentSessionNotification =
     params.sendCloudAgentSessionNotification ?? vi.fn(async () => ({ dispatched: true }));
   const env = {
-    DIRECT_INGEST_PERCENT: '100',
     DIRECT_INGEST_MAX_BYTES: '4194304',
     HYPERDRIVE: { connectionString: 'postgres://unused' },
     SESSION_INGEST_R2: { put: vi.fn(), delete: vi.fn() },

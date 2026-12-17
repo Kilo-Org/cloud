@@ -155,6 +155,7 @@ export function controlPlaneRouteSpecFromAttachPayload(
     ...(payload.branch ? { branch: payload.branch } : {}),
     ...(payload.requestedBranch === undefined ? {} : { requestedBranch: payload.requestedBranch }),
     ...(payload.branchMode ? { branchMode: payload.branchMode } : {}),
+    ...(payload.expectedHeadSha ? { expectedHeadSha: payload.expectedHeadSha } : {}),
     ...(payload.baseBranch ? { baseBranch: payload.baseBranch } : {}),
     ...(payload.baseSha ? { baseSha: payload.baseSha } : {}),
     ...(git ? { git } : {}),

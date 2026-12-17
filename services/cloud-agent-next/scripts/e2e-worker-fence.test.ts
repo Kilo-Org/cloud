@@ -78,7 +78,6 @@ describe('deployed e2e Worker fence', () => {
     const config = buildE2eWorkerConfig(
       {
         ...prepared,
-        vars: { ...prepared.vars, USER_BEARER_ACCEPT: 'legacy-and-uts' },
         services: [
           {
             binding: 'UTS_FEED',
@@ -90,7 +89,6 @@ describe('deployed e2e Worker fence', () => {
       },
       { workerHostname: PROBE_HOST, access, fakeLlmHostname: FAKE_HOST }
     );
-    expect(config.vars).not.toHaveProperty('USER_BEARER_ACCEPT');
     expect(config.services ?? []).not.toContainEqual(
       expect.objectContaining({ binding: 'UTS_FEED' })
     );

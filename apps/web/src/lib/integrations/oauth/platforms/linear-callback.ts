@@ -1,6 +1,12 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
-import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import { TRPCError } from '@trpc/server';
+import type { GetAuthResponse } from '@kilocode/web-shared/lib/user/server';
+import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import {
+  assertSignedOrganizationScope,
+  ensureMemberOrganizationAccess,
+} from '@kilocode/web-shared/routers/organizations/utils';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import { safeCallbackContext } from '@/lib/integrations/oauth/callback-safety';
@@ -17,6 +23,7 @@ import {
 } from '@/lib/integrations/linear-service';
 import { verifyOAuthState } from '@/lib/integrations/oauth-state';
 import {
+  buildInteractiveOrganizationSsoContext,
   oauthCallbackRedirectPath,
   resolveOAuthCallbackActor,
 } from '@/lib/integrations/oauth/common';
@@ -73,6 +80,7 @@ function htmlPage(title: string, message: string, status = 200): Response {
 async function handleLinearBotLinkCallback(
   request: NextRequest,
   user: { id: string },
+  auth: Extract<GetAuthResponse, { authFailedResponse: null }>,
   state: VerifiedLinearBotLinkState
 ): Promise<Response> {
   const searchParams = request.nextUrl.searchParams;
@@ -126,12 +134,40 @@ async function handleLinearBotLinkCallback(
     return htmlPage('Link Failed', 'No matching Linear integration was found.', 404);
   }
 
+  try {
+    assertSignedOrganizationScope(auth, integration.owned_by_organization_id);
+  } catch (error) {
+    if (!(error instanceof TRPCError)) throw error;
+    if (error.code === 'FORBIDDEN') {
+      return htmlPage('Link Failed', error.message, 403);
+    }
+    throw error;
+  }
+
   if (!(await getBotPlatform(PLATFORM.LINEAR)).isEnabledForBot(integration)) {
     return htmlPage('Link Unavailable', 'Linear linking is not enabled for this integration.', 404);
   }
 
   if (!(await canKiloUserAccessPlatformIntegration(integration, user.id))) {
     return htmlPage('Link Failed', 'You do not have access to this Linear integration.', 403);
+  }
+
+  if (integration.owned_by_organization_id) {
+    try {
+      await assertOrganizationSso(
+        buildInteractiveOrganizationSsoContext(auth),
+        integration.owned_by_organization_id
+      );
+    } catch (error) {
+      if (!(error instanceof TRPCError)) throw error;
+      if (error.code === 'FORBIDDEN') {
+        return htmlPage('SSO Required', error.message, 403);
+      }
+      if (error.code === 'SERVICE_UNAVAILABLE') {
+        return htmlPage('Link Unavailable', error.message, 503);
+      }
+      throw error;
+    }
   }
 
   const tokenResponse = await exchangeLinearOAuthCode(code);
@@ -217,12 +253,30 @@ export async function handleLinearOAuthCallback(request: NextRequest) {
           new URL(oauthCallbackRedirectPath(request, '/integrations?error=unauthorized'), APP_URL)
         );
       }
-      return await handleLinearBotLinkCallback(request, user, botLinkState);
+      return await handleLinearBotLinkCallback(request, user, actor.auth, botLinkState);
     }
 
     const code = searchParams.get('code');
     const error = searchParams.get('error');
     const verifiedOwner = verified?.owner ?? null;
+    const verifiedOwnerParsed = verifiedOwner ? parseOAuthStateOwner(verifiedOwner) : null;
+
+    if (actor.status === 'web_session') {
+      try {
+        assertSignedOrganizationScope(
+          actor.auth,
+          verifiedOwnerParsed?.type === 'org' ? verifiedOwnerParsed.id : undefined
+        );
+      } catch (error) {
+        if (!(error instanceof TRPCError)) throw error;
+        if (error.code === 'FORBIDDEN') {
+          return NextResponse.redirect(
+            new URL(oauthCallbackRedirectPath(request, '/integrations?error=unauthorized'), APP_URL)
+          );
+        }
+        throw error;
+      }
+    }
 
     if (error) {
       await cancelMissingCodeProviderOAuthAttempt({ state, user, provider: 'linear' });

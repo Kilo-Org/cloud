@@ -1144,6 +1144,44 @@ test('the tRPC declarations action rebuilds a hit that misses an entry point', (
   assert.doesNotMatch(build.if, /cache-hit/, 'the raw cache hit no longer gates the build');
 });
 
+// The CI action runs on multi-vCPU runners while local builds stay capped for
+// sandboxes: tsgo parallelism is a CI setting, declaration maps are unused by
+// Rollup, both bundles build concurrently, and only the two entry declarations
+// remain in dist for cache and artifacts.
+test('the tRPC declarations action builds declarations in parallel and prunes dist/tsc', () => {
+  const action = load(
+    readFileSync(
+      new URL('../.github/actions/trpc-declarations/action.yml', import.meta.url),
+      'utf8'
+    )
+  );
+  const build = action.runs.steps.find(step => step.name === 'Build trpc types');
+  assert.equal(build.env.GOMEMLIMIT, 'off');
+  assert.ok(build.run.includes('tsgo -p tsconfig.build.json'), 'tsgo runs the build config');
+  assert.doesNotMatch(build.run, /--checkers\b/, 'CI must not pin tsgo to one checker');
+  assert.match(build.run, /rm -rf packages\/trpc\/dist\b/, 'dist is cleaned before the build');
+  assert.match(build.run, /TRPC_ROLLUP_ENTRY=index\b/, 'index bundle is selected');
+  assert.match(build.run, /TRPC_ROLLUP_ENTRY=mobile\b/, 'mobile bundle is selected');
+  assert.match(build.run, /TRPC_ROLLUP_ENTRY=index[^\n]*&\n/, 'index bundle runs in background');
+  assert.match(build.run, /TRPC_ROLLUP_ENTRY=mobile[^\n]*&\n/, 'mobile bundle runs in background');
+  assert.match(build.run, /wait "\$index_pid" \|\| status=1/, 'index exit code is checked');
+  assert.match(build.run, /wait "\$mobile_pid" \|\| status=1/, 'mobile exit code is checked');
+  assert.match(build.run, /rm -rf dist\/tsc\b/, 'intermediate tsc output is pruned');
+
+  const trpcTsconfig = JSON.parse(
+    readFileSync(new URL('../packages/trpc/tsconfig.build.json', import.meta.url), 'utf8')
+  );
+  assert.equal(trpcTsconfig.compilerOptions?.declarationMap, false);
+
+  const rollupSource = readFileSync(
+    new URL('../packages/trpc/rollup.config.mjs', import.meta.url),
+    'utf8'
+  );
+  assert.match(rollupSource, /process\.env\.TRPC_ROLLUP_ENTRY/);
+  assert.match(rollupSource, /Unknown TRPC_ROLLUP_ENTRY/);
+  assert.match(rollupSource, /\[entries\.index, entries\.mobile\]/);
+});
+
 test('the tRPC declarations action shares one dist entry across runner operating systems', () => {
   const action = load(
     readFileSync(

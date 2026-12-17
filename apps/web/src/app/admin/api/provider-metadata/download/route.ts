@@ -8,6 +8,7 @@ import {
   readAiProviderMetadata,
 } from '@kilocode/web-shared/lib/r2/ai-provider-metadata-bucket';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { isAppOriginRequest } from '@kilocode/web-shared/lib/admin/admin-guard';
 import { canCurrentUserExportApiRequestLogs } from '@/lib/admin/admin-permissions';
 import {
   adminActionContextFromHeaders,
@@ -89,6 +90,9 @@ function after(row: Row) {
 export const GET = auditedAdminRoute(
   { kind: 'handler', actions: ['provider_metadata.download'] },
   async (request: NextRequest) => {
+    if (!isAppOriginRequest(request.headers)) {
+      return jsonError('Cross-origin request refused', 403);
+    }
     const startedAt = Date.now();
     await connection();
 

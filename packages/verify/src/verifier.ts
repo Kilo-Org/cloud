@@ -237,7 +237,7 @@ export type Caller =
       scopes: readonly string[];
       ssoOrg: string | null;
     }
-  | { kind: 'bot_key'; botKeyId: string; org: string };
+  | { kind: 'bot_key'; botKeyId: string; org: string; botUserId?: string | null };
 
 export type VerifySuccess =
   | {
@@ -1041,7 +1041,12 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
       credential: 'bot_key',
       issuerKind: 'uts',
       botKey: record,
-      caller: { kind: 'bot_key', botKeyId: record.botKeyId, org: record.org },
+      caller: {
+        kind: 'bot_key',
+        botKeyId: record.botKeyId,
+        org: record.org,
+        ...(record.botUserId !== undefined ? { botUserId: record.botUserId } : {}),
+      },
     };
   }
 

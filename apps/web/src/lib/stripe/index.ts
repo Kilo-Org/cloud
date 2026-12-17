@@ -73,6 +73,14 @@ import {
 import type { SubscriptionMetadata } from '@/lib/organizations/organization-seats';
 import { handleSubscriptionEvent } from '@/lib/organizations/organization-seats';
 import {
+  handlePaidSeatCoverageChargeRefundEvent,
+  handlePaidSeatCoverageCreditNoteEvent,
+  handlePaidSeatCoverageDisputeByIdEvent,
+  handlePaidSeatCoverageDisputeEvent,
+  handlePaidSeatCoverageInvoiceEvent,
+  handlePaidSeatCoverageSubscriptionEvent,
+} from '@/lib/organizations/paid-seat-coverage';
+import {
   handleKiloPassInvoicePaid,
   handleKiloPassSubscriptionEvent,
 } from '@/lib/kilo-pass/stripe-handlers';
@@ -1454,6 +1462,7 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
       if (invoiceLooksLikeOrganizationKiloPass(invoice)) {
         await endPendingOrganizationKiloPassForTerminalInvoice(invoice);
       }
+      await handlePaidSeatCoverageInvoiceEvent({ invoice, eventCreated: event.created });
       break;
     }
 
@@ -1497,6 +1506,7 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
 
       if (isOrganizationKiloPass) {
         await handleOrganizationKiloPassInvoicePaid({ invoice });
+        await handlePaidSeatCoverageInvoiceEvent({ invoice, eventCreated: event.created });
         break;
       }
 
@@ -1667,6 +1677,7 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
         break;
       }
 
+      await handlePaidSeatCoverageInvoiceEvent({ invoice, eventCreated: event.created });
       break;
     }
 
@@ -1689,6 +1700,11 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
           disputeId: dispute.id,
         }
       );
+
+      await handlePaidSeatCoverageDisputeEvent({
+        charge: disputeCharge,
+        eventCreated: event.created,
+      });
 
       if (!chargeId) {
         break;
@@ -1749,6 +1765,11 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
         dispute,
       });
 
+      await handlePaidSeatCoverageDisputeEvent({
+        charge: disputeCharge,
+        eventCreated: event.created,
+      });
+
       // Bouncer: a won dispute clears the payer's fraud history. `charge.dispute.closed` is the
       // canonical terminal event (Stripe also emits `charge.dispute.updated` for the same status
       // change), so reporting only on `closed` keeps one win to one event. Reuse the disputed
@@ -1781,39 +1802,56 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
         charge: { ...charge, invoice: invoice?.id ?? null },
         stripe: client,
       });
-      if (
-        feeRefund.assessment &&
+      const feeAssessment = feeRefund.assessment;
+      const feeOnlyRefund =
+        feeAssessment !== null &&
         (await isServiceFeeOnlyRefundedCharge({
           charge,
-          chargedFeeMinor: feeRefund.assessment.chargedFeeMinor,
+          chargedFeeMinor: feeAssessment.chargedFeeMinor,
           stripe: client,
-        }))
-      ) {
-        break;
+        }));
+      if (!feeOnlyRefund) {
+        await suspendOrganizationKiloPassForAdverseCharge(charge.id);
+        const referralAdverseCharge = await getAffiliateDisputeChargeContext(charge.id);
+        if (referralAdverseCharge?.saleKind === 'kilo-pass') {
+          await markPersonalKiloPassReferralPaymentAdverse({
+            sourcePaymentId: referralAdverseCharge.invoiceId,
+            paymentProvider: ImpactReferralPaymentProvider.Stripe,
+            reason: 'refund',
+            occurredAt: new Date(charge.created * 1000),
+          });
+        }
       }
-      await suspendOrganizationKiloPassForAdverseCharge(charge.id);
-      const referralAdverseCharge = await getAffiliateDisputeChargeContext(charge.id);
-      if (!referralAdverseCharge) {
-        break;
-      }
-
-      if (referralAdverseCharge.saleKind === 'kilo-pass') {
-        await markPersonalKiloPassReferralPaymentAdverse({
-          sourcePaymentId: referralAdverseCharge.invoiceId,
-          paymentProvider: ImpactReferralPaymentProvider.Stripe,
-          reason: 'refund',
-          occurredAt: new Date(charge.created * 1000),
-        });
-      }
+      await handlePaidSeatCoverageChargeRefundEvent({
+        invoice,
+        eventCreated: event.created,
+        stripe: client,
+      });
       break;
     }
 
     case 'credit_note.created':
     case 'credit_note.updated': {
+      const stripe = await getStripeClient();
       await observeServiceFeeCreditNote({
         store: createServiceFeeStores().assessments,
         creditNote: event.data.object,
-        stripe: await getStripeClient(),
+        stripe,
+      });
+      await handlePaidSeatCoverageCreditNoteEvent({
+        creditNote: event.data.object,
+        eventCreated: event.created,
+        stripe,
+      });
+      break;
+    }
+
+    case 'credit_note.voided': {
+      const stripe = await getStripeClient();
+      await handlePaidSeatCoverageCreditNoteEvent({
+        creditNote: event.data.object,
+        eventCreated: event.created,
+        stripe,
       });
       break;
     }
@@ -1854,6 +1892,10 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
           event.request?.idempotency_key ?? event.id,
           true
         );
+        await handlePaidSeatCoverageSubscriptionEvent({
+          subscription: event.data.object,
+          eventCreated: event.created,
+        });
         break;
       }
       if (createdSubType === 'kilo-pass') {
@@ -1884,6 +1926,10 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
           event.request?.idempotency_key ?? event.id,
           true
         );
+        await handlePaidSeatCoverageSubscriptionEvent({
+          subscription: event.data.object,
+          eventCreated: event.created,
+        });
       } else {
         warnExceptInTest(
           `Unrecognized subscription metadata type "${createdSubType}" for subscription ${event.data.object.id}, discarding`
@@ -1900,6 +1946,10 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
           event.data.object,
           event.request?.idempotency_key ?? event.id
         );
+        await handlePaidSeatCoverageSubscriptionEvent({
+          subscription: event.data.object,
+          eventCreated: event.created,
+        });
         break;
       }
       if (updatedSubType === 'kilo-pass') {
@@ -1935,6 +1985,10 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
           event.data.object,
           event.request?.idempotency_key ?? event.id
         );
+        await handlePaidSeatCoverageSubscriptionEvent({
+          subscription: event.data.object,
+          eventCreated: event.created,
+        });
       } else {
         warnExceptInTest(
           `Unrecognized subscription metadata type "${updatedSubType}" for subscription ${event.data.object.id}, discarding`
@@ -2061,6 +2115,18 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
       await observeServiceFeeDisputeFundsWithdrawn({
         store: createServiceFeeStores().assessments,
         dispute,
+      });
+      await handlePaidSeatCoverageDisputeByIdEvent({
+        dispute,
+        eventCreated: event.created,
+      });
+      break;
+    }
+
+    case 'charge.dispute.funds_reinstated': {
+      await handlePaidSeatCoverageDisputeByIdEvent({
+        dispute: event.data.object,
+        eventCreated: event.created,
       });
       break;
     }

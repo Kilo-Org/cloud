@@ -125,6 +125,12 @@ const EXTRA_CHECK_INPUTS = [
   // runs both suites in CI without redeploying either Worker.
   [/(^|\/)wrangler[^/]*\.(json|jsonc|toml)$/, 'services/sts'],
   [/(^|\/)wrangler[^/]*\.(json|jsonc|toml)$/, 'services/uts'],
+  // services/sts/test/repo/issuer-defaults.test.ts pins github-egress's AWS deploy template and
+  // built-bundle verifier to the canonical production STS issuer.
+  [
+    /^services\/github-egress\/deploy\/aws\/(template\.egress\.json|verify-bundle\.mjs)$/,
+    'services/sts',
+  ],
 ];
 
 // Root paths that no typecheck or lint reads. OWNED is consulted first, so a

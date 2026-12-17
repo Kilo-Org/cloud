@@ -28,7 +28,7 @@ ALTER TABLE uts.third_party_consents ADD COLUMN service_account_id text;
 --> statement-breakpoint
 ALTER TABLE uts.third_party_consents
   ADD CONSTRAINT third_party_consents_service_account_id_check
-  CHECK (service_account_id IS NULL OR (length(service_account_id) BETWEEN 1 AND 128 AND service_account_id LIKE 'bot-sa-%'))
+  CHECK (service_account_id IS NULL OR length(service_account_id) BETWEEN 1 AND 128)
   NOT VALID;
 --> statement-breakpoint
 GRANT INSERT (service_account_id) ON uts.third_party_consents TO uts_app;
@@ -56,7 +56,7 @@ ALTER TABLE uts.authorization_codes ADD COLUMN service_account_id text;
 --> statement-breakpoint
 ALTER TABLE uts.authorization_codes
   ADD CONSTRAINT authorization_codes_service_account_id_check
-  CHECK (service_account_id IS NULL OR (length(service_account_id) BETWEEN 1 AND 128 AND service_account_id LIKE 'bot-sa-%'))
+  CHECK (service_account_id IS NULL OR length(service_account_id) BETWEEN 1 AND 128)
   NOT VALID;
 --> statement-breakpoint
 GRANT INSERT (service_account_id) ON uts.authorization_codes TO uts_app;
@@ -84,7 +84,7 @@ ALTER TABLE uts.third_party_grant_families ADD COLUMN service_account_id text;
 --> statement-breakpoint
 ALTER TABLE uts.third_party_grant_families
   ADD CONSTRAINT third_party_grant_families_service_account_id_check
-  CHECK (service_account_id IS NULL OR (length(service_account_id) BETWEEN 1 AND 128 AND service_account_id LIKE 'bot-sa-%'))
+  CHECK (service_account_id IS NULL OR length(service_account_id) BETWEEN 1 AND 128)
   NOT VALID;
 --> statement-breakpoint
 GRANT INSERT (service_account_id) ON uts.third_party_grant_families TO uts_app;

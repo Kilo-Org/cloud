@@ -701,7 +701,7 @@ export const thirdPartyConsents = uts.table(
   table => [
     check(
       'third_party_consents_service_account_id_check',
-      sql`(service_account_id IS NULL) OR ((length(service_account_id) >= 1) AND (length(service_account_id) <= 128) AND (service_account_id ~~ 'bot-sa-%'::text))`
+      sql`(service_account_id IS NULL) OR ((length(service_account_id) >= 1) AND (length(service_account_id) <= 128))`
     ),
     index('third_party_consents_account_idx')
       .using('btree', table.accountId)
@@ -865,7 +865,7 @@ export const thirdPartyGrantFamilies = uts.table(
   table => [
     check(
       'third_party_grant_families_service_account_id_check',
-      sql`(service_account_id IS NULL) OR ((length(service_account_id) >= 1) AND (length(service_account_id) <= 128) AND (service_account_id ~~ 'bot-sa-%'::text))`
+      sql`(service_account_id IS NULL) OR ((length(service_account_id) >= 1) AND (length(service_account_id) <= 128))`
     ),
     index('third_party_grant_families_account_idx')
       .using('btree', table.accountId)
@@ -1395,7 +1395,7 @@ export const authorizationCodes = uts.table(
   table => [
     check(
       'authorization_codes_service_account_id_check',
-      sql`(service_account_id IS NULL) OR ((length(service_account_id) >= 1) AND (length(service_account_id) <= 128) AND (service_account_id ~~ 'bot-sa-%'::text))`
+      sql`(service_account_id IS NULL) OR ((length(service_account_id) >= 1) AND (length(service_account_id) <= 128))`
     ),
     index('authorization_codes_browser_session_idx')
       .using('btree', table.browserSessionId)

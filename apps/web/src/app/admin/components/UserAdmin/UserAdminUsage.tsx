@@ -361,7 +361,6 @@ function filterParams(range: RangeChoice, filters: UsageFilterInputs): URLSearch
     const to = localInputToIso(filters.to);
     if (from) params.set('from', from);
     if (to) params.set('to', to);
-    if (!from && !to) params.set('since', 'all');
   } else {
     params.set('since', range);
   }
@@ -405,7 +404,14 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
   // The grouped view reads the daily rollups, which take only a relative window.
   const groupedWindow: TimeWindow = range === 'custom' ? DEFAULT_TIME_WINDOW : range;
   const filterQuery = filterParams(range, filters).toString();
+  // A custom range loads nothing until a date is applied, so it never reads all history.
+  const awaitingRange =
+    view !== 'grouped' &&
+    range === 'custom' &&
+    !localInputToIso(filters.from) &&
+    !localInputToIso(filters.to);
   const { data, error, isLoading } = useQuery<ApiResponse>({
+    enabled: !awaitingRange,
     queryKey:
       view === 'grouped'
         ? ['admin-user-usage', id, 'grouped', groupedWindow, groupBy]
@@ -694,7 +700,11 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
       )}
 
       <div className="mt-2">
-        {isLoading ? (
+        {awaitingRange ? (
+          <p className="text-muted-foreground text-sm">
+            Enter a From or To date and apply filters to load usage.
+          </p>
+        ) : isLoading ? (
           <p className="text-muted-foreground text-sm">Loading usage data...</p>
         ) : error ? (
           <p className="text-sm text-red-600">

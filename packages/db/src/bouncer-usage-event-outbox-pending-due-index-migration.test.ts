@@ -221,6 +221,19 @@ describe('bouncer_usage_event_outbox pending due index', () => {
     expect(sql).not.toMatch(/CREATE (?:UNIQUE )?INDEX CONCURRENTLY[^;]*IF NOT EXISTS/);
   });
 
+  it('documents the due-claim ordering that the index serves', () => {
+    const source = readOutboxSource();
+    const match = source.match(
+      /\/\*\*(?:(?!\*\/)[\s\S])*\*\/\s*export async function claimDueBouncerUsageEvents/
+    );
+    expect(match).not.toBeNull();
+    const doc = match?.[0] ?? '';
+    expect(doc).not.toContain('oldest first');
+    expect(doc).toContain('First-attempt rows');
+    expect(doc).toContain('ordered by `next_attempt_at`');
+    expect(doc).toContain('`created_at` and `id` as tie-breakers');
+  });
+
   it('aligns the due-claim query with the partial index and bounds ordered scan work', () => {
     const source = readOutboxSource();
     expect(source).toContain(

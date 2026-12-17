@@ -115,6 +115,9 @@ export async function handleDeviceAuthorization(
   const maxScopes =
     identity.kind === 'first_party' ? UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES : UTS_MAX_TOKENS_PER_CALL;
   const scopeParam = form.params.one('scope');
+  if (scopeParam.status === 'repeated') {
+    return oauthError('invalid_request', 400, 'scope must not be repeated');
+  }
   const requested =
     scopeParam.status === 'present' ? parseScopes(scopeParam.value, maxScopes) : null;
   if (requested === null) {

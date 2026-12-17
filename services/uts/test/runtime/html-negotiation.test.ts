@@ -431,34 +431,25 @@ describe('review findings round 2', () => {
     }
   });
 
-  it('answers an unconfigured web client as a terminal HTML fault, never a retry promise', async () => {
+  it('redirects an unconfigured web client after redirect_uri validation with temporarily_unavailable', async () => {
     const response = await authorize(
       authorizeRequest(
         {
           client_id: 'kilo-web',
           redirect_uri: `http://127.0.0.1:3000${KILO_WEB_CALLBACK_PATH}`,
+          state: 'web-fault-state',
         },
         { headers: HTML }
       )
     );
-    expect(response.status).toBe(503);
-    expect(response.headers.get('Retry-After')).toBeNull();
+    expect(response.status).toBe(302);
     expect(response.headers.get('Referrer-Policy')).toBe('no-referrer');
-    expect(response.headers.get('Vary')).toBe('Accept, Sec-Fetch-Mode');
-    const html = await response.text();
-    expect(html).toContain('Sign-in is not configured on this environment');
-    expect(html).toContain('Return to Kilo');
-    expect(html).not.toContain('Try again');
-
-    const json = await authorize(
-      authorizeRequest({
-        client_id: 'kilo-web',
-        redirect_uri: `http://127.0.0.1:3000${KILO_WEB_CALLBACK_PATH}`,
-      })
-    );
-    expect(json.status).toBe(503);
-    expect(json.headers.get('Vary')).toBe('Accept, Sec-Fetch-Mode');
-    await expect(json.json()).resolves.toMatchObject({ error: 'temporarily_unavailable' });
+    const location = new URL(response.headers.get('Location') ?? '');
+    expect(location.origin).toBe('http://127.0.0.1:3000');
+    expect(location.pathname).toBe(KILO_WEB_CALLBACK_PATH);
+    expect(location.searchParams.get('error')).toBe('temporarily_unavailable');
+    expect(location.searchParams.get('state')).toBe('web-fault-state');
+    expect(location.searchParams.get('iss')).toBeTruthy();
   });
 
   it('adds prompt=consent to a POST retry, and never to a GET retry', async () => {

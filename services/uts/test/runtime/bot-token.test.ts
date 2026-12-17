@@ -683,7 +683,9 @@ describe('the bot-token mint', () => {
       );
       expect(unknown.status).toBe(403);
       expect(await errorOf(unknown)).toEqual({ error: 'insufficient_scope' });
-      expect(unknown.headers.get('WWW-Authenticate')).toBeNull();
+      expect(unknown.headers.get('WWW-Authenticate')).toBe(
+        'Bearer realm="uts", error="insufficient_scope"'
+      );
     }
     expect(store.calls).toEqual([]);
   });

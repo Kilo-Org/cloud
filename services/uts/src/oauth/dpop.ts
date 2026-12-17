@@ -58,6 +58,17 @@ export type DpopCheck =
   | { status: 'invalid'; reason: string }
   | { status: 'valid'; proof: DpopProof };
 
+/**
+ * RFC 3986, section 6.2.2.2: decode percent-encoded unreserved characters and uppercase the hex
+ * digits of every other triplet, so equivalent paths compare equal (RFC 9449, section 4.3, item 9).
+ */
+function normalizePercentEncoding(path: string): string {
+  return path.replace(/%([0-9A-Fa-f]{2})/g, (_triplet, hex: string) => {
+    const char = String.fromCharCode(parseInt(hex, 16));
+    return /^[A-Za-z0-9\-._~]$/.test(char) ? char : `%${hex.toUpperCase()}`;
+  });
+}
+
 /** RFC 9449, section 4.3, item 9: strip query and fragment from the target request URL. */
 function withoutQuery(url: string): string | null {
   let parsed: URL;
@@ -66,10 +77,10 @@ function withoutQuery(url: string): string | null {
   } catch {
     return null;
   }
-  return `${parsed.origin}${parsed.pathname}`;
+  return `${parsed.origin}${normalizePercentEncoding(parsed.pathname)}`;
 }
 
-/** RFC 9449, section 4.3, item 9: a proof's `htu` must carry no query or fragment. */
+/** RFC 9449, section 4.3, item 9: a proof's `htu` must carry no query, fragment, or userinfo. */
 function parseProofHtu(htu: string): string | null {
   if (htu.includes('?') || htu.includes('#')) return null;
   let parsed: URL;
@@ -79,7 +90,8 @@ function parseProofHtu(htu: string): string | null {
     return null;
   }
   if (parsed.search !== '' || parsed.hash !== '') return null;
-  return `${parsed.origin}${parsed.pathname}`;
+  if (parsed.username !== '' || parsed.password !== '') return null;
+  return `${parsed.origin}${normalizePercentEncoding(parsed.pathname)}`;
 }
 
 /**

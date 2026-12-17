@@ -156,7 +156,11 @@ export function isPreregisteredThirdPartyRedirect(redirectUri: string): boolean 
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', '[::1]']);
 
-/** True when `redirectUri` is a loopback redirect on any port with the rule's path. */
+/**
+ * True when `redirectUri` is a loopback redirect on any port with the rule's path. The port is
+ * always explicit; URL parsing drops the default `:80` (RFC 8252 section 7.3), so that port is
+ * compared in the form the client sent.
+ */
 function isLoopbackRedirect(path: string, redirectUri: string): boolean {
   let url: URL;
   try {
@@ -164,17 +168,17 @@ function isLoopbackRedirect(path: string, redirectUri: string): boolean {
   } catch {
     return false;
   }
+  const sent = url.port === '' ? `${url.protocol}//${url.host}:80${url.pathname}` : url.href;
   return (
     url.protocol === 'http:' &&
     LOOPBACK_HOSTS.has(url.hostname) &&
-    url.port !== '' &&
     url.username === '' &&
     url.password === '' &&
     url.pathname === path &&
     url.search === '' &&
     url.hash === '' &&
     // The parsed form must be the sent form, so no normalization hides another target.
-    url.href === redirectUri
+    sent === redirectUri
   );
 }
 

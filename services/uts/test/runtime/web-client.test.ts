@@ -327,6 +327,8 @@ describe('kilo-web client authentication', () => {
     ['no jti', { jti: undefined }, {}],
     ['an unknown kid', {}, { kid: OTHER_KEY.kid }],
     ['the legacy session typ', {}, { typ: 'kilo-legacy-session+jwt' }],
+    ['the recovery request typ', {}, { typ: KILO_WEB_RECOVERY_REQUEST_TYP }],
+    ['an access token typ', {}, { typ: 'at+jwt' }],
   ])('refuses %s with invalid_client before any statement', async (_name, claims, header) => {
     const sessions = fakeSessions();
     const assertion = await signed(
@@ -422,6 +424,80 @@ describe('kilo-web client authentication', () => {
       webDeps(sessions)
     );
     expect(await errorOf(response)).toBe('invalid_client');
+  });
+
+  it.each([
+    ['no typ', {}],
+    ['typ JWT', { typ: 'JWT' }],
+    ['the RFC 7523 explicit typ client-authentication+jwt', { typ: 'client-authentication+jwt' }],
+  ])('accepts an assertion with %s and runs the exchange statement', async (_name, header) => {
+    const sessions = fakeSessions({ exchangeCode: async () => ({ outcome: 'invalid_grant' }) });
+    const assertion = await signed(
+      KEY,
+      {
+        iss: 'kilo-web',
+        sub: 'kilo-web',
+        aud: TOKEN_URL,
+        iat: now(),
+        exp: now() + 120,
+        jti: `jti-${crypto.randomUUID()}`,
+      },
+      header
+    );
+    const response = await call(
+      formRequest('/token', {
+        ...exchangeFields,
+        client_assertion_type: UTS_CLIENT_ASSERTION_TYPE,
+        client_assertion: assertion,
+      }),
+      webDeps(sessions)
+    );
+    expect(await errorOf(response)).toBe('invalid_grant');
+    expect(sessions.calls).toHaveLength(1);
+  });
+
+  it.each<[string, Record<string, string>, Record<string, string>, number, string | null]>([
+    [
+      'HTTP Basic',
+      {},
+      { Authorization: `Basic ${btoa('kilo-web:secret')}` },
+      401,
+      'Basic realm="uts"',
+    ],
+    ['an Authorization header of another scheme', {}, { Authorization: 'Bearer token' }, 400, null],
+    ['a client_secret', { client_secret: 'secret' }, {}, 400, null],
+  ])(
+    'refuses a valid assertion beside %s with invalid_client before any statement',
+    async (_name, fields, headers, status, challenge) => {
+      const sessions = fakeSessions({ exchangeCode: async () => ({ outcome: 'invalid_grant' }) });
+      const response = await call(
+        formRequest(
+          '/token',
+          { ...exchangeFields, ...fields, ...(await assertionFields(TOKEN_URL)) },
+          headers
+        ),
+        webDeps(sessions)
+      );
+      expect(response.status).toBe(status);
+      expect(await errorOf(response)).toBe('invalid_client');
+      expect(response.headers.get('WWW-Authenticate')).toBe(challenge);
+      expect(sessions.calls).toEqual([]);
+    }
+  );
+
+  it('answers HTTP Basic alone and beside client_id with 401 and a Basic challenge', async () => {
+    const basic = { Authorization: `basic ${btoa('kilo-web:secret')}` };
+    const alone = await call(formRequest('/token', exchangeFields, basic), webDeps(fakeSessions()));
+    expect(alone.status).toBe(401);
+    expect(await errorOf(alone)).toBe('invalid_client');
+    expect(alone.headers.get('WWW-Authenticate')).toBe('Basic realm="uts"');
+    const both = await call(
+      formRequest('/token', { ...exchangeFields, client_id: 'kilo-cli' }, basic),
+      webDeps(fakeSessions())
+    );
+    expect(both.status).toBe(401);
+    expect(await errorOf(both)).toBe('invalid_client');
+    expect(both.headers.get('WWW-Authenticate')).toBe('Basic realm="uts"');
   });
 
   it('answers a replayed assertion invalid_client, and refuses refresh for the web client', async () => {
@@ -1671,12 +1747,15 @@ describe('authorize for kilo-web', () => {
     expect(location.searchParams.get('state')).toBe('s-1');
   });
 
-  it('answers 503 on the page while the key set is unset', async () => {
+  it('redirects with temporarily_unavailable while the key set is unset after redirect_uri validation', async () => {
     const { response } = await authorize(authorizeUrl(), false, async () => ({
       status: 'unconfigured',
     }));
-    expect(response.status).toBe(503);
-    expect(response.headers.get('Location')).toBeNull();
+    expect(response.status).toBe(302);
+    const location = new URL(response.headers.get('Location') ?? '');
+    expect(location.searchParams.get('error')).toBe('temporarily_unavailable');
+    expect(location.searchParams.get('iss')).toBe(ISSUER);
+    expect(location.searchParams.get('state')).toBe('s-1');
   });
 });
 

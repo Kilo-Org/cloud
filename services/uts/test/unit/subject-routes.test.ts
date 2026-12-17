@@ -327,7 +327,10 @@ describe('admission', () => {
       const response = await handleInternalRequest(request, '/internal/subjects/revoke', routeDeps);
       if (response === null) throw new Error('not an internal route');
       expect(response.status).toBe(403);
-      expect(response.headers.get('WWW-Authenticate')).toBeNull();
+      expect(response.headers.get('WWW-Authenticate')).toBe(
+        'Bearer realm="uts", error="insufficient_scope"'
+      );
+
       expect(await response.json()).toEqual({ error: 'insufficient_scope' });
       expect(routeDeps.published).toEqual([]);
       expect(warn.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([

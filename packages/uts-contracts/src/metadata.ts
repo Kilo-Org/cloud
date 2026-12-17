@@ -14,9 +14,14 @@ export const UTS_THIRD_PARTY_OAUTH_DOCS_URL = 'https://kilo.ai/docs/gateway/oaut
 export const AuthorizationServerMetadataSchema = z.looseObject({
   issuer: z.url(),
   jwks_uri: z.url(),
-  response_types_supported: z.array(z.string().min(1)),
+  /** RFC 8414 section 3.2: a zero-element array is omitted, and this member is required. */
+  response_types_supported: z.array(z.string().min(1)).min(1),
   /** Present so a reader does not assume the RFC 8414 default of `authorization_code` and `implicit`. */
-  grant_types_supported: z.array(z.string().min(1)),
+  grant_types_supported: z.array(z.string().min(1)).min(1),
+  /** RFC 8414, section 2: the scopes a client can ask for at the authorization endpoint. */
+  scopes_supported: z.array(z.string().min(1)).min(1).optional(),
+  /** RFC 8414, section 2. */
+  response_modes_supported: z.array(z.string().min(1)).min(1).optional(),
   authorization_endpoint: z.url().optional(),
   token_endpoint: z.url().optional(),
   revocation_endpoint: z.url().optional(),

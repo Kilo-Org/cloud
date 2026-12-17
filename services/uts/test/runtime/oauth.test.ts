@@ -1932,18 +1932,28 @@ describe('revocation endpoint', () => {
     expect(unknown.status).toBe(400);
   });
 
-  it('answers a token of another client like an unknown token', async () => {
-    const answer = async (outcome: 'client_mismatch' | 'unknown') => {
-      const grants = fakeGrants({ revoke: async () => ({ outcome, feedEntries: [] }) });
-      const response = await call(
-        formRequest('/revoke', { token: randomCredential(), client_id: THIRD_PARTY }),
-        oauthDeps(grants.access)
-      );
-      expect(grants.calls).toHaveLength(1);
-      return { status: response.status, body: await response.text() };
-    };
-    expect(await answer('client_mismatch')).toEqual(await answer('unknown'));
-    expect(await answer('client_mismatch')).toEqual({ status: 200, body: '' });
+  it('refuses a token of another client with 400 invalid_client while answering unknown tokens 200', async () => {
+    const mismatchGrants = fakeGrants({
+      revoke: async () => ({ outcome: 'client_mismatch', feedEntries: [] }),
+    });
+    const mismatch = await call(
+      formRequest('/revoke', { token: randomCredential(), client_id: THIRD_PARTY }),
+      oauthDeps(mismatchGrants.access)
+    );
+    expect(mismatchGrants.calls).toHaveLength(1);
+    expect(mismatch.status).toBe(400);
+    expect(await errorOf(mismatch)).toBe('invalid_client');
+
+    const unknownGrants = fakeGrants({
+      revoke: async () => ({ outcome: 'unknown', feedEntries: [] }),
+    });
+    const unknown = await call(
+      formRequest('/revoke', { token: randomCredential(), client_id: THIRD_PARTY }),
+      oauthDeps(unknownGrants.access)
+    );
+    expect(unknownGrants.calls).toHaveLength(1);
+    expect(unknown.status).toBe(200);
+    expect(await unknown.text()).toBe('');
   });
 
   it('answers 503 when neither feed object took the entry, and the revocation stands', async () => {
@@ -2169,12 +2179,11 @@ describe('mint Worker wiring', () => {
       (await fetchMint(formRequest('/token', { grant_type: 'refresh_token' }), unprovisioned))
         .status
     ).toBe(404);
-    expect(await metadata(await fetchMint(metadataRequest(), unprovisioned))).toEqual({
-      issuer: config.endpoints.issuer,
-      jwks_uri: config.endpoints.jwksUri,
-      response_types_supported: [],
-      grant_types_supported: [],
-    });
+    // RFC 8414 section 3.2 forbids the empty flow lists a document would carry: no document yet.
+    const unbound = await fetchMint(metadataRequest(), unprovisioned);
+    expect(unbound.status).toBe(503);
+    expect(unbound.headers.get('Retry-After')).toBe('2');
+    expect(await unbound.json()).toEqual({ error: 'temporarily_unavailable' });
   });
 
   it('lists the authorization, token, revocation and introspection endpoints once the store is bound, and the device grant only with its user-code secret', async () => {

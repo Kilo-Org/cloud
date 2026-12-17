@@ -1,5 +1,12 @@
 import { jsonResponse } from '../responses';
 
+/** RFC 6750 section 3: the challenge of a missing or unusable bearer credential. */
+export const BEARER_CHALLENGE = { 'WWW-Authenticate': 'Bearer realm="uts"' };
+/** RFC 6750 section 3.1: a valid token the route refuses still answers a `Bearer` challenge. */
+export const REFUSED_CHALLENGE = {
+  'WWW-Authenticate': 'Bearer realm="uts", error="insufficient_scope"',
+};
+
 /**
  * The workload check of the `/internal/` routes: an STS token (design 6.1) for audience `uts`
  * with the route's one scope. The web app is the only caller of the subject, import, authority and
@@ -35,7 +42,7 @@ export function refuseServiceWorkload(
   event = 'uts.internal.workload_refused'
 ): Response {
   console.warn(JSON.stringify({ event, scope, workload }));
-  return jsonResponse({ error: 'insufficient_scope' }, 403);
+  return jsonResponse({ error: 'insufficient_scope' }, 403, REFUSED_CHALLENGE);
 }
 
 export async function admitServiceCaller(
@@ -84,15 +91,15 @@ export function serviceTokenFailure(check: ServiceTokenNonCaller, scope: string)
 
 /**
  * The refusal of a caller that may not call the route. The keys, recovery and work-source routes
- * answer every non-`verified` check with it: a bare `Bearer` challenge, the retryable 503, and the
- * bare 403 (the caller holds the route's scope). A policy route calls it for a `workload_refused`
- * or policy-refused caller, which is the same 403.
+ * answer every non-`verified` check with it: a `Bearer` challenge, the retryable 503, and the
+ * 403 `insufficient_scope` challenge (the caller holds the route's scope). A policy route calls it
+ * for a `workload_refused` or policy-refused caller, which is the same 403.
  */
 export function callerFailure(caller: ServiceTokenCheck): Response {
   switch (caller.status) {
     case 'missing':
     case 'invalid':
-      return jsonResponse({ error: 'invalid_token' }, 401, { 'WWW-Authenticate': 'Bearer' });
+      return jsonResponse({ error: 'invalid_token' }, 401, BEARER_CHALLENGE);
     case 'unavailable':
       return jsonResponse({ error: 'temporarily_unavailable' }, 503, {
         'Retry-After': String(caller.retryAfterSeconds),
@@ -100,6 +107,6 @@ export function callerFailure(caller: ServiceTokenCheck): Response {
     case 'insufficient_scope':
     case 'workload_refused':
     case 'verified':
-      return jsonResponse({ error: 'insufficient_scope' }, 403);
+      return jsonResponse({ error: 'insufficient_scope' }, 403, REFUSED_CHALLENGE);
   }
 }

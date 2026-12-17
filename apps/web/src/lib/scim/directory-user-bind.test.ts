@@ -116,6 +116,89 @@ describe('classifyExistingDirectoryUserBind', () => {
     expect(plan).toEqual({ kind: 'settle_takeover' });
   });
 
+  test('falls back to takeover when uts_import_proof is receipt-only or malformed', () => {
+    for (const invalidProof of [
+      { observedAt: '2026-04-01T00:00:00.000Z' },
+      { observedAt: '2026-04-01T00:00:00.000Z', receiptOrder: '42' },
+      { malformed: true },
+      'not-an-object',
+    ]) {
+      const plan = classifyExistingDirectoryUserBind({
+        user: { google_user_email: 'alice@anaconda.com', hosted_domain: DOMAIN },
+        providers: [workosProvider({ uts_import_proof: invalidProof })],
+        incomingEmail: 'alice@anaconda.com',
+        directoryEmailDomain: DOMAIN,
+        directoryOwnerOrganizationId: ORG_ID,
+        directoryExternalOrgId: WORKOS_ORG_ID,
+        domainSsoAuthority: requiredAuthority,
+      });
+
+      expect(plan).toEqual({ kind: 'settle_takeover' });
+    }
+  });
+
+  test('falls back to takeover when uts_import_proof is present and directoryExternalOrgId is null', () => {
+    const provider = workosProvider({ uts_import_proof: workosImportProof(WORKOS_ORG_ID) });
+    const plan = classifyExistingDirectoryUserBind({
+      user: { google_user_email: 'alice@anaconda.com', hosted_domain: DOMAIN },
+      providers: [provider],
+      incomingEmail: 'alice@anaconda.com',
+      directoryEmailDomain: DOMAIN,
+      directoryOwnerOrganizationId: ORG_ID,
+      directoryExternalOrgId: null,
+      domainSsoAuthority: requiredAuthority,
+    });
+
+    expect(plan).toEqual({ kind: 'settle_takeover' });
+  });
+
+  test('falls back to takeover when uts_import_proof.providerAccountId does not match the row', () => {
+    const provider = workosProvider({
+      provider_account_id: 'prof_123',
+      uts_import_proof: {
+        ...workosImportProof(WORKOS_ORG_ID),
+        providerAccountId: 'prof_other',
+      },
+    });
+    const plan = classifyExistingDirectoryUserBind({
+      user: { google_user_email: 'alice@anaconda.com', hosted_domain: DOMAIN },
+      providers: [provider],
+      incomingEmail: 'alice@anaconda.com',
+      directoryEmailDomain: DOMAIN,
+      directoryOwnerOrganizationId: ORG_ID,
+      directoryExternalOrgId: WORKOS_ORG_ID,
+      domainSsoAuthority: requiredAuthority,
+    });
+
+    expect(plan).toEqual({ kind: 'settle_takeover' });
+  });
+
+  test('falls back to takeover when uts_import_proof names a non-WorkOS provider', () => {
+    const provider = workosProvider({
+      uts_import_proof: {
+        provider: 'google',
+        providerAccountId: 'prof_123',
+        subject: 'prof_123',
+        issuer: 'https://accounts.google.com',
+        clientId: 'client_google',
+        verifiedEmail: 'alice@anaconda.com',
+        googleHostedDomain: DOMAIN,
+        observedAt: '2026-04-01T00:00:00.000Z',
+      },
+    });
+    const plan = classifyExistingDirectoryUserBind({
+      user: { google_user_email: 'alice@anaconda.com', hosted_domain: DOMAIN },
+      providers: [provider],
+      incomingEmail: 'alice@anaconda.com',
+      directoryEmailDomain: DOMAIN,
+      directoryOwnerOrganizationId: ORG_ID,
+      directoryExternalOrgId: WORKOS_ORG_ID,
+      domainSsoAuthority: requiredAuthority,
+    });
+
+    expect(plan).toEqual({ kind: 'settle_takeover' });
+  });
+
   test('falls back to takeover when the live SSO authority belongs to another organization', () => {
     const plan = classifyExistingDirectoryUserBind({
       user: { google_user_email: 'alice@anaconda.com', hosted_domain: DOMAIN },
@@ -153,10 +236,10 @@ describe('classifyExistingDirectoryUserBind', () => {
     expect(plan).toEqual({ kind: 'settle_takeover' });
   });
 
-  test('preserves when domain SSO authority is not_required and no other org claims the domain', () => {
+  test('falls back to takeover when domain SSO authority is not_required and uts_import_proof is null', () => {
     const plan = classifyExistingDirectoryUserBind({
       user: { google_user_email: 'alice@anaconda.com', hosted_domain: DOMAIN },
-      providers: [workosProvider()],
+      providers: [workosProvider({ uts_import_proof: null })],
       incomingEmail: 'alice@anaconda.com',
       directoryEmailDomain: DOMAIN,
       directoryOwnerOrganizationId: ORG_ID,
@@ -164,7 +247,26 @@ describe('classifyExistingDirectoryUserBind', () => {
       domainSsoAuthority: { status: 'not_required', domain: DOMAIN },
     });
 
-    expect(plan.kind).toBe('preserve_interactive_workos');
+    expect(plan).toEqual({ kind: 'settle_takeover' });
+  });
+
+  test('preserves when domain SSO authority is not_required and a validated uts_import_proof matches the directory org', () => {
+    const proof = workosImportProof(WORKOS_ORG_ID);
+    const provider = workosProvider({ uts_import_proof: proof });
+    const plan = classifyExistingDirectoryUserBind({
+      user: { google_user_email: 'alice@anaconda.com', hosted_domain: DOMAIN },
+      providers: [provider],
+      incomingEmail: 'alice@anaconda.com',
+      directoryEmailDomain: DOMAIN,
+      directoryOwnerOrganizationId: ORG_ID,
+      directoryExternalOrgId: WORKOS_ORG_ID,
+      domainSsoAuthority: { status: 'not_required', domain: DOMAIN },
+    });
+
+    expect(plan).toEqual({
+      kind: 'preserve_interactive_workos',
+      preserved: { provider, hostedDomain: DOMAIN, utsImportProof: proof },
+    });
   });
 
   test('requires settlement while preserving the verified WorkOS row when a non-WorkOS provider also exists', () => {

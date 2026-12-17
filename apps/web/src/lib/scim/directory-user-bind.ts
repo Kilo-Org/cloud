@@ -69,11 +69,17 @@ export function directoryBindDisplayNameBackfill(params: {
  *   delivered address (case-insensitively, not across `+` aliases) and belongs
  *   to the domain the directory proved it owns;
  * - `kilocode_users.hosted_domain` equals that lowercased domain;
- * - the domain's live SSO authority, when active, belongs to the directory's
- *   organization (never another tenant or a misconfigured authority);
+ * - the domain's live SSO authority is not misconfigured and does not belong to
+ *   another organization;
  * - a `user_auth_provider` row exists with `provider = 'workos'`, matching
- *   delivered email, `hosted_domain` equal to that domain, and no conflicting
- *   `uts_import_proof.workosOrganizationId`.
+ *   delivered email, and `hosted_domain` equal to that domain;
+ * - when `uts_import_proof` is present, it parses as a valid WorkOS proof whose
+ *   `providerAccountId` matches the row and whose `workosOrganizationId` equals
+ *   a non-null `directoryExternalOrgId` (malformed, receipt-only, or mismatched
+ *   proofs fail closed to takeover);
+ * - when `uts_import_proof` is absent, the domain's live SSO authority must be
+ *   actively `required` for the directory's organization (`not_required` only
+ *   preserves rows backed by a validated matching `uts_import_proof`).
  *
  * When every provider row on the account satisfies that check, binding in place
  * keeps `web_session_pepper`, `hosted_domain`, and the interactive `prof_...`
@@ -141,15 +147,20 @@ export function classifyExistingDirectoryUserBind(params: {
 
     if (row.uts_import_proof !== null && row.uts_import_proof !== undefined) {
       const parsed = utsAuthMethodProofSchema.safeParse(row.uts_import_proof);
-      if (parsed.success) {
-        if (
-          directoryExternalOrgId !== null &&
-          parsed.data.workosOrganizationId !== directoryExternalOrgId
-        ) {
-          return null;
-        }
-        return { provider: row, hostedDomain: primaryDomain, utsImportProof: parsed.data };
+      if (
+        !parsed.success ||
+        parsed.data.provider !== 'workos' ||
+        parsed.data.providerAccountId !== row.provider_account_id ||
+        directoryExternalOrgId === null ||
+        parsed.data.workosOrganizationId !== directoryExternalOrgId
+      ) {
+        return null;
       }
+      return { provider: row, hostedDomain: primaryDomain, utsImportProof: parsed.data };
+    }
+
+    if (domainSsoAuthority.status !== 'required') {
+      return null;
     }
 
     return { provider: row, hostedDomain: primaryDomain };

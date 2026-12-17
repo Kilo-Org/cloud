@@ -287,6 +287,22 @@ describe('UTS panel account lifecycle', () => {
     expect(revocations).toBe(1);
   });
 
+  it('runs one revocation when Retry sign-out is pressed while one is in flight', async () => {
+    const settled = Promise.withResolvers<unknown>();
+    state.session = { grantId: GRANT_1, kind: 'revocationPending' };
+    state.stored = { grantId: GRANT_1, kind: 'revoking', refreshToken: 'refresh-token' };
+    state.signOutUts.mockReturnValue(settled.promise);
+    renderApp();
+    await screen.findByRole('heading', { name: 'Sign-out not confirmed' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry sign-out' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Retry sign-out' }));
+
+    settled.resolve({ kind: 'signedOut' });
+    await screen.findByRole('button', { name: 'Sign in' });
+    expect(state.signOutUts).toHaveBeenCalledExactlyOnceWith(GRANT_1);
+  });
+
   it('cleans a previous owner’s stores before mounting the new grant', async () => {
     state.storageValues.set(
       'local:kiloAccountOwner',

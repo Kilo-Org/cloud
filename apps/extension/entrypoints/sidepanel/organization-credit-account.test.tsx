@@ -146,13 +146,15 @@ const HookProbe = () => {
 const createQueryClient = (): QueryClient =>
   new QueryClient({ defaultOptions: { queries: { gcTime: Infinity, retry: false } } });
 
-const renderOrganizationHook = (): void => {
+const renderOrganizationHook = (): QueryClient => {
   hookResult = undefined;
+  const queryClient = createQueryClient();
   render(
-    <QueryClientProvider client={createQueryClient()}>
+    <QueryClientProvider client={queryClient}>
       <HookProbe />
     </QueryClientProvider>
   );
+  return queryClient;
 };
 
 const renderSignedInView = (): void => {
@@ -339,7 +341,7 @@ describe('organization credit account hook', () => {
     expect(state.storageRemoved).toStrictEqual([]);
   });
 
-  it('falls back to personal selection when reading storage rejects', async () => {
+  it('falls back to personal selection when reading storage rejects without removing persisted data', async () => {
     const organizations = Promise.withResolvers<OrganizationOption[]>();
     state.storageRead = () => Promise.reject(new Error('storage unavailable'));
     state.fetchOrganizations = () => organizations.promise;
@@ -352,7 +354,63 @@ describe('organization credit account hook', () => {
     expect(hookResult?.selectedOrganizationId).toBe('');
     expect(hookResult?.organizationOptions).toStrictEqual([]);
     expect(state.storageKeysRead).toStrictEqual([selectedOrganizationStorageKey]);
-    organizations.resolve([]);
+    organizations.resolve([{ id: 'org-1', name: 'Acme' }]);
+    await waitFor(() => {
+      expect(hookResult?.organizationOptions).toStrictEqual([{ id: 'org-1', name: 'Acme' }]);
+    });
+    expect(hookResult?.selectedOrganizationId).toBe('');
+    expect(state.storageRemoved).toStrictEqual([]);
+  });
+
+  it('falls back to personal selection when the organizations query fails without removing persisted data', async () => {
+    const stored = Promise.withResolvers<unknown>();
+    const organizations = Promise.withResolvers<OrganizationOption[]>();
+    state.storageRead = () => stored.promise;
+    state.fetchOrganizations = () => organizations.promise;
+
+    renderOrganizationHook();
+
+    organizations.reject(new Error('organizations unavailable'));
+    await waitFor(() => {
+      expect(state.fetchedTokens).toStrictEqual(['org-token']);
+    });
+    stored.resolve('stale-org');
+
+    await waitFor(() => {
+      expect(hookResult?.isHydrated).toBe(true);
+    });
+    expect(hookResult?.selectedOrganizationId).toBe('');
+    expect(hookResult?.organizationOptions).toStrictEqual([]);
+    expect(state.storageRemoved).toStrictEqual([]);
+  });
+
+  it('keeps the persisted organization when a failed organizations query later succeeds', async () => {
+    const stored = Promise.withResolvers<unknown>();
+    state.storageRead = () => stored.promise;
+    state.fetchOrganizations = () => Promise.reject(new Error('organizations unavailable'));
+
+    const queryClient = renderOrganizationHook();
+
+    await waitFor(() => {
+      expect(state.fetchedTokens).toStrictEqual(['org-token']);
+    });
+    stored.resolve('org-1');
+
+    await waitFor(() => {
+      expect(hookResult?.isHydrated).toBe(true);
+      expect(hookResult?.selectedOrganizationId).toBe('');
+    });
+
+    state.fetchOrganizations = () => Promise.resolve([{ id: 'org-1', name: 'Acme' }]);
+    await act(async () => {
+      await queryClient.refetchQueries();
+    });
+
+    await waitFor(() => {
+      expect(hookResult?.organizationOptions).toStrictEqual([{ id: 'org-1', name: 'Acme' }]);
+    });
+    expect(hookResult?.selectedOrganizationId).toBe('org-1');
+    expect(state.storageRemoved).toStrictEqual([]);
   });
 });
 
@@ -390,5 +448,30 @@ describe('signed-in view organization hydration', () => {
     });
     expect(state.chatMounts).toStrictEqual(['org-1']);
     expect(state.providerMounts).toStrictEqual(['org-1']);
+  });
+
+  it('does not pass a persisted organization to children when the organizations query fails', async () => {
+    const stored = Promise.withResolvers<unknown>();
+    const organizations = Promise.withResolvers<OrganizationOption[]>();
+    state.storageRead = () => stored.promise;
+    state.fetchOrganizations = () => organizations.promise;
+
+    renderSignedInView();
+
+    organizations.reject(new Error('organizations unavailable'));
+    await waitFor(() => {
+      expect(state.fetchedTokens).toStrictEqual(['org-token']);
+    });
+    stored.resolve('stale-org');
+    await act(async () => {
+      await stored.promise;
+    });
+
+    await waitFor(() => {
+      expect(state.chatMounts).toStrictEqual([undefined]);
+      expect(state.providerMounts).toStrictEqual([null]);
+    });
+    expect(state.headerStates.at(-1)?.selectedOrganizationId).toBe('');
+    expect(state.storageRemoved).toStrictEqual([]);
   });
 });

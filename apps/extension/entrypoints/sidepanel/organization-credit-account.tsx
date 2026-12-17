@@ -30,7 +30,9 @@ export const useOrganizationCreditAccount = (
   const [selectedOrganizationId, setSelectedOrganizationId] = useState('');
   const selectedOrganizationIdRef = useRef('');
   const hasExplicitSelection = useRef(false);
-  const { data: organizations } = useQuery({
+  const storageReadFailedRef = useRef(false);
+  const hasStoredOrganizationRef = useRef(false);
+  const { data: organizations, isError: isOrganizationsError } = useQuery({
     queryFn: async ({ signal }) =>
       fetchKiloOrganizations({
         apiBaseUrl: credential.apiBaseUrl,
@@ -41,9 +43,14 @@ export const useOrganizationCreditAccount = (
     queryKey: getOrganizationsQueryKey(token),
   });
   const organizationOptions = organizations ?? emptyOrganizationOptions;
+  const isOrganizationsUnavailable = isOrganizationsError && organizations === undefined;
+  const effectiveSelectedOrganizationId =
+    isOrganizationsUnavailable && !hasExplicitSelection.current ? '' : selectedOrganizationId;
 
   useEffect(() => {
     let isCurrent = true;
+    storageReadFailedRef.current = false;
+    hasStoredOrganizationRef.current = false;
 
     void (async (): Promise<void> => {
       try {
@@ -52,6 +59,8 @@ export const useOrganizationCreditAccount = (
           return;
         }
 
+        hasStoredOrganizationRef.current =
+          storedOrganizationId !== null && storedOrganizationId !== undefined;
         const parsedStoredOrganizationId =
           selectedOrganizationIdSchema.safeParse(storedOrganizationId);
         const nextOrganizationId = parsedStoredOrganizationId.success
@@ -61,6 +70,7 @@ export const useOrganizationCreditAccount = (
         setSelectedOrganizationId(nextOrganizationId);
       } catch {
         if (isCurrent && !hasExplicitSelection.current) {
+          storageReadFailedRef.current = true;
           selectedOrganizationIdRef.current = '';
           setSelectedOrganizationId('');
         }
@@ -90,7 +100,12 @@ export const useOrganizationCreditAccount = (
     selectedOrganizationIdRef.current = nextOrganizationId;
     setSelectedOrganizationId(nextOrganizationId);
 
-    if (nextOrganizationId === '') {
+    if (
+      nextOrganizationId === '' &&
+      !storageReadFailedRef.current &&
+      hasStoredOrganizationRef.current
+    ) {
+      hasStoredOrganizationRef.current = false;
       void storage.removeItem(selectedOrganizationStorageKey);
     }
   }, [isHydrated, organizations]);
@@ -102,14 +117,21 @@ export const useOrganizationCreditAccount = (
     setIsHydrated(true);
 
     if (organizationId === '') {
+      hasStoredOrganizationRef.current = false;
       void storage.removeItem(selectedOrganizationStorageKey);
       return;
     }
 
+    hasStoredOrganizationRef.current = true;
     void storage.setItem(selectedOrganizationStorageKey, organizationId);
   };
 
-  return { isHydrated, organizationOptions, selectOrganization, selectedOrganizationId };
+  return {
+    isHydrated,
+    organizationOptions,
+    selectOrganization,
+    selectedOrganizationId: effectiveSelectedOrganizationId,
+  };
 };
 
 export const OrganizationCreditAccountSelect = ({

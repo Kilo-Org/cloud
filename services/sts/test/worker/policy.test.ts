@@ -2657,7 +2657,7 @@ describe('the shipped KWF security workload policies', () => {
             checks: 'read',
             statuses: 'read',
           },
-      maxPerHour: 60,
+      maxPerHour: 240,
     })
   );
 

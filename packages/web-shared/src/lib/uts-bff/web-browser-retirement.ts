@@ -138,9 +138,10 @@ export async function reconcileBrowserSessionRetirements(
   const now = Date.now();
   const nowIso = new Date(now).toISOString();
   const retryAt = new Date(now + RETIREMENT_LEASE_MS).toISOString();
+  // Literal prefix so PostgreSQL can prove partial-index predicate implication.
   const receiptFilter =
     generation === undefined
-      ? sql`starts_with(r.proof_hash, ${RETIREMENT_PREFIX})`
+      ? sql`starts_with(r.proof_hash, 'uts-session-retirement:')`
       : sql`r.proof_hash = ${receiptId(generation)}`;
   const { rows } = await db.execute<{ id: string; facts: unknown }>(sql`
     WITH candidates AS (

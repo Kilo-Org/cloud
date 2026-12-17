@@ -14,7 +14,10 @@ import {
   type CustomRouterOwner,
 } from '@kilocode/web-shared/lib/ai-gateway/custom-routers';
 import { readLatestAliasTargets } from '@kilocode/web-shared/lib/ai-gateway/providers/latest-alias-targets';
-import { canPinAlias } from '@kilocode/worker-utils/gateway-alias-targets';
+import {
+  canPinAlias,
+  withoutVariantServingPin,
+} from '@kilocode/worker-utils/gateway-alias-targets';
 import { isLatestAliasId } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 
@@ -104,7 +107,6 @@ function storedAliasTarget(
   targets: ReadonlyMap<string, { target: string }>,
   alias: string
 ): string | null {
-  if (!canPinAlias(alias)) return null;
   const target = targets.get(alias)?.target;
   if (target === undefined || isLatestAliasId(target) || isVirtualAutoModelId(target)) return null;
   return target;
@@ -112,7 +114,7 @@ function storedAliasTarget(
 
 /**
  * Checks a verified decision against the owner's saved pool and returns the model this gateway
- * must dispatch. A `~` alias is dispatched as the concrete target stored for it, read in the same
+ * must dispatch. An unsuffixed alias uses the concrete target stored for it, read in the same
  * repeatable-read snapshot as the pool: the provider resolves aliases again from its own cache, so
  * passing an alias through would let a promotion between this check and that resolution serve a
  * target whose policy was never evaluated. A retirement fallback additionally proves the snapshot
@@ -126,7 +128,7 @@ async function checkSavedPool(params: {
 }): Promise<SavedPoolCheck> {
   const { owner, slug, payload } = params;
   if (!owner) return { ok: false, reason: 'pool_mismatch' };
-  const resolvesAlias = isLatestAliasId(payload.model);
+  const resolvesAlias = canPinAlias(payload.model);
   const snapshot = resolvesAlias
     ? await db.transaction(
         async tx => ({
@@ -138,7 +140,10 @@ async function checkSavedPool(params: {
     : { router: await findCustomRouter(owner, slug, db), aliasTargets: null };
   if (!snapshot.router) return { ok: false, reason: 'pool_mismatch' };
 
-  const pool = savedPoolDecision(snapshot.router, payload);
+  const pool = savedPoolDecision(
+    { ...snapshot.router, entries: snapshot.router.entries.map(withoutVariantServingPin) },
+    payload
+  );
   if (!pool.ok) return pool;
   if (!resolvesAlias) return { ok: true, dispatchModel: payload.model };
 

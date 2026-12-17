@@ -448,6 +448,29 @@ describe('checkAutoDecision against a saved serving pin', () => {
     });
   });
 
+  it.each([true, false])(
+    'ignores a variant serving pin with entry identity: %s',
+    async withEntry => {
+      const alias = `${ALIAS}:free`;
+      mockedFindCustomRouter.mockResolvedValue({
+        ...teamPool,
+        entries: [
+          { kind: 'gateway', model: alias, servingPin: { model: SONNET, pinnedAt: PINNED_AT } },
+        ],
+        defaultEntryKey: `gateway:${alias}`,
+      });
+      const identity = withEntry ? { entryModel: alias } : {};
+      expect(await checkSigned({ ...identity, model: SONNET })).toEqual({
+        kind: 'rejected',
+        reason: 'pool_mismatch',
+      });
+      expect(await checkSigned({ ...identity, model: alias })).toMatchObject({
+        kind: 'ok',
+        resolved: { model: alias },
+      });
+    }
+  );
+
   it('accepts an entry model while the pool has not pinned it', async () => {
     expect(await checkSigned({ entryModel: HAIKU, model: HAIKU })).toMatchObject({ kind: 'ok' });
   });

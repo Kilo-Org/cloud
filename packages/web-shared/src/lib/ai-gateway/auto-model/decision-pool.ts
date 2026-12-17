@@ -1,6 +1,9 @@
 import { poolAliasTargets, type CustomRouterDefinition } from '@kilocode/auto-routing-contracts';
 import { ai_gateway_config, auto_routing_custom_routers } from '@kilocode/db/schema';
-import { storedAliasTargets } from '@kilocode/worker-utils/gateway-alias-targets';
+import {
+  storedAliasTargets,
+  withoutVariantServingPin,
+} from '@kilocode/worker-utils/gateway-alias-targets';
 import {
   customRouterOwnerCondition,
   toCustomRouterDefinition,
@@ -35,6 +38,7 @@ export async function findDecisionPool(
     .limit(1);
   if (!row) return null;
   const router = toCustomRouterDefinition(row.router);
+  router.entries = router.entries.map(withoutVariantServingPin);
   // Only this pool's own alias entries can dispatch a stored target, so the map can never name a
   // model the pool would not serve.
   return { router, aliasTargets: poolAliasTargets(router, storedAliasTargets(row.aliasTargets)) };

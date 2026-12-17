@@ -11,7 +11,10 @@ import {
   type AutoRoutingCustomRouter,
 } from '@kilocode/db';
 import { GatewayModelListConfigSchema } from '@kilocode/db/schema-types';
-import { storedAliasTargets } from '@kilocode/worker-utils/gateway-alias-targets';
+import {
+  storedAliasTargets,
+  withoutVariantServingPin,
+} from '@kilocode/worker-utils/gateway-alias-targets';
 import { isDirectByokModelId } from '@kilocode/worker-utils/direct-byok-model';
 import { and, eq, sql, type SQL } from 'drizzle-orm';
 
@@ -67,7 +70,7 @@ export function toCustomRouterDefinition(row: AutoRoutingCustomRouter): CustomRo
       `custom router ${row.id} is invalid: ${parsed.error.issues[0]?.message ?? 'unknown'}`
     );
   }
-  return parsed.data;
+  return { ...parsed.data, entries: parsed.data.entries.map(withoutVariantServingPin) };
 }
 
 function ownerSlugWhere(owner: CustomRouterOwner, slug: string): SQL | undefined {

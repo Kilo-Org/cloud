@@ -10,6 +10,7 @@ import {
   InternalReadProxyRevokeRequestSchema,
   InternalReadProxyRevokeSubjectRequestSchema,
   STS_INTERNAL_READ_PROXY_AXIOM_READ,
+  STS_INTERNAL_READ_PROXY_BILLING_READ,
   STS_INTERNAL_READ_PROXY_DB_EXPLAIN,
   STS_INTERNAL_READ_PROXY_SENTRY_READ,
   STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE,
@@ -74,7 +75,7 @@ const LEDGER_UNAVAILABLE: InternalReadProxyManageResult = {
 };
 
 type WorkloadDataRoute = Readonly<{
-  service: 'axiom' | 'db' | 'sentry';
+  service: 'axiom' | 'billing' | 'db' | 'sentry';
   scope: string;
   workload: string;
 }>;
@@ -107,12 +108,28 @@ const WORKLOAD_DATA_ROUTES: ReadonlyMap<string, WorkloadDataRoute> = new Map<
       INTERNAL_READ_PROXY_PATHS.sentryIssuesEvents,
       INTERNAL_READ_PROXY_PATHS.sentryEventsGet,
       INTERNAL_READ_PROXY_PATHS.sentryReleasesGet,
+      INTERNAL_READ_PROXY_PATHS.sentryStatsGet,
     ] as const
   ).map((path): readonly [string, WorkloadDataRoute] => [
     path,
     {
       service: 'sentry',
       scope: STS_INTERNAL_READ_PROXY_SENTRY_READ.scope,
+      workload: 'kwf-scanner',
+    },
+  ]),
+  ...(
+    [
+      INTERNAL_READ_PROXY_PATHS.billingCloudflareUsage,
+      INTERNAL_READ_PROXY_PATHS.billingVercelCharges,
+      INTERNAL_READ_PROXY_PATHS.billingAwsCost,
+      INTERNAL_READ_PROXY_PATHS.billingAxiomIngest,
+    ] as const
+  ).map((path): readonly [string, WorkloadDataRoute] => [
+    path,
+    {
+      service: 'billing',
+      scope: STS_INTERNAL_READ_PROXY_BILLING_READ.scope,
       workload: 'kwf-scanner',
     },
   ]),

@@ -13,6 +13,7 @@ import {
   STS_UTS_RECOVERY_CLEAR,
   STS_UTS_SIGNUP_JA4_WRITE,
   STS_INTERNAL_READ_PROXY_AXIOM_READ,
+  STS_INTERNAL_READ_PROXY_BILLING_READ,
   STS_INTERNAL_READ_PROXY_DB_EXPLAIN,
   STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE,
   STS_INTERNAL_READ_PROXY_TOKENS_MANAGE,
@@ -2910,10 +2911,11 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
     }
   });
 
-  it('grants internal-read-proxy:axiom.read, db.explain, and sentry.read ONLY to kwf-scanner in production', () => {
+  it('grants internal-read-proxy:axiom.read, billing.read, db.explain, and sentry.read ONLY to kwf-scanner in production', () => {
     expect(policyIndex.get('production', 'kwf-janitor-sentry')).toBeNull();
     for (const entry of [
       STS_INTERNAL_READ_PROXY_AXIOM_READ,
+      STS_INTERNAL_READ_PROXY_BILLING_READ,
       STS_INTERNAL_READ_PROXY_DB_EXPLAIN,
       STS_INTERNAL_READ_PROXY_SENTRY_READ,
     ]) {
@@ -2943,13 +2945,18 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
       STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ.scope,
     ]);
     expect([...(production?.secrets ?? [])].sort()).toEqual([
+      'IRP_AWS_COST_ACCESS_KEY_ID',
+      'IRP_AWS_COST_SECRET_ACCESS_KEY',
+      'IRP_AXIOM_AUDIT_READ_TOKEN',
       'IRP_AXIOM_QUERY_TOKEN',
       'IRP_CF_AE_READ_TOKEN',
+      'IRP_CF_BILLING_READ_TOKEN',
       'IRP_DO_RPC_HMAC_KEY',
       'IRP_DO_RPC_HMAC_KEY_PREVIOUS',
       'IRP_R2_ACCESS_KEY_ID',
       'IRP_R2_SECRET_ACCESS_KEY',
       'IRP_SENTRY_READ_TOKEN',
+      'IRP_VERCEL_BILLING_TOKEN',
     ]);
     expect(production?.dynamic).toEqual([]);
     expect(policyIndex.get('development', 'internal-read-proxy')).toBeNull();

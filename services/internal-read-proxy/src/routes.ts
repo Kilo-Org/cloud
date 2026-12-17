@@ -12,6 +12,7 @@ import {
 import type { z } from 'zod';
 import { analyticsEngineRoute } from './analytics-engine/query';
 import { axiomAplRoute } from './axiom/query';
+import { billingRoutes } from './billing/routes';
 import {
   executeReadOnlyExplain,
   executeReadOnlyQueryEncoded,
@@ -266,6 +267,7 @@ const ROUTES: ReadonlyMap<string, ProxyRoute> = new Map<string, ProxyRoute>([
   [INTERNAL_READ_PROXY_PATHS.axiomApl, defineRoute(axiomAplRoute)],
   ...sentryRoutes(defineRoute),
   ...r2Routes(defineRoute),
+  ...billingRoutes(defineRoute),
 ]);
 
 /** The data-plane route registered at exactly `pathname`. */

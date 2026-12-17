@@ -1,0 +1,437 @@
+import {
+  AuditEventSchema,
+  INTERNAL_READ_PROXY_PATHS as PATHS,
+  isInternalReadProxyAuditEvent,
+  STS_INTERNAL_READ_PROXY_BILLING_READ,
+  STS_INTERNAL_READ_PROXY_SENTRY_READ,
+  type BundleResult,
+} from '@kilocode/sts-contracts';
+import {
+  createExecutionContext,
+  env,
+  runInDurableObject,
+  waitOnExecutionContext,
+} from 'cloudflare:test';
+import { describe, expect, it, vi } from 'vitest';
+import type { AuthDeps } from '../../src/auth';
+import { auditShardStub, readConfig, type Env } from '../../src/env';
+import { handleRequest } from '../../src/index';
+import { fakeAuthDeps } from './fake-auth';
+
+const CONFIG = readConfig(env);
+const STS_BEARER = 'sts-kwf-scanner-jwt';
+
+function stsVerifier(workload = 'kwf-scanner') {
+  const verify = vi.fn(async (_input: string, route: { scope: string }) => {
+    const now = Math.floor(Date.now() / 1000);
+    return {
+      ok: true as const,
+      issuerKind: 'sts',
+      credential: 'access_token',
+      caller: { kind: 'service' as const, workload },
+      claims: {
+        iss: 'http://localhost:8825',
+        aud: 'internal-read-proxy',
+        sub: `service:${workload}`,
+        client_id: workload,
+        jti: crypto.randomUUID(),
+        iat: now,
+        exp: now + 300,
+        env: 'development' as const,
+        scope: route.scope,
+      },
+    };
+  });
+  return {
+    verify,
+    warm: vi.fn(),
+    checkBrowserSession: vi.fn(async () => ({ ok: true as const })),
+    checkUtsTokenRecord: vi.fn(async () => ({ ok: true as const })),
+    checkUtsPatRecord: vi.fn(async () => ({ ok: true as const })),
+  } as unknown as AuthDeps['verifier'];
+}
+
+function makeEnv(secrets: Record<string, string>): Env {
+  const bundle: BundleResult = {
+    status: 'ok',
+    workload: 'internal-read-proxy',
+    environment: 'development',
+    etag: '"0123456789abcdef"',
+    stale: false,
+    fetchedAt: new Date().toISOString(),
+    secrets: Object.fromEntries(
+      Object.entries(secrets).map(([key, value]) => [key, { value, version: 1 }])
+    ),
+    missing: [],
+  };
+  return {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+    ...env,
+    STS: {
+      getBundle: vi.fn(async () => bundle),
+      async mintTokens() {
+        throw new Error('unexpected STS mint');
+      },
+    },
+  };
+}
+
+async function callRoute(
+  path: string,
+  body: unknown,
+  fetchUpstream: typeof fetch,
+  secrets: Record<string, string>,
+  workload = 'kwf-scanner'
+) {
+  const testEnv = makeEnv(secrets);
+  const verifier = stsVerifier(workload);
+  const authDeps = fakeAuthDeps({ verifier });
+  const ctx = createExecutionContext();
+  const response = await handleRequest(
+    new Request(`https://internal-read-proxy.kiloapps.io${path}`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${STS_BEARER}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify(body),
+    }),
+    testEnv,
+    ctx,
+    { authDeps: () => authDeps, fetch: fetchUpstream }
+  );
+  await waitOnExecutionContext(ctx);
+  return { response, json: (await response.json()) as Record<string, unknown>, testEnv, verifier };
+}
+
+describe('billing & sentry stats IRP routes for kwf-scanner', () => {
+  it('aggregates Cloudflare billable usage and rejects invalid date spans', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      expect(url).toContain('/billable-usage?from=2026-12-01&to=2026-12-07');
+      return new Response(
+        JSON.stringify({
+          success: true,
+          result: [
+            {
+              ServiceName: 'Workers Paid',
+              ServiceFamilyName: 'Workers',
+              ConsumedQuantity: 1000,
+              ConsumedUnit: 'Requests',
+              BilledCost: 12.5,
+              EffectiveCost: 12.5,
+              BillingCurrency: 'USD',
+            },
+            {
+              ServiceName: 'Workers Paid',
+              ServiceFamilyName: 'Workers',
+              ConsumedQuantity: 500,
+              ConsumedUnit: 'Requests',
+              BilledCost: 6.25,
+              EffectiveCost: 6.25,
+              BillingCurrency: 'USD',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    });
+    const { response, json, verifier } = await callRoute(
+      PATHS.billingCloudflareUsage,
+      { kind: 'billable', startDate: '2026-12-01', endDate: '2026-12-07' },
+      fetchMock,
+      { IRP_CF_BILLING_READ_TOKEN: 'cf-synthetic-read-token' }
+    );
+    expect(response.status).toBe(200);
+    expect(json.status).toBe('ok');
+    expect(json.rowCount).toBe(1);
+    expect(json.rows).toEqual([
+      {
+        resource: 'Workers Paid',
+        category: 'Workers',
+        unit: 'Requests',
+        quantity: 1500,
+        billedCost: 18.75,
+        effectiveCost: 18.75,
+        currency: 'USD',
+      },
+    ]);
+    expect(verifier.verify).toHaveBeenCalledWith(
+      STS_BEARER,
+      expect.objectContaining({ scope: STS_INTERNAL_READ_PROXY_BILLING_READ.scope })
+    );
+
+    const invalid = await callRoute(
+      PATHS.billingCloudflareUsage,
+      { kind: 'billable', startDate: '2026-10-01', endDate: '2026-12-07' },
+      fetchMock,
+      { IRP_CF_BILLING_READ_TOKEN: 'cf-synthetic-read-token' }
+    );
+    expect(invalid.response.status).toBe(400);
+    expect(invalid.json.status).toBe('invalid_request');
+  });
+
+  it('queries Cloudflare GraphQL workers analytics with server-owned template', async () => {
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const payload = JSON.parse(String(init?.body ?? '{}')) as { query?: string };
+      expect(payload.query).toContain('workersInvocationsAdaptive');
+      return new Response(
+        JSON.stringify({
+          data: {
+            viewer: {
+              accounts: [
+                {
+                  rows: [
+                    {
+                      dimensions: { scriptName: 'bouncer' },
+                      sum: { requests: 42000, subrequests: 1200, errors: 5 },
+                      quantiles: { cpuTimeP50: 3500, cpuTimeP99: 12000 },
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    });
+    const { response, json } = await callRoute(
+      PATHS.billingCloudflareUsage,
+      { kind: 'workers', startDate: '2026-12-10', endDate: '2026-12-16' },
+      fetchMock,
+      { IRP_CF_BILLING_READ_TOKEN: 'cf-synthetic-read-token' }
+    );
+    expect(response.status).toBe(200);
+    expect(json.status).toBe('ok');
+    expect(json.rows).toEqual([
+      {
+        resource: 'bouncer',
+        category: 'workers_invocations',
+        unit: 'requests',
+        quantity: 42000,
+        secondaryQuantity: 3500,
+      },
+    ]);
+  });
+
+  it('parses and aggregates Vercel FOCUS JSONL charges by project and SKU', async () => {
+    const jsonl = [
+      JSON.stringify({
+        BilledCost: 10,
+        EffectiveCost: 8,
+        ListCost: 12,
+        ConsumedQuantity: 100,
+        ConsumedUnit: 'GB-Hours',
+        PricingUnit: 'USD',
+        ServiceCategory: 'Compute',
+        ServiceName: 'Fluid Compute',
+        SkuId: 'fluid_gb_hr',
+        RegionId: 'iad1',
+        ChargeCategory: 'Usage',
+        Tags: { ProjectName: 'kilocode-app' },
+      }),
+      JSON.stringify({
+        BilledCost: 5,
+        EffectiveCost: 4,
+        ListCost: 6,
+        ConsumedQuantity: 50,
+        ConsumedUnit: 'GB-Hours',
+        PricingUnit: 'USD',
+        ServiceCategory: 'Compute',
+        ServiceName: 'Fluid Compute',
+        SkuId: 'fluid_gb_hr',
+        RegionId: 'iad1',
+        ChargeCategory: 'Usage',
+        Tags: { ProjectName: 'kilocode-app' },
+      }),
+    ].join('\n');
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      expect(String(input)).toContain('api.vercel.com/v1/billing/charges');
+      return new Response(jsonl, { status: 200 });
+    });
+    const { response, json } = await callRoute(
+      PATHS.billingVercelCharges,
+      { startDate: '2026-12-01', endDate: '2026-12-07' },
+      fetchMock,
+      { IRP_VERCEL_BILLING_TOKEN: 'vercel-synthetic-token' }
+    );
+    expect(response.status).toBe(200);
+    expect(json.status).toBe('ok');
+    expect(json.rows).toEqual([
+      {
+        projectName: 'kilocode-app',
+        serviceCategory: 'Compute',
+        serviceName: 'Fluid Compute',
+        skuId: 'fluid_gb_hr',
+        regionId: 'iad1',
+        chargeCategory: 'Usage',
+        consumedUnit: 'GB-Hours',
+        consumedQuantity: 150,
+        pricingUnit: 'USD',
+        billedCost: 15,
+        effectiveCost: 12,
+        listCost: 18,
+      },
+    ]);
+  });
+
+  it('signs AWS Cost Explorer requests with SigV4 and returns not_configured when missing', async () => {
+    const missing = await callRoute(
+      PATHS.billingAwsCost,
+      { startDate: '2026-12-01', endDate: '2026-12-07' },
+      vi.fn(),
+      {}
+    );
+    expect(missing.response.status).toBe(503);
+    expect(missing.json.status).toBe('not_configured');
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      expect(String(input)).toBe('https://ce.us-east-1.amazonaws.com/');
+      const headers = new Headers(init?.headers);
+      expect(headers.get('x-amz-target')).toBe('AWSInsightsIndexService.GetCostAndUsage');
+      expect(headers.get('authorization')).toContain('AWS4-HMAC-SHA256');
+      return new Response(
+        JSON.stringify({
+          ResultsByTime: [
+            {
+              TimePeriod: { Start: '2026-12-01', End: '2026-12-08' },
+              Groups: [
+                {
+                  Keys: ['Amazon Elastic Compute Cloud - Compute', 'BoxUsage:c7g.2xlarge'],
+                  Metrics: {
+                    UnblendedCost: { Amount: '312.45', Unit: 'USD' },
+                    UsageQuantity: { Amount: '720', Unit: 'Hrs' },
+                  },
+                },
+              ],
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    });
+    const { response, json } = await callRoute(
+      PATHS.billingAwsCost,
+      { startDate: '2026-12-01', endDate: '2026-12-07', granularity: 'MONTHLY', groupBy: 'service_usage_type' },
+      fetchMock,
+      {
+        IRP_AWS_COST_ACCESS_KEY_ID: ['SYNTHETIC', 'CE', 'ACCESS', 'KEY'].join('_'),
+        IRP_AWS_COST_SECRET_ACCESS_KEY: 'synthetic-aws-secret-access-key-0123456789',
+      }
+    );
+    expect(response.status).toBe(200);
+    expect(json.status).toBe('ok');
+    expect(json.rows).toEqual([
+      {
+        periodStart: '2026-12-01',
+        periodEnd: '2026-12-08',
+        service: 'Amazon Elastic Compute Cloud - Compute',
+        dimension: 'BoxUsage:c7g.2xlarge',
+        unblendedCost: 312.45,
+        currency: 'USD',
+        usageQuantity: 720,
+      },
+    ]);
+  });
+
+  it('queries Axiom ingest with server-owned APL and falls back to IRP_AXIOM_QUERY_TOKEN', async () => {
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const payload = JSON.parse(String(init?.body ?? '{}')) as { apl?: string };
+      expect(payload.apl).toContain("['axiom-audit']");
+      expect(payload.apl).toContain('usageCalculated');
+      return new Response(
+        JSON.stringify({
+          tables: [
+            {
+              fields: [
+                { name: 'dataset', type: 'string' },
+                { name: 'totalBytes', type: 'int64' },
+                { name: 'hours', type: 'int64' },
+              ],
+              columns: [['vercel', 'cloudflare-logpush'], [5000000000, 3000000000], [168, 168]],
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    });
+    const { response, json, testEnv } = await callRoute(
+      PATHS.billingAxiomIngest,
+      { startDate: '2026-12-01', endDate: '2026-12-07' },
+      fetchMock,
+      { IRP_AXIOM_QUERY_TOKEN: ['xaat', 'synthetic-only'].join('-') }
+    );
+    expect(response.status).toBe(200);
+    expect(json.status).toBe('ok');
+    expect(json.rows).toEqual([
+      { dataset: 'vercel', totalBytes: 5000000000, hours: 168 },
+      { dataset: 'cloudflare-logpush', totalBytes: 3000000000, hours: 168 },
+    ]);
+
+    // Verify audit events pass strict audit-relay allowlist validation.
+    for (const shard of [0, 1, 2, 3] as const) {
+      const stub = auditShardStub(testEnv, CONFIG, shard);
+      const events = await runInDurableObject(stub, async (_instance, state) => {
+        const rows = state.storage.sql
+          .exec<{ event_json: string }>('SELECT event_json FROM outbox')
+          .toArray();
+        return rows.map(row => AuditEventSchema.parse(JSON.parse(row.event_json)));
+      });
+      for (const event of events) {
+        expect(isInternalReadProxyAuditEvent(event)).toBe(true);
+      }
+    }
+  });
+
+  it('filters Sentry stats_v2 strictly to allowlisted Kilo projects and refuses non-kwf-scanner workloads', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/projects/')) {
+        return new Response(
+          JSON.stringify([
+            { id: '101', slug: 'kilocode-web', name: 'Kilo Web' },
+            { id: '999', slug: 'other-org-secret-project', name: 'Other' },
+          ]),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      expect(url).toContain('/stats_v2/');
+      expect(url).toContain('project=101');
+      expect(url).not.toContain('999');
+      return new Response(
+        JSON.stringify({
+          groups: [
+            { by: { project: 101, category: 'error', outcome: 'accepted' }, totals: { 'sum(quantity)': 9001 } },
+            { by: { project: 999, category: 'error', outcome: 'accepted' }, totals: { 'sum(quantity)': 7777 } },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    });
+    const { response, json, verifier } = await callRoute(
+      PATHS.sentryStatsGet,
+      { statsPeriod: '30d', category: 'error' },
+      fetchMock,
+      { IRP_SENTRY_READ_TOKEN: ['sntrys', 'synthetic-only'].join('_') }
+    );
+    expect(response.status).toBe(200);
+    expect(json.status).toBe('ok');
+    expect(json.stats).toEqual([
+      { project: 'kilocode-web', category: 'error', outcome: 'accepted', quantity: 9001 },
+    ]);
+    expect(verifier.verify).toHaveBeenCalledWith(
+      STS_BEARER,
+      expect.objectContaining({ scope: STS_INTERNAL_READ_PROXY_SENTRY_READ.scope })
+    );
+
+    const refused = await callRoute(
+      PATHS.billingVercelCharges,
+      { startDate: '2026-12-01', endDate: '2026-12-07' },
+      fetchMock,
+      { IRP_VERCEL_BILLING_TOKEN: 'vercel-synthetic-token' },
+      'kwf-fixer'
+    );
+    expect(refused.response.status).toBe(403);
+  });
+});

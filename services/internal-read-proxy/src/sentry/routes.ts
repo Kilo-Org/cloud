@@ -8,6 +8,7 @@ import {
   SentryIssuesListRequestSchema,
   SentryProjectsListRequestSchema,
   SentryReleasesGetRequestSchema,
+  SentryStatsGetRequestSchema,
   type InternalReadProxyOperation,
   type InternalReadProxySentryResult,
 } from '@kilocode/sts-contracts';
@@ -46,6 +47,7 @@ type AuditFields = {
   query?: string;
   sort?: string;
   statsPeriod?: string;
+  category?: string;
   limit?: number;
   environment?: string;
   start?: string;
@@ -53,6 +55,27 @@ type AuditFields = {
   full?: boolean;
   version?: string;
 };
+
+const SentryStatsV2UpstreamSchema = z.object({
+  groups: z
+    .array(
+      z.object({
+        by: z
+          .object({
+            project: z.union([z.number(), z.string()]).optional(),
+            category: z.string().optional(),
+            outcome: z.string().optional(),
+          })
+          .optional(),
+        totals: z
+          .object({
+            'sum(quantity)': z.number().finite().nonnegative().optional(),
+          })
+          .optional(),
+      })
+    )
+    .optional(),
+});
 
 async function sentryAuditMetadata(operation: SentryOperation, body: AuditFields) {
   const {
@@ -75,6 +98,8 @@ async function sentryAuditMetadata(operation: SentryOperation, body: AuditFields
   if (eventId !== undefined) preview.push(`eventId=${auditId(eventId)}`);
   if (environment !== undefined) preview.push(`environment=${auditId(environment)}`);
   if (sort !== undefined) preview.push(`sort=${sort}`);
+  if (body.category !== undefined) preview.push(`category=${body.category}`);
+  if (body.statsPeriod !== undefined) preview.push(`statsPeriod=${body.statsPeriod}`);
   // Caller-supplied release strings are never recorded raw in the preview (a release-shaped
   // PAT/bot key must not reach audit text); the request hash still binds the exact value.
   if (version !== undefined) preview.push('version=?');
@@ -87,6 +112,7 @@ async function sentryAuditMetadata(operation: SentryOperation, body: AuditFields
     eventId,
     sort,
     statsPeriod: body.statsPeriod,
+    category: body.category,
     cursor: body.cursor,
     limit: body.limit,
     query,
@@ -300,6 +326,96 @@ export function sentryRoutes(
           undefined,
           { accept: data => data.inScope }
         );
+      }),
+    ],
+    [
+      INTERNAL_READ_PROXY_PATHS.sentryStatsGet,
+      route('stats.get', SentryStatsGetRequestSchema, async (env, deps, body, waitUntil) => {
+        const projections = createSentryProjections();
+        const projectsExecutor = await connectSentryArray(
+          env,
+          deps,
+          waitUntil,
+          {
+            segments: [...ORGANIZATION, 'projects'],
+            query: { collapse: ['latestDeploys', 'unusedFeatures'] },
+          },
+          projections.Project,
+          'projects',
+          { filter: allowedProjectFilter }
+        );
+        if (typeof projectsExecutor !== 'function') return projectsExecutor;
+        return async ({ hardDeadlineMs }) => {
+          const projectsOutput = await projectsExecutor({ hardDeadlineMs });
+          if (projectsOutput.status !== 'ok') return projectsOutput;
+          const decodedProjects = JSON.parse(new TextDecoder().decode(projectsOutput.encodedBody));
+          const parsedProjects = z
+            .object({ projects: z.array(z.object({ id: z.string(), slug: z.string() })) })
+            .safeParse(decodedProjects);
+          if (!parsedProjects.success) {
+            return projectsOutput;
+          }
+          const slugById = new Map<string, string>();
+          for (const project of parsedProjects.data.projects) {
+            if (isAllowedSentryProjectSlug(project.slug)) {
+              slugById.set(project.id, project.slug);
+            }
+          }
+          const projectIds = [...slugById.keys()];
+          if (projectIds.length === 0) {
+            return {
+              ...projectsOutput,
+              rowCount: 0,
+              encodedBody: new TextEncoder().encode(
+                JSON.stringify({ status: 'ok', durationMs: projectsOutput.durationMs, rowCount: 0, stats: [] })
+              ),
+            };
+          }
+          const statsExecutor = await connectSentry(
+            env,
+            deps,
+            waitUntil,
+            {
+              segments: [...ORGANIZATION, 'stats_v2'],
+              query: {
+                field: 'sum(quantity)',
+                groupBy: ['project', 'category', 'outcome'],
+                statsPeriod: body.statsPeriod,
+                category: body.category,
+                project: projectIds,
+              },
+            },
+            SentryStatsV2UpstreamSchema,
+            (payload, { status, durationMs }) => {
+              const stats = [];
+              for (const group of payload.groups ?? []) {
+                const rawProjectId = group.by?.project;
+                const projectSlug =
+                  rawProjectId === undefined ? undefined : slugById.get(String(rawProjectId));
+                if (projectSlug === undefined) continue;
+                stats.push({
+                  project: projectSlug,
+                  category: group.by?.category ?? body.category,
+                  outcome: group.by?.outcome ?? 'unknown',
+                  quantity: group.totals?.['sum(quantity)'] ?? 0,
+                });
+              }
+              return { status, durationMs, rowCount: stats.length, stats };
+            }
+          );
+          if (typeof statsExecutor !== 'function') {
+            return {
+              status: statsExecutor.status,
+              httpStatus: 503,
+              retryAfterSeconds:
+                statsExecutor.status === 'unavailable' || statsExecutor.status === 'rate_limited'
+                  ? statsExecutor.retryAfterSeconds
+                  : undefined,
+              encodedBody: new TextEncoder().encode(JSON.stringify(statsExecutor)),
+            };
+          }
+          return await statsExecutor({ hardDeadlineMs });
+        };
       }),
     ],
   ];

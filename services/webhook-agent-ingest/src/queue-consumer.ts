@@ -27,11 +27,13 @@ import {
   type SandboxAllocation,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import { z } from 'zod';
-import { readSecret, SecretSourceUnavailableError } from './secrets';
+import { readSecret, SecretSourceUnavailableError, stsBrokerProof } from './secrets';
+import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import { deliverExistingChatMessage, ExistingChatDeliveryError } from './existing-chat-delivery';
 import {
   STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS,
   STS_CLOUD_AGENT_NEXT_SESSION_PREPARE,
+  STS_KILO_CHAT_MESSAGES_POST_AS_USER,
 } from '@kilocode/sts-contracts';
 import {
   BALANCE_BYPASS_AUTHORIZATION_HEADER,
@@ -42,6 +44,9 @@ import {
   CloudAgentCredentialUnavailableError,
   cloudAgentServiceBearer,
 } from './cloud-agent-service-token';
+
+/** The queue invocation's keep-alive: a token renewal runs under it. */
+type WaitUntilContext = { waitUntil(promise: Promise<unknown>): void };
 
 async function rejectCloudAgentRedirect(response: Response): Promise<void> {
   if (response.status < 300 || response.status >= 400) return;
@@ -198,7 +203,8 @@ export async function processKiloclawChatMessage(
     processStatus: string;
   },
   triggerConfig: TriggerConfig,
-  env: Env
+  env: Env,
+  ctx?: WaitUntilContext
 ): Promise<void> {
   if (
     request.processStatus === 'success' ||
@@ -275,17 +281,28 @@ export async function processKiloclawChatMessage(
   // try/catch handles thrown errors.
   let result: PostMessageAsUserResult;
   try {
-    result = await getKiloChat(env).postMessageAsUser({
-      userId,
-      sandboxId,
-      message: renderedPrompt,
-      source: 'webhook',
-      autoCreateConversation: true,
-      correlation: {
-        triggerId: webhook.triggerId,
-        webhookRequestId: webhook.requestId,
+    // Without STS (local dev, tests) or on a failed read the call carries no token; kilo-chat's
+    // auth mode decides whether it admits that.
+    const read = env.STS
+      ? await readStsToken(env.STS, STS_KILO_CHAT_MESSAGES_POST_AS_USER, ctx, {
+          brokerProof: stsBrokerProof(env),
+        })
+      : undefined;
+    const auth = read?.kind === 'token' ? read.token : undefined;
+    result = await getKiloChat(env).postMessageAsUser(
+      {
+        userId,
+        sandboxId,
+        message: renderedPrompt,
+        source: 'webhook',
+        autoCreateConversation: true,
+        correlation: {
+          triggerId: webhook.triggerId,
+          webhookRequestId: webhook.requestId,
+        },
       },
-    });
+      auth
+    );
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error);
     logger.error('KiloClaw Chat message delivery threw', {
@@ -322,7 +339,8 @@ export async function processKiloclawChatMessage(
 
 async function processWebhookMessage(
   message: Message<WebhookDeliveryMessage>,
-  env: Env
+  env: Env,
+  ctx?: WaitUntilContext
 ): Promise<void> {
   const webhook = message.body;
   let sessionCreated = false;
@@ -416,7 +434,7 @@ async function processWebhookMessage(
           'Creator execution is not supported for KiloClaw triggers'
         );
       }
-      await processKiloclawChatMessage(stub, webhook, request, triggerConfig, env);
+      await processKiloclawChatMessage(stub, webhook, request, triggerConfig, env, ctx);
       message.ack();
       return;
     }
@@ -820,7 +838,8 @@ async function processWebhookMessage(
 
 export async function handleWebhookDeliveryBatch(
   batch: MessageBatch<WebhookDeliveryMessage>,
-  env: Env
+  env: Env,
+  ctx?: WaitUntilContext
 ): Promise<void> {
   logger.info('Processing webhook delivery batch', {
     queue: batch.queue,
@@ -828,7 +847,7 @@ export async function handleWebhookDeliveryBatch(
   });
 
   for (const message of batch.messages) {
-    await processWebhookMessage(message, env);
+    await processWebhookMessage(message, env, ctx);
   }
 
   logger.info('Webhook delivery batch processed', {

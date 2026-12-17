@@ -30,7 +30,7 @@ vi.mock('@kilocode/worker-utils/cloud-agent-session-access', async importOrigina
 const mockFindActiveSandboxIdForInstance =
   vi.fn<(db: unknown, instanceId: string, userId: string) => Promise<string | null>>();
 const mockPostMessageAsUser =
-  vi.fn<(params: PostMessageAsUserParams) => Promise<PostMessageAsUserResult>>();
+  vi.fn<(params: PostMessageAsUserParams, auth?: string) => Promise<PostMessageAsUserResult>>();
 const { mockMintToken } = vi.hoisted(() => ({ mockMintToken: vi.fn() }));
 
 vi.mock('./services/token-minting-service.js', async importOriginal => {
@@ -46,7 +46,8 @@ vi.mock('./db/queries', () => ({
 
 vi.mock('./kilo-chat-binding', () => ({
   getKiloChat: () => ({
-    postMessageAsUser: (params: PostMessageAsUserParams) => mockPostMessageAsUser(params),
+    postMessageAsUser: (params: PostMessageAsUserParams, auth?: string) =>
+      mockPostMessageAsUser(params, auth),
   }),
 }));
 
@@ -733,6 +734,36 @@ describe('processKiloclawChatMessage', () => {
     expect(args.userId).toBe('user-1');
     expect(args.sandboxId).toBe('sandbox-1');
     expect(args.autoCreateConversation).toBe(true);
+    // No STS binding (local dev, unit tests): the call carries no token.
+    expect(mockPostMessageAsUser.mock.calls[0][1]).toBeUndefined();
+  });
+
+  it('forwards the minted kilo-chat STS token when STS is bound', async () => {
+    mockFindActiveSandboxIdForInstance.mockResolvedValue('sandbox-1');
+    mockPostMessageAsUser.mockResolvedValue({
+      ok: true,
+      conversationId: 'conv-1',
+      messageId: 'msg-1',
+      conversationCreated: false,
+    });
+    const mintTokens = vi.fn(mintFixtureServiceTokens);
+    const { stub, updateCalls } = makeStub();
+
+    await processKiloclawChatMessage(stub, makeWebhook(), makeRequest(), makeTriggerConfig(), {
+      ...makeEnv(),
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS: { mintTokens },
+    } as unknown as Env);
+
+    expect(mintTokens).toHaveBeenCalledOnce();
+    expect(mintTokens.mock.calls[0][0].tokens).toEqual([
+      expect.objectContaining({ audience: 'kilo-chat', scope: 'kilo-chat:messages.post-as-user' }),
+    ]);
+    expect(mockPostMessageAsUser).toHaveBeenCalledWith(
+      expect.objectContaining({ sandboxId: 'sandbox-1' }),
+      'fixture-kilo-chat:messages.post-as-user'
+    );
+    expect(updateCalls[1].patch).toMatchObject({ process_status: 'success' });
   });
 
   it('skips when the request was already processed (idempotency guard)', async () => {

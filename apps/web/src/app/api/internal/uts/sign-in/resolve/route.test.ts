@@ -667,7 +667,16 @@ it('refuses a step-up collision the mailbox fences would refuse', async () => {
     email: `${noOAuth.id}@example.com`,
     avatar_url: '',
   });
-  for (const fixture of [quarantined, noOAuth])
+  const conflicting = await seed('linkedin');
+  const other = await seed('github');
+  await db.insert(user_auth_provider).values({
+    provider: 'email',
+    provider_account_id: conflicting.email,
+    kilo_user_id: other.id,
+    email: conflicting.email,
+    avatar_url: '',
+  });
+  for (const fixture of [quarantined, noOAuth, conflicting])
     expect(
       await (
         await call(
@@ -676,6 +685,47 @@ it('refuses a step-up collision the mailbox fences would refuse', async () => {
         )
       ).json()
     ).toEqual({ outcome: 'refused' });
+
+  const reserved = await seed('linkedin');
+  mockEmailReserved.mockResolvedValueOnce(true);
+  expect(
+    await (
+      await call(
+        { provider: 'google', subject: randomUUID(), emailHint: reserved.email },
+        stepUpHeaders()
+      )
+    ).json()
+  ).toEqual({ outcome: 'refused' });
+  expect(mockEmailReserved).toHaveBeenCalledWith(reserved.id, reserved.email);
+  mockEmailReserved.mockResolvedValueOnce(null);
+  expect(
+    await (
+      await call(
+        { provider: 'google', subject: randomUUID(), emailHint: reserved.email },
+        stepUpHeaders()
+      )
+    ).json()
+  ).toEqual({ outcome: 'retry' });
+
+  const held = await seed('linkedin');
+  await db.insert(uts_auth_import_handoffs).values({
+    id: randomUUID(),
+    user_id: held.id,
+    expires_at: new Date(Date.now() + 60_000).toISOString(),
+    cancelled: false,
+    receipt_provider: 'linkedin',
+    receipt_method: held.subject,
+    receipt_at: new Date().toISOString(),
+    hold_until: new Date(Date.now() + 60_000).toISOString(),
+  });
+  expect(
+    await (
+      await call(
+        { provider: 'google', subject: randomUUID(), emailHint: held.email },
+        stepUpHeaders()
+      )
+    ).json()
+  ).toEqual({ outcome: 'retry' });
 });
 
 it('refuses an email sign-in for an account with an active deletion request', async () => {

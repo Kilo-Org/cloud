@@ -49,8 +49,9 @@ export default function ClearUtsRecoveryButton({ userId }: { userId: string }) {
   );
 
   // Closing never waits on a hung request: the receipt id stays stored, so the next clear replays it.
+  // Reopening while that request is in flight keeps its pending state, so no second request starts.
   const onOpenChange = (open: boolean) => {
-    if (open) {
+    if (open && !clearMutation.isPending) {
       setReason('');
       setOperationId(readOrMintOperationId(window.localStorage, userId));
       clearMutation.reset();

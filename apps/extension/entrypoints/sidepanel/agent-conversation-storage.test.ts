@@ -1,5 +1,11 @@
+// @vitest-environment jsdom
 /* eslint-disable max-lines -- cohesive unit suite for conversation storage round-trip with schema validation */
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, renderHook, waitFor } from '@testing-library/react';
+import { createElement } from 'react';
+import type { PropsWithChildren } from 'react';
 import { describe, expect, it, vi } from 'vitest';
+import { setAccountScope } from '@/src/shared/account-scope';
 import {
   createConversationErrorEvent,
   createRemoteMcpToolCall,
@@ -21,10 +27,19 @@ vi.mock('#imports', () => ({
 }));
 
 // eslint-disable-next-line import/first
+import { storage } from '#imports';
+// eslint-disable-next-line import/first
 import {
   normalizeStoredConversationStore,
   toPersistedConversationStore,
+  useStoredAgentConversations,
 } from './agent-conversation-storage';
+
+const mockedStorage = storage as unknown as {
+  getItem: ReturnType<typeof vi.fn>;
+  removeItem: ReturnType<typeof vi.fn>;
+  setItem: ReturnType<typeof vi.fn>;
+};
 
 describe('remote MCP tool-call persistence round-trip', () => {
   it('survives a persist -> reload cycle without wiping the store', () => {
@@ -702,5 +717,166 @@ describe('error event persistence round-trip', () => {
         type: 'error',
       },
     ]);
+  });
+});
+
+const createValidStore = (conversationId: string): StoredAgentConversationStore => ({
+  activeConversationId: conversationId,
+  conversations: [
+    {
+      events: [createConversationErrorEvent({ title: 'Saved failure.' })],
+      id: conversationId,
+      title: 'Saved conversation',
+      updatedAt: '2026-07-01T00:00:00.000Z',
+    },
+  ],
+  openConversationIds: [conversationId],
+});
+
+const renderConversationStoreHook = () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { refetchOnWindowFocus: false, retry: false } },
+  });
+  const wrapper = ({ children }: PropsWithChildren) =>
+    createElement(QueryClientProvider, { client }, children);
+  return renderHook(() => useStoredAgentConversations(() => []), { wrapper });
+};
+
+describe('conversation store load and persistence', () => {
+  it('does not re-validate parsed conversation events while normalizing a store', () => {
+    const safeParseSpy = vi.spyOn(conversationEventsSchema, 'safeParse');
+    try {
+      const reloaded = normalizeStoredConversationStore(
+        toPersistedConversationStore(createValidStore('conversation-1'))
+      );
+
+      expect(reloaded?.conversations).toHaveLength(1);
+      expect(safeParseSpy).not.toHaveBeenCalled();
+    } finally {
+      safeParseSpy.mockRestore();
+    }
+  });
+
+  it('skips legacy reads and removals when the current store is valid', async () => {
+    setAccountScope(null);
+    vi.clearAllMocks();
+    const currentStore = createValidStore('current');
+    mockedStorage.getItem.mockImplementation(async (key: string) =>
+      key === 'local:kiloAgentConversations' ? currentStore : null
+    );
+    mockedStorage.setItem.mockImplementation(async () => {});
+    mockedStorage.removeItem.mockImplementation(async () => {});
+
+    const { result } = renderConversationStoreHook();
+    await waitFor(() => {
+      expect(result.current[2]).toBe(true);
+    });
+    await waitFor(() => {
+      expect(storage.setItem).toHaveBeenCalledTimes(1);
+    });
+
+    expect(storage.getItem).toHaveBeenCalledTimes(1);
+    expect(storage.getItem).toHaveBeenCalledWith('local:kiloAgentConversations');
+    expect(storage.removeItem).not.toHaveBeenCalled();
+  });
+
+  it('persists migrated legacy events before removing the legacy key once', async () => {
+    setAccountScope(null);
+    vi.clearAllMocks();
+    const legacyEvents = [createConversationErrorEvent({ title: 'Legacy failure.' })];
+    const safeParseSpy = vi.spyOn(conversationEventsSchema, 'safeParse');
+    const order: string[] = [];
+    mockedStorage.getItem.mockImplementation(async (key: string) =>
+      key === 'local:kiloAgentConversation' ? legacyEvents : null
+    );
+    mockedStorage.setItem.mockImplementation(async () => {
+      order.push('setItem');
+    });
+    mockedStorage.removeItem.mockImplementation(async () => {
+      order.push('removeItem');
+    });
+
+    try {
+      const { result } = renderConversationStoreHook();
+      await waitFor(() => {
+        expect(result.current[2]).toBe(true);
+      });
+      await waitFor(() => {
+        expect(storage.removeItem).toHaveBeenCalledTimes(1);
+      });
+
+      expect(storage.getItem).toHaveBeenCalledTimes(2);
+      expect(storage.getItem).toHaveBeenLastCalledWith('local:kiloAgentConversation');
+      expect(safeParseSpy).toHaveBeenCalledTimes(1);
+      expect(storage.removeItem).toHaveBeenCalledWith('local:kiloAgentConversation');
+      expect(order).toStrictEqual(['setItem', 'removeItem']);
+
+      act(() => {
+        result.current[1](previous => ({
+          ...previous,
+          activeConversationId: previous.activeConversationId,
+        }));
+      });
+      await waitFor(() => {
+        expect(storage.setItem).toHaveBeenCalledTimes(2);
+      });
+      expect(storage.removeItem).toHaveBeenCalledTimes(1);
+    } finally {
+      safeParseSpy.mockRestore();
+    }
+  });
+
+  it('skips legacy removal when neither store has a value', async () => {
+    setAccountScope(null);
+    vi.clearAllMocks();
+    mockedStorage.getItem.mockImplementation(async () => null);
+    mockedStorage.setItem.mockImplementation(async () => {});
+    mockedStorage.removeItem.mockImplementation(async () => {});
+
+    const { result } = renderConversationStoreHook();
+    await waitFor(() => {
+      expect(result.current[2]).toBe(true);
+    });
+    await waitFor(() => {
+      expect(storage.setItem).toHaveBeenCalledTimes(1);
+    });
+
+    expect(storage.getItem).toHaveBeenCalledTimes(2);
+    expect(storage.removeItem).not.toHaveBeenCalled();
+  });
+
+  it('keeps the account-scoped keys captured before awaiting persistence', async () => {
+    setAccountScope('alice');
+    vi.clearAllMocks();
+    let resolveSetItem: (() => void) | undefined;
+    const pendingSetItem = new Promise<void>(resolve => {
+      resolveSetItem = resolve;
+    });
+    const legacyEvents = [createConversationErrorEvent({ title: 'Legacy failure.' })];
+    mockedStorage.getItem.mockImplementation(async (key: string) =>
+      key === 'local:kiloAgentConversation:alice' ? legacyEvents : null
+    );
+    mockedStorage.setItem.mockImplementation(() => pendingSetItem);
+    mockedStorage.removeItem.mockImplementation(async () => {});
+
+    try {
+      renderConversationStoreHook();
+      await waitFor(() => {
+        expect(storage.setItem).toHaveBeenCalledTimes(1);
+      });
+      setAccountScope('bob');
+      resolveSetItem?.();
+      await waitFor(() => {
+        expect(storage.removeItem).toHaveBeenCalledTimes(1);
+      });
+
+      expect(storage.setItem).toHaveBeenCalledWith(
+        'local:kiloAgentConversations:alice',
+        expect.any(Object)
+      );
+      expect(storage.removeItem).toHaveBeenCalledWith('local:kiloAgentConversation:alice');
+    } finally {
+      setAccountScope(null);
+    }
   });
 });

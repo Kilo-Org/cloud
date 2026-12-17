@@ -16,11 +16,11 @@ import {
 import type { IdentityStore } from '../db/client';
 import type { FeedEntry } from '../revocation/entries';
 import type { ImportContinuity } from './import-continuity';
-import { accountEmail } from '../sso-authority/prefetch';
 import type { OrgAuthority, SsoAuthority } from '../sso-authority/ports';
 import { ssoAuthorityForConnection, ssoAuthorityForOrganization } from '../sso-authority/ports';
 import { abortedImport, importAccountRows } from './account-import';
 import {
+  credentialAuthorityPrefetchOf,
   requiredSsoOrganization,
   resolveUnmirroredWorkos,
   unmirroredWorkosOf,
@@ -351,12 +351,21 @@ export function identityStoreSubjects(
     },
 
     syncPrimaryEmail: async input => {
-      // The live answers are read before the transaction, so no lock spans a Web call.
-      const required = policyOf(
-        await requiredSsoOrganization(ports.sso ?? null, input.primaryEmail)
-      );
-      const connections = await store.drizzle(db => unmirroredWorkosOf(db, input.subject));
-      const unmirrored = await resolveUnmirroredWorkos(ports.sso ?? null, connections);
+      const sso = ports.sso ?? null;
+      // No authority port can never confirm the domain policy: fail before touching the DB.
+      if (sso === null) orgAuthorityUnavailable();
+      // The live policy answer and the DB/resolve read are independent and run in parallel before
+      // the transaction, so no lock spans a Web call. Settlement order replays the original
+      // precedence: the required policy (including its unavailable refusal) before unmirrored.
+      const connections = store.drizzle(db => unmirroredWorkosOf(db, input.subject));
+      const [requiredSettled, unmirroredSettled] = await Promise.allSettled([
+        requiredSsoOrganization(sso, input.primaryEmail),
+        connections.then(ids => resolveUnmirroredWorkos(sso, ids)),
+      ]);
+      if (requiredSettled.status === 'rejected') throw requiredSettled.reason;
+      const required = policyOf(requiredSettled.value);
+      if (unmirroredSettled.status === 'rejected') throw unmirroredSettled.reason;
+      const unmirrored = unmirroredSettled.value;
       return await store.transaction(async tx => {
         const result = await syncPrimaryEmail(tx, input, required, unmirrored);
         if (input.workload === 'web' && input.move === 'unconfirmed' && 'feedEntries' in result)
@@ -372,11 +381,20 @@ export function identityStoreSubjects(
 
     syncCredentialRemoval: async input => {
       const subject = input.request.subject;
-      const connections = await store.drizzle(db => unmirroredWorkosOf(db, subject));
-      const unmirrored = await resolveUnmirroredWorkos(ports.sso ?? null, connections);
-      const email = await store.drizzle(db => accountEmail(db, subject));
-      const required =
-        email === null ? null : await requiredSsoOrganization(ports.sso ?? null, email);
+      const sso = ports.sso ?? null;
+      // One query reads the account's email and its unmirrored WorkOS connections together,
+      // then the independent live answers run in parallel before the transaction.
+      const { email, connections } = await store.drizzle(db =>
+        credentialAuthorityPrefetchOf(db, subject)
+      );
+      const [unmirroredSettled, requiredSettled] = await Promise.allSettled([
+        resolveUnmirroredWorkos(sso, connections),
+        email === null ? null : requiredSsoOrganization(sso, email),
+      ]);
+      if (unmirroredSettled.status === 'rejected') throw unmirroredSettled.reason;
+      const unmirrored = unmirroredSettled.value;
+      if (requiredSettled.status === 'rejected') throw requiredSettled.reason;
+      const required = requiredSettled.value;
       return await store.transaction(async tx => {
         const result = await syncCredentialRemoval(
           tx,

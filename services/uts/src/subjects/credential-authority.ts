@@ -53,6 +53,40 @@ export async function unmirroredWorkosOf(db: UtsDb, subject: string): Promise<st
   return [...new Set(rows.flatMap(row => (row.connectionId === null ? [] : [row.connectionId])))];
 }
 
+/**
+ * The account's primary email and its unmirrored WorkOS connections in one query, before a
+ * transaction. The connection predicate lives in the LEFT JOIN's ON clause so a missing account
+ * still answers `{ email: null, connections: [] }` while an account without WorkOS methods keeps
+ * its email.
+ */
+export async function credentialAuthorityPrefetchOf(
+  db: UtsDb,
+  subject: string
+): Promise<{ email: string | null; connections: string[] }> {
+  const rows = await db
+    .select({ email: accounts.primaryEmail, connectionId: signInMethods.workosConnectionId })
+    .from(accounts)
+    .leftJoin(
+      signInMethods,
+      and(
+        eq(signInMethods.accountId, subject),
+        eq(signInMethods.provider, 'workos'),
+        isNotNull(signInMethods.workosConnectionId)
+      )
+    )
+    .where(eq(accounts.id, subject));
+  const first = rows[0];
+  if (first === undefined) return { email: null, connections: [] };
+  if (rows.length === 1)
+    return {
+      email: first.email,
+      connections: first.connectionId === null ? [] : [first.connectionId],
+    };
+  const connections = new Set<string>();
+  for (const row of rows) if (row.connectionId !== null) connections.add(row.connectionId);
+  return { email: first.email, connections: [...connections] };
+}
+
 /** Maps a live `OrgAuthority` answer for `connectionId` to the settlement `WorkosAnswer` shape. */
 export function workosAnswerOf(authority: OrgAuthority, connectionId: string): WorkosAnswer {
   if (authority.kind === 'ok' && authority.workosConnectionIds.includes(connectionId)) {
@@ -77,6 +111,13 @@ export async function resolveUnmirroredWorkos(
   sso: SsoAuthority | null,
   connections: readonly string[]
 ): Promise<UnmirroredWorkos> {
+  if (connections.length === 0) return new Map();
+  if (connections.length === 1) {
+    const connectionId = connections[0];
+    const authority: OrgAuthority =
+      sso !== null ? await ssoAuthorityForConnection(sso, connectionId) : { kind: 'unavailable' };
+    return new Map([[connectionId, workosAnswerOf(authority, connectionId)]]);
+  }
   const answers = await Promise.all(
     [...new Set(connections)].map(async connectionId => {
       const authority: OrgAuthority =

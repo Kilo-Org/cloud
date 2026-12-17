@@ -1,6 +1,6 @@
 import type { Part, StoredMessage } from '@kilocode/cloud-agent-sdk';
 import type { GroupedConversationItem } from '@/src/shared/agent-conversation';
-import { getToolImage } from '@/src/shared/agent-tool-images';
+import { getToolImage, getToolImagesRevision } from '@/src/shared/agent-tool-images';
 
 /** CLI snapshot-init progress injected as a synthetic text part.
  *  Extension-owned mirror of `apps/mobile/src/components/agents/part-types.ts:15`. */
@@ -114,19 +114,96 @@ const toConversationItem = (
   return undefined;
 };
 
+type CachedMessage = {
+  info: StoredMessage['info'];
+  parts: StoredMessage['parts'];
+  items: GroupedConversationItem[];
+  toolImagesRevision: number | undefined;
+};
+
+type CachedPart = {
+  item: GroupedConversationItem | undefined;
+  role: StoredMessage['info']['role'] | undefined;
+  toolImagesRevision: number | undefined;
+};
+
+const messageCache = new WeakMap<StoredMessage, CachedMessage>();
+const partCache = new WeakMap<Part, CachedPart>();
+
+const isCompletedToolPart = (part: Part): boolean =>
+  part.type === 'tool' &&
+  part.state.status !== 'pending' &&
+  part.state.status !== 'running' &&
+  part.state.status !== 'error';
+
 /**
  * Map stored agent messages to the shared conversation items the browser
  * renderer consumes. Parts keep their stored order within each message.
+ * Unchanged messages and parts are served from WeakMap caches so streaming
+ * frames only convert the parts that changed.
  */
 export const toAgentConversationItems = (messages: StoredMessage[]): GroupedConversationItem[] => {
   const items: GroupedConversationItem[] = [];
+  const toolImagesRevision = getToolImagesRevision();
 
   for (const message of messages) {
-    for (const part of message.parts) {
-      const item = toConversationItem(message, part);
-      if (item !== undefined) {
+    const cachedMessage = messageCache.get(message);
+    if (
+      cachedMessage !== undefined &&
+      cachedMessage.info === message.info &&
+      cachedMessage.parts === message.parts &&
+      (cachedMessage.toolImagesRevision === undefined ||
+        cachedMessage.toolImagesRevision === toolImagesRevision)
+    ) {
+      for (const item of cachedMessage.items) {
         items.push(item);
       }
+      continue;
+    }
+
+    const messageItems: GroupedConversationItem[] = [];
+    let hasCompletedTool = false;
+
+    for (const part of message.parts) {
+      const cachedPart = partCache.get(part);
+      if (
+        cachedPart !== undefined &&
+        (part.type !== 'text' || cachedPart.role === message.info.role) &&
+        (cachedPart.toolImagesRevision === undefined ||
+          cachedPart.toolImagesRevision === toolImagesRevision)
+      ) {
+        if (cachedPart.item !== undefined) {
+          messageItems.push(cachedPart.item);
+        }
+        if (cachedPart.toolImagesRevision !== undefined) {
+          hasCompletedTool = true;
+        }
+        continue;
+      }
+
+      const item = toConversationItem(message, part);
+      const completedTool = isCompletedToolPart(part);
+      partCache.set(part, {
+        item,
+        role: part.type === 'text' ? message.info.role : undefined,
+        toolImagesRevision: completedTool ? toolImagesRevision : undefined,
+      });
+      if (item !== undefined) {
+        messageItems.push(item);
+      }
+      if (completedTool) {
+        hasCompletedTool = true;
+      }
+    }
+
+    messageCache.set(message, {
+      info: message.info,
+      items: messageItems,
+      parts: message.parts,
+      toolImagesRevision: hasCompletedTool ? toolImagesRevision : undefined,
+    });
+    for (const item of messageItems) {
+      items.push(item);
     }
   }
 

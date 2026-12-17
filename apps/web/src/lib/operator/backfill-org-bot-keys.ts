@@ -7,7 +7,11 @@ import { UTS_AUTHORITY_SCOPE, UTS_ENDPOINTS } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import type { OperatorBatchContext, OperatorBatchResult } from '@/lib/operator/operator-route';
-import { createOrganizationServiceAccount } from '@/lib/service-accounts/service-account-service';
+import {
+  createOrganizationServiceAccount,
+  ServiceAccountLimitReachedError,
+  ServiceAccountNotFoundError,
+} from '@/lib/service-accounts/service-account-service';
 
 const DEFAULT_SA_NAME = 'Default Service Account';
 const DEFAULT_SA_DESCRIPTION =
@@ -80,6 +84,7 @@ export async function runBackfillOrgBotKeysBatch(
     service_accounts_reused: 0,
     bot_keys_bound: 0,
     skipped_deleted_orgs: 0,
+    skipped_limit_reached: 0,
   };
 
   for (const entry of listed.orgs) {
@@ -140,19 +145,30 @@ export async function runBackfillOrgBotKeysBatch(
       .orderBy(asc(organization_service_accounts.created_at))
       .limit(1);
 
-    const resolution = existing
-      ? { kind: 'reused' as const, botUserId: existing.kiloUserId }
-      : {
-          kind: 'created' as const,
-          botUserId: (
-            await createOrganizationServiceAccount({
-              organizationId: entry.orgId,
-              name: DEFAULT_SA_NAME,
-              description: DEFAULT_SA_DESCRIPTION,
-              createdByUserId: null,
-            })
-          ).kiloUserId,
-        };
+    let resolution: { kind: 'reused' | 'created'; botUserId: string };
+    if (existing) {
+      resolution = { kind: 'reused', botUserId: existing.kiloUserId };
+    } else {
+      try {
+        const created = await createOrganizationServiceAccount({
+          organizationId: entry.orgId,
+          name: DEFAULT_SA_NAME,
+          description: DEFAULT_SA_DESCRIPTION,
+          createdByUserId: null,
+        });
+        resolution = { kind: 'created', botUserId: created.kiloUserId };
+      } catch (error) {
+        if (error instanceof ServiceAccountLimitReachedError) {
+          counts.skipped_limit_reached += 1;
+          continue;
+        }
+        if (error instanceof ServiceAccountNotFoundError) {
+          counts.skipped_deleted_orgs += 1;
+          continue;
+        }
+        throw error;
+      }
+    }
 
     if (resolution.kind === 'created') {
       counts.service_accounts_created += 1;

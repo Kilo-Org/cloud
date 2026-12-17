@@ -489,6 +489,8 @@ async function botKeyRoute(
           return dependencyUnavailable(2);
         case 'gate_required':
           return gateRequiredResponse();
+        default:
+          return dependencyUnavailable(2);
       }
     }
     case 'oidc_policies': {

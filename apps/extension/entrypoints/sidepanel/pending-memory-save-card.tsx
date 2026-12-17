@@ -10,6 +10,7 @@ import {
   classifySaveError,
   deriveNoteCharacterCount,
   deriveSaveCardState,
+  formatDraftSelectionHiddenNotice,
 } from './pending-memory-save-card-state';
 import { settingsDialogOpenAtom } from './settings-dialog-state';
 import { useAgentMemories } from './use-agent-memories';
@@ -33,6 +34,7 @@ export const PendingMemorySaveCard = (): JSX.Element | null => {
   const [note, setNote] = useState('');
   const [isSaving, setIsSaving] = useState(false);
   const [fullOutcome, setFullOutcome] = useState(false);
+  const [isSelectionExpanded, setIsSelectionExpanded] = useState(false);
   const lastDraftKeyRef = useRef<string | null>(null);
   const noteTextareaRef = useRef<HTMLTextAreaElement>(null);
   const focusedDraftKeyRef = useRef<string | null>(null);
@@ -41,6 +43,7 @@ export const PendingMemorySaveCard = (): JSX.Element | null => {
     if (pendingDraft === undefined) {
       lastDraftKeyRef.current = null;
       focusedDraftKeyRef.current = null;
+      setIsSelectionExpanded(false);
       return;
     }
 
@@ -49,6 +52,7 @@ export const PendingMemorySaveCard = (): JSX.Element | null => {
       setSaveError(undefined);
       setNote(pendingDraft.note ?? '');
       setFullOutcome(false);
+      setIsSelectionExpanded(false);
     }
 
     lastDraftKeyRef.current = draftKey;
@@ -90,6 +94,7 @@ export const PendingMemorySaveCard = (): JSX.Element | null => {
     setSaveError(undefined);
     setNote('');
     setFullOutcome(false);
+    setIsSelectionExpanded(false);
     reload();
   };
 
@@ -105,6 +110,7 @@ export const PendingMemorySaveCard = (): JSX.Element | null => {
     }
 
     setIsSaving(true);
+    setIsSelectionExpanded(false);
     try {
       const trimmedNote = note.trim();
       const finalDraft: PendingAgentMemoryDraft = {
@@ -150,6 +156,8 @@ export const PendingMemorySaveCard = (): JSX.Element | null => {
   };
 
   const noteCount = deriveNoteCharacterCount(note);
+  const selectionPreview =
+    pendingDraft === undefined ? undefined : buildDraftSelectionPreview(pendingDraft.text);
 
   return (
     <div
@@ -207,13 +215,32 @@ export const PendingMemorySaveCard = (): JSX.Element | null => {
                   </div>
                 ) : null}
 
-                {pendingDraft === undefined ? null : (
+                {pendingDraft === undefined || selectionPreview === undefined ? null : (
                   <>
                     <div className="space-y-1">
                       <p className="type-label text-foreground-muted">Selection</p>
                       <p className="type-body whitespace-pre-wrap break-words text-foreground">
-                        {buildDraftSelectionPreview(pendingDraft.text)}
+                        {isSelectionExpanded ? pendingDraft.text : selectionPreview.preview}
                       </p>
+                      {selectionPreview.isTruncated ? (
+                        <>
+                          {isSelectionExpanded ? null : (
+                            <p className="type-label text-foreground-muted">
+                              {formatDraftSelectionHiddenNotice(selectionPreview)}
+                            </p>
+                          )}
+                          <button
+                            aria-expanded={isSelectionExpanded}
+                            className={`${secondaryButtonClass} self-start`}
+                            onClick={() => {
+                              setIsSelectionExpanded(expanded => !expanded);
+                            }}
+                            type="button"
+                          >
+                            {isSelectionExpanded ? 'Show less' : 'Show full selection'}
+                          </button>
+                        </>
+                      ) : null}
                       {pendingDraft.truncated === true ? (
                         <p className="type-label text-foreground-muted">{TRUNCATION_NOTICE}</p>
                       ) : null}
@@ -243,7 +270,7 @@ export const PendingMemorySaveCard = (): JSX.Element | null => {
               </div>
             </div>
 
-            {pendingDraft === undefined ? null : (
+            {pendingDraft === undefined || selectionPreview === undefined ? null : (
               <div className="mt-3 flex shrink-0 justify-end gap-2">
                 <button className={secondaryButtonClass} onClick={handleCancel} type="button">
                   Cancel

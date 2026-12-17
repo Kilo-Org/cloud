@@ -9,6 +9,7 @@ import {
   classifySaveError,
   deriveNoteCharacterCount,
   deriveSaveCardState,
+  formatDraftSelectionHiddenNotice,
 } from './pending-memory-save-card-state';
 
 const draft = (overrides: Partial<PendingAgentMemoryDraft> = {}): PendingAgentMemoryDraft => ({
@@ -171,12 +172,60 @@ describe('save error classification', () => {
 });
 
 describe('draft selection preview', () => {
-  it('returns the first three lines', () => {
-    expect(buildDraftSelectionPreview('a\nb\nc\nd\ne')).toBe('a\nb\nc');
+  it('returns the first three lines and hidden content metadata', () => {
+    expect(buildDraftSelectionPreview('a\nb\nc\nd\ne')).toStrictEqual({
+      hiddenChars: 4,
+      hiddenLines: 2,
+      isTruncated: true,
+      preview: 'a\nb\nc',
+      totalLines: 5,
+    });
   });
 
-  it('returns the full text when fewer than three lines', () => {
-    expect(buildDraftSelectionPreview('only one')).toBe('only one');
+  it('counts CRLF characters in the hidden portion', () => {
+    expect(buildDraftSelectionPreview('a\r\nb\r\nc\r\nd\r\ne')).toStrictEqual({
+      hiddenChars: 6,
+      hiddenLines: 2,
+      isTruncated: true,
+      preview: 'a\nb\nc',
+      totalLines: 5,
+    });
+  });
+
+  it('does not treat a trailing newline as a hidden line', () => {
+    expect(buildDraftSelectionPreview('a\nb\nc\n')).toStrictEqual({
+      hiddenChars: 0,
+      hiddenLines: 0,
+      isTruncated: false,
+      preview: 'a\nb\nc',
+      totalLines: 3,
+    });
+  });
+
+  it('returns the full text with no truncation when three or fewer lines', () => {
+    expect(buildDraftSelectionPreview('only one')).toStrictEqual({
+      hiddenChars: 0,
+      hiddenLines: 0,
+      isTruncated: false,
+      preview: 'only one',
+      totalLines: 1,
+    });
+    expect(buildDraftSelectionPreview('a\nb\nc')).toStrictEqual({
+      hiddenChars: 0,
+      hiddenLines: 0,
+      isTruncated: false,
+      preview: 'a\nb\nc',
+      totalLines: 3,
+    });
+  });
+
+  it('formats singular and plural hidden-content notices', () => {
+    expect(formatDraftSelectionHiddenNotice({ hiddenChars: 1, hiddenLines: 1 })).toContain(
+      '1 more line (1 character) hidden'
+    );
+    expect(formatDraftSelectionHiddenNotice({ hiddenChars: 12, hiddenLines: 2 })).toContain(
+      '2 more lines (12 characters) hidden'
+    );
   });
 });
 

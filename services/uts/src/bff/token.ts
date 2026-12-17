@@ -15,7 +15,6 @@ import {
   multipleClientAuthentication,
   required,
   signMinted,
-  tokenEndpointUrl,
   tokenSelection,
 } from '../oauth/token-endpoint';
 import { jsonResponse } from '../responses';
@@ -203,7 +202,7 @@ export async function handleWebClientToken(
     const auth = await authenticateWebClient(
       params,
       keys,
-      { issuer: deps.config.endpoints.issuer, endpointUrl: tokenEndpointUrl(deps.config) },
+      deps.config.endpoints.issuer,
       Math.floor(deps.now() / 1000)
     );
     if (auth.status === 'absent') return null;

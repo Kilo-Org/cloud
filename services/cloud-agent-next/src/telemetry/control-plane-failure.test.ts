@@ -163,6 +163,13 @@ const cases: ReadonlyArray<
     'admission_billing_unavailable',
   ],
   ['billing_unavailable', 'accepted', 'failed', 'pre_dispatch', 'admission_billing_unavailable'],
+  [
+    'compute_admission_unavailable',
+    'pre_dispatch',
+    'failed',
+    'pre_dispatch',
+    'admission_billing_unavailable',
+  ],
   ['agent_unavailable', 'pre_dispatch', 'failed', 'pre_dispatch', 'kilo_server_failed'],
   ['agent_unavailable', 'accepted', 'failed', 'post_dispatch_no_activity', 'wrapper_disconnected'],
   ['connection_lost', 'accepted', 'failed', 'post_dispatch_no_activity', 'wrapper_disconnected'],

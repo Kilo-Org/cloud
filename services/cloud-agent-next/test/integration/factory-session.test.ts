@@ -694,32 +694,43 @@ it.each([
 ])('uses the shared STS and UTS deadline for a $expected Session verification', async input => {
   const { stub, register } = await setup();
   await register();
-  await runInDurableObject(stub, instance => {
-    instance.env.ENVIRONMENT = 'development';
-    const sts = createTestStsDouble();
-    instance.env.STS = {
-      ...sts,
-      async mintTokens(request, proof) {
-        await scheduler.wait(3_500);
-        return sts.mintTokens(request, proof);
-      },
-    };
-  });
   const { verifyFactoryGrant: realVerify } = await vi.importActual<{
     verifyFactoryGrant: typeof verifyFactoryGrant;
   }>('../../src/v1/factory-workflow.js');
   verify.mockImplementation(realVerify);
-  const uts = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
-    if (!init?.signal) throw new Error('Missing UTS verification deadline');
-    await scheduler.wait(input.utsDelayMs, { signal: init.signal });
-    return Response.json({ factory: binding });
-  });
 
-  await expect(
-    runInDurableObject(stub, instance => instance['currentFactoryGrant']())
-  ).resolves.toBe(input.expected);
-  expect(uts).toHaveBeenCalledTimes(1);
-  expect(uts.mock.calls[0]?.[1]?.signal?.aborted).toBe(input.expected === 'unavailable');
+  await runInDurableObject(stub, async instance => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms => {
+        const controller = new AbortController();
+        setTimeout(() => controller.abort(new DOMException('Timed out', 'TimeoutError')), ms);
+        return controller.signal;
+      });
+      instance.env.ENVIRONMENT = 'development';
+      const sts = createTestStsDouble();
+      instance.env.STS = {
+        ...sts,
+        async mintTokens(request, proof) {
+          await new Promise<void>(resolve => setTimeout(resolve, 3_500));
+          return sts.mintTokens(request, proof);
+        },
+      };
+      const uts = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+        if (!init?.signal) throw new Error('Missing UTS verification deadline');
+        await new Promise<void>(resolve => setTimeout(resolve, input.utsDelayMs));
+        init.signal.throwIfAborted();
+        return Response.json({ factory: binding });
+      });
+
+      const verification = instance['currentFactoryGrant']();
+      await vi.advanceTimersByTimeAsync(8_000);
+      await expect(verification).resolves.toBe(input.expected);
+      expect(uts).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 it.each(['ready', 'prepare mismatch', 'status mismatch', 'unavailable'] as const)(

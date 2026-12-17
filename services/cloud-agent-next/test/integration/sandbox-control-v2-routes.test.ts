@@ -814,7 +814,8 @@ describe('SandboxControlV2 routes and forwarding', () => {
     const held = Promise.withResolvers<void>();
     const lostResponse = Promise.withResolvers<void>();
     let heldEntered = false;
-    const retryDeliveries: Array<{ id: string; expiresAt: number } | undefined> = [];
+    const retryAttempts: Array<{ delivery: { id: string; expiresAt: number }; startedAt: number }> =
+      [];
     await runInDurableObject(stub, instance => {
       instance.sessionPeerFor = (_owner, sessionId) => {
         const target = peer.forSession(sessionId);
@@ -826,8 +827,9 @@ describe('SandboxControlV2 routes and forwarding', () => {
               await held.promise;
             }
             if (notification.events.some(event => event.properties.text === 'retry')) {
-              retryDeliveries.push(notification.delivery);
-              if (retryDeliveries.length === 1) return lostResponse.promise;
+              if (!notification.delivery) throw new Error('Missing transcript delivery');
+              retryAttempts.push({ delivery: notification.delivery, startedAt: Date.now() });
+              if (retryAttempts.length === 1) return lostResponse.promise;
             }
             await target.onEvents(notification);
           },
@@ -874,20 +876,19 @@ describe('SandboxControlV2 routes and forwarding', () => {
       sessionId: SESSION,
       events: [{ type: 'text', properties: { text: 'retry' } }],
     });
-    await waitFor(
-      () =>
-        expect(
-          peer.events.flatMap(entry =>
-            entry.notification.events.map(event => event.properties.text)
-          )
-        ).toEqual(['held', 'a', 'b', 'retry']),
-      { timeout: 4_000 }
+    await waitFor(() =>
+      expect(
+        peer.events.flatMap(entry => entry.notification.events.map(event => event.properties.text))
+      ).toEqual(['held', 'a', 'b', 'retry'])
     );
-    expect(retryDeliveries).toHaveLength(2);
-    expect(retryDeliveries[0]).toEqual({ id: expect.any(String), expiresAt: expect.any(Number) });
-    expect(retryDeliveries[1]).toEqual(retryDeliveries[0]);
     await releaseGate(stub, lostResponse.resolve);
     wrapper.close();
+    expect(retryAttempts).toHaveLength(2);
+    const [first, retry] = retryAttempts;
+    expect(first.delivery).toEqual({ id: expect.any(String), expiresAt: expect.any(Number) });
+    expect(retry.delivery).toEqual(first.delivery);
+    expect(first.startedAt).toBeLessThan(first.delivery.expiresAt);
+    expect(retry.startedAt).toBeGreaterThanOrEqual(first.delivery.expiresAt);
   });
 
   it('release retires queued notifications and reconstruction restores no in-memory backlog', async () => {

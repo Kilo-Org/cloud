@@ -53,6 +53,7 @@ export type AwsStackProxyEgressCount = z.infer<typeof awsStackProxyEgressCountSc
 export const awsStackProxyEgressDiagnosticsSchema = z
   .object({
     intervalMs: z.number().int().min(1).max(3_600_000),
+    endedAt: z.iso.datetime(),
     counts: z.array(awsStackProxyEgressCountSchema).max(64),
   })
   .strict();

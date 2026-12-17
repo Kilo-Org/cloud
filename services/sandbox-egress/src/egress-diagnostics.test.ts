@@ -8,7 +8,7 @@ import {
 } from './egress-diagnostics.js';
 import { createPublicResolver } from './resolver.js';
 
-function collector() {
+function collector(now: () => number = () => Date.UTC(2026, 0, 1, 0, 0, 0)) {
   const logs: string[] = [];
   const reports: AwsStackProxyEgressDiagnostics[] = [];
   const diagnostics = createEgressDiagnostics({
@@ -16,6 +16,7 @@ function collector() {
     intervalMs: 3_600_000,
     log: line => logs.push(line),
     onReport: report => reports.push(report),
+    now,
   });
   return { diagnostics, logs, reports };
 }
@@ -63,6 +64,7 @@ describe('egress diagnostics', () => {
 
     expect(c.diagnostics.flush()).toEqual({
       intervalMs: 3_600_000,
+      endedAt: '2026-01-01T00:00:00.000Z',
       counts: [
         {
           reason: 'doh_resolution_failed',
@@ -92,6 +94,17 @@ describe('egress diagnostics', () => {
     expect(c.logs).toHaveLength(5);
     c.diagnostics.close();
     expect(c.logs).toHaveLength(6);
+  });
+
+  it('stamps each flushed interval with its own end time', () => {
+    let now = Date.UTC(2026, 0, 1, 0, 0, 0);
+    const c = collector(() => now);
+    c.diagnostics.record('listener_max_connections', undefined, 'https');
+    expect(c.diagnostics.flush()?.endedAt).toBe('2026-01-01T00:00:00.000Z');
+    now += 60_000;
+    c.diagnostics.record('listener_max_connections', undefined, 'https');
+    expect(c.diagnostics.flush()?.endedAt).toBe('2026-01-01T00:01:00.000Z');
+    c.diagnostics.close();
   });
 
   it('records a DNS timeout and ignores policy denials or client aborts', async () => {

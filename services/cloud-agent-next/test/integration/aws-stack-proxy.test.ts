@@ -135,7 +135,7 @@ describe('AWS stack proxy DO', () => {
     await expect(link.prove()).rejects.toThrow('Link closed with 4401');
   });
 
-  it('logs bounded egress failure diagnostics without identifying fields', async () => {
+  it('logs replayed egress failure diagnostics with their interval end time', async () => {
     await proxy.configure(stack);
     const link = await connect(proxy);
     const fields = vi.spyOn(logger, 'withFields').mockReturnValue(logger);
@@ -146,6 +146,7 @@ describe('AWS stack proxy DO', () => {
         type: 'egress_diagnostics',
         diagnostics: {
           intervalMs: 60_000,
+          endedAt: '2026-01-01T00:01:00.000Z',
           counts: [
             {
               reason: 'upstream_connect_or_tls_failed',
@@ -156,18 +157,44 @@ describe('AWS stack proxy DO', () => {
           ],
         },
       });
+      link.send({
+        type: 'egress_diagnostics',
+        diagnostics: {
+          intervalMs: 60_000,
+          endedAt: '2026-01-01T00:02:00.000Z',
+          counts: [
+            {
+              reason: 'audit_failed',
+              destinationBucket: 'models_dev',
+              protocol: 'http',
+              count: 5,
+            },
+          ],
+        },
+      });
       link.send({ type: 'heartbeat' });
       expect(await link.next('renew')).toMatchObject({ type: 'renew' });
-      await vi.waitFor(() =>
-        expect(fields.mock.calls.map(([value]) => value)).toContainEqual({
+      await vi.waitFor(() => {
+        const logged = fields.mock.calls.map(([value]) => value);
+        expect(logged).toContainEqual({
           logTag: 'aws_stack_proxy_egress_failures',
           reason: 'upstream_connect_or_tls_failed',
           destinationBucket: 'kilo_worker',
           protocol: 'https',
           count: 3,
           intervalMs: 60_000,
-        })
-      );
+          endedAt: '2026-01-01T00:01:00.000Z',
+        });
+        expect(logged).toContainEqual({
+          logTag: 'aws_stack_proxy_egress_failures',
+          reason: 'audit_failed',
+          destinationBucket: 'models_dev',
+          protocol: 'http',
+          count: 5,
+          intervalMs: 60_000,
+          endedAt: '2026-01-01T00:02:00.000Z',
+        });
+      });
       expect(warn).toHaveBeenCalledWith('AWS stack proxy egress failure diagnostics');
     } finally {
       fields.mockRestore();

@@ -160,6 +160,7 @@ export class AwsStackProxy extends DurableObject<Env> {
               protocol: count.protocol,
               count: count.count,
               intervalMs: message.diagnostics.intervalMs,
+              endedAt: message.diagnostics.endedAt,
             })
             .warn('AWS stack proxy egress failure diagnostics');
         }

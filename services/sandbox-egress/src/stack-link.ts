@@ -31,6 +31,7 @@ import { createGrantRegistry } from './grants.js';
 
 /** The subset of the WHATWG WebSocket that the link uses. */
 export type LinkSocket = {
+  readonly readyState: number;
   send(data: string): void;
   close(code?: number, reason?: string): void;
   addEventListener(type: 'open' | 'close' | 'error', listener: () => void): void;
@@ -39,6 +40,7 @@ export type LinkSocket = {
 
 const MAX_MESSAGE_BYTES = 4 * 1024 * 1024;
 const PROTOCOL_ERROR = 4400;
+const SOCKET_OPEN = 1;
 /** Keep the last ten unsent intervals while the Worker link is disconnected. */
 export const MAX_PENDING_EGRESS_DIAGNOSTICS = 10;
 
@@ -329,6 +331,7 @@ export function createStackLink(input: {
 
   function flushPendingEgressDiagnostics(socket: LinkSocket) {
     while (pendingEgressDiagnostics.length > 0) {
+      if (socket.readyState !== SOCKET_OPEN) return;
       try {
         send(socket, pendingEgressDiagnostics[0]);
       } catch {
@@ -453,7 +456,7 @@ export function createStackLink(input: {
       const message: EgressDiagnosticsMessage = { type: 'egress_diagnostics', diagnostics };
       if (!awsStackProxyMessageSchema.safeParse(message).success) return false;
       const socket = ready;
-      if (socket && pendingEgressDiagnostics.length === 0) {
+      if (socket && socket.readyState === SOCKET_OPEN && pendingEgressDiagnostics.length === 0) {
         try {
           send(socket, message);
           return true;
@@ -463,7 +466,7 @@ export function createStackLink(input: {
         }
       }
       queueEgressDiagnostics(message);
-      if (socket) flushPendingEgressDiagnostics(socket);
+      if (socket && socket.readyState === SOCKET_OPEN) flushPendingEgressDiagnostics(socket);
       return pendingEgressDiagnostics.length === 0;
     },
   };

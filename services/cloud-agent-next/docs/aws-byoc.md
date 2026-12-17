@@ -106,11 +106,12 @@ The proxy sends one bounded egress failure diagnostics message per minute over t
 `tunnel_closed_before_response`), the destination host
 family (`kilo_worker`, `models_dev`, `scm`, `other` or `unknown`) and the protocol. It carries
 no hostnames, URLs, headers, tokens or payloads. The Worker logs every nonzero counter with
-`logTag: aws_stack_proxy_egress_failures`; the proxy also writes the aggregate and one
-rate-limited first-failure line per key to its journal (`aws_stack_proxy_egress_failures` and
-`aws_stack_proxy_egress_failure`). Diagnostics change no listener cap, policy decision or
-timeout. Unsent intervals are retained in memory across a brief Worker link outage and sent
-after reconnect, up to ten intervals.
+`logTag: aws_stack_proxy_egress_failures` and the interval's `endedAt` time; the proxy also writes
+the aggregate and one rate-limited first-failure line per key to its journal
+(`aws_stack_proxy_egress_failures` and `aws_stack_proxy_egress_failure`). Diagnostics change no
+listener cap, policy decision or timeout. Unsent intervals are retained in memory across a brief
+Worker link outage, including sends attempted while the socket is closing, and sent after
+reconnect up to ten intervals.
 
 ## Personal commit signing
 

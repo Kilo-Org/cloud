@@ -119,8 +119,10 @@ export function createEgressDiagnostics(input: {
   intervalMs?: number;
   onReport?: (report: AwsStackProxyEgressDiagnostics) => void;
   log?: (line: string) => void;
+  now?: () => number;
 }): EgressDiagnostics {
   const intervalMs = input.intervalMs ?? DEFAULT_INTERVAL_MS;
+  const now = input.now ?? Date.now;
   const log = input.log ?? ((line: string) => console.warn(line));
   const counts = new Map<string, AwsStackProxyEgressCount>();
   const warned = new Set<string>();
@@ -130,6 +132,7 @@ export function createEgressDiagnostics(input: {
     if (counts.size === 0) return undefined;
     const report: AwsStackProxyEgressDiagnostics = {
       intervalMs,
+      endedAt: new Date(now()).toISOString(),
       counts: [...counts.values()].sort((a, b) =>
         `${a.reason}:${a.destinationBucket}:${a.protocol}`.localeCompare(
           `${b.reason}:${b.destinationBucket}:${b.protocol}`

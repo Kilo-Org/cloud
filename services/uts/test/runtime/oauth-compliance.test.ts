@@ -533,7 +533,10 @@ describe('OAuth 2.1 standards compliance', () => {
     for (const name of ['client_id', 'state', 'scope'] as const) {
       let handed = false;
       const repeated = await call(
-        formRequest(`/authorize?${new URLSearchParams({ [name]: fields[name] })}`, fields),
+        formRequest(
+          `/authorize?${new URLSearchParams({ [name]: fields[name] }).toString()}`,
+          fields
+        ),
         oauthDeps(fakeGrants().access, {
           clients,
           handoff: async () => {
@@ -551,7 +554,7 @@ describe('OAuth 2.1 standards compliance', () => {
     // A hand-off page's own submission to the full query stays a POST with its body unread.
     let confirm: { method: string; decision: string | null } | null = null;
     const confirmed = await call(
-      formRequest(`/authorize?${new URLSearchParams(fields)}`, { decision: 'deny' }),
+      formRequest(`/authorize?${new URLSearchParams(fields).toString()}`, { decision: 'deny' }),
       oauthDeps(fakeGrants().access, {
         clients,
         handoff: async request => {
@@ -723,7 +726,11 @@ describe('OAuth 2.1 standards compliance', () => {
     ['a missing response_type', { response_type: [] }, 'invalid_request'],
     ['a repeated response_type', { response_type: ['code', 'code'] }, 'invalid_request'],
     ['another response_type', { response_type: ['token'] }, 'unsupported_response_type'],
-    ['a repeated scope', { scope: ['gateway:models.read', 'gateway:models.read'] }, 'invalid_request'],
+    [
+      'a repeated scope',
+      { scope: ['gateway:models.read', 'gateway:models.read'] },
+      'invalid_request',
+    ],
     ['a missing scope', { scope: [] }, 'invalid_scope'],
     ['an unknown scope', { scope: ['gateway:unknown.read'] }, 'invalid_scope'],
   ])('redirects %s back with its error', async (_name, change: Record<string, string[]>, error) => {
@@ -763,7 +770,9 @@ describe('OAuth 2.1 standards compliance', () => {
 
     const unknown = await call(
       formRequest('/revoke', { token: randomCredential(), client_id: 'kilo-cli' }),
-      oauthDeps(fakeGrants({ revoke: async () => ({ outcome: 'unknown', feedEntries: [] }) }).access)
+      oauthDeps(
+        fakeGrants({ revoke: async () => ({ outcome: 'unknown', feedEntries: [] }) }).access
+      )
     );
     expect(unknown.status).toBe(200);
   });

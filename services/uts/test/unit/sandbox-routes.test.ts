@@ -167,7 +167,9 @@ describe('the sandbox grant routes', () => {
       value
     );
     expect(anotherWorkload?.status).toBe(403);
-    expect(anotherWorkload?.headers.get('WWW-Authenticate')).toBeNull();
+    expect(anotherWorkload?.headers.get('WWW-Authenticate')).toBe(
+      'Bearer realm="uts", error="insufficient_scope"'
+    );
   });
 
   it('issue one grant with a canonical scope set, and answer an existing one the same', async () => {

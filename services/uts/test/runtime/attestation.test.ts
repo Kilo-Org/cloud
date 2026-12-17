@@ -197,7 +197,6 @@ describe('authorization endpoint', () => {
     expect(location.searchParams.get('error_description')).not.toContain('ATTEST_PLAY_INTEGRITY');
   });
 
-
   it('hands kilo-mobile to the sign-in where attestation is verified', async () => {
     const store = recordingStore(() => ({ outcome: 'invalid_grant' }));
     const { attestation } = await service(store.access);

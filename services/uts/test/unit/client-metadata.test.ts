@@ -382,19 +382,17 @@ describe('metadata fetch', () => {
       ),
       'document does not validate',
     ],
-    ...['d', 'p', 'q', 'dp', 'dq', 'qi', 'k', 'oth'].map(
-      (member): [string, Response, string] => [
-        `a published key carrying ${member}`,
-        json(
-          document({
-            jwks: {
-              keys: [{ kty: 'RSA', n: 'synthetic-n', e: 'AQAB', [member]: 'synthetic-private' }],
-            },
-          })
-        ),
-        'document does not validate',
-      ]
-    ),
+    ...['d', 'p', 'q', 'dp', 'dq', 'qi', 'k', 'oth'].map((member): [string, Response, string] => [
+      `a published key carrying ${member}`,
+      json(
+        document({
+          jwks: {
+            keys: [{ kty: 'RSA', n: 'synthetic-n', e: 'AQAB', [member]: 'synthetic-private' }],
+          },
+        })
+      ),
+      'document does not validate',
+    ]),
   ])('refuses %s', async (_name, response, reason) => {
     expect(await fetchClientMetadata(CLIENT_ID, null, answering(response).fetcher)).toEqual({
       kind: 'refused',

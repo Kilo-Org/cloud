@@ -1741,12 +1741,15 @@ describe('authorize for kilo-web', () => {
     expect(location.searchParams.get('state')).toBe('s-1');
   });
 
-  it('answers 503 on the page while the key set is unset', async () => {
+  it('redirects with temporarily_unavailable while the key set is unset after redirect_uri validation', async () => {
     const { response } = await authorize(authorizeUrl(), false, async () => ({
       status: 'unconfigured',
     }));
-    expect(response.status).toBe(503);
-    expect(response.headers.get('Location')).toBeNull();
+    expect(response.status).toBe(302);
+    const location = new URL(response.headers.get('Location') ?? '');
+    expect(location.searchParams.get('error')).toBe('temporarily_unavailable');
+    expect(location.searchParams.get('iss')).toBe(ISSUER);
+    expect(location.searchParams.get('state')).toBe('s-1');
   });
 });
 

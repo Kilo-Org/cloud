@@ -32,7 +32,7 @@ export function accountError(
   description: string,
   headers: Record<string, string> = {}
 ): Response {
-  const challenge =
+  const challenge: Record<string, string> =
     status === 403 && headers['WWW-Authenticate'] === undefined
       ? { 'WWW-Authenticate': FORBIDDEN_CHALLENGE }
       : {};

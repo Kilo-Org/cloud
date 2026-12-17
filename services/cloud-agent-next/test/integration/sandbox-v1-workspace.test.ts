@@ -3892,7 +3892,16 @@ describe('sandbox v1 workspace SCM admission', () => {
    * admission. On EC2 only the BYOC stack lookup is replaced; the instance record is stored as
    * the EC2 provider stores it.
    */
-  async function readySandbox(kind: Kind, testEnv: Record<string, unknown> = {}) {
+  async function readySandbox(
+    kind: Kind,
+    testEnv: Record<string, unknown> = {},
+    whilePreparing?: (sandbox: {
+      status: () => Promise<string | undefined>;
+      admit: (credential: string) => Promise<unknown>;
+      alias: string;
+      admitted: unknown;
+    }) => Promise<void>
+  ) {
     const { stub, provider } = await adoptedStub(
       {
         mode: 'repository',
@@ -3928,15 +3937,6 @@ describe('sandbox v1 workspace SCM admission', () => {
     if (frame?.type !== 'sandbox.prepare') throw new Error('Expected sandbox preparation');
     const alias = frame.credentials?.git?.token;
     if (alias === undefined) throw new Error('Expected a workspace alias');
-    wrapper.send({
-      type: 'sandbox.result',
-      requestId: frame.requestId,
-      ok: true,
-      result: { outcome: 'blank', setupExecuted: false },
-    });
-    await waitFor(async () =>
-      expect((await stub.getWorkspaceSandboxStatus()).workspace?.desiredState).toBe('ready')
-    );
     const admit = (credential: string, elsewhere = false) =>
       kind === 'aws-ec2'
         ? stub.admitAwsScm(
@@ -3964,6 +3964,22 @@ describe('sandbox v1 workspace SCM admission', () => {
             },
           }
         : { credential: expect.stringMatching(/^kgh2\./) };
+    // The wrapper clones before it answers the preparation, so admission must not wait for ready.
+    await whilePreparing?.({
+      status: async () => (await stub.getWorkspaceSandboxStatus()).workspace?.desiredState,
+      admit,
+      alias,
+      admitted,
+    });
+    wrapper.send({
+      type: 'sandbox.result',
+      requestId: frame.requestId,
+      ok: true,
+      result: { outcome: 'blank', setupExecuted: false },
+    });
+    await waitFor(async () =>
+      expect((await stub.getWorkspaceSandboxStatus()).workspace?.desiredState).toBe('ready')
+    );
     const refused = kind === 'aws-ec2' ? expect.objectContaining({ ok: false }) : null;
     return { stub, alias, admit, admitted, refused };
   }
@@ -4180,6 +4196,16 @@ describe('sandbox v1 workspace SCM admission', () => {
       const { admit, alias, admitted } = await readySandbox(kind);
       await expect(admit(alias)).resolves.toEqual(admitted);
       await expect(admit(alias)).resolves.toEqual(admitted);
+    });
+
+    it('admits the clone the wrapper runs before it answers the preparation', async () => {
+      let checked = false;
+      await readySandbox(kind, {}, async ({ status, admit, alias, admitted }) => {
+        expect(await status()).toBe('preparing');
+        await expect(admit(alias)).resolves.toEqual(admitted);
+        checked = true;
+      });
+      expect(checked).toBe(true);
     });
 
     it.each(refusals)('refuses %s', async (_case, attempt) => {

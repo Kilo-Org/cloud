@@ -1254,6 +1254,7 @@ const runScriptingPageScript = async ({
     skipSerializabilityCheck: true,
     tabId,
     timeoutMs,
+    world: 'MAIN',
   });
 
   if (!result.ok) {
@@ -2624,6 +2625,7 @@ export const createBrowserToolSession = ({
       scriptingApi,
       tabId,
       timeoutMs: SCRIPTING_ACTION_TIMEOUT_MS,
+      world: 'MAIN',
     });
 
     if (!result.ok) {

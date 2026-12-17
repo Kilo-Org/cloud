@@ -92,6 +92,10 @@ const createFakeDebugger = (): FakeDebugger => {
         return { frameTree: { frame: { id: 'main', url: 'https://example.com/' } } };
       }
 
+      if (method === 'Page.createIsolatedWorld') {
+        return { executionContextId: 9 };
+      }
+
       if (heldMethod === method) {
         heldMethod = undefined;
 

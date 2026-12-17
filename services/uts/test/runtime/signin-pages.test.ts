@@ -1655,3 +1655,81 @@ describe('lazy import refusal', () => {
     });
   });
 });
+
+describe('device approval page cross-device safeguards (RFC 10027)', () => {
+  it('warns against approving a relayed code on every approval page', async () => {
+    for (const source of ['link', 'typed'] as const) {
+      const html = await deviceApprovalPage(
+        'ABCD-EFGH',
+        source,
+        'Kilo',
+        device,
+        RP_ID,
+        APPROVAL_SESSION,
+        false
+      ).text();
+      expect(html).toContain('id="device-phishing-warning"');
+      expect(html).toContain('Never approve a code someone sent you or asked you to enter');
+    }
+  });
+
+  it('flags a requester country that differs from the approving browser', async () => {
+    const html = await deviceApprovalPage(
+      'ABCD-EFGH',
+      'typed',
+      'Kilo',
+      { ...device, country: 'RU' },
+      RP_ID,
+      APPROVAL_SESSION,
+      false,
+      undefined,
+      undefined,
+      undefined,
+      'DE'
+    ).text();
+    expect(html).toContain('id="device-location-mismatch"');
+    expect(html).toContain('requested from RU, but you are in DE');
+  });
+
+  it('shows no mismatch when the countries match or either is unknown', async () => {
+    for (const [requester, approver] of [
+      ['DE', 'DE'],
+      [null, 'DE'],
+      ['DE', null],
+    ] as const) {
+      const html = await deviceApprovalPage(
+        'ABCD-EFGH',
+        'typed',
+        'Kilo',
+        { ...device, country: requester },
+        RP_ID,
+        APPROVAL_SESSION,
+        false,
+        undefined,
+        undefined,
+        undefined,
+        approver
+      ).text();
+      expect(html).not.toContain('device-location-mismatch');
+    }
+  });
+
+  it('never auto-approves a link code: it shows the code and waits for a passkey-gated press', async () => {
+    const response = deviceApprovalPage(
+      'ABCD-EFGH',
+      'link',
+      'Kilo',
+      device,
+      RP_ID,
+      APPROVAL_SESSION,
+      false
+    );
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(response.headers.get('Referrer-Policy')).toBe('same-origin');
+    const html = await response.text();
+    expect(html).toMatch(/<dd id="device-user-code"[^>]*>ABCD-EFGH<\/dd>/);
+    expect(html).toContain('<button type="button" id="device-approve" data-passkey>Approve</button>');
+    expect(html).not.toMatch(/<form[^>]*action="\/device\/decision"/);
+    expect(html).not.toContain('http-equiv="refresh"');
+  });
+});

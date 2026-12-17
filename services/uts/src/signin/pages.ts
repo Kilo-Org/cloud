@@ -1033,9 +1033,17 @@ export function deviceApprovalPage(
   /** The first-party page's proof of the code, source and browser it showed (src/signin/script.ts). */
   approvalBinding?: string,
   /** The organization a first-party code is bound to (`org`), when it names one. */
-  organization?: DeviceOrganizationView
+  organization?: DeviceOrganizationView,
+  /** The approving browser's country, compared with the requesting device's (RFC 10027). */
+  approverCountry: string | null = null
 ): Response {
   const place = [device.city, device.country].filter(part => part !== null).join(', ');
+  // RFC 10027: a code relayed by an attacker is requested from the attacker's network. Flag a
+  // requester country that differs from this browser's; either side unknown shows no flag.
+  const locationMismatch =
+    device.country !== null && approverCountry !== null && device.country !== approverCountry
+      ? `\n<p class="notice notice-error" id="device-location-mismatch" role="alert">This sign-in was requested from ${escapeHtml(device.country)}, but you are in ${escapeHtml(approverCountry)}. If you are not using a VPN or a remote machine, deny it.</p>`
+      : '';
   // An organization-only request with no eligible membership cannot be approved: render the
   // refusal instead of an Approve button the decision would always refuse.
   const noEligibleOrganization =
@@ -1145,7 +1153,8 @@ ${
       thirdParty === undefined
         ? 'Only approve this if you started the sign-in yourself and the code matches your device.'
         : 'Only approve if you started this sign-in yourself on another device'
-    }</p>${linkNotice}
+    }</p>
+<p class="notice notice-warning" id="device-phishing-warning">Never approve a code someone sent you or asked you to enter, even if they say they are from Kilo. Approving gives them access to your account.</p>${locationMismatch}${linkNotice}
 <div class="account">
 <p>Signed in as <strong>${escapeHtml(device.accountEmail)}</strong></p>
 <form method="post" action="${UTS_DEVICE_SIGN_OUT_PATH}" id="device-sign-out-form">

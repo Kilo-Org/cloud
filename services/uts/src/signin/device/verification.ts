@@ -656,7 +656,8 @@ async function renderDeviceLookup(
             source: effectiveSource,
             deviceCodeId: read.deviceCodeId,
           }),
-          organization
+          organization,
+          requestNetwork(request).country
         );
       }
       case 'pending_third_party': {
@@ -738,7 +739,10 @@ async function renderDeviceLookup(
             organizations: new Map(organizations),
             lines,
             picker,
-          }
+          },
+          undefined,
+          undefined,
+          requestNetwork(request).country
         );
       }
       case 'no_session':

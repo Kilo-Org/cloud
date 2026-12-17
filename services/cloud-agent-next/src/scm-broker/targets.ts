@@ -12,15 +12,11 @@ const SCM_HOSTS = {
   bitbucket: [new URL(BITBUCKET_GIT_ORIGIN).host, new URL(BITBUCKET_API_ORIGIN).host],
 };
 
+/** The alias scope is compared, never resolved: a builder's scope is not a sandbox id. */
 export type ScmCapabilityAuthority = Pick<
   SessionCredentialGrant,
-  | 'containmentEnabled'
-  | 'repository'
-  | 'scm'
-  | 'additionalRepositories'
-  | 'outboundContainerId'
-  | 'sandboxId'
->;
+  'containmentEnabled' | 'repository' | 'scm' | 'additionalRepositories' | 'outboundContainerId'
+> & { sandboxId: string };
 
 export function hasManagedScmCapability(grant: ScmCapabilityAuthority): boolean {
   const scm = grant.scm;

@@ -1,9 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { EnvironmentReference } from '@kilocode/cloud-agent-profile';
 import { EC2_TEST_CONFIG } from '../../test/fixtures/aws-ec2.js';
 import { awsEc2FilesystemBase } from '../byoc/aws-ec2-provider.js';
 import type { Env } from '../types.js';
-import { awsBuildEgressContext } from './aws-build.js';
-import { AwsBuildInactiveError, createAwsBuildContexts } from './aws-build-context.js';
+import type { EnvironmentActorAccess } from './access.js';
+import { awsBuildEgressContext, createAwsEnvironmentBuildServices } from './aws-build.js';
+import { createAwsBuildContexts } from './aws-build-context.js';
+import { BuildInactiveError } from './builder-errors.js';
 import type { BuildScmGrant } from './scm-credentials.js';
 import type { BuildInputRecord, BuildRow } from './store.js';
 
@@ -103,7 +106,61 @@ describe('awsBuildEgressContext', () => {
 describe('createAwsBuildContexts', () => {
   it('treats a build that left preparing as inactive', async () => {
     await expect(contextsFor(buildRow('capturing')).active(buildId)).rejects.toBeInstanceOf(
-      AwsBuildInactiveError
+      BuildInactiveError
     );
+  });
+});
+
+describe('AWS build admission refusals', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('does not stop the build with the late answer of an expired admission', async () => {
+    vi.useFakeTimers();
+    let answerLate: (access: EnvironmentActorAccess) => void = () => {};
+    let stall = true;
+    const refuse = vi.fn(async () => {});
+    const row = buildRow('preparing');
+    const services = createAwsEnvironmentBuildServices({
+      env: { BYOC_AWS_IDS: input.reference.owner.id } as unknown as Env,
+      store: {
+        build: () => row,
+        environment: () => ({ environmentId, deletedAt: null }),
+        providerState: () => undefined,
+        setProviderState: () => {},
+      },
+      transaction: write => write(),
+      reference: async () => input.reference as unknown as EnvironmentReference,
+      actorAccess: () =>
+        stall
+          ? new Promise(resolve => {
+              answerLate = resolve;
+            })
+          : Promise.resolve('none'),
+      refuse,
+      now: () => 1_000_000,
+    });
+    const proof = { instanceId: 'i-0123456789abcdef0', allocationId };
+    const request = {
+      target: { url: 'https://github.com/acme/widgets.git/info/refs', method: 'GET' as const },
+      authorization: {},
+    };
+
+    const late = services.admitScm(buildId, proof, request).catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(15_000);
+    await late;
+    stall = false;
+    answerLate('none');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(refuse).not.toHaveBeenCalled();
+
+    // The same answer stops the build from the input path and from a current admission.
+    await expect(services.input(buildId)).rejects.toBeInstanceOf(BuildInactiveError);
+    expect(refuse).toHaveBeenCalledExactlyOnceWith(buildId, 'actor_unauthorized');
+    // Only the refusal matters here: the admission then fails its unrelated identity check.
+    void services.admitScm(buildId, proof, request).catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(refuse.mock.calls.length).toBeGreaterThan(1);
   });
 });

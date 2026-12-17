@@ -20,6 +20,7 @@ const logging = vi.hoisted(() => {
 vi.mock('./logger.js', () => ({ logger: logging.logger }));
 
 import { handleManagedScmOutbound } from './sandbox-outbound.js';
+import { builderCredentialScope } from './network-secrets/builder-scope.js';
 import {
   createControlPlaneCredential,
   type ControlCredentialPurpose,
@@ -1377,6 +1378,38 @@ describe('handleManagedScmOutbound control-plane aliases', () => {
       expect(logs).not.toContain('upstream-token');
     }
   );
+
+  it('resolves an environment builder alias in its build object, not a sandbox', async () => {
+    const { env, getByName, redemptions, forward } = fixture();
+    const environmentId = '11111111-1111-4111-8111-111111111111';
+    const resolveBuildCredential = vi.fn().mockResolvedValue({ credential: CAPABILITY });
+    const getBuild = vi.fn(() => ({ resolveCredential: resolveBuildCredential }));
+    const credential = createControlPlaneCredential(
+      builderCredentialScope(environmentId),
+      'github'
+    );
+    const request = new Request('https://github.com/o/r.git/info/refs?service=git-upload-pack', {
+      headers: { Authorization: basicCredential(credential) },
+    });
+
+    const response = await handleOutbound(request, {
+      ...env,
+      SANDBOX_CONTROL: undefined,
+      ENVIRONMENT_BUILD: { getByName: getBuild },
+    } as never);
+
+    expect(response.status).toBe(200);
+    expect(getBuild).toHaveBeenCalledExactlyOnceWith(environmentId);
+    expect(resolveBuildCredential).toHaveBeenCalledExactlyOnceWith({
+      credential,
+      outboundContainerId: OUTBOUND_CONTEXT.containerId,
+      url: request.url,
+      method: 'GET',
+    });
+    expect(getByName).not.toHaveBeenCalled();
+    expect(redemptions.github).toHaveBeenCalledOnce();
+    expect(forward.mock.calls[0]?.[0].headers.get('Authorization')).not.toContain(credential);
+  });
 
   it.each([false, true])(
     'preserves GitHub attachment uploads through managed authorization (alias=%s)',

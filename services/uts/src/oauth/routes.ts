@@ -612,7 +612,13 @@ export async function handleOAuthRequest(
     case UTS_SIGNED_IN_PATH:
       return await handleSignedInPage(request, signIn);
     case UTS_AUTHORIZE_PATH:
-      return await handleAuthorize(request, { ...deps, ...secret });
+      return await handleAuthorize(request, {
+        ...deps,
+        ...secret,
+        ...(signIn.methods.emailHashKey === undefined
+          ? {}
+          : { oidcReauthKey: signIn.methods.emailHashKey }),
+      });
     case UTS_PASSKEY_VERIFY_PATH:
       return await handlePasskeyVerify(request, signIn);
     case UTS_PASSKEY_STEP_UP_PATH:

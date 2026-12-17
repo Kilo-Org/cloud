@@ -397,60 +397,149 @@ describe('OIDC authorization code flow', () => {
     }
   });
 
-  it('answers prompt=login with the same request stamped fresh_after, then needs a sign-in after it', async () => {
+  it('stamps a sealed HttpOnly re-auth cookie for prompt=login and max_age=0 and ignores client-supplied fresh_after', async () => {
+    const url = await authorizeUrl({ scope: 'openid', prompt: 'login' });
+    const seenFirst: PendingAuthorization[] = [];
     const before = Date.now();
     const first = await call(
-      new Request(await authorizeUrl({ scope: 'openid', prompt: 'login' })),
-      oauthDeps(fakeGrants().access, { clients: cimdClients, handoff: unexpectedHandoff })
+      new Request(url),
+      oauthDeps(fakeGrants().access, {
+        clients: cimdClients,
+        handoff: async (_request, pending) => {
+          seenFirst.push(pending);
+          return { status: 'interaction', response: new Response('sign-in', { status: 200 }) };
+        },
+      })
     );
-    const again = locationOf(first);
-    expect(`${again.origin}${again.pathname}`).toBe(`${ISSUER}/authorize`);
-    expect(again.searchParams.get('prompt')).toBeNull();
-    expect(again.searchParams.get('nonce')).toBe('n1');
-    expect(again.searchParams.get('state')).toBe('oidc-state');
-    expect(again.searchParams.get('scope')).toBe('openid');
-    const stamp = Number(again.searchParams.get('fresh_after'));
+    expect(first.status).toBe(200);
+    const setCookie = first.headers.get('Set-Cookie') ?? '';
+    expect(setCookie).toContain('__Host-uts_oidc_reauth=');
+    expect(setCookie).toContain('HttpOnly');
+    expect(setCookie).toContain('Secure');
+    expect(setCookie).toContain('SameSite=Lax');
+    const stamp = seenFirst[0]?.oidc?.freshAfterMs ?? 0;
     expect(stamp).toBeGreaterThanOrEqual(before);
     expect(stamp).toBeLessThanOrEqual(Date.now());
+    const cookiePair = setCookie.split(';')[0] ?? '';
 
-    const seen: PendingAuthorization[] = [];
+    // Client-supplied `fresh_after` query parameter is ignored for both `prompt=login` and
+    // `prompt=none&max_age=0`: an existing session from 2 minutes ago never satisfies them.
+    const forgedLoginUrl = new URL(url);
+    forgedLoginUrl.searchParams.set('fresh_after', String(Date.now() - 300_000));
+    const forgedLogin = await call(
+      new Request(forgedLoginUrl),
+      oauthDeps(fakeGrants().access, {
+        clients: cimdClients,
+        handoff: approving(new Date(Date.now() - 120_000)),
+      })
+    );
+    expect(locationOf(forgedLogin).searchParams.get('error')).toBe('access_denied');
+
+    const forgedNoneUrl = new URL(
+      await authorizeUrl({ scope: 'openid', prompt: 'none', max_age: '0' })
+    );
+    forgedNoneUrl.searchParams.set('fresh_after', String(Date.now() - 300_000));
+    const forgedNone = await call(
+      new Request(forgedNoneUrl),
+      oauthDeps(fakeGrants().access, {
+        clients: cimdClients,
+        handoff: approving(new Date(Date.now() - 120_000)),
+      })
+    );
+    expect(locationOf(forgedNone).searchParams.get('error')).toBe('login_required');
+
+    // Returning with the sealed cookie still rejects a session older than the stamp.
+    const seenStale: PendingAuthorization[] = [];
     const staleGrants = fakeGrants();
     const stale = await call(
-      new Request(again),
+      new Request(url, { headers: { Cookie: cookiePair } }),
       oauthDeps(staleGrants.access, {
         clients: cimdClients,
-        handoff: approving(new Date(stamp - 1_000), seen),
+        handoff: approving(new Date(stamp - 1_000), seenStale),
       })
     );
     expect(locationOf(stale).searchParams.get('error')).toBe('access_denied');
-    expect(seen.map(pending => pending.oidc)).toEqual([
+    expect(seenStale.map(pending => pending.oidc)).toEqual([
       { promptNone: false, nonce: 'n1', freshAfterMs: stamp },
     ]);
     expect(staleGrants.calls).toEqual([]);
 
+    // Returning with the sealed cookie and a fresh sign-in issues the code and clears the cookie.
     const freshGrants = fakeGrants({
       issueCode: async () => ({ outcome: 'issued', orgRole: null }),
     });
     const fresh = await call(
-      new Request(again),
+      new Request(url, { headers: { Cookie: cookiePair } }),
       oauthDeps(freshGrants.access, {
         clients: cimdClients,
         handoff: approving(new Date(stamp + 1)),
       })
     );
     expect(locationOf(fresh).searchParams.get('code')).not.toBeNull();
+    expect(fresh.headers.get('Set-Cookie')).toContain('__Host-uts_oidc_reauth=;');
+    expect(fresh.headers.get('Set-Cookie')).toContain('Max-Age=0');
     expect((freshGrants.calls[0]?.input as IssueCodeInput | undefined)?.scopes).toEqual([
       UTS_OPENID_SCOPE,
     ]);
 
-    // `max_age=0` asks for the same fresh sign-in.
-    const zero = locationOf(
-      await call(
-        new Request(await authorizeUrl({ scope: 'openid', max_age: '0' })),
-        oauthDeps(fakeGrants().access, { clients: cimdClients, handoff: unexpectedHandoff })
-      )
+    // `max_age=0` stamps the same sealed re-auth cookie on interaction.
+    const zero = await call(
+      new Request(await authorizeUrl({ scope: 'openid', max_age: '0' })),
+      oauthDeps(fakeGrants().access, {
+        clients: cimdClients,
+        handoff: async () => ({
+          status: 'interaction',
+          response: new Response('sign-in', { status: 200 }),
+        }),
+      })
     );
-    expect(zero.searchParams.get('fresh_after')).not.toBeNull();
+    expect(zero.headers.get('Set-Cookie')).toContain('__Host-uts_oidc_reauth=');
+  });
+
+  it('routes prompt=none dependency failures to same-origin redirects and 503/500 direct errors for cross-origin redirects', async () => {
+    const sameOriginRetry = await call(
+      new Request(await authorizeUrl({ scope: 'openid', prompt: 'none' })),
+      oauthDeps(fakeGrants().access, {
+        clients: cimdClients,
+        handoff: async () => ({ status: 'refused', error: 'temporarily_unavailable' }),
+      })
+    );
+    expect(sameOriginRetry.status).toBe(302);
+    expect(locationOf(sameOriginRetry).searchParams.get('error')).toBe('temporarily_unavailable');
+    expect(locationOf(sameOriginRetry).searchParams.get('state')).toBe('oidc-state');
+
+    const crossOriginRetry = await call(
+      new Request(
+        await authorizeUrl({
+          scope: 'openid',
+          prompt: 'none',
+          redirect_uri: OTHER_ORIGIN_REDIRECT,
+        })
+      ),
+      oauthDeps(fakeGrants().access, {
+        clients: cimdClients,
+        handoff: async () => ({ status: 'refused', error: 'temporarily_unavailable' }),
+      })
+    );
+    expect(crossOriginRetry.status).toBe(503);
+    expect(crossOriginRetry.headers.get('Retry-After')).toBe('2');
+    expect(await crossOriginRetry.json()).toMatchObject({ error: 'temporarily_unavailable' });
+
+    const crossOriginFatal = await call(
+      new Request(
+        await authorizeUrl({
+          scope: 'openid',
+          prompt: 'none',
+          redirect_uri: OTHER_ORIGIN_REDIRECT,
+        })
+      ),
+      oauthDeps(fakeGrants().access, {
+        clients: cimdClients,
+        handoff: async () => ({ status: 'refused', error: 'server_error' }),
+      })
+    );
+    expect(crossOriginFatal.status).toBe(500);
+    expect(await crossOriginFatal.json()).toMatchObject({ error: 'server_error' });
   });
 
   it('refuses a sign-in older than max_age and approves a recent one', async () => {

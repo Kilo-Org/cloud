@@ -72,6 +72,8 @@ import {
 } from './params';
 import { CodeChallengeSchema } from './pkce';
 import { prefersHtml } from '../http-negotiation';
+import { openContinuation, sealContinuation } from '../signin/continuation-seal';
+import { uniqueCookie } from '../signin/cookies';
 import { appOriginOf, escapeHtml, ipv6LoopbackRedirectPage, page } from '../signin/pages';
 
 /**
@@ -110,7 +112,6 @@ const AUTHORIZATION_REQUEST_PARAMS: ReadonlySet<string> = new Set([
   'provider',
   'connection_id',
   'max_age',
-  'fresh_after',
   'nonce',
   UTS_BROWSER_RECOVERY_REQUEST_PARAM,
 ]);
@@ -118,8 +119,85 @@ const AUTHORIZATION_REQUEST_PARAMS: ReadonlySet<string> = new Set([
 /** OIDC Core 3.1.2.1 `nonce`: the bound the code's stored value keeps. */
 const MAX_NONCE_LENGTH = 512;
 
-/** How long a `fresh_after` this endpoint stamped for `prompt=login` or `max_age=0` stays usable. */
-const FRESH_AFTER_WINDOW_MS = 10 * 60 * 1000;
+/** How long a sealed re-authentication cookie for `prompt=login` or `max_age=0` stays usable. */
+const FRESH_AFTER_WINDOW_SECONDS = 10 * 60;
+const FRESH_AFTER_WINDOW_MS = FRESH_AFTER_WINDOW_SECONDS * 1000;
+const OIDC_REAUTH_COOKIE = '__Host-uts_oidc_reauth';
+const OIDC_REAUTH_PURPOSE = 'uts.oidc.reauth.v1';
+const OIDC_RETRY_AFTER_SECONDS = 2;
+
+const OidcReauthStampSchema = z.strictObject({
+  clientId: z.string().min(1),
+  codeChallenge: z.string().min(1),
+  freshAfterMs: z.number().int().positive(),
+});
+
+/** Fallback AES-GCM seal key when email hash key is absent (local dev / minimal unit tests). */
+let fallbackReauthKey: Uint8Array | null = null;
+function reauthSealKey(configured?: Uint8Array): Uint8Array {
+  if (configured !== undefined) return configured;
+  if (fallbackReauthKey === null) {
+    fallbackReauthKey = crypto.getRandomValues(new Uint8Array(32));
+  }
+  return fallbackReauthKey;
+}
+
+async function readOidcReauthStamp(
+  request: Request,
+  key: Uint8Array,
+  clientId: string,
+  codeChallenge: string,
+  nowMs: number
+): Promise<number | null> {
+  const raw = uniqueCookie(request.headers.get('Cookie'), OIDC_REAUTH_COOKIE);
+  if (raw === null) return null;
+  const plain = await openContinuation(key, OIDC_REAUTH_PURPOSE, raw);
+  if (plain === null) return null;
+  try {
+    const parsed = OidcReauthStampSchema.safeParse(JSON.parse(plain));
+    if (!parsed.success) return null;
+    const { freshAfterMs } = parsed.data;
+    if (
+      parsed.data.clientId !== clientId ||
+      parsed.data.codeChallenge !== codeChallenge ||
+      freshAfterMs > nowMs ||
+      freshAfterMs < nowMs - FRESH_AFTER_WINDOW_MS
+    ) {
+      return null;
+    }
+    return freshAfterMs;
+  } catch {
+    return null;
+  }
+}
+
+async function oidcReauthSetCookie(
+  key: Uint8Array,
+  clientId: string,
+  codeChallenge: string,
+  freshAfterMs: number
+): Promise<string> {
+  const sealed = await sealContinuation(
+    key,
+    OIDC_REAUTH_PURPOSE,
+    JSON.stringify({ clientId, codeChallenge, freshAfterMs })
+  );
+  return `${OIDC_REAUTH_COOKIE}=${sealed}; Path=/; Max-Age=${FRESH_AFTER_WINDOW_SECONDS}; Secure; HttpOnly; SameSite=Lax`;
+}
+
+function clearOidcReauthCookie(): string {
+  return `${OIDC_REAUTH_COOKIE}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`;
+}
+
+function withSetCookie(response: Response, cookie: string): Response {
+  const headers = new Headers(response.headers);
+  headers.append('Set-Cookie', cookie);
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
 
 /** The OIDC `prompt` words UTS honors (OIDC Core 3.1.2.1); `select_account` is not offered. */
 const OIDC_PROMPTS: ReadonlySet<string> = new Set(['none', 'login', 'consent']);
@@ -252,6 +330,8 @@ export type AuthorizeDeps = {
   web: Pick<WebClientDeps, 'keys'>;
   /** Whether a client that needs device attestation is served here (src/attest/gate.ts). */
   attestation: AttestationService;
+  /** Server-side key used to AES-GCM seal the `prompt=login`/`max_age=0` re-auth cookie. */
+  oidcReauthKey?: Uint8Array;
 };
 
 /** Marks a content-negotiated `/authorize` error so caches never serve one caller's shape to another. */
@@ -783,6 +863,8 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
   // OpenID Connect (OIDC Core 3.1.2.1): `nonce`, `prompt` and `max_age` count only beside an OIDC
   // scope; an OAuth request keeps ignoring them, and `prompt=consent` keeps its review retry.
   let oidc: PendingAuthorization['oidc'];
+  let oidcReauthCookieToSet: string | null = null;
+  let clearOidcReauth = false;
   if (oidcRequested) {
     const nonceParam = params.one('nonce');
     if (
@@ -813,36 +895,41 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     ) {
       return refuse('invalid_request', 'max_age must be one non-negative number of seconds');
     }
-    // The stamp this endpoint adds below once it asked for a fresh sign-in; an absent, malformed,
-    // stale or future one asks again.
     const nowMs = Date.now();
-    const freshAfterParam = params.one('fresh_after');
-    const stamped = freshAfterParam.status === 'present' ? decimalOf(freshAfterParam.value) : null;
-    const freshAfter =
-      stamped !== null && stamped <= nowMs && stamped >= nowMs - FRESH_AFTER_WINDOW_MS
-        ? stamped
-        : undefined;
     const promptNone = prompts.includes('none');
     const wantsLogin = prompts.includes('login') || maxAge === 0;
-    if (wantsLogin && freshAfter === undefined) {
+    let oidcFreshAfterMs: number | undefined;
+    if (wantsLogin) {
       if (promptNone) {
-        // `prompt=none` with `max_age=0`: no session can be fresh enough without a page.
-        oidc = { promptNone, freshAfterMs: nowMs, nonce: null };
+        // `prompt=none` with `max_age=0`: no existing session can satisfy a fresh login without
+        // interaction, and any re-auth cookie is ignored.
+        oidcFreshAfterMs = nowMs;
       } else {
-        // OIDC Core 3.1.2.1 `prompt=login`: the same request again, stamped now, so the hand-off
-        // asks for a sign-in newer than this moment and a completed sign-in lands on a request
-        // it can approve instead of asking once more.
-        const again = new URL(`${deps.config.endpoints.issuer}${UTS_AUTHORIZE_PATH}`);
-        again.search = searchParams.toString();
-        const kept = prompts.filter(prompt => prompt !== 'login');
-        if (kept.length === 0) again.searchParams.delete('prompt');
-        else again.searchParams.set('prompt', kept.join(' '));
-        again.searchParams.set('fresh_after', String(nowMs));
-        return redirect(again);
+        // OIDC Core 3.1.2.1 `prompt=login` / `max_age=0`: stamp an AES-GCM sealed HttpOnly cookie
+        // bound to `(clientId, codeChallenge)` when showing the sign-in page, so only a browser
+        // that returned from THIS endpoint's own sign-in prompt with a newer `auth_time` passes.
+        const sealKey = reauthSealKey(deps.oidcReauthKey);
+        const stamped = await readOidcReauthStamp(
+          effectiveRequest,
+          sealKey,
+          client.clientId,
+          challenge.value,
+          nowMs
+        );
+        if (stamped !== null) {
+          oidcFreshAfterMs = stamped;
+          clearOidcReauth = true;
+        } else {
+          oidcFreshAfterMs = nowMs;
+          oidcReauthCookieToSet = await oidcReauthSetCookie(
+            sealKey,
+            client.clientId,
+            challenge.value,
+            nowMs
+          );
+        }
       }
     }
-    // The `prompt=login` redirect strips `login`, so the stamped request names only the stamp.
-    let oidcFreshAfterMs = oidc?.freshAfterMs ?? freshAfter;
     if (maxAge !== null && maxAge > 0) {
       oidcFreshAfterMs = Math.max(oidcFreshAfterMs ?? 0, nowMs - maxAge * 1000);
     }
@@ -856,10 +943,17 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
    * OIDC Core 3.1.2.6: a `prompt=none` error goes back to the client, except that a discovered
    * third-party client's redirect gets it only on HTTPS at the origin of its own `client_id`;
    * any other redirect sees the error here, so `/authorize` never redirects for an unvetted page
-   * (RFC 9700 section 4.11.2).
+   * (RFC 9700 section 4.11.2). Dependency failures keep their 503/500 status when answered directly.
    */
-  const promptNoneFail = (error: PromptNoneError): Response => {
-    const description = 'the authorization needs the user';
+  const promptNoneFail = (
+    error: PromptNoneError | 'temporarily_unavailable' | 'server_error'
+  ): Response => {
+    const description =
+      error === 'temporarily_unavailable'
+        ? 'the authorization service is temporarily unavailable'
+        : error === 'server_error'
+          ? 'the authorization could not be completed'
+          : 'the authorization needs the user';
     if (client.kind !== 'third_party' || isPreregisteredThirdPartyClientId(client.clientId)) {
       return fail(error, description);
     }
@@ -871,9 +965,21 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     } catch {
       sameOrigin = false;
     }
-    return sameOrigin
-      ? fail(error, description)
-      : directError(effectiveRequest, appOriginOf(deps.config.environment), error, description);
+    if (sameOrigin) return fail(error, description);
+    const status =
+      error === 'temporarily_unavailable' ? 503 : error === 'server_error' ? 500 : 400;
+    const headers =
+      error === 'temporarily_unavailable'
+        ? { 'Retry-After': String(OIDC_RETRY_AFTER_SECONDS) }
+        : {};
+    return directError(
+      effectiveRequest,
+      appOriginOf(deps.config.environment),
+      error,
+      description,
+      status,
+      headers
+    );
   };
 
   // Routing context only (design §4.3): the sign-in page may ask to show the company form
@@ -932,10 +1038,29 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     ...(ssoConnectionId === undefined ? {} : { ssoConnectionId }),
     ...(oidc === undefined ? {} : { oidc }),
   });
-  if (decision.status === 'interaction') return decision.response;
+  if (decision.status === 'interaction') {
+    return oidcReauthCookieToSet === null
+      ? decision.response
+      : withSetCookie(decision.response, oidcReauthCookieToSet);
+  }
   if (decision.status === 'denied') return fail('access_denied', 'the user denied the request');
   if (decision.status === 'refused') {
     if (isPromptNoneError(decision.error)) return promptNoneFail(decision.error);
+    if (decision.error === 'temporarily_unavailable' || decision.error === 'server_error') {
+      if (oidc?.promptNone) return promptNoneFail(decision.error);
+      return directError(
+        effectiveRequest,
+        appOriginOf(deps.config.environment),
+        decision.error,
+        decision.error === 'temporarily_unavailable'
+          ? 'the authorization service is temporarily unavailable'
+          : 'the authorization could not be completed',
+        decision.error === 'temporarily_unavailable' ? 503 : 500,
+        decision.error === 'temporarily_unavailable'
+          ? { 'Retry-After': String(OIDC_RETRY_AFTER_SECONDS) }
+          : {}
+      );
+    }
     return cliOrgPermissionPolicy && decision.error === 'access_denied'
       ? cannotAuthorize()
       : refuse(decision.error, 'the authorization could not be completed');
@@ -1047,5 +1172,6 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
       ? fail('access_denied', 'consent is required')
       : cannotAuthorize();
   }
-  return back({ code });
+  const issued = back({ code });
+  return clearOidcReauth ? withSetCookie(issued, clearOidcReauthCookie()) : issued;
 }

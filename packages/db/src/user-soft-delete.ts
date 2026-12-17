@@ -8,13 +8,22 @@ import {
 // `@kilocode/db/user-soft-delete-reasons` instead.
 export * from './user-soft-delete-reasons';
 
+function sqlStringLiteral(value: string) {
+  return `'${value.replaceAll("'", "''")}'`;
+}
+
 /**
  * The SQL form of `isGoneOrDeletingBlockedReason`: one literal prefix match per entry
  * of the shared prefix list, so both predicates always cover the same set.
+ *
+ * The patterns are emitted as SQL string literals rather than bind parameters so
+ * PostgreSQL can statically match them against partial-index WHERE predicates.
  */
 export function goneOrDeletingBlockedReasonSql(column: Column) {
   return sql`(${sql.join(
-    GONE_OR_DELETING_BLOCK_REASON_PREFIXES.map(prefix => like(column, `${prefix}%`)),
+    GONE_OR_DELETING_BLOCK_REASON_PREFIXES.map(
+      prefix => sql`${column} LIKE ${sql.raw(sqlStringLiteral(`${prefix}%`))}`
+    ),
     sql` OR `
   )})`;
 }

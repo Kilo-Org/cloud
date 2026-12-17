@@ -9255,6 +9255,10 @@ export const claude_billing_connections = pgTable(
   },
   table => [
     unique('UQ_claude_billing_connections_user_profile_id').on(table.user_profile_id),
+    index('IDX_claude_billing_connections_kilo_user_id').on(table.kilo_user_id).concurrently(),
+    index('IDX_claude_billing_connections_organization_id')
+      .on(table.organization_id)
+      .concurrently(),
     uniqueIndex('UQ_claude_billing_connections_personal')
       .on(table.kilo_user_id)
       .where(sql`${table.organization_id} IS NULL AND ${table.status} <> 'removed'`)

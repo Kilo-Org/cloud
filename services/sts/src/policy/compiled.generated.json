@@ -1968,19 +1968,12 @@
       "environment": "automation",
       "jobWorkflowRefs": [
         "Kilo-Org/kilocode/.github/workflows/nix-hashes.yml@refs/heads/main",
-        "Kilo-Org/kilocode/.github/workflows/prepare-jetbrains-release.yml@refs/heads/main",
-        "Kilo-Org/kilocode/.github/workflows/docs-sync.yml@refs/heads/main"
+        "Kilo-Org/kilocode/.github/workflows/prepare-jetbrains-release.yml@refs/heads/main"
       ],
       "events": [
         "push",
         "workflow_dispatch"
-      ],
-      "jobWorkflowEvents": {
-        "Kilo-Org/kilocode/.github/workflows/docs-sync.yml@refs/heads/main": [
-          "schedule",
-          "workflow_dispatch"
-        ]
-      }
+      ]
     },
     "secrets": [],
     "dynamic": [
@@ -2049,35 +2042,6 @@
         "maxPerHour": 4
       }
     ]
-  },
-  "ci-kilocode-docs-sync.yaml": {
-    "workload": "ci-kilocode-docs-sync",
-    "environments": [
-      "production"
-    ],
-    "identity": {
-      "kind": "github-oidc",
-      "repository": "Kilo-Org/kilocode",
-      "repositoryId": "946087422",
-      "repositoryOwnerId": "201822503",
-      "environment": "agent",
-      "refs": [
-        "refs/heads/main"
-      ],
-      "jobWorkflowRefs": [
-        "Kilo-Org/kilocode/.github/workflows/docs-sync.yml@refs/heads/main"
-      ],
-      "events": [
-        "schedule",
-        "workflow_dispatch"
-      ],
-      "directWorkflow": true,
-      "legacySubject": true
-    },
-    "scopes": [
-      "uts:bot-token.mint"
-    ],
-    "secrets": []
   },
   "ci-kilocode-landing-review-bot.yaml": {
     "workload": "ci-kilocode-landing-review-bot",

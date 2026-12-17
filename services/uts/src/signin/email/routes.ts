@@ -851,7 +851,7 @@ async function completeRedeemedEmail(
           logStepUp('oauth_step_up_unbound', 'email');
           return messagePage(
             'Sign in to Kilo',
-            'Open the email link or enter the code in the same browser where you started signing in, or sign in with a method your Kilo account already uses.',
+            'Start again and open a new email link or enter a new code in the same browser where you started signing in, or sign in with a method your Kilo account already uses.',
             409,
             plainReturnPath(proof.returnTo) || appSignInHref(session.environment)
           );

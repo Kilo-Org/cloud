@@ -4990,7 +4990,7 @@ describe('existing-method step-up', () => {
     expect(response.status).toBe(409);
     const html = await response.text();
     expect(html).toContain(
-      'Open the email link or enter the code in the same browser where you started signing in'
+      'Start again and open a new email link or enter a new code in the same browser where you started signing in'
     );
     expect(html).toContain('sign in with a method your Kilo account already uses');
     expect(html).not.toContain('An account with this email address already exists.');

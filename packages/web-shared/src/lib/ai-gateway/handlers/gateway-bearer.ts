@@ -1,15 +1,14 @@
 import 'server-only';
 import { after, NextResponse } from 'next/server';
-import { and, asc, eq, isNull } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 import {
-  kilocode_users,
+  type kilocode_users,
   organization_memberships,
   organization_service_accounts,
   organizations,
 } from '@kilocode/db/schema';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
-import { ORGANIZATION_BOT_ID } from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
 import { interactiveSsoProof, patSsoProof } from '@kilocode/app-shared/organizations/sso-policy';
@@ -369,60 +368,6 @@ async function getGatewayUtsAccount(
   }
 }
 
-/**
- * The account an org bot key acts as. The key proves the organization, not a person, while every
- * gateway authorization reads a member row for the organization's balance and limits: its first
- * owner is that row. The key never grants the owner's admin rights, and the caller is marked as an
- * organization bot so the account cap keys on it.
- *
- * One query reads the oldest direct owner of the live organization and left-joins its account:
- * the owner is a direct member by construction, so no second membership read decides this. The
- * left join keeps the missing-account refusal: an oldest owner with no account row refuses
- * instead of falling through to the next owner.
- */
-async function getGatewayUtsOrganizationBot(organizationId: string) {
-  try {
-    const [row] = await readDb
-      .select({ user: kilocode_users })
-      .from(organization_memberships)
-      .innerJoin(organizations, eq(organizations.id, organization_memberships.organization_id))
-      .leftJoin(kilocode_users, eq(kilocode_users.id, organization_memberships.kilo_user_id))
-      .where(
-        and(
-          eq(organization_memberships.organization_id, organizationId),
-          eq(organization_memberships.role, 'owner'),
-          isNull(organizations.deleted_at)
-        )
-      )
-      .orderBy(asc(organization_memberships.created_at))
-      .limit(1);
-    if (!row) {
-      return refuse({
-        status: 403,
-        error: 'access_denied',
-        reason: 'organization_bot_unavailable',
-      });
-    }
-    if (!row.user) {
-      return refuse({ status: 401, error: 'invalid_token', reason: 'user_missing' });
-    }
-    return {
-      user: stripGatewayAccountPrivileges(row.user),
-      authFailedResponse: null,
-      organizationId,
-      userBearerFamily: 'uts' as const,
-      botId: ORGANIZATION_BOT_ID,
-    };
-  } catch {
-    return refuse({
-      status: 503,
-      error: 'temporarily_unavailable',
-      reason: 'account_check_unavailable',
-      retryAfter: '60',
-    });
-  }
-}
-
 async function authorizePresentedBearer(
   bearer: Exclude<GatewayBearer, typeof LEGACY>,
   headers: Headers
@@ -519,7 +464,7 @@ async function authorizePresentedBearer(
     if (bearer.botUserId !== undefined) {
       return getGatewayUtsAccount(bearer.botUserId, bearer.organizationId);
     }
-    return getGatewayUtsOrganizationBot(bearer.organizationId);
+    return refuse({ status: 401, error: 'invalid_token', reason: 'bot_key_unbound' });
   }
   if (bearer.kind === 'uts') {
     const requested = requestedOrganizationId(headers) ?? undefined;

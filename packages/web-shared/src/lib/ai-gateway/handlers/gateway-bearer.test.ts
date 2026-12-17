@@ -598,42 +598,7 @@ describe('gateway payer pinning', () => {
 });
 
 describe('gateway organization bot payer', () => {
-  test('acts as the oldest owner account with its privileges stripped', async () => {
-    mockOrgBotRows.mockResolvedValue([
-      {
-        user: {
-          id: 'owner-1',
-          is_admin: true,
-          is_super_admin: true,
-          can_view_sessions: true,
-          can_manage_credits: true,
-          can_export_api_request_logs: true,
-          can_use_internal_read_proxy: true,
-        },
-      },
-    ]);
-
-    const auth = await getGatewayUserFromAuth(new Headers(), {
-      kind: 'uts-org-bot',
-      organizationId: ORG,
-    });
-
-    expect(auth.user?.id).toBe('owner-1');
-    expect(auth.user).toMatchObject({
-      is_admin: false,
-      is_super_admin: false,
-      can_view_sessions: false,
-      can_manage_credits: false,
-      can_export_api_request_logs: false,
-      can_use_internal_read_proxy: false,
-    });
-    expect(auth).toMatchObject({ organizationId: ORG, botId: 'organization-bot-key' });
-    expect(mockFindUserById).not.toHaveBeenCalled();
-  });
-
-  test('refuses when the oldest owner has no account row instead of falling through', async () => {
-    mockOrgBotRows.mockResolvedValue([{ user: null }]);
-
+  test('refuses unbound legacy org bot keys now that all active keys are bound to service accounts', async () => {
     const auth = await getGatewayUserFromAuth(new Headers(), {
       kind: 'uts-org-bot',
       organizationId: ORG,
@@ -645,22 +610,7 @@ describe('gateway organization bot payer', () => {
       success: false,
       error: 'invalid_token',
     });
-  });
-
-  test('refuses when the live organization has no owner', async () => {
-    mockOrgBotRows.mockResolvedValue([]);
-
-    const auth = await getGatewayUserFromAuth(new Headers(), {
-      kind: 'uts-org-bot',
-      organizationId: ORG,
-    });
-
-    expect(auth.user).toBeNull();
-    expect(auth.authFailedResponse?.status).toBe(403);
-    await expect(auth.authFailedResponse?.json()).resolves.toEqual({
-      success: false,
-      error: 'access_denied',
-    });
+    expect(mockFindUserById).not.toHaveBeenCalled();
   });
 });
 

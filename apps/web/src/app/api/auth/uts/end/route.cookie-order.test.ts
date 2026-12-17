@@ -164,7 +164,7 @@ beforeEach(() => {
     const { sql: text, params } = dialect.sqlToQuery(statement);
     if (text.includes('AS authorized')) {
       // sign-out prepare: the user and live authority lock CTE.
-      const [userId, , , bindingHash, generation] = params;
+      const [userId, bindingHash, generation] = params;
       const authorized =
         (userId === oldUser.id || userId === newUser.id) &&
         bindingHash === authority.binding_hash &&

@@ -284,7 +284,10 @@ export async function handleWorkflowGrantRequest(
     const caller = await authenticateBrowserSessionCall(
       form.params,
       await deps.keys(),
-      `${deps.config.endpoints.issuer}${pathname}`,
+      {
+        issuer: deps.config.endpoints.issuer,
+        endpointUrl: `${deps.config.endpoints.issuer}${pathname}`,
+      },
       nowMs,
       deps.windows
     );

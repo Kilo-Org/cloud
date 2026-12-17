@@ -33,7 +33,7 @@ import type { ExchangeService } from '../exchange/endpoint';
 import { newExchangeWindows } from '../exchange/limits';
 import { grantsAccess, identityStoreBinding } from '../grants/binding';
 import type { GrantsAccess } from '../grants/store';
-import { withIdentityStore } from '../db/client';
+import { createIdentityStoreSession, withIdentityStore } from '../db/client';
 import { handleHomeWidgetExchange } from '../home-widget/exchange';
 import {
   handleWorkloadOidcGrant,
@@ -115,7 +115,7 @@ import { type AuthorizationHandoff, handleAuthorize } from './authorize';
 import { handleIntrospect } from './introspect';
 import { handleRevoke } from './revoke';
 import { type DeviceCodeGrant, handleToken } from './token-endpoint';
-import { type TokenRefusals, tokenRefusalAccess } from './refusals';
+import { type TokenRefusals, tokenRefusalWriter } from './refusals';
 
 /**
  * The RFC 8628 device grant: its token-endpoint hook and its pages where the user-code secret is
@@ -179,6 +179,13 @@ export type OAuthDeps = {
    * sign-in methods only for the device step-up's `no_passkey` answer and so loads them lazily.
    */
   signInStore: SignInAccess;
+  /**
+   * Runs a POST /token grant handler in the request's identity-store reuse scope so consecutive
+   * statements share one pg.Client. Absent for standalone callers.
+   */
+  withStoreScope?: <Result>(work: () => Promise<Result>) => Promise<Result>;
+  /** Ends the request's held identity-store connection before an external HTTP or DO RPC call. */
+  releaseStore?: () => void;
 };
 
 /** The OAuth endpoints are served only where the identity store is bound. */
@@ -223,6 +230,7 @@ export function oauthService(
 ): OAuthService {
   const binding = identityStoreBinding(env);
   if (binding.kind === 'unprovisioned') return binding;
+  const session = createIdentityStoreSession(binding.connectionString, ctx);
   const scopes = options.scopes;
   const signer = options.signer ?? signerAccess(env, config, ctx);
   // The live organization authority and list, read from Web under this environment's STS scopes.
@@ -242,11 +250,12 @@ export function oauthService(
   const orgs = memoizeOrgsDirectory(freshOrgs);
   const ports: AuthorityPorts = { orgs, sso };
   const thirdParty = thirdPartyAccess(binding.connectionString, ctx, freshOrgs, sso);
-  const signInStore = signInAccess(binding.connectionString, ctx, sso, {
+  const signInOptions = {
     freshSso: liveSso,
     freshOrgs,
     personalDomainSsoMode: config.personalDomainSsoMode ?? 'observe',
-  });
+  };
+  const signInStore = signInAccess(binding.connectionString, ctx, sso, signInOptions, session);
   const methodStore = providerSignInAccess(binding.connectionString, ctx, sso, {
     freshSso: liveSso,
     orgs: freshOrgs,
@@ -352,22 +361,23 @@ export function oauthService(
         env,
         read,
         config,
-        attestationAccess(binding.connectionString, ctx)
+        attestationAccess(binding.connectionString, ctx, session)
       ),
     };
   };
   let secretDeps: Promise<SecretDeps> | null = null;
+  const grantOptions = { personalDomainSsoMode: config.personalDomainSsoMode ?? 'observe' };
   const service: Extract<OAuthService, { kind: 'ready' }> = {
     kind: 'ready',
     deps: {
       config,
       ports,
-      grants: grantsAccess(binding.connectionString, ctx, ports, {
-        personalDomainSsoMode: config.personalDomainSsoMode ?? 'observe',
-      }),
+      withStoreScope: work => session.scope(work),
+      releaseStore: () => session.release(),
+      grants: grantsAccess(binding.connectionString, ctx, ports, grantOptions, session),
       refusals: {
-        write: tokenRefusalAccess(binding.connectionString, ctx),
-        background: work => ctx.waitUntil(work),
+        write: tokenRefusalWriter(session.access),
+        background: work => ctx.waitUntil(session.track(work)),
         windows: tokenRefusalWindows,
         now: Date.now,
       },
@@ -396,6 +406,7 @@ export function oauthService(
         failures: metadataFailures,
         budget: metadataBudget,
         fetchRetryAfter: address => anonymousWriteRetryAfter(address, 'client_metadata_fetch'),
+        publish,
       }),
       thirdParty,
       exchange:

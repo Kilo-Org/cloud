@@ -38,6 +38,7 @@ import {
   insertDeviceSession,
   insertGatePass,
   proofOf,
+  sqlStateOf,
   waitForLockWaiters,
 } from './harness';
 import { AuthorityFixture } from './sso-stub';
@@ -1477,6 +1478,111 @@ describe('consent', () => {
     expect(
       await thirdParty.exactConsentedOrganizations(await insertAccount(owner), clientId, [SCOPE])
     ).toEqual(new Set());
+  });
+
+  it('keeps one consent per resource set and reuses only the exact set (CIMD section 10.12)', async () => {
+    const accountId = await insertAccount(owner);
+    const clientId = await client();
+    const session = await browserSession(accountId);
+    const API = 'https://api.kilo.ai';
+    const MCP = 'urn:kilo:service:kilo-mcp';
+    const granted = async (resources?: readonly string[]) => {
+      const result = await thirdParty.grantConsent({
+        environment,
+        sessionTokenHash: session,
+        clientId,
+        orgId: null,
+        scopes: [SCOPE],
+        ...(resources !== undefined && { resources }),
+      });
+      if (result.outcome !== 'granted') throw new Error(`expected granted, got ${result.outcome}`);
+      return result.consentId;
+    };
+    const find = (resources?: readonly string[]) =>
+      thirdParty.findConsent({
+        accountId,
+        clientId,
+        orgId: null,
+        scopes: [SCOPE],
+        ...(resources !== undefined && { resources }),
+      });
+
+    const one = await granted([MCP]);
+    // The same set reuses its consent without another tier B pass or audit row.
+    expect(await granted([MCP])).toBe(one);
+    expect(await auditRows(accountId)).toHaveLength(1);
+    expect(await find([MCP])).toBe(one);
+    // A request without resources, or for another set, never answers with a resource-scoped
+    // consent: each is its own consent beside it under the active key.
+    expect(await find()).toBeNull();
+    expect(await find([API, MCP])).toBeNull();
+    const none = await granted();
+    const both = await granted([API, MCP]);
+    expect(new Set([one, none, both]).size).toBe(3);
+    expect(await find()).toBe(none);
+    expect(await find([API, MCP])).toBe(both);
+    expect(await find([API])).toBeNull();
+    const stored = await owner.query<{ id: string; resources: string[] | null }>(
+      'SELECT id, resources FROM uts.third_party_consents WHERE account_id = $1 ORDER BY granted_at',
+      [accountId]
+    );
+    expect(stored.rows).toEqual([
+      { id: one, resources: [MCP] },
+      { id: none, resources: null },
+      { id: both, resources: [API, MCP] },
+    ]);
+    expect(
+      await thirdParty.exactConsentedOrganizations(accountId, clientId, [SCOPE], [MCP])
+    ).toEqual(new Set([null]));
+    expect(
+      await thirdParty.exactConsentedOrganizations(accountId, clientId, [SCOPE], [API])
+    ).toEqual(new Set());
+    // A withdrawn resource consent leaves the others standing.
+    expect(
+      await thirdParty.withdrawConsent({ environment, sessionTokenHash: session, consentId: one })
+    ).toMatchObject({ outcome: 'withdrawn', remainingForClient: 2 });
+    expect(await find([MCP])).toBeNull();
+    expect(await find()).toBe(none);
+  });
+
+  it('accepts only a canonical resource set and keeps one active consent per set', async () => {
+    const accountId = await insertAccount(owner);
+    const clientId = await client();
+    const insert = async (resources: unknown) =>
+      owner.query(
+        `INSERT INTO uts.third_party_consents (account_id, client_id, scopes, gate_pass_id, resources)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [
+          accountId,
+          clientId,
+          [SCOPE],
+          await insertGatePass(owner, accountId, 'third_party_approve'),
+          resources,
+        ]
+      );
+    for (const resources of [
+      '{}',
+      '{b,a}',
+      '{a,a}',
+      '{a,NULL}',
+      '{""}',
+      // 256 characters.
+      [`https://${'a'.repeat(248)}`],
+      Array.from({ length: 17 }, (_, index) => `r${String(index).padStart(2, '0')}`),
+      '[0:1]={a,b}',
+      '{{a},{b}}',
+    ]) {
+      expect(await sqlStateOf(() => insert(resources)), JSON.stringify(resources)).toBe('23514');
+    }
+    // Byte order, not the database collation: upper case sorts before lower case.
+    await insert(['B', 'a']);
+    await insert(Array.from({ length: 16 }, (_, index) => `r${String(index).padStart(2, '0')}`));
+    // 255 characters.
+    await insert([`https://${'a'.repeat(247)}`]);
+    // NULLS NOT DISTINCT: a second active consent for the same set, or for no set, is refused.
+    await insert(null);
+    expect(await sqlStateOf(() => insert(['B', 'a']))).toBe('23505');
+    expect(await sqlStateOf(() => insert(null))).toBe('23505');
   });
 
   it('refuses a sign-in older than 10 minutes with one denied row a minute, and writes no consent', async () => {

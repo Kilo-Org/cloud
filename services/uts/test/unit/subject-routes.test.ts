@@ -260,8 +260,14 @@ describe('admission', () => {
   it('refuses a missing or invalid token, a scope of another route and another workload', async () => {
     const path = '/internal/subjects/end-browser-sessions';
     const body = operationBody({ reason: 'sign_out', actor: 'user:user-1' });
-    expect((await call(post(path, body, null), deps())).status).toBe(401);
-    expect((await call(post(path, body, 'web'), deps())).status).toBe(401);
+    for (const [bearer, challenge] of [
+      [null, 'Bearer realm="uts"'],
+      ['web', 'Bearer realm="uts", error="invalid_token"'],
+    ] as const) {
+      const response = await handleInternalRequest(post(path, body, bearer), path, deps());
+      expect(response?.status).toBe(401);
+      expect(response?.headers.get('WWW-Authenticate')).toBe(challenge);
+    }
     expect((await call(post(path, body, REVOKE), deps())).status).toBe(403);
     expect((await call(post(path, body, 'o11y uts:browser-sessions.end'), deps())).status).toBe(
       403
@@ -327,7 +333,10 @@ describe('admission', () => {
       const response = await handleInternalRequest(request, '/internal/subjects/revoke', routeDeps);
       if (response === null) throw new Error('not an internal route');
       expect(response.status).toBe(403);
-      expect(response.headers.get('WWW-Authenticate')).toBeNull();
+      expect(response.headers.get('WWW-Authenticate')).toBe(
+        'Bearer realm="uts", error="insufficient_scope"'
+      );
+
       expect(await response.json()).toEqual({ error: 'insufficient_scope' });
       expect(routeDeps.published).toEqual([]);
       expect(warn.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([

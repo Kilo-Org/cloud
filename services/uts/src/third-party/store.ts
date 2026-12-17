@@ -3,7 +3,7 @@ import {
   type UtsEnvironment,
   UTS_GRANT_TYPES,
 } from '@kilocode/uts-contracts';
-import { and, desc, eq, gt, isNotNull, isNull, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
 import {
   IdentityStoreError,
   type IdentityStore,
@@ -17,9 +17,12 @@ import {
   stepUps,
   thirdPartyClients,
   thirdPartyConsents,
+  thirdPartyGrantFamilies,
 } from '../db/schema';
 import { recentSignInInterval, subjectNotRevoked } from '../bff/session-queries';
+import { recordThirdPartyFamilyRevocations } from '../grants/end';
 import type { FeedEntry } from '../revocation/entries';
+import { feedEntriesOfTransaction } from '../revocation/store';
 import { requiresSelectedOrgProof, sessionAuthorityTarget } from '../sso-authority/prefetch';
 import type { OrgsDirectory, SsoAuthority } from '../sso-authority/ports';
 import {
@@ -80,6 +83,8 @@ export type GrantConsentInput = {
   /** A canonical scope set: unique and in ascending byte order. */
   scopes: readonly string[];
   serviceAccountId?: string | null;
+  /** The canonical resource set the request named (`PendingAuthorization.resources`). */
+  resources?: readonly string[];
 };
 
 export type GrantConsentResult =
@@ -95,6 +100,8 @@ export type FindConsentInput = {
   clientId: string;
   orgId: string | null;
   scopes: readonly string[];
+  /** The canonical resource set the request named; a consent matches only the same set. */
+  resources?: readonly string[];
   selectedOrganizationBrowser?: { sessionId: string; authTime: Date };
 };
 
@@ -175,17 +182,22 @@ export type ThirdPartyStore = {
       serviceAccounts?: readonly { kiloUserId: string; name: string }[];
     }[]
   >;
-  /** The active consent of the account that covers every scope, or null. */
+  /**
+   * The active consent of the account that covers every scope for exactly these resources (none
+   * named matches only a consent that named none), or null.
+   */
   findConsent(input: FindConsentInput): Promise<string | null>;
   /**
    * The organizations (and `null` for the account itself) whose active consent this client holds
-   * for exactly these scopes, which `grantConsent` reuses without the tier B check. Only consents
-   * the picker offers count: one that names a selected SSO activation is bound to that sign-in.
+   * for exactly these scopes and resources, which `grantConsent` reuses without the tier B check.
+   * Only consents the picker offers count: one that names a selected SSO activation is bound to
+   * that sign-in.
    */
   exactConsentedOrganizations(
     accountId: string,
     clientId: string,
-    scopes: readonly string[]
+    scopes: readonly string[],
+    resources?: readonly string[]
   ): Promise<ReadonlySet<string | null>>;
   /**
    * Whether this browser session holds a gate step-up completed within 10 minutes: the passkey
@@ -209,6 +221,12 @@ export type ThirdPartyStore = {
     cursor?: ConsentCursor | null
   ): Promise<AccountConsents | null>;
   withdrawConsent(input: WithdrawConsentInput): Promise<WithdrawConsentResult>;
+  /**
+   * Revokes every live grant family of a client whose metadata document now names another client
+   * id (CIMD section 6.1), and answers the feed entries of the families it ended, which the caller
+   * publishes.
+   */
+  revokeClientFamilies(clientId: string): Promise<FeedEntry[]>;
 };
 
 export type ThirdPartyAccess = <Result>(
@@ -231,6 +249,11 @@ const clientFields = {
 };
 
 const clientFresh = gt(thirdPartyClients.cacheExpiresAt, sql`now()`);
+
+/** Exactly the canonical resource set a request named, or none when it named none. */
+function sameResources(resources: readonly string[] | undefined): SQL {
+  return sql`${thirdPartyConsents.resources} IS NOT DISTINCT FROM ${sql.param(resources ?? null)}::text[]`;
+}
 
 /**
  * One account's live authority in one organization, read before a consent statement's
@@ -448,7 +471,8 @@ export function identityStoreThirdParty(
           const { rows } = await tx.execute(sql`SELECT id FROM ${thirdPartyConsents}
             WHERE account_id = ${input.accountId} AND client_id = ${input.clientId} AND org_id = ${orgId}
               AND scopes = ${sql.param(input.scopes)}::text[] AND status = 'active'
-              AND selected_sso_activation = ${proof.activation}`);
+              AND selected_sso_activation = ${proof.activation}
+              AND ${sameResources(input.resources)}`);
           return typeof rows[0]?.id === 'string' ? rows[0].id : null;
         });
       }
@@ -463,6 +487,7 @@ export function identityStoreThirdParty(
               sql`${thirdPartyConsents.orgId} IS NOT DISTINCT FROM ${input.orgId}::uuid`,
               sql`${thirdPartyConsents.scopes} @> ${sql.param(input.scopes)}::text[]`,
               sql`${thirdPartyConsents.serviceAccountId} IS NULL`,
+              sameResources(input.resources),
               eq(thirdPartyConsents.status, 'active')
             )
           )
@@ -472,7 +497,7 @@ export function identityStoreThirdParty(
       });
     },
 
-    exactConsentedOrganizations: (accountId, clientId, scopes) =>
+    exactConsentedOrganizations: (accountId, clientId, scopes, resources) =>
       store.drizzle(async db => {
         const rows = await db
           .select({ orgId: thirdPartyConsents.orgId })
@@ -481,9 +506,11 @@ export function identityStoreThirdParty(
             and(
               eq(thirdPartyConsents.accountId, accountId),
               eq(thirdPartyConsents.clientId, clientId),
-              // The statement's own test (`consent-store.ts`): the same scope set, the same
-              // status, and no selected SSO activation, so a picker offers exactly what it reuses.
+              // The statement's own test (`consent-store.ts`): the same scope and resource sets,
+              // the same status, and no selected SSO activation, so a picker offers exactly what
+              // it reuses.
               sql`${thirdPartyConsents.scopes} = ${sql.param(scopes)}::text[]`,
+              sameResources(resources),
               isNull(thirdPartyConsents.selectedSsoActivation),
               isNull(thirdPartyConsents.serviceAccountId),
               eq(thirdPartyConsents.status, 'active')
@@ -665,6 +692,84 @@ export function identityStoreThirdParty(
     withdrawConsent: async input => {
       const sessionSso = await sessionSsoFor(input.sessionTokenHash);
       return store.transaction(tx => withdrawConsent(tx, input, sessionSso));
+    },
+
+    revokeClientFamilies: async clientId => {
+      const batch = 500;
+      const entries: FeedEntry[] = [];
+      const revokeFamilyBatches = async () => {
+        for (;;) {
+          const { revokedFamilies, batchEntries } = await store.transaction(async tx => {
+            const { rows } = await tx.execute<{ id: string }>(sql`
+              UPDATE ${thirdPartyGrantFamilies} AS family
+              SET status = 'revoked', revoked_at = now(), revoke_reason = 'client_blocked'
+              WHERE family.id IN (
+                SELECT live.id FROM ${thirdPartyGrantFamilies} AS live
+                WHERE live.client_id = ${clientId} AND live.status = 'active'
+                ORDER BY live.id LIMIT ${batch} FOR UPDATE OF live
+              ) AND family.status = 'active'
+              RETURNING family.id
+            `);
+            if (rows.length === 0) return { revokedFamilies: 0, batchEntries: [] };
+            await recordThirdPartyFamilyRevocations(
+              tx,
+              rows.map(row => row.id)
+            );
+            return {
+              revokedFamilies: rows.length,
+              batchEntries: await feedEntriesOfTransaction(tx),
+            };
+          });
+          entries.push(...batchEntries);
+          if (revokedFamilies === 0) break;
+        }
+      };
+      // Bounded pre-sweep drains historical active families in 500-row transactions so the
+      // atomic consent+family pass below never exceeds statement/transaction timeouts even when
+      // a consent accumulated thousands of expired bearer-only families.
+      await revokeFamilyBatches();
+      // Revoke each batch of active consents and any families created since the pre-sweep in the
+      // SAME transaction: locking the consent rows FOR UPDATE blocks any concurrent `exchangeCode`
+      // (which locks the consent FOR SHARE) from creating a new family between passes, and the
+      // deferred `third_party_consents_require_family_revocation` constraint is satisfied on commit.
+      for (;;) {
+        const { revokedConsents, batchEntries } = await store.transaction(async tx => {
+          const { rows: consentRows } = await tx.execute<{ id: string }>(sql`
+            UPDATE ${thirdPartyConsents} AS consent
+            SET status = 'revoked', revoked_at = now()
+            WHERE consent.id IN (
+              SELECT live.id FROM ${thirdPartyConsents} AS live
+              WHERE live.client_id = ${clientId} AND live.status = 'active'
+              ORDER BY live.id LIMIT ${batch} FOR UPDATE OF live
+            ) AND consent.status = 'active'
+            RETURNING consent.id
+          `);
+          if (consentRows.length === 0) return { revokedConsents: 0, batchEntries: [] };
+          const consentIds = consentRows.map(row => row.id);
+          const { rows: familyRows } = await tx.execute<{ id: string }>(sql`
+            UPDATE ${thirdPartyGrantFamilies} AS family
+            SET status = 'revoked', revoked_at = now(), revoke_reason = 'client_blocked'
+            WHERE family.consent_id = ANY(${sql.param(consentIds)}::uuid[])
+              AND family.status = 'active'
+            RETURNING family.id
+          `);
+          if (familyRows.length > 0) {
+            await recordThirdPartyFamilyRevocations(
+              tx,
+              familyRows.map(row => row.id)
+            );
+          }
+          return {
+            revokedConsents: consentRows.length,
+            batchEntries: await feedEntriesOfTransaction(tx),
+          };
+        });
+        entries.push(...batchEntries);
+        if (revokedConsents === 0) break;
+      }
+      // Sweep any remaining active families whose consent was already revoked earlier.
+      await revokeFamilyBatches();
+      return entries;
     },
   };
 }

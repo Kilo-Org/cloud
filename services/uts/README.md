@@ -371,7 +371,7 @@ audit row. It mints only scopes the registry allows `kilo-cli`.
 | `POST /token` `authorization_code` | First party: DPoP proof, device session and `kilo_rt_` grant (desktop 30 days idle, 180 days total; mobile 60 and 365). Third party: grant family and its first rotating token. A first-party retry of the same request while the code's 60-second lifetime lasts gets the same grant and the same refresh token (below); any other second use of a code, a third-party one included, revokes the grant | `exchangeCode` (`src/grants/codes.ts`) |
 | `POST /token` `refresh_token` | First party: DPoP proof matched to the grant key; last use moves at most once per hour. Third party: rotation with no grace; any later use of a replaced token revokes the family and writes a feed entry, until the family's 90-day end | `refreshFirstParty` (`src/grants/first-party-refresh.ts`), `refreshThirdParty` (`src/grants/third-party-refresh.ts`) |
 | `POST /token` token exchange, refresh-token subject | The home-widget exchange (below): `kilo-mobile` exchanges its grant, with a DPoP proof of its key, for a widget grant that holds only `kilo-api:home-widget.use` | `exchangeHomeWidget` (`src/grants/store.ts`, `src/grants/widget.ts`) |
-| `POST /revoke` | RFC 7009; revokes the grant or family, writes the feed entry; a token issued to another client answers 200 like an unknown token and writes a denied row (at most one per grant per minute); an access token is `unsupported_token_type` | `revokeRefresh` (`src/grants/third-party-refresh.ts`) |
+| `POST /revoke` | RFC 7009; revokes the grant or family, writes the feed entry; a token issued to another client answers 400 `invalid_client` and writes a denied row (at most one per grant per minute); unknown, expired or already-revoked tokens answer 200; an access token is `unsupported_token_type` | `revokeRefresh` (`src/grants/third-party-refresh.ts`) |
 | `POST /introspect` | RFC 7662 for refresh credentials, to their own client (first party with a DPoP proof); `active: false` for anything else | `introspectRefresh` (`src/grants/first-party-refresh.ts`) (no audit row) |
 
 A registered public first-party client may authorize up to 48 of its registered scopes through
@@ -601,7 +601,14 @@ Design 5.9. A third-party client id is the HTTPS URL of its Client ID Metadata D
   stale one with `If-None-Match`. The fetch guards:
   - HTTPS on the default port only; no IP literal, single label, `localhost` or private name space;
   - no redirect; 200 or 304 only; a JSON body of at most 8 KiB; 5 seconds in all;
-  - a cache time of `max-age` bounded to 5 minutes to 24 hours (1 hour without one).
+  - a cache time of `s-maxage` or `max-age` bounded to 5 minutes to 24 hours (1 hour without one;
+    `no-store`, `no-cache`, `private` and `max-age=0` clamp to the 5-minute floor).
+
+  `grant_types` and `response_types` keep only the values UTS serves; a document left with no
+  interactive grant or no `code` is refused, as is one whose `token_endpoint_auth_method` is not
+  `none` (unless listed in a valid `token_endpoint_auth_methods_supported` that includes `none`),
+  that lists a shared-secret method in `token_endpoint_auth_methods_supported` or leaves `none` out
+  of it, names both `jwks` and `jwks_uri`, or publishes private key members in `jwks`.
 
   The document must name the same client id. It must not carry a client secret, and every
   redirect URI must be HTTPS, HTTP loopback on `127.0.0.1` or `localhost` (never `[::1]`: the
@@ -1726,10 +1733,12 @@ account's sessions and user credentials and sends the usual sign-in-method notic
 that removes the old email method revokes email-origin sessions and refresh credentials and
 cancels outstanding email-origin device approvals and authorization codes. Other methods keep
 their original cooling-off times. A
-current snapshot with no remaining method after a removal, loss of the strongest required proof
-class, and unproven import provenance require recovery, not another retry or an ordinary unblock.
-Current Web removal events attest no deliberate downgrade. A deliberate downgrade requires its
-own target-bound Tier A flow.
+current snapshot with no remaining method after a removal, loss of required SSO strength, and
+unproven import provenance require recovery, not another retry or an ordinary unblock. Removing
+a passkey requires recovery only when no usable sign-in method remains: dropping from a passkey
+to a weaker remaining method is accepted without attestation. Current Web removal events attest no
+deliberate downgrade, so a deliberate loss of required SSO strength requires its own target-bound
+Tier A flow.
 
 **Before enabling migration beyond the canary:** Do not admit migrated traffic solely because
 an import succeeded or an outbox is drained. An asynchronous event cannot protect requests in
@@ -2576,7 +2585,7 @@ raw query strings out of `cloudflare-logpush`):
 | `uts.audit_partitions.runway_short` | Fewer than today's and the next 7 days' partitions exist |
 | `uts.oauth_rows.behind`, `uts.sign_in_rows.behind`, `uts.provider_sign_in_rows.behind` | A kind still deleted a full batch on the run's last maintenance call |
 | `uts.maintenance.transaction_ended` | The cron ended a UTS session whose transaction passed 30 seconds (`login`, `ageSeconds`) |
-| `uts.maintenance.failed` | A cron step failed (`step`, `sqlState`, `constraint`, `table`) |
+| `uts.maintenance.failed` | A cron step failed (`step`, `sqlState`, `constraint`, `table`, `systemCode`) |
 
 `uts.maintain_audit_partitions()` runs one step per call: it creates the first missing partition of
 the next 7 days. Otherwise it takes the first partition whose upper bound, as attached, is at least
@@ -2756,13 +2765,22 @@ other PostgreSQL features Kit cannot express. Review the SQL. Drizzle files run 
 unless they explicitly reset the role for administrative work. Separate statements with
 `--> statement-breakpoint`; do not open, commit, or roll back a transaction in a migration.
 
-A Drizzle migration whose statements are all `CREATE INDEX CONCURRENTLY` runs outside a
-transaction, as `uts_owner`, with statement and lock timeouts disabled. On retry the migrator skips
-an index that is already valid and drops an `INVALID` index before rebuilding it, then records the
-ledger row. Do not mix those statements with other statements in one migration. If the build fails
-or the deadline window ends, including between statements, the index may exist, valid or
-`INVALID`, while its ledger row is still absent. Check the live catalog before retrying; the retry
-repairs an `INVALID` index, and a valid one is skipped.
+A Drizzle migration whose statements are all `CREATE [UNIQUE] INDEX CONCURRENTLY` and/or
+`DROP INDEX CONCURRENTLY` runs outside a transaction, as `uts_owner`, with statement and lock
+timeouts disabled. On retry the migrator skips an index that is already valid and drops an
+`INVALID` index before rebuilding it; for `DROP INDEX CONCURRENTLY` it skips an index already
+absent and re-runs the drop while the index exists, valid or `INVALID`, then records the ledger
+row. After the statements it resets the timeouts and role and restores any non-zero session
+`lock_timeout`. Do not mix those statements with other statements in one migration. If the build
+or drop fails or the deadline window ends, including between statements, an index may exist, valid
+or `INVALID`, while its ledger row is still absent. Check the live catalog before retrying; the
+retry repairs an `INVALID` index, skips a valid one on create or drops it on drop.
+
+Every transactional migration runs with `SET LOCAL lock_timeout = '5s'` after `BEGIN` and before
+its SQL, so DDL cannot wait indefinitely behind live traffic. A migration may override it with its
+own `SET LOCAL lock_timeout`. Both migration launchers also set a 5-second session `lock_timeout`
+in the startup options and verify it after connecting with `SET` and `SHOW` (the session pooler
+drops startup options), and a waiter for the migration advisory lock retries after that timeout.
 
 To refresh an **unapplied** baseline after the legacy chain changes, replay only the exact
 numbered prefix on a fresh isolated database (`pnpm db:migrate:local --apply --legacy-only`).
@@ -2791,7 +2809,8 @@ directly in production. The URL must use port 5432 with `sslmode=verify-full` an
 `postgres.<projectRef>`. The pooler is the IPv4 path; the direct host has only an IPv6 address.
 Do not use the transaction pooler (port 6543), another pooler host, or Hyperdrive. The session
 pooler drops startup options, so status and dry runs set `default_transaction_read_only` in the
-session and check it before reading.
+session and check it before reading, every run pins and checks the 5-second session
+`lock_timeout`, and apply pins and checks the search path.
 
 Run the launcher from a fresh login shell on the operator machine.
 

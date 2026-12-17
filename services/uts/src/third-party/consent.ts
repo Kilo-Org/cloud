@@ -197,7 +197,8 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
                     : await store.exactConsentedOrganizations(
                         session.accountId,
                         client.clientId,
-                        pending.scopes
+                        pending.scopes,
+                        pending.resources
                       );
                 return { picker, sessionNeedsStepUp, hasPasskey, consentedOrgs };
               })
@@ -291,6 +292,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
         confirmAppPage({
           appName: client.name,
           redirectUri: pending.redirectUri,
+          clientId: client.clientId,
           selected,
           confirmation: formBinding,
           signedInAs: session.primaryEmail ?? null,
@@ -306,6 +308,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
           clientId: client.clientId,
           orgId: pending.orgHint,
           scopes: pending.scopes,
+          ...(pending.resources !== undefined && { resources: pending.resources }),
           ...(selected !== undefined && {
             selectedOrganizationBrowser: {
               sessionId: session.sessionId,
@@ -603,6 +606,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
           orgId,
           scopes: pending.scopes,
           serviceAccountId,
+          ...(pending.resources !== undefined && { resources: pending.resources }),
         })
       );
     } catch (error) {
@@ -714,7 +718,9 @@ function encodeCursor(cursor: ConsentCursor): string {
 /** GET /signin/apps lists the account's apps; POST withdraws one, from this page only. */
 export async function handleAppsPage(request: Request, deps: AppsPageDeps): Promise<Response> {
   if (request.method !== 'GET' && request.method !== 'POST') {
-    return messagePage('Apps with access', 'Use the apps page.', 405, UTS_APPS_PAGE_PATH);
+    const response = messagePage('Apps with access', 'Use the apps page.', 405, UTS_APPS_PAGE_PATH);
+    response.headers.set('Allow', 'GET, POST');
+    return response;
   }
   const accountParam = paramsOf(new URL(request.url).searchParams).one('account');
   if (

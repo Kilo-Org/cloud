@@ -1,6 +1,6 @@
 import { memo } from 'react';
 import type { JSX } from 'react';
-import { CollapsibleCodeBlock } from './collapsible-code-block.tsx';
+import { CollapsibleCodeBlock } from './collapsible-code-block';
 import { buildUnifiedScriptDiff } from './workflow-script-diff';
 import type { ScriptDiffHunk, ScriptDiffLine, ScriptDiffLineKind } from './workflow-script-diff';
 import { highlightScriptLine } from './workflow-script-highlight';

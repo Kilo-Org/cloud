@@ -9,10 +9,12 @@ import { z } from 'zod';
 /**
  * Applies legacy numbered SQL, then post-baseline Drizzle journal entries in order. Each file
  * runs in its own transaction and is recorded with its SHA-256 in the same ledger, except a
- * Drizzle migration made up only of CREATE INDEX CONCURRENTLY statements: those statements run
- * outside a transaction as `uts_owner`, with statement and lock timeouts disabled, skipping an
- * already valid index and dropping an INVALID one before rebuilding it. A failed or deadline-
- * stopped concurrent-index migration can leave indexes behind (valid or INVALID) while its
+ * Drizzle migration made up only of CREATE [UNIQUE] INDEX CONCURRENTLY and/or DROP INDEX
+ * CONCURRENTLY statements: those run outside a transaction as `uts_owner`, with statement and
+ * lock timeouts disabled. On retry a create skips an already valid index and drops an INVALID
+ * one before rebuilding it; a drop skips an absent index and re-runs while the index exists,
+ * valid or INVALID. Transactional migrations set a 5-second lock_timeout before their SQL. A
+ * failed or deadline-stopped concurrent-index migration can leave indexes behind while its
  * ledger row stays absent, so a pending entry does not guarantee that none of its DDL ran.
  *
  * The production launcher connects as the database's admin login with verified TLS, directly or
@@ -73,8 +75,15 @@ function assertWithinWindow(deadline: number | undefined): void {
 /** Takes the migration lock, waiting for it at most until `deadline` (epoch milliseconds). */
 async function takeLock(client: pg.Client, deadline: number | undefined): Promise<void> {
   if (deadline === undefined) {
-    await client.query('SELECT pg_catalog.pg_advisory_lock($1)', [MIGRATION_LOCK_KEY]);
-    return;
+    for (;;) {
+      try {
+        await client.query('SELECT pg_catalog.pg_advisory_lock($1)', [MIGRATION_LOCK_KEY]);
+        return;
+      } catch (error) {
+        // A session lock_timeout aborts a lock wait with 55P03; keep waiting for the lock.
+        if ((error as { code?: unknown }).code !== '55P03') throw error;
+      }
+    }
   }
   for (;;) {
     const { rows } = await client.query<{ locked: boolean }>(
@@ -215,13 +224,22 @@ function statementStart(text: string): string {
 }
 
 const CREATE_CONCURRENT_INDEX = /^CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\b/i;
+const DROP_CONCURRENT_INDEX = /^DROP\s+INDEX\s+CONCURRENTLY\b/i;
 const IDENT = String.raw`(?:"(?:[^"]|"")+"|[A-Za-z_][A-Za-z0-9_$]*)`;
 const CONCURRENT_INDEX_TARGET = new RegExp(
   `^CREATE\\s+(?:UNIQUE\\s+)?INDEX\\s+CONCURRENTLY\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?(${IDENT})(?:\\.(${IDENT}))?\\s+ON\\s+(?:ONLY(?:\\s+|(?=")))?(?!ONLY(?![A-Za-z0-9_$]))(${IDENT})(?:\\.(${IDENT}))?(?![A-Za-z0-9_$."])`,
   'i'
 );
+const CONCURRENT_DROP_TARGET = new RegExp(
+  `^DROP\\s+INDEX\\s+CONCURRENTLY\\s+(?:IF\\s+EXISTS\\s+)?(${IDENT})(?:\\.(${IDENT}))?\\s*;?\\s*$`,
+  'i'
+);
 
-type ConcurrentIndexStatement = { text: string; qualifiedName: string };
+type ConcurrentIndexStatement = {
+  kind: 'create' | 'drop';
+  text: string;
+  qualifiedName: string;
+};
 
 function unquoteIdent(identifier: string): string {
   return identifier.startsWith('"')
@@ -249,7 +267,21 @@ function parseConcurrentIndex(text: string): ConcurrentIndexStatement {
         : undefined;
   const qualifiedName =
     schema === undefined ? quoteIdent(indexName) : `${quoteIdent(schema)}.${quoteIdent(indexName)}`;
-  return { text, qualifiedName };
+  return { kind: 'create', text, qualifiedName };
+}
+
+function parseConcurrentDropIndex(text: string): ConcurrentIndexStatement {
+  const match = CONCURRENT_DROP_TARGET.exec(text);
+  const [indexFirst, indexSecond] = match?.slice(1) ?? [];
+  if (indexFirst === undefined) {
+    throw new MigrationStateError('Invalid DROP INDEX CONCURRENTLY statement');
+  }
+  const indexName = unquoteIdent(indexSecond ?? indexFirst);
+  const qualifiedName =
+    indexSecond === undefined
+      ? quoteIdent(indexName)
+      : `${quoteIdent(unquoteIdent(indexFirst))}.${quoteIdent(indexName)}`;
+  return { kind: 'drop', text, qualifiedName };
 }
 
 function drizzleStatements(source: string): string[] {
@@ -266,14 +298,20 @@ function drizzleStatements(source: string): string[] {
 function concurrentIndexStatements(
   statements: readonly string[]
 ): ConcurrentIndexStatement[] | undefined {
-  const concurrent = statements.filter(text => CREATE_CONCURRENT_INDEX.test(text));
+  const concurrent = statements.flatMap(text => {
+    if (CREATE_CONCURRENT_INDEX.test(text)) return [parseConcurrentIndex(text)];
+    if (DROP_CONCURRENT_INDEX.test(text)) return [parseConcurrentDropIndex(text)];
+    return [];
+  });
   if (concurrent.length === 0) return undefined;
   if (concurrent.length !== statements.length) {
     throw new MigrationStateError(
-      'Drizzle migrations may not mix CREATE INDEX CONCURRENTLY with other statements'
+      concurrent.some(({ kind }) => kind === 'create')
+        ? 'Drizzle migrations may not mix CREATE INDEX CONCURRENTLY with other statements'
+        : 'Drizzle migrations may not mix DROP INDEX CONCURRENTLY with other statements'
     );
   }
-  return statements.map(parseConcurrentIndex);
+  return concurrent;
 }
 
 async function applyDrizzleStatements(client: pg.Client, statements: readonly string[]) {
@@ -304,13 +342,21 @@ async function applyConcurrentIndexMigration(
 ): Promise<void> {
   let failure: unknown;
   let failed = false;
+  let sessionLockTimeout: string | undefined;
   try {
+    const { rows } = await client.query<{ lock_timeout: string }>('SHOW lock_timeout');
+    sessionLockTimeout = rows[0]?.lock_timeout;
     await client.query('SET ROLE uts_owner');
     await client.query('SET statement_timeout = 0');
     await client.query('SET lock_timeout = 0');
     for (const index of indexes) {
       assertWithinWindow(lockDeadline);
       const valid = await existingIndexValidity(client, index.qualifiedName);
+      if (index.kind === 'drop') {
+        if (valid === undefined) continue;
+        await client.query({ text: index.text, queryMode: 'extended' });
+        continue;
+      }
       if (valid === true) continue;
       if (valid === false) {
         await client.query(`DROP INDEX CONCURRENTLY IF EXISTS ${index.qualifiedName}`);
@@ -326,6 +372,18 @@ async function applyConcurrentIndexMigration(
   for (const text of ['RESET lock_timeout', 'RESET statement_timeout', 'RESET ROLE']) {
     try {
       await client.query(text);
+    } catch (error) {
+      if (!resetFailed) {
+        resetFailed = true;
+        resetFailure = error;
+      }
+    }
+  }
+  if (sessionLockTimeout !== undefined && sessionLockTimeout.trim() !== '0') {
+    try {
+      await client.query(`SELECT pg_catalog.set_config('lock_timeout', $1, false)`, [
+        sessionLockTimeout,
+      ]);
     } catch (error) {
       if (!resetFailed) {
         resetFailed = true;
@@ -462,6 +520,7 @@ export async function applyMigrations(
       await client.query('BEGIN');
       try {
         assertWithinWindow(lockDeadline);
+        await client.query(`SET LOCAL lock_timeout = '5s'`);
         if (drizzle) {
           await applyDrizzleStatements(client, drizzle);
         } else {

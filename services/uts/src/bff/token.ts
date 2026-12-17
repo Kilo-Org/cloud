@@ -1,8 +1,10 @@
 import {
+  KILO_WEB_CLIENT_ID,
   UTS_AUTHORIZE_PATH,
   UTS_BROWSER_RECOVERY_GRANT_TYPE,
   UTS_BROWSER_RECOVERY_REQUEST_PARAM,
   UTS_GRANT_TYPES,
+  firstPartyClient,
   isPersonalRuntimeControlScope,
 } from '@kilocode/uts-contracts';
 import { failureResponse, oauthError } from '../oauth/errors';
@@ -10,6 +12,7 @@ import type { Params } from '../oauth/params';
 import { CodeVerifierSchema, s256Challenge } from '../oauth/pkce';
 import {
   grantError,
+  multipleClientAuthentication,
   required,
   signMinted,
   tokenEndpointUrl,
@@ -107,8 +110,21 @@ async function exchangeWebCode(
 ): Promise<Response> {
   const code = required(params, 'code');
   if (code instanceof Response) return code;
-  const redirectUri = required(params, 'redirect_uri');
-  if (redirectUri instanceof Response) return redirectUri;
+  const redirectParam = params.one('redirect_uri');
+  let redirectUri: string;
+  if (redirectParam.status === 'present') {
+    redirectUri = redirectParam.value;
+  } else if (redirectParam.status === 'absent') {
+    const webClient = firstPartyClient(KILO_WEB_CLIENT_ID);
+    const uris =
+      webClient?.kind === 'confidential_web' ? webClient.redirectUris[deps.config.environment] : [];
+    if (uris.length !== 1) {
+      return oauthError('invalid_request', 400, 'redirect_uri is required once');
+    }
+    redirectUri = uris[0];
+  } else {
+    return oauthError('invalid_request', 400, 'redirect_uri is required once');
+  }
   const verifier = required(params, 'code_verifier');
   if (verifier instanceof Response) return verifier;
   if (!CodeVerifierSchema.safeParse(verifier).success) {
@@ -187,10 +203,17 @@ export async function handleWebClientToken(
     const auth = await authenticateWebClient(
       params,
       keys,
-      tokenEndpointUrl(deps.config),
+      { issuer: deps.config.endpoints.issuer, endpointUrl: tokenEndpointUrl(deps.config) },
       Math.floor(deps.now() / 1000)
     );
     if (auth.status === 'absent') return null;
+    // The assertion is the one client authentication method: an `Authorization` header or a
+    // `client_secret` beside it is a second (RFC 7521 section 4.2.1).
+    const authorization = request.headers.get('Authorization');
+    if (authorization !== null || params.all('client_secret').length > 0) {
+      return multipleClientAuthentication(authorization);
+    }
+
     if (auth.status === 'unavailable' || keys.status !== 'ready') return webClientUnavailable();
     if (auth.status === 'refused') {
       return oauthError('invalid_client', 400, 'client authentication failed');

@@ -69,7 +69,7 @@ const ModeControl = ({
   mode: AgentMode;
   onChange: (mode: AgentMode) => void;
 }): JSX.Element => {
-  const display = getFooterControlDisplay({ mode, model: '', thinkingEffort: 'medium' });
+  const display = getFooterControlDisplay({ mode });
   const [isOpen, setIsOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
@@ -112,11 +112,7 @@ const ModeControl = ({
       {isOpen && !disabled ? (
         <div className="absolute bottom-10 left-0 z-10 grid w-56 gap-1 rounded-lg border border-border bg-surface-overlay p-1 shadow-lg shadow-black/50">
           {modeOptions.map(option => {
-            const optionDisplay = getFooterControlDisplay({
-              mode: option.value,
-              model: '',
-              thinkingEffort: 'medium',
-            });
+            const optionDisplay = getFooterControlDisplay({ mode: option.value });
 
             return (
               <button

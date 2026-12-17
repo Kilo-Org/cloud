@@ -1,5 +1,5 @@
 {
-  "id": "5e7dea69-f54c-4cee-aadd-0ea3a4749992",
+  "id": "794ac77c-a557-44db-b593-ee15c9d65a82",
   "prevId": "5b41ab4d-7eeb-4a3d-8c4f-be4c0ae8202b",
   "version": "7",
   "dialect": "postgresql",
@@ -842,6 +842,27 @@
         "authorization_codes_expires_idx": {
           "name": "authorization_codes_expires_idx",
           "columns": [
+            {
+              "expression": "expires_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "authorization_codes_account_expires_idx": {
+          "name": "authorization_codes_account_expires_idx",
+          "columns": [
+            {
+              "expression": "account_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
             {
               "expression": "expires_at",
               "isExpression": false,
@@ -4014,6 +4035,28 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
+        },
+        "oidc_trust_policies_org_created_active_idx": {
+          "name": "oidc_trust_policies_org_created_active_idx",
+          "columns": [
+            {
+              "expression": "org_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "first"
+            }
+          ],
+          "isUnique": false,
+          "where": "(status = 'active'::text)",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
         }
       },
       "foreignKeys": {},
@@ -5163,6 +5206,28 @@
           ],
           "isUnique": false,
           "where": "(status = 'active'::uts.grant_status)",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "refresh_grants_account_revoked_idx": {
+          "name": "refresh_grants_account_revoked_idx",
+          "columns": [
+            {
+              "expression": "account_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "revoked_at",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "first"
+            }
+          ],
+          "isUnique": false,
+          "where": "(revoked_at IS NOT NULL)",
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -7977,6 +8042,12 @@
           "type": "text",
           "primaryKey": false,
           "notNull": false
+        },
+        "resources": {
+          "name": "resources",
+          "type": "text[]",
+          "primaryKey": false,
+          "notNull": false
         }
       },
       "indexes": {
@@ -8075,6 +8146,10 @@
         "third_party_consents_service_account_id_check": {
           "name": "third_party_consents_service_account_id_check",
           "value": "((service_account_id IS NULL) OR ((length(service_account_id) >= 1) AND (length(service_account_id) <= 128) AND (service_account_id ~~ 'bot-sa-%'::text)))"
+        },
+        "third_party_consents_resources_valid": {
+          "name": "third_party_consents_resources_valid",
+          "value": "((resources IS NULL) OR uts.is_resource_set(resources))"
         },
         "third_party_consents_status_shape": {
           "name": "third_party_consents_status_shape",
@@ -8225,6 +8300,28 @@
           ],
           "isUnique": false,
           "where": "(status = 'active'::uts.grant_status)",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "third_party_grant_families_account_revoked_idx": {
+          "name": "third_party_grant_families_account_revoked_idx",
+          "columns": [
+            {
+              "expression": "account_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "revoked_at",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "first"
+            }
+          ],
+          "isUnique": false,
+          "where": "(revoked_at IS NOT NULL)",
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -9208,12 +9305,6 @@
         "sso_organization_id": {
           "name": "sso_organization_id",
           "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "factory_binding": {
-          "name": "factory_binding",
-          "type": "jsonb",
           "primaryKey": false,
           "notNull": false
         }

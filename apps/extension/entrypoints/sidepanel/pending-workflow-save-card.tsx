@@ -1,10 +1,14 @@
 import { storage } from '#imports';
-import { useAtom } from 'jotai';
+import { useAtomValue, useStore } from 'jotai';
 import { useEffect, useRef, useState } from 'react';
 import type { JSX } from 'react';
 import type { AgentWorkflow, PendingAgentWorkflowDraft } from '@/src/shared/agent-workflows';
 import { loadAgentWorkflows, loadPendingWorkflowDraft } from '@/src/shared/agent-workflows-storage';
-import { applyApprovalDecision, pendingApprovalAtom } from './pending-approval';
+import {
+  applyApprovalDecision,
+  pendingApprovalAtom,
+  settlePendingApproval,
+} from './pending-approval';
 import { deriveWorkflowSaveCardState } from './pending-workflow-save-card-state';
 import { WorkflowScriptDiff } from './workflow-script-diff.tsx';
 
@@ -15,14 +19,14 @@ const primaryButtonClass =
   'type-label h-8 rounded-md bg-brand-primary px-3 text-brand-primary-foreground transition hover:bg-brand-primary-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface-background disabled:cursor-not-allowed disabled:bg-surface-selected disabled:text-foreground-subtle';
 
 export const PendingWorkflowSaveCard = (): JSX.Element | null => {
-  const [approvalEntry, setApprovalEntry] = useAtom(pendingApprovalAtom);
+  const approvalEntry = useAtomValue(pendingApprovalAtom);
+  const store = useStore();
   const [pendingDraft, setPendingDraft] = useState<PendingAgentWorkflowDraft | undefined>();
   const [loaded, setLoaded] = useState(false);
   const [saveError, setSaveError] = useState<string | undefined>();
   const [loadError, setLoadError] = useState<string | undefined>();
   const [isSaving, setIsSaving] = useState(false);
   const [storedWorkflow, setStoredWorkflow] = useState<AgentWorkflow | undefined>();
-  const settledRef = useRef(false);
   const lastDraftKeyRef = useRef<string | null>(null);
   const loadFailedRef = useRef(false);
 
@@ -50,7 +54,6 @@ export const PendingWorkflowSaveCard = (): JSX.Element | null => {
           const draftKey = `${draft.createdAt}:${draft.script}`;
           if (lastDraftKeyRef.current !== draftKey || loadFailedRef.current) {
             // New draft or a recovery from a reload-path failure: reset stale state.
-            settledRef.current = false;
             loadFailedRef.current = false;
             setSaveError(undefined);
             setLoadError(undefined);
@@ -98,11 +101,7 @@ export const PendingWorkflowSaveCard = (): JSX.Element | null => {
   }, [approvalEntry]);
 
   const handleCancel = async (): Promise<void> => {
-    if (approvalEntry !== undefined && approvalEntry.kind === 'workflow' && !settledRef.current) {
-      settledRef.current = true;
-      approvalEntry.settle({ status: 'rejected' });
-      setApprovalEntry(undefined);
-    }
+    settlePendingApproval(store, 'workflow', { status: 'rejected' });
     // ApplyApprovalDecision for reject clears the draft + storage.
     if (pendingDraft !== undefined) {
       await applyApprovalDecision(storage, 'workflow', pendingDraft, false);
@@ -123,30 +122,14 @@ export const PendingWorkflowSaveCard = (): JSX.Element | null => {
       const outcome = await applyApprovalDecision(storage, 'workflow', pendingDraft, true);
 
       if (outcome.status === 'approved') {
-        if (
-          approvalEntry !== undefined &&
-          approvalEntry.kind === 'workflow' &&
-          !settledRef.current
-        ) {
-          settledRef.current = true;
-          approvalEntry.settle(outcome);
-          setApprovalEntry(undefined);
-        }
+        settlePendingApproval(store, 'workflow', outcome);
         setPendingDraft(undefined);
         setSaveError(undefined);
         return;
       }
 
       if (outcome.status === 'failed') {
-        if (
-          approvalEntry !== undefined &&
-          approvalEntry.kind === 'workflow' &&
-          !settledRef.current
-        ) {
-          settledRef.current = true;
-          approvalEntry.settle(outcome);
-          setApprovalEntry(undefined);
-        }
+        settlePendingApproval(store, 'workflow', outcome);
         setSaveError(outcome.reason);
       }
     } catch (error) {

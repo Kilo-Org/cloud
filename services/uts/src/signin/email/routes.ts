@@ -427,10 +427,16 @@ export async function handleEmailRequest(
       ...(recovery.kind === 'bound' ? { recovery: true } : {}),
     });
     if (sent !== 'sent') {
-      console.error(JSON.stringify({ event: 'uts.signin.mail_failed', result: sent }));
+      console.error(
+        JSON.stringify({
+          event: 'uts.signin.mail_failed',
+          result: sent.outcome,
+          ...(sent.reason === undefined ? {} : { reason: sent.reason }),
+        })
+      );
       if (recovery.kind === 'ordinary')
-        return upstreamFailurePage(sent === 'retryable', plainReturnPath(returnTo));
-      const failed = restartRecovery(restartPath, sent === 'retryable' ? 503 : 502);
+        return upstreamFailurePage(sent.outcome === 'retryable', plainReturnPath(returnTo));
+      const failed = restartRecovery(restartPath, sent.outcome === 'retryable' ? 503 : 502);
       failed.headers.append('Set-Cookie', recovery.clearCookie);
       return failed;
     }
@@ -916,7 +922,9 @@ async function completeRedeemedEmail(
           proof.email,
           false,
           'signup_unavailable',
-          methods.settings.sso.status === 'on'
+          methods.settings.sso.status === 'on',
+          undefined,
+          resolved.outcome === 'refused' ? resolved.reason : undefined
         );
       }
       expectedAccount = resolved.accountId;

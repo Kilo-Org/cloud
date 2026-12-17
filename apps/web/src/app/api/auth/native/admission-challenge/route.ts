@@ -3,6 +3,10 @@ import * as z from 'zod';
 import { callerAddressFromHeaders } from '@/lib/auth/caller-address';
 import { issueAdmissionChallenge, ChallengeRateLimitError } from '@/lib/auth/native-admission';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
+import {
+  isSecretUnavailableError,
+  secretUnavailableResponse,
+} from '@kilocode/web-shared/lib/server-secret';
 
 /**
  * POST /api/auth/native/admission-challenge
@@ -16,6 +20,7 @@ import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-t
  *   200 { challenge: string, expiresIn: number }
  *   400 invalid request
  *   429 rate limited
+ *   503 a server secret could not be read; Retry-After
  */
 export const POST = withRestTiming(
   '/api/auth/native/admission-challenge',
@@ -37,6 +42,7 @@ export const POST = withRestTiming(
       if (error instanceof ChallengeRateLimitError) {
         return NextResponse.json({ error: 'TOO_MANY_CHALLENGES' }, { status: 429 });
       }
+      if (isSecretUnavailableError(error)) return secretUnavailableResponse();
       throw error;
     }
   }

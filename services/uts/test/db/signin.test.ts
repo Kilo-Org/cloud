@@ -1665,7 +1665,7 @@ describe('device grant', () => {
     }
   );
 
-  it('answers pending, then a read-only slow_down for a first-party poll inside the interval', async () => {
+  it('grows the interval by 5 seconds on a fresh first-party slow_down poll, while a replayed proof stays read-only', async () => {
     const { code } = await deviceCode();
     expect((await signIn.exchangeDeviceCode(exchangeInput(code))).outcome).toBe(
       'authorization_pending'
@@ -1679,25 +1679,28 @@ describe('device grant', () => {
       ).rows[0];
     const before = await pollState();
     expect(before.poll_interval_seconds).toBe(5);
-    // A first-party early poll is read-only even with a never-spent proof: repeating the
-    // same early proof grows no interval and moves no poll time, and spends no proof.
+    // First early poll with a fresh proof spends the proof and grows the interval by 5s (RFC 8628 §3.5).
     const early = exchangeInput(code, { proof: proofOf(randomBytes(32)) });
     expect((await signIn.exchangeDeviceCode(early)).outcome).toBe('slow_down');
+    const afterFirst = await pollState();
+    expect(afterFirst.poll_interval_seconds).toBe(10);
+    // Repeating the same spent proof is read-only: no further interval growth.
     expect((await signIn.exchangeDeviceCode(early)).outcome).toBe('slow_down');
-    expect(await pollState()).toEqual(before);
-    // Once due, that same proof is consumed exactly once; its replay is refused.
+    expect(await pollState()).toEqual(afterFirst);
+    // Once due, a fresh proof is consumed once and its replay is refused.
     await owner.query(
       `UPDATE uts.device_codes SET last_polled_at = now() - interval '61 seconds'
        WHERE device_code_hash = $1`,
       [sha256(code)]
     );
-    expect((await signIn.exchangeDeviceCode(early)).outcome).toBe('authorization_pending');
+    const due = exchangeInput(code, { proof: proofOf(randomBytes(32)) });
+    expect((await signIn.exchangeDeviceCode(due)).outcome).toBe('authorization_pending');
     await owner.query(
       `UPDATE uts.device_codes SET last_polled_at = now() - interval '61 seconds'
        WHERE device_code_hash = $1`,
       [sha256(code)]
     );
-    expect((await signIn.exchangeDeviceCode(early)).outcome).toBe('dpop_replay');
+    expect((await signIn.exchangeDeviceCode(due)).outcome).toBe('dpop_replay');
   });
 
   it('grows the interval by 5 seconds for a third-party poll inside the interval', async () => {

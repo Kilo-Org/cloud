@@ -207,10 +207,17 @@ async function accountAnswer(
       }
       return credentialError(403, 'credential_access_denied');
     }
+    if (response.status === 404) {
+      const parsedError = ErrorSchema.safeParse(
+        await boundedJson(response.body, CREATE_BODY_BYTES)
+      ).data;
+      if (parsedError?.error === 'bot_user_not_found') {
+        return credentialError(404, 'bot_user_not_found');
+      }
+      return credentialError(404, 'credential_not_found');
+    }
     void response.body?.cancel().catch(() => undefined);
     switch (response.status) {
-      case 404:
-        return credentialError(404, 'credential_not_found');
       case 409:
         return credentialError(409, 'credential_conflict');
       case 429:
@@ -601,7 +608,15 @@ export async function manageOrgOidcPolicies(
         }
         return credentialError(403, 'credential_access_denied');
       }
-      if (response.status === 404) return credentialError(404, 'credential_not_found');
+      if (response.status === 404) {
+        const parsedError = ErrorSchema.safeParse(
+          await boundedJson(response.body, CREATE_BODY_BYTES)
+        ).data;
+        if (parsedError?.error === 'bot_user_not_found') {
+          return credentialError(404, 'bot_user_not_found');
+        }
+        return credentialError(404, 'credential_not_found');
+      }
       if (response.status === 400) return credentialError(400, 'invalid_credential');
       if (response.status === 429) {
         return credentialError(429, 'credential_rate_limited', retryAfter);

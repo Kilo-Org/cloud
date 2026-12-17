@@ -30,12 +30,12 @@ export function newUserCode(): string {
 }
 
 /**
- * The code a user typed, normalized (RFC 8628 section 6.1): upper case, with separators and
- * spaces dropped. Null when what is left is not 8 characters of the alphabet.
+ * The code a user typed, normalized (RFC 8628 section 6.1): upper case, with punctuation and
+ * whitespace dropped. Null when what is left is not 8 characters of the alphabet.
  */
 export function normalizeUserCode(input: string): string | null {
   if (input.length > 32) return null;
-  const normalized = input.toUpperCase().replace(/[\s-]/g, '');
+  const normalized = input.toUpperCase().replace(/[\s\p{P}]+/gu, '');
   if (normalized.length !== LENGTH) return null;
   return [...normalized].every(character => ALPHABET.includes(character)) ? normalized : null;
 }

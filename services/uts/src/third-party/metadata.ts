@@ -18,7 +18,7 @@ import { readBoundedBody, withTimeoutSignal } from '@kilocode/worker-utils';
  * - the answer must be `200` (or `304` for a revalidation) with a JSON content type and at most
  *   8 KiB of body, read as a stream that stops at the limit, within 5 seconds in all;
  * - the cache time comes from `Cache-Control: max-age`, bounded to 5 minutes to 24 hours, 1 hour
- *   when the answer names none.
+ *   when the answer names none (`no-store`, `no-cache` and `max-age=0` clamp to the 5-minute floor).
  */
 
 /** The longest document body UTS reads. The identity store keeps at most 16 KiB of its JSON text. */
@@ -127,7 +127,8 @@ export function clientIdUrlProblem(clientId: string): string | null {
   if (url.href !== clientId) return 'not in canonical form';
   if (url.username !== '' || url.password !== '') return 'carries credentials';
   if (url.port !== '') return 'names a port';
-  if (url.search !== '' || url.hash !== '') return 'has a query or fragment';
+  // `URL` reports an empty trailing `?` or `#` as no query or fragment, yet keeps it in `href`.
+  if (clientId.includes('?') || clientId.includes('#')) return 'has a query or fragment';
   if (url.pathname === '/' || url.pathname === '') return 'has no path';
   const host = url.hostname;
   if (host.startsWith('[') || IPV4_LITERAL.test(host)) return 'names an IP address';
@@ -169,6 +170,20 @@ const REFUSED_SCHEMES = new Set([
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', '[::1]', 'localhost']);
 
 /**
+ * Whether `uri` is `url` as written: its canonical form, or for an HTTP loopback URL that form
+ * with the explicit default port `:80`, which WHATWG `URL` drops but RFC 8252 section 7.3 lets a
+ * native app name like any other port.
+ */
+function isWrittenCanonically(url: URL, uri: string): boolean {
+  if (url.href === uri) return true;
+  if (url.protocol !== 'http:' || url.port !== '' || !LOOPBACK_HOSTS.has(url.hostname)) {
+    return false;
+  }
+  const origin = `http://${url.hostname}`;
+  return uri === `${origin}:80${url.href.slice(origin.length)}`;
+}
+
+/**
  * A redirect URI a third-party client may register: an exact HTTPS URL, an HTTP loopback URL on
  * `127.0.0.1`, `[::1]`, or `localhost` (RFC 8252 section 7.3), or a private-use scheme of a native
  * app (section 7.1) that `REFUSED_SCHEMES` does not name; never a fragment or credentials.
@@ -180,7 +195,12 @@ export function isAllowedThirdPartyRedirect(uri: string): boolean {
   } catch {
     return false;
   }
-  if (url.href !== uri || url.hash !== '' || url.username !== '' || url.password !== '') {
+  if (
+    !isWrittenCanonically(url, uri) ||
+    uri.includes('#') ||
+    url.username !== '' ||
+    url.password !== ''
+  ) {
     return false;
   }
   if (url.protocol === 'https:') return true;
@@ -232,10 +252,48 @@ const ClientNameSchema = z
   .max(THIRD_PARTY_CLIENT_NAME_MAX_LENGTH)
   .regex(/^[^\p{Cc}\p{Cf}]+$/u);
 
+/** The grant types UTS serves a third-party client; a document's other grant types are dropped. */
+const SUPPORTED_GRANT_TYPES: ReadonlySet<string> = new Set([
+  UTS_GRANT_TYPES.authorizationCode,
+  UTS_GRANT_TYPES.refreshToken,
+  UTS_GRANT_TYPES.deviceCode,
+]);
+type SupportedGrantType =
+  | typeof UTS_GRANT_TYPES.authorizationCode
+  | typeof UTS_GRANT_TYPES.refreshToken
+  | typeof UTS_GRANT_TYPES.deviceCode;
+
+function isSupportedGrantType(type: string): type is SupportedGrantType {
+  return SUPPORTED_GRANT_TYPES.has(type);
+}
+
+function isCodeResponseType(type: string): type is 'code' {
+  return type === 'code';
+}
+
+/** Token endpoint authentication methods that rest on a secret shared with the client. */
+const SHARED_SECRET_AUTH_METHODS = new Set([
+  'client_secret_basic',
+  'client_secret_post',
+  'client_secret_jwt',
+]);
+
+/**
+ * JWK members that carry private or symmetric key material (RFC 7518 sections 6.2.2, 6.3.2 and
+ * 6.4.1); a published key set holds public keys only.
+ */
+const PRIVATE_JWK_MEMBERS = ['d', 'p', 'q', 'dp', 'dq', 'qi', 'k', 'oth'];
+
 /**
  * The members UTS reads. Other members are allowed and kept (a reader ignores what it does not
  * know). A document for a confidential client is refused: UTS serves third-party clients as public
- * clients with PKCE, and a metadata document must never carry a shared secret.
+ * clients with PKCE, and a metadata document must never carry a shared secret, list a
+ * shared-secret authentication method, or publish private key material. `grant_types` and
+ * `response_types` keep only the values UTS serves (RFC 7591 section 2 lets a client list more);
+ * the document is refused when none is left. `token_endpoint_auth_methods_supported`, when
+ * present, must list `none`, the one method UTS serves a third-party client, and must contain the
+ * singular `token_endpoint_auth_method` when that is present too; UTS then selects `none`
+ * (CIMD sections 5.3, 5.4 and 5.8). Without the list, the singular method can only be `none`.
  */
 export const ClientMetadataSchema = z
   .looseObject({
@@ -250,15 +308,30 @@ export const ClientMetadataSchema = z
       )
       .max(32)
       .default([]),
-    token_endpoint_auth_method: z.literal('none').optional(),
-    grant_types: z
-      .array(
-        z.enum([
-          UTS_GRANT_TYPES.authorizationCode,
-          UTS_GRANT_TYPES.refreshToken,
-          UTS_GRANT_TYPES.deviceCode,
-        ])
+    token_endpoint_auth_method: z.string().optional(),
+    token_endpoint_auth_methods_supported: z
+      .array(z.string())
+      .refine(
+        methods => !methods.some(method => SHARED_SECRET_AUTH_METHODS.has(method)),
+        'a metadata document lists no shared-secret authentication method'
       )
+      .refine(methods => methods.includes('none'), 'none is required')
+      .optional(),
+    jwks: z
+      .looseObject({
+        keys: z.array(
+          z
+            .looseObject({})
+            .refine(
+              key => !PRIVATE_JWK_MEMBERS.some(member => member in key),
+              'a published key carries no private key material'
+            )
+        ),
+      })
+      .optional(),
+    grant_types: z
+      .array(z.string())
+      .transform(types => types.filter(isSupportedGrantType))
       .refine(
         types =>
           types.includes(UTS_GRANT_TYPES.authorizationCode) ||
@@ -266,8 +339,26 @@ export const ClientMetadataSchema = z
         'an interactive grant is required'
       )
       .optional(),
-    response_types: z.array(z.literal('code')).min(1).optional(),
+    response_types: z
+      .array(z.string())
+      .transform(types => types.filter(isCodeResponseType))
+      .refine(types => types.length > 0, 'code is required')
+      .optional(),
   })
+  .refine(
+    document =>
+      document.token_endpoint_auth_method === undefined ||
+      (document.token_endpoint_auth_methods_supported === undefined
+        ? document.token_endpoint_auth_method === 'none'
+        : document.token_endpoint_auth_methods_supported.includes(
+            document.token_endpoint_auth_method
+          )),
+    'token_endpoint_auth_method is none or listed in token_endpoint_auth_methods_supported'
+  )
+  .refine(
+    document => !('jwks' in document && 'jwks_uri' in document),
+    'a metadata document names jwks or jwks_uri, never both'
+  )
   .refine(
     document =>
       (document.grant_types !== undefined &&
@@ -298,19 +389,43 @@ export type MetadataFetchOutcome =
   /** The host did not answer in time or failed; a retry can succeed. */
   | { kind: 'unavailable'; reason: string };
 
-/** The cache time of an answer: `max-age` within the bounds, the default without one. */
+/**
+ * The refusal of a document whose `client_id` is not the URL it was fetched from (CIMD section
+ * 6.1). Once a stored client answers it, the identity behind its grants is gone.
+ */
+export const CLIENT_ID_MISMATCH_REASON = 'document names another client id';
+
+/**
+ * The cache time of an answer: `s-maxage`, else `max-age`, within the 5-minute to 24-hour bounds,
+ * the default without either. UTS is a shared cache, so `s-maxage` overrides `max-age` and
+ * `private` forbids storing (RFC 9111 sections 5.2.2.7 and 5.2.2.10). `no-store`, `no-cache`,
+ * `private` and a zero age clamp to the 5-minute floor so multi-step authorization and
+ * device-grant transactions stay fresh within the per-network fetch limit.
+ */
 export function cacheSecondsOf(cacheControl: string | null): number {
   const directives = (cacheControl ?? '')
     .toLowerCase()
     .split(',')
     .map(part => part.trim());
-  if (directives.includes('no-store') || directives.includes('no-cache')) {
+  if (
+    directives.includes('no-store') ||
+    directives.includes('no-cache') ||
+    directives.includes('private')
+  ) {
     return CLIENT_METADATA_MIN_CACHE_SECONDS;
   }
-  const maxAge = directives
-    .map(directive => /^max-age=(\d{1,10})$/.exec(directive)?.[1])
-    .find(value => value !== undefined);
-  const seconds = maxAge === undefined ? CLIENT_METADATA_DEFAULT_CACHE_SECONDS : Number(maxAge);
+  let maxAge: string | undefined;
+  let sharedMaxAge: string | undefined;
+  for (const directive of directives) {
+    const match = /^(s-maxage|max-age)=(\d{1,10})$/.exec(directive);
+    if (match?.[1] === 's-maxage') {
+      sharedMaxAge ??= match[2];
+    } else if (match !== null) {
+      maxAge ??= match[2];
+    }
+  }
+  const age = sharedMaxAge ?? maxAge;
+  const seconds = age === undefined ? CLIENT_METADATA_DEFAULT_CACHE_SECONDS : Number(age);
   return Math.min(
     CLIENT_METADATA_MAX_CACHE_SECONDS,
     Math.max(CLIENT_METADATA_MIN_CACHE_SECONDS, seconds)
@@ -378,13 +493,17 @@ async function fetchClientMetadataWithSignal(
   } catch {
     return { kind: 'unavailable', reason: 'fetch failed or timed out' };
   }
-  const cacheSeconds = cacheSecondsOf(response.headers.get('Cache-Control'));
+  const cacheControl = response.headers.get('Cache-Control');
   if (response.status === 304) {
     void response.body?.cancel().catch(() => undefined);
     return etag !== null
-      ? { kind: 'not_modified', cacheSeconds }
+      ? {
+          kind: 'not_modified',
+          cacheSeconds: cacheSecondsOf(cacheControl),
+        }
       : { kind: 'refused', reason: 'unexpected 304' };
   }
+
   if (response.status !== 200) {
     void response.body?.cancel().catch(() => undefined);
     if (response.status >= 300 && response.status < 400) {
@@ -422,13 +541,13 @@ async function fetchClientMetadataWithSignal(
   const parsed = ClientMetadataSchema.safeParse(value);
   if (!parsed.success) return { kind: 'refused', reason: 'document does not validate' };
   if (parsed.data.client_id !== clientId) {
-    return { kind: 'refused', reason: 'document names another client id' };
+    return { kind: 'refused', reason: CLIENT_ID_MISMATCH_REASON };
   }
   const responseEtag = response.headers.get('ETag');
   return {
     kind: 'document',
     metadata: parsed.data,
     etag: responseEtag !== null && responseEtag.length <= MAX_ETAG_LENGTH ? responseEtag : null,
-    cacheSeconds,
+    cacheSeconds: cacheSecondsOf(cacheControl),
   };
 }

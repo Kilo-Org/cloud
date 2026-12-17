@@ -215,6 +215,7 @@ export async function refreshFirstParty(
     const decision = personalGrantSsoDecision(personal, proof, {
       flow: 'first_party_refresh',
       clientKind: 'first_party',
+      grantId: grant.id,
     });
     if (!decision.ok) {
       if (decision.reason === 'domain_sso' && requestedOrgId !== null)
@@ -404,6 +405,7 @@ export async function introspectRefresh(
     !personalGrantSsoAllows(personal, proof, {
       flow: 'introspection',
       clientKind: 'first_party',
+      grantId: grant.id,
     })
   )
     return { outcome: 'inactive' };

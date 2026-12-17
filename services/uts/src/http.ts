@@ -632,6 +632,16 @@ function accountDeps(
   };
 }
 
+/** Seconds a discovery reader waits before it asks again while the identity store is unbound. */
+const METADATA_UNPROVISIONED_RETRY_SECONDS = 2;
+
+/** RFC 9110 section 9.3.2: a `HEAD` answer is the `GET` answer's status and headers, no body. */
+function answerHead(request: Request, response: Response): Response {
+  if (request.method !== 'HEAD') return response;
+  void response.body?.cancel().catch(() => undefined);
+  return new Response(null, { status: response.status, headers: response.headers });
+}
+
 /** Paths a machine caller negotiates as JSON even when the request looks like a browser navigation. */
 function isMachinePath(pathname: string): boolean {
   return (
@@ -840,10 +850,10 @@ async function handleMintRequest(
     );
   }
   if (pathname === MANAGER_JWKS_PATH) {
-    if (request.method !== 'GET') {
-      return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'GET, HEAD' });
     }
-    return await managerKeySet(env, config, ctx);
+    return answerHead(request, await managerKeySet(env, config, ctx));
   }
 
   const secrets = requestSecrets(env, config, ctx);
@@ -970,10 +980,13 @@ async function handleMintRequest(
       return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'GET, HEAD' });
     }
     const service = oauthOf();
-    const webClientReady =
-      service.kind === 'ready' && (await service.deps.web.keys()).status === 'ready';
-    const device =
-      service.kind === 'ready' ? (await service.deps.secretDeps()).device.status : 'off';
+    // Without the identity store no flow answers, and RFC 8414 section 3.2 forbids the empty
+    // `response_types_supported` the document would otherwise carry.
+    if (service.kind !== 'ready') {
+      return answerHead(request, temporarilyUnavailable(METADATA_UNPROVISIONED_RETRY_SECONDS));
+    }
+    const webClientReady = (await service.deps.web.keys()).status === 'ready';
+    const device = (await service.deps.secretDeps()).device.status;
     // Without a usable STS bundle the device grant's state is unknown: the answer leaves it out and
     // is not cached, so the next read lists it again once the bundle is back.
     const response = jsonResponse(
@@ -981,9 +994,7 @@ async function handleMintRequest(
       200,
       { 'Cache-Control': device === 'unavailable' ? 'no-store' : 'public, max-age=300' }
     );
-    return request.method === 'HEAD'
-      ? new Response(null, { status: response.status, headers: response.headers })
-      : response;
+    return answerHead(request, response);
   }
   if (pathname === UTS_PROTECTED_RESOURCE_METADATA_PATH && readyStore(env) !== null) {
     if (request.method !== 'GET' && request.method !== 'HEAD') {
@@ -992,9 +1003,7 @@ async function handleMintRequest(
     const response = jsonResponse(protectedResourceMetadata(config), 200, {
       'Cache-Control': 'public, max-age=300',
     });
-    return request.method === 'HEAD'
-      ? new Response(null, { status: response.status, headers: response.headers })
-      : response;
+    return answerHead(request, response);
   }
   if (isOAuthPath(pathname)) {
     const service = oauthOf();

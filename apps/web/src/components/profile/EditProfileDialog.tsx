@@ -5,6 +5,10 @@ import { useRouter } from 'next/navigation';
 import { useMutation } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 import {
+  MAX_SELF_SERVE_DISPLAY_NAME_LENGTH,
+  validateEditableDisplayName,
+} from '@/lib/user/profile-image-url';
+import {
   Dialog,
   DialogContent,
   DialogHeader,
@@ -19,6 +23,7 @@ import Link from 'next/link';
 type EditProfileDialogProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  displayName?: string | null;
   linkedinUrl: string | null;
   githubUrl: string | null;
   githubLinkedViaOAuth: boolean;
@@ -39,6 +44,7 @@ function isValidHttpUrlOrEmpty(value: string): boolean {
 export function EditProfileDialog({
   open,
   onOpenChange,
+  displayName,
   linkedinUrl,
   githubUrl,
   githubLinkedViaOAuth,
@@ -46,6 +52,8 @@ export function EditProfileDialog({
   const router = useRouter();
   const trpc = useTRPC();
 
+  const [displayNameValue, setDisplayNameValue] = useState(displayName ?? '');
+  const [displayNameError, setDisplayNameError] = useState<string | null>(null);
   const [linkedinValue, setLinkedinValue] = useState(linkedinUrl ?? '');
   const [linkedinError, setLinkedinError] = useState<string | null>(null);
   const [githubValue, setGithubValue] = useState(githubUrl ?? '');
@@ -54,6 +62,8 @@ export function EditProfileDialog({
   // Reset form state when dialog opens
   useEffect(() => {
     if (open) {
+      setDisplayNameValue(displayName ?? '');
+      setDisplayNameError(null);
       setLinkedinValue(linkedinUrl ?? '');
       setLinkedinError(null);
       if (!githubLinkedViaOAuth) {
@@ -61,7 +71,7 @@ export function EditProfileDialog({
         setGithubError(null);
       }
     }
-  }, [open, linkedinUrl, githubUrl, githubLinkedViaOAuth]);
+  }, [open, displayName, linkedinUrl, githubUrl, githubLinkedViaOAuth]);
 
   const updateProfileMutation = useMutation(
     trpc.user.updateProfile.mutationOptions({
@@ -73,10 +83,26 @@ export function EditProfileDialog({
   );
 
   function handleSave() {
+    const initialDisplayName = (displayName ?? '').trim();
+    const displayNameChanged = displayNameValue.trim() !== initialDisplayName;
     const trimmedLinkedin = linkedinValue.trim();
     const trimmedGithub = githubValue.trim();
 
     let hasError = false;
+    let validatedDisplayName: string | undefined;
+
+    if (displayNameChanged) {
+      const displayNameResult = validateEditableDisplayName(displayNameValue);
+      if (!displayNameResult.ok) {
+        setDisplayNameError(displayNameResult.error);
+        hasError = true;
+      } else {
+        setDisplayNameError(null);
+        validatedDisplayName = displayNameResult.value;
+      }
+    } else {
+      setDisplayNameError(null);
+    }
 
     if (trimmedLinkedin !== '' && !isValidHttpUrlOrEmpty(trimmedLinkedin)) {
       setLinkedinError(URL_ERROR_MESSAGE);
@@ -99,6 +125,7 @@ export function EditProfileDialog({
     }
 
     updateProfileMutation.mutate({
+      ...(validatedDisplayName !== undefined ? { display_name: validatedDisplayName } : {}),
       linkedin_url: trimmedLinkedin === '' ? null : trimmedLinkedin,
       github_url: githubLinkedViaOAuth ? undefined : trimmedGithub === '' ? null : trimmedGithub,
     });
@@ -111,6 +138,28 @@ export function EditProfileDialog({
           <DialogTitle>Edit Profile</DialogTitle>
         </DialogHeader>
         <div className="space-y-4 py-2">
+          <div className="space-y-2">
+            <Label htmlFor="display-name">Display Name</Label>
+            <Input
+              id="display-name"
+              placeholder="Ada Lovelace"
+              maxLength={MAX_SELF_SERVE_DISPLAY_NAME_LENGTH}
+              value={displayNameValue}
+              onChange={e => {
+                setDisplayNameValue(e.target.value);
+                setDisplayNameError(null);
+              }}
+              aria-invalid={displayNameError !== null}
+              aria-describedby={displayNameError ? 'display-name-error' : undefined}
+            />
+            <p
+              id="display-name-error"
+              role={displayNameError ? 'alert' : undefined}
+              className="text-destructive text-sm"
+            >
+              {displayNameError}
+            </p>
+          </div>
           <div className="space-y-2">
             <Label htmlFor="linkedin-url">LinkedIn Profile URL</Label>
             <Input

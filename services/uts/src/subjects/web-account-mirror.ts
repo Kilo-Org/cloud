@@ -500,9 +500,9 @@ export async function reconcileWebAccount(
   if (!account) {
     // An absent account has no state to compare a fence with, so the snapshot must still carry the
     // strength a removed credential proved: the same absent-account check as the import statement.
-    if (absentAccountLacksReplacement(fences, identities.length, passkeys.length))
+    if (absentAccountLacksReplacement(fences.length, identities.length, passkeys.length))
       return refuse('credential_recovery_required');
-    if (absentAccountSsoReplacementNeeded(fences, passkeys.length, ssoRequired)) {
+    if (absentAccountSsoReplacementNeeded(fences, ssoRequired)) {
       // Earlier SSO validation already guaranteed every WorkOS identity matches
       // `sso.workos_connection_id` and `authority.connection.kind === 'ok'`.
       const qualified = identities.filter(identity => {

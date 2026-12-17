@@ -1,6 +1,12 @@
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import { auditClientId, writeAuditEvent } from '../audit/write';
-import { type IdentityStore, type UtsDb, type WaitUntil, withIdentityStore } from '../db/client';
+import {
+  type IdentityStore,
+  type IdentityStoreRun,
+  type UtsDb,
+  type WaitUntil,
+  withIdentityStore,
+} from '../db/client';
 import type { MintClient } from '../scopes/policy';
 import { base64url, sha256 } from '../token/credentials';
 import { classifyFailure } from './errors';
@@ -56,11 +62,16 @@ export type TokenRefusals = {
   now: () => number;
 };
 
+/** The logged reference of a third-party client id: its hash, never the caller-supplied URL. */
+export async function thirdPartyClientReference(clientId: string): Promise<string> {
+  return `sha256:${base64url(await sha256(clientId))}`;
+}
+
 /** The client reference of a refusal: raw for a first-party id, its hash for a third party's. */
 async function clientReference(refusal: TokenRefusal): Promise<string> {
   return refusal.clientKind === 'first_party'
     ? await auditClientId(refusal.clientId)
-    : `sha256:${base64url(await sha256(refusal.clientId))}`;
+    : await thirdPartyClientReference(refusal.clientId);
 }
 
 async function writeTokenRefusal(
@@ -87,17 +98,25 @@ async function writeTokenRefusal(
   });
 }
 
+/**
+ * Writes one denied row over `run` (a request session's access inside `POST /token`, otherwise
+ * `withIdentityStore`). Computes the client reference before asking `run` to open a connection.
+ */
+export function tokenRefusalWriter(run: IdentityStoreRun): TokenRefusals['write'] {
+  return async (environment, refusal) => {
+    const clientId = await clientReference(refusal);
+    await run((store: IdentityStore) =>
+      store.drizzle(db => writeTokenRefusal(db, environment, refusal, clientId))
+    );
+  };
+}
+
 /** Each call opens one identity-store connection and closes it in the background. */
 export function tokenRefusalAccess(
   connectionString: string,
   context: WaitUntil
 ): TokenRefusals['write'] {
-  return async (environment, refusal) => {
-    const clientId = await clientReference(refusal);
-    await withIdentityStore(connectionString, context, (store: IdentityStore) =>
-      store.drizzle(db => writeTokenRefusal(db, environment, refusal, clientId))
-    );
-  };
+  return tokenRefusalWriter(work => withIdentityStore(connectionString, context, work));
 }
 
 /**

@@ -101,7 +101,9 @@ export async function handleWorktreeRuntimeGrant(
     );
     if (caller.status === 'unavailable') return temporarilyUnavailable();
     if (caller.status !== 'verified' || caller.workload !== WORKTREE_GRANT_ACTOR) {
-      return oauthError('invalid_client', 401, undefined, { 'WWW-Authenticate': 'Bearer' });
+      return oauthError('invalid_client', 401, undefined, {
+        'WWW-Authenticate': 'Bearer realm="uts"',
+      });
     }
     const parsed = WorktreeGrantRequestSchema.safeParse(await readBoundedJson(request, 12 * 1024));
     if (!parsed.success) return oauthError('invalid_request', 400);

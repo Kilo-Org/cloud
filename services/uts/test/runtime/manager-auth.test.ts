@@ -177,10 +177,16 @@ describe('manager login key', () => {
     expect(signLoginJwt).toHaveBeenCalledTimes(1);
   });
 
-  it('refuses a method other than GET', async () => {
+  it('answers HEAD with the GET status and headers and no body, and refuses other methods', async () => {
+    const head = await fetchKeySet(env, { method: 'HEAD' });
+    expect(head.status).toBe(200);
+    expect(head.headers.get('Content-Type')).toContain('application/json');
+    expect(head.headers.get('Cache-Control')).toBe('no-store');
+    expect(await head.text()).toBe('');
+
     const response = await fetchKeySet(env, { method: 'POST' });
     expect(response.status).toBe(405);
-    expect(response.headers.get('Allow')).toBe('GET');
+    expect(response.headers.get('Allow')).toBe('GET, HEAD');
   });
 
   it('signs a login JWT that verifies against the published set with the exact claims', async () => {

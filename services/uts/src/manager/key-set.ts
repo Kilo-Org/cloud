@@ -89,10 +89,11 @@ function heldResponse(entry: HeldKeySet): Response {
 
 /**
  * `GET /manager-auth/.well-known/jwks.json`: the public half of the manager login key (design
- * 4.2). Before the first login creates the key the set is empty; a key object that fails or
- * refuses its name answers 503, never 500. The isolate keeps a non-empty set for a minute and an
- * empty set or a failure for a few seconds; a login JWT signed in this isolate drops the empty set,
- * so the key that login created is served at once.
+ * 4.2). A `HEAD` reads the same answer, and the route sends only its status and headers (RFC
+ * 9110 section 9.3.2). Before the first login creates the key the set is empty; a key object that
+ * fails or refuses its name answers 503, never 500. The isolate keeps a non-empty set for a minute
+ * and an empty set or a failure for a few seconds; a login JWT signed in this isolate drops the
+ * empty set, so the key that login created is served at once.
  */
 export async function managerKeySet(
   env: Env,

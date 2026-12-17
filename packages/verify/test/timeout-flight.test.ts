@@ -3,6 +3,7 @@ import { BOOTSTRAP_FETCH_TIMEOUT_MS, createBootstrap } from '../src/bootstrap';
 import { POLL_MS, liveness, newCallScope, sleep, startOwned } from '../src/flight';
 import {
   JWKS_FETCH_TIMEOUT_MS,
+  JWKS_RETRY_MS,
   createKeySetCache,
   httpJwksSource,
   importKeySet,
@@ -189,6 +190,82 @@ describe('the key-set fetch timeout', () => {
     await expect(pending).resolves.toMatchObject({ status: 'unavailable' });
     await flush();
     expectNoTimersLeft();
+  });
+});
+
+describe('the key-set fetch failure log', () => {
+  const FAILED = 'verify: key set fetch failed';
+
+  it.each([
+    [
+      'a non-200 answer',
+      () => new Response('upstream detail', { status: 503 }),
+      { failure: 'http_status', status: 503 },
+    ],
+    [
+      'a body that is not JSON',
+      () => new Response('{', { status: 200 }),
+      { failure: 'malformed', status: null },
+    ],
+    [
+      'a malformed Age header',
+      () => new Response('{"keys":[]}', { status: 200, headers: { age: 'soon' } }),
+      { failure: 'malformed', status: null },
+    ],
+    [
+      'a refused connection',
+      () => {
+        throw new TypeError('connect ECONNREFUSED');
+      },
+      { failure: 'network', status: null },
+    ],
+  ] as const)('names only the failure class of %s', async (_name, answer, expected) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const cache = createKeySetCache(
+      httpJwksSource('https://sts.test', async () => answer()),
+      'sts'
+    );
+    await expect(cache.ready(newCallScope())).resolves.toMatchObject({ status: 'unavailable' });
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(FAILED, { kind: 'sts', ...expected, consecutive: 1 });
+  });
+
+  it('names a fetch that outlasts the key-set timeout', async () => {
+    fakeAllTimers();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const cache = createKeySetCache(signal => hanging(signal), 'uts');
+    const pending = cache.ready(newCallScope());
+    await vi.advanceTimersByTimeAsync(JWKS_FETCH_TIMEOUT_MS);
+    await expect(pending).resolves.toMatchObject({ status: 'unavailable' });
+    await flush();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(FAILED, {
+      kind: 'uts',
+      failure: 'timeout',
+      status: null,
+      consecutive: 1,
+    });
+  });
+
+  it('logs the 1st, 2nd, 4th and 8th consecutive failure only', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const cache = createKeySetCache(async () => {
+      throw new TypeError('fetch failed');
+    }, 'sts');
+    for (let attempt = 0; attempt < 8; attempt++) {
+      await expect(cache.ready(newCallScope())).resolves.toMatchObject({ status: 'unavailable' });
+      // Past the cold cache's jittered retry wait.
+      vi.setSystemTime(Date.now() + 2 * JWKS_RETRY_MS);
+    }
+    expect(warn.mock.calls.map(([, fields]) => fields)).toEqual(
+      [1, 2, 4, 8].map(consecutive => ({
+        kind: 'sts',
+        failure: 'network',
+        status: null,
+        consecutive,
+      }))
+    );
   });
 });
 

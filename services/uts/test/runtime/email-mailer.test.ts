@@ -497,6 +497,7 @@ describe('email start with Turnstile and Mailgun', () => {
   });
 
   it('answers 503 when Mailgun fails retryably and 502 when it refuses, after the store', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     for (const [status, page] of [
       [429, 503],
       [500, 503],
@@ -515,6 +516,18 @@ describe('email start with Turnstile and Mailgun', () => {
       expect(response?.status).toBe(page);
       expect(stored).toEqual(['startEmail', 'settleEmailStart:false']);
       expect(calls.map(call => call.url)).toEqual([SITEVERIFY, MESSAGES]);
+      const line = errors.mock.calls
+        .map(call => String(call[0]))
+        .find(value => value.includes('"event":"uts.signin.mail_failed"'));
+      expect(line).toBeDefined();
+      expect(JSON.parse(line ?? '{}')).toEqual({
+        event: 'uts.signin.mail_failed',
+        result: status === 429 || status >= 500 ? 'retryable' : 'failed',
+        reason: `http_${status}`,
+      });
+      expect(line).not.toContain('a@example.com');
+      expect(line).not.toContain(MAILGUN_KEY);
+      errors.mockClear();
     }
   });
 });

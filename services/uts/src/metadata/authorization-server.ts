@@ -4,6 +4,7 @@ import {
   UTS_DEVICE_AUTHORIZATION_PATH,
   UTS_GRANT_TYPES,
   UTS_REVOKE_PATH,
+  UTS_SCOPE_REGISTRY,
   UTS_THIRD_PARTY_OAUTH_DOCS_URL,
   UTS_TOKEN_PATH,
 } from '@kilocode/uts-contracts';
@@ -12,36 +13,40 @@ import type { OAuthService } from '../oauth/routes';
 
 /**
  * RFC 8414 metadata for the issuer. It lists only what answers: the issuer and the key set on the
- * feed Worker always; the authorization, token, revocation and introspection endpoints once the
- * identity store is bound; the device grant (RFC 8628 section 4) once its user-code secret is read
- * and valid (`deviceServed`); `private_key_jwt` (EdDSA) once `kilo-web`'s key set is valid
- * (`webClientReady`); and the RFC 8693 token exchange, which the always-served home-widget grant
- * offers even where the broker exchange is unwired (development without its STS key set).
- * Without `grant_types_supported`, a reader would assume `authorization_code` and `implicit`.
+ * feed Worker; the authorization, token and revocation endpoints; the device grant (RFC 8628
+ * section 4) once its user-code secret is read and valid (`deviceServed`); `private_key_jwt`
+ * (EdDSA) once `kilo-web`'s key set is valid (`webClientReady`); and the RFC 8693 token exchange,
+ * which the always-served home-widget grant offers even where the broker exchange is unwired
+ * (development without its STS key set). Without `grant_types_supported`, a reader would assume
+ * `authorization_code` and `implicit`. The document exists only while the identity store is
+ * bound: without it no flow answers, and RFC 8414 section 2 requires a non-empty
+ * `response_types_supported`, so the route answers 503 instead (src/http.ts).
  */
 export function authorizationServerMetadata(
   config: UtsConfig,
-  oauth: OAuthService,
+  oauth: Extract<OAuthService, { kind: 'ready' }>,
   webClientReady: boolean,
   deviceServed: boolean
 ): AuthorizationServerMetadata {
-  const base = {
-    issuer: config.endpoints.issuer,
-    jwks_uri: config.endpoints.jwksUri,
-  };
-  if (oauth.kind === 'unprovisioned') {
-    return { ...base, response_types_supported: [], grant_types_supported: [] };
-  }
-  const { issuer } = config.endpoints;
+  const { issuer, jwksUri } = config.endpoints;
+  // The scopes `/authorize` and the device grant can issue under the rollout gates the endpoints
+  // enforce; a scope only the broker exchange, a bot or a runtime lease mints is left out.
+  const scopes = Object.keys(UTS_SCOPE_REGISTRY).filter(
+    scope => oauth.deps.scopes(scope)?.issuance === 'grant'
+  );
   return {
-    ...base,
+    issuer,
+    jwks_uri: jwksUri,
     authorization_endpoint: `${issuer}${UTS_AUTHORIZE_PATH}`,
     token_endpoint: `${issuer}${UTS_TOKEN_PATH}`,
     revocation_endpoint: `${issuer}${UTS_REVOKE_PATH}`,
     ...(deviceServed
       ? { device_authorization_endpoint: `${issuer}${UTS_DEVICE_AUTHORIZATION_PATH}` }
       : {}),
+    // RFC 8414 section 3.2: a zero-element array is omitted.
+    ...(scopes.length > 0 ? { scopes_supported: scopes } : {}),
     response_types_supported: ['code'],
+    response_modes_supported: ['query'],
     grant_types_supported: [
       UTS_GRANT_TYPES.authorizationCode,
       UTS_GRANT_TYPES.refreshToken,

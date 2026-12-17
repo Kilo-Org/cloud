@@ -522,8 +522,8 @@ describe('scheduled STS canary', () => {
         HTTP_ATTEMPT_TIMEOUT_MS
       ) +
       STS_CANARY_HELD_STORE_TIMEOUT_MS;
-    expect(slowestRunMs).toBe(77_000);
-    expect(WEB_CALL_TIMEOUT_MS).toBe(80_000);
+    expect(slowestRunMs).toBe(79_500);
+    expect(WEB_CALL_TIMEOUT_MS).toBe(82_500);
     expect(WEB_CALL_TIMEOUT_MS).toBeGreaterThan(slowestRunMs);
     expect(WEB_CALL_TIMEOUT_MS).toBeLessThan(STS_CANARY_ROUTE_MAX_DURATION_SECONDS * 1000);
   });

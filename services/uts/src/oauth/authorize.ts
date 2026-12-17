@@ -25,7 +25,6 @@ import {
   type ClientKeys,
 } from '../bff/client-auth';
 import type { WebClientDeps } from '../bff/deps';
-import { webClientUnavailable } from '../bff/responses';
 import type { authMethod } from '../db/tables';
 import type { UtsConfig } from '../env';
 import type { GrantsAccess, IssueCodeInput } from '../grants/store';
@@ -82,12 +81,37 @@ import { appOriginOf, escapeHtml, ipv6LoopbackRedirectPage, page } from '../sign
  * until the user approves or denies the request. Otherwise a third party could make `/authorize`
  * an open redirector (RFC 9700 section 4.11.2).
  * The user's sign-in and consent come from the authorization hand-off, which the sign-in and
- * consent screens implement. A POST carries the same query; only the hand-off's confirm page sends
- * one, and its parameters stay those of the URL.
+ * consent screens implement. A POST may carry the request in a form body beside its query
+ * (OAuth 2.1 section 3.1); the hand-off's confirm page POSTs only its own fields to the URL.
  */
 
 /** `state` round-trips unchanged; a longer value is refused rather than cut. */
 const MAX_STATE_LENGTH = 1024;
+
+/**
+ * The authorization request's parameters: a POST body naming one starts an authorization, while
+ * a body without any is a hand-off page's own submission.
+ */
+const AUTHORIZATION_REQUEST_PARAMS: ReadonlySet<string> = new Set([
+  'client_id',
+  'redirect_uri',
+  'response_type',
+  'state',
+  'scope',
+  'code_challenge',
+  'code_challenge_method',
+  'resource',
+  'dpop_jkt',
+  'org',
+  'prompt',
+  'sso',
+  'domain',
+  'provider',
+  'connection_id',
+  'max_age',
+  'fresh_after',
+  UTS_BROWSER_RECOVERY_REQUEST_PARAM,
+]);
 
 export type AuthorizingClient =
   | {
@@ -132,6 +156,11 @@ export type PendingAuthorization = {
   /** Canonical: unique and in ascending byte order. */
   scopes: readonly string[];
   audiences: string[];
+  /**
+   * The RFC 8707 resources the request named, canonical: unique and in ascending byte order.
+   * Absent when it named none. A third-party consent is given per resource set (CIMD 10.12).
+   */
+  resources?: readonly string[];
   /** The organization the client asked for (`org`), which the user may change. */
   orgHint: string | null;
   /** A confidential Web recovery must establish a sign-in after this Unix millisecond. */
@@ -275,26 +304,15 @@ function retryPage(
   return withVary(response);
 }
 
-/** A fixed deployment fault (the web client's keys are unconfigured): terminal, never a retry promise. */
-function configFaultPage(appOrigin: string | null): Response {
-  const home =
-    appOrigin === null
-      ? ''
-      : `\n<p><a class="button" href="${escapeHtml(appOrigin)}">Return to Kilo</a></p>`;
-  const response = page(
-    'Sign-in unavailable',
-    'message',
-    `<p>Sign-in is not configured on this environment. Contact support or return to Kilo.</p>${home}`,
-    503
-  );
-  response.headers.set('Referrer-Policy', 'no-referrer');
-  return withVary(response);
-}
-
 function redirect(location: URL): Response {
   return new Response(null, {
     status: 302,
-    headers: { Location: location.toString(), 'Cache-Control': 'no-store' },
+    // RFC 9700 sections 4.2.2 and 4.2.4: the code and state never leak in a Referer.
+    headers: {
+      Location: location.toString(),
+      'Cache-Control': 'no-store',
+      'Referrer-Policy': 'no-referrer',
+    },
   });
 }
 
@@ -310,13 +328,14 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     );
   }
   const originalUrl = new URL(request.url);
-  // RFC 6749 section 3.1: support `POST /authorize` with `application/x-www-form-urlencoded`
-  // body parameters when the URL has no query string. Same-origin confirm/consent forms POST
-  // their confirmation fields to `/authorize?<query>` and keep their query parameters intact.
+  // OAuth 2.1 section 3.1: `POST /authorize` carries `application/x-www-form-urlencoded` body
+  // parameters beside any query, and a parameter sent in both counts as repeated. Same-origin
+  // confirm/consent forms POST their own fields to `/authorize?<query>`; the hand-off reads those
+  // from the body itself, so a POST with a query reads a copy.
   let effectiveRequest = request;
   let searchParams = originalUrl.searchParams;
-  if (request.method === 'POST' && originalUrl.search === '') {
-    const form = await readForm(request);
+  if (request.method === 'POST' && (originalUrl.search === '' || request.body !== null)) {
+    const form = await readForm(originalUrl.search === '' ? request : request.clone());
     if (form.status === 'invalid') {
       return directError(
         request,
@@ -325,15 +344,22 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
         form.description
       );
     }
-    searchParams = form.searchParams;
-    const effectiveUrl = new URL(request.url);
-    effectiveUrl.search = searchParams.toString();
-    // Present the initiation as GET to the hand-off so an external POST never masquerades as a
-    // same-origin confirm/consent submission; confirm/consent forms set `action` to this URL.
-    effectiveRequest = new Request(effectiveUrl.toString(), {
-      method: 'GET',
-      headers: request.headers,
-    });
+    const merged = new URLSearchParams(originalUrl.searchParams);
+    for (const [name, value] of form.searchParams) merged.append(name, value);
+    searchParams = merged;
+    if (
+      originalUrl.search === '' ||
+      [...form.searchParams.keys()].some(name => AUTHORIZATION_REQUEST_PARAMS.has(name))
+    ) {
+      const effectiveUrl = new URL(request.url);
+      effectiveUrl.search = merged.toString();
+      // Present the initiation as GET to the hand-off so an external POST never masquerades as a
+      // same-origin confirm/consent submission; confirm/consent forms set `action` to this URL.
+      effectiveRequest = new Request(effectiveUrl.toString(), {
+        method: 'GET',
+        headers: request.headers,
+      });
+    }
   }
   const params = paramsOf(searchParams);
 
@@ -360,8 +386,15 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
   let redirectUri: string;
   let client: AuthorizingClient;
   let webKeys: ClientKeys | undefined;
+  /** A refusal once the redirect URI is trusted: it goes back there (OAuth 2.1 section 4.1.2.1). */
+  let unserved: { error: OAuthErrorCode; description: string } | null = null;
   if (identity.kind === 'first_party') {
-    if (redirectParam.status !== 'present') {
+    if (redirectParam.status === 'present') {
+      redirectUri = redirectParam.value;
+    } else if (identity.client.redirect.kind === 'private_use_scheme') {
+      // OAuth 2.1 section 4.1.1: a client with exactly one registered redirect URI may omit it.
+      redirectUri = identity.client.redirect.uri;
+    } else {
       return directError(
         effectiveRequest,
         appOriginOf(deps.config.environment),
@@ -369,7 +402,6 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
         'redirect_uri is required once'
       );
     }
-    redirectUri = redirectParam.value;
     if (!isRegisteredRedirect(identity.client, redirectUri, deps.config)) {
       return directError(
         effectiveRequest,
@@ -387,12 +419,11 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
           })
         );
       }
-      return directError(
-        effectiveRequest,
-        appOriginOf(deps.config.environment),
-        'unauthorized_client',
-        'this client needs device attestation, which this environment is not configured to verify'
-      );
+      unserved = {
+        error: 'unauthorized_client',
+        description:
+          'this client needs device attestation, which this environment is not configured to verify',
+      };
     }
     client = {
       kind: 'first_party',
@@ -477,7 +508,13 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
       redirectKind: preregistered ? 'loopback' : thirdPartyRedirectKind(redirectUri),
     };
   } else if (webClient?.kind === 'confidential_web') {
-    if (redirectParam.status !== 'present') {
+    const registered = webClient.redirectUris[deps.config.environment];
+    if (redirectParam.status === 'present') {
+      redirectUri = redirectParam.value;
+    } else if (registered.length === 1) {
+      // OAuth 2.1 section 4.1.1: a client with exactly one registered redirect URI may omit it.
+      redirectUri = registered[0];
+    } else {
       return directError(
         effectiveRequest,
         appOriginOf(deps.config.environment),
@@ -485,7 +522,6 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
         'redirect_uri is required once'
       );
     }
-    redirectUri = redirectParam.value;
     if (!isRegisteredWebRedirect(webClient, deps.config.environment, redirectUri)) {
       return directError(
         effectiveRequest,
@@ -495,11 +531,8 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
       );
     }
     const keySet = await deps.web.keys();
-    if (keySet.status !== 'ready')
-      return prefersHtml(effectiveRequest)
-        ? configFaultPage(appOriginOf(deps.config.environment))
-        : withVary(webClientUnavailable());
-    webKeys = keySet.keys;
+    if (keySet.status === 'ready') webKeys = keySet.keys;
+    else unserved = { error: 'temporarily_unavailable', description: 'sign-in is not available' };
     client = { kind: 'confidential_web', clientId: webClient.clientId, name: webClient.name };
   } else {
     return directError(
@@ -542,8 +575,14 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
   if (stateParam.status === 'repeated' || (state !== null && state.length > MAX_STATE_LENGTH)) {
     return refuse('invalid_request', 'state must appear once and hold at most 1024 characters');
   }
+  if (unserved !== null) return fail(unserved.error, unserved.description);
+  // RFC 6749 section 4.1.2.1: a missing or repeated parameter is a malformed request; only a
+  // single value other than `code` is an unsupported response type.
   const responseType = params.one('response_type');
-  if (responseType.status !== 'present' || responseType.value !== 'code') {
+  if (responseType.status !== 'present') {
+    return refuse('invalid_request', 'response_type is required once');
+  }
+  if (responseType.value !== 'code') {
     return refuse('unsupported_response_type', 'response_type must be code');
   }
   const challenge = params.one('code_challenge');
@@ -558,6 +597,7 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
   }
 
   const scopeParam = params.one('scope');
+  if (scopeParam.status === 'repeated') return refuse('invalid_request', 'scope must appear once');
   const maxScopes =
     client.kind === 'first_party' ? UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES : UTS_MAX_TOKENS_PER_CALL;
   const requested =
@@ -599,6 +639,12 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
       );
     }
     audiences = named;
+  }
+  // One spelling per resource set, so a consent given for it matches the same set named again in
+  // another order or with repeats.
+  const canonicalResources = [...new Set(resources)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  if (canonicalResources.length > 16) {
+    return refuse('invalid_target', 'the authorization names too many resources');
   }
 
   // RFC 9449 section 10: a first-party code is bound to the DPoP key of its later token request.
@@ -749,6 +795,7 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     scopes,
     audiences,
     orgHint,
+    ...(canonicalResources.length === 0 ? {} : { resources: canonicalResources }),
     ...(freshAfterMs === undefined ? {} : { freshAfterMs }),
     ...(signInHint === undefined ? {} : { signInHint }),
     ...(ssoConnectionId === undefined ? {} : { ssoConnectionId }),

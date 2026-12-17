@@ -35,6 +35,13 @@ export async function handleWorkloadOidcGrant(
   const audienceParam = params.one('audience');
   const resources = params.all('resource');
 
+  // RFC 8693, section 2.1: this grant mints no delegation, so an actor token is refused.
+  if (
+    params.one('actor_token').status !== 'absent' ||
+    params.one('actor_token_type').status !== 'absent'
+  ) {
+    return oauthError('invalid_request', 400, 'actor_token is not supported');
+  }
   if (subjectToken.status !== 'present' || !subjectToken.value.trim()) {
     return oauthError('invalid_request', 400, 'subject_token is required');
   }
@@ -58,7 +65,7 @@ export async function handleWorkloadOidcGrant(
     return oauthError('invalid_request', 400, 'requested_token_type must be an access token');
   }
   if (audienceParam.status === 'repeated') {
-    return oauthError('invalid_request', 400, 'audience must not be repeated');
+    return oauthError('invalid_target', 400, 'audience must not be repeated');
   }
   const gatewayOrigin = resourceOriginOf(deps.config.environment, WORKLOAD_OIDC_AUDIENCE);
   if (

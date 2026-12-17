@@ -25,6 +25,7 @@ import { PiggyBank, Bell, Clock } from 'lucide-react';
 import { useExpiringCredits } from './useExpiringCredits';
 import { OrganizationCreditPurchaseHistory } from './OrganizationCreditPurchaseHistory';
 import { OrganizationBillingDetailsCard } from './OrganizationBillingDetailsCard';
+import { LockableContainer } from './LockableContainer';
 import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations';
 
 type Props = {
@@ -97,25 +98,29 @@ export function OrganizationPaymentDetails({ organizationId, role, isAutoTopUpEn
                     )}
                     className="text-2xl font-semibold"
                   />
-                  <TooltipProvider>
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <button
-                          type="button"
-                          onClick={() => setIsSpendingAlertsModalOpen(true)}
-                          className="hover:bg-muted inline-flex cursor-pointer items-center gap-1 rounded p-1 transition-all duration-200 focus:outline-none"
-                        >
-                          <Bell className="text-muted-foreground hover:text-foreground h-4 w-4" />
-                        </button>
-                      </TooltipTrigger>
-                      <TooltipContent>
-                        <p>Configure Low Balance Alert</p>
-                      </TooltipContent>
-                    </Tooltip>
-                  </TooltipProvider>
+                  <LockableContainer>
+                    <TooltipProvider>
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <button
+                            type="button"
+                            onClick={() => setIsSpendingAlertsModalOpen(true)}
+                            className="hover:bg-muted inline-flex cursor-pointer items-center gap-1 rounded p-1 transition-all duration-200 focus:outline-none"
+                          >
+                            <Bell className="text-muted-foreground hover:text-foreground h-4 w-4" />
+                          </button>
+                        </TooltipTrigger>
+                        <TooltipContent>
+                          <p>Configure Low Balance Alert</p>
+                        </TooltipContent>
+                      </Tooltip>
+                    </TooltipProvider>
+                  </LockableContainer>
                 </div>
               </div>
-              <CreditPurchaseOptions amounts={[100, 500, 1000]} organizationId={organizationId} />
+              <LockableContainer>
+                <CreditPurchaseOptions amounts={[100, 500, 1000]} organizationId={organizationId} />
+              </LockableContainer>
             </CardContent>
           </Card>
 
@@ -126,7 +131,9 @@ export function OrganizationPaymentDetails({ organizationId, role, isAutoTopUpEn
                 <CardTitle>Automatic Top-Up</CardTitle>
               </CardHeader>
               <CardContent>
-                <OrganizationAutoTopUpToggle organizationId={organizationId} />
+                <LockableContainer>
+                  <OrganizationAutoTopUpToggle organizationId={organizationId} />
+                </LockableContainer>
               </CardContent>
             </Card>
           )}
@@ -151,7 +158,9 @@ export function OrganizationPaymentDetails({ organizationId, role, isAutoTopUpEn
           </Card>
         )}
         {canManageOrganizationBilling(role) && (
-          <OrganizationBillingDetailsCard organizationId={organizationId} />
+          <LockableContainer>
+            <OrganizationBillingDetailsCard organizationId={organizationId} />
+          </LockableContainer>
         )}
 
         {(canManageOrganizationBilling(role) || isKiloAdmin) && (
@@ -174,12 +183,14 @@ export function OrganizationPaymentDetails({ organizationId, role, isAutoTopUpEn
           </TabsContent>
         </Tabs>
       </div>
-      <SpendingAlertsModal
-        open={isSpendingAlertsModalOpen}
-        onOpenChange={setIsSpendingAlertsModalOpen}
-        organizationId={organizationId}
-        settings={organizationData?.settings}
-      />
+      <LockableContainer>
+        <SpendingAlertsModal
+          open={isSpendingAlertsModalOpen}
+          onOpenChange={setIsSpendingAlertsModalOpen}
+          organizationId={organizationId}
+          settings={organizationData?.settings}
+        />
+      </LockableContainer>
     </OrganizationContextProvider>
   );
 }

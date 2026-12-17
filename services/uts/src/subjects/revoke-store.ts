@@ -340,16 +340,19 @@ export async function revokeEverything(
   feedMode: FeedMode = 'credential'
 ) {
   const r = revocations;
+  // The deferred account fence guard compares every accounts update of this transaction with the
+  // final subject row, so a second revocation in the same transaction keeps the first cutoff.
   const {
     rows: [{ cutoff }],
-  } = await tx.execute<{ cutoff: string }>(sql`SELECT clock_timestamp()::text AS cutoff`);
-  await tx.execute(sql`
+  } = await tx.execute<{ cutoff: string }>(sql`
     INSERT INTO ${r} (kind, subject_id, revoked_before, feed_expires_at)
-    VALUES ('subject', ${subject}, ${cutoff}, now() + make_interval(mins => ${keepMinutes}))
+    VALUES ('subject', ${subject}, clock_timestamp(), now() + make_interval(mins => ${keepMinutes}))
     ON CONFLICT (kind, subject_id) DO UPDATE SET
-      revoked_before = greatest(${r.revokedBefore}, excluded.revoked_before),
+      revoked_before = CASE WHEN ${r.revokedAt} = now() THEN ${r.revokedBefore}
+        ELSE greatest(${r.revokedBefore}, excluded.revoked_before) END,
       revoked_at = now(),
       feed_expires_at = greatest(${r.feedExpiresAt}, excluded.feed_expires_at)
+    RETURNING revoked_before::text AS cutoff
   `);
   await tx
     .update(accounts)

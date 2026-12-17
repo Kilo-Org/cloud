@@ -5,7 +5,7 @@ import { callerOf } from '../callers';
 import { readConfig, type Env } from '../env';
 import { identityStoreBinding } from '../grants/binding';
 import { stsOrgsDirectory, stsSsoAuthority } from '../sso-authority/sts';
-import { type TicketRedeemResult, redeemTicket } from './routes';
+import { TICKET_REDEEMERS, type TicketRedeemResult, redeemTicket } from './routes';
 import { ticketAccess } from './store';
 
 const ticketRedeemerRpcReceiver = createInternalRpcReceiver({
@@ -16,8 +16,8 @@ const ticketRedeemerRpcReceiver = createInternalRpcReceiver({
 const ticketRedeemRoute = {
   label: 'TicketRedeemer.redeem',
   scope: STS_UTS_TICKETS_REDEEM.scope,
-  workloads: ['cloud-agent-next', 'session-sync'],
-  localWorkloads: ['uts-ticket-test', 'cloud-agent-next', 'session-sync-local'],
+  workloads: Object.keys(TICKET_REDEEMERS.production),
+  localWorkloads: Object.keys(TICKET_REDEEMERS.development),
 };
 
 /**

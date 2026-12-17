@@ -3192,6 +3192,7 @@
       "subject": "106644449633204944029"
     },
     "secrets": [
+      "KWF_ORCAROUTER_API_KEY",
       "KWF_SLACK_ALERT_WEBHOOK_URL"
     ],
     "scopes": [

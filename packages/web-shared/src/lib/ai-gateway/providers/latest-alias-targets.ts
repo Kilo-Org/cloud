@@ -22,35 +22,6 @@ export const LATEST_ALIAS_TARGET_MIN_AGE_MS = 24 * 60 * 60 * 1000;
 
 export type LatestAliasTargets = ReadonlyMap<string, LatestAliasTarget>;
 
-// OpenRouter can advertise the base slug even when only the variant exists. Keep the entire
-// requested suffix, replacing (not appending to) any variant already present on the target.
-function targetForAlias(alias: string, slug: string): string | undefined {
-  const suffix = alias.indexOf(':');
-  if (suffix === -1) return slug;
-  if (isLatestAliasId(slug)) return undefined;
-  return normalizeModelId(slug) + alias.slice(suffix);
-}
-
-function previousPinForSync(
-  alias: string,
-  targets: LatestAliasTargets,
-  models: GatewayModelMap
-): LatestAliasTarget | undefined {
-  const pin = targets.get(alias);
-  if (!pin || !alias.includes(':')) return pin;
-  if (pin.target !== targetForAlias(alias, pin.target) || !Object.hasOwn(models, pin.target)) {
-    return undefined;
-  }
-  if (
-    pin.pending &&
-    (pin.pending.target !== targetForAlias(alias, pin.pending.target) ||
-      !Object.hasOwn(models, pin.pending.target))
-  ) {
-    return { alias, target: pin.target };
-  }
-  return pin;
-}
-
 /**
  * Throws on an invalid stored config, so the cached getter keeps its last valid value. Accepts a
  * transaction client so a caller can read the alias targets in the same snapshot as the pool
@@ -93,14 +64,10 @@ export function applyLatestAliasTargets(
 }
 
 /**
- * The stored targets after a refresh. A new alias takes its
- * live target at once. An alias with a stored target switches to a new live target once that
- * target is `LATEST_ALIAS_TARGET_MIN_AGE_MS` old, counted from its `created` time or, when that is
- * unknown, from when the switch was first seen; until then the switch is kept as `pending`. An
- * alias whose stored target left the catalog switches at once. An alias the refresh reports
- * without a live target, and one the refresh omits entirely, keeps its stored entry — including
- * any pending switch — so a transient upstream omission cannot drop the pin and switch the alias
- * back the moment it reappears. Variant pins are retained only while the exact variant is listed.
+ * Only listed targets can be current or pending. A new alias or one whose target disappeared
+ * takes its live target immediately. Otherwise wait until the replacement is 24 hours old,
+ * counting from first sighting if its creation time is unknown. A missing alias alone must
+ * not reset that delay.
  */
 export function updateLatestAliasTargets(params: {
   previous: LatestAliasTargets;
@@ -115,14 +82,25 @@ export function updateLatestAliasTargets(params: {
   const aliases = new Set([...Object.keys(models), ...previous.keys()]);
   for (const alias of aliases) {
     if (!isLatestAliasId(alias)) continue;
-    const stored = previousPinForSync(alias, previous, models);
-    const model = Object.hasOwn(models, alias) ? models[alias] : undefined;
-    const liveTarget = model?.alias_target && targetForAlias(alias, model.alias_target.slug);
-    if (liveTarget === undefined || !Object.hasOwn(models, liveTarget)) {
-      if (stored) entries.push(stored);
+    // OpenRouter may list only the suffixed variant but advertise its base as the target.
+    const suffix = alias.slice(normalizeModelId(alias).length);
+    const isListed = (id: string) =>
+      Object.hasOwn(models, id) &&
+      !isLatestAliasId(id) &&
+      (!suffix || id === normalizeModelId(id) + suffix);
+    const slug = models[alias]?.alias_target?.slug;
+    const liveTarget = slug && suffix ? normalizeModelId(slug) + suffix : slug;
+    const stored = previous.get(alias);
+    if (!liveTarget || !isListed(liveTarget)) {
+      if (!stored || !isListed(stored.target)) continue;
+      entries.push(
+        stored.pending && !isListed(stored.pending.target)
+          ? { alias, target: stored.target }
+          : stored
+      );
       continue;
     }
-    if (!stored || stored.target === liveTarget || !Object.hasOwn(models, stored.target)) {
+    if (!stored || stored.target === liveTarget || !isListed(stored.target)) {
       entries.push({ alias, target: liveTarget });
       continue;
     }

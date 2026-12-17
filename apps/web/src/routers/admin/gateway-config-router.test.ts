@@ -87,10 +87,11 @@ describe('adminGatewayConfigRouter', () => {
     expect(await db.select().from(ai_gateway_config)).toEqual([]);
   });
 
-  it('lists stored alias targets and pending switches while hiding variant pins', async () => {
+  it('lists the full stored snapshot, including variants and pending switches', async () => {
     const caller = await createSessionCallerForUser(admin.id);
     const pins = [
       { alias: '~moonshotai/kimi-latest', target: 'moonshotai/kimi-k3' },
+      { alias: '~z-ai/glm-latest:free', target: 'z-ai/glm-5:free' },
       {
         alias: '~z-ai/glm-latest',
         target: 'z-ai/glm-5',
@@ -101,9 +102,7 @@ describe('adminGatewayConfigRouter', () => {
     await expect(caller.admin.gatewayConfig.getLatestAliasTargets()).resolves.toEqual([]);
 
     await db.insert(ai_gateway_config).values({
-      latest_alias_targets: {
-        aliases: [...pins, { alias: '~z-ai/glm-latest:free', target: 'z-ai/glm-5:free' }],
-      },
+      latest_alias_targets: { aliases: pins },
     });
 
     await expect(caller.admin.gatewayConfig.getLatestAliasTargets()).resolves.toEqual(pins);

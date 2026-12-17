@@ -77,7 +77,7 @@ export const adminGatewayConfigRouter = createTRPCRouter({
 
   getLatestAliasTargets: adminProcedure.query(async () => {
     const targets = await readLatestAliasTargets(db);
-    return [...targets.values()].filter(({ alias }) => !alias.includes(':'));
+    return [...targets.values()];
   }),
 
   getOrganizationFeatures: adminProcedure.query(async () => {

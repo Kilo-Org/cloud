@@ -216,7 +216,9 @@ describe('External OIDC JWT verification (ES256)', () => {
   });
 
   it('allows query parameters on jwks_uri while rejecting them on issuer URLs', () => {
-    expect(isAllowedOidcHttpsUrl('https://login.microsoftonline.com/common/discovery/v2.0/keys?appid=123')).toBeNull();
+    expect(
+      isAllowedOidcHttpsUrl('https://login.microsoftonline.com/common/discovery/v2.0/keys?appid=123')
+    ).toBeNull();
     expect(
       isAllowedOidcJwksUrl('https://login.microsoftonline.com/common/discovery/v2.0/keys?appid=123')
     ).not.toBeNull();
@@ -257,11 +259,11 @@ describe('External OIDC JWT verification (ES256)', () => {
   });
 
   it('verifies ES384-signed OIDC JWTs', async () => {
-    const keyPair = await crypto.subtle.generateKey(
+    const keyPair = (await crypto.subtle.generateKey(
       { name: 'ECDSA', namedCurve: 'P-384' },
       true,
       ['sign', 'verify']
-    );
+    )) as CryptoKeyPair;
     const publicJwk = (await crypto.subtle.exportKey('jwk', keyPair.publicKey)) as JwkKey;
     publicJwk.kid = 'es384-1';
     publicJwk.use = 'sig';

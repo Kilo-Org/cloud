@@ -3,13 +3,7 @@
  * `services/uts/src/signin/providers/exchange.ts`.
  */
 
-import {
-  createLocalJWKSet,
-  decodeJwt,
-  jwtVerify,
-  type JSONWebKeySet,
-  type JWTPayload,
-} from 'jose';
+import { createLocalJWKSet, decodeJwt, jwtVerify, type JSONWebKeySet, type JWTPayload } from 'jose';
 import type { JwksDocument } from './ssrf-jwks';
 
 export type VerifiedOidcJwt = {

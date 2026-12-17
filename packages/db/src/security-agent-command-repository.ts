@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, lt, sql } from 'drizzle-orm';
+import { and, eq, inArray, lt, sql } from 'drizzle-orm';
 import type { WorkerDb } from './client';
 import {
   security_agent_commands,
@@ -249,8 +249,15 @@ export async function listActiveSecurityAgentCommandsForOwner(
   return db
     .select()
     .from(security_agent_commands)
-    .where(and(ownerWhere(owner), inArray(security_agent_commands.status, ['accepted', 'running'])))
-    .orderBy(desc(security_agent_commands.created_at))
+    .where(
+      and(
+        ownerWhere(owner),
+        // Keep the status predicate literal so PostgreSQL matches the partial
+        // active-command indexes under generic plans too.
+        sql`status IN ('accepted', 'running')`
+      )
+    )
+    .orderBy(sql`${security_agent_commands.created_at} DESC NULLS FIRST`)
     .limit(limit);
 }
 
@@ -297,17 +304,24 @@ export async function reconcileStaleSecurityAgentCommands(
 
 export async function deleteRetainedSecurityAgentCommands(
   db: SecurityAgentCommandDb,
-  terminalBefore: Date
+  terminalBefore: Date,
+  limit = 1000
 ): Promise<number> {
-  const deleted = await db
-    .delete(security_agent_commands)
-    .where(
-      and(
-        inArray(security_agent_commands.status, ['succeeded', 'failed', 'no_op']),
-        lt(security_agent_commands.updated_at, terminalBefore.toISOString())
-      )
-    )
-    .returning({ id: security_agent_commands.id });
+  if (!Number.isFinite(limit)) {
+    throw new RangeError('deleteRetainedSecurityAgentCommands limit must be a finite number');
+  }
+  const boundedLimit = Math.trunc(limit);
+  if (boundedLimit <= 0) return 0;
 
-  return deleted.length;
+  const result = await db.delete(security_agent_commands).where(
+    sql`id IN (
+        SELECT id FROM security_agent_commands
+        WHERE status IN ('succeeded', 'failed', 'no_op')
+          AND updated_at < ${terminalBefore.toISOString()}::timestamptz
+        LIMIT ${boundedLimit}
+        FOR UPDATE SKIP LOCKED
+      )`
+  );
+
+  return result.rowCount ?? 0;
 }

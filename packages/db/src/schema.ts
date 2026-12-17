@@ -10044,6 +10044,21 @@ export const security_agent_commands = pgTable(
       .on(table.owned_by_user_id, table.operation_key)
       .concurrently()
       .where(sql`${table.owned_by_user_id} IS NOT NULL AND ${table.operation_key} IS NOT NULL`),
+    // Active-command polling filters by owner and status while ordering by
+    // created_at; these partial indexes exclude retained terminal commands so
+    // polls do not heap-fetch and discard them.
+    index('idx_security_agent_commands_org_active_created')
+      .on(table.owned_by_organization_id, table.created_at.desc().nullsFirst())
+      .concurrently()
+      .where(
+        sql`${table.owned_by_organization_id} IS NOT NULL AND ${table.status} IN ('accepted', 'running')`
+      ),
+    index('idx_security_agent_commands_user_active_created')
+      .on(table.owned_by_user_id, table.created_at.desc().nullsFirst())
+      .concurrently()
+      .where(
+        sql`${table.owned_by_user_id} IS NOT NULL AND ${table.status} IN ('accepted', 'running')`
+      ),
   ]
 );
 

@@ -46,6 +46,7 @@ import {
   PREVIEW_MARKER_PORT_HEADER,
 } from '../shared/preview-headers.js';
 import {
+  BILLING_SCHEDULES_STORAGE_KEY,
   ContainersBilling,
   ContainersBillingScheduler,
   resolveContainersBillingIdentity,
@@ -326,7 +327,7 @@ export class SandboxContainers extends DurableObject<Env> {
       try {
         const intent = await this.readTerminalStopIntent();
         if (intent !== undefined) {
-          await this.scheduleTerminalStopRetry(intent.allocationRef, intent.attempts);
+          await this.ensureTerminalStopRetryScheduled(intent);
         }
       } catch {
         // A later alarm or request re-arms the persisted terminal stop intent.
@@ -1987,6 +1988,28 @@ export class SandboxContainers extends DurableObject<Env> {
       allocationRef,
       attempts,
     });
+  }
+
+  /**
+   * Re-arm a persisted terminal stop only when no retry for this allocation is
+   * already scheduled. A cold start must preserve an existing due deadline so
+   * its alarm can run instead of being moved into the future.
+   */
+  private async ensureTerminalStopRetryScheduled(intent: TerminalStopIntent): Promise<void> {
+    const schedules = await this.ctx.storage.get<
+      Record<string, { dueAtMs: number; payload?: unknown }>
+    >(BILLING_SCHEDULES_STORAGE_KEY);
+    const existing = schedules?.[BILLING_TERMINAL_STOP_CALLBACK];
+    const payload = existing?.payload;
+    const existingRef =
+      typeof payload === 'object' &&
+      payload !== null &&
+      'allocationRef' in payload &&
+      typeof payload.allocationRef === 'string'
+        ? payload.allocationRef
+        : undefined;
+    if (existing !== undefined && existingRef === intent.allocationRef) return;
+    await this.scheduleTerminalStopRetry(intent.allocationRef, intent.attempts);
   }
 
   async billingTerminalStop(_payload?: unknown): Promise<void> {

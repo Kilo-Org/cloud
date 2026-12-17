@@ -704,6 +704,47 @@ describe('ContainersBilling terminal shadow admission denial', () => {
     expect(meter.recordStartInputs).toHaveLength(2);
   });
 
+  it('keeps a due terminal stop retry across a cold Durable Object start', async () => {
+    const first = setup();
+    await admit(first.instance, 'standard-4');
+    await launch(first.instance, REF_A, 'standard-4');
+    await flushPending(first.pendingTasks);
+    const heartbeat = readSchedules(first.storage)?.billingHeartbeatTick;
+    if (heartbeat === undefined) throw new Error('Expected a scheduled heartbeat');
+    await first.storage.delete(START_ACK_KEY);
+    first.meter.startResult = deniedStart;
+    first.container.destroyBehavior = 'reject';
+    vi.setSystemTime(heartbeat.dueAtMs);
+    await first.instance.alarm();
+    await flushPending(first.pendingTasks);
+
+    const retry = readSchedules(first.storage)?.[TERMINAL_STOP_CALLBACK];
+    if (retry === undefined) throw new Error('Expected a terminal stop retry schedule');
+    expect(first.container.running).toBe(true);
+    expect(first.meter.recordStartInputs).toHaveLength(2);
+
+    vi.setSystemTime(retry.dueAtMs);
+    const resumed = setup({
+      storage: first.storage,
+      container: first.container,
+      meter: first.meter,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(readSchedules(first.storage)?.[TERMINAL_STOP_CALLBACK]).toMatchObject({
+      dueAtMs: retry.dueAtMs,
+    });
+
+    first.container.destroyBehavior = 'ok';
+    await resumed.instance.alarm();
+    await flushPending(resumed.pendingTasks);
+
+    expect(first.container.running).toBe(false);
+    expect(readRecord(first.storage)).toMatchObject({ state: 'idle', allocationRef: null });
+    expect(readSchedules(first.storage)?.[TERMINAL_STOP_CALLBACK]).toBeUndefined();
+    expect(first.storage.map.get(TERMINAL_STOP_INTENT_KEY)).toBeUndefined();
+    expect(first.meter.recordStartInputs).toHaveLength(2);
+  });
+
   it('keeps retrying after a failed terminal stop retry until the allocation stops', async () => {
     const { instance, container, storage, meter, pendingTasks } = setup();
     await admit(instance, 'standard-4');

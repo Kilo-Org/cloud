@@ -627,8 +627,9 @@ describe('usage daily rollup', () => {
         await blocker.done;
       }
       expect(await building).toMatchObject({ rows: 0 });
-      expect(await db.select().from(usage_hourly_hours)).toMatchObject([{ late_arrivals: 1 }]);
-      expect(await db.select().from(usage_hourly_late_arrivals)).toHaveLength(2);
+      expect(await db.select().from(usage_hourly_late_arrivals)).toMatchObject([
+        { claim_id: null },
+      ]);
     });
 
     test('a daily build waits for an hourly write of its day in flight, then reads it', async () => {

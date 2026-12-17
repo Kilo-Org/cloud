@@ -3186,14 +3186,16 @@ export const usage_hourly_hours = pgTable('usage_hourly_hours', {
   hour: timestamp({ withTimezone: true, mode: 'string' }).primaryKey(),
   rows: integer().notNull(),
   built_at: timestamp({ withTimezone: true, mode: 'string' }).notNull().defaultNow(),
-  late_arrivals: integer().notNull().default(0),
 });
 
-// Append only: a row per late write avoids serializing unrelated billing transactions
-// on a shared counter. The count for an hour is its monotonically increasing revision.
+// Independent inserts keep billing transactions from contending on a shared hour.
+// A successful build deletes only the signals it claimed before scanning.
 export const usage_hourly_late_arrivals = pgTable(
   'usage_hourly_late_arrivals',
-  { hour: timestamp({ withTimezone: true, mode: 'string' }).notNull() },
+  {
+    hour: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+    claim_id: uuid(),
+  },
   table => [index('IDX_usage_hourly_late_arrivals_hour').on(table.hour)]
 );
 

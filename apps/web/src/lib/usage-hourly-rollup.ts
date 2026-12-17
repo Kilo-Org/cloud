@@ -1,4 +1,5 @@
-import { and, count, eq, gte, lte, sql } from 'drizzle-orm';
+import { randomUUID } from 'node:crypto';
+import { and, eq, gte, isNull, lte, sql } from 'drizzle-orm';
 
 import { usage_hourly, usage_hourly_hours, usage_hourly_late_arrivals } from '@kilocode/db/schema';
 import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
@@ -318,12 +319,17 @@ export async function rebuildUsageHourlyHour(
   let stage: { name: 'read'; sliceStart: string } | { name: 'write' } | null = null;
 
   try {
-    // The slices read separate snapshots. Only acknowledge writes already committed
-    // before the first one, including when this is the hour's first build.
-    const [{ revision }] = await db
-      .select({ revision: count() })
-      .from(usage_hourly_late_arrivals)
-      .where(eq(usage_hourly_late_arrivals.hour, hourStart));
+    // Claim only signals visible before the first slice. A failed build leaves its
+    // claims in the queue, so the next attempt can take them over without a lease.
+    const claimId = randomUUID();
+    const {
+      rows: [prior],
+    } = await db.execute<{ built_at: string | null }>(sql`
+      WITH claimed AS (
+        UPDATE usage_hourly_late_arrivals SET claim_id = ${claimId} WHERE hour = ${hourStart}
+      )
+      SELECT (SELECT built_at::text FROM usage_hourly_hours WHERE hour = ${hourStart}) AS built_at
+    `);
     for (let sliceStartMs = hourStartMs; sliceStartMs < hourStartMs + HOUR_MS;) {
       const start = new Date(sliceStartMs).toISOString();
       sliceStartMs += SLICE_MS;
@@ -356,19 +362,20 @@ export async function rebuildUsageHourlyHour(
 
     stage = { name: 'write' };
     const published = await db.transaction(async tx => {
-      // Serializes concurrent rebuilds of the same hour, so an overlapping run
-      // replaces the first run's committed rows instead of duplicating them.
+      // Serialize publication and check the marker again after acquiring the lock.
       // The key is the hour number since the epoch.
       await tx.execute(
         sql`SELECT pg_advisory_xact_lock(hashtext('usage_hourly'), (extract(epoch FROM ${hourStart}::timestamptz) / 3600)::int)`
       );
-      // Publish even during sustained late traffic: subsequent arrivals keep the
-      // hour eligible. Only discard a scan if a newer one already committed.
-      const [previous] = await tx
-        .select({ lateArrivals: usage_hourly_hours.late_arrivals })
-        .from(usage_hourly_hours)
-        .where(eq(usage_hourly_hours.hour, hourStart));
-      if (previous && previous.lateArrivals > revision) return false;
+      // An overlapping build can have seen different slice contents even with
+      // the same initial signals. Compare in PostgreSQL at full precision.
+      const {
+        rows: [current],
+      } = await tx.execute<{ superseded: boolean }>(sql`
+        SELECT (SELECT built_at FROM usage_hourly_hours WHERE hour = ${hourStart})
+          IS DISTINCT FROM ${prior.built_at}::timestamptz AS superseded
+      `);
+      if (current.superseded) return false;
       const modelIds = await resolveLookupIds(
         tx,
         'usage_model',
@@ -437,11 +444,7 @@ export async function rebuildUsageHourlyHour(
       await tx.execute(
         sql`SELECT pg_advisory_xact_lock_shared(hashtext('usage_daily'), (${hourStart}::timestamptz AT TIME ZONE 'UTC')::date - '1970-01-01'::date)`
       );
-      const completion = {
-        rows: values.length,
-        built_at: sql`clock_timestamp()`,
-        late_arrivals: revision,
-      };
+      const completion = { rows: values.length, built_at: sql`clock_timestamp()` };
       await tx
         .insert(usage_hourly_hours)
         .values({ hour: hourStart, ...completion })
@@ -449,6 +452,14 @@ export async function rebuildUsageHourlyHour(
           target: usage_hourly_hours.hour,
           set: completion,
         });
+      await tx
+        .delete(usage_hourly_late_arrivals)
+        .where(
+          and(
+            eq(usage_hourly_late_arrivals.hour, hourStart),
+            eq(usage_hourly_late_arrivals.claim_id, claimId)
+          )
+        );
       return true;
     });
     if (!published) return { stopped: 'superseded' };
@@ -534,13 +545,10 @@ export async function buildUsageHourlyHours({
           )
           .where(
             and(
+              isNull(usage_hourly_late_arrivals.hour),
               gte(usage_hourly_hours.hour, eligible[eligible.length - 1]),
               lte(usage_hourly_hours.hour, eligible[0])
             )
-          )
-          .groupBy(usage_hourly_hours.hour)
-          .having(
-            sql`count(${usage_hourly_late_arrivals.hour}) = ${usage_hourly_hours.late_arrivals}`
           );
   const recordedMs = new Set(recorded.map(row => Date.parse(row.hour)));
   const toBuild = eligible.filter(hourStart => !recordedMs.has(Date.parse(hourStart)));

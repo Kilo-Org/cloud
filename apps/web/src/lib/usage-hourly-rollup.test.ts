@@ -933,6 +933,7 @@ describe('usage hourly rollup', () => {
     const run = () => buildUsageHourlyHours({ db, now: NOW, deadline: Date.now() + 60_000 });
 
     expect((await run()).built.map(build => build.hourStart)).toEqual([hour]);
+    expect(await db.select().from(usage_hourly_late_arrivals)).toEqual([]);
     expect(await usageDailyDaysToBuild(db)).toContain(day);
     await rebuildUsageDailyDay(day, { db });
     expect(await db.select().from(usage_daily)).toMatchObject([
@@ -943,21 +944,38 @@ describe('usage hourly rollup', () => {
   });
 
   test.each([false, true])(
-    'a late arrival during the scan survives an overlapping repair: %s',
+    'a late arrival after scans start survives an overlapping repair: %s',
     async overlapping => {
       const hour = '2026-11-10T08:00:00.000Z';
       await recordHours(eligibleUsageHourlyHours(NOW).filter(h => h !== hour));
       await insertUsage({ created_at: hour });
       await db.insert(usage_hourly_late_arrivals).values({ hour });
+      const arrive = async () => {
+        await insertUsage({ created_at: hour });
+        await db.insert(usage_hourly_late_arrivals).values({ hour });
+      };
+      // Both scans start with the same signals. Only the inner scan sees the
+      // arrival in its first slice, and publishes before the outer one.
+      let innerStarted = false;
+      const innerDb = {
+        execute: db.execute.bind(db),
+        transaction: (async (callback: Parameters<DrizzleDatabase['transaction']>[0]) => {
+          if (!innerStarted) {
+            innerStarted = true;
+            await arrive();
+          }
+          return db.transaction(callback);
+        }) as DrizzleDatabase['transaction'],
+      } as unknown as DrizzleDatabase;
       let slices = 0;
       const racingDb = {
+        execute: db.execute.bind(db),
         select: db.select.bind(db),
         transaction: (async (callback: Parameters<DrizzleDatabase['transaction']>[0]) => {
           if (++slices === 2) {
             // The arriving row belongs to the slice already read by the outer build.
-            await insertUsage({ created_at: hour });
-            await db.insert(usage_hourly_late_arrivals).values({ hour });
-            if (overlapping) await rebuildUsageHourlyHour(hour, { db });
+            if (overlapping) await rebuildUsageHourlyHour(hour, { db: innerDb });
+            else await arrive();
           }
           return db.transaction(callback);
         }) as DrizzleDatabase['transaction'],
@@ -968,8 +986,9 @@ describe('usage hourly rollup', () => {
       expect(first.built.map(build => build.hourStart)).toEqual(overlapping ? [] : [hour]);
       expect(await rollupRows()).toMatchObject([{ request_count: overlapping ? 2 : 1 }]);
       const next = await buildUsageHourlyHours({ db, now: NOW, deadline });
-      expect(next.built.map(build => build.hourStart)).toEqual(overlapping ? [] : [hour]);
+      expect(next.built.map(build => build.hourStart)).toEqual([hour]);
       expect(await rollupRows()).toMatchObject([{ request_count: 2, cost_microdollars: 200 }]);
+      expect(await db.select().from(usage_hourly_late_arrivals)).toEqual([]);
     }
   );
 
@@ -985,6 +1004,7 @@ describe('usage hourly rollup', () => {
     // The clock jumps past the deadline while the fifth hour is written.
     let transactions = 0;
     const slowDb = {
+      execute: db.execute.bind(db),
       select: db.select.bind(db),
       transaction: ((callback: Parameters<DrizzleDatabase['transaction']>[0]) => {
         transactions++;
@@ -1071,9 +1091,10 @@ describe('usage hourly rollup', () => {
     await insertUsage({ created_at: '2026-11-10T08:30:00.000Z' });
     await rebuildUsageHourlyHour('2026-11-10T08:00:00.000Z', { db });
     await insertUsage({ created_at: '2026-11-10T08:00:00.000Z' });
+    await db.insert(usage_hourly_late_arrivals).values({ hour: '2026-11-10T08:00:00.000Z' });
     let slices = 0;
     const slowDb = {
-      select: db.select.bind(db),
+      execute: db.execute.bind(db),
       transaction: ((callback: Parameters<DrizzleDatabase['transaction']>[0]) => {
         slices++;
         if (slices === 1) jumpClockForward(120_000);
@@ -1090,6 +1111,14 @@ describe('usage hourly rollup', () => {
     expect(slices).toBe(1);
     expect((await rollupRows()).map(row => row.request_count)).toEqual([1]);
     expect(await recordedHours()).toEqual([{ hour: '2026-11-10T08:00:00.000Z', rows: 1 }]);
+    expect(await db.select().from(usage_hourly_late_arrivals)).toMatchObject([
+      { claim_id: expect.any(String) },
+    ]);
+    await recordHours(eligibleUsageHourlyHours(NOW).slice(1));
+    const retry = await buildUsageHourlyHours({ db, now: NOW, deadline: Date.now() + 60_000 });
+    expect(retry.built.map(build => build.hourStart)).toEqual(['2026-11-10T08:00:00.000Z']);
+    expect(await db.select().from(usage_hourly_late_arrivals)).toEqual([]);
+    expect((await rollupRows()).map(row => row.request_count)).toEqual([2]);
   });
 
   test('a run stopped partway through an hour reports it as remaining', async () => {
@@ -1098,6 +1127,7 @@ describe('usage hourly rollup', () => {
     // 14th is the first slice of the second hour.
     let transactions = 0;
     const slowDb = {
+      execute: db.execute.bind(db),
       select: db.select.bind(db),
       transaction: ((callback: Parameters<DrizzleDatabase['transaction']>[0]) => {
         transactions++;
@@ -1128,7 +1158,7 @@ describe('usage hourly rollup', () => {
     });
     let slices = 0;
     const failingDb = {
-      select: db.select.bind(db),
+      execute: db.execute.bind(db),
       transaction: ((callback: Parameters<DrizzleDatabase['transaction']>[0]) => {
         slices++;
         if (slices === 3) throw timeout;
@@ -1159,6 +1189,7 @@ describe('usage hourly rollup', () => {
     await insertUsage({ created_at: '2026-11-10T07:30:00.000Z' });
     let transactions = 0;
     const slowDb = {
+      execute: db.execute.bind(db),
       select: db.select.bind(db),
       transaction: ((callback: Parameters<DrizzleDatabase['transaction']>[0]) => {
         transactions++;
@@ -1191,6 +1222,7 @@ describe('usage hourly rollup', () => {
     await insertUsage({ created_at: '2026-11-10T06:30:00.000Z' });
     let transactions = 0;
     const flakyDb = {
+      execute: db.execute.bind(db),
       select: db.select.bind(db),
       transaction: ((callback: Parameters<DrizzleDatabase['transaction']>[0]) => {
         transactions++;

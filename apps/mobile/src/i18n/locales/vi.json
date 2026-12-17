@@ -2775,7 +2775,7 @@
     "aiProvidersTitle": "Nhà cung cấp mô hình AI",
     "gatewayTitle": "Kilo Gateway (hệ thống máy chủ của chúng tôi)",
     "crashReportingTitle": "Báo cáo sự cố",
-    "crashReportingNote": "Báo cáo sự cố chỉ kèm ảnh chụp màn hình khi bạn bật tùy chọn chia sẻ tương ứng (xem bên dưới). Chúng tôi không bao giờ ghi lại cấu trúc phân cấp các thành phần trên màn hình của bạn.",
+    "crashReportingNote": "Báo cáo sự cố không bao giờ kèm ảnh chụp màn hình hoặc cấu trúc phân cấp các thành phần trên màn hình của bạn.",
     "productAnalyticsTitle": "Phân tích sản phẩm",
     "productAnalyticsNote": "Nội dung yêu cầu và cuộc trò chuyện không được gửi đến hệ thống phân tích sản phẩm.",
     "installAttributionTitle": "Xác định nguồn cài đặt",

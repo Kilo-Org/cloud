@@ -281,9 +281,11 @@ describe('ConsentDetails copy', () => {
     expect(footer).toBeDefined();
 
     const texts = collectTextStrings(footer);
-    // Must state that screen capture is gated on optional sharing.
+    // Must state that crash reports never include screen captures or view hierarchy.
     expect(
-      texts.some((t: string) => t.includes('no screen capture unless optional sharing is on'))
+      texts.some((t: string) =>
+        t.includes("never include screen captures or your screen's view hierarchy")
+      )
     ).toBe(true);
     // Must NOT contain the analytics callout — it moved to Product analytics.
     expect(texts.some((t: string) => t.includes('No prompt or conversation content'))).toBe(false);

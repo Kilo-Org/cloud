@@ -2734,7 +2734,7 @@
     "aiProvidersTitle": "Fournisseurs de modèles d'IA",
     "gatewayTitle": "Kilo Gateway (notre serveur)",
     "crashReportingTitle": "Rapports de plantage",
-    "crashReportingNote": "Les rapports de plantage n'incluent aucune capture d'écran sauf si le partage facultatif est activé (voir ci-dessous). Nous ne capturons jamais la hiérarchie des vues de votre écran.",
+    "crashReportingNote": "Les rapports de plantage n'incluent jamais de captures d'écran ni la hiérarchie des vues de votre écran.",
     "productAnalyticsTitle": "Analyse de l'utilisation",
     "productAnalyticsNote": "Le contenu de vos consignes et conversations n'est jamais transmis aux outils d'analyse de l'utilisation.",
     "installAttributionTitle": "Origine de l'installation",

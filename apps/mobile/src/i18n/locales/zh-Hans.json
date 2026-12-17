@@ -2740,7 +2740,7 @@
     "aiProvidersTitle": "AI 模型提供商",
     "gatewayTitle": "Kilo Gateway（我们的后端）",
     "crashReportingTitle": "崩溃报告",
-    "crashReportingNote": "除非开启下方的可选共享功能，否则崩溃报告不会包含屏幕截图。我们绝不会采集屏幕的视图层级。",
+    "crashReportingNote": "崩溃报告绝不会包含屏幕截图或屏幕的视图层级。",
     "productAnalyticsTitle": "产品分析",
     "productAnalyticsNote": "产品分析不会接收任何提示词或对话内容。",
     "installAttributionTitle": "安装归因",

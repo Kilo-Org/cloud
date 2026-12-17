@@ -3589,7 +3589,7 @@
     "aiProvidersTitle": "Darparwyr modelau AI",
     "gatewayTitle": "Kilo Gateway (ein system gefndirol)",
     "crashReportingTitle": "Adrodd am chwalfa",
-    "crashReportingNote": "Nid yw adroddiadau am chwalfa yn cynnwys sgrinluniau oni bai bod rhannu dewisol ymlaen (gweler isod). Nid ydym byth yn cofnodi hierarchaeth y golygon ar eich sgrin.",
+    "crashReportingNote": "Nid yw adroddiadau am chwalfa byth yn cynnwys sgrinluniau na hierarchaeth y golygon ar eich sgrin.",
     "productAnalyticsTitle": "Dadansoddeg cynnyrch",
     "productAnalyticsNote": "Ni anfonir cynnwys anogiadau na sgyrsiau at y gwasanaeth dadansoddeg cynnyrch.",
     "installAttributionTitle": "Priodoli'r gosodiad",

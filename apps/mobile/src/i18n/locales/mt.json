@@ -3526,7 +3526,7 @@
     "aiProvidersTitle": "Fornituri tal-mudelli tal-AI",
     "gatewayTitle": "Kilo Gateway (is-sistema tas-servers tagħna)",
     "crashReportingTitle": "Rapporti ta' waqfien mhux mistenni",
-    "crashReportingNote": "Ir-rapporti ta' waqfien mhux mistenni ma jinkludux ritratti tal-iskrin, ħlief meta tattiva l-qsim mhux obbligatorju (ara hawn taħt). Qatt ma niġbru l-ġerarkija tal-elementi tal-iskrin tiegħek.",
+    "crashReportingNote": "Ir-rapporti ta' waqfien mhux mistenni qatt ma jinkludu ritratti tal-iskrin jew il-ġerarkija tal-elementi tal-iskrin tiegħek.",
     "productAnalyticsTitle": "Analiżi tal-prodott",
     "productAnalyticsNote": "Ma jintbagħat l-ebda kontenut tal-istruzzjonijiet jew tal-konversazzjonijiet għall-analiżi tal-prodott.",
     "installAttributionTitle": "Attribuzzjoni tal-installazzjoni",

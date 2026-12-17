@@ -3463,7 +3463,7 @@
     "aiProvidersTitle": "Poskytovatelia modelov AI",
     "gatewayTitle": "Kilo Gateway (naša serverová časť)",
     "crashReportingTitle": "Hlásenie pádov",
-    "crashReportingNote": "Hlásenia o pádoch obsahujú snímky obrazovky len pri zapnutom voliteľnom zdieľaní (pozri nižšie). Hierarchiu prvkov na obrazovke nikdy nezaznamenávame.",
+    "crashReportingNote": "Hlásenia o pádoch nikdy neobsahujú snímky obrazovky ani hierarchiu prvkov na obrazovke.",
     "productAnalyticsTitle": "Analytika používania",
     "productAnalyticsNote": "Obsah zadaní ani konverzácií sa nikdy neposiela do analytiky používania.",
     "installAttributionTitle": "Zisťovanie zdroja inštalácie",

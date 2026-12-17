@@ -3337,7 +3337,7 @@
     "aiProvidersTitle": "Ofruesit e modeleve AI",
     "gatewayTitle": "Kilo Gateway (sistemi ynë në server)",
     "crashReportingTitle": "Raportimi i ndërprerjeve të papritura",
-    "crashReportingNote": "Raportet e ndërprerjeve të papritura nuk përfshijnë pamje ekrani, përveçse kur ndarja opsionale është e aktivizuar (shih më poshtë). Nuk regjistrojmë kurrë hierarkinë e elementeve në ekranin tënd.",
+    "crashReportingNote": "Raportet e ndërprerjeve të papritura nuk përfshijnë kurrë pamje ekrani ose hierarkinë e elementeve në ekranin tënd.",
     "productAnalyticsTitle": "Analiza e përdorimit të produktit",
     "productAnalyticsNote": "Përmbajtja e kërkesave dhe e bisedave nuk dërgohet për analizën e përdorimit të produktit.",
     "installAttributionTitle": "Identifikimi i burimit të instalimit",

@@ -3337,7 +3337,7 @@
     "aiProvidersTitle": "Leverandører av AI-modeller",
     "gatewayTitle": "Kilo Gateway (serversystemet vårt)",
     "crashReportingTitle": "Krasjrapportering",
-    "crashReportingNote": "Krasjrapporter inneholder ikke skjermopptak med mindre valgfri deling er slått på (se nedenfor). Vi registrerer aldri skjermens visningshierarki.",
+    "crashReportingNote": "Krasjrapporter inneholder aldri skjermopptak eller skjermens visningshierarki.",
     "productAnalyticsTitle": "Produktanalyse",
     "productAnalyticsNote": "Innhold fra instruksjoner og samtaler sendes ikke til produktanalyse.",
     "installAttributionTitle": "Sporing av installasjonskilde",

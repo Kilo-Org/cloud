@@ -3463,7 +3463,7 @@
     "aiProvidersTitle": "Ponudniki modelov umetne inteligence",
     "gatewayTitle": "Kilo Gateway (naš zaledni sistem)",
     "crashReportingTitle": "Poročanje o sesutjih",
-    "crashReportingNote": "Poročila o sesutjih ne vključujejo posnetkov zaslona, razen če je neobvezno deljenje vklopljeno (glej spodaj). Nikoli ne zajamemo hierarhije pogledov tvojega zaslona.",
+    "crashReportingNote": "Poročila o sesutjih nikoli ne vključujejo posnetkov zaslona ali hierarhije pogledov tvojega zaslona.",
     "productAnalyticsTitle": "Analitika uporabe aplikacije",
     "productAnalyticsNote": "V analitiko uporabe aplikacije ne pošiljamo vsebine pozivov ali pogovorov.",
     "installAttributionTitle": "Ugotavljanje vira namestitve",

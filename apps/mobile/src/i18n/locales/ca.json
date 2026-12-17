@@ -3400,7 +3400,7 @@
     "aiProvidersTitle": "Proveïdors de models d'IA",
     "gatewayTitle": "Kilo Gateway (el nostre servidor)",
     "crashReportingTitle": "Informes de fallades",
-    "crashReportingNote": "Els informes de fallades només inclouen captures de pantalla si actives l'opció de compartir-les (consulta l'apartat següent). Mai no capturem la jerarquia de vistes de la pantalla.",
+    "crashReportingNote": "Els informes de fallades no inclouen mai captures de pantalla ni la jerarquia de vistes de la pantalla.",
     "productAnalyticsTitle": "Anàlisi d'ús del producte",
     "productAnalyticsNote": "No s'envia el contingut dels missatges ni de les converses als serveis d'anàlisi d'ús del producte.",
     "installAttributionTitle": "Atribució de la instal·lació",

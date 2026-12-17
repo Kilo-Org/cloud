@@ -3463,7 +3463,7 @@
     "aiProvidersTitle": "Poskytovatelé modelů AI",
     "gatewayTitle": "Kilo Gateway (náš backend)",
     "crashReportingTitle": "Hlášení pádů",
-    "crashReportingNote": "Hlášení pádů neobsahují snímky obrazovky, pokud nezapnete volitelné sdílení (viz níže). Nikdy nezaznamenáváme hierarchii prvků na obrazovce.",
+    "crashReportingNote": "Hlášení pádů nikdy neobsahují snímky obrazovky ani hierarchii prvků na obrazovce.",
     "productAnalyticsTitle": "Analýza používání aplikace",
     "productAnalyticsNote": "K analýze používání aplikace se neodesílá žádný obsah zadání ani konverzací.",
     "installAttributionTitle": "Zdroj instalace",

@@ -3337,7 +3337,7 @@
     "aiProvidersTitle": "AI-modelverskaffers",
     "gatewayTitle": "Kilo Gateway (ons bedienerstelsel)",
     "crashReportingTitle": "Verslae oor ineenstortings",
-    "crashReportingNote": "Verslae oor ineenstortings bevat geen skermopnames nie, tensy opsionele deling aan is (sien hieronder). Ons neem nooit jou skerm se aansighiërargie vas nie.",
+    "crashReportingNote": "Verslae oor ineenstortings bevat nooit skermopnames of jou skerm se aansighiërargie nie.",
     "productAnalyticsTitle": "Gebruiksontleding",
     "productAnalyticsNote": "Geen inhoud uit opdragte of gesprekke word vir gebruiksontleding gestuur nie.",
     "installAttributionTitle": "Installasietoeskrywing",

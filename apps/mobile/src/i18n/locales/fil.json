@@ -3337,7 +3337,7 @@
     "aiProvidersTitle": "Mga tagapagbigay ng modelo ng AI",
     "gatewayTitle": "Kilo Gateway (ang aming backend)",
     "crashReportingTitle": "Pag-uulat ng pag-crash",
-    "crashReportingNote": "Walang kuha ng screen sa mga ulat ng pag-crash maliban kung pinagana ang opsyonal na pagbabahagi (tingnan sa ibaba). Hindi namin kailanman kinukuha ang pagkakaayos ng mga elemento ng iyong screen.",
+    "crashReportingNote": "Hindi kailanman kasama sa mga ulat ng pag-crash ang mga kuha ng screen o ang pagkakaayos ng mga elemento ng iyong screen.",
     "productAnalyticsTitle": "Pagsusuri sa paggamit ng produkto",
     "productAnalyticsNote": "Walang nilalaman ng prompt o pag-uusap na ipinapadala para sa pagsusuri sa paggamit ng produkto.",
     "installAttributionTitle": "Pagtukoy sa pinagmulan ng pag-install",

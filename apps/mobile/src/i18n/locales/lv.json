@@ -3400,7 +3400,7 @@
     "aiProvidersTitle": "AI modeļu pakalpojumu sniedzēji",
     "gatewayTitle": "Kilo Gateway (mūsu servera daļa)",
     "crashReportingTitle": "Ziņošana par avārijām",
-    "crashReportingNote": "Avāriju ziņojumos nav ekrānuzņēmumu, ja vien nav ieslēgta papildu kopīgošana (skat. tālāk). Mēs nekad nefiksējam tava ekrāna skatu hierarhiju.",
+    "crashReportingNote": "Avāriju ziņojumos nekad nav ekrānuzņēmumu vai tava ekrāna skatu hierarhijas.",
     "productAnalyticsTitle": "Lietotnes lietošanas analīze",
     "productAnalyticsNote": "Lietotnes lietošanas analīzei netiek nosūtīts uzvedņu vai sarunu saturs.",
     "installAttributionTitle": "Instalēšanas avota noteikšana",

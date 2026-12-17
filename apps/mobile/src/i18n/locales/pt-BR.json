@@ -2849,7 +2849,7 @@
     "aiProvidersTitle": "Provedores de modelos de IA",
     "gatewayTitle": "Kilo Gateway (nosso backend)",
     "crashReportingTitle": "Relatórios de falhas",
-    "crashReportingNote": "Os relatórios de falhas não incluem captura de tela, a menos que o compartilhamento opcional esteja ativado (veja abaixo). Nunca capturamos a hierarquia de visualização da sua tela.",
+    "crashReportingNote": "Os relatórios de falhas nunca incluem capturas de tela nem a hierarquia de visualização da sua tela.",
     "productAnalyticsTitle": "Análise de uso do produto",
     "productAnalyticsNote": "O conteúdo dos prompts e das conversas não é enviado para análise de uso do produto.",
     "installAttributionTitle": "Atribuição de instalação",

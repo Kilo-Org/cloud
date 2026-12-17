@@ -3337,7 +3337,7 @@
     "aiProvidersTitle": "Provedores de modelos de IA",
     "gatewayTitle": "Kilo Gateway (o noso servidor)",
     "crashReportingTitle": "Informes de peches inesperados",
-    "crashReportingNote": "Os informes de peches inesperados só inclúen capturas de pantalla se activas a opción de compartilas (consulta máis abaixo). Nunca capturamos a xerarquía de vistas da túa pantalla.",
+    "crashReportingNote": "Os informes de peches inesperados nunca inclúen capturas de pantalla nin a xerarquía de vistas da túa pantalla.",
     "productAnalyticsTitle": "Estatísticas de uso",
     "productAnalyticsNote": "Non se envía contido das instrucións nin das conversas aos servizos de estatísticas de uso.",
     "installAttributionTitle": "Atribución da instalación",

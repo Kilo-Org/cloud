@@ -3337,7 +3337,7 @@
     "aiProvidersTitle": "Veitendur gervigreindarlíkana",
     "gatewayTitle": "Kilo Gateway (bakendinn okkar)",
     "crashReportingTitle": "Tilkynningar um hrun",
-    "crashReportingNote": "Hrunskýrslur innihalda ekki skjámyndir nema kveikt sé á valfrjálsri deilingu (sjá hér að neðan). Við skráum aldrei stigskipan viðmótsins á skjánum þínum.",
+    "crashReportingNote": "Hrunskýrslur innihalda aldrei skjámyndir eða stigskipan viðmótsins á skjánum þínum.",
     "productAnalyticsTitle": "Notkunargreining",
     "productAnalyticsNote": "Efni skilaboða og samtala er aldrei sent í notkunargreiningu.",
     "installAttributionTitle": "Rakning á uppruna uppsetningar",

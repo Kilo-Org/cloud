@@ -2812,7 +2812,7 @@
     "aiProvidersTitle": "Proveedores de modelos de IA",
     "gatewayTitle": "Kilo Gateway (nuestro servidor)",
     "crashReportingTitle": "Informes de fallos",
-    "crashReportingNote": "Los informes de fallos no incluyen capturas de pantalla, salvo que actives la opción para compartirlas que se indica abajo. Nunca capturamos la jerarquía de vistas de tu pantalla.",
+    "crashReportingNote": "Los informes de fallos nunca incluyen capturas de pantalla ni la jerarquía de vistas de tu pantalla.",
     "productAnalyticsTitle": "Análisis del uso de la aplicación",
     "productAnalyticsNote": "No se envía el contenido de las instrucciones ni de las conversaciones para analizar el uso de la aplicación.",
     "installAttributionTitle": "Origen de la instalación",

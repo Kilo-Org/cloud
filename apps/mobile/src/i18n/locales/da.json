@@ -3337,7 +3337,7 @@
     "aiProvidersTitle": "Udbydere af AI-modeller",
     "gatewayTitle": "Kilo Gateway (vores serversystem)",
     "crashReportingTitle": "Rapportering af nedbrud",
-    "crashReportingNote": "Rapporter om nedbrud indeholder ikke skærmbilleder, medmindre valgfri deling er slået til (se nedenfor). Vi registrerer aldrig skærmens visningshierarki.",
+    "crashReportingNote": "Rapporter om nedbrud indeholder aldrig skærmbilleder eller skærmens visningshierarki.",
     "productAnalyticsTitle": "Analyse af appbrug",
     "productAnalyticsNote": "Indhold fra forespørgsler og samtaler sendes ikke til analyse af appbrug.",
     "installAttributionTitle": "Sporing af installationskilde",

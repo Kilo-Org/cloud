@@ -3337,7 +3337,7 @@
     "aiProvidersTitle": "AI model təminatçıları",
     "gatewayTitle": "Kilo Gateway (server sistemimiz)",
     "crashReportingTitle": "Çökmə hesabatları",
-    "crashReportingNote": "İstəyə bağlı paylaşım aktiv deyilsə, çökmə hesabatlarına ekran görüntüsü daxil edilmir (aşağıya bax). Ekranındakı görünüş elementlərinin iyerarxiyasını heç vaxt qeydə almırıq.",
+    "crashReportingNote": "Çökmə hesabatlarına heç vaxt ekran görüntüləri və ya ekranındakı görünüş elementlərinin iyerarxiyası daxil edilmir.",
     "productAnalyticsTitle": "Məhsul analitikası",
     "productAnalyticsNote": "Məhsul analitikasına heç bir sorğu və ya söhbət məzmunu göndərilmir.",
     "installAttributionTitle": "Quraşdırma mənbəyinin müəyyən edilməsi",

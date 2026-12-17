@@ -3337,7 +3337,7 @@
     "aiProvidersTitle": "AI-mudelite pakkujad",
     "gatewayTitle": "Kilo Gateway (meie taustsüsteem)",
     "crashReportingTitle": "Krahhiaruanded",
-    "crashReportingNote": "Krahhiaruanded ei sisalda ekraanipilti, kui valikuline jagamine pole sisse lülitatud (vt allpool). Me ei jäädvusta kunagi sinu ekraani vaatehierarhiat.",
+    "crashReportingNote": "Krahhiaruanded ei sisalda kunagi ekraanipilte ega sinu ekraani vaatehierarhiat.",
     "productAnalyticsTitle": "Tooteanalüütika",
     "productAnalyticsNote": "Tooteanalüütikasse ei saadeta viipade ega vestluste sisu.",
     "installAttributionTitle": "Paigaldusallika tuvastamine",

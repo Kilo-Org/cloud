@@ -2742,7 +2742,7 @@
     "aiProvidersTitle": "Penyedia model AI",
     "gatewayTitle": "Kilo Gateway (server kami)",
     "crashReportingTitle": "Laporan aplikasi berhenti mendadak",
-    "crashReportingNote": "Laporan aplikasi berhenti mendadak hanya menyertakan tangkapan layar jika berbagi opsional diaktifkan (lihat di bawah). Kami tidak pernah merekam hierarki tampilan layarmu.",
+    "crashReportingNote": "Laporan aplikasi berhenti mendadak tidak pernah menyertakan tangkapan layar atau hierarki tampilan layarmu.",
     "productAnalyticsTitle": "Analitik produk",
     "productAnalyticsNote": "Konten instruksi dan percakapan tidak dikirim ke layanan analitik produk.",
     "installAttributionTitle": "Pelacakan sumber pemasangan",

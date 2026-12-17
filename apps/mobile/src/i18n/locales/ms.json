@@ -3281,7 +3281,7 @@
     "aiProvidersTitle": "Penyedia model AI",
     "gatewayTitle": "Kilo Gateway (sistem bahagian belakang kami)",
     "crashReportingTitle": "Pelaporan ranap",
-    "crashReportingNote": "Laporan ranap tidak menyertakan tangkapan skrin kecuali perkongsian pilihan didayakan (lihat di bawah). Kami tidak pernah merekodkan hierarki paparan skrin anda.",
+    "crashReportingNote": "Laporan ranap tidak pernah menyertakan tangkapan skrin atau hierarki paparan skrin anda.",
     "productAnalyticsTitle": "Analitik produk",
     "productAnalyticsNote": "Kandungan gesaan dan perbualan tidak dihantar untuk analitik produk.",
     "installAttributionTitle": "Penjejakan sumber pemasangan",

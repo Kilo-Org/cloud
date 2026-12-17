@@ -2740,7 +2740,7 @@
     "aiProvidersTitle": "AIモデルプロバイダー",
     "gatewayTitle": "Kilo Gateway（当社のバックエンド）",
     "crashReportingTitle": "クラッシュレポート",
-    "crashReportingNote": "任意の共有をオンにした場合（下記参照）を除き、クラッシュレポートに画面のキャプチャは含まれません。画面のビュー階層は一切収集しません。",
+    "crashReportingNote": "クラッシュレポートに画面のキャプチャや画面のビュー階層は一切含まれません。",
     "productAnalyticsTitle": "利用状況の分析",
     "productAnalyticsNote": "利用状況の分析のために、プロンプトや会話の内容を送信することはありません。",
     "installAttributionTitle": "インストール元の特定",

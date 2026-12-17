@@ -2775,7 +2775,7 @@
     "aiProvidersTitle": "Aanbieders van AI-modellen",
     "gatewayTitle": "Kilo Gateway (onze backend)",
     "crashReportingTitle": "Crashrapportage",
-    "crashReportingNote": "Crashrapporten bevatten geen schermopnamen, tenzij je optioneel delen hebt ingeschakeld (zie hieronder). We leggen nooit de hiërarchie van de schermelementen vast.",
+    "crashReportingNote": "Crashrapporten bevatten nooit schermopnamen of de hiërarchie van de schermelementen.",
     "productAnalyticsTitle": "Gebruiksstatistieken",
     "productAnalyticsNote": "De inhoud van je prompts en gesprekken wordt niet meegestuurd met de gebruiksstatistieken.",
     "installAttributionTitle": "Installatiebron bijhouden",

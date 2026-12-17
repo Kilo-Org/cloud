@@ -2812,7 +2812,7 @@
     "aiProvidersTitle": "Fornitori di modelli AI",
     "gatewayTitle": "Kilo Gateway (il nostro backend)",
     "crashReportingTitle": "Segnalazione di arresti anomali",
-    "crashReportingNote": "Le segnalazioni di arresti anomali non includono immagini dello schermo, a meno che la condivisione facoltativa sia attiva (vedi sotto). Non acquisiamo mai la gerarchia degli elementi della schermata.",
+    "crashReportingNote": "Le segnalazioni di arresti anomali non includono mai immagini dello schermo né la gerarchia degli elementi della schermata.",
     "productAnalyticsTitle": "Analisi dell'utilizzo del prodotto",
     "productAnalyticsNote": "I contenuti dei prompt e delle conversazioni non vengono mai inviati ai servizi di analisi dell'utilizzo del prodotto.",
     "installAttributionTitle": "Attribuzione dell'installazione",

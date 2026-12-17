@@ -2741,7 +2741,7 @@
     "aiProvidersTitle": "AI 模型供應商",
     "gatewayTitle": "Kilo Gateway（我們的後端）",
     "crashReportingTitle": "當機報告",
-    "crashReportingNote": "除非開啟下方的選用分享項目，否則當機報告不會包含螢幕截圖。我們絕不擷取畫面的檢視階層。",
+    "crashReportingNote": "當機報告絕不會包含螢幕截圖或畫面的檢視階層。",
     "productAnalyticsTitle": "產品分析",
     "productAnalyticsNote": "產品分析不會接收任何提示詞或對話內容。",
     "installAttributionTitle": "安裝來源追蹤",

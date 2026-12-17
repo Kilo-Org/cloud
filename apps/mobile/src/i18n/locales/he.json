@@ -2812,7 +2812,7 @@
     "aiProvidersTitle": "ספקי מודלי AI",
     "gatewayTitle": "Kilo Gateway (השרת שלנו)",
     "crashReportingTitle": "דיווח על קריסות",
-    "crashReportingNote": "דוחות קריסה אינם כוללים צילומי מסך, אלא אם אפשרות השיתוף מופעלת (ראה למטה). אנחנו לעולם לא אוספים את מבנה רכיבי התצוגה במסך שלך.",
+    "crashReportingNote": "דוחות קריסה לעולם אינם כוללים צילומי מסך או את מבנה רכיבי התצוגה במסך שלך.",
     "productAnalyticsTitle": "ניתוח נתוני שימוש",
     "productAnalyticsNote": "תוכן ההנחיות והשיחות אינו נשלח לצורך ניתוח נתוני שימוש.",
     "installAttributionTitle": "זיהוי מקור ההתקנה",

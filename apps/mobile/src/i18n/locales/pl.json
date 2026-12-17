@@ -2849,7 +2849,7 @@
     "aiProvidersTitle": "Dostawcy modeli AI",
     "gatewayTitle": "Kilo Gateway (nasz backend)",
     "crashReportingTitle": "Raportowanie awarii",
-    "crashReportingNote": "Raporty o awariach nie zawierają zrzutów ekranu, chyba że opcjonalne udostępnianie jest włączone (patrz poniżej). Nigdy nie rejestrujemy hierarchii widoków twojego ekranu.",
+    "crashReportingNote": "Raporty o awariach nigdy nie zawierają zrzutów ekranu ani hierarchii widoków twojego ekranu.",
     "productAnalyticsTitle": "Analiza korzystania z aplikacji",
     "productAnalyticsNote": "Nie wysyłamy treści poleceń ani rozmów do narzędzi analizujących korzystanie z aplikacji.",
     "installAttributionTitle": "Ustalanie źródła instalacji",

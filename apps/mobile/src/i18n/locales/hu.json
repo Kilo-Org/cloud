@@ -3337,7 +3337,7 @@
     "aiProvidersTitle": "AI-modellek szolgáltatói",
     "gatewayTitle": "Kilo Gateway (a háttérrendszerünk)",
     "crashReportingTitle": "Összeomlások jelentése",
-    "crashReportingNote": "Az összeomlási jelentések csak akkor tartalmaznak képernyőfelvételt, ha bekapcsolod az opcionális megosztást (lásd alább). A képernyő nézethierarchiáját soha nem rögzítjük.",
+    "crashReportingNote": "Az összeomlási jelentések soha nem tartalmaznak képernyőfelvételt vagy a képernyő nézethierarchiáját.",
     "productAnalyticsTitle": "Használati elemzések",
     "productAnalyticsNote": "Az utasításaid és beszélgetéseid tartalmát nem küldjük el a használati elemzésekhez.",
     "installAttributionTitle": "Telepítés forrásának azonosítása",

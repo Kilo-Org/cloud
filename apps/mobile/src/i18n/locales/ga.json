@@ -3526,7 +3526,7 @@
     "aiProvidersTitle": "Soláthraithe samhlacha AI",
     "gatewayTitle": "Kilo Gateway (ár gcúlchóras)",
     "crashReportingTitle": "Tuairisciú tuairteála",
-    "crashReportingNote": "Ní bhíonn gabhálacha scáileáin sna tuairiscí tuairteála ach amháin má tá an chomhroinnt roghnach ar siúl (féach thíos). Ní thaifeadaimid ordlathas amhairc do scáileáin riamh.",
+    "crashReportingNote": "Ní bhíonn gabhálacha scáileáin ná ordlathas amhairc do scáileáin sna tuairiscí tuairteála riamh.",
     "productAnalyticsTitle": "Anailísíocht táirge",
     "productAnalyticsNote": "Ní sheoltar ábhar ó leideanna ná ó chomhráite chuig an tseirbhís anailísíochta táirge.",
     "installAttributionTitle": "Aithint fhoinse na suiteála",

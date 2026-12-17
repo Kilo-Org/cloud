@@ -2775,7 +2775,7 @@
     "aiProvidersTitle": "KI-Modellanbieter",
     "gatewayTitle": "Kilo Gateway (unser Backend)",
     "crashReportingTitle": "Absturzberichte",
-    "crashReportingNote": "Absturzberichte enthalten nur dann Bildschirmaufnahmen, wenn du deren optionale Weitergabe aktivierst (siehe unten). Die Hierarchie der angezeigten Bedienelemente erfassen wir nie.",
+    "crashReportingNote": "Absturzberichte enthalten nie Bildschirmaufnahmen oder die Hierarchie der angezeigten Bedienelemente.",
     "productAnalyticsTitle": "Analyse der Produktnutzung",
     "productAnalyticsNote": "Zur Analyse der Produktnutzung werden keine Inhalte deiner Prompts oder Unterhaltungen gesendet.",
     "installAttributionTitle": "Installationszuordnung",

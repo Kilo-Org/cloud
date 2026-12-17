@@ -3337,7 +3337,7 @@
     "aiProvidersTitle": "AI modeloen hornitzaileak",
     "gatewayTitle": "Kilo Gateway (gure zerbitzaria)",
     "crashReportingTitle": "Ustekabeko itxieren txostenak",
-    "crashReportingNote": "Ustekabeko itxieren txostenek ez dute pantaila-argazkirik jasotzen, aukerako partekatzea gaituta ez badago (ikus behean). Ez dugu inoiz pantailako bisten hierarkia jasotzen.",
+    "crashReportingNote": "Ustekabeko itxieren txostenek ez dute inoiz pantaila-argazkirik edo pantailako bisten hierarkiarik jasotzen.",
     "productAnalyticsTitle": "Erabileraren analitika",
     "productAnalyticsNote": "Ez da eskaeren edo elkarrizketen edukirik bidaltzen erabileraren analitikarako.",
     "installAttributionTitle": "Instalazioaren jatorria",

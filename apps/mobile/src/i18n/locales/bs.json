@@ -3400,7 +3400,7 @@
     "aiProvidersTitle": "Pružaoci AI modela",
     "gatewayTitle": "Kilo Gateway (naš serverski sistem)",
     "crashReportingTitle": "Izvještavanje o rušenjima",
-    "crashReportingNote": "Izvještaji o rušenjima ne uključuju snimke ekrana osim ako je uključeno opciono dijeljenje (vidi u nastavku). Nikada ne snimamo hijerarhiju elemenata na tvom ekranu.",
+    "crashReportingNote": "Izvještaji o rušenjima nikada ne uključuju snimke ekrana ni hijerarhiju elemenata na tvom ekranu.",
     "productAnalyticsTitle": "Analitika proizvoda",
     "productAnalyticsNote": "Sadržaj upita i razgovora ne šalje se u analitičke sisteme.",
     "installAttributionTitle": "Praćenje izvora instalacije",

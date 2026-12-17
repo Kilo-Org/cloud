@@ -3452,7 +3452,7 @@
     "aiProvidersTitle": "AI model providers",
     "gatewayTitle": "Kilo Gateway (our backend)",
     "crashReportingTitle": "Crash reporting",
-    "crashReportingNote": "Crash reports include no screen capture unless optional sharing is on (see below). We never capture your screen's view hierarchy.",
+    "crashReportingNote": "Crash reports never include screen captures or your screen's view hierarchy.",
     "productAnalyticsTitle": "Product analytics",
     "productAnalyticsNote": "No prompt or conversation content is sent to product analytics.",
     "installAttributionTitle": "Install attribution",

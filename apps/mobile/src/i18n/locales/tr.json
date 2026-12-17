@@ -2775,7 +2775,7 @@
     "aiProvidersTitle": "Yapay zekâ modeli sağlayıcıları",
     "gatewayTitle": "Kilo Gateway (sunucu tarafımız)",
     "crashReportingTitle": "Çökme raporları",
-    "crashReportingNote": "İsteğe bağlı paylaşım açık değilse çökme raporları ekran görüntüsü içermez (aşağıya bak). Ekranındaki görünüm hiyerarşisini asla kaydetmeyiz.",
+    "crashReportingNote": "Çökme raporları ekran görüntüsü veya ekranındaki görünüm hiyerarşisini asla içermez.",
     "productAnalyticsTitle": "Ürün analizi",
     "productAnalyticsNote": "Ürün analizi için hiçbir istem veya konuşma içeriği gönderilmez.",
     "installAttributionTitle": "Yükleme kaynağını belirleme",

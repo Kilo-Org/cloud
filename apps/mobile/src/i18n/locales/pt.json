@@ -3463,7 +3463,7 @@
     "aiProvidersTitle": "Fornecedores de modelos de IA",
     "gatewayTitle": "Kilo Gateway (o nosso servidor)",
     "crashReportingTitle": "Relatórios de falhas",
-    "crashReportingNote": "Os relatórios de falhas só incluem capturas de ecrã se a partilha opcional estiver ativada (ver abaixo). Nunca recolhemos a hierarquia dos elementos do seu ecrã.",
+    "crashReportingNote": "Os relatórios de falhas nunca incluem capturas de ecrã nem a hierarquia dos elementos do seu ecrã.",
     "productAnalyticsTitle": "Análise de utilização do produto",
     "productAnalyticsNote": "Não enviamos o conteúdo dos pedidos nem das conversas para a análise de utilização do produto.",
     "installAttributionTitle": "Origem da instalação",

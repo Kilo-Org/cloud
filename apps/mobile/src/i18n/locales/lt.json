@@ -3463,7 +3463,7 @@
     "aiProvidersTitle": "AI modelių teikėjai",
     "gatewayTitle": "Kilo Gateway (mūsų serverinė dalis)",
     "crashReportingTitle": "Strigčių ataskaitos",
-    "crashReportingNote": "Strigčių ataskaitose nėra ekrano vaizdų, nebent įjungtas neprivalomas bendrinimas (žr. žemiau). Niekada nefiksuojame ekrano rodinių hierarchijos.",
+    "crashReportingNote": "Strigčių ataskaitose niekada nebūna ekrano vaizdų ar ekrano rodinių hierarchijos.",
     "productAnalyticsTitle": "Naudojimo analizė",
     "productAnalyticsNote": "Užklausų ir pokalbių turinys nesiunčiamas naudojimo analizei.",
     "installAttributionTitle": "Įdiegimo šaltinio nustatymas",

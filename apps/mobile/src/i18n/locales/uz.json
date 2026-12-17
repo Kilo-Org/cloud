@@ -3337,7 +3337,7 @@
     "aiProvidersTitle": "AI modellarining provayderlari",
     "gatewayTitle": "Kilo Gateway (serverimiz)",
     "crashReportingTitle": "Nosozlik hisobotlari",
-    "crashReportingNote": "Ixtiyoriy ulashish yoqilmasa, nosozlik hisobotlariga ekran suratlari kiritilmaydi (quyiga qarang). Ekraningizdagi elementlarning ierarxik tuzilmasi hech qachon yozib olinmaydi.",
+    "crashReportingNote": "Nosozlik hisobotlariga ekran suratlari yoki ekraningizdagi elementlarning ierarxik tuzilmasi hech qachon kiritilmaydi.",
     "productAnalyticsTitle": "Ilovadan foydalanish tahlili",
     "productAnalyticsNote": "Ilovadan foydalanishni tahlil qilish xizmatiga so'rov yoki suhbat mazmuni yuborilmaydi.",
     "installAttributionTitle": "O'rnatish manbasini aniqlash",

@@ -3337,7 +3337,7 @@
     "aiProvidersTitle": "Leverantörer av AI-modeller",
     "gatewayTitle": "Kilo Gateway (vår servertjänst)",
     "crashReportingTitle": "Kraschrapportering",
-    "crashReportingNote": "Kraschrapporter innehåller inga skärmbilder om du inte har aktiverat den valfria delningen (se nedan). Vi registrerar aldrig skärmens vyhierarki.",
+    "crashReportingNote": "Kraschrapporter innehåller aldrig skärmbilder eller skärmens vyhierarki.",
     "productAnalyticsTitle": "Produktanalys",
     "productAnalyticsNote": "Innehållet i dina prompter och konversationer skickas aldrig till produktanalysen.",
     "installAttributionTitle": "Installationskälla",

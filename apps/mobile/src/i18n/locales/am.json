@@ -3337,7 +3337,7 @@
     "aiProvidersTitle": "የAI ሞዴል አቅራቢዎች",
     "gatewayTitle": "Kilo Gateway (የአገልጋይ ስርዓታችን)",
     "crashReportingTitle": "የብልሽት ሪፖርት",
-    "crashReportingNote": "አማራጭ ማጋራትን ካላበሩ፣ የብልሽት ሪፖርቶች የማያ ገጽ ቀረጻ አያካትቱም (ከታች ይመልከቱ)። በማያ ገጽዎ ላይ ያሉ የእይታ ክፍሎችን ተዋረድ በፍጹም አንመዘግብም።",
+    "crashReportingNote": "የብልሽት ሪፖርቶች የማያ ገጽ ቀረጻዎችን ወይም በማያ ገጽዎ ላይ ያሉ የእይታ ክፍሎችን ተዋረድ በፍጹም አያካትቱም።",
     "productAnalyticsTitle": "የአጠቃቀም ትንታኔ",
     "productAnalyticsNote": "የጥያቄ ወይም የውይይት ይዘት ለአጠቃቀም ትንታኔ አይላክም።",
     "installAttributionTitle": "የመተግበሪያውን ምንጭ መለየት",

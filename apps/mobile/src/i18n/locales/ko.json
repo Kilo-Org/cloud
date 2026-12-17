@@ -2740,7 +2740,7 @@
     "aiProvidersTitle": "AI 모델 제공업체",
     "gatewayTitle": "Kilo Gateway(백엔드)",
     "crashReportingTitle": "비정상 종료 보고",
-    "crashReportingNote": "아래의 선택적 공유 기능을 켜지 않으면 비정상 종료 보고서에 화면 캡처가 포함되지 않습니다. 화면의 뷰 계층 구조는 절대 캡처하지 않습니다.",
+    "crashReportingNote": "비정상 종료 보고서에는 화면 캡처나 화면의 뷰 계층 구조가 절대 포함되지 않습니다.",
     "productAnalyticsTitle": "사용 분석",
     "productAnalyticsNote": "프롬프트나 대화 내용은 사용 분석을 위해 전송하지 않습니다.",
     "installAttributionTitle": "설치 경로 분석",

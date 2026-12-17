@@ -3337,7 +3337,7 @@
     "aiProvidersTitle": "AI-mallien tarjoajat",
     "gatewayTitle": "Kilo Gateway (taustajärjestelmämme)",
     "crashReportingTitle": "Kaatumisraportointi",
-    "crashReportingNote": "Kaatumisraportit eivät sisällä näyttökuvia, ellei valinnainen jakaminen ole käytössä (katso alta). Emme koskaan tallenna näyttösi näkymähierarkiaa.",
+    "crashReportingNote": "Kaatumisraportit eivät koskaan sisällä näyttökuvia tai näyttösi näkymähierarkiaa.",
     "productAnalyticsTitle": "Tuoteanalytiikka",
     "productAnalyticsNote": "Tuoteanalytiikkaan ei lähetetä kehote- tai keskustelusisältöä.",
     "installAttributionTitle": "Asennuslähteen tunnistus",

@@ -213,6 +213,24 @@ const SCRIPT = `'use strict';
     return error;
   };
 
+  // The WebAuthn Level 3 signals (section 5.1.10) tell the browser's passkey provider which of its
+  // passkeys the relying party still accepts and under which name. Each is a hint: a browser
+  // without the method, or a provider that refuses it, changes nothing on the page.
+  const signalPasskeys = (method, options) => {
+    if (typeof RP_ID !== 'string' || typeof PublicKeyCredential === 'undefined') return;
+    const signal = PublicKeyCredential[method];
+    if (typeof signal !== 'function') return;
+    try {
+      Promise.resolve(signal.call(PublicKeyCredential, { rpId: RP_ID, ...options })).catch(() => {});
+    } catch {}
+  };
+  // Every passkey a user handle still has: the provider hides the handle's others.
+  const signalAccepted = (userId, credentialIds) => {
+    if (typeof userId !== 'string' || userId === '' || !Array.isArray(credentialIds)) return;
+    if (!credentialIds.every(id => typeof id === 'string' && id !== '')) return;
+    signalPasskeys('signalAllAcceptedCredentials', { userId, allAcceptedCredentialIds: credentialIds });
+  };
+
   const assertionJson = credential => ({
     id: credential.id,
     rawId: fromBytes(credential.rawId),
@@ -318,9 +336,15 @@ const SCRIPT = `'use strict';
       response: assertionJson(credential),
       ...(typeof request.expectedSessionId === 'string' ? { expectedSessionId: request.expectedSessionId } : {}),
     }, staffContext);
-    // \`picked\`: the user chose a passkey and the server refused it, the one autofill failure
-    // the page reports.
-    if (!verified.ok) throw Object.assign(failure(verified.data), { picked: true });
+    if (!verified.ok) {
+      // The relying party holds no such credential: the provider may stop offering it.
+      if (ceremony === 'sign_in' && verified.data && verified.data.unknown_credential === true) {
+        signalPasskeys('signalUnknownCredential', { credentialId: fromBytes(credential.rawId) });
+      }
+      // \`picked\`: the user chose a passkey and the server refused it, the one autofill failure
+      // the page reports.
+      throw Object.assign(failure(verified.data), { picked: true });
+    }
     return verified.data;
   };
 
@@ -339,6 +363,12 @@ const SCRIPT = `'use strict';
     }));
     const verified = await post(VERIFY, { ceremony: 'registration', response: attestationJson(credential), name });
     if (!verified.ok) throw failure(verified.data);
+    // The account's passkeys after this one, as the server read them under the account lock.
+    if (verified.data && Array.isArray(verified.data.accepted)) {
+      for (const user of verified.data.accepted) {
+        if (user) signalAccepted(user.user_id, user.credential_ids);
+      }
+    }
     return verified.data;
   };
 
@@ -666,6 +696,22 @@ const SCRIPT = `'use strict';
         if (typeof passkeyTile.focus === 'function') passkeyTile.focus();
       }
     });
+  }
+  // The passkey page names the account's passkeys (src/signin/pages.ts, \`passkeySignalMarkup\`):
+  // the provider learns the account's current address for each user handle, and, where the page
+  // lists them, the passkeys each handle still has.
+  const passkeySignal = document.getElementById('passkey-signal');
+  if (passkeySignal) {
+    const { name, userIds, accepted } = passkeySignal.dataset;
+    if (typeof name === 'string' && name !== '') {
+      for (const userId of (userIds || '').split(' ')) {
+        if (userId !== '') signalPasskeys('signalCurrentUserDetails', { userId, name, displayName: '' });
+      }
+    }
+    for (const entry of (accepted || '').split(' ')) {
+      const [userId, credentialIds] = entry.split(':');
+      if (typeof credentialIds === 'string') signalAccepted(userId, credentialIds.split(','));
+    }
   }
   // The add-a-passkey form: submitting it (not a bare click) validates the name first, so an
   // empty name never reaches a registration challenge or the authenticator.

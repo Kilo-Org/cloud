@@ -27,7 +27,7 @@ import { maskedAddress } from './email/address';
 import { CHEVRON_MARK, EMAIL_MARK, PASSKEY_MARK, PROVIDER_MARKS, SSO_MARK } from './icons';
 import type { LastMethod } from './last-method';
 import { SIGNIN_SCRIPT_URL } from './script';
-import type { PendingDevice, UserCodeSource } from './store';
+import type { PasskeySignal, PendingDevice, UserCodeSource } from './store';
 import { SIGNIN_NOSCRIPT_STYLE_URL, SIGNIN_STYLE_URL } from './style';
 
 /**
@@ -915,11 +915,32 @@ export function emailLinkLandingPage(nextHref: string | null = null): Response {
 }
 
 /**
+ * What the script hands the browser's passkey provider through the WebAuthn Level 3 signals: the
+ * account's address (`data-name`) for each user handle (`data-user-ids`, space-separated), and,
+ * only where UTS is the account's passkey authority, the credentials each handle still has
+ * (`data-accepted`, `<userId>:<credentialId>,…` entries). Base64url never holds a space, `:` or
+ * `,`. An account without a passkey for the relying party has nothing to signal.
+ */
+function passkeySignalMarkup(signal: PasskeySignal | null): string {
+  if (signal === null || signal.users.length === 0) return '';
+  const userIds = signal.users.map(user => user.userId).join(' ');
+  const accepted = signal.accepted
+    ? ` data-accepted="${escapeHtml(signal.users.map(user => `${user.userId}:${user.credentialIds.join(',')}`).join(' '))}"`
+    : '';
+  return `\n<div id="passkey-signal" data-name="${escapeHtml(signal.name)}" data-user-ids="${escapeHtml(userIds)}"${accepted} hidden></div>`;
+}
+
+/**
  * The page where a signed-in user adds a passkey (a tier A action, design 5.11). A browser that
  * cannot use the relying party's passkeys here cannot add one either: the page says so and asks
- * for no challenge (design 5.14).
+ * for no challenge (design 5.14). `signal` names the account's passkeys for the browser's passkey
+ * provider (`passkeySignalMarkup`).
  */
-export function passkeysPage(rpId: string, profileHref: string | null = null): Response {
+export function passkeysPage(
+  rpId: string,
+  profileHref: string | null = null,
+  signal: PasskeySignal | null = null
+): Response {
   return render(
     'Add a passkey',
     'passkeys',
@@ -932,7 +953,7 @@ export function passkeysPage(rpId: string, profileHref: string | null = null): R
 </div>
 <button type="submit" id="passkey-register">Add a passkey</button>
 </div>
-</form>${profileHref === null ? '' : `\n<p><a href="${escapeHtml(profileHref)}" class="back-link">Return to account settings</a></p>`}`,
+</form>${passkeySignalMarkup(signal)}${profileHref === null ? '' : `\n<p><a href="${escapeHtml(profileHref)}" class="back-link">Return to account settings</a></p>`}`,
     200,
     {
       rpId,

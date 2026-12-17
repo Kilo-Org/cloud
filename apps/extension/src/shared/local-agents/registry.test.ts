@@ -429,12 +429,19 @@ describe('controller registry', () => {
 
     releaseWrite.resolve();
     const opened = await pendingOpen;
-    await invalidation;
-    expect(invalidated).toBe(true);
 
+    // The guard in writeState must keep the write from repopulating the mirror.
+    // Observe the cache before invalidate's post-wait clear can mask repopulation.
+    expect(invalidated).toBe(false);
     const readsBeforeLookup = reads;
+    const ownerBeforeInvalidate = await registry.sessionOwner(opened.sessionHandle);
+    expect({
+      owner: ownerBeforeInvalidate,
+      reads: reads - readsBeforeLookup,
+    }).toStrictEqual({ owner: CONTROLLER_ID, reads: 1 });
+
+    await invalidation;
     await expect(registry.sessionOwner(opened.sessionHandle)).resolves.toBe(CONTROLLER_ID);
-    expect(reads).toBe(readsBeforeLookup + 1);
   });
 
   it('invalidates the mirror when a write fails so uncommitted state is never served', async () => {
@@ -462,11 +469,23 @@ describe('controller registry', () => {
       storage,
     });
 
+    // Warm this registry's mirror through a successful read and prove a lookup is served from it.
+    // The post-failure read below only happens if the failure cleared the mirror.
+    await registry.listControllers();
+    const readsAfterWarm = reads;
+    const warmOwner = await registry.sessionOwner(opened.sessionHandle);
+    expect({ owner: warmOwner, reads: reads - readsAfterWarm }).toStrictEqual({
+      owner: CONTROLLER_ID,
+      reads: 0,
+    });
+
     await expect(registry.revokeController(CONTROLLER_ID)).rejects.toThrow('storage unavailable');
     const readsAfterFailure = reads;
-
-    await expect(registry.sessionOwner(opened.sessionHandle)).resolves.toBe(CONTROLLER_ID);
-    expect(reads).toBe(readsAfterFailure + 1);
+    const ownerAfterFailure = await registry.sessionOwner(opened.sessionHandle);
+    expect({ owner: ownerAfterFailure, reads: reads - readsAfterFailure }).toStrictEqual({
+      owner: CONTROLLER_ID,
+      reads: 1,
+    });
 
     saveItem = (key, value) => base.setItem(key, value);
     await expect(registry.revokeController(CONTROLLER_ID)).resolves.not.toBeNull();

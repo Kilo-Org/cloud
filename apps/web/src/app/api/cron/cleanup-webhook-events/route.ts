@@ -11,6 +11,7 @@ import {
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   dropExpiredWebhookEventPartitions,
+  ensureWebhookEventObservationIndexes,
   isTransientPartitionError,
   provisionWebhookEventPartitions,
   pruneExpiredWebhookEventSignatures,
@@ -48,12 +49,16 @@ async function maintainPartitions() {
   const provisioning = await isolate('provision', () => provisionWebhookEventPartitions(db));
   const retention = await isolate('drop', () => dropExpiredWebhookEventPartitions(db));
   const signatures = await isolate('prune', () => pruneExpiredWebhookEventSignatures(db));
+  const observationIndexes = await isolate('index', () => ensureWebhookEventObservationIndexes(db));
 
   for (const { name, error } of provisioning?.errors ?? []) {
     issues.push({ step: 'provision', name, error, blocking: !isTransientPartitionError(error) });
   }
   for (const { name, error } of retention?.errors ?? []) {
     issues.push({ step: 'drop', name, error, blocking: !isTransientPartitionError(error) });
+  }
+  for (const { name, error } of observationIndexes?.errors ?? []) {
+    issues.push({ step: 'index', name, error, blocking: !isTransientPartitionError(error) });
   }
   // Inserts for today or tomorrow fail without these, however transient the cause.
   for (const name of provisioning?.missingSoon ?? []) {
@@ -65,7 +70,7 @@ async function maintainPartitions() {
     });
   }
 
-  return { provisioning, retention, signatures, issues };
+  return { provisioning, retention, signatures, observationIndexes, issues };
 }
 
 export async function GET(request: Request) {
@@ -100,6 +105,9 @@ export async function GET(request: Request) {
     partitionsFinalized: maintenance.retention?.finalized ?? [],
     partitionErrors: blockingIssues.map(describeIssue),
     partitionWarnings: maintenance.issues.filter(issue => !issue.blocking).map(describeIssue),
+    observationIndexesCreated: maintenance.observationIndexes?.created ?? [],
+    observationIndexesRepaired: maintenance.observationIndexes?.repaired ?? [],
+    observationIndexesHasMore: maintenance.observationIndexes?.hasMore ?? false,
     signaturesDeleted: maintenance.signatures?.deletedCount ?? 0,
     signaturesHasMore: maintenance.signatures?.hasMore ?? false,
     timestamp: new Date().toISOString(),
@@ -122,6 +130,8 @@ export async function GET(request: Request) {
       created_partition_count: summary.partitionsCreated.length,
       dropped_partition_count: summary.partitionsDropped.length,
       partition_warning_count: summary.partitionWarnings.length,
+      observation_index_created_count: summary.observationIndexesCreated.length,
+      observation_index_repaired_count: summary.observationIndexesRepaired.length,
       deleted_signature_count: summary.signaturesDeleted,
       signatures_has_more: summary.signaturesHasMore,
     })

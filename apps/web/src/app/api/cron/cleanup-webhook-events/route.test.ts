@@ -22,7 +22,9 @@ jest.mock('@kilocode/worker-utils/scheduled-job-observability', () => ({
 import { webhook_event_signatures } from '@kilocode/db/schema';
 import { sql } from 'drizzle-orm';
 import {
+  ensureWebhookEventObservationIndexes,
   provisionWebhookEventPartitions,
+  webhookEventObservationIndexName,
   webhookEventPartitionName,
 } from '@/lib/integrations/db/webhook-event-partitions';
 import { db, cleanupDbForTest } from '@kilocode/web-shared/lib/drizzle';
@@ -124,6 +126,31 @@ describe('GET /api/cron/cleanup-webhook-events', () => {
     } finally {
       await db.execute(sql.raw(`DROP TABLE IF EXISTS ${blocked}`));
       await provisionWebhookEventPartitions(db);
+    }
+  });
+
+  it('surfaces observation index maintenance failures through the cron issue handling', async () => {
+    const today = webhookEventPartitionName(new Date());
+    const indexName = webhookEventObservationIndexName(today);
+    await db.execute(sql.raw(`DROP INDEX CONCURRENTLY IF EXISTS "public"."${indexName}"`));
+    await db.execute(sql.raw(`CREATE TABLE "public"."${indexName}" (id int)`));
+
+    try {
+      const response = await GET(makeRequest({ authorization: 'Bearer cron-secret' }));
+      const body = await response.json();
+
+      expect(response.status).toBe(500);
+      expect(body.partitionErrors).toEqual([expect.stringContaining(`index ${today}`)]);
+      expect(mockCaptureException).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ tags: expect.objectContaining({ step: 'index' }) })
+      );
+      expect(mockEmitScheduledJobEvent).toHaveBeenCalledWith(
+        expect.objectContaining({ outcome: 'failed' })
+      );
+    } finally {
+      await db.execute(sql.raw(`DROP TABLE IF EXISTS "public"."${indexName}"`));
+      await ensureWebhookEventObservationIndexes(db);
     }
   });
 

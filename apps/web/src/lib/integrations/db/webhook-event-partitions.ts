@@ -1,5 +1,6 @@
 import type { db as defaultDb } from '@kilocode/web-shared/lib/drizzle';
 import { sql } from 'drizzle-orm';
+import type { PoolClient } from 'pg';
 
 /**
  * Daily partitions of `webhook_events_v2`, and retention for it and
@@ -14,6 +15,8 @@ import { sql } from 'drizzle-orm';
 
 type PartitionExecutor = Pick<typeof defaultDb, 'execute'>;
 
+type ObservationIndexDb = PartitionExecutor & Pick<typeof defaultDb, '$client'>;
+
 /** Structural, so the schema-less database the test worker setup migrates also fits. */
 type PartitionDb = PartitionExecutor & {
   transaction<T>(run: (tx: PartitionExecutor) => Promise<T>): Promise<T>;
@@ -24,6 +27,7 @@ export const WEBHOOK_EVENTS_RETENTION_DAYS = 30;
 export const PARTITION_DAYS_AHEAD = 7;
 export const SIGNATURE_PRUNE_BATCH_SIZE = 5_000;
 export const SIGNATURE_PRUNE_MAX_BATCHES = 4;
+export const WEBHOOK_EVENT_OBSERVATION_INDEX_MAX_BUILDS = 2;
 
 const PARENT_TABLE = 'webhook_events_v2';
 const PARTITION_NAME_PATTERN = /^webhook_events_v2_(\d{4})_(\d{2})_(\d{2})$/;
@@ -79,6 +83,53 @@ export function webhookEventPartitionDay(name: string): Date | null {
   return isoDay(parsed) === `${year}-${month}-${day}` ? parsed : null;
 }
 
+export type WebhookEventObservationIndexDefinition = {
+  name: string;
+  statement: string;
+};
+
+function assertPartitionName(partitionName: string): void {
+  if (
+    !PARTITION_NAME_PATTERN.test(partitionName) ||
+    webhookEventPartitionDay(partitionName) === null
+  ) {
+    throw new Error(`Invalid webhook event partition name: ${partitionName}`);
+  }
+}
+
+/** Deterministic leaf-local name; short enough for PostgreSQL's 63-byte identifier limit. */
+export function webhookEventObservationIndexName(partitionName: string): string {
+  assertPartitionName(partitionName);
+  const name = `${partitionName}_bb_obs_idx`;
+  if (name.length > 63) {
+    throw new Error(`Webhook event observation index name is too long: ${name}`);
+  }
+  return name;
+}
+
+/** Serializes observation index maintenance on one leaf across overlapping cron runs. */
+export function webhookEventObservationIndexLockKey(partitionName: string): string {
+  assertPartitionName(partitionName);
+  return `webhook_events_v2_observation_index:${partitionName}`;
+}
+
+/**
+ * Ordered lookup for the processed Bitbucket observation maximum on one day.
+ * Local to a leaf so it can be built concurrently without locking the parent.
+ */
+export function buildWebhookEventObservationIndexDefinition(
+  partitionName: string
+): WebhookEventObservationIndexDefinition {
+  const name = webhookEventObservationIndexName(partitionName);
+  const statement =
+    `CREATE INDEX CONCURRENTLY "${name}" ON "public"."${partitionName}" USING btree (` +
+    `"owned_by_organization_id", ("payload" ->> 'integrationId'), ` +
+    `("payload" ->> 'workspaceUuid'), ("payload" ->> 'repositoryUuid'), ` +
+    `("payload" ->> 'pullRequestNumber'), ("payload" ->> 'updatedOn') DESC` +
+    `) WHERE "platform" = 'bitbucket' AND "processed" = true`;
+  return { name, statement };
+}
+
 type PartitionState = 'attached' | 'detach_pending' | 'detached';
 
 /**
@@ -104,6 +155,314 @@ async function listPartitions(
     ORDER BY c.relname
   `);
   return rows;
+}
+
+type ObservationIndexCatalogRow = {
+  leaf_relkind: string | null;
+  leaf_is_attached: boolean | null;
+  index_relkind: string | null;
+  targets_leaf: boolean | null;
+  is_valid: boolean | null;
+  is_ready: boolean | null;
+  is_unique: boolean | null;
+  is_primary: boolean | null;
+  is_exclusion: boolean | null;
+  access_method: string | null;
+  key_count: number | null;
+  total_attributes: number | null;
+  key_vector: string | null;
+  option_vector: string | null;
+  expressions: string | null;
+  predicate: string | null;
+  is_inherited: boolean | null;
+  is_building: boolean | null;
+  owner_attnum: number | null;
+};
+
+type ObservationIndexState =
+  | { kind: 'missing' }
+  | { kind: 'ready' }
+  | { kind: 'repair' }
+  | { kind: 'in_progress' }
+  | { kind: 'not_attached' }
+  | { kind: 'collision'; reason: string };
+
+function parseNumberVector(value: string | null): number[] {
+  if (!value) return [];
+  return value.trim().split(/\s+/).filter(Boolean).map(Number);
+}
+
+function normalizeIndexExpression(value: string): string {
+  return value.replace(/::text/g, '').replace(/["()\s]/g, '');
+}
+
+const OBSERVATION_INDEX_EXPRESSIONS = [
+  "payload ->> 'integrationId'",
+  "payload ->> 'workspaceUuid'",
+  "payload ->> 'repositoryUuid'",
+  "payload ->> 'pullRequestNumber'",
+  "payload ->> 'updatedOn'",
+]
+  .map(normalizeIndexExpression)
+  .join(',');
+
+function matchesObservationIndexDefinition(row: ObservationIndexCatalogRow): boolean {
+  if (
+    row.access_method !== 'btree' ||
+    row.is_unique !== false ||
+    row.is_primary !== false ||
+    row.is_exclusion !== false ||
+    row.key_count !== 6 ||
+    row.total_attributes !== 6
+  ) {
+    return false;
+  }
+
+  const keys = parseNumberVector(row.key_vector);
+  if (keys.length !== 6 || keys[0] !== row.owner_attnum || keys.slice(1).some(key => key !== 0)) {
+    return false;
+  }
+
+  const options = parseNumberVector(row.option_vector);
+  const lastOption = options[5];
+  if (
+    options.length !== 6 ||
+    lastOption === undefined ||
+    options.slice(0, 5).some(option => (option & 1) !== 0) ||
+    (lastOption & 1) !== 1
+  ) {
+    return false;
+  }
+
+  if (
+    !row.expressions ||
+    normalizeIndexExpression(row.expressions) !== OBSERVATION_INDEX_EXPRESSIONS
+  ) {
+    return false;
+  }
+
+  if (!row.predicate) return false;
+  const predicateTerms = row.predicate
+    .toLowerCase()
+    .replace(/::text/g, '')
+    .replace(/["()\s]/g, '')
+    .split('and')
+    .filter(Boolean);
+  return (
+    predicateTerms.length === 2 &&
+    predicateTerms.includes("platform='bitbucket'") &&
+    (predicateTerms.includes('processed=true') || predicateTerms.includes('processed'))
+  );
+}
+
+async function inspectObservationIndex(
+  fromDb: PartitionExecutor,
+  partitionName: string,
+  indexName: string
+): Promise<ObservationIndexState> {
+  const { rows } = await fromDb.execute<ObservationIndexCatalogRow>(sql`
+    SELECT
+      leaf.relkind AS leaf_relkind,
+      EXISTS (
+        SELECT 1 FROM pg_inherits inh
+        WHERE inh.inhrelid = leaf.oid
+          AND inh.inhparent = 'public.webhook_events_v2'::regclass
+          AND NOT inh.inhdetachpending
+      ) AS leaf_is_attached,
+      idx.relkind AS index_relkind,
+      i.indrelid IS NOT NULL AND i.indrelid = leaf.oid AS targets_leaf,
+      i.indisvalid AS is_valid,
+      i.indisready AS is_ready,
+      i.indisunique AS is_unique,
+      i.indisprimary AS is_primary,
+      i.indisexclusion AS is_exclusion,
+      am.amname AS access_method,
+      i.indnkeyatts AS key_count,
+      i.indnatts AS total_attributes,
+      i.indkey::text AS key_vector,
+      i.indoption::text AS option_vector,
+      CASE WHEN i.indexrelid IS NULL THEN NULL ELSE pg_get_expr(i.indexprs, i.indrelid) END
+        AS expressions,
+      CASE WHEN i.indexrelid IS NULL THEN NULL ELSE pg_get_expr(i.indpred, i.indrelid) END
+        AS predicate,
+      EXISTS (SELECT 1 FROM pg_inherits inh WHERE inh.inhrelid = idx.oid) AS is_inherited,
+      EXISTS (
+        SELECT 1 FROM pg_stat_progress_create_index progress
+        WHERE progress.index_relid = idx.oid
+      ) AS is_building,
+      (
+        SELECT attribute.attnum
+        FROM pg_attribute attribute
+        WHERE attribute.attrelid = leaf.oid
+          AND attribute.attname = 'owned_by_organization_id'
+          AND NOT attribute.attisdropped
+      ) AS owner_attnum
+    FROM pg_class leaf
+    JOIN pg_namespace n ON n.oid = leaf.relnamespace AND n.nspname = 'public'
+    LEFT JOIN pg_class idx ON idx.relnamespace = n.oid AND idx.relname = ${indexName}
+    LEFT JOIN pg_index i ON i.indexrelid = idx.oid
+    LEFT JOIN pg_am am ON am.oid = idx.relam
+    WHERE leaf.relname = ${partitionName} AND leaf.relkind = 'r'
+  `);
+
+  const [row] = rows;
+  if (!row || row.leaf_relkind !== 'r' || !row.leaf_is_attached) {
+    return { kind: 'not_attached' };
+  }
+  if (row.index_relkind === null) return { kind: 'missing' };
+  if (row.index_relkind !== 'i') {
+    return { kind: 'collision', reason: `${indexName} exists but is not an index` };
+  }
+  if (!row.targets_leaf) {
+    return {
+      kind: 'collision',
+      reason: `${indexName} does not target partition ${partitionName}`,
+    };
+  }
+  if (row.is_inherited) {
+    return { kind: 'collision', reason: `${indexName} is an inherited index` };
+  }
+  if (!matchesObservationIndexDefinition(row)) {
+    return { kind: 'collision', reason: `${indexName} exists with a different definition` };
+  }
+  if (row.is_building) return { kind: 'in_progress' };
+  if (row.is_valid && row.is_ready) return { kind: 'ready' };
+  // An invalid, non-building index with this name on its intended leaf is an
+  // interrupted local build, not a collision: replace it below.
+  return { kind: 'repair' };
+}
+
+export type WebhookEventObservationIndexMaintenance = {
+  created: string[];
+  repaired: string[];
+  errors: PartitionError[];
+  hasMore: boolean;
+};
+
+/**
+ * Ensures each attached daily leaf has the processed Bitbucket observation
+ * lookup index. Runs concurrently on one leaf at a time outside any transaction,
+ * skips work another run already did, and builds at most
+ * WEBHOOK_EVENT_OBSERVATION_INDEX_MAX_BUILDS indexes per call. The current UTC
+ * day comes first, then older backlog days, so a later run keeps making progress.
+ */
+export async function ensureWebhookEventObservationIndexes(
+  fromDb: ObservationIndexDb,
+  now: Date = new Date()
+): Promise<WebhookEventObservationIndexMaintenance> {
+  const created: string[] = [];
+  const repaired: string[] = [];
+  const errors: PartitionError[] = [];
+  let hasMore = false;
+  let builds = 0;
+  const currentName = webhookEventPartitionName(utcDay(now));
+
+  const candidates = (await listPartitions(fromDb))
+    .filter(partition => partition.state === 'attached')
+    .flatMap(partition => {
+      const day = webhookEventPartitionDay(partition.name);
+      return day ? [{ name: partition.name, day }] : [];
+    })
+    .sort((left, right) => {
+      if (left.name === currentName) return -1;
+      if (right.name === currentName) return 1;
+      return left.day.getTime() - right.day.getTime();
+    });
+
+  for (const { name } of candidates) {
+    const indexName = webhookEventObservationIndexName(name);
+    const state = await inspectObservationIndex(fromDb, name, indexName);
+    if (state.kind === 'collision') {
+      errors.push({ name, error: new Error(state.reason) });
+      continue;
+    }
+    if (state.kind === 'ready' || state.kind === 'in_progress' || state.kind === 'not_attached') {
+      continue;
+    }
+    if (builds >= WEBHOOK_EVENT_OBSERVATION_INDEX_MAX_BUILDS) {
+      hasMore = true;
+      continue;
+    }
+
+    const lockKey = webhookEventObservationIndexLockKey(name);
+    let client: PoolClient | null = null;
+    let locked = false;
+    try {
+      client = await fromDb.$client.connect();
+      const lock = await client.query(
+        'SELECT pg_try_advisory_lock(hashtextextended($1, 0)) AS locked',
+        [lockKey]
+      );
+      locked = lock.rows[0]?.locked === true;
+      if (!locked) continue;
+
+      // Re-read the catalog while holding the leaf lock so a concurrent run's
+      // work or a detach that finished after listing is not overwritten.
+      const confirmed = await inspectObservationIndex(fromDb, name, indexName);
+      if (confirmed.kind === 'collision') {
+        errors.push({ name, error: new Error(confirmed.reason) });
+        continue;
+      }
+      if (confirmed.kind !== 'missing' && confirmed.kind !== 'repair') continue;
+
+      const isRepair = confirmed.kind === 'repair';
+      const qualifiedIndex = `"public"."${indexName}"`;
+      builds++;
+      if (isRepair) {
+        await client.query(`DROP INDEX CONCURRENTLY IF EXISTS ${qualifiedIndex}`);
+        const afterDrop = await inspectObservationIndex(fromDb, name, indexName);
+        if (afterDrop.kind === 'collision') {
+          errors.push({ name, error: new Error(afterDrop.reason) });
+          continue;
+        }
+        if (afterDrop.kind === 'repair') {
+          errors.push({
+            name,
+            error: new Error(`Observation index ${indexName} on ${name} still exists after drop`),
+          });
+          continue;
+        }
+        if (afterDrop.kind !== 'missing') continue;
+      }
+
+      const definition = buildWebhookEventObservationIndexDefinition(name);
+      await client.query(definition.statement);
+      const finalState = await inspectObservationIndex(fromDb, name, indexName);
+      if (finalState.kind !== 'ready') {
+        throw new Error(
+          `Observation index ${indexName} on ${name} is ${finalState.kind} after creation`
+        );
+      }
+      if (isRepair) repaired.push(name);
+      else created.push(name);
+    } catch (error) {
+      // A concurrent run may have built or started the same index first; a
+      // ready or in-progress index is settled, not a failure.
+      let afterFailure: ObservationIndexState | null = null;
+      try {
+        afterFailure = await inspectObservationIndex(fromDb, name, indexName);
+      } catch {
+        // Surface the original failure below.
+      }
+      if (afterFailure?.kind === 'ready' || afterFailure?.kind === 'in_progress') continue;
+      if (afterFailure?.kind === 'not_attached') continue;
+      errors.push({ name, error });
+    } finally {
+      if (client) {
+        let releaseError: Error | undefined;
+        if (locked) {
+          try {
+            await client.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [lockKey]);
+          } catch (error) {
+            releaseError = error instanceof Error ? error : new Error(String(error));
+          }
+        }
+        client.release(releaseError);
+      }
+    }
+  }
+
+  return { created, repaired, errors, hasMore };
 }
 
 export type WebhookEventPartitionProvisioning = {

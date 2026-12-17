@@ -101,8 +101,8 @@ export function identityStoreAttestations(store: IdentityStore): AttestationStor
     reservePlayDecode: (accountId, clientIp) =>
       store.transaction(tx => reservePlayDecode(tx, accountId, clientIp)),
     appAttestKey: keyId => store.drizzle(db => readAppAttestKey(db, keyId)),
-    registerAppAttestKey: input => store.transaction(tx => registerAppAttestKey(tx, input)),
-    advanceAppAttestKey: input => store.transaction(tx => advanceAppAttestKey(tx, input)),
+    registerAppAttestKey: input => store.drizzle(db => registerAppAttestKey(db, input)),
+    advanceAppAttestKey: input => store.drizzle(db => advanceAppAttestKey(db, input)),
     countEmailStartPlayDecode: () => store.drizzle(db => countEmailStartPlayDecode(db)),
 
     async exempt(input) {

@@ -1603,6 +1603,28 @@ describe('lazy import refusal', () => {
       expect(fresh).toContain('<input type="hidden" name="return_to" value="/device">');
     });
 
+    it('names credential ids for the passkey signal only where UTS manages the account', async () => {
+      const users = [{ userId: 'dXNlcg', credentialIds: ['Y3JlZDE', 'Y3JlZDI'] }];
+      const owned = await passkeysPage(RP_ID, null, {
+        name: 'a&b@example.test',
+        users,
+        accepted: true,
+      }).text();
+      expect(owned).toContain(
+        '<div id="passkey-signal" data-name="a&amp;b@example.test" data-user-ids="dXNlcg" data-accepted="dXNlcg:Y3JlZDE,Y3JlZDI" hidden></div>'
+      );
+      const mirrored = await passkeysPage(RP_ID, null, {
+        name: 'a@example.test',
+        users,
+        accepted: false,
+      }).text();
+      expect(mirrored).toContain('data-user-ids="dXNlcg"');
+      expect(mirrored).not.toContain('Y3JlZDE');
+      expect(
+        await passkeysPage(RP_ID, null, { name: 'a@example.test', users: [], accepted: true }).text()
+      ).not.toContain('passkey-signal');
+    });
+
     it('wraps the passkey name and register button in a form', async () => {
       const html = await passkeysPage(RP_ID).text();
       expect(html).toContain('<form method="post" id="passkey-register-form">');

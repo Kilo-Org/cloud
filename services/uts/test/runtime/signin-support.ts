@@ -81,6 +81,7 @@ export function fakeSignIn(implementation: Partial<SignInStore> = {}) {
       implementation.recordPasskeyFailure
     ),
     registerPasskey: recorded('registerPasskey', calls, implementation.registerPasskey),
+    readPasskeySignal: recorded('readPasskeySignal', calls, implementation.readPasskeySignal),
     createDeviceCode: recorded('createDeviceCode', calls, implementation.createDeviceCode),
     readDeviceEntrySession: recorded(
       'readDeviceEntrySession',

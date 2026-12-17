@@ -336,6 +336,11 @@ type Browser = {
   /** Whether `CSS.supports('selector(:has(*))')` answers true; defaults to true. */
   cssHas?: boolean;
   create?: () => Promise<unknown>;
+  /**
+   * The WebAuthn Level 3 signal methods: absent, recorded, or recorded and then refused by the
+   * provider (`rejects`) or thrown synchronously (`throws`).
+   */
+  signals?: 'record' | 'rejects' | 'throws';
   replies?: Record<string, (Reply | Promise<Reply>)[]>;
   /** What Turnstile's API does: records each render and answers a widget id. */
   turnstile?: {
@@ -420,6 +425,7 @@ async function load(response: Response, browser: Browser) {
   }
   const requests: { path: string; body: unknown }[] = [];
   const requestHeaders: Record<string, string>[] = [];
+  const signals: { method: string; options: unknown }[] = [];
   const gets: { mediation?: string; signal?: AbortSignal }[] = [];
   const get: NonNullable<Browser['get']> = browser.get ?? assertionCredential;
   // The script's intervals run only when a test calls `tick`, so no test waits on the clock.
@@ -548,10 +554,31 @@ async function load(response: Response, browser: Browser) {
       browser.conditional === undefined
         ? {}
         : { isConditionalMediationAvailable: async () => browser.conditional };
+    const mode = browser.signals;
+    const signalMethods =
+      mode === undefined
+        ? {}
+        : Object.fromEntries(
+            [
+              'signalUnknownCredential',
+              'signalAllAcceptedCredentials',
+              'signalCurrentUserDetails',
+            ].map(method => [
+              method,
+              (options: unknown) => {
+                // Copied out of the script's context, so an assertion compares plain values.
+                signals.push({ method, options: JSON.parse(JSON.stringify(options)) });
+                if (mode === 'throws') throw new TypeError('The provider failed.');
+                return mode === 'rejects'
+                  ? Promise.reject(new DOMException('The provider refused.', 'NotAllowedError'))
+                  : Promise.resolve();
+              },
+            ])
+          );
     context.PublicKeyCredential =
       capabilities === 'no method'
-        ? conditional
-        : { getClientCapabilities: async () => capabilities, ...conditional };
+        ? { ...conditional, ...signalMethods }
+        : { getClientCapabilities: async () => capabilities, ...conditional, ...signalMethods };
   }
   const script = signInScript(new Request(`https://${ISSUER_HOST}${SIGNIN_SCRIPT_URL}`));
   runInNewContext(await script.text(), context);
@@ -635,6 +662,8 @@ async function load(response: Response, browser: Browser) {
     forms,
     requests,
     requestHeaders,
+    /** Every WebAuthn Level 3 signal the script sent, in order. */
+    signals,
     gets,
     passTurnstile,
     tick,
@@ -950,6 +979,149 @@ describe('passkey registration on the issuer host', () => {
     expect(page.element('status').textContent).toBe('');
     expect(page.requests.map(request => request.path)).toEqual(['/signin/passkey/options']);
   });
+});
+
+describe('passkey signals (WebAuthn Level 3)', () => {
+  const EMAIL = 'user@example.test';
+  const USER = 'dXNlcg';
+  const ownedPage = () =>
+    passkeysPage(RP_ID, null, {
+      name: EMAIL,
+      users: [{ userId: USER, credentialIds: ['Y3JlZDE', 'Y3JlZDI'] }],
+      accepted: true,
+    });
+  const REGISTERED: Reply = {
+    status: 201,
+    data: {
+      outcome: 'registered',
+      passkey_id: '0b8c5c1e-6a4e-4d4e-9c1e-000000000001',
+      accepted: [{ user_id: USER, credential_ids: ['Y3JlZDE', 'Y3JlZDI', 'AQID'] }],
+    },
+  };
+  const UNKNOWN: Reply = {
+    status: 400,
+    data: { error: 'passkey_refused', unknown_credential: true },
+  };
+
+  it('names the address and the accepted passkeys of an account UTS manages', async () => {
+    const page = await load(ownedPage(), { capabilities: {}, signals: 'record' });
+    expect(page.signals).toEqual([
+      {
+        method: 'signalCurrentUserDetails',
+        options: { rpId: RP_ID, userId: USER, name: EMAIL, displayName: '' },
+      },
+      {
+        method: 'signalAllAcceptedCredentials',
+        options: { rpId: RP_ID, userId: USER, allAcceptedCredentialIds: ['Y3JlZDE', 'Y3JlZDI'] },
+      },
+    ]);
+    expect(page.requests).toEqual([]);
+  });
+
+  it('never sends an accepted list for an account Web manages, whose list here may lag', async () => {
+    const page = await load(
+      passkeysPage(RP_ID, null, {
+        name: EMAIL,
+        users: [{ userId: USER, credentialIds: ['Y3JlZDE'] }],
+        accepted: false,
+      }),
+      { capabilities: {}, signals: 'record' }
+    );
+    expect(page.signals.map(signal => signal.method)).toEqual(['signalCurrentUserDetails']);
+  });
+
+  it('signals nothing for an account without a passkey', async () => {
+    const page = await load(
+      passkeysPage(RP_ID, null, { name: EMAIL, users: [], accepted: true }),
+      { capabilities: {}, signals: 'record' }
+    );
+    expect(page.signals).toEqual([]);
+  });
+
+  it('signals the passkeys a registration answers with', async () => {
+    const page = await load(ownedPage(), {
+      capabilities: {},
+      signals: 'record',
+      create: attestationCredential,
+      values: { 'passkey-name': 'Laptop' },
+      replies: { '/signin/passkey/options': [OPTIONS_REPLY], '/signin/passkey/verify': [REGISTERED] },
+    });
+    await page.submitForm('passkey-register-form', 'passkey-register');
+    expect(page.element('status').textContent).toBe('Passkey added.');
+    expect(page.signals.at(-1)).toEqual({
+      method: 'signalAllAcceptedCredentials',
+      options: {
+        rpId: RP_ID,
+        userId: USER,
+        allAcceptedCredentialIds: ['Y3JlZDE', 'Y3JlZDI', 'AQID'],
+      },
+    });
+  });
+
+  it('asks the provider to drop a passkey the server does not know, and still says why', async () => {
+    const page = await load(signIn(), {
+      capabilities: {},
+      signals: 'record',
+      replies: { '/signin/passkey/options': [OPTIONS_REPLY], '/signin/passkey/verify': [UNKNOWN] },
+    });
+    await page.click('passkey-sign-in');
+    expect(page.signals).toEqual([
+      { method: 'signalUnknownCredential', options: { rpId: RP_ID, credentialId: 'AQID' } },
+    ]);
+    expect(page.element('status').textContent).toBe(
+      'That did not work: That passkey was refused. Try again, or use another sign-in method.'
+    );
+    expect(page.element('passkey-sign-in').disabled).toBe(false);
+  });
+
+  it('keeps a passkey the server refused for another reason', async () => {
+    const page = await load(signIn(), {
+      capabilities: {},
+      signals: 'record',
+      replies: {
+        '/signin/passkey/options': [OPTIONS_REPLY],
+        '/signin/passkey/verify': [{ status: 400, data: { error: 'passkey_refused' } }],
+      },
+    });
+    await page.click('passkey-sign-in');
+    expect(page.signals).toEqual([]);
+    expect(page.element('status').textContent).toMatch(/^That did not work: /);
+  });
+
+  it.each([
+    { provider: 'refuses the signal', signals: 'rejects' },
+    { provider: 'throws at the signal', signals: 'throws' },
+    { provider: 'has no signal methods', signals: undefined },
+  ] as const)(
+    'adds a passkey and explains a refused sign-in where the browser $provider',
+    async ({ signals }) => {
+      const page = await load(ownedPage(), {
+        capabilities: {},
+        signals,
+        create: attestationCredential,
+        values: { 'passkey-name': 'Laptop' },
+        replies: {
+          '/signin/passkey/options': [OPTIONS_REPLY],
+          '/signin/passkey/verify': [REGISTERED],
+        },
+      });
+      await page.submitForm('passkey-register-form', 'passkey-register');
+      expect(page.element('status').textContent).toBe('Passkey added.');
+
+      const refused = await load(signIn(), {
+        capabilities: {},
+        signals,
+        replies: {
+          '/signin/passkey/options': [OPTIONS_REPLY],
+          '/signin/passkey/verify': [UNKNOWN],
+        },
+      });
+      await refused.click('passkey-sign-in');
+      expect(refused.element('status').textContent).toBe(
+        'That did not work: That passkey was refused. Try again, or use another sign-in method.'
+      );
+    }
+  );
 });
 
 describe('device approval on the issuer host', () => {

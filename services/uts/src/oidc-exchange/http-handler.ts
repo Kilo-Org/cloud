@@ -127,6 +127,7 @@ export async function handleIdJagGrant(
   const assertion = params.one('assertion');
   const clientId = params.one('client_id');
   const scope = params.one('scope');
+  const resources = params.all('resource');
   if (assertion.status !== 'present' || !assertion.value.trim()) {
     return oauthError('invalid_request', 400, 'assertion is required once');
   }
@@ -135,6 +136,9 @@ export async function handleIdJagGrant(
   }
   if (scope.status === 'repeated') {
     return oauthError('invalid_request', 400, 'scope must not be repeated');
+  }
+  if (resources.length > 0 && !namesWorkloadInferenceTarget(resources, deps.config.environment)) {
+    return oauthError('invalid_target', 400, 'resource must name the AI gateway inference target');
   }
   const dpop = await verifyDpopProof(
     request,
@@ -152,6 +156,7 @@ export async function handleIdJagGrant(
         assertion: assertion.value,
         clientId: clientId.value,
         scope: scope.status === 'present' ? scope.value : undefined,
+        resources,
         dpop,
       },
       isServiceAccountActive: serviceAccountStatus(deps),

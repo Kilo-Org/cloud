@@ -6,6 +6,8 @@ import {
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import type { IdentityStore } from '../db/client';
+import { consumeProof } from '../grants/refresh-queries';
+import type { DpopProof } from '../oauth/dpop';
 import { audiencesOfResources, resourceTargetMismatch, targetMismatch } from '../oauth/params';
 import { matchOidcExtraClaims, matchOidcSubject } from './match';
 import { fetchIssuerJwks } from './ssrf-jwks';
@@ -64,6 +66,7 @@ export interface WorkloadOidcMintError {
     | 'invalid_client'
     | 'invalid_grant'
     | 'invalid_scope'
+    | 'invalid_target'
     | 'invalid_dpop_proof'
     | 'temporarily_unavailable';
   description: string;
@@ -178,6 +181,8 @@ export async function mintForTrustPolicies(params: {
   policies: readonly StoredOidcTrustPolicy[];
   verify: { requireIat: boolean; typ?: string };
   accepts?: (payload: VerifiedOidcJwt['payload']) => boolean;
+  /** A sender-constraining DPoP proof, recorded once before the mint so a replay is refused. */
+  dpopProof?: DpopProof;
   expiresIn?: number;
   signInferenceToken: SignWorkloadInferenceToken;
   isServiceAccountActive: IsServiceAccountActive;
@@ -316,6 +321,16 @@ export async function mintForTrustPolicies(params: {
       status: 400,
       error: 'invalid_grant',
       description: 'OIDC trust policy is no longer active',
+    };
+  }
+
+  const { dpopProof } = params;
+  if (dpopProof && !(await store.drizzle(db => consumeProof(db, dpopProof)))) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'invalid_dpop_proof',
+      description: 'the DPoP proof was used before',
     };
   }
 

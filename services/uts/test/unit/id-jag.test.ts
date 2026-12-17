@@ -100,8 +100,11 @@ function policy(overrides: Record<string, unknown> = {}) {
   };
 }
 
-/** The identity store as the trust-policy reads see it: one select, one `last_used_at` touch. */
-function fakeStore(rows: unknown[]) {
+/**
+ * The identity store as the grant sees it: the trust-policy select, the `last_used_at` touch, and
+ * the `dpop_proofs` insert, whose conflict on `(jkt, jti)` `proofs` stands in for.
+ */
+function fakeStore(rows: unknown[], proofs = new Set<string>()) {
   const reads = { selects: 0 };
   const store = {
     drizzle: async (work: (db: unknown) => Promise<unknown>) =>
@@ -116,6 +119,18 @@ function fakeStore(rows: unknown[]) {
         }),
         update: () => ({
           set: () => ({ where: () => ({ returning: async () => [{ id: 'pol-idjag' }] }) }),
+        }),
+        insert: () => ({
+          values: (row: { jkt: Buffer; jti: string }) => ({
+            onConflictDoNothing: () => ({
+              returning: async () => {
+                const key = `${row.jkt.toString('base64url')}:${row.jti}`;
+                if (proofs.has(key)) return [];
+                proofs.add(key);
+                return [{ jti: row.jti }];
+              },
+            }),
+          }),
         }),
       }),
   } as never;
@@ -135,9 +150,16 @@ function jwksFetcher() {
 
 async function exchange(
   assertion: string,
-  options: { rows?: unknown[]; clientId?: string; scope?: string; dpop?: DpopCheck } = {}
+  options: {
+    rows?: unknown[];
+    clientId?: string;
+    scope?: string;
+    resources?: string[];
+    dpop?: DpopCheck;
+    proofs?: Set<string>;
+  } = {}
 ) {
-  const { store, reads } = fakeStore(options.rows ?? [policy()]);
+  const { store, reads } = fakeStore(options.rows ?? [policy()], options.proofs);
   const { fetcher, calls } = jwksFetcher();
   const minted: unknown[] = [];
   const result = await exchangeIdJagAssertion({
@@ -148,6 +170,7 @@ async function exchange(
       assertion,
       clientId: options.clientId ?? BOT,
       ...(options.scope === undefined ? {} : { scope: options.scope }),
+      resources: options.resources ?? [],
       dpop: options.dpop ?? VALID_DPOP,
     },
     isServiceAccountActive: async () => 'active',
@@ -241,6 +264,31 @@ describe('ID-JAG JWT bearer grant', () => {
   ])('refuses an ID-JAG with %s', async (_name, claims) => {
     const { result, minted } = await exchange(await idJag(claims));
     expect(result).toMatchObject({ ok: false, status: 400, error: 'invalid_grant' });
+    expect(minted).toEqual([]);
+  });
+
+  it('records the DPoP proof and refuses its replay with invalid_dpop_proof', async () => {
+    const proofs = new Set<string>();
+    const first = await exchange(await idJag(), { proofs });
+    expect(first.result).toMatchObject({ ok: true });
+    expect([...proofs]).toEqual([`${DPOP_JKT}:dpop-proof-jti-0001`]);
+
+    const replay = await exchange(await idJag(), { proofs });
+    expect(replay.result).toMatchObject({ ok: false, status: 400, error: 'invalid_dpop_proof' });
+    expect(replay.minted).toEqual([]);
+  });
+
+  it('accepts a resource parameter the ID-JAG names', async () => {
+    const { result } = await exchange(await idJag(), { resources: [GATEWAY_RESOURCE] });
+    expect(result).toMatchObject({ ok: true, accessToken: 'minted-token' });
+  });
+
+  it('refuses a resource parameter the ID-JAG does not name with invalid_target', async () => {
+    const { result, selects, minted } = await exchange(await idJag(), {
+      resources: ['https://ai-gateway.kilo.ai'],
+    });
+    expect(result).toMatchObject({ ok: false, status: 400, error: 'invalid_target' });
+    expect(selects).toBe(0);
     expect(minted).toEqual([]);
   });
 
@@ -385,6 +433,31 @@ describe('ID-JAG token response', () => {
       expect(reads.selects).toBe(0);
     }
   );
+
+  it('refuses a resource parameter outside the AI gateway with invalid_target before any store access', async () => {
+    let storeCalls = 0;
+    const response = await handleIdJagGrant(
+      new Request(`${UTS_ISSUER}/token`, {
+        method: 'POST',
+        headers: { DPoP: await dpopProof() },
+      }),
+      paramsOf(
+        new URLSearchParams([
+          ['assertion', await idJag()],
+          ['client_id', BOT],
+          ['resource', resourceOfAudience(UTS_ACCOUNT_AUDIENCE)],
+        ])
+      ),
+      deps,
+      async () => {
+        storeCalls++;
+        throw new Error('unexpected store access');
+      }
+    );
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: 'invalid_target' });
+    expect(storeCalls).toBe(0);
+  });
 
   it.each([
     ['no assertion', [['client_id', BOT]]],

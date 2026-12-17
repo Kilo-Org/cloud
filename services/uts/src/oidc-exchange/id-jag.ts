@@ -41,13 +41,30 @@ export interface IdJagExchangeRequest {
   assertion: string;
   clientId: string;
   scope?: string;
+  /**
+   * The RFC 8707 `resource` parameters of the token request: each must be a resource the ID-JAG
+   * names. None leaves the ID-JAG's `resource` claim as the target.
+   */
+  resources: readonly string[];
   /** The request's DPoP proof, checked for `POST` at the token endpoint (src/oauth/dpop.ts). */
   dpop: DpopCheck;
 }
 
-/** The unverified `cnf` claim, read only to pick the refusal; the verified claims must agree. */
-const UnverifiedCnfSchema = z.looseObject({ cnf: z.optional(z.unknown()) });
+const ResourceClaimSchema = z.union([z.string().min(1), z.array(z.string().min(1)).nonempty()]);
+
+/** The unverified claims, read only to pick the refusal; the verified claims must agree. */
+const UnverifiedClaimsSchema = z.looseObject({
+  cnf: z.optional(z.unknown()),
+  resource: z.optional(z.unknown()),
+});
 const JktCnfSchema = z.looseObject({ jkt: z.string() });
+
+/** The `resource` claim as a list, or empty for a claim that is absent or malformed. */
+function resourcesOfClaim(claim: unknown): readonly string[] {
+  const parsed = ResourceClaimSchema.safeParse(claim);
+  if (!parsed.success) return [];
+  return typeof parsed.data === 'string' ? [parsed.data] : parsed.data;
+}
 
 /** The claims the draft requires of an ID-JAG, checked after `jwtVerify` holds the signature. */
 function idJagClaimsSchema(utsIssuer: string, clientId: string, jkt: string) {
@@ -58,7 +75,7 @@ function idJagClaimsSchema(utsIssuer: string, clientId: string, jkt: string) {
     aud: z.union([z.literal(utsIssuer), z.tuple([z.literal(utsIssuer)])]),
     client_id: z.literal(clientId),
     cnf: z.looseObject({ jkt: z.literal(jkt) }),
-    resource: z.union([z.string().min(1), z.array(z.string().min(1)).nonempty()]),
+    resource: ResourceClaimSchema,
     scope: z.optional(z.string()),
     iat: z.number(),
     exp: z.number(),
@@ -97,7 +114,9 @@ export async function exchangeIdJagAssertion(params: {
     return refusal('invalid_grant', `assertion must be an ID-JAG (typ ${UTS_ID_JAG_JWT_TYPE})`);
   }
   const unverifiedIssuer = decodeUnverifiedOidcIssuer(request.assertion);
-  const unverified = UnverifiedCnfSchema.safeParse(decodeUnverifiedJwtPayload(request.assertion));
+  const unverified = UnverifiedClaimsSchema.safeParse(
+    decodeUnverifiedJwtPayload(request.assertion)
+  );
   if (!unverifiedIssuer || !unverified.success) {
     return refusal('invalid_grant', 'Malformed ID-JAG or missing iss claim');
   }
@@ -123,8 +142,13 @@ export async function exchangeIdJagAssertion(params: {
   if (cnf.data.jkt !== proofJkt) {
     return refusal('invalid_grant', 'the DPoP proof key does not match the ID-JAG cnf.jkt');
   }
+  const unverifiedResources = resourcesOfClaim(unverified.data.resource);
+  if (request.resources.some(resource => !unverifiedResources.includes(resource))) {
+    return refusal('invalid_target', 'resource must be a resource the ID-JAG names');
+  }
 
   const claims = idJagClaimsSchema(utsIssuer, request.clientId, proofJkt);
+  const { proof } = request.dpop;
   const policies = await listActiveOidcPoliciesForBot(store, request.clientId);
   return await mintForTrustPolicies({
     store,
@@ -138,16 +162,16 @@ export async function exchangeIdJagAssertion(params: {
     verify: { requireIat: true, typ: UTS_ID_JAG_JWT_TYPE },
     accepts: payload => {
       const parsed = claims.safeParse(payload);
+      if (!parsed.success) return false;
+      const named = resourcesOfClaim(parsed.data.resource);
       return (
-        parsed.success &&
         (parsed.data.scope === undefined ||
           parsed.data.scope.split(' ').includes(WORKLOAD_OIDC_ALLOWED_SCOPE)) &&
-        namesWorkloadInferenceTarget(
-          typeof parsed.data.resource === 'string' ? [parsed.data.resource] : parsed.data.resource,
-          environment
-        )
+        namesWorkloadInferenceTarget(named, environment) &&
+        request.resources.every(resource => named.includes(resource))
       );
     },
+    dpopProof: proof,
     signInferenceToken: params.signInferenceToken,
     isServiceAccountActive: params.isServiceAccountActive,
     fetchImpl: params.fetchImpl,

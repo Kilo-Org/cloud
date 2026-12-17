@@ -64,6 +64,7 @@ describe('account storage on sign-out', () => {
       kiloPendingAgentMemoryDraft: { content: 'draft' },
       kiloPendingWorkflowSave: { name: 'draft' },
       kiloRemoteMcpServers: { servers: [] },
+      kiloRemoteMcpTools: { tools: {} },
       kiloSelectedOrganizationId: 'org-1',
       kiloSidePanelMode: 'agents',
       kiloWebMcpSettings: { enabled: true },
@@ -88,6 +89,8 @@ describe('account storage on sign-out', () => {
       kiloAgentDrafts: { unscoped: 'legacy' },
       'kiloAgentDrafts:user-1': { 'conversation-1': 'half typed' },
       'kiloRemoteMcpServers:user-2': { servers: [] },
+      'kiloRemoteMcpTools:user-1': { tools: { 'server-1': [] } },
+      'kiloRemoteMcpTools:user-2': { tools: { 'server-2': [] } },
     });
 
     await clearAccountStorage(storage, 'user-1');
@@ -95,6 +98,7 @@ describe('account storage on sign-out', () => {
     expect(Object.fromEntries(local)).toStrictEqual({
       'kiloAgentConversations:user-2': { conversations: ['kept'] },
       'kiloRemoteMcpServers:user-2': { servers: [] },
+      'kiloRemoteMcpTools:user-2': { tools: { 'server-2': [] } },
     });
   });
 
@@ -104,6 +108,7 @@ describe('account storage on sign-out', () => {
       kiloAgentConversations: { conversations: ['legacy'] },
       kiloAgentDrafts: { 'conversation-1': 'half typed' },
       kiloRemoteMcpServers: { servers: [] },
+      kiloRemoteMcpTools: { tools: { 'server-1': [] } },
     });
 
     await migrateAccountStorage(storage, 'user-1');
@@ -113,6 +118,7 @@ describe('account storage on sign-out', () => {
       'kiloAgentConversations:user-1': { conversations: ['legacy'] },
       'kiloAgentDrafts:user-1': { 'conversation-1': 'half typed' },
       'kiloRemoteMcpServers:user-1': { servers: [] },
+      'kiloRemoteMcpTools:user-1': { tools: { 'server-1': [] } },
     });
 
     await migrateAccountStorage(storage, 'user-2');
@@ -121,6 +127,7 @@ describe('account storage on sign-out', () => {
       'kiloAgentConversations:user-1',
       'kiloAgentDrafts:user-1',
       'kiloRemoteMcpServers:user-1',
+      'kiloRemoteMcpTools:user-1',
     ]);
   });
 });
@@ -132,12 +139,17 @@ describe('legacy store quarantine', () => {
       kiloAgentConversations: { conversations: [{ title: 'old' }] },
       kiloAgentDrafts: { draft: true },
       kiloLocalAgentSettings: { enabled: true },
+      kiloRemoteMcpTools: { tools: { 'server-1': [] } },
     });
 
     await quarantineAccountStorage(storage, 'user-1');
 
     expect(local.get('kiloAgentConversations')).toBeUndefined();
     expect(local.get('kiloAgentDrafts')).toBeUndefined();
+    expect(local.get('kiloRemoteMcpTools')).toBeUndefined();
+    expect(local.get('kiloQuarantined:user-1:kiloRemoteMcpTools')).toStrictEqual({
+      tools: { 'server-1': [] },
+    });
     expect(local.get('kiloQuarantined:user-1:kiloAgentConversations')).toStrictEqual({
       conversations: [{ title: 'old' }],
     });

@@ -4,7 +4,7 @@ import { UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.js';
 import { StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RemoteMcpServer } from '../../src/shared/remote-mcp';
-import { loadRemoteMcpStore } from '../../src/shared/remote-mcp-storage';
+import { REMOTE_MCP_STORAGE_KEY, loadRemoteMcpStore } from '../../src/shared/remote-mcp-storage';
 import type { RemoteMcpStorageArea } from '../../src/shared/remote-mcp-storage';
 import type { RemoteMcpToolRoute } from '../../src/shared/remote-mcp-tools';
 
@@ -100,11 +100,11 @@ const route: RemoteMcpToolRoute = {
 };
 
 const createStorage = (servers: readonly RemoteMcpServer[]): RemoteMcpStorageArea => {
-  let value: unknown = { servers };
+  const values = new Map<string, unknown>([[REMOTE_MCP_STORAGE_KEY, { servers }]]);
   return {
-    getItem: () => value,
-    setItem: (_key, next) => {
-      value = next;
+    getItem: key => values.get(key),
+    setItem: (key, next) => {
+      values.set(key, next);
     },
   };
 };

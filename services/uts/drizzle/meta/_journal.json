@@ -666,6 +666,13 @@
       "when": 1797458400000,
       "tag": "0094_org_bot_keys_service_account_and_oidc",
       "breakpoints": true
+    },
+    {
+      "idx": 95,
+      "version": "7",
+      "when": 1797504000000,
+      "tag": "0095_third_party_oauth_service_accounts",
+      "breakpoints": true
     }
   ]
 }

@@ -53,6 +53,7 @@ import {
 } from './sandbox-layers.js';
 import { V1Failure, conflict, forbidden, invalid, notFound, unavailable } from './errors.js';
 import { readCloudAgentNextSecret } from '../secrets.js';
+import { sessionIngest } from '../session-ingest-auth.js';
 import { mergeEnvVarsWithSecrets, type EncryptedSecrets } from '../utils/encryption.js';
 import {
   FINAL_SANDBOX_ERROR_CODES,
@@ -488,7 +489,7 @@ export async function createSandbox(
         ...(input.repositories === undefined ? {} : { repositories: input.repositories }),
       })
     );
-    const registered = await env.SESSION_INGEST.registerCloudAgentWorkspace({
+    const registered = await sessionIngest(env).registerCloudAgentWorkspace({
       worktreeId,
       kiloUserId: owner.userId,
       ...(owner.orgId === null ? {} : { organizationId: owner.orgId }),

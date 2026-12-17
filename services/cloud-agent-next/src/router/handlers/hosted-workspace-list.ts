@@ -15,6 +15,7 @@ import {
   type WorkspacePullRequestSummary,
 } from '../../session/workspace-pull-request.js';
 import { effectiveHostedTenant } from '../../hosted-tenant.js';
+import { sessionIngest } from '../../session-ingest-auth.js';
 
 const hostedWorkspaceSessionSummarySchema = hostedSessionSummarySchema.extend({
   workspaceId: cloudAgentWorktreeIdSchema,
@@ -87,9 +88,10 @@ export const listHostedWorkspaces = protectedProcedure
   .query(async ({ input, ctx }) => {
     const params = { kiloUserId: ctx.userId, ...input };
     const tenant = effectiveHostedTenant(ctx);
+    const ingest = sessionIngest(ctx.env, ctx.executionCtx);
     const page = tenant
-      ? await ctx.env.SESSION_INGEST.listTenantCloudAgentWorkspaces(tenant.organizationId, params)
-      : await ctx.env.SESSION_INGEST.listCloudAgentWorkspaces(params);
+      ? await ingest.listTenantCloudAgentWorkspaces(tenant.organizationId, params)
+      : await ingest.listCloudAgentWorkspaces(params);
     const pullRequests = await readWorkspacePullRequestSummaries(ctx.env, {
       userId: ctx.userId,
       workspaces: page.items,

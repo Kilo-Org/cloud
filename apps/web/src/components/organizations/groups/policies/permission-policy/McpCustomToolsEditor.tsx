@@ -105,6 +105,13 @@ export function moveCategoryRule<Rule>(rules: readonly Rule[], from: number, to:
   return next;
 }
 
+const constraintHelp = (
+  <p className="text-muted-foreground">
+    If the constraint doesn't match, this rule is skipped. The last matching rule still applies,
+    even if it appears earlier. The fallback applies only if no rule matches.
+  </p>
+);
+
 const mcpHeaders: PermissionRuleHeaders = {
   pattern: (
     <PermissionColumnHeader label="Tool name pattern">
@@ -127,10 +134,7 @@ const mcpHeaders: PermissionRuleHeaders = {
         Example: <code>https://mcp.example.com/*</code>. Local MCP tools never match a URL
         constraint.
       </p>
-      <p className="text-muted-foreground">
-        A URL constraint narrows a Deny rule; other endpoints continue to later rules or the
-        fallback.
-      </p>
+      {constraintHelp}
     </PermissionColumnHeader>
   ),
   os: 'OS',
@@ -165,10 +169,7 @@ const customHeaders: PermissionRuleHeaders = {
       <p className="text-muted-foreground">
         Any source matches both. Plugin and Tool file each match only that source.
       </p>
-      <p className="text-muted-foreground">
-        A source constraint narrows a Deny rule; other sources continue to later rules or the
-        fallback.
-      </p>
+      {constraintHelp}
     </PermissionColumnHeader>
   ),
   os: 'OS',
@@ -227,6 +228,7 @@ function ToolCategoryCard<Rule extends PatternRule>({
   setPolicy,
   matchesRule,
   onEdit,
+  setMoveError,
   onMoveOutsideScope,
   onChange,
 }: {
@@ -252,11 +254,11 @@ function ToolCategoryCard<Rule extends PatternRule>({
   ) => AgentPermissionsV2Document;
   matchesRule?: (rule: Rule) => boolean;
   onEdit: (rule: Rule | null) => void;
+  setMoveError: (message: string | null) => void;
   onMoveOutsideScope: () => void;
   onChange: (document: AgentPermissionsV2Document) => void;
 }) {
   const [patternOrder, setPatternOrder] = useState<Rule[]>([]);
-  const [moveError, setMoveError] = useState<string | null>(null);
   const rows = permissionScopes.flatMap(os =>
     (getPolicy(document, os)?.rules ?? []).map((rule, index) => ({ rule, os, index }))
   );
@@ -264,10 +266,6 @@ function ToolCategoryCard<Rule extends PatternRule>({
   function setRules(ruleScope: PermissionScope, rules: Rule[]) {
     const current = getPolicy(document, ruleScope);
     setMoveError(null);
-    if (ruleScope !== 'all' && rules.length === 0) {
-      onChange(setPolicy(document, ruleScope, undefined));
-      return;
-    }
     onChange(
       setPolicy(document, ruleScope, {
         fallback: current?.fallback ?? 'ask',
@@ -301,13 +299,7 @@ function ToolCategoryCard<Rule extends PatternRule>({
       return;
     }
     destinationRules.splice(destinationIndex, 0, rule);
-    let next = setPolicy(
-      document,
-      row.os,
-      row.os !== 'all' && sourceRules.length === 0
-        ? undefined
-        : { ...sourcePolicy, rules: sourceRules }
-    );
+    let next = setPolicy(document, row.os, { ...sourcePolicy, rules: sourceRules });
     next = setPolicy(next, destination, {
       fallback: destinationPolicy?.fallback ?? 'ask',
       rules: destinationRules,
@@ -344,8 +336,6 @@ function ToolCategoryCard<Rule extends PatternRule>({
           if (scope !== 'all' && ruleScope !== scope) return null;
           if (ruleScope !== 'all' && !scopedPolicy) return null;
           const scopeLabel = permissionScopeLabels[ruleScope];
-          const removesEmptyScope =
-            ruleScope !== 'all' && !!scopedPolicy && scopedPolicy.rules.length === 0;
           return (
             <DefaultRuleRow
               key={ruleScope}
@@ -365,34 +355,21 @@ function ToolCategoryCard<Rule extends PatternRule>({
                   })
                 )
               }
-              onReset={() =>
-                onChange(
-                  setPolicy(
-                    document,
-                    ruleScope,
-                    removesEmptyScope || !scopedPolicy
-                      ? undefined
-                      : { ...scopedPolicy, fallback: 'ask' }
-                  )
-                )
+              onRemove={
+                scopedPolicy?.rules.length === 0
+                  ? () => onChange(setPolicy(document, ruleScope, undefined))
+                  : undefined
               }
-              resetDisabled={
-                !scopedPolicy || (!removesEmptyScope && scopedPolicy.fallback === 'ask')
-              }
-              resetTooltip={
-                removesEmptyScope
-                  ? `Remove empty ${title.toLowerCase()} policy from ${scopeLabel}`
-                  : `Reset fallback to Ask in ${scopeLabel}`
-              }
+              onReset={() => {
+                if (scopedPolicy)
+                  onChange(setPolicy(document, ruleScope, { ...scopedPolicy, fallback: 'ask' }));
+              }}
+              resetDisabled={scopedPolicy?.fallback === 'ask'}
+              resetTooltip={`Reset fallback to Ask in ${scopeLabel}`}
             />
           );
         })}
       </PermissionPatternRulesTable>
-      {moveError && (
-        <p role="alert" className="type-label text-status-destructive px-4 pb-4">
-          {moveError}
-        </p>
-      )}
     </PermissionSectionCard>
   );
 }
@@ -410,6 +387,7 @@ export function McpCustomToolsEditor({
   const scopeTrigger = useRef<HTMLButtonElement>(null);
   const [scope, setScope] = useState<PermissionScope>('all');
   const [search, setSearch] = useState('');
+  const [moveError, setMoveError] = useState<string | null>(null);
   const [editedMcpRule, setEditedMcpRule] = useState<McpToolRule | null>(null);
   const [editedCustomRule, setEditedCustomRule] = useState<CustomToolRule | null>(null);
   const normalizedSearch = search.trim().toLocaleLowerCase();
@@ -431,7 +409,8 @@ export function McpCustomToolsEditor({
         ].some(value => value?.toLocaleLowerCase().includes(normalizedSearch))
     : undefined;
 
-  function clearEditedRules() {
+  function clearFilterState() {
+    setMoveError(null);
     setEditedMcpRule(null);
     setEditedCustomRule(null);
   }
@@ -444,13 +423,14 @@ export function McpCustomToolsEditor({
         scope={scope}
         disabled={disabled}
         scopeTriggerRef={scopeTrigger}
+        error={moveError}
         onSearchChange={value => {
           setSearch(value);
-          clearEditedRules();
+          clearFilterState();
         }}
         onScopeChange={nextScope => {
           setScope(nextScope);
-          clearEditedRules();
+          clearFilterState();
         }}
       />
 
@@ -472,6 +452,7 @@ export function McpCustomToolsEditor({
         setPolicy={setMcpToolsPolicy}
         matchesRule={matchesMcpRule}
         onEdit={setEditedMcpRule}
+        setMoveError={setMoveError}
         onMoveOutsideScope={() => scopeTrigger.current?.focus({ preventScroll: true })}
         onChange={onChange}
       />
@@ -494,6 +475,7 @@ export function McpCustomToolsEditor({
         setPolicy={setCustomToolsPolicy}
         matchesRule={matchesCustomRule}
         onEdit={setEditedCustomRule}
+        setMoveError={setMoveError}
         onMoveOutsideScope={() => scopeTrigger.current?.focus({ preventScroll: true })}
         onChange={onChange}
       />

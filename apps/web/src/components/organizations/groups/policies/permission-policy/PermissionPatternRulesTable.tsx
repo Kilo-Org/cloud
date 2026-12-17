@@ -412,6 +412,7 @@ export function DefaultRuleRow<T extends Action>({
   disabled,
   onChange,
   onReset,
+  onRemove,
   resetDisabled,
   resetTooltip,
   labelColumnSpan = 2,
@@ -425,6 +426,7 @@ export function DefaultRuleRow<T extends Action>({
   disabled: boolean;
   onChange: (value: T) => void;
   onReset?: () => void;
+  onRemove?: () => void;
   resetDisabled?: boolean;
   resetTooltip?: string;
   labelColumnSpan?: number;
@@ -465,18 +467,30 @@ export function DefaultRuleRow<T extends Action>({
         />
       </TableCell>
       <TableCell className={controlCell}>
-        {onReset && (
+        {onRemove ? (
           <RuleIconButton
             className={secondaryIcon}
-            aria-label={`Reset ${target}`}
-            tooltip={
-              resetTooltip ?? (value === undefined ? 'No default to reset' : 'Reset default')
-            }
-            disabled={disabled || resetDisabled || value === undefined}
-            onClick={onReset}
+            aria-label={`Remove ${target}`}
+            tooltip={`Remove ${target}`}
+            disabled={disabled}
+            onClick={onRemove}
           >
-            <RotateCcw aria-hidden="true" />
+            <Trash2 aria-hidden="true" />
           </RuleIconButton>
+        ) : (
+          onReset && (
+            <RuleIconButton
+              className={secondaryIcon}
+              aria-label={`Reset ${target}`}
+              tooltip={
+                resetTooltip ?? (value === undefined ? 'No default to reset' : 'Reset default')
+              }
+              disabled={disabled || resetDisabled || value === undefined}
+              onClick={onReset}
+            >
+              <RotateCcw aria-hidden="true" />
+            </RuleIconButton>
+          )
         )}
       </TableCell>
     </TableRow>
@@ -551,10 +565,16 @@ function RuleDragOverlay<RuleType extends PatternRule>({
         transform: `translate3d(${x}px, ${y + offsetY}px, 0)`,
       }}
     >
-      <GripVertical className="text-muted-foreground absolute top-1/2 -left-4 size-4 -translate-y-1/2 pointer-coarse:left-0" />
+      <GripVertical
+        className={cn(
+          'text-muted-foreground absolute top-1/2 size-4 -translate-y-1/2',
+          secondaryField ? 'left-2 pointer-coarse:left-3.5' : '-left-4 pointer-coarse:left-0'
+        )}
+      />
       <span
         className={cn(
-          'self-center truncate px-2 font-mono text-sm pointer-coarse:pl-8',
+          'self-center truncate px-2 font-mono text-sm',
+          secondaryField ? 'pl-8 pointer-coarse:pl-11' : 'pointer-coarse:pl-8',
           !rule.pattern && 'text-muted-foreground'
         )}
       >
@@ -801,7 +821,10 @@ export function PermissionPatternRulesTable<RuleType extends PatternRule>({
                     size="icon-sm"
                     className={cn(
                       secondaryIcon,
-                      'absolute top-1/2 right-full z-1 w-5 -translate-y-1/2 touch-none cursor-grab opacity-0 hover:bg-transparent focus-visible:ring-0 focus-visible:[&_svg]:text-foreground group-hover/rule:opacity-100 group-focus-within/rule:opacity-100 active:cursor-grabbing pointer-coarse:right-auto pointer-coarse:left-0 pointer-coarse:-translate-x-4 pointer-coarse:opacity-100'
+                      'absolute top-1/2 z-1 -translate-y-1/2 touch-none cursor-grab opacity-0 hover:bg-transparent focus-visible:ring-0 focus-visible:[&_svg]:text-foreground group-hover/rule:opacity-100 group-focus-within/rule:opacity-100 active:cursor-grabbing pointer-coarse:opacity-100',
+                      secondaryField
+                        ? 'left-0'
+                        : 'right-full w-5 pointer-coarse:right-auto pointer-coarse:left-0 pointer-coarse:-translate-x-4'
                     )}
                     data-reorder-handle
                     aria-label={`Reorder ${target}`}
@@ -870,7 +893,8 @@ export function PermissionPatternRulesTable<RuleType extends PatternRule>({
                   aria-label={`Pattern ${index + 1} for ${name}`}
                   className={cn(
                     'h-9 min-w-0 rounded-none border-0 bg-transparent px-2 font-mono focus-visible:ring-0 pointer-coarse:h-11',
-                    canReorder && 'pointer-coarse:pl-8'
+                    canReorder &&
+                      (secondaryField ? 'pl-8 pointer-coarse:pl-11' : 'pointer-coarse:pl-8')
                   )}
                   value={rule.pattern}
                   placeholder={patternPlaceholder}
@@ -887,7 +911,7 @@ export function PermissionPatternRulesTable<RuleType extends PatternRule>({
                 />
               </TableCell>
               {secondaryField && (
-                <TableCell className="border-border border-l p-0 has-[input:focus]:z-10 has-[input:focus]:ring-1 has-[input:focus]:ring-ring has-[input:focus]:ring-inset">
+                <TableCell className="border-border border-l p-0 focus-within:z-10 focus-within:ring-1 focus-within:ring-ring focus-within:ring-inset">
                   {secondaryField.render ? (
                     secondaryField.render({
                       rule,

@@ -691,6 +691,14 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
       await expect(
         currentCustom.getByRole('combobox', { name: 'Source constraint 1 for Custom tools' })
       ).toHaveText('Tool file');
+      const source = currentCustom.getByRole('combobox', {
+        name: 'Source constraint 1 for Custom tools',
+      });
+      const sourceCell = source.locator('..');
+      const unfocused = await sourceCell.evaluate(cell => getComputedStyle(cell).boxShadow);
+      await textbox(currentCustom, 'Pattern 1 for Custom tools').press('Tab');
+      await expect(source).toBeFocused();
+      await expect(sourceCell).not.toHaveCSS('box-shadow', unfocused);
       await button(currentCustom, 'About Source constraint').click();
       await expect(
         page.getByText(
@@ -976,6 +984,11 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
         await button(mcpRules, 'Reorder pattern 2 for MCP tools').press('ArrowUp');
         await expect(textbox(mcpRules, 'Pattern 1 for MCP tools')).toHaveValue('catalog_*');
         await expect(textbox(mcpRules, 'Pattern 2 for MCP tools')).toHaveValue('local_*');
+        await button(mcpRules, 'Reorder pattern 1 for MCP tools').dragTo(
+          textbox(mcpRules, 'Pattern 2 for MCP tools')
+        );
+        await expect(textbox(mcpRules, 'Pattern 1 for MCP tools')).toHaveValue('local_*');
+        await button(mcpRules, 'Reorder pattern 2 for MCP tools').press('ArrowUp');
 
         const custom = mcpCustom.getByRole('region', { name: 'Custom tools' });
         const customRules = custom.getByRole('table', { name: 'Custom tools rules' });
@@ -999,8 +1012,14 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
         await button(mcp, 'Add rule').click();
         await textbox(mcpRules, 'Pattern 1 for MCP tools').fill('windows_*');
         await button(mcpRules, 'Deny pattern 1 for MCP tools').click();
+        await button(mcp, 'Deny default for mcp tools in Windows').click();
         await button(mcpRules, 'Operating system for pattern 1 for MCP tools: Windows').click();
         await page.getByRole('menuitemradio', { name: 'All OS', exact: true }).click();
+        await expect(button(mcp, 'Deny default for mcp tools in Windows')).toHaveAttribute(
+          'aria-pressed',
+          'true'
+        );
+        await button(mcp, 'Remove default for mcp tools in Windows').click();
         await expect(mcp.getByText('All MCP tools (Windows)', { exact: true })).toHaveCount(0);
 
         await operatingSystem.click();
@@ -1017,6 +1036,11 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
         await textbox(customRules, 'Pattern 1 for Custom tools').fill('temporary_*');
         await expect(custom.getByText('All custom tools (Linux)', { exact: true })).toBeVisible();
         await button(customRules, 'Delete pattern 1 for Custom tools').click();
+        await expect(button(custom, 'Ask default for custom tools in Linux')).toHaveAttribute(
+          'aria-pressed',
+          'true'
+        );
+        await button(custom, 'Remove default for custom tools in Linux').click();
         await expect(custom.getByText('All custom tools (Linux)', { exact: true })).toHaveCount(0);
         await operatingSystem.click();
         await page.getByRole('option', { name: 'All OS', exact: true }).click();
@@ -1253,6 +1277,7 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
           const json = await openPolicyJson(editor);
           await json.fill(
             JSON.stringify({
+              custom_tools: { fallback: 'ask', rules: [wildcard, markdown] },
               shell: {
                 allowed_shells: ['bash', 'powershell', 'zsh'],
                 fallback: 'ask',
@@ -1308,6 +1333,28 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
             await expect(firstPath).toHaveValue('*.md');
             expect(
               JSON.parse(await (await openPolicyJson(editor)).inputValue()).shell.rules
+            ).toEqual([markdown, wildcard]);
+            await editor.getByRole('tab', { name: 'MCP & Custom' }).click();
+            const custom = editor.getByRole('table', { name: 'Custom tools rules' });
+            const customHandle = button(custom, 'Reorder pattern 2 for Custom tools');
+            await customHandle.scrollIntoViewIfNeeded();
+            await expect(customHandle).toBeInViewport({ ratio: 1 });
+            const touchStart = await customHandle.boundingBox();
+            const touchEnd = await textbox(custom, 'Pattern 1 for Custom tools').boundingBox();
+            if (!touchStart || !touchEnd) throw new Error('Missing custom rule touch target');
+            const touchX = touchStart.x + touchStart.width / 2;
+            await session.send('Input.dispatchTouchEvent', {
+              type: 'touchStart',
+              touchPoints: [{ x: touchX, y: touchStart.y + touchStart.height / 2 }],
+            });
+            await session.send('Input.dispatchTouchEvent', {
+              type: 'touchMove',
+              touchPoints: [{ x: touchX, y: touchEnd.y + touchEnd.height / 2 }],
+            });
+            await expect(overlay).toContainText('*.md');
+            await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+            expect(
+              JSON.parse(await (await openPolicyJson(editor)).inputValue()).custom_tools.rules
             ).toEqual([markdown, wildcard]);
           } finally {
             await session.detach();
@@ -1781,6 +1828,10 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
           ]);
           expect(sampleZIndex).toBeGreaterThan(drawerZIndex);
           await capture(page, testInfo, 'permission-policy-json-sample-dialog', false);
+          const viewport = page.viewportSize();
+          if (!viewport) throw new Error('Expected a browser viewport');
+          await page.setViewportSize({ width: 844, height: 375 });
+          await expect(button(sampleDialog, 'Copy policy JSON')).toBeInViewport({ ratio: 1 });
           await button(sampleDialog, 'Copy policy JSON').click();
           await expect(button(sampleDialog, 'Copied')).toBeVisible();
           await expect
@@ -1788,6 +1839,7 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
             .toContain('"github_*"');
           await button(sampleDialog, 'Close dialog').click();
           await expect(sampleDialog).toHaveCount(0);
+          await page.setViewportSize(viewport);
           await expect(json).toBeVisible();
 
           await expect(button(drawer, 'Upload policy JSON')).toBeVisible();

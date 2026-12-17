@@ -370,15 +370,24 @@ function reactProps<Props>(element: Element): Props {
   return (element as unknown as Record<string, unknown>)[key] as Props;
 }
 
-async function upload(input: HTMLInputElement, file: Pick<File, 'text'>) {
+async function upload(input: HTMLInputElement, file: Pick<File, 'text'> & { size?: number }) {
   const props = reactProps<{
-    onChange: (event: { currentTarget: { files: Pick<File, 'text'>[]; value: string } }) => void;
+    onChange: (event: {
+      currentTarget: { files: Pick<File, 'text' | 'size'>[]; value: string };
+    }) => void;
   }>(input);
   await act(async () => {
-    props.onChange({ currentTarget: { files: [file], value: '' } });
+    props.onChange({ currentTarget: { files: [{ size: 0, ...file }], value: '' } });
     await Promise.resolve();
     await Promise.resolve();
   });
+}
+
+function editJson(container: HTMLElement, value: string) {
+  const textarea = container.querySelector('textarea[id$="-json"]');
+  if (!textarea) throw new Error('JSON textarea missing');
+  const props = reactProps<{ onChange: (event: { target: { value: string } }) => void }>(textarea);
+  act(() => props.onChange({ target: { value } }));
 }
 
 afterEach(() => {
@@ -438,6 +447,74 @@ describe('AgentPermissionsEditor', () => {
     click(button(container, 'MCP & Custom'));
     expect(mcp?.getAttribute('data-state')).toBe('active');
     expect(builtin?.getAttribute('data-state')).toBe('inactive');
+  });
+
+  it('restores an unfinished visual draft from unchanged JSON but validates edits', async () => {
+    const unfinished = {
+      mcp_tools: {
+        fallback: 'deny',
+        rules: [{ pattern: 'github_*', action: 'ask', server: { url: 'https://mcp.test/?x=1' } }],
+      },
+    } satisfies AgentPermissionsV2Document;
+    const { container, changes } = await mountEditor({
+      schemaVersion: 2,
+      view: 'rules',
+      document: unfinished,
+    });
+    click(button(container, 'JSON'));
+    click(button(container, 'MCP & Custom'));
+    expect(changes.at(-1)).toMatchObject({ view: 'rules', document: unfinished });
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    click(button(container, 'JSON'));
+    editJson(container, '{ invalid');
+    click(button(container, 'Built-in & Shell'));
+    expect(changes.at(-1)).toMatchObject({ view: 'json', text: '{ invalid' });
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('Invalid JSON');
+  });
+
+  it.each(['edit', 'switch tabs'])('ignores a pending file read after a newer %s', async action => {
+    const { container, changes } = await mountEditor({
+      schemaVersion: 2,
+      view: 'json',
+      text: JSON.stringify(document),
+      document,
+    });
+    const input = container.querySelector<HTMLInputElement>(
+      'input[aria-label="Upload policy JSON"]'
+    );
+    if (!input) throw new Error('JSON upload input missing');
+    const read = Promise.withResolvers<string>();
+    await upload(input, { text: () => read.promise });
+    if (action === 'edit') editJson(container, '{"tools":{}}');
+    else click(button(container, 'MCP & Custom'));
+    const latest = changes.at(-1);
+    expect(latest?.view).toBe(action === 'edit' ? 'json' : 'rules');
+    await act(async () => {
+      read.resolve('{}');
+    });
+    expect(changes.at(-1)).toBe(latest);
+  });
+
+  it('rejects oversized JSON before reading and accepts the exact authored limit', async () => {
+    const { container, changes } = await mountEditor({
+      schemaVersion: 2,
+      view: 'json',
+      text: JSON.stringify(document),
+      document,
+    });
+    const input = container.querySelector<HTMLInputElement>(
+      'input[aria-label="Upload policy JSON"]'
+    );
+    if (!input) throw new Error('JSON upload input missing');
+    const text = jest.fn<() => Promise<string>>().mockResolvedValue('{}'.padEnd(64 * 1024));
+    await upload(input, { size: 64 * 1024 + 1, text });
+    expect(text).not.toHaveBeenCalled();
+    expect(changes).toHaveLength(0);
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('64 KiB');
+    await upload(input, { size: 64 * 1024, text });
+    expect(text).toHaveBeenCalledTimes(1);
+    expect(changes.at(-1)).toMatchObject({ document: {}, text: '{}'.padEnd(64 * 1024) });
+    expect(container.querySelector('[role="alert"]')).toBeNull();
   });
 
   it('copies JSON and applies valid uploads while retaining the last valid document for invalid files', async () => {

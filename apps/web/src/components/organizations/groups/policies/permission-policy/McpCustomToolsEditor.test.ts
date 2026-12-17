@@ -420,14 +420,14 @@ describe('McpCustomToolsEditor', () => {
     expect(byLabel(mcpSection as HTMLElement, 'About URL constraint')).not.toBeNull();
     expect(byLabel(customSection as HTMLElement, 'About Source constraint')).not.toBeNull();
     expect(mcpSection?.textContent).toContain('Local MCP tools never match a URL constraint');
-    expect(mcpSection?.textContent).toContain(
-      'A URL constraint narrows a Deny rule; other endpoints continue to later rules or the fallback.'
-    );
+    for (const section of [mcpSection, customSection]) {
+      expect(section?.textContent).toContain(
+        'The last matching rule still applies, even if it appears earlier.'
+      );
+      expect(section?.textContent).toContain('The fallback applies only if no rule matches.');
+    }
     expect(customSection?.textContent).toContain(
       'Any source matches both. Plugin and Tool file each match only that source.'
-    );
-    expect(customSection?.textContent).toContain(
-      'A source constraint narrows a Deny rule; other sources continue to later rules or the fallback.'
     );
   });
 
@@ -489,7 +489,7 @@ describe('McpCustomToolsEditor', () => {
     ).toEqual(['windows_build_*']);
   });
 
-  it('resets common fallbacks to Ask and removes empty OS-specific category blocks', () => {
+  it('resets populated fallbacks to Ask and explicitly removes fallback-only categories', () => {
     const { container, changes } = mountEditor();
     click(byLabel(container, 'Reset default for mcp tools in All OS'));
     expect(changes.at(-1)?.mcp_tools).toEqual({
@@ -497,14 +497,27 @@ describe('McpCustomToolsEditor', () => {
       rules: document.mcp_tools.rules,
     });
 
-    click(byLabel(container, 'Reset default for mcp tools in Linux'));
+    click(byLabel(container, 'Remove default for mcp tools in Linux'));
     expect(changes.at(-1)?.by_os?.linux?.mcp_tools).toBeUndefined();
     expect(changes.at(-1)?.by_os).not.toHaveProperty('linux');
     expect(changes.at(-1)?.mcp_tools?.rules).toEqual(document.mcp_tools.rules);
     expect(changes.at(-1)?.by_os?.macos?.mcp_tools).toEqual(document.by_os.macos.mcp_tools);
   });
 
-  it('moves rules across operating systems and cleans up an emptied source policy', () => {
+  it('keeps a fallback on last-rule deletion until explicitly removed in both scopes', () => {
+    const { container, changes } = mountEditor();
+    click(byLabel(container, 'Delete pattern 2 for Custom tools'));
+    expect(changes.at(-1)?.by_os?.windows?.custom_tools).toEqual({ fallback: 'deny', rules: [] });
+    click(byLabel(container, 'Remove default for custom tools in Windows'));
+    expect(changes.at(-1)?.by_os?.windows).toEqual({ tools: document.by_os.windows.tools });
+    click(byLabel(container, 'Delete pattern 1 for Custom tools'));
+    expect(changes.at(-1)?.custom_tools).toEqual({ fallback: 'ask', rules: [] });
+    click(byLabel(container, 'Remove default for custom tools in All OS'));
+    expect(changes.at(-1)).not.toHaveProperty('custom_tools');
+    expect(changes.at(-1)?.mcp_tools).toEqual(document.mcp_tools);
+  });
+
+  it('moves rules without silently dropping the source OS fallback', () => {
     const crossOsDocument = {
       by_os: {
         linux: {
@@ -523,11 +536,44 @@ describe('McpCustomToolsEditor', () => {
     if (!moveSelect) throw new Error('Rule OS selector missing');
 
     changeSelect(moveSelect, 'macos');
-    expect(changes.at(-1)?.by_os?.linux?.mcp_tools).toBeUndefined();
-    expect(changes.at(-1)?.by_os).not.toHaveProperty('linux');
+    expect(changes.at(-1)?.by_os?.linux?.mcp_tools).toEqual({ fallback: 'deny', rules: [] });
     expect(changes.at(-1)?.by_os?.macos?.mcp_tools).toEqual({
       fallback: 'ask',
       rules: [{ pattern: 'linux_*', action: 'allow' }],
     });
+  });
+
+  it('clears a failed move after either toolbar filter changes without moving the rule', () => {
+    const { container, changes } = mountEditor({
+      mcp_tools: document.mcp_tools,
+      by_os: {
+        linux: {
+          mcp_tools: {
+            fallback: 'ask',
+            rules: Array.from({ length: 100 }, () => ({ pattern: '*', action: 'deny' })),
+          },
+        },
+      },
+    });
+    const search = container.querySelector<HTMLInputElement>('input[type="search"]');
+    const os = container.querySelector<HTMLSelectElement>('select[id$="-os"]');
+    if (!search || !os) throw new Error('Rules toolbar missing');
+    function tryMove() {
+      const move = byLabel(container, 'Operating system for pattern 1 for MCP tools: All OS')
+        .closest('[data-dropdown-menu]')
+        ?.querySelector<HTMLSelectElement>('select[data-os-move]');
+      if (!move) throw new Error('Rule OS selector missing');
+      changeSelect(move, 'linux');
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+        'rule limit for Linux'
+      );
+    }
+    tryMove();
+    changeInput(search, 'catalog');
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    tryMove();
+    changeSelect(os, 'macos');
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(changes).toHaveLength(0);
   });
 });

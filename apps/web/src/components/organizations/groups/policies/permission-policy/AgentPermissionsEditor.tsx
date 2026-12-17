@@ -1,5 +1,6 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Check, Copy, Upload } from 'lucide-react';
+import { MAX_AUTHORED_POLICY_JSON_BYTES } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/named-policy.schema';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -119,12 +120,12 @@ const sampleAgentPermissions = {
 const sampleAgentPermissionsJson = JSON.stringify(sampleAgentPermissions, null, 2);
 
 function JsonEditorActions({
-  text,
+  draft,
   disabled,
   onUpload,
   onError,
 }: {
-  text: string;
+  draft: Extract<PermissionDraft, { view: 'json' }>;
   disabled: boolean;
   onUpload: (text: string) => void;
   onError: (error: string | null) => void;
@@ -132,6 +133,14 @@ function JsonEditorActions({
   const fileInput = useRef<HTMLInputElement>(null);
   const [copied, setCopied] = useState(false);
   const [reading, setReading] = useState(false);
+  const currentDraft = useRef<PermissionDraft | null>(null);
+
+  useLayoutEffect(() => {
+    currentDraft.current = disabled ? null : draft;
+    return () => {
+      currentDraft.current = null;
+    };
+  }, [draft, disabled]);
 
   useEffect(() => {
     if (!copied) return;
@@ -141,7 +150,7 @@ function JsonEditorActions({
 
   async function copyJson() {
     try {
-      await navigator.clipboard.writeText(text);
+      await navigator.clipboard.writeText(draft.text);
       onError(null);
       setCopied(true);
     } catch {
@@ -151,15 +160,24 @@ function JsonEditorActions({
   }
 
   async function readJson(file: File) {
+    if (file.size > MAX_AUTHORED_POLICY_JSON_BYTES) {
+      onError(
+        `Choose a policy JSON file no larger than ${MAX_AUTHORED_POLICY_JSON_BYTES / 1024} KiB.`
+      );
+      return;
+    }
     setReading(true);
     onError(null);
+    let text: string;
     try {
-      onUpload(await file.text());
+      text = await file.text();
     } catch {
-      onError('Unable to read this JSON file.');
+      if (currentDraft.current === draft) onError('Unable to read this JSON file.');
+      return;
     } finally {
       setReading(false);
     }
+    if (currentDraft.current === draft) onUpload(text);
   }
 
   return (
@@ -247,7 +265,7 @@ function SamplePolicyDialog() {
       </DialogTrigger>
       <DialogContent
         overlayClassName="z-[90]"
-        className="z-[90] max-h-[calc(100vh-2rem)] sm:max-w-3xl"
+        className="z-[90] flex max-h-[calc(100dvh-2rem)] flex-col overflow-y-auto sm:max-w-3xl"
       >
         <DialogHeader>
           <DialogTitle>Sample Agent permissions policy</DialogTitle>
@@ -256,7 +274,7 @@ function SamplePolicyDialog() {
             OS-specific policy layers.
           </DialogDescription>
         </DialogHeader>
-        <pre className="bg-surface-inset max-h-[60vh] overflow-auto overscroll-contain rounded-md border border-border p-4 font-mono text-xs">
+        <pre className="bg-surface-inset min-h-16 max-h-[60vh] overflow-auto overscroll-contain rounded-md border border-border p-4 font-mono text-xs">
           <code>{sampleAgentPermissionsJson}</code>
         </pre>
         {copyState === 'error' && (
@@ -327,7 +345,7 @@ export function AgentPermissionsEditor({
         document: draft.document,
       });
     } else if (view !== 'json' && draft.view === 'json') {
-      const parsed = parseAgentPermissionsV2(draft.text);
+      const parsed = currentDocument();
       if (!parsed.ok) {
         setJsonError(parsed.error);
         return;
@@ -415,7 +433,7 @@ export function AgentPermissionsEditor({
                 }}
               />
               <JsonEditorActions
-                text={draft.text}
+                draft={draft}
                 disabled={busy}
                 onError={setJsonActionError}
                 onUpload={text => {

@@ -151,7 +151,7 @@ const WORKLOAD_DATA_ROUTES: ReadonlyMap<string, WorkloadDataRoute> = new Map<
     {
       service: 'billing',
       scope: STS_INTERNAL_READ_PROXY_BILLING_READ.scope,
-      workload: 'kwf-scanner',
+      workloads: ['kwf-scanner'],
     },
   ]),
   ...(

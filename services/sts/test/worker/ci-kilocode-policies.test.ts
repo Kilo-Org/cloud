@@ -732,10 +732,7 @@ secrets: [APP_SECRET]
       expect(policyIndex.get('production', 'ci-kilocode-app-key')?.identity).toMatchObject({
         environment: 'automation',
         refs: [MAIN],
-        jobWorkflowRefs: [
-          pinned('nix-hashes.yml'),
-          pinned('prepare-jetbrains-release.yml'),
-        ],
+        jobWorkflowRefs: [pinned('nix-hashes.yml'), pinned('prepare-jetbrains-release.yml')],
         events: ['push', 'workflow_dispatch'],
       });
     });

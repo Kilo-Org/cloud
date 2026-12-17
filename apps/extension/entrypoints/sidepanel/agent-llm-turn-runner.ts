@@ -19,7 +19,7 @@ import type {
 import type { EvalTabResult } from '@/src/shared/tab-debugger';
 import { buildWebMcpToolDefinitions } from '@/src/shared/web-mcp-tools';
 import type { WebMcpToolRoute } from '@/src/shared/web-mcp-tools';
-import { createSafeToolExecutor } from './agent-safe-tool-runtime';
+import { executeSafeToolCall } from './agent-safe-tool-runtime';
 import {
   isKiloBrowserToolCallEvent,
   isKiloBrowserToolCallName,
@@ -89,8 +89,6 @@ export const runDangerousLlmTurn = ({
   workflowTools = [],
   ...options
 }: RunDangerousLlmTurnOptions): Promise<void> => {
-  // One executor per turn: a fresh unchanged-snapshot memory, so a new conversation's first snapshot is served in full.
-  const executeSafeToolCall = createSafeToolExecutor(browserCaller, options.signal);
   // One executor per turn: it carries the abort signal and caps the searches this turn may bill.
   const runWebSearch = createWebSearchExecutor({
     apiBaseUrl: options.apiBaseUrl,

@@ -199,11 +199,11 @@ export class KiloChatService extends WorkerEntrypoint<Env> {
         throw new Error(admission.status === 'refused' ? RPC_CALLER_REFUSED : RPC_AUTH_UNAVAILABLE);
       }
       logger.setTags({ sandboxId });
-      return this.destroySandboxDataImpl(sandboxId);
+      return this.#destroySandboxDataImpl(sandboxId);
     });
   }
 
-  private async destroySandboxDataImpl(
+  async #destroySandboxDataImpl(
     sandboxId: string
   ): Promise<{ ok: boolean; conversationsDeleted: number; failedConversations: string[] }> {
     const botId = `bot:kiloclaw:${sandboxId}`;

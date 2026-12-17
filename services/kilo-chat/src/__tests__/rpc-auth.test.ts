@@ -89,6 +89,14 @@ async function seedBotStatus() {
 }
 
 describe('KiloChat RPC authentication', () => {
+  it('exposes no ungated helper methods on the KiloChatService prototype', () => {
+    expect(Object.getOwnPropertyNames(KiloChatService.prototype).sort()).toEqual([
+      'constructor',
+      'destroySandboxData',
+      'fetch',
+      'postMessageAsUser',
+    ]);
+  });
   it.each(['expand', 'enforce'])(
     'admits only the right caller and scope per method in %s',
     async mode => {

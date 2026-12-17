@@ -86,6 +86,7 @@ describe('TRPCContext transport', () => {
     const input = {
       byok_private_providers: Array.from({ length: 1000 }, () => crypto.randomUUID()),
       org_permission_policy: Array.from({ length: 1000 }, () => crypto.randomUUID()),
+      code_review_memory_preview: Array.from({ length: 1000 }, () => crypto.randomUUID()),
     };
 
     if (skipBatch === undefined) {

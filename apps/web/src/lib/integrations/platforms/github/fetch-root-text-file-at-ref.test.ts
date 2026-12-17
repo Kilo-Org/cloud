@@ -25,6 +25,7 @@ import {
   fetchGitHubRepositorySize,
   fetchGitHubRepositoryDefaultBranchSha,
   fetchGitHubRootTextFileAtRef,
+  fetchGitHubRootTextFileWithShaAtRef,
 } from './adapter';
 
 function httpError(status: number) {
@@ -61,6 +62,7 @@ describe('fetchGitHubRootTextFileAtRef', () => {
         type: 'file',
         encoding: 'base64',
         content: Buffer.from('# Review policy\nFlag only regressions.').toString('base64'),
+        sha: 'a'.repeat(40),
       },
     });
 
@@ -72,6 +74,38 @@ describe('fetchGitHubRootTextFileAtRef', () => {
       repo: 'widgets',
       ref: 'main',
       request: { signal: expect.any(AbortSignal) },
+    });
+  });
+
+  it('returns the blob SHA alongside the decoded content', async () => {
+    mockRequest.mockResolvedValueOnce({
+      data: {
+        type: 'file',
+        encoding: 'base64',
+        content: Buffer.from('# Review policy').toString('base64'),
+        sha: 'b'.repeat(40),
+      },
+    });
+
+    await expect(fetchGitHubRootTextFileWithShaAtRef(params)).resolves.toEqual({
+      content: '# Review policy',
+      sha: 'b'.repeat(40),
+    });
+  });
+
+  it('returns an existing empty file with its blob SHA instead of treating it as missing', async () => {
+    mockRequest.mockResolvedValueOnce({
+      data: {
+        type: 'file',
+        encoding: 'base64',
+        content: '',
+        sha: 'c'.repeat(40),
+      },
+    });
+
+    await expect(fetchGitHubRootTextFileWithShaAtRef(params)).resolves.toEqual({
+      content: '',
+      sha: 'c'.repeat(40),
     });
   });
 

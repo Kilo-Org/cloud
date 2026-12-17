@@ -468,6 +468,18 @@ export const credit_transactions = pgTable(
         sql`${table.organization_id} IS NOT NULL AND ${table.refund_principal_microdollars} IS NOT NULL`
       )
       .concurrently(),
+    index('IDX_credit_transactions_user_kiloclaw_deductions_created')
+      .on(table.kilo_user_id, table.created_at, table.amount_microdollars)
+      .where(
+        sql`${table.organization_id} IS NULL AND ${table.amount_microdollars} < 0 AND ${table.credit_category} LIKE 'kiloclaw-subscription%'`
+      )
+      .concurrently(),
+    index('IDX_credit_transactions_org_paid_positive')
+      .on(table.organization_id)
+      .where(
+        sql`${table.organization_id} IS NOT NULL AND ${table.is_free} = FALSE AND ${table.amount_microdollars} > 0`
+      )
+      .concurrently(),
   ]
 );
 

@@ -3501,6 +3501,13 @@
       "when": 1797509253013,
       "tag": "0499_github_signing_kms",
       "breakpoints": true
+    },
+    {
+      "idx": 500,
+      "version": "7",
+      "when": 1797509253014,
+      "tag": "0500_credit_transactions_kilopass_and_org_balance_indexes",
+      "breakpoints": true
     }
   ]
 }

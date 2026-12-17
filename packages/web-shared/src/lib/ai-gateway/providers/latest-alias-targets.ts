@@ -82,14 +82,13 @@ export function updateLatestAliasTargets(params: {
   const aliases = new Set([...Object.keys(models), ...previous.keys()]);
   for (const alias of aliases) {
     if (!isLatestAliasId(alias)) continue;
-    // OpenRouter may list only the suffixed variant but advertise its base as the target.
+    // An explicit variant overrides the advertised suffix; otherwise keep the reported ID.
     const suffix = alias.slice(normalizeModelId(alias).length);
+    const targetForAlias = (id: string) => (suffix ? normalizeModelId(id) + suffix : id);
     const isListed = (id: string) =>
-      Object.hasOwn(models, id) &&
-      !isLatestAliasId(id) &&
-      (!suffix || id === normalizeModelId(id) + suffix);
+      Object.hasOwn(models, id) && !isLatestAliasId(id) && targetForAlias(id) === id;
     const slug = models[alias]?.alias_target?.slug;
-    const liveTarget = slug && suffix ? normalizeModelId(slug) + suffix : slug;
+    const liveTarget = slug && targetForAlias(slug);
     const stored = previous.get(alias);
     if (!liveTarget || !isListed(liveTarget)) {
       if (!stored || !isListed(stored.target)) continue;

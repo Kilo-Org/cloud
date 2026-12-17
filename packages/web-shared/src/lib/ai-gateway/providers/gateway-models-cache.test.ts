@@ -468,7 +468,7 @@ describe('gateway model metadata readers', () => {
     );
   });
 
-  it('leaves out an alias whose target has no stored endpoints on a cold start', async () => {
+  it('keeps a listed alias but does not expose a target without stored endpoints on a cold start', async () => {
     const coldCache = await loadColdGatewayModelsCache();
     await storeRows([
       listRow(openRouterGatewayModelsSource.url, [
@@ -481,9 +481,9 @@ describe('gateway model metadata readers', () => {
 
     const models = await coldCache.getOpenRouterModelsMetadataFromDatabase();
 
-    expect(models).not.toHaveProperty('~vendor/cold-latest');
+    expect(models['~vendor/cold-latest']).toEqual(textModel('~vendor/cold-latest'));
     expect(models).not.toHaveProperty('vendor/cold-new');
-    expect(Object.keys(models)).toHaveLength(fillerModels.length);
+    expect(Object.keys(models)).toHaveLength(fillerModels.length + 1);
   });
 
   it('returns an empty map when the list is not stored', async () => {
@@ -907,31 +907,37 @@ describe('isValidOpenRouterModelId', () => {
     await expect(cold.resolveOpenRouterModelAlias(alias)).resolves.toBe(target);
   });
 
-  it('resolves a stored variant without its base and passes through if the variant disappears', async () => {
-    const alias = '~vendor/model-latest:free';
-    const target = 'vendor/model:free';
-    const entry = { ...textModel(alias), alias_target: { slug: 'vendor/model' } };
-    await storeOpenRouterModels([entry, textModel(target)]);
-    await db
-      .insert(ai_gateway_config)
-      .values({ latest_alias_targets: { aliases: [{ alias, target }] } });
-
-    await expect(resolveOpenRouterModelAlias(alias)).resolves.toBe(target);
-    await storeOpenRouterModels([entry]);
-    startNextCacheWindow();
-    await expect(isValidOpenRouterModelId(alias)).resolves.toBe(true);
-    await expect(resolveOpenRouterModelAlias(alias)).resolves.toBe(alias);
-  });
-
-  it.each(['free', 'tee', 'future'])(
-    'leaves a :%s alias unchanged until sync stores a pin, even if the variant exists',
+  it.each(['', ':free', ':tee'])(
+    'uses only the stored pin for ~vendor/latest%s when the advertised target is absent',
     async suffix => {
-      const alias = `~vendor/model-latest:${suffix}`;
+      const alias = `~vendor/latest${suffix}`;
+      const target = `vendor/pinned${suffix}`;
+      const entry = { ...textModel(alias), alias_target: { slug: 'vendor/unlisted' } };
+      await storeOpenRouterModels([entry, textModel(target)]);
+      await db
+        .insert(ai_gateway_config)
+        .values({ latest_alias_targets: { aliases: [{ alias, target }] } });
+
+      await expect(resolveOpenRouterModelAlias(alias)).resolves.toBe(target);
+      await storeOpenRouterModels([entry]);
+      startNextCacheWindow();
+      await expect(isValidOpenRouterModelId(alias)).resolves.toBe(true);
+      await expect(resolveOpenRouterModelAlias(alias)).resolves.toBe(alias);
+      expect(
+        (await getOpenRouterModelsMetadataFromDatabase())[alias]?.alias_target
+      ).toBeUndefined();
+    }
+  );
+
+  it.each(['', ':free', ':tee', ':future'])(
+    'leaves ~vendor/model-latest%s unchanged until sync stores a pin',
+    async suffix => {
+      const alias = `~vendor/model-latest${suffix}`;
       const target = 'vendor/model';
       await storeOpenRouterModels([
         { ...textModel(alias), alias_target: { slug: target } },
         textModel(target),
-        textModel(`${target}:${suffix}`),
+        ...(suffix ? [textModel(`${target}${suffix}`)] : []),
       ]);
       await expect(isValidOpenRouterModelId(alias)).resolves.toBe(true);
       await expect(resolveOpenRouterModelAlias(alias)).resolves.toBe(alias);

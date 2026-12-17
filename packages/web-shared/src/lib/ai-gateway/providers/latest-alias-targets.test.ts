@@ -272,21 +272,27 @@ describe('updateLatestAliasTargets', () => {
     ).toEqual([entry]);
   });
 
-  it('drops unlisted current and pending targets even for omitted ordinary aliases', () => {
-    const pin = { alias: ALIAS, target: 'vendor/old' };
-    const pending = { target: 'vendor/gone', effective_at: new Date(NOW + HOUR).toISOString() };
-    expect(
-      updateLatestAliasTargets({
-        previous: stored(
-          { ...pin, pending },
-          { alias: '~vendor/removed-latest', target: 'vendor/gone' }
-        ),
-        models: { 'vendor/old': model('vendor/old') },
-        createdAtMs: new Map(),
-        nowMs: NOW,
-      })
-    ).toEqual([pin]);
-  });
+  it.each(['', ':free', ':tee'])(
+    'drops unlisted current and pending targets for omitted aliases with suffix "%s"',
+    suffix => {
+      const pin = { alias: ALIAS + suffix, target: 'vendor/old' + suffix };
+      const pending = {
+        target: 'vendor/gone' + suffix,
+        effective_at: new Date(NOW + HOUR).toISOString(),
+      };
+      expect(
+        updateLatestAliasTargets({
+          previous: stored(
+            { ...pin, pending },
+            { alias: '~vendor/removed-latest' + suffix, target: pending.target }
+          ),
+          models: { [pin.target]: model(pin.target) },
+          createdAtMs: new Map(),
+          nowMs: NOW,
+        })
+      ).toEqual([pin]);
+    }
+  );
 
   it('keeps the stored target and pending switch when a refresh omits the alias', () => {
     const entry = {

@@ -662,6 +662,76 @@ describe('web MCP tool-call persistence round-trip', () => {
   });
 });
 
+describe('persisted store reuse', () => {
+  it('returns the original store when no conversation changes', () => {
+    const toolCall = createToolCall({
+      arguments: { query: 'kilo' },
+      name: 'kilo_browser_snapshot',
+      tabId: 1,
+    });
+    const store: StoredAgentConversationStore = {
+      activeConversationId: 'conversation-1',
+      conversations: [
+        {
+          events: [
+            toolCall,
+            createToolResult({ ok: true, toolCallId: toolCall.id, value: { snapshot: 'page' } }),
+          ],
+          id: 'conversation-1',
+          title: 'Unchanged chat',
+          updatedAt: '2026-07-01T00:00:00.000Z',
+        },
+      ],
+      openConversationIds: ['conversation-1'],
+    };
+
+    expect(toPersistedConversationStore(store)).toBe(store);
+  });
+
+  it('reuses unchanged conversations while stripping changed ones', () => {
+    const screenshotCall = createToolCall({
+      arguments: { scale: 'css' },
+      name: 'kilo_browser_take_screenshot',
+      tabId: 1,
+    });
+    const unchangedConversation = {
+      events: [createConversationErrorEvent({ retry: 'turn', title: 'Server busy.' })],
+      id: 'conversation-unchanged',
+      title: 'Inactive chat',
+      updatedAt: '2026-07-01T00:00:00.000Z',
+    };
+    const screenshotResult = createToolResult({
+      ok: true,
+      toolCallId: screenshotCall.id,
+      value: { dataUrl: 'data:image/png;base64,c2VjcmV0', mediaType: 'image/png' },
+    });
+    const screenshotConversation = {
+      events: [screenshotCall, screenshotResult],
+      id: 'conversation-screenshot',
+      title: 'Streaming chat',
+      updatedAt: '2026-07-01T00:00:01.000Z',
+    };
+    const store: StoredAgentConversationStore = {
+      activeConversationId: 'conversation-screenshot',
+      conversations: [unchangedConversation, screenshotConversation],
+      openConversationIds: ['conversation-unchanged', 'conversation-screenshot'],
+    };
+
+    const persisted = toPersistedConversationStore(store);
+
+    expect(persisted).not.toBe(store);
+    expect(persisted.conversations[0]).toBe(unchangedConversation);
+    expect(persisted.conversations[1]).not.toBe(screenshotConversation);
+    expect(persisted.conversations[1]?.events[1]).toStrictEqual({
+      ...screenshotResult,
+      value: {
+        mediaType: 'image/png',
+        note: 'Viewport screenshot omitted from persisted history.',
+      },
+    });
+  });
+});
+
 describe('error event persistence round-trip', () => {
   it('keeps the notice, its server reason and its retry through a persist -> reload cycle', () => {
     const errorEvent = createConversationErrorEvent({

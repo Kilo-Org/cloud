@@ -5,7 +5,10 @@ import { useEffect, useState } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import { conversationEventsSchema, storedConversationsSchema } from './agent-conversation-schemas';
 import { scopedStoreKey } from '@/src/shared/account-scope';
-import { toPersistedConversationEvents } from '@/src/shared/agent-conversation-persistence';
+import {
+  invalidatePersistedConversationEventsCache,
+  toPersistedConversationEvents,
+} from '@/src/shared/agent-conversation-persistence';
 import type { AgentConversationEvent } from '@/src/shared/agent-conversation';
 import { normalizeStoredConversations } from '@/src/shared/agent-conversation-tabs';
 import type { StoredAgentConversationStore } from '@/src/shared/agent-conversation-tabs';
@@ -255,17 +258,27 @@ export const normalizeStoredConversationStore = (
 
 export const toPersistedConversationStore = (
   store: StoredAgentConversationStore
-): StoredAgentConversationStore => ({
-  ...store,
-  conversations: store.conversations.map(conversation => ({
-    ...conversation,
-    events: toPersistedConversationEvents(conversation.events),
-  })),
-});
+): StoredAgentConversationStore => {
+  let conversations: StoredAgentConversationStore['conversations'] | undefined = undefined;
+  let index = 0;
+
+  for (const conversation of store.conversations) {
+    const events = toPersistedConversationEvents(conversation.events);
+    if (events !== conversation.events) {
+      conversations ??= [...store.conversations];
+      conversations[index] = { ...conversation, events };
+    }
+    index += 1;
+  }
+
+  return conversations === undefined ? store : { ...store, conversations };
+};
 
 const loadStoredConversationStore = async (
   createDefaultEvents: () => AgentConversationEvent[]
 ): Promise<StoredAgentConversationStore> => {
+  // The panel can switch accounts, so cached persistence results from the previous store must not leak across loads.
+  invalidatePersistedConversationEventsCache();
   const storedConversations = normalizeStoredConversationStore(
     await storage.getItem(conversationStoreKey())
   );

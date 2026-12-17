@@ -23,7 +23,6 @@ import type {
   SandboxPrepareCredentials,
   SandboxPrepareSpec,
 } from '../shared/control-plane-protocol.js';
-import { workspaceAnchorSessionIdSchema } from '../shared/kilo-session-id.js';
 import { sandboxAllocationSchema } from '@kilocode/worker-utils/sandbox-allocation';
 import { SandboxProviderBindingSchema } from '../sandbox-provider-binding.js';
 import type { Env } from '../types.js';
@@ -290,7 +289,10 @@ function repositoriesFromRuntime(
   }));
 }
 
-/** The first preparation input for a fresh workspace, with its Git credentials. */
+/**
+ * The first preparation input for a fresh workspace. It carries no Git token: the Sandbox DO
+ * issues a placeholder for every repository it clones.
+ */
 function preparePlanFor(input: {
   worktreeId: string;
   layers: SandboxLayers;
@@ -322,10 +324,6 @@ function preparePlanFor(input: {
   };
   const credentials: SandboxPrepareCredentials = {
     sessionId,
-    ...(layers.git === null || layers.launchCredential === null
-      ? {}
-      : { git: { token: layers.launchCredential, platform: layers.git.platform } }),
-    ...(layers.hostCredentials.length === 0 ? {} : { gitCredentials: layers.hostCredentials }),
     ...(layers.networkSecrets === undefined || Object.keys(layers.networkSecrets).length === 0
       ? {}
       : { networkSecrets: layers.networkSecrets }),
@@ -907,8 +905,8 @@ export async function patchSandbox(
  * The wake refusals that mean this workspace cannot restore its disk from the
  * persisted preparation, so the caller rebuilds the preparation from the pinned
  * environment and profile. The Durable Object owns that decision and reports it
- * as `layers_required`; `credential_expired` and `not_ready` keep their existing
- * rebuild on the same start path.
+ * as `layers_required`; `credential_expired` (a network-secret grant that ran
+ * out) and `not_ready` keep their existing rebuild on the same start path.
  */
 function layeredWakeNeedsRebuild(code: string): boolean {
   return code === 'layers_required' || code === 'credential_expired' || code === 'not_ready';
@@ -925,8 +923,8 @@ export async function startSandbox(
   const workspace = handle.runtime?.workspace ?? null;
   const pinnedSpec = workspace?.spec ?? null;
   // An environment- or profile-backed workspace owns configuration the persisted
-  // preparation strips (variables and decrypted secrets) and credentials for
-  // every root. That configuration is rebuilt only when the allocation must
+  // preparation strips (variables and decrypted secrets). The Sandbox DO issues
+  // the repository credentials itself, so no wake sends a Git token. That configuration is rebuilt only when the allocation must
   // prepare a fresh disk. A verified disk restores from the persisted
   // preparation alone, so an environment edit or a deleted profile never blocks
   // access to the files that disk still holds.
@@ -940,24 +938,6 @@ export async function startSandbox(
     layeredWakeNeedsRebuild(result.error.code)
   ) {
     result = await rebuiltWake(env, auth, handle, workspace, pinnedSpec);
-  } else if (result.error?.code === 'credential_expired') {
-    const [repository] = repositoriesFromRuntime(handle.runtime, handle.row.gitUrl);
-    const sessionId = workspaceAnchorSessionId(handle.row.worktreeId);
-    if (
-      sessionId !== undefined &&
-      (repository?.platform === 'github' || repository?.platform === 'gitlab')
-    ) {
-      const credential = await gitCredential(env, auth, {
-        platform: repository.platform,
-        fullName: repository.fullName,
-      });
-      result = await handle.control.wakeWorkspaceSandbox({
-        credentials: {
-          sessionId: workspaceAnchorSessionIdSchema.parse(sessionId),
-          git: { token: credential.token, platform: repository.platform },
-        },
-      });
-    }
   }
   if (result.error !== undefined) throw startFailure(result.error);
   return { generation: result.generation, status: 'starting' };

@@ -372,6 +372,8 @@ it('resolves the repository default branch for a create without a branch', async
     sandboxId,
     expect.objectContaining({ spec: expect.objectContaining({ branch: 'trunk' }) })
   );
+  // The token read the default branch only: the Sandbox DO issues the clone's placeholder.
+  expect(JSON.stringify(prepare.mock.calls[0]?.[1])).not.toContain('fixture-git-value');
   expect(summaries.get(sandboxId)?.workspace?.spec.repositories).toEqual([
     { fullName: 'o/r', branch: 'trunk' },
   ]);
@@ -763,7 +765,7 @@ it('reads live effective organization membership and refuses a soft-deleted orga
 });
 
 it.each(['start', 'file'] as const)(
-  'reacquires the persisted repository credential on %s wake',
+  'wakes a repository workspace on %s without a Worker Git token',
   async route => {
     const created = await http('POST', '/v1/sandboxes', {
       repositories: [{ platform: 'github', fullName: 'o/r' }],
@@ -776,14 +778,7 @@ it.each(['start', 'file'] as const)(
     summary.status = 'sleeping';
     summary.workspace.desiredState = 'stopped';
     freshGitCredential.mockClear();
-    wake.mockImplementation(async (id, input) => {
-      if (input.credentials?.git?.token !== 'fixture-git-value') {
-        return {
-          generation: '',
-          preparing: false,
-          error: { code: 'credential_expired', message: 'Credential expired', retryable: true },
-        };
-      }
+    wake.mockImplementation(async id => {
       await prepare(id);
       return { generation: randomUUID(), preparing: true };
     });
@@ -796,14 +791,9 @@ it.each(['start', 'file'] as const)(
             prefer: 'wait=1',
           });
     expect(response.status).toBe(route === 'start' ? 202 : 200);
-    expect(freshGitCredential).toHaveBeenCalledExactlyOnceWith({ githubRepo: 'o/r', userId });
-    expect(wake).toHaveBeenNthCalledWith(1, sandboxId, {});
-    expect(wake).toHaveBeenNthCalledWith(2, sandboxId, {
-      credentials: {
-        sessionId: `workspace_${id}`,
-        git: { token: 'fixture-git-value', platform: 'github' },
-      },
-    });
+    // The Sandbox DO issues the clone credential itself, so the wake reads no token.
+    expect(freshGitCredential).not.toHaveBeenCalled();
+    expect(wake).toHaveBeenCalledExactlyOnceWith(sandboxId, {});
     expect(summary.workspace.desiredState).toBe('ready');
     if (route === 'file') expect(await response.json()).toEqual({ path: 'file.txt', bytes: 7 });
   }

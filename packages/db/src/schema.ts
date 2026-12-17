@@ -741,7 +741,10 @@ export const web_session_revoked_sessions = pgTable(
       .defaultNow()
       .notNull(),
   },
-  table => [index('IDX_web_session_revoked_sessions_expires_at').on(table.expires_at)]
+  table => [
+    index('IDX_web_session_revoked_sessions_expires_at').on(table.expires_at),
+    index('IDX_web_session_revoked_sessions_kilo_user_id').on(table.kilo_user_id).concurrently(),
+  ]
 );
 
 export type WebSessionRevokedSession = typeof web_session_revoked_sessions.$inferSelect;

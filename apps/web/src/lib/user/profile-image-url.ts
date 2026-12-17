@@ -1,5 +1,6 @@
 const MAX_IMAGE_URL_LENGTH = 2048;
 const MAX_SEARCHABLE_DISPLAY_NAME_LENGTH = 200;
+export const MAX_SELF_SERVE_DISPLAY_NAME_LENGTH = 100;
 const CONTROL_OR_FORMAT_RE = /[\p{Cc}\p{Cf}]/u;
 const PLACEHOLDER_DISPLAY_NAME_RE = /^(undefined|null)(\s+(undefined|null))?$/i;
 const IPV4_LITERAL_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
@@ -166,5 +167,58 @@ export function backfillSearchableDisplayName(
   ) {
     return null;
   }
+  return trimmedIncoming;
+}
+
+export function validateEditableDisplayName(
+  value: string
+): { ok: true; value: string } | { ok: false; error: string } {
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return { ok: false, error: 'Display name is required' };
+  }
+  if (trimmed.length > MAX_SELF_SERVE_DISPLAY_NAME_LENGTH) {
+    return {
+      ok: false,
+      error: `Display name must be ${MAX_SELF_SERVE_DISPLAY_NAME_LENGTH} characters or fewer`,
+    };
+  }
+  if (/[@＠]/u.test(trimmed)) {
+    return { ok: false, error: 'Display name cannot contain @' };
+  }
+  if (!isSearchableDisplayName(trimmed)) {
+    return { ok: false, error: 'Enter a valid display name' };
+  }
+  return { ok: true, value: trimmed };
+}
+
+/**
+ * Syncs `kilocode_users.google_user_name` from an interactive WorkOS SSO profile.
+ * When `userEdited` is false, valid non-fallback IdP renames replace the stored name.
+ * When `userEdited` is true, the user's chosen name is preserved unless it is non-searchable.
+ */
+export function syncSsoDisplayName(
+  existingName: unknown,
+  incomingName: unknown,
+  email?: string | null | readonly (string | null | undefined)[],
+  options: { userEdited: boolean; incomingHandle?: string | null } = { userEdited: false }
+): string | null {
+  if (options.userEdited) {
+    return backfillSearchableDisplayName(existingName, incomingName, email, options.incomingHandle);
+  }
+  if (typeof incomingName !== 'string' || !isSearchableDisplayName(incomingName)) return null;
+  const trimmedIncoming = incomingName.trim();
+  if (isEmailLocalPartFallback(trimmedIncoming, email)) {
+    return null;
+  }
+  if (
+    typeof options.incomingHandle === 'string' &&
+    options.incomingHandle.trim().length > 0 &&
+    trimmedIncoming.toLowerCase() === options.incomingHandle.trim().toLowerCase()
+  ) {
+    return null;
+  }
+  const existingTrimmed = typeof existingName === 'string' ? existingName.trim() : '';
+  if (existingTrimmed === trimmedIncoming) return null;
   return trimmedIncoming;
 }

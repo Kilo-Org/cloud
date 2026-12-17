@@ -653,6 +653,12 @@ export const kilocode_users = pgTable(
      * usage": accounts that predate the column start false even when they have usage.
      */
     has_usage: boolean().default(false).notNull(),
+
+    /**
+     * Set when the user explicitly edits their display name via profile settings. Null means
+     * interactive WorkOS SSO sign-ins may keep `google_user_name` synced with IdP renames.
+     */
+    display_name_edited_at: timestamp({ withTimezone: true, mode: 'string' }),
   },
   table => [
     unique('UQ_b1afacbcf43f2c7c4cb9f7e7faa').on(table.google_user_email),

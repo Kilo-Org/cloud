@@ -24,7 +24,11 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
-import { backfillSearchableDisplayName, validHttpsImageUrl } from './profile-image-url';
+import {
+  backfillSearchableDisplayName,
+  syncSsoDisplayName,
+  validHttpsImageUrl,
+} from './profile-image-url';
 import { webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
 import { webMirrorAccountOperator } from '@kilocode/web-shared/lib/uts-bff/account-operator';
 import { runAfterResponse } from '@/lib/after-response';
@@ -524,12 +528,23 @@ export async function findAndSyncExistingUser(args: CreateOrUpdateUserArgs) {
   const validatedImageUrl = validHttpsImageUrl(args.google_user_image_url);
   const imageUrlChanged =
     validatedImageUrl !== null && existingUser.google_user_image_url !== validatedImageUrl;
-  const backfilledName = backfillSearchableDisplayName(
-    existingUser.google_user_name,
-    args.google_user_name,
-    [existingUser.google_user_email, args.google_user_email],
-    args.display_name
-  );
+  const backfilledName =
+    args.provider === 'workos' && args.hosted_domain !== null
+      ? syncSsoDisplayName(
+          existingUser.google_user_name,
+          args.google_user_name,
+          [existingUser.google_user_email, args.google_user_email],
+          {
+            userEdited: existingUser.display_name_edited_at !== null,
+            incomingHandle: args.display_name,
+          }
+        )
+      : backfillSearchableDisplayName(
+          existingUser.google_user_name,
+          args.google_user_name,
+          [existingUser.google_user_email, args.google_user_email],
+          args.display_name
+        );
   if (hostedDomainChanged || imageUrlChanged || backfilledName !== null) {
     await db
       .update(kilocode_users)
@@ -801,11 +816,21 @@ export async function settleWorkosMethod(
     (removed.length === 0 ||
       removed.some(row => !hasPagesVerifiedPrimaryAddress(user.google_user_email, [row])));
   const validatedImageUrl = validHttpsImageUrl(args.google_user_image_url);
-  const backfilledName = backfillSearchableDisplayName(
-    user.google_user_name,
-    args.google_user_name,
-    [user.google_user_email, args.google_user_email]
-  );
+  const backfilledName =
+    args.hosted_domain !== null
+      ? syncSsoDisplayName(
+          user.google_user_name,
+          args.google_user_name,
+          [user.google_user_email, args.google_user_email],
+          {
+            userEdited: user.display_name_edited_at !== null,
+            incomingHandle: args.display_name,
+          }
+        )
+      : backfillSearchableDisplayName(user.google_user_name, args.google_user_name, [
+          user.google_user_email,
+          args.google_user_email,
+        ]);
   const [linked] = await tx
     .insert(user_auth_provider)
     .values({
@@ -2066,6 +2091,7 @@ export async function anonymizeCloudUserData(
       normalized_email: null,
       email_domain: null,
       google_user_name: 'Deleted User',
+      display_name_edited_at: null,
       google_user_image_url: '',
       hosted_domain: null,
       linkedin_url: null,

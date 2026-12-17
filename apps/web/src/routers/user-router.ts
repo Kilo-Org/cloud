@@ -22,6 +22,10 @@ import {
 } from '@/lib/user';
 import { capitalize } from '@/lib/utils';
 import {
+  isSearchableDisplayName,
+  MAX_SELF_SERVE_DISPLAY_NAME_LENGTH,
+} from '@/lib/user/profile-image-url';
+import {
   sendAccountDeletionConfirmationEmail,
   sendAccountDeletionSupportNotification,
   sendSignInCodeEmail,
@@ -2097,6 +2101,21 @@ export const userRouter = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.profileWrite })
     .input(
       z.object({
+        display_name: z
+          .string()
+          .trim()
+          .min(1, 'Display name is required')
+          .max(
+            MAX_SELF_SERVE_DISPLAY_NAME_LENGTH,
+            `Display name must be ${MAX_SELF_SERVE_DISPLAY_NAME_LENGTH} characters or fewer`
+          )
+          .refine(val => !/[@＠]/u.test(val), {
+            message: 'Display name cannot contain @',
+          })
+          .refine(val => isSearchableDisplayName(val), {
+            message: 'Enter a valid display name',
+          })
+          .optional(),
         linkedin_url: z
           .string()
           .url()
@@ -2117,6 +2136,10 @@ export const userRouter = createTRPCRouter({
     )
     .mutation(async ({ ctx, input }) => {
       const updates: Partial<typeof kilocode_users.$inferInsert> = {};
+      if (input.display_name !== undefined) {
+        updates.google_user_name = input.display_name;
+        updates.display_name_edited_at = new Date().toISOString();
+      }
       if (input.linkedin_url !== undefined) updates.linkedin_url = input.linkedin_url;
       if (input.github_url !== undefined) updates.github_url = input.github_url;
 

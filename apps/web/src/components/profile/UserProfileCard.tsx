@@ -88,9 +88,10 @@ export function UserProfileCard({
       <EditProfileDialog
         open={editDialogOpen}
         onOpenChange={setEditDialogOpen}
+        displayName={name}
         linkedinUrl={linkedinUrl}
         githubUrl={githubUrl}
-        githubLinkedViaOAuth={!!githubOAuthDisplayName}
+        githubLinkedViaOAuth={githubOAuthDisplayName !== null}
       />
     </>
   );

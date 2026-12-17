@@ -1,5 +1,6 @@
 import { exportJWK, generateKeyPair, type JWTPayload, SignJWT } from 'jose';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { IdentityStoreError } from '../../src/db/client';
 import {
   clearOidcJwksCache,
   fetchIssuerJwks,
@@ -55,11 +56,28 @@ async function signSet(
     .sign(header.key ?? signingKey);
 }
 
-function post(body: string, contentType = 'application/secevent+jwt'): Request {
+function post(
+  body: string,
+  contentType = 'application/secevent+jwt',
+  address = '198.51.100.7'
+): Request {
   return new Request(`${AUDIENCE}/ssf/events`, {
     method: 'POST',
-    headers: { 'Content-Type': contentType, Accept: 'application/json' },
+    headers: {
+      'Content-Type': contentType,
+      Accept: 'application/json',
+      'CF-Connecting-IP': address,
+    },
     body,
+  });
+}
+
+function storeError(failure: 'retryable' | 'permanent') {
+  return new IdentityStoreError(failure, {
+    sqlState: failure === 'retryable' ? '40001' : '22023',
+    constraint: undefined,
+    table: undefined,
+    systemCode: undefined,
   });
 }
 
@@ -69,6 +87,7 @@ function harness(
     publish?: 'published' | 'unpublished';
     noStore?: true;
     transmitter?: SsfTransmitter;
+    storeFailure?: 'retryable' | 'permanent';
   } = {}
 ) {
   const lookups: SubjectLookup[] = [];
@@ -93,6 +112,7 @@ function harness(
             return options.accounts ?? ['acct-1'];
           },
           applyOperations: async inputs => {
+            if (options.storeFailure !== undefined) throw storeError(options.storeFailure);
             applied.push(...inputs);
             return inputs.map((input): OperationRow => ({
               outcome: 'applied',
@@ -112,6 +132,7 @@ function harness(
             return options.publish ?? 'published';
           },
         },
+    refusals: new Map(),
     nowSeconds: () => NOW,
   };
   return { deps, lookups, asked, applied, published, jwksRefreshes };
@@ -275,6 +296,23 @@ describe('SSF push receiver: CAEP events end sessions through the subject operat
     const unbound = harness({ noStore: true });
     expect((await handleSsfEvents(post(await signSet()), unbound.deps)).status).toBe(503);
   });
+
+  it('answers 503 for a retryable store failure and 500 for a permanent one', async () => {
+    const retryable = await handleSsfEvents(
+      post(await signSet()),
+      harness({ storeFailure: 'retryable' }).deps
+    );
+    expect(retryable.status).toBe(503);
+    expect(retryable.headers.get('Retry-After')).toBe('2');
+
+    const permanent = await handleSsfEvents(
+      post(await signSet()),
+      harness({ storeFailure: 'permanent' }).deps
+    );
+    expect(permanent.status).toBe(500);
+    expect(permanent.headers.get('Retry-After')).toBeNull();
+    expect(await permanent.json()).toMatchObject({ err: 'internal_error' });
+  });
 });
 
 describe('SSF push receiver: RFC 8935 errors for invalid SETs', () => {
@@ -340,6 +378,47 @@ describe('SSF push receiver: RFC 8935 errors for invalid SETs', () => {
         err: 'invalid_request',
       });
       expect(h.applied).toEqual([]);
+    }
+  });
+
+  it('refuses a future-dated iat beyond the clock skew, and admits one within it', async () => {
+    for (const ahead of [60, 300, 24 * 60 * 60]) {
+      const h = harness();
+      const token = await signSet({ iat: NOW + ahead });
+      expect(await errorOf(await handleSsfEvents(post(token), h.deps))).toMatchObject({
+        err: 'invalid_request',
+      });
+      expect(h.applied).toEqual([]);
+    }
+    const h = harness();
+    expect((await handleSsfEvents(post(await signSet({ iat: NOW + 20 })), h.deps)).status).toBe(
+      202
+    );
+  });
+
+  it('answers 429 to a writer after 30 refused SETs a minute, and only to that writer', async () => {
+    const h = harness();
+    const untrusted = await signSet({ iss: 'https://attacker.example.com' });
+    for (let refused = 0; refused < 30; refused += 1) {
+      expect((await handleSsfEvents(post(untrusted), h.deps)).status).toBe(400);
+    }
+    const limited = await handleSsfEvents(post(await signSet()), h.deps);
+    expect(limited.status).toBe(429);
+    expect(Number(limited.headers.get('Retry-After'))).toBeGreaterThan(0);
+    expect(h.applied).toEqual([]);
+
+    const other = await handleSsfEvents(
+      post(await signSet(), 'application/secevent+jwt', '203.0.113.9'),
+      h.deps
+    );
+    expect(other.status).toBe(202);
+  });
+
+  it('never counts accepted SETs against the writer', async () => {
+    const h = harness();
+    const token = await signSet();
+    for (let sent = 0; sent < 40; sent += 1) {
+      expect((await handleSsfEvents(post(token), h.deps)).status).toBe(202);
     }
   });
 

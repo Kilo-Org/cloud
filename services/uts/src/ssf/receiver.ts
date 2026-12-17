@@ -6,9 +6,11 @@ import { decodeUnverifiedOidcIssuer } from '../oidc-exchange/verify-jwt';
 import { type MediaBodyRead, readMediaBody } from '../request-body';
 import { jsonResponse } from '../responses';
 import type { FeedPublish } from '../revocation/publish';
+import { anonymousWriter, requestNetwork } from '../signin/network';
 import { RETRY_AFTER_SECONDS } from '../subjects/operations';
 import { SSF_SIGNAL } from '../subjects/revoke-store';
 import type { OperationInput, OperationRow } from '../subjects/store';
+import { type Window, windowRetryAfter } from '../windows';
 import type { SsfTransmitter } from './config';
 import {
   CAEP_ASSURANCE_LEVEL_CHANGE,
@@ -35,6 +37,14 @@ export const SSF_CONFIGURATION_PATH = '/.well-known/ssf-configuration';
 /** The SSF delivery method URN of push delivery. */
 const PUSH_DELIVERY_METHOD = 'urn:ietf:rfc:8935';
 const MAX_SET_BYTES = 64 * 1024;
+/**
+ * Refused SETs one writer (an IPv4 address or an IPv6 /48, `anonymousWriter`) may send an isolate
+ * a minute before every request from it answers `429`: a transmitter sends valid SETs, so only a
+ * prober spends this, and its key fetches and signature checks stop with it. Accepted SETs and
+ * retryable failures never count.
+ */
+const REFUSALS_PER_MINUTE = 30;
+const WINDOW_MS = 60_000;
 const SESSION_OPERATIONS = ['end-browser-sessions', 'end-device-sessions'] as const;
 
 /** How a subject names its accounts: a provider subject, or a lower-case verified address. */
@@ -56,6 +66,8 @@ export type SsfDeps = {
   jwks(issuer: string, forceRefresh: boolean): Promise<JwksDocument>;
   /** Null until the identity store is bound: a SET that would end sessions answers 503. */
   store: SsfStore | null;
+  /** Each writer's refused SETs this minute, per isolate (`REFUSALS_PER_MINUTE`). */
+  refusals: Map<string, Window>;
   nowSeconds?: () => number;
 };
 
@@ -263,15 +275,51 @@ async function endSessions(
         sqlState: error.sqlState,
       })
     );
+    // A permanent failure fails the same way on every retry, so it is no `503`.
+    if (error.failure === 'permanent') {
+      return jsonResponse(
+        { err: 'internal_error', description: 'the SET could not be applied' },
+        500
+      );
+    }
     return unavailable();
   }
 }
 
-/** `POST /ssf/events`: one SET by RFC 8935 push delivery. */
+/** The seconds until the writer's refusal window ends once it is spent; null while it is not. */
+function refusalRetryAfter(refusals: Map<string, Window>, writer: string, now: number) {
+  const current = refusals.get(writer);
+  if (current === undefined || now - current.startedAt >= WINDOW_MS) return null;
+  if (current.count < REFUSALS_PER_MINUTE) return null;
+  return Math.min(60, Math.max(1, Math.ceil((current.startedAt + WINDOW_MS - now) / 1000)));
+}
+
+/**
+ * `POST /ssf/events`: one SET by RFC 8935 push delivery. A writer that spent its refusals waits
+ * before its next SET is read; every `400` answer spends one.
+ */
 export async function handleSsfEvents(request: Request, deps: SsfDeps): Promise<Response> {
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }
+  const writer = anonymousWriter(requestNetwork(request).clientIp) ?? 'unknown';
+  const retryAfter = refusalRetryAfter(deps.refusals, writer, Date.now());
+  if (retryAfter !== null) {
+    log({ outcome: 'rate_limited' });
+    return jsonResponse(
+      { err: 'rate_limited', description: 'too many refused SETs; retry later' },
+      429,
+      { 'Retry-After': String(retryAfter) }
+    );
+  }
+  const response = await receiveSet(request, deps);
+  if (response.status === 400) {
+    windowRetryAfter(deps.refusals, REFUSALS_PER_MINUTE, writer, Date.now());
+  }
+  return response;
+}
+
+async function receiveSet(request: Request, deps: SsfDeps): Promise<Response> {
   const body = await readMediaBody(request, 'secevent', MAX_SET_BYTES);
   if (body.status !== 'ok') return setError('invalid_request', BODY_PROBLEMS[body.status]);
   const token = body.text.trim();

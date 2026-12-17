@@ -6,8 +6,12 @@ import { identityStoreBinding } from '../grants/binding';
 import { fetchIssuerJwks } from '../oidc-exchange/ssrf-jwks';
 import { subjectDeps } from '../subjects/deps';
 import type { OperationRow } from '../subjects/store';
+import type { Window } from '../windows';
 import type { SsfTransmitter } from './config';
 import type { SsfDeps, SubjectLookup } from './receiver';
+
+/** The isolate's refusal windows of `POST /ssf/events`: plain data, never a Promise. */
+const refusals = new Map<string, Window>();
 
 /** At most this many accounts answer one subject; a verified address names one live account. */
 const MAX_ACCOUNTS_PER_SUBJECT = 8;
@@ -72,5 +76,6 @@ export function ssfDeps(
               }),
             publish: subjects.publish,
           },
+    refusals,
   };
 }

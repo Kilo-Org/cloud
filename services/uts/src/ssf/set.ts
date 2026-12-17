@@ -94,7 +94,9 @@ function joseFailure(error: unknown): SetVerification {
 /**
  * Verifies a SET against the transmitter's key set: an asymmetric signature, the `secevent+jwt`
  * type, the issuer, this receiver's audience, `iat` within `SET_MAX_AGE_SECONDS`, a `jti`, and
- * exactly one event.
+ * exactly one event. `maxTokenAge` also refuses an `iat` more than `CLOCK_SKEW_SECONDS` in the
+ * future (`jose` raises `JWTClaimValidationFailed` for `iat`, which answers `invalid_request`), so
+ * a future-dated SET cannot stretch its own replay window.
  */
 export async function verifySet(
   token: string,

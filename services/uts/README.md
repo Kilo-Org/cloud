@@ -1942,9 +1942,11 @@ Each request carries one Security Event Token (`Content-Type: application/seceve
 `secevent+jwt`) with exactly one event. The unverified `iss` only selects a configured transmitter:
 any other issuer is `400 invalid_issuer` before a key fetch. The signature is checked against the
 key set the transmitter's `/.well-known/ssf-configuration` names, fetched through the SSRF guards
-of `src/oidc-exchange/ssrf-jwks.ts`; `aud` must be the UTS issuer and `iat` at most 24 hours old.
-An invalid SET answers `400 { err, description }` (`invalid_request`, `invalid_issuer`,
-`invalid_key`, `invalid_audience`); a valid one answers `202`.
+of `src/oidc-exchange/ssrf-jwks.ts`; `aud` must be the UTS issuer and `iat` at most 24 hours old
+and at most 30 seconds in the future. An invalid SET answers `400 { err, description }`
+(`invalid_request`, `invalid_issuer`, `invalid_key`, `invalid_audience`); a valid one answers
+`202`. Each isolate allows one writer (an IPv4 address or an IPv6 /48) 30 refused SETs a minute;
+after that every request from it answers `429` with `Retry-After` before its body is read.
 
 `session-revoked`, `credential-change` (other than `create`), `assurance-level-change` with
 `change_direction: decrease` and `device-compliance-change` to `not-compliant` end every browser
@@ -1956,8 +1958,8 @@ connection); `email` matches the address that provider verified on such a method
 (`verified_email`), never the account's primary email; a `complex` subject is read through
 `user`. The operation id derives from the issuer, `jti`, operation and account, so a retransmitted
 SET replays its stored result. The SSF `verification` event and every other event are accepted and
-change nothing. A store or feed failure, or an unreachable key set, answers `503` with
-`Retry-After`.
+change nothing. A retryable store failure, a feed failure, or an unreachable key set answers `503`
+with `Retry-After`; a permanent store failure answers `500`.
 
 ## Tests
 

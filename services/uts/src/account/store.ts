@@ -89,6 +89,7 @@ export type CreateBotKeyInput = OrgSession & {
   lastFour: string;
   scope: string;
   lifetimeDays: number;
+  botUserId?: string;
 };
 export type CreateBotKeyResult =
   | ({ outcome: 'created' } & CreatedCredential)

@@ -1,10 +1,15 @@
 import { describe, expect, it, jest } from '@jest/globals';
+import { sql, type SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import {
   computeCreditLotAllocations,
   computeExpiration,
   earliestUnexpiredExpiry,
+  reconcileCreditExpirationsInTransaction,
+  type DrizzleTransaction,
   type ExpiringTransaction,
 } from './credit-expiration';
+import { credit_transactions } from './schema';
 
 type Entity = { id: string; microdollars_used: number };
 type LotInit = Partial<ExpiringTransaction> & {
@@ -441,4 +446,236 @@ describe('credit expiration structural work bounds', () => {
       parseSpy.mockRestore();
     }
   });
+});
+
+type RecordedSelect = {
+  table: unknown;
+  where: SQL | null;
+  lateralQuery: unknown;
+  lateralCondition: SQL | null;
+  lock: string | null;
+};
+
+type RecordedInsert = { table: unknown; rows: unknown[] };
+type RecordedUpdate = {
+  table: unknown;
+  values: Record<string, unknown>;
+  where: SQL | null;
+};
+
+function createReconcileTx(fixture: {
+  entity: Record<string, unknown>;
+  lots: ExpiringTransaction[];
+}) {
+  const selects: RecordedSelect[] = [];
+  const inserts: RecordedInsert[] = [];
+  const updates: RecordedUpdate[] = [];
+  const executes: SQL[] = [];
+  const tx = {
+    select(selection: unknown) {
+      void selection;
+      const call: RecordedSelect = {
+        table: null,
+        where: null,
+        lateralQuery: null,
+        lateralCondition: null,
+        lock: null,
+      };
+      const builder = {
+        from(table: unknown) {
+          call.table = table;
+          return builder;
+        },
+        where(condition: SQL) {
+          call.where = condition;
+          return builder;
+        },
+        for(lock: string) {
+          call.lock = lock;
+          return builder;
+        },
+        leftJoinLateral(query: unknown, condition: SQL) {
+          call.lateralQuery = query;
+          call.lateralCondition = condition;
+          return builder;
+        },
+        limit(_count: number) {
+          return builder;
+        },
+        as(aliasName: string) {
+          const whereSql = call.where ?? sql`true`;
+          const subquerySql = sql`(select "processed_expiration"."original_transaction_id", "processed_expiration"."credit_category" from "credit_transactions" "processed_expiration" where ${whereSql} limit 1)`;
+          return {
+            credit_category: sql.raw(`"${aliasName}"."credit_category"`),
+            original_transaction_id: sql.raw(`"${aliasName}"."original_transaction_id"`),
+            getSQL() {
+              return subquerySql;
+            },
+          };
+        },
+        then<TResult1 = unknown, TResult2 = never>(
+          onfulfilled?: ((value: unknown) => TResult1 | PromiseLike<TResult1>) | null,
+          onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
+        ): Promise<TResult1 | TResult2> {
+          selects.push(call);
+          const rows =
+            call.table === credit_transactions && call.lock === null
+              ? fixture.lots
+              : [fixture.entity];
+          return Promise.resolve(rows).then(onfulfilled, onrejected);
+        },
+      };
+      return builder;
+    },
+    insert(table: unknown) {
+      return {
+        values(rows: unknown[]) {
+          inserts.push({ table, rows });
+          return Promise.resolve();
+        },
+      };
+    },
+    execute(statement: SQL) {
+      executes.push(statement);
+      return Promise.resolve();
+    },
+    update(table: unknown) {
+      return {
+        set(values: Record<string, unknown>) {
+          return {
+            where(condition: SQL) {
+              updates.push({ table, values, where: condition });
+              return Promise.resolve();
+            },
+          };
+        },
+      };
+    },
+  };
+  return { tx: tx as unknown as DrizzleTransaction, selects, inserts, updates, executes };
+}
+
+const reconcileDialect = new PgDialect();
+function queryOf(value: unknown) {
+  const getSql = (value as { getSQL?: () => SQL }).getSQL;
+  const statement = typeof getSql === 'function' ? getSql.call(value) : (value as SQL);
+  return reconcileDialect.sqlToQuery(statement);
+}
+
+describe('credit expiration reconciliation query plan', () => {
+  const RECONCILE_NOW = new Date('2026-05-01T00:00:00.000Z');
+  const DUE_AT = '2026-04-01T00:00:00.000Z';
+  const FUTURE_AT = '2026-06-01T00:00:00.000Z';
+
+  const lots = [
+    makeLot({
+      id: 'lot-due',
+      amount_microdollars: 100,
+      expiration_baseline_microdollars_used: 0,
+      expiry_date: DUE_AT,
+    }),
+    makeLot({
+      id: 'lot-future',
+      amount_microdollars: 50,
+      expiration_baseline_microdollars_used: 0,
+      expiry_date: FUTURE_AT,
+    }),
+    makeLot({
+      id: 'lot-never',
+      amount_microdollars: 25,
+      expiration_baseline_microdollars_used: 0,
+      expiry_date: null,
+    }),
+  ];
+
+  it.each(['user', 'organization'] as const)(
+    'loads open lots in a single positive-only query for %s owners',
+    async type => {
+      const owner = { type, id: type === 'user' ? 'user-1' : 'org-1' };
+      const entity = {
+        id: owner.id,
+        microdollars_used: 0,
+        total_microdollars_acquired: 175,
+        next_credit_expiration_at: DUE_AT,
+      };
+      const { tx, selects, inserts, updates, executes } = createReconcileTx({ entity, lots });
+
+      const state = await reconcileCreditExpirationsInTransaction(owner, tx, RECONCILE_NOW);
+
+      const entitySelects = selects.filter(call => call.lock === 'no key update');
+      expect(entitySelects).toHaveLength(1);
+      const lotSelects = selects.filter(call => call.table === credit_transactions);
+      expect(lotSelects).toHaveLength(1);
+      const lotSelect = lotSelects[0];
+      if (!lotSelect) throw new Error('missing open-lot select');
+
+      const whereQuery = queryOf(lotSelect.where);
+      expect(whereQuery.sql).toContain('"credit_transactions"."amount_microdollars" > 0');
+      expect(whereQuery.sql).toContain('"expired_credits"."original_transaction_id" is null');
+      if (type === 'user') {
+        expect(whereQuery.sql).toContain('"credit_transactions"."kilo_user_id" = $1');
+        expect(whereQuery.sql).toContain('"credit_transactions"."organization_id" is null');
+      } else {
+        expect(whereQuery.sql).toContain('"credit_transactions"."organization_id" = $1');
+      }
+      expect(whereQuery.params).toEqual([owner.id]);
+      expect(whereQuery.sql).not.toContain('"credit_transactions"."expiry_date"');
+
+      const lateralQuery = queryOf(lotSelect.lateralQuery);
+      expect(lateralQuery.sql).toContain(
+        '"processed_expiration"."original_transaction_id" = "credit_transactions"."id"'
+      );
+      expect(lateralQuery.sql).toMatch(/limit/i);
+      const lateralCondition = queryOf(lotSelect.lateralCondition);
+      expect(lateralCondition.params).toEqual([
+        'credits_expired',
+        'orb_credit_expired',
+        'orb_credit_voided',
+      ]);
+
+      expect(state.total_microdollars_acquired).toBe(75);
+      expect(state.next_credit_expiration_at).toBe(FUTURE_AT);
+      expect(executes).toHaveLength(0);
+      expect(inserts).toHaveLength(1);
+      expect(inserts[0]?.rows).toHaveLength(1);
+      const expiredInsert = inserts[0]?.rows[0] as Record<string, unknown>;
+      expect(expiredInsert).toMatchObject({
+        amount_microdollars: -100,
+        credit_category: 'credits_expired',
+        original_transaction_id: 'lot-due',
+        kilo_user_id: type === 'user' ? owner.id : 'system',
+      });
+      expect('organization_id' in expiredInsert).toBe(type === 'organization');
+      if (type === 'organization') {
+        expect(expiredInsert.organization_id).toBe(owner.id);
+      }
+      expect(updates).toHaveLength(1);
+      expect(updates[0]?.values.next_credit_expiration_at).toBe(FUTURE_AT);
+    }
+  );
+
+  it.each(['user', 'organization'] as const)(
+    'skips the credit_transactions scan when onlyIfDue is not due for %s owners',
+    async type => {
+      const owner = { type, id: type === 'user' ? 'user-1' : 'org-1' };
+      const entity = {
+        id: owner.id,
+        microdollars_used: 0,
+        total_microdollars_acquired: 100,
+        next_credit_expiration_at: FUTURE_AT,
+      };
+      const { tx, selects, inserts, updates } = createReconcileTx({ entity, lots });
+
+      const state = await reconcileCreditExpirationsInTransaction(owner, tx, RECONCILE_NOW, {
+        onlyIfDue: true,
+      });
+
+      expect(state).toEqual(entity);
+      expect(selects).toHaveLength(1);
+      expect(selects[0]?.lock).toBe('no key update');
+      expect(selects.filter(call => call.table === credit_transactions)).toHaveLength(0);
+      expect(inserts).toHaveLength(0);
+      expect(updates).toHaveLength(0);
+    }
+  );
 });

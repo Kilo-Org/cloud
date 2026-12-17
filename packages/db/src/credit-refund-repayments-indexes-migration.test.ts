@@ -137,6 +137,8 @@ describe('credit transactions refund principal indexes', () => {
       'IDX_credit_transactions_unique_category',
       'IDX_credit_transactions_user_refund_principal',
       'IDX_credit_transactions_org_refund_principal',
+      'IDX_credit_transactions_user_positive_lots',
+      'IDX_credit_transactions_org_positive_lots',
     ]);
     expect(indexes.get('IDX_credit_transactions_kilo_user_id')).toEqual({
       columns: ['kilo_user_id'],

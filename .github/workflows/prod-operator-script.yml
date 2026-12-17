@@ -20,6 +20,7 @@ on:
           - revoke-device-sessions-for-secret-rotation
           - backfill-free-trial-end-at
           - cleanup-stale-membership-removals
+          - bind-directory-root-organization
           - health-check
           - backfill-workos-display-names
 

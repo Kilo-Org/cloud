@@ -429,11 +429,11 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
         if (callerMembership.kind === 'unavailable') {
           return failed(
             new IdentityStoreError('retryable', {
-  sqlState: undefined,
-  constraint: undefined,
-  table: undefined,
-  systemCode: 'orgs_unavailable',
-}),
+              sqlState: undefined,
+              constraint: undefined,
+              table: undefined,
+              systemCode: 'orgs_unavailable',
+            }),
             orgField.status === 'present' ? submittedOrg : undefined
           );
         }
@@ -448,11 +448,11 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
         if (saMembership.kind === 'unavailable') {
           return failed(
             new IdentityStoreError('retryable', {
-  sqlState: undefined,
-  constraint: undefined,
-  table: undefined,
-  systemCode: 'orgs_unavailable',
-}),
+              sqlState: undefined,
+              constraint: undefined,
+              table: undefined,
+              systemCode: 'orgs_unavailable',
+            }),
             orgField.status === 'present' ? submittedOrg : undefined
           );
         }

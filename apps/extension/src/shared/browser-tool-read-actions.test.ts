@@ -68,7 +68,6 @@ const createSession = ({
   runtimeResult,
   screenshot = 'QUJD',
   timeOrigin,
-  webMcpTools,
 }: {
   attachError?: Error;
   axNodes?: BrowserAriaNode[];
@@ -87,7 +86,6 @@ const createSession = ({
   runtimeResult?: (expression: string) => Record<string, unknown>;
   screenshot?: string;
   timeOrigin?: number;
-  webMcpTools?: { description?: string; name?: string; title?: string }[];
 } = {}): {
   commands: RecordedCommand[];
   freshRequests: string[];
@@ -171,10 +169,6 @@ const createSession = ({
           return { result: { value: timeOrigin } };
         }
 
-        if (expression.includes('modelContext')) {
-          return { result: { value: JSON.stringify({ tools: webMcpTools ?? [] }) } };
-        }
-
         if (runtimeResult !== undefined) {
           return runtimeResult(expression);
         }
@@ -210,10 +204,10 @@ const networkRequest = (
 
 describe('read browser tool names', () => {
   it('covers the whole read-only surface and accepts the kilo_ prefix', () => {
-    expect(READ_BROWSER_TOOL_NAMES).toHaveLength(8);
+    expect(READ_BROWSER_TOOL_NAMES).toHaveLength(7);
     expect(isReadBrowserToolName('browser_snapshot')).toBe(true);
     expect(isReadBrowserToolName('browser_click')).toBe(false);
-    expect(READ_BROWSER_TOOL_NAMES).toContain('browser_webmcp_list');
+    expect(READ_BROWSER_TOOL_NAMES).not.toContain('browser_webmcp_list');
   });
 
   it('rejects an unknown tool without throwing', async () => {
@@ -223,6 +217,17 @@ describe('read browser tool names', () => {
     expect(result.ok).toBe(false);
     expect(result).toMatchObject({
       error: expect.stringContaining('Unknown read-only browser tool'),
+    });
+  });
+
+  it('rejects browser_webmcp_list because the page-actions family owns it', async () => {
+    const { session } = createSession();
+    const result = await runReadBrowserTool('browser_webmcp_list', {}, session);
+
+    expect(isReadBrowserToolName('browser_webmcp_list')).toBe(false);
+    expect(result).toStrictEqual({
+      error: 'Unknown read-only browser tool: browser_webmcp_list.',
+      ok: false,
     });
   });
 });
@@ -1697,24 +1702,5 @@ describe('browser_network_request', () => {
 
     expect(result.ok).toBe(false);
     expect(result).toMatchObject({ error: expect.stringContaining('No request #9') });
-  });
-});
-
-describe('browser_webmcp_list', () => {
-  it('lists the tools the page registered', async () => {
-    const { session } = createSession({
-      webMcpTools: [{ description: 'Does a thing', name: 'do_thing', title: 'Do thing' }],
-    });
-
-    const result = await runReadBrowserTool('browser_webmcp_list', {}, session);
-
-    expect(String(result.ok ? result.value : '')).toContain('1. do_thing — Do thing: Does a thing');
-  });
-
-  it('returns the empty sentinel', async () => {
-    const { session } = createSession();
-    const result = await runReadBrowserTool('browser_webmcp_list', {}, session);
-
-    expect(result).toMatchObject({ ok: true, value: 'No WebMCP tools.' });
   });
 });

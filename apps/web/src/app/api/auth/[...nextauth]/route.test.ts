@@ -19,6 +19,13 @@ jest.mock('@/lib/auth/legacy-browser-attempt', () => ({
     mockWithLegacyBrowserAttempt(...args),
 }));
 
+const mockPeekAccountLinkingSession = jest.fn();
+
+jest.mock('@/lib/account-linking-session', () => ({
+  ...jest.requireActual('@/lib/account-linking-session'),
+  peekAccountLinkingSession: () => mockPeekAccountLinkingSession(),
+}));
+
 const mockGetBrowserSessionState = jest.fn();
 const mockReadBrowserAuthority = jest.fn();
 
@@ -61,6 +68,7 @@ beforeEach(() => {
   );
   mockGetBrowserSessionState.mockResolvedValue({ status: 'signed_out' });
   mockReadBrowserAuthority.mockReset().mockResolvedValue({ kind: 'initial' });
+  mockPeekAccountLinkingSession.mockReset().mockResolvedValue(null);
 });
 
 afterEach(() => {
@@ -398,19 +406,81 @@ describe('GET /api/auth/[...nextauth]', () => {
     }
   );
 
-  test('a provider sign-in POST with a pending account link stays on the link check', async () => {
-    const response = await POST(
+  const linkSignInPost = (cookie: string) =>
+    POST(
       new NextRequest('https://app.kilo.ai/api/auth/signin/google', {
         method: 'POST',
-        headers: { origin: 'https://app.kilo.ai', cookie: 'account-linking-session=fixture' },
+        headers: { origin: 'https://app.kilo.ai', cookie },
         body: new URLSearchParams({ callbackUrl: '/profile', json: 'true' }),
       }),
       context(['signin', 'google'])
     );
+
+  test.each([
+    ['a pending account link for this provider', 'account-linking-session=fixture', 'google'],
+    ['an account-linking session that cannot be read', 'account-linking-session=fixture', 'throw'],
+  ])('a provider sign-in POST with %s stays on the link check', async (_case, cookie, target) => {
+    if (target === 'throw') mockPeekAccountLinkingSession.mockRejectedValue(new Error('fixture'));
+    else
+      mockPeekAccountLinkingSession.mockResolvedValue({
+        session: { targetProvider: target },
+        fingerprint: 'fixture',
+      });
+    mockWithLegacyBrowserAttempt.mockImplementationOnce(async () =>
+      Response.json({}, { status: 503 })
+    );
+    const response = await linkSignInPost(cookie);
     expect(response.status).toBe(503);
+    expect(mockWithLegacyBrowserAttempt).toHaveBeenCalledTimes(1);
     expect(mockWithLegacyBrowserAttempt.mock.calls[0]?.[3]).toBe('link');
+  });
+
+  test.each([
+    ['an expired or malformed account-linking session', null],
+    [
+      "another provider's account-linking session",
+      { session: { targetProvider: 'github' }, fingerprint: 'fixture' },
+    ],
+  ])('a provider sign-in POST with %s starts at UTS', async (_case, pending) => {
+    mockPeekAccountLinkingSession.mockResolvedValue(pending);
+    const response = await linkSignInPost('account-linking-session=fixture');
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      url: 'https://app.kilo.ai/api/auth/uts/start?callbackPath=%2Fprofile',
+    });
+    expect(mockWithLegacyBrowserAttempt).not.toHaveBeenCalled();
     expect(mockNextAuthHttpHandler).not.toHaveBeenCalled();
   });
+
+  test.each(['ended', 'stale', 'unbound'])(
+    'a provider sign-in POST from a signed-out browser whose binding is %s starts at UTS',
+    async kind => {
+      mockReadBrowserAuthority.mockResolvedValue({ kind });
+      const response = await linkSignInPost(
+        'kilo-web-authority-fixture=value; __Host-kilo-web-binding-fixture=value'
+      );
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({
+        url: 'https://app.kilo.ai/api/auth/uts/start?callbackPath=%2Fprofile',
+      });
+      expect(mockWithLegacyBrowserAttempt).not.toHaveBeenCalled();
+    }
+  );
+
+  test.each(['current', 'recoverable'])(
+    'a provider sign-in POST from a browser whose binding is %s stays on the link check',
+    async kind => {
+      mockReadBrowserAuthority.mockResolvedValue({ kind });
+      mockWithLegacyBrowserAttempt.mockImplementationOnce(async () =>
+        Response.json({}, { status: 503 })
+      );
+      const response = await linkSignInPost(
+        'kilo-web-authority-fixture=value; __Host-kilo-web-binding-fixture=value'
+      );
+      expect(response.status).toBe(503);
+      expect(mockWithLegacyBrowserAttempt.mock.calls[0]?.[3]).toBe('link');
+    }
+  );
 
   test('a magic link POST reaches the NextAuth email callback inside an issue attempt', async () => {
     // The email credentials provider authorizes only inside a browser attempt, so the callback

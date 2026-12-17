@@ -43,7 +43,7 @@ import {
   utsBrowserSessionEnvironment,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
-import { LINKING_COOKIE_NAME } from '@/lib/account-linking-session';
+import { LINKING_COOKIE_NAME, peekAccountLinkingSession } from '@/lib/account-linking-session';
 import { NextRequest, NextResponse } from 'next/server';
 
 // GitHub recently started appending `&iss=https://github.com/login/oauth` to
@@ -256,6 +256,13 @@ async function retiredSignupEmailLink(request: NextRequest): Promise<string | nu
   }
 }
 
+/** Authority reads that hold no session: the browser is signed out. */
+const SIGNED_OUT_AUTHORITY_KINDS: Readonly<Partial<Record<BrowserAuthorityRead['kind'], true>>> = {
+  ended: true,
+  stale: true,
+  unbound: true,
+};
+
 async function handlerInner(
   request: NextRequest,
   context: { params: Promise<{ nextauth: string[] }> },
@@ -300,8 +307,11 @@ async function handlerInner(
     if (action === 'providers') return nextAuthHttpHandler(request, context);
     return withLegacyBrowserAttempt(request, nextauth, () => nextAuthHttpHandler(request, context));
   }
-  // A provider sign-in POST is a legacy link only while an account-linking session is pending;
-  // otherwise it is a plain sign-in, which starts at UTS like a navigation.
+  // A provider sign-in POST is a legacy link only while a valid account-linking session for this
+  // provider is pending; otherwise it is a plain sign-in, which starts at UTS like a navigation.
+  // A linking session that cannot be read counts as pending, so the link check decides. A browser
+  // without a session (unbound, or one whose binding ended or went stale) signs in afresh; a
+  // browser that still holds a session keeps the link check.
   const plainSignInPost =
     action === 'signin' &&
     request.method === 'POST' &&
@@ -309,8 +319,14 @@ async function handlerInner(
     provider !== 'email' &&
     provider !== 'passkey' &&
     !scopedOpenAi &&
-    cookieValues(cookie, LINKING_COOKIE_NAME).length === 0 &&
-    !(await isScoped());
+    !(
+      cookieValues(cookie, LINKING_COOKIE_NAME).length !== 0 &&
+      (await peekAccountLinkingSession().then(
+        pending => pending !== null && pending.session.targetProvider === provider,
+        () => true
+      ))
+    ) &&
+    (!(await isScoped()) || SIGNED_OUT_AUTHORITY_KINDS[(await browserAuthority()).kind] === true);
   // Browser sign-in starts at UTS, independent of any older session still on the request.
   if (
     action === 'signin' &&

@@ -5,6 +5,9 @@ import {
   classifyFocusedElement,
   classifyProbeValue,
   classifyTargetElement,
+  SENSITIVE_FIELD_BOXES_PROBE_EXPRESSION,
+  SENSITIVE_TARGET_PROBE_FUNCTION,
+  SENSITIVE_VALUES_PROBE_EXPRESSION,
 } from './browser-agent-probes';
 import type { BrowserToolPageSession } from './browser-tool-snapshot';
 
@@ -124,6 +127,101 @@ const evaluateDomHandlers = (
     },
     ...overrides,
   });
+
+describe('page-side sensitive probes', () => {
+  const valueProbe = (build: (document: Document) => void): readonly string[] => {
+    const dom = new JSDOM('<!doctype html><html><body></body></html>');
+    const { document } = dom.window;
+
+    build(document);
+    // eslint-disable-next-line eslint/no-new-func, typescript-eslint/no-implied-eval, typescript-eslint/no-unsafe-type-assertion -- runs the page-side probe source against a real DOM
+    const run = new Function('document', `return ${SENSITIVE_VALUES_PROBE_EXPRESSION};`) as (
+      document: Document
+    ) => string;
+
+    return (JSON.parse(run(document)) as { values: readonly string[] }).values;
+  };
+
+  it('collects values of every sensitive field kind and skips ordinary fields', () => {
+    expect(
+      valueProbe(document => {
+        const fields: [string, Readonly<Record<string, string>>, string][] = [
+          ['password', { type: 'password' }, 'secret'],
+          ['otp', { autocomplete: 'one-time-code' }, '123456'],
+          ['card-number', { autocomplete: 'cc-number' }, '4111111111111111'],
+          ['cardnumber', { name: 'cardnumber' }, '4222222222222222'],
+          ['cc_exp', { name: 'cc_exp' }, '12/30'],
+          ['plain', { type: 'email' }, 'user@example.com'],
+        ];
+
+        for (const [id, attributes, value] of fields) {
+          const input = document.createElement('input');
+
+          input.id = id;
+          input.value = value;
+          for (const [name, attributeValue] of Object.entries(attributes)) {
+            input.setAttribute(name, attributeValue);
+          }
+          document.body.append(input);
+        }
+      })
+    ).toStrictEqual(['secret', '123456', '4111111111111111', '4222222222222222', '12/30']);
+  });
+
+  it('classifies a target element and its payment form with the shared rules', () => {
+    const dom = new JSDOM(
+      '<!doctype html><html><body><form><input type="password"><button id="submit" type="submit">Go</button></form></body></html>'
+    );
+    const button = queryElement<HTMLElement>(dom.window.document, '#submit');
+    // eslint-disable-next-line eslint/no-new-func, typescript-eslint/no-implied-eval, typescript-eslint/no-unsafe-type-assertion -- runs the page-side probe source against a real DOM
+    const probe = new Function(`return (${SENSITIVE_TARGET_PROBE_FUNCTION});`)() as (
+      this: Element
+    ) => string;
+
+    expect(JSON.parse(probe.call(button))).toStrictEqual({
+      fields: [],
+      paymentFormSubmit: false,
+    });
+
+    const password = queryElement<HTMLElement>(dom.window.document, 'input');
+    const passwordProbe = JSON.parse(probe.call(password)) as { fields: unknown[] };
+
+    expect(passwordProbe.fields).toStrictEqual([{ kind: 'password' }]);
+  });
+
+  it('collects boxes only for visible sensitive fields', () => {
+    const dom = new JSDOM('<!doctype html><html><body></body></html>');
+    const { document } = dom.window;
+    const password = document.createElement('input');
+
+    const rect = { height: 20, left: 5, top: 7, width: 100 } as DOMRect;
+
+    password.type = 'password';
+    password.getBoundingClientRect = () => rect;
+    const plain = document.createElement('input');
+
+    plain.getBoundingClientRect = () => rect;
+    const hidden = document.createElement('input');
+
+    hidden.autocomplete = 'one-time-code';
+    hidden.getBoundingClientRect = () => ({ ...rect, height: 0 });
+    document.body.append(password, plain, hidden);
+    // eslint-disable-next-line eslint/no-new-func, typescript-eslint/no-implied-eval, typescript-eslint/no-unsafe-type-assertion -- runs the page-side probe source against a real DOM
+    const run = new Function(
+      'document',
+      'window',
+      `return ${SENSITIVE_FIELD_BOXES_PROBE_EXPRESSION};`
+    ) as (
+      document: Document,
+      window: { readonly scrollX: number; readonly scrollY: number }
+    ) => string;
+    const payload = JSON.parse(run(dom.window.document, dom.window)) as {
+      boxes: readonly object[];
+    };
+
+    expect(payload.boxes).toStrictEqual([{ height: 20, width: 100, x: 5, y: 7 }]);
+  });
+});
 
 describe('sensitive classification', () => {
   it('classifies a well-formed payload or says the element is plain', () => {

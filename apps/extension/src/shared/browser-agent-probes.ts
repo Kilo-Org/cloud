@@ -234,23 +234,30 @@ export const readFrameHiddenText = async (
 };
 
 /**
+ * The page-side sensitive-field classifier shared by every probe expression.
+ * Evaluating it yields a function returning `password`, `one-time-code`,
+ * `payment`, or `null` for an ordinary field.
+ */
+const SENSITIVE_FIELD_KIND_OF_FUNCTION = `function (input) {
+  var type = String(input.type || '').toLowerCase();
+  if (type === 'password') { return 'password'; }
+  var autocomplete = String(input.getAttribute('autocomplete') || '').toLowerCase().split(/\\s+/);
+  for (var index = 0; index < autocomplete.length; index += 1) {
+    var token = autocomplete[index];
+    if (token === 'one-time-code') { return 'one-time-code'; }
+    if (token.indexOf('cc-') === 0) { return 'payment'; }
+  }
+  var name = String(input.getAttribute('name') || '').toLowerCase();
+  if (/(^|[-_])(cc|card)([-_]|$)/.test(name) || name === 'cardnumber') { return 'payment'; }
+  return null;
+}`;
+
+/**
  * The current values of password, one-time-code and payment fields in one
  * frame, so a value that leaked into tool text is replaced with `[masked]`.
  */
 export const SENSITIVE_VALUES_PROBE_EXPRESSION = `(() => {
-  var kindOf = function (input) {
-    var type = String(input.type || '').toLowerCase();
-    if (type === 'password') { return 'password'; }
-    var autocomplete = String(input.getAttribute('autocomplete') || '').toLowerCase().split(/\\s+/);
-    for (var index = 0; index < autocomplete.length; index += 1) {
-      var token = autocomplete[index];
-      if (token === 'one-time-code') { return 'one-time-code'; }
-      if (token.indexOf('cc-') === 0) { return 'payment'; }
-    }
-    var name = String(input.getAttribute('name') || '').toLowerCase();
-    if (/(^|[-_])(cc|card)([-_]|$)/.test(name) || name === 'cardnumber') { return 'payment'; }
-    return null;
-  };
+  var kindOf = ${SENSITIVE_FIELD_KIND_OF_FUNCTION};
   var values = [];
   var inputs = document.querySelectorAll('input, textarea, select');
   for (var index = 0; index < inputs.length; index += 1) {
@@ -311,19 +318,7 @@ export const RETARGET_TO_CONTROL_FUNCTION = `function (node) {
  */
 export const SENSITIVE_TARGET_PROBE_FUNCTION = `function () {
   var element = (${RETARGET_TO_CONTROL_FUNCTION})(this) || this;
-  var kindOf = function (input) {
-    var type = String(input.type || '').toLowerCase();
-    if (type === 'password') { return 'password'; }
-    var autocomplete = String(input.getAttribute('autocomplete') || '').toLowerCase().split(/\\s+/);
-    for (var index = 0; index < autocomplete.length; index += 1) {
-      var token = autocomplete[index];
-      if (token === 'one-time-code') { return 'one-time-code'; }
-      if (token.indexOf('cc-') === 0) { return 'payment'; }
-    }
-    var name = String(input.getAttribute('name') || '').toLowerCase();
-    if (/(^|[-_])(cc|card)([-_]|$)/.test(name) || name === 'cardnumber') { return 'payment'; }
-    return null;
-  };
+  var kindOf = ${SENSITIVE_FIELD_KIND_OF_FUNCTION};
   var fields = [];
   var candidates = element === this ? [element] : [this, element];
   for (var candidate = 0; candidate < candidates.length; candidate += 1) {
@@ -687,19 +682,7 @@ const sensitiveFieldPresencePayloadSchema = z.object({
  * it as sensitive rather than absent.
  */
 export const SENSITIVE_FIELD_PRESENCE_PROBE_EXPRESSION = `(() => {
-  var kindOf = function (input) {
-    var type = String(input.type || '').toLowerCase();
-    if (type === 'password') { return 'password'; }
-    var autocomplete = String(input.getAttribute('autocomplete') || '').toLowerCase().split(/\\s+/);
-    for (var index = 0; index < autocomplete.length; index += 1) {
-      var token = autocomplete[index];
-      if (token === 'one-time-code') { return 'one-time-code'; }
-      if (token.indexOf('cc-') === 0) { return 'payment'; }
-    }
-    var name = String(input.getAttribute('name') || '').toLowerCase();
-    if (/(^|[-_])(cc|card)([-_]|$)/.test(name) || name === 'cardnumber') { return 'payment'; }
-    return null;
-  };
+  var kindOf = ${SENSITIVE_FIELD_KIND_OF_FUNCTION};
   var found = { closed: false, present: false };
   var scan = function (root) {
     var inputs = root.querySelectorAll('input, textarea, select');
@@ -758,19 +741,7 @@ export const readFrameSensitiveFields = async (
  * reaches an agent as pixels either.
  */
 export const SENSITIVE_FIELD_BOXES_PROBE_EXPRESSION = `(() => {
-  var kindOf = function (input) {
-    var type = String(input.type || '').toLowerCase();
-    if (type === 'password') { return 'password'; }
-    var autocomplete = String(input.getAttribute('autocomplete') || '').toLowerCase().split(/\\s+/);
-    for (var index = 0; index < autocomplete.length; index += 1) {
-      var token = autocomplete[index];
-      if (token === 'one-time-code') { return 'one-time-code'; }
-      if (token.indexOf('cc-') === 0) { return 'payment'; }
-    }
-    var name = String(input.getAttribute('name') || '').toLowerCase();
-    if (/(^|[-_])(cc|card)([-_]|$)/.test(name) || name === 'cardnumber') { return 'payment'; }
-    return null;
-  };
+  var kindOf = ${SENSITIVE_FIELD_KIND_OF_FUNCTION};
   var boxes = [];
   var inputs = document.querySelectorAll('input');
   for (var index = 0; index < inputs.length; index += 1) {

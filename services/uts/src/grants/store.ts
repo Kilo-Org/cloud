@@ -68,6 +68,7 @@ export type IssueCodeInput = {
   codeChallenge: string;
   authTime: Date;
   amr: readonly string[];
+  serviceAccountId?: string | null;
 };
 
 /**

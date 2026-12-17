@@ -4,27 +4,6 @@ import { TOPUP_AMOUNT_QUERY_STRING_KEY } from '@kilocode/web-shared/lib/organiza
 import { isOrgAutoTopUpFeatureEnabled } from '@/lib/organizations/organization-auto-top-up';
 import { isKiloEncryptEnabled } from '@/lib/organizations/kilo-encrypt';
 import { isLocalSessionSyncPolicyAvailable } from '@/lib/organizations/local-session-sync-policy';
-import { AccountCredentialsCard } from '@/components/auth/AccountCredentialsCard';
-import { getAuthorizedOrgContext } from '@/lib/organizations/organization-auth';
-import { getCredentialCardReference } from '@kilocode/web-shared/lib/uts-bff/credential-management';
-import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
-
-async function BotKeys({ organizationId }: { organizationId: string }) {
-  const access = await getAuthorizedOrgContext(organizationId, ['owner', 'admin'], {
-    membershipOnly: true,
-    surface: 'server-component',
-  });
-  if (!access.success) return null;
-  const sessionRef = await getCredentialCardReference(access.data.user.id, access.data);
-  return (
-    <AccountCredentialsCard
-      orgId={organizationId}
-      key={sessionRef ?? 'sign-in'}
-      sessionRef={sessionRef}
-      canSignIn={servesUtsBrowserSignIn()}
-    />
-  );
-}
 
 export default async function OrganizationByIdPage({
   params,
@@ -43,26 +22,16 @@ export default async function OrganizationByIdPage({
     <OrganizationByPageLayout
       params={params}
       supportRead="/organizations/[id]"
-      render={({ role, organization }) => {
-        const dashboard = (
-          <OrganizationDashboard
-            organizationId={organization.id}
-            role={role}
-            topupAmount={topupAmount}
-            isAutoTopUpEnabled={isAutoTopUpEnabled}
-            isGuardrailsEnabled={isKiloEncryptEnabled(organization.settings)}
-            showLocalSessionSync={showLocalSessionSync}
-          />
-        );
-        return role === 'owner' || role === 'admin' ? (
-          <div className="space-y-6">
-            {dashboard}
-            <BotKeys organizationId={organization.id} />
-          </div>
-        ) : (
-          dashboard
-        );
-      }}
+      render={({ role, organization }) => (
+        <OrganizationDashboard
+          organizationId={organization.id}
+          role={role}
+          topupAmount={topupAmount}
+          isAutoTopUpEnabled={isAutoTopUpEnabled}
+          isGuardrailsEnabled={isKiloEncryptEnabled(organization.settings)}
+          showLocalSessionSync={showLocalSessionSync}
+        />
+      )}
     />
   );
 }

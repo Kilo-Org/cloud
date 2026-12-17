@@ -14,15 +14,16 @@
  * headers from `next.config.mjs` still apply.
  *
  * No exclusion takes a path containing a percent-encoding (`%`): prefix
- * exclusions require `(?:/[^%]*)?$` and the organizations segment uses
- * `[^/%]+`, so an encoded spelling under an excluded prefix still runs the
- * proxy and `withAdminEdgePathGuard`, matching the static-asset invariant.
+ * exclusions (including `_next/static` and `_next/image`) require
+ * `(?:/[^%]*)?$` and the organizations segment uses `[^/%]+`, so an encoded
+ * spelling under an excluded prefix still runs the proxy and
+ * `withAdminEdgePathGuard`, matching the static-asset invariant.
  *
  * A tRPC batch can still end in an image extension
  * (`/api/trpc/foo,admin.users.list.png`), an admin page or route can be named
  * with one (`/admin/users/x.png`), and the asset exclusion must never let
  * either through without the proxy. Exclusions use strict path boundaries
- * (`(?:/|$)`, `/?$`) so prefix-adjacent routes (`/api/gateway-other`,
+ * (`(?:/[^%]*)?$`, `/?$`, `$`) so prefix-adjacent routes (`/api/gateway-other`,
  * `/api/organizations/:id/user-tokens`, `/api/uploads`) still run the proxy.
  */
 export const PROXY_MATCHER = [
@@ -34,7 +35,7 @@ export const PROXY_MATCHER = [
   // The AI Gateway / M2M / ingest exclusions are repeated here so the
   // catch-all cannot re-include a path the `/api` entry above correctly
   // excludes.
-  '/((?!_next/static|_next/image|favicon.ico|[^%]*\\.(?:svg|png|jpg|jpeg|gif|webp)$|ingest(?:/[^%]*)?$|api/gateway(?:/[^%]*)?$|api/openrouter(?:/[^%]*)?$|api/fim/completions/?$|api/organizations/[^/%]+/models(?:/validate)?/?$|api/internal(?:/[^%]*)?$|api/cron(?:/[^%]*)?$|api/webhooks(?:/[^%]*)?$|api/stripe/webhook/?$|api/up/?$).*)',
+  '/((?!_next/static(?:/[^%]*)?$|_next/image(?:/[^%]*)?$|favicon\\.ico$|[^%]*\\.(?:svg|png|jpg|jpeg|gif|webp)$|ingest(?:/[^%]*)?$|api/gateway(?:/[^%]*)?$|api/openrouter(?:/[^%]*)?$|api/fim/completions/?$|api/organizations/[^/%]+/models(?:/validate)?/?$|api/internal(?:/[^%]*)?$|api/cron(?:/[^%]*)?$|api/webhooks(?:/[^%]*)?$|api/stripe/webhook/?$|api/up/?$).*)',
 ] as const;
 
 const ASSET_SUFFIX = /\.(?:svg|png|jpg|jpeg|gif|webp)$/;
@@ -65,14 +66,18 @@ function isProxyExcludedApiPath(pathname: string): boolean {
   return ORGANIZATIONS_MODELS.test(pathname);
 }
 
+ const STATIC_PREFIX_EXCLUSION = /^\/(?:_next\/static|_next\/image)(?:\/[^%]*)?$/;
+
 /** Whether the proxy matcher above runs for a request path. */
-export function proxyMatcherMatches(pathname: string): boolean {
+export function proxyMatcherMatches(rawPathname: string): boolean {
+  const pathname = rawPathname.split('?')[0];
   if (isProxyExcludedApiPath(pathname)) return false;
   if (pathname === '/api' || pathname.startsWith('/api/')) return true;
   if (pathname === '/admin' || pathname.startsWith('/admin/')) return true;
-  if (pathname.startsWith('/_next/static') || pathname.startsWith('/_next/image')) return false;
+  if (pathname === '/favicon.ico') return false;
+  if (STATIC_PREFIX_EXCLUSION.test(pathname)) return false;
   if ((pathname === '/ingest' || pathname.startsWith('/ingest/')) && !pathname.includes('%')) {
     return false;
   }
-  return pathname !== '/favicon.ico' && (pathname.includes('%') || !ASSET_SUFFIX.test(pathname));
+  return pathname.includes('%') || !ASSET_SUFFIX.test(pathname);
 }

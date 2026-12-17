@@ -35,7 +35,9 @@ const MATCHER_CASES = [
   ['/foo%20bar.png', true],
   ['/favicon.ico', false],
   ['/_next/static/chunk.js', false],
+  ['/_next/static/%2e%2e/admin', true],
   ['/_next/image?url=%2Flogo.png', false],
+  ['/_next/image/%2e%2e/admin', true],
   // AI Gateway `beforeFiles` rewrite sources (ai-gateway-rewrites.mjs).
   ['/api/gateway', false],
   ['/api/gateway/', false],
@@ -158,14 +160,6 @@ describe('proxy matcher', () => {
       expect(catchAllEntry).toContain(`api/${fragment}`);
     }
     expect(catchAllEntry).toContain('ingest(?:/[^%]*)?$');
-  });
-
-  test('non-percent-encoded excluded routes invoke the proxy zero times', () => {
-    let invocations = 0;
-    for (const [pathname, expected] of MATCHER_CASES) {
-      if (!expected && proxyMatcherMatches(pathname)) invocations += 1;
-    }
-    expect(invocations).toBe(0);
   });
 });
 

@@ -110,8 +110,8 @@ export const config = {
    * are excluded: they are non-browser routes that use none of the proxy's
    * stamps, cookies, guards, or HTML CSP headers, and Next runs this proxy
    * before rewrites, so matching them would only add hot-path latency.
-   * Exclusions use strict path boundaries so adjacent routes still run the
-   * proxy, and no exclusion takes a path containing `%`.
+   * Exclusions use strict path boundaries and never take a path containing
+   * `%`, so adjacent routes and percent-encoded spellings still run the proxy.
    *
    * The array and its entries stay literal: Next's static config extractor
    * evaluates `config` from the source without executing it, and rejects a
@@ -121,6 +121,6 @@ export const config = {
   matcher: [
     '/api/((?!gateway(?:/[^%]*)?$|openrouter(?:/[^%]*)?$|fim/completions/?$|organizations/[^/%]+/models(?:/validate)?/?$|internal(?:/[^%]*)?$|cron(?:/[^%]*)?$|webhooks(?:/[^%]*)?$|stripe/webhook/?$|up/?$).*)',
     '/admin/:path*',
-    '/((?!_next/static|_next/image|favicon.ico|[^%]*\\.(?:svg|png|jpg|jpeg|gif|webp)$|ingest(?:/[^%]*)?$|api/gateway(?:/[^%]*)?$|api/openrouter(?:/[^%]*)?$|api/fim/completions/?$|api/organizations/[^/%]+/models(?:/validate)?/?$|api/internal(?:/[^%]*)?$|api/cron(?:/[^%]*)?$|api/webhooks(?:/[^%]*)?$|api/stripe/webhook/?$|api/up/?$).*)',
+    '/((?!_next/static(?:/[^%]*)?$|_next/image(?:/[^%]*)?$|favicon\\.ico$|[^%]*\\.(?:svg|png|jpg|jpeg|gif|webp)$|ingest(?:/[^%]*)?$|api/gateway(?:/[^%]*)?$|api/openrouter(?:/[^%]*)?$|api/fim/completions/?$|api/organizations/[^/%]+/models(?:/validate)?/?$|api/internal(?:/[^%]*)?$|api/cron(?:/[^%]*)?$|api/webhooks(?:/[^%]*)?$|api/stripe/webhook/?$|api/up/?$).*)',
   ],
 };

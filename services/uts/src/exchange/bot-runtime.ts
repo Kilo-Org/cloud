@@ -65,9 +65,6 @@ import { verifySubject } from './endpoint';
 import { exchangeRetryAfter, type ExchangeWindows } from './limits';
 
 const launchPurposes = Object.entries(BOT_LAUNCH_PURPOSES);
-const Registered = z.object({
-  status: z.enum(['registered', 'invalid_grant', 'pepper_unavailable']),
-});
 const Issued = z.object({
   outcome: z.literal('issued'),
   grant_id: z.uuid(),
@@ -79,6 +76,10 @@ const Issued = z.object({
   ]),
   token_id: z.uuid(),
   lifetime_seconds: z.number().int().positive(),
+});
+const Registered = z.object({
+  status: z.enum(['registered', 'invalid_grant', 'pepper_unavailable']),
+  issued: Issued.optional(),
 });
 const IssueResult = z.discriminatedUnion('outcome', [
   Issued,
@@ -99,6 +100,8 @@ type Register = Lease & {
   kid: string;
   deadline: Date;
   pepper: PepperProof;
+  /** When present, issue the first access token and its audit event in this same transaction. */
+  tokenIssuedAt?: Date;
 };
 
 export type BotRuntimeStore = {
@@ -161,8 +164,13 @@ export function botRuntimeDelegations(
       : { authorities: null, authority: await authorityOf(store, lease.grantId) };
   }
   return {
-    register: ({ environment, id, link, scope, issuedAt, kid, deadline, pepper }) =>
+    register: ({ environment, id, link, scope, issuedAt, kid, deadline, pepper, tokenIssuedAt }) =>
       withIdentityStore(connection, context, async store => {
+        const lifetime =
+          tokenIssuedAt === undefined
+            ? null
+            : Math.min(300, Math.floor((deadline.getTime() - tokenIssuedAt.getTime()) / 1000));
+        if (lifetime !== null && lifetime < 1) return { status: 'invalid_grant' };
         const authorities = 'scope' in link ? await automationAuthorities(store, link) : null;
         const authority = authorities === null ? await authorityOf(store, link.grantId) : null;
         return store.transaction(async tx => {
@@ -189,20 +197,21 @@ export function botRuntimeDelegations(
           if (!valid?.active || (await subjectRevoked(tx, link.subject, issuedAt.toISOString()))) {
             return { status: 'invalid_grant' };
           }
+          let botSource: Awaited<ReturnType<typeof botRuntimeSource>> = null;
+          let automationPurpose: Awaited<ReturnType<typeof automationRuntimePurpose>> = null;
           if (source !== null) {
-            if (
-              authorities === null ||
-              (await automationRuntimePurpose(tx, environment, source, authorities)) === null
-            ) {
-              return { status: 'invalid_grant' };
-            }
+            automationPurpose =
+              authorities === null
+                ? null
+                : await automationRuntimePurpose(tx, environment, source, authorities);
+            if (automationPurpose === null) return { status: 'invalid_grant' };
           } else {
-            const current = await botRuntimeSource(tx, environment, link.grantId, scope, authority);
+            botSource = await botRuntimeSource(tx, environment, link.grantId, scope, authority);
             if (
-              current === null ||
-              current.subject !== link.subject ||
-              current.target !== link.target ||
-              current.organizationId !== (link.organizationId?.toLowerCase() ?? null)
+              botSource === null ||
+              botSource.subject !== link.subject ||
+              botSource.target !== link.target ||
+              botSource.organizationId !== (link.organizationId?.toLowerCase() ?? null)
             )
               return { status: 'invalid_grant' };
           }
@@ -216,7 +225,7 @@ export function botRuntimeDelegations(
           on conflict (id) do nothing
         `);
           const [existing] = await tx
-            .select({ id: leases.id })
+            .select({ id: leases.id, launchIssuedAt: leases.launchIssuedAt })
             .from(leases)
             .where(
               and(
@@ -225,14 +234,76 @@ export function botRuntimeDelegations(
                 eq(leases.workGrantId, link.grantId),
                 eq(leases.launchScope, launchScope),
                 eq(leases.deadline, deadline.toISOString()),
+                gt(leases.deadline, sql`clock_timestamp()`),
+                eq(leases.pepperGeneration, pepper.generation),
+                eq(leases.pepperTag, Buffer.from(pepper.tag)),
                 isNull(leases.revokedAt),
+                notExists(
+                  tx.select().from(revokedKeys).where(eq(revokedKeys.kid, leases.launchKid))
+                ),
                 source === null
                   ? isNull(leases.automationSource)
                   : sql`${leases.automationSource} = ${JSON.stringify(source)}::jsonb`
               )
             )
             .for('update');
-          return { status: existing === undefined ? 'invalid_grant' : 'registered' };
+          if (existing === undefined) return { status: 'invalid_grant' };
+          if (await subjectRevoked(tx, link.subject, existing.launchIssuedAt))
+            return { status: 'invalid_grant' };
+          if (tokenIssuedAt === undefined || lifetime === null) return { status: 'registered' };
+          const tokenId = crypto.randomUUID();
+          let live: {
+            grantId: string;
+            subject: string;
+            organizationId: string | null;
+            purpose: string;
+          };
+          if (source === null) {
+            if (botSource === null) return { status: 'invalid_grant' };
+            live = {
+              grantId: link.grantId,
+              subject: botSource.subject,
+              organizationId: botSource.organizationId,
+              purpose: botSource.purpose,
+            };
+          } else {
+            if (automationPurpose === null) return { status: 'invalid_grant' };
+            live = {
+              grantId: source.grantId,
+              subject: source.subject,
+              organizationId: source.organizationId,
+              purpose: automationPurpose,
+            };
+          }
+          await writeAuditEvent(tx, {
+            environment,
+            type: 'ai.kilo.uts.workflow_token.issued',
+            classUid: 3002,
+            activityId: 1,
+            outcome: 'success',
+            accountId: live.subject,
+            attributes: {
+              grantId: live.grantId,
+              delegationId: id,
+              purpose: live.purpose,
+              requestingWorkload: UTS_RUNTIME_DELEGATION_ACTOR,
+              org: live.organizationId,
+              scopes: [KILO_GATEWAY_INFERENCE_SCOPE],
+              tokenRefs: [tokenId],
+            },
+          });
+          return {
+            status: 'registered',
+            issued: Issued.parse({
+              outcome: 'issued',
+              grant_id: live.grantId,
+              subject: live.subject,
+              organization_id: live.organizationId,
+              purpose: live.purpose,
+              lifetime_seconds: lifetime,
+              token_id: tokenId,
+            }),
+          };
         });
       }),
     read: ({ environment, id }) =>
@@ -517,6 +588,18 @@ async function botRuntimeToken(
   });
   if (row === null) return invalidGrant();
   if (row.outcome === 'pepper_unavailable') return temporarilyUnavailable();
+  return issuedTokenResponse(runtime, id, now, clock, first, link, row);
+}
+
+async function issuedTokenResponse(
+  runtime: BotRuntime,
+  id: string,
+  now: number,
+  clock: () => number,
+  first: boolean,
+  link: RuntimeLink,
+  row: z.infer<typeof Issued>
+) {
   if (
     row.grant_id !== link.grantId ||
     row.subject !== link.subject ||
@@ -678,6 +761,7 @@ export async function issueBotRuntime(
     const id = session_id.slice('workspace_'.length);
     const pepper = await deps.pepper(id);
     if (pepper === null) return temporarilyUnavailable();
+    const tokenNow = Math.floor(deps.now() / 1000);
     const registered = await runtime.store.register({
       environment: runtime.config.environment,
       id,
@@ -687,11 +771,13 @@ export async function issueBotRuntime(
       kid,
       deadline: new Date(session_deadline * 1000),
       pepper,
+      tokenIssuedAt: new Date(tokenNow * 1000),
     });
     if (registered === null || registered.status === 'pepper_unavailable')
       return temporarilyUnavailable();
-    if (registered.status !== 'registered') return invalidGrant();
-    return botRuntimeToken(runtime, id, pepper, deps.now, true, link);
+    if (registered.status !== 'registered' || registered.issued === undefined)
+      return invalidGrant();
+    return issuedTokenResponse(runtime, id, tokenNow, deps.now, true, link, registered.issued);
   } catch (error) {
     return failureResponse(error, 'bot_runtime_issue');
   }

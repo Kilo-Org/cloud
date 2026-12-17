@@ -364,10 +364,10 @@ function aggregateBillableRows(
 function extractGraphqlRows(
   envelope: z.infer<typeof GraphqlEnvelopeSchema>
 ): readonly z.infer<typeof GraphqlRowSchema>[] | null {
-  const viewer = envelope.data?.viewer;
-  if (viewer === null || viewer === undefined) return null;
-  const firstAccount = viewer.accounts?.[0];
-  return firstAccount?.rows ?? [];
+  const accounts = envelope.data?.viewer?.accounts;
+  if (!Array.isArray(accounts) || accounts.length === 0) return null;
+  const rows = accounts[0]?.rows;
+  return Array.isArray(rows) ? rows : null;
 }
 
 export async function executeCloudflareBilling(args: {

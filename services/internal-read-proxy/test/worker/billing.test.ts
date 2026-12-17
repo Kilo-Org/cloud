@@ -324,12 +324,27 @@ describe('billing & sentry stats IRP routes for kwf-scanner', () => {
         { status: 200, headers: { 'content-type': 'application/json' } }
       );
     });
-    const { response, json } = await callRoute(
+    const invalidMonthly = await callRoute(
       PATHS.billingAwsCost,
       {
         startDate: '2026-12-01',
         endDate: '2026-12-07',
         granularity: 'MONTHLY',
+      },
+      vi.fn(),
+      {
+        IRP_AWS_COST_ACCESS_KEY_ID: ['SYNTHETIC', 'CE', 'ACCESS', 'KEY'].join('_'),
+        IRP_AWS_COST_SECRET_ACCESS_KEY: 'synthetic-aws-secret-access-key-0123456789',
+      }
+    );
+    expect(invalidMonthly.response.status).toBe(400);
+    expect(invalidMonthly.json.status).toBe('invalid_request');
+
+    const { response, json } = await callRoute(
+      PATHS.billingAwsCost,
+      {
+        startDate: '2026-12-01',
+        endDate: '2026-12-07',
         groupBy: 'service_usage_type',
       },
       fetchMock,
@@ -469,14 +484,73 @@ describe('billing & sentry stats IRP routes for kwf-scanner', () => {
       expect.any(Object)
     );
 
+    const refusedFetch = vi.fn();
     const refused = await callRoute(
       PATHS.billingVercelCharges,
       { startDate: '2026-12-01', endDate: '2026-12-07' },
-      fetchMock,
+      refusedFetch,
       { IRP_VERCEL_BILLING_TOKEN: 'vercel-synthetic-token' },
       'kwf-fixer'
     );
     expect(refused.response.status).toBe(401);
     expect(refused.json.status).toBe('unauthorized');
+    const refusedSentry = await callRoute(
+      PATHS.sentryStatsGet,
+      { statsPeriod: '30d', category: 'error' },
+      refusedFetch,
+      { IRP_SENTRY_READ_TOKEN: ['sntrys', 'synthetic-only'].join('_') },
+      'kwf-fixer'
+    );
+    expect(refusedSentry.response.status).toBe(401);
+    expect(refusedSentry.json.status).toBe('unauthorized');
+    expect(refusedFetch).not.toHaveBeenCalled();
+  });
+
+  it('fails closed on empty Cloudflare accounts, empty Vercel FOCUS objects, and partial Axiom responses', async () => {
+    const emptyCf = await callRoute(
+      PATHS.billingCloudflareUsage,
+      { kind: 'workers', startDate: '2026-12-10', endDate: '2026-12-16' },
+      vi.fn(async () => new Response(JSON.stringify({ data: { viewer: { accounts: [] } } }), { status: 200 })),
+      { IRP_CF_BILLING_READ_TOKEN: 'cf-synthetic-read-token' }
+    );
+    expect(emptyCf.response.status).toBe(503);
+    expect(emptyCf.json.status).toBe('unavailable');
+
+    const badVercel = await callRoute(
+      PATHS.billingVercelCharges,
+      { startDate: '2026-12-01', endDate: '2026-12-07' },
+      vi.fn(async () => new Response('{}\n', { status: 200 })),
+      { IRP_VERCEL_BILLING_TOKEN: 'vercel-synthetic-token' }
+    );
+    expect(badVercel.response.status).toBe(503);
+    expect(badVercel.json.status).toBe('unavailable');
+
+    const partialAxiom = await callRoute(
+      PATHS.billingAxiomIngest,
+      { startDate: '2026-12-01', endDate: '2026-12-07' },
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              status: { isPartial: true, isEstimate: false },
+              tables: [
+                {
+                  name: '0',
+                  fields: [
+                    { name: 'dataset', type: 'string' },
+                    { name: 'totalBytes', type: 'int64' },
+                    { name: 'hours', type: 'int64' },
+                  ],
+                  columns: [['vercel'], [100], [1]],
+                },
+              ],
+            }),
+            { status: 200 }
+          )
+      ),
+      { IRP_AXIOM_AUDIT_READ_TOKEN: ['xaat', 'synthetic-audit-only'].join('-') }
+    );
+    expect(partialAxiom.response.status).toBe(503);
+    expect(partialAxiom.json.status).toBe('unavailable');
   });
 });

@@ -1,5 +1,6 @@
 import {
   INTERNAL_READ_PROXY_PATHS,
+  INTERNAL_READ_PROXY_SENTRY_ALLOWED_PROJECT_SLUGS,
   InternalReadProxyAuditTargetSchema,
   isAllowedSentryProjectSlug,
   SentryEventsGetRequestSchema,
@@ -334,7 +335,7 @@ export function sentryRoutes(
       INTERNAL_READ_PROXY_PATHS.sentryStatsGet,
       route('stats.get', SentryStatsGetRequestSchema, async (env, deps, body, waitUntil) => {
         const projections = createSentryProjections();
-        const projectsExecutor = await connectSentryArray(
+        const firstProjectsExecutor = await connectSentryArray(
           env,
           deps,
           waitUntil,
@@ -346,39 +347,66 @@ export function sentryRoutes(
           'projects',
           { filter: allowedProjectFilter }
         );
-        if (typeof projectsExecutor !== 'function') return projectsExecutor;
+        if (typeof firstProjectsExecutor !== 'function') return firstProjectsExecutor;
+        const projectsPageSchema = z.object({
+          projects: z.array(z.object({ id: z.string(), slug: z.string() })),
+          nextCursor: z.string().nullable().optional(),
+        });
+        const maxProjectPages = 10;
         return async ({ hardDeadlineMs }) => {
-          const projectsOutput = await projectsExecutor({ hardDeadlineMs });
-          if (projectsOutput.status !== 'ok') return projectsOutput;
-          const decodedProjects: unknown = JSON.parse(
-            new TextDecoder().decode(projectsOutput.encodedBody)
-          );
-          const parsedProjects = z
-            .object({ projects: z.array(z.object({ id: z.string(), slug: z.string() })) })
-            .safeParse(decodedProjects);
-          if (!parsedProjects.success) {
-            return encodeRouteOutput(UPSTREAM_UNAVAILABLE);
-          }
           const slugById = new Map<string, string>();
-          for (const project of parsedProjects.data.projects) {
-            if (isAllowedSentryProjectSlug(project.slug)) {
-              slugById.set(project.id, project.slug);
+          let cursor: string | undefined;
+          let lastDurationMs = 0;
+          for (let page = 0; page < maxProjectPages; page += 1) {
+            const pageExecutor =
+              page === 0
+                ? firstProjectsExecutor
+                : await connectSentryArray(
+                    env,
+                    deps,
+                    waitUntil,
+                    {
+                      segments: [...ORGANIZATION, 'projects'],
+                      query: { collapse: ['latestDeploys', 'unusedFeatures'], cursor },
+                    },
+                    projections.Project,
+                    'projects',
+                    { filter: allowedProjectFilter }
+                  );
+            if (typeof pageExecutor !== 'function') {
+              return encodeRouteOutput(pageExecutor);
             }
+            const projectsOutput = await pageExecutor({ hardDeadlineMs });
+            if (projectsOutput.status !== 'ok') return projectsOutput;
+            lastDurationMs = projectsOutput.durationMs;
+            const decodedProjects: unknown = JSON.parse(
+              new TextDecoder().decode(projectsOutput.encodedBody)
+            );
+            const parsedProjects = projectsPageSchema.safeParse(decodedProjects);
+            if (!parsedProjects.success) {
+              return encodeRouteOutput(UPSTREAM_UNAVAILABLE);
+            }
+            for (const project of parsedProjects.data.projects) {
+              if (isAllowedSentryProjectSlug(project.slug)) {
+                slugById.set(project.id, project.slug);
+              }
+            }
+            if (
+              slugById.size >= INTERNAL_READ_PROXY_SENTRY_ALLOWED_PROJECT_SLUGS.length ||
+              !parsedProjects.data.nextCursor
+            ) {
+              break;
+            }
+            cursor = parsedProjects.data.nextCursor;
           }
           const projectIds = [...slugById.keys()];
           if (projectIds.length === 0) {
-            return {
-              ...projectsOutput,
+            return encodeRouteOutput({
+              status: 'ok',
+              durationMs: lastDurationMs,
               rowCount: 0,
-              encodedBody: new TextEncoder().encode(
-                JSON.stringify({
-                  status: 'ok',
-                  durationMs: projectsOutput.durationMs,
-                  rowCount: 0,
-                  stats: [],
-                })
-              ),
-            };
+              stats: [],
+            });
           }
           const statsExecutor = await connectSentry(
             env,

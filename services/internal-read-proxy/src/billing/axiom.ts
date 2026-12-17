@@ -25,11 +25,18 @@ const AXIOM_INGEST_APL =
   "['axiom-audit'] | where action == 'usageCalculated' | extend ingest_bytes = tolong(['properties.hourlyIngestBytes']), dataset = tostring(['properties.dataset']) | summarize totalBytes = sum(ingest_bytes), hours = count() by dataset | top 501 by totalBytes desc";
 
 const UpstreamTableSchema = z.object({
+  name: z.string().optional(),
   fields: z.array(z.object({ name: z.string(), type: z.string() })),
   columns: z.array(z.array(z.unknown())).nullish(),
 });
 
 const UpstreamResponseSchema = z.object({
+  status: z
+    .object({
+      isPartial: z.boolean().default(false),
+      isEstimate: z.boolean().default(false),
+    })
+    .optional(),
   tables: z.array(UpstreamTableSchema),
 });
 
@@ -80,10 +87,9 @@ export async function executeAxiomIngestBilling(args: {
     }
     if (!response.ok) {
       void response.body?.cancel().catch(() => undefined);
-      return encodeRouteOutput(
-        mapUpstreamStatus(response.status, response.headers.get('Retry-After')),
-        MAX_RESPONSE_BYTES
-      );
+      const retryAfter =
+        response.headers.get('Retry-After') ?? response.headers.get('x-querylimit-retry-after');
+      return encodeRouteOutput(mapUpstreamStatus(response.status, retryAfter), MAX_RESPONSE_BYTES);
     }
     const read = await readBoundedResponse(response, MAX_UPSTREAM_BYTES, deadlineMs);
     if (!read.ok) {
@@ -103,19 +109,38 @@ export async function executeAxiomIngestBilling(args: {
       return encodeRouteOutput(UPSTREAM_UNAVAILABLE, MAX_RESPONSE_BYTES);
     }
     const parsed = UpstreamResponseSchema.safeParse(parsedJson);
-    if (!parsed.success) {
+    if (!parsed.success || parsed.data.status?.isPartial === true) {
       return encodeRouteOutput(UPSTREAM_UNAVAILABLE, MAX_RESPONSE_BYTES);
     }
-    const table = parsed.data.tables[0];
+    const dataTables = parsed.data.tables.filter(candidate => candidate.name !== '_totals');
+    if (dataTables.length !== 1) {
+      return encodeRouteOutput(UPSTREAM_UNAVAILABLE, MAX_RESPONSE_BYTES);
+    }
+    const table = dataTables[0];
     const rows: BillingAxiomIngestRow[] = [];
     let truncated = false;
-    if (table !== undefined && Array.isArray(table.columns)) {
+    if (table !== undefined && table.columns !== null && table.columns !== undefined) {
+      if (table.columns.length !== table.fields.length) {
+        return encodeRouteOutput(UPSTREAM_UNAVAILABLE, MAX_RESPONSE_BYTES);
+      }
       const datasetIdx = table.fields.findIndex(field => field.name === 'dataset');
       const bytesIdx = table.fields.findIndex(field => field.name === 'totalBytes');
       const hoursIdx = table.fields.findIndex(field => field.name === 'hours');
-      const datasetCol = datasetIdx >= 0 ? (table.columns[datasetIdx] ?? []) : [];
-      const bytesCol = bytesIdx >= 0 ? (table.columns[bytesIdx] ?? []) : [];
-      const hoursCol = hoursIdx >= 0 ? (table.columns[hoursIdx] ?? []) : [];
+      if (datasetIdx < 0 || bytesIdx < 0 || hoursIdx < 0) {
+        return encodeRouteOutput(UPSTREAM_UNAVAILABLE, MAX_RESPONSE_BYTES);
+      }
+      const datasetCol = table.columns[datasetIdx];
+      const bytesCol = table.columns[bytesIdx];
+      const hoursCol = table.columns[hoursIdx];
+      if (
+        datasetCol === undefined ||
+        bytesCol === undefined ||
+        hoursCol === undefined ||
+        datasetCol.length !== bytesCol.length ||
+        datasetCol.length !== hoursCol.length
+      ) {
+        return encodeRouteOutput(UPSTREAM_UNAVAILABLE, MAX_RESPONSE_BYTES);
+      }
       truncated = datasetCol.length > INTERNAL_READ_PROXY_BILLING_MAX_ROWS;
       const count = Math.min(datasetCol.length, INTERNAL_READ_PROXY_BILLING_MAX_ROWS);
       for (let index = 0; index < count; index += 1) {

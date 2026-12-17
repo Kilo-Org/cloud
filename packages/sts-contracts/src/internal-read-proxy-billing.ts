@@ -93,10 +93,23 @@ export const InternalReadProxyBillingAwsCostRequestSchema = z
   .strictObject({
     startDate: IsoDateSchema,
     endDate: IsoDateSchema,
-    granularity: z.enum(['DAILY', 'MONTHLY']).default('MONTHLY'),
+    granularity: z.enum(['DAILY', 'MONTHLY']).default('DAILY'),
     groupBy: InternalReadProxyBillingAwsGroupBySchema.default('service_usage_type'),
   })
-  .superRefine(refineDateWindow);
+  .superRefine((value, ctx) => {
+    refineDateWindow(value, ctx);
+    if (value.granularity !== 'MONTHLY') return;
+    const endMs = parseUtcDateMs(value.endDate);
+    if (!Number.isFinite(endMs)) return;
+    const nextDay = new Date(endMs + 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    if (!value.startDate.endsWith('-01') || !nextDay.endsWith('-01')) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['granularity'],
+        message: 'MONTHLY granularity requires full calendar-month aligned startDate and endDate',
+      });
+    }
+  });
 export type InternalReadProxyBillingAwsCostRequest = z.infer<
   typeof InternalReadProxyBillingAwsCostRequestSchema
 >;
@@ -164,47 +177,68 @@ export const BillingAxiomIngestRowSchema = z.strictObject({
 });
 export type BillingAxiomIngestRow = z.infer<typeof BillingAxiomIngestRowSchema>;
 
-export const InternalReadProxyBillingCloudflareUsageResultSchema = z.discriminatedUnion('status', [
-  z.strictObject({
-    ...BillingOkBase,
-    kind: InternalReadProxyBillingCloudflareKindSchema,
-    rows: z.array(BillingCloudflareRowSchema).max(INTERNAL_READ_PROXY_BILLING_MAX_ROWS),
-  }),
-  InternalReadProxyServiceErrorSchema,
-]);
+function refineBillingRowCount(
+  result: { status: string; rowCount?: number; rows?: readonly unknown[] },
+  ctx: z.RefinementCtx
+): void {
+  if (result.status === 'ok' && result.rowCount !== result.rows?.length) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['rowCount'],
+      message: 'rowCount must equal rows.length',
+    });
+  }
+}
+
+export const InternalReadProxyBillingCloudflareUsageResultSchema = z
+  .discriminatedUnion('status', [
+    z.strictObject({
+      ...BillingOkBase,
+      kind: InternalReadProxyBillingCloudflareKindSchema,
+      rows: z.array(BillingCloudflareRowSchema).max(INTERNAL_READ_PROXY_BILLING_MAX_ROWS),
+    }),
+    InternalReadProxyServiceErrorSchema,
+  ])
+  .superRefine(refineBillingRowCount);
 export type InternalReadProxyBillingCloudflareUsageResult = z.infer<
   typeof InternalReadProxyBillingCloudflareUsageResultSchema
 >;
 
-export const InternalReadProxyBillingVercelChargesResultSchema = z.discriminatedUnion('status', [
-  z.strictObject({
-    ...BillingOkBase,
-    rows: z.array(BillingVercelChargeRowSchema).max(INTERNAL_READ_PROXY_BILLING_MAX_ROWS),
-  }),
-  InternalReadProxyServiceErrorSchema,
-]);
+export const InternalReadProxyBillingVercelChargesResultSchema = z
+  .discriminatedUnion('status', [
+    z.strictObject({
+      ...BillingOkBase,
+      rows: z.array(BillingVercelChargeRowSchema).max(INTERNAL_READ_PROXY_BILLING_MAX_ROWS),
+    }),
+    InternalReadProxyServiceErrorSchema,
+  ])
+  .superRefine(refineBillingRowCount);
 export type InternalReadProxyBillingVercelChargesResult = z.infer<
   typeof InternalReadProxyBillingVercelChargesResultSchema
 >;
 
-export const InternalReadProxyBillingAwsCostResultSchema = z.discriminatedUnion('status', [
-  z.strictObject({
-    ...BillingOkBase,
-    rows: z.array(BillingAwsCostRowSchema).max(INTERNAL_READ_PROXY_BILLING_MAX_ROWS),
-  }),
-  InternalReadProxyServiceErrorSchema,
-]);
+export const InternalReadProxyBillingAwsCostResultSchema = z
+  .discriminatedUnion('status', [
+    z.strictObject({
+      ...BillingOkBase,
+      rows: z.array(BillingAwsCostRowSchema).max(INTERNAL_READ_PROXY_BILLING_MAX_ROWS),
+    }),
+    InternalReadProxyServiceErrorSchema,
+  ])
+  .superRefine(refineBillingRowCount);
 export type InternalReadProxyBillingAwsCostResult = z.infer<
   typeof InternalReadProxyBillingAwsCostResultSchema
 >;
 
-export const InternalReadProxyBillingAxiomIngestResultSchema = z.discriminatedUnion('status', [
-  z.strictObject({
-    ...BillingOkBase,
-    rows: z.array(BillingAxiomIngestRowSchema).max(INTERNAL_READ_PROXY_BILLING_MAX_ROWS),
-  }),
-  InternalReadProxyServiceErrorSchema,
-]);
+export const InternalReadProxyBillingAxiomIngestResultSchema = z
+  .discriminatedUnion('status', [
+    z.strictObject({
+      ...BillingOkBase,
+      rows: z.array(BillingAxiomIngestRowSchema).max(INTERNAL_READ_PROXY_BILLING_MAX_ROWS),
+    }),
+    InternalReadProxyServiceErrorSchema,
+  ])
+  .superRefine(refineBillingRowCount);
 export type InternalReadProxyBillingAxiomIngestResult = z.infer<
   typeof InternalReadProxyBillingAxiomIngestResultSchema
 >;

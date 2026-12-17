@@ -21,27 +21,35 @@ const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const TIMEOUT_MS = 20_000;
 const DECODER = new TextDecoder();
 
-const FocusChargeLineSchema = z.object({
-  BilledCost: z.number().finite().optional(),
-  EffectiveCost: z.number().finite().optional(),
-  ListCost: z.number().finite().optional(),
-  ConsumedQuantity: z.number().finite().optional(),
-  ConsumedUnit: z.string().optional(),
-  PricingUnit: z.string().optional(),
-  ServiceCategory: z.string().optional(),
-  ServiceName: z.string().optional(),
-  SkuId: z.string().optional(),
-  RegionId: z.string().optional(),
-  ChargeCategory: z.string().optional(),
-  Tags: z.record(z.string(), z.unknown()).optional(),
-});
+const FocusChargeLineSchema = z
+  .object({
+    BilledCost: z.number().finite().nullish(),
+    EffectiveCost: z.number().finite().nullish(),
+    ListCost: z.number().finite().nullish(),
+    ConsumedQuantity: z.number().finite().nullish(),
+    ConsumedUnit: z.string().nullish(),
+    PricingUnit: z.string().nullish(),
+    ServiceCategory: z.string().nullish(),
+    ServiceName: z.string().min(1),
+    SkuId: z.string().nullish(),
+    RegionId: z.string().nullish(),
+    ChargeCategory: z.string().min(1),
+    Tags: z.record(z.string(), z.unknown()).nullish(),
+  })
+  .refine(
+    row =>
+      typeof row.BilledCost === 'number' ||
+      typeof row.EffectiveCost === 'number' ||
+      typeof row.ConsumedQuantity === 'number',
+    'FOCUS charge row must include at least one numeric cost or quantity'
+  );
 
 function nextDayIso(dateStr: string): string {
   const ms = Date.parse(`${dateStr}T00:00:00.000Z`);
   return new Date(ms + 24 * 60 * 60 * 1000).toISOString();
 }
 
-function projectNameOf(tags: Record<string, unknown> | undefined): string {
+function projectNameOf(tags: Record<string, unknown> | null | undefined): string {
   const raw = tags?.ProjectName ?? tags?.projectName ?? tags?.ProjectId ?? tags?.projectId;
   return typeof raw === 'string' && raw.length > 0 ? redactSensitive(raw) : 'team';
 }
@@ -64,10 +72,10 @@ function parseAndAggregateFocusJsonl(text: string): BillingVercelChargeRow[] | n
     const item = parsed.data;
     const projectName = projectNameOf(item.Tags);
     const serviceCategory = redactSensitive(item.ServiceCategory ?? 'unknown');
-    const serviceName = redactSensitive(item.ServiceName ?? 'unknown');
+    const serviceName = redactSensitive(item.ServiceName);
     const skuId = redactSensitive(item.SkuId ?? 'unknown');
     const regionId = redactSensitive(item.RegionId ?? 'global');
-    const chargeCategory = redactSensitive(item.ChargeCategory ?? 'Usage');
+    const chargeCategory = redactSensitive(item.ChargeCategory);
     const consumedUnit = redactSensitive(item.ConsumedUnit ?? 'units');
     const pricingUnit = redactSensitive(item.PricingUnit ?? 'USD');
     const key = [

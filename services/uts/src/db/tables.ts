@@ -3259,6 +3259,9 @@ export const oidcTrustPolicies = uts.table(
     index('oidc_trust_policies_bot_issuer_active_idx')
       .using('btree', table.botUserId, table.issuer)
       .where(sql`(status = 'active'::text)`),
+    index('oidc_trust_policies_org_created_active_idx')
+      .using('btree', table.orgId, table.createdAt.desc().nullsFirst())
+      .where(sql`(status = 'active'::text)`),
     check('oidc_trust_policies_name_check', sql`((length(name) >= 1) AND (length(name) <= 100))`),
     check(
       'oidc_trust_policies_issuer_check',

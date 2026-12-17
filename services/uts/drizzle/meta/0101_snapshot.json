@@ -1,5 +1,5 @@
 {
-  "id": "05e49814-e655-44dc-9df0-31f21920d232",
+  "id": "794ac77c-a557-44db-b593-ee15c9d65a82",
   "prevId": "5b41ab4d-7eeb-4a3d-8c4f-be4c0ae8202b",
   "version": "7",
   "dialect": "postgresql",
@@ -4028,6 +4028,28 @@
               "isExpression": false,
               "asc": true,
               "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "(status = 'active'::text)",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "oidc_trust_policies_org_created_active_idx": {
+          "name": "oidc_trust_policies_org_created_active_idx",
+          "columns": [
+            {
+              "expression": "org_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "first"
             }
           ],
           "isUnique": false,

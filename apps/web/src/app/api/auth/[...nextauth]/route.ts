@@ -273,6 +273,12 @@ async function handlerInner(
   const cookie = request.headers.get('cookie');
   const { nextauth } = await context.params;
   const [action, provider] = nextauth;
+  // NextAuth's client logger accepts caller-controlled codes and metadata without CSRF (regardless
+  // of extra path segments) and forwards errors into server logs and sign-in audit; acknowledge
+  // POSTs directly and never forward `_log` to NextAuth.
+  if (action === '_log') {
+    return browserSessionResponse({ status: request.method === 'POST' ? 204 : 405 });
+  }
   if (
     nextauth.length === 2 &&
     action === 'callback' &&
@@ -291,14 +297,9 @@ async function handlerInner(
       ? signInNotConfirmedResponse()
       : browserSessionResponse({ status: 503 });
   if (nextauth.length === 1 && action === 'session') return nonRenewingSession();
-  // NextAuth's error page touches no session, so any browser reaches it. The client logger is
-  // acknowledged without effect: its body is caller-controlled and must not reach server logs or
-  // the sign-in audit.
+  // NextAuth's error page touches no session, so any browser reaches it.
   if (nextauth.length === 1 && action === 'error' && request.method === 'GET') {
     return nextAuthHttpHandler(request, context);
-  }
-  if (nextauth.length === 1 && action === '_log' && request.method === 'POST') {
-    return browserSessionResponse({ status: 204 });
   }
   // The provider-link client needs metadata and CSRF even when an app session already exists.
   if (

@@ -559,20 +559,30 @@ describe('GET /api/auth/[...nextauth]', () => {
     expect(mockNextAuthHttpHandler).toHaveBeenCalledTimes(1);
   });
 
-  test.each(['', 'kilo-web-authority-fixture=value'])(
-    'the client logger is acknowledged without reaching NextAuth (cookie: %p)',
-    async cookie => {
+  test.each([
+    ['unscoped single segment', '', ['_log'], true],
+    ['scoped single segment', 'kilo-web-authority-fixture=value', ['_log'], true],
+    ['extra path segment', '', ['_log', 'extra'], true],
+    ['legacy non-UTS mode', '', ['_log'], false],
+  ] as const)(
+    'the client logger is acknowledged without reaching NextAuth (%s)',
+    async (_label, cookie, segments, utsOn) => {
+      if (!utsOn) {
+        delete process.env.VERCEL_ENV;
+        delete process.env.VERCEL_TARGET_ENV;
+      }
       const response = await POST(
-        new NextRequest('https://app.kilo.ai/api/auth/_log', {
+        new NextRequest(`https://app.kilo.ai/api/auth/${segments.join('/')}`, {
           method: 'POST',
           headers: { cookie },
           body: new URLSearchParams({
             level: 'error',
             code: 'OAUTH_CALLBACK_ERROR',
+            providerId: 'google',
             message: 'forged',
           }),
         }),
-        context(['_log'])
+        context([...segments])
       );
       expect(response.status).toBe(204);
       expect(response.headers.get('cache-control')).toBe('no-store');

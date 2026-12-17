@@ -4,6 +4,7 @@ import type { RedisClient } from '@kilocode/web-shared/lib/redis';
 import {
   AUTO_FREE_STICKY_TTL_SECONDS,
   autoFreeStickyKey,
+  forgetAutoFreeStickyModel,
   readAutoFreeStickyModel,
   rememberAutoFreeStickyModel,
 } from './auto-free-stickiness';
@@ -11,7 +12,7 @@ import {
 jest.mock('next/server', () => ({ after: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/redis', () => {
   const replicaReadClient = { get: jest.fn() };
-  const deferredRedisClient = { set: jest.fn() };
+  const deferredRedisClient = { set: jest.fn(), eval: jest.fn() };
   return {
     replicaReadClient,
     deferredRedisClient,
@@ -76,5 +77,22 @@ describe('rememberAutoFreeStickyModel', () => {
       ex: AUTO_FREE_STICKY_TTL_SECONDS,
     });
     expect(AUTO_FREE_STICKY_TTL_SECONDS).toBe(3600);
+  });
+});
+
+describe('forgetAutoFreeStickyModel', () => {
+  it('schedules a conditional delete for the failed model after the response', async () => {
+    const key = autoFreeStickyKey('task-1');
+    forgetAutoFreeStickyModel({ key, model: 'acme/model:free' });
+    expect(deferredRedisClient.eval).not.toHaveBeenCalled();
+
+    const [task] = mockedAfter.mock.calls[0] ?? [];
+    if (typeof task === 'function') await task();
+
+    expect(deferredRedisClient.eval).toHaveBeenCalledWith(
+      expect.any(String),
+      [key],
+      ['acme/model:free']
+    );
   });
 });

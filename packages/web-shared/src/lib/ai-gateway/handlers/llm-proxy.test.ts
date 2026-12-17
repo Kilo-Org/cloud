@@ -120,6 +120,7 @@ import {
 import { applyResolvedAutoModel } from '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution';
 import {
   autoFreeStickyKey,
+  forgetAutoFreeStickyModel,
   readAutoFreeStickyModel,
   rememberAutoFreeStickyModel,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness';
@@ -527,6 +528,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness',
   ),
   readAutoFreeStickyModel: jest.fn(async () => null),
   rememberAutoFreeStickyModel: jest.fn(),
+  forgetAutoFreeStickyModel: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-model/resolution', () => {
   const actual = jest.requireActual('@kilocode/web-shared/lib/ai-gateway/auto-model/resolution');
@@ -5807,17 +5809,44 @@ describe('kilo-auto/efficient classifier billing', () => {
 
       expect(response.status).toBe(200);
       expect(mockedRememberAutoFreeStickyModel).toHaveBeenCalledWith(stickiness);
+      expect(forgetAutoFreeStickyModel).not.toHaveBeenCalled();
     });
 
-    it('does not remember the model when the upstream fails', async () => {
+    it('drops the pin on an upstream 500', async () => {
       mockedUpstreamRequest.mockResolvedValue({
         type: 'success',
-        response: upstreamJsonResponse({ error: { message: 'overloaded' } }, 503),
+        response: upstreamJsonResponse({ error: { message: 'overloaded' } }, 500),
       });
 
       const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/free')));
 
       expect(response.ok).toBe(false);
+      expect(mockedRememberAutoFreeStickyModel).not.toHaveBeenCalled();
+      expect(forgetAutoFreeStickyModel).toHaveBeenCalledWith(stickiness);
+    });
+
+    it('drops the pin when the gateway returns a 503 without an upstream response', async () => {
+      mockedUpstreamRequest.mockResolvedValue({
+        type: 'error',
+        response: NextResponse.json({ error: 'upstream unreachable' }, { status: 503 }),
+      });
+
+      const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/free')));
+
+      expect(response.status).toBe(503);
+      expect(forgetAutoFreeStickyModel).toHaveBeenCalledWith(stickiness);
+      expect(mockedRememberAutoFreeStickyModel).not.toHaveBeenCalled();
+    });
+
+    it('leaves the pin and its expiry alone on a 429', async () => {
+      mockedUpstreamRequest.mockResolvedValue({
+        type: 'success',
+        response: upstreamJsonResponse({ error: { message: 'rate limited' } }, 429),
+      });
+
+      await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/free')));
+
+      expect(forgetAutoFreeStickyModel).not.toHaveBeenCalled();
       expect(mockedRememberAutoFreeStickyModel).not.toHaveBeenCalled();
     });
 

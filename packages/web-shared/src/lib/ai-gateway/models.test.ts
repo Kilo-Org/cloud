@@ -1,7 +1,6 @@
-import { describe, test, expect } from '@jest/globals';
+import { afterEach, describe, test, expect, jest } from '@jest/globals';
 import { selectAutoFreeCandidate } from './models';
 import { hasBestEffortGuessDataCollectionRequirement, isFreeModel } from './is-free-model';
-import { hashSeedToIndex } from './hashSeedToIndex';
 
 describe('isFreeModel', () => {
   describe('free models', () => {
@@ -34,21 +33,6 @@ describe('isFreeModel', () => {
         await expect(isFreeModel(model)).resolves.toBe(true);
       }
     );
-
-    test('uses candidate weights when selecting an Auto Free model', () => {
-      const candidates = [
-        { model: 'preferred/model', weight: 3, reasoning: { enabled: true } },
-        { model: 'other/model', weight: 1, reasoning: { enabled: true } },
-      ];
-      const randomSeed = Array.from({ length: 100 }, (_, index) => `weight-test-${index}`).find(
-        seed => hashSeedToIndex(seed, 4) === 1
-      );
-      expect(randomSeed).toBeDefined();
-      if (!randomSeed) return;
-
-      expect(hashSeedToIndex(randomSeed, 4)).toBe(1);
-      expect(selectAutoFreeCandidate(candidates, randomSeed)).toBe(candidates[0]);
-    });
   });
 
   describe('non-free models', () => {
@@ -105,10 +89,20 @@ describe('isFreeModel', () => {
   });
 });
 
-describe('hashSeedToIndex', () => {
-  test('rejects a max that is not a positive integer', () => {
-    expect(() => hashSeedToIndex('seed', 0)).toThrow(RangeError);
-    expect(() => hashSeedToIndex('seed', 1.5)).toThrow(RangeError);
+describe('selectAutoFreeCandidate', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test('draws a fresh random bucket using the configured weights', () => {
+    const candidates = [
+      { model: 'preferred/model', weight: 3, reasoning: { enabled: true } },
+      { model: 'other/model', weight: 1, reasoning: { enabled: true } },
+    ];
+    jest.spyOn(Math, 'random').mockReturnValueOnce(0.749).mockReturnValueOnce(0.75);
+
+    expect(selectAutoFreeCandidate(candidates)).toBe(candidates[0]);
+    expect(selectAutoFreeCandidate(candidates)).toBe(candidates[1]);
   });
 });
 

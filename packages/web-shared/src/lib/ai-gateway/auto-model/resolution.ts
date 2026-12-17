@@ -345,7 +345,6 @@ export async function resolveAutoModel(
     return await resolveCustomRouterModel(params, parseCustomRouterModelId(model));
   }
   if (model === KILO_AUTO_FREE_MODEL.id) {
-    // One identity seeds the weighted pick and keys the sticky model.
     const routingIdentityPromise = sessionId
       ? Promise.resolve(sessionId)
       : userPromise.then(user => user?.id ?? clientIp);
@@ -384,10 +383,7 @@ export async function resolveAutoModel(
     const sticky = await stickyPromise;
     const selectedCandidate =
       candidates.find(candidate => candidate.weight > 0 && candidate.model === sticky?.model) ??
-      selectAutoFreeCandidate(
-        candidates.toSorted((a, b) => a.model.localeCompare(b.model)),
-        'free_routing_' + (await routingIdentityPromise)
-      );
+      selectAutoFreeCandidate(candidates);
     return selectedCandidate
       ? {
           kind: 'ok',

@@ -32,13 +32,10 @@ export const useExtensionAgents = (): ExtensionAgentsContextValue => {
 export const ExtensionAgentsProvider = ({
   children,
   credential,
-  isActive = true,
   organizationId,
 }: {
   children: ReactNode;
   credential: AccountCredential;
-  /** Retains the live user-web socket only while the Agents view is on screen. */
-  isActive?: boolean;
   organizationId: string | null;
 }): JSX.Element => {
   const { apiBaseUrl } = credential;
@@ -81,12 +78,9 @@ export const ExtensionAgentsProvider = ({
   }
 
   useEffect(() => {
-    if (!isActive) {
-      return;
-    }
     const { userWebConnection: uwc } = ref.current!;
     return uwc.retain();
-  }, [isActive]);
+  }, []);
 
   return (
     <JotaiProvider store={ref.current.store}>

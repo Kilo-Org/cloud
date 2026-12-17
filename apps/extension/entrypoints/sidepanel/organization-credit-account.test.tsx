@@ -19,7 +19,9 @@ const state = vi.hoisted(() => ({
   fetchedTokens: [] as string[],
   fetchOrganizations: (): Promise<OrganizationOption[]> => Promise.resolve([]),
   headerStates: [] as { optionCount: number; selectedOrganizationId: string }[],
+  orgGrantCalls: 0,
   providerMounts: [] as (string | null)[],
+  sidePanelMode: 'browser' as 'agents' | 'browser',
   storageKeysRead: [] as string[],
   storageRead: (_key: string): Promise<unknown> => Promise.resolve(undefined),
   storageRemoved: [] as string[],
@@ -58,12 +60,15 @@ vi.mock('@/src/shared/kilo-api-client', async importOriginal => {
 
 vi.mock('@/src/shared/side-panel-mode', () => ({
   DEFAULT_SIDE_PANEL_MODE: 'browser',
-  loadSidePanelMode: () => Promise.resolve('browser'),
+  loadSidePanelMode: () => Promise.resolve(state.sidePanelMode),
   saveSidePanelMode: () => Promise.resolve(),
 }));
 
 vi.mock('./use-org-grant', () => ({
-  useOrgGrant: () => ({ grant: null, onAuthorize: () => {}, state: 'ready' }),
+  useOrgGrant: () => {
+    state.orgGrantCalls += 1;
+    return { grant: null, onAuthorize: () => {}, state: 'ready' };
+  },
 }));
 
 vi.mock('./auth-shell', () => ({
@@ -119,7 +124,32 @@ vi.mock('./agents-mode', () => ({
 }));
 
 vi.mock('./agents-mode-switch', () => ({
-  AgentsModeSwitch: () => null,
+  AgentsModeSwitch: ({
+    mode,
+    onModeChange,
+  }: {
+    mode: 'agents' | 'browser';
+    onModeChange: (mode: 'agents' | 'browser') => void;
+  }) => (
+    <div>
+      <button
+        data-testid="switch-browser"
+        disabled={mode === 'browser'}
+        onClick={() => {
+          onModeChange('browser');
+        }}
+        type="button"
+      />
+      <button
+        data-testid="switch-agents"
+        disabled={mode === 'agents'}
+        onClick={() => {
+          onModeChange('agents');
+        }}
+        type="button"
+      />
+    </div>
+  ),
 }));
 
 vi.mock('./pending-memory-save-card', () => ({
@@ -176,7 +206,9 @@ beforeEach(() => {
   state.fetchedTokens = [];
   state.fetchOrganizations = () => Promise.resolve([]);
   state.headerStates = [];
+  state.orgGrantCalls = 0;
   state.providerMounts = [];
+  state.sidePanelMode = 'browser';
   state.storageKeysRead = [];
   state.storageRead = () => Promise.resolve(undefined);
   state.storageRemoved = [];
@@ -415,7 +447,39 @@ describe('organization credit account hook', () => {
 });
 
 describe('signed-in view organization hydration', () => {
-  it('waits for hydration and mounts only the persisted organization without a personal mount', async () => {
+  it('does not mount agents or check grants in browser mode until switching to agents mode', async () => {
+    renderSignedInView();
+
+    await waitFor(() => {
+      expect(state.chatMounts).toStrictEqual([undefined]);
+    });
+    expect(state.providerMounts).toStrictEqual([]);
+    expect(state.orgGrantCalls).toBe(0);
+    expect(screen.queryByTestId('agents-mode')).toBeNull();
+    expect(screen.queryByTestId('agents-provider')).toBeNull();
+
+    act(() => {
+      screen.getByTestId('switch-agents').click();
+    });
+
+    await waitFor(() => {
+      expect(state.providerMounts).toStrictEqual([null]);
+      expect(state.orgGrantCalls).toBe(1);
+    });
+    expect(screen.getByTestId('agents-mode')).not.toBeNull();
+
+    act(() => {
+      screen.getByTestId('switch-browser').click();
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('agents-mode')).toBeNull();
+    });
+    expect(screen.queryByTestId('agents-provider')).toBeNull();
+    expect(state.providerMounts).toStrictEqual([null]);
+  });
+
+  it('waits for hydration after switching to agents mode and mounts only the persisted organization', async () => {
     const stored = Promise.withResolvers<unknown>();
     const organizations = Promise.withResolvers<OrganizationOption[]>();
     state.storageRead = () => stored.promise;
@@ -426,7 +490,14 @@ describe('signed-in view organization hydration', () => {
     expect(state.storageKeysRead).toStrictEqual([selectedOrganizationStorageKey]);
     expect(state.chatMounts).toStrictEqual([]);
     expect(state.providerMounts).toStrictEqual([]);
+    expect(state.orgGrantCalls).toBe(0);
     expect(screen.queryByTestId('agent-chat-panel')).toBeNull();
+
+    act(() => {
+      screen.getByTestId('switch-agents').click();
+    });
+    expect(state.providerMounts).toStrictEqual([]);
+    expect(state.orgGrantCalls).toBe(0);
 
     stored.resolve('org-1');
     await act(async () => {
@@ -436,6 +507,7 @@ describe('signed-in view organization hydration', () => {
     await waitFor(() => {
       expect(state.chatMounts).toStrictEqual(['org-1']);
       expect(state.providerMounts).toStrictEqual(['org-1']);
+      expect(state.orgGrantCalls).toBe(1);
     });
 
     organizations.resolve([{ id: 'org-1', name: 'Acme' }]);
@@ -450,6 +522,33 @@ describe('signed-in view organization hydration', () => {
     expect(state.providerMounts).toStrictEqual(['org-1']);
   });
 
+  it('waits for organization hydration before mounting a persisted agents mode', async () => {
+    const stored = Promise.withResolvers<unknown>();
+    const organizations = Promise.withResolvers<OrganizationOption[]>();
+    state.sidePanelMode = 'agents';
+    state.storageRead = () => stored.promise;
+    state.fetchOrganizations = () => organizations.promise;
+
+    renderSignedInView();
+
+    await waitFor(() => {
+      expect(screen.getByTestId('switch-agents')).toHaveProperty('disabled', true);
+    });
+    expect(state.providerMounts).toStrictEqual([]);
+    expect(state.orgGrantCalls).toBe(0);
+
+    stored.resolve('org-1');
+    await act(async () => {
+      await stored.promise;
+    });
+
+    await waitFor(() => {
+      expect(state.providerMounts).toStrictEqual(['org-1']);
+      expect(state.orgGrantCalls).toBe(1);
+    });
+    organizations.resolve([{ id: 'org-1', name: 'Acme' }]);
+  });
+
   it('does not pass a persisted organization to children when the organizations query fails', async () => {
     const stored = Promise.withResolvers<unknown>();
     const organizations = Promise.withResolvers<OrganizationOption[]>();
@@ -457,6 +556,10 @@ describe('signed-in view organization hydration', () => {
     state.fetchOrganizations = () => organizations.promise;
 
     renderSignedInView();
+
+    act(() => {
+      screen.getByTestId('switch-agents').click();
+    });
 
     organizations.reject(new Error('organizations unavailable'));
     await waitFor(() => {

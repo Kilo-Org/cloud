@@ -1,3 +1,4 @@
+import { readWorkspaceScmGrant } from '../../src/control-plane/sandbox/workspace-scm-grant.js';
 import { env, reset, runInDurableObject } from 'cloudflare:test';
 import { eq, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
@@ -794,6 +795,58 @@ describe('SandboxControlV2 credentials (B3)', () => {
     });
   });
 
+  it('attaches sibling web chats to one allocation-bound workspace alias across eviction', async () => {
+    const provider = createFakeProvider();
+    const stub = await setup(provider);
+    const workspaceId = 'worktree_11111111-1111-4111-8111-111111111111' as const;
+    const input = (sessionId: string) =>
+      prepareInput(
+        sessionId,
+        { ...credentialsSource(sessionId), scopeId: workspaceId, workspaceId },
+        { ...routeSpec(sessionId), directory: '/workspace/shared' }
+      );
+    const { prepareFrame, allocationId } = await prepareWarmRoute(stub, provider, input(SESSION));
+    if (prepareFrame?.type !== 'session.prepare') throw new Error('missing prepare');
+    const alias = prepareFrame.credentials?.git?.token;
+    expect(alias).toMatch(/^kcp1\./);
+    const mismatch = input(SESSION_NEXT);
+    mismatch.credentials.repository = { type: 'github', repo: 'o/other' };
+    expect((await stub.prepare(mismatch)).state).toBe('failed');
+    expect((await stub.prepare(input(SESSION_NEXT))).state).toBe('preparing');
+    await runInDurableObject(stub, async (instance, state) => {
+      const db = drizzle(state.storage, { logger: false });
+      expect(readWorkspaceScmGrant(db)).toMatchObject({
+        workspaceId,
+        allocationId,
+        scm: { alias },
+      });
+      const [scope] = listScopeGrants(db);
+      expect(scope?.members).toHaveLength(2);
+      expect(scope?.scm).toBeUndefined();
+      expect(scope?.repository).toBeUndefined();
+      const reconstructed = new SandboxControlV2(state, instance.env);
+      if (!alias) throw new Error('missing alias');
+      const resolve = () =>
+        reconstructed.resolveCredential({
+          credential: alias,
+          outboundContainerId: OUTBOUND_CONTAINER_ID,
+          url: 'https://github.com/acme/widgets.git/info/refs',
+          method: 'POST',
+        });
+      expect(await resolve()).not.toBeNull();
+      await deleteRoute(db, state.storage.kv, SESSION);
+      expect(await resolve()).not.toBeNull();
+      db.update(routesTable)
+        .set({ state: 'failed' })
+        .where(eq(routesTable.session_id, SESSION_NEXT))
+        .run();
+      expect(await resolve()).toBeNull();
+      await deleteRoute(db, state.storage.kv, SESSION_NEXT);
+      expect(readWorkspaceScmGrant(db)).toBeNull();
+      expect(await resolve()).toBeNull();
+    });
+  });
+
   it('reconstructs one persisted scope owner without credential copies on its routes', async () => {
     const provider = createFakeProvider();
     const stub = await setup(provider);
@@ -855,61 +908,73 @@ describe('SandboxControlV2 credentials (B3)', () => {
     }
   );
 
-  it('retires physical aliases and rebinds a preparing route without resetting its attempt', async () => {
-    const provider = createFakeProvider();
-    const stub = await setup(provider);
-    const first = await prepareWarmRoute(stub, provider);
-    if (first.prepareFrame?.type !== 'session.prepare') throw new Error('missing prepare');
-    await runInDurableObject(stub, async (_instance, state) => {
-      drizzle(state.storage)
-        .update(routesTable)
-        .set({ state: 'preparing' })
-        .where(eq(routesTable.session_id, SESSION))
-        .run();
-    });
-    const before = await readRouteRow(stub, SESSION);
-    first.wrapper.close();
-    await expireAllocation(stub);
-    await waitFor(() => expect(provider.launchEnvs).toHaveLength(2));
-    expect(
-      await stub.resolveCredential({
-        credential: first.prepareFrame.credentials.git?.token ?? 'missing-alias',
-        outboundContainerId: OUTBOUND_CONTAINER_ID,
-        url: 'https://github.com/acme/widgets.git/info/refs',
-        method: 'GET',
-      })
-    ).toBeNull();
-    const launch = provider.launchEnvs[1];
-    if (!launch) throw new Error('missing replacement launch');
-    const replacement = await FakeWrapper.connect({
-      sandboxId: SANDBOX_ID,
-      credential: launch.SANDBOX_CONTROL_CREDENTIAL,
-    });
-    expect(
-      (
-        await replacement.hello({
-          wrapperId: 'wr_replacement',
-          allocationId: launch.CONTROL_PLANE_ALLOCATION_ID,
+  it.each(['standalone', 'web'])(
+    'retires physical aliases and rebinds a preparing %s route without resetting its attempt',
+    async kind => {
+      const provider = createFakeProvider();
+      const stub = await setup(provider);
+      const workspaceId = 'worktree_11111111-1111-4111-8111-111111111111' as const;
+      const input =
+        kind === 'web'
+          ? prepareInput(SESSION, {
+              ...credentialsSource(SESSION),
+              workspaceId,
+              scopeId: workspaceId,
+            })
+          : prepareInput(SESSION);
+      const first = await prepareWarmRoute(stub, provider, input);
+      if (first.prepareFrame?.type !== 'session.prepare') throw new Error('missing prepare');
+      await runInDurableObject(stub, async (_instance, state) => {
+        drizzle(state.storage)
+          .update(routesTable)
+          .set({ state: 'preparing' })
+          .where(eq(routesTable.session_id, SESSION))
+          .run();
+      });
+      const before = await readRouteRow(stub, SESSION);
+      first.wrapper.close();
+      await expireAllocation(stub);
+      await waitFor(() => expect(provider.launchEnvs).toHaveLength(2));
+      expect(
+        await stub.resolveCredential({
+          credential: first.prepareFrame.credentials.git?.token ?? 'missing-alias',
+          outboundContainerId: OUTBOUND_CONTAINER_ID,
+          url: 'https://github.com/acme/widgets.git/info/refs',
+          method: 'GET',
         })
-      )?.type
-    ).toBe('welcome');
-    const prepared = await replacement.next();
-    if (prepared?.type !== 'session.prepare') throw new Error('missing replacement prepare');
-    expect(prepared.credentials.kilo.token === first.prepareFrame.credentials.kilo.token).toBe(
-      false
-    );
-    const after = await readRouteRow(stub, SESSION);
-    expect(after?.attempt_id).toBe(before?.attempt_id);
-    expect(after?.attempt_deadline_at).toBe(before?.attempt_deadline_at);
-    expect(
-      await stub.resolveCredential({
-        credential: prepared.credentials.git?.token ?? 'missing-alias',
-        outboundContainerId: OUTBOUND_CONTAINER_ID,
-        url: 'https://github.com/acme/widgets.git/info/refs',
-        method: 'GET',
-      })
-    ).not.toBeNull();
-  });
+      ).toBeNull();
+      const launch = provider.launchEnvs[1];
+      if (!launch) throw new Error('missing replacement launch');
+      const replacement = await FakeWrapper.connect({
+        sandboxId: SANDBOX_ID,
+        credential: launch.SANDBOX_CONTROL_CREDENTIAL,
+      });
+      expect(
+        (
+          await replacement.hello({
+            wrapperId: 'wr_replacement',
+            allocationId: launch.CONTROL_PLANE_ALLOCATION_ID,
+          })
+        )?.type
+      ).toBe('welcome');
+      const prepared = await replacement.next();
+      if (prepared?.type !== 'session.prepare') throw new Error('missing replacement prepare');
+      expect(prepared.credentials.kilo.token === first.prepareFrame.credentials.kilo.token).toBe(
+        false
+      );
+      const after = await readRouteRow(stub, SESSION);
+      expect(after?.attempt_id).toBe(before?.attempt_id);
+      expect(after?.attempt_deadline_at).toBe(before?.attempt_deadline_at);
+      expect(
+        await stub.resolveCredential({
+          credential: prepared.credentials.git?.token ?? 'missing-alias',
+          outboundContainerId: OUTBOUND_CONTAINER_ID,
+          url: 'https://github.com/acme/widgets.git/info/refs',
+          method: 'GET',
+        })
+      ).not.toBeNull();
+    }
+  );
 
   it('keeps old preparation aliases when an expired attempt retries before the old wrapper finishes', async () => {
     const provider = createFakeProvider();

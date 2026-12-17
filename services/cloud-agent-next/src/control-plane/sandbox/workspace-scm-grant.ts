@@ -51,6 +51,8 @@ type WorkspaceScmRepository = AdditionalScmRepository['repository'];
 
 const workspaceScmShape = z
   .object({
+    /** A chat-created workspace has no v1 preparation record. */
+    webDirectory: z.string().min(1).optional(),
     workspaceId: z.string().min(1).max(128),
     allocationId: z.string().min(1).max(256),
     sandboxId: z.string().refine(isValidSandboxId),
@@ -65,7 +67,12 @@ const workspaceScmShape = z
 export const workspaceScmGrantSchema = workspaceScmShape.superRefine((grant, ctx) => {
   if (grant.expiresAt <= grant.preparedAt || !hasManagedScmCapability(grant))
     ctx.addIssue({ code: 'custom', message: 'Invalid workspace SCM authority' });
-  addContainedScmEntryIssues(grant, ctx, 'Invalid workspace repository authority');
+  addContainedScmEntryIssues(
+    grant,
+    ctx,
+    'Invalid workspace repository authority',
+    grant.webDirectory === undefined ? 'workflow' : 'web'
+  );
 });
 export type WorkspaceScmGrant = z.infer<typeof workspaceScmGrantSchema>;
 
@@ -532,7 +539,9 @@ export type WorkspaceScmDatabase = ReturnType<typeof drizzle>;
 
 const ROW_ID = 'current';
 
-export function readWorkspaceScmGrant(db: WorkspaceScmDatabase): WorkspaceScmGrant | null {
+export function readWorkspaceScmGrant(
+  db: Pick<WorkspaceScmDatabase, 'select'>
+): WorkspaceScmGrant | null {
   const row = db
     .select()
     .from(workspaceScmGrantTable)
@@ -547,7 +556,10 @@ export function readWorkspaceScmGrant(db: WorkspaceScmDatabase): WorkspaceScmGra
   }
 }
 
-export function writeWorkspaceScmGrant(db: WorkspaceScmDatabase, grant: WorkspaceScmGrant): void {
+export function writeWorkspaceScmGrant(
+  db: Pick<WorkspaceScmDatabase, 'insert'>,
+  grant: WorkspaceScmGrant
+): void {
   const row = {
     id: ROW_ID,
     workspace_id: grant.workspaceId,
@@ -562,7 +574,7 @@ export function writeWorkspaceScmGrant(db: WorkspaceScmDatabase, grant: Workspac
 }
 
 /** Drops the grant. Its aliases stop resolving at once; nothing else holds them. */
-export function revokeWorkspaceScmGrant(db: WorkspaceScmDatabase): boolean {
+export function revokeWorkspaceScmGrant(db: Pick<WorkspaceScmDatabase, 'delete'>): boolean {
   const removed = db
     .delete(workspaceScmGrantTable)
     .where(eq(workspaceScmGrantTable.id, ROW_ID))

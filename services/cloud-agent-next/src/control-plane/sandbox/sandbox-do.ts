@@ -190,6 +190,7 @@ import { workspaceDirectory } from './workspace-placement.js';
 
 import { WorkspaceProcesses } from './workspace-processes.js';
 import type { Platform } from './platform.js';
+import { matchesWebWorkspace } from './web-workspace-scm.js';
 import { createWorkspaceScm } from './workspace-scm.js';
 import {
   resolveWorkspaceScmCredential,
@@ -2001,7 +2002,13 @@ export class SandboxControlV2 extends DurableObject<Env> {
       ) {
         return null;
       }
-      writeScopeGrant(this.db, refreshed.data);
+      const workspace = await this.workspaceScmAuthority();
+      if (workspace && matchesWebWorkspace(workspace, grant)) {
+        if (workspace.scm.alias !== scm.alias) return null;
+        this.owners.workspaceScm.persist({ ...workspace, scm });
+      } else {
+        writeScopeGrant(this.db, refreshed.data);
+      }
       return refreshed.data;
     } catch {
       return null;

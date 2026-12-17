@@ -1,4 +1,5 @@
 import { AwsScmContainmentError } from '../../scm-broker/aws-policy.js';
+import { webRouteGrant } from './web-workspace-scm.js';
 import { WorkspaceScmUnavailableError } from './workspace-scm-grant.js';
 import {
   environmentReferenceSchema,
@@ -176,7 +177,7 @@ export function routeFromRow(db: RouteDatabase, row: RouteRow): RouteRecord {
   return {
     sessionId: row.session_id,
     spec: controlPlaneRouteSpecSchema.parse(projectStoredRouteSpec(JSON.parse(row.spec))),
-    grant: row.grant === null ? null : readScopeGrant(db, row.grant),
+    grant: row.grant === null ? null : webRouteGrant(db, readScopeGrant(db, row.grant)),
     credentialSource:
       row.credential_source === null || row.credential_source === undefined
         ? null

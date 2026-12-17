@@ -201,10 +201,7 @@ export type InternalRpcRouteContract = Pick<
   'label' | 'scope' | 'workloads' | 'localWorkloads'
 >;
 
-export type InternalRpcReceiverEnv = Pick<
-  InternalReceiverEnv,
-  'STS_ENVIRONMENT' | 'STS_ISSUER' | 'WORKER_ENV'
->;
+export type InternalRpcReceiverEnv = Pick<InternalReceiverEnv, 'STS_ENVIRONMENT' | 'STS_ISSUER'>;
 
 export type InternalRpcAdmitOptions = {
   waitUntil: (promise: Promise<unknown>) => void;
@@ -213,11 +210,24 @@ export type InternalRpcAdmitOptions = {
   sink?: InternalAuthSink;
 };
 
+export type InternalRpcRefusalReason =
+  | FailureReason
+  | 'missing_token'
+  | 'malformed_token'
+  | 'workload_not_allowed'
+  | 'caller_mismatch';
+
+export type InternalRpcUnavailableReason =
+  | FailureReason
+  | 'auth_mode'
+  | 'sts_environment'
+  | 'sts_issuer';
+
 export type InternalRpcAdmission =
   | { status: 'admitted'; mode: 'sts'; workload: string }
   | { status: 'admitted'; mode: 'legacy_tokenless' }
-  | { status: 'refused'; reason: string }
-  | { status: 'unavailable'; reason: string };
+  | { status: 'refused'; reason: InternalRpcRefusalReason }
+  | { status: 'unavailable'; reason: InternalRpcUnavailableReason };
 
 const InternalRpcTokenSchema = z.string().min(1).regex(/^\S+$/);
 
@@ -345,13 +355,14 @@ export function createInternalRpcReceiver(config: { receiver: string; audience: 
   const { receiver } = config;
 
   function misconfigured(
+    route: string,
     reason: 'auth_mode' | 'sts_environment' | 'sts_issuer'
   ): InternalRpcAdmission {
-    console.error(JSON.stringify({ event: 'internal_rpc_misconfigured', receiver, reason }));
+    console.error(JSON.stringify({ event: 'internal_rpc_misconfigured', receiver, route, reason }));
     return { status: 'unavailable', reason };
   }
 
-  function refused(route: string, reason: string): InternalRpcAdmission {
+  function refused(route: string, reason: InternalRpcRefusalReason): InternalRpcAdmission {
     console.warn(JSON.stringify({ event: 'internal_rpc_sts_refused', receiver, route, reason }));
     return { status: 'refused', reason };
   }
@@ -366,7 +377,7 @@ export function createInternalRpcReceiver(config: { receiver: string; audience: 
       const mode = InternalRpcAuthModeSchema.safeParse(
         options.mode === undefined ? 'expand' : options.mode
       );
-      if (!mode.success) return misconfigured('auth_mode');
+      if (!mode.success) return misconfigured(route.label, 'auth_mode');
 
       if (token === undefined) {
         if (mode.data === 'enforce') return refused(route.label, 'missing_token');
@@ -385,9 +396,9 @@ export function createInternalRpcReceiver(config: { receiver: string; audience: 
       if (!parsedToken.success) return refused(route.label, 'malformed_token');
 
       const environment = StsEnvironmentSchema.safeParse(env.STS_ENVIRONMENT);
-      if (!environment.success) return misconfigured('sts_environment');
+      if (!environment.success) return misconfigured(route.label, 'sts_environment');
       const issuer = stsIssuerOf(environment.data, env.STS_ISSUER);
-      if (issuer === null) return misconfigured('sts_issuer');
+      if (issuer === null) return misconfigured(route.label, 'sts_issuer');
 
       const result = await verifierFor(environment.data, issuer).verify(
         `Bearer ${parsedToken.data}`,

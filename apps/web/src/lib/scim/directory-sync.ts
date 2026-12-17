@@ -1190,14 +1190,14 @@ async function applyDirectoryUserChanges(
   input: DirectoryUserUpsert
 ): Promise<void> {
   const displayName = [input.firstName, input.lastName].filter(Boolean).join(' ').trim();
-  const changes: Partial<typeof kilocode_users.$inferInsert> = {};
+  const nextDisplayName =
+    bound.displayNameEditedAt === null && displayName !== '' && displayName !== bound.name
+      ? displayName
+      : null;
+  const mailboxChanges: Partial<typeof kilocode_users.$inferInsert> = {};
   let movedMailbox = false;
   let held = false;
   let proof: DirectoryMailboxProof | undefined;
-
-  if (bound.displayNameEditedAt === null && displayName !== '' && displayName !== bound.name) {
-    changes.google_user_name = displayName;
-  }
 
   // Case-insensitive: the stored spelling is authoritative, so a change that
   // only differs in case is not a move to a different mailbox.
@@ -1206,13 +1206,13 @@ async function applyDirectoryUserChanges(
     proof = await assertDirectoryOwnsEmailDomain(input.directoryId, input.email, held);
 
     movedMailbox = true;
-    changes.google_user_email = input.email;
-    changes.normalized_email = normalizeEmail(input.email);
-    changes.email_domain = extractEmailDomain(input.email);
-    changes.web_session_pepper = randomUUID();
+    mailboxChanges.google_user_email = input.email;
+    mailboxChanges.normalized_email = normalizeEmail(input.email);
+    mailboxChanges.email_domain = extractEmailDomain(input.email);
+    mailboxChanges.web_session_pepper = randomUUID();
   }
 
-  if (Object.keys(changes).length === 0) return;
+  if (!movedMailbox && nextDisplayName === null) return;
 
   const effect = movedMailbox
     ? primaryEmailAuthorityEvent(input.email, 'system:scim-mailbox-move')
@@ -1224,10 +1224,30 @@ async function applyDirectoryUserChanges(
           body: { actor: 'system:scim-mailbox-move', reason: 'scim_mailbox_move' },
         } as const)
       : undefined;
-  const apply = async (tx: DrizzleTransaction, capture = true) => {
+  const apply = async (
+    tx: DrizzleTransaction,
+    capture = true,
+    targetDisplayName: string | null = nextDisplayName
+  ) => {
+    if (!movedMailbox) {
+      if (targetDisplayName === null) return false;
+      const updated = await tx
+        .update(kilocode_users)
+        .set({ google_user_name: targetDisplayName })
+        .where(and(eq(kilocode_users.id, bound.id), isNull(kilocode_users.display_name_edited_at)));
+      return updated.rowCount === 1;
+    }
+
     const updated = await tx
       .update(kilocode_users)
-      .set(changes)
+      .set({
+        ...mailboxChanges,
+        ...(targetDisplayName !== null
+          ? {
+              google_user_name: sql<string>`case when ${kilocode_users.display_name_edited_at} is null then ${targetDisplayName} else ${kilocode_users.google_user_name} end`,
+            }
+          : {}),
+      })
       .where(eq(kilocode_users.id, bound.id));
 
     if (effect && updated.rowCount === 1) {
@@ -1257,6 +1277,7 @@ async function applyDirectoryUserChanges(
   }
 
   const effects = endSessions ? [endSessions, effect] : [effect];
+  let heldDisplayName: string | null = nextDisplayName;
   const result = await runHeldWebAuthorityMutation({
     subject: bound.id,
     async plan(tx) {
@@ -1287,11 +1308,20 @@ async function applyDirectoryUserChanges(
       // was accepted cannot authorize this move.
       await assertDirectoryMailboxProof(tx, proof, owner, bound.id, input.email);
       const [current] = await tx
-        .select({ email: kilocode_users.google_user_email })
+        .select({
+          email: kilocode_users.google_user_email,
+          name: kilocode_users.google_user_name,
+          displayNameEditedAt: kilocode_users.display_name_edited_at,
+        })
         .from(kilocode_users)
         .where(and(eq(kilocode_users.id, bound.id), eq(kilocode_users.external_id, externalId)))
         .for('update');
       if (!current || current.email !== bound.email) throw new WebAuthorityHoldUnavailable();
+      const plannedDisplayName =
+        current.displayNameEditedAt === null && displayName !== '' && displayName !== current.name
+          ? displayName
+          : null;
+      heldDisplayName = plannedDisplayName;
       return {
         mutation: [
           'scim-mailbox-move',
@@ -1302,13 +1332,13 @@ async function applyDirectoryUserChanges(
           externalId,
           bound.email,
           input.email,
-          displayName,
+          plannedDisplayName,
         ],
         effects,
       };
     },
     async apply(tx) {
-      const changed = await apply(tx, false);
+      const changed = await apply(tx, false, heldDisplayName);
       return { value: changed, effects: changed ? effects : [] };
     },
   });

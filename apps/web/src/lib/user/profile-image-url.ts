@@ -2,6 +2,7 @@ const MAX_IMAGE_URL_LENGTH = 2048;
 const MAX_SEARCHABLE_DISPLAY_NAME_LENGTH = 200;
 export const MAX_SELF_SERVE_DISPLAY_NAME_LENGTH = 100;
 const CONTROL_OR_FORMAT_RE = /[\p{Cc}\p{Cf}]/u;
+const INVISIBLE_FILLER_RE = /[\u115f\u1160\u2800\u3164\uffa0]/;
 const PLACEHOLDER_DISPLAY_NAME_RE = /^(undefined|null)(\s+(undefined|null))?$/i;
 const IPV4_LITERAL_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
 
@@ -188,7 +189,8 @@ export function validateEditableDisplayName(
   }
   if (
     !isSearchableDisplayName(trimmed) ||
-    !/[\p{L}\p{N}]/u.test(trimmed.replace(/[\u115f\u1160\u2800\u3164\uffa0]/g, ''))
+    INVISIBLE_FILLER_RE.test(trimmed) ||
+    !/[\p{L}\p{N}]/u.test(trimmed)
   ) {
     return { ok: false, error: 'Enter a valid display name' };
   }

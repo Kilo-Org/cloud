@@ -10,7 +10,7 @@ import {
   revocations,
   workflowGrants,
 } from '../db/schema';
-import { type FeedMode, endGrant } from '../grants/end';
+import { type FeedMode, revokeFirstPartyGrants } from '../grants/end';
 import { StoredFeedEntrySchema } from '../revocation/entries';
 import { feedEntriesOfTransaction, liveFeedEntries } from '../revocation/store';
 
@@ -191,24 +191,15 @@ export async function revokeWebDevice(
     return { outcome: 'assertion_replay' };
   if (!state?.sessionLive || !state.accountActive) return { outcome: 'invalid_session' };
   const caller = state.session;
-  const grants = await tx
-    .select({ id: refreshGrants.id })
-    .from(refreshGrants)
-    .where(
-      and(
-        eq(refreshGrants.accountId, caller.accountId),
-        or(
-          eq(refreshGrants.id, sid),
-          eq(refreshGrants.deviceSessionId, sid),
-          eq(refreshGrants.parentGrantId, sid)
-        )
-      )
+  const grantMatch = and(
+    eq(refreshGrants.accountId, caller.accountId),
+    or(
+      eq(refreshGrants.id, sid),
+      eq(refreshGrants.deviceSessionId, sid),
+      eq(refreshGrants.parentGrantId, sid)
     )
-    .orderBy(refreshGrants.id);
-  const ended: string[] = [];
-  for (const { id } of grants) {
-    if ((await endGrant(tx, 'first_party', id, 'user_revoke')) !== null) ended.push(id);
-  }
+  );
+  const ended = await revokeFirstPartyGrants(tx, grantMatch, 'user_revoke');
   if (ended.length > 0)
     await writeSessionAudit(tx, {
       environment,
@@ -219,7 +210,7 @@ export async function revokeWebDevice(
       attributes: {
         clientId: KILO_WEB_CLIENT_ID,
         clientKind: 'first_party',
-        grantIds: ended,
+        grantIds: ended.map(row => row.id),
         sessionId: caller.id,
         reason: 'user_revoke',
       },
@@ -250,17 +241,24 @@ export async function revokeWebDevice(
     });
   }
   const written = await feedEntriesOfTransaction(tx);
-  const feedEntries =
-    written.length > 0
-      ? written
-      : [
-          ...(await liveFeedEntries(
+  let feedEntries = written;
+  if (written.length === 0) {
+    const revokedGrants = await tx
+      .select({ id: refreshGrants.id })
+      .from(refreshGrants)
+      .where(and(grantMatch, eq(refreshGrants.status, 'revoked')))
+      .orderBy(refreshGrants.id);
+    feedEntries = [
+      ...(revokedGrants.length > 0
+        ? await liveFeedEntries(
             tx,
             'grant',
-            grants.map(row => row.id)
-          )),
-          ...(namedWorkflow ? await liveFeedEntries(tx, 'workflow_grant', namedWorkflow.id) : []),
-        ];
+            revokedGrants.map(row => row.id)
+          )
+        : []),
+      ...(namedWorkflow ? await liveFeedEntries(tx, 'workflow_grant', namedWorkflow.id) : []),
+    ];
+  }
   return { outcome: 'ended', feedEntries };
 }
 
@@ -390,21 +388,16 @@ async function endSubjectSessionGrants(
   browser: boolean,
   feedMode: FeedMode
 ) {
-  const rows = await tx
-    .select({ id: refreshGrants.id })
-    .from(refreshGrants)
-    .where(
-      and(
-        eq(refreshGrants.accountId, subject),
-        eq(refreshGrants.status, 'active'),
-        browser
-          ? eq(refreshGrants.clientId, KILO_WEB_CLIENT_ID)
-          : ne(refreshGrants.clientId, KILO_WEB_CLIENT_ID)
-      )
-    );
-  let ended = 0;
-  for (const { id } of rows) {
-    if ((await endGrant(tx, 'first_party', id, reason, feedMode)) !== null) ended++;
-  }
-  return ended;
+  const ended = await revokeFirstPartyGrants(
+    tx,
+    and(
+      eq(refreshGrants.accountId, subject),
+      browser
+        ? eq(refreshGrants.clientId, KILO_WEB_CLIENT_ID)
+        : ne(refreshGrants.clientId, KILO_WEB_CLIENT_ID)
+    ),
+    reason,
+    feedMode
+  );
+  return ended.length;
 }

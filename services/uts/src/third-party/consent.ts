@@ -7,7 +7,7 @@ import {
   UTS_SIGNIN_CHOICE_PARAM,
   isPreregisteredThirdPartyClientId,
 } from '@kilocode/uts-contracts';
-import { orgMembershipOf } from '../sso-authority/ports';
+import { orgMembershipOf, type OrgsDirectory } from '../sso-authority/ports';
 import { z } from 'zod';
 import type { UtsConfig } from '../env';
 import type { HandoffResult, PendingAuthorization } from '../oauth/authorize';
@@ -421,8 +421,8 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
       const callerMembership = await orgMembershipOf(deps.orgs, session.accountId, orgId);
       if (
         callerMembership.kind !== 'ok' ||
-        (callerMembership.membership.role !== 'owner' &&
-          callerMembership.membership.role !== 'admin')
+        (callerMembership.organization.role !== 'owner' &&
+          callerMembership.organization.role !== 'admin')
       ) {
         return { status: 'denied' };
       }

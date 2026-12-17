@@ -965,6 +965,9 @@ export const personalAccessTokens = uts.table(
       table.accountId,
       table.createdAt
     ),
+    index('personal_access_tokens_account_expires_active_idx')
+      .using('btree', table.accountId, table.expiresAt)
+      .where(sql`(status = 'active'::uts.credential_status)`),
     foreignKey({
       columns: [table.accountId],
       foreignColumns: [accounts.id],

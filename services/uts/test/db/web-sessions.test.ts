@@ -662,7 +662,9 @@ describe('kilo-web code exchange', () => {
     const replay = await exchange(code, handle);
     expect(replay.outcome).toBe('invalid_grant');
     if (replay.outcome !== 'invalid_grant') return;
-    expect(replay.feedEntries).toEqual([expect.objectContaining({ kind: 'session', id: sessionId })]);
+    expect(replay.feedEntries).toEqual([
+      expect.objectContaining({ kind: 'session', id: sessionId }),
+    ]);
     expect(
       (await sessions.read({ handleHash: sha256(handle), assertion: assertion() })).outcome
     ).toBe('invalid_session');

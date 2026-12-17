@@ -182,7 +182,9 @@ export async function exchangeWebCode(
         revokedAt: sql`now()`,
         revokeReason: 'reuse_detected',
       })
-      .where(and(eq(browserSessions.id, code.browserSessionId), eq(browserSessions.status, 'active')))
+      .where(
+        and(eq(browserSessions.id, code.browserSessionId), eq(browserSessions.status, 'active'))
+      )
       .returning({ id: browserSessions.id });
     if (revoked) {
       await writeSessionAudit(tx, {

@@ -2523,7 +2523,6 @@ describe('introspection', () => {
     await expect(introspect()).resolves.toMatchObject({ outcome: 'active' });
   });
 
-
   it('writes no audit row, records the first-party proof jti and refuses it again', async () => {
     const accountId = await insertAccount(owner);
     const grant = await firstPartyGrant(accountId);

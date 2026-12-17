@@ -323,18 +323,18 @@ export async function exchangeDeviceCode(
 
   const ssoOrganizationId = await gatePassSsoOrganization(tx, stored.gatePassId);
   if (!(await grantIssuanceAllowed(tx, accountId, clientId))) {
-      return { outcome: 'grant_limit', feedEntries: [] };
-    }
-    const [consumed] = await tx
-      .update(code)
-      .set({ status: 'consumed', consumedAt: now, grantId, dpopJkt: jkt })
-      .where(and(eq(code.id, stored.id), gt(code.expiresAt, sql`clock_timestamp()`)))
-      .returning({ id: code.id });
-    if (!consumed) return { outcome: 'expired_token', feedEntries: [] };
-    const s = deviceSessions;
-    const {
-      rows: [session],
-    } = await tx.execute<{ id: string }>(sql`
+    return { outcome: 'grant_limit', feedEntries: [] };
+  }
+  const [consumed] = await tx
+    .update(code)
+    .set({ status: 'consumed', consumedAt: now, grantId, dpopJkt: jkt })
+    .where(and(eq(code.id, stored.id), gt(code.expiresAt, sql`clock_timestamp()`)))
+    .returning({ id: code.id });
+  if (!consumed) return { outcome: 'expired_token', feedEntries: [] };
+  const s = deviceSessions;
+  const {
+    rows: [session],
+  } = await tx.execute<{ id: string }>(sql`
       insert into ${s} (${col(s.accountId)}, ${col(s.clientClass)}, ${col(s.deviceLabel)}, ${col(s.platform)},
         ${col(s.authTime)}, ${col(s.amr)}, ${col(s.clientIp)}, ${col(s.asn)}, ${col(s.country)}, ${col(s.city)},
         ${col(s.ssoOrganizationId)})
@@ -342,12 +342,12 @@ export async function exchangeDeviceCode(
         ${device.clientIp}, ${device.asn}, ${device.country}, ${device.city},
         ${ssoOrganizationId}) returning ${s.id}
     `);
-    const lifetimes = FIRST_PARTY_REFRESH_LIFETIMES[clientClass];
-    const idle = sql`make_interval(days => ${lifetimes.idleDays})`;
-    const absolute = sql`make_interval(days => ${lifetimes.absoluteDays})`;
-    const {
-      rows: [issued],
-    } = await tx.execute<{ idle_expires_at: string }>(sql`
+  const lifetimes = FIRST_PARTY_REFRESH_LIFETIMES[clientClass];
+  const idle = sql`make_interval(days => ${lifetimes.idleDays})`;
+  const absolute = sql`make_interval(days => ${lifetimes.absoluteDays})`;
+  const {
+    rows: [issued],
+  } = await tx.execute<{ idle_expires_at: string }>(sql`
       insert into ${grant} (${col(grant.id)}, ${col(grant.accountId)}, ${col(grant.deviceSessionId)}, ${col(grant.clientId)},
         ${col(grant.clientClass)}, ${col(grant.tokenHash)}, ${col(grant.dpopJkt)}, ${col(grant.allowedScopes)},
         ${col(grant.orgId)}, ${col(grant.idleExpiresAt)}, ${col(grant.expiresAt)},
@@ -357,12 +357,12 @@ export async function exchangeDeviceCode(
         ${stored.selectedSsoConnection}, ${stored.selectedSsoOrganization}, ${stored.selectedSsoActivation})
       returning ${grant.idleExpiresAt}
     `);
-    await recordDeviceSignIn(tx, {
-      accountId,
-      deviceSessionId: session.id,
-      parentGrantId: null,
-      dpopJkt: jkt,
-    });
+  await recordDeviceSignIn(tx, {
+    accountId,
+    deviceSessionId: session.id,
+    parentGrantId: null,
+    dpopJkt: jkt,
+  });
   const refreshExpiresAt = issued.idle_expires_at;
 
   const tokenIds = chosen.scopes.map(() => crypto.randomUUID());

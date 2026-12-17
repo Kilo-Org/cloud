@@ -351,10 +351,7 @@ describe('OAuth 2.1 standards compliance', () => {
     expect(badResource.status).toBe(400);
     expect(await errorOf(badResource)).toBe('invalid_target');
 
-    const badAudience = await call(
-      formRequest('/token', { ...base, audience: 'kilo-api' }),
-      deps
-    );
+    const badAudience = await call(formRequest('/token', { ...base, audience: 'kilo-api' }), deps);
     expect(badAudience.status).toBe(400);
     expect(await errorOf(badAudience)).toBe('invalid_target');
   });

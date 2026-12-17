@@ -124,10 +124,7 @@ describe('third-party redirect URIs', () => {
       )
     ).toBe(true);
     expect(
-      matchesRegisteredThirdPartyRedirect(
-        ['http://[::1]/callback'],
-        'http://[::1]:54321/callback'
-      )
+      matchesRegisteredThirdPartyRedirect(['http://[::1]/callback'], 'http://[::1]:54321/callback')
     ).toBe(true);
     expect(
       matchesRegisteredThirdPartyRedirect(

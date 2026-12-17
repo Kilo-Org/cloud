@@ -1848,7 +1848,10 @@ describe('anonymous token endpoint limits', () => {
     expect(
       (
         await call(
-          formRequest('/introspect', body, { 'CF-Connecting-IP': '192.0.2.24', DPoP: otherIpProof }),
+          formRequest('/introspect', body, {
+            'CF-Connecting-IP': '192.0.2.24',
+            DPoP: otherIpProof,
+          }),
           deps
         )
       ).status
@@ -2060,7 +2063,10 @@ describe('introspection endpoint', () => {
     const jwt = ['eyJhbGciOiJFZERTQSJ9', 'eyJzdWIiOiJ4In0', 'c2ln'].join('.');
     expect(
       await (
-        await call(formRequest('/introspect', { token: jwt, client_id: 'kilo-cli' }), oauthDeps(none.access))
+        await call(
+          formRequest('/introspect', { token: jwt, client_id: 'kilo-cli' }),
+          oauthDeps(none.access)
+        )
       ).json()
     ).toEqual({ active: false });
     expect(
@@ -2076,7 +2082,10 @@ describe('introspection endpoint', () => {
         await call(
           formRequest(
             '/introspect',
-            { token: firstPartyRefreshToken(active.grantId, randomCredential()), client_id: 'kilo-cli' },
+            {
+              token: firstPartyRefreshToken(active.grantId, randomCredential()),
+              client_id: 'kilo-cli',
+            },
             { DPoP: await dpopProof(key, INTROSPECT_URL) }
           ),
           oauthDeps(none.access)
@@ -2094,7 +2103,10 @@ describe('introspection endpoint', () => {
     const response = await call(
       formRequest(
         '/introspect',
-        { token: firstPartyRefreshToken(active.grantId, randomCredential()), client_id: 'kilo-cli' },
+        {
+          token: firstPartyRefreshToken(active.grantId, randomCredential()),
+          client_id: 'kilo-cli',
+        },
         { DPoP: await dpopProof(key, INTROSPECT_URL) }
       ),
       oauthDeps(grants.access)
@@ -2130,7 +2142,10 @@ describe('introspection endpoint', () => {
         await call(
           formRequest(
             '/introspect',
-            { token: firstPartyRefreshToken(active.grantId, randomCredential()), client_id: 'kilo-cli' },
+            {
+              token: firstPartyRefreshToken(active.grantId, randomCredential()),
+              client_id: 'kilo-cli',
+            },
             { DPoP: await dpopProof(key, INTROSPECT_URL) }
           ),
           oauthDeps(failing.access)

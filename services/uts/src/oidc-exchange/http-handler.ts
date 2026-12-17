@@ -75,7 +75,11 @@ export async function handleWorkloadOidcGrant(
       targetMismatch([WORKLOAD_OIDC_ALLOWED_SCOPE], named) ||
       resourceTargetMismatch([WORKLOAD_OIDC_ALLOWED_SCOPE], resources, deps.config.environment)
     ) {
-      return oauthError('invalid_target', 400, 'resource must name the AI gateway inference target');
+      return oauthError(
+        'invalid_target',
+        400,
+        'resource must name the AI gateway inference target'
+      );
     }
   }
 

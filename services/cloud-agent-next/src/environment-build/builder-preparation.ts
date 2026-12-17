@@ -53,8 +53,17 @@ const UNSERVABLE_GITLAB = {
   unsupported_gitlab_instance: 'The GitLab instance is not supported',
 } as const;
 
-/** A known refusal is final for the build; anything else stays retryable within its deadline. */
+/**
+ * A known refusal is final for the build; anything else stays retryable within its deadline. Of
+ * several repository failures, the first final one decides.
+ */
 function refusalOf(error: unknown): PreparationRefusal {
+  if (error instanceof AggregateError)
+    return (
+      error.errors.map(refusalOf).find(refusal => refusal.refused !== 'unavailable') ?? {
+        refused: 'unavailable',
+      }
+    );
   const cause = error instanceof EnvironmentMemberCredentialError ? error.cause : error;
   if (cause instanceof BuildInactiveError) return { refused: 'gone' };
   if (cause instanceof ScmCapabilityIssueError && cause.kind === 'denied')

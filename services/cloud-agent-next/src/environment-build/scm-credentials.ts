@@ -4,11 +4,15 @@ import {
   type EnvironmentReferenceRepository,
 } from '@kilocode/cloud-agent-profile';
 import { isValidSandboxId } from '../sandbox-id.js';
-import { resolveAdditionalMembers } from '../sandbox-control/session-credential-members.js';
+import {
+  EnvironmentMemberCredentialError,
+  shareMemberAliases,
+} from '../sandbox-control/session-credential-members.js';
 import {
   canonicalRepositoryUrl,
   refreshScmCapability,
   type AdditionalScmRepository,
+  type ScmGrant,
 } from '../sandbox-control/session-credentials.js';
 import {
   addContainedScmEntryIssues,
@@ -139,6 +143,31 @@ type BuildOwner = Pick<
   'environmentId' | 'buildId' | 'allocationId' | 'sandboxId' | 'userId' | 'orgId'
 >;
 
+/**
+ * Issues every additional repository together. Every failure is reported, in environment order,
+ * so the build's refusal can prefer a final failure over a retryable one.
+ */
+async function issueMembers(
+  repositories: readonly BuildRepository[],
+  members: readonly EnvironmentReferenceRepository[],
+  issue: (repository: BuildRepository) => Promise<ScmGrant>
+): Promise<AdditionalScmRepository[]> {
+  const settled = await Promise.allSettled(repositories.map(repository => issue(repository)));
+  const issued: AdditionalScmRepository[] = [];
+  const failures: EnvironmentMemberCredentialError[] = [];
+  settled.forEach((result, index) => {
+    if (result.status === 'fulfilled')
+      issued.push({ repository: repositories[index], scm: result.value });
+    else
+      failures.push(
+        new EnvironmentMemberCredentialError(members[index].repoFullName, { cause: result.reason })
+      );
+  });
+  if (failures.length)
+    throw new AggregateError(failures, 'Environment repository credential is unavailable');
+  return issued;
+}
+
 /** The caller persists the complete grant before delivering any aliases to the builder. */
 export async function issueBuildScmGrant(input: {
   env: ScmEnv;
@@ -165,15 +194,10 @@ export async function issueBuildScmGrant(input: {
   const [repository, ...additional] = repositories;
   if (!repository) throw new Error('Missing build repository');
   const scm = await issue(repository);
-  const additionalRepositories = await resolveAdditionalMembers({
-    members: additional.map((value, index) => ({
-      repoFullName: input.members[index + 1].repoFullName,
-      repository: value,
-    })),
-    launchScm: scm,
-    existing: undefined,
-    refresh: issue,
-  });
+  const additionalRepositories = shareMemberAliases(
+    scm,
+    await issueMembers(additional, input.members.slice(1), issue)
+  );
   const grant = buildScmGrantSchema.parse({
     ...input.owner,
     provider: input.provider,

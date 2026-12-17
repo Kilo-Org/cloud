@@ -112,6 +112,33 @@ describe('AWS builder input preparation', () => {
       detail: new BuildRepositoryUnsupportedError().message,
     });
   });
+
+  it('prefers a final repository failure over an earlier retryable one', async () => {
+    const members = (...causes: unknown[]) =>
+      new AggregateError(
+        causes.map(
+          (cause, index) => new EnvironmentMemberCredentialError(`acme/repo-${index}`, { cause })
+        )
+      );
+    const transient = new ScmCapabilityIssueError('github', 'synthetic_outage');
+    await expect(
+      prepareWith(members(transient, new ScmCapabilityIssueError('gitlab', 'invalid_gitlab_url')))
+    ).resolves.toEqual({
+      refused: 'input_unavailable',
+      detail: 'The GitLab repository URL is not supported',
+    });
+    await expect(
+      prepareWith(
+        members(transient, new ScmCapabilityIssueError('github', 'repository_not_installed'))
+      )
+    ).resolves.toEqual({ refused: 'repository_unauthorized' });
+    await expect(prepareWith(members(transient, new BuildInactiveError()))).resolves.toEqual({
+      refused: 'gone',
+    });
+    await expect(prepareWith(members(transient, transient))).resolves.toEqual({
+      refused: 'unavailable',
+    });
+  });
 });
 
 describe('builder repository authority on every provider', () => {

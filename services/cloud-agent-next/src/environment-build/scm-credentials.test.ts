@@ -1,3 +1,4 @@
+import type { EnvironmentMemberCredentialError } from '../sandbox-control/session-credential-members.js';
 import { describe, expect, it, vi } from 'vitest';
 import type { EnvironmentReferenceRepository } from '@kilocode/cloud-agent-profile';
 import type { Env } from '../types.js';
@@ -130,6 +131,25 @@ describe('EC2 environment builder SCM issuance', () => {
     await expect(issueBuildScmGrant(f.input)).rejects.toThrow(
       'Environment repository credential is unavailable'
     );
+  });
+
+  it('reports every failed repository in environment order', async () => {
+    const f = fixture();
+    f.input.members = [member('acme/one'), member('acme/two'), member('acme/three')];
+    const issued = f.issue.getMockImplementation()!;
+    f.issue.mockImplementation(async (...args: unknown[]) => {
+      const params = args[0] as { githubRepo?: string };
+      if (params.githubRepo === 'acme/two') throw new Error('synthetic outage');
+      if (params.githubRepo === 'acme/three') throw new Error('synthetic denial');
+      return issued();
+    });
+    const error = await issueBuildScmGrant(f.input).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(AggregateError);
+    expect(
+      (error as AggregateError).errors.map(
+        (member: EnvironmentMemberCredentialError) => member.repoFullName
+      )
+    ).toEqual(['acme/two', 'acme/three']);
   });
 
   it('refuses engine substitution in persisted broker authority', async () => {

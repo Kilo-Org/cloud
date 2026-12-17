@@ -59,6 +59,7 @@ export type ConsentDeps = {
   config: UtsConfig;
   thirdParty: ThirdPartyAccess;
   scopes: ScopeRegistry;
+  orgs?: OrgsDirectory;
   /** The clock the consent screen reads to decide whether the sign-in is recent; tests fix it. */
   now?: () => number;
 };

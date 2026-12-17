@@ -14,7 +14,7 @@ import {
 } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
 import type { AuthDeps } from '../../src/auth';
-import { auditShardStub, readConfig, type Env } from '../../src/env';
+import { auditShardStub, readConfig, tokenLedgerStub, type Env } from '../../src/env';
 import { handleRequest } from '../../src/index';
 import { fakeAuthDeps } from './fake-auth';
 
@@ -167,8 +167,9 @@ describe('billing & sentry stats IRP routes for kwf-scanner', () => {
       },
     ]);
     expect(verifier.verify).toHaveBeenCalledWith(
-      STS_BEARER,
-      expect.objectContaining({ scope: STS_INTERNAL_READ_PROXY_BILLING_READ.scope })
+      `Bearer ${STS_BEARER}`,
+      expect.objectContaining({ scope: STS_INTERNAL_READ_PROXY_BILLING_READ.scope }),
+      expect.any(Object)
     );
 
     const invalid = await callRoute(
@@ -380,18 +381,24 @@ describe('billing & sentry stats IRP routes for kwf-scanner', () => {
     ]);
 
     // Verify audit events pass strict audit-relay allowlist validation.
-    for (const shard of [0, 1, 2, 3] as const) {
-      const stub = auditShardStub(testEnv, CONFIG, shard);
-      const events = await runInDurableObject(stub, async (_instance, state) => {
+    let validatedAuditCount = 0;
+    const sources = [
+      tokenLedgerStub(testEnv, CONFIG, 'billing'),
+      ...([0, 1, 2, 3] as const).map(shard => auditShardStub(testEnv, CONFIG, shard)),
+    ];
+    for (const stub of sources) {
+      const events = await runInDurableObject(stub, (_instance, state) => {
         const rows = state.storage.sql
-          .exec<{ event_json: string }>('SELECT event_json FROM outbox')
+          .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq')
           .toArray();
-        return rows.map(row => AuditEventSchema.parse(JSON.parse(row.event_json)));
+        return rows.map(row => AuditEventSchema.parse(JSON.parse(row.event)));
       });
       for (const event of events) {
         expect(isInternalReadProxyAuditEvent(event)).toBe(true);
+        validatedAuditCount += 1;
       }
     }
+    expect(validatedAuditCount).toBeGreaterThan(0);
   });
 
   it('filters Sentry stats_v2 strictly to allowlisted Kilo projects and refuses non-kwf-scanner workloads', async () => {
@@ -431,8 +438,9 @@ describe('billing & sentry stats IRP routes for kwf-scanner', () => {
       { project: 'kilocode-web', category: 'error', outcome: 'accepted', quantity: 9001 },
     ]);
     expect(verifier.verify).toHaveBeenCalledWith(
-      STS_BEARER,
-      expect.objectContaining({ scope: STS_INTERNAL_READ_PROXY_SENTRY_READ.scope })
+      `Bearer ${STS_BEARER}`,
+      expect.objectContaining({ scope: STS_INTERNAL_READ_PROXY_SENTRY_READ.scope }),
+      expect.any(Object)
     );
 
     const refused = await callRoute(

@@ -98,8 +98,10 @@ async function sentryAuditMetadata(operation: SentryOperation, body: AuditFields
   if (eventId !== undefined) preview.push(`eventId=${auditId(eventId)}`);
   if (environment !== undefined) preview.push(`environment=${auditId(environment)}`);
   if (sort !== undefined) preview.push(`sort=${sort}`);
-  if (body.category !== undefined) preview.push(`category=${body.category}`);
-  if (body.statsPeriod !== undefined) preview.push(`statsPeriod=${body.statsPeriod}`);
+  if (operation === 'stats.get') {
+    if (body.category !== undefined) preview.push(`category=${body.category}`);
+    if (body.statsPeriod !== undefined) preview.push(`statsPeriod=${body.statsPeriod}`);
+  }
   // Caller-supplied release strings are never recorded raw in the preview (a release-shaped
   // PAT/bot key must not reach audit text); the request hash still binds the exact value.
   if (version !== undefined) preview.push('version=?');

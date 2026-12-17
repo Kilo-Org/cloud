@@ -1,6 +1,6 @@
 import 'server-only';
 
-import { and, asc, eq, isNull } from 'drizzle-orm';
+import { and, asc, count, eq, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 import { organization_service_accounts, organizations } from '@kilocode/db/schema';
 import { UTS_AUTHORITY_SCOPE, UTS_ENDPOINTS } from '@kilocode/uts-contracts';
@@ -9,6 +9,7 @@ import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import type { OperatorBatchContext, OperatorBatchResult } from '@/lib/operator/operator-route';
 import {
   createOrganizationServiceAccount,
+  DEFAULT_MAX_SERVICE_ACCOUNTS_PER_ORG,
   ServiceAccountLimitReachedError,
   ServiceAccountNotFoundError,
 } from '@/lib/service-accounts/service-account-service';
@@ -108,6 +109,7 @@ export async function runBackfillOrgBotKeysBatch(
           and(
             eq(organization_service_accounts.organization_id, entry.orgId),
             eq(organization_service_accounts.name, DEFAULT_SA_NAME),
+            eq(organization_service_accounts.description, DEFAULT_SA_DESCRIPTION),
             eq(organization_service_accounts.status, 'active'),
             isNull(organization_service_accounts.deleted_at)
           )
@@ -116,7 +118,20 @@ export async function runBackfillOrgBotKeysBatch(
       if (existing) {
         counts.service_accounts_reused += 1;
       } else {
-        counts.service_accounts_created += 1;
+        const [activeCount] = await db
+          .select({ total: count() })
+          .from(organization_service_accounts)
+          .where(
+            and(
+              eq(organization_service_accounts.organization_id, entry.orgId),
+              isNull(organization_service_accounts.deleted_at)
+            )
+          );
+        if ((activeCount?.total ?? 0) >= DEFAULT_MAX_SERVICE_ACCOUNTS_PER_ORG) {
+          counts.skipped_limit_reached += 1;
+        } else {
+          counts.service_accounts_created += 1;
+        }
       }
       continue;
     }
@@ -138,6 +153,7 @@ export async function runBackfillOrgBotKeysBatch(
         and(
           eq(organization_service_accounts.organization_id, entry.orgId),
           eq(organization_service_accounts.name, DEFAULT_SA_NAME),
+          eq(organization_service_accounts.description, DEFAULT_SA_DESCRIPTION),
           eq(organization_service_accounts.status, 'active'),
           isNull(organization_service_accounts.deleted_at)
         )

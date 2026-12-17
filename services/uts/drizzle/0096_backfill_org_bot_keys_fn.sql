@@ -9,6 +9,7 @@ AS $$
   FROM uts.org_bot_keys k
   WHERE k.bot_user_id IS NULL
     AND k.status IN ('active', 'kept')
+    AND (k.expires_at IS NULL OR k.expires_at > now())
     AND (p_after IS NULL OR k.org_id > p_after)
   GROUP BY k.org_id
   ORDER BY k.org_id ASC
@@ -35,6 +36,7 @@ BEGIN
   WHERE k.org_id = p_org_id
     AND k.bot_user_id IS NULL
     AND k.status IN ('active', 'kept')
+    AND (k.expires_at IS NULL OR k.expires_at > now())
   RETURNING k.id, k.created_by::text;
 END;
 $$;

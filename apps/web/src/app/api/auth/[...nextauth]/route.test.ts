@@ -452,7 +452,7 @@ describe('GET /api/auth/[...nextauth]', () => {
     expect(mockNextAuthHttpHandler).not.toHaveBeenCalled();
   });
 
-  test.each(['ended', 'stale', 'unbound'])(
+  test.each(['ended', 'stale', 'unbound', 'recoverable', 'missing_credential'])(
     'a provider sign-in POST from a signed-out browser whose binding is %s starts at UTS',
     async kind => {
       mockReadBrowserAuthority.mockResolvedValue({ kind });
@@ -467,7 +467,7 @@ describe('GET /api/auth/[...nextauth]', () => {
     }
   );
 
-  test.each(['current', 'recoverable'])(
+  test.each(['current', 'unavailable'])(
     'a provider sign-in POST from a browser whose binding is %s stays on the link check',
     async kind => {
       mockReadBrowserAuthority.mockResolvedValue({ kind });
@@ -481,6 +481,23 @@ describe('GET /api/auth/[...nextauth]', () => {
       expect(mockWithLegacyBrowserAttempt.mock.calls[0]?.[3]).toBe('link');
     }
   );
+
+  test('a provider sign-in POST from a recoverable browser with a pending link stays on the link check', async () => {
+    mockReadBrowserAuthority.mockResolvedValue({ kind: 'recoverable' });
+    mockPeekAccountLinkingSession.mockResolvedValue({
+      session: { targetProvider: 'google' },
+      fingerprint: 'fixture',
+    });
+    mockWithLegacyBrowserAttempt.mockImplementationOnce(async () =>
+      Response.json({}, { status: 503 })
+    );
+    const response = await linkSignInPost(
+      'account-linking-session=fixture; kilo-web-authority-fixture=value; ' +
+        '__Host-kilo-web-binding-fixture=value'
+    );
+    expect(response.status).toBe(503);
+    expect(mockWithLegacyBrowserAttempt.mock.calls[0]?.[3]).toBe('link');
+  });
 
   test('a magic link POST reaches the NextAuth email callback inside an issue attempt', async () => {
     // The email credentials provider authorizes only inside a browser attempt, so the callback

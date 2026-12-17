@@ -4,6 +4,7 @@ import {
   type BundleResult,
 } from '@kilocode/sts-contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { FIRST_LOAD_DEADLINE_MS } from '../src/client';
 import { SecretUnavailableError } from '../src/errors';
 import {
   brokerProofFromEnv,
@@ -96,14 +97,14 @@ describe('createWorkerSecrets', () => {
   it.each([null, undefined, 'garbage'])(
     'classifies a %s binding answer as malformed, never a raw TypeError',
     async answer => {
-      const getBundle = vi.fn<(request: BundleRequest) => Promise<BundleResult>>(
-        async () => answer as unknown as BundleResult
-      );
+      const deadline = Date.now() + FIRST_LOAD_DEADLINE_MS;
+      const getBundle = vi.fn<(request: BundleRequest) => Promise<BundleResult>>(async () => {
+        vi.setSystemTime(deadline);
+        return answer as unknown as BundleResult;
+      });
       const secrets = createWorkerSecrets({ getBundle }, PROOF);
 
-      const read = secrets.get(SECRET).catch((err: unknown) => err);
-      await vi.advanceTimersByTimeAsync(25_000);
-      const error = await read;
+      const error = await secrets.get(SECRET).catch((err: unknown) => err);
       expect(error).toBeInstanceOf(SecretUnavailableError);
       expect(error).toMatchObject({
         reason: 'unavailable',

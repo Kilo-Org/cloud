@@ -11,6 +11,7 @@ import {
   InternalReadProxyRevokeSubjectRequestSchema,
   STS_INTERNAL_READ_PROXY_AXIOM_READ,
   STS_INTERNAL_READ_PROXY_DB_EXPLAIN,
+  STS_INTERNAL_READ_PROXY_SENTRY_READ,
   STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE,
   UTS_STAFF_AUTHORIZATION_HEADER,
   isInternalReadProxyServiceEnabled,
@@ -74,7 +75,7 @@ const LEDGER_UNAVAILABLE: InternalReadProxyManageResult = {
 
 const WORKLOAD_DATA_ROUTES: ReadonlyMap<
   string,
-  Readonly<{ service: 'axiom' | 'db'; scope: string; workload: string }>
+  Readonly<{ service: 'axiom' | 'db' | 'sentry'; scope: string; workload: string }>
 > = new Map([
   [
     INTERNAL_READ_PROXY_PATHS.axiomApl,
@@ -92,6 +93,26 @@ const WORKLOAD_DATA_ROUTES: ReadonlyMap<
       workload: 'kwf-scanner',
     },
   ],
+  ...(
+    [
+      INTERNAL_READ_PROXY_PATHS.sentryProjectsList,
+      INTERNAL_READ_PROXY_PATHS.sentryIssuesList,
+      INTERNAL_READ_PROXY_PATHS.sentryIssuesGet,
+      INTERNAL_READ_PROXY_PATHS.sentryIssuesEvents,
+      INTERNAL_READ_PROXY_PATHS.sentryEventsGet,
+      INTERNAL_READ_PROXY_PATHS.sentryReleasesGet,
+    ] as const
+  ).map(
+    path =>
+      [
+        path,
+        {
+          service: 'sentry' as const,
+          scope: STS_INTERNAL_READ_PROXY_SENTRY_READ.scope,
+          workload: 'kwf-scanner',
+        },
+      ] as const
+  ),
 ]);
 
 function ledgerAuth(

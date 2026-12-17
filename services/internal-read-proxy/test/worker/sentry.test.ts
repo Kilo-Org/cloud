@@ -27,7 +27,7 @@ const ISSUE = {
   id: '32',
   shortId: 'WEB-1',
   title: 'render failed',
-  project: { id: '5', slug: 'web', name: 'Web' },
+  project: { id: '5', slug: 'kilocode-web', name: 'Web' },
   status: 'unresolved',
   count: '9',
   userCount: 2,
@@ -139,7 +139,7 @@ describe('Sentry internal read proxy', () => {
   it('lists projected projects using the fixed origin and valid next cursor, not the Link URL', async () => {
     const fetchUpstream = stubFetch(
       Response.json(
-        [{ id: '5', slug: 'web', name: 'Web', platform: 'javascript', team: { name: 'private' } }],
+        [{ id: '5', slug: 'kilocode-web', name: 'Web', platform: 'javascript', team: { name: 'private' } }],
         {
           headers: {
             Link:
@@ -157,7 +157,7 @@ describe('Sentry internal read proxy', () => {
       durationMs: expect.any(Number),
       rowCount: 1,
       nextCursor: '0:20:0',
-      projects: [{ id: '5', slug: 'web', name: 'Web', platform: 'javascript' }],
+      projects: [{ id: '5', slug: 'kilocode-web', name: 'Web', platform: 'javascript' }],
     });
     expect(fetchUpstream).toHaveBeenCalledTimes(1);
     const [url, init] = fetchUpstream.mock.calls[0]!;
@@ -205,7 +205,7 @@ describe('Sentry internal read proxy', () => {
     );
     const proxy = await setup(fetchUpstream);
     const query = `release:"${UPSTREAM_TOKEN}&limit=1#private"`;
-    const body = { project: 'web', query, statsPeriod: '24h', cursor: '0:8:0', limit: 25 };
+    const body = { project: 'kilocode-web', query, statsPeriod: '24h', cursor: '0:8:0', limit: 25 };
     const result = await proxy.post(PATHS.sentryIssuesList, body);
     expect(result.status).toBe(200);
     expect(result.body).toMatchObject({ status: 'ok', issues: [ISSUE], rowCount: 1 });
@@ -244,8 +244,8 @@ describe('Sentry internal read proxy', () => {
       tokenId: proxy.tokenId,
       requestSha256: await sha256Hex(canonical),
       requestLength: new TextEncoder().encode(canonical).byteLength,
-      requestPreview: 'issues.list project=web query=?',
-      target: 'web',
+      requestPreview: 'issues.list project=kilocode-web query=?',
+      target: 'kilocode-web',
     };
     expect(events[0]?.data.attributes).toEqual(metadata);
     expect(events[1]?.data.attributes).toEqual({
@@ -278,20 +278,21 @@ describe('Sentry internal read proxy', () => {
     [PATHS.sentryProjectsList, {}, [], 'projects.list', 'org', 0],
     [
       PATHS.sentryIssuesList,
-      { project: 'web_app', query: '', limit: 100 },
+      { project: 'kilo-app', query: '', limit: 100 },
       [],
-      'issues.list project=web_app query=?',
-      'web_app',
+      'issues.list project=kilo-app query=?',
+      'kilo-app',
+
       0,
     ],
     [PATHS.sentryIssuesGet, { issueId: '32' }, ISSUE, 'issue.get issueId=32', 'org', undefined],
     [PATHS.sentryIssuesEvents, { issueId: '32' }, [], 'issue.events issueId=32', 'org', 0],
     [
       PATHS.sentryEventsGet,
-      { project: 'web', eventId: EVENT_ID },
+      { project: 'kilocode-web', eventId: EVENT_ID },
       { eventID: EVENT_ID },
-      `event.get project=web eventId=${EVENT_ID}`,
-      'web',
+      `event.get project=kilocode-web eventId=${EVENT_ID}`,
+      'kilocode-web',
       undefined,
     ],
   ] as const)(
@@ -308,7 +309,7 @@ describe('Sentry internal read proxy', () => {
       if (path === PATHS.sentryIssuesList) {
         const url = new URL(urlOf(fetchUpstream.mock.calls[0]?.[0]));
         expect(Object.fromEntries(url.searchParams)).toEqual({
-          project: 'web_app',
+          project: 'kilo-app',
           query: '',
           limit: '100',
           collapse: 'unhandled',
@@ -347,8 +348,8 @@ describe('Sentry internal read proxy', () => {
     const proxy = await setup(
       stubFetch(Response.json([crossProject]), Response.json([crossProject, ISSUE, unscoped]))
     );
-    const directHit = await proxy.post(PATHS.sentryIssuesList, { project: 'web', query: EVENT_ID });
-    const mixedPage = await proxy.post(PATHS.sentryIssuesList, { project: 'web' });
+    const directHit = await proxy.post(PATHS.sentryIssuesList, { project: 'kilocode-web', query: EVENT_ID });
+    const mixedPage = await proxy.post(PATHS.sentryIssuesList, { project: 'kilocode-web' });
     expect(directHit.body).toMatchObject({ status: 'ok', issues: [], rowCount: 0 });
     expect(mixedPage.body).toMatchObject({ status: 'ok', issues: [ISSUE], rowCount: 1 });
   });
@@ -360,7 +361,7 @@ describe('Sentry internal read proxy', () => {
       { ...ISSUE, id: '98', project: { ...ISSUE.project, slug: credentialSlug } },
     ]);
     const proxy = await setup(stubFetch(upstream));
-    const result = await proxy.post(PATHS.sentryIssuesList, { project: 'web', query: EVENT_ID });
+    const result = await proxy.post(PATHS.sentryIssuesList, { project: 'kilocode-web', query: EVENT_ID });
     expect(result.status).toBe(200);
     expect(result.body).toMatchObject({ status: 'ok', issues: [ISSUE], rowCount: 1 });
     expect(result.text).not.toContain(credentialSlug);
@@ -394,7 +395,7 @@ describe('Sentry internal read proxy', () => {
     const proxy = await setup(
       stubFetch(
         Response.json([
-          { id: '5', slug: 'web', name: 'Web', platform: 'javascript' },
+          { id: '5', slug: 'kilocode-web', name: 'Web', platform: 'javascript' },
           { id: '9', slug: 'other', name: 'Other', platform: 'javascript' },
         ]),
         Response.json(other)
@@ -404,7 +405,7 @@ describe('Sentry internal read proxy', () => {
     expect(projects.status).toBe(200);
     expect(projects.body).toMatchObject({
       status: 'ok',
-      projects: [{ id: '5', slug: 'web', name: 'Web' }],
+      projects: [{ id: '5', slug: 'kilocode-web', name: 'Web' }],
       rowCount: 1,
     });
     const issue = await proxy.post(PATHS.sentryIssuesGet, { issueId: '32' });
@@ -514,7 +515,7 @@ describe('Sentry internal read proxy', () => {
       })
     );
     const proxy = await setup(fetchUpstream);
-    const result = await proxy.post(PATHS.sentryEventsGet, { project: 'web', eventId: EVENT_ID });
+    const result = await proxy.post(PATHS.sentryEventsGet, { project: 'kilocode-web', eventId: EVENT_ID });
     expect(result.status).toBe(200);
     expect(result.body).toEqual({
       status: 'ok',
@@ -688,7 +689,7 @@ describe('Sentry internal read proxy', () => {
       [PATHS.sentryIssuesGet, { shortId: 'WEB-1', issueId: '32' }],
       [PATHS.sentryIssuesGet, { shortId: `WEB-${'X'.repeat(500)}` }],
       [PATHS.sentryIssuesEvents, { issueId: '32/../events' }],
-      [PATHS.sentryEventsGet, { project: 'web', eventId: EVENT_ID.toUpperCase() }],
+      [PATHS.sentryEventsGet, { project: 'kilocode-web', eventId: EVENT_ID.toUpperCase() }],
     ] as const) {
       const res = await proxy.post(path, body);
       expect(res.status).toBe(400);
@@ -811,7 +812,7 @@ describe('Sentry internal read proxy', () => {
     );
     const proxy = await setup(fetchUpstream);
     const issues = await proxy.post(PATHS.sentryIssuesList, {
-      project: 'web',
+      project: 'kilocode-web',
       environment: 'production',
       start,
       end,
@@ -1018,7 +1019,7 @@ describe('Sentry internal read proxy', () => {
     const fetchUpstream = stubFetch(
       Response.json({
         version: 'v1.2.3',
-        projects: [{ slug: 'web' }],
+        projects: [{ slug: 'kilocode-web' }],
         dateCreated: '2026-01-01T00:00:00.000Z',
         lastCommit: {
           id: 'abc123',
@@ -1029,7 +1030,7 @@ describe('Sentry internal read proxy', () => {
       }),
       Response.json({
         version: 'v0.0.1',
-        projects: [{ slug: 'web' }],
+        projects: [{ slug: 'kilocode-web' }],
         dateCreated: null,
         lastCommit: null,
       })
@@ -1111,19 +1112,19 @@ describe('Sentry internal read proxy', () => {
     const fetchUpstream = stubFetch(
       Response.json({
         version: 'alice@example.com',
-        projects: [{ slug: 'web' }],
+        projects: [{ slug: 'kilocode-web' }],
         dateCreated: null,
         lastCommit: null,
       }),
       Response.json({
         version: 'kilo-app@1.2.3',
-        projects: [{ slug: 'web' }],
+        projects: [{ slug: 'kilocode-web' }],
         dateCreated: null,
         lastCommit: null,
       }),
       Response.json({
         version: 'cloud-agent-wrapper@abcdef0123456789abcdef0123456789abcdef01',
-        projects: [{ slug: 'web' }],
+        projects: [{ slug: 'kilocode-web' }],
         dateCreated: null,
         lastCommit: null,
       })
@@ -1197,13 +1198,13 @@ describe('Sentry internal read proxy', () => {
         ...versions.map(version =>
           Response.json({
             version,
-            projects: [{ slug: 'web' }],
+            projects: [{ slug: 'kilocode-web' }],
             dateCreated: '2026-12-12T00:00:00Z',
           })
         ),
         Response.json({
           version: 'person@1.2.3-beta.example.com',
-          projects: [{ slug: 'web' }],
+          projects: [{ slug: 'kilocode-web' }],
           dateCreated: '2026-12-12T00:00:00Z',
         }),
         Response.json(ISSUE),
@@ -1351,12 +1352,12 @@ describe('Sentry internal read proxy', () => {
     // does not match (e.g. `code` or a Bearer token glued immediately after a DSN).
     const releaseProjection = createSentryProjections().Release;
     expect(
-      releaseProjection.parse({ version: 'v?code="abc"tail', projects: [{ slug: 'web' }] }).version
+      releaseProjection.parse({ version: 'v?code="abc"tail', projects: [{ slug: 'kilocode-web' }] }).version
     ).toBe('v?code=[secret]');
     expect(
       releaseProjection.parse({
         version: 'https://deadbeef@o1.ingest.sentry.io/12345Bearer myval',
-        projects: [{ slug: 'web' }],
+        projects: [{ slug: 'kilocode-web' }],
       }).version
     ).toBe('[secret]Bearer [secret]');
     // A release scoped only to a non-allowlisted project (or with missing scope) projects as
@@ -1369,7 +1370,7 @@ describe('Sentry internal read proxy', () => {
       releaseProjection.parse({
         version: 'v1',
         lastCommit: { id: 'abc123' },
-        projects: [{ slug: 'web' }, { slug: 'other' }],
+        projects: [{ slug: 'kilocode-web' }, { slug: 'other' }],
       }).lastCommit
     ).toBeUndefined();
   });

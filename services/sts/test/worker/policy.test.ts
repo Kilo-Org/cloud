@@ -2405,6 +2405,8 @@ describe('phase 2 C1 grants of the shipped policies', () => {
       'internal-read-proxy Axiom APL read; granted to kwf-scanner in production only',
     [STS_INTERNAL_READ_PROXY_DB_EXPLAIN.scope]:
       'internal-read-proxy Postgres EXPLAIN read; granted to kwf-scanner in production only',
+    [STS_INTERNAL_READ_PROXY_SENTRY_READ.scope]:
+      'internal-read-proxy Sentry read; granted to kwf-scanner in production only',
     [STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ.scope]:
       'reverse eligibility callback; granted to internal-read-proxy in production only',
     'kiloclaw:platform.status.read': 'T3-I1 INTERNAL_API_SECRET dual-accept cutover',
@@ -2420,7 +2422,6 @@ describe('phase 2 C1 grants of the shipped policies', () => {
   /** Registered scopes that no shipped policy grants, with the reason for each omission. */
   const UNGRANTED: Readonly<Record<string, string>> = {
     'cloud-agent-next:org-pending-interactions.forward': 'dormant organization read receiver',
-    'internal-read-proxy:sentry.read': 'retired with the kwf-janitor-sentry workload',
     'uts:selected-organization-grants.current': 'dormant organization grant lookup',
   };
 
@@ -2678,7 +2679,9 @@ describe('the shipped KWF security workload policies', () => {
         'uts:bot-token.mint',
         STS_INTERNAL_READ_PROXY_AXIOM_READ.scope,
         STS_INTERNAL_READ_PROXY_DB_EXPLAIN.scope,
+        STS_INTERNAL_READ_PROXY_SENTRY_READ.scope,
       ],
+
       scannerGrants,
       ['KWF_SLACK_ALERT_WEBHOOK_URL'],
     ],
@@ -2905,23 +2908,14 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
     }
   });
 
-  it('grants internal-read-proxy:sentry.read to no policy after the kwf-janitor-sentry retirement', () => {
-    const { audience, scope } = STS_INTERNAL_READ_PROXY_SENTRY_READ;
-    expect(STS_SCOPE_REGISTRY[audience].scopes).toContain(scope);
-    for (const environment of STS_ENVIRONMENTS) {
-      expect(
-        policyIndex
-          .forEnvironment(environment)
-          .filter(policy => policy.scopes.includes(scope))
-          .map(policy => policy.workload)
-          .sort()
-      ).toEqual([]);
-    }
+  it('grants internal-read-proxy:axiom.read, db.explain, and sentry.read ONLY to kwf-scanner in production', () => {
     expect(policyIndex.get('production', 'kwf-janitor-sentry')).toBeNull();
-  });
+    for (const entry of [
+      STS_INTERNAL_READ_PROXY_AXIOM_READ,
+      STS_INTERNAL_READ_PROXY_DB_EXPLAIN,
+      STS_INTERNAL_READ_PROXY_SENTRY_READ,
+    ]) {
 
-  it('grants internal-read-proxy:axiom.read and db.explain ONLY to kwf-scanner in production', () => {
-    for (const entry of [STS_INTERNAL_READ_PROXY_AXIOM_READ, STS_INTERNAL_READ_PROXY_DB_EXPLAIN]) {
       expect(STS_SCOPE_REGISTRY[entry.audience].scopes).toContain(entry.scope);
       expect(
         policyIndex

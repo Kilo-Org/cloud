@@ -4,6 +4,7 @@ import {
   INTERNAL_READ_PROXY_RATE_LIMIT_PER_MINUTE,
   STS_INTERNAL_READ_PROXY_AXIOM_READ,
   STS_INTERNAL_READ_PROXY_DB_EXPLAIN,
+  STS_INTERNAL_READ_PROXY_SENTRY_READ,
   type BundleResult,
 } from '@kilocode/sts-contracts';
 import {
@@ -21,6 +22,8 @@ import { fakeAuthDeps } from './fake-auth';
 const CONFIG = readConfig(env);
 const AXIOM_TOKEN_NAME = 'IRP_AXIOM_QUERY_TOKEN';
 const UPSTREAM_AXIOM_TOKEN = ['xaat', 'synthetic-only'].join('-');
+const SENTRY_TOKEN_NAME = 'IRP_SENTRY_READ_TOKEN';
+const UPSTREAM_SENTRY_TOKEN = ['sntrys', 'synthetic-only'].join('_');
 const STS_BEARER = 'sts-kwf-scanner-jwt';
 const AXIOM_BODY = {
   apl: "['cloudflare-logpush'] | summarize count()",
@@ -95,7 +98,10 @@ async function setup(
     etag: '"0123456789abcdef"',
     stale: false,
     fetchedAt: new Date().toISOString(),
-    secrets: { [AXIOM_TOKEN_NAME]: { value: UPSTREAM_AXIOM_TOKEN, version: 1 } },
+    secrets: {
+      [AXIOM_TOKEN_NAME]: { value: UPSTREAM_AXIOM_TOKEN, version: 1 },
+      [SENTRY_TOKEN_NAME]: { value: UPSTREAM_SENTRY_TOKEN, version: 1 },
+    },
     missing: [],
   };
   const testEnv: Env = {
@@ -162,7 +168,7 @@ async function setup(
   };
 }
 
-async function queryAudit(service: 'axiom' | 'db', tokenId: string) {
+async function queryAudit(service: 'axiom' | 'db' | 'sentry', tokenId: string) {
   const events = [];
   const sources = [
     tokenLedgerStub(env, CONFIG, service),
@@ -235,16 +241,53 @@ describe('kwf-scanner STS workload authentication', () => {
     ]);
   });
 
-  it('refuses non-admitted routes (/v1/db/query, /v1/r2/*, /v1/sentry/*, /v1/analytics-engine/sql) before verifier', async () => {
+  it('admits kwf-scanner on /v1/sentry/issues/list with workload scope, sort param, and durable audit events', async () => {
+    const fetchUpstream = vi.fn<typeof fetch>(async () =>
+      Response.json([
+        {
+          id: '32',
+          shortId: 'KILOCODE-WEB-1',
+          title: 'render failed',
+          project: { id: '5', slug: 'kilocode-web', name: 'Kilocode Web' },
+        },
+      ])
+    );
+    const verifier = stsVerifier();
+    const proxy = await setup(fetchUpstream, verifier);
+    const res = await proxy.post(PATHS.sentryIssuesList, {
+      project: 'kilocode-web',
+      query: 'is:unresolved environment:production',
+      sort: 'freq',
+      statsPeriod: '14d',
+      limit: 25,
+    });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ status: 'ok', rowCount: 1 });
+    expect(verifier.verify).toHaveBeenCalledWith(
+      `Bearer ${STS_BEARER}`,
+      { issuer: 'sts', scope: STS_INTERNAL_READ_PROXY_SENTRY_READ.scope },
+      expect.anything()
+    );
+    const events = await queryAudit('sentry', proxy.jti);
+    expect(events.map(e => e.type)).toEqual([
+      'ai.kilo.internal_read_proxy.query.admitted',
+      'ai.kilo.internal_read_proxy.query.executed',
+    ]);
+    for (const event of events) {
+      expect(event.data.actor).toEqual({ kind: 'workload', id: 'kwf-scanner' });
+    }
+  });
+
+  it('refuses non-admitted routes (/v1/db/query, /v1/r2/*, /v1/analytics-engine/sql) before verifier', async () => {
     const fetchUpstream = vi.fn<typeof fetch>();
     const verifier = stsVerifier();
     const proxy = await setup(fetchUpstream, verifier);
     for (const [path, body] of [
       [PATHS.dbQuery, { sql: 'SELECT 1' }],
       [PATHS.r2List, { bucket: 'cloud-agent-runtime' }],
-      [PATHS.sentryIssuesList, {}],
       [PATHS.analyticsEngineSql, { sql: 'SELECT 1' }],
     ] as const) {
+
       const res = await proxy.post(path, body);
       expect(res.status, path).toBe(401);
       expect(res.body, path).toEqual({ status: 'unauthorized' });

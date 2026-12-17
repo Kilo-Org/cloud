@@ -1102,9 +1102,10 @@ const REGISTERED_SCOPES: readonly { audience: string; scope: string }[] = [
   // and demotion revocation; granted to `web` in production only.
   STS_INTERNAL_READ_PROXY_TOKENS_MANAGE,
   STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE,
-  // Internal Read Proxy Sentry read (`internal-read-proxy:sentry.read`); granted ONLY to the
-  // `kwf-janitor-sentry` workload in production (not to `web`).
+  // Internal Read Proxy Sentry read (`internal-read-proxy:sentry.read`); granted ONLY to
+  // `kwf-scanner` in production (never to `web` or untrusted fixer VMs).
   STS_INTERNAL_READ_PROXY_SENTRY_READ,
+
   // Internal Read Proxy Axiom APL and Postgres EXPLAIN read scopes; granted ONLY to
   // `kwf-scanner` in production (never to `web` or untrusted fixer VMs).
   STS_INTERNAL_READ_PROXY_AXIOM_READ,

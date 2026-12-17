@@ -631,19 +631,14 @@ async function headFromObjects(
   const attempts: HeadAttempt[] = [];
   let next = 0;
   let hedgePending = true;
-  const launchNext = (allowShortFallback = false): boolean => {
+  const launchNext = (): boolean => {
     const feed = order[next];
     if (feed === undefined) return false;
     let timeoutMs = FEED_HEAD_TIMEOUT_MS;
     if (deadline !== undefined) {
-      const remaining = deadline - Date.now();
-      if (allowShortFallback) {
-        const budget = remaining - HTTPS_READ_OVERHEAD_MS;
-        if (budget <= 0) return false;
-        timeoutMs = Math.min(FEED_HEAD_TIMEOUT_MS, budget);
-      } else if (remaining < FEED_HEAD_TIMEOUT_MS) {
-        return false;
-      }
+      const budget = deadline - Date.now() - HTTPS_READ_OVERHEAD_MS;
+      if (budget <= 0) return false;
+      timeoutMs = Math.min(FEED_HEAD_TIMEOUT_MS, budget);
     }
     next += 1;
     // Only a caller that asked for the list passes `{ list: true }`: an older mint Worker
@@ -771,7 +766,7 @@ async function headFromObjects(
       detach();
       return result;
     }
-    if (attempts.length === 0 && next < order.length && !launchNext(true)) {
+    if (attempts.length === 0 && next < order.length && !launchNext()) {
       logTimedOut('error');
       return UNAVAILABLE;
     }

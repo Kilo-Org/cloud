@@ -5825,6 +5825,47 @@ describe('kilo-auto/efficient classifier billing', () => {
       expect(forgetAutoFreeStickyModel).toHaveBeenCalledWith(stickiness);
     });
 
+    it.each([
+      [401, 502],
+      [402, 503],
+    ])('drops the pin when an upstream %i becomes a %i', async (upstreamStatus, clientStatus) => {
+      mockedUpstreamRequest.mockResolvedValue({
+        type: 'success',
+        response: upstreamJsonResponse(
+          { error: { message: 'provider rejected request' } },
+          upstreamStatus
+        ),
+      });
+
+      const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/free')));
+
+      expect(response.status).toBe(clientStatus);
+      expect(forgetAutoFreeStickyModel).toHaveBeenCalledWith(stickiness);
+      expect(mockedRememberAutoFreeStickyModel).not.toHaveBeenCalled();
+    });
+
+    it('drops the pin instead of refreshing it when reading a 200 response fails with a 503', async () => {
+      const actual = jest.requireActual<typeof RewriteModelResponseModule>(
+        '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse'
+      );
+      mockedRewriteModelResponse.mockImplementationOnce(actual.rewriteModelResponse);
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          controller.error(new DOMException('Upstream disconnected', 'ResponseAborted'));
+        },
+      });
+      mockedUpstreamRequest.mockResolvedValue({
+        type: 'success',
+        response: new Response(body, { headers: { 'content-type': 'application/json' } }),
+      });
+
+      const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/free')));
+
+      expect(response.status).toBe(503);
+      expect(forgetAutoFreeStickyModel).toHaveBeenCalledWith(stickiness);
+      expect(mockedRememberAutoFreeStickyModel).not.toHaveBeenCalled();
+    });
+
     it('drops the pin when the gateway returns a 503 without an upstream response', async () => {
       mockedUpstreamRequest.mockResolvedValue({
         type: 'error',

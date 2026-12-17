@@ -742,14 +742,12 @@ export async function handleLlmProxyRequest(
   if (attempt.type === 'unknown-gateway-model') {
     return unknownModelResponse(effectiveModelIdLowerCased);
   }
-  if (modelResolution.kind === 'routed' && modelResolution.autoFreeStickiness) {
-    if (attempt.response.status >= 500) {
-      forgetAutoFreeStickyModel(modelResolution.autoFreeStickiness);
-    } else if (attempt.type === 'success' && attempt.response.ok) {
-      rememberAutoFreeStickyModel(modelResolution.autoFreeStickiness);
-    }
+  const stickiness =
+    modelResolution.kind === 'routed' ? modelResolution.autoFreeStickiness : undefined;
+  if (attempt.type === 'error') {
+    if (stickiness && attempt.response.status >= 500) forgetAutoFreeStickyModel(stickiness);
+    return attempt.response;
   }
-  if (attempt.type === 'error') return attempt.response;
   usageContext.provider = providerContext.provider.type;
   // A Kilo-credits fallback after failed BYOK attempts is billed like any Kilo-paid request. Its
   // free class matches the BYOK route's, since catalog-mode keys never serve free models.
@@ -760,7 +758,7 @@ export async function handleLlmProxyRequest(
     ? resolveRequestPricing(customPricing, requestStartDate)
     : null;
 
-  return await respondToUpstream({
+  const response = await respondToUpstream({
     upstream: attempt,
     request: sentRequest,
     model: effectiveModelIdLowerCased,
@@ -775,4 +773,13 @@ export async function handleLlmProxyRequest(
     logging: { ...requestLogging, request: sentRequest },
     keepAliveUntilFirstByte: caller.kind === 'signed-in' && caller.cloudAgentRuntimeProxied,
   });
+  // Rewriting can turn a provider rejection or a failed body read into a gateway 5xx.
+  if (stickiness) {
+    if (attempt.response.status >= 500 || response.status >= 500) {
+      forgetAutoFreeStickyModel(stickiness);
+    } else if (attempt.response.ok && response.ok) {
+      rememberAutoFreeStickyModel(stickiness);
+    }
+  }
+  return response;
 }

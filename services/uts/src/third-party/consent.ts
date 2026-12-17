@@ -7,7 +7,7 @@ import {
   UTS_SIGNIN_CHOICE_PARAM,
   isPreregisteredThirdPartyClientId,
 } from '@kilocode/uts-contracts';
-import { IdentityStoreError } from '../db/store';
+import { IdentityStoreError } from '../db/client';
 import { orgMembershipOf, type OrgsDirectory } from '../sso-authority/ports';
 import { z } from 'zod';
 import type { UtsConfig } from '../env';
@@ -428,7 +428,12 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
         callerMembership = await orgMembershipOf(deps.orgs, session.accountId, orgId);
         if (callerMembership.kind === 'unavailable') {
           return failed(
-            new IdentityStoreError('retryable', 'orgs_unavailable'),
+            new IdentityStoreError('retryable', {
+  sqlState: undefined,
+  constraint: undefined,
+  table: undefined,
+  systemCode: 'orgs_unavailable',
+}),
             orgField.status === 'present' ? submittedOrg : undefined
           );
         }
@@ -442,7 +447,12 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
         saMembership = await orgMembershipOf(deps.orgs, rawSa, orgId);
         if (saMembership.kind === 'unavailable') {
           return failed(
-            new IdentityStoreError('retryable', 'orgs_unavailable'),
+            new IdentityStoreError('retryable', {
+  sqlState: undefined,
+  constraint: undefined,
+  table: undefined,
+  systemCode: 'orgs_unavailable',
+}),
             orgField.status === 'present' ? submittedOrg : undefined
           );
         }

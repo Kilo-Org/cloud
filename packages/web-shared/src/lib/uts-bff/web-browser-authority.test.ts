@@ -1293,3 +1293,69 @@ test('a rollback restores the exact claimed continuation without overwriting a l
   expect(values).toHaveBeenCalledWith(continuation);
   expect(onConflictDoNothing).toHaveBeenCalledTimes(1);
 });
+
+test('a sign-in reclaims an expired end-all that never rotated, but never a rotated one', async () => {
+  // Claimability is decided by the database predicate, so this runs on the primary.
+  jest.restoreAllMocks();
+  const at = (offset: number) => new Date(Date.now() + offset).toISOString();
+  const row = (rotated: boolean): typeof web_browser_authorities.$inferInsert => ({
+    binding_hash: `reclaim-${randomUUID()}`,
+    generation: randomUUID(),
+    state: 'live',
+    family: 'uts',
+    credential_hash: 'synthetic-credential-hash',
+    user_id: `synthetic-user-${randomUUID()}`,
+    expires_at: at(DAY),
+    binding_expires_at: at(DAY),
+    reservation_hash: 'synthetic-abandoned-end-all',
+    reservation_action: 'end_all',
+    reservation_rotated: rotated,
+    reservation_expires_at: at(-DAY),
+  });
+  const unrotated = row(false);
+  const rotated = row(true);
+  const hashes = [unrotated.binding_hash, rotated.binding_hash];
+  await db.insert(web_browser_authorities).values([unrotated, rotated]);
+  try {
+    const claim = async (inserted: typeof unrotated) => {
+      const [authority] = await db
+        .select()
+        .from(web_browser_authorities)
+        .where(inArray(web_browser_authorities.binding_hash, [inserted.binding_hash]));
+      const state = `synthetic-state-${randomUUID()}`;
+      await storeBrowserContinuation(state, authority, { kind: 'uts_start' });
+      const claimed = await consumeBrowserContinuation(
+        state,
+        authority,
+        'uts_start',
+        'issue',
+        'synthetic-operation'
+      );
+      const [after] = await db
+        .select()
+        .from(web_browser_authorities)
+        .where(inArray(web_browser_authorities.binding_hash, [inserted.binding_hash]));
+      return { claimed, after };
+    };
+
+    const healed = await claim(unrotated);
+    expect(healed.claimed).toBeDefined();
+    expect(healed.after).toMatchObject({ reservation_action: 'issue', reservation_rotated: false });
+    expect(healed.after.reservation_hash).not.toBe('synthetic-abandoned-end-all');
+
+    const kept = await claim(rotated);
+    expect(kept.claimed).toBeUndefined();
+    expect(kept.after).toMatchObject({
+      reservation_hash: 'synthetic-abandoned-end-all',
+      reservation_action: 'end_all',
+      reservation_rotated: true,
+    });
+  } finally {
+    await db
+      .delete(web_browser_continuations)
+      .where(inArray(web_browser_continuations.binding_hash, hashes));
+    await db
+      .delete(web_browser_authorities)
+      .where(inArray(web_browser_authorities.binding_hash, hashes));
+  }
+});

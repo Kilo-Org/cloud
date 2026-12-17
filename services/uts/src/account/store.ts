@@ -6,7 +6,7 @@ import {
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
-import type { IdentityStore } from '../db/client';
+import { IdentityStoreError, type IdentityStore } from '../db/client';
 import {
   createOidcTrustPolicy,
   listOidcPoliciesForOrg,
@@ -151,7 +151,7 @@ export type AccountStore = {
     botUserId?: string
   ): Promise<
     | { outcome: 'listed'; policies: StoredOidcTrustPolicy[] }
-    | { outcome: 'not_org_admin' | 'org_sso_required' | 'unavailable' }
+    | { outcome: 'invalid_session' | 'not_org_admin' | 'org_sso_required' | 'unavailable' }
   >;
   createOidcPolicy(
     input: OrgSession & {
@@ -166,13 +166,20 @@ export type AccountStore = {
   ): Promise<
     | { outcome: 'created'; policy: StoredOidcTrustPolicy }
     | {
-        outcome: 'not_org_admin' | 'org_sso_required' | 'unavailable' | 'invalid_request';
+        outcome:
+          | 'invalid_session'
+          | 'not_org_admin'
+          | 'org_sso_required'
+          | 'unavailable'
+          | 'invalid_request';
         message?: string;
       }
   >;
   revokeOidcPolicy(
     input: OrgSession & { policyId: string }
-  ): Promise<'revoked' | 'not_found' | 'not_org_admin' | 'org_sso_required' | 'unavailable'>;
+  ): Promise<
+    'revoked' | 'not_found' | 'invalid_session' | 'not_org_admin' | 'org_sso_required' | 'unavailable'
+  >;
 };
 
 /** Runs `work` with the account store of one request's identity-store connection. */
@@ -387,13 +394,25 @@ export function identityStoreAccount(store: IdentityStore, ports: AccountPorts):
     async listOidcPolicies(session, botUserId) {
       const admission = await botKeyAdmission(ports, session.accountId, session.orgId);
       if (admission.kind !== 'allowed') return { outcome: admission.kind };
-      const policies = await listOidcPoliciesForOrg(store, session.orgId, botUserId);
+      const sessionSso = await sessionSsoOf(store, ports, session);
+      const check = await store.transaction(tx =>
+        readBotKeys(tx, session, admission.sso, sessionSso)
+      );
+      if (check.outcome !== 'listed') return check;
+      const policies = (await listOidcPoliciesForOrg(store, session.orgId, botUserId)).filter(
+        p => p.status === 'active'
+      );
       return { outcome: 'listed', policies };
     },
 
     async createOidcPolicy(input) {
       const admission = await botKeyAdmission(ports, input.accountId, input.orgId);
       if (admission.kind !== 'allowed') return { outcome: admission.kind };
+      const sessionSso = await sessionSsoOf(store, ports, input);
+      const check = await store.transaction(tx =>
+        readBotKeys(tx, input, admission.sso, sessionSso)
+      );
+      if (check.outcome !== 'listed') return check;
       const botMembership = await orgMembershipOf(ports.orgs, input.botUserId, input.orgId);
       if (botMembership.kind === 'unavailable') return { outcome: 'unavailable' };
       if (botMembership.kind !== 'ok') return { outcome: 'not_org_admin' };
@@ -411,6 +430,7 @@ export function identityStoreAccount(store: IdentityStore, ports: AccountPorts):
         });
         return { outcome: 'created', policy };
       } catch (error) {
+        if (error instanceof IdentityStoreError) throw error;
         return {
           outcome: 'invalid_request',
           message: error instanceof Error ? error.message : 'invalid OIDC trust policy',
@@ -421,6 +441,11 @@ export function identityStoreAccount(store: IdentityStore, ports: AccountPorts):
     async revokeOidcPolicy(input) {
       const admission = await botKeyAdmission(ports, input.accountId, input.orgId);
       if (admission.kind !== 'allowed') return admission.kind;
+      const sessionSso = await sessionSsoOf(store, ports, input);
+      const check = await store.transaction(tx =>
+        readBotKeys(tx, input, admission.sso, sessionSso)
+      );
+      if (check.outcome !== 'listed') return check.outcome;
       const revoked = await revokeOidcTrustPolicy(
         store,
         input.orgId,

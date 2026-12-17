@@ -498,6 +498,7 @@ async function botKeyRoute(
         const botUserId = new URL(request.url).searchParams.get('bot_user_id') ?? undefined;
         const result = await deps.account(store => store.listOidcPolicies(session, botUserId));
         if (result.outcome !== 'listed') {
+          if (result.outcome === 'invalid_session') return invalidSession(deps.config);
           if (result.outcome === 'org_sso_required') return orgSsoRequired();
           if (result.outcome === 'unavailable') return dependencyUnavailable(2);
           return notOrgAdmin();
@@ -515,8 +516,8 @@ async function botKeyRoute(
               extra_claims: p.extraClaims,
               max_ttl_seconds: p.maxTtlSeconds,
               created_by: p.createdBy,
-              created_at: p.createdAt,
-              last_used_at: p.lastUsedAt,
+              created_at: new Date(p.createdAt).toISOString(),
+              last_used_at: p.lastUsedAt ? new Date(p.lastUsedAt).toISOString() : null,
             })),
           },
           200
@@ -538,6 +539,7 @@ async function botKeyRoute(
         })
       );
       if (result.outcome !== 'created') {
+        if (result.outcome === 'invalid_session') return invalidSession(deps.config);
         if (result.outcome === 'invalid_request') {
           return accountError('invalid_request', 400, result.message ?? 'invalid OIDC policy');
         }
@@ -558,8 +560,8 @@ async function botKeyRoute(
           extra_claims: p.extraClaims,
           max_ttl_seconds: p.maxTtlSeconds,
           created_by: p.createdBy,
-          created_at: p.createdAt,
-          last_used_at: p.lastUsedAt,
+          created_at: new Date(p.createdAt).toISOString(),
+          last_used_at: p.lastUsedAt ? new Date(p.lastUsedAt).toISOString() : null,
         },
         201
       );
@@ -572,6 +574,7 @@ async function botKeyRoute(
       if (outcome === 'revoked') {
         return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } });
       }
+      if (outcome === 'invalid_session') return invalidSession(deps.config);
       if (outcome === 'not_found') return accountError('not_found', 404, 'OIDC policy not found');
       if (outcome === 'org_sso_required') return orgSsoRequired();
       if (outcome === 'unavailable') return dependencyUnavailable(2);

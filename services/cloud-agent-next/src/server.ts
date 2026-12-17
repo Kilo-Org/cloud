@@ -178,7 +178,11 @@ function webSocketUnavailable(
   return new Response(message, { status: 503 });
 }
 
-async function handleTerminalWebSocket(request: Request, env: Env): Promise<Response> {
+async function handleTerminalWebSocket(
+  request: Request,
+  env: Env,
+  ctx: Pick<ExecutionContext, 'waitUntil'>
+): Promise<Response> {
   const upgradeHeader = request.headers.get('Upgrade');
   if (upgradeHeader?.toLowerCase() !== 'websocket') {
     return new Response('Expected WebSocket upgrade', { status: 426 });
@@ -214,11 +218,12 @@ async function handleTerminalWebSocket(request: Request, env: Env): Promise<Resp
 
   if (!isUtsTicket(ticket)) return new Response('Invalid ticket', { status: 401 });
   if (!isControlSession(cloudAgentSessionId)) return new Response('Not found', { status: 404 });
-  const redeemed = await redeemUtsEntryTicket(env, ticket, {
-    purpose: 'terminal',
-    cloudAgentSessionId,
-    ptyId,
-  });
+  const redeemed = await redeemUtsEntryTicket(
+    env,
+    ticket,
+    { purpose: 'terminal', cloudAgentSessionId, ptyId },
+    ctx
+  );
   if (redeemed instanceof Response) {
     logger.withFields({ cloudAgentSessionId }).warn('/terminal: UTS ticket refused');
     return redeemed;
@@ -1020,10 +1025,12 @@ app.get('/stream', async (c: Context<HonoContext>) => {
 
   if (isUtsTicket(ticket)) {
     if (!isControlSession(cloudAgentSessionId)) return c.text('Not found', 404);
-    const redeemed = await redeemUtsEntryTicket(c.env, ticket, {
-      purpose: 'stream',
-      cloudAgentSessionId,
-    });
+    const redeemed = await redeemUtsEntryTicket(
+      c.env,
+      ticket,
+      { purpose: 'stream', cloudAgentSessionId },
+      { waitUntil: promise => c.executionCtx.waitUntil(promise) }
+    );
     if (redeemed instanceof Response) {
       logger.withFields({ cloudAgentSessionId }).warn('/stream: UTS ticket refused');
       return redeemed;
@@ -1197,7 +1204,9 @@ app.get('/stream', async (c: Context<HonoContext>) => {
 });
 
 app.get('/terminal', async (c: Context<HonoContext>) => {
-  return handleTerminalWebSocket(c.req.raw, c.env);
+  return handleTerminalWebSocket(c.req.raw, c.env, {
+    waitUntil: promise => c.executionCtx.waitUntil(promise),
+  });
 });
 
 /** Concurrent revocation closes per wave. */
@@ -1357,7 +1366,7 @@ function serve(incoming: Request, env: Env, ctx: ExecutionContext): Response | P
     url.pathname === '/terminal' &&
     request.headers.get('Upgrade')?.toLowerCase() === 'websocket'
   ) {
-    return handleTerminalWebSocket(request, env);
+    return handleTerminalWebSocket(request, env, ctx);
   }
 
   return app.fetch(request, env, ctx);

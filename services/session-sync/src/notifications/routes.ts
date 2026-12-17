@@ -40,7 +40,14 @@ notifications.get('/notifications', async c => {
     );
   if (!token) return invalid();
   if (isUtsTicket(token)) {
-    const redeemed = await redeemLiveTicket(c.env, token, 'session-notifications', 'viewer');
+    const redeemed = await redeemLiveTicket(
+      c.env,
+      token,
+      'session-notifications',
+      'viewer',
+      undefined,
+      { waitUntil: promise => c.executionCtx.waitUntil(promise) }
+    );
     if (!redeemed.ok) {
       return redeemed.retryable
         ? c.json(

@@ -25,6 +25,7 @@ import {
   type LiveTicket,
 } from './ticket';
 import { isUtsTicket } from '@kilocode/worker-uts-auth/ticket';
+import type { MintRequest } from '@kilocode/sts-contracts';
 
 const SECRET = 'synthetic-live-ticket-signing-key-0123456789';
 const USER = 'usr-ticket-owner';
@@ -424,6 +425,72 @@ describe('UTS one-use live tickets', () => {
       resource,
       true
     );
+  });
+
+  it('passes the minted STS caller token to UTS in production', async () => {
+    const resource = await sessionSyncRelayResource('viewer', SESSION);
+    const binding = redeemer('redeemed', redeemed(resource));
+    const mintTokens = vi.fn(async (request: MintRequest) => ({
+      status: 'ok' as const,
+      tokens: request.tokens.map(({ audience, scope }) => ({
+        status: 'issued' as const,
+        audience,
+        scope,
+        token: 'minted.redeem.token',
+        jti: 'jti-redeem',
+        expiresAt: nowSeconds() + 300,
+      })),
+    }));
+    const ticket = await redeemLiveTicket(
+      {
+        ...utsEnv,
+        ENVIRONMENT: 'production',
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        STS: Object.assign(stsBinding({ SESSION_SYNC_SECRET: SECRET, NEXTAUTH_SECRET: SECRET }), {
+          mintTokens,
+        }),
+        UTS_TICKETS: binding,
+      },
+      OPAQUE,
+      'session-relay',
+      'viewer',
+      SESSION
+    );
+    expect(ticket.ok).toBe(true);
+    expect(mintTokens).toHaveBeenCalledWith(
+      { tokens: [{ audience: 'uts', scope: 'uts:tickets.redeem' }] },
+      expect.any(String)
+    );
+    expect(binding.redeem).toHaveBeenCalledWith(
+      OPAQUE,
+      SESSION_SYNC_LIVE_AUDIENCE,
+      'stream',
+      resource,
+      true,
+      'minted.redeem.token'
+    );
+  });
+
+  it('does not redeem without the STS caller token when STS cannot mint it', async () => {
+    const resource = await sessionSyncRelayResource('viewer', SESSION);
+    const binding = redeemer('redeemed', redeemed(resource));
+    const result = await redeemLiveTicket(
+      {
+        ...utsEnv,
+        ENVIRONMENT: 'production',
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        STS: Object.assign(stsBinding({ SESSION_SYNC_SECRET: SECRET, NEXTAUTH_SECRET: SECRET }), {
+          mintTokens: async () => ({ status: 'unavailable' as const, retryAfterSeconds: 1 }),
+        }),
+        UTS_TICKETS: binding,
+      },
+      OPAQUE,
+      'session-relay',
+      'viewer',
+      SESSION
+    );
+    expect(result).toEqual({ ok: false, retryable: true });
+    expect(binding.redeem).not.toHaveBeenCalled();
   });
 
   it('preserves the organization tenant and the presence marker', async () => {

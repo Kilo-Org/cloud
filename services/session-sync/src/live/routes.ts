@@ -116,7 +116,9 @@ live.get('/sessions/:id/live', async c => {
     if (!id.success) return error('invalid_request', 'Invalid session ID');
     const role = sessionSyncLiveRoleSchema.safeParse(c.req.query('role'));
     if (!role.success) return error('invalid_request', 'A live role is required');
-    const redeemed = await redeemLiveTicket(c.env, token, 'session-relay', role.data, id.data);
+    const redeemed = await redeemLiveTicket(c.env, token, 'session-relay', role.data, id.data, {
+      waitUntil: promise => c.executionCtx.waitUntil(promise),
+    });
     if (!redeemed.ok) {
       return redeemed.retryable
         ? error('auth_unavailable', 'Authentication is temporarily unavailable', 503)
@@ -248,7 +250,16 @@ live.get('/presence', async c => {
   if (isUtsTicket(token)) {
     const role = sessionSyncLiveRoleSchema.safeParse(c.req.query('role'));
     if (!role.success) return error('invalid_request', 'A presence role is required');
-    const redeemed = await redeemLiveTicket(c.env, token, 'session-presence', role.data);
+    const redeemed = await redeemLiveTicket(
+      c.env,
+      token,
+      'session-presence',
+      role.data,
+      undefined,
+      {
+        waitUntil: promise => c.executionCtx.waitUntil(promise),
+      }
+    );
     if (!redeemed.ok) {
       return redeemed.retryable
         ? error('auth_unavailable', 'Authentication is temporarily unavailable', 503)

@@ -21,6 +21,7 @@ import {
   type UsageContext,
 } from '@kilocode/container-usage';
 import type { WebInternalAuthEnv } from '@kilocode/worker-utils/web-internal-credential';
+import { SecretUnavailableError } from '@kilocode/secrets-client';
 import {
   applyHeartbeat,
   applyStart,
@@ -58,6 +59,25 @@ function copyUsageContext(context: UsageContext): UsageContext {
 }
 
 type MeterOperation = 'start' | 'heartbeat' | 'stop';
+
+type BillingPolicyFailureReason =
+  | 'invalid_input'
+  | 'secret_unavailable'
+  | 'configuration_failed'
+  | 'lookup_failed';
+
+function logBillingPolicyFailure(reasonCode: BillingPolicyFailureReason, error: unknown): void {
+  console.log(
+    JSON.stringify({
+      message: 'Container billing policy lookup failed',
+      event: 'container_billing_policy_failure',
+      operation: 'getBillingPolicy',
+      outcome: 'failed',
+      reasonCode,
+      errorName: error instanceof Error ? error.name : 'UnknownError',
+    })
+  );
+}
 
 function logRpcOutcome(
   operation: MeterOperation,
@@ -103,15 +123,36 @@ export class ContainerUsageMeter
   async getBillingPolicy(
     input: Parameters<ContainerBillingStatusRpcMethods['getBillingPolicy']>[0]
   ): Promise<BillingPolicyAdmission> {
-    const parsed = containerBillingStatusInputSchema.parse(input);
-    const config = await loadBillingConfig(this.env, this.ctx);
-    const mode = await resolveBillingMode(
-      getContainerUsageDb(this.env),
-      config,
-      parsed.service,
-      parsed.subject,
-      new Date()
-    );
+    let parsed: ReturnType<typeof containerBillingStatusInputSchema.parse>;
+    try {
+      parsed = containerBillingStatusInputSchema.parse(input);
+    } catch (error) {
+      logBillingPolicyFailure('invalid_input', error);
+      throw error;
+    }
+    let config: Awaited<ReturnType<typeof loadBillingConfig>>;
+    try {
+      config = await loadBillingConfig(this.env, this.ctx);
+    } catch (error) {
+      logBillingPolicyFailure(
+        error instanceof SecretUnavailableError ? 'secret_unavailable' : 'configuration_failed',
+        error
+      );
+      throw error;
+    }
+    let mode: Awaited<ReturnType<typeof resolveBillingMode>>;
+    try {
+      mode = await resolveBillingMode(
+        getContainerUsageDb(this.env),
+        config,
+        parsed.service,
+        parsed.subject,
+        new Date()
+      );
+    } catch (error) {
+      logBillingPolicyFailure('lookup_failed', error);
+      throw error;
+    }
     return mode === 'paid'
       ? { policy: 'charged', admitted: true }
       : { policy: 'shadow', admitted: false };

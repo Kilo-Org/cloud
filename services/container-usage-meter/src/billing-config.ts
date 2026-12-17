@@ -10,6 +10,7 @@ const DEFAULT_WARN_REMAINING_MICRODOLLARS = 10_000_000;
 const CLOUD_AGENT_SERVICE = 'cloud-agent-next';
 const CLOUD_AGENT_SERVICE_PREFIX = `${CLOUD_AGENT_SERVICE}-`;
 const SERVICE_NAME_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const WILDCARD_PATTERN = /[*?]/;
 const WHITESPACE_PATTERN = /\s/;
 let configurationLogged = false;
@@ -104,6 +105,7 @@ type ParsedCloudAgentIdList = {
 function parseCloudAgentIdAllowlist(
   value: string | undefined,
   options: {
+    idType: 'org' | 'user';
     allowWildcardOutsideProduction: boolean;
     environment: string | undefined;
   }
@@ -122,17 +124,26 @@ function parseCloudAgentIdAllowlist(
         return { values: new Set(), invalid: true, acceptedWildcard: false };
       }
       wildcard = true;
+      values.add('*');
+      continue;
+    }
+    if (options.idType === 'org') {
+      if (!UUID_PATTERN.test(item)) {
+        return { values: new Set(), invalid: true, acceptedWildcard: false };
+      }
+      values.add(item.toLowerCase());
+      continue;
     }
     values.add(item);
   }
-  if (wildcard && isProductionEnvironment(options.environment)) {
+  if (wildcard && !allowsWildcard(options.environment)) {
     return { values: new Set(), invalid: true, acceptedWildcard: false };
   }
   return { values, invalid: false, acceptedWildcard: wildcard };
 }
 
-function isProductionEnvironment(environment: string | undefined): boolean {
-  return environment === undefined || environment === 'production';
+function allowsWildcard(environment: string | undefined): boolean {
+  return environment === 'development';
 }
 
 function isCloudAgentService(service: string): boolean {
@@ -154,15 +165,15 @@ export function billingConfigFromEnv(
   const cloudAgentOrgIds = parsePayerAllowlist(env.CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS);
   const cloudAgentExemptOrgIds = parseCloudAgentIdAllowlist(
     env.CONTAINER_BILLING_CLOUD_AGENT_EXEMPT_ORG_IDS,
-    { allowWildcardOutsideProduction: false, environment: env.WORKER_ENV }
+    { idType: 'org', allowWildcardOutsideProduction: false, environment: env.WORKER_ENV }
   );
   const cloudAgentShadowUserIds = parseCloudAgentIdAllowlist(
     env.CONTAINER_BILLING_CLOUD_AGENT_SHADOW_USER_IDS,
-    { allowWildcardOutsideProduction: true, environment: env.WORKER_ENV }
+    { idType: 'user', allowWildcardOutsideProduction: true, environment: env.WORKER_ENV }
   );
   const cloudAgentShadowOrgIds = parseCloudAgentIdAllowlist(
     env.CONTAINER_BILLING_CLOUD_AGENT_SHADOW_ORG_IDS,
-    { allowWildcardOutsideProduction: true, environment: env.WORKER_ENV }
+    { idType: 'org', allowWildcardOutsideProduction: true, environment: env.WORKER_ENV }
   );
   const warnRemainingMicrodollars = Number(env.CONTAINER_BILLING_WARN_REMAINING_MICRODOLLARS);
   const validThreshold =

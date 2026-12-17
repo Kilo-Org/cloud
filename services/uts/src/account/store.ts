@@ -7,6 +7,12 @@ import {
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import type { IdentityStore } from '../db/client';
+import {
+  createOidcTrustPolicy,
+  listOidcPoliciesForOrg,
+  revokeOidcTrustPolicy,
+  type StoredOidcTrustPolicy,
+} from '../oidc-exchange/store';
 import type { FeedEntry } from '../revocation/entries';
 import {
   type OrgAuthority,
@@ -140,6 +146,30 @@ export type AccountStore = {
   listBotKeys(session: OrgSession): Promise<ListBotKeysResult>;
   revokeBotKey(input: BotKeyActionInput): Promise<RevokeBotKeyResult>;
   keepBotKey(input: BotKeyActionInput): Promise<KeepBotKeyResult>;
+  listOidcPolicies(
+    session: OrgSession,
+    botUserId?: string
+  ): Promise<
+    | { outcome: 'listed'; policies: StoredOidcTrustPolicy[] }
+    | { outcome: 'not_org_admin' | 'org_sso_required' | 'unavailable' }
+  >;
+  createOidcPolicy(
+    input: OrgSession & {
+      botUserId: string;
+      name: string;
+      issuer: string;
+      audience?: string;
+      subjectPattern: string;
+      extraClaims?: Record<string, string>;
+      maxTtlSeconds?: number;
+    }
+  ): Promise<
+    | { outcome: 'created'; policy: StoredOidcTrustPolicy }
+    | { outcome: 'not_org_admin' | 'org_sso_required' | 'unavailable' | 'invalid_request'; message?: string }
+  >;
+  revokeOidcPolicy(
+    input: OrgSession & { policyId: string }
+  ): Promise<'revoked' | 'not_found' | 'not_org_admin' | 'org_sso_required' | 'unavailable'>;
 };
 
 /** Runs `work` with the account store of one request's identity-store connection. */
@@ -349,6 +379,47 @@ export function identityStoreAccount(store: IdentityStore, ports: AccountPorts):
       return store.transaction(tx =>
         keepBotKey(tx, input, admission.sso, sessionSso, admission.authorityVersion)
       );
+    },
+
+    async listOidcPolicies(session, botUserId) {
+      const admission = await botKeyAdmission(ports, session.accountId, session.orgId);
+      if (admission.kind !== 'allowed') return { outcome: admission.kind };
+      const policies = await listOidcPoliciesForOrg(store, session.orgId, botUserId);
+      return { outcome: 'listed', policies };
+    },
+
+    async createOidcPolicy(input) {
+      const admission = await botKeyAdmission(ports, input.accountId, input.orgId);
+      if (admission.kind !== 'allowed') return { outcome: admission.kind };
+      const botMembership = await orgMembershipOf(ports.orgs, input.botUserId, input.orgId);
+      if (botMembership.kind === 'unavailable') return { outcome: 'unavailable' };
+      if (botMembership.kind !== 'ok') return { outcome: 'not_org_admin' };
+      try {
+        const policy = await createOidcTrustPolicy(store, {
+          orgId: input.orgId,
+          botUserId: input.botUserId,
+          name: input.name,
+          issuer: input.issuer,
+          audience: input.audience,
+          subjectPattern: input.subjectPattern,
+          extraClaims: input.extraClaims,
+          maxTtlSeconds: input.maxTtlSeconds,
+          createdBy: input.accountId,
+        });
+        return { outcome: 'created', policy };
+      } catch (error) {
+        return {
+          outcome: 'invalid_request',
+          message: error instanceof Error ? error.message : 'invalid OIDC trust policy',
+        };
+      }
+    },
+
+    async revokeOidcPolicy(input) {
+      const admission = await botKeyAdmission(ports, input.accountId, input.orgId);
+      if (admission.kind !== 'allowed') return admission.kind;
+      const revoked = await revokeOidcTrustPolicy(store, input.orgId, input.policyId, input.accountId);
+      return revoked ? 'revoked' : 'not_found';
     },
   };
 }

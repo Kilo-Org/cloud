@@ -1,6 +1,7 @@
 import {
   type BotKeyList,
   CreateBotKeyRequestSchema,
+  CreateOidcTrustPolicyRequestSchema,
   type CreatedBotKey,
   type CreatedPat,
   CreatePatRequestSchema,
@@ -90,13 +91,17 @@ const PAT_ITEM = new RegExp(`^${UTS_PATS_PATH}/(${UUID})$`);
 const BOT_KEYS = new RegExp(`^${UTS_ORGS_PATH}/(${UUID})/bot-keys$`);
 const BOT_KEY_ITEM = new RegExp(`^${UTS_ORGS_PATH}/(${UUID})/bot-keys/(${UUID})$`);
 const BOT_KEY_KEEP = new RegExp(`^${UTS_ORGS_PATH}/(${UUID})/bot-keys/(${UUID})/keep$`);
+const OIDC_POLICIES = new RegExp(`^${UTS_ORGS_PATH}/(${UUID})/oidc-policies$`);
+const OIDC_POLICY_ITEM = new RegExp(`^${UTS_ORGS_PATH}/(${UUID})/oidc-policies/(${UUID})$`);
 
 type Route =
   | { kind: 'pats' }
   | { kind: 'pat'; patId: string }
   | { kind: 'bot_keys'; orgId: string }
   | { kind: 'bot_key'; orgId: string; keyId: string }
-  | { kind: 'bot_key_keep'; orgId: string; keyId: string };
+  | { kind: 'bot_key_keep'; orgId: string; keyId: string }
+  | { kind: 'oidc_policies'; orgId: string }
+  | { kind: 'oidc_policy'; orgId: string; policyId: string };
 
 /** Whether `pathname` names an account route, by the same matching `routeOf` answers with. */
 export function isAccountPath(pathname: string): boolean {
@@ -113,6 +118,11 @@ function routeOf(pathname: string): Route | null {
   if (botKey !== null) return { kind: 'bot_key', orgId: botKey[1], keyId: botKey[2] };
   const keep = BOT_KEY_KEEP.exec(pathname);
   if (keep !== null) return { kind: 'bot_key_keep', orgId: keep[1], keyId: keep[2] };
+  const oidcPolicies = OIDC_POLICIES.exec(pathname);
+  if (oidcPolicies !== null) return { kind: 'oidc_policies', orgId: oidcPolicies[1] };
+  const oidcPolicy = OIDC_POLICY_ITEM.exec(pathname);
+  if (oidcPolicy !== null)
+    return { kind: 'oidc_policy', orgId: oidcPolicy[1], policyId: oidcPolicy[2] };
   return null;
 }
 

@@ -591,6 +591,54 @@ proof('Web primary to local UTS receiver', () => {
     expect(await utsRecoveryState(user.id)).toBe('none');
   });
 
+  it('keeps one UTS owner when another account claims the mailbox under another spelling during the reset', async () => {
+    const user = await setupUser();
+    const mailbox = user.google_user_email;
+    const spelling = mailbox.toUpperCase();
+    const other = await insertTestUserAndGoogleAuth({ google_user_email: spelling });
+    fixtureIds.push(other.id);
+    await expect(rawImport(await snapshot(user.id))).resolves.toMatchObject({
+      status: 200,
+      body: { outcome: 'imported' },
+    });
+    const name = `claim_spelling_${randomUUID().replaceAll('-', '')}`;
+    // The claim commits inside the reset's own email insert, after its row lock found nothing.
+    await db.execute(
+      sql.raw(
+        `CREATE FUNCTION ${name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN ` +
+          `INSERT INTO user_auth_provider (kilo_user_id, provider, provider_account_id, email, avatar_url) ` +
+          `VALUES ('${other.id}', 'email', '${spelling}', '${spelling}', ''); RETURN NEW; END $$`
+      )
+    );
+    await db.execute(
+      sql.raw(
+        `CREATE TRIGGER ${name} BEFORE INSERT ON user_auth_provider FOR EACH ROW ` +
+          `WHEN (NEW.kilo_user_id = '${user.id}' AND NEW.provider = 'email') EXECUTE FUNCTION ${name}()`
+      )
+    );
+    try {
+      expect(await resetAccountToMagicLink(user.id)).not.toBeNull();
+    } finally {
+      await db.execute(sql.raw(`DROP TRIGGER ${name} ON user_auth_provider`));
+      await db.execute(sql.raw(`DROP FUNCTION ${name}()`));
+    }
+    await expect(settledDrain(user.id)).resolves.toMatchObject({ done: 1, dead: 0 });
+    expect(receiverAccount(user.id)).toMatchObject({
+      status: 'active',
+      methods: [['email', mailbox]],
+    });
+
+    // UTS compares delivered mailboxes, so the racing account cannot take the same mailbox there.
+    const claimed = await rawImport(await snapshot(other.id));
+    expect(claimed).toMatchObject({ status: 409, body: { outcome: 'refused' } });
+    expect(
+      receiverPg(
+        other.id,
+        `SELECT count(*) FROM uts.sign_in_methods WHERE account_id = :'subject';`
+      )
+    ).toBe('0');
+  });
+
   it('quarantines the reset account in UTS when another account holds its mailbox there', async () => {
     const user = await setupUser();
     const other = await setupUser();

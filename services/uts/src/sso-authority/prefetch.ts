@@ -206,16 +206,18 @@ export async function browserSessionConnectionById(db: UtsDb, sessionId: string)
   return row ?? null;
 }
 
-/** The WorkOS connection a ticket's source (browser session or refresh grant) carries. */
-export async function ticketSessionConnection(db: UtsDb, ticketHash: Uint8Array) {
+/**
+ * The account, organization and source WorkOS connection a ticket binds, read in one lookup
+ * before its transaction.
+ */
+export async function ticketAuthorityTarget(db: UtsDb, ticketHash: Uint8Array) {
   const [row] = await db
     .select({
+      accountId: tickets.accountId,
+      orgId: tickets.orgId,
       connection: sql<
         string | null
       >`coalesce(${browserSessions.ssoConnectionId}, ${refreshGrants.selectedSsoConnection})`,
-      organization: sql<
-        string | null
-      >`coalesce(${browserSessions.ssoOrganizationId}, ${refreshGrants.selectedSsoOrganization})`,
     })
     .from(tickets)
     .leftJoin(browserSessions, eq(browserSessions.id, tickets.webSessionId))
@@ -224,16 +226,22 @@ export async function ticketSessionConnection(db: UtsDb, ticketHash: Uint8Array)
   return row ?? null;
 }
 
-/** The WorkOS connection a preview session's parent browser session carries. */
-export async function previewSessionConnection(db: UtsDb, credentialHash: Uint8Array) {
+/**
+ * The account, organization and parent browser-session WorkOS connection a preview session
+ * binds, read in one lookup before its transaction. `sessionId` distinguishes a missing parent
+ * browser session (null) from a parent whose SSO connection is null.
+ */
+export async function previewSessionAuthorityTarget(db: UtsDb, credentialHash: Uint8Array) {
   const [row] = await db
     .select({
+      accountId: tickets.accountId,
+      orgId: tickets.orgId,
+      sessionId: browserSessions.id,
       connection: browserSessions.ssoConnectionId,
-      organization: browserSessions.ssoOrganizationId,
     })
     .from(previewSessions)
     .innerJoin(tickets, eq(tickets.ticketHash, previewSessions.ticketHash))
-    .innerJoin(browserSessions, eq(browserSessions.id, tickets.webSessionId))
+    .leftJoin(browserSessions, eq(browserSessions.id, tickets.webSessionId))
     .where(eq(previewSessions.credentialHash, bytes(credentialHash)));
   return row ?? null;
 }
@@ -261,15 +269,6 @@ export async function sidebarSessionConnection(db: UtsDb, grantId: string) {
     .from(workspaceSidebarGrants)
     .innerJoin(browserSessions, eq(browserSessions.id, workspaceSidebarGrants.browserSessionId))
     .where(eq(workspaceSidebarGrants.id, grantId));
-  return row ?? null;
-}
-
-/** The account and organization a ticket binds. */
-export async function ticketBinding(db: UtsDb, ticketHash: Uint8Array): Promise<OrgBinding | null> {
-  const [row] = await db
-    .select({ accountId: tickets.accountId, orgId: tickets.orgId })
-    .from(tickets)
-    .where(eq(tickets.ticketHash, bytes(ticketHash)));
   return row ?? null;
 }
 
@@ -501,19 +500,6 @@ export async function workSourceChain(db: UtsDb, grantId: string): Promise<OrgBi
   return row.parentAccountId === null
     ? [self]
     : [self, { accountId: row.parentAccountId, orgId: row.parentOrgId }];
-}
-
-/** The organization a preview session's ticket binds. */
-export async function previewSessionBinding(
-  db: UtsDb,
-  credentialHash: Uint8Array
-): Promise<OrgBinding | null> {
-  const [row] = await db
-    .select({ accountId: tickets.accountId, orgId: tickets.orgId })
-    .from(previewSessions)
-    .innerJoin(tickets, eq(tickets.ticketHash, previewSessions.ticketHash))
-    .where(eq(previewSessions.credentialHash, bytes(credentialHash)));
-  return row ?? null;
 }
 
 /** The primary address of an account, read before the transaction that settles its mailbox. */

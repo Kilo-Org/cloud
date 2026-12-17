@@ -213,6 +213,24 @@ const SCRIPT = `'use strict';
     return error;
   };
 
+  // The WebAuthn Level 3 signals (section 5.1.10) tell the browser's passkey provider which of its
+  // passkeys the relying party still accepts and under which name. Each is a hint: a browser
+  // without the method, or a provider that refuses it, changes nothing on the page.
+  const signalPasskeys = (method, options) => {
+    if (typeof RP_ID !== 'string' || typeof PublicKeyCredential === 'undefined') return;
+    const signal = PublicKeyCredential[method];
+    if (typeof signal !== 'function') return;
+    try {
+      Promise.resolve(signal.call(PublicKeyCredential, { rpId: RP_ID, ...options })).catch(() => {});
+    } catch {}
+  };
+  // Every passkey a user handle still has: the provider hides the handle's others.
+  const signalAccepted = (userId, credentialIds) => {
+    if (typeof userId !== 'string' || userId === '' || !Array.isArray(credentialIds)) return;
+    if (!credentialIds.every(id => typeof id === 'string' && id !== '')) return;
+    signalPasskeys('signalAllAcceptedCredentials', { userId, allAcceptedCredentialIds: credentialIds });
+  };
+
   const assertionJson = credential => ({
     id: credential.id,
     rawId: fromBytes(credential.rawId),
@@ -318,9 +336,15 @@ const SCRIPT = `'use strict';
       response: assertionJson(credential),
       ...(typeof request.expectedSessionId === 'string' ? { expectedSessionId: request.expectedSessionId } : {}),
     }, staffContext);
-    // \`picked\`: the user chose a passkey and the server refused it, the one autofill failure
-    // the page reports.
-    if (!verified.ok) throw Object.assign(failure(verified.data), { picked: true });
+    if (!verified.ok) {
+      // The relying party holds no such credential: the provider may stop offering it.
+      if (ceremony === 'sign_in' && verified.data && verified.data.unknown_credential === true) {
+        signalPasskeys('signalUnknownCredential', { credentialId: fromBytes(credential.rawId) });
+      }
+      // \`picked\`: the user chose a passkey and the server refused it, the one autofill failure
+      // the page reports.
+      throw Object.assign(failure(verified.data), { picked: true });
+    }
     return verified.data;
   };
 
@@ -339,6 +363,12 @@ const SCRIPT = `'use strict';
     }));
     const verified = await post(VERIFY, { ceremony: 'registration', response: attestationJson(credential), name });
     if (!verified.ok) throw failure(verified.data);
+    // The account's passkeys after this one, as the server read them under the account lock.
+    if (verified.data && Array.isArray(verified.data.accepted)) {
+      for (const user of verified.data.accepted) {
+        if (user) signalAccepted(user.user_id, user.credential_ids);
+      }
+    }
     return verified.data;
   };
 
@@ -666,6 +696,22 @@ const SCRIPT = `'use strict';
         if (typeof passkeyTile.focus === 'function') passkeyTile.focus();
       }
     });
+  }
+  // The passkey page names the account's passkeys (src/signin/pages.ts, \`passkeySignalMarkup\`):
+  // the provider learns the account's current address for each user handle, and, where the page
+  // lists them, the passkeys each handle still has.
+  const passkeySignal = document.getElementById('passkey-signal');
+  if (passkeySignal) {
+    const { name, userIds, accepted } = passkeySignal.dataset;
+    if (typeof name === 'string' && name !== '') {
+      for (const userId of (userIds || '').split(' ')) {
+        if (userId !== '') signalPasskeys('signalCurrentUserDetails', { userId, name, displayName: '' });
+      }
+    }
+    for (const entry of (accepted || '').split(' ')) {
+      const [userId, credentialIds] = entry.split(':');
+      if (typeof credentialIds === 'string') signalAccepted(userId, credentialIds.split(','));
+    }
   }
   // The add-a-passkey form: submitting it (not a bare click) validates the name first, so an
   // empty name never reaches a registration challenge or the authenticator.
@@ -1442,21 +1488,57 @@ const SCRIPT = `'use strict';
   // token. The form locks and says it is checking; it posts itself once the token is there, and
   // after about 3 seconds posts without it, so the server routes the address: an SSO domain needs
   // no check, and the email branch answers with its check step. The check step's form
-  // (\`data-turnstile="required"\`) never posts without the token; it stops waiting and says so.
+  // (\`data-turnstile="required"\`) never posts without the token; it waits up to 10 seconds for a
+  // slow network or an interactive challenge, then stops waiting, resets the widget, and says so.
   // Editing the form cancels the wait. Without this script the form posts at once, as before.
   const TURNSTILE_POLL_MS = 250;
   const TURNSTILE_WAIT_TICKS = 12;
+  const TURNSTILE_REQUIRED_WAIT_TICKS = 40;
+  const TURNSTILE_RETRY_MESSAGE =
+    'The check did not finish. Try again, or go back and sign in another way.';
+  const turnstileWidgets = new Map();
+  const turnstileForms = new Map();
+  const turnstileInterrupts = new Map();
+  const clearTurnstileToken = form => {
+    if (!form) return;
+    for (const field of form.querySelectorAll('input[name="cf-turnstile-response"]')) {
+      field.value = '';
+    }
+  };
+  const resetTurnstileWidget = box => {
+    clearTurnstileToken(turnstileForms.get(box));
+    const held = turnstileWidgets.get(box);
+    const turnstile = window.turnstile;
+    if (!held || !turnstile || typeof turnstile.reset !== 'function') return;
+    try {
+      turnstile.reset(held.id);
+    } catch {
+      // A reset that fails leaves the widget for the next submit to render again.
+    }
+  };
+  // An error or timeout clears the stale token and asks for a retry; it never resets the widget
+  // itself, because a persistent failure (offline, blocker, misconfiguration) would trigger the
+  // callback again on every reset. The explicit retry press resets the widget once.
+  const interruptTurnstile = box => {
+    clearTurnstileToken(turnstileForms.get(box));
+    const interrupt = turnstileInterrupts.get(box);
+    if (interrupt) interrupt();
+  };
   const lockForm = form => {
     let locked = false;
     let choice = null;
     let waiting = null;
     let untokened = false;
+    let resetOnRetry = false;
     const widget = form.querySelector('.cf-turnstile');
     const required = form.getAttribute('data-turnstile') === 'required';
     const token = () => {
-      const field = form.querySelector('input[name="cf-turnstile-response"]');
-      return field ? field.value : '';
+      for (const field of form.querySelectorAll('input[name="cf-turnstile-response"]')) {
+        if (field.value !== '') return field.value;
+      }
+      return '';
     };
+    if (widget) turnstileForms.set(widget, form);
     const lock = () => {
       locked = true;
       for (const button of form.querySelectorAll('button')) button.disabled = true;
@@ -1477,9 +1559,20 @@ const SCRIPT = `'use strict';
       release();
       status('');
     };
+    if (widget) {
+      turnstileInterrupts.set(widget, () => {
+        resetOnRetry = true;
+        if (required && waiting !== null) {
+          stopWaiting();
+          status(TURNSTILE_RETRY_MESSAGE);
+        }
+      });
+    }
     onRestore(() => {
       if (waiting !== null) status('');
       release();
+      resetOnRetry = false;
+      if (widget) resetTurnstileWidget(widget);
     });
     form.addEventListener('input', stopWaiting);
     form.addEventListener('submit', event => {
@@ -1489,20 +1582,27 @@ const SCRIPT = `'use strict';
       }
       if (widget && token() === '' && !untokened) {
         event.preventDefault();
+        if (resetOnRetry) {
+          resetOnRetry = false;
+          resetTurnstileWidget(widget);
+        }
         const submitter = event.submitter;
         lock();
         status('Checking your browser…');
         let ticks = 0;
+        const waitTicks = required ? TURNSTILE_REQUIRED_WAIT_TICKS : TURNSTILE_WAIT_TICKS;
         waiting = setInterval(() => {
           ticks += 1;
-          if (token() !== '' || (ticks >= TURNSTILE_WAIT_TICKS && !required)) {
+          if (token() !== '' || (ticks >= waitTicks && !required)) {
             untokened = token() === '';
             stopWaiting();
             form.requestSubmit(submitter);
             untokened = false;
-          } else if (ticks >= TURNSTILE_WAIT_TICKS) {
+          } else if (ticks >= waitTicks) {
             stopWaiting();
-            status('The check did not finish. Try again, or go back and sign in another way.');
+            resetOnRetry = true;
+            resetTurnstileWidget(widget);
+            status(TURNSTILE_RETRY_MESSAGE);
           }
         }, TURNSTILE_POLL_MS);
         return;
@@ -1523,10 +1623,10 @@ const SCRIPT = `'use strict';
   const turnstileWidth = box => (box.parentElement ?? box).getBoundingClientRect().width;
   const turnstileSize = box =>
     turnstileWidth(box) < TURNSTILE_MIN_FLEXIBLE ? 'compact' : 'flexible';
-  const turnstileWidgets = new Map();
   const renderTurnstile = box => {
     const size = turnstileSize(box);
     box.setAttribute('data-size', size);
+    clearTurnstileToken(turnstileForms.get(box));
     const id = window.turnstile.render('#' + box.id, {
       sitekey: box.dataset.sitekey,
       action: box.dataset.action,
@@ -1534,6 +1634,23 @@ const SCRIPT = `'use strict';
       theme: box.dataset.theme,
       size,
       ...(box.dataset.appearance === undefined ? {} : { appearance: box.dataset.appearance }),
+      callback: token => {
+        const form = turnstileForms.get(box);
+        if (!form || typeof token !== 'string' || token === '') return;
+        const fields = form.querySelectorAll('input[name="cf-turnstile-response"]');
+        let field = fields[0] ?? null;
+        for (let index = 1; index < fields.length; index += 1) fields[index].value = '';
+        if (!field) {
+          field = document.createElement('input');
+          field.type = 'hidden';
+          field.name = 'cf-turnstile-response';
+          form.appendChild(field);
+        }
+        field.value = token;
+      },
+      'error-callback': () => interruptTurnstile(box),
+      'expired-callback': () => resetTurnstileWidget(box),
+      'timeout-callback': () => interruptTurnstile(box),
     });
     turnstileWidgets.set(box, { id, size });
   };

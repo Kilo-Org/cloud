@@ -477,9 +477,13 @@ async function handlePasskeysPage(request: Request, deps: SignInDeps): Promise<R
     return pageMethodNotAllowed(UTS_PASSKEYS_PAGE_PATH);
   }
   try {
-    return (await requestSession(request, deps)) === null
-      ? signInPage(signInChoices(deps.methods, request, UTS_PASSKEYS_PAGE_PATH))
-      : passkeysPage(deps.config.relyingParty.rpId, appProfileHref(deps.config.environment));
+    const session = await requestSession(request, deps);
+    if (session === null) {
+      return signInPage(signInChoices(deps.methods, request, UTS_PASSKEYS_PAGE_PATH));
+    }
+    const { rpId } = deps.config.relyingParty;
+    const signal = await deps.signIn(store => store.readPasskeySignal(session.accountId, rpId));
+    return passkeysPage(rpId, appProfileHref(deps.config.environment), signal);
   } catch (error) {
     return unavailablePage(
       classifyFailure(error, 'passkeys_page') === 'retryable',

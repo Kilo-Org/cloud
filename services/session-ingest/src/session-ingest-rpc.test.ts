@@ -577,7 +577,7 @@ describe('SessionIngestRPC STS authorization', () => {
       expect(getWorkerDb).not.toHaveBeenCalled();
     });
 
-    it('refuses a valid token on a binding with mismatched caller props', async () => {
+    it('refuses a valid token when binding caller props are not cloud-agent-next', async () => {
       const rpc = rpcFor(mode, 'production', undefined, 'web');
       await expect(
         rpc.resolveTenantCloudAgentRootSession(null, params, await token())

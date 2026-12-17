@@ -616,33 +616,13 @@ export function createUtsAuthGate<
         if (requiresSession && caller.sessionId === null) {
           return challenged('session_required', metadataUrl);
         }
-        if (!claims.workflow_grant && !isInteractiveUserUtsGrant(claims)) {
-          return challenged('delegation', metadataUrl, candidate);
-        }
         const entry = registry(candidate);
-        const clientAllowed =
-          entry !== null &&
-          caller.clientId !== THIRD_PARTY_CLIENTS &&
-          entry.allowedClients.includes(
-            caller.clientId.startsWith('https://') ? THIRD_PARTY_CLIENTS : caller.clientId
-          );
-        if (!clientAllowed) {
-          return challenged('client_not_allowed', metadataUrl, candidate);
-        }
-        const lifetimeLimit = claims.workflow_grant
-          ? Math.min(entry.maxLifetimeSeconds, UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS)
-          : entry.maxLifetimeSeconds;
-        if (claims.exp - claims.iat > lifetimeLimit) {
-          return challenged('lifetime', metadataUrl);
-        }
-        const context = resolveContext(route.tenant, caller.org, requestOrg);
-        if (!context.ok) return context.refusal;
-        let proof: UtsAuthOrgProof;
+        const workflow = claims.workflow_grant === true ? route.workflow : undefined;
         if (claims.workflow_grant === true) {
-          const { workflow } = route;
           if (
             workflow === undefined ||
             workflow.scope !== candidate ||
+            entry === null ||
             !workflowScopeEligible(candidate, entry) ||
             caller.clientId !== KILO_WEB_CLIENT_ID ||
             caller.actor === null ||
@@ -654,6 +634,29 @@ export function createUtsAuthGate<
           ) {
             return challenged('delegation', metadataUrl, candidate);
           }
+        } else if (!isInteractiveUserUtsGrant(claims)) {
+          return challenged('delegation', metadataUrl, candidate);
+        }
+        const clientAllowed =
+          entry !== null &&
+          caller.clientId !== THIRD_PARTY_CLIENTS &&
+          entry.allowedClients.includes(
+            caller.clientId.startsWith('https://') ? THIRD_PARTY_CLIENTS : caller.clientId
+          );
+        if (!clientAllowed) {
+          return challenged('client_not_allowed', metadataUrl, candidate);
+        }
+        const lifetimeLimit =
+          workflow === undefined
+            ? entry.maxLifetimeSeconds
+            : Math.min(entry.maxLifetimeSeconds, UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS);
+        if (claims.exp - claims.iat > lifetimeLimit) {
+          return challenged('lifetime', metadataUrl);
+        }
+        const context = resolveContext(route.tenant, caller.org, requestOrg);
+        if (!context.ok) return context.refusal;
+        let proof: UtsAuthOrgProof;
+        if (workflow !== undefined) {
           const grantId = WorkflowGrantResponseSchema.shape.grant_id.safeParse(claims.sid);
           if (!grantId.success) return challenged('invalid_workflow_grant', metadataUrl);
           if (context.orgId === null || requestOrg === null) {
@@ -687,7 +690,7 @@ export function createUtsAuthGate<
             scope: candidate,
           },
           claims,
-          sessionId: claims.workflow_grant ? null : caller.sessionId,
+          sessionId: workflow === undefined ? caller.sessionId : null,
           clientId: caller.clientId,
           ...(result.kid === undefined ? {} : { kid: result.kid }),
         };

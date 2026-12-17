@@ -406,7 +406,6 @@ describe('createUtsAuthGate', () => {
       ['missing requester', { req: undefined }],
       ['chained actor', { act: { sub: 'factory', act: { sub: 'web' } } }],
       ['actor client', { act: { sub: 'factory', client_id: 'other' } }],
-      ['another allowed client', { client_id: FIXTURE_CLIENT }],
       ['missing grant ID', { sid: undefined }],
       ['invalid grant ID', { sid: 'not-a-uuid' }],
       ['another allowed route scope', { scope: READ }],
@@ -432,6 +431,24 @@ describe('createUtsAuthGate', () => {
       expect(decision).toMatchObject({ kind: 'refused' });
       expect(orgChecks).toEqual([]);
     });
+
+    it.each([FIXTURE_CLIENT, 'unregistered-client'])(
+      'refuses a workflow from client %s as a delegation',
+      async clientId => {
+        const { fixture, gate, env, orgChecks, waitUntil } = await setup();
+        const token = await fixture.mint({ ...workflowClaims(), client_id: clientId });
+
+        expect(
+          await gate.decide(
+            { authorization: `Bearer ${token}`, organizationHeader: ORG_A },
+            'workflow',
+            env,
+            waitUntil
+          )
+        ).toMatchObject({ kind: 'refused', status: 403, reason: 'delegation' });
+        expect(orgChecks).toEqual([]);
+      }
+    );
 
     it('refuses a lifetime of 301 seconds even if fewer than 300 seconds remain', async () => {
       const { fixture, gate, env, orgChecks, waitUntil } = await setup();

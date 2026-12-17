@@ -1,14 +1,26 @@
-import { env, evictAllDurableObjects, reset, runInDurableObject } from 'cloudflare:test';
+import {
+  createExecutionContext,
+  env,
+  evictAllDurableObjects,
+  reset,
+  runInDurableObject,
+} from 'cloudflare:test';
 import { signModernKiloToken } from '@kilocode/worker-utils/kilo-token-policy';
 import { sealRuntimeAuthorization } from '@kilocode/worker-utils/runtime-authorization';
 import type { RuntimeAuthorization } from '@kilocode/worker-utils/runtime-authorization-contract';
+import { UTS_ENDPOINTS, UTS_FACTORY_WORKFLOW_VERIFY_PATH } from '@kilocode/uts-contracts';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
 import type { FactoryStopFence } from '../../src/control-plane/factory-stop.js';
+import { logger } from '../../src/logger.js';
 import { parseSessionMetadata } from '../../src/persistence/session-metadata.js';
 import { generateSandboxId } from '../../src/sandbox-id.js';
+import { getSandboxSessionStub } from '../../src/sandbox-session/session-stub.js';
+import worker from '../../src/server.js';
+import type { Env } from '../../src/types.js';
 import { verifyFactoryGrant } from '../../src/v1/factory-workflow.js';
 import { FakeSandboxPeer } from './helpers/fake-sandbox-peer.js';
+import { createTestStsDouble } from './helpers/session-sync-double.js';
 
 vi.mock(import('../../src/v1/factory-workflow.js'), async original => ({
   ...(await original()),
@@ -96,7 +108,7 @@ async function attach(stub: Stub, peer: FakeSandboxPeer) {
 
 async function setup(workflow = true) {
   const sessionId = `workspace_${crypto.randomUUID()}`;
-  const stub = sessions.getByName(sessionId);
+  const stub = getSandboxSessionStub({ SANDBOX_SESSION: sessions }, userId, sessionId);
   const peer = new FakeSandboxPeer();
   peer.prepareView = peer.view('ready');
   await attach(stub, peer);
@@ -150,7 +162,10 @@ async function fire(stub: Stub) {
   });
 }
 
-type Termination = { settled: boolean; cleanup: { fence: FactoryStopFence; dueAt: number } | null };
+type Termination = {
+  settled: boolean;
+  cleanup: { fence: FactoryStopFence; dueAt: number; attempts: number } | null;
+};
 
 function termination(stub: Stub) {
   return runInDurableObject(stub, (_, state) =>
@@ -158,15 +173,18 @@ function termination(stub: Stub) {
   );
 }
 
-async function fireStop(stub: Stub) {
-  await runInDurableObject(stub, async (instance, state) => {
+async function fireStop(stub: Stub, firstAttemptOnly = false) {
+  return runInDurableObject(stub, async (instance, state) => {
     const work = state.storage.kv.get<Termination>('factory_termination');
     if (!work?.cleanup) throw new Error('Missing Factory stop');
+    const firedAt = Date.now();
+    if (firstAttemptOnly && work.cleanup.attempts > 0) return firedAt;
     state.storage.kv.put('factory_termination', {
       ...work,
-      cleanup: { ...work.cleanup, dueAt: Date.now() },
+      cleanup: { ...work.cleanup, dueAt: firedAt },
     });
     await instance.alarm();
+    return firedAt;
   });
 }
 
@@ -241,6 +259,23 @@ it('revalidates even a reusable credential, redacts metadata and never substitut
     token: runtimeTokens['kilo-api'],
     organizationId: orgId,
   });
+  verify.mockRejectedValue(new Error('temporarily unavailable'));
+  expect(await stub.getRuntimeToken('kilo-api')).toEqual({ type: 'unavailable' });
+  expect(await stub.issueRuntimeCredentialProxyGrant(fence)).toEqual({ type: 'unavailable' });
+  expect(await resolve()).toEqual({ type: 'unavailable' });
+  const upstream = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response());
+  const response = await worker.fetch(
+    new Request('https://worker.example.com/api/runtime-credential-proxy/backend/api/profile', {
+      headers: { authorization: `Bearer ${handle}` },
+    }),
+    env as Env,
+    createExecutionContext()
+  );
+  expect(response.status).toBe(503);
+  expect(response.headers.get('retry-after')).toBe('1');
+  expect(upstream).not.toHaveBeenCalled();
+  verify.mockResolvedValue(binding);
+  expect(await resolve()).toMatchObject({ token: runtimeTokens['kilo-api'] });
   verify.mockResolvedValue(null);
   expect(await resolve()).toBeNull();
   expect(await stub.issueRuntimeCredentialProxyGrant(fence)).toMatchObject({ type: 'denied' });
@@ -318,7 +353,8 @@ it('settles accepted work once and retries the same allocation until the stop is
   const stop = vi
     .spyOn(peer, 'stopFactoryAllocation')
     .mockRejectedValueOnce(new Error('reply lost'))
-    .mockResolvedValueOnce('pending');
+    .mockResolvedValue('pending');
+  const diagnostic = vi.spyOn(logger, 'withFields');
   const release = vi.spyOn(peer, 'release');
   verify.mockResolvedValue(null);
   await fire(stub);
@@ -342,16 +378,30 @@ it('settles accepted work once and retries the same allocation until the stop is
     deniedAt: work.cleanup.fence.deniedAt,
   };
   expect(await termination(stub)).toMatchObject({ settled: true, cleanup: { fence } });
-  await fireStop(stub);
+  await fireStop(stub, true);
   expect(stop).toHaveBeenCalledExactlyOnceWith(fence);
-  expect(await termination(stub)).toMatchObject({ cleanup: { fence } });
+  expect(await termination(stub)).toMatchObject({ cleanup: { fence, attempts: 1 } });
+  expect((await termination(stub))?.cleanup?.dueAt).toBeGreaterThan(Date.now());
   await evictAllDurableObjects();
   await attach(stub, peer);
-  await fireStop(stub);
-  expect(await termination(stub)).toMatchObject({ cleanup: { fence } });
+  for (const [step, delay] of [10_000, 20_000, 40_000, 60_000, 60_000].entries()) {
+    const firedAt = await fireStop(stub);
+    const pending = (await termination(stub))?.cleanup;
+    expect(pending).toMatchObject({ fence, attempts: step + 2 });
+    expect(pending?.dueAt).toBeGreaterThanOrEqual(firedAt + delay);
+    expect(pending?.dueAt).toBeLessThanOrEqual(Date.now() + delay);
+  }
   await stub.onOutcome({ sessionId, lastMessageId: message.messageId, status: 'completed' });
+  stop.mockResolvedValueOnce('confirmed');
   await fireStop(stub);
-  expect(stop.mock.calls).toEqual([[fence], [fence], [fence]]);
+  expect(stop.mock.calls).toEqual(Array.from({ length: 7 }, () => [fence]));
+  expect(
+    diagnostic.mock.calls.filter(
+      ([fields]) => fields.diagnosticEvent === 'factory_stop_unconfirmed'
+    )
+  ).toEqual([
+    [expect.objectContaining({ sessionId, sandboxId, allocationId, retryDelayMs: 60_000 })],
+  ]);
   expect(await termination(stub)).toMatchObject({ cleanup: null });
   expect(await stub.getSession()).toEqual(settled);
 });
@@ -451,19 +501,111 @@ it('schedules Factory revocation cleanup even with no open turn', async () => {
   expect(stop).toHaveBeenCalledWith(expect.objectContaining({ sessionId }));
 });
 
-it('holds queued dispatch during a transient outage and resumes only after revalidation', async () => {
+it('holds queued dispatch on a UTS 503 and resumes only after revalidation', async () => {
   const { stub, register, peer } = await setup();
   await register();
-  verify.mockRejectedValueOnce(new Error('transient'));
+  await runInDurableObject(stub, instance => {
+    instance.env.ENVIRONMENT = 'development';
+    instance.env.STS = createTestStsDouble();
+  });
+  const { verifyFactoryGrant: realVerify } = await vi.importActual<{
+    verifyFactoryGrant: typeof verifyFactoryGrant;
+  }>('../../src/v1/factory-workflow.js');
+  verify.mockImplementation(realVerify);
+  const uts = vi
+    .spyOn(globalThis, 'fetch')
+    .mockImplementation(async () => Response.json({ factory: binding }));
+  uts.mockResolvedValueOnce(
+    Response.json(
+      { error: 'temporarily_unavailable' },
+      {
+        status: 503,
+        headers: { 'Retry-After': '1' },
+      }
+    )
+  );
   await stub.send(message);
+  expect(uts).toHaveBeenCalledExactlyOnceWith(
+    `${UTS_ENDPOINTS.development.issuer}${UTS_FACTORY_WORKFLOW_VERIFY_PATH}`,
+    expect.objectContaining({ method: 'POST' })
+  );
   expect(peer.prepareCalls).toEqual([]);
   expect(peer.deliverCalls).toEqual([]);
+  expect(await stub.getSession()).toMatchObject({ messages: [{ state: 'queued' }] });
+  expect(await termination(stub)).toBeUndefined();
   expect(await check(stub)).toMatchObject({ retry: true });
   await fire(stub);
   expect(peer.deliverCalls).toHaveLength(1);
   expect(await check(stub)).toMatchObject({ retry: false });
   await stub.stopMessages();
   expect(await check(stub)).toBeUndefined();
+});
+
+it.each(['ready', 'unavailable'] as const)(
+  'holds the original retry budget while a new prepare attempt is pending, then handles %s',
+  async outcome => {
+    const { stub, register, peer } = await setup();
+    await register();
+    peer.deliverResults = ['factory_authorization_unavailable', 'not_ready'];
+    await stub.send(message);
+    expect(await stub.getSession()).toMatchObject({ messages: [{ state: 'queued' }] });
+    peer.prepareViews = [peer.view('preparing')];
+
+    await runInDurableObject(stub, async (instance, state) => {
+      const key = 'factory_delivery_retry';
+      const retry = state.storage.kv.get<{ dueAt: number; expiresAt: number }>(key);
+      if (!retry) throw new Error('Missing Factory work retry');
+      state.storage.kv.put(key, { ...retry, dueAt: Date.now() });
+      await instance.alarm();
+      expect(state.storage.kv.get(key)).toMatchObject({ expiresAt: retry.expiresAt });
+      const expiredAt = Date.now();
+      state.storage.kv.put(key, { dueAt: expiredAt, expiresAt: expiredAt });
+      await instance.alarm();
+    });
+    expect(peer.prepareCalls).toHaveLength(2);
+    expect(await stub.getSession()).toMatchObject({ messages: [{ state: 'queued' }] });
+    expect(await termination(stub)).toBeUndefined();
+
+    peer.prepareView =
+      outcome === 'ready'
+        ? peer.view('ready')
+        : {
+            state: 'failed',
+            reason: 'factory_authorization_unavailable',
+            attemptId: peer.attemptId,
+          };
+    await stub.onRoute(peer.prepareView);
+    if (outcome === 'ready') {
+      expect(peer.deliverCalls).toHaveLength(3);
+      expect(await stub.getSession()).toMatchObject({ messages: [{ state: 'accepted' }] });
+    } else {
+      expect(peer.deliverCalls).toHaveLength(2);
+      expect(await stub.getSession()).toMatchObject({
+        messages: [
+          { state: 'failed', reason: 'Factory workflow authorization could not be verified' },
+        ],
+      });
+    }
+  }
+);
+
+it('keeps the turn queued when an initial preparing route reports unavailable credentials', async () => {
+  const { stub, register, peer } = await setup();
+  await register();
+  peer.prepareView = peer.view('preparing');
+  await stub.send(message);
+  peer.prepareView = {
+    state: 'failed',
+    reason: 'factory_authorization_unavailable',
+    attemptId: peer.attemptId,
+  };
+  await stub.onRoute(peer.prepareView);
+  expect(await stub.getSession()).toMatchObject({ messages: [{ state: 'queued' }] });
+  expect(await termination(stub)).toBeUndefined();
+  expect(peer.deliverCalls).toHaveLength(0);
+  expect(
+    await runInDurableObject(stub, (_, state) => state.storage.kv.get('factory_delivery_retry'))
+  ).toMatchObject({ dueAt: expect.any(Number), expiresAt: expect.any(Number) });
 });
 
 it('leaves ordinary session credentials and alarm scheduling alone', async () => {

@@ -29,7 +29,12 @@ import {
 } from '../../scm-broker/scoped-admission.js';
 import type { ControlPlaneScmForwardAdmissionResult } from '../../shared/control-plane-protocol.js';
 import { z } from 'zod';
-import { readFactoryChatClaim, reserveFactoryChat, type FactoryChatClaim } from './factory-chat.js';
+import {
+  readFactoryChatClaim,
+  releaseFactoryChatReservation,
+  reserveFactoryChat,
+  type FactoryChatReservation,
+} from './factory-chat.js';
 import { factoryStopFenceSchema, type FactoryStopFence } from '../factory-stop.js';
 import {
   readWorkspaceSnapshot,
@@ -2513,9 +2518,18 @@ export class SandboxControlV2 extends DurableObject<Env> {
     });
   }
 
-  async claimFactoryChat(input: FactoryChatClaim): Promise<ReturnType<typeof reserveFactoryChat>> {
+  async claimFactoryChat(
+    input: FactoryChatReservation
+  ): Promise<ReturnType<typeof reserveFactoryChat>> {
     await this.initialized;
     return reserveFactoryChat(this.ctx.storage, this.db, input);
+  }
+
+  async releaseFactoryChat(
+    input: Parameters<typeof releaseFactoryChatReservation>[1]
+  ): Promise<void> {
+    await this.initialized;
+    releaseFactoryChatReservation(this.ctx.storage, input);
   }
 
   /** Starts one durable process; nothing streams until the caller credits it. */

@@ -1277,6 +1277,34 @@ describe('sandbox v1 workspace spec', () => {
     await expect(stub.claimFactoryChat(loser)).resolves.toBe('chat_conflict');
   });
 
+  it('releases only the exact Factory claim that still belongs to one attempt', async () => {
+    const grantId = crypto.randomUUID();
+    const { stub } = await adoptedStub({ factoryGrantId: grantId });
+    const first = {
+      grantId,
+      sessionId: prepareSpec.sessionId,
+      kiloSessionId: 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa',
+      rollbackToken: crypto.randomUUID(),
+    };
+    const second = {
+      ...first,
+      kiloSessionId: 'ses_bbbbbbbbbbbbbbbbbbbbbbbbbb',
+      rollbackToken: crypto.randomUUID(),
+    };
+    await expect(stub.claimFactoryChat(first)).resolves.toBe('reserved');
+    await stub.releaseFactoryChat({ ...first, rollbackToken: second.rollbackToken });
+    await expect(stub.claimFactoryChat(second)).resolves.toBe('chat_conflict');
+    await stub.releaseFactoryChat(first);
+    await expect(stub.claimFactoryChat(second)).resolves.toBe('reserved');
+
+    const replay = { ...second, rollbackToken: crypto.randomUUID() };
+    await expect(stub.claimFactoryChat(replay)).resolves.toBe('reserved');
+    await evictDurableObject(stub);
+    await stub.releaseFactoryChat(second);
+    await stub.releaseFactoryChat(replay);
+    await expect(stub.claimFactoryChat(first)).resolves.toBe('chat_conflict');
+  });
+
   it('attaches only its reserved Factory chat with matching Session metadata, even after allocation replacement', async () => {
     const grantId = crypto.randomUUID();
     const orgId = crypto.randomUUID();

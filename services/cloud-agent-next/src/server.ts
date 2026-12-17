@@ -771,6 +771,9 @@ async function forwardRuntimeCredentialProxy(
   }
   if (!credential) return c.text('Unauthorized', 401);
   if ('type' in credential) {
+    if (credential.type === 'unavailable') {
+      return c.text('Credential unavailable', 503, { 'Retry-After': '1' });
+    }
     return c.json(
       { error: { code: 'runtime_authorization_denied', message: 'Runtime authorization denied' } },
       403,

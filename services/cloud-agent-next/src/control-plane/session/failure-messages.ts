@@ -23,6 +23,7 @@ const CONTROL_REASON_MESSAGES: Record<ControlPlaneFailureReason, string> = {
   preparation_timeout: 'Environment preparation timed out',
   preparation_cancelled: 'Environment preparation was stopped',
   workspace_setup_failed: 'Workspace setup failed',
+  factory_authorization_unavailable: 'Factory workflow authorization could not be verified',
   credential_upgrade_required: SESSION_CREDENTIAL_UPGRADE_REQUIRED_MESSAGE,
   repository_access_failed:
     'A workspace repository could not be accessed. Check that the integration covers every repository, then try again.',
@@ -100,6 +101,7 @@ export function isControlPlaneFailureReason(value: string): value is ControlPlan
  * Other reasons keep their legacy raw code until settlement, which maps it.
  */
 const IMMEDIATE_FAILURE_COPY: ReadonlySet<ControlPlaneFailureReason> = new Set([
+  'factory_authorization_unavailable',
   'byoc_aws_quota_exceeded',
   'byoc_aws_stack_outdated',
   'github_repository_access_denied',

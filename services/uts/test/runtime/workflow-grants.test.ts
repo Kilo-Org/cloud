@@ -10,7 +10,9 @@ import {
   UTS_BITBUCKET_CODE_REVIEW_GRANT_REVOKE_PATH,
   UTS_CLIENT_ASSERTION_TYPE,
   UTS_ENDPOINTS,
+  UTS_EXCHANGE_LIMITS,
   UTS_GIT_FORGE_GRANT_SCOPES,
+  UTS_SANDBOX_WORKLOAD,
   UTS_WORKFLOW_GRANTS_PATH,
   UTS_WORKFLOW_GRANT_MAX_SCOPES,
   UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_PATH,
@@ -27,6 +29,7 @@ import { SignJWT, calculateJwkThumbprint, decodeJwt, exportJWK, generateKeyPair 
 import { Buffer } from 'node:buffer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { webClientKeys } from '../../src/bff/client-auth';
+import { newExchangeWindows } from '../../src/exchange/limits';
 import { handleRequest } from '../../src/http';
 import type { UtsConfig } from '../../src/env';
 import { deployedStsCallers, resetStsCallerVerifier } from '../../src/sts-callers';
@@ -1446,7 +1449,7 @@ describe('POST /internal/workflow-grants/verify-factory', () => {
     expect(store.verifyFactory).not.toHaveBeenCalled();
     expect((await call(deps)).status).toBe(403);
     store.verifyFactory.mockResolvedValue(factory);
-    const response = await call(deps);
+    const response = await call(deps, undefined, undefined, { ...body, org: ORG.toUpperCase() });
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ factory });
     expect(store.verifyFactory).toHaveBeenCalledWith({
@@ -1457,6 +1460,53 @@ describe('POST /internal/workflow-grants/verify-factory', () => {
       sandboxV1EnabledIds: factoryConfig.sandboxV1EnabledIds,
     });
     expect(store.mints).toHaveLength(0);
+  });
+
+  it('limits each grant across UUID spellings and limits the caller across grants', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const store = recordingGrants();
+    store.verifyFactory.mockResolvedValue(factory);
+    const token = await stsToken(UTS_SANDBOX_WORKLOAD, UTS_FACTORY_WORKFLOW_VERIFY_SCOPE);
+    const windows = newExchangeWindows();
+    const deps = {
+      config: factoryConfig,
+      policies: factoryPolicies,
+      scopes: utsScopeEntry,
+      grants: store.access,
+      callers: deployedStsCallers(config, createExecutionContext(), () => stsJwks).serviceTokens,
+      windows,
+    };
+    const verify = (grantId: string) =>
+      handleFactoryWorkflowVerifyRequest(
+        new Request(`${config.endpoints.issuer}${UTS_FACTORY_WORKFLOW_VERIFY_PATH}`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ...body, grant_id: grantId }),
+        }),
+        deps
+      );
+    for (let i = 0; i < UTS_EXCHANGE_LIMITS.subject; i++) {
+      expect((await verify(GRANT)).status).toBe(200);
+    }
+    const subjectLimited = await verify(GRANT.toUpperCase());
+    expect(subjectLimited.status).toBe(429);
+    expect(subjectLimited.headers.get('Retry-After')).toBe('60');
+    expect(await subjectLimited.json()).toEqual({ error: 'slow_down', limit: 'subject' });
+    expect(store.verifyFactory).toHaveBeenCalledTimes(UTS_EXCHANGE_LIMITS.subject);
+
+    windows.caller.set(UTS_SANDBOX_WORKLOAD, {
+      startedAt: Date.now(),
+      count: UTS_EXCHANGE_LIMITS.caller - 1,
+    });
+    expect((await verify(crypto.randomUUID())).status).toBe(200);
+    const callerLimited = await verify(crypto.randomUUID());
+    expect(callerLimited.status).toBe(429);
+    expect(callerLimited.headers.get('Retry-After')).toBe('60');
+    expect(await callerLimited.json()).toEqual({ error: 'slow_down', limit: 'caller' });
+    expect(store.verifyFactory).toHaveBeenCalledTimes(UTS_EXCHANGE_LIMITS.subject + 1);
+
+    vi.setSystemTime(Date.now() + 60_000);
+    expect((await verify(GRANT)).status).toBe(200);
   });
 });
 

@@ -57,7 +57,13 @@ export type RuntimeProxyGrantDenial =
   | RuntimeProxyAuthorizationDenial
   | { type: 'denied'; reason: 'issuer_refused' };
 
-export type RuntimeProxyGrantIssuance = string | RuntimeProxyGrantDenial | null;
+export type RuntimeProxyGrantUnavailable = { type: 'unavailable' };
+
+export type RuntimeProxyGrantIssuance =
+  | string
+  | RuntimeProxyGrantDenial
+  | RuntimeProxyGrantUnavailable
+  | null;
 
 export type RuntimeProxyBacking = Pick<
   RuntimeAuthorization,
@@ -87,6 +93,7 @@ export type RuntimeProxyCredential = {
 export type RuntimeProxyGrantResolution =
   | RuntimeProxyCredential
   | RuntimeProxyAuthorizationDenial
+  | RuntimeProxyGrantUnavailable
   | null;
 
 export function runtimeProxyAuthorizationDenial(

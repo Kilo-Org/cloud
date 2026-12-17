@@ -104,6 +104,7 @@ export type WorkflowTokenDeps = {
 
 /** This isolate's workflow-token budgets when the caller wires none. */
 const WORKFLOW_TOKEN_WINDOWS = newExchangeWindows();
+const FACTORY_VERIFY_WINDOWS = newExchangeWindows();
 
 /** STS-authorized grant operations without a token signer. */
 export type WorkflowGrantServiceDeps = {
@@ -424,7 +425,7 @@ export async function handleWorkflowTokenRequest(
 
 export async function handleFactoryWorkflowVerifyRequest(
   request: Request,
-  deps: WorkflowGrantServiceDeps
+  deps: WorkflowGrantServiceDeps & { windows?: ExchangeWindows }
 ): Promise<Response> {
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
@@ -438,17 +439,28 @@ export async function handleFactoryWorkflowVerifyRequest(
   if (caller instanceof Response) return caller;
   if (deps.policies.status === 'misconfigured') return temporarilyUnavailable();
   if (!factoryWorkflowEnabled(deps)) return oauthError('access_denied', 403);
+  const windows = deps.windows ?? FACTORY_VERIFY_WINDOWS;
+  const callerWait = exchangeRetryAfter(windows, 'caller', caller.workload, Date.now());
+  if (callerWait !== null) return slowDown('caller', callerWait);
   const body = FactoryWorkflowVerifyRequestSchema.safeParse(
     await readBoundedJson(request, MAX_BODY_BYTES)
   );
   if (!body.success) return oauthError('access_denied', 403);
-  const { grant_id: grantId, user_id: accountId, org: orgId } = body.data;
+  const { grant_id: grantId, user_id: accountId } = body.data;
+  const orgId = body.data.org.toLowerCase();
   if (
     !deps.config.sandboxV1EnabledIds ||
     !sandboxV1AllowlistAdmits(deps.config.sandboxV1EnabledIds, accountId, orgId)
   ) {
     return oauthError('access_denied', 403);
   }
+  const grantWait = exchangeRetryAfter(
+    windows,
+    'subject',
+    `${caller.workload}:${grantId.toLowerCase()}`,
+    Date.now()
+  );
+  if (grantWait !== null) return slowDown('subject', grantWait);
   if (deps.grants === null) return temporarilyUnavailable();
   try {
     const factory = await deps.grants(store =>

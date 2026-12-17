@@ -5,8 +5,12 @@ import { AuditEventSchema } from '@kilocode/sts-contracts';
 import {
   BITBUCKET_CODE_REVIEW_SCOPES,
   SANDBOX_V1_SCOPES,
+  UTS_ENDPOINTS,
+  UTS_FACTORY_WORKFLOW_VERIFY_PATH,
+  UTS_SANDBOX_WORKLOAD,
   readSandboxV1Allowlist,
   deriveMigratedGitForgeGrantId,
+  utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -21,12 +25,13 @@ import {
 } from '../../src/bff/store';
 import { IdentityStore } from '../../src/db/client';
 import { workflowGrants } from '../../src/db/schema';
+import { handleFactoryWorkflowVerifyRequest } from '../../src/workflow-grants/routes';
 import {
   type WorkflowGrantStore,
   identityStoreWorkflowGrants,
 } from '../../src/workflow-grants/store';
 import { TestDatabase, insertAccount, insertBrowserSession } from './harness';
-import { AuthorityFixture, type OrgRole } from './sso-stub';
+import { AuthorityFixture, type OrgRole, unavailableOrgsDirectory } from './sso-stub';
 
 /** The in-memory organization authority each store in this file reads. */
 const authorityFixture = new AuthorityFixture();
@@ -392,11 +397,27 @@ describe('Factory grant binding', () => {
     repository: 'kilo-org/fixture',
   };
 
-  async function enroll() {
+  async function enroll({ requireSso = false } = {}) {
     const orgId = randomUUID();
     const accountId = await insertAccount(owner);
     authorityFixture.member(accountId, orgId, 'member');
     const session = await sessionFor(accountId);
+    if (requireSso) {
+      authorityFixture.policy(orgId, 'required').domain(orgId, 'factory.example.com');
+      const connection = authorityFixture.connection(orgId, {
+        workosConnectionId: `conn_${randomUUID()}`,
+        workosOrganizationId: `org_${randomUUID()}`,
+      });
+      await owner.query(
+        "UPDATE uts.browser_sessions SET amr = '{sso}', handle_amr = '{sso}', sso_connection_id = $2, sso_organization_id = $3, selected_sso_activation = $4 WHERE id = $1",
+        [
+          session.sessionId,
+          connection.workosConnectionId,
+          connection.workosOrganizationId,
+          connection.selectedSsoActivation,
+        ]
+      );
+    }
     const auth = { environment, handleHash: sha256(session.handle), assertion: assertion() };
     const sandboxV1EnabledIds = readSandboxV1Allowlist(orgId);
     const consent = {
@@ -490,6 +511,64 @@ describe('Factory grant binding', () => {
     );
     expect((await grants.mint(mint)).outcome).toBe('account_inactive');
     expect(await grants.verifyFactory(verify)).toBeNull();
+  });
+
+  it('answers retryable 503 for authority outages but 403 for confirmed denial', async () => {
+    const { verify } = await enroll({ requireSso: true });
+    const { accountId, grantId, orgId, sandboxV1EnabledIds } = verify;
+    const endpoints = UTS_ENDPOINTS[environment];
+    const app = new IdentityStore(await db.connect('uts_app_a'));
+    const check = (unavailable?: 'directory' | 'organization' | 'connection') =>
+      handleFactoryWorkflowVerifyRequest(
+        new Request(`${endpoints.issuer}${UTS_FACTORY_WORKFLOW_VERIFY_PATH}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ grant_id: grantId, user_id: accountId, org: orgId }),
+        }),
+        {
+          config: {
+            environment,
+            endpoints,
+            sandboxV1EnabledIds,
+            jurisdiction: 'none',
+            relyingParty: { rpId: 'localhost', origins: [endpoints.issuer], androidOrigins: [] },
+            managerBaseUrl: null,
+            loginRotation: { status: 'off' },
+          },
+          scopes: utsScopeEntry,
+          policies: {
+            status: 'on',
+            policies: [
+              { workload: 'factory', purpose: 'factory-workflow', scopes: [SANDBOX_V1_SCOPES.use] },
+            ],
+          },
+          callers: async () => ({ status: 'verified', workload: UTS_SANDBOX_WORKLOAD }),
+          grants: work =>
+            work(
+              identityStoreWorkflowGrants(app, {
+                orgs:
+                  unavailable === 'directory' ? unavailableOrgsDirectory : authorityFixture.orgs,
+                sso: async input =>
+                  input.kind === unavailable ? { outcome: 'retry' } : authorityFixture.sso(input),
+              })
+            ),
+        }
+      );
+
+    for (const unavailable of ['directory', 'organization', 'connection'] as const) {
+      const response = await check(unavailable);
+      expect(response.status, unavailable).toBe(503);
+      expect(response.headers.get('Retry-After')).toBe('2');
+      expect(await response.json()).toEqual({ error: 'temporarily_unavailable' });
+    }
+    const recovered = await check();
+    expect(recovered.status).toBe(200);
+    expect(await recovered.json()).toEqual({ factory });
+
+    authorityFixture.removeMember(accountId, orgId);
+    const denied = await check();
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toEqual({ error: 'access_denied' });
   });
 
   it('refuses persisted personal, over-scoped and malformed Factory grants', async () => {

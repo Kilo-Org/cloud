@@ -296,6 +296,7 @@ export const CONTROL_PLANE_FAILURE_REASON_VALUES = [
   'preparation_timeout',
   'preparation_cancelled',
   'workspace_setup_failed',
+  'factory_authorization_unavailable',
   'credential_upgrade_required',
   'repository_access_failed',
   'github_repository_access_denied',

@@ -579,16 +579,23 @@ const HOSTED_PRECREATE_MAX_RETRY_MS = 5 * 60_000;
 const ROUTE_KEY = 'control_plane_route';
 const TRANSPORT_RECOVERY_KEY = 'control_plane_transport_recovery_at';
 const FACTORY_CHECK_KEY = 'factory_grant_check';
-const FACTORY_DELIVERY_RETRY_KEY = 'factory_delivery_retry';
-const FACTORY_DELIVERY_RETRY_WINDOW_MS = 20_000;
-const factoryDeliveryRetrySchema = z.object({ dueAt: z.number(), expiresAt: z.number() });
+const FACTORY_SANDBOX_RETRY_KEY = 'factory_delivery_retry';
+const FACTORY_SANDBOX_RETRY_WINDOW_MS = 20_000;
+const factorySandboxRetrySchema = z.object({ dueAt: z.number(), expiresAt: z.number() });
 const FACTORY_TERMINATION_KEY = 'factory_termination';
 const FACTORY_DENIED = 'Factory workflow authorization denied';
 const FACTORY_UNAVAILABLE = 'Factory workflow authorization could not be verified';
+const FACTORY_STOP_RETRY_DELAYS_MS = [5_000, 10_000, 20_000, 40_000, 60_000];
 const factoryTerminationSchema = z.object({
   reason: z.enum([FACTORY_DENIED, FACTORY_UNAVAILABLE]),
   settled: z.boolean(),
-  cleanup: z.object({ fence: factoryStopFenceSchema, dueAt: z.number() }).nullable(),
+  cleanup: z
+    .object({
+      fence: factoryStopFenceSchema,
+      dueAt: z.number(),
+      attempts: z.number().int().nonnegative().default(0),
+    })
+    .nullable(),
 });
 const FACTORY_CHECK_INTERVAL_MS = 30_000;
 const factoryCheckSchema = z.object({ dueAt: z.number().int().nonnegative(), retry: z.boolean() });
@@ -2646,8 +2653,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   /**
    * H4/R1: mints and persists the runtime credential proxy handle for a connected
    * route. The Sandbox DO reads its own allocation fence and passes it in, so this
-   * never calls back into the Sandbox DO queue. `null` means no handle was minted
-   * without a confirmed authorization denial.
+   * never calls back into the Sandbox DO queue.
    */
   async issueRuntimeCredentialProxyGrant(
     fence: ControlRuntimeCredentialProxyFence,
@@ -2788,6 +2794,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       return resolution;
     } catch (error) {
       await receipt('error', 'resolution_error');
+      if (error instanceof FactoryGrantUnavailableError) return { type: 'unavailable' };
       throw error;
     }
   }
@@ -3609,7 +3616,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   }
 
   /** Only a caller that opts in receives a revoked result. Successful results never change shape. */
-  async getRuntimeToken(destination?: RuntimeTokenDestination): Promise<string | null>;
+  async getRuntimeToken(
+    destination?: RuntimeTokenDestination
+  ): Promise<string | { type: 'unavailable' } | null>;
   async getRuntimeToken(
     destination: RuntimeTokenDestination,
     revocation: 'return-revoked'
@@ -3621,12 +3630,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     try {
       return await this.readRuntimeToken(destination);
     } catch (error) {
+      if (error instanceof FactoryGrantUnavailableError) return { type: 'unavailable' };
       if (revocation === 'return-revoked') {
         if (error instanceof RuntimeAuthorizationRevokedError) return { type: 'revoked' };
         // Retryable secret-read failures lose their typed brand across the DO RPC boundary, so
         // return a plain serializable outcome the caller can classify as retryable.
-        if (error instanceof FactoryGrantUnavailableError || secretReadFailure(error)?.retryable)
-          return { type: 'unavailable' };
+        if (secretReadFailure(error)?.retryable) return { type: 'unavailable' };
       }
       // A refused runtime parent has no token, and no other credential stands in for it.
       if (error instanceof SessionIngestRuntimeDeniedError) return null;
@@ -3659,8 +3668,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (this.hasFactoryGrant()) {
       if (this.factoryTermination()) throw new RuntimeAuthorizationRevokedError();
       const grant = await this.currentFactoryGrant();
+      if (grant === 'denied' || this.factoryTermination())
+        throw new RuntimeAuthorizationRevokedError();
       if (grant === 'unavailable') throw new FactoryGrantUnavailableError();
-      if (grant === 'denied') throw new RuntimeAuthorizationRevokedError();
     }
     // A draining Worker-signed handle has no UTS grant; serve its legacy backing token even
     // while the session has selected UTS for new handles.
@@ -5548,11 +5558,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           deniedAt,
         },
         dueAt: deniedAt,
+        attempts: 0,
       },
     };
     this.ctx.storage.kv.put(FACTORY_TERMINATION_KEY, termination);
     this.ctx.storage.kv.delete(FACTORY_CHECK_KEY);
-    this.ctx.storage.kv.delete(FACTORY_DELIVERY_RETRY_KEY);
+    this.ctx.storage.kv.delete(FACTORY_SANDBOX_RETRY_KEY);
     await this.armAlarm();
     await this.settleFactoryTermination(termination);
   }
@@ -5584,22 +5595,46 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (this.registration !== null) await this.settleFactoryTermination(termination);
     const cleanup = termination.cleanup;
     if (cleanup === null || cleanup.dueAt > Date.now()) return;
+    const { fence, attempts } = cleanup;
+    const delays = FACTORY_STOP_RETRY_DELAYS_MS;
+    const delayMs = delays[Math.min(attempts, delays.length - 1)] ?? ALARM_FAILURE_BACKOFF_MS;
     const next = {
       ...termination,
       settled: true,
-      cleanup: { ...cleanup, dueAt: Date.now() + ALARM_FAILURE_BACKOFF_MS },
+      cleanup: {
+        fence,
+        dueAt: Date.now() + delayMs,
+        attempts: Math.min(attempts + 1, delays.length + 1),
+      },
     };
     this.ctx.storage.kv.put(FACTORY_TERMINATION_KEY, next);
     await this.armAlarm();
     const { deadlineAt } = this.transportPass();
-    const peer = this.sandboxPeerFor(cleanup.fence.sandboxId);
-    if (
-      peer &&
-      (await withCallScope({ deadlineAt }, () => peer.stopFactoryAllocation(cleanup.fence))) ===
-        'confirmed'
-    ) {
-      if (this.registration === null) this.ctx.storage.kv.delete(FACTORY_TERMINATION_KEY);
-      else this.ctx.storage.kv.put(FACTORY_TERMINATION_KEY, { ...next, cleanup: null });
+    const peer = this.sandboxPeerFor(fence.sandboxId);
+    let confirmed = false;
+    try {
+      confirmed =
+        peer !== null &&
+        (await withCallScope({ deadlineAt }, () => peer.stopFactoryAllocation(fence))) ===
+          'confirmed';
+      if (confirmed) {
+        if (this.registration === null) this.ctx.storage.kv.delete(FACTORY_TERMINATION_KEY);
+        else this.ctx.storage.kv.put(FACTORY_TERMINATION_KEY, { ...next, cleanup: null });
+      }
+    } finally {
+      if (!confirmed && attempts === delays.length) {
+        logControlDiagnostic(
+          'factory_stop_unconfirmed',
+          {
+            sessionId: fence.sessionId,
+            sandboxId: fence.sandboxId,
+            allocationId: fence.allocationId,
+            pendingMs: Date.now() - fence.deniedAt,
+            retryDelayMs: delayMs,
+          },
+          'warn'
+        );
+      }
     }
   }
 
@@ -5683,15 +5718,15 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           }
         });
         await this.runAlarmObligation(SESSION_ALARM_OBLIGATIONS.transportRecovery, async () => {
-          const factoryDelivery = this.factoryDeliveryRetry();
-          if (factoryDelivery !== undefined && factoryDelivery.dueAt <= now) {
-            if (factoryDelivery.expiresAt <= now) {
+          const factoryRetry = this.factorySandboxRetry();
+          if (factoryRetry !== undefined && factoryRetry.dueAt <= now) {
+            if (factoryRetry.expiresAt <= now) {
               await this.denyFactoryWork(FACTORY_UNAVAILABLE);
             } else {
               await this.recoverQueued(this.transportPass(false));
-              const pending = this.factoryDeliveryRetry();
-              if (pending?.dueAt === factoryDelivery.dueAt) {
-                this.scheduleFactoryDeliveryRetry(factoryDelivery.expiresAt);
+              const pending = this.factorySandboxRetry();
+              if (pending?.dueAt === factoryRetry.dueAt) {
+                this.scheduleFactorySandboxRetry(factoryRetry.expiresAt);
               }
             }
             return;
@@ -5945,7 +5980,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         obligations: [SESSION_ALARM_OBLIGATIONS.transportRecovery],
         at: firstAlarmAt(
           this.transportRecovery?.dueAt ?? null,
-          this.factoryDeliveryRetry()?.dueAt ?? null
+          this.factorySandboxRetry()?.dueAt ?? null
         ),
       },
       {
@@ -7675,6 +7710,14 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         return;
       }
       case 'ready': {
+        if (
+          this.hasFactoryGrant() &&
+          (previous.state === 'preparing' ||
+            (previous.state === 'failed' &&
+              previous.reason === 'factory_authorization_unavailable'))
+        ) {
+          this.ctx.storage.kv.delete(FACTORY_SANDBOX_RETRY_KEY);
+        }
         // Persist before the post-attach capture is scheduled, so the deliver RPC
         // is not delayed behind a storage write and the prompt still goes first.
         await this.persistQueuedContainer(route.container);
@@ -7707,6 +7750,20 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           { status: 'failed', safeError: failureText },
           route.reason
         );
+        if (
+          route.reason === 'factory_authorization_unavailable' &&
+          this.hasFactoryGrant() &&
+          this.messages.some(message => message.state === 'queued')
+        ) {
+          const retry = this.factorySandboxRetry();
+          if (retry !== undefined && retry.expiresAt <= Date.now()) {
+            await this.denyFactoryWork(FACTORY_UNAVAILABLE);
+            return;
+          }
+          if (retry === undefined) this.scheduleFactorySandboxRetry();
+          await this.endTransportWindow();
+          return;
+        }
         this.emitCloudStatus({ type: 'error', message: failureText });
         await this.settleMessages(
           openMessages(this.messages).map(message => message.messageId),
@@ -7746,7 +7803,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     const queued = this.messages.filter(message => message.state === 'queued');
     if (queued.length === 0) return;
     const factory = this.hasFactoryGrant();
-    const retry = this.factoryDeliveryRetry();
+    const retry = this.factorySandboxRetry();
     if (retry !== undefined) {
       const now = Date.now();
       if (retry.expiresAt <= now) {
@@ -7798,11 +7855,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     }
     markAnswered(pass);
     if (result === 'factory_authorization_unavailable' && factory) {
-      this.scheduleFactoryDeliveryRetry(retry?.expiresAt);
+      this.scheduleFactorySandboxRetry(retry?.expiresAt);
       await this.endTransportWindow();
       return;
     }
-    if (retry !== undefined) this.ctx.storage.kv.delete(FACTORY_DELIVERY_RETRY_KEY);
+    if (retry !== undefined && result !== 'not_ready')
+      this.ctx.storage.kv.delete(FACTORY_SANDBOX_RETRY_KEY);
     if (result === 'factory_authorization_denied' && factory) {
       await this.denyFactoryWork();
       return;
@@ -7858,19 +7916,22 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     await this.applyView(view, pass);
   }
 
-  private factoryDeliveryRetry() {
+  private factorySandboxRetry() {
     if (!this.hasFactoryGrant()) return undefined;
-    const stored = this.ctx.storage.kv.get(FACTORY_DELIVERY_RETRY_KEY);
+    const stored = this.ctx.storage.kv.get(FACTORY_SANDBOX_RETRY_KEY);
     if (stored === undefined) return undefined;
     if (!this.messages.some(message => message.state === 'queued')) {
-      this.ctx.storage.kv.delete(FACTORY_DELIVERY_RETRY_KEY);
+      this.ctx.storage.kv.delete(FACTORY_SANDBOX_RETRY_KEY);
       return undefined;
     }
-    return factoryDeliveryRetrySchema.safeParse(stored).data;
+    // A fresh prepare can legitimately outlast the outage window. Retain the
+    // deadline in case it fails for the same reason, but do not retry it while in flight.
+    if (this.route.state === 'preparing') return undefined;
+    return factorySandboxRetrySchema.safeParse(stored).data;
   }
 
-  private scheduleFactoryDeliveryRetry(expiresAt = Date.now() + FACTORY_DELIVERY_RETRY_WINDOW_MS) {
-    this.ctx.storage.kv.put(FACTORY_DELIVERY_RETRY_KEY, {
+  private scheduleFactorySandboxRetry(expiresAt = Date.now() + FACTORY_SANDBOX_RETRY_WINDOW_MS) {
+    this.ctx.storage.kv.put(FACTORY_SANDBOX_RETRY_KEY, {
       dueAt: Math.min(Date.now() + ALARM_FAILURE_BACKOFF_MS, expiresAt),
       expiresAt,
     });
@@ -7936,6 +7997,15 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   private async prepareSandbox(pass = this.transportPass()): Promise<ControlPlaneRouteView | null> {
     if (await this.isBotStopped()) return null;
     if (await this.failRetiredPendingMessages()) return null;
+    const retry = this.factorySandboxRetry();
+    if (retry !== undefined) {
+      const now = Date.now();
+      if (retry.expiresAt <= now) {
+        await this.denyFactoryWork(FACTORY_UNAVAILABLE);
+        return null;
+      }
+      if (retry.dueAt > now) return null;
+    }
     if (this.hasFactoryGrant() && !(await this.allowFactoryWork(pass))) return null;
     const peer = this.sandboxPeer();
     const registration = this.registration;
@@ -8811,6 +8881,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       case 'reconnecting':
         return { type: 'ready' };
       case 'failed':
+        if (
+          this.route.reason === 'factory_authorization_unavailable' &&
+          this.hasFactoryGrant() &&
+          this.messages.some(message => message.state === 'queued')
+        )
+          return { type: 'preparing', step: 'workspace_setup' };
         return {
           type: 'error',
           message:

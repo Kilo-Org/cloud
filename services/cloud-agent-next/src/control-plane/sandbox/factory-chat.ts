@@ -14,8 +14,12 @@ const factoryChatClaimSchema = z.object({
   sessionId: workspaceAnchorSessionIdSchema,
   kiloSessionId: clientKiloSessionIdSchema,
 });
+const factoryChatReservationSchema = factoryChatClaimSchema.extend({
+  rollbackToken: z.uuid().optional(),
+});
 
 export type FactoryChatClaim = { grantId: string; sessionId: string; kiloSessionId: string };
+export type FactoryChatReservation = FactoryChatClaim & { rollbackToken?: string };
 
 export function readFactoryChatClaim(storage: DurableObjectStorage['kv']): FactoryChatClaim | null {
   const stored = storage.get<unknown>(FACTORY_CHAT_CLAIM_KEY);
@@ -25,9 +29,9 @@ export function readFactoryChatClaim(storage: DurableObjectStorage['kv']): Facto
 export function reserveFactoryChat(
   storage: DurableObjectStorage,
   db: WorkspaceSpecDatabase,
-  input: FactoryChatClaim
+  input: FactoryChatReservation
 ): 'reserved' | 'chat_conflict' | 'workspace_not_found' {
-  const claim = factoryChatClaimSchema.parse(input);
+  const claim = factoryChatReservationSchema.parse(input);
   return storage.transactionSync(() => {
     const workspace = readWorkspaceSpec(db);
     if (
@@ -40,15 +44,43 @@ export function reserveFactoryChat(
       return 'workspace_not_found';
     }
 
-    const existing = readFactoryChatClaim(storage.kv);
-    if (existing === null) storage.kv.put(FACTORY_CHAT_CLAIM_KEY, claim);
-    else if (
+    const stored = storage.kv.get<unknown>(FACTORY_CHAT_CLAIM_KEY);
+    if (stored === undefined) {
+      storage.kv.put(FACTORY_CHAT_CLAIM_KEY, claim);
+      return 'reserved';
+    }
+    const existing = factoryChatReservationSchema.parse(stored);
+    if (
       existing.grantId !== claim.grantId ||
       existing.sessionId !== claim.sessionId ||
       existing.kiloSessionId !== claim.kiloSessionId
     ) {
       return 'chat_conflict';
     }
+    // A replay can commit ownership even if the first attempt reports a definite refusal.
+    if (existing.rollbackToken !== undefined) {
+      storage.kv.put(FACTORY_CHAT_CLAIM_KEY, factoryChatClaimSchema.parse(existing));
+    }
     return 'reserved';
+  });
+}
+
+export function releaseFactoryChatReservation(
+  storage: DurableObjectStorage,
+  input: FactoryChatClaim & { rollbackToken: string }
+): void {
+  storage.transactionSync(() => {
+    const stored = storage.kv.get<unknown>(FACTORY_CHAT_CLAIM_KEY);
+    if (stored === undefined) return;
+    const existing = factoryChatReservationSchema.parse(stored);
+    if (
+      existing.rollbackToken !== undefined &&
+      existing.grantId === input.grantId &&
+      existing.sessionId === input.sessionId &&
+      existing.kiloSessionId === input.kiloSessionId &&
+      existing.rollbackToken === input.rollbackToken
+    ) {
+      storage.kv.delete(FACTORY_CHAT_CLAIM_KEY);
+    }
   });
 }

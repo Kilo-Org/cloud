@@ -123,6 +123,7 @@ export function classifyControlPlaneFailure(
     case 'workspace_setup_failed':
       return { stage: 'pre_dispatch', code: 'workspace_setup_failed' };
     case 'credential_upgrade_required':
+    case 'factory_authorization_unavailable':
     case 'repository_access_failed':
     case 'github_repository_access_denied':
     case 'github_installation_token_rejected':

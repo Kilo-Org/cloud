@@ -1,4 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as RuntimeAuthorizationModule from '@kilocode/worker-utils/runtime-authorization';
+import {
+  createRuntimeAuthorization,
+  sealRuntimeAuthorization,
+} from '@kilocode/worker-utils/runtime-authorization';
 import type * as AnswerAdmissionModule from '../session/answer-admission.js';
 import { answerWithAdmission, type AnswerAdmissionOutcome } from '../session/answer-admission.js';
 import type { Env } from '../types.js';
@@ -23,6 +28,14 @@ import type * as WorkspacesModule from './workspaces.js';
 import { loadChat, type SandboxHandle } from './workspaces.js';
 import { fetchSessionMetadata } from '../session/metadata.js';
 import { CurrentSessionMetadataSchema } from '../persistence/session-metadata.js';
+import type * as QueueMessageModule from '../session/queue-message.js';
+import { preflightAndQueuePromptMessage } from '../session/queue-message.js';
+
+vi.mock('@kilocode/worker-utils/runtime-authorization', async importOriginal => ({
+  ...(await importOriginal<typeof RuntimeAuthorizationModule>()),
+  createRuntimeAuthorization: vi.fn(),
+  sealRuntimeAuthorization: vi.fn(),
+}));
 
 vi.mock('../session/answer-admission.js', async importOriginal => ({
   ...(await importOriginal<typeof AnswerAdmissionModule>()),
@@ -34,7 +47,14 @@ vi.mock('./workspaces.js', async importOriginal => ({
   loadChat: vi.fn(),
 }));
 vi.mock('../session/metadata.js', () => ({ fetchSessionMetadata: vi.fn() }));
-vi.mock('../sandbox-session/session-stub.js', () => ({ getSandboxSessionStub: () => ({}) }));
+const registerSessionFromMetadata = vi.hoisted(() => vi.fn());
+vi.mock('../sandbox-session/session-stub.js', () => ({
+  getSandboxSessionStub: () => ({ registerSessionFromMetadata }),
+}));
+vi.mock('../session/queue-message.js', async importOriginal => ({
+  ...(await importOriginal<typeof QueueMessageModule>()),
+  preflightAndQueuePromptMessage: vi.fn(),
+}));
 
 const env = {} as unknown as Env;
 const auth = {
@@ -406,7 +426,7 @@ describe('the metadata of a chat on a pinned sandbox', () => {
   });
 });
 
-it('reserves the receipt-derived Factory chat before ownership, and retries the same identity', async () => {
+function factoryChatFixture() {
   const orgId = crypto.randomUUID();
   const workflow = {
     ...auth,
@@ -423,19 +443,27 @@ it('reserves the receipt-derived Factory chat before ownership, and retries the 
   } satisfies V1Auth;
   const claimFactoryChat = vi
     .fn<SandboxHandle['control']['claimFactoryChat']>()
-    .mockResolvedValueOnce('reserved')
-    .mockResolvedValueOnce('reserved')
-    .mockResolvedValueOnce('chat_conflict');
+    .mockResolvedValue('reserved');
+  const releaseFactoryChat = vi
+    .fn<SandboxHandle['control']['releaseFactoryChat']>()
+    .mockResolvedValue(undefined);
   const createSessionForCloudAgent = vi
     .fn<SessionIngestBinding['createSessionForCloudAgent']>()
-    .mockRejectedValue(new Error('Ownership RPC response lost'));
+    .mockImplementation(async params => ({
+      status: 'ready',
+      cloudAgentSessionId: params.cloudAgentSessionId,
+      clone: { sessionId: params.sessionId, copiedItemCount: 0 },
+    }));
   const worker = {
     NEXTAUTH_SECRET: 'test-secret',
+    ENVIRONMENT: 'development',
+    HYPERDRIVE: { connectionString: 'test-db' },
     SESSION_INGEST: { createSessionForCloudAgent },
   } as unknown as Env;
+  const base = sandboxHandle({ gitUrl: 'https://github.com/o/r' });
   const handle = {
-    ...sandboxHandle({ gitUrl: 'https://github.com/o/r' }),
-    control: { ...sandboxHandle().control, claimFactoryChat },
+    ...base,
+    control: { ...base.control, claimFactoryChat, releaseFactoryChat },
     runtime: {
       status: 'active',
       workspace: {
@@ -451,6 +479,115 @@ it('reserves the receipt-derived Factory chat before ownership, and retries the 
     },
   } satisfies SandboxHandle;
   const input = { prompt: 'hello', model: 'kilo/test', messageId: createMessageId() };
+  vi.mocked(createRuntimeAuthorization)
+    .mockReset()
+    .mockResolvedValue({
+      tokens: {
+        'kilo-api': 'runtime-token',
+        'kilo-gateway': 'runtime-token',
+        'session-ingest': 'runtime-token',
+      },
+    } as Awaited<ReturnType<typeof createRuntimeAuthorization>>);
+  vi.mocked(sealRuntimeAuthorization).mockResolvedValue('sealed');
+  registerSessionFromMetadata.mockResolvedValue({ success: true });
+  vi.mocked(preflightAndQueuePromptMessage).mockImplementation(
+    async ({ cloudAgentSessionId, turn }) => {
+      if (!turn.id) throw new Error('Expected the initial message ID');
+      return {
+        cloudAgentSessionId,
+        status: 'started',
+        streamUrl: '/stream',
+        messageId: turn.id,
+        delivery: 'queued',
+      };
+    }
+  );
+  return {
+    worker,
+    workflow,
+    handle,
+    input,
+    claimFactoryChat,
+    releaseFactoryChat,
+    createSessionForCloudAgent,
+  };
+}
+
+it('does not reserve the Factory chat before runtime authorization succeeds', async () => {
+  const { worker, workflow, handle, input, claimFactoryChat, createSessionForCloudAgent } =
+    factoryChatFixture();
+  vi.mocked(createRuntimeAuthorization).mockRejectedValueOnce(
+    new Error('Authorization unavailable')
+  );
+  await expect(createChat(worker, workflow, handle, input)).rejects.toThrow(
+    'Authorization unavailable'
+  );
+  expect(claimFactoryChat).not.toHaveBeenCalled();
+  expect(createSessionForCloudAgent).not.toHaveBeenCalled();
+
+  const messageId = createMessageId();
+  await expect(
+    createChat(worker, workflow, handle, { ...input, messageId })
+  ).resolves.toMatchObject({
+    initialTurn: { messageId },
+  });
+});
+
+it('releases the exclusive Factory claim on a definitive pre-write refusal', async () => {
+  const {
+    worker,
+    workflow,
+    handle,
+    input,
+    claimFactoryChat,
+    releaseFactoryChat,
+    createSessionForCloudAgent,
+  } = factoryChatFixture();
+  createSessionForCloudAgent.mockResolvedValueOnce({
+    status: 'rejected',
+    code: 'organization_access_denied',
+  });
+  await expect(createChat(worker, workflow, handle, input)).rejects.toMatchObject({
+    status: 400,
+    code: 'chat_not_created',
+  });
+  expect(claimFactoryChat).toHaveBeenCalledBefore(createSessionForCloudAgent);
+  expect(releaseFactoryChat).toHaveBeenCalledExactlyOnceWith(claimFactoryChat.mock.calls[0]?.[0]);
+
+  const messageId = createMessageId();
+  await expect(
+    createChat(worker, workflow, handle, { ...input, messageId })
+  ).resolves.toMatchObject({
+    initialTurn: { messageId },
+  });
+});
+
+it('keeps the Factory claim when the initial turn fails after ownership is ready', async () => {
+  const { worker, workflow, handle, input, releaseFactoryChat, createSessionForCloudAgent } =
+    factoryChatFixture();
+  vi.mocked(preflightAndQueuePromptMessage).mockRejectedValueOnce(
+    new Error('Could not queue turn')
+  );
+  await expect(createChat(worker, workflow, handle, input)).rejects.toThrow('Could not queue turn');
+  expect(createSessionForCloudAgent).toHaveBeenCalledOnce();
+  expect(releaseFactoryChat).not.toHaveBeenCalled();
+});
+
+it('reserves the receipt-derived Factory chat before ownership, and retries the same identity after an unknown outcome', async () => {
+  const {
+    worker,
+    workflow,
+    handle,
+    input,
+    claimFactoryChat,
+    releaseFactoryChat,
+    createSessionForCloudAgent,
+  } = factoryChatFixture();
+  claimFactoryChat
+    .mockResolvedValueOnce('reserved')
+    .mockResolvedValueOnce('reserved')
+    .mockResolvedValueOnce('chat_conflict');
+  createSessionForCloudAgent.mockRejectedValue(new Error('Ownership RPC response lost'));
   for (let attempt = 0; attempt < 2; attempt++) {
     await expect(createChat(worker, workflow, handle, input)).rejects.toThrow(
       'Ownership RPC response lost'
@@ -461,7 +598,13 @@ it('reserves the receipt-derived Factory chat before ownership, and retries the 
     grantId: workflow.factory.grantId,
     sessionId: 'workspace_11111111-1111-4111-8111-111111111111',
   });
-  expect(claimFactoryChat).toHaveBeenNthCalledWith(2, claim);
+  const replay = claimFactoryChat.mock.calls[1]?.[0];
+  expect(replay).toMatchObject({
+    grantId: claim?.grantId,
+    sessionId: claim?.sessionId,
+    kiloSessionId: claim?.kiloSessionId,
+  });
+  expect(replay?.rollbackToken).not.toBe(claim?.rollbackToken);
   expect(createSessionForCloudAgent).toHaveBeenCalledTimes(2);
   expect(createSessionForCloudAgent).toHaveBeenCalledWith(
     expect.objectContaining({
@@ -481,4 +624,5 @@ it('reserves the receipt-derived Factory chat before ownership, and retries the 
     code: 'workspace_chat_exists',
   });
   expect(createSessionForCloudAgent).toHaveBeenCalledTimes(2);
+  expect(releaseFactoryChat).not.toHaveBeenCalled();
 });

@@ -1235,8 +1235,7 @@ function prepareCredentials(
  * Runtime credential proxy: mint the handle through the Session DO (bounded by
  * the grant bound, fence passed in), bind it, then send
  * `session.prepare`. Runs off the serial queue; a mint or bind failure fails
- * the fenced attempt as `workspace_setup_failed`. An adopted worktree scope
- * routes through the canonical-handle path instead.
+ * the fenced attempt. An adopted worktree scope routes through the canonical-handle path instead.
  */
 async function sendSessionPrepareWithRuntimeProxy(
   platform: Platform,
@@ -1404,7 +1403,7 @@ async function refreshReadyRuntimeHandles(
       peer === null
         ? null
         : await mintRuntimeProxyGrant(platform, cred, owners, peer, fence, route.attemptId);
-    if (handle === null) {
+    if (handle === null || (typeof handle !== 'string' && handle.type === 'unavailable')) {
       nextRetry.push(retryRoute);
       continue;
     }
@@ -1492,11 +1491,20 @@ async function sendSessionPrepareWithPerSessionHandle(
     // persisted grant, a restart or reallocation returns a new one.
     const handle = await mintRuntimeProxyGrant(platform, cred, owners, peer, fence, attemptId);
     if (typeof handle !== 'string') {
-      await owners.routes.failAttempt(
-        sessionId,
-        attemptId,
-        handle === null ? undefined : 'runtime_authorization_denied'
-      );
+      if (handle?.type === 'unavailable') {
+        await owners.routes.failAttempt(
+          sessionId,
+          attemptId,
+          'factory_authorization_unavailable',
+          'factory_authorization_unavailable'
+        );
+      } else {
+        await owners.routes.failAttempt(
+          sessionId,
+          attemptId,
+          handle === null ? undefined : 'runtime_authorization_denied'
+        );
+      }
       return;
     }
     // A wrapper restart or reallocation during the mint means another task

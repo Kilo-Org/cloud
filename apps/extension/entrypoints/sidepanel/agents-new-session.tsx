@@ -35,6 +35,8 @@ import {
   activeSessionsQueryKey,
   cliInstancesQueryKey,
   getModelPreferencesQueryKey,
+  getModelPreferencesQueryKeyPrefix,
+  MODEL_PREFERENCES_STALE_TIME_MS,
   sessionHistoryQueryKey,
   sessionRepositoriesQueryKey,
 } from '@/src/shared/side-panel-query-options';
@@ -259,6 +261,7 @@ export const AgentsNewSession = ({
       organizationId: organizationId ?? undefined,
       token: auth.identity,
     }),
+    staleTime: MODEL_PREFERENCES_STALE_TIME_MS,
   });
 
   const lastSelected: LastSelected | null = useMemo(() => {
@@ -272,6 +275,10 @@ export const AgentsNewSession = ({
     mutationFn: (input: { model: string; variant?: string }) =>
       // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- tRPC mutation input union
       trpcClient.modelPreferences.setLastSelected.mutate(input as never),
+    onSuccess: () =>
+      queryClient.invalidateQueries({
+        queryKey: getModelPreferencesQueryKeyPrefix(auth.identity),
+      }),
   });
 
   const {

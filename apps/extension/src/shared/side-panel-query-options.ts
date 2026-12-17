@@ -14,13 +14,25 @@ export const getGatewayModelsQueryKey = ({
   readonly token: string;
 }): readonly string[] => ['side-panel', 'gateway-models', token, organizationId ?? 'personal'];
 
+/** Bounded freshness window for low-churn model preferences reads. */
+export const MODEL_PREFERENCES_STALE_TIME_MS = 5 * 60 * 1000;
+
+export const getModelPreferencesQueryKeyPrefix = (token: string): readonly string[] => [
+  'side-panel',
+  'model-preferences',
+  token,
+];
+
 export const getModelPreferencesQueryKey = ({
   organizationId,
   token,
 }: {
   readonly organizationId: string | undefined;
   readonly token: string;
-}): readonly string[] => ['side-panel', 'model-preferences', token, organizationId ?? 'personal'];
+}): readonly string[] => [
+  ...getModelPreferencesQueryKeyPrefix(token),
+  organizationId ?? 'personal',
+];
 
 export const getOrganizationsQueryKey = (token: string): readonly string[] => [
   'side-panel',

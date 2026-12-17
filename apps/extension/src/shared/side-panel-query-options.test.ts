@@ -6,6 +6,7 @@ import {
   getAuthValidationQueryKey,
   getGatewayModelsQueryKey,
   getModelPreferencesQueryKey,
+  getModelPreferencesQueryKeyPrefix,
   getOrganizationsQueryKey,
   getTabListQueryKey,
   removeAccountScopedAgentsQueries,
@@ -31,12 +32,14 @@ describe('side panel query keys', () => {
   });
 
   it('builds model-preferences keys for personal and org scopes', () => {
+    const prefix = getModelPreferencesQueryKeyPrefix('token-a');
+    expect(prefix).toStrictEqual(['side-panel', 'model-preferences', 'token-a']);
     expect(
       getModelPreferencesQueryKey({ organizationId: undefined, token: 'token-a' })
-    ).toStrictEqual(['side-panel', 'model-preferences', 'token-a', 'personal']);
+    ).toStrictEqual([...prefix, 'personal']);
     expect(
       getModelPreferencesQueryKey({ organizationId: 'org-1', token: 'token-a' })
-    ).toStrictEqual(['side-panel', 'model-preferences', 'token-a', 'org-1']);
+    ).toStrictEqual([...prefix, 'org-1']);
   });
 
   it('uses one tab-list cache entry for the extension runtime', () => {

@@ -10,7 +10,10 @@ import {
   removeModelFavorite,
 } from '@/src/shared/model-preferences-client';
 import { createSerialAsyncChain } from '@/src/shared/serial-async-chain';
-import { getModelPreferencesQueryKey } from '@/src/shared/side-panel-query-options';
+import {
+  getModelPreferencesQueryKey,
+  MODEL_PREFERENCES_STALE_TIME_MS,
+} from '@/src/shared/side-panel-query-options';
 import {
   applyFavoriteToggleCompletionUi,
   deriveModelPreferencesStatus,
@@ -77,6 +80,7 @@ export const useModelPreferences = ({
         token: await credential.tokenFor('kilo-api:model-preferences.read'),
       }),
     queryKey,
+    staleTime: MODEL_PREFERENCES_STALE_TIME_MS,
   });
 
   useEffect(() => {

@@ -25,6 +25,7 @@ function assumeRoleXml() {
 function envWithSecrets(values: Record<string, string>) {
   return {
     WORKER_ENV: 'production',
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     STS: testSts(values),
   } as never;
 }

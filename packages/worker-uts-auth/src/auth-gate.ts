@@ -649,16 +649,16 @@ export function createUtsAuthGate<
 
     async checkPatRecord(record, env, waitUntil, feed) {
       const environment = utsEnvironmentOf(env.environment);
-      if (environment === null || env.feed === undefined) {
+      const feedBinding = env.feed;
+      if (environment === null || feedBinding === undefined) {
         return { ok: false, status: 503, reason: 'revocation_unavailable' };
       }
       const authority = config.pat?.authorityKey?.(env) ?? 'default';
-      return await verifierFor(environment, env.feed, env.feedAuth, authority).checkUtsPatRecord(
-        record,
-        {
+      return await runWithFeedAuthWaitUntil(env.feedAuth, waitUntil, () =>
+        verifierFor(environment, feedBinding, env.feedAuth, authority).checkUtsPatRecord(record, {
           waitUntil,
           feed,
-        }
+        })
       );
     },
 

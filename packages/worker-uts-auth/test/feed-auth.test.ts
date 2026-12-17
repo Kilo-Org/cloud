@@ -142,6 +142,9 @@ describe('STS feed authentication', () => {
     expect(() =>
       createStsFeedAuth(sts, { ...proof, caller: 'other-workload' }, 'production')
     ).toThrow(/mismatched broker proof/);
+    expect(() =>
+      stsFeedAuthFromEnv({ STS: sts, STS_BROKER_CALLER_HMAC_KEY: '' }, 'production', audience)
+    ).toThrow();
   });
 
   it('returns a usable held feed token immediately while renewal runs in waitUntil', async () => {
@@ -182,6 +185,23 @@ describe('STS feed authentication', () => {
       );
       expect(served).toBe(feedToken);
       expect(background.length).toBeGreaterThan(0);
+
+      // Overlapping requests each keep their own AsyncLocalStorage waitUntil regardless of completion order.
+      const gateA = Promise.withResolvers<void>();
+      const gateB = Promise.withResolvers<void>();
+      const reqA = runWithFeedAuthWaitUntil(
+        feedAuth,
+        () => {},
+        () => gateA.promise
+      );
+      const reqB = runWithFeedAuthWaitUntil(feedAuth, trackWaitUntil, async () => {
+        await gateB.promise;
+        return feedAuth(controller.signal);
+      });
+      gateA.resolve();
+      await reqA;
+      gateB.resolve();
+      expect(await reqB).toBe(feedToken);
 
       resolveRenewal({
         status: 'ok',

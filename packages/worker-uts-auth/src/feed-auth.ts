@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   brokerProofFromEnv,
   workerServiceTokensFor,
@@ -13,11 +14,12 @@ import type { UtsEnvironment } from '@kilocode/uts-contracts';
 export type FeedAuth = (signal: AbortSignal) => Promise<string | undefined>;
 
 const callbacks = new WeakMap<object, Map<string, FeedAuth>>();
-const activeWaitUntil = new WeakMap<FeedAuth, (work: Promise<unknown>) => void>();
+const waitUntilStorage = new AsyncLocalStorage<(work: Promise<unknown>) => void>();
 
 /**
- * Registers the current request's `waitUntil` for `auth` while `run` executes so background STS
- * feed-token renewals stay alive without forcing the active feed read to wait on renewal.
+ * Binds the owning request's `waitUntil` via `AsyncLocalStorage` while `run` executes so
+ * background STS feed-token renewals attach strictly to the request that started them without
+ * cross-request races or blocking feed reads that hold a usable token.
  */
 export function runWithFeedAuthWaitUntil<T>(
   auth: FeedAuth | undefined,
@@ -25,12 +27,14 @@ export function runWithFeedAuthWaitUntil<T>(
   run: () => Promise<T>
 ): Promise<T> {
   if (auth === undefined) return run();
-  const previous = activeWaitUntil.get(auth);
-  activeWaitUntil.set(auth, waitUntil);
-  return run().finally(() => {
-    if (previous === undefined) activeWaitUntil.delete(auth);
-    else activeWaitUntil.set(auth, previous);
-  });
+  return waitUntilStorage.run(waitUntil, run);
+}
+
+function liveWaitUntilFor(
+  fallback?: ServiceTokensExecutionContext
+): ServiceTokensExecutionContext | undefined {
+  const waitUntil = waitUntilStorage.getStore();
+  return waitUntil === undefined ? fallback : { waitUntil };
 }
 
 export function createStsFeedAuth(
@@ -56,9 +60,7 @@ export function createStsFeedAuth(
   if (auth === undefined) {
     const created: FeedAuth = async signal => {
       signal.throwIfAborted();
-      const waitUntil = activeWaitUntil.get(created);
-      const tokenCtx = waitUntil === undefined ? ctx : { waitUntil };
-      return tokens.get(scope, tokenCtx, { signal });
+      return tokens.get(scope, liveWaitUntilFor(ctx), { signal });
     };
     byScope.set(key, created);
     auth = created;
@@ -85,7 +87,7 @@ export function stsFeedAuthFromEnv(
   // Production workloads hold `STS_BROKER_CALLER_HMAC_KEY`; bundle-only workerd test stubs (which
   // expose callable RPC proxies even for absent methods like `mintTokens`) omit it. A malformed
   // key throws here immediately.
-  if (env.STS_BROKER_CALLER_HMAC_KEY === undefined || env.STS_BROKER_CALLER_HMAC_KEY === '') {
+  if (env.STS_BROKER_CALLER_HMAC_KEY === undefined) {
     return undefined;
   }
   const brokerProof = brokerProofFromEnv(env, workload, environment);

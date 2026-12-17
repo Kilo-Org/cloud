@@ -505,7 +505,9 @@ export function createUtsUserGate<Route extends string>(
       if ('error' in configured) {
         return { ok: false, status: 503, reason: 'revocation_unavailable' };
       }
-      return await verifierFor(configured).checkUtsTokenRecord(record, { waitUntil, feed });
+      return await runWithFeedAuthWaitUntil(configured.feedAuth, waitUntil, () =>
+        verifierFor(configured).checkUtsTokenRecord(record, { waitUntil, feed })
+      );
     },
 
     async checkSession(record, env, ctx) {
@@ -513,7 +515,9 @@ export function createUtsUserGate<Route extends string>(
       if ('error' in configured) {
         return { ok: false, status: 503, reason: 'revocation_unavailable' };
       }
-      return verifierFor(configured).checkBrowserSession(record, ctx);
+      return await runWithFeedAuthWaitUntil(configured.feedAuth, ctx.waitUntil, () =>
+        verifierFor(configured).checkBrowserSession(record, ctx)
+      );
     },
 
     metadata(env) {

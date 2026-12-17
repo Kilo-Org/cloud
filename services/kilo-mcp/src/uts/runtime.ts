@@ -17,7 +17,7 @@ import {
   utsScopeEntry,
   type FeedReaderBinding,
 } from '@kilocode/uts-contracts';
-import { stsFeedAuthFromEnv } from '@kilocode/worker-uts-auth';
+import { runWithFeedAuthWaitUntil, stsFeedAuthFromEnv } from '@kilocode/worker-uts-auth';
 import { AUTH_PATHS } from '../auth/http';
 import { isUtsBearer } from './bearer';
 import { createKiloMcpUts, resourceMetadataUrlOf } from './reader';
@@ -131,7 +131,14 @@ export async function readUtsRequest(
 ): Promise<UtsForwardedAuth | Response | null> {
   const bearer = /^Bearer (\S+)$/i.exec(request.headers.get('authorization') ?? '')?.[1];
   if (!bearer || !isUtsBearer(bearer)) return null;
-  const result = await reader.read(bearer, request, env, promise => ctx.waitUntil(promise));
+  const config = configuration(env);
+  const feedAuth =
+    config === null ? undefined : stsFeedAuthFromEnv(env, config.environment, 'kilo-mcp');
+  const result = await runWithFeedAuthWaitUntil(
+    feedAuth,
+    promise => ctx.waitUntil(promise),
+    () => reader.read(bearer, request, env, promise => ctx.waitUntil(promise))
+  );
   if (result.kind === 'refused') return result.response;
   return (
     reader.forwardedAuth(result.props, env, promise => ctx.waitUntil(promise)) ??

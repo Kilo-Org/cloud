@@ -165,11 +165,15 @@ export async function accountSessionTarget(
   return grant ?? null;
 }
 
-/** The session and original WorkOS connection an authorization code's browser session names. */
+/**
+ * The account, organization, session and original WorkOS connection an authorization code binds,
+ * read in one lookup before its transaction without joining the account row.
+ */
 export async function codeSessionTarget(db: UtsDb, codeHash: Uint8Array) {
   const [row] = await db
     .select({
-      accountId: browserSessions.accountId,
+      accountId: authorizationCodes.accountId,
+      orgId: authorizationCodes.orgId,
       connection: browserSessions.ssoConnectionId,
       organization: browserSessions.ssoOrganizationId,
     })

@@ -287,7 +287,6 @@ describe('kwf-scanner STS workload authentication', () => {
       [PATHS.r2List, { bucket: 'cloud-agent-runtime' }],
       [PATHS.analyticsEngineSql, { sql: 'SELECT 1' }],
     ] as const) {
-
       const res = await proxy.post(path, body);
       expect(res.status, path).toBe(401);
       expect(res.body, path).toEqual({ status: 'unauthorized' });

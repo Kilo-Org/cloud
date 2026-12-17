@@ -139,7 +139,15 @@ describe('Sentry internal read proxy', () => {
   it('lists projected projects using the fixed origin and valid next cursor, not the Link URL', async () => {
     const fetchUpstream = stubFetch(
       Response.json(
-        [{ id: '5', slug: 'kilocode-web', name: 'Web', platform: 'javascript', team: { name: 'private' } }],
+        [
+          {
+            id: '5',
+            slug: 'kilocode-web',
+            name: 'Web',
+            platform: 'javascript',
+            team: { name: 'private' },
+          },
+        ],
         {
           headers: {
             Link:
@@ -348,7 +356,10 @@ describe('Sentry internal read proxy', () => {
     const proxy = await setup(
       stubFetch(Response.json([crossProject]), Response.json([crossProject, ISSUE, unscoped]))
     );
-    const directHit = await proxy.post(PATHS.sentryIssuesList, { project: 'kilocode-web', query: EVENT_ID });
+    const directHit = await proxy.post(PATHS.sentryIssuesList, {
+      project: 'kilocode-web',
+      query: EVENT_ID,
+    });
     const mixedPage = await proxy.post(PATHS.sentryIssuesList, { project: 'kilocode-web' });
     expect(directHit.body).toMatchObject({ status: 'ok', issues: [], rowCount: 0 });
     expect(mixedPage.body).toMatchObject({ status: 'ok', issues: [ISSUE], rowCount: 1 });
@@ -361,7 +372,10 @@ describe('Sentry internal read proxy', () => {
       { ...ISSUE, id: '98', project: { ...ISSUE.project, slug: credentialSlug } },
     ]);
     const proxy = await setup(stubFetch(upstream));
-    const result = await proxy.post(PATHS.sentryIssuesList, { project: 'kilocode-web', query: EVENT_ID });
+    const result = await proxy.post(PATHS.sentryIssuesList, {
+      project: 'kilocode-web',
+      query: EVENT_ID,
+    });
     expect(result.status).toBe(200);
     expect(result.body).toMatchObject({ status: 'ok', issues: [ISSUE], rowCount: 1 });
     expect(result.text).not.toContain(credentialSlug);
@@ -515,7 +529,10 @@ describe('Sentry internal read proxy', () => {
       })
     );
     const proxy = await setup(fetchUpstream);
-    const result = await proxy.post(PATHS.sentryEventsGet, { project: 'kilocode-web', eventId: EVENT_ID });
+    const result = await proxy.post(PATHS.sentryEventsGet, {
+      project: 'kilocode-web',
+      eventId: EVENT_ID,
+    });
     expect(result.status).toBe(200);
     expect(result.body).toEqual({
       status: 'ok',
@@ -1352,7 +1369,8 @@ describe('Sentry internal read proxy', () => {
     // does not match (e.g. `code` or a Bearer token glued immediately after a DSN).
     const releaseProjection = createSentryProjections().Release;
     expect(
-      releaseProjection.parse({ version: 'v?code="abc"tail', projects: [{ slug: 'kilocode-web' }] }).version
+      releaseProjection.parse({ version: 'v?code="abc"tail', projects: [{ slug: 'kilocode-web' }] })
+        .version
     ).toBe('v?code=[secret]');
     expect(
       releaseProjection.parse({

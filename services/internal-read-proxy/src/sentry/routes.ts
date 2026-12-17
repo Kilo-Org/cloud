@@ -55,8 +55,19 @@ type AuditFields = {
 };
 
 async function sentryAuditMetadata(operation: SentryOperation, body: AuditFields) {
-  const { project, issueId, shortId, eventId, query, sort, environment, start, end, full, version } =
-    body;
+  const {
+    project,
+    issueId,
+    shortId,
+    eventId,
+    query,
+    sort,
+    environment,
+    start,
+    end,
+    full,
+    version,
+  } = body;
   const preview: string[] = [operation];
   if (project !== undefined) preview.push(`project=${auditId(project)}`);
   if (issueId !== undefined) preview.push(`issueId=${auditId(issueId)}`);

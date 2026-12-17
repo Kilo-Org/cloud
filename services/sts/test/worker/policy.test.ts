@@ -2915,7 +2915,6 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
       STS_INTERNAL_READ_PROXY_DB_EXPLAIN,
       STS_INTERNAL_READ_PROXY_SENTRY_READ,
     ]) {
-
       expect(STS_SCOPE_REGISTRY[entry.audience].scopes).toContain(entry.scope);
       expect(
         policyIndex

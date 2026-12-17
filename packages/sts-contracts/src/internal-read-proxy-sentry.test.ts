@@ -107,7 +107,6 @@ describe('Sentry request contracts', () => {
     [SentryIssuesEventsRequestSchema, { issueId: '42', limit: 0 }],
     [SentryEventsGetRequestSchema, { project: 'kilocode-web', eventId: eventId.toUpperCase() }],
     [SentryEventsGetRequestSchema, { project: 'kilocode-web', eventId: eventId.slice(1) }],
-
   ] as const)('rejects inputs outside the operation allowlist: %j %j', (schema, input) => {
     expect(schema.safeParse(input).success).toBe(false);
   });

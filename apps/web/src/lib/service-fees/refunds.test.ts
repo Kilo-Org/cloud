@@ -1108,6 +1108,20 @@ describe('isServiceFeeOnlyRefundedCharge', () => {
     ).resolves.toBe(false);
   });
 
+  test('is true when the charge reports more refunded than the listed fee-only refunds', async () => {
+    const stripe = createStripeMock({
+      refundPages: [{ data: [feeOnly('re_fee', 100)], has_more: false }],
+    });
+
+    await expect(
+      isServiceFeeOnlyRefundedCharge({
+        charge: { ...feeCharge, amount_refunded: 200 },
+        chargedFeeMinor: 500,
+        stripe,
+      })
+    ).resolves.toBe(true);
+  });
+
   test('is false for a fully refunded charge or no charged fee, without listing refunds', async () => {
     const stripe = createStripeMock({
       refundPages: [{ data: [feeOnly('re_fee', 100)], has_more: false }],

@@ -3382,6 +3382,13 @@
       "when": 1797444245886,
       "tag": "0482_organization_service_accounts",
       "breakpoints": true
+    },
+    {
+      "idx": 483,
+      "version": "7",
+      "when": 1797465914566,
+      "tag": "0483_organization_paid_seat_coverage",
+      "breakpoints": true
     }
   ]
 }

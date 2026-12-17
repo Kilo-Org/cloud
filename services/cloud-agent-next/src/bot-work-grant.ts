@@ -28,7 +28,11 @@ import { createVerifier, MAX_AUTHORIZATION_LENGTH, type Verifier } from '@kiloco
 import { runtimeAuthorizationMaximumLifetimeMs } from '@kilocode/worker-utils/runtime-authorization-contract';
 import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import { WEB_PRODUCTION_ORIGINS } from '@kilocode/worker-utils/web-internal-credential';
-import { userBearerFamily, utsEnvironmentOf } from '@kilocode/worker-uts-auth';
+import {
+  runWithFeedAuthWaitUntil,
+  userBearerFamily,
+  utsEnvironmentOf,
+} from '@kilocode/worker-uts-auth';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { Env } from './types.js';
 import { cloudAgentFeedEnv } from './uts/feed-auth.js';
@@ -145,10 +149,13 @@ async function verifyLaunchClaims(
   scope: string,
   ctx: SecretsExecutionContext | undefined
 ) {
-  const result = await verifierFor(env, workerAudience).verify(
-    `Bearer ${token}`,
-    { issuer: 'uts', scope, requiresSession: true },
-    { waitUntil: promise => ctx?.waitUntil(promise) }
+  const waitUntil = (promise: Promise<unknown>) => ctx?.waitUntil(promise);
+  const result = await runWithFeedAuthWaitUntil(cloudAgentFeedEnv(env).feedAuth, waitUntil, () =>
+    verifierFor(env, workerAudience).verify(
+      `Bearer ${token}`,
+      { issuer: 'uts', scope, requiresSession: true },
+      { waitUntil }
+    )
   );
   if (!result.ok) {
     if (result.status === 503) throw botDependencyUnavailable();

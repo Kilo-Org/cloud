@@ -1524,6 +1524,28 @@ const scriptingSnapshotPayload = {
 const scriptingResultForCode = (code: string): unknown =>
   code.includes('__buildAria') ? scriptingSnapshotPayload : 'ok';
 
+const isScriptingSnapshotEnvelope = (candidate: unknown): boolean => {
+  if (typeof candidate !== 'object' || candidate === null || !('value' in candidate)) {
+    return false;
+  }
+
+  const { value } = candidate;
+
+  if (typeof value !== 'object' || value === null || !('result' in value)) {
+    return false;
+  }
+
+  const { result: innerResult } = value;
+
+  return (
+    typeof innerResult === 'object' &&
+    innerResult !== null &&
+    'lines' in innerResult &&
+    Array.isArray(innerResult.lines) &&
+    innerResult.lines[0] === '- button "Go" [ref=e1]'
+  );
+};
+
 /** A snapshot whose page registered more refs than the cap while its returned text names only e1 and e2. */
 const oversizedSnapshotPayload = {
   lines: ['- button "One" [ref=e1]', '- button "Two" [ref=e2]'],
@@ -2163,6 +2185,31 @@ describe('browser tool session scripting backend', () => {
     });
     expect(scriptApi.codes).toHaveLength(1);
     expect(scriptApi.codes[0]).toContain('#submit');
+  });
+
+  it('does not JSON.stringify scripting snapshot results', async () => {
+    const { session } = createScriptingSession({
+      result: scriptingResultForCode,
+    });
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+
+    let result: Awaited<ReturnType<typeof session.callTool>> | null = null;
+    let stringifiedSnapshot = false;
+
+    try {
+      result = await session.callTool('kilo_browser_snapshot');
+      stringifiedSnapshot = stringifySpy.mock.calls.some(call =>
+        isScriptingSnapshotEnvelope(call[0])
+      );
+    } finally {
+      stringifySpy.mockRestore();
+    }
+
+    expect(result).toStrictEqual({
+      ok: true,
+      value: '- button "Go" [ref=e1]',
+    });
+    expect(stringifiedSnapshot).toBe(false);
   });
 
   it('registers scripting snapshot refs so a later tool call can target them', async () => {

@@ -140,6 +140,7 @@
       "binding": "GIT_TOKEN_SERVICE",
       "service": "git-token-service",
       "entrypoint": "GitTokenRPCEntrypoint",
+      "props": { "caller": "cloud-agent-next" },
     },
     {
       "binding": "GIT_COMMIT_SIGNER",
@@ -483,6 +484,7 @@
           "binding": "GIT_TOKEN_SERVICE",
           "service": "git-token-service-dev",
           "entrypoint": "GitTokenRPCEntrypoint",
+          "props": { "caller": "cloud-agent-next" },
         },
         {
           "binding": "GIT_COMMIT_SIGNER",

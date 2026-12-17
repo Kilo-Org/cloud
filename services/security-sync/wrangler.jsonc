@@ -88,6 +88,7 @@
       "binding": "GIT_TOKEN_SERVICE",
       "service": "git-token-service",
       "entrypoint": "GitTokenRPCEntrypoint",
+      "props": { "caller": "cloudflare-security-sync" },
     },
     // The production runtime mints scoped Web service tokens over this binding (and bundles no
     // secret: the shared internal secret is granted to no policy).
@@ -158,6 +159,7 @@
           "binding": "GIT_TOKEN_SERVICE",
           "service": "git-token-service-dev",
           "entrypoint": "GitTokenRPCEntrypoint",
+          "props": { "caller": "cloudflare-security-sync" },
         },
       ],
       "secrets_store_secrets": [

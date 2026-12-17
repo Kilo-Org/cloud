@@ -144,6 +144,7 @@
       "binding": "GIT_TOKEN_SERVICE",
       "service": "git-token-service",
       "entrypoint": "GitTokenRPCEntrypoint",
+      "props": { "caller": "security-auto-analysis" },
     },
     // The production broker serves the runtime secret bundle and the scoped Cloud Agent
     // preparation token. The local stack injects its own loopback broker for `env.dev`.
@@ -263,6 +264,7 @@
           "binding": "GIT_TOKEN_SERVICE",
           "service": "git-token-service-dev",
           "entrypoint": "GitTokenRPCEntrypoint",
+          "props": { "caller": "security-auto-analysis" },
         },
       ],
       "secrets_store_secrets": [

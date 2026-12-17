@@ -787,9 +787,13 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
 
   async #admitRpc(auth: unknown, route: InternalRpcRouteContract) {
     const { data } = gitTokenRpcPropsSchema.safeParse(this.secretsCtx.props);
+    const mode = this.env.GIT_TOKEN_RPC_AUTH_MODE;
+    if (data?.caller === undefined && (auth !== undefined || mode === 'enforce')) {
+      return 'refused';
+    }
     const admission = await gitTokenRpcReceiver.admit(auth, this.env, route, {
       waitUntil: promise => this.ctx.waitUntil(promise),
-      mode: this.env.GIT_TOKEN_RPC_AUTH_MODE,
+      mode,
       expectedCaller: data?.caller,
     });
     return admission.status;
@@ -912,8 +916,12 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
     params: GetTokenForRepoParams,
     auth?: unknown
   ): Promise<GetTokenForRepoResult> {
-    if ((await this.#admitRpc(auth, RPC_TOKENS_READ_ROUTE)) !== 'admitted') {
-      return { success: false, reason: 'no_installation_found' };
+    const status = await this.#admitRpc(auth, RPC_TOKENS_READ_ROUTE);
+    if (status !== 'admitted') {
+      return {
+        success: false,
+        reason: status === 'unavailable' ? 'database_not_configured' : 'no_installation_found',
+      };
     }
     return guardRpc('getTokenForRepo', async () => {
       const installation = await this.#findInstallationIdWithLoginRepair(params);
@@ -967,8 +975,12 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
     params: GetTokenForRepositoryIdParams,
     auth?: unknown
   ): Promise<GetTokenForRepoResult> {
-    if ((await this.#admitRpc(auth, RPC_TOKENS_READ_ROUTE)) !== 'admitted') {
-      return { success: false, reason: 'no_installation_found' };
+    const status = await this.#admitRpc(auth, RPC_TOKENS_READ_ROUTE);
+    if (status !== 'admitted') {
+      return {
+        success: false,
+        reason: status === 'unavailable' ? 'database_not_configured' : 'no_installation_found',
+      };
     }
     return guardRpc('getTokenForRepositoryId', () =>
       receiptedOperation(
@@ -1014,8 +1026,12 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
     params: GetCloudAgentAuthForRepoParams,
     auth?: unknown
   ): Promise<GitHubRepositoryAuthorizationResult> {
-    if ((await this.#admitRpc(auth, RPC_CLOUD_AGENT_ROUTE)) !== 'admitted') {
-      return { success: false, reason: 'no_installation_found' };
+    const status = await this.#admitRpc(auth, RPC_CLOUD_AGENT_ROUTE);
+    if (status !== 'admitted') {
+      return {
+        success: false,
+        reason: status === 'unavailable' ? 'database_not_configured' : 'no_installation_found',
+      };
     }
     return guardRpc('authorizeCloudAgentGitHubRepo', async () => {
       try {
@@ -1071,8 +1087,12 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
     params: GetCloudAgentAuthForRepoParams,
     auth?: unknown
   ): Promise<GetCloudAgentAuthForRepoResult> {
-    if ((await this.#admitRpc(auth, RPC_CLOUD_AGENT_ROUTE)) !== 'admitted') {
-      return { success: false, reason: 'no_installation_found' };
+    const status = await this.#admitRpc(auth, RPC_CLOUD_AGENT_ROUTE);
+    if (status !== 'admitted') {
+      return {
+        success: false,
+        reason: status === 'unavailable' ? 'database_not_configured' : 'no_installation_found',
+      };
     }
     return guardRpc('getCloudAgentAuthForRepo', () => this.#resolveCloudAgentAuthForRepo(params));
   }
@@ -1694,7 +1714,11 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
     allowAuthenticationRecovery = false,
     auth?: unknown
   ): Promise<string> {
-    if ((await this.#admitRpc(auth, RPC_TOKENS_READ_ROUTE)) !== 'admitted') {
+    const status = await this.#admitRpc(auth, RPC_TOKENS_READ_ROUTE);
+    if (status === 'unavailable') {
+      throw new Error('Git token RPC authentication unavailable');
+    }
+    if (status !== 'admitted') {
       throw new GitHubInstallationAccessDeniedError();
     }
     return guardRpc('getToken', () =>
@@ -1726,7 +1750,11 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
     repositoryId: number,
     auth?: unknown
   ): Promise<string> {
-    if ((await this.#admitRpc(auth, RPC_TOKENS_READ_ROUTE)) !== 'admitted') {
+    const status = await this.#admitRpc(auth, RPC_TOKENS_READ_ROUTE);
+    if (status === 'unavailable') {
+      throw new Error('Git token RPC authentication unavailable');
+    }
+    if (status !== 'admitted') {
       throw new GitHubInstallationAccessDeniedError();
     }
     return guardRpc('getRepositoryToken', async () => {
@@ -1777,8 +1805,12 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
     params: GetGitLabTokenParams,
     auth?: unknown
   ): Promise<GetGitLabTokenResult> {
-    if ((await this.#admitRpc(auth, RPC_CLOUD_AGENT_ROUTE)) !== 'admitted') {
-      return { success: false, reason: 'no_token' };
+    const status = await this.#admitRpc(auth, RPC_CLOUD_AGENT_ROUTE);
+    if (status !== 'admitted') {
+      return {
+        success: false,
+        reason: status === 'unavailable' ? 'database_not_configured' : 'no_token',
+      };
     }
     return guardRpc('getGitLabToken', () =>
       resolveGitLabRuntimeToken(params, {
@@ -1948,8 +1980,12 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
     params: IssueGitLabSessionCapabilityParams,
     auth?: unknown
   ): Promise<IssueGitLabSessionCapabilityResult> {
-    if ((await this.#admitRpc(auth, RPC_CLOUD_AGENT_ROUTE)) !== 'admitted') {
-      return { success: false, reason: 'no_token' };
+    const status = await this.#admitRpc(auth, RPC_CLOUD_AGENT_ROUTE);
+    if (status !== 'admitted') {
+      return {
+        success: false,
+        reason: status === 'unavailable' ? 'database_not_configured' : 'no_token',
+      };
     }
     return guardRpc('issueGitLabSessionCapability', async () => {
       if (!params.outboundContainerId) {

@@ -94,7 +94,7 @@ async function token(
 
 function service(
   mode: string | undefined,
-  props: unknown = {},
+  props: unknown = { caller: AGENT },
   environment: 'production' | 'development' = 'production'
 ): GitTokenRPCEntrypoint {
   return new GitTokenRPCEntrypoint(
@@ -126,14 +126,19 @@ beforeEach(() => {
 
 afterEach(() => vi.restoreAllMocks());
 
-async function expectDenied(rpc: GitTokenRPCEntrypoint, readAuth?: unknown, agentAuth?: unknown) {
+async function expectDenied(
+  rpc: GitTokenRPCEntrypoint,
+  readAuth?: unknown,
+  agentAuth?: unknown,
+  repoReason: 'no_installation_found' | 'database_not_configured' = 'no_installation_found'
+) {
   await expect(rpc.getTokenForIntegration(integrationParams, readAuth)).resolves.toEqual({
     success: false,
     reason: 'unavailable',
   });
   await expect(rpc.authorizeCloudAgentGitHubRepo(repoParams, agentAuth)).resolves.toEqual({
     success: false,
-    reason: 'no_installation_found',
+    reason: repoReason,
   });
   expect(InstallationLookupService.prototype.findActiveAssociationById).not.toHaveBeenCalled();
   expect(InstallationLookupService.prototype.findManagedInstallationForRepo).not.toHaveBeenCalled();
@@ -186,7 +191,7 @@ describe('GitTokenRPCEntrypoint STS admission', () => {
   it.each(SECURITY_WORKLOADS)(
     'limits %s to token reads even with a Cloud Agent scope',
     async workload => {
-      const rpc = service('expand');
+      const rpc = service('expand', { caller: workload });
       await expect(
         rpc.getTokenForIntegration(integrationParams, await token(READ, workload))
       ).resolves.toEqual({ success: true, token: 'test-installation-token' });
@@ -222,27 +227,35 @@ describe('GitTokenRPCEntrypoint STS admission', () => {
     }
   );
 
-  it('requires the verified workload to match the caller in binding props', async () => {
+  it('requires the verified workload to match the caller in binding props and refuses missing props with tokens or enforce', async () => {
     const read = await token(READ);
     const agent = await token(CLOUD_AGENT);
     await expectDenied(service('expand', { caller: 'security-auto-analysis' }), read, agent);
+    await expectDenied(service('expand', {}), read, agent);
+    await expectDenied(service('enforce', {}), undefined, undefined);
+    await expectAdmitted(service('expand', {}));
     await expectAdmitted(service('enforce', { caller: AGENT }), read, agent);
   });
 
   it.each(['', 'invalid'])('fails closed on mode %j with and without tokens', async mode => {
     const rpc = service(mode);
-    await expectDenied(rpc);
-    await expectDenied(rpc, await token(READ), await token(CLOUD_AGENT));
+    await expectDenied(rpc, undefined, undefined, 'database_not_configured');
+    await expectDenied(rpc, await token(READ), await token(CLOUD_AGENT), 'database_not_configured');
+    await expect(rpc.getToken('123')).rejects.toThrow('Git token RPC authentication unavailable');
     expect(fetchJwks).not.toHaveBeenCalled();
   });
 
-  it('fails closed when STS JWKS is unavailable, even in expand mode', async () => {
-    const rpc = service('expand', {}, 'development');
+  it('fails closed with retryable reasons when STS JWKS is unavailable, even in expand mode', async () => {
+    const rpc = service('expand', { caller: AGENT }, 'development');
     await expectDenied(
       rpc,
       await token(READ, AGENT, 'development'),
-      await token(CLOUD_AGENT, AGENT, 'development')
+      await token(CLOUD_AGENT, AGENT, 'development'),
+      'database_not_configured'
     );
+    await expect(
+      rpc.getToken('123', 'lite', integrationId, false, await token(READ, AGENT, 'development'))
+    ).rejects.toThrow('Git token RPC authentication unavailable');
     const list = vi.spyOn(HostedWorkspaceGitHubRepositories.prototype, 'list');
     await expect(
       rpc.listHostedWorkspaceGitHubRepositories(

@@ -61,21 +61,67 @@ type DetectedImage = {
   height: number;
 };
 
+function isAsciiAlpha(byte: number | undefined): boolean {
+  return byte !== undefined && ((byte >= 0x41 && byte <= 0x5a) || (byte >= 0x61 && byte <= 0x7a));
+}
+
 function parsePng(bytes: Buffer): DetectedImage | null {
-  if (bytes.length < 24) return null;
+  if (bytes.length < 33) return null;
   const pngSignature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
   for (let i = 0; i < pngSignature.length; i++) {
     if (bytes[i] !== pngSignature[i]) return null;
   }
-  const ihdrLength = bytes.readUInt32BE(8);
-  const ihdrType = bytes.toString('ascii', 12, 16);
-  if (ihdrLength !== 13 || ihdrType !== 'IHDR') return null;
 
-  return {
-    contentType: 'image/png',
-    width: bytes.readUInt32BE(16),
-    height: bytes.readUInt32BE(20),
-  };
+  let offset = 8;
+  let width: number | null = null;
+  let height: number | null = null;
+  let seenIdat = false;
+
+  while (offset < bytes.length) {
+    if (offset + 12 > bytes.length) return null;
+
+    const chunkLength = bytes.readUInt32BE(offset);
+    if (chunkLength > 0x7fffffff || offset + 12 + chunkLength > bytes.length) {
+      return null;
+    }
+
+    if (
+      !isAsciiAlpha(bytes[offset + 4]) ||
+      !isAsciiAlpha(bytes[offset + 5]) ||
+      !isAsciiAlpha(bytes[offset + 6]) ||
+      !isAsciiAlpha(bytes[offset + 7])
+    ) {
+      return null;
+    }
+
+    const chunkType = bytes.toString('ascii', offset + 4, offset + 8);
+    const dataStart = offset + 8;
+
+    if (offset === 8) {
+      if (chunkType !== 'IHDR' || chunkLength !== 13) return null;
+      width = bytes.readUInt32BE(dataStart);
+      height = bytes.readUInt32BE(dataStart + 4);
+    } else if (chunkType === 'IHDR') {
+      return null;
+    } else if (chunkType === 'IDAT') {
+      if (chunkLength > 0) seenIdat = true;
+    } else if (chunkType === 'IEND') {
+      if (chunkLength !== 0) return null;
+      offset += 12;
+      if (offset !== bytes.length || !seenIdat || width === null || height === null) {
+        return null;
+      }
+      return {
+        contentType: 'image/png',
+        width,
+        height,
+      };
+    }
+
+    offset += 12 + chunkLength;
+  }
+
+  return null;
 }
 
 function isJpegSofMarker(marker: number): boolean {
@@ -88,12 +134,15 @@ function isJpegSofMarker(marker: number): boolean {
 }
 
 function parseJpeg(bytes: Buffer): DetectedImage | null {
-  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[2] !== 0xff) {
+  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) {
     return null;
   }
 
   let offset = 2;
+  let dimensions: { width: number; height: number } | null = null;
+
   while (offset < bytes.length) {
+    if (bytes[offset] !== 0xff) return null;
     while (offset < bytes.length && bytes[offset] === 0xff) {
       offset += 1;
     }
@@ -101,12 +150,20 @@ function parseJpeg(bytes: Buffer): DetectedImage | null {
 
     const marker = bytes[offset];
     offset += 1;
-    if (marker === undefined) return null;
-
-    if (marker === 0xd9 || marker === 0xda) {
+    if (marker === undefined || marker === 0x00 || marker === 0xd8) {
       return null;
     }
-    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) {
+
+    if (marker === 0xd9) {
+      if (offset !== bytes.length || !dimensions) return null;
+      return {
+        contentType: 'image/jpeg',
+        width: dimensions.width,
+        height: dimensions.height,
+      };
+    }
+
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
       continue;
     }
 
@@ -115,60 +172,125 @@ function parseJpeg(bytes: Buffer): DetectedImage | null {
     if (segmentLength < 2 || offset + segmentLength > bytes.length) return null;
 
     if (isJpegSofMarker(marker)) {
-      if (segmentLength < 7) return null;
-      const height = bytes.readUInt16BE(offset + 3);
-      const width = bytes.readUInt16BE(offset + 5);
-      return {
-        contentType: 'image/jpeg',
-        width,
-        height,
-      };
+      if (segmentLength < 8) return null;
+      if (!dimensions) {
+        const height = bytes.readUInt16BE(offset + 3);
+        const width = bytes.readUInt16BE(offset + 5);
+        dimensions = { width, height };
+      }
+      offset += segmentLength;
+      continue;
     }
 
     offset += segmentLength;
+
+    if (marker === 0xda) {
+      let foundNextMarker = false;
+      while (offset < bytes.length) {
+        if (bytes[offset] !== 0xff) {
+          offset += 1;
+          continue;
+        }
+        let next = offset + 1;
+        while (next < bytes.length && bytes[next] === 0xff) {
+          next += 1;
+        }
+        if (next >= bytes.length) return null;
+        const scanMarker = bytes[next];
+        if (scanMarker === 0x00) {
+          if (next !== offset + 1) return null;
+          offset = next + 1;
+          continue;
+        }
+        if (scanMarker !== undefined && scanMarker >= 0xd0 && scanMarker <= 0xd7) {
+          offset = next + 1;
+          continue;
+        }
+        foundNextMarker = true;
+        break;
+      }
+      if (!foundNextMarker) return null;
+    }
   }
 
   return null;
 }
 
+function parseWebpVp8Chunk(
+  bytes: Buffer,
+  dataStart: number,
+  chunkSize: number
+): { width: number; height: number } | null {
+  if (chunkSize < 10 || dataStart + chunkSize > bytes.length) return null;
+  const frameTag0 = bytes[dataStart];
+  if (frameTag0 === undefined || (frameTag0 & 0x01) !== 0) return null;
+  if (
+    bytes[dataStart + 3] !== 0x9d ||
+    bytes[dataStart + 4] !== 0x01 ||
+    bytes[dataStart + 5] !== 0x2a
+  ) {
+    return null;
+  }
+
+  return {
+    width: bytes.readUInt16LE(dataStart + 6) & 0x3fff,
+    height: bytes.readUInt16LE(dataStart + 8) & 0x3fff,
+  };
+}
+
+function parseWebpVp8LChunk(
+  bytes: Buffer,
+  dataStart: number,
+  chunkSize: number
+): { width: number; height: number } | null {
+  if (chunkSize < 5 || dataStart + chunkSize > bytes.length) return null;
+  if (bytes[dataStart] !== 0x2f) return null;
+  const bits = bytes.readUInt32LE(dataStart + 1);
+  return {
+    width: (bits & 0x3fff) + 1,
+    height: ((bits >>> 14) & 0x3fff) + 1,
+  };
+}
+
+function advanceRiffChunk(bytes: Buffer, dataStart: number, chunkSize: number): number | null {
+  const payloadEnd = dataStart + chunkSize;
+  if (payloadEnd > bytes.length) return null;
+  if (chunkSize % 2 === 0) return payloadEnd;
+  if (payloadEnd === bytes.length) return payloadEnd;
+  if (bytes[payloadEnd] !== 0x00) return null;
+  return payloadEnd + 1;
+}
+
 function parseWebp(bytes: Buffer): DetectedImage | null {
-  if (bytes.length < 16) return null;
+  if (bytes.length < 20) return null;
   if (bytes.toString('ascii', 0, 4) !== 'RIFF' || bytes.toString('ascii', 8, 12) !== 'WEBP') {
     return null;
   }
 
   const riffSize = bytes.readUInt32LE(4);
-  if (riffSize < 12 || riffSize + 8 > bytes.length) return null;
+  if (riffSize < 12 || riffSize + 8 !== bytes.length) return null;
 
   const chunkType = bytes.toString('ascii', 12, 16);
+  const chunkSize = bytes.readUInt32LE(16);
+  const nextOffset = advanceRiffChunk(bytes, 20, chunkSize);
+  if (nextOffset === null) return null;
 
   if (chunkType === 'VP8 ') {
-    if (bytes.length < 30) return null;
-    const frameTag0 = bytes[20];
-    if (frameTag0 === undefined || (frameTag0 & 0x01) !== 0) return null;
-    if (bytes[23] !== 0x9d || bytes[24] !== 0x01 || bytes[25] !== 0x2a) return null;
-
-    return {
-      contentType: 'image/webp',
-      width: bytes.readUInt16LE(26) & 0x3fff,
-      height: bytes.readUInt16LE(28) & 0x3fff,
-    };
+    if (nextOffset !== bytes.length) return null;
+    const dims = parseWebpVp8Chunk(bytes, 20, chunkSize);
+    if (!dims) return null;
+    return { contentType: 'image/webp', width: dims.width, height: dims.height };
   }
 
   if (chunkType === 'VP8L') {
-    if (bytes.length < 25 || bytes[20] !== 0x2f) return null;
-    const bits = bytes.readUInt32LE(21);
-    return {
-      contentType: 'image/webp',
-      width: (bits & 0x3fff) + 1,
-      height: ((bits >>> 14) & 0x3fff) + 1,
-    };
+    if (nextOffset !== bytes.length) return null;
+    const dims = parseWebpVp8LChunk(bytes, 20, chunkSize);
+    if (!dims) return null;
+    return { contentType: 'image/webp', width: dims.width, height: dims.height };
   }
 
   if (chunkType === 'VP8X') {
-    if (bytes.length < 30) return null;
-    const chunkSize = bytes.readUInt32LE(16);
-    if (chunkSize < 10) return null;
+    if (chunkSize !== 10 || nextOffset > bytes.length) return null;
     const b24 = bytes[24];
     const b25 = bytes[25];
     const b26 = bytes[26];
@@ -186,10 +308,37 @@ function parseWebp(bytes: Buffer): DetectedImage | null {
       return null;
     }
 
+    const width = 1 + (b24 | (b25 << 8) | (b26 << 16));
+    const height = 1 + (b27 | (b28 << 8) | (b29 << 16));
+
+    let offset = nextOffset;
+    let hasImagePayload = false;
+
+    while (offset < bytes.length) {
+      if (offset + 8 > bytes.length) return null;
+      const subType = bytes.toString('ascii', offset, offset + 4);
+      const subSize = bytes.readUInt32LE(offset + 4);
+      const subDataStart = offset + 8;
+      const subNextOffset = advanceRiffChunk(bytes, subDataStart, subSize);
+      if (subNextOffset === null) return null;
+
+      if (subType === 'VP8 ') {
+        if (!parseWebpVp8Chunk(bytes, subDataStart, subSize)) return null;
+        hasImagePayload = true;
+      } else if (subType === 'VP8L') {
+        if (!parseWebpVp8LChunk(bytes, subDataStart, subSize)) return null;
+        hasImagePayload = true;
+      }
+
+      offset = subNextOffset;
+    }
+
+    if (!hasImagePayload) return null;
+
     return {
       contentType: 'image/webp',
-      width: 1 + (b24 | (b25 << 8) | (b26 << 16)),
-      height: 1 + (b27 | (b28 << 8) | (b29 << 16)),
+      width,
+      height,
     };
   }
 

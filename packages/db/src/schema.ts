@@ -734,8 +734,8 @@ export type User = typeof kilocode_users.$inferSelect;
 
 /**
  * Self-serve custom profile avatars uploaded on `/profile`, served publicly at
- * `/api/avatars/[id]` with immutable cache headers. Each user keeps at most one
- * active row; uploading replaces prior rows and account erasure removes them.
+ * `/api/avatars/[id]`. Each user keeps at most one active row; uploading replaces
+ * prior rows and account erasure removes them.
  */
 export const user_avatars = pgTable(
   'user_avatars',
@@ -749,7 +749,7 @@ export const user_avatars = pgTable(
     size_bytes: integer().notNull(),
     created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
   },
-  table => [index('IDX_user_avatars_user_id').on(table.user_id)]
+  table => [uniqueIndex('UQ_user_avatars_user_id').on(table.user_id)]
 );
 
 export type UserAvatar = typeof user_avatars.$inferSelect;

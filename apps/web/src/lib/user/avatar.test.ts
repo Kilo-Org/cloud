@@ -10,22 +10,31 @@ import {
 } from './avatar';
 import { validHttpsImageUrl } from './profile-image-url';
 
-function makePng(width: number, height: number, extraBytes = 0): Buffer {
-  const header = Buffer.alloc(24 + extraBytes);
-  // PNG signature
-  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(header, 0);
-  // IHDR length = 13
-  header.writeUInt32BE(13, 8);
-  // IHDR type
-  header.write('IHDR', 12, 'ascii');
-  header.writeUInt32BE(width, 16);
-  header.writeUInt32BE(height, 20);
-  return header;
+function makePngChunk(type: string, data: Buffer): Buffer {
+  const chunk = Buffer.alloc(12 + data.length);
+  chunk.writeUInt32BE(data.length, 0);
+  chunk.write(type, 4, 'ascii');
+  data.copy(chunk, 8);
+  // 4-byte CRC slot at the end (left zeroed for structural parser tests).
+  return chunk;
+}
+
+function makePng(width: number, height: number, extraIdatBytes = 0): Buffer {
+  const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const ihdrData = Buffer.alloc(13);
+  ihdrData.writeUInt32BE(width, 0);
+  ihdrData.writeUInt32BE(height, 4);
+  ihdrData[8] = 8; // bit depth
+  ihdrData[9] = 6; // RGBA
+  const ihdr = makePngChunk('IHDR', ihdrData);
+  const idat = makePngChunk('IDAT', Buffer.alloc(1 + extraIdatBytes, 0x78));
+  const iend = makePngChunk('IEND', Buffer.alloc(0));
+  return Buffer.concat([signature, ihdr, idat, iend]);
 }
 
 function makeJpeg(width: number, height: number, sofMarker = 0xc0): Buffer {
-  // SOI + APP0 (empty) + SOF0 + EOI
-  const buf = Buffer.alloc(2 + 4 + 11 + 2);
+  // SOI + APP0 (empty) + SOF + SOS + entropy bytes (with stuffed 0xFF 0x00 and RST0) + EOI
+  const buf = Buffer.alloc(2 + 4 + 11 + 10 + 5 + 2);
   let offset = 0;
   // SOI
   buf[offset++] = 0xff;
@@ -47,6 +56,18 @@ function makeJpeg(width: number, height: number, sofMarker = 0xc0): Buffer {
   offset += 2;
   buf[offset++] = 3; // components
   buf[offset++] = 1;
+  // SOS (header length 8)
+  buf[offset++] = 0xff;
+  buf[offset++] = 0xda;
+  buf.writeUInt16BE(8, offset);
+  offset += 2;
+  offset += 6;
+  // Entropy-coded scan data with byte-stuffed 0xFF 0x00 and restart marker 0xFF 0xD0
+  buf[offset++] = 0x12;
+  buf[offset++] = 0xff;
+  buf[offset++] = 0x00;
+  buf[offset++] = 0xff;
+  buf[offset++] = 0xd0;
   // EOI
   buf[offset++] = 0xff;
   buf[offset++] = 0xd9;
@@ -70,7 +91,7 @@ function makeWebpVp8(width: number, height: number): Buffer {
 }
 
 function makeWebpVp8L(width: number, height: number): Buffer {
-  const buf = Buffer.alloc(25);
+  const buf = Buffer.alloc(26);
   buf.write('RIFF', 0, 'ascii');
   buf.writeUInt32LE(buf.length - 8, 4);
   buf.write('WEBP', 8, 'ascii');
@@ -79,36 +100,56 @@ function makeWebpVp8L(width: number, height: number): Buffer {
   buf[20] = 0x2f;
   const bits = ((width - 1) & 0x3fff) | (((height - 1) & 0x3fff) << 14);
   buf.writeUInt32LE(bits >>> 0, 21);
+  buf[25] = 0x00; // RIFF even-byte padding for odd chunk size
   return buf;
 }
 
-function makeWebpVp8X(width: number, height: number): Buffer {
-  const buf = Buffer.alloc(30);
-  buf.write('RIFF', 0, 'ascii');
-  buf.writeUInt32LE(buf.length - 8, 4);
-  buf.write('WEBP', 8, 'ascii');
-  buf.write('VP8X', 12, 'ascii');
-  buf.writeUInt32LE(10, 16);
+function makeWebpVp8X(width: number, height: number, includePayload = true): Buffer {
+  const vp8xPayload = Buffer.alloc(10);
   const w = width - 1;
   const h = height - 1;
-  buf[24] = w & 0xff;
-  buf[25] = (w >> 8) & 0xff;
-  buf[26] = (w >> 16) & 0xff;
-  buf[27] = h & 0xff;
-  buf[28] = (h >> 8) & 0xff;
-  buf[29] = (h >> 16) & 0xff;
-  return buf;
+  vp8xPayload[4] = w & 0xff;
+  vp8xPayload[5] = (w >> 8) & 0xff;
+  vp8xPayload[6] = (w >> 16) & 0xff;
+  vp8xPayload[7] = h & 0xff;
+  vp8xPayload[8] = (h >> 8) & 0xff;
+  vp8xPayload[9] = (h >> 16) & 0xff;
+
+  const vp8xChunk = Buffer.alloc(18);
+  vp8xChunk.write('VP8X', 0, 'ascii');
+  vp8xChunk.writeUInt32LE(10, 4);
+  vp8xPayload.copy(vp8xChunk, 8);
+
+  const chunks = [vp8xChunk];
+  if (includePayload) {
+    const vp8lChunk = Buffer.alloc(14);
+    vp8lChunk.write('VP8L', 0, 'ascii');
+    vp8lChunk.writeUInt32LE(5, 4);
+    vp8lChunk[8] = 0x2f;
+    const bits = ((width - 1) & 0x3fff) | (((height - 1) & 0x3fff) << 14);
+    vp8lChunk.writeUInt32LE(bits >>> 0, 9);
+    vp8lChunk[13] = 0x00;
+    chunks.push(vp8lChunk);
+  }
+
+  const body = Buffer.concat(chunks);
+  const header = Buffer.alloc(12);
+  header.write('RIFF', 0, 'ascii');
+  header.writeUInt32LE(4 + body.length, 4);
+  header.write('WEBP', 8, 'ascii');
+  return Buffer.concat([header, body]);
 }
 
 describe('avatar validation and URL helpers', () => {
   it('accepts valid PNG, JPEG, and WebP (VP8, VP8L, VP8X) images within bounds', () => {
-    const png = validateAvatarUpload(makePng(256, 256).toString('base64'));
+    const validPng = makePng(256, 256);
+    const png = validateAvatarUpload(validPng.toString('base64'));
     expect(png.ok).toBe(true);
     if (png.ok) {
       expect(png.value.contentType).toBe('image/png');
       expect(png.value.width).toBe(256);
       expect(png.value.height).toBe(256);
-      expect(png.value.sizeBytes).toBe(24);
+      expect(png.value.sizeBytes).toBe(validPng.length);
     }
 
     const jpeg = validateAvatarUpload(makeJpeg(128, 128, 0xc2).toString('base64'));
@@ -153,7 +194,7 @@ describe('avatar validation and URL helpers', () => {
       error: 'Invalid avatar image data.',
     });
     // Non-zero trailing bits in last base64 char before '=' padding
-    const unalignedPng = makePng(64, 64, 1).toString('base64'); // length 25 -> ends with '=='
+    const unalignedPng = makePng(64, 64, 0).toString('base64'); // length 58 -> ends with '=='
     const tampered = `${unalignedPng.slice(0, -3)}B==`;
     expect(validateAvatarUpload(tampered)).toEqual({
       ok: false,
@@ -162,17 +203,82 @@ describe('avatar validation and URL helpers', () => {
   });
 
   it('rejects payloads exceeding 128 KiB decoded', () => {
-    const exactMax = makePng(256, 256, MAX_AVATAR_BYTES - 24);
+    const basePngLen = makePng(256, 256, 0).length;
+    const exactMax = makePng(256, 256, MAX_AVATAR_BYTES - basePngLen);
     expect(exactMax.length).toBe(MAX_AVATAR_BYTES);
     expect(validateAvatarUpload(exactMax.toString('base64')).ok).toBe(true);
 
-    const tooBig = makePng(256, 256, MAX_AVATAR_BYTES - 24 + 1);
+    const tooBig = makePng(256, 256, MAX_AVATAR_BYTES - basePngLen + 1);
     expect(tooBig.length).toBe(MAX_AVATAR_BYTES + 1);
     const result = validateAvatarUpload(tooBig.toString('base64'));
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.error).toContain('128 KiB');
     }
+  });
+
+  it('rejects truncated, polyglot, and structurally malformed PNG/JPEG/WebP payloads', () => {
+    // 1. Truncated PNG (IHDR header only, no IDAT/IEND)
+    const truncatedPng = makePng(64, 64).subarray(0, 24);
+    expect(validateAvatarUpload(truncatedPng.toString('base64')).ok).toBe(false);
+
+    // 2. PNG missing IDAT chunk (IHDR + IEND only)
+    const noIdatPng = Buffer.concat([
+      makePng(64, 64).subarray(0, 8 + 25),
+      makePngChunk('IEND', Buffer.alloc(0)),
+    ]);
+    expect(validateAvatarUpload(noIdatPng.toString('base64')).ok).toBe(false);
+
+    // 3. Polyglot PNG with trailing bytes after IEND
+    const polyglotPng = Buffer.concat([makePng(64, 64), Buffer.from('<script>alert(1)</script>')]);
+    expect(validateAvatarUpload(polyglotPng.toString('base64')).ok).toBe(false);
+
+    // 4. Fake JPEG with non-0xff byte at marker boundary before SOF
+    const fakeJpegNonFf = Buffer.from([
+      0xff, 0xd8, 0x00, 0xc0, 0x00, 0x09, 0x08, 0x00, 0x40, 0x00, 0x40, 0x03, 0x01, 0xff, 0xd9,
+    ]);
+    expect(validateAvatarUpload(fakeJpegNonFf.toString('base64')).ok).toBe(false);
+
+    // 5. JPEG with marker 0x00 or nested SOI 0xFF 0xD8
+    const jpegMarkerZero = Buffer.from([
+      0xff, 0xd8, 0xff, 0x00, 0xff, 0xc0, 0x00, 0x09, 0x08, 0x00, 0x40, 0x00, 0x40, 0x03, 0x01,
+      0xff, 0xd9,
+    ]);
+    expect(validateAvatarUpload(jpegMarkerZero.toString('base64')).ok).toBe(false);
+
+    const jpegNestedSoi = Buffer.from([
+      0xff, 0xd8, 0xff, 0xd8, 0xff, 0xc0, 0x00, 0x09, 0x08, 0x00, 0x40, 0x00, 0x40, 0x03, 0x01,
+      0xff, 0xd9,
+    ]);
+    expect(validateAvatarUpload(jpegNestedSoi.toString('base64')).ok).toBe(false);
+
+    // 6. JPEG with SOF segmentLength < 8
+    const jpegShortSof = Buffer.from([
+      0xff, 0xd8, 0xff, 0xc0, 0x00, 0x07, 0x08, 0x00, 0x40, 0x00, 0x40, 0xff, 0xd9,
+    ]);
+    expect(validateAvatarUpload(jpegShortSof.toString('base64')).ok).toBe(false);
+
+    // 7. JPEG missing EOI or with trailing garbage after EOI
+    const validJpeg = makeJpeg(64, 64);
+    expect(
+      validateAvatarUpload(validJpeg.subarray(0, validJpeg.length - 2).toString('base64')).ok
+    ).toBe(false);
+    expect(
+      validateAvatarUpload(Buffer.concat([validJpeg, Buffer.from('garbage')]).toString('base64')).ok
+    ).toBe(false);
+
+    // 8. Empty VP8X-only WebP (no VP8 or VP8L payload chunk)
+    const emptyVp8x = makeWebpVp8X(256, 256, false);
+    expect(validateAvatarUpload(emptyVp8x.toString('base64')).ok).toBe(false);
+
+    // 9. WebP with trailing garbage after RIFF container
+    const webpTrailing = Buffer.concat([makeWebpVp8(64, 64), Buffer.from('trailing')]);
+    expect(validateAvatarUpload(webpTrailing.toString('base64')).ok).toBe(false);
+
+    // 10. WebP VP8L with trailing garbage inside inflated RIFF size
+    const webpInflated = Buffer.concat([makeWebpVp8L(64, 64), Buffer.from('ABCD')]);
+    webpInflated.writeUInt32LE(webpInflated.length - 8, 4);
+    expect(validateAvatarUpload(webpInflated.toString('base64')).ok).toBe(false);
   });
 
   it('enforces dimension bounds between 16 and 1024 px', () => {

@@ -30,6 +30,7 @@ import {
   MAX_AVATAR_BASE64_LENGTH,
   validateAvatarUpload,
 } from '@/lib/user/avatar';
+import { isAvatarUploadRateLimited } from '@/lib/user/avatar-rate-limit';
 import {
   sendAccountDeletionConfirmationEmail,
   sendAccountDeletionSupportNotification,
@@ -2166,6 +2167,13 @@ export const userRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      if (await isAvatarUploadRateLimited(ctx.user.id)) {
+        throw new TRPCError({
+          code: 'TOO_MANY_REQUESTS',
+          message: 'Too many avatar uploads. Please wait before trying again.',
+        });
+      }
+
       const validated = validateAvatarUpload(input.data_base64);
       if (!validated.ok) {
         throw new TRPCError({
@@ -2175,6 +2183,22 @@ export const userRouter = createTRPCRouter({
       }
 
       const imageUrl = await db.transaction(async tx => {
+        const [userRow] = await tx
+          .select({
+            id: kilocode_users.id,
+            blocked_at: kilocode_users.blocked_at,
+            blocked_reason: kilocode_users.blocked_reason,
+          })
+          .from(kilocode_users)
+          .where(eq(kilocode_users.id, ctx.user.id))
+          .for('update');
+
+        if (!userRow || isBlockedAccount(userRow)) {
+          throw new TRPCError({ code: 'FORBIDDEN' });
+        }
+
+        await tx.delete(user_avatars).where(eq(user_avatars.user_id, ctx.user.id));
+
         const [inserted] = await tx
           .insert(user_avatars)
           .values({
@@ -2191,10 +2215,6 @@ export const userRouter = createTRPCRouter({
             message: 'Failed to store avatar image.',
           });
         }
-
-        await tx
-          .delete(user_avatars)
-          .where(and(eq(user_avatars.user_id, ctx.user.id), ne(user_avatars.id, inserted.id)));
 
         const publicUrl = buildManagedAvatarUrl(inserted.id);
 
@@ -2216,12 +2236,26 @@ export const userRouter = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.profileWrite })
     .mutation(async ({ ctx }) => {
       await db.transaction(async tx => {
+        const [userRow] = await tx
+          .select({
+            id: kilocode_users.id,
+            blocked_at: kilocode_users.blocked_at,
+            blocked_reason: kilocode_users.blocked_reason,
+          })
+          .from(kilocode_users)
+          .where(eq(kilocode_users.id, ctx.user.id))
+          .for('update');
+
+        if (!userRow || isBlockedAccount(userRow)) {
+          throw new TRPCError({ code: 'FORBIDDEN' });
+        }
+
         await tx.delete(user_avatars).where(eq(user_avatars.user_id, ctx.user.id));
         await tx
           .update(kilocode_users)
           .set({
             google_user_image_url: '',
-            avatar_edited_at: null,
+            avatar_edited_at: new Date().toISOString(),
           })
           .where(eq(kilocode_users.id, ctx.user.id));
       });

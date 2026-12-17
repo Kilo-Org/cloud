@@ -197,6 +197,12 @@ const nextConfig = {
         ],
       },
       {
+        // Public profile avatars are embedded cross-origin (desktop/mobile/docs/clients);
+        // override the global `/(.*)` `same-origin` CORP header.
+        source: '/api/avatars/:id',
+        headers: [{ key: 'Cross-Origin-Resource-Policy', value: 'cross-origin' }],
+      },
+      {
         source: '/s/:path*',
         headers: [{ key: 'Referrer-Policy', value: 'no-referrer' }],
       },

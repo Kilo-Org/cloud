@@ -29,7 +29,12 @@ type LoadedSource = {
 
 async function loadImageSource(file: File): Promise<LoadedSource> {
   if (typeof createImageBitmap === 'function') {
-    const bitmap = await createImageBitmap(file);
+    let bitmap: ImageBitmap;
+    try {
+      bitmap = await createImageBitmap(file);
+    } catch {
+      throw new Error('Could not decode the selected image.');
+    }
     return {
       source: bitmap,
       width: bitmap.width,

@@ -67,6 +67,8 @@ export function EditProfileDialog({
   const router = useRouter();
   const trpc = useTRPC();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const wasOpenRef = useRef(false);
+  const isMountedRef = useRef(true);
 
   const [avatarUrl, setAvatarUrl] = useState<string | null>(() => normalizeImageUrl(imageUrl));
   const [avatarRemoved, setAvatarRemoved] = useState(false);
@@ -80,20 +82,30 @@ export function EditProfileDialog({
   const [githubValue, setGithubValue] = useState(githubUrl ?? '');
   const [githubError, setGithubError] = useState<string | null>(null);
 
-  // Reset form state when dialog opens
   useEffect(() => {
-    if (open) {
-      setAvatarUrl(normalizeImageUrl(imageUrl));
-      setAvatarRemoved(false);
-      setAvatarError(null);
-      setDisplayNameValue(displayName ?? '');
-      setDisplayNameError(null);
-      setLinkedinValue(linkedinUrl ?? '');
-      setLinkedinError(null);
-      if (!githubLinkedViaOAuth) {
-        setGithubValue(githubUrl ?? '');
-        setGithubError(null);
-      }
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  // Reset form state only on closed -> open transitions so `router.refresh()`
+  // after avatar upload/remove does not wipe unsaved edits in the form.
+  useEffect(() => {
+    const opened = open && !wasOpenRef.current;
+    wasOpenRef.current = open;
+    if (!opened) return;
+
+    setAvatarUrl(normalizeImageUrl(imageUrl));
+    setAvatarRemoved(false);
+    setAvatarError(null);
+    setDisplayNameValue(displayName ?? '');
+    setDisplayNameError(null);
+    setLinkedinValue(linkedinUrl ?? '');
+    setLinkedinError(null);
+    if (!githubLinkedViaOAuth) {
+      setGithubValue(githubUrl ?? '');
+      setGithubError(null);
     }
   }, [open, imageUrl, displayName, linkedinUrl, githubUrl, githubLinkedViaOAuth]);
 
@@ -152,16 +164,27 @@ export function EditProfileDialog({
     setIsEncodingAvatar(true);
     try {
       const dataBase64 = await cropAndEncodeAvatar(file);
+      if (!isMountedRef.current) return;
       uploadAvatarMutation.mutate({ data_base64: dataBase64 });
     } catch (error) {
+      if (!isMountedRef.current) return;
       setAvatarError(
         error instanceof Error && error.message
           ? error.message
           : 'Could not process the selected image.'
       );
     } finally {
-      setIsEncodingAvatar(false);
+      if (isMountedRef.current) {
+        setIsEncodingAvatar(false);
+      }
     }
+  }
+
+  function handleOpenChange(nextOpen: boolean) {
+    if (!nextOpen && (isAvatarBusy || updateProfileMutation.isPending)) {
+      return;
+    }
+    onOpenChange(nextOpen);
   }
 
   function handleRemoveAvatar() {
@@ -221,7 +244,7 @@ export function EditProfileDialog({
   const avatarFallbackLabel = getInitialsFromName(displayNameValue || displayName || email || '');
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent>
         <DialogHeader>
           <DialogTitle>Edit Profile</DialogTitle>
@@ -244,6 +267,8 @@ export function EditProfileDialog({
                     type="file"
                     accept="image/png,image/jpeg,image/webp"
                     className="sr-only"
+                    tabIndex={-1}
+                    aria-hidden="true"
                     disabled={isAvatarBusy || updateProfileMutation.isPending}
                     onChange={handleAvatarFileChange}
                     aria-invalid={avatarError !== null}
@@ -255,6 +280,7 @@ export function EditProfileDialog({
                     size="sm"
                     onClick={() => fileInputRef.current?.click()}
                     disabled={isAvatarBusy || updateProfileMutation.isPending}
+                    aria-describedby={avatarError ? 'profile-avatar-error' : undefined}
                   >
                     <Upload className="size-4" />
                     {isUploadingAvatar ? 'Uploading...' : 'Upload photo'}

@@ -339,7 +339,11 @@ export function ServiceAccountCredentialsPanel({
                   variant="outline"
                   onClick={() => void copyMintedToken()}
                 >
-                  {copiedToken ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                  {copiedToken ? (
+                    <Check className="h-3.5 w-3.5" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
+                  )}
                 </Button>
               </div>
             </div>

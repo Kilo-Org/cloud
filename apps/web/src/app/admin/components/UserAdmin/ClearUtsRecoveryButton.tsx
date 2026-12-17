@@ -104,9 +104,7 @@ export default function ClearUtsRecoveryButton({ userId }: { userId: string }) {
 
         <DialogFooter>
           <DialogClose asChild>
-            <Button variant="outline">
-              Cancel
-            </Button>
+            <Button variant="outline">Cancel</Button>
           </DialogClose>
           <Button
             variant="destructive"

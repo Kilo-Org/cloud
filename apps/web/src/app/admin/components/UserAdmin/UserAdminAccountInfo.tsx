@@ -146,8 +146,8 @@ export function UserAdminAccountInfo(user: UserAdminAccountInfoProps) {
                     <Badge variant="outline">UTS import refused</Badge>
                     <p className="text-muted-foreground mt-1">
                       UTS refused this account&apos;s latest copy for credential recovery. The
-                      account may be quarantined; clearing answers that no clear is needed if it
-                      is not.
+                      account may be quarantined; clearing answers that no clear is needed if it is
+                      not.
                     </p>
                   </>
                 )}

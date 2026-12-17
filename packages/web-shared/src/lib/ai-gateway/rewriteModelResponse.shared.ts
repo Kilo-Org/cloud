@@ -546,7 +546,6 @@ function rewriteUsageCost(
   }
   usage.cost = costs.cost_mUsd / 1_000_000;
   usage.is_byok = context.user_byok || isDelegatedBillingProvider(context.provider);
-  if (usage.opencode?.billing_source === 'go') delete usage.opencode.list_cost;
   delete usage.market_cost;
   delete usage.gateway_cost;
 }

@@ -2434,7 +2434,8 @@ describe.each(usageShapes)('$kind billed usage normalization', shape => {
       });
     });
 
-    test('does not display the OpenCode Go list price as a charge', async () => {
+    test('preserves OpenCode Go metadata without counting list price as a charge', async () => {
+      const opencode = { billing_source: 'go', list_cost: 0.00001215, allowance: 0.00000729 };
       const { payload } = await rewriteUsageFixture(
         shape,
         stream,
@@ -2446,11 +2447,7 @@ describe.each(usageShapes)('$kind billed usage normalization', shape => {
           api_kind: shape.kind,
           custom_llm_pricing: null,
         },
-        {
-          ...shape.tokens,
-          cost: 0,
-          opencode: { billing_source: 'go', list_cost: 0.00001215, allowance: 0.00000729 },
-        }
+        { ...shape.tokens, cost: 0, opencode }
       );
       expect(payload.usage).toMatchObject({
         ...shape.tokens,
@@ -2458,7 +2455,7 @@ describe.each(usageShapes)('$kind billed usage normalization', shape => {
         is_byok: true,
         cost_details: { upstream_inference_cost: 0 },
       });
-      expect(payload.usage.opencode).toEqual({ billing_source: 'go', allowance: 0.00000729 });
+      expect(payload.usage.opencode).toEqual(opencode);
     });
 
     test.each([

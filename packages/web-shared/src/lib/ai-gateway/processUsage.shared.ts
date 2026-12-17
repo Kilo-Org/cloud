@@ -109,7 +109,7 @@ function directInferenceCost(usage: OpenRouterCostFields) {
   if (!usage.is_byok && typeof usage.cost === 'number' && usage.cost !== 0) return usage.cost;
   if (usage.cost_details?.upstream_inference_cost != null)
     return usage.cost_details.upstream_inference_cost;
-  // Go usage consumes a subscription allowance. Its list price isn't a per-request charge.
+  // Go consumes a subscription allowance. Zero prevents a missing price from being estimated.
   if (usage.opencode?.billing_source === 'go') return 0;
   if (usage.is_byok) return undefined;
   const listCost = usage.opencode?.list_cost;

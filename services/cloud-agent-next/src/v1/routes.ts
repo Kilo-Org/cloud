@@ -209,7 +209,12 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
               beforeReplay: async resourceId => {
                 if (auth.factory) {
                   if (resourceId === null) throw notFound('No such sandbox');
-                  await requireSandbox(c.env, auth, resourceId);
+                  await requireSandbox(c.env, auth, resourceId).catch((error: unknown) => {
+                    if (error instanceof V1Failure && error.code === 'workspace_deleting') {
+                      throw notFound('No such sandbox');
+                    }
+                    throw error;
+                  });
                   return;
                 }
                 if (resourceId === null) return;

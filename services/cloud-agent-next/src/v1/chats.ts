@@ -20,7 +20,7 @@ import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
 import { readPendingInteractions } from '../sandbox-session/session-rpc.js';
 import { answerWithAdmission, type AnswerAdmissionOutcome } from '../session/answer-admission.js';
 import { generateSessionId } from '../session-identity.js';
-import { fetchSessionMetadata } from '../session/metadata.js';
+import { fetchSessionMetadata, InvalidSessionMetadataError } from '../session/metadata.js';
 import { createMessageId } from '../session/message-id.js';
 import { requestHash } from './idempotency.js';
 import { buildControlPlaneSandboxSelection } from '../session/control-plane-session-input.js';
@@ -491,7 +491,10 @@ export async function requireChat(env: Env, auth: V1Auth, id: string): Promise<C
       env,
       auth.principal.userId,
       row.cloudAgentSessionId
-    );
+    ).catch((error: unknown) => {
+      if (error instanceof InvalidSessionMetadataError) throw error;
+      throw unavailable('chat_unavailable', 'The chat could not be read; retry the request', 1);
+    });
     if (
       metadata?.auth.factoryGrantId !== auth.factory.grantId ||
       metadata.identity.userId !== auth.principal.userId ||

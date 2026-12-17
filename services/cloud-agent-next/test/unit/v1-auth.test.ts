@@ -11,9 +11,10 @@ import { createClient } from '../../../../packages/sandbox-sdk/src/index.js';
 import { createPatString } from '@kilocode/verify';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { authenticateV1, revalidatePreviewCredential } from '../../src/v1/auth.js';
+import type * as ChatsModule from '../../src/v1/chats.js';
 import type { V1RouteId } from '../../src/v1/scopes.js';
 import { registerV1Routes } from '../../src/v1/routes.js';
-import { notFound } from '../../src/v1/errors.js';
+import { conflict, notFound, unavailable } from '../../src/v1/errors.js';
 import { admitWorkspaceCompute } from '../../src/v1/admission.js';
 import type { WorkspaceSpecPayload } from '../../src/control-plane/sandbox/workspace-spec.js';
 import type { HonoContext } from '../../src/hono-context.js';
@@ -627,6 +628,83 @@ it('replays Factory sandbox and chat creation after browser sign-out', async () 
     accessPurpose: 'workflow',
     allowUserAuthorization: false,
   });
+});
+
+it('refuses a Factory sandbox create replay after deletion starts, before reading the receipt', async () => {
+  liveGrant();
+  installWorkspace();
+  const token = await workflow();
+  const readReceipt = vi.fn(() => ({
+    kind: 'replay',
+    status: 201,
+    body: { id: SANDBOX_ID },
+    resourceId: SANDBOX_ID,
+  }));
+  mocks.claim.mockImplementation(async (_env: Env, request: IdempotencyRequest) => {
+    await request.beforeReplay?.(SANDBOX_ID);
+    return readReceipt();
+  });
+  const replay = () =>
+    http(
+      token,
+      'POST',
+      '/v1/sandboxes',
+      { repositories: [approvedRepository] },
+      {
+        ...factoryHeaders,
+        'idempotency-key': 'sandbox',
+      }
+    );
+
+  mocks.requireSandbox.mockRejectedValueOnce(
+    conflict('workspace_deleting', 'The sandbox is being deleted')
+  );
+  const deleted = await replay();
+  expect(deleted.status).toBe(404);
+  await expect(deleted.json()).resolves.toMatchObject({
+    error: { code: 'not_found', message: 'No such sandbox', retryable: false },
+  });
+
+  mocks.requireSandbox.mockRejectedValueOnce(
+    unavailable('workspace_unavailable', 'The workspace is unavailable', 2)
+  );
+  expect((await replay()).status).toBe(503);
+  expect(readReceipt).not.toHaveBeenCalled();
+  expect(mocks.createSandbox).not.toHaveBeenCalled();
+});
+
+it('returns retryable 503 on Factory chat operations when the Session metadata read fails', async () => {
+  liveGrant();
+  installWorkspace();
+  const token = await workflow();
+  const getMetadata = vi.fn().mockRejectedValue(new Error('Session DO reset'));
+  Object.assign(changesSession, { getMetadata });
+  mocks.loadChat.mockResolvedValue({
+    orgId: ORG_ID,
+    sessionId: 'ses_1',
+    cloudAgentSessionId: CHAT_SESSION,
+    worktreeId: WORKTREE,
+  });
+  const { requireChat } = await vi.importActual<typeof ChatsModule>('../../src/v1/chats.js');
+  mocks.requireChat.mockImplementation(requireChat);
+  const chatPath = `/v1/chats/${CHAT_SESSION}`;
+  for (const [method, path] of [
+    ['GET', chatPath],
+    ['GET', `${chatPath}/events`],
+    ['POST', `${chatPath}/stop`],
+  ]) {
+    const response = await http(token, method, path, undefined, factoryHeaders);
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBe('1');
+    await expect(response.json()).resolves.toMatchObject({
+      error: { code: 'chat_unavailable', retryable: true },
+    });
+  }
+  expect(getMetadata).toHaveBeenCalledTimes(3);
+  expect(mocks.stop).not.toHaveBeenCalled();
+
+  getMetadata.mockResolvedValueOnce(null);
+  expect((await http(token, 'GET', chatPath, undefined, factoryHeaders)).status).toBe(404);
 });
 
 function http(

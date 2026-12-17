@@ -1734,7 +1734,7 @@ export const createBrowserToolSession = ({
   const childFrames = new Map<string, BrowserToolChildFrame>();
   /** Each frame's security origin, as `Page.frameNavigated` reports it: the browser's own inheritance. */
   const frameOrigins = new Map<string, string>();
-  // The tab's main frame id, learned from `Page.frameNavigated`. A `Document` request in this frame is a page load.
+  // The tab's main frame id, learned from `Page.frameNavigated` or the tab's `Page.getFrameTree`. A `Document` request in this frame is a page load.
   let mainFrameId: string | undefined = undefined;
   let webMcpDiscovery: { documentId: string; tools: readonly WebMcpToolDescriptor[] } | undefined =
     undefined;
@@ -2028,12 +2028,18 @@ export const createBrowserToolSession = ({
   };
 
   /** Records every frame's security origin from one `Page.getFrameTree` answer, at any depth. */
-  const recordFrameOrigins = (answer: Record<string, unknown> | undefined): void => {
+  const recordFrameOrigins = (
+    answer: Record<string, unknown> | undefined,
+    fromTabSession: boolean
+  ): void => {
     const parsed = frameTreeResponseSchema.safeParse(answer);
 
     if (parsed.success) {
-      // The tree root is the tab's main frame, so a session attached mid-page can still filter subframe load events.
-      mainFrameId ??= parsed.data.frameTree.frame.id;
+      if (fromTabSession) {
+        // The tab session's tree root is the main frame, so a session attached mid-page can still filter subframe load events. A flattened child session's root is an OOPIF frame, not the tab's.
+        mainFrameId ??= parsed.data.frameTree.frame.id;
+      }
+
       recordFrameTree(parsed.data.frameTree);
     }
   };
@@ -2072,7 +2078,10 @@ export const createBrowserToolSession = ({
   };
 
   // Only a main-frame navigation replaces the document; a subframe navigation leaves the main document's node ids valid and its network boundary untouched.
-  const handleFrameNavigated = (params: Record<string, unknown> | undefined): boolean => {
+  const handleFrameNavigated = (
+    params: Record<string, unknown> | undefined,
+    fromChildSession: boolean
+  ): boolean => {
     const parsed = frameNavigatedParamsSchema.safeParse(params);
 
     if (!parsed.success) {
@@ -2082,11 +2091,11 @@ export const createBrowserToolSession = ({
     const { frame } = parsed.data;
 
     if (frame.id !== undefined && frame.securityOrigin !== undefined) {
-      // The browser computes a frame's origin — an `about:blank` child of a cross-origin frame inherits that frame's — and reports it here.
+      // The browser computes a frame's origin — an `about:blank` child of a cross-origin frame inherits that frame's — and reports it here. OOPIFs are only reported on their flattened child session, so record those before ignoring them as main-frame navigations.
       frameOrigins.set(frame.id, frame.securityOrigin);
     }
 
-    if (frame.parentId !== undefined) {
+    if (fromChildSession || frame.parentId !== undefined) {
       return false;
     }
 
@@ -2219,11 +2228,7 @@ export const createBrowserToolSession = ({
     }
 
     if (method === 'Page.frameNavigated') {
-      if (source.sessionId !== undefined) {
-        return;
-      }
-
-      if (handleFrameNavigated(params)) {
+      if (handleFrameNavigated(params, source.sessionId !== undefined)) {
         emitPageLoad('frame-navigated');
       }
 
@@ -2245,7 +2250,8 @@ export const createBrowserToolSession = ({
 
       const parsed = frameIdParamsSchema.safeParse(params);
 
-      if (parsed.success && parsed.data.frameId === mainFrameId) {
+      // Before the main frame id is known we cannot tell a subframe's event apart, so deliver it rather than drop a fresh session's only completion event.
+      if (parsed.success && (mainFrameId === undefined || parsed.data.frameId === mainFrameId)) {
         emitPageLoad(
           method === 'Page.frameStoppedLoading' ? 'stopped-loading' : 'navigated-within-document'
         );
@@ -2762,7 +2768,7 @@ export const createBrowserToolSession = ({
 
     if (method === FRAME_TREE_METHOD) {
       // Every frame read also refreshes the origins a dialog is judged by: the page cannot be asked again while one is open.
-      recordFrameOrigins(answer);
+      recordFrameOrigins(answer, sessionId === undefined);
     }
 
     return answer;

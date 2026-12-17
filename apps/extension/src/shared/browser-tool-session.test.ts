@@ -1429,6 +1429,133 @@ describe('browser tool session', () => {
     stopSecond();
   });
 
+  it('records an out-of-process iframe origin from its child session without treating it as a main-frame navigation', async () => {
+    const { debuggerApi, session } = createSession();
+
+    await session.attach();
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: { id: 'main', securityOrigin: 'https://main.example.com' },
+    });
+    session.registerRefs([{ backendNodeId: 5, ref: 'e1' }]);
+    const events: string[] = [];
+    const stop = session.watchPageLoad(event => {
+      events.push(event);
+    });
+
+    // A flattened child session's frame navigation can omit `parentId`; it still must not become the main frame or invalidate the tab's document.
+    debuggerApi.emitEvent(
+      7,
+      'Page.frameNavigated',
+      { frame: { id: 'oopif-root', securityOrigin: 'https://frame.example.com' } },
+      'oopif-session'
+    );
+
+    expect(events).toStrictEqual([]);
+    await expect(session.resolveTarget('e1')).resolves.toStrictEqual({
+      backendNodeId: 5,
+      kind: 'ref',
+      ref: 'e1',
+    });
+
+    debuggerApi.emitEvent(7, 'Page.javascriptDialogOpening', {
+      frameId: 'oopif-root',
+      message: 'Hi',
+      type: 'alert',
+    });
+    expect(session.takeDialog()?.origin).toBe('https://frame.example.com');
+
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      frameId: 'main',
+      request: { url: 'https://main.example.com/doc' },
+      requestId: 'main-doc',
+      type: 'Document',
+    });
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      frameId: 'oopif-root',
+      request: { url: 'https://frame.example.com/doc' },
+      requestId: 'oopif-doc',
+      type: 'Document',
+    });
+    // If the child frame had been latched as the main frame, the boundary would move to its document.
+    expect(session.networkRequestsSinceLoad().map(request => request.requestId)).toStrictEqual([
+      'main-doc',
+      'oopif-doc',
+    ]);
+    stop();
+  });
+
+  it('does not learn the main frame id from a child session’s frame tree', async () => {
+    const { debuggerApi, session } = createSession();
+
+    await session.attach();
+    debuggerApi.setFrameTree({
+      frameTree: {
+        frame: {
+          id: 'oopif-root',
+          securityOrigin: 'https://frame.example.com',
+          url: 'https://frame.example.com/',
+        },
+      },
+    });
+
+    await session.send('Page.getFrameTree', {}, 'oopif-session');
+
+    // The child tree's origin is still recorded for dialogs in that frame.
+    debuggerApi.emitEvent(7, 'Page.javascriptDialogOpening', {
+      frameId: 'oopif-root',
+      message: 'Hi',
+      type: 'alert',
+    });
+    expect(session.takeDialog()?.origin).toBe('https://frame.example.com');
+
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      frameId: 'main',
+      request: { url: 'https://example.com/api' },
+      requestId: 'before',
+      type: 'XHR',
+    });
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      frameId: 'oopif-root',
+      request: { url: 'https://frame.example.com/doc' },
+      requestId: 'oopif-doc',
+      type: 'Document',
+    });
+    // If the child tree had been latched as the main frame, its document would start the load and hide the earlier request.
+    expect(session.networkRequestsSinceLoad().map(request => request.requestId)).toStrictEqual([
+      'before',
+      'oopif-doc',
+    ]);
+  });
+
+  it('delivers main-frame completion events while the main frame id is still unknown', async () => {
+    const { debuggerApi, session } = createSession();
+
+    await session.attach();
+    const events: string[] = [];
+    const stopFirst = session.watchPageLoad(event => {
+      events.push(event);
+    });
+
+    // A fresh session learns the main frame id only from a navigation or frame tree read.
+    debuggerApi.emitEvent(7, 'Page.frameStoppedLoading', { frameId: 'main' });
+    debuggerApi.emitEvent(7, 'Page.navigatedWithinDocument', { frameId: 'main' });
+    expect(events).toStrictEqual(['stopped-loading', 'navigated-within-document']);
+    stopFirst();
+
+    // A reattached session loses the id on detach, so its first event must still be delivered.
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', { frame: { id: 'main' } });
+    debuggerApi.emitDetach(7);
+    await session.attach();
+    const reattached: string[] = [];
+    const stopSecond = session.watchPageLoad(event => {
+      reattached.push(event);
+    });
+    debuggerApi.emitEvent(7, 'Page.frameStoppedLoading', { frameId: 'main' });
+    debuggerApi.emitEvent(7, 'Page.navigatedWithinDocument', { frameId: 'main' });
+    expect(reattached).toStrictEqual(['stopped-loading', 'navigated-within-document']);
+    stopSecond();
+  });
+
   it('refuses a tab the debugger cannot attach to', async () => {
     const { debuggerApi, session } = createSession({ url: 'chrome://settings' });
 

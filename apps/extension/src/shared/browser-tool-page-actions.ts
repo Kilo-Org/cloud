@@ -172,10 +172,17 @@ const cdpResolveNodeResponseSchema = z.object({
 });
 /** `Page.navigate` sets `errorText` when the navigation could not start or resolve. */
 const cdpNavigateResponseSchema = z.object({
-  errorText: z.string().optional(),
+  errorText: z.unknown().optional(),
+  // CDP always reports the frame the navigation targets: a response without it is malformed, not a same-document navigation.
+  frameId: z.unknown().optional(),
   // Omitted or empty for a same-document navigation (CDP specification).
-  loaderId: z.string().optional(),
+  loaderId: z.unknown().optional(),
 });
+const cdpNavigateErrorTextSchema = z
+  .string()
+  .refine(text => text.trim() !== '');
+const cdpNavigateFrameIdSchema = z.string().min(1);
+const cdpNavigateLoaderIdSchema = z.string();
 const navigationHistorySchema = z.object({
   currentIndex: z.number(),
   entries: z.array(
@@ -356,9 +363,12 @@ interface PageLoadWatcher {
 
 /**
  * Subscribes before the navigation command is sent so a fast load event that
- * fires before the command response is not missed. A stale main-frame
- * `frameStoppedLoading` from a prior load cannot settle a cross-document
- * navigation until that navigation's own main-frame `frameNavigated` is seen.
+ * fires before the command response is not missed, and arms the timeout only
+ * once waiting begins so command latency does not count against the load
+ * budget. Load and stop events cannot settle until the navigation's own
+ * main-frame `frameNavigated` is seen, so stale events from a prior still-loading
+ * document are ignored; `navigatedWithinDocument` only completes a history
+ * navigation, never a cross-document load.
  */
 const beginPageLoadWatch = (
   session: BrowserToolPageActionSession,
@@ -399,14 +409,12 @@ const beginPageLoadWatch = (
     resolveWait?.();
   };
 
-  timer = setTimeout(settle, DEFAULT_PAGE_LOAD_TIMEOUT_MS);
-
   const unsubscribe = watchPageLoad(event => {
     if (settled) {
       return;
     }
 
-    if (event === 'load' || event === 'navigated-within-document' || event === 'detached') {
+    if (event === 'detached') {
       settle();
       return;
     }
@@ -416,17 +424,35 @@ const beginPageLoadWatch = (
       return;
     }
 
-    if (event === 'stopped-loading' && (mode === 'history' || sawMainFrameNavigated)) {
+    if (event === 'navigated-within-document') {
+      // A same-document history entry completes here, but once a new document navigates, an in-page history change must not beat its load event.
+      if (mode === 'history' && !sawMainFrameNavigated) {
+        settle();
+      }
+
+      return;
+    }
+
+    if ((event === 'load' || event === 'stopped-loading') && sawMainFrameNavigated) {
       settle();
     }
   });
 
   return {
     stop: () => {
-      clearTimeout(timer);
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+
       unsubscribe();
     },
-    waitForLoad: () => loaded,
+    waitForLoad: () => {
+      if (!settled && timer === undefined) {
+        timer = setTimeout(settle, DEFAULT_PAGE_LOAD_TIMEOUT_MS);
+      }
+
+      return loaded;
+    },
   };
 };
 
@@ -446,30 +472,49 @@ const readPageIdentity = async (
   }
 };
 
+interface NavigateOutcome {
+  readonly errorText?: string;
+  readonly invalidResponse?: true;
+  readonly waitForLoad: boolean;
+}
+
 /**
  * Starts a `Page.navigate` and returns its `errorText` when the browser could
  * not load the URL (a network or protocol-level failure). Upstream reports that
- * as a tool error instead of the previous page's identity.
+ * as a tool error instead of the previous page's identity. A response without
+ * the frame id CDP always reports is malformed and must not pass as a
+ * same-document navigation; nor is an empty frame id a real target frame.
  */
 const navigateToUrl = async (
   session: BrowserToolPageActionSession,
   url: string
-): Promise<{ readonly errorText?: string; readonly loaderId?: string }> => {
+): Promise<NavigateOutcome> => {
   const parsed = cdpNavigateResponseSchema.safeParse(await session.send('Page.navigate', { url }));
 
   if (!parsed.success) {
-    return {};
+    return { invalidResponse: true, waitForLoad: false };
   }
 
-  const errorText =
-    parsed.data.errorText === undefined || parsed.data.errorText.trim() === ''
-      ? undefined
-      : parsed.data.errorText;
+  const errorText = cdpNavigateErrorTextSchema.safeParse(parsed.data.errorText);
 
-  return {
-    ...(errorText === undefined ? {} : { errorText }),
-    ...(parsed.data.loaderId === undefined ? {} : { loaderId: parsed.data.loaderId }),
-  };
+  // Report the browser's navigation error even when another field is malformed.
+  if (errorText.success) {
+    return { errorText: errorText.data, waitForLoad: false };
+  }
+
+  if (!cdpNavigateFrameIdSchema.safeParse(parsed.data.frameId).success) {
+    return { invalidResponse: true, waitForLoad: false };
+  }
+
+  const loaderId = cdpNavigateLoaderIdSchema.safeParse(parsed.data.loaderId);
+
+  if (loaderId.success) {
+    // An empty loaderId is a same-document navigation; a non-empty one loads a new document.
+    return { waitForLoad: loaderId.data !== '' };
+  }
+
+  // Omitted loaderId is a same-document navigation; a malformed value is not proof of one, so wait for the page to finish loading.
+  return { waitForLoad: parsed.data.loaderId !== undefined };
 };
 
 const resolveElementObjectId = async (
@@ -554,12 +599,17 @@ const runNavigate = async (
   try {
     const navigation = await navigateToUrl(session, url);
 
+    if (navigation.invalidResponse === true) {
+      return fail(
+        `browser_navigate could not load ${url}: the browser returned an invalid navigation response.`
+      );
+    }
+
     if (navigation.errorText !== undefined) {
       return fail(`browser_navigate could not load ${url}: ${navigation.errorText}`);
     }
 
-    // A same-document navigation omits loaderId (or sends it empty): there is no new document load to wait for.
-    if (navigation.loaderId !== undefined && navigation.loaderId !== '') {
+    if (navigation.waitForLoad) {
       await watcher.waitForLoad();
     }
 
@@ -584,6 +634,13 @@ const runNavigateBack = async (
 
   if (previous === undefined) {
     return fail('There is no previous page in the history.');
+  }
+
+  // Learn the tab's main frame before navigating: a same-document history entry (or a bfcache restore) can report a frame event without a new `Page.frameNavigated`, and the session needs the main frame id to attribute it.
+  try {
+    await session.send('Page.getFrameTree');
+  } catch {
+    // The navigation still proceeds; the session accepts frame events while the main frame id is unknown.
   }
 
   const watcher = beginPageLoadWatch(session, now, 'history');

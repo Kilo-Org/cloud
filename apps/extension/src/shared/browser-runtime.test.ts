@@ -105,6 +105,10 @@ const createFakeDebugger = (): FakeDebugger => {
         await promise;
       }
 
+      if (method === 'Page.navigate') {
+        return { frameId: 'main' };
+      }
+
       return method === 'Runtime.evaluate' ? { result: { type: 'number', value: 1 } } : {};
     },
   };

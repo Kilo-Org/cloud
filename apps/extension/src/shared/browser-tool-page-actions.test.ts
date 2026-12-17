@@ -214,7 +214,9 @@ describe('browser-tool-page-actions', () => {
   describe('browser_navigate', () => {
     it('navigates the selected tab and reports the final url and title', async () => {
       const tabs = tabsWithOnePage();
-      const { session, sends } = createFakeSession();
+      const { handlers, session, sends } = createFakeSession();
+
+      handlers.set('Page.navigate', () => ({ frameId: 'main' }));
 
       const result = await runPageBrowserTool(
         'kilo_browser_navigate',
@@ -250,7 +252,10 @@ describe('browser-tool-page-actions', () => {
       const tabs = tabsWithOnePage();
       const { handlers, session, methods } = createFakeSession();
 
-      handlers.set('Page.navigate', () => ({ errorText: 'net::ERR_NAME_NOT_RESOLVED' }));
+      handlers.set('Page.navigate', () => ({
+        errorText: 'net::ERR_NAME_NOT_RESOLVED',
+        frameId: 'main',
+      }));
 
       const result = await runPageBrowserTool(
         'kilo_browser_navigate',
@@ -280,7 +285,7 @@ describe('browser-tool-page-actions', () => {
         watcherCount,
       } = createWatchableSession();
 
-      handlers.set('Page.navigate', () => ({ loaderId: 'loader-1' }));
+      handlers.set('Page.navigate', () => ({ frameId: 'main', loaderId: 'loader-1' }));
 
       const { result: resultPromise, state } = trackSettlement(
         runPageBrowserTool('browser_navigate', { url: 'https://example.com/next' }, session, {
@@ -295,6 +300,13 @@ describe('browser-tool-page-actions', () => {
       expect(sendsAtWatch).toStrictEqual([0]);
       expect(state.settled).toBe(false);
 
+      // A load event before the navigation's own main-frame navigation is stale.
+      emitPageLoad('load');
+      emitPageLoad('navigated-within-document');
+      await flushPendingWork();
+      expect(state.settled).toBe(false);
+
+      emitPageLoad('frame-navigated');
       emitPageLoad('load');
 
       await expect(resultPromise).resolves.toStrictEqual({
@@ -311,7 +323,7 @@ describe('browser-tool-page-actions', () => {
       const { handlers, readyStatePolls, session, unsubscribeCount, watcherCount } =
         createWatchableSession();
 
-      handlers.set('Page.navigate', () => ({ loaderId: '' }));
+      handlers.set('Page.navigate', () => ({ frameId: 'main', loaderId: '' }));
 
       const result = await runPageBrowserTool(
         'browser_navigate',
@@ -334,7 +346,7 @@ describe('browser-tool-page-actions', () => {
       const { emitPageLoad, handlers, readyStatePolls, session, watcherCount } =
         createWatchableSession();
 
-      handlers.set('Page.navigate', () => ({ loaderId: 'loader-1' }));
+      handlers.set('Page.navigate', () => ({ frameId: 'main', loaderId: 'loader-1' }));
 
       const { result: resultPromise, state } = trackSettlement(
         runPageBrowserTool('browser_navigate', { url: 'https://example.com/next' }, session, {
@@ -358,12 +370,164 @@ describe('browser-tool-page-actions', () => {
       expect(watcherCount()).toBe(0);
     });
 
+    it('fails a Page.navigate response that is missing or lacks a frame id', async () => {
+      const tabs = tabsWithOnePage();
+      const { handlers, session } = createFakeSession();
+
+      // The session's send permits undefined; CDP always reports the target frame id.
+      handlers.set('Page.navigate', () => undefined);
+
+      const result = await runPageBrowserTool(
+        'browser_navigate',
+        { url: 'https://example.com/next' },
+        session,
+        { tabId: 1, tabsApi: tabs.tabsApi }
+      );
+
+      expect(result).toStrictEqual({
+        error:
+          'browser_navigate could not load https://example.com/next: the browser returned an invalid navigation response.',
+        ok: false,
+      });
+
+      handlers.set('Page.navigate', () => ({ loaderId: 'loader-1' }));
+
+      const missingFrameId = await runPageBrowserTool(
+        'browser_navigate',
+        { url: 'https://example.com/next' },
+        session,
+        { tabId: 1, tabsApi: tabs.tabsApi }
+      );
+
+      expect(missingFrameId).toStrictEqual({
+        error:
+          'browser_navigate could not load https://example.com/next: the browser returned an invalid navigation response.',
+        ok: false,
+      });
+    });
+
+    it('rejects an empty frame id in a Page.navigate response', async () => {
+      const tabs = tabsWithOnePage();
+      const { handlers, session } = createFakeSession();
+
+      handlers.set('Page.navigate', () => ({ frameId: '', loaderId: 'loader-1' }));
+
+      const result = await runPageBrowserTool(
+        'browser_navigate',
+        { url: 'https://example.com/next' },
+        session,
+        { tabId: 1, tabsApi: tabs.tabsApi }
+      );
+
+      expect(result).toStrictEqual({
+        error:
+          'browser_navigate could not load https://example.com/next: the browser returned an invalid navigation response.',
+        ok: false,
+      });
+    });
+
+    it('reports a navigation error even when another Page.navigate field is malformed', async () => {
+      const tabs = tabsWithOnePage();
+      const { handlers, session } = createFakeSession();
+
+      handlers.set('Page.navigate', () => ({
+        errorText: 'net::ERR_FAILED',
+        frameId: 42,
+        loaderId: 42,
+      }));
+
+      const result = await runPageBrowserTool(
+        'browser_navigate',
+        { url: 'https://missing.example.com/' },
+        session,
+        { tabId: 1, tabsApi: tabs.tabsApi }
+      );
+
+      expect(result).toStrictEqual({
+        error: 'browser_navigate could not load https://missing.example.com/: net::ERR_FAILED',
+        ok: false,
+      });
+    });
+
+    it('waits for a load event when Page.navigate reports a malformed loader id', async () => {
+      const tabs = tabsWithOnePage();
+      const { emitPageLoad, handlers, readyStatePolls, session, watcherCount } =
+        createWatchableSession();
+
+      handlers.set('Page.navigate', () => ({ frameId: 'main', loaderId: 42 }));
+
+      const { result: resultPromise, state } = trackSettlement(
+        runPageBrowserTool('browser_navigate', { url: 'https://example.com/next' }, session, {
+          tabId: 1,
+          tabsApi: tabs.tabsApi,
+        })
+      );
+
+      await flushPendingWork();
+      expect(state.settled).toBe(false);
+
+      emitPageLoad('frame-navigated');
+      emitPageLoad('load');
+
+      const outcome = await resultPromise;
+      expect(outcome.ok).toBe(true);
+      expect(readyStatePolls()).toBe(0);
+      expect(watcherCount()).toBe(0);
+    });
+
+    it('starts the page load timeout only once the navigation command has resolved', async () => {
+      vi.useFakeTimers();
+
+      try {
+        const tabs = tabsWithOnePage();
+        const base = createWatchableSession();
+        const navigationGate = Promise.withResolvers<void>();
+        const session: BrowserToolPageActionSession = {
+          ...base.session,
+          send: async (method, params) => {
+            if (method === 'Page.navigate') {
+              await navigationGate.promise;
+            }
+
+            return base.session.send(method, params);
+          },
+        };
+
+        base.handlers.set('Page.navigate', () => ({ frameId: 'main', loaderId: 'loader-1' }));
+
+        const { result: resultPromise, state } = trackSettlement(
+          runPageBrowserTool('browser_navigate', { url: 'https://example.com/next' }, session, {
+            tabId: 1,
+            tabsApi: tabs.tabsApi,
+          })
+        );
+
+        // The command is still in flight past the 15 s load timeout; the wait has not begun, so it must not settle.
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(state.settled).toBe(false);
+
+        navigationGate.resolve();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(state.settled).toBe(false);
+
+        base.emitPageLoad('frame-navigated');
+        base.emitPageLoad('load');
+
+        await expect(resultPromise).resolves.toStrictEqual({
+          ok: true,
+          value: { title: 'Example', url: 'https://example.com/' },
+        });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('unsubscribes its page load watcher when navigation fails', async () => {
       const tabs = tabsWithOnePage();
       const { handlers, readyStatePolls, session, unsubscribeCount, watcherCount } =
         createWatchableSession();
 
-      handlers.set('Page.navigate', () => ({ errorText: 'net::ERR_FAILED' }));
+      handlers.set('Page.navigate', () => ({ errorText: 'net::ERR_FAILED', frameId: 'main' }));
 
       const result = await runPageBrowserTool(
         'browser_navigate',
@@ -433,6 +597,12 @@ describe('browser-tool-page-actions', () => {
       await flushPendingWork();
       expect(state.settled).toBe(false);
 
+      // A stop event before the navigation's own main-frame navigation is stale.
+      emitPageLoad('stopped-loading');
+      await flushPendingWork();
+      expect(state.settled).toBe(false);
+
+      emitPageLoad('frame-navigated');
       emitPageLoad('stopped-loading');
 
       const outcome = await resultPromise;
@@ -440,6 +610,37 @@ describe('browser-tool-page-actions', () => {
       expect(readyStatePolls()).toBe(0);
       expect(unsubscribeCount()).toBe(1);
       expect(watcherCount()).toBe(0);
+    });
+
+    it('reads the frame tree before navigating back and continues when that read fails', async () => {
+      const tabs = tabsWithOnePage();
+      const { handlers, methods, session } = createFakeSession();
+
+      handlers.set('Page.getNavigationHistory', () => ({
+        currentIndex: 1,
+        entries: [
+          { id: 11, title: 'A', url: 'https://a.example.com/' },
+          { id: 22, title: 'B', url: 'https://b.example.com/' },
+        ],
+      }));
+      handlers.set('Page.getFrameTree', () => {
+        throw new Error('frame tree unavailable');
+      });
+
+      const result = await runPageBrowserTool('browser_navigate_back', {}, session, {
+        tabId: 1,
+        tabsApi: tabs.tabsApi,
+      });
+      const sent = methods();
+
+      expect(sent).toContain('Page.getFrameTree');
+      expect(sent.indexOf('Page.getFrameTree')).toBeLessThan(
+        sent.indexOf('Page.navigateToHistoryEntry')
+      );
+      expect(result).toStrictEqual({
+        ok: true,
+        value: { title: 'Example', url: 'https://example.com/' },
+      });
     });
 
     it('reports no previous page instead of navigating', async () => {

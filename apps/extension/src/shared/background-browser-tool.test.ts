@@ -123,6 +123,10 @@ const createFakeDebuggerApi = (
           : { result: { value: { title: 'Example', url: 'https://example.com/' } } };
       }
 
+      if (method === 'Page.navigate') {
+        return { frameId: 'main' };
+      }
+
       return {};
     },
   };

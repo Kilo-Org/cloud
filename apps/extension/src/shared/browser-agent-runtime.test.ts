@@ -2276,7 +2276,7 @@ describe('agent browser calls', () => {
           url: `${MAIN_ORIGIN}/invoice.pdf`,
         });
 
-        return {};
+        return { frameId: 'main' };
       },
     });
 

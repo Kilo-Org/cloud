@@ -1,4 +1,9 @@
-import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
+import {
+  STS_WEBHOOK_AGENT_INGEST_RUNTIME_ADMISSION,
+  type MintRequest,
+  type MintResult,
+} from '@kilocode/sts-contracts';
+import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import {
   BotRuntimeLinkResultSchema,
   UTS_AUTOMATION_RUNTIME_ADMISSION_PATH,
@@ -143,11 +148,25 @@ export function automationRuntimeLinkValidator(
     try {
       if ('requestId' in source) {
         if (!webhook) return 'unavailable';
-        const valid = await webhook.authorizeDispatch({
-          source,
-          cloudAgentSessionId: BotRuntimeSessionIdSchema.parse(cloudAgentSessionId),
-          phase,
-        });
+        let auth: string | undefined;
+        if (typeof binding?.mintTokens === 'function') {
+          const read = await readStsToken(
+            { mintTokens: binding.mintTokens.bind(binding) },
+            STS_WEBHOOK_AGENT_INGEST_RUNTIME_ADMISSION,
+            ctx,
+            { brokerProof: typeof brokerProof === 'function' ? brokerProof() : brokerProof }
+          );
+          if (read.kind !== 'token') return 'unavailable';
+          auth = read.token;
+        }
+        const valid = await webhook.authorizeDispatch(
+          {
+            source,
+            cloudAgentSessionId: BotRuntimeSessionIdSchema.parse(cloudAgentSessionId),
+            phase,
+          },
+          auth
+        );
         return valid ? 'valid' : 'invalid';
       }
       const response = await requestWorkGrantWeb(

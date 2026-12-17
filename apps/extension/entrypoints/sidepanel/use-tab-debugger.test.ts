@@ -69,7 +69,7 @@ vi.mock('#imports', () => ({
 }));
 
 // eslint-disable-next-line import/first
-import { LIST_INSPECTABLE_TABS_MESSAGE } from '@/src/shared/tab-debugger';
+import { EVAL_TAB_MESSAGE, LIST_INSPECTABLE_TABS_MESSAGE } from '@/src/shared/tab-debugger';
 // eslint-disable-next-line import/first
 import { getActiveTabId, useTabDebugger } from './use-tab-debugger';
 
@@ -174,6 +174,24 @@ describe('useTabDebugger hook', () => {
     await act(async () => {
       await pendingMessage;
     });
+    unmount();
+  });
+
+  it('reports a wrong-typed response as an error', async () => {
+    fixture.sendMessage.mockResolvedValueOnce({
+      ok: true,
+      result: { ok: true, value: 1 },
+      type: EVAL_TAB_MESSAGE,
+    });
+
+    const { result, unmount } = renderHook(() => useTabDebugger(), { wrapper: createWrapper() });
+
+    await vi.waitFor(() => {
+      expect(result.current.tabDebuggerError).toBe(
+        'Extension background returned the wrong response.'
+      );
+    });
+    expect(result.current.inspectableTabs).toStrictEqual([]);
     unmount();
   });
 

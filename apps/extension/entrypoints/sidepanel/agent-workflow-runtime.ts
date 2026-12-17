@@ -7,11 +7,8 @@ import {
 } from '@/src/shared/agent-workflows';
 import type { BrowserCaller } from '@/src/shared/browser-caller';
 import { releaseBrowserCaller } from './browser-tool-runtime';
-import {
-  CLAIM_TAB_MESSAGE,
-  EVAL_TAB_MESSAGE,
-  isTabDebuggerResponse,
-} from '@/src/shared/tab-debugger';
+import { sendTabDebuggerMessage } from './tab-debugger-message';
+import { CLAIM_TAB_MESSAGE, EVAL_TAB_MESSAGE } from '@/src/shared/tab-debugger';
 import type { EvalTabResult } from '@/src/shared/tab-debugger';
 
 /**
@@ -67,18 +64,18 @@ export const claimTab = async (
 
   try {
     const claim = (async (): Promise<boolean> => {
-      const response: unknown = await browser.runtime.sendMessage({
-        caller,
-        ...(from === undefined ? {} : { from }),
-        tabId,
-        type: CLAIM_TAB_MESSAGE,
-      });
+      try {
+        const response = await sendTabDebuggerMessage({
+          caller,
+          ...(from === undefined ? {} : { from }),
+          tabId,
+          type: CLAIM_TAB_MESSAGE,
+        });
 
-      if (!isTabDebuggerResponse(response) || !response.ok) {
+        return response.granted;
+      } catch {
         return false;
       }
-
-      return response.type === CLAIM_TAB_MESSAGE && response.granted;
     })();
 
     const granted = await Promise.race([claim, cancelled]);
@@ -124,25 +121,13 @@ export const evalInTab = async (
   caller: BrowserCaller
 ): Promise<EvalTabResult> => {
   try {
-    const response: unknown = await browser.runtime.sendMessage({
+    const response = await sendTabDebuggerMessage({
       caller,
       code,
       tabId,
       timeoutMs: WORKFLOW_PAGE_EVAL_TIMEOUT_MS,
       type: EVAL_TAB_MESSAGE,
     });
-
-    if (!isTabDebuggerResponse(response)) {
-      return { error: 'Extension background returned an invalid response.', ok: false };
-    }
-
-    if (!response.ok) {
-      return { error: response.error, ok: false };
-    }
-
-    if (response.type !== EVAL_TAB_MESSAGE) {
-      return { error: 'Extension background returned the wrong response.', ok: false };
-    }
 
     return response.result;
   } catch (error) {

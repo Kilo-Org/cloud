@@ -3,27 +3,12 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { z } from 'zod';
 import { getTabListQueryKey } from '@/src/shared/side-panel-query-options';
-import { LIST_INSPECTABLE_TABS_MESSAGE, isTabDebuggerResponse } from '@/src/shared/tab-debugger';
-import type {
-  InspectableTab,
-  TabDebuggerRequest,
-  TabDebuggerResponse,
-} from '@/src/shared/tab-debugger';
+import { LIST_INSPECTABLE_TABS_MESSAGE } from '@/src/shared/tab-debugger';
+import type { InspectableTab } from '@/src/shared/tab-debugger';
+import { sendTabDebuggerMessage } from './tab-debugger-message';
 
 const getErrorMessage = (error: unknown, fallback: string): string =>
   error instanceof Error ? error.message : fallback;
-
-const sendTabDebuggerRequest = async (
-  request: TabDebuggerRequest
-): Promise<TabDebuggerResponse> => {
-  const response: unknown = await browser.runtime.sendMessage(request);
-
-  if (!isTabDebuggerResponse(response)) {
-    return { error: 'Extension background returned an invalid response.', ok: false };
-  }
-
-  return response;
-};
 
 interface TabsQueryApi {
   readonly query: (queryInfo: {
@@ -63,17 +48,9 @@ export const useTabDebugger = () => {
   } = useQuery({
     queryFn: async () => {
       const [response, activeTabId] = await Promise.all([
-        sendTabDebuggerRequest({ type: LIST_INSPECTABLE_TABS_MESSAGE }),
+        sendTabDebuggerMessage({ type: LIST_INSPECTABLE_TABS_MESSAGE }),
         getActiveTabId(browser.tabs),
       ]);
-
-      if (!response.ok) {
-        throw new Error(response.error);
-      }
-
-      if (response.type !== LIST_INSPECTABLE_TABS_MESSAGE) {
-        throw new Error('Extension background returned the wrong response.');
-      }
 
       return { activeTabId, tabs: response.tabs };
     },

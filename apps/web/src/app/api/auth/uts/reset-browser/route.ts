@@ -10,9 +10,10 @@ import { presentedBrowserAuthorityCookies } from '@kilocode/web-shared/lib/uts-b
 /**
  * The reset page's button (`browserResetResponse`): expires every sign-in cookie this browser
  * presented (authority bindings and credentials, the UTS session and transaction cookies, the
- * NextAuth session chunks), then returns to sign-in. It writes no row and ends no session, so no
- * other browser is touched. Only a same-origin form submission is admitted: a cross-site POST
- * clears nothing.
+ * NextAuth session chunks), then hands off via a `200` page to sign-in. Ending the POST with a
+ * handoff page breaks the `form-action` CSP redirect chain before `/users/sign_in` redirects to
+ * the UTS issuer. It writes no row and ends no session, so no other browser is touched. Only a
+ * same-origin form submission is admitted: a cross-site POST clears nothing.
  */
 export async function POST(request: Request): Promise<Response> {
   const setup = existingBrowserSessionSetup();
@@ -28,8 +29,13 @@ export async function POST(request: Request): Promise<Response> {
     if (name === setup.cookies.session || name.startsWith(transactionPrefix)) names.add(name);
   }
   return browserSessionResponse({
-    status: 303,
-    location: `${setup.appOrigin}/users/sign_in`,
+    status: 200,
+    handoff: {
+      title: 'Continue to sign in',
+      message: 'This browser session was reset. Continue to sign in.',
+      destination: `${setup.appOrigin}/users/sign_in`,
+      appOrigin: setup.appOrigin,
+    },
     setCookies: [
       ...presentedBrowserAuthorityCookies(cookieHeader, setup.appOrigin.startsWith('https://')),
       ...[...names].map(name => clearedCookie(setup, name)),

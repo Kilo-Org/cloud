@@ -4,6 +4,7 @@ import {
   type BrowserSessionSetup,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { browserSessionCookieNames } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { utsHandoffContentSecurityPolicy } from '@kilocode/web-shared/lib/uts-bff/html-page';
 import { POST } from './route';
 
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
@@ -63,12 +64,17 @@ test.each<Record<string, string>>([
 });
 
 test.each<Record<string, string>>([{ origin }, { 'sec-fetch-site': 'same-origin' }])(
-  'a same-origin submission expires every sign-in cookie and returns to sign-in (%j)',
+  'a same-origin submission expires every sign-in cookie and hands off to sign-in (%j)',
   async headers => {
     const response = await reset(headers);
-    expect(response.status).toBe(303);
-    expect(response.headers.get('location')).toBe(`${origin}/users/sign_in`);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('location')).toBeNull();
+    expect(response.headers.get('content-type')).toBe('text/html; charset=utf-8');
     expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('content-security-policy')).toBe(utsHandoffContentSecurityPolicy());
+    const html = await response.text();
+    expect(html).toContain(`<meta http-equiv="refresh" content="0;url=${origin}/users/sign_in">`);
+    expect(html).toContain(`href="${origin}/users/sign_in"`);
     expect(response.headers.getSetCookie()).toEqual([
       `${live.name}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure`,
       `${ended.name}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure`,

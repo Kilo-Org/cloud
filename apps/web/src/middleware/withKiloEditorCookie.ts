@@ -11,8 +11,12 @@ export const withKiloEditorCookie: MiddlewareFactory = (nextMiddleware: NextMidd
     // editor `source` query must not make it set a cookie on those state-free responses. Next's
     // `skipTrailingSlashRedirect` lets the trailing-slash form reach the same handler.
     const pathname = request.nextUrl.pathname;
-    const isUtsStart = pathname === '/api/auth/uts/start' || pathname === '/api/auth/uts/start/';
-    if (source && result && !isUtsStart) {
+    const isUtsAuthBoundary =
+      pathname === '/api/auth/uts/start' ||
+      pathname === '/api/auth/uts/start/' ||
+      pathname === '/api/auth/uts/reset-browser' ||
+      pathname === '/api/auth/uts/reset-browser/';
+    if (source && result && !isUtsAuthBoundary) {
       // Wrap in NextResponse if needed so we can use the cookie API
       const response =
         result instanceof NextResponse ? result : NextResponse.next({ headers: result.headers });

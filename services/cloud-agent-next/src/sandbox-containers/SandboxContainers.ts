@@ -311,8 +311,8 @@ export class SandboxContainers extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     const container = this.ctx.container;
-    if (container?.running) {
-      void this.ctx.blockConcurrencyWhile(async () => {
+    void this.ctx.blockConcurrencyWhile(async () => {
+      if (container?.running) {
         try {
           await container.setInactivityTimeout(
             resolveControlPlaneTimers(this.env as { CONTROL_PLANE_TIMER_DIVISOR?: string }).sandbox
@@ -321,9 +321,7 @@ export class SandboxContainers extends DurableObject<Env> {
         } catch {
           // A rejected blockConcurrencyWhile callback resets the object.
         }
-      });
-    }
-    void this.ctx.blockConcurrencyWhile(async () => {
+      }
       try {
         const intent = await this.readTerminalStopIntent();
         if (intent !== undefined) {

@@ -255,9 +255,9 @@ describe('agents views render the signed-in identity data', () => {
     fireEvent.click(retryButton!);
 
     await waitFor(() => {
-      expect(container.textContent).toContain('a-org/a-private-repo');
+      expect(container.textContent).not.toContain('Repositories did not load.');
     });
-    expect(container.textContent).not.toContain('Repositories did not load.');
+    expect(container.textContent).toContain('a-org/a-private-repo');
   });
 
   it('renders query errors for the signed-in identity', async () => {

@@ -136,6 +136,7 @@ describe('isolated agent probe in the page', () => {
       runInPage('<body></body>', 'focused', {
         frameIdOf: () => 9,
         setup: window => {
+          // eslint-disable-next-line typescript/no-deprecated -- the probe handles legacy <frame> elements
           const frame = window.document.createElement('frame');
 
           frame.id = 'pay';

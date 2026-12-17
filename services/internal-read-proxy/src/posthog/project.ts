@@ -8,7 +8,8 @@ import type {
 import { z } from 'zod';
 import { redactSensitive } from '../upstream';
 
-const MAX_FLAG_NAME_CHARS = 120;
+const MAX_PROJECTED_TEXT_CHARS = 120;
+const MAX_PROJECTED_LIST_ITEMS = 100;
 
 function normalizePosthogStatus(raw: string): PosthogFlagStatusValue {
   const upper = raw.trim().toUpperCase();
@@ -18,10 +19,16 @@ function normalizePosthogStatus(raw: string): PosthogFlagStatusValue {
   return 'UNKNOWN';
 }
 
-function sanitizeFlagName(raw: string | null): string | null {
-  if (raw === null) return null;
-  const cleaned = redactSensitive(raw).trim();
-  return cleaned.length > MAX_FLAG_NAME_CHARS ? cleaned.slice(0, MAX_FLAG_NAME_CHARS) : cleaned;
+/**
+ * Free-text PostHog fields (names, tags, contexts, payload keys, variant keys) can hold emails or
+ * pasted credentials: every projected string except the identifier `key` is redacted and capped.
+ */
+function sanitizeText(raw: string): string {
+  return redactSensitive(raw).trim().slice(0, MAX_PROJECTED_TEXT_CHARS);
+}
+
+function sanitizeList(raw: readonly string[]): string[] {
+  return raw.slice(0, MAX_PROJECTED_LIST_ITEMS).map(sanitizeText);
 }
 
 /**
@@ -62,12 +69,15 @@ const FlagGroup = z
   .transform(group => ({
     rolloutPercentage: group.rollout_percentage,
     propertyCount: group.properties,
-    variant: group.variant,
+    variant: group.variant === null ? null : sanitizeText(group.variant),
   }));
 
 const MultivariateVariant = z
   .object({ key: z.string(), rollout_percentage: NullableNumber })
-  .transform(variant => ({ key: variant.key, rolloutPercentage: variant.rollout_percentage }));
+  .transform(variant => ({
+    key: sanitizeText(variant.key),
+    rolloutPercentage: variant.rollout_percentage,
+  }));
 
 const FlagFilters = z
   .object({
@@ -116,7 +126,7 @@ export const PosthogUpstreamFlagSchema = z
   .transform((flag): PosthogFlagProjection => ({
     id: flag.id,
     key: flag.key,
-    name: sanitizeFlagName(flag.name),
+    name: flag.name === null ? null : sanitizeText(flag.name),
     active: flag.active,
     archived: flag.archived,
     deleted: flag.deleted,
@@ -125,16 +135,16 @@ export const PosthogUpstreamFlagSchema = z
     createdAt: flag.created_at,
     updatedAt: flag.updated_at,
     lastCalledAt: flag.last_called_at,
-    tags: flag.tags,
+    tags: sanitizeList(flag.tags),
     evaluationRuntime: flag.evaluation_runtime,
-    evaluationContexts: flag.evaluation_contexts,
+    evaluationContexts: sanitizeList(flag.evaluation_contexts),
     isRemoteConfiguration: flag.is_remote_configuration,
     hasEncryptedPayloads: flag.has_encrypted_payloads,
     isUsedInReplaySettings: flag.is_used_in_replay_settings,
     experimentCount: flag.experiment_set,
     surveyCount: flag.surveys,
     earlyAccessFeatureCount: flag.features,
-    payloadKeys: Object.keys(flag.filters?.payloads ?? {}),
+    payloadKeys: sanitizeList(Object.keys(flag.filters?.payloads ?? {})),
     hasHoldout: flag.filters?.holdout !== undefined && flag.filters.holdout !== null,
     hasSuperGroups: (flag.filters?.super_groups?.length ?? 0) > 0,
     groups: flag.filters?.groups ?? [],

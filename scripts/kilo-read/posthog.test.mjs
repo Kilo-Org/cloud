@@ -90,5 +90,27 @@ test('PostHog table output lists flags and the next page offset', async t => {
   const text = cli.output.join('');
   assert.match(text, /beta-ui/);
   assert.match(text, /new-billing/);
-  assert.match(text, /Next page: --offset 2/);
+  assert.ok(text.includes('Next page: --limit 2 --offset 2\n'));
+});
+
+test('PostHog next-page hint repeats the active filters with shell-safe quoting', async t => {
+  setEnv(t, 'KILO_READ_POSTHOG_TOKEN', TOKEN);
+  const cli = proxy({ status: 'ok', durationMs: 1, count: 30, nextOffset: 20, flags: [] });
+  await cli.run(
+    'flags',
+    '--active',
+    'STALE',
+    '--search',
+    "it's beta; rm",
+    '--limit',
+    '10',
+    '--offset',
+    '10',
+    '--table'
+  );
+  assert.ok(
+    cli.output
+      .join('')
+      .includes("Next page: --active STALE --search 'it'\\''s beta; rm' --limit 10 --offset 20\n")
+  );
 });

@@ -88,7 +88,8 @@ export function posthogRoutes(
                 status: 'ok',
                 durationMs,
                 count,
-                nextOffset: end < count && end <= 10_000 ? end : null,
+                // An empty page cannot advance: repeating its offset would loop forever.
+                nextOffset: results.length > 0 && end < count && end <= 10_000 ? end : null,
                 flags: results,
               },
               rowCount: Math.min(results.length, INTERNAL_READ_PROXY_MAX_RESULT_ROWS),

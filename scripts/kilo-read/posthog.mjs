@@ -51,6 +51,11 @@ const POSTHOG_OPTIONS = {
   service: { type: 'string' },
 };
 
+/** Quotes a value for POSIX shells unless it is made only of shell-inert characters. */
+function shellQuote(value) {
+  return /^[A-Za-z0-9_.,:=@%+/-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
+}
+
 function parsePosthogArgs(args, defaultOrigin) {
   const { values, positionals, origin } = parseCommandArgs(args, defaultOrigin, {
     options: POSTHOG_OPTIONS,
@@ -132,7 +137,12 @@ export const POSTHOG_COMMANDS = {
         )}\n`
       );
       if (Number.isInteger(body.nextOffset)) {
-        stdout.write(`Next page: --offset ${body.nextOffset}\n`);
+        // Repeat the active filters so the hint fetches the next page of the same listing.
+        const filters = ['active', 'search', 'limit']
+          .filter(name => opts.params[name] !== undefined)
+          .map(name => `--${name} ${shellQuote(String(opts.params[name]))} `)
+          .join('');
+        stdout.write(`Next page: ${filters}--offset ${body.nextOffset}\n`);
       }
     },
   },

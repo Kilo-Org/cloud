@@ -248,6 +248,47 @@ describe('PostHog internal read proxy', () => {
     );
   });
 
+  it('returns a null next offset for an empty page even when the count says more remain', async () => {
+    const fetchUpstream = stubFetch(Response.json({ count: 10, next: null, results: [] }));
+    const result = await (await setup(fetchUpstream)).post(PATHS.posthogFlagsList, { offset: 0 });
+    expect(result.body).toEqual({
+      status: 'ok',
+      durationMs: expect.any(Number),
+      count: 10,
+      nextOffset: null,
+      flags: [],
+    });
+  });
+
+  it('redacts and caps tags, contexts, payload keys, and variant strings', async () => {
+    const fakeKey = ['phx', 'abcdefghijklmnopqrstuvwxyz123456'].join('_');
+    const fetchUpstream = stubFetch(
+      Response.json({
+        ...RAW_FLAG,
+        tags: ['owner owner@example.com', `key ${fakeKey}`, 'y'.repeat(300)],
+        evaluation_contexts: ['ctx owner@example.com'],
+        filters: {
+          groups: [{ rollout_percentage: 10, properties: [], variant: 'v owner@example.com' }],
+          payloads: { 'payload owner@example.com': 'value' },
+          multivariate: { variants: [{ key: 'mv owner@example.com', rollout_percentage: 100 }] },
+        },
+      })
+    );
+    const result = await (await setup(fetchUpstream)).post(PATHS.posthogFlagsGet, { flagId: 42 });
+    expect(result.status).toBe(200);
+    expect(result.text).not.toContain('owner@example.com');
+    expect(result.text).not.toContain(fakeKey);
+    expect(result.body).toMatchObject({
+      flag: {
+        tags: ['owner [email]', 'key [secret]', 'y'.repeat(120)],
+        evaluationContexts: ['ctx [email]'],
+        payloadKeys: ['payload [email]'],
+        groups: [{ rolloutPercentage: 10, propertyCount: 0, variant: 'v [email]' }],
+        multivariateVariants: [{ key: 'mv [email]', rolloutPercentage: 100 }],
+      },
+    });
+  });
+
   it('gets one flag with property values, payload values, and creator data stripped', async () => {
     const fetchUpstream = stubFetch(
       Response.json({ ...RAW_FLAG, filters: { ...RAW_FLAG.filters, holdout: { id: 1 } } })

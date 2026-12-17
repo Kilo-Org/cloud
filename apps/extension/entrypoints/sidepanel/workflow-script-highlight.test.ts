@@ -86,8 +86,8 @@ describe('workflow script line highlighting', () => {
     }
   });
 
-  it('ends single-line string literals at every ECMA-262 line terminator', () => {
-    for (const terminator of ['\n', '\r', '\r\n', '\u2028', '\u2029']) {
+  it('ends quoted string literals at every line-ending control character', () => {
+    for (const terminator of ['\n', '\r', '\r\n']) {
       const source = `const s = 'a${terminator}const b = 2;`;
       const spans = highlightScriptLine(source);
       expect(spans).toStrictEqual([
@@ -101,6 +101,24 @@ describe('workflow script line highlighting', () => {
         { text: ';', token: 'plain' },
       ]);
       expect(spans.map(span => span.text).join('')).toBe(source);
+    }
+  });
+
+  it('keeps U+2028 and U+2029 inside quoted and template string literals', () => {
+    for (const terminator of ['\u2028', '\u2029']) {
+      for (const source of [
+        `const s = 'a${terminator}//'; doSomething();`,
+        `const s = "a${terminator}//"; doSomething();`,
+        `const s = \`a${terminator}//\`; doSomething();`,
+      ]) {
+        const spans = highlightScriptLine(source);
+        expect(spans).toStrictEqual([
+          { text: 'const', token: 'keyword' },
+          { text: ' s = ', token: 'plain' },
+          { text: source.slice(10, source.indexOf(';')), token: 'string' },
+          { text: '; doSomething();', token: 'plain' },
+        ]);
+      }
     }
   });
 });

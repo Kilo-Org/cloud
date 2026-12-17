@@ -115,6 +115,19 @@ describe('WorkflowScriptDiff memoization', () => {
     expect(container.querySelector('code')?.textContent).toBe('// note\nconst a = 1;');
   });
 
+  it('surfaces line-ending-only differences as script changes', () => {
+    const { container } = render(
+      <Parent
+        newScript={'const a = 1;\nconst b = 2;'}
+        oldScript={'const a = 1;\r\nconst b = 2;'}
+        tick={0}
+      />
+    );
+    expect(container.textContent).toContain('Script changes');
+    expect(container.textContent).toContain('Line endings changed.');
+    expect(container.textContent).not.toContain('Script (unchanged)');
+  });
+
   it('normalizes non-LF line terminators in tooLarge previews', () => {
     const oldScript = lines(MAX_DIFF_LINES + 1, 'a');
     const newScript = lines(MAX_DIFF_LINES + 1, 'b').replaceAll('\n', '\u2029');

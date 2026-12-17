@@ -5,8 +5,13 @@
  *
  * The diff is line-based (split on ECMA-262 line terminator sequences) and
  * never looks inside a line, so the syntax highlighter can stay a separate
- * per-line module.
+ * per-line module. U+2028 and U+2029 stay inline while a quoted or template
+ * string literal is open: since ES2019 they are valid inside quoted string
+ * literals, so splitting on them could turn executable code after a string
+ * into a misleading comment row.
  */
+import { splitScriptLines } from './workflow-script-lines';
+
 export type ScriptDiffLineKind = 'context' | 'add' | 'del';
 // eslint-disable-next-line typescript-eslint/consistent-type-definitions -- AGENTS.md prefers type
 export type ScriptDiffLine = { kind: ScriptDiffLineKind; text: string };
@@ -14,6 +19,7 @@ export type ScriptDiffLine = { kind: ScriptDiffLineKind; text: string };
 export type ScriptDiffHunk = { header: string; lines: ScriptDiffLine[] };
 export type ScriptDiff =
   | { kind: 'unchanged' }
+  | { kind: 'lineEndings' }
   | { kind: 'tooLarge' }
   | { kind: 'hunks'; hunks: ScriptDiffHunk[] };
 
@@ -27,15 +33,11 @@ export type ScriptDiff =
 export const MAX_DIFF_LINES = 1200;
 export const DIFF_CONTEXT_LINES = 3;
 
-const LINE_TERMINATOR_PATTERN = /\r\n|[\r\n\u2028\u2029]/;
-
 /**
  * An empty script is an empty file: zero lines. A script ending in a line
  * terminator keeps the trailing empty line, so a trailing-newline-only change
  * still diffs as one changed line instead of being silently swallowed.
  */
-const splitScriptLines = (script: string): string[] =>
-  script === '' ? [] : script.split(LINE_TERMINATOR_PATTERN);
 
 type EditOp =
   | { kind: 'context'; oldIndex: number; newIndex: number }
@@ -175,7 +177,9 @@ export const buildUnifiedScriptDiff = (oldScript: string, newScript: string): Sc
     oldLines.length === newLines.length &&
     oldLines.every((line, index) => line === newLines[index])
   ) {
-    return { kind: 'unchanged' };
+    // Approval and storage hash the raw script, so CRLF/CR/LF changes are a
+    // New version even when the split line text is identical.
+    return { kind: 'lineEndings' };
   }
   if (oldLines.length > MAX_DIFF_LINES || newLines.length > MAX_DIFF_LINES) {
     return { kind: 'tooLarge' };

@@ -85,7 +85,7 @@ const DiffHunk = ({ hunk }: { hunk: ScriptDiffHunk }): JSX.Element => (
 );
 
 const normalizeLineTerminators = (script: string): string =>
-  script.replace(/\r\n|[\r\n\u2028\u2029]/g, '\n');
+  script.replaceAll(/\r\n|[\r\n\u2028\u2029]/g, '\n');
 
 const PlainScriptBlock = ({ script }: { script: string }): JSX.Element => (
   <CollapsibleCodeBlock code={normalizeLineTerminators(script)} forceExpanded={false} />
@@ -118,6 +118,16 @@ export const WorkflowScriptDiff = memo(function WorkflowScriptDiff({
     return (
       <div className="space-y-1">
         <p className={labelClass}>Script (unchanged)</p>
+        <PlainScriptBlock script={newScript} />
+      </div>
+    );
+  }
+
+  if (diff.kind === 'lineEndings') {
+    return (
+      <div aria-label="Script changes" className="space-y-1">
+        <p className={labelClass}>Script changes</p>
+        <p className={labelClass}>Line endings changed.</p>
         <PlainScriptBlock script={newScript} />
       </div>
     );

@@ -71,7 +71,7 @@ describe('build admission queue', () => {
   });
 });
 
-describe('build repository authority retirement', () => {
+describe('build repository authority', () => {
   function target(initial: BuildScmCell) {
     let cell = initial;
     return {
@@ -94,6 +94,17 @@ describe('build repository authority retirement', () => {
       expect(build.cell()).toBe(initial);
     }
   );
+
+  it('stores a renewal only from a current admission', async () => {
+    const build = target({} as BuildScmGrant);
+    const renewed = { renewed: true } as unknown as BuildScmGrant;
+    expect(() => scm.persist(build, renewed)).toThrow();
+    await scm.serial(async () => {
+      await Promise.resolve();
+      scm.persist(build, renewed);
+    });
+    expect(build.cell()).toBe(renewed);
+  });
 
   it('retires an issued grant once and stays retired', () => {
     const build = target({} as BuildScmGrant);

@@ -572,6 +572,31 @@ describe('repository aliases for Cloudflare builders', () => {
     expect((await status(h)).latestBuild).toMatchObject({ buildId, state: 'succeeded' });
   });
 
+  it('stores a renewed capability for the next request', async () => {
+    const h = await setup();
+    const { buildId, auth } = await readyBuild(h);
+    const alias = await deliveredAlias(h, auth);
+    const expired = Date.now() - 1_000;
+    await runInDurableObject(h.stub, async instance => {
+      const { store } = instance as unknown as { store: BuildStore };
+      // Expire the cached capability so the next request renews it at the broker.
+      const state = store.providerState(buildId) as {
+        scm: { scm: { capability: { issuedAt: number; expiresAt: number } } };
+      };
+      state.scm.scm.capability.issuedAt = expired - 1_000;
+      state.scm.scm.capability.expiresAt = expired;
+      store.setProviderState(buildId, state);
+    });
+    const request = await aliasRequest(h, alias);
+    expect(await resolveOutboundCredential(env, request)).toMatchObject({
+      credential: expect.any(String),
+    });
+    const stored = (await runInDurableObject(h.stub, instance =>
+      (instance as unknown as { store: BuildStore }).store.providerState(buildId)
+    )) as { scm: { scm: { capability: { expiresAt: number } } } };
+    expect(stored.scm.scm.capability.expiresAt).toBeGreaterThan(Date.now());
+  });
+
   it.each(['retirement', 'cancellation'] as const)(
     'does not restore authority when %s races a renewal',
     async fence => {

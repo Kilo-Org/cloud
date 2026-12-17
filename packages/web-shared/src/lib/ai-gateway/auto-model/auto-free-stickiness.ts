@@ -17,9 +17,8 @@ export const AUTO_FREE_STICKY_TTL_SECONDS = 60 * 60;
 export type AutoFreeStickiness = { key: RedisKey; model: string };
 
 /**
- * Keyed by the identity that also seeds the weighted pick: the session, else the user id, else the
- * client IP. Like that pick, it is not scoped to the caller; a remembered model is only used while
- * it is one of the reader's own eligible candidates.
+ * Keyed by the session, else the user id, else the client IP. Sessions are not scoped to the
+ * caller; a remembered model must still be one of the reader's own eligible candidates.
  */
 export function autoFreeStickyKey(routingIdentity: string): RedisKey {
   return autoFreeStickyModelRedisKey(sessionCacheDigest([routingIdentity]));
@@ -42,4 +41,16 @@ export function rememberAutoFreeStickyModel({ key, model }: AutoFreeStickiness):
   writeSessionCacheAfterResponse(CACHE, redis =>
     redis.set(key, model, { ex: AUTO_FREE_STICKY_TTL_SECONDS })
   );
+}
+
+// A concurrent request may already have pinned a different model by the time this failure arrives.
+const FORGET_FAILED_MODEL = `
+  if redis.call('GET', KEYS[1]) == ARGV[1] then
+    return redis.call('DEL', KEYS[1])
+  end
+  return 0
+`;
+
+export function forgetAutoFreeStickyModel({ key, model }: AutoFreeStickiness): void {
+  writeSessionCacheAfterResponse(CACHE, redis => redis.eval(FORGET_FAILED_MODEL, [key], [model]));
 }

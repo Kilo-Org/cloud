@@ -1,7 +1,6 @@
 import { eq } from 'drizzle-orm';
 import type { drizzle } from 'drizzle-orm/durable-sqlite';
 import { z } from 'zod';
-import { CURRENT_CAPABILITY_PREFIX } from '@kilocode/worker-utils/scm-capability-contract';
 import { isValidSandboxId } from '../../sandbox-id.js';
 import { parseControlPlaneCredential } from '../../sandbox-control/managed-credential.js';
 import {
@@ -9,13 +8,16 @@ import {
   grantScmAliases,
   grantScmEntries,
   shareMemberAliases,
-  selectScmEntry,
 } from '../../sandbox-control/session-credential-members.js';
+import {
+  addContainedScmEntryIssues,
+  containedScmAdditionalRepositorySchema,
+  containedScmGrantFields,
+  resolveContainedScmCredential,
+} from '../../sandbox-control/contained-scm-grant.js';
 import {
   canonicalRepositoryUrl,
   refreshScmCapability,
-  repositorySchema,
-  scmSchema,
   type AdditionalScmRepository,
 } from '../../sandbox-control/session-credentials.js';
 import { classifyScmAuthorization } from '../../scm-broker/authorization.js';
@@ -55,46 +57,15 @@ const workspaceScmShape = z
     userId: z.string().min(1).max(128),
     orgId: z.string().min(1).max(128).optional(),
     provider: z.enum(WORKSPACE_SCM_PROVIDERS),
-    containmentEnabled: z.literal(true),
-    outboundContainerId: z.string().min(1),
-    preparedAt: z.number().int().nonnegative(),
-    expiresAt: z.number().int().positive(),
-    repository: repositorySchema,
-    scm: scmSchema,
-    additionalRepositories: z
-      .array(
-        z
-          .object({
-            repository: repositorySchema.refine(repository => repository.type !== 'git'),
-            scm: scmSchema,
-          })
-          .strict()
-      )
-      .max(100)
-      .optional(),
+    ...containedScmGrantFields,
+    additionalRepositories: z.array(containedScmAdditionalRepositorySchema).max(100).optional(),
   })
   .strict();
 
 export const workspaceScmGrantSchema = workspaceScmShape.superRefine((grant, ctx) => {
   if (grant.expiresAt <= grant.preparedAt || !hasManagedScmCapability(grant))
     ctx.addIssue({ code: 'custom', message: 'Invalid workspace SCM authority' });
-  for (const entry of grantScmEntries(grant)) {
-    const alias = entry.scm.alias ? parseControlPlaneCredential(entry.scm.alias) : null;
-    if (
-      entry.repository.type !== entry.scm.purpose ||
-      entry.scm.nativeToken !== undefined ||
-      !entry.scm.capability ||
-      !entry.scm.capability.credential.startsWith(CURRENT_CAPABILITY_PREFIX[entry.scm.purpose]) ||
-      entry.scm.capability.outboundContainerId !== grant.outboundContainerId ||
-      alias?.sandboxId !== grant.sandboxId ||
-      alias.purpose !== entry.scm.purpose ||
-      (entry.repository.type === 'github' &&
-        (entry.repository.authentication !== 'managed' ||
-          entry.repository.accessPurpose !== 'workflow' ||
-          entry.repository.allowUserAuthorization))
-    )
-      ctx.addIssue({ code: 'custom', message: 'Invalid workspace repository authority' });
-  }
+  addContainedScmEntryIssues(grant, ctx, 'Invalid workspace repository authority');
 });
 export type WorkspaceScmGrant = z.infer<typeof workspaceScmGrantSchema>;
 
@@ -533,48 +504,12 @@ export async function resolveWorkspaceScmCredential(input: {
   deadlineAt: number;
   now?: number;
 }): Promise<{ grant: WorkspaceScmGrant; credential: string } | null> {
-  const now = input.now ?? Date.now();
-  const parsed = workspaceScmGrantSchema.safeParse(input.grant);
-  const alias = parseControlPlaneCredential(input.credential);
-  if (
-    !parsed.success ||
-    alias?.sandboxId !== parsed.data.sandboxId ||
-    input.outboundContainerId !== parsed.data.outboundContainerId ||
-    now < parsed.data.preparedAt ||
-    now >= parsed.data.expiresAt
-  )
-    return null;
-  try {
-    const url = new URL(input.url);
-    if (url.protocol !== 'https:' || url.username || url.password || url.hash) return null;
-    const entry = selectScmEntry(parsed.data, input.credential, url);
-    if (!entry || entry.scm.purpose !== alias.purpose || entry.repository.type === 'git')
-      return null;
-    const scm = await beforeDeadline(
-      refreshScmCapability(
-        input.env,
-        parsed.data,
-        entry.repository,
-        input.outboundContainerId,
-        now,
-        entry.scm
-      ),
-      input.deadlineAt
-    );
-    const grant = workspaceScmGrantSchema.parse({
-      ...parsed.data,
-      ...(entry.additionalIndex === undefined
-        ? { scm }
-        : {
-            additionalRepositories: parsed.data.additionalRepositories?.map((value, index) =>
-              index === entry.additionalIndex ? { ...value, scm } : value
-            ),
-          }),
-    });
-    return scm.capability ? { grant, credential: scm.capability.credential } : null;
-  } catch {
-    return null;
-  }
+  const { deadlineAt, ...rest } = input;
+  return resolveContainedScmCredential({
+    ...rest,
+    schema: workspaceScmGrantSchema,
+    bound: work => beforeDeadline(work, deadlineAt),
+  });
 }
 
 export type WorkspaceScmDatabase = ReturnType<typeof drizzle>;

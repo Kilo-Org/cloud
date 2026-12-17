@@ -44,6 +44,7 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
 import { LINKING_COOKIE_NAME, peekAccountLinkingSession } from '@/lib/account-linking-session';
+import getSignInCallbackUrl, { isValidCallbackPath } from '@/lib/getSignInCallbackUrl';
 import { NextRequest, NextResponse } from 'next/server';
 
 // GitHub recently started appending `&iss=https://github.com/login/oauth` to
@@ -257,11 +258,11 @@ async function retiredSignupEmailLink(request: NextRequest): Promise<string | nu
 }
 
 /** Authority reads that hold no session: the browser is signed out. */
-const SIGNED_OUT_AUTHORITY_KINDS: Readonly<Partial<Record<BrowserAuthorityRead['kind'], true>>> = {
-  ended: true,
-  stale: true,
-  unbound: true,
-};
+const SIGNED_OUT_AUTHORITY_KINDS: ReadonlySet<BrowserAuthorityRead['kind']> = new Set([
+  'ended',
+  'stale',
+  'unbound',
+]);
 
 async function handlerInner(
   request: NextRequest,
@@ -290,13 +291,14 @@ async function handlerInner(
       ? signInNotConfirmedResponse()
       : browserSessionResponse({ status: 503 });
   if (nextauth.length === 1 && action === 'session') return nonRenewingSession();
-  // NextAuth's error page and client logger touch no session, so any browser reaches them.
-  if (
-    nextauth.length === 1 &&
-    ((action === 'error' && request.method === 'GET') ||
-      (action === '_log' && request.method === 'POST'))
-  ) {
+  // NextAuth's error page touches no session, so any browser reaches it. The client logger is
+  // acknowledged without effect: its body is caller-controlled and must not reach server logs or
+  // the sign-in audit.
+  if (nextauth.length === 1 && action === 'error' && request.method === 'GET') {
     return nextAuthHttpHandler(request, context);
+  }
+  if (nextauth.length === 1 && action === '_log' && request.method === 'POST') {
+    return browserSessionResponse({ status: 204 });
   }
   // The provider-link client needs metadata and CSRF even when an app session already exists.
   if (
@@ -326,7 +328,7 @@ async function handlerInner(
         () => true
       ))
     ) &&
-    (!(await isScoped()) || SIGNED_OUT_AUTHORITY_KINDS[(await browserAuthority()).kind] === true);
+    (!(await isScoped()) || SIGNED_OUT_AUTHORITY_KINDS.has((await browserAuthority()).kind));
   // Browser sign-in starts at UTS, independent of any older session still on the request.
   if (
     action === 'signin' &&
@@ -348,7 +350,12 @@ async function handlerInner(
       try {
         const callback = new URL(callbackUrl, request.nextUrl.origin);
         if (callback.origin === request.nextUrl.origin) {
-          callbackPath = safeReturnPath(callback.pathname + callback.search);
+          const path = callback.pathname + callback.search;
+          // An allowed API destination (a pending link, an integration connect) returns through
+          // the after-sign-in page, since a return path never names an API route itself.
+          callbackPath =
+            safeReturnPath(path) ??
+            (isValidCallbackPath(path) ? getSignInCallbackUrl({ callbackPath: path }) : null);
         }
       } catch {
         // A malformed callback must not stop sign-in.

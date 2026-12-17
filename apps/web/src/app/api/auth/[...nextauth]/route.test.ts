@@ -548,19 +548,61 @@ describe('GET /api/auth/[...nextauth]', () => {
     }
   );
 
-  test.each([
-    ['GET', 'error'],
-    ['POST', '_log'],
-  ] as const)('a scoped browser reaches NextAuth %s /%s', async (method, action) => {
-    const request = new NextRequest(`https://app.kilo.ai/api/auth/${action}`, {
-      method,
-      headers: { cookie: 'kilo-web-authority-fixture=value' },
-      ...(method === 'POST' ? { body: new URLSearchParams({ level: 'error' }) } : {}),
-    });
-    const response = await (method === 'GET' ? GET : POST)(request, context([action]));
+  test('a scoped browser reaches the NextAuth error page', async () => {
+    const response = await GET(
+      new NextRequest('https://app.kilo.ai/api/auth/error?error=Configuration', {
+        headers: { cookie: 'kilo-web-authority-fixture=value' },
+      }),
+      context(['error'])
+    );
     expect(response.status).toBe(200);
     expect(mockNextAuthHttpHandler).toHaveBeenCalledTimes(1);
   });
+
+  test.each(['', 'kilo-web-authority-fixture=value'])(
+    'the client logger is acknowledged without reaching NextAuth (cookie: %p)',
+    async cookie => {
+      const response = await POST(
+        new NextRequest('https://app.kilo.ai/api/auth/_log', {
+          method: 'POST',
+          headers: { cookie },
+          body: new URLSearchParams({
+            level: 'error',
+            code: 'OAUTH_CALLBACK_ERROR',
+            message: 'forged',
+          }),
+        }),
+        context(['_log'])
+      );
+      expect(response.status).toBe(204);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(mockNextAuthHttpHandler).not.toHaveBeenCalled();
+    }
+  );
+
+  test.each([
+    [
+      '/api/auth/pending-link/complete',
+      '/users/after-sign-in?callbackPath=%2Fapi%2Fauth%2Fpending-link%2Fcomplete',
+    ],
+    ['/api/secret', null],
+  ])(
+    'a plain provider sign-in POST to %s keeps only an allowed API destination',
+    async (path, callbackPath) => {
+      const response = await POST(
+        new NextRequest('https://app.kilo.ai/api/auth/signin/google', {
+          method: 'POST',
+          headers: { origin: 'https://app.kilo.ai' },
+          body: new URLSearchParams({ callbackUrl: `https://app.kilo.ai${path}` }),
+        }),
+        context(['signin', 'google'])
+      );
+      expect(response.status).toBe(303);
+      const location = new URL(response.headers.get('location') ?? '');
+      expect(location.pathname).toBe('/api/auth/uts/start');
+      expect(location.searchParams.get('callbackPath')).toBe(callbackPath);
+    }
+  );
 
   test.each(['email'])('an unbound %s POST cannot start a legacy sign-in', async provider => {
     const response = await POST(

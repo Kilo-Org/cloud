@@ -51,7 +51,7 @@ export async function exchangeWorkloadOidcToken(params: {
   utsIssuer: string;
   request: WorkloadOidcExchangeRequest;
   signInferenceToken: SignWorkloadInferenceToken;
-  isServiceAccountActive?: (orgId: string, botUserId: string) => Promise<boolean>;
+  isServiceAccountActive: (orgId: string, botUserId: string) => Promise<boolean>;
   fetchImpl?: typeof fetch;
 }): Promise<WorkloadOidcMintResult | WorkloadOidcMintError> {
   const { store, utsIssuer, request, signInferenceToken, isServiceAccountActive, fetchImpl } =
@@ -207,19 +207,14 @@ export async function exchangeWorkloadOidcToken(params: {
     Math.max(UTS_OIDC_MIN_TTL_SECONDS, requestedTtl)
   );
 
-  if (isServiceAccountActive) {
-    const accountActive = await isServiceAccountActive(
-      matchedPolicy.orgId,
-      matchedPolicy.botUserId
-    );
-    if (!accountActive) {
-      return {
-        ok: false,
-        status: 400,
-        error: 'invalid_grant',
-        description: 'Service account is suspended or deleted',
-      };
-    }
+  const accountActive = await isServiceAccountActive(matchedPolicy.orgId, matchedPolicy.botUserId);
+  if (!accountActive) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'invalid_grant',
+      description: 'Service account is suspended or deleted',
+    };
   }
 
   const stillActive = await touchOidcPolicyLastUsed(store, matchedPolicy.id);

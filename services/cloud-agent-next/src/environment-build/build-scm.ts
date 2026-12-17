@@ -122,7 +122,14 @@ export function createAdmissionQueue() {
   function assertTurn(): void {
     if (turns.getStore()?.expired !== false) throw new Error('Build admission expired');
   }
-  return { serial, assertTurn };
+  /**
+   * True only inside a queued admission whose turn expired. Its caller already received an error,
+   * so its late result must change nothing. Work outside the queue is never expired.
+   */
+  function expired(): boolean {
+    return turns.getStore()?.expired === true;
+  }
+  return { serial, assertTurn, expired };
 }
 
 /** Issuance, delivery and retirement of build repository aliases, the same on every provider. */
@@ -154,6 +161,8 @@ export function createBuildScm(deps: {
   return {
     /** Serializes the admissions of this Durable Object's builds. */
     serial: queue.serial,
+    /** True only inside an admission that outlived its turn; it must not change the build. */
+    admissionExpired: queue.expired,
     /**
      * Repository sources with aliases, never provider tokens. The grant is issued once and persisted
      * before any alias leaves the Durable Object; a repeated call returns the same aliases.

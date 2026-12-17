@@ -83,13 +83,19 @@ export function createAwsEnvironmentBuildServices(
   deps: AwsBuildContextDeps,
   ctx?: SecretsExecutionContext
 ) {
-  const contexts = createAwsBuildContexts(deps);
-  const ec2 = createAwsEc2BuilderLifecycle(deps.env, deps.now, ctx);
   const scm = createBuildScm({
     env: deps.env,
     transaction: write => deps.transaction(write),
-    now: contexts.now,
+    now: deps.now ?? Date.now,
   });
+  const contexts = createAwsBuildContexts({
+    ...deps,
+    // An admission that outlived its turn answers no one; its late refusal must not stop the build.
+    refuse: async (buildId, reason) => {
+      if (!scm.admissionExpired()) await deps.refuse(buildId, reason);
+    },
+  });
+  const ec2 = createAwsEc2BuilderLifecycle(deps.env, deps.now, ctx);
   /** The AWS builder presents its per-build sandbox id; its stack proxy proves the allocation. */
   function scmTarget(initial: AwsPinnedBuild): BuildScmTarget {
     const { allocation, build } = initial;

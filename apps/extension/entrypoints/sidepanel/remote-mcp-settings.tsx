@@ -464,9 +464,16 @@ export const RemoteMcpSettings = (): JSX.Element => {
   const [connectingIds, setConnectingIds] = useState<readonly string[]>([]);
 
   useEffect(() => {
+    let cancelled = false;
     void (async () => {
-      setStore(await loadRemoteMcpStore(storage));
+      const loaded = await loadRemoteMcpStore(storage);
+      if (!cancelled) {
+        setStore(loaded);
+      }
     })();
+    return () => {
+      cancelled = true;
+    };
   }, [setStore]);
 
   const connectServer = async (server: RemoteMcpServer): Promise<void> => {

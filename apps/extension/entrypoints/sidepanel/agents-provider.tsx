@@ -84,9 +84,31 @@ export const ExtensionAgentsProvider = ({
     if (!isActive) {
       return;
     }
-    const { userWebConnection: uwc } = ref.current!;
-    return uwc.retain();
+    const current = ref.current;
+    if (current === null) {
+      return;
+    }
+    return current.userWebConnection.retain();
   }, [isActive]);
+
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      const current = ref.current;
+      if (current === null) {
+        return;
+      }
+      queueMicrotask(() => {
+        if (mountedRef.current) {
+          return;
+        }
+        current.manager.destroy();
+        current.userWebConnection.destroy();
+      });
+    };
+  }, []);
 
   return (
     <JotaiProvider store={ref.current.store}>

@@ -1,7 +1,7 @@
 /* eslint-disable max-lines -- the persisted-event migration table is one cohesive unit; splitting it would scatter the union's cases. */
 import { storage } from '#imports';
 import { useQuery } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import { conversationEventsSchema, storedConversationsSchema } from './agent-conversation-schemas';
 import { scopedStoreKey } from '@/src/shared/account-scope';
@@ -263,21 +263,28 @@ export const toPersistedConversationStore = (
   })),
 });
 
+interface LoadedConversationStore {
+  readonly store: StoredAgentConversationStore;
+  readonly hasLegacyStore: boolean;
+}
+
 const loadStoredConversationStore = async (
   createDefaultEvents: () => AgentConversationEvent[]
-): Promise<StoredAgentConversationStore> => {
+): Promise<LoadedConversationStore> => {
   const storedConversations = normalizeStoredConversationStore(
     await storage.getItem(conversationStoreKey())
   );
-  const legacyEvents = normalizeConversationEvents(
-    await storage.getItem(legacyConversationStoreKey())
-  );
+  const legacyValue = await storage.getItem(legacyConversationStoreKey());
+  const legacyEvents = normalizeConversationEvents(legacyValue);
 
-  return normalizeStoredConversations({
-    defaultEvents: createDefaultEvents(),
-    legacyEvents,
-    store: storedConversations,
-  });
+  return {
+    hasLegacyStore: legacyValue !== null && legacyValue !== undefined,
+    store: normalizeStoredConversations({
+      defaultEvents: createDefaultEvents(),
+      legacyEvents,
+      store: storedConversations,
+    }),
+  };
 };
 
 export const useStoredAgentConversations = (
@@ -301,17 +308,34 @@ export const useStoredAgentConversations = (
     queryFn: () => loadStoredConversationStore(createDefaultEvents),
     queryKey: conversationStoreQueryKey,
   });
+  const hasLegacyStoreRef = useRef(false);
   useEffect(() => {
     if (isSuccess && loadedStore !== undefined) {
-      setStore(loadedStore);
+      hasLegacyStoreRef.current = loadedStore.hasLegacyStore;
+      setStore(loadedStore.store);
       setIsLoaded(true);
     }
   }, [isSuccess, loadedStore]);
   useEffect(() => {
-    if (isLoaded) {
-      void storage.setItem(conversationStoreKey(), toPersistedConversationStore(store));
-      void storage.removeItem(legacyConversationStoreKey());
+    if (!isLoaded) {
+      return;
     }
+    void (async () => {
+      try {
+        await storage.setItem(conversationStoreKey(), toPersistedConversationStore(store));
+      } catch {
+        return;
+      }
+      if (!hasLegacyStoreRef.current) {
+        return;
+      }
+      hasLegacyStoreRef.current = false;
+      try {
+        await storage.removeItem(legacyConversationStoreKey());
+      } catch {
+        // The migrated store is already persisted; a failed cleanup must not reject.
+      }
+    })();
   }, [isLoaded, store]);
   return [store, setStore, isLoaded, isSuccess || isError];
 };

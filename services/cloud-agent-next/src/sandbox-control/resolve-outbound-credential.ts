@@ -1,6 +1,6 @@
 import { parseControlPlaneCredential } from '../shared/control-plane-credential.js';
 import { getSandboxControlStub } from './stub.js';
-import { builderNetworkSecretEnvironmentId } from '../network-secrets/builder-scope.js';
+import { builderCredentialEnvironmentId } from '../network-secrets/builder-scope.js';
 
 export async function resolveOutboundCredential(
   env: Cloudflare.Env,
@@ -8,8 +8,9 @@ export async function resolveOutboundCredential(
 ): Promise<unknown> {
   const parsed = parseControlPlaneCredential(input.credential);
   if (!parsed) return null;
-  const builderEnvironmentId =
-    parsed.purpose === 'secret' ? builderNetworkSecretEnvironmentId(parsed.sandboxId) : null;
+  // An environment builder's network secrets and repository aliases resolve in its build object.
+  const builderEnvironmentId = builderCredentialEnvironmentId(parsed.sandboxId);
+  if (builderEnvironmentId !== null && parsed.purpose === 'kilo') return null;
   const sanitize = (error: unknown) =>
     Object.assign(new Error('Control-plane authorization unavailable'), {
       retryable: error instanceof Error && Reflect.get(error, 'retryable') === true,

@@ -433,7 +433,41 @@ describe('classifyAdmissionPayload', () => {
     expect(result).toEqual({ ok: false, reason: expected });
   });
 
-  test('refuses an Android payload that is not a five-segment JWE without a decode', () => {
+  test.each([
+    ['a Standard Integrity opaque token', 'A'.repeat(120)],
+    ['a dotted Standard Integrity token', `${'A'.repeat(60)}.${'B'.repeat(60)}`],
+    ['a classic five-segment JWE', ['a', 'b', 'c', 'd', 'e'].map(s => s.repeat(30)).join('.')],
+  ])('admits %s for the Play Integrity decode', (_label, payload) => {
+    expect(
+      classifyAdmissionPayload({
+        platform: 'android',
+        kind: 'assertion',
+        challenge: 'ch1',
+        payload,
+      })
+    ).toMatchObject({ ok: true });
+  });
+
+  test.each([
+    ['too short', 'A'.repeat(99)],
+    ['whitespace', `${'A'.repeat(60)} ${'B'.repeat(60)}`],
+    ['a control character', `${'A'.repeat(60)}\n${'B'.repeat(60)}`],
+    ['a non-base64url character', `${'A'.repeat(60)}+${'B'.repeat(60)}`],
+    ['an empty segment', `${'A'.repeat(60)}..${'B'.repeat(60)}`],
+    ['a leading dot', `.${'A'.repeat(120)}`],
+    ['a trailing dot', `${'A'.repeat(120)}.`],
+  ])('refuses an Android payload with %s without a decode', (_label, payload) => {
+    expect(
+      classifyAdmissionPayload({
+        platform: 'android',
+        kind: 'assertion',
+        challenge: 'ch1',
+        payload,
+      })
+    ).toEqual({ ok: false, reason: 'payload_invalid' });
+  });
+
+  test('refuses an Android payload that cannot be a Play Integrity token without a decode', () => {
     expect(
       classifyAdmissionPayload({
         platform: 'android',

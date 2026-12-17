@@ -62,9 +62,11 @@ export async function executeAxiomIngestBilling(args: {
   const deadlineMs = startedAtMs + timeoutMs;
 
   return await withTimeoutSignal(timeoutMs, async signal => {
+    // Call unbound: workerd's global fetch throws "Illegal invocation" when `this` is `args`.
+    const { fetchImpl } = args;
     let response: Response;
     try {
-      response = await args.fetchImpl(AXIOM_QUERY_URL, {
+      response = await fetchImpl(AXIOM_QUERY_URL, {
         method: 'POST',
         redirect: 'manual',
         headers: {

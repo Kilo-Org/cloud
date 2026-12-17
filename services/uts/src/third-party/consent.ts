@@ -197,7 +197,8 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
                     : await store.exactConsentedOrganizations(
                         session.accountId,
                         client.clientId,
-                        pending.scopes
+                        pending.scopes,
+                        pending.resources
                       );
                 return { picker, sessionNeedsStepUp, hasPasskey, consentedOrgs };
               })
@@ -307,6 +308,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
           clientId: client.clientId,
           orgId: pending.orgHint,
           scopes: pending.scopes,
+          ...(pending.resources !== undefined && { resources: pending.resources }),
           ...(selected !== undefined && {
             selectedOrganizationBrowser: {
               sessionId: session.sessionId,
@@ -333,8 +335,34 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
       return await view('ask');
     };
 
+    // OIDC Core 3.1.2.6 `prompt=none`: never a page. Only a consent the account already holds,
+    // returning over HTTPS without the confirm page's POST, approves; anything else is an error.
+    if (pending.oidc?.promptNone === true) {
+      if (preregistered) return { status: 'refused', error: 'consent_required' };
+      let consentId: string | null;
+      try {
+        consentId = await existing();
+      } catch (error) {
+        return {
+          status: 'refused',
+          error:
+            classifyFailure(error, 'consent') === 'retryable'
+              ? 'temporarily_unavailable'
+              : 'server_error',
+        };
+      }
+      if (consentId === null) return { status: 'refused', error: 'consent_required' };
+      if (client.redirectKind !== 'https') {
+        return { status: 'refused', error: 'interaction_required' };
+      }
+      return approved(session, pending, consentId);
+    }
+
     if (request.method !== 'POST') {
-      if (new URL(request.url).searchParams.get('prompt') === 'consent') {
+      if (
+        new URL(request.url).searchParams.get('prompt')?.split(' ').includes('consent') ??
+        false
+      ) {
         const retryOrgRaw = new URL(request.url).searchParams.get(RETRY_ORG_PARAM);
         const retrySubmitted =
           retryOrgRaw === null
@@ -604,6 +632,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
           orgId,
           scopes: pending.scopes,
           serviceAccountId,
+          ...(pending.resources !== undefined && { resources: pending.resources }),
         })
       );
     } catch (error) {

@@ -51,6 +51,7 @@ const PROBE = probeOf({
 const PAY_FRAME: ScriptingSnapshotPart = {
   frames: [],
   lines: ['- textbox "Card" [ref=e3]', '- text: PAY-MARKER'],
+  origin: 'https://pay.example.com',
   refs: [{ ref: 'e3', selector: 'body > input' }],
 };
 
@@ -120,6 +121,7 @@ describe('scripting snapshot frame splice', () => {
     const shopFrame: ScriptingSnapshotPart = {
       frames: [{ depth: 0, line: 1, owner: 0, ref: 'e4' }],
       lines: ['- textbox "Coupon" [ref=e3]', '- iframe [ref=e4]'],
+      origin: 'https://shop.example.com',
       refs: [
         { ref: 'e3', selector: 'body > input' },
         { ref: 'e4', selector: 'body > iframe' },
@@ -128,6 +130,7 @@ describe('scripting snapshot frame splice', () => {
     const payFrame: ScriptingSnapshotPart = {
       frames: [],
       lines: ['- textbox "Card" [ref=e5]'],
+      origin: 'https://pay.example.com',
       refs: [{ ref: 'e5', selector: 'body > input' }],
     };
     const parts = new Map([
@@ -263,6 +266,7 @@ describe('scripting snapshot frame splice', () => {
     const huge: ScriptingSnapshotPart = {
       frames: [],
       lines: Array.from({ length: MAX_BROWSER_TOOL_SNAPSHOT_LINES + 10 }, () => '- text: x'),
+      origin: 'https://pay.example.com',
       refs: [],
     };
     const readFrame = vi.fn(async (_frameId: number) => huge);
@@ -279,6 +283,57 @@ describe('scripting snapshot frame splice', () => {
     );
     // The line budget is spent by the first frame, so the second is not read.
     expect(readFrame.mock.calls.map(([frameId]) => frameId)).toStrictEqual([10]);
+  });
+
+  it('withholds a child frame whose executed origin differs from the probed one', async () => {
+    const readFrame = vi.fn(async () => ({
+      ...PAY_FRAME,
+      origin: 'https://shop.example.com',
+    }));
+
+    await expect(
+      spliceScriptingFrames(
+        MAIN,
+        undefined,
+        scopeOf(PROBE, readFrame, ['https://shop.example.com', 'https://pay.example.com'])
+      )
+    ).resolves.toStrictEqual({
+      lines: [
+        '- heading "Shop"[level=1]',
+        '- main',
+        '  - iframe [ref=e1] [origin withheld: https://pay.example.com]',
+        '  - iframe [ref=e2] [origin withheld: https://ads.example.com]',
+      ],
+      readableFrameRefs: [],
+      refs: [],
+    });
+  });
+
+  it.each([
+    ['missing', { frames: [], lines: PAY_FRAME.lines, refs: PAY_FRAME.refs }],
+    ['empty', { ...PAY_FRAME, origin: '' }],
+    ['ungranted', { ...PAY_FRAME, origin: 'https://evil.example.com' }],
+  ])('withholds a child frame whose executed origin is %s', async (_name, inner) => {
+    await expect(
+      spliceScriptingFrames(
+        MAIN,
+        undefined,
+        scopeOf(
+          PROBE,
+          vi.fn(async () => inner),
+          ['https://shop.example.com', 'https://pay.example.com']
+        )
+      )
+    ).resolves.toStrictEqual({
+      lines: [
+        '- heading "Shop"[level=1]',
+        '- main',
+        '  - iframe [ref=e1] [origin withheld: https://pay.example.com]',
+        '  - iframe [ref=e2] [origin withheld: https://ads.example.com]',
+      ],
+      readableFrameRefs: [],
+      refs: [],
+    });
   });
 
   it('splices the child frames of the frame a targeted snapshot starts in', async () => {

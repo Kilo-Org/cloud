@@ -62,11 +62,16 @@ export type TokenRefusals = {
   now: () => number;
 };
 
+/** The logged reference of a third-party client id: its hash, never the caller-supplied URL. */
+export async function thirdPartyClientReference(clientId: string): Promise<string> {
+  return `sha256:${base64url(await sha256(clientId))}`;
+}
+
 /** The client reference of a refusal: raw for a first-party id, its hash for a third party's. */
 async function clientReference(refusal: TokenRefusal): Promise<string> {
   return refusal.clientKind === 'first_party'
     ? await auditClientId(refusal.clientId)
-    : `sha256:${base64url(await sha256(refusal.clientId))}`;
+    : await thirdPartyClientReference(refusal.clientId);
 }
 
 async function writeTokenRefusal(

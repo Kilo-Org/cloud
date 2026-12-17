@@ -7,6 +7,7 @@ import type {
   AutoTopUpConfig,
 } from '@kilocode/db/schema';
 import type { describePaymentMethods } from '@kilocode/web-shared/lib/admin-utils-serverside';
+import type { UtsRecoveryState } from '@/lib/user/uts-recovery-state';
 import { OrganizationSchema } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { type BalanceForUser } from '@kilocode/web-shared/lib/user/balance';
 import type { PaginationMetadata } from '@kilocode/web-shared/types/pagination';
@@ -50,7 +51,9 @@ export type UserDetailProps = UserTableProps &
   UserOrganizationMembershipProps &
   HasAutoTopUpConfig &
   HasSSOProtectedDomain &
-  HasLoginMethods;
+  HasLoginMethods & {
+    uts_recovery_state: UtsRecoveryState;
+  };
 export type UsersApiResponse = {
   users: UserTableProps[];
   pagination: PaginationMetadata;

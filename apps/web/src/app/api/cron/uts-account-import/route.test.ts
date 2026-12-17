@@ -78,6 +78,15 @@ it('denies authorization when the selected secret source fails, even if env matc
   expect((await cron(request(validAuthorization))).status).toBe(401);
 });
 
+it('answers a retryable 503, never 401, when the cron secret cannot be read', async () => {
+  // A selected secret the bundle does not carry: the read fails with SecretUnavailableError.
+  installServerSecretRead(Object.assign(async () => '', { fromSts: () => true }));
+  const response = await cron(request(validAuthorization));
+  expect(response.status).toBe(503);
+  expect(response.headers.get('Retry-After')).toBe('30');
+  expect(drainUtsAccounts).not.toHaveBeenCalled();
+});
+
 it('short-circuits when off, including before secret access or telemetry', async () => {
   const read = jest.fn(async () => syntheticSecret);
   installServerSecretRead(read);

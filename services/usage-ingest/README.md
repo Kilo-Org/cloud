@@ -818,10 +818,10 @@ One run (`scheduled`, cron `*/5 * * * *`):
    call from a client made for that run, over the instance's identity: the run's own mint never
    shares it, a client answers a denial from memory for 60 s (`DENIED_RECHECK_MS`) so a shared
    client could skip STS, and no denial or backoff state outlives the run.
-   usage-ingest waits 80 s for the answer: the route's slowest run is a 5 s key-set fetch, a
+   usage-ingest waits 82.5 s for the answer: the route's slowest run is a 7.5 s key-set fetch, a
    30 s mint attempt (both tries after an identity refusal end within it), then four 10 s calls
    here with the 30 s denied mint running alongside them, then a 2 s write of the held tokens
-   (their read runs alongside the mint), 77 s, and its `maxDuration` is 90 s.
+   (their read runs alongside the mint), 79.5 s, and its `maxDuration` is 90 s.
 4. Writes one `scheduled_job.completed` line (job `usage_ingest.sts_canary`): `outcome`
    `succeeded` only when every check passed, with `mint_result`, `web_status`, and
    `<check>_result`/`_status` for `outbound`, `negative_wrong_audience`, `negative_forged`,

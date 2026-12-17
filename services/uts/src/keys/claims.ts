@@ -1,14 +1,21 @@
 import {
   KILO_API_MCP_CALL_SCOPE,
   isPersonalRuntimeControlScope,
+  UTS_SERVICE_NAME_PATTERN,
   UtsAccessTokenClaimsSchema,
   UtsProcedureTargetSchema,
 } from '@kilocode/uts-contracts';
-import type { z } from 'zod';
+import { z } from 'zod';
 
 /** Design 5.7 header: `alg: EdDSA`, `typ: at+jwt`, and the signing key's `kid`. */
 export const UTS_TOKEN_ALG = 'EdDSA';
 export const UTS_TOKEN_TYPE = 'at+jwt';
+
+/** OIDC Core 2: an ID token is a plain JWT, signed with the same `EdDSA` keys as access tokens. */
+export const UTS_ID_TOKEN_TYPE = 'JWT';
+
+/** The longest lifetime of a UTS ID token. */
+export const UTS_MAX_ID_TOKEN_LIFETIME_SECONDS = 10 * 60;
 
 /**
  * The longest lifetime any UTS-signed token has: the bench CI bot token, the bot token and the
@@ -74,3 +81,49 @@ export const SignableClaimsSchema = UtsAccessTokenClaimsSchema.refine(
     'lifetime over the UTS maximum'
   );
 export type SignableClaims = z.infer<typeof SignableClaimsSchema>;
+
+const IdTokenNumericDateSchema = z.number().int().positive();
+
+/**
+ * The claims of a UTS ID token, exactly (OIDC Core 2 and 3.1.3.6): `iss sub aud iat exp auth_time
+ * amr nonce at_hash email email_verified`. `aud` is the client's URL `client_id`, never a UTS
+ * service name, so no access-token verifier accepts an ID token and no ID-token claim set passes
+ * `SignableClaimsSchema`. `at_hash` is the base64url left half of the access token's SHA-512 digest
+ * (the Ed25519 hash, OpenID Connect Token Hash Algorithm Implementer's Guide, table 1): 32 bytes.
+ * `email` and `email_verified` come only with the `email` scope, and always together.
+ */
+export const SignableIdTokenClaimsSchema = z
+  .strictObject({
+    iss: z.url(),
+    sub: z.string().min(1).max(255),
+    aud: z
+      .url()
+      .refine(
+        aud => !UTS_SERVICE_NAME_PATTERN.test(aud),
+        'id_token aud must be a client URL, not a service name'
+      ),
+    iat: IdTokenNumericDateSchema,
+    exp: IdTokenNumericDateSchema,
+    auth_time: IdTokenNumericDateSchema,
+    amr: z.array(z.string().min(1)).min(1).max(8),
+    // Matches the `authorization_codes_nonce_check` the nonce was stored under.
+    nonce: z
+      .string()
+      .min(1)
+      .max(512)
+      .refine(nonce => !/\p{Cc}/u.test(nonce), 'nonce must not contain control characters')
+      .optional(),
+    at_hash: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+    email: z.string().min(1).optional(),
+    email_verified: z.boolean().optional(),
+  })
+  .refine(
+    claims =>
+      claims.exp > claims.iat && claims.exp - claims.iat <= UTS_MAX_ID_TOKEN_LIFETIME_SECONDS,
+    'id_token lifetime must be 1..600s'
+  )
+  .refine(
+    claims => (claims.email === undefined) === (claims.email_verified === undefined),
+    'email and email_verified come together'
+  );
+export type SignableIdTokenClaims = z.infer<typeof SignableIdTokenClaimsSchema>;

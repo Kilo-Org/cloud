@@ -299,7 +299,11 @@ export async function exchangeDeviceCode(
       : selectedOrgAuthorityIsCurrent(authority, orgProof);
     if (!current) return { outcome: 'invalid_grant', feedEntries: [] };
   }
-  if (orgId === null && stored.selectedSsoConnection !== null && personal.sessionSso === null)
+  if (
+    orgId === null &&
+    ((stored.selectedSsoConnection !== null && personal.sessionSso === null) ||
+      personal.bindingMissing === true)
+  )
     throw new DeviceAuthorityPrefetchMissing(accountId, null, false);
   // A personal device code has no organization authority to re-check, so its selected proof
   // and the account's primary-email domain are checked here instead, before the code is
@@ -312,7 +316,7 @@ export async function exchangeDeviceCode(
         connection: stored.selectedSsoConnection,
         organization: stored.selectedSsoOrganization,
       },
-      { flow: 'device_code', clientKind: 'first_party' }
+      { flow: 'device_code', clientKind: 'first_party', grantId }
     )
   )
     return { outcome: 'invalid_grant', feedEntries: [] };
@@ -529,7 +533,11 @@ async function exchangeThirdPartyDeviceCode(
       return { outcome: 'invalid_grant', feedEntries: [] };
     }
   }
-  if (orgId === null && family.connection !== null && personal.sessionSso === null)
+  if (
+    orgId === null &&
+    ((family.connection !== null && personal.sessionSso === null) ||
+      personal.bindingMissing === true)
+  )
     throw new DeviceAuthorityPrefetchMissing(accountId, null, false);
   // A personal third-party family has no organization authority to re-check, so its stored
   // proof and the account's primary-email domain are checked here instead, before the code
@@ -539,7 +547,7 @@ async function exchangeThirdPartyDeviceCode(
     !personalGrantSsoAllows(
       personal,
       { connection: family.connection, organization: family.organization },
-      { flow: 'device_code', clientKind: 'third_party' }
+      { flow: 'device_code', clientKind: 'third_party', grantId: id }
     )
   )
     return { outcome: 'invalid_grant', feedEntries: [] };

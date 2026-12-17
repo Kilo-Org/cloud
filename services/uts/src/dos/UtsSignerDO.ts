@@ -5,10 +5,14 @@ import { z } from 'zod';
 import { readConfig, type Env, type UtsConfig } from '../env';
 import {
   SignableClaimsSchema,
+  SignableIdTokenClaimsSchema,
+  UTS_ID_TOKEN_TYPE,
+  UTS_MAX_ID_TOKEN_LIFETIME_SECONDS,
   UTS_MAX_TOKEN_LIFETIME_SECONDS,
   UTS_TOKEN_ALG,
   UTS_TOKEN_TYPE,
   type SignableClaims,
+  type SignableIdTokenClaims,
 } from '../keys/claims';
 import { generateSigningKey, importSigningKey } from '../keys/ed25519';
 import {
@@ -92,6 +96,10 @@ type Admission =
   | { status: 'admitted'; claims: SignableClaims }
   | { status: 'refused'; reason: SignRefusal };
 
+type IdTokenAdmission =
+  | { status: 'admitted'; claims: SignableIdTokenClaims }
+  | { status: 'refused'; reason: Exclude<SignRefusal, 'environment_mismatch'> };
+
 export type PublicKeysResult =
   | ({ status: 'ok' } & SignerPublicKeys)
   | { status: 'refused'; reason: 'unauthorized' }
@@ -138,8 +146,8 @@ async function signWith(loaded: Loaded, claims: SignableClaims): Promise<string>
 /**
  * One of the 16 UTS token signers (design 5.7). It generates its own Ed25519 keys and keeps them
  * in its own storage. Workers RPC exposes every public method of the class, so the only public
- * members are `publicKeys`, `sign`, `signMany`, `signCommittedBatch`, `removeKid` and the platform's
- * `alarm`; the signing key is never sent over RPC.
+ * members are `publicKeys`, `sign`, `signMany`, `signCommittedBatch`, `signIdToken`, `removeKid`
+ * and the platform's `alarm`; the signing key is never sent over RPC.
  * An alarm rotates the signing key every 30 days, creates the next key at each rotation, and drops
  * a retired key once its window ends.
  */
@@ -247,6 +255,27 @@ export class UtsSignerDO extends DurableObject<Env> {
     const tokens = await Promise.all(admitted.map(item => signWith(phase, item)));
     const kid = phase.state.current.kid;
     return await this.#withPublishedKey(kid, () => ({ status: 'signed', kid, tokens }) as const);
+  }
+
+  /**
+   * Signs one OIDC ID token with the current key: compact JWS, header `alg: EdDSA`, `typ: JWT`,
+   * `kid`. The claim set must name this environment's issuer, be issued now, and expire within 10
+   * minutes. Access-token claim sets never pass here, and ID-token claim sets never pass `sign`.
+   */
+  async signIdToken(claims: unknown, auth?: string): Promise<SignResult> {
+    const gate = await this.#checkAuth('signIdToken', auth);
+    if (gate.mode === 'misconfigured') return { status: 'misconfigured', reason: gate.reason };
+    if (gate.mode === 'refused') return { status: 'refused', reason: 'unauthorized' };
+    if (gate.mode === 'unavailable') return { status: 'unavailable' };
+    const admission = this.#admitIdToken(claims, Math.floor(Date.now() / 1000));
+    if (admission.status === 'refused') return admission;
+    const phase = await this.#current();
+    if (phase.status === 'refused') return { status: 'misconfigured', reason: phase.reason };
+    const kid = phase.state.current.kid;
+    const token = await new SignJWT(admission.claims)
+      .setProtectedHeader({ alg: UTS_TOKEN_ALG, typ: UTS_ID_TOKEN_TYPE, kid })
+      .sign(phase.signingKey);
+    return await this.#withPublishedKey(kid, () => ({ status: 'signed', kid, token }) as const);
   }
 
   /** Signs a committed issuance with a short-lived encrypted receipt for exact retries. */
@@ -429,6 +458,24 @@ export class UtsSignerDO extends DurableObject<Env> {
     // verifier would refuse that token at once, so the signer does not sign it.
     if (checked.exp <= nowSeconds) return { status: 'refused', reason: 'already_expired' };
     if (checked.exp > nowSeconds + UTS_MAX_TOKEN_LIFETIME_SECONDS) {
+      return { status: 'refused', reason: 'expires_too_late' };
+    }
+    return { status: 'admitted', claims: checked };
+  }
+
+  /** The ID-token admission check: `#admit`'s issuer and time checks, with a 10-minute maximum. */
+  #admitIdToken(claims: unknown, nowSeconds: number): IdTokenAdmission {
+    const parsed = SignableIdTokenClaimsSchema.safeParse(claims);
+    if (!parsed.success) return { status: 'refused', reason: 'invalid_claims' };
+    const checked = parsed.data;
+    if (checked.iss !== this.#config.endpoints.issuer) {
+      return { status: 'refused', reason: 'issuer_mismatch' };
+    }
+    if (Math.abs(checked.iat - nowSeconds) > IAT_SKEW_SECONDS) {
+      return { status: 'refused', reason: 'issued_at_out_of_range' };
+    }
+    if (checked.exp <= nowSeconds) return { status: 'refused', reason: 'already_expired' };
+    if (checked.exp > nowSeconds + UTS_MAX_ID_TOKEN_LIFETIME_SECONDS) {
       return { status: 'refused', reason: 'expires_too_late' };
     }
     return { status: 'admitted', claims: checked };

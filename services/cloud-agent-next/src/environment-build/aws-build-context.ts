@@ -6,17 +6,11 @@ import { sameEnvironmentScope } from './reference.js';
 import { environmentBuildActorAllowed, type EnvironmentActorAccess } from './access.js';
 import { awsEc2BuildTargetSchema, type AwsEc2BuilderAllocation } from './aws-ec2-build-target.js';
 import { builderSandboxIdForBuild } from './builder-identity.js';
-import { createBuilderLifecycleState } from './builder-state.js';
 import { readAwsBuildState } from './aws-build-state.js';
+import { assertBuildActive } from './build-scm.js';
 import { parseBuildInput, type BuildStore } from './store.js';
-import { BuilderStateInvalidError } from './builder-errors.js';
+import { BuildInactiveError, BuilderStateInvalidError } from './builder-errors.js';
 
-export class AwsBuildInactiveError extends Error {
-  constructor() {
-    super('AWS environment build is inactive');
-    this.name = 'AwsBuildInactiveError';
-  }
-}
 export type AwsBuildContextDeps = {
   env: Env;
   store: Pick<BuildStore, 'build' | 'environment' | 'providerState' | 'setProviderState'>;
@@ -33,16 +27,9 @@ export type AwsBuildContextDeps = {
 /** The environment DO owns lifecycle and synchronous state writes; PostgreSQL owns current actor access. */
 export function createAwsBuildContexts(deps: AwsBuildContextDeps) {
   const now = deps.now ?? Date.now;
-  function state(buildId: string) {
-    return createBuilderLifecycleState({
-      read: () => deps.store.providerState(buildId),
-      write: value => deps.store.setProviderState(buildId, value),
-      transaction: write => deps.transaction(write),
-    });
-  }
   function pinned(buildId: string) {
     const build = deps.store.build(buildId);
-    if (!build || !build.allocation_id) throw new AwsBuildInactiveError();
+    if (!build || !build.allocation_id) throw new BuildInactiveError();
     const input = parseBuildInput(build);
     const target = awsEc2BuildTargetSchema.safeParse(input.target);
     const environment = deps.store.environment();
@@ -75,29 +62,15 @@ export function createAwsBuildContexts(deps: AwsBuildContextDeps) {
   }
   type Context = ReturnType<typeof pinned>;
   function assertActive(initial: Context): void {
-    const current = deps.store.build(initial.build.id);
-    const environment = deps.store.environment();
-    if (
-      !current ||
-      current.state !== 'preparing' ||
-      current.allocation_id !== initial.allocation.allocationId ||
-      current.actor_user_id !== initial.allocation.actorUserId ||
-      current.input !== initial.build.input ||
-      current.deadline_at !== initial.build.deadline_at ||
-      current.deadline_at <= now() ||
-      !environment ||
-      environment.environmentId !== initial.allocation.environmentId ||
-      environment.deletedAt != null
-    )
-      throw new AwsBuildInactiveError();
+    assertBuildActive({ store: deps.store, now }, initial.build, initial.allocation.environmentId);
   }
   async function refuse(context: Context, reason: BuilderRefusal): Promise<never> {
     await deps.refuse(context.build.id, reason);
-    throw new AwsBuildInactiveError();
+    throw new BuildInactiveError();
   }
   async function active(buildId: string): Promise<Context> {
     const initial = pinned(buildId);
-    if (initial.build.state !== 'preparing') throw new AwsBuildInactiveError();
+    if (initial.build.state !== 'preparing') throw new BuildInactiveError();
     if (initial.build.deadline_at <= now()) return refuse(initial, 'deadline');
     if (deps.store.environment()?.deletedAt != null) return refuse(initial, 'environment_deleted');
     const owner = initial.allocation.owner;
@@ -140,7 +113,7 @@ export function createAwsBuildContexts(deps: AwsBuildContextDeps) {
       throw new BuilderStateInvalidError();
   }
 
-  return { pinned, active, assertActive, assertAllocation, state, now };
+  return { pinned, active, assertActive, assertAllocation, now };
 }
 export type AwsBuildContexts = ReturnType<typeof createAwsBuildContexts>;
 export type AwsPinnedBuild = ReturnType<AwsBuildContexts['pinned']>;

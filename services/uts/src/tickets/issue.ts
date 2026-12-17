@@ -170,6 +170,7 @@ async function issue(
     const decision = personalGrantSsoDecision(personal, proof, {
       flow: 'ticket',
       clientKind: 'first_party',
+      grantId: grant.id,
     });
     if (!decision.ok)
       return {

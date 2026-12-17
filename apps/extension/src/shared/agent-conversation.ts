@@ -31,6 +31,11 @@ export type AgentConversationEvent =
   | {
       readonly id: string;
       readonly text: string;
+      readonly type: 'compaction-summary';
+    }
+  | {
+      readonly id: string;
+      readonly text: string;
       readonly type: 'thinking';
     }
   | {
@@ -228,6 +233,14 @@ export const createAssistantMessage = (text: string): MessageEvent => ({
   role: 'assistant',
   text,
   type: 'message',
+});
+
+export const createCompactionSummary = (
+  text: string
+): Extract<AgentConversationEvent, { readonly type: 'compaction-summary' }> => ({
+  id: createEventId(),
+  text,
+  type: 'compaction-summary',
 });
 
 export const createThinkingBlock = (

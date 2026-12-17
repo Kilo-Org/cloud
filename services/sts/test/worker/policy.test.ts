@@ -2594,7 +2594,6 @@ describe('Bouncer Watch credentials', () => {
       'ci-kilo-bench-eval',
       'ci-kilo-bench-frontier',
       'ci-kilo-bench-smoke',
-      'ci-kilocode-docs-sync',
       'ci-kilocode-landing-review-bot',
       'ci-kilocode-publish-version',
       'ci-kilocode-v2-port-tracker',
@@ -2657,7 +2656,7 @@ describe('the shipped KWF security workload policies', () => {
             checks: 'read',
             statuses: 'read',
           },
-      maxPerHour: 60,
+      maxPerHour: 240,
     })
   );
 

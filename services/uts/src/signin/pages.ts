@@ -27,7 +27,7 @@ import { CHEVRON_MARK, EMAIL_MARK, PASSKEY_MARK, PROVIDER_MARKS, SSO_MARK } from
 import type { LastMethod } from './last-method';
 import { SIGNIN_SCRIPT_URL } from './script';
 import type { PendingDevice, UserCodeSource } from './store';
-import { SIGNIN_STYLE_URL } from './style';
+import { SIGNIN_NOSCRIPT_STYLE_URL, SIGNIN_STYLE_URL } from './style';
 
 /**
  * The sign-in pages on the issuer origin (design 5.14). They are plain HTML with one same-origin
@@ -145,7 +145,9 @@ function render(
   /** The client origin of `clientReturnOrigin`, which `form-action` names beside `'self'`. */
   clientOrigin: string | null = null,
   /** What needs JavaScript on this page, for a browser without it; null when nothing does. */
-  noscript: string | null = null
+  noscript: string | null = null,
+  /** Include the same-origin `<noscript>` fallback stylesheet for browsers without `@media (scripting: none)`. */
+  noscriptStyle = false
 ): Response {
   const rpId = passkey === null ? '' : ` data-rp-id="${escapeHtml(passkey.rpId)}"`;
   const notice =
@@ -162,7 +164,7 @@ function render(
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="icon" href="/favicon.ico" sizes="32x32">
 <link rel="stylesheet" href="${SIGNIN_STYLE_URL}">
-<script src="${SIGNIN_SCRIPT_URL}" defer></script>
+${noscriptStyle ? `<noscript><link rel="stylesheet" href="${escapeHtml(SIGNIN_NOSCRIPT_STYLE_URL)}"></noscript>\n` : ''}<script src="${SIGNIN_SCRIPT_URL}" defer></script>
 ${turnstile ? `<script src="${TURNSTILE_SCRIPT}" defer></script>\n` : ''}</head>
 <body data-page="${escapeHtml(pageName)}"${rpId}>
 <main class="auth-shell">
@@ -292,7 +294,7 @@ export type SignInChoices = {
   rpId: string;
   /** The tiles on the page, in page order. */
   providers: readonly ProviderTile[];
-  /** The tiles under "Other sign-in options", in page order; no disclosure without one. */
+  /** The tiles under "Other sign-in options", in page order; no switcher without both lists. */
   otherProviders: readonly ProviderTile[];
   /**
    * The email sign-in, or null when it is not offered. `turnstileSiteKey` puts Cloudflare's
@@ -542,12 +544,15 @@ export function signUpStepUpUnavailablePage(nextHref: string | null = null): Res
 
 /**
  * The sign-in page an interaction shows: the provider tiles (Anaconda, Google, GitHub, ChatGPT,
- * Claude, then "Other sign-in options", a `<details>` disclosure that needs no script and opens
- * when the browser's last method sits in it), the one address form, the passkey, and the terms
- * line. After a passkey sign-in the script navigates to `returnTo` (the page's selector-free
- * request); a provider, SSO or email sign-in returns there too. A browser that cannot use the
- * relying party's passkeys here sees the other methods only (design 5.14). A validated Web SSO
- * hint puts the address form first.
+ * Claude, and an in-place "Other sign-in options" switcher that stacks primary and secondary
+ * providers in one grid cell so switching causes zero layout shift, toggled by a native checkbox
+ * control so pointer and keyboard activation switch views even if the page script fails to load,
+ * starting on the secondary view when the browser's last method sits in it, and showing both lists
+ * when scripting is disabled), the one address form, the passkey, and the terms line. After a
+ * passkey sign-in the script navigates to `returnTo` (the page's selector-free request); a
+ * provider, SSO or email sign-in returns there too. A browser that cannot use the relying party's
+ * passkeys here sees the other methods only (design 5.14). A validated Web SSO hint puts the
+ * address form first.
  */
 export function signInPage(choices: SignInChoices): Response {
   const returnTo = escapeHtml(choices.returnTo);
@@ -556,19 +561,32 @@ export function signInPage(choices: SignInChoices): Response {
   const form = choices.email !== null || choices.sso ? addressForm(choices, returnTo) : null;
   const parts: string[] = [];
   if (form !== null && choices.ssoHint !== undefined) parts.push(form);
-  const opened = choices.otherProviders.some(({ provider }) => provider === lastUsed)
-    ? ' open'
-    : '';
-  const other =
-    choices.otherProviders.length === 0
-      ? ''
-      : `<li><details class="more-providers"${opened}>
-<summary class="button button-outline"><span>Other sign-in options</span>${CHEVRON_MARK}</summary>
+  const showOther = choices.otherProviders.some(({ provider }) => provider === lastUsed);
+  const hasSwitcher = choices.providers.length > 0 && choices.otherProviders.length > 0;
+  if (hasSwitcher) {
+    const view = showOther ? 'other' : 'main';
+    const checked = showOther ? ' checked' : '';
+    parts.push(`<div class="provider-views" id="provider-views" data-view="${view}">
+<div class="provider-views-panels">
+<div class="provider-view provider-view-main" id="provider-view-main">
+<ul class="providers" role="list">${providerTiles(choices.providers, returnQuery, lastUsed)}</ul>
+</div>
+<div class="provider-view provider-view-other" id="provider-view-other">
 <ul class="providers" role="list">${providerTiles(choices.otherProviders, returnQuery, lastUsed)}</ul>
-</details></li>`;
-  if (choices.providers.length > 0 || other !== '') {
+</div>
+</div>
+<div class="provider-views-control">
+<input type="checkbox" id="other-providers-state" class="provider-views-state" aria-controls="provider-view-other"${checked}>
+<label for="other-providers-state" class="button button-outline provider-views-toggle" id="other-providers-toggle">
+<span class="provider-views-open-label"><span>Other sign-in options</span>${CHEVRON_MARK}</span>
+<span class="provider-views-close-label">${CHEVRON_MARK}<span>Back to main options</span></span>
+</label>
+</div>
+</div>`);
+  } else if (choices.providers.length > 0 || choices.otherProviders.length > 0) {
+    const only = choices.providers.length > 0 ? choices.providers : choices.otherProviders;
     parts.push(
-      `<ul class="providers" role="list">${providerTiles(choices.providers, returnQuery, lastUsed)}${other}</ul>`
+      `<ul class="providers" role="list">${providerTiles(only, returnQuery, lastUsed)}</ul>`
     );
   }
   if (form !== null && choices.ssoHint === undefined) parts.push(form);
@@ -626,7 +644,8 @@ ${form === null || !choices.sso ? '' : '<button type="button" id="passkey-sso-co
     },
     turnstile,
     choices.clientOrigin,
-    noscript
+    noscript,
+    hasSwitcher
   );
 }
 

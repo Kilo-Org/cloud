@@ -5,10 +5,12 @@ import {
   MAX_WORKFLOW_STATE_LENGTH,
   findMissingRequiredParams,
   formatMissingParamsError,
+  formatWorkflowScope,
   isWorkflowApproved,
   matchesWorkflowScope,
 } from './agent-workflows';
 import type { AgentWorkflow } from './agent-workflows';
+import type { EvalTabResult } from './tab-debugger';
 
 export type WorkflowRunResult =
   | {
@@ -29,16 +31,6 @@ interface WorkflowScriptState {
   // eslint-disable-next-line typescript-eslint/consistent-indexed-object-style -- A named interface (not a Record alias) is the sanctioned owner contract for anti-slop/no-known-value-widening.
   readonly [key: string]: unknown;
 }
-
-interface EvalTabOkResult {
-  ok: true;
-  value: unknown;
-}
-interface EvalTabErrResult {
-  ok: false;
-  error: string;
-}
-type EvalTabResult = EvalTabOkResult | EvalTabErrResult;
 
 interface WorkflowRunnerDeps {
   evalInTab(tabId: number, code: string): Promise<EvalTabResult>;
@@ -99,7 +91,7 @@ export const coerceWorkflowRunInput = (input: unknown) => {
 const stringSchema = z.string();
 const jsonRecordSchema = z.record(z.string(), z.unknown());
 
-const scriptEnvelopeSchema = z.object({
+export const scriptEnvelopeSchema = z.object({
   dryRunActions: z
     .array(z.object({ action: z.string(), selector: z.string() }))
     .optional()
@@ -108,6 +100,14 @@ const scriptEnvelopeSchema = z.object({
   error: z.string().optional(),
   ok: z.boolean(),
   value: z.unknown().optional(),
+});
+
+export type WorkflowScriptEnvelope = z.infer<typeof scriptEnvelopeSchema>;
+
+/** The `{ done: true, result }` shape a workflow script returns to finish. */
+export const workflowScriptResultSchema = z.object({
+  done: z.literal(true),
+  result: z.unknown().optional(),
 });
 
 /**
@@ -389,10 +389,6 @@ const resultWithActions = (
 
 const isRunStopped = (signal: AbortSignal | undefined): boolean => signal?.aborted === true;
 
-const formatWorkflowScopeText = (
-  workflow: Pick<AgentWorkflow, 'scopeOrigin' | 'pathPrefix'>
-): string => workflow.scopeOrigin + (workflow.pathPrefix ?? '');
-
 /**
  * Echo a short preview of an invalid script return value so the caller can
  * see what the script actually produced, plus the two valid shapes.
@@ -474,7 +470,7 @@ const validateNavigationState = (
   if (!matchesWorkflowScope(workflow, navigateUrl)) {
     return {
       errorResult: {
-        error: `Navigation target ${navigateUrl} is outside the workflow scope ${formatWorkflowScopeText(workflow)}. Navigate only within the scope, or save the workflow with a wider scope.`,
+        error: `Navigation target ${navigateUrl} is outside the workflow scope ${formatWorkflowScope(workflow)}. Navigate only within the scope, or save the workflow with a wider scope.`,
         ok: false,
         pageUrl: url,
       },
@@ -578,7 +574,7 @@ export const runWorkflow = async (
     if (!matchesWorkflowScope(workflow, workflow.startUrl)) {
       return resultWithActions(
         {
-          error: `Workflow startUrl ${workflow.startUrl} is outside the workflow scope ${formatWorkflowScopeText(workflow)}. Update the workflow so startUrl matches the scope.`,
+          error: `Workflow startUrl ${workflow.startUrl} is outside the workflow scope ${formatWorkflowScope(workflow)}. Update the workflow so startUrl matches the scope.`,
           ok: false,
         },
         dryRun,
@@ -637,7 +633,7 @@ export const runWorkflow = async (
     if (!matchesWorkflowScope(workflow, url)) {
       return resultWithActions(
         {
-          error: `Tab is at ${url}, but this workflow only runs on ${formatWorkflowScopeText(workflow)}. Navigate the tab there first, or save the workflow with a startUrl so runs navigate automatically.`,
+          error: `Tab is at ${url}, but this workflow only runs on ${formatWorkflowScope(workflow)}. Navigate the tab there first, or save the workflow with a startUrl so runs navigate automatically.`,
           ok: false,
           pageUrl: url,
         },

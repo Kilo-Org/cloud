@@ -10,10 +10,12 @@ import {
 } from './agent-conversation-events';
 import {
   createAssistantMessage,
+  createCompactionSummary,
   createConversationErrorEvent,
   createToolCall,
   createUserMessage,
 } from '@/src/shared/agent-conversation';
+import { SUMMARY_PREFIX } from '@/src/shared/agent-context-compaction';
 import type {
   AgentConversationEvent,
   GroupedConversationItem,
@@ -422,6 +424,19 @@ describe('agent tool exchange rendering', () => {
   });
 });
 
+describe('compaction summary rendering', () => {
+  it('renders left-aligned with the visible summary prefix', () => {
+    const summary = createCompactionSummary(`${SUMMARY_PREFIX}Earlier context`);
+    const { container } = render(
+      <AgentConversationItemView item={{ event: summary, type: 'event' }} />
+    );
+
+    expect(container.textContent).toContain('Compacted earlier context');
+    expect(container.textContent).toContain('Earlier context');
+    expect(container.firstElementChild?.className).toContain('justify-start');
+  });
+});
+
 describe('markdown links', () => {
   const renderAssistantText = (text: string): ReturnType<typeof render> =>
     render(
@@ -531,6 +546,15 @@ describe('error notice rendering', () => {
 });
 
 describe('error retry scope', () => {
+  it('does not treat a compaction summary as a user turn when retrying', () => {
+    const summary = createCompactionSummary(`${SUMMARY_PREFIX}Earlier context`);
+    const user = createUserMessage('question');
+    const error = createConversationErrorEvent({ retry: 'turn', title: 'The server is busy.' });
+    const events = [summary, user, createAssistantMessage('partial'), error];
+
+    expect(retryStartEvents(events, error.id)).toStrictEqual(events.slice(0, 2));
+  });
+
   it('retries the user message the error answered, not the newest one', () => {
     const earlierUser = createUserMessage('first question');
     const earlierAnswer = createAssistantMessage('first answer');

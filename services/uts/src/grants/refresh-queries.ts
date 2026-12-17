@@ -1,4 +1,9 @@
-import { UTS_MAX_TOKENS_PER_CALL, type UtsOrgRole, utsScopeEntry } from '@kilocode/uts-contracts';
+import {
+  UTS_MAX_TOKENS_PER_CALL,
+  type UtsOrgRole,
+  isOidcScope,
+  utsScopeEntry,
+} from '@kilocode/uts-contracts';
 import { and, eq, gt, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { Buffer } from 'node:buffer';
@@ -82,13 +87,20 @@ export function selectTokenScopes(
     scopes === null
       ? resources === null
         ? allowed
-        : allowed.filter(scope => resources.includes(scope.slice(0, scope.indexOf(':'))))
+        : allowed.filter(
+            scope => isOidcScope(scope) || resources.includes(scope.slice(0, scope.indexOf(':')))
+          )
       : [...scopes];
   const audiences = chosen.map(scope => scope.slice(0, scope.indexOf(':')));
+  // An OIDC scope names the issuer's own identity claims, never an RFC 8707 resource: it rides
+  // beside the resources the other scopes name.
+  const targeted = chosen
+    .filter(scope => !isOidcScope(scope))
+    .map(scope => scope.slice(0, scope.indexOf(':')));
   if (
     resources !== null &&
-    (audiences.some(audience => !resources.includes(audience)) ||
-      resources.some(resource => !audiences.includes(resource)))
+    (targeted.some(audience => !resources.includes(audience)) ||
+      resources.some(resource => !targeted.includes(resource)))
   )
     return { outcome: 'invalid_target' };
   if (

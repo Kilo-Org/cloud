@@ -1,11 +1,15 @@
+import type { EnvironmentMemberCredentialError } from '../sandbox-control/session-credential-members.js';
 import { describe, expect, it, vi } from 'vitest';
 import type { EnvironmentReferenceRepository } from '@kilocode/cloud-agent-profile';
 import type { Env } from '../types.js';
 import {
+  awsBuildOutboundContainerId,
   issueBuildScmGrant,
   resolveBuildScmCredential,
   buildScmGrantSchema,
 } from './scm-credentials.js';
+import { builderCredentialScope } from '../network-secrets/builder-scope.js';
+import { BuildRepositoryUnsupportedError } from './builder-errors.js';
 
 const member = (repoFullName: string): EnvironmentReferenceRepository => ({
   identity: { platform: 'github', repoFullName },
@@ -24,19 +28,21 @@ function fixture() {
     Env,
     'GIT_TOKEN_SERVICE'
   >;
+  const owner = {
+    environmentId: '11111111-1111-4111-8111-111111111111',
+    buildId: '22222222-2222-4222-8222-222222222222',
+    allocationId: '33333333-3333-4333-8333-333333333333',
+    sandboxId: 'sbx-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' as const,
+    userId: 'user-builder',
+    orgId: 'org-builder',
+  };
   return {
     issue,
     input: {
       env,
       provider: 'aws-ec2' as const,
-      owner: {
-        environmentId: '11111111-1111-4111-8111-111111111111',
-        buildId: '22222222-2222-4222-8222-222222222222',
-        allocationId: '33333333-3333-4333-8333-333333333333',
-        sandboxId: 'sbx-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' as const,
-        userId: 'user-builder',
-        orgId: 'org-builder',
-      },
+      owner,
+      outboundContainerId: awsBuildOutboundContainerId({ ...owner, provider: 'aws-ec2' }),
       members: [member('acme/one'), member('acme/two')],
       now: 1000,
       deadlineAt: 1_801_000,
@@ -67,7 +73,7 @@ describe('EC2 environment builder SCM issuance', () => {
     expect(grant.expiresAt).toBe(f.input.deadlineAt);
   });
 
-  it('issues the other repositories together after the launch repository', async () => {
+  it('issues every repository together and keeps the launch repository first', async () => {
     const f = fixture();
     f.input.members.push(member('acme/three'));
     const issued = f.issue.getMockImplementation()!;
@@ -82,12 +88,40 @@ describe('EC2 environment builder SCM issuance', () => {
     });
     const grant = await issueBuildScmGrant(f.input);
     expect(f.issue).toHaveBeenCalledTimes(3);
-    expect(peak).toBe(2);
+    expect(peak).toBe(3);
     expect(grant.repository).toMatchObject({ repo: 'acme/one' });
     expect(grant.additionalRepositories?.map(entry => entry.repository)).toMatchObject([
       { repo: 'acme/two' },
       { repo: 'acme/three' },
     ]);
+  });
+
+  it('issues the 100 repositories an environment may hold, a bounded number at a time', async () => {
+    const f = fixture();
+    f.input.members = Array.from({ length: 100 }, (_, index) => member(`acme/repo-${index}`));
+    const issued = f.issue.getMockImplementation()!;
+    let inFlight = 0;
+    let peak = 0;
+    f.issue.mockImplementation(async () => {
+      inFlight++;
+      peak = Math.max(peak, inFlight);
+      await new Promise(resolve => setTimeout(resolve, 1));
+      inFlight--;
+      return issued();
+    });
+    const grant = await issueBuildScmGrant(f.input);
+    expect(f.issue).toHaveBeenCalledTimes(100);
+    expect(grant.additionalRepositories).toHaveLength(99);
+    expect(peak).toBeLessThanOrEqual(8);
+  });
+
+  it('refuses more repositories than an environment may hold as final', async () => {
+    const f = fixture();
+    f.input.members = Array.from({ length: 101 }, (_, index) => member(`acme/repo-${index}`));
+    await expect(issueBuildScmGrant(f.input)).rejects.toBeInstanceOf(
+      BuildRepositoryUnsupportedError
+    );
+    expect(f.issue).not.toHaveBeenCalled();
   });
 
   it('fails the whole grant when one repository cannot be issued', async () => {
@@ -97,6 +131,45 @@ describe('EC2 environment builder SCM issuance', () => {
     await expect(issueBuildScmGrant(f.input)).rejects.toThrow(
       'Environment repository credential is unavailable'
     );
+  });
+
+  it('reports every failed repository in environment order', async () => {
+    const f = fixture();
+    f.input.members = [member('acme/one'), member('acme/two'), member('acme/three')];
+    const issued = f.issue.getMockImplementation()!;
+    f.issue.mockImplementation(async (...args: unknown[]) => {
+      const params = args[0] as { githubRepo?: string };
+      if (params.githubRepo === 'acme/two') throw new Error('synthetic outage');
+      if (params.githubRepo === 'acme/three') throw new Error('synthetic denial');
+      return issued();
+    });
+    const error = await issueBuildScmGrant(f.input).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(AggregateError);
+    expect(
+      (error as AggregateError).errors.map(
+        (member: EnvironmentMemberCredentialError) => member.repoFullName
+      )
+    ).toEqual(['acme/two', 'acme/three']);
+  });
+
+  it('still tries every repository when the launch repository fails', async () => {
+    const f = fixture();
+    f.input.members = [member('acme/one'), member('acme/two'), member('acme/three')];
+    const issued = f.issue.getMockImplementation()!;
+    f.issue.mockImplementation(async (...args: unknown[]) => {
+      const params = args[0] as { githubRepo?: string };
+      if (params.githubRepo === 'acme/one') throw new Error('synthetic outage');
+      if (params.githubRepo === 'acme/two') throw new Error('synthetic denial');
+      return issued();
+    });
+    const error = await issueBuildScmGrant(f.input).catch((caught: unknown) => caught);
+    expect(f.issue).toHaveBeenCalledTimes(3);
+    expect(error).toBeInstanceOf(AggregateError);
+    expect(
+      (error as AggregateError).errors.map(
+        (failure: EnvironmentMemberCredentialError) => failure.repoFullName
+      )
+    ).toEqual(['acme/one', 'acme/two']);
   });
 
   it('refuses engine substitution in persisted broker authority', async () => {
@@ -176,5 +249,108 @@ describe('EC2 environment builder SCM issuance', () => {
     expect(buildScmGrantSchema.safeParse({ ...grant, kilo: { token: 'synthetic' } }).success).toBe(
       false
     );
+  });
+});
+
+describe('Cloudflare environment builder SCM issuance', () => {
+  function cloudflare() {
+    const f = fixture();
+    const { owner } = f.input;
+    return {
+      ...f,
+      input: {
+        ...f.input,
+        provider: 'cloudflare-containers' as const,
+        owner: { ...owner, sandboxId: builderCredentialScope(owner.environmentId) },
+        outboundContainerId: 'container-1',
+      },
+    };
+  }
+
+  it('scopes the aliases to the environment and binds them to the builder container', async () => {
+    const f = cloudflare();
+    const grant = await issueBuildScmGrant(f.input);
+    expect(grant).toMatchObject({
+      provider: 'cloudflare-containers',
+      sandboxId: builderCredentialScope(f.input.owner.environmentId),
+      outboundContainerId: 'container-1',
+    });
+    expect(f.issue).toHaveBeenCalledWith(
+      expect.objectContaining({ outboundContainerId: 'container-1' })
+    );
+    expect(
+      buildScmGrantSchema.safeParse({
+        ...grant,
+        sandboxId: builderCredentialScope('44444444-4444-4444-8444-444444444444'),
+      }).success
+    ).toBe(false);
+    expect(
+      buildScmGrantSchema.safeParse({ ...grant, sandboxId: f.input.owner.environmentId }).success
+    ).toBe(false);
+  });
+
+  it('refuses an AWS grant that carries the environment scope', async () => {
+    const f = fixture();
+    const { owner } = f.input;
+    // Only the alias scope is wrong: the AWS outbound identity stays valid.
+    await expect(
+      issueBuildScmGrant({
+        ...f.input,
+        owner: { ...owner, sandboxId: builderCredentialScope(owner.environmentId) },
+      })
+    ).rejects.toThrow();
+    await expect(issueBuildScmGrant(f.input)).resolves.toMatchObject({ provider: 'aws-ec2' });
+  });
+
+  it('issues a GitLab alias for a clone URL without the .git suffix', async () => {
+    const f = cloudflare();
+    const gitlab = vi.fn(async () => ({
+      success: true as const,
+      capability: 'kgl2.synthetic-build',
+      instanceOrigin: 'https://gitlab.example.com',
+      instanceHost: 'gitlab.example.com',
+      projectPath: 'team/repo',
+      integrationId: '55555555-5555-4555-8555-555555555555',
+      authType: 'oauth',
+      identity: { accountId: 'account-1', accountLogin: null },
+      glabIsOAuth2: true,
+    }));
+    const env = { GIT_TOKEN_SERVICE: { issueGitLabSessionCapability: gitlab } } as unknown as Pick<
+      Env,
+      'GIT_TOKEN_SERVICE'
+    >;
+    const grant = await issueBuildScmGrant({
+      ...f.input,
+      env,
+      members: [
+        {
+          identity: { platform: 'gitlab', cloneUrl: 'https://gitlab.example.com/team/repo' },
+          repoFullName: 'team/repo',
+          leaf: 'repo',
+        },
+      ],
+    });
+    expect(grant.repository).toEqual({
+      type: 'gitlab',
+      url: 'https://gitlab.example.com/team/repo.git',
+    });
+    expect(grant.scm.alias).toMatch(/^kcp/);
+  });
+
+  it('refuses a GitLab clone URL that is not a repository URL as final', async () => {
+    const f = cloudflare();
+    await expect(
+      issueBuildScmGrant({
+        ...f.input,
+        members: [
+          {
+            identity: { platform: 'gitlab', cloneUrl: 'git@gitlab.example.com:team/repo.git' },
+            repoFullName: 'team/repo',
+            leaf: 'repo',
+          },
+        ],
+      })
+    ).rejects.toBeInstanceOf(BuildRepositoryUnsupportedError);
+    expect(f.issue).not.toHaveBeenCalled();
   });
 });

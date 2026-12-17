@@ -16,7 +16,7 @@ import * as z from 'zod';
 
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { deliverUsageEventWireBody } from '@kilocode/web-shared/lib/bouncer/client';
-import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
+import { sentryLogger, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
   bouncerUsageEventInFlight,
   claimBouncerUsageEventByRequestId,
@@ -186,9 +186,21 @@ async function dispatchUsageEvent(
     return failed ? 'failed' : 'retried';
   }
 
-  logWarning('Bouncer usage-event delivery failed', { ...outboxLogFields(row, source), error });
   const retry = await markBouncerUsageEventRetry(db, { id: row.id, claimedAt, error });
-  return retry?.outcome === 'failed' ? 'failed' : 'retried';
+  if (retry?.outcome === 'failed') {
+    logError('Bouncer usage-event delivery exhausted retries', {
+      ...outboxLogFields(row, source),
+      error,
+    });
+    return 'failed';
+  }
+
+  warnExceptInTest('Bouncer usage-event delivery failed', {
+    source: 'bouncer-usage-event-outbox',
+    ...outboxLogFields(row, source),
+    error,
+  });
+  return 'retried';
 }
 
 function outboxLogFields(

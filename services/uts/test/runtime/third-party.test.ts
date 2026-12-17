@@ -1,6 +1,8 @@
+import { createHash } from 'node:crypto';
 import {
   DeviceAuthorizationResponseSchema,
   KILO_GATEWAY_AUDIENCE,
+  KILO_GATEWAY_ENDPOINT_PATHS,
   KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_MCP_CATALOG_CONSENT_TEXT,
   KILO_MCP_CATALOG_INVOKE_SCOPE,
@@ -8,6 +10,8 @@ import {
   TokenResponseSchema,
   UTS_GRANT_TYPES,
   UTS_PREREGISTERED_THIRD_PARTY_CLIENT_IDS,
+  UTS_RESOURCE_PREFIX,
+  resourceOriginOf,
 } from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { handleAuthorize, type PendingAuthorization } from '../../src/oauth/authorize';
@@ -34,6 +38,7 @@ import { consentStep, handleAppsPage } from '../../src/third-party/consent';
 import {
   type ClientMetadataFetchBudget,
   type MetadataFetcher,
+  CLIENT_ID_MISMATCH_REASON,
   clientMetadataFetchBudget,
 } from '../../src/third-party/metadata';
 import type { CachedClient, ThirdPartyAccess, ThirdPartyStore } from '../../src/third-party/store';
@@ -118,6 +123,11 @@ function fakeStore(implementation: Partial<ThirdPartyStore> = {}) {
     grantConsent: recorded('grantConsent', calls, implementation.grantConsent),
     listConsents: recorded('listConsents', calls, implementation.listConsents),
     withdrawConsent: recorded('withdrawConsent', calls, implementation.withdrawConsent),
+    revokeClientFamilies: recorded(
+      'revokeClientFamilies',
+      calls,
+      implementation.revokeClientFamilies
+    ),
   };
   const access: ThirdPartyAccess = work => work(store);
   return { access, calls };
@@ -164,7 +174,8 @@ function resolverDeps(
   fetcher: MetadataFetcher,
   now = () => 1_000_000,
   fetchRetryAfter: ThirdPartyClientsDeps['fetchRetryAfter'] = () => null,
-  budget: ClientMetadataFetchBudget = clientMetadataFetchBudget()
+  budget: ClientMetadataFetchBudget = clientMetadataFetchBudget(),
+  publish: ThirdPartyClientsDeps['publish'] = recordingPublisher().publish
 ): ThirdPartyClientsDeps {
   return {
     store,
@@ -173,6 +184,7 @@ function resolverDeps(
     failures: new Map(),
     fetchRetryAfter,
     budget,
+    publish,
   };
 }
 
@@ -202,6 +214,44 @@ describe('the third-party client resolver', () => {
       kind: 'refused',
       reason: 'blocked',
     });
+  });
+
+  it('logs the client host and a hashed reference, never the metadata path', async () => {
+    const secretClientId = 'https://client.example.com/secret-path/metadata.json';
+    const clientRef = `sha256:${createHash('sha256').update(secretClientId).digest('base64url')}`;
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const refusedStore = fakeStore({ readClient: async () => null });
+      const refused = await thirdPartyClients(
+        resolverDeps(refusedStore.access, async () => new Response('', { status: 404 }))
+      )(secretClientId, ADDRESS);
+      expect(refused).toEqual({ kind: 'refused', reason: 'status 404' });
+      const unavailableStore = fakeStore({ readClient: async () => null });
+      const unavailable = await thirdPartyClients(
+        resolverDeps(unavailableStore.access, async () => new Response('', { status: 503 }))
+      )(secretClientId, ADDRESS);
+      expect(unavailable.kind).toBe('unavailable');
+      const lines = warn.mock.calls.map(call => String(call[0]));
+      const records = lines.map(line => JSON.parse(line) as Record<string, unknown>);
+      expect(records).toContainEqual({
+        event: 'uts.client_metadata.refused',
+        clientHost: 'client.example.com',
+        clientRef,
+        reason: 'status 404',
+      });
+      expect(records).toContainEqual({
+        event: 'uts.client_metadata.unavailable',
+        clientHost: 'client.example.com',
+        clientRef,
+        reason: 'status 503',
+      });
+      for (const line of lines) {
+        expect(line).not.toContain('secret-path');
+        expect(line).not.toContain(secretClientId);
+      }
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('keeps pre-registered clients store-only even when the row is unavailable', async () => {
@@ -613,6 +663,161 @@ describe('the third-party client resolver', () => {
       ).kind
     ).toBe('client');
     expect(asked).toEqual([ADDRESS]);
+  });
+
+  describe('a stored client whose document names another client id (CIMD section 6.1)', () => {
+    const mismatched = () =>
+      Response.json({ ...metadataDocument, client_id: 'https://other.example.com/client.json' });
+    const revokedEntry = (): FeedEntry => ({
+      kind: 'third_party_family',
+      id: crypto.randomUUID(),
+      revokedBefore: null,
+      revokedAt: Date.now(),
+      expiresAt: Date.now() + 1_200_000,
+    });
+
+    it('revokes the live families of a stale active client and publishes their entries', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      try {
+        const entries = [revokedEntry(), revokedEntry()];
+        const order: string[] = [];
+        const store = fakeStore({
+          readClient: async () => activeClient(false),
+          revokeClientFamilies: async () => {
+            order.push('revoke');
+            return entries;
+          },
+        });
+        const publisher = recordingPublisher();
+        const deps = resolverDeps(
+          store.access,
+          async () => mismatched(),
+          undefined,
+          undefined,
+          undefined,
+          async batch => {
+            order.push('publish');
+            return await publisher.publish(batch);
+          }
+        );
+        expect(await thirdPartyClients(deps)(CLIENT_ID, ADDRESS)).toEqual({
+          kind: 'refused',
+          reason: CLIENT_ID_MISMATCH_REASON,
+        });
+        expect(store.calls).toEqual([
+          { method: 'readClient', input: CLIENT_ID },
+          { method: 'revokeClientFamilies', input: CLIENT_ID },
+        ]);
+        expect(publisher.batches).toEqual([entries]);
+        // The entries reach the feed before the refusal is remembered and answered.
+        expect(order).toEqual(['revoke', 'publish']);
+        expect(deps.failures.get(CLIENT_ID)).toMatchObject({
+          consecutive: 1,
+          outcome: { kind: 'refused', reason: CLIENT_ID_MISMATCH_REASON },
+        });
+        expect(warn.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([
+          {
+            event: 'uts.client_metadata.refused',
+            clientHost: new URL(CLIENT_ID).hostname,
+            clientRef: `sha256:${createHash('sha256').update(CLIENT_ID).digest('base64url')}`,
+            reason: CLIENT_ID_MISMATCH_REASON,
+          },
+          { event: 'uts.client_metadata.mismatch_revoked', entries: 2 },
+        ]);
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it('answers unavailable without remembering the refusal when the revocation fails', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      try {
+        const store = fakeStore({
+          readClient: async () => activeClient(false),
+          revokeClientFamilies: async () => {
+            throw storeFailure('retryable');
+          },
+        });
+        const publisher = recordingPublisher();
+        const deps = resolverDeps(
+          store.access,
+          async () => mismatched(),
+          undefined,
+          undefined,
+          undefined,
+          publisher.publish
+        );
+        expect(await thirdPartyClients(deps)(CLIENT_ID, ADDRESS)).toEqual({
+          kind: 'unavailable',
+          retryAfterSeconds: FAILED_FETCH_PAUSE_MS / 1000,
+        });
+        expect(publisher.batches).toEqual([]);
+        // No refusal is remembered, so the next request fetches and revokes again.
+        expect(deps.failures.has(CLIENT_ID)).toBe(false);
+      } finally {
+        warn.mockRestore();
+        error.mockRestore();
+      }
+    });
+
+    it('never revokes on a first fetch, which has no stored client and no grants', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      try {
+        const store = fakeStore({ readClient: async () => null });
+        const publisher = recordingPublisher();
+        const result = await thirdPartyClients(
+          resolverDeps(
+            store.access,
+            async () => mismatched(),
+            undefined,
+            undefined,
+            undefined,
+            publisher.publish
+          )
+        )(CLIENT_ID, ADDRESS);
+        expect(result).toEqual({ kind: 'refused', reason: CLIENT_ID_MISMATCH_REASON });
+        expect(store.calls.map(call => call.method)).toEqual(['readClient']);
+        expect(publisher.batches).toEqual([]);
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it.each([
+      ['a 404', 'refused', async () => new Response('', { status: 404 })],
+      ['a 500', 'unavailable', async () => new Response('', { status: 500 })],
+      ['a 429', 'unavailable', async () => new Response('', { status: 429 })],
+      [
+        'a timeout',
+        'unavailable',
+        async (): Promise<Response> => {
+          throw new DOMException('The operation timed out.', 'TimeoutError');
+        },
+      ],
+      [
+        'a document that fails the schema',
+        'refused',
+        async () => Response.json({ client_id: CLIENT_ID, redirect_uris: 'not a list' }),
+      ],
+    ] as const)(
+      'never revokes a stale active client for %s',
+      async (_name, kind, fetcher: MetadataFetcher) => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        try {
+          const store = fakeStore({ readClient: async () => activeClient(false) });
+          const publisher = recordingPublisher();
+          const result = await thirdPartyClients(
+            resolverDeps(store.access, fetcher, undefined, undefined, undefined, publisher.publish)
+          )(CLIENT_ID, ADDRESS);
+          expect(result.kind).toBe(kind);
+          expect(store.calls.map(call => call.method)).toEqual(['readClient']);
+          expect(publisher.batches).toEqual([]);
+        } finally {
+          warn.mockRestore();
+        }
+      }
+    );
   });
 });
 
@@ -1263,6 +1468,104 @@ describe('pre-registered browser consent', () => {
   );
 });
 
+describe('the RFC 8707 resource set of a third-party authorization (CIMD section 10.12)', () => {
+  const gateway = resourceOriginOf(config.environment, KILO_GATEWAY_AUDIENCE) ?? '';
+  const gatewayUrn = `${UTS_RESOURCE_PREFIX}${KILO_GATEWAY_AUDIENCE}`;
+
+  async function authorizeWith(
+    scope: string,
+    resources: readonly string[],
+    scopes: ScopeRegistry = testScopes
+  ) {
+    const handoff = vi.fn(
+      async (_request: Request, _pending: PendingAuthorization) => ({ status: 'denied' }) as const
+    );
+    const store = fakeStore({ readClient: async () => activeClient(true) });
+    const url = new URL(`${ORIGIN}/authorize`);
+    for (const [name, value] of Object.entries({
+      response_type: 'code',
+      client_id: CLIENT_ID,
+      redirect_uri: REDIRECT,
+      scope,
+      code_challenge: 'A'.repeat(43),
+      code_challenge_method: 'S256',
+    })) {
+      url.searchParams.set(name, value);
+    }
+    for (const resource of resources) url.searchParams.append('resource', resource);
+    const response = await handleAuthorize(new Request(url), {
+      config,
+      grants: fakeGrants().access,
+      scopes,
+      handoff,
+      clients: thirdPartyClients(resolverDeps(store.access, unexpectedMetadataFetch)),
+      web: { keys: async () => ({ status: 'unconfigured' as const }) },
+      attestation: { kind: 'refused' as const, problems: [] },
+    });
+    return { response, handoff };
+  }
+
+  it('hands the consent one canonical set: unique, in byte order, and absent when none is named', async () => {
+    const chat = `${gateway}/api/v1/chat/completions`;
+    const responses = `${gateway}/api/v1/responses`;
+    const named = await authorizeWith(KILO_GATEWAY_INFERENCE_SCOPE, [
+      gatewayUrn,
+      responses,
+      gateway,
+      chat,
+      gatewayUrn,
+    ]);
+    expect(named.handoff).toHaveBeenCalledTimes(1);
+    expect(named.handoff.mock.calls[0]?.[1].resources).toEqual([
+      gateway,
+      chat,
+      responses,
+      gatewayUrn,
+    ]);
+    const unnamed = await authorizeWith(KILO_GATEWAY_INFERENCE_SCOPE, []);
+    expect(unnamed.handoff).toHaveBeenCalledTimes(1);
+    expect(unnamed.handoff.mock.calls[0]?.[1]).not.toHaveProperty('resources');
+  });
+
+  it('refuses more than 16 resources before the hand-off, and hands 16 on', async () => {
+    // Four more services, each named by its URN and its origin, beside the gateway's nine.
+    const services = ['ai-attribution', 'event-service', 'notifications', 'session-sync'];
+    const fixture = testScopes('mcp:tools.read');
+    if (fixture === null) throw new Error('expected the fixture scope');
+    const registry: ScopeRegistry = scope => {
+      const audience = scope.slice(0, scope.indexOf(':'));
+      return services.includes(audience) && scope === `${audience}:probe.read`
+        ? { ...fixture, audience }
+        : testScopes(scope);
+    };
+    const resources = [
+      gatewayUrn,
+      gateway,
+      ...KILO_GATEWAY_ENDPOINT_PATHS.map(path => `${gateway}${path}`),
+      ...services.flatMap(audience => [
+        `${UTS_RESOURCE_PREFIX}${audience}`,
+        resourceOriginOf(config.environment, audience) ?? '',
+      ]),
+    ];
+    expect(new Set(resources).size).toBe(17);
+    const scope = [
+      KILO_GATEWAY_INFERENCE_SCOPE,
+      ...services.map(audience => `${audience}:probe.read`),
+    ].join(' ');
+
+    const refused = await authorizeWith(scope, resources, registry);
+    expect(refused.response.status).toBe(400);
+    expect(await refused.response.json()).toMatchObject({
+      error: 'invalid_target',
+      error_description: 'the authorization names too many resources',
+    });
+    expect(refused.handoff).not.toHaveBeenCalled();
+
+    const accepted = await authorizeWith(scope, resources.slice(1), registry);
+    expect(accepted.handoff.mock.calls[0]?.[1].resources).toHaveLength(16);
+  });
+});
+
 describe('the consent screen', () => {
   const NOW = Date.parse('2026-12-09T12:00:00.000Z');
   const step = (store: ThirdPartyAccess, nowMs?: number) =>
@@ -1388,6 +1691,55 @@ describe('the consent screen', () => {
         },
       },
     ]);
+  });
+
+  it('reads, offers and grants consent for exactly the resource set the request named', async () => {
+    const resources = ['urn:kilo:service:kilo-mcp'];
+    const scoped: PendingAuthorization = { ...pending, resources };
+    const remembered = fakeStore({ findConsent: async () => CONSENT_ID });
+    expect(await step(remembered.access)(new Request(authorizeUrl), scoped, session)).toMatchObject(
+      { status: 'approved', approval: { consentId: CONSENT_ID } }
+    );
+    expect(remembered.calls).toEqual([
+      {
+        method: 'findConsent',
+        input: {
+          accountId: session.accountId,
+          clientId: CLIENT_ID,
+          orgId: null,
+          scopes: [KILO_MCP_CATALOG_READ_SCOPE],
+          resources,
+        },
+      },
+    ]);
+
+    const stale = { ...session, authTime: new Date(NOW - 11 * 60_000) };
+    const store = fakeStore({
+      findConsent: async () => null,
+      hasFreshGateStepUp: async () => false,
+      grantConsent: async () => ({ outcome: 'granted', consentId: CONSENT_ID }),
+    });
+    const shown = await step(store.access, NOW)(new Request(authorizeUrl), scoped, stale);
+    if (shown.status !== 'interaction') throw new Error('expected the consent page');
+    expect(store.calls.at(-1)).toEqual({
+      method: 'exactConsentedOrganizations',
+      input: [session.accountId, CLIENT_ID, [KILO_MCP_CATALOG_READ_SCOPE], resources],
+    });
+    const approved = await step(store.access, NOW)(
+      consentPost({
+        decision: 'allow',
+        consent: KILO_MCP_CATALOG_READ_SCOPE,
+        organization: PERSONAL_ORG_VALUE,
+        confirmation: confirmationOf(await shown.response.text()),
+      }),
+      scoped,
+      stale
+    );
+    expect(approved).toMatchObject({ status: 'approved', approval: { consentId: CONSENT_ID } });
+    expect(store.calls.at(-1)).toMatchObject({
+      method: 'grantConsent',
+      input: { scopes: [KILO_MCP_CATALOG_READ_SCOPE], resources },
+    });
   });
 
   it('shows the client, its metadata URL and one box per consent line, escaped, with the redirect in form-action', async () => {
@@ -1601,7 +1953,7 @@ describe('the consent screen', () => {
     ]);
     expect(store.calls.at(-1)).toEqual({
       method: 'exactConsentedOrganizations',
-      input: [session.accountId, CLIENT_ID, [KILO_MCP_CATALOG_READ_SCOPE]],
+      input: [session.accountId, CLIENT_ID, [KILO_MCP_CATALOG_READ_SCOPE], undefined],
     });
     const approved = await handoff(
       consentPost({
@@ -1664,7 +2016,7 @@ describe('the consent screen', () => {
     expect(html).toContain('<p id="consent-step-up-notice" class="notice" role="status" hidden>');
     expect(store.calls.at(-1)).toEqual({
       method: 'exactConsentedOrganizations',
-      input: [session.accountId, CLIENT_ID, [KILO_MCP_CATALOG_READ_SCOPE]],
+      input: [session.accountId, CLIENT_ID, [KILO_MCP_CATALOG_READ_SCOPE], undefined],
     });
   });
 
@@ -1718,7 +2070,7 @@ describe('the consent screen', () => {
     );
     expect(store.calls.at(-1)).toEqual({
       method: 'exactConsentedOrganizations',
-      input: [session.accountId, CLIENT_ID, [KILO_MCP_CATALOG_READ_SCOPE]],
+      input: [session.accountId, CLIENT_ID, [KILO_MCP_CATALOG_READ_SCOPE], undefined],
     });
   });
 
@@ -2879,6 +3231,7 @@ describe('publicClientRefusalDescription and surfaced CIMD refusal details', () 
       failures: new Map(),
       fetchRetryAfter: () => null,
       budget: clientMetadataFetchBudget(),
+      publish: recordingPublisher().publish,
     });
     expect(await resolve(CLIENT_ID, '203.0.113.10')).toEqual({
       kind: 'refused',

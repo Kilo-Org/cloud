@@ -2021,6 +2021,20 @@ describe('introspection endpoint', () => {
       iss: config.endpoints.issuer,
       sid: active.grantId,
     });
+    const body = {
+      active: true,
+      client_id: 'kilo-cli',
+      sub: 'oauth/user',
+      scope: 'gateway:models.read',
+      iat: 1_800_000_000,
+      exp: 1_802_592_000,
+      iss: config.endpoints.issuer,
+      sid: active.grantId,
+    };
+    expect(IntrospectionResponseSchema.safeParse(body).success).toBe(true);
+    expect(
+      IntrospectionResponseSchema.safeParse({ ...body, token_type: 'access_token' }).success
+    ).toBe(false);
     const input = grants.calls[0].input as IntrospectInput;
     expect(input.proof?.jti).toBe(decodeJwt(proof).jti);
     expect(Buffer.from(input.proof?.jkt ?? [])).toEqual(key.thumbprint);

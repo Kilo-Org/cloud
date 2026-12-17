@@ -137,15 +137,21 @@ const DOWNLOAD_CAPABLE_TOOLS: ReadonlySet<string> = new Set([
   'browser_drag',
   'browser_drop',
   'browser_evaluate',
+  // The file input's `input`/`change` handler runs on the upload and can answer with an attachment.
+  'browser_file_upload',
   // Fills each field through the page's own `input`/`change` handler, and clicks a checkbox or radio into place.
   'browser_fill_form',
   // The dialog's owner resumes in this call: the click that opened it has already answered.
   'browser_handle_dialog',
+  // Hovering fires the page's pointer/mouse handlers, which can start a download.
+  'browser_hover',
   'browser_navigate',
   'browser_navigate_back',
   'browser_navigate_forward',
   'browser_press_key',
   'browser_reload',
+  // Resizing fires the page's `resize` handler, which can start a download.
+  'browser_resize',
   'browser_run_code_unsafe',
   // Dispatches `change` on the element, and an export-style handler can answer with an attachment.
   'browser_select_option',
@@ -467,6 +473,38 @@ const OAUTH_CONSENT_ROUTES: readonly {
   { host: 'www.facebook.com', pathPrefixes: ['/dialog/oauth'] },
 ];
 
+const decodeAsciiPercentEscapes = (path: string): string =>
+  path.replaceAll(/%([0-9A-Fa-f]{2})/g, (match, hex: string) => {
+    const code = Number.parseInt(hex, 16);
+    return code <= 127 ? String.fromCodePoint(code) : match;
+  });
+
+const canonicalOAuthPath = (pathname: string): string => {
+  let decoded = pathname;
+
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    decoded = decodeAsciiPercentEscapes(pathname);
+  }
+
+  const resolved: string[] = [];
+
+  for (const segment of decoded.replaceAll(/\/{2,}/g, '/').split('/')) {
+    if (segment === '.') {
+      // A current-directory segment adds nothing.
+    } else if (segment === '..') {
+      if (resolved.length > 1) {
+        resolved.pop();
+      }
+    } else {
+      resolved.push(segment);
+    }
+  }
+
+  return resolved.join('/').toLowerCase();
+};
+
 /**
  * True on an OAuth consent screen. `login.microsoftonline.com` puts the tenant
  * id in the path (`/<tenant>/oauth2/v2.0/authorize`), so its prefix is matched
@@ -484,7 +522,7 @@ export const isOAuthConsentUrl = (url: string | undefined): boolean => {
   }
 
   const host = parsed.hostname.toLowerCase();
-  const path = parsed.pathname.toLowerCase();
+  const path = canonicalOAuthPath(parsed.pathname);
 
   return OAUTH_CONSENT_ROUTES.some(route => {
     if (host !== route.host) {
@@ -792,13 +830,15 @@ export const createStepTokenStore = ({
 export const MASKED_VALUE = '[masked]';
 
 export const maskSensitiveValues = (text: string, values: readonly string[]): string =>
-  values.reduce((masked, value) => {
-    if (value === '') {
-      return masked;
-    }
+  values
+    .toSorted((left, right) => right.length - left.length)
+    .reduce((masked, value) => {
+      if (value === '') {
+        return masked;
+      }
 
-    return masked.split(value).join(MASKED_VALUE);
-  }, text);
+      return masked.split(value).join(MASKED_VALUE);
+    }, text);
 
 /** The snapshot line shape the masking and hidden-text filters touch. */
 export interface AgentSnapshotLine {

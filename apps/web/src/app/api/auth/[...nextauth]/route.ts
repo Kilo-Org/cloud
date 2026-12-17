@@ -43,6 +43,8 @@ import {
   utsBrowserSessionEnvironment,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
+import { LINKING_COOKIE_NAME, peekAccountLinkingSession } from '@/lib/account-linking-session';
+import getSignInCallbackUrl, { isValidCallbackPath } from '@/lib/getSignInCallbackUrl';
 import { NextRequest, NextResponse } from 'next/server';
 
 // GitHub recently started appending `&iss=https://github.com/login/oauth` to
@@ -255,14 +257,30 @@ async function retiredSignupEmailLink(request: NextRequest): Promise<string | nu
   }
 }
 
+/** Authority reads that hold no session: the browser is signed out. */
+const SIGNED_OUT_AUTHORITY_KINDS: ReadonlySet<BrowserAuthorityRead['kind']> = new Set([
+  'ended',
+  'stale',
+  'unbound',
+  'recoverable',
+  'missing_credential',
+]);
+
 async function handlerInner(
   request: NextRequest,
   context: { params: Promise<{ nextauth: string[] }> },
-  isScoped: () => Promise<boolean>
+  isScoped: () => Promise<boolean>,
+  browserAuthority: () => Promise<BrowserAuthorityRead>
 ) {
   const cookie = request.headers.get('cookie');
   const { nextauth } = await context.params;
   const [action, provider] = nextauth;
+  // NextAuth's client logger accepts caller-controlled codes and metadata without CSRF (regardless
+  // of extra path segments) and forwards errors into server logs and sign-in audit; acknowledge
+  // POSTs directly and never forward `_log` to NextAuth.
+  if (action === '_log') {
+    return browserSessionResponse({ status: request.method === 'POST' ? 204 : 405 });
+  }
   if (
     nextauth.length === 2 &&
     action === 'callback' &&
@@ -281,6 +299,10 @@ async function handlerInner(
       ? signInNotConfirmedResponse()
       : browserSessionResponse({ status: 503 });
   if (nextauth.length === 1 && action === 'session') return nonRenewingSession();
+  // NextAuth's error page touches no session, so any browser reaches it.
+  if (nextauth.length === 1 && action === 'error' && request.method === 'GET') {
+    return nextAuthHttpHandler(request, context);
+  }
   // The provider-link client needs metadata and CSRF even when an app session already exists.
   if (
     request.method === 'GET' &&
@@ -290,30 +312,79 @@ async function handlerInner(
     if (action === 'providers') return nextAuthHttpHandler(request, context);
     return withLegacyBrowserAttempt(request, nextauth, () => nextAuthHttpHandler(request, context));
   }
+  // A provider sign-in POST is a legacy link only while a valid account-linking session for this
+  // provider is pending; otherwise it is a plain sign-in, which starts at UTS like a navigation.
+  // A linking session that cannot be read counts as pending, so the link check decides. A browser
+  // without a session (unbound, or one whose binding ended or went stale) signs in afresh; a
+  // browser that still holds a session keeps the link check.
+  const plainSignInPost =
+    action === 'signin' &&
+    request.method === 'POST' &&
+    provider !== undefined &&
+    provider !== 'email' &&
+    provider !== 'passkey' &&
+    !scopedOpenAi &&
+    !(
+      cookieValues(cookie, LINKING_COOKIE_NAME).length !== 0 &&
+      (await peekAccountLinkingSession().then(
+        pending => pending !== null && pending.session.targetProvider === provider,
+        () => true
+      ))
+    ) &&
+    (!(await isScoped()) || SIGNED_OUT_AUTHORITY_KINDS.has((await browserAuthority()).kind));
   // Browser sign-in starts at UTS, independent of any older session still on the request.
-  if (action === 'signin' && (request.method === 'GET' || provider === undefined)) {
-    const callbackUrl = request.nextUrl.searchParams.get('callbackUrl');
+  if (
+    action === 'signin' &&
+    (request.method === 'GET' || provider === undefined || plainSignInPost)
+  ) {
+    const form =
+      request.method === 'POST'
+        ? await request
+            .clone()
+            .formData()
+            .catch(() => null)
+        : null;
+    const [formCallback, duplicate] = form?.getAll('callbackUrl') ?? [];
+    const callbackUrl =
+      request.nextUrl.searchParams.get('callbackUrl') ??
+      (typeof formCallback === 'string' && duplicate === undefined ? formCallback : null);
     let callbackPath: string | null = null;
     if (callbackUrl !== null) {
       try {
         const callback = new URL(callbackUrl, request.nextUrl.origin);
         if (callback.origin === request.nextUrl.origin) {
-          callbackPath = safeReturnPath(callback.pathname + callback.search);
+          const path = callback.pathname + callback.search;
+          // An allowed API destination (a pending link, an integration connect) returns through
+          // the after-sign-in page, since a return path never names an API route itself.
+          callbackPath =
+            safeReturnPath(path) ??
+            (isValidCallbackPath(path) ? getSignInCallbackUrl({ callbackPath: path }) : null);
         }
       } catch {
         // A malformed callback must not stop sign-in.
       }
     }
-    return browserSessionResponse({
-      status: 303,
-      location: `${request.nextUrl.origin}${utsStartHref({ callbackPath })}`,
-    });
+    const location = `${request.nextUrl.origin}${utsStartHref({ callbackPath })}`;
+    // NextAuth's client `signIn` posts `json=true` and follows the `url` it answers.
+    return request.method === 'POST' &&
+      (form?.get('json') === 'true' || request.headers.has('x-auth-return-redirect'))
+      ? browserSessionResponse({ status: 200, json: { url: location } })
+      : browserSessionResponse({ status: 303, location });
   }
   const scoped = await isScoped();
   const link =
     provider !== undefined &&
     (action === 'signin' || (action === 'callback' && hasScopedOAuthAttempt(cookie)));
-  if (!scoped && !link && action === 'callback') {
+  // A magic link (or support recovery link) finishes on NextAuth's email credentials callback,
+  // inside an `issue` attempt on the browser's own authority, as the credentials provider requires.
+  // A browser whose binding ended (signed out) signs in afresh like an unbound one; a browser still
+  // holding a session keeps its reauthentication, so a link never switches its account.
+  const magicLink =
+    action === 'callback' &&
+    provider === 'email' &&
+    request.method === 'POST' &&
+    (!scoped || (await browserAuthority()).kind === 'ended');
+  if (!scoped && !link && !magicLink && action === 'callback') {
     return browserProblemResponse({
       status: 400,
       title: 'The sign-in moved',
@@ -335,7 +406,7 @@ async function handlerInner(
   return withWebSignInDevice(
     request,
     async () => {
-      if (!scoped && !link) return nextAuthHttpHandler(authRequest, context);
+      if (!scoped && !link && !magicLink) return nextAuthHttpHandler(authRequest, context);
       const response = await withLegacyBrowserAttempt(
         request,
         nextauth,
@@ -351,7 +422,7 @@ async function handlerInner(
             legacyOAuthAttemptOptions(options, attempt, secure)
           );
         },
-        link ? 'link' : 'reauth'
+        magicLink ? 'issue' : link ? 'link' : 'reauth'
       );
       const environment = utsBrowserSessionEnvironment();
       return environment === null ||
@@ -430,7 +501,7 @@ async function handleRequest(
     // NextAuth v4 returns 500 for unsupported GET callbacks to credentials providers.
     response = new Response('Method Not Allowed', { status: 405, headers: { Allow: 'POST' } });
   }
-  const answer = response ?? (await handlerInner(request, context, isScoped));
+  const answer = response ?? (await handlerInner(request, context, isScoped, browserAuthority));
   if (nextauth[0] === 'callback') {
     const needsXfo = !answer.headers.has('x-frame-options');
     const needsRp = !answer.headers.has('referrer-policy');

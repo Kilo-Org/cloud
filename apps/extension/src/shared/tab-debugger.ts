@@ -2,6 +2,7 @@
 import { z } from 'zod';
 import { browserCallerSchema } from './browser-caller';
 import type { BrowserCaller } from './browser-caller';
+import { createSerialAsyncChain } from './serial-async-chain';
 
 export const DEBUGGER_PROTOCOL_VERSION = '1.3';
 export const LIST_INSPECTABLE_TABS_MESSAGE = 'kilo.tabs.listInspectable';
@@ -495,11 +496,6 @@ const tabDebuggerResponseSchema = z.union([
   }),
   z.object({
     ok: z.literal(true),
-    result: evalTabResultSchema,
-    type: z.literal(BROWSER_TOOL_MESSAGE),
-  }),
-  z.object({
-    ok: z.literal(true),
     permission: z
       .object({
         items: z.array(z.record(z.string(), z.unknown())),
@@ -690,19 +686,7 @@ const getPngDimensions = (dataUrl: string): { height: number; width: number } | 
 };
 
 // One global capture lock since captureVisibleTab grabs whichever tab is active in a window, so the activate/capture/restore window must not interleave (screenshots are rare; key per-window only if throughput matters).
-const ignoreSettled = (): void => {};
-// eslint-disable-next-line promise/prefer-await-to-then
-let screenshotCaptureChain: Promise<unknown> = Promise.resolve();
-const runScreenshotCaptureExclusively = <Result>(task: () => Promise<Result>): Promise<Result> => {
-  // The promise chain is the mutex; keep it alive after either outcome.
-  // eslint-disable-next-line promise/prefer-await-to-then
-  const run = screenshotCaptureChain.then(task, task);
-
-  // eslint-disable-next-line promise/prefer-await-to-then
-  screenshotCaptureChain = run.then(ignoreSettled, ignoreSettled);
-
-  return run;
-};
+const screenshotCaptureChain = createSerialAsyncChain();
 
 const viewportScreenshotOf = (dataUrl: string): EvalTabResult => {
   if (!dataUrl.startsWith('data:image/png;base64,')) {
@@ -752,7 +736,7 @@ export const getViewportScreenshotWithTabsApi = async ({
     return { error: 'Viewport screenshot API is unavailable.', ok: false };
   }
 
-  return runScreenshotCaptureExclusively(async () => {
+  return screenshotCaptureChain.enqueue(async () => {
     const { windowId } = await getTab(tabId);
     const activeTabQuery =
       windowId === undefined ? { active: true, currentWindow: true } : { active: true, windowId };

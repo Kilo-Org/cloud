@@ -242,7 +242,7 @@ export async function refreshThirdParty(
     !personalGrantSsoAllows(
       personal,
       { connection: grant.connection, organization: grant.organization },
-      { flow: 'third_party_refresh', clientKind: 'third_party' }
+      { flow: 'third_party_refresh', clientKind: 'third_party', grantId: grant.id }
     )
   )
     return { outcome: 'invalid_grant', feedEntries: [] };

@@ -8,6 +8,7 @@ import {
   UTS_REFRESH_TOKEN_TYPE_URN,
   UTS_TOKEN_PATH,
   endpointScopesOfResource,
+  isOidcScope,
   type UtsAccessTokenClaims,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
@@ -34,13 +35,19 @@ import {
   randomCredential,
   sha256,
 } from '../token/credentials';
-import { type SignerAccess, accessTokenClaims, tokenResponseBody } from '../token/mint';
+import {
+  type IdTokenSignerAccess,
+  type SignerAccess,
+  accessTokenClaims,
+  idTokenClaims,
+  tokenResponseBody,
+} from '../token/mint';
 import { type ClientIdentity, type FirstPartyClient, requestClient } from './clients';
 import { failureResponse, oauthError, temporarilyUnavailable } from './errors';
 import {
   type Params,
   audiencesOfResources,
-  parseScopes,
+  parseRequestedScopes,
   readForm,
   resourceTargetMismatch,
   targetMismatch,
@@ -121,6 +128,8 @@ export type TokenDeps = {
   /** Ends the request's held identity-store connection before an external HTTP or DO RPC call. */
   releaseStore?: () => void;
   sign: SignerAccess;
+  /** Signs the OIDC ID Token of a code exchange that chose an OIDC scope; absent fails it closed. */
+  signIdToken?: IdTokenSignerAccess;
   scopes: ScopeRegistry;
   publish: FeedPublish;
   recordMintCompletion?: RecordMintCompletion;
@@ -287,7 +296,7 @@ export function tokenSelection(
   if (scopeParam.status === 'repeated') return oauthError('invalid_request', 400, 'scope repeats');
   let scopes: string[] | null = null;
   if (scopeParam.status === 'present') {
-    scopes = parseScopes(scopeParam.value, UTS_MAX_TOKENS_PER_CALL);
+    scopes = parseRequestedScopes(scopeParam.value, UTS_MAX_TOKENS_PER_CALL);
     if (scopes === null) {
       return oauthError('invalid_scope', 400, 'scope must name at most 8 UTS scopes once each');
     }
@@ -548,7 +557,10 @@ function registeredRefreshMint(minted: Minted, registry: ScopeRegistry): Minted 
 
 /** Signs the minted tokens and answers the token response. */
 export async function completeMint(
-  deps: Pick<TokenDeps, 'config' | 'sign' | 'scopes' | 'recordMintCompletion' | 'releaseStore'>,
+  deps: Pick<
+    TokenDeps,
+    'config' | 'sign' | 'signIdToken' | 'scopes' | 'recordMintCompletion' | 'releaseStore'
+  >,
   client: MintClient,
   grantId: string,
   minted: Minted,
@@ -558,9 +570,32 @@ export async function completeMint(
   // Signing is a Signer DO RPC: never hold the identity-store connection across it.
   deps.releaseStore?.();
   // Keep old grants usable after a scope disappears, without relaxing any still-registered policy.
-  const current = flow === 'refresh_token' ? registeredRefreshMint(minted, deps.scopes) : minted;
-  if (current === null) return oauthError('invalid_scope', 400, 'no registered scopes remain');
-  const signed = await signMinted(deps, client, grantId, current);
+  const registered = flow === 'refresh_token' ? registeredRefreshMint(minted, deps.scopes) : minted;
+  if (registered === null) return oauthError('invalid_scope', 400, 'no registered scopes remain');
+  // OIDC Core 3.1.3.3: the top-level `access_token` is the OIDC scope's token, the one `/userinfo`
+  // accepts and the ID Token's `at_hash` binds, so it signs first.
+  const oidcIndex = registered.scopes.findIndex(isOidcScope);
+  const current =
+    oidcIndex <= 0
+      ? registered
+      : {
+          ...registered,
+          scopes: [
+            registered.scopes[oidcIndex],
+            ...registered.scopes.filter((_, index) => index !== oidcIndex),
+          ],
+          tokenIds: [
+            registered.tokenIds[oidcIndex],
+            ...registered.tokenIds.filter((_, index) => index !== oidcIndex),
+          ],
+        };
+  let signed = await signMinted(deps, client, grantId, current);
+  let idToken: string | undefined;
+  if (!(signed instanceof Response) && flow === 'authorization_code' && oidcIndex !== -1) {
+    const idTokenSigned = await signIdToken(deps, client.clientId, grantId, current, signed);
+    if (idTokenSigned instanceof Response) signed = idTokenSigned;
+    else idToken = idTokenSigned;
+  }
   if (signed instanceof Response) {
     if (flow === 'authorization_code' && deps.recordMintCompletion !== undefined) {
       // This is coverage evidence only. No signed response was prepared and no receipt is written.
@@ -573,7 +608,14 @@ export async function completeMint(
     }
     return signed;
   }
-  const body = tokenResponseBody(signed.claims, signed.tokens, refresh, signed.nowMs);
+  const body = tokenResponseBody(
+    signed.claims,
+    signed.tokens,
+    refresh,
+    signed.nowMs,
+    undefined,
+    idToken
+  );
   const response = jsonResponse(body, 200, { Pragma: 'no-cache' });
   if (deps.recordMintCompletion !== undefined) {
     await observeMint(deps.recordMintCompletion, {
@@ -587,6 +629,38 @@ export async function completeMint(
     });
   }
   return response;
+}
+
+/**
+ * The ID Token of a code exchange whose first token is the OIDC scope's (`completeMint`). A
+ * missing signer, claims the schema refuses (such as a client id that is no URL) or a signer
+ * failure answers an error, which the code exchange turns into `invalid_grant`.
+ */
+async function signIdToken(
+  deps: Pick<TokenDeps, 'config' | 'signIdToken'>,
+  clientId: string,
+  grantId: string,
+  minted: Minted,
+  signed: SignedMint
+): Promise<string | Response> {
+  if (deps.signIdToken === undefined) return oauthError('server_error', 500);
+  const claims = await idTokenClaims(
+    deps.config,
+    clientId,
+    minted,
+    signed.tokens[0],
+    Math.floor(signed.nowMs / 1000)
+  ).catch((error: unknown) => {
+    console.error(
+      JSON.stringify({ event: 'uts.token.id_token_claims_refused', error: String(error) })
+    );
+    return null;
+  });
+  if (claims === null) return oauthError('server_error', 500);
+  const result = await deps.signIdToken(grantId, claims);
+  if (result.status === 'unavailable') return temporarilyUnavailable();
+  if (result.status === 'misconfigured') return oauthError('server_error', 500);
+  return result.token;
 }
 
 /**

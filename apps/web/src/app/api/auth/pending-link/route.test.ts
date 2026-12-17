@@ -123,6 +123,25 @@ describe('GET /api/auth/pending-link', () => {
     expect(JSON.stringify(body)).not.toContain('owner@example.com');
   });
 
+  it('forbids caching every answer, since each depends on the caller cookies', async () => {
+    const get = () => GET(new Request('http://localhost:3000/api/auth/pending-link'));
+
+    mockSession.mockResolvedValue({ user: { id: 'user-1' } } as never);
+    const proven = await get();
+    expect((await proven.json()).proven).toBe(true);
+    expect(proven.headers.get('Cache-Control')).toBe('no-store');
+
+    mockSession.mockResolvedValue({ user: null } as never);
+    const staged = await get();
+    expect((await staged.json()).proven).toBe(false);
+    expect(staged.headers.get('Cache-Control')).toBe('no-store');
+
+    mockGetPending.mockResolvedValue(null as never);
+    const expired = await get();
+    expect(expired.status).toBe(404);
+    expect(expired.headers.get('Cache-Control')).toBe('no-store');
+  });
+
   it('when the session cannot be checked returns a staged summary with no accountEmail or methods', async () => {
     mockSession.mockResolvedValue(sessionCheckUnavailable());
 

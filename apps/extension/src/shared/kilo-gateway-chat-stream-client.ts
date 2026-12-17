@@ -122,8 +122,6 @@ interface StreamingToolCallBuffer {
 interface StreamingAccumulator {
   content: string;
   finishReason: string | undefined;
-  isDone: boolean;
-  pendingText: string;
   reasoning: string;
   reasoningDetailsByIndex: Map<number, Record<string, unknown>>;
   toolCallsByIndex: Map<number, StreamingToolCallBuffer>;
@@ -352,16 +350,15 @@ const applyStreamingData = (
   accumulator: StreamingAccumulator,
   data: string,
   handlers: StreamingDeltaHandlers
-): void => {
+): boolean => {
   if (data === '[DONE]') {
-    accumulator.isDone = true;
-    return;
+    return true;
   }
 
   const parsed = streamDataSchema.safeParse(parseJson(data));
 
   if (!parsed.success) {
-    return;
+    return false;
   }
 
   if (parsed.data.usage !== undefined && parsed.data.usage !== null) {
@@ -375,7 +372,7 @@ const applyStreamingData = (
   const choice = parsed.data.choices.at(0);
 
   if (choice === undefined) {
-    return;
+    return false;
   }
 
   if (
@@ -388,7 +385,7 @@ const applyStreamingData = (
 
   const { delta } = choice;
   if (delta === undefined) {
-    return;
+    return false;
   }
   const { content, reasoning, reasoning_details: reasoningDetails, tool_calls: toolCalls } = delta;
 
@@ -413,6 +410,8 @@ const applyStreamingData = (
       mergeStreamingToolCall(accumulator.toolCallsByIndex, toolCall);
     }
   }
+
+  return false;
 };
 const toCompletion = (
   accumulator: StreamingAccumulator,
@@ -444,8 +443,6 @@ export const parseKiloGatewayChatCompletionStream = (
   const accumulator: StreamingAccumulator = {
     content: '',
     finishReason: undefined,
-    isDone: false,
-    pendingText: '',
     reasoning: '',
     reasoningDetailsByIndex: new Map(),
     toolCallsByIndex: new Map(),
@@ -454,9 +451,7 @@ export const parseKiloGatewayChatCompletionStream = (
   const handlers = { onContentDelta, onReasoningDelta };
 
   for (const data of parseServerSentEvents(text)) {
-    applyStreamingData(accumulator, data, handlers);
-
-    if (accumulator.isDone) {
+    if (applyStreamingData(accumulator, data, handlers)) {
       break;
     }
   }
@@ -471,50 +466,38 @@ const consumeKiloGatewayChatCompletionStream = async (
   const accumulator: StreamingAccumulator = {
     content: '',
     finishReason: undefined,
-    isDone: false,
-    pendingText: '',
     reasoning: '',
     reasoningDetailsByIndex: new Map(),
     toolCallsByIndex: new Map(),
     usage: undefined,
   };
   const decoder = new TextDecoder();
-  const applyBlock = (block: string): void => {
+  let pendingText = '';
+  const applyBlock = (block: string): boolean => {
     const data = parseServerSentEventBlock(block);
 
-    if (data !== undefined && data.length > 0) {
-      applyStreamingData(accumulator, data, handlers);
-    }
+    return data !== undefined && data.length > 0
+      ? applyStreamingData(accumulator, data, handlers)
+      : false;
   };
 
   for (;;) {
-    if (accumulator.isDone) {
-      break;
-    }
-
     // eslint-disable-next-line no-await-in-loop -- stream chunks arrive one at a time.
     const { done, value } = await readNext();
-    accumulator.pendingText += decoder.decode(value, { stream: !done });
+    pendingText += decoder.decode(value, { stream: !done });
 
-    const blocks = accumulator.pendingText.split(sseRecordSeparator);
-    accumulator.pendingText = blocks.pop() ?? '';
+    const blocks = pendingText.split(sseRecordSeparator);
+    pendingText = done ? '' : (blocks.pop() ?? '');
 
+    let streamDone = false;
     for (const block of blocks) {
-      applyBlock(block);
-
-      if (accumulator.isDone) {
+      streamDone = applyBlock(block);
+      if (streamDone) {
         break;
       }
     }
 
-    if (accumulator.isDone) {
-      break;
-    }
-
-    if (done) {
-      applyBlock(accumulator.pendingText);
-      accumulator.pendingText = '';
-      accumulator.isDone = true;
+    if (streamDone || done) {
       break;
     }
   }

@@ -399,24 +399,19 @@ describe('Sentry transport spy', () => {
     hoisted.sentryHolder.initOptions = undefined;
   });
 
-  it('passes the transport factory into init and registers masked replay when consented', async () => {
+  it('passes the transport factory into init while keeping replay, screenshots, and profiling disabled when consented', async () => {
     const { initSentry } = await loadSentryInit();
     const transportFactory = vi.fn(() => undefined) as unknown as SentryInitExtras['transport'];
 
     initSentry(true, { transport: transportFactory });
 
     expect(hoisted.sentryHolder.initOptions?.transport).toBe(transportFactory);
-    expect(hoisted.mobileReplayIntegration).toHaveBeenCalledWith({
-      maskAllText: true,
-      maskAllImages: true,
-      maskAllVectors: true,
-    });
-    expect(hoisted.sentryHolder.initOptions?.profilesSampleRate).toBe(0.1);
-    expect(hoisted.hermesProfilingIntegration).toHaveBeenCalledTimes(1);
-    // The default HermesProfiling instance is filtered out of the merge and
-    // replaced by the uniquely named consented instance (lifecycle note in
-    // lib/sentry-init.ts).
-    expect(profilerNames(hoisted.sentryHolder.initOptions)).toEqual(['HermesProfiling#1']);
+    expect(hoisted.mobileReplayIntegration).not.toHaveBeenCalled();
+    expect(hoisted.sentryHolder.initOptions?.attachScreenshot).toBe(false);
+    expect(hoisted.sentryHolder.initOptions?.profilesSampleRate).toBe(0);
+    expect(hoisted.sentryHolder.initOptions?.tracesSampleRate).toBe(0.02);
+    expect(hoisted.hermesProfilingIntegration).not.toHaveBeenCalled();
+    expect(profilerNames(hoisted.sentryHolder.initOptions)).toEqual([]);
     // Errors' own properties attach even for the consented client.
     expect(resolveIntegrations(hoisted.sentryHolder.initOptions).map(i => i.name)).toContain(
       'ExtraErrorData'
@@ -538,20 +533,18 @@ describe('Sentry transport spy', () => {
     );
   });
 
-  it('accept → revoke → re-accept re-registers the profiler under a fresh name per consented client', async () => {
+  it('keeps HermesProfiling filtered out across accept → revoke → re-accept consent transitions', async () => {
     const { initSentry } = await loadSentryInit();
 
-    // The consent lifecycle of a session: module-scope declined init
-    // (_layout.tsx), accept, revoke, re-accept.
     initSentry(false);
     initSentry(true);
     const accepted = profilerNames(hoisted.sentryHolder.initOptions);
     initSentry(false);
     initSentry(true);
 
-    expect(accepted).toEqual(['HermesProfiling#1']);
-    expect(profilerNames(hoisted.sentryHolder.initOptions)).toEqual(['HermesProfiling#2']);
-    expect(hoisted.hermesProfilingIntegration).toHaveBeenCalledTimes(2);
+    expect(accepted).toEqual([]);
+    expect(profilerNames(hoisted.sentryHolder.initOptions)).toEqual([]);
+    expect(hoisted.hermesProfilingIntegration).not.toHaveBeenCalled();
   });
 
   it.each([true, false])(

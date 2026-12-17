@@ -76,7 +76,7 @@ export function scmFailureKind(platform: ScmPlatform, reason: string): ScmFailur
  * and only the broker can choose the installation. It must not reach the user
  * as a repository-access denial.
  */
-function isAmbiguousInstallation(
+export function isAmbiguousInstallation(
   reason: string,
   rejectionProvenance: GitHubBrokerRejectionProvenance | undefined
 ): boolean {
@@ -99,6 +99,12 @@ export class ScmCapabilityIssueError extends Error {
    * the broker can choose. Its `kind` stays `denied`, but it is no repository-access denial.
    */
   readonly ambiguousInstallation: boolean;
+  /**
+   * The broker cannot serve this GitLab repository: its URL does not parse, or the integration
+   * names an instance the broker cannot reach. A retry cannot clear it until the environment or
+   * integration changes; its `kind` stays `transient` for existing callers.
+   */
+  readonly unservableGitLab?: 'invalid_gitlab_url' | 'unsupported_gitlab_instance';
 
   constructor(
     platform: ScmPlatform,
@@ -113,6 +119,11 @@ export class ScmCapabilityIssueError extends Error {
     this.kind = kind;
     this.ambiguousInstallation =
       platform === 'github' && isAmbiguousInstallation(reason, rejectionProvenance);
+    if (
+      platform === 'gitlab' &&
+      (reason === 'invalid_gitlab_url' || reason === 'unsupported_gitlab_instance')
+    )
+      this.unservableGitLab = reason;
     this.githubCapabilityDenialReason =
       platform === 'github' &&
       !this.ambiguousInstallation &&

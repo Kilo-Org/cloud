@@ -1,10 +1,16 @@
 /* eslint-disable max-lines, import/max-dependencies -- one session factory owns both backends: the debugger channel, and on Firefox the scripting tools with their probes, frame splice and redaction */
 import { z } from 'zod';
-import { buildWorkflowPageCode } from './agent-workflow-runner';
+import {
+  buildWorkflowPageCode,
+  scriptEnvelopeSchema,
+  workflowScriptResultSchema,
+} from './agent-workflow-runner';
+import type { WorkflowScriptEnvelope } from './agent-workflow-runner';
 import { TAB_TAKEN_ERROR } from './browser-caller';
 import {
   dropPathsSchema,
   dropTargetSchema,
+  originPatternMatches,
   STALE_REF_ERROR,
   toBrowserOrigin,
   webMcpCallArgumentError,
@@ -910,6 +916,7 @@ return __finish({
   frames: aria.frames,
   lines: aria.lines,
   nextRef: aria.nextRef,
+  origin: location.origin,
   refs: aria.refs,
   title: document.title,
   url: location.href,
@@ -1200,26 +1207,6 @@ interface ScriptingCallContext {
   readonly scope?: BrowserToolCallScope | undefined;
 }
 
-const scriptingEnvelopeSchema = z.object({
-  dryRunActions: z.array(z.unknown()).optional(),
-  error: z.string().optional(),
-  ok: z.boolean(),
-  value: z.unknown().optional(),
-});
-
-type ScriptingEnvelope = z.infer<typeof scriptingEnvelopeSchema>;
-
-/**
- * The page scripts are run through `buildWorkflowPageCode`, so the script's
- * return value is the workflow `{ done: true, result }` shape. The tool
- * handlers want the payload itself; unwrap it here in one place instead of in
- * every builder.
- */
-const scriptingWorkflowResultSchema = z.object({
-  done: z.literal(true),
-  result: z.unknown(),
-});
-
 const viewportScreenshotSchema = z.object({
   dataUrl: z.string(),
   devicePixelRatio: z.number(),
@@ -1260,19 +1247,19 @@ const runScriptingPageScript = async ({
     return { error: result.error, ok: false };
   }
 
-  const parsed = scriptingEnvelopeSchema.safeParse(result.value);
+  const parsed = scriptEnvelopeSchema.safeParse(result.value);
 
   if (!parsed.success) {
     return { error: 'The page action returned an invalid result.', ok: false };
   }
 
-  const envelope: ScriptingEnvelope = parsed.data;
+  const envelope: WorkflowScriptEnvelope = parsed.data;
 
   if (!envelope.ok) {
     return { error: envelope.error ?? 'The page action failed.', ok: false };
   }
 
-  const workflowResult = scriptingWorkflowResultSchema.safeParse(envelope.value);
+  const workflowResult = workflowScriptResultSchema.safeParse(envelope.value);
 
   return { ok: true, value: workflowResult.success ? workflowResult.data.result : envelope.value };
 };
@@ -1400,7 +1387,9 @@ const browserToolSnapshotResultSchema = z.object({
     .default([]),
   lines: z.array(z.string()),
   nextRef: z.number(),
+  origin: z.string().optional(),
   refs: z.array(z.object({ ref: z.string(), selector: z.string() })),
+  url: z.string().optional(),
 });
 const browserToolWebMcpDiscoverySchema = z.object({
   documentId: z.string(),
@@ -2953,11 +2942,30 @@ export const createBrowserToolSession = ({
 
         const part = parsed?.success === true ? parsed.data : undefined;
 
-        if (part !== undefined) {
-          scriptingRefCount = part.nextRef;
+        if (part === undefined) {
+          return;
         }
 
-        return part;
+        // Normalize the executed document's origin as readIsolatedFrames does, so a child frame that navigated after the frame tree was probed cannot advance refs for content the caller cannot read.
+        const declared = part.origin === '' || part.origin === 'null' ? 'opaque:null' : part.origin;
+        const executedOrigin = toBrowserOrigin(part.url) ?? declared;
+
+        if (
+          executedOrigin === undefined ||
+          executedOrigin === '' ||
+          !scope.readableOrigins.some(pattern => originPatternMatches(pattern, executedOrigin))
+        ) {
+          return;
+        }
+
+        scriptingRefCount = part.nextRef;
+
+        return {
+          frames: part.frames,
+          lines: part.lines,
+          origin: executedOrigin,
+          refs: part.refs,
+        };
       },
       readableOrigins: scope.readableOrigins,
       rootFrameId: frameId ?? MAIN_FRAME_ID,

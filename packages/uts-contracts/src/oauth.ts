@@ -17,6 +17,12 @@ export const UTS_AUTHORIZE_PATH = '/authorize';
 export const UTS_TOKEN_PATH = '/token';
 export const UTS_REVOKE_PATH = '/revoke';
 export const UTS_INTROSPECT_PATH = '/introspect';
+/** RFC 9126: the pushed authorization request endpoint, on the issuer origin. */
+export const UTS_PAR_PATH = '/par';
+/** RFC 9126 section 2.2: the URN prefix of every `request_uri` the PAR endpoint issues. */
+export const UTS_PAR_REQUEST_URI_PREFIX = 'urn:ietf:params:oauth:request_uri:';
+/** RFC 9126 section 2.2: seconds a pushed `request_uri` stays usable (`expires_in`). */
+export const UTS_PAR_EXPIRES_IN_SECONDS = 90;
 /** OIDC Core 1.0 section 5.3: the UserInfo endpoint, on the issuer origin. */
 export const UTS_USERINFO_PATH = '/userinfo';
 /** The `typ` header of an `id_token` (OIDC Core 1.0 section 2, RFC 7519 section 5.1). */

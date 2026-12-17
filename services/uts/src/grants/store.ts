@@ -4,6 +4,7 @@ import {
   type UtsEnvironment,
   type UtsOrgRole,
 } from '@kilocode/uts-contracts';
+import type { JtiUse } from '../bff/client-auth';
 import type { IdentityStore } from '../db/client';
 import type { clientKind } from '../db/tables';
 import type { DpopProof } from '../oauth/dpop';
@@ -32,6 +33,7 @@ import {
   type PersonalDomainSsoMode,
   type PersonalGrantSso,
 } from './personal-sso';
+import { consumeJtiUse } from './refresh-queries';
 import { refreshThirdParty, revokeRefresh } from './third-party-refresh';
 import { exchangeWidget } from './widget';
 
@@ -304,6 +306,11 @@ export type GrantStore = {
   introspect(input: IntrospectInput): Promise<IntrospectResult>;
   exchangeDelegated(input: DelegatedExchangeInput): Promise<DelegatedExchangeResult>;
   exchangeHomeWidget(input: HomeWidgetExchangeInput): Promise<HomeWidgetExchangeResult>;
+  /**
+   * Records a single-use id (a `kilo-web` client assertion or a pushed authorization request) in
+   * the `dpop_proofs` ledger until it expires; false when the id was used before.
+   */
+  consumeJti(use: JtiUse): Promise<boolean>;
 };
 
 /** Runs `work` with the grant store of one request's identity-store connection. */
@@ -436,5 +443,7 @@ export function identityStoreGrants(
       const personal = await personalSsoOf(parent);
       return store.transaction(tx => exchangeWidget(tx, input, authority, personal));
     },
+
+    consumeJti: use => store.drizzle(db => consumeJtiUse(db, use)),
   };
 }

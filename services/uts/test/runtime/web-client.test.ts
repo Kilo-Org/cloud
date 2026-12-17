@@ -1815,8 +1815,7 @@ describe('authorization-server metadata for kilo-web', () => {
         kind: 'ready',
         deps: oauthDeps(fakeGrants().access, { web: webDeps(fakeSessions(), web) }),
       },
-      webClientReady,
-      false
+      { webClientReady, deviceServed: false, parServed: false }
     );
 
   it('lists private_key_jwt only while the key set is valid, and the widget exchange always', () => {

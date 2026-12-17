@@ -19,6 +19,7 @@ import {
   thirdPartyRefreshTokens as thirdPartyRefreshTokensTable,
   thirdPartyRotatedTokens,
 } from '../db/schema';
+import type { JtiUse } from '../bff/client-auth';
 import type { DpopProof } from '../oauth/dpop';
 import { roleAllowsScope } from '../scopes/policy';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
@@ -146,6 +147,20 @@ export async function consumeProof(tx: UtsDb, { jkt, jti, iat }: DpopProof): Pro
         to_timestamp(${iat}) + interval '121 seconds',
         now() + interval '121 seconds'
       )`,
+    })
+    .onConflictDoNothing({ target: [dpopProofs.jkt, dpopProofs.jti] })
+    .returning({ jti: dpopProofs.jti });
+  return rows.length !== 0;
+}
+
+/** Records `use` in the single-use ledger; false when its `jti` was recorded under `jkt` before. */
+export async function consumeJtiUse(tx: UtsDb, { jkt, jti, expiresAt }: JtiUse): Promise<boolean> {
+  const rows = await tx
+    .insert(dpopProofs)
+    .values({
+      jkt: Buffer.from(jkt.buffer, jkt.byteOffset, jkt.byteLength),
+      jti,
+      expiresAt: expiresAt.toISOString(),
     })
     .onConflictDoNothing({ target: [dpopProofs.jkt, dpopProofs.jti] })
     .returning({ jti: dpopProofs.jti });

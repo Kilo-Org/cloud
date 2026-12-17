@@ -5,6 +5,7 @@ import {
   UTS_AUTHORIZE_PATH,
   UTS_DEVICE_AUTHORIZATION_PATH,
   UTS_GRANT_TYPES,
+  UTS_PAR_PATH,
   UTS_REVOKE_PATH,
   UTS_SCOPE_REGISTRY,
   UTS_THIRD_PARTY_OAUTH_DOCS_URL,
@@ -16,23 +17,33 @@ import {
 import type { UtsConfig } from '../env';
 import type { OAuthService } from '../oauth/routes';
 
+/** Which conditionally served members the metadata lists. */
+export type ServedEndpoints = {
+  /** `kilo-web`'s key set is valid, so `private_key_jwt` authenticates it. */
+  webClientReady: boolean;
+  /** The device grant's user-code secret is read and valid. */
+  deviceServed: boolean;
+  /** The server key that seals pushed authorization requests is read (src/oauth/par.ts). */
+  parServed: boolean;
+};
+
 /**
  * RFC 8414 metadata for the issuer. It lists only what answers: the issuer and the key set on the
  * feed Worker; the authorization, token and revocation endpoints; the device grant (RFC 8628
- * section 4) once its user-code secret is read and valid (`deviceServed`); `private_key_jwt`
- * (EdDSA) once `kilo-web`'s key set is valid (`webClientReady`); and the RFC 8693 token exchange,
- * which the always-served home-widget grant offers even where the broker exchange is unwired
- * (development without its STS key set). Without `grant_types_supported`, a reader would assume
- * `authorization_code` and `implicit`. The document exists only while the identity store is
- * bound: without it no flow answers, and RFC 8414 section 2 requires a non-empty
+ * section 4) once its user-code secret is read and valid (`deviceServed`); the pushed
+ * authorization request endpoint (RFC 9126 section 5) once its seal key is read (`parServed`);
+ * `private_key_jwt` (EdDSA) once `kilo-web`'s key set is valid (`webClientReady`); and the RFC
+ * 8693 token exchange, which the always-served home-widget grant offers even where the broker
+ * exchange is unwired (development without its STS key set). Without `grant_types_supported`, a
+ * reader would assume `authorization_code` and `implicit`. The document exists only while the
+ * identity store is bound: without it no flow answers, and RFC 8414 section 2 requires a non-empty
  * `response_types_supported`, so the route answers 503 instead (src/http.ts). The OIDC scopes
  * appear as their wire words; `openIdProviderMetadata` adds the OpenID Provider members.
  */
 export function authorizationServerMetadata(
   config: UtsConfig,
   oauth: Extract<OAuthService, { kind: 'ready' }>,
-  webClientReady: boolean,
-  deviceServed: boolean
+  { webClientReady, deviceServed, parServed }: ServedEndpoints
 ): AuthorizationServerMetadata & {
   authorization_endpoint: string;
   token_endpoint: string;
@@ -61,6 +72,7 @@ export function authorizationServerMetadata(
     ...(deviceServed
       ? { device_authorization_endpoint: `${issuer}${UTS_DEVICE_AUTHORIZATION_PATH}` }
       : {}),
+    ...(parServed ? { pushed_authorization_request_endpoint: `${issuer}${UTS_PAR_PATH}` } : {}),
     // RFC 8414 section 3.2: a zero-element array is omitted.
     ...(scopes.length > 0 ? { scopes_supported: scopes } : {}),
     response_types_supported: ['code'],
@@ -92,16 +104,16 @@ export function authorizationServerMetadata(
  * tokens (`EdDSA` only), subjects are the public account id, and the claims are those the
  * `openid` and `email` scopes release. UTS takes no request objects and no `claims` parameter;
  * `request_uri_parameter_supported` defaults to true when omitted, so all three are published as
- * false.
+ * false. A `request_uri` from the pushed authorization request endpoint is accepted regardless
+ * (RFC 9126 section 4).
  */
 export function openIdProviderMetadata(
   config: UtsConfig,
   oauth: Extract<OAuthService, { kind: 'ready' }>,
-  webClientReady: boolean,
-  deviceServed: boolean
+  served: ServedEndpoints
 ): OpenIdProviderMetadata {
   return {
-    ...authorizationServerMetadata(config, oauth, webClientReady, deviceServed),
+    ...authorizationServerMetadata(config, oauth, served),
     userinfo_endpoint: `${config.endpoints.issuer}${UTS_USERINFO_PATH}`,
     subject_types_supported: ['public'],
     id_token_signing_alg_values_supported: ['EdDSA'],

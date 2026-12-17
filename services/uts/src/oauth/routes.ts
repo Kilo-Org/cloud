@@ -6,6 +6,7 @@ import {
   UTS_DEVICE_SIGN_OUT_PATH,
   UTS_DEVICE_VERIFICATION_PATH,
   UTS_INTROSPECT_PATH,
+  UTS_PAR_PATH,
   UTS_PASSKEY_OPTIONS_PATH,
   UTS_PASSKEY_STEP_UP_PATH,
   UTS_PASSKEY_VERIFY_PATH,
@@ -118,6 +119,7 @@ import { workSources } from '../workflow-grants/work-source-store';
 import { classifyFailure, temporarilyUnavailable } from './errors';
 import { type AuthorizationHandoff, handleAuthorize } from './authorize';
 import { handleIntrospect } from './introspect';
+import { handlePushedAuthorization } from './par';
 import { handleRevoke } from './revoke';
 import { type DeviceCodeGrant, handleToken } from './token-endpoint';
 import { type TokenRefusals, tokenRefusalWriter } from './refusals';
@@ -517,14 +519,16 @@ function servedDevice(device: DeviceService): ServedDevice | 'unavailable' | nul
 }
 
 /**
- * The sign-in pages, their JSON calls, the provider, SSO and email routes, the authorization
- * endpoint and the device pages: the routes that read the runtime secrets before they answer.
+ * The sign-in pages, their JSON calls, the provider, SSO and email routes, the authorization and
+ * pushed authorization request endpoints and the device pages: the routes that read the runtime
+ * secrets before they answer.
  */
 function readsSecrets(pathname: string): boolean {
   return (
     pathname.startsWith('/signin/') ||
     pathname.startsWith('/confirm/') ||
     pathname === UTS_AUTHORIZE_PATH ||
+    pathname === UTS_PAR_PATH ||
     pathname === UTS_DEVICE_AUTHORIZATION_PATH ||
     pathname === UTS_DEVICE_VERIFICATION_PATH ||
     pathname === UTS_DEVICE_DECISION_PATH ||
@@ -617,8 +621,17 @@ export async function handleOAuthRequest(
         ...secret,
         ...(signIn.methods.emailHashKey === undefined
           ? {}
-          : { oidcReauthKey: signIn.methods.emailHashKey }),
+          : { sealKey: signIn.methods.emailHashKey }),
       });
+    case UTS_PAR_PATH:
+      // Served only where pushed requests can be sealed, as the metadata lists it.
+      return signIn.methods.emailHashKey === undefined
+        ? null
+        : await handlePushedAuthorization(
+            request,
+            { ...deps, ...secret },
+            signIn.methods.emailHashKey
+          );
     case UTS_PASSKEY_VERIFY_PATH:
       return await handlePasskeyVerify(request, signIn);
     case UTS_PASSKEY_STEP_UP_PATH:

@@ -3201,3 +3201,22 @@ describe('kilo-cli silent org mint on refreshFirstParty', () => {
     expect((await attempt()).outcome).toBe('invalid_grant');
   });
 });
+
+describe('single-use jti ledger', () => {
+  it('accepts an id once per namespace and keeps it until its expiry', async () => {
+    const jkt = sha256(`ledger-${randomUUID()}`);
+    const jti = token();
+    const expiresAt = new Date(Date.now() + 90_000);
+    expect(await grants.consumeJti({ jkt, jti, expiresAt })).toBe(true);
+    expect(await grants.consumeJti({ jkt, jti, expiresAt })).toBe(false);
+    // Another namespace (a key thumbprint, or the pushed request namespace) has its own ids.
+    expect(await grants.consumeJti({ jkt: sha256(`other-${randomUUID()}`), jti, expiresAt })).toBe(
+      true
+    );
+    const stored = await owner.query<{ expires_at: Date }>(
+      'SELECT expires_at FROM uts.dpop_proofs WHERE jkt = $1 AND jti = $2',
+      [jkt, jti]
+    );
+    expect(stored.rows.map(row => row.expires_at.getTime())).toEqual([expiresAt.getTime()]);
+  });
+});

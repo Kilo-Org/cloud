@@ -1052,18 +1052,21 @@ ${permissions}
         )
       )
     ).toEqual([]);
+    // Past 240 the grant schema itself refuses it, for every identity.
     expect(
-      problems(
-        gcpPolicy(
-          'kwf-publisher',
-          'kwf-publisher@kilocode.iam.gserviceaccount.com',
-          '105242345012212103847',
-          'kwf-publisher',
-          241,
-          '      contents: write'
+      PolicySchema.safeParse(
+        parse(
+          gcpPolicy(
+            'kwf-publisher',
+            'kwf-publisher@kilocode.iam.gserviceaccount.com',
+            '105242345012212103847',
+            'kwf-publisher',
+            241,
+            '      contents: write'
+          )
         )
-      )
-    ).toContain('dynamic github-app-token: a gcp-oidc policy allows at most 240 mints per hour');
+      ).success
+    ).toBe(false);
     // A workload merely named kwf-publisher keeps the 60/hour ceiling.
     expect(
       problems(

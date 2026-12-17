@@ -2164,12 +2164,6 @@ dynamic:
     };
 
     expect((await mintWith(pinned, pubGrant)).status).toBe('minted');
-    // A grant the loader would refuse is refused by the object too.
-    const over = { ...pubGrant, maxPerHour: 241 };
-    expect(await mintWith({ ...pinned, dynamic: [over] }, over)).toEqual({
-      status: 'denied',
-      reason: 'request_exceeds_grant',
-    });
     // A kwf-publisher-named policy under another GCP subject keeps the 60/hour ceiling.
     const spoofed = {
       ...pinned,

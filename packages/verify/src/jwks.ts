@@ -216,18 +216,18 @@ function fetchJwksSource(url: string, fetcher: FetchLike): JwksSource {
   };
 }
 
-/** A key-set answer other than a plain 200; the status is all it carries. */
+/**
+ * A key-set answer other than a plain 200; the status is all it carries. Its `name` stays `Error`,
+ * so the refusal reads as before and only `instanceof` tells the class apart.
+ */
 class KeySetStatusError extends Error {
   constructor(readonly status: number) {
     super(`key set answered HTTP ${status}`);
-    this.name = 'KeySetStatusError';
   }
 }
 
-/** A key-set answer whose body or headers the verifier refuses. */
-class KeySetMalformedError extends Error {
-  override name = 'KeySetMalformedError';
-}
+/** A key-set answer whose body or headers the verifier refuses; its `name` stays `Error` too. */
+class KeySetMalformedError extends Error {}
 
 /**
  * Why a key-set fetch failed, for the warning log: the class and, for a non-200 answer, the

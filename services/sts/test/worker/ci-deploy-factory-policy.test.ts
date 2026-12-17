@@ -205,22 +205,26 @@ describe('shipped factory worker-binding policies', () => {
     {
       workload: 'factory',
       secrets: ['FACTORY_CSRF_KEY'],
+      audiences: ['uts'],
+      scopes: ['uts:workflow-token.mint'],
     },
     {
       workload: 'factory-vault',
       secrets: ['FACTORY_VAULT_MASTER_KEY'],
+      audiences: [],
+      scopes: [],
     },
   ])(
-    'loads $workload in production only with its exact secret allowlist',
-    ({ workload, secrets }) => {
+    'loads $workload in production only with its exact secret and token grants',
+    ({ workload, secrets, audiences, scopes }) => {
       const policy = policyIndex.get('production', workload);
       expect(policy).toMatchObject({
         workload,
         environments: ['production'],
         identity: { kind: 'worker-binding' },
         secrets,
-        audiences: [],
-        scopes: [],
+        audiences,
+        scopes,
         dynamic: [],
       });
       if (policy === null) throw new Error(`${workload} is not served in production`);

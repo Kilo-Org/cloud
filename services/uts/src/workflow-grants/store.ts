@@ -1,6 +1,10 @@
 import {
   BITBUCKET_CODE_REVIEW_SCOPES,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE,
+  type FactoryWorkflowBinding,
+  type SandboxV1Allowlist,
+  SANDBOX_V1_SCOPES,
+  UTS_WORKFLOW_PURPOSES,
   deriveMigratedGitForgeGrantId,
   isCanonicalGitForgeGrantScopeSet,
   type UtsEnvironment,
@@ -55,6 +59,7 @@ import {
   selectedOrgAuthorityIsCurrent,
   selectedOrgSsoRequirement,
 } from '../subjects/selected-sso';
+import { factoryWorkflowBinding } from './policy';
 
 export type WorkflowGrantInput = {
   environment: UtsEnvironment;
@@ -65,6 +70,8 @@ export type WorkflowGrantInput = {
   /** A canonical scope set: unique and in ascending byte order. */
   scopes: readonly string[];
   orgId: string | null;
+  factory?: FactoryWorkflowBinding;
+  sandboxV1EnabledIds?: SandboxV1Allowlist;
 };
 
 type WorkflowGrantRefusal = {
@@ -90,6 +97,7 @@ export type MintWorkflowTokenInput = {
   /** The purposes the caller's policy allows for this scope; the grant's purpose must be one. */
   purposes: readonly string[];
   lifetimeSeconds: number;
+  sandboxV1EnabledIds?: SandboxV1Allowlist;
 };
 
 export type MintWorkflowTokenResult =
@@ -110,6 +118,14 @@ export type MintWorkflowTokenResult =
         | 'scope_not_granted'
         | 'purpose_not_allowed';
     };
+
+export type VerifyFactoryWorkflowInput = Pick<
+  MintWorkflowTokenInput,
+  'environment' | 'grantId' | 'sandboxV1EnabledIds'
+> & {
+  accountId: string;
+  orgId: string;
+};
 
 /**
  * One audited `git-forge` migration mint: a pre-existing connection's owner and the exact scopes
@@ -165,6 +181,7 @@ export type WorkflowGrantStore = {
     input: MigratedGitForgeGrantRevocation
   ): Promise<FeedEntry[] | { outcome: 'unproven' }>;
   mint(input: MintWorkflowTokenInput): Promise<MintWorkflowTokenResult>;
+  verifyFactory(input: VerifyFactoryWorkflowInput): Promise<FactoryWorkflowBinding | null>;
   /** Ends the organization's Bitbucket workspace access-token grant; see the migration. */
   revokeBitbucketWorkspaceAccessToken(input: {
     environment: UtsEnvironment;
@@ -239,6 +256,15 @@ export async function admitWorkflowAuthorizer(
     return { outcome: 'assertion_replay' };
   if (!state?.sessionLive || !state.accountActive) return { outcome: 'invalid_session' };
   const live = state.session;
+  if (input.purpose === 'factory-workflow') {
+    if (!factoryWorkflowBinding({ ...input, accountId: live.accountId }))
+      return { outcome: 'org_denied' };
+  } else if (
+    input.factory !== undefined ||
+    input.requestingWorkload === UTS_WORKFLOW_PURPOSES['factory-workflow']
+  ) {
+    invalidInput();
+  }
   if (input.orgId !== null) await assertAuthorityFence(tx, live.accountId, authority);
   // A session whose original WorkOS connection has been disabled or rotated mints nothing,
   // for personal grants too: `browserSessionSatisfiesOrgSso` below passes open/personal orgs
@@ -273,10 +299,10 @@ export async function insertWorkflowGrant(
   const grantId = crypto.randomUUID();
   await tx.execute(sql`
     insert into ${workflowGrants}
-      (id, account_id, purpose, requesting_workload, client_id, allowed_scopes, org_id, source_bound, sso_connection_id, sso_organization_id)
+      (id, account_id, purpose, requesting_workload, client_id, allowed_scopes, org_id, source_bound, sso_connection_id, sso_organization_id, factory_binding)
     values (${grantId}, ${live.accountId}, ${input.purpose}, ${input.requestingWorkload},
       'kilo-web', ${sql.param(scopes)}, ${orgId}, ${sourceBound},
-      ${live.ssoConnectionId}, ${live.ssoOrganizationId})
+      ${live.ssoConnectionId}, ${live.ssoOrganizationId}, ${input.factory ? JSON.stringify(input.factory) : null}::jsonb)
   `);
   await writeAuditEvent(tx, {
     environment: input.environment,
@@ -686,102 +712,36 @@ export function identityStoreWorkflowGrants(
     },
     revokeMigratedGitForgeGrant: input =>
       store.transaction(tx => revokeMigratedGitForgeGrant(tx, input)),
+    verifyFactory(input) {
+      return withGrant(
+        {
+          ...input,
+          workload: UTS_WORKFLOW_PURPOSES['factory-workflow'],
+          scope: SANDBOX_V1_SCOPES.use,
+          purposes: ['factory-workflow'],
+        },
+        async (_tx, grant, refusal, factory) =>
+          refusal === null &&
+          grant?.accountId === input.accountId &&
+          grant.orgId === input.orgId.toLowerCase()
+            ? factory
+            : null
+      );
+    },
     async mint(input) {
-      const binding = await store.drizzle(db => workflowGrantBinding(db, input.grantId));
-      const authority =
-        binding === null
-          ? null
-          : await resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId);
-      const [proof] =
-        binding === null
-          ? []
-          : await store.drizzle(db =>
-              db
-                .select({
-                  connection: workflowGrants.ssoConnectionId,
-                  organization: workflowGrants.ssoOrganizationId,
-                })
-                .from(workflowGrants)
-                .where(eq(workflowGrants.id, input.grantId.toLowerCase()))
-            );
-      const sessionSso: OrgAuthority | null | undefined =
-        proof === undefined
-          ? undefined
-          : proof.connection === null
-            ? null
-            : await ssoAuthorityForConnection(ports.sso, proof.connection);
-      return store.transaction<MintWorkflowTokenResult>(async tx => {
-        const { workload, scope, purposes, lifetimeSeconds } = input;
-        const grantId = input.grantId.toLowerCase();
-        if (binding !== null) await lockSubjectShared(tx, binding.accountId);
-        if (binding !== null && binding.orgId !== null)
-          await assertAuthorityFence(tx, binding.accountId, authority);
-        const [grant] =
-          binding === null
-            ? []
-            : await tx
-                .select({
-                  accountId: workflowGrants.accountId,
-                  orgId: workflowGrants.orgId,
-                  purpose: workflowGrants.purpose,
-                  requestingWorkload: workflowGrants.requestingWorkload,
-                  scopes: workflowGrants.allowedScopes,
-                  ssoConnectionId: workflowGrants.ssoConnectionId,
-                  ssoOrganizationId: workflowGrants.ssoOrganizationId,
-                  grantStatus: workflowGrants.status,
-                  accountStatus: accounts.status,
-                  notRevoked: subjectNotRevoked(workflowGrants.createdAt),
-                  bound: sql<boolean>`${workflowGrants.sourceBound} or ${workSources.grantId} is not null`,
-                })
-                .from(workflowGrants)
-                .innerJoin(accounts, eq(accounts.id, workflowGrants.accountId))
-                .leftJoin(workSources, eq(workSources.grantId, workflowGrants.id))
-                .where(
-                  and(
-                    eq(workflowGrants.id, grantId),
-                    eq(workflowGrants.accountId, binding.accountId)
-                  )
-                );
+      const { workload, scope, lifetimeSeconds } = input;
+      const grantId = input.grantId.toLowerCase();
+      if (
+        !Number.isInteger(lifetimeSeconds) ||
+        lifetimeSeconds < MIN_TOKEN_LIFETIME_SECONDS ||
+        lifetimeSeconds > UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS ||
+        !UTS_SCOPE_PATTERN.test(scope) ||
+        !UTS_SERVICE_NAME_PATTERN.test(workload)
+      )
+        invalidInput();
+      return withGrant<MintWorkflowTokenResult>(input, async (tx, grant, refusal) => {
         if (grant?.bound) return { outcome: 'grant_inactive' };
-        if (
-          !Number.isInteger(lifetimeSeconds) ||
-          lifetimeSeconds < MIN_TOKEN_LIFETIME_SECONDS ||
-          lifetimeSeconds > UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS ||
-          !UTS_SCOPE_PATTERN.test(scope) ||
-          !UTS_SERVICE_NAME_PATTERN.test(workload)
-        )
-          invalidInput();
-        const outcome =
-          grant === undefined
-            ? 'grant_inactive'
-            : grant.accountStatus !== 'active'
-              ? 'account_inactive'
-              : grant.grantStatus !== 'active' || !grant.notRevoked
-                ? 'grant_inactive'
-                : grant.requestingWorkload !== workload
-                  ? 'wrong_workload'
-                  : !grant.scopes.includes(scope)
-                    ? 'scope_not_granted'
-                    : !purposes.includes(grant.purpose)
-                      ? 'purpose_not_allowed'
-                      : grant.orgId !== null &&
-                          (!orgAuthorityIsMember(authority) ||
-                            !selectedOrgAuthorityIsCurrent(authority, {
-                              connection: grant.ssoConnectionId,
-                              organization: grant.ssoOrganizationId,
-                            }) ||
-                            !roleAllowsScopes([scope], orgAuthorityRole(authority)))
-                        ? 'membership_denied'
-                        : // A stored proof whose original connection died mints nothing, for
-                          // personal grants too. Legacy grants with no stored proof keep
-                          // their pass: `originalConnectionLive` is true for a null proof.
-                          !originalConnectionLive(sessionSso, {
-                              connection: grant.ssoConnectionId,
-                              organization: grant.ssoOrganizationId,
-                            })
-                          ? 'grant_inactive'
-                          : 'issued';
-        const tokenId = outcome === 'issued' ? crypto.randomUUID() : null;
+        const tokenId = refusal === null ? crypto.randomUUID() : null;
         await writeAuditEvent(tx, {
           environment: input.environment,
           type:
@@ -791,7 +751,7 @@ export function identityStoreWorkflowGrants(
           classUid: 6003,
           activityId: 1,
           outcome: tokenId === null ? 'denied' : 'success',
-          outcomeDetail: outcome === 'issued' ? null : outcome,
+          outcomeDetail: refusal,
           accountId: grant?.accountId ?? null,
           actor: { kind: 'workload', id: workload },
           attributes: {
@@ -806,11 +766,11 @@ export function identityStoreWorkflowGrants(
               : { tokenRefs: [tokenId], tokenLifetimeSeconds: [String(lifetimeSeconds)] }),
           },
         });
-        if (outcome !== 'issued') return { outcome };
+        if (refusal !== null) return { outcome: refusal };
         if (grant === undefined || tokenId === null)
           throw new Error('Missing issued workflow grant');
         return {
-          outcome,
+          outcome: 'issued',
           tokenId,
           grantId,
           subjectId: grant.accountId,
@@ -824,6 +784,104 @@ export function identityStoreWorkflowGrants(
     revokeBitbucketCodeReview: input =>
       store.transaction(tx => revokeBitbucketGrant(tx, input, true)),
   };
+
+  async function withGrant<T>(
+    input: Omit<MintWorkflowTokenInput, 'lifetimeSeconds'>,
+    complete: (
+      tx: UtsDb,
+      grant:
+        | { accountId: string; orgId: string | null; purpose: string; bound: boolean }
+        | undefined,
+      refusal: Exclude<MintWorkflowTokenResult['outcome'], 'issued'> | null,
+      factory: FactoryWorkflowBinding | null
+    ) => Promise<T>
+  ): Promise<T> {
+    const binding = await store.drizzle(db => workflowGrantBinding(db, input.grantId));
+    const authority =
+      binding === null
+        ? null
+        : await resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId);
+    const [proof] =
+      binding === null
+        ? []
+        : await store.drizzle(db =>
+            db
+              .select({
+                connection: workflowGrants.ssoConnectionId,
+                organization: workflowGrants.ssoOrganizationId,
+              })
+              .from(workflowGrants)
+              .where(eq(workflowGrants.id, input.grantId.toLowerCase()))
+          );
+    const sessionSso: OrgAuthority | null | undefined =
+      proof === undefined
+        ? undefined
+        : proof.connection === null
+          ? null
+          : await ssoAuthorityForConnection(ports.sso, proof.connection);
+    return store.transaction(async tx => {
+      const { workload, scope, purposes } = input;
+      const grantId = input.grantId.toLowerCase();
+      if (binding !== null) await lockSubjectShared(tx, binding.accountId);
+      if (binding !== null && binding.orgId !== null)
+        await assertAuthorityFence(tx, binding.accountId, authority);
+      const [grant] =
+        binding === null
+          ? []
+          : await tx
+              .select({
+                accountId: workflowGrants.accountId,
+                orgId: workflowGrants.orgId,
+                purpose: workflowGrants.purpose,
+                requestingWorkload: workflowGrants.requestingWorkload,
+                scopes: workflowGrants.allowedScopes,
+                factory: workflowGrants.factoryBinding,
+                serverMigration: workflowGrants.serverMigration,
+                ssoConnectionId: workflowGrants.ssoConnectionId,
+                ssoOrganizationId: workflowGrants.ssoOrganizationId,
+                grantStatus: workflowGrants.status,
+                accountStatus: accounts.status,
+                notRevoked: subjectNotRevoked(workflowGrants.createdAt),
+                bound: sql<boolean>`${workflowGrants.sourceBound} or ${workSources.grantId} is not null`,
+              })
+              .from(workflowGrants)
+              .innerJoin(accounts, eq(accounts.id, workflowGrants.accountId))
+              .leftJoin(workSources, eq(workSources.grantId, workflowGrants.id))
+              .where(
+                and(eq(workflowGrants.id, grantId), eq(workflowGrants.accountId, binding.accountId))
+              );
+      const deny = (reason: Exclude<MintWorkflowTokenResult['outcome'], 'issued'>) =>
+        complete(tx, grant, reason, null);
+      if (!grant || grant.bound || grant.orgId !== binding?.orgId) return deny('grant_inactive');
+      if (grant.accountStatus !== 'active') return deny('account_inactive');
+      if (grant.grantStatus !== 'active' || !grant.notRevoked) return deny('grant_inactive');
+      if (grant.requestingWorkload !== workload) return deny('wrong_workload');
+      if (!grant.scopes.includes(scope)) return deny('scope_not_granted');
+      if (!purposes.includes(grant.purpose)) return deny('purpose_not_allowed');
+      let factory: FactoryWorkflowBinding | null = null;
+      if (
+        grant.purpose === 'factory-workflow' ||
+        workload === UTS_WORKFLOW_PURPOSES['factory-workflow']
+      ) {
+        factory = factoryWorkflowBinding({
+          ...grant,
+          environment: input.environment,
+          sandboxV1EnabledIds: input.sandboxV1EnabledIds,
+        });
+        if (!factory || grant.serverMigration) return deny('grant_inactive');
+      }
+      const sso = { connection: grant.ssoConnectionId, organization: grant.ssoOrganizationId };
+      if (
+        grant.orgId !== null &&
+        (!orgAuthorityIsMember(authority) ||
+          !selectedOrgAuthorityIsCurrent(authority, sso) ||
+          !roleAllowsScopes([scope], orgAuthorityRole(authority)))
+      )
+        return deny('membership_denied');
+      if (!originalConnectionLive(sessionSso, sso)) return deny('grant_inactive');
+      return complete(tx, grant, null, factory);
+    });
+  }
 }
 
 /** Each call opens one identity-store connection for its work and closes it in the background. */

@@ -1,14 +1,19 @@
 import {
+  KILO_WEB_CLIENT_ID,
   THIRD_PARTY_CLIENTS,
   UTS_ENDPOINTS,
+  UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS,
   UtsAudienceSchema,
   UtsPatLookupResultSchema,
   UtsScopeSchema,
+  WorkflowGrantResponseSchema,
   audienceOfScope,
   feedReaderSources,
+  isInteractiveUserUtsGrant,
   resourceOriginOf,
   utsScopeEntry,
   utsVerifierScopeRegistry,
+  workflowScopeEligible,
   type UtsEnvironment,
   type UtsScopeEntry as UtsRegistryEntry,
 } from '@kilocode/uts-contracts';
@@ -42,10 +47,28 @@ const NO_STORE = { 'cache-control': 'no-store' };
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const MAX_AUTHORITY_PARTITIONS = 16;
 
+// Only the direct workflow mint profile, never a child, targeted or runtime grant.
+const WORKFLOW_CLAIMS = new Set([
+  'iss',
+  'exp',
+  'aud',
+  'sub',
+  'client_id',
+  'iat',
+  'jti',
+  'scope',
+  'org',
+  'act',
+  'req',
+  'sid',
+  'env',
+  'workflow_grant',
+]);
+
 /** What live organization membership + SSO policy authorization answers. */
 export type UtsAuthOrgDecision = 'admitted' | 'not_member' | 'sso_required' | 'unavailable';
 
-/** The verified SSO provenance passed into `authorizeOrg` for either credential family. */
+/** Verified credential provenance for `authorizeOrg`. A workflow needs grant-aware authorization. */
 export type UtsAuthOrgProof =
   | {
       kind: 'interactive';
@@ -57,6 +80,12 @@ export type UtsAuthOrgProof =
       kind: 'pat';
       tokenOrganizationId: string | null;
       ssoOrganizationId: string | null;
+    }
+  | {
+      kind: 'workflow';
+      grantId: string;
+      workload: string;
+      tokenOrganizationId: string;
     };
 
 /** Live membership + SSO policy authorizer required whenever any route admits org context. */
@@ -77,6 +106,8 @@ export type UtsAuthRoute = {
   tenant: 'personal' | 'org' | 'personal_or_org';
   /** Whether a personal access token (`kilo_pat_...`) is accepted on this route. */
   allowPat?: boolean;
+  /** Opt in one workload and one of `scopes`. Requires an explicit matching org header. */
+  workflow?: { workload: string; scope: string };
   /** Whether interactive JWTs require a live session (`sid`). Defaults to `true`. */
   requiresSession?: boolean;
   feed?: 'refresh';
@@ -145,6 +176,7 @@ export type UtsAuthDecision<Scope extends string = string> =
       credential: 'access_token';
       principal: UtsAuthPrincipal<Scope>;
       claims: UtsAccessTokenClaims;
+      /** Null for workflows: `claims.sid` identifies the grant, not a browser session. */
       sessionId: string | null;
       clientId: string;
       kid?: string;
@@ -287,11 +319,8 @@ function resolveAudience(
 }
 
 /**
- * Single compile-time-enforced UTS authentication gate for Workers: verifies both interactive UTS
- * JWTs (`at+jwt`) and UTS Personal Access Tokens (`kilo_pat_...`), resolves tenant context
- * uniformly (personal stays personal; org-bound tokens default their org when the header is
- * omitted and refuse conflicting headers), and enforces live membership + `admitsSsoPolicy`
- * before returning an admitted principal.
+ * Verifies interactive and opt-in workflow UTS JWTs and PATs, resolves tenant context and
+ * enforces live organization authorization before returning an admitted principal.
  */
 export function createUtsAuthGate<
   const Routes extends Readonly<Record<string, UtsAuthRoute>>,
@@ -563,7 +592,6 @@ export function createUtsAuthGate<
             : refusalFromFailure(lastFailure);
         }
 
-        // Interactive UTS JWT path
         const hint = inspection?.scopeHint ?? null;
         const candidate =
           (hint !== null ? route.scopes.find(scope => scope === hint) : undefined) ??
@@ -588,7 +616,7 @@ export function createUtsAuthGate<
         if (requiresSession && caller.sessionId === null) {
           return challenged('session_required', metadataUrl);
         }
-        if (caller.actor !== null) {
+        if (!claims.workflow_grant && !isInteractiveUserUtsGrant(claims)) {
           return challenged('delegation', metadataUrl, candidate);
         }
         const entry = registry(candidate);
@@ -601,17 +629,51 @@ export function createUtsAuthGate<
         if (!clientAllowed) {
           return challenged('client_not_allowed', metadataUrl, candidate);
         }
-        if (claims.exp - claims.iat > entry.maxLifetimeSeconds) {
+        const lifetimeLimit = claims.workflow_grant
+          ? Math.min(entry.maxLifetimeSeconds, UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS)
+          : entry.maxLifetimeSeconds;
+        if (claims.exp - claims.iat > lifetimeLimit) {
           return challenged('lifetime', metadataUrl);
         }
         const context = resolveContext(route.tenant, caller.org, requestOrg);
         if (!context.ok) return context.refusal;
-        const orgRefusal = await enforceOrgPolicy(env, caller.subject, context.orgId, {
-          kind: 'interactive',
-          amr: claims.amr,
-          tokenOrganizationId: context.orgId,
-          ssoOrganizationId: claims.sso_org ?? null,
-        });
+        let proof: UtsAuthOrgProof;
+        if (claims.workflow_grant === true) {
+          const { workflow } = route;
+          if (
+            workflow === undefined ||
+            workflow.scope !== candidate ||
+            !workflowScopeEligible(candidate, entry) ||
+            caller.clientId !== KILO_WEB_CLIENT_ID ||
+            caller.actor === null ||
+            caller.actor.sub !== workflow.workload ||
+            caller.actor.act !== undefined ||
+            caller.actor.client_id !== undefined ||
+            claims.req !== workflow.workload ||
+            Object.keys(claims).some(key => !WORKFLOW_CLAIMS.has(key))
+          ) {
+            return challenged('delegation', metadataUrl, candidate);
+          }
+          const grantId = WorkflowGrantResponseSchema.shape.grant_id.safeParse(claims.sid);
+          if (!grantId.success) return challenged('invalid_workflow_grant', metadataUrl);
+          if (context.orgId === null || requestOrg === null) {
+            return refused(403, 'org_mismatch', 'org_required');
+          }
+          proof = {
+            kind: 'workflow',
+            grantId: grantId.data,
+            workload: workflow.workload,
+            tokenOrganizationId: context.orgId,
+          };
+        } else {
+          proof = {
+            kind: 'interactive',
+            amr: claims.amr,
+            tokenOrganizationId: context.orgId,
+            ssoOrganizationId: claims.sso_org ?? null,
+          };
+        }
+        const orgRefusal = await enforceOrgPolicy(env, caller.subject, context.orgId, proof);
         if (orgRefusal !== null) return orgRefusal;
         if (claims.exp <= Math.floor(Date.now() / 1000)) {
           return challenged('expired', metadataUrl);
@@ -625,7 +687,7 @@ export function createUtsAuthGate<
             scope: candidate,
           },
           claims,
-          sessionId: caller.sessionId,
+          sessionId: claims.workflow_grant ? null : caller.sessionId,
           clientId: caller.clientId,
           ...(result.kid === undefined ? {} : { kid: result.kid }),
         };

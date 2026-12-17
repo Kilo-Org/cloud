@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { LOCAL_STS_ISSUER, STS_ISSUERS } from '@kilocode/sts-contracts';
 import {
   BITBUCKET_CODE_REVIEW_SCOPES,
+  SANDBOX_V1_SCOPES,
   GATEWAY_CI_BOTS,
   KILO_CI_BOT_PAYER_ORGANIZATION_ID,
   UTS_MINT_DEPLOYMENTS,
@@ -1029,7 +1030,7 @@ describe('the UTS configs themselves', () => {
     }
   });
 
-  it('accepts only the six live production git-forge workflow-token scopes', () => {
+  it('preserves the six production git-forge scopes and limits Factory to Sandbox use', () => {
     const VarsSchema = z
       .object({
         vars: z.object({ WORKFLOW_TOKEN_POLICIES: z.string().optional() }).optional(),
@@ -1037,6 +1038,18 @@ describe('the UTS configs themselves', () => {
       .loose();
     const mint = experimental_readRawConfig({ config: join(repoRoot, MINT_CONFIG) }).rawConfig;
     const loaded = workflowTokenPolicies(VarsSchema.parse(mint).vars ?? {}, utsScopeEntry);
+    const factory = {
+      workload: 'factory',
+      purpose: 'factory-workflow',
+      scopes: [SANDBOX_V1_SCOPES.use],
+    };
+    const dev = experimental_readRawConfig({
+      config: join(repoRoot, 'services/uts/wrangler.dev.jsonc'),
+    }).rawConfig;
+    expect(workflowTokenPolicies(VarsSchema.parse(dev).vars ?? {}, utsScopeEntry)).toMatchObject({
+      status: 'on',
+      policies: [{ workload: 'web', purpose: 'git-forge' }, factory],
+    });
     expect(loaded).toEqual({
       status: 'on',
       policies: [
@@ -1050,6 +1063,7 @@ describe('the UTS configs themselves', () => {
             ...Object.values(BITBUCKET_CODE_REVIEW_SCOPES),
           ],
         },
+        factory,
       ],
     });
     if (loaded.status !== 'on') throw new Error('expected the production policy to load');

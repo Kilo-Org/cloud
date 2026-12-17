@@ -146,6 +146,20 @@ export const V1_ROUTES = [
 
 export type V1RouteId = (typeof V1_ROUTES)[number]['id'];
 
+export const FACTORY_WORKFLOW_ROUTES: ReadonlySet<V1RouteId> = new Set<V1RouteId>([
+  'POST /v1/sandboxes',
+  'GET /v1/sandboxes/:id',
+  'DELETE /v1/sandboxes/:id',
+  'POST /v1/sandboxes/:id/stop',
+  'POST /v1/sandboxes/:id/chats',
+  'GET /v1/chats/:id',
+  'POST /v1/chats/:id/messages',
+  'GET /v1/chats/:id/turns/:messageId',
+  'GET /v1/chats/:id/turns/:messageId/digest',
+  'GET /v1/chats/:id/events',
+  'POST /v1/chats/:id/stop',
+]);
+
 /** The public OpenAPI document needs no credential. */
 export const V1_PUBLIC_ROUTE_IDS: ReadonlySet<V1RouteId> = new Set<V1RouteId>([
   'GET /v1/openapi.json',

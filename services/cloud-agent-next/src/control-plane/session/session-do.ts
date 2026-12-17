@@ -30,6 +30,12 @@ import {
 } from '../../shared/cloud-wakeup.js';
 import { createCloudWakeups } from './wakeups.js';
 import {
+  checkFactoryGrant,
+  FactoryGrantUnavailableError,
+  matchesFactoryGrant,
+  validFactoryRuntimeTokens,
+} from './factory-grant.js';
+import {
   ALARM_FAILURE_BACKOFF_MS,
   SESSION_ALARM_OBLIGATIONS,
   nextAlarmAfterFailure,
@@ -568,6 +574,9 @@ const HOSTED_PRECREATE_INITIAL_RETRY_MS = 5_000;
 const HOSTED_PRECREATE_MAX_RETRY_MS = 5 * 60_000;
 const ROUTE_KEY = 'control_plane_route';
 const TRANSPORT_RECOVERY_KEY = 'control_plane_transport_recovery_at';
+const FACTORY_CHECK_KEY = 'factory_grant_check';
+const FACTORY_CHECK_INTERVAL_MS = 30_000;
+const factoryCheckSchema = z.object({ dueAt: z.number().int().nonnegative(), retry: z.boolean() });
 const CLOUD_STATUS_ENTITY_ID = 'cloud-status';
 /** One replayable row for the chat's hosted storage state, latest value only. */
 const CLOUD_HOSTED_STATUS_ENTITY_ID = 'cloud-hosted-status';
@@ -1855,6 +1864,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           'Registration does not match the existing session intent'
         );
       }
+      if (this.hasFactoryGrant()) {
+        const replay = await this.unsealAuthorization(runtimeAuthorizationSeal, metadata);
+        if (replay.type === 'failure') return replay.failure;
+      }
       if (sidebarAdmission !== undefined) {
         await this.assertRegisteredSidebarParent(sidebarAdmission);
       }
@@ -2214,6 +2227,16 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           rejectionReason: 'intent_mismatch',
         };
       }
+      if (this.hasFactoryGrant()) {
+        const replay = await this.unsealAuthorization(runtimeAuthorizationSeal, metadata);
+        if (replay.type === 'failure') {
+          return {
+            ...replay.failure,
+            rejectionReason: replay.rejectionReason,
+            secretFailure: replay.secretFailure,
+          };
+        }
+      }
       if (sidebarAdmission !== undefined) {
         await this.assertRegisteredSidebarParent(sidebarAdmission);
       }
@@ -2490,9 +2513,55 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     return true;
   }
 
+  private hasFactoryGrant(): boolean {
+    return (
+      this.metadata?.auth.factoryGrantId !== undefined ||
+      this.runtimeAuthorization?.bindings.factoryGrantId !== undefined
+    );
+  }
+
+  private storedFactoryAuthorization() {
+    const authorization = RuntimeAuthorizationSchema.safeParse(
+      this.ctx.storage.kv.get(RUNTIME_AUTHORIZATION_KEY)
+    );
+    return authorization.success &&
+      authorization.data.state === 'active' &&
+      authorization.data.resourceId === this.sessionId &&
+      this.metadata &&
+      matchesFactoryGrant(this.metadata, authorization.data)
+      ? authorization.data
+      : undefined;
+  }
+
+  private async currentFactoryGrant() {
+    const authorization = this.storedFactoryAuthorization();
+    const source = this.registration?.credentials;
+    if (
+      !authorization ||
+      source?.repository?.type !== 'github' ||
+      source.repository.token !== undefined ||
+      source.repository.allowUserAuthorization ||
+      source.additionalHostedGitHubRepositories !== undefined ||
+      source.allowSubagentSessions ||
+      this.metadata?.repository?.type !== 'github' ||
+      source.repository.repo.toLowerCase() !== this.metadata.repository.repo.toLowerCase() ||
+      source.userId !== this.metadata.identity.userId ||
+      source.orgId !== this.metadata.identity.orgId ||
+      this.registration?.sandboxId !== this.metadata.workspace?.sandboxId
+    )
+      return 'denied';
+    const result = await checkFactoryGrant(this.env, this.ctx, this.metadata, authorization);
+    // A credential read can overlap a renewal or wipe while UTS answers.
+    return this.storedFactoryAuthorization()?.id === authorization.id ? result : 'denied';
+  }
+
   /** Grouped metadata for the worktree and management handlers (H3). */
   async getMetadata(): Promise<SessionMetadata | null> {
     await this.initialized;
+    if (this.metadata && this.hasFactoryGrant()) {
+      const { kiloSessionId, factoryGrantId } = this.metadata.auth;
+      return { ...this.metadata, auth: { kiloSessionId, factoryGrantId } };
+    }
     return this.metadata;
   }
 
@@ -2524,7 +2593,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   async exportWorkspaceAuthoritySeed(): Promise<WorkspaceAuthoritySeed | null> {
     await this.initialized;
     const metadata = this.metadata;
-    if (metadata?.allowSubagentSessions !== true || !isWorkspaceAnchorMetadata(metadata)) {
+    if (
+      this.hasFactoryGrant() ||
+      metadata?.allowSubagentSessions !== true ||
+      !isWorkspaceAnchorMetadata(metadata)
+    ) {
       return null;
     }
     const authorization = await this.ctx.storage.get<unknown>(RUNTIME_AUTHORIZATION_KEY);
@@ -2567,6 +2640,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     await this.initialized;
     const delegation = await this.readUtsRuntimeDelegation();
     if (delegation !== undefined) {
+      if (this.hasFactoryGrant()) return null;
       return issuePersistedRuntimeProxyGrant({
         env: this.env,
         ctx: this.ctx,
@@ -2770,6 +2844,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     const directory = this.registration?.spec.directory ?? metadata?.workspace?.workspacePath;
     if (
       metadata === null ||
+      this.hasFactoryGrant() ||
       sandboxId === undefined ||
       kiloSessionId === undefined ||
       directory === undefined ||
@@ -3231,7 +3306,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       local = await resolvePersistedRuntimeProxyCredential({
         ...readers,
         delegation: () => this.readUtsRuntimeDelegation(),
-        allowUtsInference: target === 'kilo-gateway' && allowUtsInference,
+        allowUtsInference:
+          target === 'kilo-gateway' && allowUtsInference && !this.hasFactoryGrant(),
         inferenceToken: custody => this.readUtsInferenceToken(custody),
         fence: async () => {
           const metadata = await this.getMetadata();
@@ -3297,7 +3373,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         ...(verifiedAllocationId === undefined ? {} : { verifiedAllocationId }),
       };
     }
-    if (this.metadata?.auth.runtimeCredentialKind === 'uts-inference') return null;
+    if (this.hasFactoryGrant() || this.metadata?.auth.runtimeCredentialKind === 'uts-inference')
+      return null;
     if (this.hasSharedScope()) {
       // A caller without a destination cannot be served under a split issuer
       // mode, so it never asks the scope members. An invalid mode throws here.
@@ -3532,7 +3609,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         if (error instanceof RuntimeAuthorizationRevokedError) return { type: 'revoked' };
         // Retryable secret-read failures lose their typed brand across the DO RPC boundary, so
         // return a plain serializable outcome the caller can classify as retryable.
-        if (secretReadFailure(error)?.retryable) return { type: 'unavailable' };
+        if (error instanceof FactoryGrantUnavailableError || secretReadFailure(error)?.retryable)
+          return { type: 'unavailable' };
       }
       // A refused runtime parent has no token, and no other credential stands in for it.
       if (error instanceof SessionIngestRuntimeDeniedError) return null;
@@ -3561,6 +3639,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     beforeRenew?: () => Promise<boolean>,
     admittedIssuer?: 'legacy' | 'uts'
   ) {
+    await this.initialized;
+    if (this.hasFactoryGrant()) {
+      const grant = await this.currentFactoryGrant();
+      if (grant === 'unavailable') throw new FactoryGrantUnavailableError();
+      if (grant === 'denied') throw new RuntimeAuthorizationRevokedError();
+    }
     // A draining Worker-signed handle has no UTS grant; serve its legacy backing token even
     // while the session has selected UTS for new handles.
     const grantScope = backingTokenGrantScope(
@@ -3584,7 +3668,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         allocationId: parsedGrant.success ? parsedGrant.data.allocationId : null,
       });
     }
-    const metadata = await this.getMetadata();
+    const metadata = this.metadata;
     if (await this.isReservedBot()) {
       return destination === 'kilo-gateway' ? this.botRuntime.getToken(beforeRenew) : null;
     }
@@ -3609,7 +3693,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       getAuthorization: () => this.ctx.storage.get<unknown>(RUNTIME_AUTHORIZATION_KEY),
       putAuthorization: authorization =>
         this.ctx.storage.put(RUNTIME_AUTHORIZATION_KEY, authorization),
-      getMetadata: () => this.getMetadata(),
+      getMetadata: async () => this.metadata,
       putMetadata: async updated => {
         await this.ctx.storage.put(SESSION_METADATA_KEY, serializeSessionMetadata(updated));
         this.metadata = updated;
@@ -3666,6 +3750,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   }): Promise<ScopeBackingAnswer> {
     await this.initialized;
     if (!this.runtimeProxyScopeMatches(input)) return null;
+    // Scope handoff has no evidence of the requesting chat's workflow grant.
+    if (this.hasFactoryGrant()) return SCOPE_BACKING_DENIED;
     let token: string | null;
     try {
       // An earlier Worker version omits the destination. It reads the canonical backend
@@ -3719,7 +3805,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     kiloSessionId: string;
   }): Promise<number | null> {
     await this.initialized;
-    if (!this.runtimeProxyScopeMatches(input)) return null;
+    if (this.hasFactoryGrant() || !this.runtimeProxyScopeMatches(input)) return null;
     const authorization = RuntimeAuthorizationSchema.safeParse(
       await this.ctx.storage.get<unknown>(RUNTIME_AUTHORIZATION_KEY)
     );
@@ -3759,6 +3845,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (existing === null || this.registration === null) return false;
     return (
       existing.identity.userId === metadata.identity.userId &&
+      existing.auth.factoryGrantId === metadata.auth.factoryGrantId &&
       (existing.identity.orgId ?? null) === (metadata.identity.orgId ?? null) &&
       (existing.allowSubagentSessions ?? false) === (metadata.allowSubagentSessions ?? false) &&
       existing.parentCloudAgentSessionId === metadata.parentCloudAgentSessionId &&
@@ -3802,8 +3889,16 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         secretFailure?: SecretReadFailure;
       }
   > {
-    if (seal === undefined) return { type: 'ok', authorization: undefined };
-    if (this.runtimeAuthorization !== undefined) {
+    if (seal === undefined) {
+      if (metadata.auth.factoryGrantId === undefined)
+        return { type: 'ok', authorization: undefined };
+      return {
+        type: 'failure',
+        failure: createFailure('BAD_REQUEST', 'Missing workflow runtime authorization'),
+        rejectionReason: 'authorization_invalid',
+      };
+    }
+    if (this.runtimeAuthorization !== undefined && !(this.registration && this.hasFactoryGrant())) {
       return {
         type: 'failure',
         failure: createFailure('BAD_REQUEST', 'Runtime authorization already installed'),
@@ -3835,6 +3930,14 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         userId: metadata.identity.userId,
         organizationId: metadata.identity.orgId,
       });
+      if (
+        !matchesFactoryGrant(metadata, authorization) ||
+        (this.hasFactoryGrant() && !this.storedFactoryAuthorization()) ||
+        (metadata.auth.factoryGrantId !== undefined &&
+          !(await validFactoryRuntimeTokens(metadata.auth, authorization, secret)))
+      ) {
+        throw new Error('Workflow runtime authorization mismatch');
+      }
     } catch {
       return {
         type: 'failure',
@@ -3858,7 +3961,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   }
 
   private cloudWakeupEnabled(): boolean {
-    return isCloudWakeupEnabledForOrg(this.env, this.metadata?.identity.orgId);
+    return (
+      !this.hasFactoryGrant() && isCloudWakeupEnabledForOrg(this.env, this.metadata?.identity.orgId)
+    );
   }
 
   async changeWakeup(
@@ -4014,7 +4119,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       this.messages = reduction.messages;
       if (clearedStatus !== null) this.broadcast(clearedStatus);
       for (const event of queuedEvents) this.broadcast(event);
-      if (this.messages.length === 1 && this.metadata !== null) {
+      if (this.messages.length === 1 && this.metadata !== null && !this.hasFactoryGrant()) {
         this.ctx.waitUntil(generateSessionTitle(this.env, this.metadata, parsed.turn, this.ctx));
       }
     }
@@ -4079,7 +4184,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (accepted.length === 0) return false;
     this.worktreeChanges.markInterrupted();
     await this.settleMessages(accepted, 'cancelled', 'interrupted');
-    const peer = this.sandboxPeer();
+    await this.abortTurn();
+    return true;
+  }
+
+  private async abortTurn(peer = this.sandboxPeer()): Promise<void> {
     if (peer !== null) {
       try {
         const pass = this.transportPass();
@@ -4090,7 +4199,6 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         // Abort is best effort; the cancelled message and the wrapper's own turn close stand.
       }
     }
-    return true;
   }
 
   private async stopBotRuntime(): Promise<
@@ -4170,16 +4278,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       return { interrupted: open.length > 0 || current.length > 0 };
     }
     if (!bot) await this.settleMessages(open, 'cancelled', 'interrupted');
-    if (peer !== null) {
-      try {
-        const rpcPass = this.transportPass();
-        await withCallScope({ deadlineAt: rpcPass.deadlineAt }, () =>
-          (this.sandboxPeer(rpcPass.deadlineAt) ?? peer).abort({ sessionId: this.sessionId })
-        );
-      } catch {
-        // Abort is best effort (spec §5).
-      }
-    }
+    await this.abortTurn(peer);
     return { interrupted: open.length > 0 };
   }
 
@@ -4515,6 +4614,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   private async forwardToLiveTurn(
     reply: ControlPlaneAnswerReply
   ): Promise<'sent' | 'not_connected'> {
+    if (this.hasFactoryGrant() && !(await this.allowFactoryWork())) return 'not_connected';
     const target = pendingInteractionTarget(reply);
     const logRefusal = (reason: 'no_peer' | 'rpc_failed' | 'refused', error?: unknown) => {
       logger
@@ -5045,6 +5145,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         ? { action: 'reject', questionId: id }
         : { action: 'permission', permissionId: id, response: 'reject' };
     if ((await this.forwardToLiveTurn(reply)) !== 'sent') {
+      if (
+        !this.messages.some(
+          item => item.messageId === message.messageId && item.state === 'accepted'
+        )
+      )
+        return true;
       await this.settleMessages([message.messageId], 'failed', 'unattended_interaction');
       await this.sandboxPeer()
         ?.abort({ sessionId: this.sessionId })
@@ -5343,6 +5449,83 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     return this.worktreeChanges.refresh();
   }
 
+  private factoryCheckDeadline() {
+    if (!this.hasFactoryGrant() || !this.registration) return null;
+    const root = this.rootStatus;
+    const running = root && !root.settled && (root.type === 'busy' || root.type === 'retry');
+    const stored = this.ctx.storage.kv.get(FACTORY_CHECK_KEY);
+    if (!running && !oldestOpenMessage(this.messages)) {
+      if (stored !== undefined) this.ctx.storage.kv.delete(FACTORY_CHECK_KEY);
+      return null;
+    }
+    const check = factoryCheckSchema.safeParse(stored);
+    if (check.success) return check.data;
+    const first = { dueAt: Date.now() + FACTORY_CHECK_INTERVAL_MS, retry: false };
+    this.ctx.storage.kv.put(FACTORY_CHECK_KEY, first);
+    return first;
+  }
+
+  private async allowFactoryWork(pass?: TransportPass): Promise<boolean> {
+    const check = this.factoryCheckDeadline();
+    const startedAt = Date.now();
+    if (check?.retry && check.dueAt > startedAt) return false;
+    const grant = await this.currentFactoryGrant();
+    const now = Date.now();
+    if (grant === 'allowed') {
+      // UTS verification has its own bound, independent of the Sandbox RPC budget.
+      if (pass) pass.deadlineAt += now - startedAt;
+      if (check && check.dueAt <= now) {
+        this.ctx.storage.kv.put(FACTORY_CHECK_KEY, {
+          dueAt: now + FACTORY_CHECK_INTERVAL_MS,
+          retry: false,
+        });
+      }
+      return true;
+    }
+    if (grant === 'unavailable' && check && !check.retry) {
+      this.ctx.storage.kv.put(FACTORY_CHECK_KEY, {
+        dueAt: now + ALARM_FAILURE_BACKOFF_MS,
+        retry: true,
+      });
+      return false;
+    }
+    const reason =
+      grant === 'denied'
+        ? 'Factory workflow authorization denied'
+        : 'Factory workflow authorization could not be verified';
+    this.worktreeChanges.markInterrupted();
+    // A lost delivery receipt can leave an executing turn locally queued. Retire only this
+    // route, never the entire workspace, even when the abort cannot reach the wrapper.
+    if (
+      this.route.state !== 'unknown' ||
+      this.messages.some(message => message.state === 'accepted') ||
+      (this.rootStatus && !this.rootStatus.settled && this.rootStatus.type !== 'idle')
+    ) {
+      await this.abortTurn();
+      const { deadlineAt } = this.transportPass();
+      const peer = this.sandboxPeer(deadlineAt);
+      if (peer) {
+        try {
+          await withCallScope({ deadlineAt }, () => peer.release({ sessionId: this.sessionId }));
+        } catch {
+          logger.withFields({ sessionId: this.sessionId }).warn('Workflow route release failed');
+        }
+      }
+      this.finalizePreparingRoute(this.route, { status: 'failed', safeError: reason });
+      this.finishWorktreePreparation();
+      await this.persistRoute({ state: 'unknown' });
+    }
+    await this.clearPendingInteractions();
+    await this.settleRootStatus();
+    await this.settleMessages(
+      openMessages(this.messages).map(message => message.messageId),
+      'failed',
+      reason
+    );
+    this.emitCloudStatus({ type: 'error', message: reason });
+    return false;
+  }
+
   async alarm(): Promise<void> {
     await this.initialized;
     if (
@@ -5367,6 +5550,15 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           this.pruneEventRetention()
         );
         if (this.registration === null) return;
+        let resumeFactoryQueue = false;
+        if (this.hasFactoryGrant()) {
+          await this.runAlarmObligation(SESSION_ALARM_OBLIGATIONS.factoryGrant, async () => {
+            const check = this.factoryCheckDeadline();
+            if (check && check.dueAt <= Date.now()) {
+              resumeFactoryQueue = (await this.allowFactoryWork()) && check.retry;
+            }
+          });
+        }
         // A registration whose precreate failed keeps a pending flag; the alarm finishes it.
         await this.runAlarmObligation(SESSION_ALARM_OBLIGATIONS.hostedPrecreate, () =>
           this.retryHostedPrecreate()
@@ -5424,7 +5616,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
                 unansweredMs: Math.max(0, Date.now() - recovery.since),
               });
             }
-          } else if (reconciled && this.messages.some(message => message.state === 'queued')) {
+          } else if (
+            (reconciled || resumeFactoryQueue) &&
+            this.messages.some(message => message.state === 'queued')
+          ) {
             await this.recoverQueued(this.transportPass(false));
           }
         });
@@ -5640,6 +5835,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     const eventPruneNextAt = typeof storedPruneNextAt === 'number' ? storedPruneNextAt : null;
     const candidates: AlarmCandidate<SessionAlarmObligation>[] = [
       {
+        obligations: [SESSION_ALARM_OBLIGATIONS.factoryGrant],
+        at: this.factoryCheckDeadline()?.dueAt ?? null,
+      },
+      {
         obligations: [SESSION_ALARM_OBLIGATIONS.hostedPrecreate],
         at: this.hostedPrecreatePending()
           ? (this.ctx.storage.kv.get<number>(HOSTED_PRECREATE_RETRY_AT_KEY) ?? Date.now())
@@ -5748,7 +5947,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       this.messages.find(message => message.state === 'accepted') ??
       this.messages.find(message => message.state === 'queued');
     return {
-      metadata: this.metadata,
+      metadata: await this.getMetadata(),
       snapshot:
         this.registration === null ? { type: 'session-not-found' } : this.readSessionSummary(),
       currentMessage:
@@ -6177,7 +6376,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       getAuthorization: () => this.ctx.storage.get<unknown>(RUNTIME_AUTHORIZATION_KEY),
     });
     const workspaceSessionId =
-      this.metadata?.allowSubagentSessions === true
+      !this.hasFactoryGrant() && this.metadata?.allowSubagentSessions === true
         ? workspaceSessionIdForMetadata(this.metadata)
         : undefined;
     return workspaceSessionId === undefined ? status : { ...status, workspaceSessionId };
@@ -6223,6 +6422,21 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           userId: metadata.identity.userId,
           organizationId: metadata.identity.orgId,
         });
+        if (!matchesFactoryGrant(metadata, fresh)) return { status: 'denied' as const };
+        if (this.hasFactoryGrant()) {
+          if (
+            !this.storedFactoryAuthorization() ||
+            !(await validFactoryRuntimeTokens(
+              issuedRuntimeTokenAuth({ token: input.runtimeToken, tokens: runtimeTokens.data }),
+              fresh,
+              secret
+            ))
+          ) {
+            return { status: 'denied' as const };
+          }
+          const grant = await checkFactoryGrant(this.env, this.ctx, metadata, fresh);
+          if (grant !== 'allowed') return { status: grant };
+        }
       } catch {
         return { status: 'denied' as const };
       }
@@ -6255,6 +6469,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       if (
         !current.success ||
         current.data.id !== input.expectedOldId ||
+        !matchesFactoryGrant(metadata, current.data) ||
         current.data.state !== 'active' ||
         Date.parse(current.data.delegationExpiresAt) > Date.now() ||
         latest === null ||
@@ -6262,7 +6477,6 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       ) {
         return { status: 'retry' as const };
       }
-      await this.ctx.storage.put(RUNTIME_AUTHORIZATION_KEY, fresh);
       const updated: SessionMetadata = {
         ...latest,
         auth: {
@@ -6270,7 +6484,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           ...issuedRuntimeTokenAuth({ token: input.runtimeToken, tokens: runtimeTokens.data }),
         },
       };
-      await this.ctx.storage.put(SESSION_METADATA_KEY, serializeSessionMetadata(updated));
+      await this.ctx.storage.put({
+        [RUNTIME_AUTHORIZATION_KEY]: fresh,
+        [SESSION_METADATA_KEY]: serializeSessionMetadata(updated),
+      });
+      this.runtimeAuthorization = fresh;
       this.metadata = updated;
       return { status: 'recovered' as const };
     });
@@ -6788,6 +7006,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
    * issuer whose accepted handle survivors still need to resolve.
    */
   private async acceptedHandleLocatorForWipe(): Promise<WipeLocator | null> {
+    if (this.hasFactoryGrant()) return null;
     const sandboxId =
       this.registration?.sandboxId ??
       this.metadata?.workspace?.sandboxId ??
@@ -7419,6 +7638,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (await this.failRetiredPendingMessages()) return;
     const queued = this.messages.filter(message => message.state === 'queued');
     if (queued.length === 0) return;
+    if (this.hasFactoryGrant() && !(await this.allowFactoryWork(pass))) return;
     const peer = this.sandboxPeer();
     if (peer === null) {
       await this.scheduleTransportRecovery(pass);
@@ -7570,6 +7790,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   private async prepareSandbox(pass = this.transportPass()): Promise<ControlPlaneRouteView | null> {
     if (await this.isBotStopped()) return null;
     if (await this.failRetiredPendingMessages()) return null;
+    if (this.hasFactoryGrant() && !(await this.allowFactoryWork(pass))) return null;
     const peer = this.sandboxPeer();
     const registration = this.registration;
     if (registration === null) return null;

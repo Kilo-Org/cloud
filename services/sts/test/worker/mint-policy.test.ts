@@ -15,6 +15,8 @@ import {
   STS_UTS_PAT_LOOKUP,
   STS_UTS_SANDBOX_GRANT_ISSUE,
   STS_UTS_SANDBOX_TOKEN_MINT,
+  STS_UTS_WORKFLOW_GRANT_VERIFY,
+  STS_UTS_WORKFLOW_TOKEN_MINT,
   STS_SCOPE_REGISTRY,
   type MintRequest,
   type StsEnvironment,
@@ -442,6 +444,34 @@ function productionSigner(): { requests: TokenSignRequest[]; lookups: string[] }
   });
   return { requests, lookups };
 }
+
+it.each([
+  {
+    workload: 'factory',
+    allowed: STS_UTS_WORKFLOW_TOKEN_MINT,
+    denied: STS_UTS_WORKFLOW_GRANT_VERIFY,
+  },
+  {
+    workload: 'cloud-agent-next',
+    allowed: STS_UTS_WORKFLOW_GRANT_VERIFY,
+    denied: STS_UTS_WORKFLOW_TOKEN_MINT,
+  },
+])(
+  'keeps workflow mint and verification separate for $workload',
+  async ({ workload, allowed, denied }) => {
+    const { requests } = productionSigner();
+    expect(await mintAsShipped('production', workload, allowed)).toMatchObject({
+      status: 'ok',
+      tokens: [{ ...allowed, status: 'issued' }],
+    });
+    expect(await mintAsShipped('production', workload, denied)).toEqual({
+      status: 'ok',
+      tokens: [{ ...denied, status: 'denied', reason: 'scope_not_allowed' }],
+    });
+    expect(requests).toMatchObject([{ workload, request: { tokens: [allowed] } }]);
+    vi.restoreAllMocks();
+  }
+);
 
 describe('AI Attribution admin grants of the shipped web policy', () => {
   const ADMIN_GRANTS = [STS_AI_ATTRIBUTION_ADMIN_READ, STS_AI_ATTRIBUTION_ADMIN_WRITE];

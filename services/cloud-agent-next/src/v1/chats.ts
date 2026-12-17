@@ -20,6 +20,7 @@ import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
 import { readPendingInteractions } from '../sandbox-session/session-rpc.js';
 import { answerWithAdmission, type AnswerAdmissionOutcome } from '../session/answer-admission.js';
 import { generateSessionId } from '../session-identity.js';
+import { fetchSessionMetadata } from '../session/metadata.js';
 import { createMessageId } from '../session/message-id.js';
 import { requestHash } from './idempotency.js';
 import { buildControlPlaneSandboxSelection } from '../session/control-plane-session-input.js';
@@ -177,6 +178,7 @@ export function chatMetadata(input: {
     },
     auth: {
       kiloSessionId: input.kiloSessionId,
+      ...(input.auth.factory ? { factoryGrantId: input.auth.factory.grantId } : {}),
       ...input.runtimeAuth,
     },
     agent: {
@@ -300,6 +302,7 @@ export async function createChat(
   const spec = handle.runtime?.workspace?.spec;
   if (spec === undefined)
     throw unavailable('workspace_not_ready', 'The workspace is unavailable', 2);
+  if (spec.factoryGrantId !== auth.factory?.grantId) throw notFound('No such sandbox');
   // A profile or environment the workspace was created with is pinned here, so a
   // chat merges the same configuration and the workspace pin cannot conflict.
   const layers = await resolveChatLayers(env, auth, spec);
@@ -440,11 +443,28 @@ export async function requireChat(env: Env, auth: V1Auth, id: string): Promise<C
   const { loadChat } = await import('./workspaces.js');
   const row = await loadChat(env, auth, id);
   if (row === null || row.cloudAgentSessionId === '') throw notFound('No such chat');
+  const stub = sessionStub(env, auth.principal.userId, row.cloudAgentSessionId);
+  if (auth.factory) {
+    const metadata = await fetchSessionMetadata(
+      env,
+      auth.principal.userId,
+      row.cloudAgentSessionId
+    );
+    if (
+      metadata?.auth.factoryGrantId !== auth.factory.grantId ||
+      metadata.identity.userId !== auth.principal.userId ||
+      metadata.identity.orgId !== auth.principal.orgId ||
+      metadata.workspace?.worktreeId !== row.worktreeId ||
+      metadata.repository?.type !== 'github' ||
+      metadata.repository.repo.toLowerCase() !== auth.factory.repository
+    )
+      throw notFound('No such chat');
+  }
   return {
     sessionId: row.sessionId,
     cloudAgentSessionId: row.cloudAgentSessionId,
     worktreeId: row.worktreeId,
-    stub: sessionStub(env, auth.principal.userId, row.cloudAgentSessionId),
+    stub,
   };
 }
 

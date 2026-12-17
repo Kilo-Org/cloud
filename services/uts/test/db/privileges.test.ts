@@ -1371,6 +1371,7 @@ describe('relation privileges', () => {
         'org_id',
         'source_bound',
         'server_migration',
+        'factory_binding',
         'sso_connection_id',
         'sso_organization_id',
       ].map(column => app(`uts.workflow_grants(${column})`, 'INSERT')),

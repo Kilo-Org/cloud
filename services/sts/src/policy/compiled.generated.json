@@ -2601,6 +2601,7 @@
       "uts:token-exchange",
       "uts:delegation-renew",
       "uts:work-grant.runtime",
+      "uts:workflow-grant.verify",
       "uts:discord-stream.register",
       "uts:discord-stream.redeem",
       "uts-feed:revocation.read",
@@ -2768,6 +2769,9 @@
     },
     "secrets": [
       "FACTORY_CSRF_KEY"
+    ],
+    "scopes": [
+      "uts:workflow-token.mint"
     ]
   },
   "git-token-service.yaml": {

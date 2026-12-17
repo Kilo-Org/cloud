@@ -36,6 +36,7 @@ import {
   UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_PATH,
   UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_REVOKE_PATH,
   UTS_WORKFLOW_TOKENS_PATH,
+  UTS_FACTORY_WORKFLOW_VERIFY_PATH,
   UTS_NATIVE_EMAIL_START_PATH,
   UTS_NATIVE_SIGNIN_CHALLENGE_PATH,
   UTS_NATIVE_SIGNIN_TOKEN_PATH,
@@ -164,9 +165,10 @@ import { runtimeTokenStore } from './session-ingest-runtime/store';
 import { workflowTokenPolicies } from './workflow-grants/policy';
 import {
   type WorkflowGrantDeps,
-  type WorkflowGrantMigrationDeps,
+  type WorkflowGrantServiceDeps,
   type WorkflowTokenDeps,
   handleBitbucketGrantRevoke,
+  handleFactoryWorkflowVerifyRequest,
   handleWorkflowGrantMigrateGitForgeRequest,
   handleWorkflowGrantMigrateGitForgeRevokeRequest,
   handleWorkflowGrantRequest,
@@ -560,24 +562,20 @@ function workflowMigrationGrants(
   ctx: ExecutionContext,
   mint: MintOptions,
   ports: AuthorityPorts | null
-): WorkflowGrantMigrationDeps['grants'] {
+): WorkflowGrantServiceDeps['grants'] {
   const binding = identityStoreBinding(env);
   return binding.kind === 'ready' && ports !== null
     ? workflowGrantAccess(binding.connectionString, ctx, ports)
     : null;
 }
 
-/**
- * The audited `git-forge` migration mint (src/workflow-grants/): the same policies gate it, and
- * the STS admission of its one scope narrows it to the Web workload in production.
- */
-function workflowGrantMigrationDeps(
+function workflowGrantServiceDeps(
   env: Env,
   ctx: ExecutionContext,
   config: UtsConfig,
   mint: MintOptions,
   ports: AuthorityPorts | null
-): WorkflowGrantMigrationDeps {
+): WorkflowGrantServiceDeps {
   return {
     config,
     callers: mint.serviceTokens,
@@ -1140,10 +1138,16 @@ async function handleMintRequest(
       workflowTokenDeps(env, ctx, config, mintOf(), lightPorts())
     );
   }
+  if (pathname === UTS_FACTORY_WORKFLOW_VERIFY_PATH) {
+    return await handleFactoryWorkflowVerifyRequest(
+      request,
+      workflowGrantServiceDeps(env, ctx, config, mintOf(), lightPorts())
+    );
+  }
   if (pathname === UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_PATH) {
     return await handleWorkflowGrantMigrateGitForgeRequest(
       request,
-      workflowGrantMigrationDeps(env, ctx, config, mintOf(), lightPorts())
+      workflowGrantServiceDeps(env, ctx, config, mintOf(), lightPorts())
     );
   }
   if (pathname === UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_REVOKE_PATH) {

@@ -8,6 +8,7 @@ import {
   type UserBearerEnv,
 } from '@kilocode/worker-uts-auth';
 import {
+  SANDBOX_V1_SCOPES,
   UTS_ENDPOINTS,
   UTS_PAT_LOOKUP_PATH,
   UtsPatLookupResultSchema,
@@ -24,11 +25,13 @@ import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import { signModernKiloToken } from '@kilocode/worker-utils/kilo-token-policy';
 import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { stsBrokerProof, readCloudAgentNextSecret } from '../secrets.js';
-import { logControlDiagnostic } from '../sandbox-control/diagnostics.js';
+import { diagnosticCause, logControlDiagnostic } from '../sandbox-control/diagnostics.js';
 import type { Env } from '../types.js';
 import { cloudAgentFeedEnv } from '../uts/feed-auth.js';
 import { V1Failure, authenticationUnavailable, forbidden, unauthorized } from './errors.js';
+import { verifyFactoryGrant, type FactoryGrant } from './factory-workflow.js';
 import {
+  FACTORY_WORKFLOW_ROUTES,
   V1_ENTITLEMENT_EXEMPT_ROUTES,
   V1_PUBLIC_ROUTE_IDS,
   V1_ROUTES,
@@ -40,8 +43,6 @@ import type { V1Principal } from './admission.js';
 /** The verified proof one `/v1` request carries into its handler. */
 export type V1Auth = {
   principal: V1Principal;
-  credential: 'access_token' | 'pat';
-  previewCredential: PreviewCredential;
   scope: SandboxV1Scope;
   /**
    * A short-lived Worker-internal credential for this caller. It stays inside the Worker and is
@@ -53,13 +54,21 @@ export type V1Auth = {
    * Throws a 503 `V1Failure` when the check cannot run, distinct from a revoked credential.
    */
   revalidate: () => Promise<boolean>;
-};
+} & (
+  | { credential: 'access_token' | 'pat'; previewCredential: PreviewCredential; factory?: never }
+  | {
+      credential: 'workflow';
+      previewCredential: { kind: 'workflow'; exp: number };
+      factory: FactoryGrant;
+    }
+);
 
 const AUDIENCE = 'cloud-agent-next';
 
 type GateEnv = UserBearerEnv & {
   workerEnv: Env;
   ctx?: HonoExecutionContext;
+  factory?: FactoryGrant;
 };
 
 function logRefusal(routeId: V1RouteId, reason: string, extra: Record<string, unknown> = {}): void {
@@ -102,7 +111,7 @@ function clientAddress(request: Request, environment: UtsEnvironment | null): st
   return null;
 }
 
-function toSsoProof(proof: UtsAuthOrgProof) {
+function toSsoProof(proof: Exclude<UtsAuthOrgProof, { kind: 'workflow' }>) {
   if (proof.kind === 'pat') {
     return patSsoProof({
       tokenOrganizationId: proof.tokenOrganizationId,
@@ -121,6 +130,22 @@ async function authorizeOrganization(
   input: { userId: string; orgId: string; proof: UtsAuthOrgProof }
 ): Promise<UtsAuthOrgDecision> {
   try {
+    if (input.proof.kind === 'workflow') {
+      const { grantId, workload } = input.proof;
+      if (workload !== 'factory') return 'not_member';
+      const binding = await verifyFactoryGrant(
+        gateEnv.workerEnv,
+        {
+          grantId,
+          userId: input.userId,
+          orgId: input.orgId,
+        },
+        gateEnv.ctx
+      );
+      if (binding === null) return 'not_member';
+      gateEnv.factory = { ...binding, grantId };
+      return 'admitted';
+    }
     const db = getWorkerDb(gateEnv.workerEnv.HYPERDRIVE.connectionString, {
       statement_timeout: 2_000,
     });
@@ -187,15 +212,16 @@ function buildRoutes(): Readonly<Record<V1RouteId, UtsAuthRoute>> {
       scopes: [first, ...rest],
       tenant: 'personal_or_org',
       allowPat: true,
+      ...(FACTORY_WORKFLOW_ROUTES.has(definition.id)
+        ? { workflow: { workload: 'factory', scope: SANDBOX_V1_SCOPES.use } }
+        : {}),
     };
   }
   return routes;
 }
 
 /**
- * Single compile-time-enforced UTS gate for `/v1`: verifies both interactive UTS access tokens
- * and unified PATs (`POST /internal/pats/lookup`), resolves personal/org context uniformly, and
- * enforces live organization membership + `admitsSsoPolicy` before admitting any caller.
+ * Factory grants use the original SSO proof held by UTS, never an interactive session proof.
  */
 const v1AuthGate = createUtsAuthGate<Readonly<Record<V1RouteId, UtsAuthRoute>>, GateEnv>({
   audience: AUDIENCE,
@@ -268,7 +294,8 @@ async function workerTokenFor(
   orgId: string | null,
   expiresInSeconds: number,
   routeId: V1RouteId,
-  ctx?: HonoExecutionContext
+  ctx?: HonoExecutionContext,
+  factoryGrantId?: string
 ): Promise<string> {
   const account = await findKiloUserPepper(env.HYPERDRIVE.connectionString, userId);
   if (!account || account.pepper === null) throw unauthorized('Invalid or expired token');
@@ -283,7 +310,7 @@ async function workerTokenFor(
     secret,
     env: env.ENVIRONMENT,
     audience: CLOUD_AGENT_NEXT_AUDIENCE,
-    tokenPurpose: 'human-api',
+    tokenPurpose: factoryGrantId === undefined ? 'human-api' : 'internal-service',
     credentialExchange: false,
     expiresInSeconds,
     now: new Date(),
@@ -291,7 +318,8 @@ async function workerTokenFor(
       ...(orgId === null ? {} : { organizationId: orgId }),
       tokenSource: 'cloud-agent',
       runtimeAdmission: {
-        source: 'user',
+        source: factoryGrantId === undefined ? 'user' : 'automation',
+        ...(factoryGrantId === undefined ? {} : { factoryGrantId }),
         authorizationUserId: userId,
         authorizationPepper: account.pepper,
       },
@@ -387,30 +415,29 @@ export async function authenticateV1(
   }
 
   const { claims, sessionId, kid } = decision;
-  if (sessionId === null || kid === undefined) throw unauthorized('Invalid or expired token');
+  const factory = gateEnv.factory;
+  const sid = factory?.grantId ?? sessionId;
+  if (
+    sid === null ||
+    kid === undefined ||
+    (claims.workflow_grant === true) !== (factory !== undefined)
+  ) {
+    throw unauthorized('Invalid or expired token');
+  }
   const remaining = claims.exp - Math.floor(Date.now() / 1000);
   if (remaining <= 0) throw unauthorized('Invalid or expired token');
-  const workerToken = await workerTokenFor(env, userId, orgId, remaining, routeId, ctx);
-  const record = { sub: userId, sid: sessionId, issuedAt: claims.iat, kid };
-  const interactiveProof: UtsAuthOrgProof = {
-    kind: 'interactive',
-    amr: claims.amr,
-    tokenOrganizationId: orgId,
-    ssoOrganizationId: claims.sso_org ?? null,
-  };
-  return {
+  const workerToken = await workerTokenFor(
+    env,
+    userId,
+    orgId,
+    remaining,
+    routeId,
+    ctx,
+    factory?.grantId
+  );
+  const record = { sub: userId, sid, issuedAt: claims.iat, kid };
+  const common = {
     principal: { userId, orgId },
-    credential: 'access_token',
-    previewCredential: {
-      kind: 'access_token',
-      sid: sessionId,
-      kid,
-      issuedAt: claims.iat,
-      exp: claims.exp,
-      amr: claims.amr,
-      ...(claims.org === undefined ? {} : { org: claims.org }),
-      ...(claims.sso_org === undefined ? {} : { sso_org: claims.sso_org }),
-    },
     scope,
     token: workerToken,
     revalidate: async () => {
@@ -425,7 +452,54 @@ export async function authenticateV1(
         if (again.status === 503) throw authenticationUnavailable();
         return false;
       }
-      return revalidateOrg(gateEnv, userId, orgId, interactiveProof);
+      if (factory !== undefined) {
+        if (orgId === null) return false;
+        const binding = await verifyFactoryGrant(env, { userId, orgId, grantId: sid }, ctx);
+        return (
+          binding !== null &&
+          binding.activationVersion === factory.activationVersion &&
+          binding.repository === factory.repository &&
+          binding.workspaceId === factory.workspaceId &&
+          binding.workflowId === factory.workflowId &&
+          Math.floor(Date.now() / 1000) < claims.exp
+        );
+      }
+      return revalidateOrg(gateEnv, userId, orgId, {
+        kind: 'interactive',
+        amr: claims.amr,
+        tokenOrganizationId: orgId,
+        ssoOrganizationId: claims.sso_org ?? null,
+      });
+    },
+  };
+  if (factory !== undefined) {
+    logControlDiagnostic('cloud_agent_sandbox_v1_workflow_admitted', {
+      route: diagnosticCause(routeId),
+      actor: 'factory',
+      userId,
+      orgId,
+      grantId: sid,
+      activationVersion: factory.activationVersion,
+    });
+    return {
+      ...common,
+      credential: 'workflow',
+      factory,
+      previewCredential: { kind: 'workflow', exp: claims.exp },
+    };
+  }
+  return {
+    ...common,
+    credential: 'access_token',
+    previewCredential: {
+      kind: 'access_token',
+      sid,
+      kid,
+      issuedAt: claims.iat,
+      exp: claims.exp,
+      amr: claims.amr,
+      ...(claims.org === undefined ? {} : { org: claims.org }),
+      ...(claims.sso_org === undefined ? {} : { sso_org: claims.sso_org }),
     },
   };
 }
@@ -434,10 +508,14 @@ export async function authenticateV1(
 export async function revalidatePreviewCredential(
   env: Env,
   principal: V1Principal,
-  credential: PreviewCredential,
+  credential: V1Auth['previewCredential'],
   ctx?: HonoExecutionContext
 ): Promise<boolean> {
-  if (utsEnvironment(env) === null || credential.exp <= Math.floor(Date.now() / 1000)) {
+  if (
+    credential.kind === 'workflow' ||
+    utsEnvironment(env) === null ||
+    credential.exp <= Math.floor(Date.now() / 1000)
+  ) {
     return false;
   }
   if (env.UTS_FEED === undefined) {

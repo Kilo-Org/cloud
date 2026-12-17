@@ -30,6 +30,8 @@ export async function createPreview(
   handle: SandboxHandle,
   input: { port: number; path?: string }
 ): Promise<PreviewLink> {
+  if (auth.factory)
+    throw new V1Failure(403, 'insufficient_scope', 'Workflow previews are not permitted');
   requireRunning(handle);
   await assertWorkspaceEntitled(env, auth.principal, handle.runtime?.workspace ?? null);
   const { sandboxId } = handle;

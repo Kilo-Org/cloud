@@ -163,6 +163,7 @@ export async function workspaceComputeAdmission(
     owner: { userId: workspace.spec.owner.userId, orgId: workspace.spec.owner.orgId },
     providerBinding: workspace.spec.providerBinding,
     allocation: workspace.spec.allocation,
+    ...(workspace.spec.factoryGrantId === undefined ? {} : { factoryWorkspace: workspace.spec }),
   });
   if (!result.ok) {
     logControlDiagnostic(

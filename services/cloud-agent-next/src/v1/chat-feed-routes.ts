@@ -10,7 +10,7 @@ import {
   turnDigestQuerySchema,
   turnDigestSchema,
 } from './chat-feed-schemas.js';
-import { invalid, notFound, parseQuery, unavailable, V1Failure } from './errors.js';
+import { invalid, notFound, parseQuery, unauthorized, unavailable, V1Failure } from './errors.js';
 import { json, requireAuth, type V1Handler } from './http.js';
 import type { V1RouteId } from './scopes.js';
 
@@ -75,6 +75,8 @@ export const chatFeedHandlers: Readonly<Record<ChatFeedRouteId, V1Handler>> = {
       readChatEvents(chat.stub, { cursor, waitMs: query.wait * 1000, limit: query.limit })
     );
     if (result.type === 'not-found') throw refused(route, 'chat_not_found');
+    const auth = requireAuth(c);
+    if (auth.factory && !(await auth.revalidate())) throw unauthorized('Workflow access expired');
     return json(
       chatEventsResponseSchema.parse({
         items: result.items,

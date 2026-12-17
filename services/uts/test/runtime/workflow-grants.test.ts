@@ -3,6 +3,10 @@ import { LOCAL_STS_ISSUER, STS_ISSUERS } from '@kilocode/sts-contracts';
 import {
   UTS_BITBUCKET_WORKSPACE_ACCESS_TOKEN_GRANT_REVOKE_PATH,
   BITBUCKET_CODE_REVIEW_SCOPES,
+  SANDBOX_V1_SCOPES,
+  UTS_FACTORY_WORKFLOW_VERIFY_PATH,
+  UTS_FACTORY_WORKFLOW_VERIFY_SCOPE,
+  readSandboxV1Allowlist,
   UTS_BITBUCKET_CODE_REVIEW_GRANT_REVOKE_PATH,
   UTS_CLIENT_ASSERTION_TYPE,
   UTS_ENDPOINTS,
@@ -36,9 +40,10 @@ import {
 } from '../../src/workflow-grants/policy';
 import {
   type WorkflowGrantDeps,
-  type WorkflowGrantMigrationDeps,
+  type WorkflowGrantServiceDeps,
   type WorkflowTokenDeps,
   handleBitbucketGrantRevoke,
+  handleFactoryWorkflowVerifyRequest,
   handleWorkflowGrantMigrateGitForgeRequest,
   handleWorkflowGrantMigrateGitForgeRevokeRequest,
   handleWorkflowGrantRequest,
@@ -53,6 +58,7 @@ import type {
   MintWorkflowTokenResult,
   WorkflowGrantAccess,
   WorkflowGrantInput,
+  WorkflowGrantStore,
 } from '../../src/workflow-grants/store';
 import { formRequest } from './oauth-support';
 import { keySet, utsFeed } from './support';
@@ -68,6 +74,21 @@ const ORG = '7c9e6679-7425-40de-944b-e07fc1f90ae7';
 const GRANT = '12345678-abcd-4567-8abc-123456789abc';
 const SCOPE = 'cloud-agent-next:sessions.read';
 const WORKLOAD = 'web';
+const factory = {
+  workspaceId: crypto.randomUUID(),
+  workflowId: crypto.randomUUID(),
+  activationVersion: crypto.randomUUID(),
+  repository: 'kilo-org/fixture',
+};
+const factoryConfig = { ...config, sandboxV1EnabledIds: readSandboxV1Allowlist(ORG) };
+const factoryPolicies = workflowTokenPolicies(
+  {
+    WORKFLOW_TOKEN_POLICIES: JSON.stringify([
+      { workload: 'factory', purpose: 'factory-workflow', scopes: [SANDBOX_V1_SCOPES.use] },
+    ]),
+  },
+  utsScopeEntry
+);
 
 type WebKey = { privateKey: CryptoKey; kid: string; jwks: string };
 
@@ -166,8 +187,10 @@ function recordingGrants(
   const mints: MintWorkflowTokenInput[] = [];
   const migrations: MigrateGitForgeGrantInput[] = [];
   const migratedRevocations: MigratedGitForgeGrantRevocation[] = [];
+  const verifyFactory = vi.fn<WorkflowGrantStore['verifyFactory']>().mockResolvedValue(null);
   const access: WorkflowGrantAccess = work =>
     work({
+      verifyFactory,
       create: async input => {
         creates.push(input);
         return await create();
@@ -187,7 +210,7 @@ function recordingGrants(
       revokeBitbucketWorkspaceAccessToken: async () => [],
       revokeBitbucketCodeReview: async () => [],
     });
-  return { access, creates, mints, migrations, migratedRevocations };
+  return { access, creates, mints, migrations, migratedRevocations, verifyFactory };
 }
 
 function grantDeps(overrides: Partial<WorkflowGrantDeps> = {}): WorkflowGrantDeps {
@@ -253,8 +276,8 @@ const productionConfig: UtsConfig = {
 };
 
 function migrationDeps(
-  overrides: Partial<WorkflowGrantMigrationDeps> = {}
-): WorkflowGrantMigrationDeps {
+  overrides: Partial<WorkflowGrantServiceDeps> = {}
+): WorkflowGrantServiceDeps {
   return {
     config: productionConfig,
     callers: deployedStsCallers(productionConfig, createExecutionContext(), () => stsJwks)
@@ -288,7 +311,7 @@ describe('POST /account/workflow-grants', () => {
         session_handle: handleOf(),
         purpose: 'code-review',
         scope: SCOPE,
-        ...(await assertionFields(`${config.endpoints.issuer}${UTS_WORKFLOW_GRANTS_PATH}`)),
+        ...(await assertionFields(`${deps.config.endpoints.issuer}${UTS_WORKFLOW_GRANTS_PATH}`)),
         ...fields,
       }),
       UTS_WORKFLOW_GRANTS_PATH,
@@ -296,6 +319,50 @@ describe('POST /account/workflow-grants', () => {
     );
     return response;
   }
+
+  it('binds only a valid Factory consent to a live browser session', async () => {
+    const store = recordingGrants();
+    const deps = grantDeps({
+      config: factoryConfig,
+      policies: factoryPolicies,
+      grants: store.access,
+    });
+    const form = {
+      purpose: 'factory-workflow',
+      scope: SANDBOX_V1_SCOPES.use,
+      org: ORG,
+      factory: JSON.stringify(factory),
+    };
+    const invalidFields: Record<string, string | string[]>[] = [
+      { org: '' },
+      { factory: '' },
+      { factory: '[' },
+      { factory: [form.factory, form.factory] },
+      { factory: JSON.stringify({ ...factory, repository: '../repo' }) },
+      { purpose: 'git-forge' },
+      { scope: SANDBOX_V1_SCOPES.config },
+      { scope: [form.scope, SCOPE] },
+      { target: `review-installation:${ORG}` },
+    ];
+    for (const edit of invalidFields)
+      expect((await call({ ...form, ...edit }, deps)).status).toBe(400);
+    for (const edit of [
+      { config: { ...productionConfig, sandboxV1EnabledIds: readSandboxV1Allowlist('*') } },
+      { config: { ...config, sandboxV1EnabledIds: readSandboxV1Allowlist('') } },
+      { policies },
+    ])
+      expect((await call(form, { ...deps, ...edit })).status).toBe(403);
+    expect(store.creates).toHaveLength(0);
+    expect((await call(form, deps)).status).toBe(200);
+    expect(store.creates[0]).toMatchObject({
+      factory,
+      purpose: form.purpose,
+      requestingWorkload: 'factory',
+      scopes: [form.scope],
+      orgId: ORG,
+      sandboxV1EnabledIds: factoryConfig.sandboxV1EnabledIds,
+    });
+  });
 
   it('accepts a full workflow scope list and refuses one more before persisting it', async () => {
     const store = recordingGrants();
@@ -430,6 +497,76 @@ describe('POST /account/workflow-grants', () => {
 });
 
 describe('POST /internal/workflow-tokens', () => {
+  it('signs only the authorized Factory grant, never a personal or non-rollout subject', async () => {
+    const issued = {
+      outcome: 'issued' as const,
+      tokenId: crypto.randomUUID(),
+      subjectId: 'app-user-42',
+      orgId: ORG,
+      purpose: 'factory-workflow',
+      grantId: GRANT,
+    };
+    const store = recordingGrants(undefined, async () => issued);
+    const deps = tokenDeps({
+      config: factoryConfig,
+      policies: factoryPolicies,
+      grants: store.access,
+    });
+    const token = await stsToken('factory');
+    const body = { grant_id: GRANT, scope: SANDBOX_V1_SCOPES.use };
+    const denied = { ...deps, sign: unexpectedSigner };
+    expect(
+      (
+        await handleWorkflowTokenRequest(mintRequest(body, token), {
+          ...denied,
+          config: { ...factoryConfig, environment: 'production' },
+        })
+      ).status
+    ).toBe(403);
+    expect(
+      (await handleWorkflowTokenRequest(mintRequest(body, await stsToken('web')), denied)).status
+    ).toBe(400);
+    expect(
+      (
+        await handleWorkflowTokenRequest(
+          mintRequest({ ...body, scope: SANDBOX_V1_SCOPES.config }, token),
+          denied
+        )
+      ).status
+    ).toBe(400);
+    expect(store.mints).toHaveLength(0);
+    for (const edit of [
+      { orgId: null },
+      { orgId: crypto.randomUUID() },
+      { purpose: 'git-forge' },
+    ]) {
+      const mismatch = recordingGrants(undefined, async () => ({ ...issued, ...edit }));
+      expect(
+        (
+          await handleWorkflowTokenRequest(mintRequest(body, token), {
+            ...denied,
+            grants: mismatch.access,
+          })
+        ).status
+      ).toBe(403);
+    }
+    const response = await handleWorkflowTokenRequest(mintRequest(body, token), deps);
+    expect(response.status).toBe(200);
+    const answer = WorkflowTokenResponseSchema.parse(await response.json());
+    expect(answer.expires_in).toBeLessThanOrEqual(300);
+    expect(decodeJwt(answer.access_token)).toMatchObject({
+      sub: issued.subjectId,
+      org: ORG,
+      aud: 'cloud-agent-next',
+      client_id: 'kilo-web',
+      req: 'factory',
+      act: { sub: 'factory' },
+      sid: GRANT,
+      workflow_grant: true,
+      scope: body.scope,
+    });
+  });
+
   it.each([
     { audience: 'cloud-agent-next', scope: SCOPE, purpose: 'code-review' },
     {
@@ -971,7 +1108,7 @@ describe('POST /internal/workflow-grants/migrate-git-forge', () => {
 });
 
 describe('POST /internal/workflow-grants/migrate-git-forge/revoke', () => {
-  type RevokeDeps = Pick<WorkflowGrantMigrationDeps, 'config' | 'callers' | 'grants'> & {
+  type RevokeDeps = Pick<WorkflowGrantServiceDeps, 'config' | 'callers' | 'grants'> & {
     publish: FeedPublish;
   };
 
@@ -1154,6 +1291,7 @@ it('authenticates Bitbucket grant retirement as Web and refuses a caller-supplie
         },
         revokeBitbucketWorkspaceAccessToken: async () => [],
         revokeBitbucketCodeReview: revoke,
+        verifyFactory: async () => null,
       })) satisfies WorkflowGrantAccess,
     publish,
   };
@@ -1207,6 +1345,7 @@ describe('POST the Bitbucket workspace grant revocation', () => {
           },
           revokeBitbucketCodeReview: async () => [],
           revokeBitbucketWorkspaceAccessToken: revoke,
+          verifyFactory: async () => null,
         })) satisfies WorkflowGrantAccess,
       publish,
     };
@@ -1263,7 +1402,72 @@ describe('POST the Bitbucket workspace grant revocation', () => {
   });
 });
 
+describe('POST /internal/workflow-grants/verify-factory', () => {
+  const body = { grant_id: GRANT, user_id: 'app-user-42', org: ORG };
+  async function call(
+    deps: WorkflowGrantServiceDeps,
+    workload = 'cloud-agent-next',
+    scope: string = UTS_FACTORY_WORKFLOW_VERIFY_SCOPE,
+    input: object = body
+  ) {
+    return handleFactoryWorkflowVerifyRequest(
+      new Request(`${config.endpoints.issuer}${UTS_FACTORY_WORKFLOW_VERIFY_PATH}`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${await stsToken(workload, scope)}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(input),
+      }),
+      deps
+    );
+  }
+
+  it('requires the dedicated Cloud Agent STS scope and returns only the stored binding', async () => {
+    const store = recordingGrants();
+    const deps = {
+      ...tokenDeps({
+        config: factoryConfig,
+        policies: factoryPolicies,
+        grants: store.access,
+        sign: unexpectedSigner,
+      }),
+      callers: deployedStsCallers(config, createExecutionContext(), () => stsJwks).serviceTokens,
+    };
+    expect((await call(deps, 'factory')).status).toBe(403);
+    expect((await call(deps, 'web')).status).toBe(403);
+    expect((await call(deps, 'cloud-agent-next', 'uts:workflow-token.mint')).status).toBe(403);
+    expect((await call(deps, undefined, undefined, { ...body, factory })).status).toBe(403);
+    expect((await call({ ...deps, policies })).status).toBe(403);
+    expect(
+      (await call({ ...deps, config: { ...factoryConfig, environment: 'production' } })).status
+    ).toBe(403);
+    expect((await call({ ...deps, grants: null })).status).toBe(503);
+    expect(store.verifyFactory).not.toHaveBeenCalled();
+    expect((await call(deps)).status).toBe(403);
+    store.verifyFactory.mockResolvedValue(factory);
+    const response = await call(deps);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ factory });
+    expect(store.verifyFactory).toHaveBeenCalledWith({
+      grantId: GRANT,
+      accountId: body.user_id,
+      orgId: ORG,
+      environment: 'development',
+      sandboxV1EnabledIds: factoryConfig.sandboxV1EnabledIds,
+    });
+    expect(store.mints).toHaveLength(0);
+  });
+});
+
 describe('the served routes', () => {
+  it('requires STS on the Factory verification route', async () => {
+    const request = new Request(`${config.endpoints.issuer}${UTS_FACTORY_WORKFLOW_VERIFY_PATH}`, {
+      method: 'POST',
+      body: '{}',
+    });
+    expect((await handleRequest(request, env, createExecutionContext())).status).toBe(401);
+  });
   it('answer 404 while the policy var is unset', async () => {
     const request = new Request(`${config.endpoints.issuer}${UTS_WORKFLOW_TOKENS_PATH}`, {
       method: 'POST',

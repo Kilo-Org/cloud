@@ -222,6 +222,7 @@ export function workspaceAuthorityFromAnchor(
   const { metadata } = seed;
   if (
     !isWorkspaceAnchorMetadata(metadata) ||
+    metadata.auth.factoryGrantId !== undefined ||
     metadata.allowSubagentSessions !== true ||
     isLegacySharedSandboxWorkspace(metadata.workspace)
   ) {

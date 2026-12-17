@@ -4,6 +4,8 @@ import { fileURLToPath } from 'node:url';
 import { AuditEventSchema } from '@kilocode/sts-contracts';
 import {
   BITBUCKET_CODE_REVIEW_SCOPES,
+  SANDBOX_V1_SCOPES,
+  readSandboxV1Allowlist,
   deriveMigratedGitForgeGrantId,
 } from '@kilocode/uts-contracts';
 import type pg from 'pg';
@@ -379,6 +381,133 @@ describe('uts.create_workflow_grant', () => {
         })
       ).outcome
     ).toBe('org_denied');
+  });
+});
+
+describe('Factory grant binding', () => {
+  const factory = {
+    workspaceId: randomUUID(),
+    workflowId: randomUUID(),
+    activationVersion: randomUUID(),
+    repository: 'kilo-org/fixture',
+  };
+
+  async function enroll() {
+    const orgId = randomUUID();
+    const accountId = await insertAccount(owner);
+    authorityFixture.member(accountId, orgId, 'member');
+    const session = await sessionFor(accountId);
+    const auth = { environment, handleHash: sha256(session.handle), assertion: assertion() };
+    const sandboxV1EnabledIds = readSandboxV1Allowlist(orgId);
+    const consent = {
+      ...auth,
+      purpose: 'factory-workflow',
+      requestingWorkload: 'factory',
+      scopes: [SANDBOX_V1_SCOPES.use],
+      orgId,
+      factory,
+      sandboxV1EnabledIds,
+    };
+    const result = await grants.create(consent);
+    if (result.outcome !== 'created') throw new Error(`Factory consent: ${result.outcome}`);
+    const { grantId } = result;
+    const verify = { environment, sandboxV1EnabledIds, grantId, accountId, orgId };
+    const mint = {
+      environment,
+      sandboxV1EnabledIds,
+      grantId,
+      workload: 'factory',
+      scope: SANDBOX_V1_SCOPES.use,
+      purposes: ['factory-workflow'],
+      lifetimeSeconds: 300,
+    };
+    return { consent, mint, verify };
+  }
+
+  it('survives sign-out, verifies without issuing, and ends with device revocation', async () => {
+    const { consent, mint, verify } = await enroll();
+    const { accountId, orgId, grantId } = verify;
+    const app = await db.connect('uts_app_a');
+    await expect(
+      app.query('UPDATE uts.workflow_grants SET factory_binding = NULL WHERE id = $1', [grantId])
+    ).rejects.toMatchObject({ code: '42501' });
+    expect(
+      (await sessions.end({ environment, handleHash: consent.handleHash, assertion: assertion() }))
+        .outcome
+    ).toBe('ended');
+    expect(await grants.verifyFactory(verify)).toEqual(factory);
+    expect(await grants.verifyFactory({ ...verify, accountId: 'other' })).toBeNull();
+    expect(await grants.verifyFactory({ ...verify, orgId: randomUUID() })).toBeNull();
+    expect(
+      (await auditRows(accountId)).filter(row => row.type === 'ai.kilo.uts.workflow_token.issued')
+    ).toHaveLength(0);
+    for (let i = 0; i < 2; i++) {
+      expect(await grants.mint(mint)).toMatchObject({
+        outcome: 'issued',
+        subjectId: accountId,
+        orgId,
+        grantId,
+      });
+    }
+    const session = await sessionFor(accountId);
+    const revoked = await sessions.revokeDevice({
+      environment,
+      handleHash: sha256(session.handle),
+      assertion: assertion(),
+      sid: grantId,
+    });
+    expect(revoked).toMatchObject({
+      outcome: 'ended',
+      feedEntries: [{ kind: 'workflow_grant', id: grantId }],
+    });
+    expect(await grants.verifyFactory(verify)).toBeNull();
+    expect((await grants.mint(mint)).outcome).toBe('grant_inactive');
+  });
+
+  it('rechecks rollout, membership, SSO and account standing on both operations', async () => {
+    const { consent, mint, verify } = await enroll();
+    const { accountId, orgId } = verify;
+    const sandboxV1EnabledIds = readSandboxV1Allowlist(randomUUID());
+    expect(
+      (await grants.create({ ...consent, sandboxV1EnabledIds, assertion: assertion() })).outcome
+    ).toBe('org_denied');
+    expect((await grants.mint({ ...mint, sandboxV1EnabledIds })).outcome).toBe('grant_inactive');
+    expect(await grants.verifyFactory({ ...verify, sandboxV1EnabledIds })).toBeNull();
+    authorityFixture.removeMember(accountId, orgId);
+    expect((await grants.mint(mint)).outcome).toBe('membership_denied');
+    expect(await grants.verifyFactory(verify)).toBeNull();
+    authorityFixture.member(accountId, orgId, 'member');
+    authorityFixture.policy(orgId, 'required');
+    authorityFixture.connection(orgId, {
+      workosConnectionId: `conn_${randomUUID()}`,
+      workosOrganizationId: `org_${randomUUID()}`,
+    });
+    expect((await grants.mint(mint)).outcome).toBe('membership_denied');
+    expect(await grants.verifyFactory(verify)).toBeNull();
+    await owner.query(
+      "UPDATE uts.accounts SET status = 'blocked', blocked_at = now(), updated_at = now() WHERE id = $1",
+      [accountId]
+    );
+    expect((await grants.mint(mint)).outcome).toBe('account_inactive');
+    expect(await grants.verifyFactory(verify)).toBeNull();
+  });
+
+  it('refuses persisted personal, over-scoped and malformed Factory grants', async () => {
+    for (const change of [
+      { orgId: null },
+      { allowedScopes: [SANDBOX_V1_SCOPES.config, SANDBOX_V1_SCOPES.use] },
+      { factoryBinding: null },
+      { factoryBinding: { ...factory, repository: 'org/..' } },
+    ]) {
+      const { mint, verify } = await enroll();
+      await new IdentityStore(owner).drizzle(db =>
+        db.update(workflowGrants).set(change).where(eq(workflowGrants.id, mint.grantId))
+      );
+      expect(
+        (await grants.mint({ ...mint, sandboxV1EnabledIds: readSandboxV1Allowlist('*') })).outcome
+      ).toBe('grant_inactive');
+      expect(await grants.verifyFactory(verify)).toBeNull();
+    }
   });
 });
 

@@ -10,6 +10,7 @@ import { cloud_agent_worktrees } from '@kilocode/db/schema';
 import { readEnvironmentReference, verifyProfileOwnership } from '@kilocode/cloud-agent-profile';
 import { TRPCError } from '@trpc/server';
 import type { WorkspaceSpecRecord } from '../control-plane/sandbox/workspace-spec.js';
+import { verifyFactoryGrant, assertFactorySandbox } from './factory-workflow.js';
 import type { EnvironmentBuildTarget } from '../environment-build/target.js';
 import { getPgDb } from '../db/pg.js';
 import { validateBalanceOnly } from '../balance-validation.js';
@@ -494,11 +495,20 @@ export async function admitWorkspaceCompute(input: {
   owner: { userId: string; orgId: string | null };
   providerBinding: unknown;
   allocation: string | null;
+  factoryWorkspace?: WorkspaceSpecRecord['spec'];
 }): Promise<{ ok: true } | { ok: false; reason: string; retryable?: true }> {
   const principal = { userId: input.owner.userId, orgId: input.owner.orgId };
   if (!sandboxV1Enabled(input.env, principal)) return { ok: false, reason: 'rollout_not_enabled' };
   try {
     await assertAccountHealthy(input.env, input.owner.userId);
+    if (input.factoryWorkspace) {
+      const grantId = input.factoryWorkspace.factoryGrantId;
+      const { userId, orgId } = principal;
+      if (!grantId || !orgId) return { ok: false, reason: 'workflow_not_authorized' };
+      const binding = await verifyFactoryGrant(input.env, { userId, orgId, grantId });
+      if (!binding) return { ok: false, reason: 'workflow_not_authorized' };
+      assertFactorySandbox({ ...binding, grantId }, input.factoryWorkspace);
+    }
     return await checkWorkspacePlacement(input, input.env, principal);
   } catch (error) {
     if (error instanceof V1Failure) {

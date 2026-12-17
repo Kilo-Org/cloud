@@ -73,8 +73,8 @@
     // the GitHub user credential, the Bitbucket workspace token and the three Bitbucket Code
     // Reviewer operations. Every other git-forge scope stays closed; the browser-only Bitbucket
     // repository listing is minted from the live session, not through this policy. Without a
-    // policy both workflow routes answer 404.
-    "WORKFLOW_TOKEN_POLICIES": "[{\"workload\":\"web\",\"purpose\":\"git-forge\",\"scopes\":[\"git-token-service:gitlab.credentials.read\",\"git-token-service:github-user-authorizations.read\",\"git-token-service:bitbucket.workspace-access-token\",\"git-token-service:bitbucket.code-review.pull-request\",\"git-token-service:bitbucket.code-review.webhooks.ensure\",\"git-token-service:bitbucket.code-review.webhooks.delete\"]}]",
+    // policy both workflow routes answer 404. Factory stays development-only regardless of policy.
+    "WORKFLOW_TOKEN_POLICIES": "[{\"workload\":\"web\",\"purpose\":\"git-forge\",\"scopes\":[\"git-token-service:gitlab.credentials.read\",\"git-token-service:github-user-authorizations.read\",\"git-token-service:bitbucket.workspace-access-token\",\"git-token-service:bitbucket.code-review.pull-request\",\"git-token-service:bitbucket.code-review.webhooks.ensure\",\"git-token-service:bitbucket.code-review.webhooks.delete\"]},{\"workload\":\"factory\",\"purpose\":\"factory-workflow\",\"scopes\":[\"cloud-agent-next:sandboxes.v1.use\"]}]",
     // GitHub, Google, GitLab, Discord, LinkedIn, OpenAI, Anaconda, Apple and Claude sign-in. Their
     // client secrets (SIGNIN_<PROVIDER>_CLIENT_SECRET, SIGNIN_APPLE_PRIVATE_KEY,
     // SIGNIN_ANTHROPIC_ASSERTION_PRIVATE_KEY) sit in production's /workloads/uts bundle, the only

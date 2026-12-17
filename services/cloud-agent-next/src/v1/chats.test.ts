@@ -5,6 +5,7 @@ import type { Env } from '../types.js';
 import type { V1Auth } from './auth.js';
 import {
   chatMetadata,
+  requireChat,
   chatProfileBundle,
   replyInteraction,
   rejectInteraction,
@@ -12,13 +13,18 @@ import {
 } from './chats.js';
 import { V1Failure } from './errors.js';
 import type { WorkspaceSpecPayload } from '../control-plane/sandbox/workspace-spec.js';
-import type { SandboxHandle } from './workspaces.js';
+import { loadChat, type SandboxHandle } from './workspaces.js';
+import { fetchSessionMetadata } from '../session/metadata.js';
 import { CurrentSessionMetadataSchema } from '../persistence/session-metadata.js';
 
 vi.mock('../session/answer-admission.js', async importOriginal => ({
   ...(await importOriginal<typeof AnswerAdmissionModule>()),
   answerWithAdmission: vi.fn(),
 }));
+
+vi.mock('./workspaces.js', () => ({ loadChat: vi.fn() }));
+vi.mock('../session/metadata.js', () => ({ fetchSessionMetadata: vi.fn() }));
+vi.mock('../sandbox-session/session-stub.js', () => ({ getSandboxSessionStub: () => ({}) }));
 
 const env = {} as unknown as Env;
 const auth = {
@@ -226,6 +232,64 @@ function environmentSpec(): WorkspaceSpecPayload {
 }
 
 describe('the metadata of a chat on a pinned sandbox', () => {
+  it('admits only chats with the stored Factory grant and repository', async () => {
+    const orgId = crypto.randomUUID();
+    const factory = {
+      grantId: crypto.randomUUID(),
+      workspaceId: crypto.randomUUID(),
+      workflowId: crypto.randomUUID(),
+      activationVersion: crypto.randomUUID(),
+      repository: 'o/r',
+    };
+    const workflow = {
+      ...auth,
+      principal: { userId: 'user-1', orgId },
+      factory,
+      credential: 'workflow',
+      previewCredential: { kind: 'workflow', exp: 1 },
+    } satisfies V1Auth;
+    const handle = sandboxHandle({ gitUrl: 'https://github.com/o/r' });
+    const spec = {
+      ...environmentSpec(),
+      environment: null,
+      profileId: null,
+      environmentId: null,
+      factoryGrantId: factory.grantId,
+      mode: 'repository',
+      repositories: [{ fullName: 'o/r', branch: 'main' }],
+    } satisfies WorkspaceSpecPayload;
+    const cloudAgentSessionId = `workspace_${crypto.randomUUID()}`;
+    const metadata = chatMetadata({
+      auth: workflow,
+      handle,
+      spec,
+      cloudAgentSessionId,
+      kiloSessionId: 'ses_1',
+      runtimeAuth: {} as never,
+      model: 'kilo/test',
+    });
+    expect(metadata.auth.factoryGrantId).toBe(factory.grantId);
+    expect(metadata.repository).toMatchObject({ type: 'github', repo: 'o/r' });
+    vi.mocked(loadChat).mockResolvedValue({
+      orgId,
+      cloudAgentSessionId,
+      sessionId: 'ses_1',
+      worktreeId: handle.row.worktreeId,
+    });
+    vi.mocked(fetchSessionMetadata).mockResolvedValue(metadata);
+    await expect(requireChat(env, workflow, cloudAgentSessionId)).resolves.toMatchObject({
+      cloudAgentSessionId,
+    });
+    for (const other of [{ grantId: crypto.randomUUID() }, { repository: 'o/another' }]) {
+      await expect(
+        requireChat(env, { ...workflow, factory: { ...factory, ...other } }, cloudAgentSessionId)
+      ).rejects.toMatchObject({ status: 404 });
+    }
+    delete metadata.auth.factoryGrantId;
+    await expect(requireChat(env, workflow, cloudAgentSessionId)).rejects.toMatchObject({
+      status: 404,
+    });
+  });
   it('carries the pinned environment, the profile bundle and the workspace egress', () => {
     const spec = environmentSpec();
     const metadata = chatMetadata({

@@ -107,7 +107,8 @@ export async function exchangeWorkloadOidcToken(params: {
 
   const allPolicies = await listActiveOidcPoliciesForBot(store, request.serviceAccountId);
   const policies = allPolicies.filter(p => p.issuer === unverifiedIssuer);
-  if (policies.length === 0) {
+  const firstPolicy = policies[0];
+  if (!firstPolicy) {
     return {
       ok: false,
       status: 400,
@@ -120,7 +121,7 @@ export async function exchangeWorkloadOidcToken(params: {
   // the request names a bot-sa- ID with at least one active policy for this issuer. Its outcome
   // is ignored on failed JWT paths and its rejection is always caught so no oracle or unhandled
   // rejection is possible.
-  const speculativeOrgId = policies[0]!.orgId;
+  const speculativeOrgId = firstPolicy.orgId;
   const speculativeActiveCheck: Promise<ServiceAccountActiveStatus> = Promise.resolve()
     .then(() => isServiceAccountActive(speculativeOrgId, request.serviceAccountId))
     .catch(() => 'unavailable' as const);

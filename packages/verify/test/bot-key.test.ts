@@ -318,11 +318,11 @@ describe('org bot key verification', () => {
     expect(botKeys.hashes).toHaveLength(1);
 
     // Revocation feed overrides and evicts the positive cache immediately.
-    h.feed.revokePat(KEY_ID);
+    h.feed.list = { ...h.feed.list, revokedPatIds: new Set([KEY_ID]) };
     expect(await verify(h, key)).toMatchObject({ status: 401, reason: 'bot_key_revoked' });
 
     // Once evicted, a subsequent lookup re-queries UTS instead of serving the stale cached record.
-    h.feed.revokedPatIds.delete(KEY_ID);
+    h.feed.list = { ...h.feed.list, revokedPatIds: new Set() };
     botKeys.answer = () => ({ status: 'not_found' });
     expect(await verify(h, key)).toMatchObject({ status: 401, reason: 'bot_key_not_found' });
     expect(botKeys.hashes).toHaveLength(2);

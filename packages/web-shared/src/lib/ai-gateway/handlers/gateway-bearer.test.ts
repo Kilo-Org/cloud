@@ -776,7 +776,6 @@ describe('gateway system-one route bearer policy', () => {
     const botSaId = 'bot-sa-11111111-1111-4111-8111-111111111111';
     const bearerFixture: GatewayBearer = {
       kind: 'uts-org-bot',
-      botKeyId: '22222222-2222-4222-8222-222222222222',
       organizationId: ORG,
       botUserId: botSaId,
     };
@@ -784,10 +783,11 @@ describe('gateway system-one route bearer policy', () => {
     const userDeferred = Promise.withResolvers<Awaited<ReturnType<typeof defineTestUser>> | null>();
     mockFindUserById.mockImplementationOnce(() => userDeferred.promise);
     mockOrgBotRows.mockResolvedValueOnce([{ membershipId: 'mem-1', status: 'active' }]);
+    jest.mocked(readDb.select).mockClear();
 
-    const pendingAuth = getGatewayUserFromAuth(organizationHeaders(), undefined, bearerFixture);
+    const pendingAuth = getGatewayUserFromAuth(organizationHeaders(), bearerFixture);
     // The combined membership+status read must start before findUserById settles.
-    expect(readDb.select).toHaveBeenCalled();
+    expect(readDb.select).toHaveBeenCalledTimes(1);
     userDeferred.resolve(defineTestUser({ id: botSaId, is_bot: true }));
     const active = await pendingAuth;
     expect(active.authFailedResponse).toBeNull();
@@ -796,15 +796,19 @@ describe('gateway system-one route bearer policy', () => {
     // Non-member -> 403 org_mismatch
     mockFindUserById.mockResolvedValueOnce(defineTestUser({ id: botSaId, is_bot: true }));
     mockOrgBotRows.mockResolvedValueOnce([{ membershipId: null, status: 'active' }]);
-    const nonMember = await getGatewayUserFromAuth(organizationHeaders(), undefined, bearerFixture);
+    const nonMember = await getGatewayUserFromAuth(organizationHeaders(), bearerFixture);
     expect(nonMember.authFailedResponse?.status).toBe(403);
-    expect(nonMember.utsRefusal).toMatchObject({ error: 'org_mismatch' });
+    await expect(nonMember.authFailedResponse?.json()).resolves.toMatchObject({
+      error: 'org_mismatch',
+    });
 
     // Suspended -> 403 service_account_suspended
     mockFindUserById.mockResolvedValueOnce(defineTestUser({ id: botSaId, is_bot: true }));
     mockOrgBotRows.mockResolvedValueOnce([{ membershipId: 'mem-1', status: 'suspended' }]);
-    const suspended = await getGatewayUserFromAuth(organizationHeaders(), undefined, bearerFixture);
+    const suspended = await getGatewayUserFromAuth(organizationHeaders(), bearerFixture);
     expect(suspended.authFailedResponse?.status).toBe(403);
-    expect(suspended.utsRefusal).toMatchObject({ error: 'access_denied' });
+    await expect(suspended.authFailedResponse?.json()).resolves.toMatchObject({
+      error: 'access_denied',
+    });
   });
 });

@@ -824,13 +824,15 @@ export const createStepTokenStore = ({
 export const MASKED_VALUE = '[masked]';
 
 export const maskSensitiveValues = (text: string, values: readonly string[]): string =>
-  values.reduce((masked, value) => {
-    if (value === '') {
-      return masked;
-    }
+  [...values]
+    .sort((a, b) => b.length - a.length)
+    .reduce((masked, value) => {
+      if (value === '') {
+        return masked;
+      }
 
-    return masked.split(value).join(MASKED_VALUE);
-  }, text);
+      return masked.split(value).join(MASKED_VALUE);
+    }, text);
 
 /** The snapshot line shape the masking and hidden-text filters touch. */
 export interface AgentSnapshotLine {

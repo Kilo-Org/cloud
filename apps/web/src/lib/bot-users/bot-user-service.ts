@@ -1,6 +1,7 @@
 import 'server-only';
 
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 import { kilocode_users, organization_memberships, type User } from '@kilocode/db/schema';
 import { eq, and, isNull, like } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
@@ -9,6 +10,7 @@ import crypto from 'crypto';
 import { isUniqueViolation } from '@/lib/db-errors';
 import type { BotType } from './types';
 import {
+  BOT_EMAIL_DOMAIN,
   generateBotUserId,
   generateBotUserEmail,
   getBotDisplayName,
@@ -107,6 +109,8 @@ async function insertBotUser({ id, email, displayName }: BotUserIdentity): Promi
     .values({
       id,
       google_user_email: email,
+      normalized_email: normalizeEmail(email),
+      email_domain: BOT_EMAIL_DOMAIN,
       google_user_name: displayName,
       google_user_image_url:
         'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iNDgiIGhlaWdodD0iNDgiIHZpZXdCb3g9IjAgMCA0OCA0OCIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48Y2lyY2xlIGN4PSIyNCIgY3k9IjI0IiByPSIyNCIgZmlsbD0iIzY2NjY2NiIvPjwvc3ZnPg==', // Gray circle placeholder

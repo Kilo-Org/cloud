@@ -1,5 +1,5 @@
-import { and, eq, ne, or, sql } from 'drizzle-orm';
-import { writeAuditEvent } from '../audit/write';
+import { and, eq, ne, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
+import { writeAuditEvent, writeAuditEvents } from '../audit/write';
 import type { UtsDb } from '../db/client';
 import {
   accounts,
@@ -19,7 +19,7 @@ import {
   unconfirmedMailboxReceipts,
   workflowGrants,
 } from '../db/schema';
-import { type FeedMode, endGrant } from '../grants/end';
+import { type FeedMode, revokeFirstPartyGrants, revokeThirdPartyFamilies } from '../grants/end';
 import { feedEntriesOfTransaction } from '../revocation/store';
 import { grantFeedExpiry, type FeedEntry } from '../revocation/entries';
 import { lockSsoDomain, lockSubject } from './authority-locks';
@@ -61,71 +61,194 @@ const revoked = { status: sql`'revoked'`, revokedAt: now, revokeReason: sql`'sci
 
 type Settled = Exclude<SyncRow, { outcome: 'retry_later' }>;
 
+function isEmailAmr(amr: readonly string[]) {
+  return amr.includes('email_link') || amr.includes('email_code');
+}
+
 async function revokeMailboxAccess(
   tx: UtsDb,
   subject: string,
   environment: string,
   feedMode: FeedMode,
+  required: SsoRequirement,
   includeServerMigrated = false
 ) {
+  const requiredSso = required.kind === 'required';
+  const workosOrganizationId = required.kind === 'required' ? required.workosOrganizationId : null;
+  const ssoAmr = sql`ARRAY['sso']::uts.auth_method[]`;
+  // Only an SSO proof of the requiring WorkOS organization survives: a foreign employer's SSO
+  // session is not this domain's SSO. With no requiring organization known (a misconfigured
+  // required policy) no proof can match, so every session ends.
+  const notRequiredSso = (amr: SQLWrapper, ssoOrganizationId: SQLWrapper): SQL =>
+    or(
+      sql`not (${amr} @> ${ssoAmr})`,
+      workosOrganizationId === null
+        ? sql`true`
+        : sql`${ssoOrganizationId} IS DISTINCT FROM ${workosOrganizationId}`
+    ) ?? sql`false`;
+  const combined = (email: SQL, notSso: SQL): SQL =>
+    requiredSso ? (or(email, notSso) ?? sql`false`) : email;
+
   const b = browserSessions;
   const browser = await tx
     .update(b)
     .set(revoked)
-    .where(and(eq(b.accountId, subject), eq(b.status, 'active'), sql`${b.amr} && ${emailAmr}`));
+    .where(
+      and(
+        eq(b.accountId, subject),
+        eq(b.status, 'active'),
+        combined(sql`${b.amr} && ${emailAmr}`, notRequiredSso(b.amr, b.ssoOrganizationId))
+      )
+    )
+    .returning({ isEmail: sql<boolean>`coalesce(${b.amr} && ${emailAmr}, false)` });
+  const endedEmailSessions = browser.filter(row => row.isEmail).length;
+
   const g = refreshGrants;
   const d = deviceSessions;
-  const grants = await tx
-    .select({ id: g.id })
-    .from(g)
-    .innerJoin(d, eq(d.id, g.deviceSessionId))
-    .where(and(eq(g.accountId, subject), eq(g.status, 'active'), sql`${d.amr} && ${emailAmr}`))
-    .orderBy(sql`${g.parentGrantId} NULLS FIRST`, g.id);
-  let endedEmailDeviceGrants = 0;
-  for (const { id } of grants)
-    if ((await endGrant(tx, 'first_party', id, 'scim_mailbox_move', feedMode)) !== null)
-      endedEmailDeviceGrants++;
+  const grantDevice = combined(
+    sql`${d.amr} && ${emailAmr}`,
+    notRequiredSso(d.amr, d.ssoOrganizationId)
+  );
+  const grants = await revokeFirstPartyGrants(
+    tx,
+    and(
+      eq(g.accountId, subject),
+      sql`EXISTS (
+        SELECT 1 FROM ${d}
+        WHERE ${d.id} = ${g.deviceSessionId} AND ${grantDevice}
+      )`
+    ),
+    'scim_mailbox_move',
+    feedMode
+  );
+  const byId = new Map(grants.map(row => [row.id, row]));
+  const emailMatched = new Set(
+    grants.filter(row => row.matched && isEmailAmr(row.deviceAmr)).map(row => row.id)
+  );
+  const nonSsoMatched = new Set(
+    grants.filter(row => row.matched && !emailMatched.has(row.id)).map(row => row.id)
+  );
+  const hasAncestor = (id: string, set: ReadonlySet<string>) => {
+    let parent = byId.get(id)?.parentGrantId ?? null;
+    while (parent !== null) {
+      if (set.has(parent)) return true;
+      parent = byId.get(parent)?.parentGrantId ?? null;
+    }
+    return false;
+  };
+  const cascade = (seeds: ReadonlySet<string>, exclude: ReadonlySet<string>) => {
+    const result = new Set([...seeds].filter(id => !exclude.has(id)));
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const row of grants) {
+        if (result.has(row.id) || exclude.has(row.id)) continue;
+        if (row.parentGrantId !== null && result.has(row.parentGrantId)) {
+          result.add(row.id);
+          changed = true;
+        }
+      }
+    }
+    return result;
+  };
+  const emailRevoked = cascade(emailMatched, new Set());
+  const nonSsoSeeds = new Set([...nonSsoMatched].filter(id => !emailRevoked.has(id)));
+  const endedEmailDeviceGrants = grants.filter(
+    row => emailMatched.has(row.id) && !hasAncestor(row.id, emailMatched)
+  ).length;
+  const endedNonSsoGrants = grants.filter(
+    row => nonSsoSeeds.has(row.id) && !hasAncestor(row.id, nonSsoSeeds)
+  ).length;
+
   await tx
     .update(d)
     .set(revoked)
-    .where(and(eq(d.accountId, subject), eq(d.status, 'active'), sql`${d.amr} && ${emailAmr}`));
-  const f = thirdPartyGrantFamilies;
-  const families = await tx
-    .select({ id: f.id })
-    .from(f)
-    .where(and(eq(f.accountId, subject), eq(f.status, 'active'), sql`${f.amr} && ${emailAmr}`));
-  let endedEmailThirdPartyFamilies = 0;
-  for (const { id } of families)
-    if ((await endGrant(tx, 'third_party', id, 'scim_mailbox_move', feedMode)) !== null)
-      endedEmailThirdPartyFamilies++;
-  const dc = deviceCodes;
-  const codes = await tx
-    .update(dc)
-    .set({
-      status: 'denied',
-      deniedAt: now,
-      approvedAt: null,
-      gatePassId: null,
-      authTime: null,
-      amr: null,
-      selectedSsoConnection: null,
-      selectedSsoOrganization: null,
-      selectedSsoActivation: null,
-    })
     .where(
-      and(eq(dc.accountId, subject), eq(dc.status, 'approved'), sql`${dc.amr} && ${emailAmr}`)
+      and(
+        eq(d.accountId, subject),
+        eq(d.status, 'active'),
+        combined(sql`${d.amr} && ${emailAmr}`, notRequiredSso(d.amr, d.ssoOrganizationId))
+      )
     );
+
+  const f = thirdPartyGrantFamilies;
+  const families = await revokeThirdPartyFamilies(
+    tx,
+    and(
+      eq(f.accountId, subject),
+      combined(sql`${f.amr} && ${emailAmr}`, notRequiredSso(f.amr, f.ssoOrganizationId))
+    ),
+    'scim_mailbox_move',
+    feedMode
+  );
+  const endedEmailThirdPartyFamilies = families.filter(row => isEmailAmr(row.amr)).length;
+  const endedNonSsoFamilies = requiredSso ? families.length - endedEmailThirdPartyFamilies : 0;
+
+  const dc = deviceCodes;
+  const deviceCodePredicate = combined(
+    sql`${dc.amr} && ${emailAmr}`,
+    notRequiredSso(dc.amr, dc.selectedSsoOrganization)
+  );
+  const deviceCodesResult = await tx.execute<{ is_email: boolean }>(sql`
+    WITH targeted AS MATERIALIZED (
+      SELECT ${dc.id} AS id, coalesce(${dc.amr} && ${emailAmr}, false) AS is_email
+      FROM ${dc}
+      WHERE ${dc.accountId} = ${subject}
+        AND ${dc.status} = 'approved'
+        AND ${deviceCodePredicate}
+      FOR UPDATE
+    )
+    UPDATE ${dc}
+    SET status = 'denied',
+        denied_at = now(),
+        approved_at = null,
+        gate_pass_id = null,
+        auth_time = null,
+        amr = null,
+        selected_sso_connection = null,
+        selected_sso_organization = null,
+        selected_sso_activation = null
+    FROM targeted
+    WHERE ${dc.id} = targeted.id
+      AND ${dc.status} = 'approved'
+      AND ${deviceCodePredicate}
+    RETURNING targeted.is_email AS is_email
+  `);
+  const deniedEmailDeviceCodes = deviceCodesResult.rows.filter(row => row.is_email).length;
+
   const ac = authorizationCodes;
   const auth = await tx
     .delete(ac)
-    .where(and(eq(ac.accountId, subject), eq(ac.status, 'issued'), sql`${ac.amr} && ${emailAmr}`));
+    .where(
+      and(
+        eq(ac.accountId, subject),
+        eq(ac.status, 'issued'),
+        combined(sql`${ac.amr} && ${emailAmr}`, notRequiredSso(ac.amr, ac.selectedSsoOrganization))
+      )
+    )
+    .returning({
+      isEmail: sql<boolean>`coalesce(${ac.amr} && ${emailAmr}, false)`,
+    });
+  const removedEmailAuthorizationCodes = auth.filter(row => row.isEmail).length;
+
+  const derived = await revokeDerivedEmailAccess(tx, subject, environment, includeServerMigrated);
   return {
-    endedEmailSessions: browser.rowCount,
+    endedEmailSessions,
     endedEmailDeviceGrants,
     endedEmailThirdPartyFamilies,
-    deniedEmailDeviceCodes: codes.rowCount,
-    removedEmailAuthorizationCodes: auth.rowCount,
-    ...(await revokeDerivedEmailAccess(tx, subject, environment, includeServerMigrated)),
+    deniedEmailDeviceCodes,
+    removedEmailAuthorizationCodes,
+    ...derived,
+    ...(requiredSso
+      ? {
+          endedNonSsoSessions: browser.length - endedEmailSessions,
+          endedNonSsoGrants,
+          endedNonSsoFamilies,
+          deniedNonSsoDeviceCodes: deviceCodesResult.rows.length - deniedEmailDeviceCodes,
+          removedNonSsoAuthorizationCodes: auth.length - removedEmailAuthorizationCodes,
+          revokedNonSsoPats: await revokePats(tx, subject, 'scim_mailbox_move', environment),
+        }
+      : {}),
   };
 }
 
@@ -157,8 +280,9 @@ async function revokeDerivedEmailAccess(
       FROM unnest(${sql.param(workflows.map(row => row.id))}::text[]) AS ids(id)
       ON CONFLICT (kind, subject_id) DO NOTHING
     `);
-  for (const { id } of workflows) {
-    await writeAuditEvent(tx, {
+  await writeAuditEvents(
+    tx,
+    workflows.map(({ id }) => ({
       environment,
       accountId: subject,
       type: 'ai.kilo.uts.workflow_grant.revoked',
@@ -167,8 +291,8 @@ async function revokeDerivedEmailAccess(
       outcome: 'success',
       actor: { kind: 'system', id: 'uts' },
       attributes: { grantId: id, reason: 'scim_mailbox_move' },
-    });
-  }
+    }))
+  );
   // A sandbox grant has no session binding either: end every active one, as a revocation does.
   const sandboxes = await tx
     .update(sandboxGrants)
@@ -178,140 +302,6 @@ async function revokeDerivedEmailAccess(
     ...credentials,
     endedWorkflowGrants: workflows.length,
     endedSandboxGrants: sandboxes.rowCount ?? 0,
-  };
-}
-
-async function revokeNonSsoMailboxAccess(
-  tx: UtsDb,
-  subject: string,
-  environment: string,
-  feedMode: FeedMode,
-  workosOrganizationId: string | null
-) {
-  const ssoAmr = sql`ARRAY['sso']::uts.auth_method[]`;
-  // Only an SSO proof of the requiring WorkOS organization survives: a foreign employer's SSO
-  // session is not this domain's SSO. With no requiring organization known (a misconfigured
-  // required policy) no proof can match, so every session ends.
-  const notRequiredSso = (
-    amr:
-      | typeof browserSessions.amr
-      | typeof deviceSessions.amr
-      | typeof thirdPartyGrantFamilies.amr,
-    ssoOrganizationId:
-      | typeof browserSessions.ssoOrganizationId
-      | typeof deviceSessions.ssoOrganizationId
-      | typeof thirdPartyGrantFamilies.ssoOrganizationId
-  ) =>
-    or(
-      sql`not (${amr} @> ${ssoAmr})`,
-      workosOrganizationId === null
-        ? sql`true`
-        : sql`${ssoOrganizationId} IS DISTINCT FROM ${workosOrganizationId}`
-    );
-  const b = browserSessions;
-  const sessions = await tx
-    .update(b)
-    .set(revoked)
-    .where(
-      and(
-        eq(b.accountId, subject),
-        eq(b.status, 'active'),
-        notRequiredSso(b.amr, b.ssoOrganizationId)
-      )
-    );
-  const g = refreshGrants;
-  const d = deviceSessions;
-  const grants = await tx
-    .select({ id: g.id })
-    .from(g)
-    .innerJoin(d, eq(d.id, g.deviceSessionId))
-    .where(
-      and(
-        eq(g.accountId, subject),
-        eq(g.status, 'active'),
-        notRequiredSso(d.amr, d.ssoOrganizationId)
-      )
-    )
-    .orderBy(sql`${g.parentGrantId} NULLS FIRST`, g.id);
-  let endedGrants = 0;
-  for (const { id } of grants)
-    if ((await endGrant(tx, 'first_party', id, 'scim_mailbox_move', feedMode)) !== null)
-      endedGrants++;
-  await tx
-    .update(d)
-    .set(revoked)
-    .where(
-      and(
-        eq(d.accountId, subject),
-        eq(d.status, 'active'),
-        notRequiredSso(d.amr, d.ssoOrganizationId)
-      )
-    );
-  const f = thirdPartyGrantFamilies;
-  const families = await tx
-    .select({ id: f.id })
-    .from(f)
-    .where(
-      and(
-        eq(f.accountId, subject),
-        eq(f.status, 'active'),
-        notRequiredSso(f.amr, f.ssoOrganizationId)
-      )
-    );
-  let endedFamilies = 0;
-  for (const { id } of families)
-    if ((await endGrant(tx, 'third_party', id, 'scim_mailbox_move', feedMode)) !== null)
-      endedFamilies++;
-  // Pending non-SSO authorization and device codes carry no requiring-org proof either: the
-  // email-amr sweep above only reaches codes the old mailbox itself proved.
-  const dc = deviceCodes;
-  const codes = await tx
-    .update(dc)
-    .set({
-      status: 'denied',
-      deniedAt: now,
-      approvedAt: null,
-      gatePassId: null,
-      authTime: null,
-      amr: null,
-      selectedSsoConnection: null,
-      selectedSsoOrganization: null,
-      selectedSsoActivation: null,
-    })
-    .where(
-      and(
-        eq(dc.accountId, subject),
-        eq(dc.status, 'approved'),
-        or(
-          sql`not (${dc.amr} @> ${ssoAmr})`,
-          workosOrganizationId === null
-            ? sql`true`
-            : sql`${dc.selectedSsoOrganization} IS DISTINCT FROM ${workosOrganizationId}`
-        )
-      )
-    );
-  const ac = authorizationCodes;
-  const auth = await tx
-    .delete(ac)
-    .where(
-      and(
-        eq(ac.accountId, subject),
-        eq(ac.status, 'issued'),
-        or(
-          sql`not (${ac.amr} @> ${ssoAmr})`,
-          workosOrganizationId === null
-            ? sql`true`
-            : sql`${ac.selectedSsoOrganization} IS DISTINCT FROM ${workosOrganizationId}`
-        )
-      )
-    );
-  return {
-    endedNonSsoSessions: sessions.rowCount ?? 0,
-    endedNonSsoGrants: endedGrants,
-    endedNonSsoFamilies: endedFamilies,
-    deniedNonSsoDeviceCodes: codes.rowCount ?? 0,
-    removedNonSsoAuthorizationCodes: auth.rowCount ?? 0,
-    revokedNonSsoPats: await revokePats(tx, subject, 'scim_mailbox_move', environment),
   };
 }
 
@@ -354,23 +344,9 @@ async function settleEmailRemoval(
       subject,
       input.environment,
       feedMode,
+      required,
       required.kind === 'required'
     );
-    if (required.kind === 'required') {
-      // The mailbox moved into an SSO-required domain: pre-existing non-SSO sessions,
-      // grants and PATs do not carry over, even where a WorkOS method keeps the account
-      // usable. Only sessions that proved the requiring organization's SSO stay.
-      counts = {
-        ...counts,
-        ...(await revokeNonSsoMailboxAccess(
-          tx,
-          subject,
-          input.environment,
-          feedMode,
-          required.workosOrganizationId
-        )),
-      };
-    }
   }
   const feedEntries = await feedEntriesOfTransaction(tx);
   await auditEmail(

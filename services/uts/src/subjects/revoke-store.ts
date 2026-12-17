@@ -1,6 +1,6 @@
 import { reasonAllowed, UTS_BOT_KEY_FLAGGED_GRACE_HOURS } from '@kilocode/uts-contracts';
 import { and, eq, gt, inArray, isNull, sql, type SQLWrapper } from 'drizzle-orm';
-import { writeAuditEvent } from '../audit/write';
+import { writeAuditEvent, writeAuditEvents } from '../audit/write';
 import {
   endBrowserSessionsOf,
   endDeviceGrantsOf,
@@ -131,9 +131,10 @@ export async function revokePats(
     FROM unnest(${sql.param(ended.map(row => row.id))}::text[]) AS ids(id)
     ON CONFLICT (kind, subject_id) DO NOTHING
   `);
-  if (environment !== undefined) {
-    for (const { id, hash } of ended) {
-      await writeAuditEvent(tx, {
+  if (environment !== undefined && ended.length !== 0) {
+    await writeAuditEvents(
+      tx,
+      ended.map(({ id, hash }) => ({
         environment,
         accountId: subject,
         type: 'ai.kilo.uts.pat.revoked',
@@ -147,8 +148,8 @@ export async function revokePats(
           reason,
           ...(orgId === undefined ? {} : { org: orgId }),
         },
-      });
-    }
+      }))
+    );
   }
   return ended.length;
 }
@@ -181,8 +182,9 @@ export async function flagBotKeys(
   const {
     rows: [{ stops_at: stopsAt }],
   } = await tx.execute<{ stops_at: string }>(sql`SELECT ${botKeyStopsAt} AS stops_at`);
-  for (const { id, org, tokenHash } of flagged) {
-    await writeAuditEvent(tx, {
+  await writeAuditEvents(
+    tx,
+    flagged.map(({ id, org, tokenHash }) => ({
       environment,
       accountId: subject,
       type: 'ai.kilo.uts.bot_key.flagged',
@@ -197,8 +199,8 @@ export async function flagBotKeys(
         reason,
         stopsAt,
       },
-    });
-  }
+    }))
+  );
   return flagged.length;
 }
 

@@ -559,6 +559,16 @@ describe('AWS stack proxy DO', () => {
       proxyVersion: '2026.12.08-1',
     });
 
+    expect(await proxy.releaseHealth(stack.accountId, stack.region)).toBeNull();
+    newer.send({ type: 'heartbeat' });
+    await newer.next('renew');
+    expect(await proxy.releaseHealth(stack.accountId, stack.region)).toMatchObject({
+      version: '2026.12.08-1',
+      protocol: 2,
+      heartbeat: expect.any(Number),
+    });
+    expect(await proxy.releaseHealth(stack.accountId, 'other')).toBeNull();
+
     // Now older (seq 1) finishes proving late: monotonic seq fence must close it with 4409 without displacing newer.
     const olderProof = await createAwsStackProxyProof({
       credentials,

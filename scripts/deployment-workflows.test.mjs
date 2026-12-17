@@ -4371,7 +4371,7 @@ test('the pinned Vercel CLI resolves Vercel CLI OIDC app tokens', () => {
 
 // Every Worker deploy mints its own STS deploy token (services/sts/README.md, "Cloudflare deploy
 // tokens"); no stored Cloudflare deploy token remains.
-test('only Vercel stage, promotion, decision, db-gate, Worker deploy and MCP release may hold OIDC', () => {
+test('only Vercel stage, promotion, decision, db-gate, Worker deploy, proxy and MCP release may hold OIDC', () => {
   // Each deploy-workers call carries id-token as the ceiling of its called deploy jobs; their
   // tokens name deploy-workers.yml. Detection calls the same workflow, and GitHub checks every job
   // in it, so the ceiling is needed even though the matrix-only call skips those jobs.
@@ -4409,6 +4409,7 @@ test('only Vercel stage, promotion, decision, db-gate, Worker deploy and MCP rel
           ? [
               ['deploy-github-app-relay', 'write'],
               ['deploy-github-egress', 'write'],
+              ['byoc-proxy-release', 'write'],
               ['kilo-mcp-release', 'write'],
               ['sync-vercel-env', 'write'],
             ]
@@ -7433,6 +7434,29 @@ fi
   } finally {
     rmSync(fixture, { recursive: true, force: true });
   }
+});
+
+test('proxy promotion follows recorded production and recovery cannot build a candidate', () => {
+  const caller = production.jobs['byoc-proxy-release'];
+  assert.deepEqual(caller.needs, ['check-changes', 'record-deployment']);
+  assert.match(caller.if, /needs.record-deployment.result == 'success'/);
+  assert.equal(caller.with.source_sha, '${{ needs.check-changes.outputs.target_sha }}');
+  const proxy = workflow('byoc-proxy-release');
+  assert.deepEqual(Object.keys(proxy.on).sort(), ['workflow_call', 'workflow_run']);
+  assert.deepEqual(proxy.on.workflow_run.branches, ['main']);
+  const { build, release } = proxy.jobs;
+  assert.match(build.if, /inputs.source_sha != ''/);
+  assert.match(build.if, /deploy-production.yml@refs\/heads\/main/);
+  assert.equal(build.steps[0].with.ref, '${{ inputs.source_sha }}');
+  assert.equal(proxy.permissions['id-token'], undefined);
+  assert.equal(build.permissions, undefined);
+  assert.equal(release.permissions['id-token'], 'write');
+  assert.equal(release.environment, 'byoc-proxy-production');
+  assert.equal(release.concurrency['cancel-in-progress'], false);
+  assert.match(
+    release.steps.at(-1).env.MODE,
+    /needs.build.result == 'success' && 'promote' \|\| 'recover'/
+  );
 });
 
 test('the BYOC image release keeps baking and publication in separate roles', () => {

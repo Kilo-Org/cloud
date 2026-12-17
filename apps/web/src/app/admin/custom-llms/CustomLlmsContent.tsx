@@ -707,8 +707,11 @@ export function CustomLlmsContent() {
                   <li>
                     IDs ending in <code>-free</code> or starting with <code>stealth/</code> are free
                     and must not set <code>pricing</code>; public free models work signed out. Other
-                    models need <code>pricing</code> tiers in the custom pricing format, or users
-                    are billed only what the upstream reports.
+                    models without <code>pricing</code> bill only what the upstream reports. To set
+                    rates in USD per million tokens, start with{' '}
+                    <code>{'[{"start_context_length":0,"input":1,"output":4}]'}</code>. Optional{' '}
+                    <code>cache_read</code> and <code>cache_write</code> default to the input rate;{' '}
+                    <code>reasoning</code> defaults to the output rate.
                   </li>
                   <li>
                     With <code>pricing</code>, set{' '}

@@ -4260,10 +4260,79 @@ export const VercelCountryCodeSchema = z
   .string()
   .regex(/^[A-Z]{2}$/, 'must be an uppercase two-letter country code such as "US"');
 
-const PricePerMillionSchema = z.number().finite().nonnegative();
+const PricePerMillionSchema = z.number().nonnegative();
 
-const CustomPricingTierSchema = z.object({
+/** USD per million tokens, using models.dev field names. Omitted cache rates use input;
+ * omitted reasoning uses output. Zero is an explicit rate. */
+export const ModelTokenRatesSchema = z.object({
+  input: PricePerMillionSchema,
+  output: PricePerMillionSchema,
+  cache_read: PricePerMillionSchema.optional(),
+  cache_write: PricePerMillionSchema.optional(),
+  reasoning: PricePerMillionSchema.optional(),
+});
+export type ModelTokenRates = z.infer<typeof ModelTokenRatesSchema>;
+
+/** Half-open UTC windows. Sunday is 0, matching Date.getUTCDay(). First match wins. */
+const PricingWindowSchema = z
+  .object({
+    days: z.array(z.number().int().min(0).max(6)).min(1).max(7),
+    start: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/),
+    end: z.string().regex(/^(?:(?:[01]\d|2[0-3]):[0-5]\d|24:00)$/),
+    multiplier: z.number().nonnegative().optional(),
+    pricing: ModelTokenRatesSchema.optional(),
+  })
+  .refine(window => window.start < window.end, 'End time must be after start time')
+  .refine(
+    window => (window.multiplier === undefined) !== (window.pricing === undefined),
+    'Specify either a multiplier or replacement rates'
+  );
+
+const ModelPricingTierSchema = ModelTokenRatesSchema.extend({
   start_context_length: z.number().int().nonnegative(),
+  // One distinct rate for every hour of the UTC week.
+  time_adjustments: z
+    .array(PricingWindowSchema)
+    .max(7 * 24)
+    .optional(),
+});
+
+export const MAX_MODEL_PRICING_TIERS = 16;
+
+function checkPricingOrder<T extends { start_context_length: number }>(
+  tiers: [T, ...T[]],
+  ctx: z.RefinementCtx
+) {
+  if (tiers[0].start_context_length !== 0) {
+    ctx.addIssue({
+      code: 'custom',
+      message: 'The first pricing tier must start at context length 0',
+      path: [0, 'start_context_length'],
+    });
+  }
+  let previousStart = tiers[0].start_context_length;
+  for (const [index, { start_context_length }] of tiers.entries()) {
+    if (index > 0 && start_context_length <= previousStart) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Pricing tiers must be ordered by ascending start context length',
+        path: [index, 'start_context_length'],
+      });
+    }
+    previousStart = start_context_length;
+  }
+}
+
+export const ModelPricingSchema = z
+  .tuple([ModelPricingTierSchema], ModelPricingTierSchema)
+  .check(z.maxLength(MAX_MODEL_PRICING_TIERS))
+  .superRefine(checkPricingOrder);
+
+export type ModelPricing = z.infer<typeof ModelPricingSchema>;
+
+// Existing custom_llm2 rows predate flat rates and the context tier limit.
+const LegacyPricingTierSchema = z.object({
+  start_context_length: ModelPricingTierSchema.shape.start_context_length,
   pricing: z.object({
     prompt_per_million: PricePerMillionSchema,
     completion_per_million: PricePerMillionSchema,
@@ -4272,30 +4341,40 @@ const CustomPricingTierSchema = z.object({
   }),
 });
 
-export const CustomPricingTiersSchema = z
-  .tuple([CustomPricingTierSchema], CustomPricingTierSchema)
-  .superRefine((tiers, ctx) => {
-    if (tiers[0].start_context_length !== 0) {
-      ctx.addIssue({
-        code: 'custom',
-        message: 'The first pricing tier must start at context length 0',
-        path: [0, 'start_context_length'],
-      });
-    }
-    let previousStart = tiers[0].start_context_length;
-    for (const [index, { start_context_length }] of tiers.entries()) {
-      if (index > 0 && start_context_length <= previousStart) {
-        ctx.addIssue({
-          code: 'custom',
-          message: 'Pricing tiers must be ordered by ascending start context length',
-          path: [index, 'start_context_length'],
-        });
-      }
-      previousStart = start_context_length;
-    }
-  });
+function flatTier(
+  tier: z.infer<typeof LegacyPricingTierSchema> | ModelPricing[number]
+): ModelPricing[number] {
+  if ('input' in tier) return tier;
+  const { start_context_length, pricing } = tier;
+  return {
+    start_context_length,
+    input: pricing.prompt_per_million,
+    output: pricing.completion_per_million,
+    ...(pricing.input_cache_read_per_million !== null && {
+      cache_read: pricing.input_cache_read_per_million,
+    }),
+    ...(pricing.input_cache_write_per_million !== null && {
+      cache_write: pricing.input_cache_write_per_million,
+    }),
+  };
+}
 
-export type CustomPricingTiers = z.infer<typeof CustomPricingTiersSchema>;
+// Admin saves re-parse the normalized rates. Only the old set of static rates can
+// exceed the limit on custom definitions; never strip a schedule or reasoning rate.
+const FlatLegacyTierSchema = ModelPricingTierSchema.omit({
+  reasoning: true,
+  time_adjustments: true,
+}).strict();
+
+// Keep the union inspectable by the admin editor's deepStrict (a transform creates a pipe).
+const CustomLlmPricingSchema = z
+  .union([
+    ModelPricingSchema,
+    z.tuple([LegacyPricingTierSchema], LegacyPricingTierSchema).superRefine(checkPricingOrder),
+    z.tuple([FlatLegacyTierSchema], FlatLegacyTierSchema).superRefine(checkPricingOrder),
+  ])
+  .overwrite(([first, ...rest]): ModelPricing => [flatTier(first), ...rest.map(flatTier)])
+  .refine((tiers): tiers is ModelPricing => 'input' in tiers[0]);
 
 export const CustomLlmDefinitionSchema = z
   .object({
@@ -4311,9 +4390,9 @@ export const CustomLlmDefinitionSchema = z
     /** Hidden from model lists and refused by the gateway for requests from these countries.
      * A request without a known country is not restricted. */
     country_deny_list: z.array(VercelCountryCodeSchema).optional(),
-    /** What Kilo bills users, in the custom pricing tier format. Must be unset when the
+    /** What Kilo bills users in USD per million tokens. Must be unset when the
      * public id matches the free model id rules, and should be set otherwise. */
-    pricing: CustomPricingTiersSchema.optional(),
+    pricing: CustomLlmPricingSchema.optional(),
     /** Whether the upstream may train on prompts. Only allowed with pricing; without it,
      * or when unset, the model is assumed to train on prompts. Set it to false only for
      * an upstream that does not train on prompts. It never makes a custom LLM eligible

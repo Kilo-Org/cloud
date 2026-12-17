@@ -85,7 +85,7 @@ import {
   ReasoningDetailsTransform,
   ReasoningEffortSchema,
   type CustomLlmCredentials,
-  type CustomPricingTiers,
+  type ModelPricing,
 } from '@kilocode/db/schema-types';
 import {
   allowsAnonymousCustomLlm,
@@ -141,7 +141,7 @@ export type ProviderRoute = {
    *  subscription, while abuse and organization policy checks still apply. */
   skipBalanceCheck?: boolean;
   /** What Kilo bills for the route instead of the model's own pricing. Set on partner routes. */
-  customLlmPricing?: CustomPricingTiers;
+  customLlmPricing?: ModelPricing;
   /** What the organization policy checks when a direct BYOK key serves a catalog id. */
   directByokPolicyTarget?: DirectByokPolicyTarget;
   /** Called when the route's upstream answers with a failure the client did not cause by leaving. */

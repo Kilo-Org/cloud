@@ -8,7 +8,7 @@ import { createAnonymousContext } from '@kilocode/web-shared/lib/anonymous';
 import { resetCustomLlmCacheForTest } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import type { User } from '@kilocode/db/schema';
-import type { CustomPricingTiers } from '@kilocode/db/schema-types';
+import type { ModelPricing } from '@kilocode/db/schema-types';
 import { useFakeByokKms } from '@kilocode/web-shared/tests/helpers/byok-kms.helper';
 import {
   customLlmDefinition,
@@ -21,15 +21,11 @@ import {
 const ORG_ID = '00000000-0000-4000-8000-000000000001';
 const OTHER_ORG_ID = '00000000-0000-4000-8000-000000000002';
 const user = { id: 'user-id' } as User;
-const pricing: CustomPricingTiers = [
+const pricing: ModelPricing = [
   {
     start_context_length: 0,
-    pricing: {
-      prompt_per_million: 1,
-      completion_per_million: 2,
-      input_cache_read_per_million: null,
-      input_cache_write_per_million: null,
-    },
+    input: 1,
+    output: 2,
   },
 ];
 const encryptedApiKey = testCustomLlmCredentialsEnvelope({

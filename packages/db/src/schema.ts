@@ -13286,6 +13286,9 @@ export const container_usage_interval = pgTable(
       table.subject_id,
       table.started_at
     ),
+    index('IDX_container_usage_interval_instance_started')
+      .on(table.instance_id, table.started_at.desc().nullsFirst())
+      .concurrently(),
     index('IDX_container_usage_interval_open_subject')
       .on(table.subject_type, table.subject_id)
       .concurrently()

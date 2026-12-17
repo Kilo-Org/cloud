@@ -54,6 +54,10 @@ describe('GET /api/cron/cleanup-pr-watches', () => {
       cutoff: '2026-09-20T00:00:00.000Z',
       deletedActivityCount: 3,
       deletedWatchCount: 2,
+      activityBatchesRun: 1,
+      watchBatchesRun: 1,
+      hasMore: false,
+      timedOut: false,
     });
 
     const response = await GET(makeRequest({ authorization: 'Bearer cron-secret' }));
@@ -64,6 +68,10 @@ describe('GET /api/cron/cleanup-pr-watches', () => {
         cutoff: '2026-09-20T00:00:00.000Z',
         deletedActivityCount: 3,
         deletedWatchCount: 2,
+        activityBatchesRun: 1,
+        watchBatchesRun: 1,
+        hasMore: false,
+        timedOut: false,
         retentionDays: 30,
       })
     );
@@ -72,6 +80,10 @@ describe('GET /api/cron/cleanup-pr-watches', () => {
         deleted_pr_watch_activity_count: 3,
         deleted_pr_watch_count: 2,
         retention_days: 30,
+        activity_batches_run: 1,
+        watch_batches_run: 1,
+        has_more: false,
+        timed_out: false,
       })
     );
   });

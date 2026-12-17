@@ -31,6 +31,10 @@ export async function GET(request: Request) {
         deleted_pr_watch_count: result.deletedWatchCount,
         retention_days: watchPrRetentionDays,
         cutoff: result.cutoff,
+        activity_batches_run: result.activityBatchesRun,
+        watch_batches_run: result.watchBatchesRun,
+        has_more: result.hasMore,
+        timed_out: result.timedOut,
       })
     );
 

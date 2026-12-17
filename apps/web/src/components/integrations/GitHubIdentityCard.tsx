@@ -120,7 +120,9 @@ function CommitSigningKeyCard({
       await confirm({
         title: 'Remove your signing key?',
         description:
-          'Active sandboxes lose signing immediately. Kilo schedules the AWS KMS key for deletion.',
+          signingKeySource === 'kms'
+            ? 'Active sandboxes lose signing immediately. Kilo schedules the AWS KMS key for deletion.'
+            : 'Active sandboxes lose signing immediately. Kilo removes the stored signing key.',
         confirmLabel: 'Remove key',
         destructive: true,
       })
@@ -255,9 +257,11 @@ function CommitSigningKeyCard({
         </p>
       )}
       <p className="text-muted-foreground text-xs">
-        The private key stays inside AWS KMS and cannot be exported. An authorized service can still
-        request signatures: while a sandbox is live, any process inside it can ask Kilo to sign a
-        commit as this identity for any repository it can reach, not only one repository or chat.
+        {signingKey && signingKeySource === 'uploaded'
+          ? 'Kilo stores the uploaded private key encrypted and decrypts it to sign. '
+          : 'AWS KMS generates and retains the private key for KMS signing keys. '}
+        While a sandbox is live, any process inside it can ask Kilo to sign a commit as this
+        identity for any repository it can reach.
       </p>
     </div>
   );

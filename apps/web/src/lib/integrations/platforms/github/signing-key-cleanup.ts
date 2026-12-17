@@ -2,7 +2,7 @@ import 'server-only';
 
 import { asc, eq, lte } from 'drizzle-orm';
 import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
-import { github_signing_key_cleanups } from '@kilocode/db/schema';
+import { github_signing_key_cleanups, user_github_app_tokens } from '@kilocode/db/schema';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { GitHubSigningKeyKmsError, getGitHubSigningKeyManager } from './signing-key-kms';
 
@@ -29,17 +29,45 @@ export async function enqueueGitHubSigningKeyCleanup(
     .onConflictDoNothing();
 }
 
+export async function isGitHubSigningKeyInUse(
+  executor: DrizzleConnection,
+  kmsKeyArn: string
+): Promise<boolean> {
+  const [active] = await executor
+    .select({ id: user_github_app_tokens.id })
+    .from(user_github_app_tokens)
+    .where(eq(user_github_app_tokens.signing_key_kms_key_arn, kmsKeyArn))
+    .limit(1);
+  return active !== undefined;
+}
+
+async function retireQueuedKey(
+  manager: ReturnType<typeof getGitHubSigningKeyManager>,
+  kmsKeyArn: string,
+  reason: GitHubSigningKeyCleanupReason
+) {
+  if (reason === 'abandoned' && (await isGitHubSigningKeyInUse(db, kmsKeyArn))) {
+    throw new GitHubSigningKeyKmsError('KmsKeyStillInUse');
+  }
+  const result = await manager.scheduleKeyDeletion(kmsKeyArn);
+  await db
+    .delete(github_signing_key_cleanups)
+    .where(eq(github_signing_key_cleanups.kms_key_arn, kmsKeyArn));
+  return result;
+}
+
 /**
  * Best-effort immediate retirement after the DB transaction committed (or after a failed
  * creation). A transient failure leaves the cleanup row for the cron route.
  */
 export async function completeGitHubSigningKeyCleanup(kmsKeyArn: string): Promise<boolean> {
   try {
-    const manager = getGitHubSigningKeyManager();
-    await manager.scheduleKeyDeletion(kmsKeyArn);
-    await db
-      .delete(github_signing_key_cleanups)
+    const [row] = await db
+      .select({ reason: github_signing_key_cleanups.reason })
+      .from(github_signing_key_cleanups)
       .where(eq(github_signing_key_cleanups.kms_key_arn, kmsKeyArn));
+    if (!row) return false;
+    await retireQueuedKey(getGitHubSigningKeyManager(), kmsKeyArn, row.reason);
     return true;
   } catch (error) {
     const errorCode = error instanceof GitHubSigningKeyKmsError ? error.code : 'KmsCleanupFailed';
@@ -98,21 +126,11 @@ export async function processGitHubSigningKeyCleanups(
 
   for (const row of rows) {
     try {
-      const result = await manager.scheduleKeyDeletion(row.kms_key_arn);
-      await db
-        .delete(github_signing_key_cleanups)
-        .where(eq(github_signing_key_cleanups.kms_key_arn, row.kms_key_arn));
+      const result = await retireQueuedKey(manager, row.kms_key_arn, row.reason);
       if (result === 'scheduled') summary.scheduled += 1;
       else summary.alreadyUnavailable += 1;
     } catch (error) {
       const code = error instanceof GitHubSigningKeyKmsError ? error.code : 'KmsCleanupFailed';
-      if (error instanceof GitHubSigningKeyKmsError && !error.retryable) {
-        await db
-          .delete(github_signing_key_cleanups)
-          .where(eq(github_signing_key_cleanups.kms_key_arn, row.kms_key_arn));
-        summary.alreadyUnavailable += 1;
-        continue;
-      }
       const attempts = row.attempts + 1;
       await db
         .update(github_signing_key_cleanups)

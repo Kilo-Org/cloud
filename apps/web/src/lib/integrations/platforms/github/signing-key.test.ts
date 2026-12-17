@@ -49,7 +49,7 @@ jest.mock('./signing-key-kms', () => ({
   GitHubSigningKeyKmsError: class GitHubSigningKeyKmsError extends Error {
     constructor(
       readonly code: string,
-      readonly retryable: boolean
+      readonly unregisteredKeyArn?: string
     ) {
       super(code);
       this.name = 'GitHubSigningKeyKmsError';
@@ -185,9 +185,7 @@ describe('GitHub user KMS signing key storage (simulated KMS manager)', () => {
   it('reports KMS creation failure safely without changing the stored key', async () => {
     const user = await insertTestUser();
     const row = await insertAuthorization(user.id);
-    mockKms.createKey.mockRejectedValueOnce(
-      new GitHubSigningKeyKmsError('ThrottlingException', true)
-    );
+    mockKms.createKey.mockRejectedValueOnce(new GitHubSigningKeyKmsError('ThrottlingException'));
 
     await expect(
       generateGitHubUserSigningKey(user.id, {
@@ -198,6 +196,50 @@ describe('GitHub user KMS signing key storage (simulated KMS manager)', () => {
     expect(stored.signing_key_version).toBe(0);
     expect(stored.signing_key_kms_key_arn).toBeNull();
     expect(stored.signing_public_key).toBeNull();
+  });
+
+  it('keeps the active key when the database commits but the client receives an error', async () => {
+    const user = await insertTestUser();
+    const row = await insertAuthorization(user.id);
+    const transaction = db.transaction.bind(db);
+    const spy = jest.spyOn(db, 'transaction').mockImplementationOnce(async (callback, config) => {
+      await transaction(callback, config);
+      throw new Error('Commit acknowledgement lost');
+    });
+
+    try {
+      await expect(
+        generateGitHubUserSigningKey(user.id, {
+          expected: { authorizationId: row.id, signingKeyVersion: 0 },
+        })
+      ).rejects.toThrow('Commit acknowledgement lost');
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect((await readAuthorization(row.id)).signing_key_kms_key_arn).toBe(KEY_ARN_1);
+    expect(mockKms.scheduleKeyDeletion).not.toHaveBeenCalled();
+    await expect(readCleanupRows()).resolves.toEqual([]);
+  });
+
+  it('keeps the unused key in the outbox when public-key retrieval and retirement fail', async () => {
+    const user = await insertTestUser();
+    const row = await insertAuthorization(user.id);
+    mockKms.createKey.mockRejectedValueOnce(
+      new GitHubSigningKeyKmsError('GetPublicKeyFailed', KEY_ARN_1)
+    );
+    mockKms.scheduleKeyDeletion.mockRejectedValueOnce(new GitHubSigningKeyKmsError('AccessDenied'));
+
+    await expect(
+      generateGitHubUserSigningKey(user.id, {
+        expected: { authorizationId: row.id, signingKeyVersion: 0 },
+      })
+    ).rejects.toMatchObject({ reason: 'key_service_unavailable' });
+
+    expect((await readAuthorization(row.id)).signing_key_kms_key_arn).toBeNull();
+    await expect(readCleanupRows()).resolves.toEqual([
+      expect.objectContaining({ kms_key_arn: KEY_ARN_1, reason: 'abandoned' }),
+    ]);
   });
 
   it('rotates to a new KMS key and schedules the old key for deletion', async () => {
@@ -236,7 +278,7 @@ describe('GitHub user KMS signing key storage (simulated KMS manager)', () => {
       publicKey: rotatedKey.publicKey,
     });
     mockKms.scheduleKeyDeletion.mockRejectedValueOnce(
-      new GitHubSigningKeyKmsError('ThrottlingException', true)
+      new GitHubSigningKeyKmsError('ThrottlingException')
     );
 
     await generateGitHubUserSigningKey(user.id, {

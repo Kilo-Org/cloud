@@ -29,7 +29,7 @@ const SAFE_CODE_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,80}$/;
 export class GitHubSigningKeyKmsError extends Error {
   constructor(
     readonly code: string,
-    readonly retryable: boolean
+    readonly unregisteredKeyArn?: string
   ) {
     super(`github signing key KMS error: ${code}`);
     this.name = 'GitHubSigningKeyKmsError';
@@ -47,16 +47,16 @@ function safeCode(code: string, fallback: string): string {
 }
 
 function terminalDeletionCode(code: string): boolean {
-  return code === 'NotFoundException' || code === 'KMSInvalidStateException';
+  return code === 'NotFoundException';
 }
 
 function kmsErrorFromAws(error: unknown): GitHubSigningKeyKmsError {
   if (error instanceof AwsRequestError) {
     const code = safeCode(error.code, 'KmsRequestFailed');
-    return new GitHubSigningKeyKmsError(code, !terminalDeletionCode(code));
+    return new GitHubSigningKeyKmsError(code);
   }
   if (error instanceof GitHubSigningKeyKmsError) return error;
-  return new GitHubSigningKeyKmsError('KmsRequestFailed', true);
+  return new GitHubSigningKeyKmsError('KmsRequestFailed');
 }
 
 /**
@@ -72,7 +72,7 @@ export function createGitHubSigningKeyManager(
   try {
     region = awsRegion(regionValue);
   } catch {
-    throw new GitHubSigningKeyKmsError('KmsRegionNotConfigured', false);
+    throw new GitHubSigningKeyKmsError('KmsRegionNotConfigured');
   }
 
   let clientPromise:
@@ -93,17 +93,17 @@ export function createGitHubSigningKeyManager(
           'GITHUB_COMMIT_SIGNING_KMS_KEY_ADMIN_ROLE_ARN',
         ]);
       } catch {
-        throw new GitHubSigningKeyKmsError('KmsConfigurationUnavailable', true);
+        throw new GitHubSigningKeyKmsError('KmsConfigurationUnavailable');
       }
       const roleMatch = ROLE_ARN_PATTERN.exec(roleArn);
-      if (!roleMatch) throw new GitHubSigningKeyKmsError('InvalidKeyAdminRole', false);
+      if (!roleMatch) throw new GitHubSigningKeyKmsError('InvalidKeyAdminRole');
       let bootstrap: AwsCredentials;
       try {
         const parsed = awsCredentialsSchema.safeParse(JSON.parse(credentialsRaw));
         if (!parsed.success) throw new Error('invalid');
         bootstrap = parsed.data;
       } catch {
-        throw new GitHubSigningKeyKmsError('InvalidKeyAdminCredentials', false);
+        throw new GitHubSigningKeyKmsError('InvalidKeyAdminCredentials');
       }
       let assumed: AwsCredentials;
       try {
@@ -134,10 +134,10 @@ export function createGitHubSigningKeyManager(
     try {
       fields = parseKmsKeyArn(keyArn);
     } catch {
-      throw new GitHubSigningKeyKmsError('InvalidKmsKeyArn', false);
+      throw new GitHubSigningKeyKmsError('InvalidKmsKeyArn');
     }
     if (fields.accountId !== roleAccountId || (requireRegion && fields.region !== region)) {
-      throw new GitHubSigningKeyKmsError('KmsKeyNotAllowed', false);
+      throw new GitHubSigningKeyKmsError('KmsKeyNotAllowed');
     }
   }
 
@@ -177,9 +177,8 @@ export function createGitHubSigningKeyManager(
           publicKey: await sshEd25519PublicKeyFromSpkiDer(publicKey.publicKeyDer),
         };
       } catch (error) {
-        // The KMS key exists; try to retire it so a failed response does not leak a key.
-        await schedule(keyArn).catch(() => undefined);
-        throw kmsErrorFromAws(error);
+        // The caller records the unused key durably before scheduling deletion.
+        throw new GitHubSigningKeyKmsError(kmsErrorFromAws(error).code, keyArn);
       }
     },
     scheduleKeyDeletion: schedule,

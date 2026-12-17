@@ -100,6 +100,7 @@ export function createKmsCommitSigner(input: {
           input.signEd25519(keyArn, message, options)
         );
       } catch (error) {
+        if (options?.signal?.aborted) throw deadlineExceeded();
         if (error instanceof KmsCommitSigningError) throw error;
         if (error instanceof AwsRequestError) throw mapKmsRequestError(error);
         if (error instanceof SshSigningError) {

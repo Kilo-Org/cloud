@@ -164,12 +164,12 @@ describe('git-token-service KMS signer configuration (simulated STS and KMS)', (
     let kmsRequestStarted = false;
     const fetch = async (request: Request): Promise<Response> => {
       if (request.url.startsWith('https://sts.')) {
-        await delay(10, request.signal);
         return new Response(assumeRoleXml(), { status: 200 });
       }
       kmsRequestStarted = true;
-      await delay(500, request.signal);
-      return Response.json({});
+      expect(request.signal.aborted).toBe(false);
+      controller.abort();
+      throw request.signal.reason;
     };
     const signer = await createGitHubCommitSignerFromEnv(
       envWithSecrets({
@@ -180,8 +180,6 @@ describe('git-token-service KMS signer configuration (simulated STS and KMS)', (
       fetch,
       controller.signal
     );
-    setTimeout(() => controller.abort(), 30);
-    const started = Date.now();
     const error = await signer
       .signCommit(
         {
@@ -197,6 +195,6 @@ describe('git-token-service KMS signer configuration (simulated STS and KMS)', (
     expect(error).toBeInstanceOf(KmsCommitSigningError);
     expect((error as KmsCommitSigningError).reason).toBe('signing_unavailable');
     expect(kmsRequestStarted).toBe(true);
-    expect(Date.now() - started).toBeLessThan(500);
+    expect((error as KmsCommitSigningError).errorCode).toBe('KmsDeadlineExceeded');
   });
 });

@@ -103,7 +103,7 @@ describe('Web KMS signing key manager (simulated STS and KMS)', () => {
     ]);
   });
 
-  it('treats missing/pending-deletion keys as terminal and reports retryable permission failures', async () => {
+  it('treats only confirmed missing keys as terminal', async () => {
     const notFound = makeFetch(
       () =>
         new Response(JSON.stringify({ __type: 'NotFoundException' }), {
@@ -125,7 +125,40 @@ describe('Web KMS signing key manager (simulated STS and KMS)', () => {
     const error = await deniedManager.scheduleKeyDeletion(KEY_ARN).catch(value => value);
     expect(error).toBeInstanceOf(GitHubSigningKeyKmsError);
     expect((error as GitHubSigningKeyKmsError).code).toBe('AccessDeniedException');
-    expect((error as GitHubSigningKeyKmsError).retryable).toBe(true);
+    const invalidState = makeFetch(() =>
+      Response.json({ __type: 'KMSInvalidStateException' }, { status: 400 })
+    );
+    const invalidStateManager = createGitHubSigningKeyManager({ fetch: invalidState.fetch });
+    await expect(invalidStateManager.scheduleKeyDeletion(KEY_ARN)).rejects.toMatchObject({
+      code: 'KMSInvalidStateException',
+    });
+  });
+
+  it('returns the unused key reference to the caller if public-key retrieval fails', async () => {
+    const { calls, fetch } = makeFetch(target => {
+      if (target === 'TrentService.CreateKey') {
+        return {
+          KeyMetadata: {
+            KeyId: KEY_ARN.slice(-36),
+            Arn: KEY_ARN,
+            KeySpec: 'ECC_NIST_EDWARDS25519',
+            KeyUsage: 'SIGN_VERIFY',
+            Enabled: true,
+          },
+        };
+      }
+      return Response.json({ __type: 'AccessDeniedException' }, { status: 400 });
+    });
+    const manager = createGitHubSigningKeyManager({ fetch });
+    await expect(manager.createKey()).rejects.toMatchObject({
+      code: 'AccessDeniedException',
+      unregisteredKeyArn: KEY_ARN,
+    });
+    expect(calls.map(call => call.target)).toEqual([
+      'sts',
+      'TrentService.CreateKey',
+      'TrentService.GetPublicKey',
+    ]);
   });
 
   it('rejects a KMS key ARN outside the configured account and region', async () => {
@@ -137,6 +170,6 @@ describe('Web KMS signing key manager (simulated STS and KMS)', () => {
       manager.scheduleKeyDeletion(
         'arn:aws:kms:us-east-1:999988887777:key/11111111-2222-4333-8444-555555555555'
       )
-    ).rejects.toMatchObject({ code: 'KmsKeyNotAllowed', retryable: false });
+    ).rejects.toMatchObject({ code: 'KmsKeyNotAllowed' });
   });
 });

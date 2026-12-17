@@ -62,15 +62,28 @@ a KMS key, never both.
   `key_unavailable`; the shim exits non-zero so Git aborts the commit. There is no fallback
   key and no unsigned commit. IAM/transport/config/throttling failures and the shared KMS
   deadline return `signing_unavailable` (HTTP 503). The user can replace or remove the key;
-  cleanup treats missing/pending-deletion keys as terminal.
+  cleanup removes the outbox row when KMS confirms scheduling or reports that the key is missing.
 - **Cleanup retry:** `GET /api/cron/cleanup-github-signing-keys` (hourly Vercel schedule,
-  `CRON_SECRET`) processes due outbox rows in a bounded batch. Success or terminal
-  NotFound/InvalidState deletes the row; retryable failures back off from 1 hour to 24 hours.
-  Keys created in a process crash before the DB write remain tagged for operator cleanup.
+  `CRON_SECRET`) processes due outbox rows in a bounded batch. Failures, including
+  configuration errors and an uncertain KMS state, retain the record and back off from 1 hour
+  to 24 hours. If the database cannot establish whether a key is in use, cleanup defers.
+  A process crash or database outage before the outbox write can leave a tagged key for
+  operator reconciliation. Confirm that no authorization references it before retiring it.
 
 ## IAM least privilege
 
-Use separate roles and STS bootstrap credentials per workload. Placeholders only:
+Provision a dedicated AWS member account and region for this signing workload. Keep unrelated
+customer-managed keys out of the signing account. Use separate roles and STS bootstrap
+credentials per workload.
+
+AWS requires `kms:TagResource` to create a tagged key. The same grant can let the Web
+role tag an existing key within scope, and those tags grant access to that key. Request
+tags alone cannot isolate unrelated keys in a shared account. Without a dedicated account,
+enforce an equivalent resource boundary before enabling generation. Verify both roles with
+a disposable key and confirm the Web role cannot tag or schedule deletion of an unrelated
+key and the signer cannot sign with one.
+
+Example policies for a dedicated account follow.
 
 Signer role (assumed by `git-token-service` only):
 
@@ -81,7 +94,7 @@ Signer role (assumed by `git-token-service` only):
     {
       "Effect": "Allow",
       "Action": "kms:Sign",
-      "Resource": "arn:aws:kms:<region>:<kilo-account>:key/*",
+      "Resource": "arn:aws:kms:<region>:<signing-account>:key/*",
       "Condition": {
         "StringEquals": {
           "aws:ResourceTag/kilo:service": "git-token-service",
@@ -107,6 +120,8 @@ Key admin role (assumed by the Web server only; no `kms:Sign`):
       "Resource": "*",
       "Condition": {
         "StringEquals": {
+          "aws:RequestedRegion": "<region>",
+          "kms:CallerAccount": "<signing-account>",
           "kms:KeySpec": "ECC_NIST_EDWARDS25519",
           "kms:KeyUsage": "SIGN_VERIFY",
           "aws:RequestTag/kilo:service": "git-token-service",
@@ -117,9 +132,11 @@ Key admin role (assumed by the Web server only; no `kms:Sign`):
     {
       "Effect": "Allow",
       "Action": "kms:TagResource",
-      "Resource": "arn:aws:kms:<region>:<kilo-account>:key/*",
+      "Resource": "arn:aws:kms:<region>:<signing-account>:key/*",
       "Condition": {
         "StringEquals": {
+          "kms:KeySpec": "ECC_NIST_EDWARDS25519",
+          "kms:KeyUsage": "SIGN_VERIFY",
           "aws:RequestTag/kilo:service": "git-token-service",
           "aws:RequestTag/kilo:purpose": "github-commit-signing"
         }
@@ -128,7 +145,7 @@ Key admin role (assumed by the Web server only; no `kms:Sign`):
     {
       "Effect": "Allow",
       "Action": ["kms:GetPublicKey", "kms:ScheduleKeyDeletion"],
-      "Resource": "arn:aws:kms:<region>:<kilo-account>:key/*",
+      "Resource": "arn:aws:kms:<region>:<signing-account>:key/*",
       "Condition": {
         "StringEquals": {
           "aws:ResourceTag/kilo:service": "git-token-service",
@@ -178,13 +195,19 @@ least-privilege role, and AWS CloudTrail `kms:Sign` audit events.
 
 ## Rollout and rollback
 
-1. Apply the additive migration (`0483_github_signing_kms`).
+1. Apply the additive migration (`0497_github_signing_kms`).
 2. Provision IAM roles/policies and STS workload secrets; set
    `GITHUB_COMMIT_SIGNING_KMS_REGION` on `kilocode-app`.
 3. Deploy `git-token-service` (KMS signer + legacy compatibility + cleanup enqueue).
 4. Deploy `apps/web` (KMS generation/removal, upload removed, cleanup cron, UI).
 
-Rolling Web back stops new KMS key generation; existing KMS keys keep signing in the deployed
-signer. Rolling `git-token-service` back before any KMS key exists is safe; after KMS keys
-exist, those users fail closed (no wrong key, no unsigned push) until the KMS-capable release
-is restored or they replace the key. Existing uploaded keys keep working on both releases.
+To stop new keys and replacements, disable `kms:CreateKey` for the Web key-admin role.
+Keep the permissions for existing-key signing and retirement. Keep KMS-aware versions of Web
+and `git-token-service` deployed while any KMS authorization or pending cleanup exists.
+
+Only roll back to a release that predates KMS after generation has stopped, all KMS keys
+have been removed from authorization records through the KMS-aware lifecycle, and the cleanup
+outbox has drained. The older revocation writers cannot clear the new ARN field and can fail
+the signing-key constraint. Verify revocation, removal, disconnect, and account deletion
+before any rollback that retains KMS records. Existing uploaded keys keep their legacy
+signing path throughout.

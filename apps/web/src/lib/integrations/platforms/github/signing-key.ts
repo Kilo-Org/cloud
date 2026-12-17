@@ -15,6 +15,7 @@ import { GitHubSigningKeyKmsError, getGitHubSigningKeyManager } from './signing-
 import {
   completeGitHubSigningKeyCleanup,
   enqueueGitHubSigningKeyCleanup,
+  isGitHubSigningKeyInUse,
 } from './signing-key-cleanup';
 
 const SigningKeyExpectationSchema = z
@@ -205,6 +206,27 @@ function normalizeTimestamp(value: string | null): string | null {
   return value ? new Date(value).toISOString() : null;
 }
 
+async function retireUnusedKey(kiloUserId: string, keyArn: string): Promise<void> {
+  try {
+    const queued = await db.transaction(async tx => {
+      // Wait for any write whose commit acknowledgement was lost. Its result is
+      // visible to the following statement before an unused key can be queued.
+      await lockGitHubIdentityWrites(tx, kiloUserId);
+      if (await isGitHubSigningKeyInUse(tx, keyArn)) return false;
+      await enqueueGitHubSigningKeyCleanup(tx, keyArn, 'abandoned');
+      return true;
+    });
+    if (queued) await completeGitHubSigningKeyCleanup(keyArn);
+  } catch {
+    logExceptInTest(
+      JSON.stringify({
+        event: 'github_user_signing_key_cleanup_failed',
+        errorCode: 'EnqueueFailed',
+      })
+    );
+  }
+}
+
 export async function generateGitHubUserSigningKey(
   kiloUserId: string,
   input: GenerateUserSigningKeyInput
@@ -227,6 +249,9 @@ export async function generateGitHubUserSigningKey(
         reason: error instanceof GitHubSigningKeyKmsError ? error.code : 'KmsUnavailable',
       })
     );
+    if (error instanceof GitHubSigningKeyKmsError && error.unregisteredKeyArn !== undefined) {
+      await retireUnusedKey(kiloUserId, error.unregisteredKeyArn);
+    }
     throw signingKeyDenied('key_service_unavailable');
   }
 
@@ -243,19 +268,7 @@ export async function generateGitHubUserSigningKey(
       };
     });
   } catch (error) {
-    // The KMS key exists but the row was not updated (for example a stale revision
-    // raced the pre-check). Record and retire it instead of leaving an orphan key.
-    try {
-      await enqueueGitHubSigningKeyCleanup(db, created.keyArn, 'abandoned');
-    } catch {
-      logExceptInTest(
-        JSON.stringify({
-          event: 'github_user_signing_key_cleanup_failed',
-          errorCode: 'EnqueueFailed',
-        })
-      );
-    }
-    await completeGitHubSigningKeyCleanup(created.keyArn);
+    await retireUnusedKey(kiloUserId, created.keyArn);
     throw error;
   }
   if (updated.retiredKmsKeyArn !== null) {

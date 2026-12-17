@@ -49,8 +49,14 @@ const NAMED_ENTITIES: Readonly<Record<string, string>> = {
   quot: '"',
   apos: "'",
   nbsp: ' ',
+  commat: '@',
+  period: '.',
 };
-const ENTITY_RE = /&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|([A-Za-z]{2,6}));/g;
+// HTML5 also decodes numeric references without the trailing `;` (`&#64corp`).
+const ENTITY_RE = /&(?:#(\d{1,7});?|#[xX]([0-9a-fA-F]{1,6});?|([A-Za-z]{2,6});)/g;
+// Soft hyphen, zero-width space/joiners, word joiner, and BOM: invisible glue that would split an
+// email or key into pieces the scrubber no longer recognises, so it is removed, not spaced.
+const INVISIBLE_RE = /[\u00ad\u200b-\u200d\u2060\ufeff]/g;
 
 /** Cuts `value` to `max` chars, then back to the last whitespace so no token is split. */
 function capRaw(value: string, max: number): string {
@@ -60,28 +66,37 @@ function capRaw(value: string, max: number): string {
   return lastSpace === -1 ? '' : cut.slice(0, lastSpace);
 }
 
-/** Removes `<script>`/`<style>` blocks whole (an unclosed block drops the rest of the text). */
+/**
+ * Removes `<script>`/`<style>` blocks whole (an unclosed block drops the rest of the text). The
+ * search runs on an ASCII-only lowercase copy, which keeps UTF-16 indices 1:1 with `html`
+ * (`toLowerCase()` expands characters such as `İ` and would shift every later index), and each
+ * opener index is cached until passed, so a missing tag is never rescanned: one linear pass.
+ */
 function stripRawTextBlocks(html: string): string {
-  const lower = html.toLowerCase();
-  if (lower.indexOf('<script') === -1 && lower.indexOf('<style') === -1) return html;
+  const lower = html.replace(/[A-Z]+/g, upper => upper.toLowerCase());
+  let nextScript = lower.indexOf('<script');
+  let nextStyle = lower.indexOf('<style');
+  if (nextScript === -1 && nextStyle === -1) return html;
   const chunks: string[] = [];
   let copiedUntil = 0;
-  let searchFrom = 0;
   for (;;) {
-    const script = lower.indexOf('<script', searchFrom);
-    const style = lower.indexOf('<style', searchFrom);
-    const start = script === -1 ? style : style === -1 ? script : Math.min(script, style);
+    if (nextScript !== -1 && nextScript < copiedUntil) {
+      nextScript = lower.indexOf('<script', copiedUntil);
+    }
+    if (nextStyle !== -1 && nextStyle < copiedUntil) {
+      nextStyle = lower.indexOf('<style', copiedUntil);
+    }
+    const isScript = nextScript !== -1 && (nextStyle === -1 || nextScript < nextStyle);
+    const start = isScript ? nextScript : nextStyle;
     if (start === -1) break;
-    const closer = start === script ? '</script' : '</style';
     chunks.push(html.slice(copiedUntil, start));
-    const close = lower.indexOf(closer, start);
+    const close = lower.indexOf(isScript ? '</script' : '</style', start);
     const closeEnd = close === -1 ? -1 : lower.indexOf('>', close);
     if (closeEnd === -1) {
       copiedUntil = html.length;
       break;
     }
     copiedUntil = closeEnd + 1;
-    searchFrom = copiedUntil;
   }
   chunks.push(html.slice(copiedUntil));
   return chunks.join(' ');
@@ -131,34 +146,66 @@ export function htmlToText(html: string): string {
     cursor = close + 1;
   }
   return decodeEntities(out)
+    .replace(INVISIBLE_RE, '')
     .replace(/\r\n?/g, '\n')
-    .replace(/[ \t\f\v\u00a0\u200b]+/g, ' ')
+    .replace(/[ \t\f\v\u00a0]+/g, ' ')
     .replace(/ ?\n ?/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
 
-/** Every `usepylon.com` URL or host reference (app, portal, attachment links) whole. */
+const PYLON_HOST_RE = /usepylon\.com/gi;
+
+/**
+ * Every `usepylon.com` URL or host reference (app, portal, attachment links) whole. Matches run
+ * case-insensitively on `text` itself, so every index slices the same string it came from.
+ */
 function redactPylonUrls(text: string): string {
-  const lower = text.toLowerCase();
-  if (lower.indexOf('usepylon.com') === -1) return text;
+  const host = PYLON_HOST_RE;
+  host.lastIndex = 0;
   const chunks: string[] = [];
   let copiedUntil = 0;
-  let searchFrom = 0;
-  for (;;) {
-    const hit = lower.indexOf('usepylon.com', searchFrom);
-    if (hit === -1) break;
-    let start = hit;
-    const floor = Math.max(copiedUntil, hit - 256);
+  for (let match = host.exec(text); match !== null; match = host.exec(text)) {
+    let start = match.index;
+    const floor = Math.max(copiedUntil, start - 256);
     while (start > floor && /[A-Za-z0-9.:/_-]/.test(text[start - 1])) start -= 1;
-    let end = hit + 'usepylon.com'.length;
+    let end = host.lastIndex;
     while (end < text.length && !/[\s<>"'`)\]}]/.test(text[end])) end += 1;
     chunks.push(text.slice(copiedUntil, start), '[pylon-url]');
     copiedUntil = end;
-    searchFrom = end;
+    host.lastIndex = end;
   }
+  if (chunks.length === 0) return text;
   chunks.push(text.slice(copiedUntil));
   return chunks.join('');
+}
+
+// Third-party provider credentials customers paste while debugging BYOK setups (Google, Groq,
+// xAI, Hugging Face, AWS, Stripe secret/restricted, Slack, GitLab, GitHub OAuth/app tokens).
+// Prefix-anchored with bounded bodies, so each position costs O(1).
+const PROVIDER_KEY_RE =
+  /(?<![A-Za-z0-9])(?:AIza[0-9A-Za-z_-]{35}|gsk_[A-Za-z0-9]{20,128}|xai-[A-Za-z0-9]{20,128}|hf_[A-Za-z0-9]{20,128}|(?:AKIA|ASIA)[A-Z0-9]{16}|[sr]k_(?:live|test)_[A-Za-z0-9]{10,128}|xox[abprs]-[A-Za-z0-9-]{10,128}|glpat-[A-Za-z0-9_-]{20,128}|gh[ousr]_[A-Za-z0-9]{20,128})/g;
+const IBAN_RE = /\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{4}){2,7}[ ]?[A-Z0-9]{1,4}\b/g;
+const CARD_CANDIDATE_RE = /\b\d(?:[ -]?\d){12,18}\b/g;
+
+/** Luhn checksum over the digits of `candidate` (separators ignored). */
+function passesLuhn(candidate: string): boolean {
+  let sum = 0;
+  let double = false;
+  let digits = 0;
+  for (let i = candidate.length - 1; i >= 0; i -= 1) {
+    const code = candidate.charCodeAt(i);
+    if (code < 48 || code > 57) continue;
+    let digit = code - 48;
+    if (double) {
+      digit *= 2;
+      if (digit > 9) digit -= 9;
+    }
+    sum += digit;
+    double = !double;
+    digits += 1;
+  }
+  return digits >= 13 && digits <= 19 && sum % 10 === 0;
 }
 
 const UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
@@ -175,12 +222,16 @@ const PHONE_RE =
   /(?<![\w.])(?:\+\d{1,3}[ .-]?)?(?:\(\d{1,4}\)[ .-]?)?\d{2,4}[ .-]\d{3,4}[ .-]\d{3,5}(?![\w.])|(?<![\w.])\+\d{8,15}(?![\w.])|(?<![\w(])\(\d{3}\)[ \t]?\d{3}[ .-]\d{4}(?![\w.])/g;
 
 /**
- * Scrubs credentials, secrets, emails, IPs, Pylon URLs, UUIDs, Kilo session IDs, Stripe IDs,
- * receipt and invoice references, currency amounts, and phone numbers from plain text.
+ * Scrubs credentials, third-party provider keys, secrets, emails, IPs, Pylon URLs, IBANs,
+ * Luhn-valid card numbers, UUIDs, Kilo session IDs, Stripe IDs, receipt and invoice references,
+ * currency amounts, and phone numbers from plain text. Cards and IBANs run before phones so a
+ * spaced card number is never half-matched as a phone.
  */
 export function scrubPylonText(text: string): string {
-  let out = projectText(redactPylonUrls(text));
+  let out = projectText(redactPylonUrls(text)).replace(PROVIDER_KEY_RE, '[secret]');
   if (out.indexOf('-') !== -1) out = out.replace(UUID_RE, '[uuid]');
+  out = out.replace(IBAN_RE, '[iban]');
+  out = out.replace(CARD_CANDIDATE_RE, candidate => (passesLuhn(candidate) ? '[card]' : candidate));
   if (out.indexOf('ses_') !== -1) out = out.replace(KILO_SESSION_RE, '[session]');
   if (out.indexOf('_') !== -1) out = out.replace(STRIPE_ID_RE, '[stripe-id]');
   if (out.indexOf('#') !== -1) out = out.replace(RECEIPT_ID_RE, '[receipt-id]');

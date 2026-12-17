@@ -6,7 +6,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 const PYLON_USAGE = [
   'kilo-read pylon search [--days N] [--time-field created_at|updated_at] [--cursor <cursor>] [--limit N] [--json|--table]',
-  'kilo-read pylon messages <issue-id> [--limit N] [--json|--table]',
+  'kilo-read pylon messages <issue-id> [--cursor <cursor>] [--limit N] [--json|--table]',
 ];
 
 const PYLON_OPTIONS = {
@@ -20,7 +20,9 @@ const PYLON_OPTIONS = {
   service: { type: 'string' },
 };
 
-const SEARCH_ONLY_FLAGS = ['days', 'time-field', 'cursor'];
+const SEARCH_ONLY_FLAGS = ['days', 'time-field'];
+// Mirrors `PylonCursorSchema` in `packages/sts-contracts`.
+const CURSOR_PATTERN = /^[A-Za-z0-9+/=_~.%-]{1,1024}$/;
 
 export function parsePylonArgs(args, defaultOrigin, nowMs = Date.now()) {
   const { values, positionals, origin } = parseCommandArgs(args, defaultOrigin, {
@@ -34,6 +36,7 @@ export function parsePylonArgs(args, defaultOrigin, nowMs = Date.now()) {
     throw new Error('--json and --table cannot be used together.');
   }
   const params = {};
+  if (values.cursor !== undefined) params.cursor = values.cursor;
   if (input === 'search') {
     if (ids.length !== 0) throw new Error('pylon search takes no positional arguments');
     const days =
@@ -47,7 +50,6 @@ export function parsePylonArgs(args, defaultOrigin, nowMs = Date.now()) {
       }
       params.timeField = timeField;
     }
-    if (values.cursor !== undefined) params.cursor = values.cursor;
     if (values.limit !== undefined) {
       params.limit = integerOption(values.limit, 'limit', { min: 1, max: 200 });
     }
@@ -95,11 +97,7 @@ export const PYLON_COMMANDS = {
           rows.map(row => columns.map(name => row[name]))
         )}\n`
       );
-      if (
-        search &&
-        typeof body.nextCursor === 'string' &&
-        /^[A-Za-z0-9+/=_-]{1,512}$/.test(body.nextCursor)
-      ) {
+      if (typeof body.nextCursor === 'string' && CURSOR_PATTERN.test(body.nextCursor)) {
         stdout.write(`Next page: --cursor ${body.nextCursor}\n`);
       }
     },

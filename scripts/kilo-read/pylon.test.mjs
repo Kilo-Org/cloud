@@ -32,10 +32,11 @@ test('pylon search builds a bounded window and forwards only its own flags', () 
       limit: 200,
     }
   );
-  assert.deepEqual(parsePylonArgs(['messages', '4321', '--limit', '5'], ORIGIN, NOW).params, {
-    issueId: '4321',
-    limit: 5,
-  });
+  assert.deepEqual(
+    parsePylonArgs(['messages', '4321', '--limit', '5', '--cursor', 'page~2.a%3D'], ORIGIN, NOW)
+      .params,
+    { cursor: 'page~2.a%3D', issueId: '4321', limit: 5 }
+  );
   for (const args of [
     ['search', '--days', '36'],
     ['search', '--time-field', 'closed_at'],

@@ -20,13 +20,22 @@ import { projectPylonIssues, projectPylonMessages } from './project';
 
 type PylonOperation = InternalReadProxyOperation<'pylon'>;
 
-const SearchResponseSchema = z.object({
+const PageResponseSchema = z.object({
   data: z.array(z.unknown()),
   pagination: z
     .object({ cursor: z.string().nullish(), has_next_page: z.boolean().nullish() })
     .nullish(),
 });
-const MessagesResponseSchema = z.object({ data: z.array(z.unknown()) });
+type PageResponse = z.infer<typeof PageResponseSchema>;
+
+/**
+ * The next page's cursor, `null` on the last page, and `undefined` when Pylon promises another
+ * page but its cursor is unusable: the route fails closed instead of silently ending paging.
+ */
+function nextPageCursor(pagination: PageResponse['pagination']): string | null | undefined {
+  if (pagination?.has_next_page !== true) return null;
+  return PylonCursorSchema.safeParse(pagination.cursor).data;
+}
 
 /** Request fields bound by the audit hash; the preview carries only non-identifying values. */
 async function pylonAuditMetadata(
@@ -53,7 +62,9 @@ function searchPreview(body: PylonIssuesSearchRequest): string[] {
 function messagesPreview(body: PylonIssuesMessagesRequest): string[] {
   // The schema admits only UUIDs and issue numbers; anything else is never recorded raw.
   const issueId = /^[0-9a-f-]{1,36}$/i.test(body.issueId) ? body.issueId : '?';
-  return [`issueId=${issueId}`, `limit=${body.limit}`];
+  const preview = [`issueId=${issueId}`, `limit=${body.limit}`];
+  if (body.cursor !== undefined) preview.push('cursor=?');
+  return preview;
 }
 
 export function pylonRoutes(
@@ -90,15 +101,12 @@ export function pylonRoutes(
             },
             PYLON_SEARCH_UPSTREAM_MAX_BYTES,
             (value, durationMs) => {
-              const parsed = SearchResponseSchema.safeParse(value);
+              const parsed = PageResponseSchema.safeParse(value);
               if (!parsed.success) return null;
+              const nextCursor = nextPageCursor(parsed.data.pagination);
+              if (nextCursor === undefined) return null;
               const issues = projectPylonIssues(parsed.data.data, body.limit);
               if (issues === null) return null;
-              const pagination = parsed.data.pagination;
-              const nextCursor =
-                pagination?.has_next_page === true
-                  ? (PylonCursorSchema.safeParse(pagination.cursor).data ?? null)
-                  : null;
               return {
                 result: { status: 'ok', durationMs, nextCursor, issues },
                 rowCount: issues.length,
@@ -124,16 +132,21 @@ export function pylonRoutes(
             {
               method: 'GET',
               path: `/issues/${encodeURIComponent(body.issueId)}/messages`,
-              query: { limit: String(body.limit) },
+              query: {
+                limit: String(body.limit),
+                ...(body.cursor === undefined ? {} : { cursor: body.cursor }),
+              },
             },
             PYLON_MESSAGES_UPSTREAM_MAX_BYTES,
             (value, durationMs) => {
-              const parsed = MessagesResponseSchema.safeParse(value);
+              const parsed = PageResponseSchema.safeParse(value);
               if (!parsed.success) return null;
+              const nextCursor = nextPageCursor(parsed.data.pagination);
+              if (nextCursor === undefined) return null;
               const messages = projectPylonMessages(parsed.data.data, body.limit);
               if (messages === null) return null;
               return {
-                result: { status: 'ok', durationMs, messages },
+                result: { status: 'ok', durationMs, nextCursor, messages },
                 rowCount: messages.length,
               };
             }

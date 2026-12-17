@@ -1,8 +1,8 @@
 import { z } from 'zod';
 import { InternalReadProxyServiceErrorSchema } from './internal-read-proxy';
 
-/** Opaque Pylon pagination cursor, echoed back verbatim to `POST /issues/search`. */
-export const PylonCursorSchema = z.string().regex(/^[A-Za-z0-9+/=_-]{1,512}$/);
+/** Opaque Pylon pagination cursor, echoed back verbatim to the next page request. */
+export const PylonCursorSchema = z.string().regex(/^[A-Za-z0-9+/=_~.%-]{1,1024}$/);
 /** A Pylon issue UUID or its numeric issue number. */
 export const PylonIssueIdSchema = z
   .string()
@@ -69,6 +69,7 @@ export const PylonIssuesMessagesRequestSchema = z.strictObject({
     .min(1)
     .max(PYLON_MESSAGES_MAX_LIMIT)
     .default(PYLON_MESSAGES_DEFAULT_LIMIT),
+  cursor: PylonCursorSchema.optional(),
 });
 export type PylonIssuesMessagesRequest = z.infer<typeof PylonIssuesMessagesRequestSchema>;
 
@@ -111,6 +112,7 @@ export const PylonIssuesSearchOkSchema = z.strictObject({
 });
 export const PylonIssuesMessagesOkSchema = z.strictObject({
   ...Ok,
+  nextCursor: PylonCursorSchema.nullable(),
   messages: z.array(PylonMessageProjectionSchema),
 });
 

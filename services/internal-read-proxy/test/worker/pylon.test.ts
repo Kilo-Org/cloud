@@ -16,7 +16,7 @@ import { describe, expect, it, vi, type Mock } from 'vitest';
 import type { AuthDeps } from '../../src/auth';
 import { auditShardStub, readConfig, tokenLedgerStub, type Env } from '../../src/env';
 import { handleRequest } from '../../src/index';
-import { htmlToText, scrubPylonText } from '../../src/pylon/project';
+import { htmlToText, projectPylonHtml, scrubPylonText } from '../../src/pylon/project';
 import { fakeAuthDeps } from './fake-auth';
 
 const CONFIG = readConfig(env);
@@ -31,6 +31,25 @@ const ISSUE_UUID = '1e0b3c9a-1111-4222-8333-444455556666';
 const FAKE_KEY = ['synthetic', 'key', 'value', '0123456789'].join('');
 const PEM_LABEL = ['PRIVATE', 'KEY'].join(' ');
 const FAKE_PEM = `-----BEGIN ${PEM_LABEL}-----\nMIIsyntheticOnly\n-----END ${PEM_LABEL}-----`;
+// Synthetic credentials are assembled at run time so secret scanners never see a literal.
+const part = (...parts: string[]) => parts.join('');
+const FAKE_POSTGRES_URL = part('postgres', '://', 'u', ':', 'p', '@db.example.com/x');
+const FAKE_PROVIDER_KEYS = {
+  google: part('AI', 'za', 'Sy', 'A'.repeat(33)),
+  groq: part('gs', 'k_', 'a'.repeat(24)),
+  xai: part('xa', 'i-', 'b'.repeat(24)),
+  huggingFace: part('h', 'f_', 'c'.repeat(24)),
+  awsAccess: part('AK', 'IA', 'ABCDEFGHIJKLMNOP'),
+  awsSession: part('AS', 'IA', 'QRSTUVWXYZ234567'),
+  stripeSecret: part('sk', '_live_', 'd'.repeat(24)),
+  stripeRestricted: part('rk', '_test_', 'e'.repeat(24)),
+  slack: part('xo', 'xb-', '1234567890-abcdefghij'),
+  gitlab: part('gl', 'pat-', 'f'.repeat(20)),
+  githubOauth: part('gh', 'o_', 'g'.repeat(36)),
+  githubUser: part('gh', 'u_', 'h'.repeat(36)),
+  githubServer: part('gh', 's_', 'i'.repeat(36)),
+  githubRefresh: part('gh', 'r_', 'j'.repeat(36)),
+} as const;
 
 type VerifierOptions = { workload?: string; tokenScope?: string };
 
@@ -216,11 +235,31 @@ describe('Pylon HTML-to-text projection', () => {
     expect(htmlToText('&#0;&#27;[31m&#xD800;')).toBe('[31m');
   });
 
+  it('keeps indices aligned after length-expanding Unicode before a script block', () => {
+    expect(htmlToText('\u0130\u0130\u0130<script>steal()</script>kept')).toBe(
+      '\u0130\u0130\u0130 kept'
+    );
+    expect(htmlToText('\u0130<STYLE>x{}</STYLE><p>kept</p>')).toBe('\u0130 kept');
+  });
+
+  it.each([
+    ['zero-width space entity', 'john&#8203;@corp.com'],
+    ['word joiner', 'john\u2060@corp.com'],
+    ['soft hyphen', 'jo\u00adhn@corp.com'],
+    ['HTML5 named entities', 'john&commat;corp&period;com'],
+    ['numeric entity without semicolon', 'john&#64corp.com'],
+  ])('scrubs an email hidden by %s', (_label, html) => {
+    const text = projectPylonHtml(html, 3_000);
+    expect(text).toBe('[email]');
+  });
+
   it('stays linear on adversarial tag and entity runs', () => {
     const started = Date.now();
     htmlToText('<'.repeat(200_000));
     htmlToText('<script'.repeat(30_000));
     htmlToText('&#'.repeat(100_000));
+    htmlToText('<style>x</style>'.repeat(30_000));
+    htmlToText(`${'\u0130'.repeat(10_000)}${'<script>x</script>'.repeat(20_000)}`);
     scrubPylonText(`${'1-'.repeat(30_000)}${'usepylon.com '.repeat(5_000)}${'in_'.repeat(20_000)}`);
     expect(Date.now() - started).toBeLessThan(2_000);
   });
@@ -253,12 +292,18 @@ describe('Pylon PII and secret scrubber', () => {
     ['Pylon URL', 'see https://app.usepylon.com/issues/views?id=9 here', 'usepylon.com'],
     ['Pylon host', 'files on assets.usepylon.com/x.png', 'usepylon.com'],
     ['Kilo IRP token', `token kilo_irp_db_${'A'.repeat(43)}`, 'kilo_irp_db_'],
-    ['OpenAI key', 'my key sk-abcdefghijklmnopqrstuvwx', 'sk-abcdefghijklmnopqrstuvwx'],
-    ['GitHub PAT', `ghp_${'a'.repeat(36)}`, 'ghp_aaaa'],
+    ['OpenAI key', part('my key ', 'sk', '-', 'abcdefghijklmnopqrstuvwx'), 'abcdefghijklmnop'],
+    ['GitHub PAT', part('gh', 'p_', 'a'.repeat(36)), 'aaaaaaaaaaaaaaaa'],
     ['Bearer header', 'Authorization: Bearer abc.def.ghi', 'abc.def.ghi'],
     ['password pair', 'password: hunter2hunter2', 'hunter2hunter2'],
     ['api key pair', `api_key=${FAKE_KEY}`, FAKE_KEY],
-    ['Postgres URL', 'postgres://u:p@db.example.com/x', 'u:p@db'],
+    ['Postgres URL', FAKE_POSTGRES_URL, 'u:p@db'],
+    ['Pylon URL after length-expanding Unicode', '\u0130\u0130 https://app.usepylon.com/x', 'usepylon'],
+    ['contiguous card number', 'card 4111111111111111 declined', '4111111111111111'],
+    ['spaced card number', 'card 4111 1111 1111 1111 declined', '4111 1111'],
+    ['Amex card number', 'amex 3782 822463 10005 declined', '822463'],
+    ['spaced IBAN', 'wire to GB82 WEST 1234 5698 7654 32 today', 'WEST 1234'],
+    ['contiguous IBAN', 'wire to DE89370400440532013000 today', 'DE89370400440532013000'],
     ['PEM key', FAKE_PEM, 'MIIsyntheticOnly'],
   ])('redacts %s', (_label, input, leaked) => {
     expect(scrubPylonText(input)).not.toContain(leaked);
@@ -268,6 +313,11 @@ describe('Pylon PII and secret scrubber', () => {
     const text =
       'The in_progress task on v1.2.3 failed at 2026-12-17 10:30 after 3 retries; status 429.';
     expect(scrubPylonText(text)).toBe(text);
+    // A long number that fails the Luhn check is not a card.
+    expect(scrubPylonText('build ref 4111111111111112 ok')).toBe('build ref 4111111111111112 ok');
+    expect(scrubPylonText('\u0130\u0130 card 4111111111111111 ok')).toBe(
+      '\u0130\u0130 card [card] ok'
+    );
   });
 });
 
@@ -454,6 +504,7 @@ describe('Pylon read routes (kwf-scanner workload)', () => {
       expect.objectContaining({ id: 'msg_4', authorRole: 'unknown' }),
       expect.objectContaining({ id: 'msg_5', authorRole: 'unknown' }),
     ]);
+    expect(res.body.nextCursor).toBeNull();
     for (const leaked of ['Jane Doe', 'Agent Smith', 'agent@kilo.ai', 'thread-1', 'usepylon.com']) {
       expect(res.text).not.toContain(leaked);
     }
@@ -466,6 +517,70 @@ describe('Pylon read routes (kwf-scanner workload)', () => {
       `issues.messages issueId=${ISSUE_UUID} limit=10`,
     ]);
   });
+
+  it('scrubs every third-party provider key format from message text', async () => {
+    const entries = Object.entries(FAKE_PROVIDER_KEYS);
+    const fetchUpstream = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        data: entries.map(([name, key], index) =>
+          rawMessage({ id: `msg_${index}`, message_html: `<p>my ${name} credential ${key} fails</p>` })
+        ),
+      })
+    );
+    const proxy = await setup(fetchUpstream);
+    const res = await proxy.post(PATHS.pylonIssuesMessages, { issueId: '4321', limit: 50 });
+    expect(res.status).toBe(200);
+    expect(res.body.messages).toHaveLength(entries.length);
+    entries.forEach(([name, key], index) => {
+      expect(res.text, name).not.toContain(key);
+      expect(res.body.messages[index].text, name).toBe(`my ${name} credential [secret] fails`);
+    });
+  });
+
+  it('pages messages: forwards the cursor and returns the next one', async () => {
+    const fetchUpstream = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        data: [rawMessage()],
+        pagination: { cursor: 'page~3.a%3D', has_next_page: true },
+      })
+    );
+    const proxy = await setup(fetchUpstream);
+    const res = await proxy.post(PATHS.pylonIssuesMessages, {
+      issueId: '4321',
+      limit: 5,
+      cursor: 'page~2.a%3D',
+    });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ status: 'ok', nextCursor: 'page~3.a%3D' });
+    expect(InternalReadProxyPylonResultSchema.safeParse(res.body).success).toBe(true);
+    const url = upstreamUrl(fetchUpstream);
+    expect(url.pathname).toBe('/issues/4321/messages');
+    expect(url.searchParams.get('limit')).toBe('5');
+    expect(url.searchParams.get('cursor')).toBe('page~2.a%3D');
+    const events = await queryAudit(proxy.jti);
+    expect(events.map(e => e.data.attributes.requestPreview)).toEqual([
+      'issues.messages issueId=4321 limit=5 cursor=?',
+      'issues.messages issueId=4321 limit=5 cursor=?',
+    ]);
+  });
+
+  it.each([
+    [PATHS.pylonIssuesSearch, SEARCH_BODY, 'bad cursor'],
+    [PATHS.pylonIssuesSearch, SEARCH_BODY, null],
+    [PATHS.pylonIssuesMessages, { issueId: '4321' }, 'x'.repeat(1025)],
+    [PATHS.pylonIssuesMessages, { issueId: '4321' }, null],
+  ] as const)(
+    'fails closed when %s promises another page with an unusable cursor (%#)',
+    async (path, body, cursor) => {
+      const fetchUpstream = vi.fn<typeof fetch>(async () =>
+        Response.json({ data: [], pagination: { cursor, has_next_page: true } })
+      );
+      const proxy = await setup(fetchUpstream);
+      const res = await proxy.post(path, body);
+      expect(res.status).toBe(503);
+      expect(res.body).toMatchObject({ status: 'unavailable' });
+    }
+  );
 
   it.each([
     [PATHS.pylonIssuesSearch, { startTime: SEARCH_BODY.startTime }],

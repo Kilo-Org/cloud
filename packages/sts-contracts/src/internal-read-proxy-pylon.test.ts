@@ -34,10 +34,16 @@ describe('Pylon request contracts', () => {
     expect(
       PylonIssuesMessagesRequestSchema.parse({ issueId: '1E0B3C9A-1111-4222-8333-444455556666' })
     ).toEqual({ issueId: '1E0B3C9A-1111-4222-8333-444455556666', limit: 50 });
-    expect(PylonIssuesMessagesRequestSchema.parse({ issueId: '4321', limit: 100 })).toEqual({
-      issueId: '4321',
-      limit: 100,
-    });
+    expect(
+      PylonIssuesMessagesRequestSchema.parse({ issueId: '4321', limit: 100, cursor: 'c~1.a%3D' })
+    ).toEqual({ issueId: '4321', limit: 100, cursor: 'c~1.a%3D' });
+    expect(
+      PylonIssuesSearchRequestSchema.safeParse({
+        startTime: START,
+        endTime: END,
+        cursor: 'x'.repeat(1024),
+      }).success
+    ).toBe(true);
   });
 
   it.each([
@@ -49,7 +55,7 @@ describe('Pylon request contracts', () => {
     [PylonIssuesSearchRequestSchema, { startTime: 'yesterday', endTime: END }],
     [PylonIssuesSearchRequestSchema, { startTime: START, endTime: END, timeField: 'closed_at' }],
     [PylonIssuesSearchRequestSchema, { startTime: START, endTime: END, cursor: 'a b' }],
-    [PylonIssuesSearchRequestSchema, { startTime: START, endTime: END, cursor: 'x'.repeat(513) }],
+    [PylonIssuesSearchRequestSchema, { startTime: START, endTime: END, cursor: 'x'.repeat(1025) }],
     [PylonIssuesSearchRequestSchema, { startTime: START, endTime: END, limit: 0 }],
     [PylonIssuesSearchRequestSchema, { startTime: START, endTime: END, limit: 201 }],
     [PylonIssuesSearchRequestSchema, { startTime: START, endTime: END, limit: '10' }],
@@ -59,6 +65,7 @@ describe('Pylon request contracts', () => {
     [PylonIssuesMessagesRequestSchema, { issueId: '1e0b3c9a-1111-4222-8333-44445555666' }],
     [PylonIssuesMessagesRequestSchema, { issueId: '42', limit: 101 }],
     [PylonIssuesMessagesRequestSchema, { issueId: '42', extra: true }],
+    [PylonIssuesMessagesRequestSchema, { issueId: '42', cursor: 'a&b' }],
   ] as const)('rejects inputs outside the allowlist: %#', (schema, input) => {
     expect(schema.safeParse(input).success).toBe(false);
   });
@@ -107,6 +114,7 @@ describe('Pylon request contracts', () => {
       InternalReadProxyPylonResultSchema.safeParse({
         status: 'ok',
         durationMs: 1,
+        nextCursor: null,
         messages: [
           {
             id: 'm1',

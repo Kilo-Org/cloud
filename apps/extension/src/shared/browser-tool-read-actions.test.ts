@@ -11,6 +11,7 @@ import {
 import { captureBrowserAriaSnapshot } from './browser-tool-snapshot';
 import type { BrowserAriaNode, BrowserToolPageSession } from './browser-tool-snapshot';
 import { captureAgentSnapshotView } from './browser-agent-frames';
+import type { AgentFrameInventory } from './browser-agent-frames';
 import type { BrowserConsoleMessage, BrowserNetworkRequest } from './browser-tool-session';
 import type { ScreenshotMaskInput, ScreenshotMaskResult } from './browser-screenshot-masking';
 
@@ -303,6 +304,99 @@ describe('browser_snapshot', () => {
 
     expect(text).toContain('card marker-42');
     expect(text).not.toContain('Submit');
+  });
+
+  it('queries the frame tree only once for a targeted agent snapshot', async () => {
+    const { commands, session } = createSession({
+      axNodesByFrame: {
+        child: [
+          axNode({ childIds: ['2'], nodeId: '1', role: 'RootWebArea' }),
+          axNode({
+            backendDOMNodeId: 21,
+            name: 'card marker-42',
+            nodeId: '2',
+            role: 'StaticText',
+          }),
+        ],
+      },
+      frameOwnerBackendNodeId: 12,
+      frameTree: {
+        frameTree: {
+          childFrames: [
+            {
+              frame: {
+                id: 'child',
+                parentId: 'main',
+                securityOrigin: 'https://pay.example.com',
+                url: 'https://pay.example.com/widget',
+              },
+            },
+          ],
+          frame: {
+            id: 'main',
+            securityOrigin: 'https://app.example.com',
+            url: 'https://app.example.com/dashboard',
+          },
+        },
+      },
+    });
+
+    const result = await runReadBrowserTool('browser_snapshot', { target: 'e12' }, session, {
+      agentScope: { readableOrigins: ['https://app.example.com', 'https://pay.example.com'] },
+    });
+
+    expect(result.ok).toBe(true);
+    expect(String(result.ok ? result.value : '')).toContain('card marker-42');
+    expect(commands.filter(command => command.method === 'Page.getFrameTree')).toHaveLength(1);
+  });
+
+  it('reuses an injected frame reader for a targeted agent snapshot', async () => {
+    const inventory: AgentFrameInventory = {
+      childSessions: new Map(),
+      complete: true,
+      frames: [
+        {
+          id: 'main',
+          origin: 'https://app.example.com',
+          url: 'https://app.example.com/dashboard',
+        },
+        {
+          id: 'child',
+          origin: 'https://pay.example.com',
+          parentId: 'main',
+          url: 'https://pay.example.com/widget',
+        },
+      ],
+    };
+    const { commands, session } = createSession({
+      axNodesByFrame: {
+        child: [
+          axNode({ childIds: ['2'], nodeId: '1', role: 'RootWebArea' }),
+          axNode({
+            backendDOMNodeId: 21,
+            name: 'card marker-42',
+            nodeId: '2',
+            role: 'StaticText',
+          }),
+        ],
+      },
+      frameOwnerBackendNodeId: 12,
+    });
+    let readerCalls = 0;
+
+    const result = await runReadBrowserTool('browser_snapshot', { target: 'e12' }, session, {
+      agentScope: { readableOrigins: ['https://app.example.com', 'https://pay.example.com'] },
+      readFrames: async () => {
+        readerCalls++;
+
+        return inventory;
+      },
+    });
+
+    expect(result.ok).toBe(true);
+    expect(String(result.ok ? result.value : '')).toContain('card marker-42');
+    expect(commands.some(command => command.method === 'Page.getFrameTree')).toBe(false);
+    expect(readerCalls).toBe(2);
   });
 });
 
@@ -706,6 +800,48 @@ describe('browser_take_screenshot', () => {
     expect(inputs).toHaveLength(1);
     expect(inputs[0]?.boxes).toStrictEqual([{ height: 200, left: 0, top: 0, width: 400 }]);
     expect(inputs[0]?.scale).toBe(1);
+  });
+
+  it('reuses an injected frame inventory for screenshot masking without reading the frame tree', async () => {
+    const iframeRect = { content: [40, 120, 440, 120, 440, 320, 40, 320], height: 200, width: 400 };
+    const inventory: AgentFrameInventory = {
+      childSessions: new Map(),
+      complete: true,
+      frames: [
+        {
+          id: 'main',
+          origin: 'https://app.example.com',
+          url: 'https://app.example.com/dashboard',
+        },
+        {
+          id: 'f1',
+          origin: 'https://pay.example.com',
+          parentId: 'main',
+          url: 'https://pay.example.com/widget',
+        },
+      ],
+    };
+    const { commands, session } = createSession({
+      boxes: { 12: iframeRect, 99: iframeRect },
+    });
+    const { inputs, mask } = recordMask();
+    let readerCalls = 0;
+
+    const result = await runReadBrowserTool('browser_take_screenshot', { target: 'e12' }, session, {
+      agentScope: { readableOrigins: ['https://app.example.com'] },
+      maskScreenshot: mask,
+      readFrames: async () => {
+        readerCalls++;
+
+        return inventory;
+      },
+    });
+
+    expect(result.ok).toBe(true);
+    expect(inputs).toHaveLength(1);
+    expect(inputs[0]?.boxes).toStrictEqual([{ height: 200, left: 0, top: 0, width: 400 }]);
+    expect(commands.some(command => command.method === 'Page.getFrameTree')).toBe(false);
+    expect(readerCalls).toBe(1);
   });
 
   it('renders a device-scale element capture at the device pixel ratio', async () => {
@@ -1340,6 +1476,48 @@ describe('browser_console_messages', () => {
 
     expect(result).toMatchObject({ ok: true, value: 'No console messages.' });
   });
+  it('filters withheld frames through an injected frame reader without reading the frame tree', async () => {
+    const inventory: AgentFrameInventory = {
+      childSessions: new Map(),
+      complete: true,
+      frames: [
+        {
+          id: 'main',
+          origin: 'https://app.example.com',
+          url: 'https://app.example.com/dashboard',
+        },
+        {
+          id: 'f1',
+          origin: 'https://pay.example.com',
+          parentId: 'main',
+          url: 'https://pay.example.com/widget',
+        },
+      ],
+    };
+    const { commands, session } = createSession({
+      consoleMessages: [
+        { frameId: 'main', level: 'info', text: 'main message', timestamp: 200 },
+        { frameId: 'f1', level: 'info', text: 'pay secret', timestamp: 200 },
+      ],
+      timeOrigin: 0,
+    });
+    let readerCalls = 0;
+
+    const result = await runReadBrowserTool('browser_console_messages', {}, session, {
+      agentScope: { readableOrigins: ['https://app.example.com'] },
+      readFrames: async () => {
+        readerCalls++;
+
+        return inventory;
+      },
+    });
+    const text = String(result.ok ? result.value : '');
+
+    expect(text).toContain('main message');
+    expect(text).not.toContain('pay secret');
+    expect(commands.some(command => command.method === 'Page.getFrameTree')).toBe(false);
+    expect(readerCalls).toBe(1);
+  });
 });
 
 describe('browser_network_requests', () => {
@@ -1428,6 +1606,70 @@ describe('browser_network_requests', () => {
     const result = await runReadBrowserTool('browser_network_requests', {}, session);
 
     expect(result).toMatchObject({ ok: true, value: 'No network requests.' });
+  });
+  it('filters withheld frames through an injected frame reader across network reads', async () => {
+    const inventory: AgentFrameInventory = {
+      childSessions: new Map(),
+      complete: true,
+      frames: [
+        {
+          id: 'main',
+          origin: 'https://app.example.com',
+          url: 'https://app.example.com/dashboard',
+        },
+        {
+          id: 'f1',
+          origin: 'https://pay.example.com',
+          parentId: 'main',
+          url: 'https://pay.example.com/widget',
+        },
+      ],
+    };
+    const { commands, session } = createSession({
+      requestsSinceLoad: [
+        networkRequest('main', {
+          frameId: 'main',
+          resourceType: 'XHR',
+          status: 200,
+          url: 'https://app.example.com/api',
+        }),
+        networkRequest('pay', {
+          frameId: 'f1',
+          resourceType: 'XHR',
+          status: 200,
+          url: 'https://pay.example.com/secret',
+        }),
+      ],
+    });
+    let readerCalls = 0;
+    const readFrames = async () => {
+      readerCalls++;
+
+      return inventory;
+    };
+    const options = {
+      agentScope: { readableOrigins: ['https://app.example.com'] },
+      readFrames,
+    };
+
+    const listed = await runReadBrowserTool('browser_network_requests', {}, session, options);
+    const listedText = String(listed.ok ? listed.value : '');
+
+    expect(listedText).toContain('https://app.example.com/api');
+    expect(listedText).not.toContain('pay.example.com/secret');
+
+    const detail = await runReadBrowserTool(
+      'browser_network_request',
+      { index: 1 },
+      session,
+      options
+    );
+
+    expect(String(detail.ok ? detail.value : '')).toContain(
+      'Request #1: GET https://app.example.com/api'
+    );
+    expect(commands.some(command => command.method === 'Page.getFrameTree')).toBe(false);
+    expect(readerCalls).toBe(2);
   });
 
   it('keeps the main document in the list when a subframe document follows', async () => {

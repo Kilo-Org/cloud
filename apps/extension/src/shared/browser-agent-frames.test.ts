@@ -16,7 +16,7 @@ import {
   withheldFramesOf,
   withheldFrameLine,
 } from './browser-agent-frames';
-import type { BrowserAgentFrame } from './browser-agent-frames';
+import type { AgentFrameInventory, BrowserAgentFrame } from './browser-agent-frames';
 import type { BrowserConsoleMessage, BrowserToolRefEntry } from './browser-tool-session';
 
 type CdpHandler = (
@@ -317,6 +317,52 @@ describe('scoped snapshot', () => {
     for (const probe of hiddenProbes) {
       expect(probe).toContain('new Set(["Submit","hidden banner"])');
     }
+  });
+
+  it('reuses an injected frame reader for scoped snapshots without reading the frame tree', async () => {
+    let frameTreeCalls = 0;
+    const session = createFakeSession({
+      ...snapshotHandlers(CHILD_TREE),
+      'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+      'Page.getFrameTree': () => {
+        frameTreeCalls++;
+
+        return frameTreePayload(FRAMES);
+      },
+    });
+    const inventory: AgentFrameInventory = {
+      childSessions: new Map(),
+      complete: true,
+      frames: FRAMES,
+    };
+    let readerCalls = 0;
+    const readFrames = async () => {
+      readerCalls++;
+
+      return inventory;
+    };
+
+    const aria = await captureAgentAriaSnapshot(
+      session,
+      { readableOrigins: ['https://app.example.com'] },
+      { readFrames }
+    );
+    const view = await captureAgentSnapshotView(
+      session,
+      { readableOrigins: ['https://app.example.com'] },
+      { readFrames }
+    );
+
+    for (const capture of [aria, view]) {
+      expect(capture.text).toContain(
+        '- iframe [ref=e10] [origin withheld: https://pay.example.com]'
+      );
+      expect(capture.text).not.toContain('marker-42');
+      expect(capture.withheldFrames).toStrictEqual(['https://pay.example.com']);
+    }
+
+    expect(frameTreeCalls).toBe(0);
+    expect(readerCalls).toBe(2);
   });
 
   it('runs no hidden-text probe when the snapshot prints no name', async () => {

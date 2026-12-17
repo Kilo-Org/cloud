@@ -771,10 +771,11 @@ export const captureAgentAriaSnapshot = async (
   options: {
     readonly depth?: number | undefined;
     readonly maxLines?: number | undefined;
+    readonly readFrames?: (() => Promise<AgentFrameInventory>) | undefined;
     readonly rootFrameId?: string | undefined;
   } = {}
 ): Promise<AgentSnapshotCapture> => {
-  const inventory = await readAgentFrames(session);
+  const inventory = await (options.readFrames?.() ?? readAgentFrames(session));
   const { frames } = inventory;
   const tabChannel: FrameChannel = {
     child: false,
@@ -1191,6 +1192,7 @@ export const captureAgentSnapshotView = async (
     /** See `ScopedSnapshotInput.maxLines`. */
     readonly maxLines?: number | undefined;
     readonly mergeRefs?: boolean;
+    readonly readFrames?: (() => Promise<AgentFrameInventory>) | undefined;
     /** The frame a targeted snapshot starts from; defaults to the tab's main frame. */
     readonly rootFrameId?: string | undefined;
   } = {}
@@ -1198,6 +1200,7 @@ export const captureAgentSnapshotView = async (
   const capture = await captureAgentAriaSnapshot(session, scope, {
     depth: options.depth,
     maxLines: options.maxLines,
+    ...(options.readFrames === undefined ? {} : { readFrames: options.readFrames }),
     ...(options.rootFrameId === undefined ? {} : { rootFrameId: options.rootFrameId }),
   });
   // The hidden-text filter only ever asks about the names these lines print, so the probe checks those and no other text.

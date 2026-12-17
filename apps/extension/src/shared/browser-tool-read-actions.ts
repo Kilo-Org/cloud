@@ -30,11 +30,10 @@ import type {
 } from './browser-agent-frames';
 import {
   captureAgentSnapshotView,
+  createAgentFrameReader,
   filterAgentConsoleMessages,
   filterAgentNetworkRequests,
   frameWithOwnerNode,
-  readAgentFrames,
-  readAgentFrameTree,
   readAgentScreenshotGeometry,
   readFrameOwners,
   readSensitiveFieldBoxes,
@@ -600,6 +599,9 @@ const renderFindSnippet = (lines: readonly BrowserAriaSnapshotLine[], index: num
     .join('\n')}`;
 };
 
+const frameReaderFor = (deps: BrowserReadActionDeps): (() => Promise<AgentFrameInventory>) =>
+  deps.readFrames ?? createAgentFrameReader(deps.session);
+
 /**
  * The frame a `browser_snapshot` target addresses, when the target is an
  * iframe element. `DOM.describeNode` puts that element in its parent's
@@ -608,11 +610,12 @@ const renderFindSnippet = (lines: readonly BrowserAriaSnapshotLine[], index: num
  */
 const snapshotRootFrameId = async (
   deps: BrowserReadActionDeps,
-  target: string
+  target: string,
+  readFrames: () => Promise<AgentFrameInventory>
 ): Promise<string | undefined> => {
   try {
     const backendNodeId = await resolveTargetBackendNodeId(deps.session, target);
-    const frames = await readAgentFrameTree(deps.session);
+    const { frames } = await readFrames();
     const frame = await frameWithOwnerNode(deps.session, frames, backendNodeId);
 
     return frame?.id;
@@ -635,12 +638,15 @@ const captureScopedSnapshot = async (
   }
 
   const target = options.target ?? '';
+  const readFrames = frameReaderFor(deps);
   // A granted iframe is read through its own frame document; an untargeted call keeps the whole tab.
-  const rootFrameId = target === '' ? undefined : await snapshotRootFrameId(deps, target);
+  const rootFrameId =
+    target === '' ? undefined : await snapshotRootFrameId(deps, target, readFrames);
 
   return captureAgentSnapshotView(deps.session, deps.agentScope, {
     ...(options.depth === undefined ? {} : { depth: options.depth }),
     ...(options.maxLines === undefined ? {} : { maxLines: options.maxLines }),
+    readFrames,
     mergeRefs: mergeRefs || target !== '',
     ...(rootFrameId === undefined ? {} : { rootFrameId }),
   });
@@ -653,7 +659,7 @@ const withheldFramesFor = async (
     return [];
   }
 
-  const frames = await readAgentFrameTree(deps.session);
+  const { frames } = await frameReaderFor(deps)();
 
   return withheldFramesOf(frames, deps.agentScope.readableOrigins);
 };
@@ -736,7 +742,7 @@ const maskAgentScreenshot = async (
     return { dataUrl: input.dataUrl, mediaType: input.mediaType };
   }
 
-  const readFrames = deps.readFrames ?? (() => readAgentFrames(deps.session));
+  const readFrames = frameReaderFor(deps);
   const { geometry: measured } = input;
   const [inventory, geometry] = await Promise.all([
     readFrames(),

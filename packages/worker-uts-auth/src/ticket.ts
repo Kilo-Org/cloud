@@ -17,7 +17,8 @@ export type UtsTicketRedeemerBinding = {
     audience: string,
     purpose: string,
     resource: string | null,
-    includeSourceExpiry?: boolean
+    includeSourceExpiry?: boolean,
+    auth?: unknown
   ): Promise<unknown>;
 };
 

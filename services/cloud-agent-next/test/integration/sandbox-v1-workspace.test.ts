@@ -4585,6 +4585,52 @@ describe('sandbox v1 workspace credential grant', () => {
     expect(frame?.type).not.toBe('sandbox.prepare');
   });
 
+  it('fails at once when one repository is refused and the broker never answers for another', async () => {
+    const asked: string[] = [];
+    const { stub, provider } = await adoptedStub(
+      {
+        mode: 'environment',
+        directory: '/workspace',
+        repositories: [
+          { fullName: 'acme/web', branch: 'trunk' },
+          { fullName: 'acme/api', branch: 'trunk' },
+        ],
+        environment: multiRepositoryEnvironment,
+        environmentId: multiRepositoryEnvironment.environmentId,
+      },
+      {
+        GIT_TOKEN_SERVICE: {
+          issueGitHubSessionCapability: async (params: { githubRepo?: string }) => {
+            asked.push(params.githubRepo ?? '');
+            return params.githubRepo === 'acme/web'
+              ? new Promise(() => {})
+              : { success: false, reason: 'repository_not_installed' };
+          },
+        },
+      }
+    );
+    // The production preparation deadline: only the broker bound may end the wait.
+    await runInDurableObject(stub, async instance => {
+      setTimers(instance, { grantIssueMs: 500 });
+    });
+    await stub.prepareWorkspaceSandbox({
+      spec: environmentPreparation(),
+      credentials: environmentCredentials(),
+    });
+    const { wrapper, allocationId } = await connect(provider);
+    await wrapper.hello({ wrapperId: 'wr_broker_split', allocationId, sandboxV1: true });
+    await waitFor(
+      async () =>
+        expect((await stub.getWorkspaceSandboxStatus()).workspace?.lastError).toBe(
+          'repository_access_denied'
+        ),
+      { timeout: 5_000 }
+    );
+    expect(asked).toEqual(['acme/web', 'acme/api']);
+    const frame = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit'], 200);
+    expect(frame?.type).not.toBe('sandbox.prepare');
+  });
+
   it('revokes the grant of a ready repository workspace when it stops', async () => {
     const { stub, provider } = await adoptedStub({
       mode: 'repository',

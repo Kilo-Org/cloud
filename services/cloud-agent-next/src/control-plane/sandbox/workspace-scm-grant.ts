@@ -284,6 +284,11 @@ export async function issueWorkspaceScmGrant(input: {
   existing: WorkspaceScmGrant | null;
   now: number;
   expiresAt: number;
+  /**
+   * When each broker call must have answered. Every repository has its own bound, so one call
+   * that never answers cannot hide another repository's final refusal.
+   */
+  deadlineAt: number;
 }): Promise<WorkspaceScmGrant> {
   const [launch, ...additional] = input.targets;
   if (launch === undefined || input.targets.length > 100)
@@ -299,13 +304,16 @@ export async function issueWorkspaceScmGrant(input: {
     repository: WorkspaceScmRepository,
     existingScm: WorkspaceScmGrant['scm'] | undefined
   ) =>
-    refreshScmCapability(
-      input.env,
-      input.owner,
-      repository,
-      input.owner.outboundContainerId,
-      input.now,
-      existingScm
+    beforeDeadline(
+      refreshScmCapability(
+        input.env,
+        input.owner,
+        repository,
+        input.owner.outboundContainerId,
+        input.now,
+        existingScm
+      ),
+      input.deadlineAt
     );
   // Every repository is issued together. A final refusal of any repository decides the outcome
   // over a transient failure of another, so the grant is revoked rather than retried in vain.

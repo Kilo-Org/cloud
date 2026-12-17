@@ -48,6 +48,7 @@ async function issuanceFailure(answers: Record<string, string | null>): Promise<
     existing: null,
     now: 1_000,
     expiresAt: 2_000,
+    deadlineAt: Date.now() + 5_000,
   }).then(
     () => null,
     (error: unknown) => error

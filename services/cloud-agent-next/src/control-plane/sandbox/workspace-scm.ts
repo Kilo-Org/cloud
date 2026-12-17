@@ -100,7 +100,8 @@ export function createWorkspaceScm(
   /** The owner a grant for `workspace` on `allocationId` is issued to. */
   async function ownerFor(
     workspace: WorkspaceSpecRecord,
-    allocationId: string
+    allocationId: string,
+    deadlineAt: number
   ): Promise<WorkspaceScmOwner> {
     const provider = deps.provider();
     if (!WORKSPACE_SCM_PROVIDERS.includes(provider as WorkspaceScmProvider))
@@ -113,7 +114,7 @@ export function createWorkspaceScm(
     if (orgId !== null) {
       let member: boolean;
       try {
-        member = await deps.membership(userId, orgId);
+        member = await beforeDeadline(deps.membership(userId, orgId), deadlineAt);
       } catch {
         throw new OrganizationMembershipUnavailableError();
       }
@@ -130,14 +131,19 @@ export function createWorkspaceScm(
     };
   }
 
+  /**
+   * Every call issuance waits on has the bound `deadlineAt` itself. One bound over the whole
+   * issuance would race these and could hide a repository's final refusal behind a timeout.
+   */
   async function issue(
     workspace: WorkspaceSpecRecord,
     allocationId: string,
     targets: readonly WorkspaceScmTarget[],
-    existing: WorkspaceScmGrant | null
+    existing: WorkspaceScmGrant | null,
+    deadlineAt: number
   ): Promise<WorkspaceScmGrant> {
     const timers = deps.platform().timers();
-    const owner = await ownerFor(workspace, allocationId);
+    const owner = await ownerFor(workspace, allocationId, deadlineAt);
     const now = Date.now();
     if (
       workspaceScmGrantCurrent(existing, owner, targets, now + timers.credentialGrantReissueBelowMs)
@@ -150,6 +156,7 @@ export function createWorkspaceScm(
       existing,
       now,
       expiresAt: now + timers.credentialGrantMs,
+      deadlineAt,
     });
   }
 
@@ -196,10 +203,15 @@ export function createWorkspaceScm(
         const workspace = readWorkspaceSpec(db);
         if (workspace === null || workspace.workspaceId !== input.workspaceId)
           throw new Error('The workspace changed during preparation');
+        // Each attempt has the broker bound, so a call that never answers leaves time to retry.
+        const deadlineAt = Math.min(input.deadlineAt, Date.now() + deps.issueMs());
         return {
-          grant: await beforeDeadline(
-            issue(workspace, input.allocationId, targets, readWorkspaceScmGrant(db)),
-            input.deadlineAt
+          grant: await issue(
+            workspace,
+            input.allocationId,
+            targets,
+            readWorkspaceScmGrant(db),
+            deadlineAt
           ),
         };
       } catch (error) {
@@ -235,15 +247,14 @@ export function createWorkspaceScm(
       return;
     }
     let renewed: WorkspaceScmGrant;
+    const deadlineAt = Math.min(grant.expiresAt, Date.now() + deps.issueMs());
     try {
-      renewed = await beforeDeadline(
-        issue(
-          workspace,
-          grant.allocationId,
-          workspaceScmTargets(persisted),
-          withoutCachedCapabilities(grant)
-        ),
-        Math.min(grant.expiresAt, Date.now() + deps.issueMs())
+      renewed = await issue(
+        workspace,
+        grant.allocationId,
+        workspaceScmTargets(persisted),
+        withoutCachedCapabilities(grant),
+        deadlineAt
       );
     } catch (error) {
       const failure = workspaceScmIssueFailure(error);

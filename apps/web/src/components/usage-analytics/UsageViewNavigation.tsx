@@ -29,17 +29,13 @@ export function usageViewTabs({
       : [{ value: 'overview', label: 'Usage' }];
   }
   const usageTabs: UsageViewTab[] = !hasEnterpriseUsageViews
-    ? [
-        { value: 'overview', label: 'Usage' },
-        ...(isSalesDemo ? [] : [{ value: 'auto-model' as const, label: 'Auto Model' }]),
-      ]
+    ? [{ value: 'overview', label: 'Usage' }]
     : isSalesDemo
       ? [{ value: 'ai-usage', label: 'AI usage' }]
       : [
           { value: 'overview', label: 'Overview' },
           { value: 'feature-adoption', label: 'Feature adoption' },
           { value: 'ai-usage', label: 'AI usage' },
-          { value: 'auto-model', label: 'Auto Model' },
         ];
   const computeTabs: UsageViewTab[] = isSalesDemo
     ? []
@@ -47,7 +43,10 @@ export function usageViewTabs({
   const spendAlertTabs: UsageViewTab[] = canManageSpendAlerts
     ? [{ value: 'spend-alerts', label: 'Spend alerts' }]
     : [];
-  return [...usageTabs, ...computeTabs, ...spendAlertTabs];
+  const autoModelTabs: UsageViewTab[] = isSalesDemo
+    ? []
+    : [{ value: 'auto-model', label: 'Auto Model' }];
+  return [...usageTabs, ...computeTabs, ...spendAlertTabs, ...autoModelTabs];
 }
 
 /**

@@ -123,7 +123,7 @@ export function AutoModelDashboardView({
   const taskModelTableQuery = useQuery({
     ...trpc.autoRoutingAnalytics.getTable.queryOptions({
       ...commonFilters,
-      models: strategyModels,
+      autoModels: strategyModels,
       groupBy: ['taskType', 'subtaskType', 'model'],
       limit: 5000,
     }),
@@ -134,7 +134,7 @@ export function AutoModelDashboardView({
   const agentsBreakdownQuery = useQuery({
     ...trpc.autoRoutingAnalytics.getBreakdown.queryOptions({
       ...commonFilters,
-      models: strategyModels,
+      autoModels: strategyModels,
       dimension: 'mode',
       metric: 'requests',
       limit: 25,
@@ -146,7 +146,7 @@ export function AutoModelDashboardView({
   const modelsBreakdownQuery = useQuery({
     ...trpc.autoRoutingAnalytics.getBreakdown.queryOptions({
       ...commonFilters,
-      models: strategyModels,
+      autoModels: strategyModels,
       dimension: 'model',
       metric: 'requests',
       limit: 25,
@@ -158,7 +158,7 @@ export function AutoModelDashboardView({
   const manualModelsTableQuery = useQuery({
     ...trpc.autoRoutingAnalytics.getTable.queryOptions({
       ...commonFilters,
-      excludedModels: ['kilo-auto/efficient', 'kilo-auto/frontier', 'kilo-auto/balanced'],
+      excludedAutoModels: ['kilo-auto/efficient', 'kilo-auto/frontier', 'kilo-auto/balanced'],
       groupBy: ['model'],
       limit: 200,
     }),

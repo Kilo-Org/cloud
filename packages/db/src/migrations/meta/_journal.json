@@ -3501,6 +3501,13 @@
       "when": 1797509253013,
       "tag": "0499_github_signing_kms",
       "breakpoints": true
+    },
+    {
+      "idx": 500,
+      "version": "7",
+      "when": 1797510000000,
+      "tag": "0500_security_audit_log_finding_effective_at_index",
+      "breakpoints": true
     }
   ]
 }

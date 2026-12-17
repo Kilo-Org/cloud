@@ -127,6 +127,12 @@ function failuresFor(environment: UtsEnvironment): FeedFailures {
   return failures;
 }
 
+/** Whether `feed` is outside its 30-second post-failure skip window at `now`. */
+function isHealthyFeed(state: FeedFailures, feed: number, now: number): boolean {
+  const failedAt = state.failedAt[feed] ?? null;
+  return failedAt === null || now - failedAt >= FEED_FAILED_OBJECT_MS;
+}
+
 /**
  * The objects to read, in order: those that have not failed in the last 30 seconds, starting at
  * the isolate's start feed, then the skipped ones, which are read only when every other one fails
@@ -137,11 +143,10 @@ function readOrder(state: FeedFailures, now: number): number[] {
     { length: UTS_FEED_COUNT },
     (_, index) => (state.startFeed + index) % UTS_FEED_COUNT
   );
-  const healthy = (feed: number) => {
-    const failedAt = state.failedAt[feed] ?? null;
-    return failedAt === null || now - failedAt >= FEED_FAILED_OBJECT_MS;
-  };
-  return [...all.filter(healthy), ...all.filter(feed => !healthy(feed))];
+  return [
+    ...all.filter(feed => isHealthyFeed(state, feed, now)),
+    ...all.filter(feed => !isHealthyFeed(state, feed, now)),
+  ];
 }
 
 /** Whether a head signed at `issuedAt` (seconds) may be served at `now`. */
@@ -716,7 +721,13 @@ async function headFromObjects(
   }
   while (attempts.length > 0) {
     let settled: { attempt: HeadAttempt; timed: TimedRpcResult<FeedReadsHead> };
-    if (attempts.length === 1 && next < order.length && hedgePending) {
+    const nextFeed = order[next];
+    if (
+      attempts.length === 1 &&
+      nextFeed !== undefined &&
+      hedgePending &&
+      isHealthyFeed(state, nextFeed, Date.now())
+    ) {
       const hedged = Promise.withResolvers<typeof HEDGE_ELAPSED>();
       const timer = setTimeout(() => hedged.resolve(HEDGE_ELAPSED), FEED_HEAD_HEDGE_DELAY_MS);
       try {
@@ -727,7 +738,7 @@ async function headFromObjects(
           hedged.promise,
         ]);
         if (outcome === HEDGE_ELAPSED) {
-          if (!launchNext()) hedgePending = false;
+          if (!isHealthyFeed(state, nextFeed, Date.now()) || !launchNext()) hedgePending = false;
           continue;
         }
         settled = outcome;

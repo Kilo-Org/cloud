@@ -353,6 +353,30 @@ describe('head', () => {
     }
   });
 
+  it('does not hedge into a feed object still inside its 30-second failure skip', async () => {
+    vi.useFakeTimers({ now: Date.now() });
+    try {
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const initial = feedReads([failing, okHead('head-1', Math.floor(Date.now() / 1000))]);
+      expect(await head(initial.binding)).toMatchObject({ status: 'ok', head: named('head-1') });
+      await caches.default.delete(feedCacheKey(config, 'head'));
+      // Advance past the 5 s L1 head TTL while feed 0 is still inside its 30 s failure skip.
+      await vi.advanceTimersByTimeAsync(6_000);
+      const slowReply = Promise.withResolvers<unknown>();
+      const slowHealthy = feedReads([failing, () => slowReply.promise]);
+      const ctx = createExecutionContext();
+      const pending = serveHead(slowHealthy.binding, config, ctx);
+      await vi.advanceTimersByTimeAsync(FEED_HEAD_HEDGE_DELAY_MS + 100);
+      expect(slowHealthy.calls).toEqual(['head 1']);
+      slowReply.resolve(await okHead('head-1-slow', Math.floor(Date.now() / 1000))());
+      expect(await pending).toMatchObject({ status: 'ok', head: named('head-1-slow') });
+      expect(slowHealthy.calls).toEqual(['head 1']);
+      await waitOnExecutionContext(ctx);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps the hedged head failover inside the verifier stage budget', () => {
     // The verifier gives a whole head fetch 2.5 s (FEED_FETCH_TIMEOUT_MS in packages/verify).
     expect(FEED_HEAD_HEDGE_DELAY_MS + FEED_HEAD_TIMEOUT_MS).toBeLessThanOrEqual(2_500);

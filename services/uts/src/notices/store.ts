@@ -1,5 +1,6 @@
 import { UTS_NOTICE_DELIVERY_MAX_ROUNDS } from '@kilocode/uts-contracts';
 import { and, eq, sql, type SQL } from 'drizzle-orm';
+import { getTableConfig } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
 import {
   IdentityStoreError,
@@ -74,6 +75,62 @@ export function credentialCreatedKey(
  */
 export const KNOWN_SIGN_IN_CONTEXT_DAYS = 90;
 
+function sqlTable(table: Parameters<typeof getTableConfig>[0]): string {
+  const { name, schema } = getTableConfig(table);
+  const quote = (identifier: string) => `"${identifier.replaceAll('"', '""')}"`;
+  return schema === undefined ? quote(name) : `${quote(schema)}.${quote(name)}`;
+}
+
+// `batch` is validated as an integer before use; inlining it keeps the single statement a
+// prebuilt raw SQL chunk, avoiding per-call SQL template assembly on the cron path.
+const RETENTION_SQL = `
+  WITH stale_devices AS (
+    SELECT device.account_id, device.device_key
+    FROM ${sqlTable(knownDevices)} AS device
+    WHERE device.last_seen_at < now() - make_interval(days => ${KNOWN_SIGN_IN_CONTEXT_DAYS})
+    LIMIT __BATCH__
+    FOR UPDATE SKIP LOCKED
+  ), deleted_devices AS (
+    DELETE FROM ${sqlTable(knownDevices)} AS device
+    USING stale_devices
+    WHERE device.account_id = stale_devices.account_id
+      AND device.device_key = stale_devices.device_key
+      AND device.last_seen_at < now() - make_interval(days => ${KNOWN_SIGN_IN_CONTEXT_DAYS})
+    RETURNING 1
+  ), stale_networks AS (
+    SELECT network.account_id, network.network_key
+    FROM ${sqlTable(knownNetworks)} AS network
+    WHERE network.last_seen_at < now() - make_interval(days => ${KNOWN_SIGN_IN_CONTEXT_DAYS})
+    LIMIT __BATCH__
+    FOR UPDATE SKIP LOCKED
+  ), deleted_networks AS (
+    DELETE FROM ${sqlTable(knownNetworks)} AS network
+    USING stale_networks
+    WHERE network.account_id = stale_networks.account_id
+      AND network.network_key = stale_networks.network_key
+      AND network.last_seen_at < now() - make_interval(days => ${KNOWN_SIGN_IN_CONTEXT_DAYS})
+    RETURNING 1
+  ), stale_notices AS (
+    SELECT notice.id
+    FROM ${sqlTable(notices)} AS notice
+    WHERE notice.delivery IN ('delivered', 'failed')
+      AND notice.created_at < now() - interval '400 days'
+    LIMIT __BATCH__
+    FOR UPDATE SKIP LOCKED
+  ), deleted_notices AS (
+    DELETE FROM ${sqlTable(notices)} AS notice
+    USING stale_notices
+    WHERE notice.id = stale_notices.id
+      AND notice.delivery IN ('delivered', 'failed')
+      AND notice.created_at < now() - interval '400 days'
+    RETURNING 1
+  )
+  SELECT
+    (SELECT count(*)::int FROM deleted_devices) AS known_devices,
+    (SELECT count(*)::int FROM deleted_networks) AS known_networks,
+    (SELECT count(*)::int FROM deleted_notices) AS notices
+`;
+
 export type NoticeStore = {
   claimNotice(noticeId: string): Promise<ClaimedNotice | null>;
   claimCredentialNotice(
@@ -101,6 +158,27 @@ const ChannelListSchema = z
   .regex(/^\{((push|email)(,(push|email))*)?\}$/)
   .transform(literal => (literal === '{}' ? [] : literal.slice(1, -1).split(',')))
   .pipe(z.array(z.enum(OUT_OF_BAND)));
+
+type RetentionRow = {
+  known_devices?: unknown;
+  known_networks?: unknown;
+  notices?: unknown;
+};
+
+function parseRetentionCounts(row: RetentionRow | undefined) {
+  const read = (key: keyof RetentionRow): number => {
+    const count = row?.[key];
+    if (typeof count !== 'number' || !Number.isInteger(count) || count < 0) {
+      throw new Error(`retention delete returned an invalid ${key} count`);
+    }
+    return count;
+  };
+  return {
+    known_devices: read('known_devices'),
+    known_networks: read('known_networks'),
+    notices: read('notices'),
+  };
+}
 
 const ClaimedRowSchema = z
   .object({
@@ -318,32 +396,14 @@ export function identityStoreNotices(store: IdentityStore): NoticeStore {
 
     async maintainNoticeRows(batch) {
       requireBatchSize(batch, 5000);
-      return store.transaction(async tx => {
-        const devices = await tx.execute(sql`
-          DELETE FROM ${knownDevices}
-          WHERE (account_id, device_key) IN (
-            SELECT account_id, device_key FROM ${knownDevices}
-            WHERE last_seen_at < now() - make_interval(days => ${KNOWN_SIGN_IN_CONTEXT_DAYS}) LIMIT ${batch}
-          ) AND last_seen_at < now() - make_interval(days => ${KNOWN_SIGN_IN_CONTEXT_DAYS})
-        `);
-        const networks = await tx.execute(sql`
-          DELETE FROM ${knownNetworks}
-          WHERE (account_id, network_key) IN (
-            SELECT account_id, network_key FROM ${knownNetworks}
-            WHERE last_seen_at < now() - make_interval(days => ${KNOWN_SIGN_IN_CONTEXT_DAYS}) LIMIT ${batch}
-          ) AND last_seen_at < now() - make_interval(days => ${KNOWN_SIGN_IN_CONTEXT_DAYS})
-        `);
-        const finished = sql`delivery IN ('delivered', 'failed')
-          AND created_at < now() - interval '400 days'`;
-        const oldNotices = await tx.execute(sql`
-          DELETE FROM ${notices} WHERE id IN (
-            SELECT id FROM ${notices} WHERE ${finished} LIMIT ${batch}
-          ) AND ${finished}
-        `);
+      const statement = sql.raw(RETENTION_SQL.replaceAll('__BATCH__', String(batch)));
+      return store.drizzle(async db => {
+        const { rows } = await db.execute(statement);
+        const counts = parseRetentionCounts(rows[0]);
         return [
-          { kind: 'known_devices', deleted: devices.rowCount ?? 0 },
-          { kind: 'known_networks', deleted: networks.rowCount ?? 0 },
-          { kind: 'notices', deleted: oldNotices.rowCount ?? 0 },
+          { kind: 'known_devices', deleted: counts.known_devices },
+          { kind: 'known_networks', deleted: counts.known_networks },
+          { kind: 'notices', deleted: counts.notices },
         ];
       });
     },

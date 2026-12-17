@@ -261,11 +261,13 @@ describe('compute spend alert PostgreSQL rollup', () => {
       amount_microdollars: amount,
       created_at: now.toISOString(),
     });
-    await db.insert(compute_usage_charge).values([
-      charge(user.id, 1_000_000),
-      charge(unconfiguredUser.id, 2_000_000),
-      charge(disabledUser.id, 3_000_000),
-    ]);
+    await db
+      .insert(compute_usage_charge)
+      .values([
+        charge(user.id, 1_000_000),
+        charge(unconfiguredUser.id, 2_000_000),
+        charge(disabledUser.id, 3_000_000),
+      ]);
 
     const rollup = await sweepHourlyBuckets(db, { now });
     expect(rollup.scopeKeys).toContain(enabledScope);

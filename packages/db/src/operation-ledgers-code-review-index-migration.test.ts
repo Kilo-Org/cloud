@@ -53,11 +53,7 @@ function readRepoFile(relativePath: string): string {
  * index on operation_ledgers(operation_key) visits only code_review rows,
  * while a scan must read every row across all operation_ledgers domains.
  */
-function codeReviewLookupWork(
-  indexed: boolean,
-  totalRows: number,
-  codeReviewRows: number
-): number {
+function codeReviewLookupWork(indexed: boolean, totalRows: number, codeReviewRows: number): number {
   if (indexed) return Math.ceil(Math.log2(Math.max(codeReviewRows, 2))) + 1;
   return totalRows;
 }
@@ -100,10 +96,7 @@ describe('operation_ledgers code_review operation_key index', () => {
       columns: ['intent', 'resource_key', 'status'],
       unique: false,
       concurrently: true,
-      where: {
-        sql: `"operation_ledgers"."domain" = 'admin_kiloclaw_stripe_renewals'`,
-        params: [],
-      },
+      where: { sql: `"operation_ledgers"."domain" = 'admin_kiloclaw_stripe_renewals'`, params: [] },
     });
     expect(indexes.get('IDX_operation_ledgers_provider_ref')).toEqual({
       columns: ['provider_ref'],

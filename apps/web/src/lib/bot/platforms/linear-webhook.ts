@@ -7,6 +7,11 @@ import { deleteInstallationByOrganizationId } from '@/lib/integrations/linear-se
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { WebhookBodyTooLargeError, readBoundedRawBody } from '@/lib/webhook-body';
+import {
+  getLinearWebhookRefreshWorkspaceId,
+  instrumentLinearAdapterRefresh,
+  withLinearWebhookRefreshObservation,
+} from '@/lib/bot/platforms/linear-webhook-refresh';
 
 /**
  * Linear's documented webhook scheme:
@@ -108,6 +113,8 @@ function cloneLinearRequest(request: Request, body: BodyInit): Request {
  * adapter's default handler.
  */
 export function createLinearWebhookHandler(chat: Chat, linearAdapter: LinearAdapter) {
+  instrumentLinearAdapterRefresh(linearAdapter);
+
   return async (request: Request, options?: WebhookOptions): Promise<Response> => {
     let body: string;
     try {
@@ -152,6 +159,11 @@ export function createLinearWebhookHandler(chat: Chat, linearAdapter: LinearAdap
       return new Response('ok', { status: 200 });
     }
 
-    return linearAdapter.handleWebhook(cloneLinearRequest(request, body), options);
+    const dispatch = () => linearAdapter.handleWebhook(cloneLinearRequest(request, body), options);
+    const refreshWorkspaceId = getLinearWebhookRefreshWorkspaceId(payload);
+    if (refreshWorkspaceId) {
+      return withLinearWebhookRefreshObservation(refreshWorkspaceId, dispatch);
+    }
+    return dispatch();
   };
 }

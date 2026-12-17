@@ -1662,16 +1662,28 @@ it('replaces an already-mirrored method through the snapshot, not as a standalon
   const input = await seedWorkosSignup();
   const id = await seedDomainAccount(input, [{ provider: 'google', subject: randomUUID() }]);
   expect(await (await call(input)).json()).toEqual({ outcome: 'retry' });
-  const kinds = (
-    await db
-      .select({ kind: uts_web_authority_outbox.kind })
-      .from(uts_web_authority_outbox)
-      .where(eq(uts_web_authority_outbox.subject, id))
-  ).map(effect => effect.kind);
+  const effects = await db
+    .select({
+      kind: uts_web_authority_outbox.kind,
+      body: uts_web_authority_outbox.body,
+    })
+    .from(uts_web_authority_outbox)
+    .where(eq(uts_web_authority_outbox.subject, id));
+  const kinds = effects.map(effect => effect.kind);
   expect(kinds).toContain('end-browser-sessions');
   // A standalone removal that reached UTS first would leave the account with no usable method and
-  // quarantine it, so the replacement is retired by the snapshot that carries its successor.
+  // quarantine it, so the relink carries the account's whole method set in one effect.
   expect(kinds).not.toContain('credential-removal');
+  expect(effects).toContainEqual({
+    kind: 'workos-relink',
+    body: expect.objectContaining({
+      actor: 'system:workos-relink',
+      provider_subject: input.subject,
+      verified_email: input.email,
+      workos_connection_id: input.connection,
+      delete_passkeys: true,
+    }),
+  });
   await publishCommittedEffects(id);
   expect(await (await call(input)).json()).toEqual({ outcome: 'ready', accountId: id });
   expect(mockSend.mock.calls[0][0]).toMatchObject({

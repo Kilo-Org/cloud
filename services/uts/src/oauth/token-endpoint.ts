@@ -719,7 +719,11 @@ async function exchangeCode(request: Request, params: Params, deps: TokenDeps): 
     }
     const device = deviceContext(request, params, identity.client);
     if (device instanceof Response) return device;
-    const proof = await firstPartyProof(request, tokenEndpointUrl(deps.config));
+    const proof = await firstPartyProof(
+      request,
+      tokenEndpointUrl(deps.config),
+      deps.config.dpopNonce
+    );
     if (proof instanceof Response) return proof;
     if (identity.client.attestation === 'required') {
       const attestation = await deps.attestation();
@@ -832,7 +836,11 @@ async function refresh(request: Request, params: Params, deps: TokenDeps): Promi
   if (identity.kind === 'first_party') {
     const grantId = grantIdOfFirstPartyRefreshToken(token);
     if (grantId === null) return refuseGrant('refresh_token', client, 'invalid_grant');
-    const proof = await firstPartyProof(request, tokenEndpointUrl(deps.config));
+    const proof = await firstPartyProof(
+      request,
+      tokenEndpointUrl(deps.config),
+      deps.config.dpopNonce
+    );
     if (proof instanceof Response) return proof;
     const result = await deps.grants(async grants =>
       grants.refreshFirstParty({

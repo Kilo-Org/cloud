@@ -56,7 +56,8 @@ export async function handleIntrospect(request: Request, deps: IntrospectDeps): 
 
   const proof = await firstPartyProof(
     request,
-    `${deps.config.endpoints.issuer}${UTS_INTROSPECT_PATH}`
+    `${deps.config.endpoints.issuer}${UTS_INTROSPECT_PATH}`,
+    deps.config.dpopNonce
   );
   if (proof instanceof Response) return proof;
   if (grantIdOfFirstPartyRefreshToken(token.value) === null) {

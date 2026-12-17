@@ -102,7 +102,11 @@ export async function handleHomeWidgetExchange(
   if (parentGrantId === null) return grantError('invalid_grant');
 
   // 3. The DPoP proof of the app grant's key.
-  const proof = await firstPartyProof(request, tokenEndpointUrl(deps.config));
+  const proof = await firstPartyProof(
+    request,
+    tokenEndpointUrl(deps.config),
+    deps.config.dpopNonce
+  );
   if (proof instanceof Response) return proof;
 
   // 4. The statement.

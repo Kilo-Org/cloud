@@ -89,7 +89,11 @@ export function deviceCodeGrant(
       if (device instanceof Response) return device;
       if (!isRandomCredential(deviceCode))
         return refuseGrant('device_code', mintClient, 'invalid_grant');
-      const proof = await firstPartyProof(request, tokenEndpointUrl(tokenDeps.config));
+      const proof = await firstPartyProof(
+        request,
+        tokenEndpointUrl(tokenDeps.config),
+        tokenDeps.config.dpopNonce
+      );
       if (proof instanceof Response) return proof;
       const grantId = await grantIdOfCode(deviceCode);
       firstParty = { clientClass: identity.client.clientClass, device, proof, grantId };

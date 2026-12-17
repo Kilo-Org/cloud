@@ -143,7 +143,7 @@ export async function handleTicketIssue(request: Request, deps: TicketDeps): Pro
       'Retry-After': String(retryAfter),
     });
   }
-  const proof = await firstPartyProof(request, ticketsUrl(deps.config));
+  const proof = await firstPartyProof(request, ticketsUrl(deps.config), deps.config.dpopNonce);
   if (proof instanceof Response) return proof;
 
   const ticket = randomCredential();

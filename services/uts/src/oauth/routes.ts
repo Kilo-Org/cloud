@@ -120,6 +120,7 @@ import { type AuthorizationHandoff, handleAuthorize } from './authorize';
 import { handleIntrospect } from './introspect';
 import { handleRevoke } from './revoke';
 import { type DeviceCodeGrant, handleToken } from './token-endpoint';
+import { withDpopNonce } from './dpop-nonce';
 import { type TokenRefusals, tokenRefusalWriter } from './refusals';
 
 /**
@@ -549,6 +550,21 @@ export async function handleOAuthRequest(
   pathname: string,
   deps: OAuthDeps
 ): Promise<Response | null> {
+  const dpopEndpoint = await handleDpopEndpoint(request, pathname, deps);
+  if (dpopEndpoint !== null) {
+    // RFC 9449 section 8: every answer of a DPoP endpoint hands the client a fresh nonce.
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    return await withDpopNonce(dpopEndpoint, deps.config.dpopNonce, nowSeconds);
+  }
+  return await handleOtherOAuthRequest(request, pathname, deps);
+}
+
+/** The endpoints that verify a first-party DPoP proof; null for any other path. */
+async function handleDpopEndpoint(
+  request: Request,
+  pathname: string,
+  deps: OAuthDeps
+): Promise<Response | null> {
   switch (pathname) {
     case UTS_TOKEN_PATH:
       return await handleToken(request, {
@@ -571,13 +587,21 @@ export async function handleOAuthRequest(
             }
           : {}),
       });
-    case UTS_REVOKE_PATH:
-      return await handleRevoke(request, deps);
     case UTS_INTROSPECT_PATH:
       return await handleIntrospect(request, deps);
     case UTS_TICKETS_PATH:
       return await handleTicketIssue(request, deps.tickets);
+    default:
+      return null;
   }
+}
+
+async function handleOtherOAuthRequest(
+  request: Request,
+  pathname: string,
+  deps: OAuthDeps
+): Promise<Response | null> {
+  if (pathname === UTS_REVOKE_PATH) return await handleRevoke(request, deps);
   if (!readsSecrets(pathname)) {
     return await handleBrowserSessionRequest(request, pathname, deps.web);
   }

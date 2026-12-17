@@ -31,64 +31,64 @@ async function insertIps(...ids: number[]) {
 const run = () => backfillAnonymousSafetyIdentifiers(Infinity);
 const ids = (start: number, count: number) => Array.from({ length: count }, (_, i) => start + i);
 
-it('shares ten pages between new IPs and history on both initial and later sweeps', async () => {
-  await insertIps(1, 3, 4, ...ids(6, 18));
-  expect(await run()).toEqual({ processed: 20, sweepComplete: false });
-  expect(cursor).toBe('3:23');
-  await insertIps(5, 24);
+it('shares twenty pages between new IPs and history on both initial and later sweeps', async () => {
+  await insertIps(1, 3, 4, ...ids(6, 38));
+  expect(await run()).toEqual({ processed: 40, sweepComplete: false });
+  expect(cursor).toBe('3:43');
+  await insertIps(5, 44);
   expect(await run()).toEqual({ processed: 2, sweepComplete: true });
-  expect(await db.select().from(identifiers).where(eq(identifiers.http_ip_id, 24))).toHaveLength(1);
-  // One page checks new IPs, then nine scan the 18 newest rows (24 through 7).
+  expect(await db.select().from(identifiers).where(eq(identifiers.http_ip_id, 44))).toHaveLength(1);
+  // One page checks new IPs, then nineteen scan the 38 newest rows (44 through 7).
   expect(await run()).toEqual({ processed: 0, sweepComplete: false });
-  expect(cursor).toBe('7:24');
-  expect(checkpoint).toHaveBeenLastCalledWith(expect.any(String), '7:24', { ex: 604800 });
+  expect(cursor).toBe('7:44');
+  expect(checkpoint).toHaveBeenLastCalledWith(expect.any(String), '7:44', { ex: 604800 });
   expect(await run()).toEqual({ processed: 1, sweepComplete: true });
-  expect(await db.select().from(identifiers)).toHaveLength(23);
+  expect(await db.select().from(identifiers)).toHaveLength(43);
   await db.delete(http_ip).where(eq(http_ip.http_ip_id, 5));
-  expect(await db.select().from(identifiers)).toHaveLength(22);
+  expect(await db.select().from(identifiers)).toHaveLength(42);
 });
 
 it('finishes a burst larger than the run budget before completing the older sweep', async () => {
-  await insertIps(...ids(1, 21));
-  expect(await run()).toEqual({ processed: 20, sweepComplete: false });
-  await insertIps(...ids(22, 21));
-  expect(await run()).toEqual({ processed: 20, sweepComplete: false });
-  await insertIps(43);
+  await insertIps(...ids(1, 41));
+  expect(await run()).toEqual({ processed: 40, sweepComplete: false });
+  await insertIps(...ids(42, 41));
+  expect(await run()).toEqual({ processed: 40, sweepComplete: false });
+  await insertIps(83);
   expect(await run()).toEqual({ processed: 3, sweepComplete: true });
-  expect(await db.select().from(identifiers)).toHaveLength(43);
+  expect(await db.select().from(identifiers)).toHaveLength(83);
 });
 
 it('keeps filling gaps after a failed checkpoint write and a lost cursor', async () => {
-  await insertIps(...ids(1, 21));
+  await insertIps(...ids(1, 41));
   checkpoint
     .mockImplementationOnce(async (_key, value) => {
       cursor = value;
     })
     .mockRejectedValueOnce(new Error('checkpoint failed'));
-  expect(await run()).toEqual({ processed: 20, sweepComplete: false });
-  expect(cursor).toBe('20:21');
+  expect(await run()).toEqual({ processed: 40, sweepComplete: false });
+  expect(cursor).toBe('40:41');
   cursor = null;
   expect(await run()).toEqual({ processed: 1, sweepComplete: true });
-  expect(await db.select().from(identifiers)).toHaveLength(21);
+  expect(await db.select().from(identifiers)).toHaveLength(41);
 });
 
 it.each(['connect', 'read', 'write'] as const)(
   'converges across runs when Redis %s stays unavailable',
   async failure => {
-    await insertIps(...ids(1, 41));
+    await insertIps(...ids(1, 81));
     // A readable but unwritable cache can keep returning the same stale high-water mark.
-    cursor = '2:41';
+    cursor = '2:81';
     for (let i = 0; i < 4; i++) {
       const error = new Error('Redis unavailable');
       if (failure === 'connect') connect.mockRejectedValueOnce(error);
       if (failure === 'read') readCursor.mockRejectedValueOnce(error);
       if (failure === 'write') checkpoint.mockRejectedValueOnce(error);
       const result = await run();
-      expect(result.processed).toBeLessThanOrEqual(20);
+      expect(result.processed).toBeLessThanOrEqual(40);
       if (result.sweepComplete) break;
     }
-    expect(await db.select().from(identifiers)).toHaveLength(41);
-    await insertIps(42);
+    expect(await db.select().from(identifiers)).toHaveLength(81);
+    await insertIps(82);
     expect(await run()).toEqual({ processed: 1, sweepComplete: true });
   }
 );

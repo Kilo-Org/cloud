@@ -1,13 +1,30 @@
+/* eslint-disable jest/no-untyped-mock-factory, vitest/prefer-import-in-mock -- WXT virtual module and side-panel context have no importable runtime types in Vitest. */
+// @vitest-environment jsdom
+
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { render, waitFor } from '@testing-library/react';
+import { createElement as h } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
+import type { KiloGatewayModelOption } from '@/src/shared/kilo-api-client';
 import {
+  AgentsNewSession,
   buildPrepareSessionInput,
   buildSubmitInput,
-  isModelPreferencesGetResult,
   submitBlockedReason,
 } from './agents-new-session';
 
-/* eslint-disable jest/no-untyped-mock-factory, vitest/prefer-import-in-mock -- WXT virtual module has no importable runtime type in Vitest. */
+const testState = vi.hoisted(() => ({
+  lastSelected: { model: 'model-b', variant: 'high' } as {
+    readonly model: string;
+    readonly variant?: string;
+  } | null,
+  modelOptions: [
+    { id: 'model-a', isPreferred: true, name: 'Model A', variants: ['low'] },
+    { id: 'model-b', isPreferred: false, name: 'Model B', variants: ['low', 'high'] },
+  ] as KiloGatewayModelOption[],
+}));
+
 // Agents-new-session transitively imports the WXT '#imports' virtual module.
 // Stub it so the graph loads under Vitest.
 vi.mock('#imports', () => ({
@@ -21,39 +38,79 @@ vi.mock('#imports', () => ({
   },
 }));
 
-describe('isModelPreferencesGetResult helper', () => {
-  it('returns true for a valid model preferences object with lastSelected', () => {
-    const value = { favorites: ['model-a', 'model-b'], lastSelected: { model: 'model-a' } };
-    expect(isModelPreferencesGetResult(value)).toBe(true);
-  });
+vi.mock('@/src/shared/kilo-api-url', () => ({
+  getKiloApiBaseUrl: () => 'https://app.kilo.test',
+}));
 
-  it('returns true when lastSelected is null', () => {
-    const value = { favorites: ['model-a'], lastSelected: null };
-    expect(isModelPreferencesGetResult(value)).toBe(true);
-  });
+vi.mock('./use-gateway-models', () => ({
+  useGatewayModels: () => ({
+    isLoading: false,
+    modelLoadError: undefined,
+    modelOptions: testState.modelOptions,
+    refetchModels: () => Promise.resolve(),
+  }),
+}));
 
-  it('returns false when favorites is missing', () => {
-    const value = { lastSelected: { model: 'model-a' } };
-    expect(isModelPreferencesGetResult(value)).toBe(false);
-  });
+vi.mock('./use-model-preferences', () => ({
+  useModelPreferences: () => ({
+    favorites: new Set<string>(),
+    lastSelected: testState.lastSelected,
+    refetch: () => Promise.resolve(),
+    status: 'ready',
+    toggleError: false,
+    toggleFavorite: () => {},
+  }),
+}));
 
-  it('returns false when favorites is not an array', () => {
-    const value = { favorites: 'not-an-array' };
-    expect(isModelPreferencesGetResult(value)).toBe(false);
-  });
+vi.mock('./account-credential-context', () => ({
+  useAccountCredential: () => ({
+    apiBaseUrl: 'https://app.kilo.test',
+    identity: 'test-account',
+    tokenFor: () => Promise.resolve('test-token'),
+  }),
+}));
 
-  it('returns false for null', () => {
-    expect(isModelPreferencesGetResult(null)).toBe(false);
-  });
+vi.mock('./agents-provider', () => ({
+  useExtensionAgents: () => ({
+    manager: {},
+    organizationId: null,
+    store: {},
+    token: 'token-1',
+    trpcClient: {
+      activeSessions: { listInstances: { query: () => Promise.resolve({ instances: [] }) } },
+      cloudAgentNext: {
+        listGitHubRepositories: {
+          query: () => Promise.resolve({ integrationInstalled: true, repositories: [] }),
+        },
+      },
+      modelPreferences: { setLastSelected: { mutate: () => Promise.resolve() } },
+    },
+    userWebConnection: {},
+  }),
+}));
 
-  it('returns false for a primitive', () => {
-    expect(isModelPreferencesGetResult(42)).toBe(false);
-    expect(isModelPreferencesGetResult('string')).toBe(false);
-  });
+describe('AgentsNewSession model preference pre-selection', () => {
+  it('pre-selects the lastSelected model and variant from useModelPreferences', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { container } = render(
+      h(
+        QueryClientProvider,
+        { client: queryClient },
+        h(AgentsNewSession, { onCancel: () => {}, onCreated: () => {} })
+      )
+    );
 
-  it('returns true for an empty favorites array', () => {
-    const value = { favorites: [], lastSelected: null };
-    expect(isModelPreferencesGetResult(value)).toBe(true);
+    await waitFor(() => {
+      expect(container.querySelector<HTMLElement>('[aria-label="Model"]')?.dataset['modelId']).toBe(
+        'model-b'
+      );
+    });
+    await waitFor(() => {
+      const variant = container.querySelector<HTMLSelectElement>(
+        'select[aria-label="Thinking effort"]'
+      );
+      expect(variant?.value).toBe('high');
+    });
   });
 });
 

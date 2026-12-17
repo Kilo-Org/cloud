@@ -3,6 +3,16 @@ import type { FetchLike } from './kilo-api-url';
 
 export type ModelPreferencesErrorKind = 'retryable' | 'terminal';
 
+export type ModelPreferencesLastSelected = {
+  readonly model: string;
+  readonly variant?: string | undefined;
+};
+
+export type ModelPreferencesData = {
+  readonly favorites: string[];
+  readonly lastSelected: ModelPreferencesLastSelected | null;
+};
+
 export class ModelPreferencesError extends Error {
   readonly status: number | null;
   readonly trpcCode: string | null;
@@ -59,6 +69,11 @@ const trimTrailingSlash = (value: string): string => value.replace(/\/+$/, '');
 const favoritesDataSchema = z.object({
   favorites: z.array(z.string()),
   lastSelected: z.unknown().optional(),
+});
+
+const lastSelectedSchema = z.object({
+  model: z.string().min(1),
+  variant: z.string().optional(),
 });
 
 const mutationDataSchema = z.object({
@@ -228,10 +243,7 @@ export const fetchModelPreferences = async ({
   organizationId,
   signal,
   token,
-}: ModelPreferencesClientOptions): Promise<{
-  favorites: string[];
-  lastSelected: unknown;
-}> => {
+}: ModelPreferencesClientOptions): Promise<ModelPreferencesData> => {
   const data = await requestModelPreferences({
     apiBaseUrl,
     fetch,
@@ -242,8 +254,12 @@ export const fetchModelPreferences = async ({
     ...(organizationId === undefined ? {} : { organizationId }),
     ...(signal === undefined ? {} : { signal }),
   });
+  const parsedLastSelected = lastSelectedSchema.safeParse(data.lastSelected);
 
-  return { favorites: data.favorites, lastSelected: data.lastSelected };
+  return {
+    favorites: data.favorites,
+    lastSelected: parsedLastSelected.success ? parsedLastSelected.data : null,
+  };
 };
 
 /*

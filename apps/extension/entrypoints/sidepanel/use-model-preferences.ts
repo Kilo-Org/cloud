@@ -9,6 +9,10 @@ import {
   fetchModelPreferences,
   removeModelFavorite,
 } from '@/src/shared/model-preferences-client';
+import type {
+  ModelPreferencesData,
+  ModelPreferencesLastSelected,
+} from '@/src/shared/model-preferences-client';
 import { createSerialAsyncChain } from '@/src/shared/serial-async-chain';
 import { getModelPreferencesQueryKey } from '@/src/shared/side-panel-query-options';
 import {
@@ -28,9 +32,10 @@ const queryKeyFingerprint = (queryKey: readonly string[]): string => queryKey.jo
 
 export interface UseModelPreferencesResult {
   readonly favorites: ReadonlySet<string>;
+  readonly lastSelected: ModelPreferencesLastSelected | null;
   readonly refetch: (
     options?: RefetchOptions
-  ) => Promise<QueryObserverResult<{ favorites: string[]; lastSelected: unknown }>>;
+  ) => Promise<QueryObserverResult<ModelPreferencesData>>;
   readonly status: ModelPreferencesStatus;
   readonly toggleError: boolean;
   readonly toggleFavorite: (model: KiloGatewayModelOption) => void;
@@ -68,6 +73,7 @@ export const useModelPreferences = ({
   }
 
   const query = useQuery({
+    enabled: auth.identity !== '',
     queryFn: async ({ signal }) =>
       fetchModelPreferences({
         apiBaseUrl: credential.apiBaseUrl,
@@ -183,6 +189,7 @@ export const useModelPreferences = ({
 
   return {
     favorites,
+    lastSelected: query.data?.lastSelected ?? null,
     refetch: query.refetch,
     status,
     toggleError,

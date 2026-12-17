@@ -139,6 +139,26 @@ describe('model preferences client', () => {
     });
   });
 
+  it('normalizes absent or malformed lastSelected to null while keeping favorites', async () => {
+    const payloads = [
+      { favorites: ['model-a'] },
+      { favorites: ['model-a'], lastSelected: null },
+      { favorites: ['model-a'], lastSelected: { model: '' } },
+      { favorites: ['model-a'], lastSelected: { model: 'model-a', variant: 42 } },
+      { favorites: ['model-a'], lastSelected: 'model-a' },
+    ];
+    const results = await Promise.all(
+      payloads.map(async data => {
+        const { fetch } = captureFetch(() => jsonResponse({ result: { data } }));
+        return fetchModelPreferences(clientOpts(fetch));
+      })
+    );
+
+    expect(results).toStrictEqual(
+      payloads.map(() => ({ favorites: ['model-a'], lastSelected: null }))
+    );
+  });
+
   it('posts add favorite with raw model JSON and no scope', async () => {
     const { fetch, seen } = captureFetch(() => mutationEnvelope());
     await addModelFavorite({

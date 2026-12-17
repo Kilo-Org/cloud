@@ -49,6 +49,7 @@ describe('model picker stored-model display', () => {
   beforeEach(() => {
     mockUseModelPreferences.mockReturnValue({
       favorites: new Set<string>(),
+      lastSelected: null,
       refetch: vi.fn(),
       status: 'ready',
       toggleError: false,
@@ -131,6 +132,7 @@ describe('model picker pinned search bar', () => {
     });
     mockUseModelPreferences.mockReturnValue({
       favorites: new Set<string>(),
+      lastSelected: null,
       refetch: vi.fn(),
       status: 'ready',
       toggleError: false,

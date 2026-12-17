@@ -281,4 +281,51 @@ describe('optimistic favorite toggle helper', () => {
     expect(result).toStrictEqual({ error: terminalError, ok: false });
     expect(queryClient.getQueryData(queryKey)).toStrictEqual({ favorites: [] });
   });
+
+  it('preserves cached lastSelected while toggling favorites', async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const lastSelected = { model: 'a', variant: 'high' };
+    queryClient.setQueryData(queryKey, { favorites: ['a'], lastSelected });
+    let duringMutate: unknown = null;
+
+    const result = await runOptimisticFavoriteToggle({
+      modelId: 'b',
+      mutate: () => {
+        duringMutate = queryClient.getQueryData(queryKey);
+        return Promise.resolve();
+      },
+      queryClient,
+      queryKey: [...queryKey],
+    });
+
+    expect(result).toStrictEqual({ ok: true });
+    expect(duringMutate).toStrictEqual({ favorites: ['a', 'b'], lastSelected });
+    expect(queryClient.getQueryData(queryKey)).toStrictEqual({
+      favorites: ['a', 'b'],
+      lastSelected,
+    });
+  });
+
+  it('restores cached lastSelected when a toggle fails', async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const lastSelected = { model: 'a', variant: 'high' };
+    queryClient.setQueryData(queryKey, { favorites: ['a'], lastSelected });
+
+    const result = await runOptimisticFavoriteToggle({
+      modelId: 'b',
+      mutate: () => Promise.reject(retryableError),
+      queryClient,
+      queryKey: [...queryKey],
+    });
+
+    expect(result).toStrictEqual({ error: retryableError, ok: false });
+    expect(queryClient.getQueryData(queryKey)).toStrictEqual({
+      favorites: ['a'],
+      lastSelected,
+    });
+  });
 });

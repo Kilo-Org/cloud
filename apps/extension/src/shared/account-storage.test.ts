@@ -1,3 +1,4 @@
+/* eslint-disable vitest/max-expects -- One quarantine sweep asserts every moved and kept key together. */
 import { describe, expect, it } from 'vitest';
 import {
   clearAccountStorage,

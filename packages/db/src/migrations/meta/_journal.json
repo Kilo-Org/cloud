@@ -3508,6 +3508,13 @@
       "when": 1797510000000,
       "tag": "0500_cloud_agent_pr_watch_activity_delivery_index",
       "breakpoints": true
+    },
+    {
+      "idx": 501,
+      "version": "7",
+      "when": 1797517297807,
+      "tag": "0501_container_usage_interval_instance_started_index",
+      "breakpoints": true
     }
   ]
 }

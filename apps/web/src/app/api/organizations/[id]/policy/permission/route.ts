@@ -1,14 +1,7 @@
 import { createHmac } from 'node:crypto';
 import { TRPCError } from '@trpc/server';
-import {
-  PERMISSION_POLICY_MAX_AGE_SECONDS,
-  PermissionPolicyExecutionOsSchema,
-} from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/permission-policy.schema';
-import {
-  getNamedPolicyMemberSnapshot,
-  getNamedPolicyV2MemberSnapshot,
-} from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/named-policy.server';
-import { isOrganizationPermissionPolicyV2Enabled } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/permission-policy.server';
+import { PermissionPolicyExecutionOsSchema } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/permission-policy.schema';
+import { getNamedPolicyV2MemberSnapshot } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/named-policy.server';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { getUserFromAccountBearerOrUts, uuidSchema } from '@kilocode/web-shared/lib/user/server';
@@ -57,13 +50,11 @@ export async function GET(
       return errorResponse(400, 'Invalid execution OS selector');
     }
 
-    const response = isOrganizationPermissionPolicyV2Enabled()
-      ? await getNamedPolicyV2MemberSnapshot({
-          organizationId,
-          kiloUserId: auth.user.id,
-          executionOs: os.data,
-        })
-      : await getNamedPolicyV1Response(organizationId, auth.user.id, os.data);
+    const response = await getNamedPolicyV2MemberSnapshot({
+      organizationId,
+      kiloUserId: auth.user.id,
+      executionOs: os.data,
+    });
     const body = JSON.stringify(response);
     const digest = createHmac('sha256', await readNextAuthSecret())
       .update(
@@ -88,24 +79,4 @@ export async function GET(
     errorExceptInTest('Failed to resolve organization permission policy');
     return errorResponse(500, 'Organization permission policy is unavailable');
   }
-}
-
-async function getNamedPolicyV1Response(
-  organizationId: string,
-  kiloUserId: string,
-  executionOs: 'linux' | 'macos' | 'windows' | 'other' | undefined
-) {
-  const snapshot = await getNamedPolicyMemberSnapshot({
-    organizationId,
-    kiloUserId,
-    executionOs: executionOs === 'other' ? undefined : executionOs,
-  });
-  return {
-    schema_version: 1 as const,
-    organization_id: organizationId,
-    managed: snapshot.managed,
-    revision: snapshot.policyRevision,
-    max_age_seconds: PERMISSION_POLICY_MAX_AGE_SECONDS,
-    policy: snapshot.policy,
-  };
 }

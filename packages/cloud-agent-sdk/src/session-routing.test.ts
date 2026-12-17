@@ -781,7 +781,7 @@ describe('session transport routing', () => {
       await Promise.resolve();
 
       expect(onError).toHaveBeenCalledWith(
-        'CloudAgentSession transport.fetchSnapshot is required for Cloud Agent sessions'
+        'CloudAgentSession transport.fetchSnapshot or transport.fetchSnapshotPage is required for Cloud Agent sessions'
       );
       expect(session.state.getActivity()).toEqual({ type: 'idle' });
       expect(session.state.getStatus().type).toBe('error');
@@ -959,7 +959,7 @@ describe('session transport routing', () => {
       await Promise.resolve();
 
       expect(onError).toHaveBeenCalledWith(
-        'CloudAgentSession transport.fetchSnapshot is required for read-only sessions'
+        'CloudAgentSession transport.fetchSnapshot or transport.fetchSnapshotPage is required for read-only sessions'
       );
       expect(session.state.getActivity()).toEqual({ type: 'idle' });
       expect(session.state.getStatus().type).toBe('error');

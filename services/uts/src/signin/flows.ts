@@ -537,6 +537,15 @@ export function lazyImportRefusal(
     return unavailablePage(true, back);
   }
   if (outcome === 'email_in_use') {
+    // An email proof already used the address's sign-in email: sending the user back to another
+    // email link would loop the same step, so point them at an existing account method instead.
+    if (provider === undefined && !emailRecovery)
+      return messagePage(
+        'Sign in to Kilo',
+        'You already have a Kilo account with this email. Sign in with a method that account already uses, then add this email in your account settings.',
+        409,
+        back
+      );
     const message =
       'You already have a Kilo account with this email. Sign in with your existing method or with an email link' +
       (address ? ` to ${maskedAddress(address)}.` : '.');
@@ -546,12 +555,18 @@ export function lazyImportRefusal(
       ? emailRecoveryPage(message, back, address)
       : messagePage('Sign in to Kilo', message, 409, back);
   }
-  if (outcome === 'refused' && refusalReason !== undefined) return refusalPage(refusalReason, back);
-  if (outcome !== 'missing') {
-    return refusalPage(
-      outcome === 'refused' && provider === 'workos' ? 'sso_access_denied' : 'link_required',
+  if (outcome === 'refused') {
+    if (refusalReason !== undefined) return refusalPage(refusalReason, back);
+    if (provider === 'workos') return refusalPage('sso_access_denied', back);
+    return messagePage(
+      'Sign in to Kilo',
+      'The sign-in was refused. Start sign-in again, or sign in with a method your Kilo account already uses.',
+      409,
       back
     );
+  }
+  if (outcome !== 'missing') {
+    return refusalPage('link_required', back);
   }
   if (missingReason === 'unverified_email') {
     return messagePage(

@@ -849,18 +849,23 @@ async function completeRedeemedEmail(
         // person's mailbox to the account whose provider the confirming browser signs in with.
         if (!proof.bound) {
           logStepUp('oauth_step_up_unbound', 'email');
-          return refusalPage(
-            'link_required',
-            plainReturnPath(proof.returnTo),
-            null,
-            appSignInHref(session.environment)
+          return messagePage(
+            'Sign in to Kilo',
+            'Open the email link or enter the code in the same browser where you started signing in, or sign in with a method your Kilo account already uses.',
+            409,
+            plainReturnPath(proof.returnTo) || appSignInHref(session.environment)
           );
         }
         const offered = offeredStepUpProviders(methods, resolved.providers);
         const mail = methods.email;
         if (offered.length === 0 || mail.status !== 'on') {
           logStepUp('oauth_step_up_unavailable', 'email');
-          return refusalPage('link_required', plainReturnPath(proof.returnTo));
+          return messagePage(
+            'Sign in to Kilo',
+            'Email sign-in cannot continue here because no existing sign-in method is available. Start again and sign in with a method your Kilo account already uses.',
+            409,
+            plainReturnPath(proof.returnTo) || appSignInHref(session.environment)
+          );
         }
         // The provider callback that finishes this sign-in has no sealed value to open, so the
         // device code opens here into this browser's continuation.

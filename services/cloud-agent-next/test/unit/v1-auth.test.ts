@@ -1213,9 +1213,17 @@ it('rechecks the live grant before renewing physical compute even without a chat
     } as WorkspaceSpecPayload,
   };
   await expect(admitWorkspaceCompute(options)).resolves.toEqual({ ok: true });
+  mocks.pepper.mockRejectedValueOnce(new Error('Account lookup offline'));
   verify.mockRejectedValueOnce(new Error('Offline'));
-  await expect(admitWorkspaceCompute(options)).resolves.toMatchObject({
+  await expect(admitWorkspaceCompute(options)).resolves.toEqual({
     ok: false,
+    reason: 'authentication_unavailable',
+    retryable: true,
+    factoryVerifierUnavailable: true,
+  });
+  await expect(admitWorkspaceCompute(options)).resolves.toEqual({
+    ok: false,
+    reason: 'account_check_unavailable',
     retryable: true,
   });
   verify.mockResolvedValueOnce(new Response(null, { status: 403 }));
@@ -1226,7 +1234,7 @@ it('rechecks the live grant before renewing physical compute even without a chat
   await expect(
     admitWorkspaceCompute({ ...options, env: { ...env, ENVIRONMENT: 'production' } })
   ).resolves.toEqual({ ok: false, reason: 'workflow_not_authorized' });
-  expect(verify).toHaveBeenCalledTimes(3);
+  expect(verify).toHaveBeenCalledTimes(4);
 });
 
 it('rechecks a downgrade, preserves the managed allowlist, and treats billing failure as retryable', async () => {

@@ -509,7 +509,7 @@ export async function admitWorkspaceCompute(input: {
   const principal = { userId: input.owner.userId, orgId: input.owner.orgId };
   if (!sandboxV1Enabled(input.env, principal)) return { ok: false, reason: 'rollout_not_enabled' };
   try {
-    await assertAccountHealthy(input.env, input.owner.userId);
+    // Give the bounded Factory check its budget before account or placement IO can consume it.
     if (input.factoryWorkspace) {
       const grantId = input.factoryWorkspace.factoryGrantId;
       const { userId, orgId } = principal;
@@ -532,6 +532,7 @@ export async function admitWorkspaceCompute(input: {
         return { ok: false, reason: 'workflow_not_authorized' };
       }
     }
+    await assertAccountHealthy(input.env, input.owner.userId);
     return await checkWorkspacePlacement(input, input.env, principal);
   } catch (error) {
     if (error instanceof V1Failure) {

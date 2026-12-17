@@ -7,6 +7,7 @@ import { getGatewayModelsQueryKey } from '@/src/shared/side-panel-query-options'
 import { useAccountCredential } from './account-credential-context';
 
 const emptyModelOptions: KiloGatewayModelOption[] = [];
+const gatewayModelsCacheMs = 5 * 60 * 1000;
 const fetchFromWindow = (input: string, init?: RequestInit): Promise<Response> =>
   fetch(input, init);
 
@@ -29,6 +30,7 @@ export const useGatewayModels = ({
   const credential = useAccountCredential();
   const query = useQuery({
     enabled: auth.identity !== '',
+    gcTime: gatewayModelsCacheMs,
     queryFn: async ({ signal }) =>
       fetchKiloGatewayModels({
         apiBaseUrl: credential.apiBaseUrl,
@@ -38,6 +40,8 @@ export const useGatewayModels = ({
         token: await credential.tokenFor('kilo-gateway:inference'),
       }),
     queryKey: getGatewayModelsQueryKey({ organizationId, token: auth.identity }),
+    refetchOnReconnect: false,
+    staleTime: gatewayModelsCacheMs,
   });
 
   return {

@@ -6,13 +6,15 @@ export const getAuthValidationQueryKey = (token: string): readonly string[] => [
   token,
 ];
 
+const GATEWAY_MODELS_QUERY_ROOT = ['side-panel', 'gateway-models'] as const;
+
 export const getGatewayModelsQueryKey = ({
   organizationId,
   token,
 }: {
   readonly organizationId: string | undefined;
   readonly token: string;
-}): readonly string[] => ['side-panel', 'gateway-models', token, organizationId ?? 'personal'];
+}): readonly string[] => [...GATEWAY_MODELS_QUERY_ROOT, token, organizationId ?? 'personal'];
 
 export const getModelPreferencesQueryKey = ({
   organizationId,
@@ -63,4 +65,11 @@ export const removeAccountScopedAgentsQueries = (
 ): void => {
   queryClient.removeQueries({ queryKey: [AGENTS_QUERY_ROOT] });
   queryClient.removeQueries({ queryKey: [AGENTS_NEW_SESSION_QUERY_ROOT] });
+};
+
+/** Clears every cached gateway model catalog for the signed-in identity. */
+export const removeGatewayModelsQueries = (
+  queryClient: Pick<QueryClient, 'removeQueries'>
+): void => {
+  queryClient.removeQueries({ queryKey: GATEWAY_MODELS_QUERY_ROOT });
 };

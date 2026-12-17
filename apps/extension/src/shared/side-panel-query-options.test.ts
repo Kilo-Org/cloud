@@ -9,6 +9,7 @@ import {
   getOrganizationsQueryKey,
   getTabListQueryKey,
   removeAccountScopedAgentsQueries,
+  removeGatewayModelsQueries,
   sessionHistoryQueryKey,
   sessionRepositoriesQueryKey,
   sessionSearchQueryKey,
@@ -106,6 +107,30 @@ describe('agents query keys', () => {
     expect(cliInstancesQueryKey(personalFirst)).not.toStrictEqual(
       cliInstancesQueryKey(personalSecond)
     );
+  });
+
+  it('clears gateway models cache entries and keeps unrelated cache entries', () => {
+    const queryClient = new QueryClient();
+    const gatewayKeys = [
+      getGatewayModelsQueryKey({ organizationId: undefined, token: 'token-a' }),
+      getGatewayModelsQueryKey({ organizationId: 'org-1', token: 'token-b' }),
+    ];
+    const unrelatedKey = getModelPreferencesQueryKey({
+      organizationId: undefined,
+      token: 'token-a',
+    });
+
+    for (const key of gatewayKeys) {
+      queryClient.setQueryData(key, []);
+    }
+    queryClient.setQueryData(unrelatedKey, { favorites: ['model-a'] });
+
+    removeGatewayModelsQueries(queryClient);
+
+    for (const key of gatewayKeys) {
+      expect(queryClient.getQueryData(key)).toBeUndefined();
+    }
+    expect(queryClient.getQueryData(unrelatedKey)).toStrictEqual({ favorites: ['model-a'] });
   });
 
   it('clears the agents namespaces and keeps unrelated cache entries', () => {

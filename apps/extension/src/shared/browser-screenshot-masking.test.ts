@@ -1,11 +1,12 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+/* eslint-disable vitest/max-expects, vitest/prefer-called-times -- the masking contract checks the encoded result, every snapped rect, bitmap lifecycle, and PNG re-encode together, and a single bitmap close reads clearer as once. */
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { MASK_FAILED_ERROR, maskScreenshotDataUrl } from './browser-screenshot-masking';
 
 const DATA_URL = 'data:image/png;base64,AAAA';
-const MASKED_BYTES = new Uint8Array([0x6d, 0x61, 0x73, 0x6b, 0x65, 0x64]);
+const MASKED_BYTES = new TextEncoder().encode('masked');
 const MASKED_DATA_URL = 'data:image/png;base64,bWFza2Vk';
-const MASKED_BLOB = { arrayBuffer: () => Promise.resolve(MASKED_BYTES.slice().buffer) } as Blob;
-const IMAGE_RESPONSE = { blob: () => Promise.resolve({ type: 'image/png' } as Blob) };
+const MASKED_BLOB = new Blob([MASKED_BYTES]);
+const IMAGE_RESPONSE = { blob: () => Promise.resolve(new Blob([], { type: 'image/png' })) };
 
 interface FakeContext {
   drawImage: ReturnType<typeof vi.fn>;
@@ -17,21 +18,21 @@ interface CanvasHarnessOptions {
   context?: FakeContext | null;
   convertToBlob?: () => Promise<Blob>;
   createImageBitmap?: () => Promise<unknown>;
-  drawImage?: (context: FakeContext) => void;
+  drawImageError?: Error;
   fetch?: (input: string) => Promise<unknown>;
 }
 
 const createHarness = (options: CanvasHarnessOptions = {}) => {
   const bitmap = { close: vi.fn(), height: 4, width: 4 };
   const fillRect = vi.fn();
-  const drawImage = vi.fn();
+  const drawImage = vi.fn(() => {
+    if (options.drawImageError !== undefined) {
+      throw options.drawImageError;
+    }
+  });
   const context: FakeContext = { drawImage, fillRect, fillStyle: '' };
 
-  if (options.drawImage !== undefined) {
-    drawImage.mockImplementation(() => options.drawImage?.(context));
-  }
-
-  const canvases: Array<{ height: number; width: number }> = [];
+  const canvases: { height: number; width: number }[] = [];
   const contextOverride = options.context;
   const getContext = vi.fn(() => (contextOverride === undefined ? context : contextOverride));
   const convertToBlob = vi.fn(options.convertToBlob ?? (() => Promise.resolve(MASKED_BLOB)));
@@ -56,6 +57,9 @@ const createHarness = (options: CanvasHarnessOptions = {}) => {
   vi.stubGlobal('OffscreenCanvas', FakeOffscreenCanvas);
   vi.stubGlobal('createImageBitmap', createImageBitmap);
   vi.stubGlobal('fetch', fetch);
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
 
   return {
     bitmap,
@@ -68,10 +72,6 @@ const createHarness = (options: CanvasHarnessOptions = {}) => {
     getContext,
   };
 };
-
-afterEach(() => {
-  vi.unstubAllGlobals();
-});
 
 describe('masked screenshot data URLs', () => {
   it('returns the input data URL without decoding when there are no boxes', async () => {
@@ -112,7 +112,7 @@ describe('masked screenshot data URLs', () => {
     expect(harness.fillRect).toHaveBeenNthCalledWith(1, 2, 2, 4, 4);
     // Scaled to [1, 3.2] x [0.5, 1.7], snapped outwards to [1, 4] x [0, 2].
     expect(harness.fillRect).toHaveBeenNthCalledWith(2, 1, 0, 3, 2);
-    expect(harness.bitmap.close).toHaveBeenCalledTimes(1);
+    expect(harness.bitmap.close).toHaveBeenCalledOnce();
     expect(harness.convertToBlob).toHaveBeenCalledWith({ type: 'image/png' });
   });
 
@@ -135,11 +135,11 @@ describe('masked screenshot data URLs', () => {
 
     expect(result).toStrictEqual({ dataUrl: MASKED_DATA_URL, ok: true });
     expect(harness.fillRect).not.toHaveBeenCalled();
-    expect(harness.bitmap.close).toHaveBeenCalledTimes(1);
+    expect(harness.bitmap.close).toHaveBeenCalledOnce();
   });
 
   it.each([0, -1, Number.NaN, Infinity, -Infinity])(
-    'paints nothing when scale is %s',
+    'fails closed when scale is %s',
     async scale => {
       const harness = createHarness();
 
@@ -150,7 +150,8 @@ describe('masked screenshot data URLs', () => {
         scale,
       });
 
-      expect(result).toStrictEqual({ dataUrl: MASKED_DATA_URL, ok: true });
+      expect(result).toStrictEqual({ error: MASK_FAILED_ERROR, ok: false });
+      expect(harness.fetch).not.toHaveBeenCalled();
       expect(harness.fillRect).not.toHaveBeenCalled();
     }
   );
@@ -181,16 +182,12 @@ describe('masked screenshot data URLs', () => {
 
     expect(result).toStrictEqual({ error: MASK_FAILED_ERROR, ok: false });
     expect(result).not.toHaveProperty('dataUrl');
-    expect(harness.bitmap.close).toHaveBeenCalledTimes(1);
+    expect(harness.bitmap.close).toHaveBeenCalledOnce();
     expect(harness.convertToBlob).not.toHaveBeenCalled();
   });
 
   it('closes the bitmap and fails closed when drawImage fails', async () => {
-    const harness = createHarness({
-      drawImage: () => {
-        throw new Error('draw failed');
-      },
-    });
+    const harness = createHarness({ drawImageError: new Error('draw failed') });
 
     const result = await maskScreenshotDataUrl({
       boxes: [{ height: 2, left: 1, top: 1, width: 2 }],
@@ -201,7 +198,7 @@ describe('masked screenshot data URLs', () => {
 
     expect(result).toStrictEqual({ error: MASK_FAILED_ERROR, ok: false });
     expect(result).not.toHaveProperty('dataUrl');
-    expect(harness.bitmap.close).toHaveBeenCalledTimes(1);
+    expect(harness.bitmap.close).toHaveBeenCalledOnce();
     expect(harness.fillRect).not.toHaveBeenCalled();
   });
 
@@ -219,6 +216,6 @@ describe('masked screenshot data URLs', () => {
 
     expect(result).toStrictEqual({ error: MASK_FAILED_ERROR, ok: false });
     expect(result).not.toHaveProperty('dataUrl');
-    expect(harness.bitmap.close).toHaveBeenCalledTimes(1);
+    expect(harness.bitmap.close).toHaveBeenCalledOnce();
   });
 });

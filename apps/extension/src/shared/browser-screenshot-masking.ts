@@ -46,6 +46,35 @@ const encodeBase64 = (bytes: Uint8Array): string => {
   return btoa(chunks.join(''));
 };
 
+const paintMaskBox = (
+  context: OffscreenCanvasRenderingContext2D,
+  box: ScreenshotBox,
+  scale: number
+): void => {
+  if (!(box.width > 0) || !(box.height > 0)) {
+    return;
+  }
+
+  const left = box.left * scale;
+  const top = box.top * scale;
+  const right = (box.left + box.width) * scale;
+  const bottom = (box.top + box.height) * scale;
+
+  if (
+    !Number.isFinite(left) ||
+    !Number.isFinite(top) ||
+    !Number.isFinite(right) ||
+    !Number.isFinite(bottom)
+  ) {
+    return;
+  }
+
+  const startX = Math.floor(left);
+  const startY = Math.floor(top);
+
+  context.fillRect(startX, startY, Math.ceil(right) - startX, Math.ceil(bottom) - startY);
+};
+
 /**
  * Decodes the screenshot into an `ImageBitmap`, draws it on an
  * `OffscreenCanvas`, and paints every box with opaque black rects. Each rect
@@ -53,6 +82,10 @@ const encodeBase64 = (bytes: Uint8Array): string => {
  * never skipped.
  */
 const maskScreenshotPngWithCanvas = async (input: ScreenshotMaskInput): Promise<string> => {
+  if (!Number.isFinite(input.scale) || input.scale <= 0) {
+    throw new Error('Cannot mask a screenshot without a positive finite scale.');
+  }
+
   const response = await fetch(input.dataUrl);
   const bitmap = await createImageBitmap(await response.blob());
 
@@ -67,31 +100,8 @@ const maskScreenshotPngWithCanvas = async (input: ScreenshotMaskInput): Promise<
     context.drawImage(bitmap, 0, 0);
     context.fillStyle = '#000';
 
-    if (Number.isFinite(input.scale) && input.scale > 0) {
-      for (const box of input.boxes) {
-        if (!(box.width > 0) || !(box.height > 0)) {
-          continue;
-        }
-
-        const left = box.left * input.scale;
-        const top = box.top * input.scale;
-        const right = (box.left + box.width) * input.scale;
-        const bottom = (box.top + box.height) * input.scale;
-
-        if (
-          !Number.isFinite(left) ||
-          !Number.isFinite(top) ||
-          !Number.isFinite(right) ||
-          !Number.isFinite(bottom)
-        ) {
-          continue;
-        }
-
-        const startX = Math.floor(left);
-        const startY = Math.floor(top);
-
-        context.fillRect(startX, startY, Math.ceil(right) - startX, Math.ceil(bottom) - startY);
-      }
+    for (const box of input.boxes) {
+      paintMaskBox(context, box, input.scale);
     }
 
     const masked = await canvas.convertToBlob({ type: 'image/png' });

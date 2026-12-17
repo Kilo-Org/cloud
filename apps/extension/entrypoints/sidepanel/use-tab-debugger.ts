@@ -1,9 +1,8 @@
 import { browser } from '#imports';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect } from 'react';
 import { z } from 'zod';
 import { getTabListQueryKey } from '@/src/shared/side-panel-query-options';
-import { deriveInspectableTabState } from '@/src/shared/tab-debugger-selection';
 import { LIST_INSPECTABLE_TABS_MESSAGE, isTabDebuggerResponse } from '@/src/shared/tab-debugger';
 import type {
   InspectableTab,
@@ -52,21 +51,15 @@ export const getActiveTabId = async (tabsApi: TabsQueryApi): Promise<number | un
 
 const TAB_EVENTS_DEBOUNCE_MS = 100;
 
-let rememberedSelectedTabId: number | null = null;
+const EMPTY_TABS: InspectableTab[] = [];
 
 export const useTabDebugger = () => {
   const queryClient = useQueryClient();
-  const [inspectableTabs, setInspectableTabs] = useState<InspectableTab[]>([]);
-  const [selectedTabId, setSelectedTabId] = useState<number | undefined>(
-    rememberedSelectedTabId ?? undefined
-  );
-  const hasLoadedTabsRef = useRef(false);
   const {
     data,
     error: tabsError,
     isError,
     isLoading,
-    refetch,
   } = useQuery({
     queryFn: async () => {
       const [response, activeTabId] = await Promise.all([
@@ -142,64 +135,15 @@ export const useTabDebugger = () => {
     };
   }, [queryClient]);
 
-  const tabs = data?.tabs;
+  const inspectableTabs = isError ? EMPTY_TABS : (data?.tabs ?? EMPTY_TABS);
   const activeTabId = data?.activeTabId;
-
-  useEffect(() => {
-    const nextState = deriveInspectableTabState({
-      currentSelectedTabId: selectedTabId,
-      hasLoadedTabs: hasLoadedTabsRef.current,
-      isError,
-      tabs,
-    });
-
-    if (nextState === undefined) {
-      return;
-    }
-
-    const {
-      hasLoadedTabs,
-      inspectableTabs: nextInspectableTabs,
-      rememberedSelectedTabId: nextRememberedSelectedTabId,
-      selectedTabId: nextSelectedTabId,
-    } = nextState;
-
-    hasLoadedTabsRef.current = hasLoadedTabs;
-    rememberedSelectedTabId = nextRememberedSelectedTabId;
-    setInspectableTabs(nextInspectableTabs);
-    setSelectedTabId(nextSelectedTabId);
-  }, [isError, selectedTabId, tabs]);
-
-  const loadInspectableTabs = useCallback(
-    async (_options: { readonly showLoading?: boolean } = {}): Promise<void> => {
-      await refetch();
-    },
-    [refetch]
-  );
-
   const tabDebuggerError =
     tabsError === null ? undefined : getErrorMessage(tabsError, 'Failed to load tabs.');
-
-  const selectTab = useCallback((tabId: number): void => {
-    rememberedSelectedTabId = tabId;
-    setSelectedTabId(tabId);
-  }, []);
-
-  const selectDefaultTab = useCallback((): void => {
-    const nextTabId = inspectableTabs[0]?.id;
-
-    rememberedSelectedTabId = nextTabId ?? null;
-    setSelectedTabId(nextTabId);
-  }, [inspectableTabs]);
 
   return {
     activeTabId,
     inspectableTabs,
     isLoadingTabs: isLoading,
-    loadInspectableTabs,
-    selectDefaultTab,
-    selectTab,
-    selectedTabId,
     tabDebuggerError,
   };
 };

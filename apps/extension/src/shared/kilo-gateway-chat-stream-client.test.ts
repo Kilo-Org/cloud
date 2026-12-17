@@ -1098,6 +1098,55 @@ describe('stream consumption invariants', () => {
     expect(completion.content).toBeUndefined();
   });
 
+  it('handles split multiline records and stops at [DONE] identically in live and whole-text parsing', async () => {
+    const payload = [
+      'data: {"choices":[{"delta":\n',
+      'data: {"content":"multi"}}]}\n\n',
+      'data: [DONE]\n\n',
+      'data: {"choices":[{"delta":{"content":"late"}}]}\n\n',
+    ].join('');
+    const splitAt = payload.indexOf('\n\n') + 1;
+    const liveDeltas: string[] = [];
+    const liveReasoningDeltas: string[] = [];
+    const fetch: FetchLike = () =>
+      streamResponse([payload.slice(0, splitAt), payload.slice(splitAt)]);
+
+    const liveCompletion = await fetchKiloGatewayChatCompletionStream({
+      apiBaseUrl: 'https://gateway.test',
+      fetch,
+      messages: [],
+      model: 'test-model',
+      onContentDelta: delta => {
+        liveDeltas.push(delta);
+      },
+      onReasoningDelta: delta => {
+        liveReasoningDeltas.push(delta);
+      },
+      token: 'token',
+      tools: [],
+    });
+
+    const parsedDeltas: string[] = [];
+    const parsedReasoningDeltas: string[] = [];
+    const parsedCompletion = parseKiloGatewayChatCompletionStream(
+      payload,
+      new Set<KiloGatewayToolName>(),
+      delta => {
+        parsedDeltas.push(delta);
+      },
+      delta => {
+        parsedReasoningDeltas.push(delta);
+      }
+    );
+
+    expect(liveDeltas).toStrictEqual(['multi']);
+    expect(liveReasoningDeltas).toStrictEqual([]);
+    expect(liveCompletion).toStrictEqual({ content: 'multi', toolCalls: [] });
+    expect(parsedDeltas).toStrictEqual(['multi']);
+    expect(parsedReasoningDeltas).toStrictEqual([]);
+    expect(parsedCompletion).toStrictEqual({ content: 'multi', toolCalls: [] });
+  });
+
   it('throws a stall error mid-stream when the stream ignores abort', async () => {
     const encoder = new TextEncoder();
     const fetch: FetchLike = () =>

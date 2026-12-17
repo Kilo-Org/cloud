@@ -307,11 +307,6 @@ const parseServerSentEventBlock = (block: string): string | undefined => {
 
   return dataLines.length === 0 ? undefined : dataLines.join('\n');
 };
-const parseServerSentEvents = (text: string): string[] =>
-  text
-    .split(sseRecordSeparator)
-    .map(block => parseServerSentEventBlock(block))
-    .filter((data): data is string => data !== undefined && data.length > 0);
 const mergeStreamingToolCall = (
   toolCallsByIndex: Map<number, StreamingToolCallBuffer>,
   value: unknown
@@ -434,6 +429,33 @@ const toCompletion = (
   };
 };
 
+const createStreamingAccumulator = (): StreamingAccumulator => ({
+  content: '',
+  finishReason: undefined,
+  isDone: false,
+  pendingText: '',
+  reasoning: '',
+  reasoningDetailsByIndex: new Map(),
+  toolCallsByIndex: new Map(),
+  usage: undefined,
+});
+const applyServerSentEventBlocks = (
+  accumulator: StreamingAccumulator,
+  blocks: readonly string[],
+  handlers: StreamingDeltaHandlers
+): void => {
+  for (const block of blocks) {
+    const data = parseServerSentEventBlock(block);
+
+    if (data !== undefined && data.length > 0) {
+      applyStreamingData(accumulator, data, handlers);
+      if (accumulator.isDone) {
+        return;
+      }
+    }
+  }
+};
+
 // eslint-disable-next-line max-params -- The test-only parser mirrors the live consume signature.
 export const parseKiloGatewayChatCompletionStream = (
   text: string,
@@ -441,25 +463,10 @@ export const parseKiloGatewayChatCompletionStream = (
   onContentDelta: (delta: string) => void,
   onReasoningDelta: (delta: string) => void = () => {}
 ): KiloGatewayChatCompletion => {
-  const accumulator: StreamingAccumulator = {
-    content: '',
-    finishReason: undefined,
-    isDone: false,
-    pendingText: '',
-    reasoning: '',
-    reasoningDetailsByIndex: new Map(),
-    toolCallsByIndex: new Map(),
-    usage: undefined,
-  };
+  const accumulator = createStreamingAccumulator();
   const handlers = { onContentDelta, onReasoningDelta };
 
-  for (const data of parseServerSentEvents(text)) {
-    applyStreamingData(accumulator, data, handlers);
-
-    if (accumulator.isDone) {
-      break;
-    }
-  }
+  applyServerSentEventBlocks(accumulator, text.split(sseRecordSeparator), handlers);
 
   return toCompletion(accumulator, allowedToolNames);
 };
@@ -468,30 +475,10 @@ const consumeKiloGatewayChatCompletionStream = async (
   handlers: StreamingDeltaHandlers,
   allowedToolNames: ReadonlySet<KiloGatewayToolName>
 ): Promise<KiloGatewayChatCompletion> => {
-  const accumulator: StreamingAccumulator = {
-    content: '',
-    finishReason: undefined,
-    isDone: false,
-    pendingText: '',
-    reasoning: '',
-    reasoningDetailsByIndex: new Map(),
-    toolCallsByIndex: new Map(),
-    usage: undefined,
-  };
+  const accumulator = createStreamingAccumulator();
   const decoder = new TextDecoder();
-  const applyBlock = (block: string): void => {
-    const data = parseServerSentEventBlock(block);
-
-    if (data !== undefined && data.length > 0) {
-      applyStreamingData(accumulator, data, handlers);
-    }
-  };
 
   for (;;) {
-    if (accumulator.isDone) {
-      break;
-    }
-
     // eslint-disable-next-line no-await-in-loop -- stream chunks arrive one at a time.
     const { done, value } = await readNext();
     accumulator.pendingText += decoder.decode(value, { stream: !done });
@@ -499,22 +486,15 @@ const consumeKiloGatewayChatCompletionStream = async (
     const blocks = accumulator.pendingText.split(sseRecordSeparator);
     accumulator.pendingText = blocks.pop() ?? '';
 
-    for (const block of blocks) {
-      applyBlock(block);
-
-      if (accumulator.isDone) {
-        break;
-      }
-    }
+    applyServerSentEventBlocks(accumulator, blocks, handlers);
 
     if (accumulator.isDone) {
       break;
     }
 
     if (done) {
-      applyBlock(accumulator.pendingText);
+      applyServerSentEventBlocks(accumulator, [accumulator.pendingText], handlers);
       accumulator.pendingText = '';
-      accumulator.isDone = true;
       break;
     }
   }

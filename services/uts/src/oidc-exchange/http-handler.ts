@@ -59,8 +59,9 @@ export async function handleWorkloadOidcGrant(
       },
       signInferenceToken: async claims => {
         const now = Math.floor(Date.now() / 1000);
-        return await deps.sign(signer =>
-          signer.sign({
+        const grantId = crypto.randomUUID();
+        const signed = await deps.sign(grantId, [
+          {
             iss: deps.config.endpoints.issuer,
             sub: claims.sub,
             aud: claims.aud,
@@ -71,8 +72,12 @@ export async function handleWorkloadOidcGrant(
             jti: crypto.randomUUID(),
             client_id: 'workload-oidc',
             amr: ['oidc'],
-          })
-        );
+          },
+        ]);
+        if (signed.status !== 'signed' || !signed.tokens[0]) {
+          throw new Error('Failed to sign workload OIDC inference token');
+        }
+        return signed.tokens[0];
       },
     })
   );

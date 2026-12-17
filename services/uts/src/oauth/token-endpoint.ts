@@ -1,6 +1,7 @@
 import {
   KILO_CLI_CLIENT_ID,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  UTS_CLIENT_ATTESTATION_HEADERS,
   UTS_GRANT_TYPES,
   UTS_MAX_TOKENS_PER_CALL,
   UTS_ID_TOKEN_TYPE_URN,
@@ -12,6 +13,7 @@ import {
   type UtsAccessTokenClaims,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
+import { type ClientAttesters, verifyClientAttestation } from '../attest/client-attestation';
 import { type AttestationService, attestCodeExchange } from '../attest/gate';
 import type { UtsConfig } from '../env';
 import { type ExchangeService, handleTokenExchange } from '../exchange/endpoint';
@@ -157,6 +159,11 @@ export type TokenDeps = {
    * refuses the client; `unavailable` answers a retryable 503.
    */
   attestation: () => Promise<AttestationService>;
+  /**
+   * The trusted attesters of `UTS_CLIENT_ATTESTERS` (src/attest/client-attestation.ts). Absent or
+   * not ready refuses any request that carries the attestation headers.
+   */
+  clientAttesters?: () => ClientAttesters;
 };
 
 /** The token endpoint on the issuer origin: the `htu` of every token request's DPoP proof. */
@@ -420,6 +427,42 @@ export function publicClientAuthRefusal(request: Request, params: Params): Respo
     return oauthError('invalid_client', 400, 'public clients authenticate by client_id alone');
   }
   return null;
+}
+
+/**
+ * Attestation-based client authentication (draft-ietf-oauth-attestation-based-client-auth): a
+ * public client's request that carries either header is refused with `invalid_client` unless the
+ * pair verifies for its `client_id`. Null when the request carries neither header or the pair
+ * verifies; the `UTS_ATTESTATION_PARAMS` device gate runs after this unchanged.
+ */
+export async function clientAttestationRefusal(
+  request: Request,
+  params: Params,
+  issuer: string,
+  attesters: ClientAttesters | undefined
+): Promise<Response | null> {
+  if (
+    !request.headers.has(UTS_CLIENT_ATTESTATION_HEADERS.attestation) &&
+    !request.headers.has(UTS_CLIENT_ATTESTATION_HEADERS.pop)
+  ) {
+    return null;
+  }
+  if (attesters?.status !== 'ready') {
+    return oauthError('invalid_client', 401, 'client attestation is not accepted');
+  }
+  const clientId = params.one('client_id');
+  if (clientId.status !== 'present') {
+    return oauthError('invalid_client', 401, 'client attestation requires client_id');
+  }
+  const outcome = await verifyClientAttestation({
+    headers: request.headers,
+    clientId: clientId.value,
+    issuer,
+    attesterKey: attesters.keyOf,
+  });
+  return outcome.status === 'valid'
+    ? null
+    : oauthError('invalid_client', 401, 'client attestation failed');
 }
 
 function mintClient(identity: Exclude<ClientIdentity, { kind: 'unknown' }>): MintClient {
@@ -942,7 +985,15 @@ export async function handleToken(request: Request, deps: TokenDeps): Promise<Re
       grantType.value === UTS_GRANT_TYPES.refreshToken ||
       grantType.value === UTS_GRANT_TYPES.deviceCode;
     const refused =
-      web === null && publicClient ? publicClientAuthRefusal(request, form.params) : null;
+      web === null && publicClient
+        ? (publicClientAuthRefusal(request, form.params) ??
+          (await clientAttestationRefusal(
+            request,
+            form.params,
+            deps.config.endpoints.issuer,
+            deps.clientAttesters?.()
+          )))
+        : null;
     if (web !== null) {
       response = web;
     } else if (refused !== null) {

@@ -3,7 +3,14 @@ import {
   UTS_CLIENT_ATTESTATION_POP_TYP,
   UTS_CLIENT_ATTESTATION_TYP,
 } from '@kilocode/uts-contracts';
-import { type JWTPayload, decodeJwt, importJWK, jwtVerify } from 'jose';
+import {
+  type JWTPayload,
+  type JWTVerifyGetKey,
+  createLocalJWKSet,
+  decodeJwt,
+  importJWK,
+  jwtVerify,
+} from 'jose';
 import { z } from 'zod';
 
 /**
@@ -28,6 +35,39 @@ const PublicJwkSchema = z
   .refine(jwk => PRIVATE_JWK_MEMBERS.every(member => !(member in jwk)), {
     message: 'cnf.jwk carries private key material',
   });
+
+/**
+ * `UTS_CLIENT_ATTESTERS`: a JSON object from each trusted attester's `iss` to its public JWKS
+ * (`{"keys":[…]}`, one or two keys for rotation). Unset keeps attestation-based client
+ * authentication off; a value that breaks a rule keeps it off too.
+ */
+const ClientAttestersSchema = z.record(
+  z.string().url(),
+  z.object({ keys: z.array(PublicJwkSchema).min(1).max(2) })
+);
+
+export type ClientAttesters =
+  | { status: 'unconfigured' }
+  | { status: 'invalid' }
+  | { status: 'ready'; keyOf: (iss: string) => JWTVerifyGetKey | null };
+
+/** The trusted attesters of this Worker's `UTS_CLIENT_ATTESTERS`. */
+export function clientAttesters(env: { UTS_CLIENT_ATTESTERS?: string }): ClientAttesters {
+  const raw = env.UTS_CLIENT_ATTESTERS;
+  if (raw === undefined || raw === '') return { status: 'unconfigured' };
+  let json: unknown;
+  try {
+    json = JSON.parse(raw);
+  } catch {
+    return { status: 'invalid' };
+  }
+  const parsed = ClientAttestersSchema.safeParse(json);
+  if (!parsed.success || Object.keys(parsed.data).length === 0) return { status: 'invalid' };
+  const sets = new Map(
+    Object.entries(parsed.data).map(([iss, jwks]) => [iss, createLocalJWKSet(jwks)])
+  );
+  return { status: 'ready', keyOf: iss => sets.get(iss) ?? null };
+}
 
 const AttestationClaimsSchema = z.object({
   iss: z.string().min(1),
@@ -55,8 +95,8 @@ export type ClientAttestationInput = {
   clientId: string;
   /** The UTS issuer: the PoP's required `aud`. */
   issuer: string;
-  /** The public key of a trusted attester, by its `iss`; null when UTS does not trust it. */
-  attesterKey: (iss: string) => Promise<CryptoKey | null>;
+  /** The public keys of a trusted attester, by its `iss`; null when UTS does not trust it. */
+  attesterKey: (iss: string) => JWTVerifyGetKey | null;
   /** The challenge UTS issued, when it requires one. */
   challenge?: string | null;
   now?: Date;
@@ -64,7 +104,7 @@ export type ClientAttestationInput = {
 
 async function verifyJwt(
   token: string,
-  key: CryptoKey,
+  key: JWTVerifyGetKey,
   typ: string,
   now: Date,
   extra: { issuer?: string; audience?: string; maxTokenAge?: number }
@@ -104,7 +144,7 @@ export async function verifyClientAttestation(
     return invalid('malformed client attestation');
   }
   if (typeof unverifiedIss !== 'string') return invalid('client attestation has no iss');
-  const attesterKey = await input.attesterKey(unverifiedIss);
+  const attesterKey = input.attesterKey(unverifiedIss);
   if (attesterKey === null) return invalid('untrusted attester');
 
   const attestationPayload = await verifyJwt(
@@ -128,7 +168,7 @@ export async function verifyClientAttestation(
     return invalid('cnf.jwk is not importable');
   }
 
-  const popPayload = await verifyJwt(pop, instanceKey, UTS_CLIENT_ATTESTATION_POP_TYP, now, {
+  const popPayload = await verifyJwt(pop, () => instanceKey, UTS_CLIENT_ATTESTATION_POP_TYP, now, {
     audience: input.issuer,
     maxTokenAge: CLIENT_ATTESTATION_POP_MAX_AGE_SECONDS,
   });

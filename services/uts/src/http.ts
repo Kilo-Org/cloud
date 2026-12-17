@@ -683,7 +683,8 @@ const OAUTH_DISCOVERY_CORS: OAuthCorsPolicy = {
 
 const OAUTH_MACHINE_CORS: OAuthCorsPolicy = {
   methods: 'POST, OPTIONS',
-  headers: 'Content-Type, Accept, Authorization, DPoP',
+  headers:
+    'Content-Type, Accept, Authorization, DPoP, OAuth-Client-Attestation, OAuth-Client-Attestation-PoP',
 };
 
 /** OIDC Core 1.0 section 5.3.1: a browser client may read `/userinfo` by GET or POST. */

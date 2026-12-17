@@ -2,6 +2,7 @@ import {
   type AuthorizationServerMetadata,
   OIDC_WIRE_SCOPES,
   type OpenIdProviderMetadata,
+  UTS_ATTEST_JWT_CLIENT_AUTH,
   UTS_AUTHORIZE_PATH,
   UTS_DEVICE_AUTHORIZATION_PATH,
   UTS_GRANT_TYPES,
@@ -20,7 +21,8 @@ import type { OAuthService } from '../oauth/routes';
  * RFC 8414 metadata for the issuer. It lists only what answers: the issuer and the key set on the
  * feed Worker; the authorization, token and revocation endpoints; the device grant (RFC 8628
  * section 4) once its user-code secret is read and valid (`deviceServed`); `private_key_jwt`
- * (EdDSA) once `kilo-web`'s key set is valid (`webClientReady`); and the RFC 8693 token exchange,
+ * (EdDSA) once `kilo-web`'s key set is valid (`webClientReady`); `attest_jwt_client_auth` once
+ * `UTS_CLIENT_ATTESTERS` is valid; and the RFC 8693 token exchange,
  * which the always-served home-widget grant offers even where the broker exchange is unwired
  * (development without its STS key set). Without `grant_types_supported`, a reader would assume
  * `authorization_code` and `implicit`. The document exists only while the identity store is
@@ -52,6 +54,7 @@ export function authorizationServerMetadata(
         })
     ),
   ];
+  const attestReady = oauth.deps.clientAttesters?.().status === 'ready';
   return {
     issuer,
     jwks_uri: jwksUri,
@@ -72,7 +75,11 @@ export function authorizationServerMetadata(
       UTS_GRANT_TYPES.tokenExchange,
     ],
     code_challenge_methods_supported: ['S256'],
-    token_endpoint_auth_methods_supported: webClientReady ? ['none', 'private_key_jwt'] : ['none'],
+    token_endpoint_auth_methods_supported: [
+      'none',
+      ...(webClientReady ? ['private_key_jwt'] : []),
+      ...(attestReady ? [UTS_ATTEST_JWT_CLIENT_AUTH] : []),
+    ],
     ...(webClientReady ? { token_endpoint_auth_signing_alg_values_supported: ['EdDSA'] } : {}),
     revocation_endpoint_auth_methods_supported: ['none'],
     // First-party clients enforce DPoP out-of-band (including on `/introspect`, which serves

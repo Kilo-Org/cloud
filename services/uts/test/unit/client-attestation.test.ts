@@ -1,6 +1,12 @@
 import { exportJWK, generateKeyPair, SignJWT, type GenerateKeyPairResult, type JWK } from 'jose';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { verifyClientAttestation } from '../../src/attest/client-attestation';
+import {
+  type ClientAttesters,
+  clientAttesters,
+  verifyClientAttestation,
+} from '../../src/attest/client-attestation';
+import { paramsOf } from '../../src/oauth/params';
+import { clientAttestationRefusal } from '../../src/oauth/token-endpoint';
 
 const ISSUER = 'https://uts.example.test';
 const ATTESTER = 'https://attester.example.test';
@@ -13,13 +19,23 @@ let attester: Pair;
 let instance: Pair;
 let other: Pair;
 let instanceJwk: JWK;
+let attesters: ClientAttesters;
 
 beforeAll(async () => {
   attester = await generateKeyPair('ES256', { extractable: true });
   instance = await generateKeyPair('ES256', { extractable: true });
   other = await generateKeyPair('ES256', { extractable: true });
   instanceJwk = await exportJWK(instance.publicKey);
+  attesters = clientAttesters({
+    UTS_CLIENT_ATTESTERS: JSON.stringify({
+      [ATTESTER]: { keys: [{ ...(await exportJWK(attester.publicKey)), alg: 'ES256' }] },
+    }),
+  });
 });
+
+function keyOf(iss: string) {
+  return attesters.status === 'ready' ? attesters.keyOf(iss) : null;
+}
 
 function attestation(
   overrides: { sub?: string; exp?: number; typ?: string; jwk?: JWK } = {}
@@ -49,7 +65,7 @@ async function verify(att: string, popJwt: string) {
     headers: new Headers({ 'OAuth-Client-Attestation': att, 'OAuth-Client-Attestation-PoP': popJwt }),
     clientId: CLIENT_ID,
     issuer: ISSUER,
-    attesterKey: async iss => (iss === ATTESTER ? attester.publicKey : null),
+    attesterKey: keyOf,
     now: NOW,
   });
 }
@@ -68,7 +84,7 @@ describe('verifyClientAttestation', () => {
       headers: new Headers(),
       clientId: CLIENT_ID,
       issuer: ISSUER,
-      attesterKey: async () => attester.publicKey,
+      attesterKey: keyOf,
       now: NOW,
     });
     expect(outcome).toEqual({ status: 'absent' });
@@ -119,9 +135,81 @@ describe('verifyClientAttestation', () => {
       }),
       clientId: CLIENT_ID,
       issuer: ISSUER,
-      attesterKey: async () => null,
+      attesterKey: () => null,
       now: NOW,
     });
     expect(outcome).toEqual({ status: 'invalid', reason: 'untrusted attester' });
+  });
+});
+
+describe('clientAttesters', () => {
+  it('is unconfigured when unset and invalid when malformed or private', async () => {
+    expect(clientAttesters({}).status).toBe('unconfigured');
+    expect(clientAttesters({ UTS_CLIENT_ATTESTERS: 'not json' }).status).toBe('invalid');
+    expect(clientAttesters({ UTS_CLIENT_ATTESTERS: '{}' }).status).toBe('invalid');
+    const privateJwk = await exportJWK(attester.privateKey);
+    expect(
+      clientAttesters({
+        UTS_CLIENT_ATTESTERS: JSON.stringify({ [ATTESTER]: { keys: [privateJwk] } }),
+      }).status
+    ).toBe('invalid');
+    expect(attesters.status).toBe('ready');
+  });
+});
+
+describe('clientAttestationRefusal', () => {
+  const params = paramsOf(new URLSearchParams({ client_id: CLIENT_ID }));
+
+  async function request(withHeaders: boolean): Promise<Request> {
+    // The endpoint verifies against the real clock, so these JWTs are minted for now.
+    const now = Math.floor(Date.now() / 1000);
+    const att = await new SignJWT({ cnf: { jwk: instanceJwk } })
+      .setProtectedHeader({ alg: 'ES256', typ: 'oauth-client-attestation+jwt' })
+      .setIssuer(ATTESTER)
+      .setSubject(CLIENT_ID)
+      .setExpirationTime(now + 3600)
+      .sign(attester.privateKey);
+    const popJwt = await new SignJWT({ jti: crypto.randomUUID() })
+      .setProtectedHeader({ alg: 'ES256', typ: 'oauth-client-attestation-pop+jwt' })
+      .setIssuer(CLIENT_ID)
+      .setAudience(ISSUER)
+      .setIssuedAt(now)
+      .sign(instance.privateKey);
+    return new Request(`${ISSUER}/token`, {
+      method: 'POST',
+      headers: withHeaders
+        ? { 'OAuth-Client-Attestation': att, 'OAuth-Client-Attestation-PoP': popJwt }
+        : {},
+    });
+  }
+
+  it('lets a request without the headers through, whatever the config', async () => {
+    expect(await clientAttestationRefusal(await request(false), params, ISSUER, undefined)).toBe(
+      null
+    );
+  });
+
+  it('accepts a valid pair under a ready config', async () => {
+    expect(await clientAttestationRefusal(await request(true), params, ISSUER, attesters)).toBe(
+      null
+    );
+  });
+
+  it('fails closed with invalid_client when unconfigured or the pair fails', async () => {
+    const unconfigured = await clientAttestationRefusal(
+      await request(true),
+      params,
+      ISSUER,
+      undefined
+    );
+    expect(unconfigured?.status).toBe(401);
+    expect(await unconfigured?.json()).toMatchObject({ error: 'invalid_client' });
+    const wrongIssuer = await clientAttestationRefusal(
+      await request(true),
+      params,
+      'https://other.test',
+      attesters
+    );
+    expect(wrongIssuer?.status).toBe(401);
   });
 });

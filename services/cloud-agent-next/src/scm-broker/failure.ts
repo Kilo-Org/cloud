@@ -99,6 +99,11 @@ export class ScmCapabilityIssueError extends Error {
    * the broker can choose. Its `kind` stays `denied`, but it is no repository-access denial.
    */
   readonly ambiguousInstallation: boolean;
+  /**
+   * The GitLab integration names an instance the broker cannot serve. A retry cannot clear it
+   * until the integration changes; its `kind` stays `transient` for existing callers.
+   */
+  readonly unsupportedInstance: boolean;
 
   constructor(
     platform: ScmPlatform,
@@ -113,6 +118,7 @@ export class ScmCapabilityIssueError extends Error {
     this.kind = kind;
     this.ambiguousInstallation =
       platform === 'github' && isAmbiguousInstallation(reason, rejectionProvenance);
+    this.unsupportedInstance = platform === 'gitlab' && reason === 'unsupported_gitlab_instance';
     this.githubCapabilityDenialReason =
       platform === 'github' &&
       !this.ambiguousInstallation &&

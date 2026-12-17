@@ -50,6 +50,8 @@ function refusalOf(error: unknown): PreparationRefusal {
   if (cause instanceof BuildInactiveError) return { refused: 'gone' };
   if (cause instanceof ScmCapabilityIssueError && cause.kind === 'denied')
     return { refused: 'repository_unauthorized' };
+  if (cause instanceof ScmCapabilityIssueError && cause.unsupportedInstance)
+    return { refused: 'input_unavailable', detail: 'The GitLab instance is not supported' };
   if (
     cause instanceof AwsScmContainmentError ||
     cause instanceof BuildRepositoryUnsupportedError ||

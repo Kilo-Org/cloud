@@ -80,6 +80,15 @@ describe('AWS builder input preparation', () => {
     await expect(prepareWith(new BuildInactiveError())).resolves.toEqual({ refused: 'gone' });
   });
 
+  it('fails the build once for a GitLab instance the broker cannot serve', async () => {
+    await expect(
+      prepareWith(new ScmCapabilityIssueError('gitlab', 'unsupported_gitlab_instance'))
+    ).resolves.toEqual({
+      refused: 'input_unavailable',
+      detail: 'The GitLab instance is not supported',
+    });
+  });
+
   it('classifies an additional repository failure by its cause', async () => {
     const member = (cause: unknown) =>
       new EnvironmentMemberCredentialError('acme/other', { cause });

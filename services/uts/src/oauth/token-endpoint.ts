@@ -389,6 +389,16 @@ const BASIC_CHALLENGE = 'Basic realm="uts"';
 
 const BASIC_SCHEME = /^basic(?:\s|$)/i;
 
+/**
+ * The challenge of a refused client attestation: RFC 9110 section 15.5.2 requires one on every
+ * 401, named after the method the client tried (draft-ietf-oauth-attestation-based-client-auth).
+ */
+function attestationRefused(description: string): Response {
+  return oauthError('invalid_client', 401, description, {
+    'WWW-Authenticate': 'OAuth-Client-Attestation realm="uts", error="invalid_client"',
+  });
+}
+
 /** A request that authenticates its client in more than one way (RFC 7521 section 4.2.1). */
 export function multipleClientAuthentication(authorization: string | null = null): Response {
   if (authorization !== null && BASIC_SCHEME.test(authorization)) {
@@ -449,11 +459,11 @@ export async function clientAttestationRefusal(
   }
   const attesters = readAttesters?.();
   if (attesters?.status !== 'ready') {
-    return oauthError('invalid_client', 401, 'client attestation is not accepted');
+    return attestationRefused('client attestation is not accepted');
   }
   const clientId = params.one('client_id');
   if (clientId.status !== 'present') {
-    return oauthError('invalid_client', 401, 'client attestation requires client_id');
+    return attestationRefused('client attestation requires client_id');
   }
   const outcome = await verifyClientAttestation({
     headers: request.headers,
@@ -461,9 +471,7 @@ export async function clientAttestationRefusal(
     issuer,
     attesterKey: attesters.keyOf,
   });
-  return outcome.status === 'valid'
-    ? null
-    : oauthError('invalid_client', 401, 'client attestation failed');
+  return outcome.status === 'valid' ? null : attestationRefused('client attestation failed');
 }
 
 function mintClient(identity: Exclude<ClientIdentity, { kind: 'unknown' }>): MintClient {

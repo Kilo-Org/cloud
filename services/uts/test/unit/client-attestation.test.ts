@@ -55,7 +55,7 @@ function pop(
   overrides: {
     /** null leaves `iss` out, as draft-11 section 5.1 does. */
     iss?: string | null;
-    aud?: string;
+    aud?: string | string[];
     typ?: string;
     iat?: number;
     key?: Pair['privateKey'];
@@ -122,9 +122,59 @@ describe('verifyClientAttestation', () => {
     );
   });
 
-  it('rejects a PoP for another audience', async () => {
+  it('rejects a PoP for another audience, or for UTS beside another', async () => {
     const outcome = await verify(await attestation(), await pop({ aud: 'https://evil.test' }));
     expect(outcome.status).toBe('invalid');
+    const shared = await verify(
+      await attestation(),
+      await pop({ aud: [ISSUER, 'https://evil.test'] })
+    );
+    expect(shared.status).toBe('invalid');
+    expect((await verify(await attestation(), await pop({ aud: [ISSUER] }))).status).toBe('valid');
+  });
+
+  it('rejects an attestation whose signature was tampered with', async () => {
+    const [header, payload, signature] = (await attestation()).split('.');
+    const flipped = `${signature?.startsWith('A') ? 'B' : 'A'}${signature?.slice(1)}`;
+    const outcome = await verify(`${header}.${payload}.${flipped}`, await pop());
+    expect(outcome).toEqual({
+      status: 'invalid',
+      reason: 'client attestation signature or claims',
+    });
+  });
+
+  it('accepts an EdDSA attestation and PoP under an Ed25519 attester key', async () => {
+    const edAttester = await generateKeyPair('EdDSA', { extractable: true });
+    const edInstance = await generateKeyPair('EdDSA', { extractable: true });
+    const edAttesters = clientAttesters({
+      UTS_CLIENT_ATTESTERS: JSON.stringify({
+        [ATTESTER]: {
+          keys: [{ ...(await exportJWK(edAttester.publicKey)), alg: 'EdDSA', kid: 'ed-1' }],
+        },
+      }),
+    });
+    const att = await new SignJWT({ cnf: { jwk: await exportJWK(edInstance.publicKey) } })
+      .setProtectedHeader({ alg: 'EdDSA', typ: 'oauth-client-attestation+jwt', kid: 'ed-1' })
+      .setIssuer(ATTESTER)
+      .setSubject(CLIENT_ID)
+      .setExpirationTime(NOW_S + 3600)
+      .sign(edAttester.privateKey);
+    const popJwt = await new SignJWT({ jti: crypto.randomUUID() })
+      .setProtectedHeader({ alg: 'EdDSA', typ: 'oauth-client-attestation-pop+jwt' })
+      .setAudience(ISSUER)
+      .setIssuedAt(NOW_S)
+      .sign(edInstance.privateKey);
+    const outcome = await verifyClientAttestation({
+      headers: new Headers({
+        'OAuth-Client-Attestation': att,
+        'OAuth-Client-Attestation-PoP': popJwt,
+      }),
+      clientId: CLIENT_ID,
+      issuer: ISSUER,
+      attesterKey: iss => (edAttesters.status === 'ready' ? edAttesters.keyOf(iss) : null),
+      now: NOW,
+    });
+    expect(outcome).toEqual({ status: 'valid', clientId: CLIENT_ID, attester: ATTESTER });
   });
 
   it('rejects an expired attestation and a stale PoP', async () => {
@@ -245,6 +295,9 @@ describe('clientAttestationRefusal', () => {
       undefined
     );
     expect(unconfigured?.status).toBe(401);
+    expect(unconfigured?.headers.get('WWW-Authenticate')).toBe(
+      'OAuth-Client-Attestation realm="uts", error="invalid_client"'
+    );
     expect(await unconfigured?.json()).toMatchObject({ error: 'invalid_client' });
     const wrongIssuer = await clientAttestationRefusal(
       await request(true),

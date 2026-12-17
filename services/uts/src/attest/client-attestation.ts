@@ -20,7 +20,8 @@ import { z } from 'zod';
  * attester UTS trusts, binds `client_id` (`sub`) to an instance key (`cnf.jwk`); the PoP JWT,
  * signed by that key, proves possession for this authorization server (`aud`) right now (`iat`).
  * The existing `UTS_ATTESTATION_PARAMS` form-parameter path stays the mobile gate; this module
- * only verifies the header pair.
+ * only verifies the header pair. The PoP `jti` is not recorded: a PoP stays usable for its
+ * `CLIENT_ATTESTATION_POP_MAX_AGE_SECONDS` window, and only to this issuer and this `client_id`.
  */
 
 /** The JWS algorithms UTS accepts on both JWTs, as the metadata publishes them. */
@@ -125,7 +126,8 @@ const AttestationClaimsSchema = z.object({
 /** Draft-11 section 5.1 drops `iss` from the PoP; one a client still sends must name itself. */
 const PopClaimsSchema = z.object({
   iss: z.string().min(1).optional(),
-  aud: z.union([z.string(), z.array(z.string())]),
+  /** UTS alone: a PoP that names any other audience beside it could be replayed there. */
+  aud: z.union([z.string(), z.tuple([z.string()])]),
   iat: z.number(),
   jti: z.string().min(1),
   challenge: z.string().optional(),
@@ -230,6 +232,8 @@ export async function verifyClientAttestation(
   if (popClaims.data.iat > Math.floor(now.getTime() / 1000) + CLOCK_TOLERANCE_SECONDS) {
     return invalid('client attestation PoP iat is in the future');
   }
+  const aud = typeof popClaims.data.aud === 'string' ? popClaims.data.aud : popClaims.data.aud[0];
+  if (aud !== input.issuer) return invalid('client attestation PoP aud is not the issuer');
   if (popClaims.data.iss !== undefined && popClaims.data.iss !== input.clientId) {
     return invalid('client attestation PoP iss is not client_id');
   }

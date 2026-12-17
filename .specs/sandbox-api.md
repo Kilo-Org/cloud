@@ -201,6 +201,20 @@ environment or profile pass through as given.
 9. The Worker MUST NOT send a repository token to the Sandbox DO. A token it
    reads to authorize a repository or find its default branch MUST stay in the
    Worker.
+10. An environment builder, the machine that builds a saved repository
+    environment, MUST receive only placeholder aliases for its repositories on
+    every provider. The environment's build object MUST own one grant per
+    build and persist it before the first alias leaves the object. A repeated
+    input request MUST return the same aliases.
+11. A builder grant MUST be bound to its build, the build's allocation and
+    actor, the exact owning organization, and the builder machine. Admission
+    MUST refuse an alias of another build or another machine, and an alias of
+    a build that is no longer preparing or has passed its deadline.
+12. The builder MUST retire its grant before it reports a ready build. A ready
+    report while an alias can still resolve MUST fail the build. A renewal
+    that finishes after the retirement MUST NOT restore the grant. A build
+    that received no aliases has no grant to retire. A repository URL that no
+    alias can serve MUST fail the build at once, as not retryable.
 
 ### Sandbox allocation precedence
 
@@ -375,6 +389,13 @@ allocation:
    credentials yet.
 
 ## Changelog
+
+### 2026-12-17 -- Environment builders use aliases
+
+- Added rules 10 to 12 to *Repository credentials*: environment builders on
+  every provider receive only placeholder aliases. The build object owns one
+  grant per build, admission binds it to the build and its machine, and the
+  builder retires it before a ready report.
 
 ### 2026-12-17 -- Chats use the workspace grant
 

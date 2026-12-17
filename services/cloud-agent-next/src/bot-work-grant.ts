@@ -149,18 +149,20 @@ async function verifyLaunchClaims(
   scope: string,
   ctx: SecretsExecutionContext | undefined
 ) {
-  const waitUntil =
-    ctx === undefined ? undefined : (promise: Promise<unknown>) => ctx.waitUntil(promise);
   const verify = () =>
     verifierFor(env, workerAudience).verify(
       `Bearer ${token}`,
       { issuer: 'uts', scope, requiresSession: true },
-      waitUntil === undefined ? undefined : { waitUntil }
+      { waitUntil: promise => ctx?.waitUntil(promise) }
     );
   const result =
-    waitUntil === undefined
+    ctx === undefined
       ? await verify()
-      : await runWithFeedAuthWaitUntil(cloudAgentFeedEnv(env).feedAuth, waitUntil, verify);
+      : await runWithFeedAuthWaitUntil(
+          cloudAgentFeedEnv(env).feedAuth,
+          promise => ctx.waitUntil(promise),
+          verify
+        );
   if (!result.ok) {
     if (result.status === 503) throw botDependencyUnavailable();
     throw botGrantDenied();

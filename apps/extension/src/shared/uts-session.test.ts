@@ -1,4 +1,4 @@
-/* eslint-disable max-lines, vitest/max-expects, vitest/no-conditional-in-test -- one suite covers the extension session's commit, refresh and per-scope token supply */
+/* eslint-disable max-lines, vitest/max-expects, vitest/no-conditional-in-test, promise/avoid-new, promise/always-return, promise/no-multiple-resolved, promise/prefer-await-to-then, typescript/prefer-promise-reject-errors -- one suite covers the extension session's commit, refresh and batched per-scope token supply; the fake lock queue needs raw promises */
 import { UTS_REFRESH_TOKEN_PREFIX, encodeBase64Url } from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
@@ -14,6 +14,7 @@ import type { UtsSessionStatus } from './uts-session';
 import { generateDeviceKey } from './uts-auth-wire';
 import type { readSession, writeSession } from './uts-session-store';
 import { UTS_TARGETS } from './uts-target';
+import { EXTENSION_UTS_SCOPE_LIST } from './uts-scopes';
 
 const store = vi.hoisted(() => ({
   readSession: vi.fn<typeof readSession>(),
@@ -152,6 +153,161 @@ function lockRequest(
     throw new Error('Expected a lock function');
   }
   return work();
+}
+
+interface LockEntry {
+  readonly cleanup: () => void;
+  readonly reject: (reason: AbortSignal['reason']) => void;
+  readonly resolve: (value: unknown) => void;
+  readonly signal: AbortSignal;
+  readonly work: () => Promise<unknown>;
+}
+
+function installLockQueue(): void {
+  const queues = new Map<string, LockEntry[]>();
+  const active = new Set<string>();
+  const scheduled = new Set<string>();
+
+  const flushNow = (name: string): void => {
+    if (active.has(name)) {
+      return;
+    }
+    const queue = queues.get(name);
+    // eslint-disable-next-line no-unmodified-loop-condition -- entries are shifted from the queue in the loop body.
+    while (queue !== undefined && queue.length > 0) {
+      const entry = queue.shift();
+      if (entry === undefined) {
+        break;
+      }
+      if (entry.signal.aborted) {
+        entry.reject(entry.signal.reason);
+        // eslint-disable-next-line no-continue -- next queued lock holder.
+        continue;
+      }
+      active.add(name);
+      entry.cleanup();
+      let result: Promise<unknown> = Promise.resolve();
+      try {
+        result = Promise.resolve(entry.work());
+      } catch (error) {
+        active.delete(name);
+        entry.reject(error);
+        // eslint-disable-next-line no-continue -- next queued lock holder.
+        continue;
+      }
+      void result.then(entry.resolve, entry.reject).finally(() => {
+        active.delete(name);
+        flush(name);
+      });
+      return;
+    }
+    queues.delete(name);
+  };
+
+  const flush = (name: string): void => {
+    if (active.has(name) || scheduled.has(name)) {
+      return;
+    }
+    const queue = queues.get(name);
+    if (queue === undefined || queue.length === 0) {
+      queues.delete(name);
+      return;
+    }
+    scheduled.add(name);
+    queueMicrotask(() => {
+      scheduled.delete(name);
+      flushNow(name);
+    });
+  };
+
+  const request = (
+    name: string,
+    input: { signal: AbortSignal } | (() => Promise<unknown>),
+    work?: () => Promise<unknown>
+  ): Promise<unknown> => {
+    if (typeof input === 'function') {
+      return input();
+    }
+    if (work === undefined) {
+      throw new Error('Expected a lock function');
+    }
+    const { signal } = input;
+    return new Promise((resolve, reject) => {
+      if (signal.aborted) {
+        reject(signal.reason);
+        return;
+      }
+      function onAbort(): void {
+        const queue = queues.get(name);
+        const index = queue?.indexOf(entry) ?? -1;
+        if (index === -1) {
+          return;
+        }
+        queue?.splice(index, 1);
+        entry.reject(signal.reason);
+        flush(name);
+      }
+      const cleanup = (): void => {
+        signal.removeEventListener('abort', onAbort);
+      };
+      const entry: LockEntry = {
+        cleanup,
+        reject: reason => {
+          cleanup();
+          reject(reason);
+        },
+        resolve: value => {
+          cleanup();
+          resolve(value);
+        },
+        signal,
+        work,
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      const queue = queues.get(name) ?? [];
+      queue.push(entry);
+      queues.set(name, queue);
+      flush(name);
+    });
+  };
+  vi.stubGlobal('navigator', { locks: { request } });
+}
+
+function scopedTokenFetcher(requests: string[][], grantId: string): typeof fetch {
+  return async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    switch (new URL(request.url).pathname) {
+      case '/token': {
+        const body = new URLSearchParams(await request.text());
+        const scopes = (body.get('scope') ?? '').split(' ').filter(Boolean);
+        requests.push(scopes);
+        const issued = scopes.map(tokenScope => ({
+          access_token: accessToken('development', grantId, tokenScope),
+          audience: tokenScope.slice(0, tokenScope.indexOf(':')),
+          expires_in: 600,
+          scope: tokenScope,
+          token_type: 'Bearer' as const,
+        }));
+        const [first] = issued;
+        if (first === undefined) {
+          throw new Error('expected at least one scope');
+        }
+        return Response.json({
+          access_token: first.access_token,
+          expires_in: 600,
+          issued_tokens: issued,
+          scope: first.scope,
+          token_type: 'Bearer',
+        });
+      }
+      case '/api/profile': {
+        return Response.json({ user: { email: 'synthetic@example.test', id: subject } });
+      }
+      default: {
+        throw new Error('Unexpected request');
+      }
+    }
+  };
 }
 
 const sessions = new Map<string, Awaited<ReturnType<typeof readSession>>>();
@@ -454,6 +610,238 @@ describe('extension account session commitment', () => {
     await expect(signOutUts(production, null)).resolves.toStrictEqual({ kind: 'signedOut' });
     expect(network.urls).toStrictEqual([`${production.issuer}/revoke`]);
     expect(sessions.has('production')).toBe(false);
+    expect(sessions.has('development')).toBe(true);
+  });
+});
+
+describe('batched access token supply', () => {
+  const startupScopes = [
+    'kilo-api:cloud-agent.session-history.hydrate',
+    'kilo-api:cloud-agent.sessions.read',
+    'kilo-gateway:inference',
+    'kilo-api:model-preferences.read',
+    'kilo-api:organizations.read',
+    'kilo-api:profile.read',
+  ];
+
+  async function installActiveGrant(grantId: string): Promise<void> {
+    sessions.set('development', {
+      account: { grantId, subject },
+      keys: await generateDeviceKey(),
+      kind: 'active',
+      refreshToken: canonical,
+    });
+  }
+
+  it('warms every sidepanel startup scope in one check-in mint', async context => {
+    setup(context);
+    const grantId = crypto.randomUUID();
+    await installActiveGrant(grantId);
+    const requests: string[][] = [];
+    vi.stubGlobal('fetch', scopedTokenFetcher(requests, grantId));
+
+    expectSignedIn(
+      await checkUtsSession(dev, new AbortController().signal),
+      'synthetic@example.test'
+    );
+
+    expect(UTS_CHECK_IN_SCOPES).toHaveLength(startupScopes.length);
+    expect(UTS_CHECK_IN_SCOPES.length).toBeLessThanOrEqual(8);
+    expect(new Set(UTS_CHECK_IN_SCOPES)).toStrictEqual(new Set(startupScopes));
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.toSorted()).toStrictEqual([...startupScopes].toSorted());
+  });
+
+  it('coalesces concurrent token requests into one locked read and one deduplicated mint', async context => {
+    setup(context);
+    installLockQueue();
+    const grantId = crypto.randomUUID();
+    await installActiveGrant(grantId);
+    const requests: string[][] = [];
+    vi.stubGlobal('fetch', scopedTokenFetcher(requests, grantId));
+    const account = { grantId, subject };
+    const { signal } = new AbortController();
+    const writeScope = 'kilo-api:cloud-agent.sessions.write';
+    const searchScope = 'kilo-api:exa.search';
+
+    const [first, second, third] = await Promise.all([
+      utsAccessToken(dev, writeScope, { account, signal }),
+      utsAccessToken(dev, searchScope, { account, signal }),
+      utsAccessToken(dev, writeScope, { account, signal }),
+    ]);
+
+    expect(first).toBe(third);
+    expect(second).not.toBe(first);
+    expect(store.readSession.mock.calls).toStrictEqual([['development']]);
+    expect(requests).toStrictEqual([[writeScope, searchScope]]);
+  });
+
+  it('splits more than eight uncached scopes into bounded mint requests', async context => {
+    setup(context);
+    installLockQueue();
+    const grantId = crypto.randomUUID();
+    await installActiveGrant(grantId);
+    const requests: string[][] = [];
+    vi.stubGlobal('fetch', scopedTokenFetcher(requests, grantId));
+    const account = { grantId, subject };
+    const { signal } = new AbortController();
+
+    const tokens = await Promise.all(
+      EXTENSION_UTS_SCOPE_LIST.map(tokenScope =>
+        utsAccessToken(dev, tokenScope, { account, signal })
+      )
+    );
+
+    expect(tokens).toHaveLength(EXTENSION_UTS_SCOPE_LIST.length);
+    expect(EXTENSION_UTS_SCOPE_LIST.length).toBeGreaterThan(8);
+    expect(requests.map(scopes => scopes.length)).toStrictEqual([8, 1]);
+    expect(requests.flat().toSorted()).toStrictEqual([...EXTENSION_UTS_SCOPE_LIST].toSorted());
+  });
+
+  it('rejects an aborted caller without aborting or minting for its sibling', async context => {
+    setup(context);
+    installLockQueue();
+    const grantId = crypto.randomUUID();
+    await installActiveGrant(grantId);
+    const requests: string[][] = [];
+    vi.stubGlobal('fetch', scopedTokenFetcher(requests, grantId));
+    const account = { grantId, subject };
+    const aborted = new AbortController();
+    const writeScope = 'kilo-api:cloud-agent.sessions.write';
+    const searchScope = 'kilo-api:exa.search';
+
+    const first = utsAccessToken(dev, writeScope, { account, signal: aborted.signal });
+    const second = utsAccessToken(dev, searchScope, {
+      account,
+      signal: new AbortController().signal,
+    });
+    aborted.abort();
+
+    await expect(first).rejects.toMatchObject({ name: 'AbortError' });
+    await expect(second).resolves.toStrictEqual(expect.any(String));
+    expect(requests).toStrictEqual([[searchScope]]);
+  });
+
+  it('cancels a queued batch without minting when every waiter aborts', async context => {
+    setup(context);
+    installLockQueue();
+    const grantId = crypto.randomUUID();
+    await installActiveGrant(grantId);
+    const requests: string[][] = [];
+    vi.stubGlobal('fetch', scopedTokenFetcher(requests, grantId));
+    const account = { grantId, subject };
+    const firstAbort = new AbortController();
+    const secondAbort = new AbortController();
+
+    const first = utsAccessToken(dev, 'kilo-api:cloud-agent.sessions.write', {
+      account,
+      signal: firstAbort.signal,
+    });
+    const second = utsAccessToken(dev, 'kilo-api:exa.search', {
+      account,
+      signal: secondAbort.signal,
+    });
+    firstAbort.abort();
+    secondAbort.abort();
+
+    await expect(first).rejects.toMatchObject({ name: 'AbortError' });
+    await expect(second).rejects.toMatchObject({ name: 'AbortError' });
+    await Promise.resolve();
+    expect(requests).toStrictEqual([]);
+    expect(store.readSession).not.toHaveBeenCalled();
+  });
+
+  it('never merges concurrent token requests from different account identities', async context => {
+    setup(context);
+    installLockQueue();
+    const grantId = crypto.randomUUID();
+    await installActiveGrant(grantId);
+    const requests: string[][] = [];
+    vi.stubGlobal('fetch', scopedTokenFetcher(requests, grantId));
+    const staleGrantId = crypto.randomUUID();
+
+    const activeToken = utsAccessToken(dev, 'kilo-api:cloud-agent.sessions.write', {
+      account: { grantId, subject },
+      signal: new AbortController().signal,
+    });
+    const staleToken = utsAccessToken(dev, 'kilo-api:exa.search', {
+      account: { grantId: staleGrantId, subject },
+      signal: new AbortController().signal,
+    });
+
+    await expect(staleToken).rejects.toMatchObject({ reason: 'expired' });
+    await expect(activeToken).resolves.toStrictEqual(expect.any(String));
+    expect(requests).toStrictEqual([['kilo-api:cloud-agent.sessions.write']]);
+    expect(sessions.has('development')).toBe(true);
+  });
+
+  it('clears the cached tokens and stored session once when a batched mint expires', async context => {
+    setup(context);
+    installLockQueue();
+    const grantId = crypto.randomUUID();
+    await installActiveGrant(grantId);
+    const record = sessions.get('development');
+    if (record === undefined) {
+      throw new Error('expected an active session');
+    }
+    const warmRequests: string[][] = [];
+    vi.stubGlobal('fetch', scopedTokenFetcher(warmRequests, grantId));
+    expectSignedIn(
+      await checkUtsSession(dev, new AbortController().signal),
+      'synthetic@example.test'
+    );
+    expect(warmRequests).toHaveLength(1);
+    store.writeSession.mockClear();
+
+    const tokenCalls: string[] = [];
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      tokenCalls.push(request.url);
+      return Promise.resolve(Response.json({ error: 'invalid_grant' }, { status: 400 }));
+    });
+    const account = { grantId, subject };
+    const { signal } = new AbortController();
+    const results = await Promise.allSettled([
+      utsAccessToken(dev, 'kilo-api:cloud-agent.sessions.write', { account, signal }),
+      utsAccessToken(dev, 'kilo-api:exa.search', { account, signal }),
+    ]);
+
+    expect(tokenCalls).toHaveLength(1);
+    expect(results).toMatchObject([
+      { reason: { reason: 'expired' }, status: 'rejected' },
+      { reason: { reason: 'expired' }, status: 'rejected' },
+    ]);
+    expect(store.writeSession.mock.calls).toStrictEqual([['development']]);
+    expect(sessions.has('development')).toBe(false);
+
+    sessions.set('development', record);
+    const afterRequests: string[][] = [];
+    vi.stubGlobal('fetch', scopedTokenFetcher(afterRequests, grantId));
+    await utsAccessToken(dev, 'kilo-api:profile.read', { account, signal });
+    expect(afterRequests).toStrictEqual([['kilo-api:profile.read']]);
+  });
+
+  it('rejects every waiter without clearing the grant on a non-expiry mint failure', async context => {
+    setup(context);
+    installLockQueue();
+    const grantId = crypto.randomUUID();
+    await installActiveGrant(grantId);
+    vi.stubGlobal('fetch', () =>
+      Promise.resolve(Response.json({ error: 'server_error' }, { status: 503 }))
+    );
+    const account = { grantId, subject };
+    const { signal } = new AbortController();
+
+    const results = await Promise.allSettled([
+      utsAccessToken(dev, 'kilo-api:cloud-agent.sessions.write', { account, signal }),
+      utsAccessToken(dev, 'kilo-api:exa.search', { account, signal }),
+    ]);
+
+    expect(results).toMatchObject([
+      { reason: { reason: 'issuer' }, status: 'rejected' },
+      { reason: { reason: 'issuer' }, status: 'rejected' },
+    ]);
+    expect(store.writeSession).not.toHaveBeenCalled();
     expect(sessions.has('development')).toBe(true);
   });
 });

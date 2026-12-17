@@ -464,7 +464,10 @@ Cloudflare Workers Secret Syncs (`cloudflare-workers`) sync both Worker secrets 
 `/sts-broker-callers`: `STS_BROKER_CALLER_HMAC_KEY` for each caller and
 `STS_BROKER_CALLER_HMAC_KEYS` for STS. The STS secret is a JSON map
 `{"<workload>": "<key>" | ["<current>", "<previous>"]}`. STS never delivers these keys in a bundle
-or logs them or the proofs.
+or logs them or the proofs. `sts.broker.caller_verified` carries the event, caller, method,
+environment and `keySlot` (`current` or `previous`); `sts.broker.caller_refused` adds only a fixed
+`reason` (`caller_unconfigured`, `missing_proof` or `invalid_proof`); `sts.broker.caller_key_invalid`
+carries the event and, for a malformed workload, caller, method and environment.
 
 STS refuses a missing or invalid proof, a caller without a usable key, or a missing or malformed
 key map before any bundle, signer or ledger hop. A malformed map refuses all callers; a malformed
@@ -472,9 +475,141 @@ key entry refuses only that workload. Every environment, local development and t
 requires the key map and a valid proof. The local development stack generates a synthetic key per
 local caller and writes both secrets for `sts-local` and each local Worker.
 
-To rotate one workload's key, sync its map entry to `["<new>", "<old>"]` on STS first. Then sync
-the new `STS_BROKER_CALLER_HMAC_KEY` to the caller. Wait for old caller isolates to drain before
-removing the previous key from the STS map.
+`sts.broker.caller_refused` has three causes by design: a caller whose key is not in the map
+(`reason: caller_unconfigured`), a missing proof (`reason: missing_proof`), and a present proof
+that does not match a configured key (`reason: invalid_proof`). None is ever suppressed or
+accepted during a key mismatch.
+
+**Checking a key change.** A secret write ships one new Worker version, but running STS and
+caller isolates, including Durable Object instances, can keep serving older versions for minutes.
+A mixed-version pair can refuse live calls:
+
+- an old STS version whose map entry does not hold the caller's new key refuses the new-key proof
+  (`reason: invalid_proof`);
+- a new STS map entry that does not hold a key a live caller presents, or a one-sided caller key
+  write the map does not carry, refuses that proof (`reason: invalid_proof`);
+- removing a workload's map entry refuses its calls (`reason: caller_unconfigured`); a missing
+  caller key or proof refuses with `reason: missing_proof`; a proof the map cannot verify refuses
+  with `reason: invalid_proof`.
+
+Separate the unbounded failure check from the bounded phase drain checks:
+
+- **Rollout failure check**: over the whole rollout window, from the first write of the change
+  to now, require `refused == 0` and `key_invalid == 0`. Expected old-key
+  (`previous_get_bundle`) rows while old versions drain do not belong in this check's pass
+  condition, but they must not hide a refusal or malformed configuration. A refusal or malformed
+  configuration anywhere in this window fails the change.
+- **Bounded phase drain window**: after each specific write, wait for the old versions to drain,
+  then evaluate a bounded recent window ending now (at least 10 minutes, starting no earlier than
+  that write, and not longer than 30 minutes; extend the wait rather than the window if traffic
+  is quiet). Within this window require only the script version created by that write (no older
+  STS or caller `ScriptVersion.ID`), the key-slot values expected for that phase below, and
+  `refused == 0`, `key_invalid == 0`. If the window has no real traffic or the caller emits no
+  logpush rows, the drain gate does not pass and you must keep both keys in the map.
+
+Run the count query with API time bounds for the window being checked: rollout window for the
+failure check, bounded phase window for the drain gate. It counts `getBundle` traffic
+specifically: a mint does not prove secret reads survive. Top-level configuration failure logs
+`sts.broker.caller_key_invalid` without a caller field, so count it independently of the
+workload filter:
+
+```apl
+['cloudflare-logpush']
+| where ScriptName == 'sts' and EventType == 'worker_rpc'
+| mv-expand Logs
+| extend r = parse_json(tostring(Logs.Message[1]))
+| where tostring(r.event) startswith 'sts.broker.'
+| summarize
+    verified_get_bundle=countif(tostring(r.caller) == '<workload>' and tostring(r.method) == 'getBundle' and tostring(r.event) == 'sts.broker.caller_verified'),
+    current_get_bundle=countif(tostring(r.caller) == '<workload>' and tostring(r.method) == 'getBundle' and tostring(r.event) == 'sts.broker.caller_verified' and tostring(r.keySlot) == 'current'),
+    previous_get_bundle=countif(tostring(r.caller) == '<workload>' and tostring(r.method) == 'getBundle' and tostring(r.event) == 'sts.broker.caller_verified' and tostring(r.keySlot) == 'previous'),
+    refused=countif(tostring(r.caller) == '<workload>' and tostring(r.event) == 'sts.broker.caller_refused'),
+    key_invalid=countif(tostring(r.event) == 'sts.broker.caller_key_invalid')
+```
+
+Confirm the STS and caller script versions in the same bounded phase window:
+
+```apl
+['cloudflare-logpush']
+| where ScriptName == 'sts' or ScriptName == '<workload>'
+| summarize rows=count(), last=max(_time) by ScriptName, version=tostring(['ScriptVersion.ID'])
+```
+
+An older STS or caller version still receiving traffic in that window means the phase has not
+drained; wait and repeat. A `getBundle` on a representative existing session/Durable Object
+(resume or act on a session that existed before the change, not only a fresh canary) must verify
+with the expected slot before dropping the previous key.
+
+**Changing or rotating an existing key.** A bulk map rewrite that puts entries on keys callers do
+not present, or a caller-side write the map does not carry yet, makes those old- or new-key
+proofs invalid at once and refuses live calls. Never write a map that drops entries still in use;
+stage both keys and wait for each phase:
+
+1. Set the workload's `STS_BROKER_CALLER_HMAC_KEYS` entry to `["<new>", "<old>"]` in one write
+   (current first, previous second). Never replace an existing single-key entry with a single new
+   key, and never write a per-workload key map that drops entries still in use. Start the rollout
+   failure check at this write.
+   Before switching the caller key, wait for the STS phase to drain: the bounded phase window
+   after this write must show only the STS `ScriptVersion.ID` created by it, zero `refused`,
+   zero `key_invalid`, and old-key callers verifying in the `previous` slot
+   (`previous_get_bundle > 0`, `current_get_bundle == 0` during the drain window).
+   An old STS version still serving holds only the old key and refuses the new-key proof.
+2. Only after that STS phase drain passes, replace the same workload's
+   `STS_BROKER_CALLER_HMAC_KEY` with `<new>`. Tools that write only one side of this pair create
+   the mismatch themselves; no write may happen without the other.
+   Then run the caller phase drain window after this write: only the STS version from step 1 and
+   the caller `ScriptVersion.ID` created by this write, `current_get_bundle > 0`,
+   `previous_get_bundle == 0`, `refused == 0`, `key_invalid == 0`, and a current-key `getBundle`
+   through representative existing sessions. Only then drop `<old>`.
+3. Drop `<old>` from the map entry (`[<new>]`). Keep the rollout failure check `refused == 0`,
+   `key_invalid == 0`. Run the post-drop phase drain window after this write: only the STS
+   version created by the drop, only the caller version from step 2, `current_get_bundle > 0`,
+   `previous_get_bundle == 0`, `refused == 0`, `key_invalid == 0`. If any refusal or malformed
+   configuration appears, roll back with both keys accepted as below rather than reverting the
+   caller against a map that lacks its live key.
+
+**First-time provisioning.** STS requires a proof in every environment, and a new workload has no
+previous key or existing-session traffic, so the rotation phase checks above do not apply
+(`previous_get_bundle` and existing-session `getBundle` checks cannot pass). Use this gate:
+
+1. Sync the STS map entry `["<new>"]` (keeping other workload entries) and the caller's
+   `STS_BROKER_CALLER_HMAC_KEY = <new>`.
+2. Wait until the STS `ScriptVersion.ID` created by the map write and the caller
+   `ScriptVersion.ID` created by the caller write are the only versions serving for their
+   Workers.
+3. Send controlled `getBundle` calls (a canary or test session of that workload, with no live
+   user traffic): require `sts.broker.caller_verified` with `keySlot: current`, `refused == 0`,
+   `key_invalid == 0`, and the same call returning `status: ok` with every required secret of
+   that workload present (including `NEXTAUTH_SECRET` for cloud-agent-next). Record only the
+   outcome (status and which required names were present), never secret values. Only then
+   enable live traffic, and keep the rollout failure check (`refused == 0`, `key_invalid == 0`)
+   for a bounded window after enabling live traffic.
+
+A `denied` or `unavailable` bundle, a missing required secret, or a refused or one-sided sync
+(`caller_unconfigured` when the map lacks the caller's entry, `missing_proof` when the caller
+has no key yet, `invalid_proof` when its proof does not match the map) keeps live traffic
+disabled; finish the missing side and repeat the gate, or apply the rollback rules below.
+
+**Rollback when refusals or malformed configuration appear.** Recovery is judged only in a
+bounded window after the target STS version is the only version serving; the map must accept
+every key a live caller version can present. Recover in this order:
+
+1. Make the map accept every key a live caller version can present and well-formed: rotation uses
+   `["<new>", "<old>"]`; repair a malformed map preserving the other workload entries (a
+   first-time provisioning entry uses `["<new>"]`).
+2. The target STS version is the `ScriptVersion.ID` created by the last write in step 1. If no
+   write was needed, it is the STS `ScriptVersion.ID` that serves the valid map now. Wait until it
+   is the only STS version serving.
+3. Refusals before that point stay visible as incident evidence and do not fail the rollback.
+   Recovery passes on a bounded window (10-30 minutes) that starts after the target version is the
+   only STS version serving: `refused == 0`, `key_invalid == 0`, and getBundle traffic present.
+4. Only then revert the caller if needed: a rotation sets `STS_BROKER_CALLER_HMAC_KEY` back to
+   `<old>` while the map still holds both keys. Remove a key from the map only after callers that
+   present it drained.
+
+A malformed top-level map refuses every broker call (`sts.broker.caller_key_invalid`);
+one workload's malformed entry refuses only that workload, so a typo on a canary cannot knock out
+unrelated workloads.
 
 ## Configuration
 

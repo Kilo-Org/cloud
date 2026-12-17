@@ -2,7 +2,8 @@ import {
   BrokerCallerKeySchema,
   WorkloadNameSchema,
   importBrokerCallerKey,
-  verifyBrokerCallerProofWithKeys,
+  matchBrokerCallerProofWithKeys,
+  type BrokerCallerKeySlot,
   type BrokerMethod,
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
@@ -17,7 +18,15 @@ type BrokerCallerConfig =
       malformedWorkloads: ReadonlySet<string>;
     };
 
-type BrokerCallerVerdict = { mode: 'verified' } | { mode: 'refused' };
+export type BrokerCallerRefusedReason =
+  | 'caller_unconfigured'
+  | 'missing_proof'
+  | 'invalid_proof'
+  | 'config_invalid';
+
+type BrokerCallerVerdict =
+  | { mode: 'verified'; keySlot: BrokerCallerKeySlot }
+  | { mode: 'refused'; reason: BrokerCallerRefusedReason };
 
 const CallerKeysSchema = z.union([
   BrokerCallerKeySchema.transform(key => [key]),
@@ -168,29 +177,37 @@ export async function verifyBrokerCaller(
   if (rawKeys === undefined) {
     clearCachedConfig();
     logInvalidConfig();
-    return { mode: 'refused' };
+    return { mode: 'refused', reason: 'config_invalid' };
   }
   const parsed = await brokerCallerConfig(rawKeys);
   if (parsed.kind === 'malformed') {
     logInvalidConfig();
-    return { mode: 'refused' };
+    return { mode: 'refused', reason: 'config_invalid' };
   }
   if (parsed.malformedWorkloads.has(caller)) {
     logMalformedWorkload(caller, method, environment);
-    return { mode: 'refused' };
+    return { mode: 'refused', reason: 'config_invalid' };
   }
   const keys = parsed.keys.get(caller);
-  if (
-    keys !== undefined &&
-    (await verifyBrokerCallerProofWithKeys(keys, method, environment, caller, presented, nowMs))
-  ) {
-    console.info('sts: broker caller proof verified', {
-      event: 'sts.broker.caller_verified',
-      caller,
+  if (keys !== undefined) {
+    const keySlot = await matchBrokerCallerProofWithKeys(
+      keys,
       method,
       environment,
-    });
-    return { mode: 'verified' };
+      caller,
+      presented,
+      nowMs
+    );
+    if (keySlot !== null) {
+      console.info('sts: broker caller proof verified', {
+        event: 'sts.broker.caller_verified',
+        caller,
+        method,
+        environment,
+        keySlot,
+      });
+      return { mode: 'verified', keySlot };
+    }
   }
   const reason =
     keys === undefined
@@ -205,5 +222,5 @@ export async function verifyBrokerCaller(
     environment,
     reason,
   });
-  return { mode: 'refused' };
+  return { mode: 'refused', reason };
 }

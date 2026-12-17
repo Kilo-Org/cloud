@@ -167,20 +167,20 @@ export async function mintBrokerCallerProof(
   );
 }
 
-/**
- * Verifies one presented caller proof against pre-imported non-extractable HMAC keys (current
- * first, then the previous key during a rotation) in the current bucket or one bucket either
- * side. Every malformed input answers `false`, never a throw.
- */
-export async function verifyBrokerCallerProofWithKeys(
-  keys: readonly CryptoKey[],
+/** Which configured key verified a presented proof: index 0 is current, index 1 is previous. */
+export type BrokerCallerKeySlot = 'current' | 'previous';
+
+type ImportedBrokerCallerKey = { key: CryptoKey; slot: BrokerCallerKeySlot };
+
+async function matchImportedBrokerCallerProof(
+  keys: readonly ImportedBrokerCallerKey[],
   method: BrokerMethod,
   environment: StsEnvironment,
   caller: string,
   presented: unknown,
-  nowMs: number = Date.now()
-): Promise<boolean> {
-  if (keys.length === 0) return false;
+  nowMs: number
+): Promise<BrokerCallerKeySlot | null> {
+  if (keys.length === 0) return null;
   const parsedMethod = BrokerMethodSchema.safeParse(method);
   const parsedEnvironment = StsEnvironmentSchema.safeParse(environment);
   const parsedCaller = WorkloadNameSchema.safeParse(caller);
@@ -191,32 +191,112 @@ export async function verifyBrokerCallerProofWithKeys(
     !parsedCaller.success ||
     !parsedPresented.success
   ) {
-    return false;
+    return null;
   }
   const presentedBytes = base64urlToBytes(parsedPresented.data);
   const bucket = Math.floor(nowMs / BROKER_CALLER_BUCKET_MS);
-  for (const cryptoKey of keys) {
+  for (const { key, slot } of keys) {
     for (const offset of [0, -1, 1]) {
       const expected = await signBrokerCallerMessage(
-        cryptoKey,
+        key,
         parsedMethod.data,
         parsedEnvironment.data,
         parsedCaller.data,
         bucket + offset
       );
       if (constantTimeEqual(expected, presentedBytes)) {
-        return true;
+        return slot;
       }
     }
   }
-  return false;
+  return null;
+}
+
+/**
+ * Verifies one presented caller proof against pre-imported non-extractable HMAC keys (current
+ * first, then the previous key during a rotation) in the current bucket or one bucket either
+ * side, answering the slot that matched or `null`. Every malformed input answers `null`,
+ * never a throw.
+ */
+export async function matchBrokerCallerProofWithKeys(
+  keys: readonly CryptoKey[],
+  method: BrokerMethod,
+  environment: StsEnvironment,
+  caller: string,
+  presented: unknown,
+  nowMs: number = Date.now()
+): Promise<BrokerCallerKeySlot | null> {
+  return matchImportedBrokerCallerProof(
+    keys.map((key, index) => ({
+      key,
+      slot: index === 0 ? ('current' as const) : ('previous' as const),
+    })),
+    method,
+    environment,
+    caller,
+    presented,
+    nowMs
+  );
+}
+
+/**
+ * Whether one presented caller proof verifies under any of `keys`; see
+ * `matchBrokerCallerProofWithKeys`.
+ */
+export async function verifyBrokerCallerProofWithKeys(
+  keys: readonly CryptoKey[],
+  method: BrokerMethod,
+  environment: StsEnvironment,
+  caller: string,
+  presented: unknown,
+  nowMs: number = Date.now()
+): Promise<boolean> {
+  return (
+    (await matchBrokerCallerProofWithKeys(keys, method, environment, caller, presented, nowMs)) !==
+    null
+  );
 }
 
 /**
  * Verifies one presented caller proof under any of `keys` (current first, then the previous
- * key during a rotation) in the current bucket or one bucket either side. Every malformed
- * input — key, method, environment, caller or proof — answers `false`, never a throw.
+ * key during a rotation) in the current bucket or one bucket either side, answering the slot
+ * that matched or `null`. Every malformed input — key, method, environment, caller or proof —
+ * answers `null`, never a throw.
  */
+export async function matchBrokerCallerProof(
+  keys: string | readonly string[],
+  method: BrokerMethod,
+  environment: StsEnvironment,
+  caller: string,
+  presented: unknown,
+  nowMs: number = Date.now()
+): Promise<BrokerCallerKeySlot | null> {
+  if (
+    !BrokerMethodSchema.safeParse(method).success ||
+    !StsEnvironmentSchema.safeParse(environment).success ||
+    !WorkloadNameSchema.safeParse(caller).success ||
+    !BrokerCallerProofSchema.safeParse(presented).success
+  ) {
+    return null;
+  }
+  const keyList = typeof keys === 'string' ? [keys] : keys;
+  const validKeys = keyList
+    .map((key, index) => ({
+      key,
+      slot: index === 0 ? ('current' as const) : ('previous' as const),
+    }))
+    .filter(entry => BrokerCallerKeySchema.safeParse(entry.key).success);
+  if (validKeys.length === 0) return null;
+  const imported = await Promise.all(
+    validKeys.map(async ({ key, slot }) => ({
+      key: await importBrokerKey(key),
+      slot,
+    }))
+  );
+  return matchImportedBrokerCallerProof(imported, method, environment, caller, presented, nowMs);
+}
+
+/** Whether one presented caller proof verifies under any of `keys`; see `matchBrokerCallerProof`. */
 export async function verifyBrokerCallerProof(
   keys: string | readonly string[],
   method: BrokerMethod,
@@ -225,19 +305,9 @@ export async function verifyBrokerCallerProof(
   presented: unknown,
   nowMs: number = Date.now()
 ): Promise<boolean> {
-  if (
-    !BrokerMethodSchema.safeParse(method).success ||
-    !StsEnvironmentSchema.safeParse(environment).success ||
-    !WorkloadNameSchema.safeParse(caller).success ||
-    !BrokerCallerProofSchema.safeParse(presented).success
-  ) {
-    return false;
-  }
-  const keyList = typeof keys === 'string' ? [keys] : keys;
-  const validKeys = keyList.filter(key => BrokerCallerKeySchema.safeParse(key).success);
-  if (validKeys.length === 0) return false;
-  const cryptoKeys = await Promise.all(validKeys.map(importBrokerKey));
-  return verifyBrokerCallerProofWithKeys(cryptoKeys, method, environment, caller, presented, nowMs);
+  return (
+    (await matchBrokerCallerProof(keys, method, environment, caller, presented, nowMs)) !== null
+  );
 }
 
 /**

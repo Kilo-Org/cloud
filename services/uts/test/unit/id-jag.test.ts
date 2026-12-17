@@ -1,0 +1,331 @@
+import { UTS_ACCOUNT_AUDIENCE, resourceOfAudience } from '@kilocode/uts-contracts';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { authorizationServerMetadata } from '../../src/metadata/authorization-server';
+import { paramsOf } from '../../src/oauth/params';
+import { handleIdJagGrant } from '../../src/oidc-exchange/http-handler';
+import { exchangeIdJagAssertion } from '../../src/oidc-exchange/id-jag';
+import { clearOidcJwksCache, type JwkKey } from '../../src/oidc-exchange/ssrf-jwks';
+
+const UTS_ISSUER = 'https://uts.kiloapps.io';
+const IDP_ISSUER = 'https://idp.acme.example.com';
+const ORG_ID = '11111111-1111-4111-8111-111111111111';
+const BOT = 'bot-sa-22222222-2222-4222-8222-222222222222';
+const GATEWAY_RESOURCE = resourceOfAudience('kilo-gateway');
+
+function base64Url(bytes: Uint8Array): string {
+  let binary = '';
+  for (const b of bytes) binary += String.fromCharCode(b);
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+const json64 = (value: unknown) => base64Url(new TextEncoder().encode(JSON.stringify(value)));
+
+const keyPair = (await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
+  'sign',
+  'verify',
+])) as CryptoKeyPair;
+const publicJwk = (await crypto.subtle.exportKey('jwk', keyPair.publicKey)) as JwkKey;
+publicJwk.kid = 'idp-1';
+publicJwk.use = 'sig';
+
+async function idJag(
+  claims: Record<string, unknown> = {},
+  header: Record<string, unknown> = {}
+): Promise<string> {
+  const now = Math.floor(Date.now() / 1000);
+  const protectedHeader = { alg: 'ES256', kid: 'idp-1', typ: 'oauth-id-jag+jwt', ...header };
+  const payload = {
+    iss: IDP_ISSUER,
+    sub: '00u-alice',
+    aud: UTS_ISSUER,
+    client_id: BOT,
+    resource: GATEWAY_RESOURCE,
+    scope: 'kilo-gateway:inference',
+    jti: crypto.randomUUID(),
+    iat: now,
+    exp: now + 300,
+    ...claims,
+  };
+  const input = `${json64(protectedHeader)}.${json64(payload)}`;
+  const signature = await crypto.subtle.sign(
+    { name: 'ECDSA', hash: 'SHA-256' },
+    keyPair.privateKey,
+    new TextEncoder().encode(input)
+  );
+  return `${input}.${base64Url(new Uint8Array(signature))}`;
+}
+
+function policy(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'pol-idjag',
+    orgId: ORG_ID,
+    botUserId: BOT,
+    name: 'acme okta',
+    issuer: IDP_ISSUER,
+    audience: null,
+    subjectPattern: '00u-*',
+    extraClaims: {},
+    maxTtlSeconds: 300,
+    status: 'active',
+    createdBy: 'u1',
+    createdAt: new Date().toISOString(),
+    revokedAt: null,
+    lastUsedAt: null,
+    ...overrides,
+  };
+}
+
+/** The identity store as the trust-policy reads see it: one select, one `last_used_at` touch. */
+function fakeStore(rows: unknown[]) {
+  const reads = { selects: 0 };
+  const store = {
+    drizzle: async (work: (db: unknown) => Promise<unknown>) =>
+      work({
+        select: () => ({
+          from: () => ({
+            where: async () => {
+              reads.selects++;
+              return rows;
+            },
+          }),
+        }),
+        update: () => ({
+          set: () => ({ where: () => ({ returning: async () => [{ id: 'pol-idjag' }] }) }),
+        }),
+      }),
+  } as never;
+  return { store, reads };
+}
+
+function jwksFetcher() {
+  const calls = { count: 0 };
+  const fetcher = (async (url: string) => {
+    calls.count++;
+    return url.endsWith('/.well-known/openid-configuration')
+      ? new Response(JSON.stringify({ jwks_uri: `${IDP_ISSUER}/jwks` }), { status: 200 })
+      : new Response(JSON.stringify({ keys: [publicJwk] }), { status: 200 });
+  }) as typeof fetch;
+  return { fetcher, calls };
+}
+
+async function exchange(
+  assertion: string,
+  options: { rows?: unknown[]; clientId?: string; scope?: string } = {}
+) {
+  const { store, reads } = fakeStore(options.rows ?? [policy()]);
+  const { fetcher, calls } = jwksFetcher();
+  const minted: unknown[] = [];
+  const result = await exchangeIdJagAssertion({
+    store,
+    utsIssuer: UTS_ISSUER,
+    environment: 'production',
+    request: {
+      assertion,
+      clientId: options.clientId ?? BOT,
+      ...(options.scope === undefined ? {} : { scope: options.scope }),
+    },
+    isServiceAccountActive: async () => 'active',
+    signInferenceToken: async claims => {
+      minted.push(claims);
+      return 'minted-token';
+    },
+    fetchImpl: fetcher,
+  });
+  return { result, minted, jwksFetches: calls.count, selects: reads.selects };
+}
+
+beforeEach(() => clearOidcJwksCache());
+
+describe('ID-JAG JWT bearer grant', () => {
+  it('mints the trusted service account inference token for a valid ID-JAG', async () => {
+    const { result, minted } = await exchange(await idJag());
+    expect(result).toEqual({
+      ok: true,
+      accessToken: 'minted-token',
+      expiresIn: 300,
+      scope: 'kilo-gateway:inference',
+      orgId: ORG_ID,
+      botUserId: BOT,
+      policyId: 'pol-idjag',
+    });
+    expect(minted).toEqual([
+      {
+        sub: BOT,
+        org: ORG_ID,
+        aud: 'kilo-gateway',
+        scope: 'kilo-gateway:inference',
+        expiresInSeconds: 300,
+      },
+    ]);
+  });
+
+  it('refuses an ID-JAG from an issuer no trust policy of the client names, without a JWKS fetch', async () => {
+    const { result, minted, jwksFetches } = await exchange(
+      await idJag({ iss: 'https://evil.example.com' })
+    );
+    expect(result).toMatchObject({ ok: false, status: 400, error: 'invalid_grant' });
+    expect(minted).toEqual([]);
+    expect(jwksFetches).toBe(0);
+  });
+
+  it('refuses a policy pinned to another audience, and a policy whose subject pattern does not match', async () => {
+    const assertion = await idJag();
+    const otherAudience = await exchange(assertion, {
+      rows: [policy({ audience: 'https://other.example.com' })],
+    });
+    expect(otherAudience.result).toMatchObject({ ok: false, error: 'invalid_grant' });
+    expect(otherAudience.jwksFetches).toBe(0);
+
+    const otherSubject = await exchange(assertion, {
+      rows: [policy({ subjectPattern: '00u-bob' })],
+    });
+    expect(otherSubject.result).toMatchObject({ ok: false, error: 'invalid_grant' });
+    expect(otherSubject.minted).toEqual([]);
+  });
+
+  it.each([
+    ['a plain JWT typ', { typ: 'JWT' }],
+    ['no typ', { typ: undefined }],
+    ['an access token typ', { typ: 'at+jwt' }],
+  ])('refuses %s before any store read', async (_name, header) => {
+    const { result, selects, jwksFetches } = await exchange(await idJag({}, header));
+    expect(result).toMatchObject({ ok: false, status: 400, error: 'invalid_grant' });
+    expect(selects).toBe(0);
+    expect(jwksFetches).toBe(0);
+  });
+
+  it.each([
+    ['another audience', { aud: 'https://other.example.com' }],
+    ['an extra audience', { aud: [UTS_ISSUER, 'https://other.example.com'] }],
+    ['an expired assertion', { iat: 1_700_000_000, exp: 1_700_000_300 }],
+    ['no iat', { iat: undefined }],
+    ['no jti', { jti: undefined }],
+    ['another client_id', { client_id: 'bot-sa-33333333-3333-4333-8333-333333333333' }],
+    ['no resource', { resource: undefined }],
+    ['a resource other than the AI gateway', { resource: resourceOfAudience(UTS_ACCOUNT_AUDIENCE) }],
+    ['a scope without gateway inference', { scope: 'openid' }],
+  ])('refuses an ID-JAG with %s', async (_name, claims) => {
+    const { result, minted } = await exchange(await idJag(claims));
+    expect(result).toMatchObject({ ok: false, status: 400, error: 'invalid_grant' });
+    expect(minted).toEqual([]);
+  });
+
+  it('refuses a tampered ID-JAG signature', async () => {
+    const [header, , signature] = (await idJag()).split('.');
+    const forged = `${header}.${json64({
+      iss: IDP_ISSUER,
+      sub: '00u-mallory',
+      aud: UTS_ISSUER,
+      client_id: BOT,
+      resource: GATEWAY_RESOURCE,
+      jti: 'forged',
+      iat: Math.floor(Date.now() / 1000),
+      exp: Math.floor(Date.now() / 1000) + 300,
+    })}.${signature}`;
+    const { result, minted } = await exchange(forged);
+    expect(result).toMatchObject({ ok: false, status: 400, error: 'invalid_grant' });
+    expect(minted).toEqual([]);
+  });
+
+  it('refuses a client that is not a managed service account and a scope beyond gateway inference', async () => {
+    const assertion = await idJag();
+    expect((await exchange(assertion, { clientId: 'kilo-cli' })).result).toMatchObject({
+      ok: false,
+      error: 'invalid_grant',
+    });
+    expect((await exchange(assertion, { scope: 'uts:account' })).result).toMatchObject({
+      ok: false,
+      error: 'invalid_scope',
+    });
+  });
+});
+
+describe('ID-JAG token response', () => {
+  const deps = {
+    config: { endpoints: { issuer: UTS_ISSUER }, environment: 'production' },
+    sign: async () => ({ status: 'signed', tokens: ['minted-token'] }),
+    ports: {
+      orgs: async () => ({ outcome: 'ok', organizations: [{ id: ORG_ID }] }),
+    },
+  } as never;
+
+  it('answers an access token without a refresh token or issued_token_type', async () => {
+    const { store } = fakeStore([policy()]);
+    const { fetcher } = jwksFetcher();
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = fetcher;
+    try {
+      const response = await handleIdJagGrant(
+        new Request(`${UTS_ISSUER}/token`, { method: 'POST' }),
+        paramsOf(
+          new URLSearchParams([
+            ['grant_type', 'urn:ietf:params:oauth:grant-type:jwt-bearer'],
+            ['assertion', await idJag()],
+            ['client_id', BOT],
+          ])
+        ),
+        deps,
+        async work => work(store)
+      );
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({
+        access_token: 'minted-token',
+        token_type: 'Bearer',
+        expires_in: 300,
+        scope: 'kilo-gateway:inference',
+      });
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it.each([
+    ['no assertion', [['client_id', BOT]]],
+    ['no client_id', [['assertion', 'a.b.c']]],
+    [
+      'a repeated scope',
+      [
+        ['assertion', 'a.b.c'],
+        ['client_id', BOT],
+        ['scope', 'kilo-gateway:inference'],
+        ['scope', 'kilo-gateway:inference'],
+      ],
+    ],
+  ])('refuses %s with invalid_request before any store access', async (_name, form) => {
+    let storeCalls = 0;
+    const response = await handleIdJagGrant(
+      new Request(`${UTS_ISSUER}/token`, { method: 'POST' }),
+      paramsOf(new URLSearchParams(form)),
+      deps,
+      async () => {
+        storeCalls++;
+        throw new Error('unexpected store access');
+      }
+    );
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: 'invalid_request' });
+    expect(storeCalls).toBe(0);
+  });
+});
+
+describe('RFC 8414 discovery of the ID-JAG grant', () => {
+  const metadataWith = (workloadOidc: unknown) =>
+    authorizationServerMetadata(
+      { endpoints: { issuer: UTS_ISSUER, jwksUri: `${UTS_ISSUER}/.well-known/jwks.json` } } as never,
+      { kind: 'ready', deps: { scopes: () => null, workloadOidc } as never },
+      false,
+      false
+    );
+
+  it('lists the JWT bearer grant wherever the trust-policy store is wired', () => {
+    expect(metadataWith(async () => undefined).grant_types_supported).toEqual([
+      'authorization_code',
+      'refresh_token',
+      'urn:ietf:params:oauth:grant-type:token-exchange',
+      'urn:ietf:params:oauth:grant-type:jwt-bearer',
+    ]);
+    expect(metadataWith(undefined).grant_types_supported).not.toContain(
+      'urn:ietf:params:oauth:grant-type:jwt-bearer'
+    );
+  });
+});

@@ -36,6 +36,7 @@ import type { GrantsAccess } from '../grants/store';
 import { createIdentityStoreSession, withIdentityStore } from '../db/client';
 import { handleHomeWidgetExchange } from '../home-widget/exchange';
 import {
+  handleIdJagGrant,
   handleWorkloadOidcGrant,
   type WorkloadOidcStoreAccess,
 } from '../oidc-exchange/http-handler';
@@ -563,6 +564,13 @@ export async function handleOAuthRequest(
           ? {
               workloadOidcGrant: (tokenRequest, params) =>
                 handleWorkloadOidcGrant(
+                  tokenRequest,
+                  params,
+                  deps,
+                  deps.workloadOidc as WorkloadOidcStoreAccess
+                ),
+              idJagGrant: (tokenRequest, params) =>
+                handleIdJagGrant(
                   tokenRequest,
                   params,
                   deps,

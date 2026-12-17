@@ -2238,6 +2238,7 @@ describe('mint Worker wiring', () => {
         'authorization_code',
         'refresh_token',
         'urn:ietf:params:oauth:grant-type:token-exchange',
+        'urn:ietf:params:oauth:grant-type:jwt-bearer',
       ],
       response_types_supported: ['code'],
       code_challenge_methods_supported: ['S256'],
@@ -2265,6 +2266,7 @@ describe('mint Worker wiring', () => {
         'refresh_token',
         'urn:ietf:params:oauth:grant-type:device_code',
         'urn:ietf:params:oauth:grant-type:token-exchange',
+        'urn:ietf:params:oauth:grant-type:jwt-bearer',
       ],
     });
   });
@@ -2282,6 +2284,7 @@ describe('mint Worker wiring', () => {
         'authorization_code',
         'refresh_token',
         'urn:ietf:params:oauth:grant-type:token-exchange',
+        'urn:ietf:params:oauth:grant-type:jwt-bearer',
       ]);
       expect(errors.mock.calls).toEqual([]);
       expect(

@@ -1,20 +1,20 @@
 import { UTS_ACCESS_TOKEN_TYPE_URN, resourceOriginOf } from '@kilocode/uts-contracts';
 import type { IdentityStore } from '../db/client';
 import { oauthError } from '../oauth/errors';
-import {
-  type Params,
-  audiencesOfResources,
-  resourceTargetMismatch,
-  targetMismatch,
-} from '../oauth/params';
+import type { Params } from '../oauth/params';
 import type { OAuthDeps } from '../oauth/routes';
 import { jsonResponse } from '../responses';
 import { orgMembershipOf } from '../sso-authority/ports';
 import {
-  WORKLOAD_OIDC_ALLOWED_SCOPE,
+  type IsServiceAccountActive,
+  type SignWorkloadInferenceToken,
   WORKLOAD_OIDC_AUDIENCE,
+  type WorkloadOidcMintError,
+  type WorkloadOidcMintResult,
   exchangeWorkloadOidcToken,
+  namesWorkloadInferenceTarget,
 } from './endpoint';
+import { exchangeIdJagAssertion } from './id-jag';
 
 export type WorkloadOidcStoreAccess = <Result>(
   work: (store: IdentityStore) => Promise<Result>
@@ -75,19 +75,8 @@ export async function handleWorkloadOidcGrant(
   ) {
     return oauthError('invalid_target', 400, 'audience must name the AI gateway');
   }
-  if (resources.length > 0) {
-    const named = audiencesOfResources(resources, deps.config.environment);
-    if (
-      named === null ||
-      targetMismatch([WORKLOAD_OIDC_ALLOWED_SCOPE], named) ||
-      resourceTargetMismatch([WORKLOAD_OIDC_ALLOWED_SCOPE], resources, deps.config.environment)
-    ) {
-      return oauthError(
-        'invalid_target',
-        400,
-        'resource must name the AI gateway inference target'
-      );
-    }
+  if (resources.length > 0 && !namesWorkloadInferenceTarget(resources, deps.config.environment)) {
+    return oauthError('invalid_target', 400, 'resource must name the AI gateway inference target');
   }
 
   let expiresIn: number | undefined;
@@ -110,37 +99,94 @@ export async function handleWorkloadOidcGrant(
         scope: scope.status === 'present' ? scope.value : undefined,
         expiresIn,
       },
-      isServiceAccountActive: async (orgId, botUserId) => {
-        const membership = await orgMembershipOf(deps.ports.orgs, botUserId, orgId);
-        if (membership.kind === 'unavailable') return 'unavailable';
-        return membership.kind === 'ok' ? 'active' : 'inactive';
-      },
-      signInferenceToken: async claims => {
-        const now = Math.floor(Date.now() / 1000);
-        const grantId = crypto.randomUUID();
-        const signed = await deps.sign(grantId, [
-          {
-            iss: deps.config.endpoints.issuer,
-            env: deps.config.environment,
-            sub: claims.sub,
-            aud: claims.aud,
-            org: claims.org,
-            scope: claims.scope,
-            iat: now,
-            exp: now + claims.expiresInSeconds,
-            jti: crypto.randomUUID(),
-            client_id: 'workload-oidc',
-            amr: ['oidc'],
-          },
-        ]);
-        if (signed.status !== 'signed' || !signed.tokens[0]) {
-          throw new Error('Failed to sign workload OIDC inference token');
-        }
-        return signed.tokens[0];
-      },
+      isServiceAccountActive: serviceAccountStatus(deps),
+      signInferenceToken: inferenceTokenSigner(deps),
     })
   );
+  return mintResponse(result, { issued_token_type: UTS_ACCESS_TOKEN_TYPE_URN });
+}
 
+/**
+ * The RFC 7523 JWT bearer grant with an Identity Assertion JWT Authorization Grant (ID-JAG) as its
+ * `assertion` (src/oidc-exchange/id-jag.ts). The client names itself with `client_id`, which the
+ * ID-JAG's `client_id` claim must equal. The answer is a plain access token response: no refresh
+ * token and no `issued_token_type`.
+ */
+export async function handleIdJagGrant(
+  _request: Request,
+  params: Params,
+  deps: OAuthDeps,
+  withStore: WorkloadOidcStoreAccess
+): Promise<Response> {
+  const assertion = params.one('assertion');
+  const clientId = params.one('client_id');
+  const scope = params.one('scope');
+  if (assertion.status !== 'present' || !assertion.value.trim()) {
+    return oauthError('invalid_request', 400, 'assertion is required once');
+  }
+  if (clientId.status !== 'present' || !clientId.value) {
+    return oauthError('invalid_request', 400, 'client_id is required once');
+  }
+  if (scope.status === 'repeated') {
+    return oauthError('invalid_request', 400, 'scope must not be repeated');
+  }
+
+  const result = await withStore(store =>
+    exchangeIdJagAssertion({
+      store,
+      utsIssuer: deps.config.endpoints.issuer,
+      environment: deps.config.environment,
+      request: {
+        assertion: assertion.value,
+        clientId: clientId.value,
+        scope: scope.status === 'present' ? scope.value : undefined,
+      },
+      isServiceAccountActive: serviceAccountStatus(deps),
+      signInferenceToken: inferenceTokenSigner(deps),
+    })
+  );
+  return mintResponse(result, {});
+}
+
+function serviceAccountStatus(deps: OAuthDeps): IsServiceAccountActive {
+  return async (orgId, botUserId) => {
+    const membership = await orgMembershipOf(deps.ports.orgs, botUserId, orgId);
+    if (membership.kind === 'unavailable') return 'unavailable';
+    return membership.kind === 'ok' ? 'active' : 'inactive';
+  };
+}
+
+/** The managed service account's inference token, which the gateway admits as `workload-oidc`. */
+function inferenceTokenSigner(deps: OAuthDeps): SignWorkloadInferenceToken {
+  return async claims => {
+    const now = Math.floor(Date.now() / 1000);
+    const grantId = crypto.randomUUID();
+    const signed = await deps.sign(grantId, [
+      {
+        iss: deps.config.endpoints.issuer,
+        env: deps.config.environment,
+        sub: claims.sub,
+        aud: claims.aud,
+        org: claims.org,
+        scope: claims.scope,
+        iat: now,
+        exp: now + claims.expiresInSeconds,
+        jti: crypto.randomUUID(),
+        client_id: 'workload-oidc',
+        amr: ['oidc'],
+      },
+    ]);
+    if (signed.status !== 'signed' || !signed.tokens[0]) {
+      throw new Error('Failed to sign workload OIDC inference token');
+    }
+    return signed.tokens[0];
+  };
+}
+
+function mintResponse(
+  result: WorkloadOidcMintResult | WorkloadOidcMintError,
+  extra: { issued_token_type?: string }
+): Response {
   if (!result.ok) {
     return oauthError(
       result.error,
@@ -149,11 +195,10 @@ export async function handleWorkloadOidcGrant(
       result.status === 503 ? { 'Retry-After': '2' } : undefined
     );
   }
-
   return jsonResponse(
     {
       access_token: result.accessToken,
-      issued_token_type: UTS_ACCESS_TOKEN_TYPE_URN,
+      ...extra,
       token_type: 'Bearer',
       expires_in: result.expiresIn,
       scope: result.scope,

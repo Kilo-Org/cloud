@@ -150,6 +150,8 @@ export type TokenDeps = {
   homeWidgetGrant: HomeWidgetGrant;
   /** Optional Workload OIDC token exchange handler (RFC 8693 id_token/jwt with service_account_id). */
   workloadOidcGrant?: HomeWidgetGrant;
+  /** Optional RFC 7523 JWT bearer grant of an ID-JAG (src/oidc-exchange/id-jag.ts). */
+  idJagGrant?: HomeWidgetGrant;
   /**
    * Device attestation of a client that needs it (src/attest/gate.ts), read on first use in the
    * request: `verified` runs the attestation step before the exchange statement;
@@ -1009,6 +1011,11 @@ export async function handleToken(request: Request, deps: TokenDeps): Promise<Re
           }
           break;
         }
+        case UTS_GRANT_TYPES.jwtBearer:
+          response = deps.idJagGrant
+            ? await deps.idJagGrant(request, form.params)
+            : oauthError('unsupported_grant_type', 400);
+          break;
         default:
           response = oauthError('unsupported_grant_type', 400);
       }

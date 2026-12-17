@@ -510,7 +510,10 @@ describe('billing & sentry stats IRP routes for kwf-scanner', () => {
     const emptyCf = await callRoute(
       PATHS.billingCloudflareUsage,
       { kind: 'workers', startDate: '2026-12-10', endDate: '2026-12-16' },
-      vi.fn(async () => new Response(JSON.stringify({ data: { viewer: { accounts: [] } } }), { status: 200 })),
+      vi.fn(
+        async () =>
+          new Response(JSON.stringify({ data: { viewer: { accounts: [] } } }), { status: 200 })
+      ),
       { IRP_CF_BILLING_READ_TOKEN: 'cf-synthetic-read-token' }
     );
     expect(emptyCf.response.status).toBe(503);

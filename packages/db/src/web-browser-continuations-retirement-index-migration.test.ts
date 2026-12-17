@@ -75,9 +75,7 @@ function planRetirementQuery(
   const hasPartialPredicate = index?.where?.includes(RETIREMENT_PREFIX) ?? false;
   const usable = hasEnvironment && hasRetryAt && hasPartialPredicate;
 
-  const scanned = usable
-    ? rows.filter(row => row.proofHash.startsWith(RETIREMENT_PREFIX))
-    : rows;
+  const scanned = usable ? rows.filter(row => row.proofHash.startsWith(RETIREMENT_PREFIX)) : rows;
   const matching = scanned.filter(
     row =>
       row.proofHash.startsWith(RETIREMENT_PREFIX) &&
@@ -109,8 +107,8 @@ describe('web_browser_continuations retirement partial expression index', () => 
       name: column.name,
     }));
     expect(normalized).toEqual([
-      { expression: "(\"facts\" ->> 'environment')", name: undefined },
-      { expression: "(\"facts\" ->> 'retryAt')", name: undefined },
+      { expression: '("facts" ->> \'environment\')', name: undefined },
+      { expression: '("facts" ->> \'retryAt\')', name: undefined },
       { expression: 'expires_at', name: 'expires_at' },
     ]);
     expect(retirement.unique).toBe(false);
@@ -179,36 +177,36 @@ describe('web_browser_continuations retirement partial expression index', () => 
       tables: Record<string, { indexes: Record<string, unknown> }>;
     };
     expect(currentSnapshot.prevId).toBe(previousSnapshot.id);
-    expect(
-      currentSnapshot.tables['public.web_browser_continuations']?.indexes[INDEX_NAME]
-    ).toEqual({
-      name: INDEX_NAME,
-      columns: [
-        {
-          expression: "(\"facts\" ->> 'environment')",
-          isExpression: true,
-          asc: true,
-          nulls: 'last',
-        },
-        {
-          expression: "(\"facts\" ->> 'retryAt')",
-          isExpression: true,
-          asc: true,
-          nulls: 'last',
-        },
-        {
-          expression: 'expires_at',
-          isExpression: false,
-          asc: true,
-          nulls: 'last',
-        },
-      ],
-      isUnique: false,
-      where: `starts_with("web_browser_continuations"."proof_hash", '${RETIREMENT_PREFIX}')`,
-      concurrently: true,
-      method: 'btree',
-      with: {},
-    });
+    expect(currentSnapshot.tables['public.web_browser_continuations']?.indexes[INDEX_NAME]).toEqual(
+      {
+        name: INDEX_NAME,
+        columns: [
+          {
+            expression: '("facts" ->> \'environment\')',
+            isExpression: true,
+            asc: true,
+            nulls: 'last',
+          },
+          {
+            expression: '("facts" ->> \'retryAt\')',
+            isExpression: true,
+            asc: true,
+            nulls: 'last',
+          },
+          {
+            expression: 'expires_at',
+            isExpression: false,
+            asc: true,
+            nulls: 'last',
+          },
+        ],
+        isUnique: false,
+        where: `starts_with("web_browser_continuations"."proof_hash", '${RETIREMENT_PREFIX}')`,
+        concurrently: true,
+        method: 'btree',
+        with: {},
+      }
+    );
   });
 
   it('has no pending schema diff against the latest migration snapshot', async () => {

@@ -604,6 +604,12 @@ const EXCEPTIONS = {
     signals: { primitive: 1, 'auth-library-import': 1 },
     pins: ['jwtVerify(value, EmbeddedJWK', 'typ: DPOP_TYPE'],
   },
+  'services/uts/src/attest/client-attestation.ts': {
+    reason:
+      'UTS, the issuer: checks an OAuth client attestation and its PoP (draft-ietf-oauth-attestation-based-client-auth) presented at UTS endpoints; it accepts no Kilo API credential, so it is not a phase 4 verifier',
+    signals: { primitive: 1, 'auth-library-import': 1 },
+    pins: ['maxTokenAge: CLIENT_ATTESTATION_POP_MAX_AGE_SECONDS', 'audience: input.issuer'],
+  },
   'services/uts/src/account/bearer.ts': {
     reason:
       'UTS checks its own access tokens and imports only the shared PAT prefix to distinguish token formats. It is not a phase 4 verifier.',

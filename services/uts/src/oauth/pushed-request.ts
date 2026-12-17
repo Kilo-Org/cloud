@@ -1,8 +1,11 @@
 import { UTS_PAR_EXPIRES_IN_SECONDS, UTS_PAR_REQUEST_URI_PREFIX } from '@kilocode/uts-contracts';
 import { z } from 'zod';
+import { CLIENT_ASSERTION_SKEW_SECONDS } from '../bff/client-auth';
 import type { GrantsAccess } from '../grants/store';
 import { openContinuation, sealContinuation } from '../signin/continuation-seal';
+import { anonymousWriter } from '../signin/network';
 import { randomCredential, sha256 } from '../token/credentials';
+import { type Window, windowRetryAfter } from '../windows';
 import { classifyFailure } from './errors';
 
 /**
@@ -25,8 +28,19 @@ const LEDGER_NAMESPACE = 'uts.par.request_uri.v1';
  */
 export type SealKey = { status: 'on'; key: Uint8Array } | { status: 'unavailable' };
 
-/** The pushed parameters a sealed URI may carry, so the URI stays well under URL limits. */
-export const MAX_PUSHED_PARAMS_LENGTH = 8 * 1024;
+/**
+ * The pushed parameters a sealed URI may carry: the expanded request goes back through
+ * `/authorize` and the sign-in pages' return URL, which holds at most 4096 characters.
+ */
+export const MAX_PUSHED_PARAMS_LENGTH = 3072;
+
+/**
+ * Pushed requests one network (an IPv4 address or an IPv6 /48, as `anonymousWriter` counts it) may
+ * spend at this isolate a minute. Anyone can push a public client's request, so the cap bounds the
+ * ledger rows an unauthenticated caller writes; past it the caller waits, and nothing is spent.
+ */
+const RESOLUTIONS_PER_NETWORK = 60;
+const resolutionWindows = new Map<string, Window>();
 
 const PushedRequestSchema = z.strictObject({
   id: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
@@ -64,18 +78,21 @@ export type PushedRequestResolution =
   | { status: 'resolved'; params: URLSearchParams }
   /** Unknown, expired, replayed, or pushed by another client: one answer for all, no oracle. */
   | { status: 'refused' }
+  | { status: 'rate_limited'; retryAfterSeconds: number }
   | { status: 'unavailable' }
   | { status: 'failed' };
 
 /**
  * Opens `requestUri` for `clientId` and spends it (RFC 9126 section 4). The id is spent only after
- * the client and expiry checks pass, so a client that names another's URI cannot use it up.
+ * the client and expiry checks pass, so a client that names another's URI cannot use it up, and
+ * only while `clientIp`'s network is under its per-minute cap.
  */
 export async function resolvePushedRequest(
   sealKey: SealKey | undefined,
   grants: GrantsAccess,
   clientId: string,
   requestUri: string,
+  clientIp: string | null,
   nowMs: number
 ): Promise<PushedRequestResolution> {
   if (sealKey?.status === 'unavailable') return { status: 'unavailable' };
@@ -94,12 +111,20 @@ export async function resolvePushedRequest(
   if (!pushed.success || pushed.data.clientId !== clientId || pushed.data.exp * 1000 <= nowMs) {
     return { status: 'refused' };
   }
+  const retryAfterSeconds = windowRetryAfter(
+    resolutionWindows,
+    RESOLUTIONS_PER_NETWORK,
+    anonymousWriter(clientIp) ?? 'unknown',
+    nowMs
+  );
+  if (retryAfterSeconds !== null) return { status: 'rate_limited', retryAfterSeconds };
+  // The row outlives the URI by the clock skew the other single-use ids allow, so no isolate whose
+  // clock runs behind still accepts the URI once its row is gone.
+  const expiresAt = new Date((pushed.data.exp + CLIENT_ASSERTION_SKEW_SECONDS) * 1000);
   let fresh: boolean;
   try {
     const jkt = await sha256(LEDGER_NAMESPACE);
-    fresh = await grants(store =>
-      store.consumeJti({ jkt, jti: pushed.data.id, expiresAt: new Date(pushed.data.exp * 1000) })
-    );
+    fresh = await grants(store => store.consumeJti({ jkt, jti: pushed.data.id, expiresAt }));
   } catch (error) {
     return classifyFailure(error, 'authorize') === 'retryable'
       ? { status: 'unavailable' }

@@ -540,8 +540,21 @@ async function authorize(
       deps.grants,
       pushedClientId.value,
       requestUri.value,
+      requestNetwork(request).clientIp,
       Date.now()
     );
+    if (resolution.status === 'rate_limited') {
+      return prefersHtml(effectiveRequest)
+        ? retryPage(effectiveRequest, 429, resolution.retryAfterSeconds, 'Too many requests.')
+        : withVary(
+            oauthError(
+              'temporarily_unavailable',
+              429,
+              'too many pushed requests from this network',
+              { 'Retry-After': String(resolution.retryAfterSeconds) }
+            )
+          );
+    }
     if (resolution.status === 'unavailable') {
       return prefersHtml(effectiveRequest)
         ? retryPage(

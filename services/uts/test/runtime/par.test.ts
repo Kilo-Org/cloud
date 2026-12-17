@@ -7,6 +7,7 @@ import {
 import { Buffer } from 'node:buffer';
 import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import { webClientKeys } from '../../src/bff/client-auth';
 import type { GrantStore, GrantsAccess } from '../../src/grants/store';
 import {
@@ -123,10 +124,13 @@ async function push(deps: OAuthDeps, fields: Record<string, string | string[]> =
   return body.request_uri;
 }
 
-function authorizeWith(fields: Record<string, string>): Request {
+function authorizeWith(
+  fields: Record<string, string>,
+  headers: Record<string, string> = {}
+): Request {
   const url = new URL(`${ISSUER}/authorize`);
   for (const [name, value] of Object.entries(fields)) url.searchParams.set(name, value);
-  return new Request(url);
+  return new Request(url, { headers });
 }
 
 /** `kilo-web`'s signing key and the key set UTS verifies its client assertions with. */
@@ -163,6 +167,7 @@ describe('POST /par', () => {
         return await approve(request, next);
       },
     });
+    const pushedAt = Date.now();
     const requestUri = await push(deps);
     expect(requestUri.startsWith(UTS_PAR_REQUEST_URI_PREFIX)).toBe(true);
     // A public client authenticates by client_id alone, so pushing writes nothing.
@@ -189,6 +194,10 @@ describe('POST /par', () => {
     expect(handedUrl?.searchParams.get('code_challenge')).toBe(cliPush.code_challenge);
     expect(grants.calls.map(({ method }) => method)).toEqual(['consumeJti', 'issueCode']);
     expect(grants.calls[1].input).toMatchObject({ codeChallenge: cliPush.code_challenge });
+    // The spent id stays in the ledger 60 seconds past the URI's 90, for clock skew.
+    const kept = z.object({ expiresAt: z.date() }).parse(grants.calls[0].input).expiresAt.getTime();
+    expect(kept).toBeGreaterThan(pushedAt + 148_000);
+    expect(kept).toBeLessThanOrEqual(pushedAt + 151_000);
   });
 
   it('refuses a replayed request_uri', async () => {
@@ -313,6 +322,44 @@ describe('POST /par', () => {
     expect(response.headers.get('Content-Type')).toContain('application/json');
     expect(await errorOf(response)).toBe(error);
     expect(grants.calls).toEqual([]);
+  });
+
+  it('refuses a pushed request over 3072 characters', async () => {
+    const grants = ledgerGrants();
+    const deps = parDeps(grants.access);
+    const fits = await call(formRequest('/par', { ...cliPush, pad: 'a'.repeat(2500) }), deps);
+    expect(fits.status).toBe(201);
+    const large = await call(formRequest('/par', { ...cliPush, pad: 'a'.repeat(3072) }), deps);
+    expect(large.status).toBe(400);
+    expect(await errorOf(large)).toBe('invalid_request');
+    expect(grants.calls).toEqual([]);
+  });
+
+  it('spends at most 60 pushed requests a minute per network, and nothing past the cap', async () => {
+    const grants = ledgerGrants();
+    const deps = parDeps(grants.access);
+    const network = { 'CF-Connecting-IP': '198.51.100.23' };
+    const resolve = async () =>
+      await call(
+        authorizeWith({ client_id: 'kilo-cli', request_uri: await push(deps) }, network),
+        deps
+      );
+    for (let index = 0; index < 60; index += 1) expect((await resolve()).status).toBe(302);
+    const limited = await resolve();
+    expect(limited.status).toBe(429);
+    expect(Number(limited.headers.get('Retry-After'))).toBeGreaterThan(0);
+    expect(await errorOf(limited)).toBe('temporarily_unavailable');
+    expect(grants.calls.filter(({ method }) => method === 'consumeJti')).toHaveLength(60);
+
+    // Another network keeps its own allowance.
+    const other = await call(
+      authorizeWith(
+        { client_id: 'kilo-cli', request_uri: await push(deps) },
+        { 'CF-Connecting-IP': '198.51.100.24' }
+      ),
+      deps
+    );
+    expect(other.status).toBe(302);
   });
 
   it('accepts only a form POST without a query', async () => {

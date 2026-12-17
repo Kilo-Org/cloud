@@ -7,11 +7,11 @@
  *
  * Required env:
  *   POSTGRES_URL     — Main application PostgreSQL connection string
- *   UTS_POSTGRES_URL — UTS PostgreSQL connection string (owner/backfill role)
+ *   UTS_POSTGRES_URL — UTS PostgreSQL connection string (admin/migration login holding SET on uts_owner)
  */
 
 import { randomBytes, randomUUID } from 'node:crypto';
-import postgres from 'postgres';
+import { Pool } from 'pg';
 
 const DEFAULT_SERVICE_ACCOUNT_NAME = 'Default Service Account';
 const DEFAULT_SERVICE_ACCOUNT_DESCRIPTION =
@@ -37,21 +37,31 @@ async function main() {
     process.exit(1);
   }
 
-  const appSql = postgres(appUrl, { max: 2 });
-  const utsSql = postgres(utsUrl, { max: 2 });
+  const appPool = new Pool({ connectionString: appUrl, max: 2 });
+  const utsPool = new Pool({ connectionString: utsUrl, max: 2 });
   let failedOrgs = 0;
 
   try {
-    const unboundOrgs = await utsSql.begin(async tx => {
-      await tx`SET LOCAL ROLE uts_owner`;
-      return tx<UnboundOrgRow[]>`
-        SELECT org_id::text AS org_id, count(*)::text AS key_count
-        FROM uts.org_bot_keys
-        WHERE bot_user_id IS NULL
-        GROUP BY org_id
-        ORDER BY org_id
-      `;
-    });
+    const utsReadClient = await utsPool.connect();
+    let unboundOrgs: UnboundOrgRow[];
+    try {
+      await utsReadClient.query('BEGIN');
+      await utsReadClient.query('SET LOCAL ROLE uts_owner');
+      const res = await utsReadClient.query<UnboundOrgRow>(
+        `SELECT org_id::text AS org_id, count(*)::text AS key_count
+         FROM uts.org_bot_keys
+         WHERE bot_user_id IS NULL
+         GROUP BY org_id
+         ORDER BY org_id`
+      );
+      unboundOrgs = res.rows;
+      await utsReadClient.query('COMMIT');
+    } catch (err) {
+      await utsReadClient.query('ROLLBACK');
+      throw err;
+    } finally {
+      utsReadClient.release();
+    }
 
     console.log(
       `Found ${unboundOrgs.length} organization(s) with unbound legacy org_bot_keys (mode=${apply ? 'APPLY' : 'DRY_RUN'}).`
@@ -62,150 +72,171 @@ async function main() {
       const keyCount = Number(row.key_count);
 
       try {
-        const liveOrg = await appSql<{ id: string }[]>`
-          SELECT id::text AS id
-          FROM organizations
-          WHERE id = ${orgId}::uuid
-            AND deleted_at IS NULL
-          LIMIT 1
-        `;
+        const liveOrg = await appPool.query<{ id: string }>(
+          `SELECT id::text AS id
+           FROM organizations
+           WHERE id = $1::uuid
+             AND deleted_at IS NULL
+           LIMIT 1`,
+          [orgId]
+        );
 
-        if (!liveOrg[0]) {
+        if (!liveOrg.rows[0]) {
           console.log(`[SKIP] org=${orgId} keys=${keyCount} (organization missing or deleted)`);
           continue;
         }
 
-        const existing = await appSql<ExistingServiceAccountRow[]>`
-          SELECT id::text AS id, kilo_user_id
-          FROM organization_service_accounts
-          WHERE organization_id = ${orgId}::uuid
-            AND name = ${DEFAULT_SERVICE_ACCOUNT_NAME}
-            AND status = 'active'
-            AND deleted_at IS NULL
-          ORDER BY created_at ASC
-          LIMIT 1
-        `;
+        const existing = await appPool.query<ExistingServiceAccountRow>(
+          `SELECT id::text AS id, kilo_user_id
+           FROM organization_service_accounts
+           WHERE organization_id = $1::uuid
+             AND name = $2
+             AND status = 'active'
+             AND deleted_at IS NULL
+           ORDER BY created_at ASC
+           LIMIT 1`,
+          [orgId, DEFAULT_SERVICE_ACCOUNT_NAME]
+        );
 
         if (!apply) {
           console.log(
             `[DRY_RUN] org=${orgId} keys=${keyCount} -> ${
-              existing[0]
-                ? `would reuse active Default Service Account (${existing[0].kilo_user_id})`
+              existing.rows[0]
+                ? `would reuse active Default Service Account (${existing.rows[0].kilo_user_id})`
                 : 'would create Default Service Account and bind keys'
             }`
           );
           continue;
         }
 
-        const botUserId = await appSql.begin(async tx => {
+        const appClient = await appPool.connect();
+        let botUserId: string | null = null;
+        try {
+          await appClient.query('BEGIN');
           const lockKey = `org_service_accounts:${orgId.toLowerCase()}`;
-          await tx`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`;
+          await appClient.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [lockKey]);
 
-          const lockedOrg = await tx<{ id: string }[]>`
-            SELECT id::text AS id
-            FROM organizations
-            WHERE id = ${orgId}::uuid
-              AND deleted_at IS NULL
-            FOR SHARE
-          `;
-          if (!lockedOrg[0]) {
-            return null;
+          const lockedOrg = await appClient.query<{ id: string }>(
+            `SELECT id::text AS id
+             FROM organizations
+             WHERE id = $1::uuid
+               AND deleted_at IS NULL
+             FOR SHARE`,
+            [orgId]
+          );
+
+          if (lockedOrg.rows[0]) {
+            const lockedExisting = await appClient.query<ExistingServiceAccountRow>(
+              `SELECT id::text AS id, kilo_user_id
+               FROM organization_service_accounts
+               WHERE organization_id = $1::uuid
+                 AND name = $2
+                 AND status = 'active'
+                 AND deleted_at IS NULL
+               ORDER BY created_at ASC
+               LIMIT 1`,
+              [orgId, DEFAULT_SERVICE_ACCOUNT_NAME]
+            );
+
+            if (lockedExisting.rows[0]) {
+              botUserId = lockedExisting.rows[0].kilo_user_id;
+            } else {
+              const saId = randomUUID();
+              const kiloUserId = `bot-sa-${saId}`;
+              const email = `sa-${saId}@kilocode.internal`;
+              const pepper = randomBytes(32).toString('hex');
+
+              await appClient.query(
+                `INSERT INTO kilocode_users (
+                  id,
+                  google_user_email,
+                  google_user_name,
+                  google_user_image_url,
+                  stripe_customer_id,
+                  api_token_pepper,
+                  is_bot
+                )
+                VALUES ($1, $2, $3, '', $4, $5, true)`,
+                [
+                  kiloUserId,
+                  email,
+                  DEFAULT_SERVICE_ACCOUNT_NAME,
+                  `bot_stripe_${kiloUserId}`,
+                  pepper,
+                ]
+              );
+
+              await appClient.query(
+                `INSERT INTO organization_memberships (
+                  organization_id,
+                  kilo_user_id,
+                  role
+                )
+                VALUES ($1::uuid, $2, 'member')
+                ON CONFLICT DO NOTHING`,
+                [orgId, kiloUserId]
+              );
+
+              await appClient.query(
+                `INSERT INTO organization_service_accounts (
+                  id,
+                  organization_id,
+                  kilo_user_id,
+                  name,
+                  description,
+                  status
+                )
+                VALUES ($1::uuid, $2::uuid, $3, $4, $5, 'active')`,
+                [
+                  saId,
+                  orgId,
+                  kiloUserId,
+                  DEFAULT_SERVICE_ACCOUNT_NAME,
+                  DEFAULT_SERVICE_ACCOUNT_DESCRIPTION,
+                ]
+              );
+
+              botUserId = kiloUserId;
+              console.log(`[APPLY] org=${orgId} created Default Service Account (${kiloUserId})`);
+            }
           }
 
-          const lockedExisting = await tx<ExistingServiceAccountRow[]>`
-            SELECT id::text AS id, kilo_user_id
-            FROM organization_service_accounts
-            WHERE organization_id = ${orgId}::uuid
-              AND name = ${DEFAULT_SERVICE_ACCOUNT_NAME}
-              AND status = 'active'
-              AND deleted_at IS NULL
-            ORDER BY created_at ASC
-            LIMIT 1
-          `;
-          if (lockedExisting[0]) {
-            return lockedExisting[0].kilo_user_id;
-          }
-
-          const saId = randomUUID();
-          const kiloUserId = `bot-sa-${saId}`;
-          const email = `sa-${saId}@kilocode.internal`;
-          const pepper = randomBytes(32).toString('hex');
-
-          await tx`
-            INSERT INTO kilocode_users (
-              id,
-              google_user_email,
-              google_user_name,
-              google_user_image_url,
-              stripe_customer_id,
-              api_token_pepper,
-              is_bot
-            )
-            VALUES (
-              ${kiloUserId},
-              ${email},
-              ${DEFAULT_SERVICE_ACCOUNT_NAME},
-              '',
-              ${`bot_stripe_${kiloUserId}`},
-              ${pepper},
-              true
-            )
-          `;
-
-          await tx`
-            INSERT INTO organization_memberships (
-              organization_id,
-              kilo_user_id,
-              role
-            )
-            VALUES (
-              ${orgId}::uuid,
-              ${kiloUserId},
-              'member'
-            )
-            ON CONFLICT DO NOTHING
-          `;
-
-          await tx`
-            INSERT INTO organization_service_accounts (
-              id,
-              organization_id,
-              kilo_user_id,
-              name,
-              description,
-              status
-            )
-            VALUES (
-              ${saId}::uuid,
-              ${orgId}::uuid,
-              ${kiloUserId},
-              ${DEFAULT_SERVICE_ACCOUNT_NAME},
-              ${DEFAULT_SERVICE_ACCOUNT_DESCRIPTION},
-              'active'
-            )
-          `;
-
-          console.log(`[APPLY] org=${orgId} created Default Service Account (${kiloUserId})`);
-          return kiloUserId;
-        });
+          await appClient.query('COMMIT');
+        } catch (err) {
+          await appClient.query('ROLLBACK');
+          throw err;
+        } finally {
+          appClient.release();
+        }
 
         if (!botUserId) {
           console.log(`[SKIP] org=${orgId} deleted concurrently`);
           continue;
         }
 
-        const updated = await utsSql.begin(async tx => {
-          await tx`SET LOCAL ROLE uts_owner`;
-          return tx`
-            UPDATE uts.org_bot_keys
-            SET bot_user_id = ${botUserId}
-            WHERE org_id = ${orgId}::uuid
-              AND bot_user_id IS NULL
-          `;
-        });
+        const utsWriteClient = await utsPool.connect();
+        let boundCount = 0;
+        try {
+          await utsWriteClient.query('BEGIN');
+          await utsWriteClient.query('SET LOCAL ROLE uts_owner');
+          const updated = await utsWriteClient.query(
+            `UPDATE uts.org_bot_keys
+             SET bot_user_id = $1
+             WHERE org_id = $2::uuid
+               AND bot_user_id IS NULL`,
+            [botUserId, orgId]
+          );
+          boundCount = updated.rowCount ?? 0;
+          await utsWriteClient.query('COMMIT');
+        } catch (err) {
+          await utsWriteClient.query('ROLLBACK');
+          throw err;
+        } finally {
+          utsWriteClient.release();
+        }
 
         console.log(
-          `[APPLY] org=${orgId} bound ${updated.count} legacy org_bot_keys row(s) to ${botUserId}`
+          `[APPLY] org=${orgId} bound ${boundCount} legacy org_bot_keys row(s) to ${botUserId}`
         );
       } catch (error) {
         failedOrgs += 1;
@@ -213,7 +244,7 @@ async function main() {
       }
     }
   } finally {
-    await Promise.all([appSql.end(), utsSql.end()]);
+    await Promise.all([appPool.end(), utsPool.end()]);
   }
 
   if (failedOrgs > 0) {

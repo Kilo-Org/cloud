@@ -23,6 +23,7 @@ import {
   formatEmptySearchMessage,
   resolveWorkflowStartUrl,
 } from './agent-workflow-tool-runtime';
+import { MAX_WORKFLOW_DESCRIPTION_LENGTH } from '@/src/shared/agent-workflows';
 
 // eslint-disable-next-line vitest/prefer-import-in-mock
 vi.mock('@/src/shared/agent-workflow-runner', () => ({
@@ -401,6 +402,20 @@ describe('save_workflow', () => {
         description: 'desc',
         name: 'My WF',
         scopeOrigin: 'not-a-valid-origin',
+        script: 'return 1;',
+      }),
+      ctx
+    );
+    expect(result.ok).toBe(false);
+  });
+
+  it('rejects overlong description', async () => {
+    const ctx = createBaseCtx();
+    const result = await executeWorkflowToolCall(
+      createToolCall('save_workflow', {
+        description: 'd'.repeat(MAX_WORKFLOW_DESCRIPTION_LENGTH + 1),
+        name: 'My WF',
+        scopeOrigin: 'https://example.com',
         script: 'return 1;',
       }),
       ctx

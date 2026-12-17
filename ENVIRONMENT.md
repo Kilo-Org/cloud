@@ -939,6 +939,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `GITLAB_CLIENT_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `1af99d7521316c04e99f06aceac76b6c7fe062825472ff336feccbf08cefe6ed` | Production non-secret Vercel config for GITLAB_CLIENT_ID. |
 | `GITLAB_CLIENT_ID` | `worker:git-token-service` | — | `1af99d7521316c04e99f06aceac76b6c7fe062825472ff336feccbf08cefe6ed` | Cloudflare Worker Wrangler non-secret variable `GITLAB_CLIENT_ID`. |
 | `GIT_TOKEN_DEV_SECRET_BINDINGS` | `worker:git-token-service-dev` | — | `true` | Cloudflare Worker Wrangler non-secret variable `GIT_TOKEN_DEV_SECRET_BINDINGS`. |
+| `GIT_TOKEN_RPC_AUTH_MODE` | `worker:git-token-service` | — | `enforce` | Cloudflare Worker Wrangler non-secret variable `GIT_TOKEN_RPC_AUTH_MODE`. |
 | `GIT_TOKEN_SERVICE_API_URL` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `https://git-token-service.kilosessions.ai` | Production non-secret Vercel config for GIT_TOKEN_SERVICE_API_URL. |
 | `GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS` | `worker:git-token-service` | — | `{"keys":[{"kty":"OKP","crv":"Ed25519","kid":"kilo-web-gts-202…` | Cloudflare Worker Wrangler non-secret variable `GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS`. |
 | `GOOGLE_CLIENT_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app`, `eas:mobile-all` (`GOOGLE_WEB_CLIENT_ID`) | — | `1000529458754-rg853b6veuhcgfqqoqbh2gktpltljn5l.apps.googleuse…` | Public Google OAuth web client ID. |
@@ -981,6 +982,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `KILO_API_BEARER_ACCEPT` | `vercel:kilocode-app` | — | `legacy-and-uts-additive` | Production non-secret Vercel config for KILO_API_BEARER_ACCEPT. |
 | `KILO_CHAT_INTERNAL_URL` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `https://chat.kiloapps.io` | Production non-secret Vercel config for KILO_CHAT_INTERNAL_URL. |
 | `KILO_CHAT_LOCAL_SECRET_BINDINGS` | `worker:kilo-chat-local` | — | `true` | Cloudflare Worker Wrangler non-secret variable `KILO_CHAT_LOCAL_SECRET_BINDINGS`. |
+| `KILO_CHAT_RPC_AUTH_MODE` | `worker:kilo-chat` | — | `enforce` | Cloudflare Worker Wrangler non-secret variable `KILO_CHAT_RPC_AUTH_MODE`. |
 | `KILO_CHAT_URL` | `eas:shared` | — | `https://chat.kiloapps.io` | Kilo Chat URL for the mobile app. |
 | `KILO_CLI_API_URL` | `worker:auto-routing-benchmark` | — | `https://api.kilo.ai` | Cloudflare Worker Wrangler non-secret variable `KILO_CLI_API_URL`. |
 | `KILO_GATEWAY_BEARER_ACCEPT` | `vercel:kilocode-ai-gateway` | — | `legacy-and-uts-additive` | Production non-secret Vercel config for KILO_GATEWAY_BEARER_ACCEPT. |
@@ -1165,6 +1167,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `SECURITY_SYNC_WORKER_URL` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `https://security-sync.kilosessions.ai` | Production non-secret Vercel config for SECURITY_SYNC_WORKER_URL. |
 | `SENTRY_ORG` | `vercel:kilocode-app` | — | `anaconda-nq` | Production non-secret Vercel config for SENTRY_ORG. |
 | `SENTRY_PROJECT` | `vercel:kilocode-app` | — | `kilocode-web` | Production non-secret Vercel config for SENTRY_PROJECT. |
+| `SESSION_INGEST_RPC_AUTH_MODE` | `worker:session-ingest` | — | `enforce` | Cloudflare Worker Wrangler non-secret variable `SESSION_INGEST_RPC_AUTH_MODE`. |
 | `SESSION_INGEST_WORKER_URL` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `https://ingest.kilosessions.ai` | Production non-secret Vercel config for SESSION_INGEST_WORKER_URL. |
 | `SESSION_INGEST_WORKER_URL` | `worker:security-auto-analysis-dev` | — | `http://localhost:8821` | Cloudflare Worker Wrangler non-secret variable `SESSION_INGEST_WORKER_URL`. |
 | `SESSION_INGEST_WORKER_URL_SECURITY_AUTO_ANALYSIS` | `worker:security-auto-analysis` (`SESSION_INGEST_WORKER_URL`) | — | `https://ingest.kilosessions.ai` | Cloudflare Worker Wrangler non-secret variable `SESSION_INGEST_WORKER_URL`. |
@@ -1262,6 +1265,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `UTS_MAIL_FROM` | `worker:uts` | — | `Kilo Code <hi@app.kilocode.ai>` | Cloudflare Worker Wrangler non-secret variable `UTS_MAIL_FROM`. |
 | `UTS_PERSONAL_DOMAIN_SSO_MODE` | `worker:uts` | — | `observe` | Cloudflare Worker Wrangler non-secret variable `UTS_PERSONAL_DOMAIN_SSO_MODE`. |
 | `UTS_STAFF_ACCOUNT_IDS` | `worker:uts` | — | `bdec2a94-2beb-4486-906e-cae1e1c15bec,ce12ef3d-ae95-4d77-b4f0-…` | Cloudflare Worker Wrangler non-secret variable `UTS_STAFF_ACCOUNT_IDS`. |
+| `UTS_TICKET_RPC_AUTH_MODE` | `worker:uts` | — | `enforce` | Cloudflare Worker Wrangler non-secret variable `UTS_TICKET_RPC_AUTH_MODE`. |
 | `UTS_TURNSTILE_SITE_KEY` | `worker:uts` | — | `0x4AAAAAAGf6ms6rusQO-TwK` | Cloudflare Worker Wrangler non-secret variable `UTS_TURNSTILE_SITE_KEY`. |
 | `VERCEL_FIREWALL_OIDC_POLICY_ID` | `github:repo` | — | `pol_d0ece356-de3e-496a-8720-1692b9ae8ed3` | Vercel firewall OIDC policy identifier used by deploy workflows. |
 | `VERCEL_ORG_ID` | `github:repo` | — | `team_ItxRShuUkJaEd9GmXMEEgunb` | Vercel team ID for the Kilo organization. |
@@ -1277,6 +1281,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `WEBAUTHN_RP_ID` | `worker:uts` | — | `app.kilo.ai` | Cloudflare Worker Wrangler non-secret variable `WEBAUTHN_RP_ID`. |
 | `WEBHOOK_AGENT_URL` | `worker:webhook-agent-ingest-dev` | — | `http://localhost:8793` | Cloudflare Worker Wrangler non-secret variable `WEBHOOK_AGENT_URL`. |
 | `WEBHOOK_AGENT_URL_WEBHOOK_AGENT_INGEST` | `worker:webhook-agent-ingest` (`WEBHOOK_AGENT_URL`) | — | `https://hooks.kilosessions.ai` | Cloudflare Worker Wrangler non-secret variable `WEBHOOK_AGENT_URL`. |
+| `WEBHOOK_RPC_AUTH_MODE` | `worker:webhook-agent-ingest` | — | `enforce` | Cloudflare Worker Wrangler non-secret variable `WEBHOOK_RPC_AUTH_MODE`. |
 | `WEB_APP_ORIGIN` | `worker:models-health-check`, `worker:web-health-check`, `eas:shared` (`WEB_BASE_URL`) | — | `https://app.kilo.ai` | Public origin of the Kilo web app. |
 | `WEB_BASE_URL` | `worker:kilo-mcp-dev` | — | `http://localhost:3000` | Cloudflare Worker Wrangler non-secret variable `WEB_BASE_URL`. |
 | `WEB_BASE_URL_KILO_MCP` | `worker:kilo-mcp` (`WEB_BASE_URL`) | — | `https://app.kilo.ai` | Cloudflare Worker Wrangler non-secret variable `WEB_BASE_URL`. |

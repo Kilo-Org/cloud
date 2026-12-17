@@ -17,6 +17,7 @@ describe('webhook-agent-ingest wrangler.jsonc secrets', () => {
     expect(production.vars).toEqual({
       ENVIRONMENT: 'production',
       STS_ENVIRONMENT: 'production',
+      WEBHOOK_RPC_AUTH_MODE: 'enforce',
       STS_RESOURCE_ORIGIN: 'https://hooks.kilosessions.ai',
       KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.ai',
       WEBHOOK_AGENT_URL: 'https://hooks.kilosessions.ai',

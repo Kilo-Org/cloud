@@ -1551,6 +1551,31 @@ vars:
     production: http://localhost:3000,http://host.docker.internal:3000
     targets:
       - worker:cloud-agent-next-dev
+  GIT_TOKEN_RPC_AUTH_MODE:
+    description: Cloudflare Worker Wrangler non-secret variable `GIT_TOKEN_RPC_AUTH_MODE`.
+    production: enforce
+    targets:
+      - worker:git-token-service
+  KILO_CHAT_RPC_AUTH_MODE:
+    description: Cloudflare Worker Wrangler non-secret variable `KILO_CHAT_RPC_AUTH_MODE`.
+    production: enforce
+    targets:
+      - worker:kilo-chat
+  SESSION_INGEST_RPC_AUTH_MODE:
+    description: Cloudflare Worker Wrangler non-secret variable `SESSION_INGEST_RPC_AUTH_MODE`.
+    production: enforce
+    targets:
+      - worker:session-ingest
+  UTS_TICKET_RPC_AUTH_MODE:
+    description: Cloudflare Worker Wrangler non-secret variable `UTS_TICKET_RPC_AUTH_MODE`.
+    production: enforce
+    targets:
+      - worker:uts
+  WEBHOOK_RPC_AUTH_MODE:
+    description: Cloudflare Worker Wrangler non-secret variable `WEBHOOK_RPC_AUTH_MODE`.
+    production: enforce
+    targets:
+      - worker:webhook-agent-ingest
   WS_ALLOWED_ORIGINS_CLOUD_AGENT_NEXT:
     description: Cloudflare Worker Wrangler non-secret variable `WS_ALLOWED_ORIGINS`.
     production: https://app.kilo.ai,https://api.kilo.ai

@@ -49,6 +49,7 @@
     // refuses every read.
     "ENVIRONMENT": "production",
     "STS_ENVIRONMENT": "production",
+    "WEBHOOK_RPC_AUTH_MODE": "enforce",
     "STS_RESOURCE_ORIGIN": "https://hooks.kilosessions.ai",
     // `POST /api/callbacks/execution` requires the STS service token
     // (`webhook-agent-ingest:execution.callback`) plus the live capability.

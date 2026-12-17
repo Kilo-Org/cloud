@@ -1,10 +1,15 @@
 import { describe, expect, it, jest } from '@jest/globals';
+import type { Column, SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import {
   computeCreditLotAllocations,
   computeExpiration,
   earliestUnexpiredExpiry,
+  reconcileCreditExpirationsInTransaction,
+  type DrizzleTransaction,
   type ExpiringTransaction,
 } from './credit-expiration';
+import { credit_transactions, kilocode_users, organizations } from './schema';
 
 type Entity = { id: string; microdollars_used: number };
 type LotInit = Partial<ExpiringTransaction> & {
@@ -427,6 +432,33 @@ describe('credit expiration structural work bounds', () => {
     }
   });
 
+  it('skips post-expiration baseline reads when no usage was claimed', () => {
+    const counts = { expiryReads: 0, baselineReads: 0 };
+    const lots = [
+      makeLot({
+        id: 'expired',
+        amount_microdollars: 10,
+        expiration_baseline_microdollars_used: 0,
+        expiry_date: '2026-01-01T00:00:00.000Z',
+      }),
+      makeLot({
+        id: 'future',
+        amount_microdollars: 10,
+        expiration_baseline_microdollars_used: 0,
+        expiry_date: '2026-06-01T00:00:00.000Z',
+      }),
+      makeLot({
+        id: 'never',
+        amount_microdollars: 10,
+        expiration_baseline_microdollars_used: 5,
+        expiry_date: null,
+      }),
+    ].map(lot => countedLot(lot, counts));
+    const result = computeExpiration(lots, { id: 'entity', microdollars_used: 0 }, NOW, 'user-1');
+    expect(counts.baselineReads).toBe(1);
+    expect(result.newBaselines.size).toBe(0);
+  });
+
   it('parses each unexpired expiry once in earliestUnexpiredExpiry', () => {
     const counts = { expiryReads: 0, baselineReads: 0 };
     const lots = baseLots
@@ -439,6 +471,187 @@ describe('credit expiration structural work bounds', () => {
       expect(parseSpy).toHaveBeenCalledTimes(lots.length);
     } finally {
       parseSpy.mockRestore();
+    }
+  });
+});
+
+type FakeExpirationEntity = {
+  id: string;
+  microdollars_used: number;
+  total_microdollars_acquired: number;
+  next_credit_expiration_at: string | null;
+};
+
+type FakeQueryBuilder = {
+  from(table: unknown): FakeQueryBuilder;
+  leftJoinLateral(): FakeQueryBuilder;
+  where(condition: unknown): FakeQueryBuilder;
+  limit(): FakeQueryBuilder;
+  for(): FakeQueryBuilder;
+  as(name: string): { alias: string; original_transaction_id: Column; credit_category: Column };
+  then(
+    resolve: (value: unknown) => unknown,
+    reject: (reason: unknown) => unknown
+  ): Promise<unknown>;
+};
+
+function createReconcileTx(options: { entity: FakeExpirationEntity; lots: ExpiringTransaction[] }) {
+  const dialect = new PgDialect();
+  const lotQueries: { sql: string; params: unknown[] }[] = [];
+  const inserted: Record<string, unknown>[] = [];
+  const updates: Record<string, unknown>[] = [];
+
+  function select() {
+    let table: unknown;
+    let whereCondition: unknown;
+    const builder: FakeQueryBuilder = {
+      from(nextTable: unknown) {
+        table = nextTable;
+        return builder;
+      },
+      leftJoinLateral() {
+        return builder;
+      },
+      where(condition: unknown) {
+        whereCondition = condition;
+        return builder;
+      },
+      limit() {
+        return builder;
+      },
+      for() {
+        return builder;
+      },
+      as(name: string) {
+        return {
+          alias: name,
+          original_transaction_id: credit_transactions.id,
+          credit_category: credit_transactions.credit_category,
+        };
+      },
+      then(resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) {
+        if (table === credit_transactions) {
+          const query = dialect.sqlToQuery(whereCondition as SQL);
+          lotQueries.push({ sql: query.sql, params: query.params });
+          return Promise.resolve(options.lots).then(resolve, reject);
+        }
+        if (table === kilocode_users || table === organizations) {
+          return Promise.resolve([options.entity]).then(resolve, reject);
+        }
+        return Promise.resolve([]).then(resolve, reject);
+      },
+    };
+    return builder;
+  }
+
+  const tx = {
+    select,
+    insert() {
+      return {
+        values(rows: Record<string, unknown>[]) {
+          inserted.push(...rows);
+          return Promise.resolve();
+        },
+      };
+    },
+    update() {
+      return {
+        set(values: Record<string, unknown>) {
+          return {
+            where() {
+              updates.push(values);
+              return Promise.resolve();
+            },
+          };
+        },
+      };
+    },
+    execute() {
+      return Promise.resolve();
+    },
+  };
+
+  return {
+    tx: tx as unknown as DrizzleTransaction,
+    lotQueries,
+    inserted,
+    updates,
+  };
+}
+
+describe('credit expiration reconciliation queries', () => {
+  const NOW_RECONCILE = new Date('2026-05-01T00:00:00.000Z');
+
+  for (const owner of [
+    { type: 'user' as const, id: 'user-1' },
+    { type: 'organization' as const, id: 'org-1' },
+  ]) {
+    it(`loads all open positive ${owner.type} lots in one literal-predicate query`, async () => {
+      const lots = [
+        makeLot({
+          id: 'due',
+          amount_microdollars: 10,
+          expiration_baseline_microdollars_used: 0,
+          expiry_date: '2026-01-01T00:00:00.000Z',
+        }),
+        makeLot({
+          id: 'never',
+          amount_microdollars: 5,
+          expiration_baseline_microdollars_used: 0,
+          expiry_date: null,
+        }),
+        makeLot({
+          id: 'future',
+          amount_microdollars: 7,
+          expiration_baseline_microdollars_used: 0,
+          expiry_date: '2026-06-01T00:00:00.000Z',
+        }),
+      ];
+      const fake = createReconcileTx({
+        entity: {
+          id: owner.id,
+          microdollars_used: 0,
+          total_microdollars_acquired: 100,
+          next_credit_expiration_at: null,
+        },
+        lots,
+      });
+
+      const result = await reconcileCreditExpirationsInTransaction(owner, fake.tx, NOW_RECONCILE);
+
+      expect(fake.lotQueries).toHaveLength(1);
+      expect(fake.lotQueries[0]?.params).toEqual([owner.id]);
+      expect(fake.lotQueries[0]?.sql).toContain('"credit_transactions"."amount_microdollars" > 0');
+      expect(fake.lotQueries[0]?.sql).not.toContain('"expiry_date" IS NOT NULL');
+      expect(fake.inserted).toHaveLength(1);
+      expect(fake.inserted[0]?.amount_microdollars).toBe(-10);
+      expect(fake.updates).toHaveLength(1);
+      expect(result.total_microdollars_acquired).toBe(90);
+      expect(result.next_credit_expiration_at).toBe('2026-06-01T00:00:00.000Z');
+    });
+  }
+
+  it('short-circuits onlyIfDue without scanning credit_transactions', async () => {
+    for (const nextExpiration of [null, '2026-06-01T00:00:00.000Z']) {
+      const fake = createReconcileTx({
+        entity: {
+          id: 'user-1',
+          microdollars_used: 0,
+          total_microdollars_acquired: 100,
+          next_credit_expiration_at: nextExpiration,
+        },
+        lots: [],
+      });
+      const result = await reconcileCreditExpirationsInTransaction(
+        { type: 'user', id: 'user-1' },
+        fake.tx,
+        NOW_RECONCILE,
+        { onlyIfDue: true }
+      );
+      expect(fake.lotQueries).toHaveLength(0);
+      expect(fake.inserted).toHaveLength(0);
+      expect(fake.updates).toHaveLength(0);
+      expect(result.next_credit_expiration_at).toBe(nextExpiration);
     }
   });
 });

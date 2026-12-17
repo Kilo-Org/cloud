@@ -29,6 +29,7 @@ import { FeedReader, WIDGET_READ_GUARD_MS, readerJwks } from '../../src/reader';
 import {
   FEED_FAILED_OBJECT_MS,
   FEED_HEAD_MAX_SERVED_AGE_MS,
+  FEED_OBJECT_TIMEOUT_MS,
   feedCacheKey,
   getHeldList,
   hasHeldList,
@@ -402,6 +403,91 @@ describe('list', () => {
     const reads = feedReads([], [okList, notOnFeed1]);
     expect(await list(reads.binding, listHash)).toMatchObject({ status: 'ok' });
     expect(reads.calls).toEqual(['list 1', 'list 0']);
+  });
+});
+
+describe('shard failover timeout logging', () => {
+  const stalled: Answer = () => new Promise<never>(() => undefined);
+  const stalledList = () => new Promise<never>(() => undefined);
+
+  it('logs a recovered single-shard head timeout at warn level with the feed ID', async () => {
+    vi.useFakeTimers({ now: Date.now() });
+    try {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const reads = feedReads([stalled, okHead('head-1')]);
+      const pending = head(reads.binding);
+      await vi.advanceTimersByTimeAsync(FEED_OBJECT_TIMEOUT_MS);
+      expect(await pending).toMatchObject({ status: 'ok', head: named('head-1') });
+      expect(warn).toHaveBeenCalledWith(
+        JSON.stringify({ event: 'uts_feed.head.timed_out', feed: 0 })
+      );
+      expect(error).not.toHaveBeenCalledWith(expect.stringContaining('uts_feed.head.timed_out'));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('logs an unrecovered head timeout at error level with the feed IDs', async () => {
+    vi.useFakeTimers({ now: Date.now() });
+    try {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const reads = feedReads([stalled, stalled]);
+      const pending = head(reads.binding);
+      await vi.advanceTimersByTimeAsync(FEED_OBJECT_TIMEOUT_MS);
+      await vi.advanceTimersByTimeAsync(FEED_OBJECT_TIMEOUT_MS);
+      expect(await pending).toEqual({ status: 'unavailable' });
+      expect(error).toHaveBeenCalledWith(
+        JSON.stringify({ event: 'uts_feed.head.timed_out', feed: 0 })
+      );
+      expect(error).toHaveBeenCalledWith(
+        JSON.stringify({ event: 'uts_feed.head.timed_out', feed: 1 })
+      );
+      expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('uts_feed.head.timed_out'));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('logs a recovered single-shard list timeout at warn level with the feed ID', async () => {
+    vi.useFakeTimers({ now: Date.now() });
+    try {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const reads = feedReads([], [stalledList, okList]);
+      const pending = list(reads.binding, listHash);
+      await vi.advanceTimersByTimeAsync(FEED_OBJECT_TIMEOUT_MS);
+      expect(await pending).toMatchObject({ status: 'ok' });
+      expect(warn).toHaveBeenCalledWith(
+        JSON.stringify({ event: 'uts_feed.list.timed_out', feed: 0 })
+      );
+      expect(error).not.toHaveBeenCalledWith(expect.stringContaining('uts_feed.list.timed_out'));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('logs an unrecovered list timeout at error level with the feed IDs', async () => {
+    vi.useFakeTimers({ now: Date.now() });
+    try {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const reads = feedReads([], [stalledList, stalledList]);
+      const pending = list(reads.binding, listHash);
+      await vi.advanceTimersByTimeAsync(FEED_OBJECT_TIMEOUT_MS);
+      await vi.advanceTimersByTimeAsync(FEED_OBJECT_TIMEOUT_MS);
+      expect(await pending).toEqual({ status: 'unavailable' });
+      expect(error).toHaveBeenCalledWith(
+        JSON.stringify({ event: 'uts_feed.list.timed_out', feed: 0 })
+      );
+      expect(error).toHaveBeenCalledWith(
+        JSON.stringify({ event: 'uts_feed.list.timed_out', feed: 1 })
+      );
+      expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('uts_feed.list.timed_out'));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

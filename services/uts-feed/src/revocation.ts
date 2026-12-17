@@ -539,10 +539,18 @@ async function headFromObjects(
 ): Promise<HeadRead> {
   const state = failuresFor(config.environment);
   let misconfigured = 0;
+  const timedOutFeeds: number[] = [];
+  const logTimedOutFeeds = (timedOut: number[]): void => {
+    for (const timedOutFeed of timedOut) {
+      console.error(JSON.stringify({ event: 'uts_feed.head.timed_out', feed: timedOutFeed }));
+    }
+  };
   const order = readOrder(state, Date.now());
   for (const feed of order) {
-    if (deadline !== undefined && Date.now() + FEED_OBJECT_TIMEOUT_MS > deadline)
+    if (deadline !== undefined && Date.now() + FEED_OBJECT_TIMEOUT_MS > deadline) {
+      logTimedOutFeeds(timedOutFeeds);
       return UNAVAILABLE;
+    }
     // Only a caller that asked for the list passes `{ list: true }`: an older mint Worker
     // ignores the extra argument and answers head-only, and a newer one then sends the list
     // its head covers. Either way the caller falls back to `serveList` when no list arrived.
@@ -553,11 +561,17 @@ async function headFromObjects(
         ),
       FeedReadsHeadSchema,
       FEED_OBJECT_TIMEOUT_MS,
-      'uts_feed.head'
+      'uts_feed.head',
+      { context: { feed }, logTimeout: false }
     );
+    if (timed.status === 'timed_out') timedOutFeeds.push(feed);
     const answer = timed.status === 'ok' ? timed.data : null;
     const now = Date.now();
     if (answer?.status === 'ok' && servable(answer.issuedAt, now)) {
+      // This shard recovered the read: a timed-out shard is an expected failover, not an outage.
+      for (const timedOutFeed of timedOutFeeds) {
+        console.warn(JSON.stringify({ event: 'uts_feed.head.timed_out', feed: timedOutFeed }));
+      }
       state.failedAt[feed] = null;
       if (answer.list === undefined) return answer;
       // The same integrity check `serveList` runs on a list read: the bytes must hash to the
@@ -601,6 +615,7 @@ async function headFromObjects(
     }
     state.failedAt[feed] = now;
   }
+  logTimedOutFeeds(timedOutFeeds);
   return misconfigured === order.length ? { status: 'misconfigured' } : { status: 'unavailable' };
 }
 
@@ -784,12 +799,20 @@ async function listFromObjects(
   deadline?: number
 ): Promise<ListRead> {
   const state = failuresFor(config.environment);
+  const timedOutFeeds: number[] = [];
+  const logTimedOutFeeds = (timedOut: number[]): void => {
+    for (const timedOutFeed of timedOut) {
+      console.error(JSON.stringify({ event: 'uts_feed.list.timed_out', feed: timedOutFeed }));
+    }
+  };
   const order = readOrder(state, Date.now());
   let notFound = 0;
   let misconfigured = 0;
   for (const feed of order) {
-    if (deadline !== undefined && Date.now() + FEED_OBJECT_TIMEOUT_MS > deadline)
+    if (deadline !== undefined && Date.now() + FEED_OBJECT_TIMEOUT_MS > deadline) {
+      logTimedOutFeeds(timedOutFeeds);
       return UNAVAILABLE;
+    }
     const timed = await timedRpcCall(
       () =>
         callWithFeedRpcProof(config, { entrypoint: 'FeedReads', method: 'list' }, (...auth) =>
@@ -797,8 +820,10 @@ async function listFromObjects(
         ),
       FeedReadsListSchema,
       FEED_OBJECT_TIMEOUT_MS,
-      'uts_feed.list'
+      'uts_feed.list',
+      { context: { feed }, logTimeout: false }
     );
+    if (timed.status === 'timed_out') timedOutFeeds.push(feed);
     const answer = timed.status === 'ok' ? timed.data : null;
     if (answer?.status === 'ok') {
       // Reject an over-limit list before encoding or hashing it; UTF-8 byte length is
@@ -822,6 +847,10 @@ async function listFromObjects(
             })
           )
         );
+        // This shard recovered the read: a timed-out shard is an expected failover, not an outage.
+        for (const timedOutFeed of timedOutFeeds) {
+          console.warn(JSON.stringify({ event: 'uts_feed.list.timed_out', feed: timedOutFeed }));
+        }
         state.failedAt[feed] = null;
         return { status: 'ok', bytes };
       }
@@ -834,6 +863,7 @@ async function listFromObjects(
     }
     state.failedAt[feed] = Date.now();
   }
+  logTimedOutFeeds(timedOutFeeds);
   if (notFound === order.length) return { status: 'not_found' };
   return misconfigured === order.length ? { status: 'misconfigured' } : { status: 'unavailable' };
 }

@@ -38,23 +38,38 @@ export type TimedRpcResult<T> =
   | { status: 'timed_out' }
   | { status: 'invalid' };
 
+/**
+ * Extra structured log fields and timeout logging control for `timedRpcCall`. Failover callers
+ * pass the feed shard ID in `context` and defer timeout logging until they know the outcome.
+ */
+export type TimedRpcCallOptions = {
+  context?: Record<string, unknown>;
+  logTimeout?: boolean;
+};
+
 export async function timedRpcCall<T>(
   call: () => Promise<unknown>,
   schema: SafeParseSchema<T>,
   timeoutMs: number,
-  event: string
+  event: string,
+  options?: TimedRpcCallOptions
 ): Promise<TimedRpcResult<T>> {
+  const context = options?.context ?? {};
   const raced = await raceRpcCall(call, schema, timeoutMs);
   if (raced.status === 'failed') {
-    console.error(JSON.stringify({ event: `${event}.failed`, error: String(raced.error) }));
+    console.error(
+      JSON.stringify({ event: `${event}.failed`, error: String(raced.error), ...context })
+    );
     return { status: 'failed' };
   }
   if (raced.status === 'timed_out') {
-    console.error(JSON.stringify({ event: `${event}.timed_out` }));
+    if (options?.logTimeout !== false) {
+      console.error(JSON.stringify({ event: `${event}.timed_out`, ...context }));
+    }
     return { status: 'timed_out' };
   }
   if (raced.status === 'invalid') {
-    console.error(JSON.stringify({ event: `${event}.invalid_answer` }));
+    console.error(JSON.stringify({ event: `${event}.invalid_answer`, ...context }));
     return { status: 'invalid' };
   }
   return { status: 'ok', data: raced.data };

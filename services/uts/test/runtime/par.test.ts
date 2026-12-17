@@ -88,7 +88,10 @@ function parDeps(
     key === null
       ? noSignInMethods
       : key === 'unavailable'
-        ? { ...noSignInMethods, settings: { ...noSignInMethods.settings, emailHashKey: unavailable } }
+        ? {
+            ...noSignInMethods,
+            settings: { ...noSignInMethods.settings, emailHashKey: unavailable },
+          }
         : { ...noSignInMethods, emailHashKey: key };
   return oauthDeps(grants, {
     signIn: { config, signIn: unexpectedStore, methods },

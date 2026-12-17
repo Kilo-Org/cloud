@@ -1,11 +1,13 @@
 import { TRPCError } from '@trpc/server';
 import type { WorkerDb } from '@kilocode/db';
 import {
+  awsSsmParameterPath,
+  awsSsmParametersInSetupRunPreviousVars,
   cloud_agent_environment_setup_runs,
   cloud_agent_environment_vars,
 } from '@kilocode/db/schema';
 import { encryptWithPublicKey } from '@kilocode/encryption';
-import { and, eq, or, sql, type SQL } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
 import { z } from 'zod';
 import {
   getSandboxAllocationProvider,
@@ -141,18 +143,41 @@ async function unreferencedParameters(
   if (parameters.length === 0) return [];
   const vars = cloud_agent_environment_vars;
   const runs = cloud_agent_environment_setup_runs;
-  const runText = sql<string>`${runs.data}::text`;
-  const naming = (text: SQL | typeof vars.value) =>
-    or(...parameters.map(parameter => sql`strpos(${text}, ${parameter}) > 0`));
+  const varParameter = awsSsmParameterPath(vars.value);
+  const runParameters = awsSsmParametersInSetupRunPreviousVars(runs.data);
+  const parameterArray = sql<string[]>`array[${sql.join(
+    parameters.map(parameter => sql`${parameter}`),
+    sql`, `
+  )}]::text[]`;
+  // The literal predicates match the partial index definitions in `@kilocode/db/schema`.
   const [values, data] = await Promise.all([
     db
-      .select({ text: vars.value })
+      .select({ parameter: varParameter })
       .from(vars)
-      .where(and(eq(vars.is_secret, true), naming(vars.value))),
-    db.select({ text: runText }).from(runs).where(naming(runText)),
+      .where(
+        sql`${vars.is_secret} = true AND ${varParameter} IN (${sql.join(
+          parameters.map(parameter => sql`${parameter}`),
+          sql`, `
+        )})`
+      ),
+    db
+      .select({ parameters: runParameters })
+      .from(runs)
+      .where(
+        sql`jsonb_typeof(${runs.data} -> 'previous_configuration') = 'object' AND ${runParameters} ?| ${parameterArray}`
+      ),
   ]);
-  const referenced = [...values, ...data].map(row => row.text);
-  return parameters.filter(parameter => !referenced.some(text => text.includes(parameter)));
+  const referenced = new Set<string>();
+  for (const row of values) {
+    if (row.parameter !== null) referenced.add(row.parameter);
+  }
+  for (const row of data) {
+    if (!Array.isArray(row.parameters)) continue;
+    for (const parameter of row.parameters) {
+      if (typeof parameter === 'string') referenced.add(parameter);
+    }
+  }
+  return parameters.filter(parameter => !referenced.has(parameter));
 }
 
 export function validateNetworkSecretChanges(changes: readonly NetworkSecretChange[]): void {

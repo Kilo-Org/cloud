@@ -1,4 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import {
+  cloud_agent_environment_setup_runs,
+  cloud_agent_environment_vars,
+} from '@kilocode/db/schema';
 import { networkSecretAllocationStore, networkSecretWrites } from './network-secret-storage';
 
 const installation = '0b7d1c9e-2f4a-4c8b-9e1d-3a5f7c9b1d2e';
@@ -45,7 +51,8 @@ describe('networkSecretAllocationStore', () => {
 describe('networkSecretWrites', () => {
   function fixture(
     referenced: string[] = [],
-    pinned?: (parameters: readonly string[]) => Promise<readonly string[]>
+    pinned?: (parameters: readonly string[]) => Promise<readonly string[]>,
+    runSnapshots: string[] = []
   ) {
     const removed: string[][] = [];
     let next = 0;
@@ -61,12 +68,42 @@ describe('networkSecretWrites', () => {
       },
       pinned
     );
+    const dialect = new PgDialect();
+    const queries: { table: unknown; sql: string; params: unknown[] }[] = [];
+    const pathPattern = /\/kilo\/[0-9a-f-]{36}\/secrets\/[0-9a-f-]{36}/g;
+    const rowFor = (selection: Record<string, unknown>, text: string) => {
+      const paths = text.match(pathPattern) ?? [];
+      return Object.fromEntries(
+        Object.keys(selection).map(key => [
+          key,
+          key === 'parameter'
+            ? (paths[0] ?? null)
+            : key === 'parameters'
+              ? paths
+              : key === 'text'
+                ? text
+                : undefined,
+        ])
+      );
+    };
     const db = {
-      select: () => ({
-        from: () => ({ where: async () => referenced.map(text => ({ text })) }),
+      select: (selection: Record<string, unknown>) => ({
+        from: (table: unknown) => ({
+          where: async (condition: SQL) => {
+            const compiled = dialect.sqlToQuery(condition);
+            queries.push({ table, sql: compiled.sql, params: compiled.params });
+            const rows =
+              table === cloud_agent_environment_vars
+                ? referenced
+                : table === cloud_agent_environment_setup_runs
+                  ? runSnapshots
+                  : [];
+            return rows.map(text => rowFor(selection, text));
+          },
+        }),
       }),
     } as never;
-    return { writes, removed, db };
+    return { writes, removed, db, queries };
   }
 
   it('removes only the parameters it created when the transaction fails', async () => {
@@ -110,5 +147,45 @@ describe('networkSecretWrites', () => {
     writes.retire(ref('e1a'));
     await expect(writes.settle(db, async () => 'committed')).resolves.toBe('committed');
     expect(removed).toEqual([]);
+  });
+
+  it('retains a parameter named only by a setup run revert snapshot using indexed lookups', async () => {
+    const snapshotSecret = ref('e3c');
+    const gone = ref('e4d');
+    const runSnapshot = JSON.stringify({
+      previous_configuration: {
+        vars: [
+          { key: 'PLAIN', value: 'not-a-secret', isSecret: false },
+          { key: 'SECRET', value: JSON.stringify({ aws: snapshotSecret }), isSecret: true },
+        ],
+      },
+    });
+    const { writes, removed, db, queries } = fixture([], undefined, [runSnapshot]);
+    writes.retire(snapshotSecret);
+    writes.retire(gone);
+    await expect(writes.settle(db, async () => 'committed')).resolves.toBe('committed');
+    expect(removed).toEqual([[gone.parameter]]);
+    expect(queries).toHaveLength(2);
+
+    const varsQuery = queries.find(query => query.table === cloud_agent_environment_vars);
+    const runsQuery = queries.find(query => query.table === cloud_agent_environment_setup_runs);
+    expect(varsQuery?.sql).toContain('"is_secret" = true');
+    expect(varsQuery?.sql).toContain(
+      'substring("cloud_agent_environment_vars"."value" from \'/kilo/[0-9a-f-]{36}/secrets/[0-9a-f-]{36}\')'
+    );
+    expect(varsQuery?.params).not.toContain(true);
+
+    expect(runsQuery?.sql).toContain(
+      'jsonb_typeof("cloud_agent_environment_setup_runs"."data" -> \'previous_configuration\') = \'object\''
+    );
+    expect(runsQuery?.sql).toContain('?|');
+    expect(runsQuery?.sql).toContain('regexp_replace(');
+    expect(runsQuery?.sql).toContain('::jsonb');
+    expect(runsQuery?.params).not.toContain('object');
+
+    for (const query of queries) {
+      expect(query.sql).not.toMatch(/strpos/i);
+      expect(query.sql).not.toMatch(/\bdata"?\s*::text/);
+    }
   });
 });

@@ -37,7 +37,7 @@ import {
   vector,
   type AnyPgColumn,
 } from 'drizzle-orm/pg-core';
-import { isNotNull, isNull, sql } from 'drizzle-orm';
+import { isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
 import * as z from 'zod';
 import type {
   SessionLiveSummary,
@@ -10525,6 +10525,43 @@ export const cloud_agent_environments = pgTable(
 
 export type CloudAgentEnvironment = typeof cloud_agent_environments.$inferSelect;
 
+/**
+ * The canonical SSM parameter name that an EC2 network secret keeps. The validation schema
+ * accepts UUID-shaped path segments, so the expression matches the same shape.
+ */
+const AWS_SSM_PARAMETER_PATH_PATTERN = '/kilo/[0-9a-f-]{36}/secrets/[0-9a-f-]{36}';
+const AWS_SSM_PARAMETER_ARRAY_SENTINEL =
+  '/kilo/00000000-0000-0000-0000-000000000000/secrets/00000000-0000-0000-0000-000000000000';
+
+/**
+ * The normalized EC2 network secret SSM parameter path inside one stored environment var,
+ * or NULL when the value names none. Safe for plaintext and malformed values because it only
+ * runs a regular expression over the text.
+ */
+export function awsSsmParameterPath(value: SQL | AnyPgColumn) {
+  return sql<
+    string | null
+  >`substring(${value} from ${sql.raw(`'${AWS_SSM_PARAMETER_PATH_PATTERN}'`)})`;
+}
+
+/**
+ * The JSONB array of normalized EC2 network secret SSM parameter paths in a setup run's
+ * revert snapshot (`data.previous_configuration.vars`). Returns `[]` when the snapshot is
+ * absent or malformed. The expression uses only immutable text functions plus a text-to-JSONB
+ * cast (unlike `to_jsonb` and other polymorphic helpers), so PostgreSQL accepts it in a GIN
+ * index expression.
+ */
+export function awsSsmParametersInSetupRunPreviousVars(data: SQL | AnyPgColumn) {
+  const varsText = sql<string>`coalesce((${data} -> 'previous_configuration' -> 'vars')::text, '')`;
+  const sentinel = sql.raw(`' ${AWS_SSM_PARAMETER_ARRAY_SENTINEL}'`);
+  const pathPattern = sql.raw(`'(?:.|\\n)*?(${AWS_SSM_PARAMETER_PATH_PATTERN})'`);
+  const pathReplacement = sql.raw(`',"\\1"'`);
+  const trailingSentinelPattern = sql.raw(`',"${AWS_SSM_PARAMETER_ARRAY_SENTINEL}"$'`);
+  const extracted = sql<string>`regexp_replace(${varsText} || ${sentinel}, ${pathPattern}, ${pathReplacement}, 'g')`;
+  const withoutSentinel = sql<string>`regexp_replace(${extracted}, ${trailingSentinelPattern}, '')`;
+  return sql<unknown>`(('[' || substr(${withoutSentinel}, 2) || ']')::jsonb)`;
+}
+
 // Single table for both env vars and secrets - matches the profile var table.
 export const cloud_agent_environment_vars = pgTable(
   'cloud_agent_environment_vars',
@@ -10553,6 +10590,10 @@ export const cloud_agent_environment_vars = pgTable(
   table => [
     index('IDX_cloud_agent_environment_vars_environment_id').on(table.environment_id),
     unique('UQ_cloud_agent_environment_vars_environment_key').on(table.environment_id, table.key),
+    index('IDX_cloud_agent_environment_vars_aws_ssm_parameter')
+      .on(awsSsmParameterPath(sql`${table.value}`))
+      .where(sql`${table.is_secret} = true`)
+      .concurrently(),
   ]
 );
 
@@ -10609,6 +10650,10 @@ export const cloud_agent_environment_setup_runs = pgTable(
     completed_at: timestamp({ withTimezone: true, mode: 'string' }),
   },
   table => [
+    index('IDX_env_setup_runs_previous_aws_ssm_parameters')
+      .using('gin', awsSsmParametersInSetupRunPreviousVars(sql`${table.data}`))
+      .where(sql`jsonb_typeof(${table.data} -> 'previous_configuration') = 'object'`)
+      .concurrently(),
     index('IDX_env_setup_runs_user_id').on(table.owned_by_user_id),
     index('IDX_env_setup_runs_org_id').on(table.owned_by_organization_id),
     index('IDX_env_setup_runs_target').on(table.target_environment_id),

@@ -65,7 +65,7 @@ import {
 import { useAccountCredential } from './account-credential-context';
 import { AgentFooterControls } from './agent-footer-controls';
 import { ContextDonut } from './context-donut';
-import { runDangerousLlmTurn, runSafeLlmTurn } from './agent-turn-runners';
+import { runAgentLlmTurn } from './agent-llm-turn-runner';
 import { createWorkflowToolDefinitions } from '@/src/shared/agent-llm-harness';
 import { formatAgentWorkflowIndex } from '@/src/shared/agent-workflows';
 import type { AgentWorkflow } from '@/src/shared/agent-workflows';
@@ -842,10 +842,8 @@ export const AgentChatPanel = ({
         allowWorkflows: allowWorkflowsInSafeMode,
         mode: runMode,
       });
-      const runTurn = runMode === 'dangerous' ? runDangerousLlmTurn : runSafeLlmTurn;
-
       captureEvent(MESSAGE_SENT_EVENT, { mode: runMode });
-      await runTurn({
+      await runAgentLlmTurn({
         allowWebMcpInSafeMode,
         apiBaseUrl: credential.apiBaseUrl,
         appendEvents: runState.appendRunEvents,
@@ -864,6 +862,7 @@ export const AgentChatPanel = ({
         getGatewayToken: () => credential.tokenFor('kilo-gateway:inference'),
         getWebSearchToken: () => credential.tokenFor('kilo-api:exa.search'),
         maxToolRounds: maxAgentToolRounds,
+        mode: runMode,
         model: runModel,
         onAssistantStreaming: eventId => {
           if (runState.isCurrentRun()) {

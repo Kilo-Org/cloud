@@ -297,7 +297,7 @@ export const startLocalAgentsHost = (
   let enabled = false;
   let settingsLoaded = false;
   let stopped = false;
-  let publishedStatus: string | undefined;
+  let publishedStatus = '';
 
   const publishStatus = (): Promise<void> =>
     publish(async () => {

@@ -227,6 +227,23 @@ export const createLocalAgentControllerRegistry = ({
 
     listControllers: () => loadLocalAgentControllers(storage),
 
+    lookupSession: sessionHandle =>
+      runExclusive(async () => {
+        const state = await loadRegistryState(storage);
+
+        if (state.stopped.includes(sessionHandle)) {
+          return { kind: 'stopped' };
+        }
+
+        const controller = state.controllers.find(entry =>
+          entry.sessions.some(session => session.sessionHandle === sessionHandle)
+        );
+
+        return controller === undefined
+          ? { kind: 'missing' }
+          : { controllerId: controller.controllerId, kind: 'owned' };
+      }),
+
     openSession: (controllerId, input) =>
       runExclusive(async () => {
         const state = await loadRegistryState(storage);
@@ -291,23 +308,6 @@ export const createLocalAgentControllerRegistry = ({
     removeController: controllerId => dropController(controllerId, false),
 
     revokeController: controllerId => dropController(controllerId, true),
-
-    lookupSession: sessionHandle =>
-      runExclusive(async () => {
-        const state = await loadRegistryState(storage);
-
-        if (state.stopped.includes(sessionHandle)) {
-          return { kind: 'stopped' };
-        }
-
-        const controller = state.controllers.find(entry =>
-          entry.sessions.some(session => session.sessionHandle === sessionHandle)
-        );
-
-        return controller === undefined
-          ? { kind: 'missing' }
-          : { kind: 'owned', controllerId: controller.controllerId };
-      }),
 
     takeAllSessions: () =>
       runExclusive(async () => {

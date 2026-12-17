@@ -1,4 +1,5 @@
-/* eslint-disable eslint/id-length, import/max-dependencies, max-expects, max-lines, promise/prefer-await-to-callbacks, vitest/no-conditional-in-test, typescript-eslint/consistent-type-definitions -- one integration harness asserts each protocol step of the flow, and its fetch fake names the wire field `v` */
+/* eslint-disable eslint/id-length, import/max-dependencies, import/no-nodejs-modules, max-expects, max-lines, promise/prefer-await-to-callbacks, vitest/no-conditional-in-test, typescript-eslint/consistent-type-definitions -- one integration harness asserts each protocol step of the flow, and its fetch fake names the wire field `v` */
+import { setTimeout as delay } from 'node:timers/promises';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { base64UrlEncode, computeHubMac, decodePairingKey } from './encoding';
@@ -363,7 +364,7 @@ const sendSnapshotCall = (socket: FakeSocket, id: number, sessionHandle: string 
   );
 };
 
-const flushTasks = () => new Promise(resolve => setTimeout(resolve, 0));
+const flushTasks = () => delay(0);
 
 describe('local agents host over a loopback endpoint', () => {
   it('pairs, handshakes, announces ext.hello, opens a session, and revokes on switch off', async () => {
@@ -447,20 +448,20 @@ describe('local agents host over a loopback endpoint', () => {
     seedEnabledWithEndpoint(harness.storage);
     let statusWrites = 0;
     let endpointReads = 0;
-    const { setItem, getItem } = harness.storage;
+    const baseStorage = { ...harness.storage };
     harness.storage.setItem = (key, value) => {
       if (key === LOCAL_AGENT_STATUS_STORAGE_KEY) {
         statusWrites += 1;
       }
 
-      setItem(key, value);
+      return baseStorage.setItem(key, value);
     };
-    harness.storage.getItem = async key => {
+    harness.storage.getItem = key => {
       if (key === LOCAL_AGENT_ENDPOINTS_STORAGE_KEY) {
         endpointReads += 1;
       }
 
-      return getItem(key);
+      return baseStorage.getItem(key);
     };
     const host = startHost(harness);
     await host.ready;
@@ -470,6 +471,7 @@ describe('local agents host over a loopback endpoint', () => {
     const sessionHandle = sessionHandleOf(
       await openSession(socket, { cliVersion: '1', cwd: '/tmp', title: 'Work' })
     );
+    expect(sessionHandle).toBeTypeOf('string');
 
     await vi.waitFor(async () => {
       const status = await loadLocalAgentStatus(harness.storage);
@@ -490,6 +492,7 @@ describe('local agents host over a loopback endpoint', () => {
       await vi.waitFor(() => {
         expect(rpcWith(socket.sent, 'id', 2)).toBeDefined();
       });
+      expect(messageOf(rpcWith(socket.sent, 'id', 2))?.['error']).toBeUndefined();
       await flushTasks();
       expect(statusWrites).toBe(baseline);
       expect(statusSerializations()).toBe(0);
@@ -512,13 +515,13 @@ describe('local agents host over a loopback endpoint', () => {
     const harness = createHarness();
     seedEnabledWithEndpoint(harness.storage);
     let controllerReads = 0;
-    const { getItem } = harness.storage;
-    harness.storage.getItem = async key => {
+    const baseStorage = { ...harness.storage };
+    harness.storage.getItem = key => {
       if (key === LOCAL_AGENT_CONTROLLERS_STORAGE_KEY) {
         controllerReads += 1;
       }
 
-      return getItem(key);
+      return baseStorage.getItem(key);
     };
     const host = startHost(harness);
     await host.ready;

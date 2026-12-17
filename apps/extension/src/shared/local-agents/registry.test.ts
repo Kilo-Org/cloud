@@ -40,6 +40,20 @@ const createRegistry = (storage = createMemoryStorage()) => ({
   storage,
 });
 
+const countRegistryReads = (storage: LocalAgentStorageArea) => {
+  let reads = 0;
+  const counted: LocalAgentStorageArea = {
+    ...storage,
+    getItem: key => {
+      reads += Number(key === LOCAL_AGENT_CONTROLLERS_STORAGE_KEY);
+
+      return storage.getItem(key);
+    },
+  };
+
+  return { reads: () => reads, storage: counted };
+};
+
 const SESSION = { cliVersion: '1', cwd: '/tmp', sessionId: 's', title: 't' };
 
 describe('controller registry', () => {
@@ -308,25 +322,15 @@ describe('controller registry', () => {
   });
 
   it('reads storage once per session lookup', async () => {
-    const storage = createMemoryStorage();
-    let reads = 0;
+    const counted = countRegistryReads(createMemoryStorage());
     const registry = createLocalAgentControllerRegistry({
       createHandle: () => crypto.randomUUID(),
       now: () => 1000,
-      storage: {
-        ...storage,
-        getItem: key => {
-          if (key === LOCAL_AGENT_CONTROLLERS_STORAGE_KEY) {
-            reads += 1;
-          }
-
-          return storage.getItem(key);
-        },
-      },
+      storage: counted.storage,
     });
 
     await registry.lookupSession(crypto.randomUUID());
-    expect(reads).toBe(1);
+    expect(counted.reads()).toBe(1);
   });
 
   it('surfaces a storage failure from a session lookup', async () => {

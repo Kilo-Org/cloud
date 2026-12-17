@@ -8,8 +8,11 @@ import type {
 } from './browser-bridge';
 import { createLocalAgentDispatcher } from './dispatcher';
 import type { JsonRpcParams } from './jsonrpc';
+import {
+  LOCAL_AGENT_CONTROLLERS_STORAGE_KEY,
+  createLocalAgentControllerRegistry,
+} from './registry';
 import type { LocalAgentControllerRegistry } from './registry';
-import { createLocalAgentControllerRegistry } from './registry';
 import type { LocalAgentStorageArea } from './storage';
 
 const CONTROLLER = '6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f';
@@ -27,6 +30,19 @@ const createMemoryStorage = (): LocalAgentStorageArea => {
       items.set(key, value);
     },
   };
+};
+
+const countRegistryReads = (storage: LocalAgentStorageArea) => {
+  let reads = 0;
+  const counted: LocalAgentStorageArea = {
+    ...storage,
+    getItem: key => {
+      reads += Number(key === LOCAL_AGENT_CONTROLLERS_STORAGE_KEY);
+      return storage.getItem(key);
+    },
+  };
+
+  return { reads: () => reads, storage: counted };
 };
 
 const sessionInput = {
@@ -259,21 +275,11 @@ describe('local agent dispatcher', () => {
   });
 
   it('validates a session request with one registry read', async () => {
-    const storage = createMemoryStorage();
-    let reads = 0;
+    const counted = countRegistryReads(createMemoryStorage());
     const registry = createLocalAgentControllerRegistry({
       createHandle: () => crypto.randomUUID(),
       now: () => 1000,
-      storage: {
-        ...storage,
-        getItem: key => {
-          if (key === 'session:kiloLocalAgentControllers') {
-            reads += 1;
-          }
-
-          return storage.getItem(key);
-        },
-      },
+      storage: counted.storage,
     });
     const fake = createFakeBridge();
     const dispatcher = createLocalAgentDispatcher({ bridge: fake.bridge, registry });
@@ -282,13 +288,13 @@ describe('local agent dispatcher', () => {
     const result = await dispatcher.handle(CONTROLLER, 'session.open', sessionInput);
     const sessionHandle = String(result['sessionHandle']);
 
-    reads = 0;
+    const before = counted.reads();
     await dispatcher.handle(CONTROLLER, 'tools.call', {
       arguments: {},
       authorized: [],
       name: 'browser_snapshot',
       sessionHandle,
     });
-    expect(reads).toBe(1);
+    expect(counted.reads() - before).toBe(1);
   });
 });

@@ -415,9 +415,34 @@ describe('oauth consent pages', () => {
     expect(isOAuthConsentUrl('https://appleid.apple.com/auth/authorize')).toBe(true);
   });
 
+  it('matches non-canonical route paths', () => {
+    expect(isOAuthConsentUrl('https://github.com//login/oauth/authorize')).toBe(true);
+    expect(isOAuthConsentUrl('https://github.com/login//oauth/authorize')).toBe(true);
+    expect(isOAuthConsentUrl('https://github.com/%6cogin/oauth/authorize')).toBe(true);
+    expect(isOAuthConsentUrl('https://github.com/login%2foauth/authorize')).toBe(true);
+    expect(isOAuthConsentUrl('https://github.com/foo%2f..%2flogin/oauth/authorize')).toBe(true);
+  });
+
+  it('matches non-canonical paths with malformed or tenant prefixes', () => {
+    expect(isOAuthConsentUrl('https://github.com/%6cogin/oauth/authorize/%ZZ')).toBe(true);
+    expect(
+      isOAuthConsentUrl('https://login.microsoftonline.com/tenant//oauth2/v2.0/authorize')
+    ).toBe(true);
+    expect(
+      isOAuthConsentUrl('https://login.microsoftonline.com/%74enant/oauth2/v2.0/authorize')
+    ).toBe(true);
+    expect(isOAuthConsentUrl('https://accounts.google.com/o/oauth2/%ZZ')).toBe(true);
+  });
+
   it('does not match a normal page on the same host', () => {
     expect(isOAuthConsentUrl('https://github.com/Kilo-Org/cloud')).toBe(false);
+    expect(isOAuthConsentUrl('https://github.com/foo/../Kilo-Org/cloud')).toBe(false);
     expect(isOAuthConsentUrl('https://accounts.google.com/gsi/client')).toBe(false);
+  });
+
+  it('rejects unlisted hosts and malformed URLs', () => {
+    expect(isOAuthConsentUrl('https://example.com/login/oauth/authorize')).toBe(false);
+    expect(isOAuthConsentUrl('not a url')).toBe(false);
     expect(isOAuthConsentUrl(absentUrl)).toBe(false);
   });
 });

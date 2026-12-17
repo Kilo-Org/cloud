@@ -312,7 +312,7 @@ describe('the sign-in method a reset leaves', () => {
   });
 
   it('refuses an email method another account creates while the reset runs', async () => {
-    const { user, mailbox } = await insertRecoverableAccount({ withEmailMethod: false });
+    const { user } = await insertRecoverableAccount({ withEmailMethod: false });
     const other = await insertTestUser();
     const name = `claim_mailbox_${randomUUID().replaceAll('-', '')}`;
     // Fires on the reset's own insert, after its row lock found no method to lock.

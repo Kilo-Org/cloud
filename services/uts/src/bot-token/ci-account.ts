@@ -10,6 +10,7 @@ import { readBoundedJson } from '../request-body';
 import { jsonResponse } from '../responses';
 import {
   BEARER_CHALLENGE,
+  INVALID_TOKEN_CHALLENGE,
   REFUSED_CHALLENGE,
   type ServiceTokenVerifier,
 } from '../subjects/service-tokens';
@@ -60,8 +61,11 @@ async function admitWebBotProvision(request: Request, verify: ServiceTokenVerifi
       'Retry-After': String(check.retryAfterSeconds),
     });
   }
-  if (check.status === 'missing' || check.status === 'invalid') {
+  if (check.status === 'missing') {
     return jsonResponse({ error: 'invalid_token' }, 401, BEARER_CHALLENGE);
+  }
+  if (check.status === 'invalid') {
+    return jsonResponse({ error: 'invalid_token' }, 401, INVALID_TOKEN_CHALLENGE);
   }
   if (check.status !== 'verified' || check.workload !== 'web') {
     return jsonResponse({ error: 'access_denied' }, 403, REFUSED_CHALLENGE);

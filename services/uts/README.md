@@ -601,14 +601,14 @@ Design 5.9. A third-party client id is the HTTPS URL of its Client ID Metadata D
   stale one with `If-None-Match`. The fetch guards:
   - HTTPS on the default port only; no IP literal, single label, `localhost` or private name space;
   - no redirect; 200 or 304 only; a JSON body of at most 8 KiB; 5 seconds in all;
-  - a cache time of `max-age` bounded to 5 minutes to 24 hours (1 hour without one; `no-store`,
-    `no-cache` and `max-age=0` clamp to the 5-minute floor).
-
+  - a cache time of `s-maxage` or `max-age` bounded to 5 minutes to 24 hours (1 hour without one;
+    `no-store`, `no-cache`, `private` and `max-age=0` clamp to the 5-minute floor).
 
   `grant_types` and `response_types` keep only the values UTS serves; a document left with no
-  interactive grant or no `code` is refused, as is one that lists a shared-secret method in
-  `token_endpoint_auth_methods_supported` or leaves `none` out of it, names both `jwks` and
-  `jwks_uri`, or publishes private key members in `jwks`.
+  interactive grant or no `code` is refused, as is one whose `token_endpoint_auth_method` is not
+  `none` (unless listed in a valid `token_endpoint_auth_methods_supported` that includes `none`),
+  that lists a shared-secret method in `token_endpoint_auth_methods_supported` or leaves `none` out
+  of it, names both `jwks` and `jwks_uri`, or publishes private key members in `jwks`.
 
   The document must name the same client id. It must not carry a client secret, and every
   redirect URI must be HTTPS, HTTP loopback on `127.0.0.1` or `localhost` (never `[::1]`: the

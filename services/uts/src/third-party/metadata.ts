@@ -290,9 +290,10 @@ const PRIVATE_JWK_MEMBERS = ['d', 'p', 'q', 'dp', 'dq', 'qi', 'k', 'oth'];
  * clients with PKCE, and a metadata document must never carry a shared secret, list a
  * shared-secret authentication method, or publish private key material. `grant_types` and
  * `response_types` keep only the values UTS serves (RFC 7591 section 2 lets a client list more);
- * the document is refused when none is left. `token_endpoint_auth_methods_supported` must list
- * `none`, the one method UTS serves a third-party client, so it always contains the singular
- * `token_endpoint_auth_method`, which can only be `none`.
+ * the document is refused when none is left. `token_endpoint_auth_methods_supported`, when
+ * present, must list `none`, the one method UTS serves a third-party client, and must contain the
+ * singular `token_endpoint_auth_method` when that is present too; UTS then selects `none`
+ * (CIMD sections 5.3, 5.4 and 5.8). Without the list, the singular method can only be `none`.
  */
 export const ClientMetadataSchema = z
   .looseObject({
@@ -307,7 +308,7 @@ export const ClientMetadataSchema = z
       )
       .max(32)
       .default([]),
-    token_endpoint_auth_method: z.literal('none').optional(),
+    token_endpoint_auth_method: z.string().optional(),
     token_endpoint_auth_methods_supported: z
       .array(z.string())
       .refine(
@@ -345,6 +346,16 @@ export const ClientMetadataSchema = z
       .optional(),
   })
   .refine(
+    document =>
+      document.token_endpoint_auth_method === undefined ||
+      (document.token_endpoint_auth_methods_supported === undefined
+        ? document.token_endpoint_auth_method === 'none'
+        : document.token_endpoint_auth_methods_supported.includes(
+            document.token_endpoint_auth_method
+          )),
+    'token_endpoint_auth_method is none or listed in token_endpoint_auth_methods_supported'
+  )
+  .refine(
     document => !('jwks' in document && 'jwks_uri' in document),
     'a metadata document names jwks or jwks_uri, never both'
   )
@@ -379,22 +390,36 @@ export type MetadataFetchOutcome =
   | { kind: 'unavailable'; reason: string };
 
 /**
- * The cache time of an answer: `max-age` within the 5-minute to 24-hour bounds, the default
- * without one. `no-store`, `no-cache` and `max-age=0` clamp to the 5-minute floor so multi-step
- * authorization and device-grant transactions stay fresh within the per-network fetch limit.
+ * The cache time of an answer: `s-maxage`, else `max-age`, within the 5-minute to 24-hour bounds,
+ * the default without either. UTS is a shared cache, so `s-maxage` overrides `max-age` and
+ * `private` forbids storing (RFC 9111 sections 5.2.2.7 and 5.2.2.10). `no-store`, `no-cache`,
+ * `private` and a zero age clamp to the 5-minute floor so multi-step authorization and
+ * device-grant transactions stay fresh within the per-network fetch limit.
  */
 export function cacheSecondsOf(cacheControl: string | null): number {
   const directives = (cacheControl ?? '')
     .toLowerCase()
     .split(',')
     .map(part => part.trim());
-  if (directives.includes('no-store') || directives.includes('no-cache')) {
+  if (
+    directives.includes('no-store') ||
+    directives.includes('no-cache') ||
+    directives.includes('private')
+  ) {
     return CLIENT_METADATA_MIN_CACHE_SECONDS;
   }
-  const maxAge = directives
-    .map(directive => /^max-age=(\d{1,10})$/.exec(directive)?.[1])
-    .find(value => value !== undefined);
-  const seconds = maxAge === undefined ? CLIENT_METADATA_DEFAULT_CACHE_SECONDS : Number(maxAge);
+  let maxAge: string | undefined;
+  let sharedMaxAge: string | undefined;
+  for (const directive of directives) {
+    const match = /^(s-maxage|max-age)=(\d{1,10})$/.exec(directive);
+    if (match?.[1] === 's-maxage') {
+      sharedMaxAge ??= match[2];
+    } else if (match !== null) {
+      maxAge ??= match[2];
+    }
+  }
+  const age = sharedMaxAge ?? maxAge;
+  const seconds = age === undefined ? CLIENT_METADATA_DEFAULT_CACHE_SECONDS : Number(age);
   return Math.min(
     CLIENT_METADATA_MAX_CACHE_SECONDS,
     Math.max(CLIENT_METADATA_MIN_CACHE_SECONDS, seconds)

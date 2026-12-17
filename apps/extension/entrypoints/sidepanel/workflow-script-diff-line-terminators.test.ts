@@ -1,4 +1,4 @@
-/* eslint-disable no-template-curly-in-string, sort-keys -- expected diff shapes mirror the plan's `{ kind: 'hunks', hunks }` contract */
+/* eslint-disable max-lines, no-template-curly-in-string, sort-keys -- expected diff shapes mirror the plan's `{ kind: 'hunks', hunks }` contract */
 import { describe, expect, it } from 'vitest';
 import { buildUnifiedScriptDiff, MAX_DIFF_LINES } from './workflow-script-diff';
 import { splitScriptLines } from './workflow-script-lines';
@@ -167,6 +167,159 @@ describe('workflow script unified diff line terminators', () => {
     }
   });
 
+  it('keeps U+2028 inside strings after contextual `of` used as an identifier', () => {
+    const script = `const of = 1; const x = of / 2; const s = 'a\u2028//'; page.click('#x');`;
+
+    expect(splitScriptLines(script)).toStrictEqual([script]);
+  });
+
+  it('only treats `of` as the for-of separator in the separator position', () => {
+    const scripts = [
+      `for (const x of [of / 2]) { const s = 'a\u2028//'; page.click('#x'); }`,
+      `for (let of = 1; of / 2 > 0; of++) { const s = 'a\u2028//'; page.click('#x'); }`,
+      `for (const x of of / 2) { const s = 'a\u2028//'; page.click('#x'); }`,
+      `for (of of []) /'/.test(0); const s = 'a\u2028//'; page.click('#x');`,
+      `for (const of of []) { const s = 'a\u2028//'; page.click('#x'); }`,
+    ];
+
+    for (const script of scripts) {
+      expect(splitScriptLines(script)).toStrictEqual([script]);
+    }
+  });
+
+  it('restores statement-start state at ASI line breaks', () => {
+    const tails = [
+      `{} /'/.test(0); const s = 'a\u2028//'; page.click('#x');`,
+      `function f() {} /'/.test(0); const s = 'a\u2028//'; page.click('#x');`,
+      `class C {} /'/.test(0); const s = 'a\u2028//'; page.click('#x');`,
+    ];
+    for (const breakLine of ['void 0', 'debugger']) {
+      for (const tail of tails) {
+        expect(splitScriptLines(`${breakLine}\n${tail}`)).toStrictEqual([breakLine, tail]);
+      }
+    }
+  });
+
+  it('tracks statement-start state inside function, arrow, method, and static block bodies', () => {
+    const scripts = [
+      `async ({ page }) => { {} /'/.test(0); const s = 'a\u2028//'; page.click('#x'); }`,
+      `const f = function () { {} /'/.test(0); const s = 'a\u2028//'; page.click('#x'); };`,
+      `const o = { m() { {} /'/.test(0); const s = 'a\u2028//'; page.click('#x'); } };`,
+      `class C { m() { {} /'/.test(0); const s = 'a\u2028//'; page.click('#x'); } static { {} /'/.test(0); const s = 'a\u2028//'; page.click('#x'); } }`,
+    ];
+
+    for (const script of scripts) {
+      expect(splitScriptLines(script)).toStrictEqual([script]);
+    }
+  });
+
+  it('preserves the control paren across `for await`', () => {
+    const script = `for await (const x of []) /'/.test(0); const s = 'a\u2028//'; page.click('#x');`;
+
+    expect(splitScriptLines(script)).toStrictEqual([script]);
+  });
+
+  it('scopes case-clause colons to switch blocks and ignores ternary colons', () => {
+    const scripts = [
+      `const o = { default: {} / 2 }; const s = 'a\u2028//'; page.click('#x');`,
+      `const o = { case: {} / 2 }; const s = 'a\u2028//'; page.click('#x');`,
+      `switch (1) { case 1 ? 1 : 2: {} /'/.test(0); const s = 'a\u2028//'; page.click('#x'); }`,
+    ];
+
+    for (const script of scripts) {
+      expect(splitScriptLines(script)).toStrictEqual([script]);
+    }
+  });
+
+  it('tracks nested class headers and class-named property keys', () => {
+    const scripts = [
+      `class C extends (class {}) {} /'/.test(0); const s = 'a\u2028//'; page.click('#x');`,
+      "class C extends tag`${({})}` {} /'/.test(0); const s = 'a\u2028//'; page.click('#x');",
+      `const o = { class: 1, x: () => { {} /'/.test(0); const s = 'a\u2028//'; page.click('#x'); } };`,
+      `const o = { class }; const s = 'a\u2028//'; page.click('#x');`,
+      `class C { class = 1; } /'/.test(0); const s = 'a\u2028//'; page.click('#x');`,
+      `class C { class() { {} /'/.test(0); const s = 'a\u2028//'; page.click('#x'); } }`,
+    ];
+
+    for (const script of scripts) {
+      expect(splitScriptLines(script)).toStrictEqual([script]);
+    }
+  });
+
+  it('tracks bracket depth in class heritage expressions', () => {
+    const script = `const m = { '[object Object]': Object }; class C extends m[{}] {} /'/.test(0); const s = 'a\u2028//'; page.click('#x');`;
+
+    expect(splitScriptLines(script)).toStrictEqual([script]);
+  });
+
+  it('does not consume the class body slot with a brace in the heritage expression', () => {
+    const scripts = [
+      `class C extends {} {} /'/.test(0); const s = 'a\u2028//'; page.click('#x');`,
+      `class C extends a + {} {} /'/.test(0); const s = 'a\u2028//'; page.click('#x');`,
+      `class C extends function() {} {} /'/.test(0); const s = 'a\u2028//'; page.click('#x');`,
+      `const C = class extends {} {} / 2; const s = 'a\u2028//'; page.click('#x');`,
+    ];
+
+    for (const script of scripts) {
+      expect(splitScriptLines(script)).toStrictEqual([script]);
+    }
+  });
+
+  it('treats spread as an expression-start operator rather than property access', () => {
+    const scripts = [
+      `const a = [...typeof /'/]; const s = 'a\u2028//'; page.click('#x');`,
+      `const a = [...of / 2]; const s = 'a\u2028//'; page.click('#x');`,
+      `for (const x of [...typeof /'/]) { const s = 'a\u2028//'; page.click('#x'); }`,
+    ];
+
+    for (const script of scripts) {
+      expect(splitScriptLines(script)).toStrictEqual([script]);
+    }
+  });
+
+  it('treats every ECMA-262 whitespace code point as whitespace between a keyword and regex', () => {
+    const spaces = [
+      '\u1680',
+      '\u2000',
+      '\u2001',
+      '\u2002',
+      '\u2003',
+      '\u2004',
+      '\u2005',
+      '\u2006',
+      '\u2007',
+      '\u2008',
+      '\u2009',
+      '\u200A',
+      '\u202F',
+      '\u205F',
+      '\u3000',
+    ];
+    for (const space of spaces) {
+      const script = `const t = typeof${space}/'/; const s = 'a\u2028//'; page.click('#x');`;
+      expect(splitScriptLines(script)).toStrictEqual([script]);
+    }
+  });
+
+  it('treats private names as property names rather than keywords', () => {
+    const script = `class C { #return = 10; m() { const x = this.#return / 2; const s = 'a\u2028//'; page.click('#x'); } } new C().m();`;
+
+    expect(splitScriptLines(script)).toStrictEqual([script]);
+  });
+
+  it('keeps pending function state through a Unicode escape in the function name', () => {
+    const scripts = [
+      "function \\u0066() {} /'/.test(0); const s = 'a\u2028//'; page.click('#x');",
+      "function \\u{66}() {} /'/.test(0); const s = 'a\u2028//'; page.click('#x');",
+      "class \\u{43} extends Object {} /'/.test(0); const s = 'a\u2028//'; page.click('#x');",
+      "class \\u{43} extends (class {}) {} /'/.test(0); const s = 'a\u2028//'; page.click('#x');",
+    ];
+
+    for (const script of scripts) {
+      expect(splitScriptLines(script)).toStrictEqual([script]);
+    }
+  });
+
   it('splits on U+2028 inside a multi-line block comment', () => {
     const oldScript = "/* note\nit's\u2028still note */ const a = 1;";
     const newScript = "/* note\nit's\u2028still note */ const a = 2;";
@@ -185,5 +338,32 @@ describe('workflow script unified diff line terminators', () => {
         },
       ],
     });
+  });
+
+  it('keeps concise arrow bodies starting with class or function expressions out of declaration state', () => {
+    const scripts = [
+      `const f = () => class {} / 2; const s = 'a\u2028//'; page.click('#x');`,
+      `const f = () => function () {} / 2; const s = 'a\u2028//'; page.click('#x');`,
+      `const f = () => async function () {} / 2; const s = 'a\u2028//'; page.click('#x');`,
+    ];
+
+    for (const script of scripts) {
+      expect(splitScriptLines(script)).toStrictEqual([script]);
+    }
+  });
+
+  it('keeps a line break between a function expression paren and its body from allowing a trailing regex', () => {
+    const script = `const f = function ()\n{ return 1; } / 2; const s = 'a\u2028//'; page.click('#x');`;
+
+    expect(splitScriptLines(script)).toStrictEqual([
+      'const f = function ()',
+      "{ return 1; } / 2; const s = 'a\u2028//'; page.click('#x');",
+    ]);
+  });
+
+  it('treats `?` followed by a dot and digit as a ternary with a leading-dot numeric literal', () => {
+    const script = `switch (1) { case a?.1:2: {} /'/.test(0); const s = 'a\u2028//'; page.click('#x'); }`;
+
+    expect(splitScriptLines(script)).toStrictEqual([script]);
   });
 });

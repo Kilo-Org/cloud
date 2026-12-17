@@ -966,9 +966,8 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
       sameOrigin = false;
     }
     if (sameOrigin) return fail(error, description);
-    const status =
-      error === 'temporarily_unavailable' ? 503 : error === 'server_error' ? 500 : 400;
-    const headers =
+    const status = error === 'temporarily_unavailable' ? 503 : error === 'server_error' ? 500 : 400;
+    const headers: Record<string, string> =
       error === 'temporarily_unavailable'
         ? { 'Retry-After': String(OIDC_RETRY_AFTER_SECONDS) }
         : {};
@@ -1057,8 +1056,8 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
           : 'the authorization could not be completed',
         decision.error === 'temporarily_unavailable' ? 503 : 500,
         decision.error === 'temporarily_unavailable'
-          ? { 'Retry-After': String(OIDC_RETRY_AFTER_SECONDS) }
-          : {}
+          ? ({ 'Retry-After': String(OIDC_RETRY_AFTER_SECONDS) } as Record<string, string>)
+          : ({} as Record<string, string>)
       );
     }
     return cliOrgPermissionPolicy && decision.error === 'access_denied'

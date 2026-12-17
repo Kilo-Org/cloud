@@ -109,10 +109,6 @@ function refusing(
   };
 }
 
-const unexpectedHandoff: AuthorizationHandoff = async () => {
-  throw new Error('unexpected hand-off');
-};
-
 async function authorizeUrl(fields: Record<string, string>): Promise<string> {
   const url = new URL(`${ISSUER}/authorize`);
   url.search = new URLSearchParams({

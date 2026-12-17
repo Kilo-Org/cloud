@@ -3466,6 +3466,13 @@
       "when": 1797498310350,
       "tag": "0494_device_session_realtime_closes_lookup_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 495,
+      "version": "7",
+      "when": 1797500300000,
+      "tag": "0495_cli_sessions_v2_cloud_agent_candidates_index",
+      "breakpoints": true
     }
   ]
 }

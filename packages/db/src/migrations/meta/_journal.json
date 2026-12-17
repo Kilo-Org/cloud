@@ -3459,6 +3459,13 @@
       "when": 1797491020794,
       "tag": "0493_device_auth_requests_pending_ip_expires_at_index",
       "breakpoints": true
+    },
+    {
+      "idx": 494,
+      "version": "7",
+      "when": 1797498310350,
+      "tag": "0494_device_session_realtime_closes_lookup_indexes",
+      "breakpoints": true
     }
   ]
 }

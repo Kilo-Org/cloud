@@ -13664,6 +13664,21 @@ export const device_session_realtime_closes = pgTable(
       .on(table.created_at)
       .where(sql`${table.status} = 'failed'`)
       .concurrently(),
+    // Account erasure deletes rows by user while holding the global erasure
+    // advisory lock, so it must not scan the table.
+    index('IDX_device_session_realtime_closes_kilo_user_id').on(table.kilo_user_id).concurrently(),
+    // Latest-status lookup filters by session and takes the newest row per
+    // (device_session_id, receiver); user-wide rows have no session and are
+    // excluded from this index.
+    index('IDX_device_session_realtime_closes_device_session_latest')
+      .on(
+        table.device_session_id,
+        table.receiver,
+        table.created_at.desc().nullsFirst(),
+        table.id.desc().nullsFirst()
+      )
+      .where(sql`${table.device_session_id} IS NOT NULL`)
+      .concurrently(),
     check(
       'device_session_realtime_closes_receiver_check',
       sql`${table.receiver} IN ('session-ingest', 'event-service')`

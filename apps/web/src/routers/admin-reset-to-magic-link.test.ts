@@ -686,6 +686,34 @@ describe('admin.users.resetToMagicLinkLogin', () => {
     }
   );
 
+  test("refuses a reset whose mailbox is another account's email method as a conflict", async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const { user } = await insertHeldAccount();
+    const other = await insertTestUser();
+    const mailbox = user.google_user_email.toLowerCase();
+    await db.insert(user_auth_provider).values({
+      kilo_user_id: other.id,
+      provider: 'email',
+      provider_account_id: mailbox,
+      email: mailbox,
+      avatar_url: '',
+    });
+    const caller = await createSessionCallerForUser(admin.id);
+
+    await expect(
+      caller.admin.users.resetToMagicLinkLogin({ userId: user.id })
+    ).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message:
+        "Account recovery did not run: another account already signs in with this user's email address. Resolve the duplicate before resetting.",
+    });
+    const after = await accountState(user.id);
+    expect(after.providers).toEqual([{ provider: 'github', provider_account_id: `github-${user.id}` }]);
+    expect(after.user.api_token_pepper).toBe('prior-holder-api-pepper');
+    expect(mockDispatchPush).not.toHaveBeenCalled();
+    expect(mockSendResetEmail).not.toHaveBeenCalled();
+  });
+
   test('reports a missing user as not found', async () => {
     const admin = await insertTestUser({ is_admin: true });
     const caller = await createSessionCallerForUser(admin.id);

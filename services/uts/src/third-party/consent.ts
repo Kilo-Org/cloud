@@ -228,10 +228,10 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
             ...(signInAgainHref === undefined ? {} : { signInAgainHref }),
             signedInAs: session.primaryEmail ?? null,
             consentedOrgs,
-          checkedScopes,
-          allowServiceAccount:
-            pending.scopes.length === 1 && pending.scopes[0] === KILO_GATEWAY_INFERENCE_SCOPE,
-        })
+            checkedScopes,
+            allowServiceAccount:
+              pending.scopes.length === 1 && pending.scopes[0] === KILO_GATEWAY_INFERENCE_SCOPE,
+          })
         );
       } catch (error) {
         return failed(error, submitted);

@@ -1473,6 +1473,8 @@ export type ConsentView = {
   checkedScopes?: ReadonlySet<string>;
   /** Why a previously submitted choice is not offered any more; the user must choose again. */
   warning?: string;
+  /** True when an org admin can delegate this inference-only consent to a Service Account. */
+  allowServiceAccount?: boolean;
 };
 
 function consentBoxes(lines: ConsentView['lines'], checkedScopes?: ReadonlySet<string>): string {

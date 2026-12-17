@@ -299,7 +299,10 @@ describe('GitTokenRPCEntrypoint STS admission', () => {
       reason: 'access_denied',
     });
     await expect(
-      rpc.resolveHostedWorkspaceGitHubRepositories({ userId: 'user-1', repositoryIds: [42] })
+      rpc.resolveHostedWorkspaceGitHubRepositories({
+        ...hostedParams,
+        additionalRepositoryIds: [42],
+      })
     ).resolves.toEqual({ success: false, reason: 'access_denied' });
     await expect(rpc.getCloudAgentAuthForRepo(repoParams)).resolves.toEqual({
       success: false,
@@ -328,7 +331,15 @@ describe('GitTokenRPCEntrypoint STS admission', () => {
       success: false,
       reason: 'no_token',
     });
-    await expect(rpc.getBitbucketToken({ userId: 'user-1', orgId: 'org-1' })).resolves.toEqual({
+    await expect(
+      rpc.getBitbucketToken({
+        userId: 'user-1',
+        orgId: 'org-1',
+        workspaceUuid: '{ws}',
+        repositoryUuid: '{repo}',
+        repositoryUrl: 'https://bitbucket.org/ws/repo.git',
+      })
+    ).resolves.toEqual({
       success: false,
       reason: 'insufficient_permissions',
     });

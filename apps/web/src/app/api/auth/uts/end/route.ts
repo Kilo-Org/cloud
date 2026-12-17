@@ -38,6 +38,7 @@ import {
   ownsBrowserReservation,
   readBrowserAuthority,
   readBrowserContinuation,
+  releaseBrowserAuthority,
   staleBrowserAuthorityCookies,
   retireBrowserAuthority,
   storeBrowserContinuation,
@@ -405,8 +406,15 @@ export async function POST(request: Request): Promise<Response> {
       action = scope.data;
     }
 
-    if (action === 'end_all' && selected.kind !== 'current' && !rotatedAll)
+    // A refused end-all that has not rotated the pepper changed nothing and its receipt is spent,
+    // so it gives its reservation back: holding it would block every sign-in on this browser.
+    // The release never clears a rotated reservation, which still awaits UTS confirmation.
+    const refusedEndAll = async () => {
+      await releaseBrowserAuthority(authority, receipt);
       return settledAfterLoss(refused);
+    };
+    if (action === 'end_all' && selected.kind !== 'current' && !rotatedAll)
+      return await refusedEndAll();
     if (action === 'end_all' && !rotatedAll) {
       const auth = await getUserFromAuth({
         adminOnly: false,
@@ -416,9 +424,8 @@ export async function POST(request: Request): Promise<Response> {
         const { retryAfterSeconds } = auth.sessionCheckUnavailable;
         return settledAfterLoss(() => retry(retryAfterSeconds));
       }
-      if (!auth.user || auth.user.id !== authority.user_id || auth.webSessionPepper === undefined) {
-        return settledAfterLoss(refused);
-      }
+      if (!auth.user || auth.user.id !== authority.user_id || auth.webSessionPepper === undefined)
+        return await refusedEndAll();
       if (
         !(await revokeCurrentWebSessions(authority.user_id, auth.webSessionPepper, {
           authority,

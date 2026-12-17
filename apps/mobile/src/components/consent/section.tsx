@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { Card } from '@/components/ui/card';
 import { Section as LabelledSection } from '@/components/ui/section';
 import { Text } from '@/components/ui/text';
+import { hasRtlScript, ltrValueTextStyle } from '@/lib/rtl-text';
 
 type SectionProps = {
   readonly title: string;
@@ -30,7 +31,9 @@ function Field({ label, value }: FieldProps) {
   return (
     <View className="gap-1">
       <Text variant="caption">{label}</Text>
-      <Text variant="muted">{value}</Text>
+      <Text variant="muted" style={hasRtlScript(value) ? undefined : ltrValueTextStyle()}>
+        {value}
+      </Text>
     </View>
   );
 }

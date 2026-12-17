@@ -1,6 +1,6 @@
 SET LOCAL ROLE uts_owner;
 --> statement-breakpoint
--- Swap the active-consent key to the one 0101 built concurrently, which adds `resources`: a consent
+-- Swap the active-consent key to the one 0102 built concurrently, which adds `resources`: a consent
 -- for another resource set is a different consent. Dropping the old index needs ACCESS EXCLUSIVE
 -- on the table, taken with bounded NOWAIT retries so live consent reads and writes never queue
 -- behind it; the drop and the rename are metadata-only.

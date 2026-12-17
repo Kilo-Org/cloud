@@ -1,5 +1,10 @@
 import { createExecutionContext, runInDurableObject } from 'cloudflare:test';
-import { signerOfTokenKid, UTS_ENDPOINTS, UTS_SIGNER_COUNT } from '@kilocode/uts-contracts';
+import {
+  mintFeedRpcProof,
+  signerOfTokenKid,
+  UTS_ENDPOINTS,
+  UTS_SIGNER_COUNT,
+} from '@kilocode/uts-contracts';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import type { UtsKeySetDO } from '../../src/dos/UtsKeySetDO';
@@ -243,8 +248,22 @@ describe('SignerKeys entrypoint reads', () => {
       environment: 'production' as const,
       endpoints: UTS_ENDPOINTS.production,
     };
+    const key = 'uts-feed-rpc-test-key-production-0001';
+    const proof = await mintFeedRpcProof(key, {
+      entrypoint: 'SignerKeys',
+      method: 'jwks',
+      environment: 'production',
+      caller: 'uts-feed',
+    });
     expect(
-      await signerKeysRead(env, production, { caller: 'uts-feed' }, 0, { feeds: true })
+      await signerKeysRead(
+        { ...env, UTS_FEED_RPC_HMAC_KEY: key },
+        production,
+        { caller: 'uts-feed' },
+        0,
+        { feeds: true },
+        proof
+      )
     ).toEqual({
       status: 'misconfigured',
     });

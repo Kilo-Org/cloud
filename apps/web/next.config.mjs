@@ -92,7 +92,6 @@ const nextConfig = {
         // /config.json is handled by src/app/config.json/route.ts which merges
         // Kilo-specific schema additions on top of the upstream opencode schema.
         // RFC 9728 §3.1 document for the web STS canary route. The path is the canary's own
-
         // resource path, so this rewrite serves only that resource; it must stay equal to
         // `STS_CANARY_METADATA_PATH` in src/lib/sts-canary-metadata.ts.
         {

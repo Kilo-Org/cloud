@@ -98,7 +98,6 @@ export function buildContentSecurityPolicy({
     'https://auth.kilo.ai',
     'https://e.kilo.ai',
     'https://us.i.posthog.com',
-
     'https://us-assets.i.posthog.com',
     'https://api.stripe.com',
     'https://r.stripe.com',

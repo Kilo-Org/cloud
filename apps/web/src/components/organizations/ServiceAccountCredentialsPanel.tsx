@@ -43,6 +43,16 @@ interface OidcPreset {
   starterClaims: ExtraClaimRow[];
 }
 
+const DEFAULT_OIDC_PRESET: OidcPreset = {
+  id: 'custom',
+  label: 'Custom HTTPS OIDC Issuer',
+  issuer: '',
+  issuerPlaceholder: 'https://idp.example.com',
+  audiencePlaceholder: 'https://uts.kiloapps.io (default)',
+  subjectPlaceholder: 'my-service:*',
+  starterClaims: [],
+};
+
 const OIDC_PRESETS: readonly OidcPreset[] = [
   {
     id: 'github',
@@ -197,16 +207,7 @@ export function ServiceAccountCredentialsPanel({
   ]);
   const [maxTtl, setMaxTtl] = useState('600');
   const [submittingPolicy, setSubmittingPolicy] = useState(false);
-  const activePreset =
-    OIDC_PRESETS.find(preset => preset.id === presetId) ?? {
-      id: 'custom',
-      label: 'Custom HTTPS OIDC Issuer',
-      issuer: '',
-      issuerPlaceholder: 'https://idp.example.com',
-      audiencePlaceholder: 'https://uts.kiloapps.io (default)',
-      subjectPlaceholder: 'my-service:*',
-      starterClaims: [],
-    };
+  const activePreset = OIDC_PRESETS.find(preset => preset.id === presetId) ?? DEFAULT_OIDC_PRESET;
 
   function handleSelectPreset(nextId: string) {
     setPresetId(nextId);

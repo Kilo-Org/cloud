@@ -2,6 +2,13 @@ import { createServer, type IncomingMessage } from 'node:http';
 import { egressDomainSchema } from '@kilocode/worker-utils/egress-allowlist';
 import { buildEgressAuditRequest } from '@kilocode/worker-utils/egress-audit';
 import { admitConnect } from './connect-admission.js';
+import {
+  noopEgressDiagnostics,
+  recordLeaseFailure,
+  recordUpstreamFailure,
+  withDnsDiagnostics,
+  type EgressDiagnostics,
+} from './egress-diagnostics.js';
 import { intercepted, permitted, type EgressLease, type EgressLeases } from './egress-lease.js';
 import { sourceAddress } from './grants.js';
 import { incomingRequest, sendHttpResponse } from './http-message.js';
@@ -28,6 +35,7 @@ export function createTransparentHttpServer(input: {
   leases: EgressLeases;
   resolve: PublicResolver;
   forward?: typeof fetchHttpAtAddress;
+  diagnostics?: EgressDiagnostics;
   /** The total for the listener. The lease source bounds each allocation's share. */
   maxConnections?: number;
   /**
@@ -39,6 +47,8 @@ export function createTransparentHttpServer(input: {
   maxConnectionsPerSource?: number;
 }) {
   const maxConnections = input.maxConnections ?? 64;
+  const diagnostics = input.diagnostics ?? noopEgressDiagnostics;
+  const resolve = withDnsDiagnostics(input.resolve, diagnostics, 'http');
   const maxConnectionsPerSource = Math.min(
     maxConnections,
     Math.max(
@@ -76,7 +86,7 @@ export function createTransparentHttpServer(input: {
       const decision = await admitConnect({
         hostname: url.hostname,
         policy: lease.policy(),
-        resolve: input.resolve,
+        resolve,
         signal,
       });
       const policy = lease.policy();
@@ -99,9 +109,17 @@ export function createTransparentHttpServer(input: {
         close(403);
         return;
       }
-      const upstream = await (input.forward ?? fetchHttpAtAddress)(outbound, decision.address);
+      let upstream: Response;
+      try {
+        upstream = await (input.forward ?? fetchHttpAtAddress)(outbound, decision.address);
+      } catch (error) {
+        if (!response.destroyed)
+          recordUpstreamFailure(error, signal, diagnostics, url.hostname, 'http');
+        throw error;
+      }
       sendHttpResponse(upstream, response, signal);
-    })().catch(() => {
+    })().catch(error => {
+      recordLeaseFailure(error, signal, diagnostics, url.hostname, 'http');
       if (!response.headersSent && !response.destroyed) close(503);
       else response.destroy();
     });
@@ -117,6 +135,7 @@ export function createTransparentHttpServer(input: {
     }
     const active = perSource.get(source) ?? 0;
     if (active >= maxConnectionsPerSource || activeSockets >= maxConnections) {
+      diagnostics.record('listener_max_connections', undefined, 'http');
       socket.destroy();
       return;
     }
@@ -138,6 +157,7 @@ export function createTransparentHttpServer(input: {
   server.on('clientError', (_error, socket) => socket.destroy());
   server.on('connect', (_request, socket) => socket.destroy());
   server.on('upgrade', (_request, socket) => socket.destroy());
+  server.on('drop', () => diagnostics.record('listener_max_connections', undefined, 'http'));
   return {
     server,
     close() {

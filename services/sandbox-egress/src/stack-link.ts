@@ -11,6 +11,7 @@ import {
   awsStackProxyInstallationIdSchema,
   awsStackProxyMessageSchema,
   awsStackProxyWorkerMessageSchema,
+  type AwsStackProxyEgressDiagnostics,
   type AwsStackProxyGrant,
   type AwsStackProxyMessage,
   type AwsStackProxyProof,
@@ -30,6 +31,7 @@ import { createGrantRegistry } from './grants.js';
 
 /** The subset of the WHATWG WebSocket that the link uses. */
 export type LinkSocket = {
+  readonly readyState: number;
   send(data: string): void;
   close(code?: number, reason?: string): void;
   addEventListener(type: 'open' | 'close' | 'error', listener: () => void): void;
@@ -38,11 +40,15 @@ export type LinkSocket = {
 
 const MAX_MESSAGE_BYTES = 4 * 1024 * 1024;
 const PROTOCOL_ERROR = 4400;
+const SOCKET_OPEN = 1;
+/** Keep the last ten unsent intervals while the Worker link is disconnected. */
+export const MAX_PENDING_EGRESS_DIAGNOSTICS = 10;
 
 type Reply = Extract<
   AwsStackProxyWorkerMessage,
   { type: 'audit_result' | 'scm_result' | 'secret_result' | 'git_sign_result' }
 >;
+type EgressDiagnosticsMessage = Extract<AwsStackProxyMessage, { type: 'egress_diagnostics' }>;
 
 /** A request the link contract cannot carry. It fails alone; the link and other grants stay up. */
 class UnsendableRequest extends Error {}
@@ -293,6 +299,7 @@ export function createStackLink(input: {
     input.reconnectDelayMs ??
     ((attempt: number) => Math.min(30_000, 500 * 2 ** attempt) * (0.5 + Math.random() / 2));
   const pending = new Map<string, Pending>();
+  const pendingEgressDiagnostics: EgressDiagnosticsMessage[] = [];
   let ready: LinkSocket | undefined;
   const grants = createGrantRegistry({ audit, forwardScm, resolveSecret, now });
   /** The proxy runs one link, so these counters are the process-wide in-flight count. */
@@ -314,6 +321,24 @@ export function createStackLink(input: {
       if (remaining <= 0) bodyDecisionsBySandbox.delete(sandboxId);
       else bodyDecisionsBySandbox.set(sandboxId, remaining);
     };
+  }
+
+  function queueEgressDiagnostics(message: EgressDiagnosticsMessage) {
+    if (pendingEgressDiagnostics.length >= MAX_PENDING_EGRESS_DIAGNOSTICS)
+      pendingEgressDiagnostics.shift();
+    pendingEgressDiagnostics.push(message);
+  }
+
+  function flushPendingEgressDiagnostics(socket: LinkSocket) {
+    while (pendingEgressDiagnostics.length > 0) {
+      if (socket.readyState !== SOCKET_OPEN) return;
+      try {
+        send(socket, pendingEgressDiagnostics[0]);
+      } catch {
+        return;
+      }
+      pendingEgressDiagnostics.shift();
+    }
   }
 
   async function session(signal: AbortSignal): Promise<boolean> {
@@ -351,6 +376,7 @@ export function createStackLink(input: {
         renewedAt = now();
         state = 'ready';
         ready = socket;
+        flushPendingEgressDiagnostics(socket);
         input.onReady?.();
         heartbeat = setInterval(() => {
           // A socket without renewals is dead even if it has not closed; the grants have expired.
@@ -425,6 +451,24 @@ export function createStackLink(input: {
     },
     grants,
     gitSign,
+    /** Sends one bounded diagnostics interval, retaining it until a link is ready. */
+    publishEgressDiagnostics(diagnostics: AwsStackProxyEgressDiagnostics): boolean {
+      const message: EgressDiagnosticsMessage = { type: 'egress_diagnostics', diagnostics };
+      if (!awsStackProxyMessageSchema.safeParse(message).success) return false;
+      const socket = ready;
+      if (socket && socket.readyState === SOCKET_OPEN && pendingEgressDiagnostics.length === 0) {
+        try {
+          send(socket, message);
+          return true;
+        } catch {
+          queueEgressDiagnostics(message);
+          return false;
+        }
+      }
+      queueEgressDiagnostics(message);
+      if (socket && socket.readyState === SOCKET_OPEN) flushPendingEgressDiagnostics(socket);
+      return pendingEgressDiagnostics.length === 0;
+    },
   };
 
   /** One request and its reply on the current link, bounded in count and time. */

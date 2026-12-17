@@ -99,6 +99,20 @@ Sandbox VMs hold no Worker credential. The proxy sends SCM credential headers ov
 each request, applies the headers the Worker returns, and sends the request from its own address.
 The proxy CA lives in SSM, so a proxy restart keeps sandbox trust.
 
+The proxy sends one bounded egress failure diagnostics message per minute over the link
+(protocol 4). Each counter names only the failure layer (`listener_max_connections`,
+`tls_client_hello_timeout`, `grant_connection_limit`, `grant_unavailable`, `audit_failed`,
+`doh_resolution_failed`, `upstream_connect_or_tls_failed` or
+`tunnel_closed_before_response`), the destination host
+family (`kilo_worker`, `models_dev`, `scm`, `other` or `unknown`) and the protocol. It carries
+no hostnames, URLs, headers, tokens or payloads. The Worker logs every nonzero counter with
+`logTag: aws_stack_proxy_egress_failures` and the interval's `endedAt` time; the proxy also writes
+the aggregate and one rate-limited first-failure line per key to its journal
+(`aws_stack_proxy_egress_failures` and `aws_stack_proxy_egress_failure`). Diagnostics change no
+listener cap, policy decision or timeout. Unsent intervals are retained in memory across a brief
+Worker link outage, including sends attempted while the socket is closing, and sent after
+reconnect up to ten intervals.
+
 ## Personal commit signing
 
 An EC2 sandbox signs Git commits with the user's personal GitHub signing key when the
@@ -120,17 +134,21 @@ sandbox only posts raw commit bytes.
 
 ### Rollout order
 
-1. Deploy `cloud-agent-next` first. It accepts stack-proxy protocol 3 and projects
-   `git.signing` for EC2 only when the connected proxy reports protocol 3.
-2. Then publish the signed SSM stack-proxy release (protocol 3). A proxy release
-   that sends protocol 3 to an older Worker fails the proof contract and closes the
-   link, which drops the stack's egress until the Worker is current. An older proxy
-   keeps working for egress after the Worker update; it never receives a signing
-   projection, so commits fail closed instead of posting to a missing endpoint.
-3. To roll back, restore the proxy release first, or roll the Worker back only to a
-   release that accepts protocol 3. A runtime that is already running keeps its signing
-   configuration until it restarts; after a proxy rollback its commits fail closed with
-   the shim's error instead of being signed.
+1. Deploy `cloud-agent-next` first. It accepts stack-proxy protocol 4, projects
+   `git.signing` for EC2 when the connected proxy reports protocol 3 or later, and
+   accepts `egress_diagnostics` from protocol 4.
+2. Then publish the signed SSM stack-proxy release (protocol 4). A proxy release
+   that sends protocol 4 to an older Worker fails the proof contract and closes the
+   link, which drops the stack's egress until the Worker is current. A protocol 3
+   proxy keeps egress and signing after the Worker update but sends no diagnostics;
+   a protocol 1 or 2 proxy keeps egress only and receives no signing projection.
+3. A protocol 4 proxy needs a Worker that accepts protocol 4. To roll back the
+   Worker while a protocol 4 proxy is connected, restore that proxy to protocol 3
+   first or roll the Worker only to a release that still accepts protocol 4. A
+   protocol 3 proxy keeps egress and signing on any Worker that accepts protocol 3
+   and sends no egress diagnostics. A protocol 1 or 2 proxy keeps egress only; it
+   has no signing projection, so commits fail closed until the proxy is updated. A
+   runtime that is already running keeps its signing configuration until it restarts.
 
 ## Network secrets
 

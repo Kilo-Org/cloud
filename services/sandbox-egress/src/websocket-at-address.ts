@@ -27,6 +27,7 @@ export function openWebSocketAtAddress(input: {
   address: string;
   signal: AbortSignal;
   send?: HttpsRequestFactory;
+  onUpstreamFailure?: () => void;
 }) {
   const { request, target, socket, signal } = input;
   const key = request.headers['sec-websocket-key'];
@@ -71,18 +72,32 @@ export function openWebSocketAtAddress(input: {
     maxHeaderSize: 32_768,
     minVersion: 'TLSv1.2',
   });
+  let responded = false;
+  const failed = () => {
+    if (responded || socket.destroyed || signal.aborted) return;
+    input.onUpstreamFailure?.();
+  };
   const deadline = setTimeout(() => {
+    failed();
     upstream.destroy();
     socket.destroy();
   }, 15_000);
-  upstream.once('close', () => clearTimeout(deadline));
-  upstream.once('error', () => socket.destroy());
+  upstream.once('close', () => {
+    clearTimeout(deadline);
+    failed();
+  });
+  upstream.once('error', () => {
+    failed();
+    socket.destroy();
+  });
   socket.once('close', () => upstream.destroy());
   upstream.once('response', response => {
+    responded = true;
     response.destroy();
     socket.destroy();
   });
   upstream.once('upgrade', (response, backend, firstBytes) => {
+    responded = true;
     clearTimeout(deadline);
     const accept = createHash('sha1')
       .update(key + websocketGuid)

@@ -37,6 +37,12 @@ jest.mock('@/lib/kilo-pass-org/service', () => ({
   },
 }));
 
+// The beforeAll imports the router test-utils and seeds five users and three
+// organizations against the test database, which needs more than the default
+// 5s budget once CI is under contention (the same reason the organization
+// settings and sales-demo suites raise it).
+jest.setTimeout(30_000);
+
 const NOW = '2026-07-23T12:00:00.000Z';
 
 describe('organization Kilo Pass router', () => {

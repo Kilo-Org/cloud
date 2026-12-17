@@ -428,39 +428,17 @@ export const normalizeStoredConversations = ({
     const conversations = strippedConversations.filter(
       conversation => openIdSet.has(conversation.id) || !isStoredConversationEmpty(conversation)
     );
-    const retainedIds = new Set(conversations.map(conversation => conversation.id));
-    const retainedOpenIds = openConversationIds.filter(conversationId =>
-      retainedIds.has(conversationId)
-    );
-    const hasActiveConversation = retainedOpenIds.includes(store.activeConversationId);
 
     return ensureOpenConversation({
-      activeConversationId: hasActiveConversation
-        ? store.activeConversationId
-        : (retainedOpenIds[0] ?? conversations[0]?.id ?? ''),
+      activeConversationId: store.activeConversationId,
       conversations,
-      openConversationIds: retainedOpenIds,
+      openConversationIds,
     });
   }
 
-  if (legacyEvents !== undefined) {
-    const conversationId = createConversationId(1);
-
-    return {
-      activeConversationId: conversationId,
-      conversations: [
-        {
-          events: stripLegacyLeadingGreeting(legacyEvents),
-          id: conversationId,
-          title: createConversationTitle(1),
-          updatedAt: nowIso(),
-        },
-      ],
-      openConversationIds: [conversationId],
-    };
-  }
-
-  return createDefaultStoredConversations(stripLegacyLeadingGreeting(defaultEvents));
+  return createDefaultStoredConversations(
+    stripLegacyLeadingGreeting(legacyEvents ?? defaultEvents)
+  );
 };
 
 export const getStoredConversationTitle = (conversation: StoredAgentConversation): string => {

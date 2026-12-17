@@ -7451,8 +7451,10 @@ test('proxy promotion follows recorded production and recovery cannot build a ca
   assert.deepEqual(caller.needs, ['check-changes', 'record-deployment']);
   assert.match(caller.if, /needs.record-deployment.result == 'success'/);
   assert.equal(caller.with.source_sha, '${{ needs.check-changes.outputs.target_sha }}');
+  assert.deepEqual(caller.secrets, { PROXY_TARGETS: '${{ secrets.PROXY_TARGETS }}' });
   const proxy = workflow('byoc-proxy-release');
   assert.deepEqual(Object.keys(proxy.on).sort(), ['workflow_call', 'workflow_run']);
+  assert.deepEqual(proxy.on.workflow_call.secrets, { PROXY_TARGETS: { required: false } });
   assert.deepEqual(proxy.on.workflow_run.branches, ['main']);
   const { build, release } = proxy.jobs;
   assert.match(build.if, /inputs.source_sha != ''/);

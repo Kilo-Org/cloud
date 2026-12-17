@@ -243,8 +243,22 @@ describe('SignerKeys entrypoint reads', () => {
       environment: 'production' as const,
       endpoints: UTS_ENDPOINTS.production,
     };
+    const key = 'uts-feed-rpc-test-key-production-0001';
+    const proof = await createFeedRpcProof(key, {
+      entrypoint: 'SignerKeys',
+      method: 'read',
+      environment: 'production',
+      caller: 'uts-feed',
+    });
     expect(
-      await signerKeysRead(env, production, { caller: 'uts-feed' }, 0, { feeds: true })
+      await signerKeysRead(
+        { ...env, UTS_FEED_RPC_HMAC_KEY: key },
+        production,
+        { caller: 'uts-feed' },
+        0,
+        { feeds: true },
+        proof
+      )
     ).toEqual({
       status: 'misconfigured',
     });

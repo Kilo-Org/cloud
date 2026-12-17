@@ -180,13 +180,16 @@ describe('UTS feed RPC caller admission', () => {
   it('fails closed in production when UTS_FEED_RPC_HMAC_KEY is absent', async () => {
     const ctx = callerContext('uts-feed');
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    expect(
-      await new FeedReads(ctx, { ...env, UTS_ENVIRONMENT: 'production' }).list(
-        0,
-        hash,
-        await proof(list)
-      )
-    ).toEqual({ status: 'unavailable' });
+    const prodEnv = {
+      ...env,
+      UTS_ENVIRONMENT: 'production',
+      DO_JURISDICTION: 'eu',
+      WEBAUTHN_RP_ID: 'app.kilo.ai',
+      WEBAUTHN_ORIGINS: 'https://uts.kiloapps.io',
+    };
+    expect(await new FeedReads(ctx, prodEnv).list(0, hash, await proof(list))).toEqual({
+      status: 'unavailable',
+    });
     expect(error).toHaveBeenCalledWith(
       JSON.stringify({
         event: 'uts.feed_rpc.key_missing',

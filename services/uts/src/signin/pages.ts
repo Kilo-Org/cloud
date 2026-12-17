@@ -27,7 +27,7 @@ import { CHEVRON_MARK, EMAIL_MARK, PASSKEY_MARK, PROVIDER_MARKS, SSO_MARK } from
 import type { LastMethod } from './last-method';
 import { SIGNIN_SCRIPT_URL } from './script';
 import type { PendingDevice, UserCodeSource } from './store';
-import { SIGNIN_STYLE_URL } from './style';
+import { SIGNIN_NOSCRIPT_STYLE_URL, SIGNIN_STYLE_URL } from './style';
 
 /**
  * The sign-in pages on the issuer origin (design 5.14). They are plain HTML with one same-origin
@@ -145,7 +145,9 @@ function render(
   /** The client origin of `clientReturnOrigin`, which `form-action` names beside `'self'`. */
   clientOrigin: string | null = null,
   /** What needs JavaScript on this page, for a browser without it; null when nothing does. */
-  noscript: string | null = null
+  noscript: string | null = null,
+  /** Include the same-origin `<noscript>` fallback stylesheet for browsers without `@media (scripting: none)`. */
+  noscriptStyle = false
 ): Response {
   const rpId = passkey === null ? '' : ` data-rp-id="${escapeHtml(passkey.rpId)}"`;
   const notice =
@@ -162,7 +164,7 @@ function render(
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="icon" href="/favicon.ico" sizes="32x32">
 <link rel="stylesheet" href="${SIGNIN_STYLE_URL}">
-<script src="${SIGNIN_SCRIPT_URL}" defer></script>
+${noscriptStyle ? `<noscript><link rel="stylesheet" href="${escapeHtml(SIGNIN_NOSCRIPT_STYLE_URL)}"></noscript>\n` : ''}<script src="${SIGNIN_SCRIPT_URL}" defer></script>
 ${turnstile ? `<script src="${TURNSTILE_SCRIPT}" defer></script>\n` : ''}</head>
 <body data-page="${escapeHtml(pageName)}"${rpId}>
 <main class="auth-shell">
@@ -558,7 +560,8 @@ export function signInPage(choices: SignInChoices): Response {
   const parts: string[] = [];
   if (form !== null && choices.ssoHint !== undefined) parts.push(form);
   const showOther = choices.otherProviders.some(({ provider }) => provider === lastUsed);
-  if (choices.providers.length > 0 && choices.otherProviders.length > 0) {
+  const hasSwitcher = choices.providers.length > 0 && choices.otherProviders.length > 0;
+  if (hasSwitcher) {
     const view = showOther ? 'other' : 'main';
     parts.push(`<div class="provider-views" id="provider-views" data-view="${view}">
 <div class="provider-view provider-view-main" id="provider-view-main">
@@ -631,7 +634,8 @@ ${form === null || !choices.sso ? '' : '<button type="button" id="passkey-sso-co
     },
     turnstile,
     choices.clientOrigin,
-    noscript
+    noscript,
+    hasSwitcher
   );
 }
 

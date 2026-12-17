@@ -24,7 +24,7 @@ import { readSignInConfig } from '../../src/signin/providers/config';
 import type { PendingDevice } from '../../src/signin/store';
 import { type FlatSettings, signInInput } from '../secrets-support';
 import { SIGNIN_SCRIPT_URL } from '../../src/signin/script';
-import { SIGNIN_STYLE_URL, signInStyle } from '../../src/signin/style';
+import { SIGNIN_NOSCRIPT_STYLE_URL, SIGNIN_STYLE_URL, signInStyle } from '../../src/signin/style';
 import { config } from './test-env';
 
 const RP_ID = 'app.kilo.ai';
@@ -895,6 +895,29 @@ describe('sign-in page tiles', () => {
     expect(css).toContain('grid-area: 1 / 1;');
     expect(css).toContain('@media (scripting: none)');
     expect(css).not.toContain('.more-providers');
+    const withSwitcher = await configuredPage(EVERY_PROVIDER);
+    expect(withSwitcher).toContain(
+      `<noscript><link rel="stylesheet" href="${SIGNIN_NOSCRIPT_STYLE_URL.replace('&', '&amp;')}"></noscript>`
+    );
+    const withoutSwitcher = await configuredPage({
+      SIGNIN_GOOGLE_CLIENT_ID: 'google-client',
+      SIGNIN_GOOGLE_CLIENT_SECRET: 'google-secret',
+    });
+    expect(withoutSwitcher).not.toContain('noscript=1');
+    const noscriptResponse = signInStyle(
+      new Request(`https://uts.test${SIGNIN_NOSCRIPT_STYLE_URL}`)
+    );
+    expect(noscriptResponse.headers.get('Cache-Control')).toBe(
+      'public, max-age=31536000, immutable'
+    );
+    const noscriptCss = await noscriptResponse.text();
+    expect(noscriptCss).toContain('.provider-view { grid-area: auto; }');
+    expect(noscriptCss).toContain('.provider-views-toggle { display: none; }');
+    expect(noscriptCss).not.toContain('@media');
+    const staleNoscript = signInStyle(
+      new Request('https://uts.test/signin/assets/signin.css?noscript=1&v=stale')
+    );
+    expect(staleNoscript.headers.get('Cache-Control')).toBe('no-store');
   });
 });
 

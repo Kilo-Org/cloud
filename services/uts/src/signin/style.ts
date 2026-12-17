@@ -2,6 +2,17 @@ import { createHash } from 'node:crypto';
 
 // Mirrors apps/web/src/app/globals.css and the Cloud UI primitives. Cloud is dark-only;
 // use local font fallbacks so the issuer does not need to allow font requests in its CSP.
+const NOSCRIPT_CSS = `
+.provider-views { gap: 0.75rem; }
+.provider-view { grid-area: auto; }
+.provider-views[data-view='main'] .provider-view-other,
+.provider-views[data-view='other'] .provider-view-main {
+  visibility: visible;
+  pointer-events: auto;
+}
+.provider-views-toggle { display: none; }
+`;
+
 const CSS = `
 :root {
   color-scheme: dark;
@@ -110,16 +121,7 @@ strong { color: var(--foreground); font-weight: 600; }
   visibility: hidden;
   pointer-events: none;
 }
-@media (scripting: none) {
-  .provider-views { gap: 0.75rem; }
-  .provider-view { grid-area: auto; }
-  .provider-views[data-view='main'] .provider-view-other,
-  .provider-views[data-view='other'] .provider-view-main {
-    visibility: visible;
-    pointer-events: auto;
-  }
-  .provider-views-toggle { display: none; }
-}
+@media (scripting: none) {${NOSCRIPT_CSS}}
 .hint { display: flex; align-items: flex-start; gap: 0.5rem; font-size: 0.75rem; line-height: 1.4; }
 .hint .icon { inline-size: 1rem; block-size: 1rem; }
 [data-page='sign-in'] .card :is(button, .button) { font-size: 0.875rem; }
@@ -323,11 +325,19 @@ a:hover { color: var(--link-hover); }
 
 export const SIGNIN_STYLE_PATH = '/signin/assets/signin.css';
 const VERSION = createHash('sha256').update(CSS, 'utf8').digest('base64url').slice(0, 16);
+const NOSCRIPT_VERSION = createHash('sha256')
+  .update(NOSCRIPT_CSS, 'utf8')
+  .digest('base64url')
+  .slice(0, 16);
 export const SIGNIN_STYLE_URL = `${SIGNIN_STYLE_PATH}?v=${VERSION}`;
+export const SIGNIN_NOSCRIPT_STYLE_URL = `${SIGNIN_STYLE_PATH}?noscript=1&v=${NOSCRIPT_VERSION}`;
 
 export function signInStyle(request: Request): Response {
-  const current = new URL(request.url).searchParams.get('v') === VERSION;
-  return new Response(CSS, {
+  const params = new URL(request.url).searchParams;
+  const noscript = params.get('noscript') === '1';
+  const body = noscript ? NOSCRIPT_CSS : CSS;
+  const current = params.get('v') === (noscript ? NOSCRIPT_VERSION : VERSION);
+  return new Response(body, {
     headers: {
       'Content-Type': 'text/css; charset=utf-8',
       'Cache-Control': current ? 'public, max-age=31536000, immutable' : 'no-store',

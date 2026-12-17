@@ -555,7 +555,11 @@ export const classifyFocusedElement = async (
  */
 export const classifyTargetElement = async (
   session: ProbeSession,
-  target: string
+  target: string,
+  options: {
+    readonly executionContextId?: number;
+    readonly frameId?: string;
+  } = {}
 ): Promise<SensitiveVerdict> => {
   try {
     const resolved = await session.resolveTarget(target);
@@ -581,16 +585,20 @@ export const classifyTargetElement = async (
         : { cause: 'the target has no selector to probe', kind: 'unknown' };
     }
 
-    const frameId = await mainFrameId(session);
-
-    if (frameId === undefined) {
-      return { cause: 'the target frame could not be read', kind: 'unknown' };
-    }
-
-    const executionContextId = await frameExecutionContext(session, frameId);
+    let executionContextId = options.executionContextId;
 
     if (executionContextId === undefined) {
-      return { cause: 'the target frame has no isolated world', kind: 'unknown' };
+      const frameId = options.frameId ?? (await mainFrameId(session));
+
+      if (frameId === undefined) {
+        return { cause: 'the target frame could not be read', kind: 'unknown' };
+      }
+
+      executionContextId = await frameExecutionContext(session, frameId);
+
+      if (executionContextId === undefined) {
+        return { cause: 'the target frame has no isolated world', kind: 'unknown' };
+      }
     }
 
     const resolvedNode = resolveObjectSchema.safeParse(

@@ -184,6 +184,62 @@ describe('sensitive classification', () => {
     }
   });
 
+  it('uses a supplied execution context without reading the frame tree or creating a world', async () => {
+    const { sends, session } = createSession(targetHandlers());
+
+    await expect(
+      classifyTargetElement(session, 'e12', { executionContextId: 9 })
+    ).resolves.toStrictEqual({ kind: 'sensitive', reason: 'typing a password' });
+    expect(sends.map(entry => entry.method)).toStrictEqual([
+      'DOM.resolveNode',
+      'Runtime.callFunctionOn',
+    ]);
+    expect(sends[0]?.params).toMatchObject({ backendNodeId: 12, executionContextId: 9 });
+  });
+
+  it('creates the isolated world for a supplied frame id without reading the frame tree', async () => {
+    const { sends, session } = createSession(targetHandlers());
+
+    await expect(
+      classifyTargetElement(session, 'e12', { frameId: 'known-frame' })
+    ).resolves.toStrictEqual({ kind: 'sensitive', reason: 'typing a password' });
+    expect(sends.map(entry => entry.method)).toStrictEqual([
+      'Page.createIsolatedWorld',
+      'DOM.resolveNode',
+      'Runtime.callFunctionOn',
+    ]);
+    expect(sends[0]?.params).toMatchObject({ frameId: 'known-frame' });
+  });
+
+  it('falls back to the frame tree when called without options', async () => {
+    const { sends, session } = createSession(targetHandlers());
+
+    await expect(classifyTargetElement(session, 'e12')).resolves.toStrictEqual({
+      kind: 'sensitive',
+      reason: 'typing a password',
+    });
+    expect(sends.map(entry => entry.method)).toStrictEqual([
+      'Page.getFrameTree',
+      'Page.createIsolatedWorld',
+      'DOM.resolveNode',
+      'Runtime.callFunctionOn',
+    ]);
+  });
+
+  it('treats a supplied context or frame failure as sensitive', async () => {
+    const missingWorld = createSession(targetHandlers({ 'Page.createIsolatedWorld': () => ({}) }));
+    const unresolvedNode = createSession(
+      targetHandlers({ 'DOM.resolveNode': () => ({ object: {} }) })
+    );
+
+    await expect(
+      classifyTargetElement(missingWorld.session, 'e12', { frameId: 'main' })
+    ).resolves.toMatchObject({ kind: 'unknown' });
+    await expect(
+      classifyTargetElement(unresolvedNode.session, 'e12', { executionContextId: 9 })
+    ).resolves.toMatchObject({ kind: 'unknown' });
+  });
+
   it('classifies a focused field in the isolated world in two round-trips', async () => {
     const { sends, session } = createSession(focusedHandlers());
     const verdict = await classifyFocusedElement(session, 'main');

@@ -37,6 +37,7 @@ import {
   readFrameSensitiveFields,
   sensitiveTargetsOf,
 } from './browser-agent-probes';
+import type { SensitiveVerdict } from './browser-agent-probes';
 import type { BrowserToolPageSession } from './browser-tool-snapshot';
 import type { BrowserToolDownload, BrowserToolSession } from './browser-tool-session';
 import type { WebMcpToolDescriptor } from './tab-debugger';
@@ -536,9 +537,28 @@ const sensitiveStepFor = async (input: {
     return { origin: frameOrigin, reason: `typing into a field inside ${frameOrigin}` };
   }
 
+  const mainFrameId = mainFrameOf(input.frames)?.id;
+  const cdpExecutionContextId =
+    input.session.isolatedProbe === undefined && mainFrameId !== undefined && targets.length > 0
+      ? await frameExecutionContext(input.session, mainFrameId)
+      : undefined;
+
   for (const target of targets) {
-    // eslint-disable-next-line no-await-in-loop -- one probe per targeted element, in argument order
-    const verdict = await classifyTargetElement(input.session, target);
+    let verdict: SensitiveVerdict;
+
+    if (input.session.isolatedProbe === undefined && mainFrameId !== undefined) {
+      if (cdpExecutionContextId === undefined) {
+        return { element: target, origin: input.origin, reason: SENSITIVE_REASON.unknownField };
+      }
+
+      // eslint-disable-next-line no-await-in-loop -- one probe per targeted element, in argument order
+      verdict = await classifyTargetElement(input.session, target, {
+        executionContextId: cdpExecutionContextId,
+      });
+    } else {
+      // eslint-disable-next-line no-await-in-loop -- one probe per targeted element, in argument order
+      verdict = await classifyTargetElement(input.session, target);
+    }
 
     if (verdict.kind === 'sensitive') {
       return { element: target, origin: input.origin, reason: verdict.reason };

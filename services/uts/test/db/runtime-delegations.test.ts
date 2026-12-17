@@ -1026,6 +1026,14 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
   publish.mockClear();
   const ordinary = await issue();
   expect((await act(ordinary.id, { operation: 'revoke', botRuntime })).status).toBe(204);
+  expect(
+    (
+      await owner.query(
+        'SELECT id FROM uts.bot_runtime_stops WHERE environment = $1 AND id = ANY($2::uuid[])',
+        [environment, [ordinary.id]]
+      )
+    ).rows
+  ).toEqual([]);
   expect((await act(grant, { operation: 'revoke', botRuntime })).status).toBe(204);
   const otherEnvId = randomUUID();
   expect(await botRuntime.store.revoke({ environment: 'production', id: otherEnvId })).toEqual({
@@ -1902,7 +1910,20 @@ describe('Cloud Agent runtime delegation', () => {
     async limit => {
       const renew = vi.fn<RuntimeDelegations['renew']>().mockResolvedValue(null);
       const windows = newExchangeWindows();
-      const options = { windows, store: { ...store, renew } };
+      let connections = 0;
+      const options = {
+        windows,
+        store: {
+          ...store,
+          renew,
+          withStore: async <Result>(
+            work: (identity: IdentityStore) => Promise<Result>
+          ): Promise<Result> => {
+            connections += 1;
+            return work({} as unknown as IdentityStore);
+          },
+        },
+      };
       const sharedId = randomUUID();
       for (let attempt = 0; attempt < UTS_RUNTIME_DELEGATION_LIMITS[limit]; attempt++) {
         const id = limit === 'caller' ? randomUUID() : sharedId;
@@ -1916,6 +1937,7 @@ describe('Cloud Agent runtime delegation', () => {
         limit,
       });
       expect(renew).toHaveBeenCalledTimes(UTS_RUNTIME_DELEGATION_LIMITS[limit]);
+      expect(connections).toBe(UTS_RUNTIME_DELEGATION_LIMITS[limit]);
     }
   );
 
@@ -1987,6 +2009,7 @@ describe('Cloud Agent runtime delegation', () => {
 
     const { id } = await issue();
     const spied: RuntimeDelegations = {
+      withStore: work => store.withStore(work),
       create: vi.fn(store.create),
       renew: vi.fn(store.renew),
       revoke: vi.fn(store.revoke),

@@ -17,6 +17,7 @@ import {
   UTS_RUNTIME_DELEGATION_ACTOR,
   UtsAccessTokenClaimsSchema,
   type BotRuntimeLink,
+  type UtsAccessTokenClaims,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { runtimeAuthorizationMaximumLifetimeMs } from '@kilocode/worker-utils/runtime-authorization-contract';
@@ -102,12 +103,15 @@ type Register = Lease & {
 };
 
 export type BotRuntimeStore = {
-  register(input: Register): Promise<z.infer<typeof Registered> | null>;
-  read(input: Lease): Promise<RuntimeLink | null>;
+  /** Run database work on one shared connection for a single request. */
+  withStore<Result>(work: (store: IdentityStore) => Promise<Result>): Promise<Result>;
+  register(input: Register, store?: IdentityStore): Promise<z.infer<typeof Registered> | null>;
+  read(input: Lease, store?: IdentityStore): Promise<RuntimeLink | null>;
   issue(
-    input: Lease & { pepper: PepperProof; issuedAt: Date }
+    input: Lease & { pepper: PepperProof; issuedAt: Date },
+    store?: IdentityStore
   ): Promise<z.infer<typeof IssueResult> | null>;
-  revoke(input: Lease): Promise<z.infer<typeof Revoked> | null>;
+  revoke(input: Lease, store?: IdentityStore): Promise<z.infer<typeof Revoked> | null>;
 };
 
 export function botRuntimeDelegations(
@@ -115,8 +119,13 @@ export function botRuntimeDelegations(
   context: WaitUntil,
   ports: AuthorityPorts
 ): BotRuntimeStore {
-  function transaction<T>(work: (tx: UtsDb) => Promise<T>) {
-    return withIdentityStore(connection, context, store => store.transaction(work));
+  const through = <Result>(
+    store: IdentityStore | undefined,
+    work: (store: IdentityStore) => Promise<Result>
+  ): Promise<Result> =>
+    store === undefined ? withIdentityStore(connection, context, work) : work(store);
+  function transaction<T>(work: (tx: UtsDb) => Promise<T>, store?: IdentityStore) {
+    return through(store, s => s.transaction(work));
   }
   /** The grant owner's live membership, read before the transaction names it. */
   async function authorityOf(
@@ -161,8 +170,9 @@ export function botRuntimeDelegations(
       : { authorities: null, authority: await authorityOf(store, lease.grantId) };
   }
   return {
-    register: ({ environment, id, link, scope, issuedAt, kid, deadline, pepper }) =>
-      withIdentityStore(connection, context, async store => {
+    withStore: work => withIdentityStore(connection, context, work),
+    register: ({ environment, id, link, scope, issuedAt, kid, deadline, pepper }, sharedStore) =>
+      through(sharedStore, async store => {
         const authorities = 'scope' in link ? await automationAuthorities(store, link) : null;
         const authority = authorities === null ? await authorityOf(store, link.grantId) : null;
         return store.transaction(async tx => {
@@ -235,8 +245,8 @@ export function botRuntimeDelegations(
           return { status: existing === undefined ? 'invalid_grant' : 'registered' };
         });
       }),
-    read: ({ environment, id }) =>
-      withIdentityStore(connection, context, async store =>
+    read: ({ environment, id }, sharedStore) =>
+      through(sharedStore, async store =>
         store.drizzle(async db => {
           const sourceRow = alias(workSources, 'source_row');
           const parentGrant = alias(workflowGrants, 'parent_grant');
@@ -334,8 +344,8 @@ export function botRuntimeDelegations(
           return link.success ? link.data : null;
         })
       ),
-    issue: ({ environment, id, pepper, issuedAt }) =>
-      withIdentityStore(connection, context, async store => {
+    issue: ({ environment, id, pepper, issuedAt }, sharedStore) =>
+      through(sharedStore, async store => {
         const lease = await leaseAuthority(store, environment, id);
         if (lease === null) return null;
         return store.transaction(async tx => {
@@ -384,7 +394,7 @@ export function botRuntimeDelegations(
           });
         });
       }),
-    revoke: ({ environment, id }) =>
+    revoke: ({ environment, id }, sharedStore) =>
       transaction(async tx => {
         await lockBotRuntime(tx, environment, id);
         const identity = and(eq(leases.id, id), eq(leases.environment, environment));
@@ -424,7 +434,7 @@ export function botRuntimeDelegations(
             )
           );
         return Revoked.parse({ entries });
-      }),
+      }, sharedStore),
   };
 }
 
@@ -500,29 +510,37 @@ export type BotRuntime = {
 
 const invalidGrant = () => oauthError('invalid_grant', 400);
 
-async function botRuntimeToken(
+export type BotRuntimeTokenOutcome =
+  | { status: 'response'; response: Response }
+  | { status: 'claims'; claims: UtsAccessTokenClaims };
+
+async function botRuntimeTokenClaims(
   runtime: BotRuntime,
   id: string,
   pepper: PepperProof,
   clock: () => number,
-  first: boolean,
-  link: RuntimeLink
-) {
+  link: RuntimeLink,
+  store?: IdentityStore
+): Promise<BotRuntimeTokenOutcome> {
   const now = Math.floor(clock() / 1000);
-  const row = await runtime.store.issue({
-    environment: runtime.config.environment,
-    id,
-    pepper,
-    issuedAt: new Date(now * 1000),
-  });
-  if (row === null) return invalidGrant();
-  if (row.outcome === 'pepper_unavailable') return temporarilyUnavailable();
+  const row = await runtime.store.issue(
+    {
+      environment: runtime.config.environment,
+      id,
+      pepper,
+      issuedAt: new Date(now * 1000),
+    },
+    store
+  );
+  if (row === null) return { status: 'response', response: invalidGrant() };
+  if (row.outcome === 'pepper_unavailable')
+    return { status: 'response', response: temporarilyUnavailable() };
   if (
     row.grant_id !== link.grantId ||
     row.subject !== link.subject ||
     row.organization_id !== link.organizationId
   )
-    return invalidGrant();
+    return { status: 'response', response: invalidGrant() };
   const claims = UtsAccessTokenClaimsSchema.parse({
     iss: runtime.config.endpoints.issuer,
     aud: KILO_GATEWAY_AUDIENCE,
@@ -549,6 +567,16 @@ async function botRuntimeToken(
     ...(row.organization_id === null ? {} : { org: row.organization_id }),
     env: runtime.config.environment,
   });
+  return { status: 'claims', claims };
+}
+
+async function botRuntimeTokenResponse(
+  runtime: BotRuntime,
+  id: string,
+  claims: UtsAccessTokenClaims,
+  clock: () => number,
+  first: boolean
+) {
   const signed = await runtime.sign(id, [claims]);
   if (signed.status === 'unavailable') return temporarilyUnavailable();
   if (signed.status === 'misconfigured') return oauthError('server_error', 500);
@@ -565,21 +593,47 @@ async function botRuntimeToken(
   return jsonResponse(response, 200, { Pragma: 'no-cache' });
 }
 
+async function botRuntimeToken(
+  runtime: BotRuntime,
+  id: string,
+  pepper: PepperProof,
+  clock: () => number,
+  first: boolean,
+  link: RuntimeLink,
+  store?: IdentityStore
+) {
+  const outcome = await botRuntimeTokenClaims(runtime, id, pepper, clock, link, store);
+  if (outcome.status === 'response') return outcome.response;
+  return botRuntimeTokenResponse(runtime, id, outcome.claims, clock, first);
+}
+
+export async function renewBotRuntimeClaims(
+  runtime: BotRuntime,
+  id: string,
+  pepper: PepperProof,
+  clock: () => number,
+  store?: IdentityStore
+): Promise<BotRuntimeTokenOutcome> {
+  const link = await runtime.store.read({ environment: runtime.config.environment, id }, store);
+  if (link === null) return { status: 'response', response: invalidGrant() };
+  const current =
+    'scope' in link
+      ? await runtime.validateAutomation?.(link, `workspace_${id}`, 'renew')
+      : await runtime.validateLink(link);
+  if (current === 'unavailable') return { status: 'response', response: temporarilyUnavailable() };
+  if (current !== 'valid') return { status: 'response', response: invalidGrant() };
+  return botRuntimeTokenClaims(runtime, id, pepper, clock, link, store);
+}
+
 export async function renewBotRuntime(
   runtime: BotRuntime,
   id: string,
   pepper: PepperProof,
   clock: () => number
-) {
-  const link = await runtime.store.read({ environment: runtime.config.environment, id });
-  if (link === null) return invalidGrant();
-  const current =
-    'scope' in link
-      ? await runtime.validateAutomation?.(link, `workspace_${id}`, 'renew')
-      : await runtime.validateLink(link);
-  if (current === 'unavailable') return temporarilyUnavailable();
-  if (current !== 'valid') return invalidGrant();
-  return botRuntimeToken(runtime, id, pepper, clock, false, link);
+): Promise<Response> {
+  const outcome = await renewBotRuntimeClaims(runtime, id, pepper, clock);
+  if (outcome.status === 'response') return outcome.response;
+  return botRuntimeTokenResponse(runtime, id, outcome.claims, clock, false);
 }
 
 export async function issueBotRuntime(

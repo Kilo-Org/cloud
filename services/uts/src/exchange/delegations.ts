@@ -6,7 +6,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { and, eq, gt, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { type WaitUntil, withIdentityStore } from '../db/client';
+import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
 import {
   deviceSessions,
   refreshGrants,
@@ -56,6 +56,8 @@ const PepperSchema = /^([1-9][0-9]{0,9}):([^\s]{32,})$/;
 
 type Delegation = { environment: UtsEnvironment; actor: string; id: string };
 export type RuntimeDelegations = {
+  /** Run database work on one shared connection for a single request. */
+  withStore<Result>(work: (store: IdentityStore) => Promise<Result>): Promise<Result>;
   create(
     input: DelegatedExchangeInput & {
       id: string;
@@ -66,13 +68,14 @@ export type RuntimeDelegations = {
     }
   ): Promise<DelegatedExchangeResult | { outcome: 'pepper_unavailable' }>;
   renew(
-    input: Delegation & { pepper: PepperProof; issuedAt: Date; maxLifetimeSeconds: number }
+    input: Delegation & { pepper: PepperProof; issuedAt: Date; maxLifetimeSeconds: number },
+    store?: IdentityStore
   ): Promise<z.infer<typeof RenewedSchema> | null>;
   /**
    * Deletes the lease and returns its live `runtime_lease` feed entry, which a retried revoke
    * returns again so the caller republishes it.
    */
-  revoke(input: Delegation): Promise<FeedEntry[]>;
+  revoke(input: Delegation, store?: IdentityStore): Promise<FeedEntry[]>;
 };
 
 export function runtimeDelegations(
@@ -89,7 +92,14 @@ export function runtimeDelegations(
       ? Promise.resolve(null)
       : resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId);
 
+  const through = <Result>(
+    store: IdentityStore | undefined,
+    work: (store: IdentityStore) => Promise<Result>
+  ): Promise<Result> =>
+    store === undefined ? withIdentityStore(connectionString, context, work) : work(store);
+
   return {
+    withStore: work => withIdentityStore(connectionString, context, work),
     create: input =>
       withIdentityStore(connectionString, context, async store => {
         const binding = await store.drizzle(db => grantBinding(db, input.grantId));
@@ -160,8 +170,8 @@ export function runtimeDelegations(
           return issuance;
         });
       }),
-    renew: ({ environment, actor, id, pepper, issuedAt, maxLifetimeSeconds }) =>
-      withIdentityStore(connectionString, context, async store => {
+    renew: ({ environment, actor, id, pepper, issuedAt, maxLifetimeSeconds }, sharedStore) =>
+      through(sharedStore, async store => {
         const binding = await store.drizzle(db => runtimeDelegationBinding(db, id));
         if (binding === null) return null;
         const personal = await resolvePersonalGrantSso(ports, binding, personalMode);
@@ -259,8 +269,8 @@ export function runtimeDelegations(
           });
         });
       }),
-    revoke: ({ environment, actor, id }) =>
-      withIdentityStore(connectionString, context, store =>
+    revoke: ({ environment, actor, id }, sharedStore) =>
+      through(sharedStore, store =>
         store.transaction(async tx => {
           const deleted = await tx
             .delete(leases)

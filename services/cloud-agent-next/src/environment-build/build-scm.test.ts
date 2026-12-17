@@ -182,12 +182,13 @@ describe('build repository alias issuance', () => {
     const held = new Promise<void>(resolve => {
       release = resolve;
     });
-    const hooks = { onCall: (_call: number) => {} };
+    const hooks = { onCall: (_call: number) => {}, stalls: (_call: number) => false };
     const env = {
       GIT_TOKEN_SERVICE: {
         issueGitHubSessionCapability: async () => {
           calls += 1;
           hooks.onCall(calls);
+          if (hooks.stalls(calls)) await new Promise<never>(() => {});
           inFlight += 1;
           peak = Math.max(peak, inFlight);
           await held;
@@ -231,7 +232,8 @@ describe('build repository alias issuance', () => {
     };
     const scm = createBuildScm({ env, transaction: write => write(), now: () => now });
     return {
-      input: () => scm.input(async () => target),
+      input: (activate: () => Promise<BuildScmTarget> = async () => target) => scm.input(activate),
+      target,
       release,
       hooks,
       stop: () => {
@@ -253,6 +255,30 @@ describe('build repository alias issuance', () => {
     expect(b).toEqual(a);
     expect(h.calls()).toBe(20);
     expect(h.peak()).toBeLessThanOrEqual(8);
+  });
+
+  it('drops an issuance whose broker call stalls, so a retry starts afresh', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = issuance(1);
+      h.hooks.stalls = call => call === 1;
+      h.release();
+      let first: 'issued' | 'failed' | undefined;
+      void h.input().then(
+        () => {
+          first = 'issued';
+        },
+        () => {
+          first = 'failed';
+        }
+      );
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(first).toBe('failed');
+      await expect(h.input()).resolves.toHaveLength(1);
+      expect(h.calls()).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('starts no waiting broker call once the build stops', async () => {

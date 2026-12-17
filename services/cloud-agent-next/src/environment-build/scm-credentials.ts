@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { withTimeout } from '@kilocode/worker-utils';
 import {
   bitbucketCloneUrl,
   type EnvironmentReferenceRepository,
@@ -118,6 +119,11 @@ type ScmEnv = Partial<Pick<Env, 'GIT_TOKEN_SERVICE'>>;
 const MAX_BUILD_REPOSITORIES = 100;
 /** Broker issuance calls one build makes at the same time. */
 const BROKER_ISSUE_CONCURRENCY = 8;
+/**
+ * The bound on one broker call, as for a workspace grant. A call that stalls fails the issuance,
+ * so a later input request starts a new one; its late answer is ignored.
+ */
+const BROKER_CALL_MS = 30_000;
 
 /** Runs at most `limit` calls at a time; a finished call hands its slot to the next waiting one. */
 function limitConcurrency<A extends unknown[], R>(
@@ -192,7 +198,11 @@ export async function issueBuildScmGrant(input: {
   const { outboundContainerId } = input;
   const issue = limitConcurrency(BROKER_ISSUE_CONCURRENCY, async (repository: BuildRepository) => {
     input.assertActive?.();
-    return refreshScmCapability(input.env, input.owner, repository, outboundContainerId, input.now);
+    return withTimeout(
+      refreshScmCapability(input.env, input.owner, repository, outboundContainerId, input.now),
+      BROKER_CALL_MS,
+      'The repository credential service did not answer in time'
+    );
   });
   const [repository, ...additional] = repositories;
   if (!repository) throw new Error('Missing build repository');

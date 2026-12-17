@@ -547,6 +547,142 @@ describe('sensitive field masking', () => {
 
     expect(result).toHaveProperty('error');
   });
+
+  const emptyProbePayload = JSON.stringify({ boxes: [], scrollX: 0, scrollY: 0 });
+
+  const probeByFrame = (frameOrigins: ReadonlyMap<number, string>): Record<string, CdpHandler> => ({
+    'Page.createIsolatedWorld': params => {
+      const frameId = params?.['frameId'];
+      const contextId = frameId === 'main' ? 1 : frameId === 'f1' ? 2 : frameId === 'f2' ? 3 : 4;
+
+      return { executionContextId: contextId };
+    },
+    'Runtime.evaluate': params => ({
+      result: { value: frameOrigins.get(Number(params?.['contextId'])) ?? emptyProbePayload },
+    }),
+  });
+
+  it('skips frame owner and box queries when no readable frame has sensitive fields', async () => {
+    const ownerCalls: string[] = [];
+    const boxCalls: number[] = [];
+    const session = createFakeSession({
+      'DOM.getBoxModel': params => {
+        boxCalls.push(Number(params?.['backendNodeId']));
+
+        return { model: { content: [0, 0, 10, 0, 10, 10, 0, 10], height: 10, width: 10 } };
+      },
+      'DOM.getFrameOwner': params => {
+        ownerCalls.push(String(params?.['frameId']));
+
+        return { backendNodeId: 10 };
+      },
+      ...probeByFrame(new Map()),
+    });
+
+    await expect(
+      readSensitiveFieldBoxes(session, FRAMES, [
+        'https://app.example.com',
+        'https://pay.example.com',
+      ])
+    ).resolves.toStrictEqual({ boxes: [] });
+    expect(ownerCalls).toStrictEqual([]);
+    expect(boxCalls).toStrictEqual([]);
+  });
+
+  it('skips frame owner and box queries when only the main frame has sensitive fields', async () => {
+    const ownerCalls: string[] = [];
+    const boxCalls: number[] = [];
+    const session = createFakeSession({
+      'DOM.getBoxModel': params => {
+        boxCalls.push(Number(params?.['backendNodeId']));
+
+        return { model: { content: [0, 0, 10, 0, 10, 10, 0, 10], height: 10, width: 10 } };
+      },
+      'DOM.getFrameOwner': params => {
+        ownerCalls.push(String(params?.['frameId']));
+
+        return { backendNodeId: 10 };
+      },
+      ...probeByFrame(new Map([[1, probePayload]])),
+    });
+
+    await expect(
+      readSensitiveFieldBoxes(session, FRAMES, [
+        'https://app.example.com',
+        'https://pay.example.com',
+      ])
+    ).resolves.toStrictEqual({ boxes: [{ height: 20, left: 35, top: 47, width: 120 }] });
+    expect(ownerCalls).toStrictEqual([]);
+    expect(boxCalls).toStrictEqual([]);
+  });
+
+  it('does not query a sibling child frame that has no sensitive fields', async () => {
+    const frames: readonly BrowserAgentFrame[] = [
+      ...FRAMES,
+      {
+        id: 'f2',
+        origin: 'https://ads.example.com',
+        parentId: 'main',
+        url: 'https://ads.example.com/widget',
+      },
+    ];
+    const ownerCalls: string[] = [];
+    const boxCalls: number[] = [];
+    const session = createFakeSession({
+      'DOM.getBoxModel': params => {
+        boxCalls.push(Number(params?.['backendNodeId']));
+
+        return {
+          model: { content: [40, 60, 240, 60, 240, 260, 40, 260], height: 200, width: 200 },
+        };
+      },
+      'DOM.getFrameOwner': params => {
+        ownerCalls.push(String(params?.['frameId']));
+
+        return { backendNodeId: 10 };
+      },
+      ...probeByFrame(new Map([[2, probePayload]])),
+    });
+
+    await expect(
+      readSensitiveFieldBoxes(session, frames, [
+        'https://app.example.com',
+        'https://pay.example.com',
+        'https://ads.example.com',
+      ])
+    ).resolves.toStrictEqual({ boxes: [{ height: 20, left: 75, top: 107, width: 120 }] });
+    expect(ownerCalls).toStrictEqual(['f1']);
+    expect(boxCalls).toStrictEqual([10]);
+  });
+
+  it('reuses supplied owners and skips boxes for frames without sensitive fields', async () => {
+    const ownerCalls: string[] = [];
+    const boxCalls: number[] = [];
+    const session = createFakeSession({
+      'DOM.getBoxModel': params => {
+        boxCalls.push(Number(params?.['backendNodeId']));
+
+        return { model: { content: [0, 0, 10, 0, 10, 10, 0, 10], height: 10, width: 10 } };
+      },
+      'DOM.getFrameOwner': params => {
+        ownerCalls.push(String(params?.['frameId']));
+
+        return { backendNodeId: 10 };
+      },
+      ...probeByFrame(new Map([[1, probePayload]])),
+    });
+
+    await expect(
+      readSensitiveFieldBoxes(
+        session,
+        FRAMES,
+        ['https://app.example.com', 'https://pay.example.com'],
+        { owners: new Map([['f1', 10]]) }
+      )
+    ).resolves.toStrictEqual({ boxes: [{ height: 20, left: 35, top: 47, width: 120 }] });
+    expect(ownerCalls).toStrictEqual([]);
+    expect(boxCalls).toStrictEqual([]);
+  });
 });
 
 describe('console and network filtering', () => {

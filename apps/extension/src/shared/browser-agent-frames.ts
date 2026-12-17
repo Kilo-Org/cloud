@@ -1338,19 +1338,40 @@ export const readSensitiveFieldBoxes = async (
     return { boxes: [] };
   }
 
-  const owners =
-    options.owners ??
-    (await readFrameOwners(
-      session,
-      frames.filter(frame => frame.parentId !== undefined).map(frame => frame.id)
-    ));
+  const suppliedOwners = options.owners;
+  const lazyOwners = new Map<string, number>();
   const offset = options.offset ?? { x: 0, y: 0 };
   const boxes: ScreenshotBox[] = [];
+
+  const ownerOf = async (frameId: string): Promise<number | undefined> => {
+    if (suppliedOwners !== undefined) {
+      return suppliedOwners.get(frameId);
+    }
+
+    const cached = lazyOwners.get(frameId);
+
+    if (cached !== undefined) {
+      return cached;
+    }
+
+    const owner = await readFrameOwner(session, frameId);
+
+    if (owner !== undefined) {
+      lazyOwners.set(frameId, owner);
+    }
+
+    return owner;
+  };
 
   for (const frame of readable) {
     const channel = frameChannel(session, options.childSessions ?? new Map(), frame.id);
     // eslint-disable-next-line no-await-in-loop -- one probe per frame, in document order
     const probe = await readFrameSensitiveBoxes({ send: channel.send }, frame.id);
+
+    // No field to mask in this frame: skip its owner and layout queries so an unmeasurable frame cannot fail the capture.
+    if (probe.boxes.length === 0) {
+      continue;
+    }
 
     const chain = frameChain(frames, frame.id);
 
@@ -1364,7 +1385,8 @@ export const readSensitiveFieldBoxes = async (
     let frameOriginY = 0;
 
     for (const frameId of chain) {
-      const ownerBackendNodeId = owners.get(frameId);
+      // eslint-disable-next-line no-await-in-loop -- ancestor chain, one owner per level
+      const ownerBackendNodeId = await ownerOf(frameId);
 
       if (ownerBackendNodeId === undefined) {
         return {
@@ -1385,15 +1407,13 @@ export const readSensitiveFieldBoxes = async (
       frameOriginY += box.top;
     }
 
-    if (probe.boxes.length > 0) {
-      for (const box of probe.boxes) {
-        boxes.push({
-          height: box.height,
-          left: frameOriginX + box.x + probe.scrollX + offset.x,
-          top: frameOriginY + box.y + probe.scrollY + offset.y,
-          width: box.width,
-        });
-      }
+    for (const box of probe.boxes) {
+      boxes.push({
+        height: box.height,
+        left: frameOriginX + box.x + probe.scrollX + offset.x,
+        top: frameOriginY + box.y + probe.scrollY + offset.y,
+        width: box.width,
+      });
     }
   }
 

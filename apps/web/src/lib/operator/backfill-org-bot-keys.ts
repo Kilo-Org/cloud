@@ -156,7 +156,7 @@ export async function runBackfillOrgBotKeysBatch(
           description: DEFAULT_SA_DESCRIPTION,
           createdByUserId: null,
         });
-        resolution = { kind: 'created', botUserId: created.kiloUserId };
+        resolution = { kind: 'created', botUserId: created.kilo_user_id };
       } catch (error) {
         if (error instanceof ServiceAccountLimitReachedError) {
           counts.skipped_limit_reached += 1;

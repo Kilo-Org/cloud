@@ -24,6 +24,7 @@ import {
   utsAuthReceiptHandoffId,
 } from '@/lib/auth/uts-account-import';
 import { claimWebSignInDevice } from '@/lib/auth/web-sign-in-device';
+import { claimAfterSignInAttributionProofUser } from '@/lib/auth/after-sign-in-attribution-proof';
 import type { NextAuthOptions, Account, User as NextUser, Profile } from 'next-auth';
 import NextAuth from 'next-auth';
 import type { GoogleProfile } from 'next-auth/providers/google';
@@ -2714,6 +2715,9 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
             readImportObservation(accountInfo, account, profile),
             utsAuthReceiptHandoffId(account)
           );
+        }
+        if (trigger === 'signIn' || trigger === 'signUp') {
+          claimAfterSignInAttributionProofUser(existingUser.id);
         }
       } catch (error) {
         if (account) await discardUtsAuthHandoff(utsAuthReceiptHandoffId(account));

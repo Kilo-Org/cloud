@@ -7380,6 +7380,21 @@ export const cloud_agent_code_reviews = pgTable(
       .where(
         sql`${table.status} IN ('completed', 'failed', 'cancelled', 'interrupted') AND ${table.completed_at} IS NULL`
       ),
+    // Dispatch reserves per owner while holding an advisory lock. These partial
+    // composites cover only in-flight work by owner, status, and created_at, so
+    // dispatch does not scan an owner's historical terminal rows.
+    index('idx_cloud_agent_code_reviews_in_flight_org_status_created_at')
+      .on(table.owned_by_organization_id, table.status, table.created_at)
+      .concurrently()
+      .where(
+        sql`${table.owned_by_organization_id} IS NOT NULL AND ${table.status} IN ('pending', 'queued', 'running')`
+      ),
+    index('idx_cloud_agent_code_reviews_in_flight_user_status_created_at')
+      .on(table.owned_by_user_id, table.status, table.created_at)
+      .concurrently()
+      .where(
+        sql`${table.owned_by_user_id} IS NOT NULL AND ${table.status} IN ('pending', 'queued', 'running')`
+      ),
     // Owner check constraint (exactly one must be set)
     check(
       'cloud_agent_code_reviews_owner_check',

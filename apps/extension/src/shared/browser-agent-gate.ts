@@ -592,12 +592,10 @@ const sensitiveStepFor = async (input: {
  * judged by another document's page would hide a consent screen inside it, so
  * a frame this read cannot place has no page instead of the top page's.
  */
-const pageUrlFor = async (
+const pageUrlFor = (
   frame: TargetFrame | undefined,
-  readFrames: () => Promise<AgentFrameInventory>
-): Promise<string | undefined> => {
-  const { frames } = await readFrames();
-
+  frames: readonly BrowserAgentFrame[]
+): string | undefined => {
   if (frame === undefined || !frame.frame) {
     return mainFrameOf(frames)?.url;
   }
@@ -638,8 +636,7 @@ export interface AgentPreflightInput {
  */
 export const preflightAgentCall = async (input: AgentPreflightInput): Promise<AgentPreflight> => {
   const grantClass = toolGrantClass(input.toolName);
-  const readFrames = input.readFrames ?? (() => readAgentFrames(input.session));
-  const { frames } = await readFrames();
+  const { frames } = await (input.readFrames?.() ?? readAgentFrames(input.session));
   const mainOrigin = mainFrameOf(frames)?.origin ?? OPAQUE_ORIGIN;
 
   // `browser_tabs` is one tool over four actions: list filters per tab and select/close are checked by the handler against the group and `act`; only `new` navigates, so it needs the destination's `navigate` grant here.
@@ -788,7 +785,7 @@ export const preflightAgentCall = async (input: AgentPreflightInput): Promise<Ag
     return { class: grantClass, ok: true, origin, targetOriginFrame };
   }
 
-  const pageUrl = await pageUrlFor(targetFrame, readFrames);
+  const pageUrl = pageUrlFor(targetFrame, frames);
   const sensitive = await sensitiveStepFor({
     args: input.args,
     authorized: input.authorized,

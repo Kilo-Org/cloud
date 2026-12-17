@@ -11,6 +11,7 @@ import {
 import type { BrowserGrant, StepTokenStore } from './browser-agent-checks';
 import { postAgentNavigate, preflightAgentCall } from './browser-agent-gate';
 import type { AgentPreflight } from './browser-agent-gate';
+import { readAgentFrames } from './browser-agent-frames';
 import type { AgentFrameInventory } from './browser-agent-frames';
 import type { BrowserToolResolvedTarget } from './browser-tool-session';
 import type { WebMcpToolDescriptor } from './tab-debugger';
@@ -1394,24 +1395,16 @@ describe('sensitive steps', () => {
     expect(sensitiveReasonOf(result)).toBe(SENSITIVE_REASON.oauthConsent);
   });
 
-  it('does not judge a frame target by the top page when this read no longer knows its frame', async () => {
-    const frames = [
-      { id: 'main', origin: 'https://app.example.com', url: 'https://app.example.com/' },
-      {
-        id: 'f1',
-        origin: 'https://pay.example.com',
-        parentId: 'main',
-        url: 'https://pay.example.com/login/oauth/authorize',
-      },
-    ];
-    // The first read resolves the target's frame; the read before the action no longer lists it.
-    const reads = [frames, frames.slice(0, 1)];
+  it('does not judge an unplaced child frame target by the top page', async () => {
     const result = await run({
       args: { target: 'e12' },
+      authorized: [...grants, { class: 'act', origin: 'opaque:null' }],
       readFrames: async () => ({
         childSessions: new Map(),
         complete: true,
-        frames: reads.splice(0, 1).flat(),
+        frames: [
+          { id: 'main', origin: 'https://app.example.com', url: 'https://app.example.com/' },
+        ],
       }),
       session: createSession({
         nestedFrames: [
@@ -1428,6 +1421,41 @@ describe('sensitive steps', () => {
     });
 
     expect(sensitiveReasonOf(result)).toBe(SENSITIVE_REASON.frameUnverified);
+  });
+
+  it('reads the frame inventory only once during act preflight', async () => {
+    const base = createSession({ mainUrl: 'https://accounts.google.com/o/oauth2/v2/auth' });
+    let frameTreeReads = 0;
+    let frameReaderCalls = 0;
+    const session = {
+      ...base,
+      send: async (method: string, params?: Record<string, unknown>) => {
+        if (method === 'Page.getFrameTree') {
+          frameTreeReads += 1;
+        }
+
+        return base.send(method, params);
+      },
+    };
+    const result = await run({
+      args: { target: 'e12' },
+      authorized: [
+        ...grants,
+        { class: 'act', origin: 'https://accounts.google.com' },
+        { class: 'read', origin: 'https://accounts.google.com' },
+      ],
+      readFrames: async () => {
+        frameReaderCalls += 1;
+
+        return readAgentFrames(session);
+      },
+      session,
+      toolName: 'browser_click',
+    });
+
+    expect(sensitiveReasonOf(result)).toBe(SENSITIVE_REASON.oauthConsent);
+    expect(frameReaderCalls).toBe(1);
+    expect(frameTreeReads).toBe(1);
   });
 
   it('classifies a file upload as sensitive', async () => {

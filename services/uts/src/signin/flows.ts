@@ -122,7 +122,7 @@ export function logStepUp(
 }
 
 function isTileProvider(settings: SignInConfig, provider: UtsOAuthProvider): boolean {
-  return provider !== 'anthropic' && settings.providers[provider].status === 'on';
+  return settings.providers[provider].status === 'on';
 }
 
 /**

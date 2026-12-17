@@ -241,16 +241,6 @@ export const readIsolatedScreenshotMask = async (
   frames: readonly IsolatedAgentFrame[],
   readableOrigins: readonly string[]
 ): Promise<{ readonly boxes: readonly ScreenshotBox[] } | { readonly error: string }> => {
-  const reports = new Map<string, z.infer<typeof boxesPayloadSchema>>();
-
-  for (const { frameId, result } of await runProbe(probe, { kind: 'boxes' })) {
-    const payload = parsePayload(result, boxesPayloadSchema);
-
-    if (payload !== undefined) {
-      reports.set(String(frameId), payload);
-    }
-  }
-
   const readable = new Set(
     frames
       .filter(
@@ -260,6 +250,25 @@ export const readIsolatedScreenshotMask = async (
       )
       .map(frame => frame.id)
   );
+  const frameIds = new Set<number>([MAIN_FRAME_ID]);
+
+  for (const id of readable) {
+    const frameId = Number(id);
+
+    if (Number.isInteger(frameId) && frameId >= 0 && String(frameId) === id) {
+      frameIds.add(frameId);
+    }
+  }
+
+  const reports = new Map<string, z.infer<typeof boxesPayloadSchema>>();
+
+  for (const { frameId, result } of await runProbe(probe, { kind: 'boxes' }, [...frameIds])) {
+    const payload = parsePayload(result, boxesPayloadSchema);
+
+    if (payload !== undefined) {
+      reports.set(String(frameId), payload);
+    }
+  }
   const boxes: ScreenshotBox[] = [];
   const pending = [{ id: String(MAIN_FRAME_ID), offset: { left: 0, top: 0 } }];
 

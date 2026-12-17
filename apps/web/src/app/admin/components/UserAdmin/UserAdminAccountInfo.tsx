@@ -11,6 +11,8 @@ import { formatDate } from '@/lib/admin-utils';
 import type { UserDetailProps } from '@/types/admin';
 import ResetAPIKeyButton from './ResetAPIKeyButton';
 import ResetToMagicLinkLoginButton from './ResetToMagicLinkLoginButton';
+import ClearUtsRecoveryButton from './ClearUtsRecoveryButton';
+import { useAdminPermissions } from '@/app/admin/useAdminPermissions';
 import SignOutBrowserSessionsButton from './SignOutBrowserSessionsButton';
 import PersonalAccountDisabledToggle from './PersonalAccountDisabledToggle';
 import { Button } from '@/components/ui/button';
@@ -30,6 +32,7 @@ type UserAdminAccountInfoProps = UserDetailProps;
 
 export function UserAdminAccountInfo(user: UserAdminAccountInfoProps) {
   const trpc = useTRPC();
+  const { isPermissionResolved, isSuperadmin } = useAdminPermissions(user.uts_recovery_required);
   const anthropicStatus = useQuery(
     trpc.admin.users.pullAnthropicUserProfileStatus.queryOptions(
       { userId: user.id },
@@ -110,6 +113,26 @@ export function UserAdminAccountInfo(user: UserAdminAccountInfoProps) {
             />
           </div>
         </div>
+
+        {user.uts_recovery_required && (
+          <div
+            role="status"
+            className="mt-4 flex flex-wrap items-start justify-between gap-3 rounded-md border border-red-500/50 bg-red-950/40 p-3"
+          >
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
+              <div className="text-sm">
+                <Badge variant="destructive">Sign-in quarantined in UTS</Badge>
+                <p className="text-muted-foreground mt-1">
+                  UTS refuses every sign-in for this account until its credential-recovery
+                  quarantine is cleared.
+                  {isPermissionResolved && !isSuperadmin && ' A superadmin must clear it.'}
+                </p>
+              </div>
+            </div>
+            {isSuperadmin && <ClearUtsRecoveryButton userId={user.id} />}
+          </div>
+        )}
 
         {/* Metadata grid */}
         <div className="border-border mt-6 grid grid-cols-2 gap-x-8 gap-y-5 border-t pt-6 sm:grid-cols-3 lg:grid-cols-4">

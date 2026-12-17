@@ -21,6 +21,7 @@ import {
 import { eq, inArray, desc } from 'drizzle-orm';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { getCrossAccountEmailConflicts, inferRowlessAuthProviders } from '@/lib/user';
+import { isUtsRecoveryRequired } from '@/lib/user/uts-recovery-state';
 import { getBalanceForUser } from '@kilocode/web-shared/lib/user/balance';
 import { hasReceivedAnyFreeWelcomeCredits } from '@kilocode/web-shared/lib/welcomeCredits';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
@@ -124,6 +125,7 @@ async function getUserData(userId: string): Promise<UserDetailProps | null> {
           ? 'primary'
           : 'different',
     })),
+    uts_recovery_required: await isUtsRecoveryRequired(user.id),
   };
 }
 

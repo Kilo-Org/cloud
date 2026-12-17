@@ -50,7 +50,9 @@ export type UserDetailProps = UserTableProps &
   UserOrganizationMembershipProps &
   HasAutoTopUpConfig &
   HasSSOProtectedDomain &
-  HasLoginMethods;
+  HasLoginMethods & {
+    uts_recovery_required: boolean;
+  };
 export type UsersApiResponse = {
   users: UserTableProps[];
   pagination: PaginationMetadata;

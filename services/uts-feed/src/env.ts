@@ -3,6 +3,8 @@ import {
   UTS_ENDPOINTS,
   UTS_FEED_HTTPS_WORKLOADS,
   UtsEnvironmentSchema,
+  importFeedRpcKey,
+  readFeedRpcSecretKeys,
   type FeedReadsBinding,
   type WidgetGrantReadsBinding,
   type SignerKeysBinding,
@@ -13,6 +15,8 @@ import { z } from 'zod';
 
 export type Env = {
   UTS_ENVIRONMENT: string;
+  /** Dedicated direct Worker secret shared with the mint Worker. */
+  UTS_FEED_RPC_HMAC_KEY?: string;
   /**
    * The mint Worker's `SignerKeys` entrypoint, bound with this Worker's deployed name as
    * `props.caller`. Placement does not apply to a named entrypoint, so the read runs where this
@@ -51,12 +55,18 @@ export type FeedHttps =
       workloads: readonly string[];
     };
 
+export type FeedRpcSigningKey =
+  | { status: 'absent' }
+  | { status: 'misconfigured' }
+  | { status: 'configured'; key: Promise<CryptoKey> };
+
 export type FeedConfig = {
   environment: UtsEnvironment;
   endpoints: UtsEndpoints;
   /** A path segment no other Worker on the zone knows: this deployment's version id. */
   cacheSegment: string;
   https: FeedHttps;
+  feedRpcKey: FeedRpcSigningKey;
 };
 
 const EnvVarsSchema = z.object({
@@ -98,11 +108,30 @@ export function readConfig(env: Env): FeedConfig {
   const held = configByEnv.get(env);
   if (held !== undefined) return held;
   const vars = EnvVarsSchema.parse(env);
+  const parsedKeys = readFeedRpcSecretKeys({ UTS_FEED_RPC_HMAC_KEY: env.UTS_FEED_RPC_HMAC_KEY });
+  let feedRpcKey: FeedRpcSigningKey;
+  if (parsedKeys.status === 'misconfigured') {
+    console.error(
+      JSON.stringify({
+        event: 'uts_feed.feed_rpc.misconfigured_key',
+        name: parsedKeys.name,
+        length: parsedKeys.length,
+      })
+    );
+    feedRpcKey = { status: 'misconfigured' };
+  } else if (parsedKeys.status === 'absent') {
+    feedRpcKey = { status: 'absent' };
+  } else {
+    const key = importFeedRpcKey(parsedKeys.keys[0]);
+    void key.catch(() => {});
+    feedRpcKey = { status: 'configured', key };
+  }
   const config: FeedConfig = {
     environment: vars.UTS_ENVIRONMENT,
     endpoints: UTS_ENDPOINTS[vars.UTS_ENVIRONMENT],
     cacheSegment: vars.CF_VERSION_METADATA.id,
     https: httpsOf(vars.UTS_ENVIRONMENT, vars),
+    feedRpcKey,
   };
   configByEnv.set(env, config);
   return config;

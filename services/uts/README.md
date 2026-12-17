@@ -145,7 +145,23 @@ disposed.
 
 It answers only a service binding to this entrypoint whose `props.caller` is the feed Worker's
 deployed name for its own environment, and refuses every other binding, with another caller or
-without props, before any shard call. A service binding delivers `props` to a named entrypoint, as
+without props, before any shard call. Across `SignerKeys`, `FeedReads`, and `WidgetGrantReads`,
+caller admission (`src/feed-rpc-auth.ts`) also verifies a dedicated pairwise HMAC proof minted by
+the feed Worker under direct Worker secrets `UTS_FEED_RPC_HMAC_KEY` /
+`UTS_FEED_RPC_HMAC_KEY_PREVIOUS` (separate from `UTS_DO_RPC_HMAC_KEY` and STS bundles) bound to
+`(entrypoint, method, environment, caller, 30s bucket)`. A malformed key fails closed as
+`unavailable` (`SignerKeys` answers an all-`unavailable` `SignerKeysAnswer` for pre-expand wire
+compatibility). `UTS_FEED_RPC_AUTH_MODE` defaults to `expand` when absent (an explicitly empty or unrecognized
+value fails closed as `unavailable`). Under `expand`: once `UTS_FEED_RPC_HMAC_KEY` is provisioned
+on `uts`, any presented proof is verified without fallback while omitted proofs log
+`uts.feed_rpc.legacy_unauthenticated`; if `uts` has no key provisioned yet (or rolls back to a
+pre-key version), presented proofs log `uts.feed_rpc.proof_ignored_unconfigured` and admit so
+rollbacks do not interrupt feed reads. Setting `UTS_FEED_RPC_AUTH_MODE=enforce` refuses omitted
+proofs and fails closed (`unavailable`) if no key is provisioned. Rollout order: deploy both
+Workers, provision `UTS_FEED_RPC_HMAC_KEY` on `uts` and confirm the secret is active on the served
+version, drain isolates, provision on `uts-feed`, confirm zero `legacy_unauthenticated` and zero
+`proof_ignored_unconfigured` logs alongside positive verified traffic on the active `uts` version,
+then switch to `enforce`. A service binding delivers `props` to a named entrypoint, as
 for the STS broker; a deployed mint Worker did not see them on its default entrypoint, either as a
 plain handler object or as a `WorkerEntrypoint` class. The default entrypoint's fetch handler
 serves no signer keys: a request to the old `/internal/signer-keys` path gets `404 not_found` like

@@ -75,13 +75,19 @@ describe('download-capable tools', () => {
       'browser_drag',
       'browser_drop',
       'browser_evaluate',
+      // The file input's `input`/`change` handler runs on the upload and can answer with an attachment.
+      'browser_file_upload',
       // Each field goes through the page's `input`/`change` handler, and a checkbox is clicked into place.
       'browser_fill_form',
+      // Hovering fires the page's pointer/mouse handlers, which can start a download.
+      'browser_hover',
       'browser_navigate',
       'browser_navigate_back',
       'browser_navigate_forward',
       'browser_press_key',
       'browser_reload',
+      // Resizing fires the page's `resize` handler, which can start a download.
+      'browser_resize',
       'browser_run_code_unsafe',
       // An export-style `change` handler and page-registered WebMCP code can each answer with an attachment.
       'browser_select_option',

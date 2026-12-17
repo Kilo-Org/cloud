@@ -193,6 +193,7 @@ export const subjectOperation = uts.enum('subject_operation', [
   'sso_organization_sync',
   'credential_removal_sync',
   'credential_reset_sync',
+  'workos_relink_sync',
 ]);
 export const ticketPurpose = uts.enum('ticket_purpose', [
   'sign_in',

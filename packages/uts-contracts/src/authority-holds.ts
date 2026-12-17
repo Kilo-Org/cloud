@@ -8,6 +8,7 @@ import {
   SubjectOperationRequestSchema,
   SubjectOperationSchema,
   SubjectSchema,
+  WorkosRelinkRequestSchema,
   reasonAllowed,
 } from './subjects';
 
@@ -26,6 +27,7 @@ const Effect = z.union([
   z.strictObject({ kind: z.literal('email'), body: EmailSyncRequestSchema }),
   z.strictObject({ kind: z.literal('credential-removal'), body: CredentialRemovalRequestSchema }),
   z.strictObject({ kind: z.literal('credential-reset'), body: CredentialResetRequestSchema }),
+  z.strictObject({ kind: z.literal('workos-relink'), body: WorkosRelinkRequestSchema }),
   z.strictObject({ kind: z.literal('membership-removed'), body: MembershipRemovedRequestSchema }),
 ]);
 

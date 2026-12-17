@@ -184,6 +184,27 @@ export function credentialResetAuthorityEvent(mailbox: string, actor: string): U
   };
 }
 
+export function workosRelinkAuthorityEvent(
+  identity: {
+    providerSubject: string;
+    verifiedEmail: string;
+    workosConnectionId: string;
+    deletePasskeys: boolean;
+  },
+  actor: string
+): UserAuthorityEvent {
+  return {
+    kind: 'workos-relink',
+    body: {
+      actor,
+      provider_subject: identity.providerSubject,
+      verified_email: getDeliveredEmailAddress(identity.verifiedEmail),
+      workos_connection_id: identity.workosConnectionId,
+      delete_passkeys: identity.deletePasskeys,
+    },
+  };
+}
+
 export function providerRemovalEvent(
   row: { provider: string; provider_account_id: string },
   actor: string
@@ -583,6 +604,7 @@ export async function revokeInternalReadProxyOnAuthorityEvents(
       ev.kind !== 'revoke' &&
       ev.kind !== 'credential-removal' &&
       ev.kind !== 'credential-reset' &&
+      ev.kind !== 'workos-relink' &&
       ev.kind !== 'email' &&
       ev.kind !== 'revoke-api-credentials'
     )

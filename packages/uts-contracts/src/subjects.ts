@@ -454,6 +454,22 @@ export const CredentialResetRequestSchema = z.strictObject({
 });
 export type CredentialResetRequest = z.infer<typeof CredentialResetRequestSchema>;
 
+/**
+ * Web relinked the account to one verified WorkOS identity: every other method is gone, and every
+ * passkey too when `delete_passkeys`. UTS keeps or adds that `workos` method only where its
+ * connection serves the domain of `verified_email`, that address is the account's own and no other
+ * account holds the identity, and quarantines the account otherwise.
+ */
+export const WorkosRelinkRequestSchema = z.strictObject({
+  ...AuthorityCommon,
+  subject: AppUserSubjectSchema,
+  provider_subject: ProviderSubjectSchema,
+  verified_email: EmailSchema,
+  workos_connection_id: WorkosIdSchema,
+  delete_passkeys: z.boolean(),
+});
+export type WorkosRelinkRequest = z.infer<typeof WorkosRelinkRequestSchema>;
+
 /** The longest list of accounts a membership removal notifies. */
 export const UTS_MEMBERSHIP_NOTIFY_MAX = 64;
 
@@ -518,6 +534,7 @@ export const AuthorityKindSchema = z.enum([
   'email',
   'credential-removal',
   'credential-reset',
+  'workos-relink',
   'membership-removed',
 ]);
 export type AuthorityKind = z.infer<typeof AuthorityKindSchema>;

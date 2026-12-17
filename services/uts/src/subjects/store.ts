@@ -13,6 +13,7 @@ import {
   type SubjectOperation,
   type UtsEnvironment,
   type WebMirrorImportRequest,
+  type WorkosRelinkRequest,
 } from '@kilocode/uts-contracts';
 import type { IdentityStore } from '../db/client';
 import type { FeedEntry } from '../revocation/entries';
@@ -37,6 +38,7 @@ import { syncMembershipRemoval } from './membership-removal';
 import { freshReadiness } from './readiness-store';
 import { applySubjectOperation } from './revoke-store';
 import { advanceWebInvalidationFloor } from './web-invalidation-floor';
+import { syncWorkosRelink } from './workos-relink';
 import {
   reconcileWebAccount,
   type MirrorAuthority,
@@ -122,6 +124,8 @@ export type CredentialRemovalInput = Caller & {
 
 export type CredentialResetInput = Caller & { request: CredentialResetRequest };
 
+export type WorkosRelinkInput = Caller & { request: WorkosRelinkRequest };
+
 export type MembershipRemovalInput = Caller & { request: MembershipRemovedRequest };
 
 export type SyncRow =
@@ -160,6 +164,7 @@ export type SubjectStore = {
   syncPrimaryEmail(input: EmailSyncInput): Promise<SyncRow>;
   syncCredentialRemoval(input: CredentialRemovalInput): Promise<SyncRow>;
   syncCredentialReset(input: CredentialResetInput): Promise<SyncRow>;
+  syncWorkosRelink(input: WorkosRelinkInput): Promise<SyncRow>;
   syncMembershipRemoval(input: MembershipRemovalInput): Promise<SyncRow>;
   authorityHold(input: AuthorityHoldInput): Promise<AuthorityHoldAnswer>;
   cancelHold(
@@ -418,6 +423,27 @@ export function identityStoreSubjects(
           input,
           required.kind === 'unavailable' ? null : required
         );
+        if ('feedEntries' in result)
+          await advanceWebInvalidationFloor(
+            tx,
+            input.request.subject,
+            input.request.source_version,
+            input.request.operation_id
+          );
+        return result;
+      });
+    },
+
+    syncWorkosRelink: async input => {
+      const connectionId = input.request.workos_connection_id;
+      const connection = workosAnswerOf(
+        ports.sso
+          ? await ssoAuthorityForConnection(ports.sso, connectionId)
+          : { kind: 'unavailable' },
+        connectionId
+      );
+      return await store.transaction(async tx => {
+        const result = await syncWorkosRelink(tx, input, connection);
         if ('feedEntries' in result)
           await advanceWebInvalidationFloor(
             tx,

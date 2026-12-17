@@ -64,6 +64,7 @@ import {
   MembershipRemovedRequestSchema,
   reasonAllowed,
   SsoDomainSchema,
+  WorkosRelinkRequestSchema,
   SubjectOperationRequestSchema,
   UTS_ACCOUNT_CHECK_PATH,
   UTS_ACCOUNT_CHECK_SCOPE,
@@ -2097,6 +2098,54 @@ describe('the credential-reset authority sync', () => {
       AuthorityHoldPrepareSchema.safeParse({
         ...prepare,
         effects: [{ kind: 'credential-reset', body: { ...request, extra: 1 } }],
+      }).success
+    ).toBe(false);
+  });
+});
+
+describe('the workos-relink authority sync', () => {
+  const request = {
+    operation_id: '00000000-0000-4000-8000-000000000004',
+    actor: 'system:workos-relink',
+    source_version: 9,
+    subject: 'oauth/google:1',
+    provider_subject: 'user_01HXYZ',
+    verified_email: 'user@example.com',
+    workos_connection_id: 'conn_01HXYZ',
+    delete_passkeys: true,
+  };
+
+  it('is an authority kind whose body names the one WorkOS identity the relink keeps', () => {
+    expect(AuthorityKindSchema.safeParse('workos-relink').success).toBe(true);
+    expect(WorkosRelinkRequestSchema.safeParse(request).success).toBe(true);
+  });
+
+  it('refuses an extra key, a missing field, a UTS-native subject and an address that is not lower-case', () => {
+    for (const invalid of [
+      { ...request, keep: ['email'] },
+      { ...request, subject: `uts_${'a'.repeat(26)}` },
+      { ...request, verified_email: 'User@example.com' },
+      { ...request, workos_connection_id: undefined },
+      { ...request, delete_passkeys: undefined },
+      { ...request, provider_subject: '' },
+    ]) {
+      expect(WorkosRelinkRequestSchema.safeParse(invalid).success).toBe(false);
+    }
+  });
+
+  it('can be a held effect', () => {
+    const prepare = {
+      intent_id: '22222222-2222-4222-8222-222222222224',
+      subject: request.subject,
+      predecessor_version: 8,
+      mutation_digest: 'a'.repeat(64),
+      effects: [{ kind: 'workos-relink', body: request }],
+    };
+    expect(AuthorityHoldPrepareSchema.safeParse(prepare).success).toBe(true);
+    expect(
+      AuthorityHoldPrepareSchema.safeParse({
+        ...prepare,
+        effects: [{ kind: 'workos-relink', body: { ...request, extra: 1 } }],
       }).success
     ).toBe(false);
   });

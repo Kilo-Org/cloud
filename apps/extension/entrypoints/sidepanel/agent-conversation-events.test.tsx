@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render } from '@testing-library/react';
 import {
   AgentConversationItemView,
+  areGroupedConversationItemsEqual,
   retryStartEvents,
   withRetryOnlyOnLatestError,
 } from './agent-conversation-events';
@@ -564,5 +565,84 @@ describe('error retry scope', () => {
     expect(kept[1]).toMatchObject({ title: 'Old failure.', type: 'error' });
     expect(kept[1]).not.toHaveProperty('retry');
     expect(kept[3]).toMatchObject({ retry: 'turn', type: 'error' });
+  });
+
+  it('leaves an already retry-free old error untouched', () => {
+    const old = createConversationErrorEvent({ title: 'Old failure.' });
+    const latest = createConversationErrorEvent({ retry: 'turn', title: 'New failure.' });
+    const kept = withRetryOnlyOnLatestError([
+      createUserMessage('first question'),
+      old,
+      createUserMessage('second question'),
+      latest,
+    ]);
+
+    expect(kept[1]).toBe(old);
+  });
+});
+
+describe('structural item equality', () => {
+  it('does not treat an own undefined property as equal to a different key', () => {
+    const previousEvent = createConversationErrorEvent({ title: 'Failure' });
+    Object.defineProperty(previousEvent, 'retry', { enumerable: true, value: undefined });
+    const previous: GroupedConversationItem = {
+      event: previousEvent,
+      type: 'event',
+    };
+    const next: GroupedConversationItem = {
+      event: { detail: '401 Unauthorized', id: 'err-1', title: 'Failure', type: 'error' },
+      type: 'event',
+    };
+
+    expect(areGroupedConversationItemsEqual(previous, next)).toBe(false);
+  });
+});
+
+describe('item view memoization', () => {
+  it('skips re-stringifying tool JSON for a fresh structurally equal item wrapper', () => {
+    const argumentsValue = { path: 'README.md' };
+    const resultValue = { content: 'text' };
+    const toolCall = {
+      arguments: argumentsValue,
+      id: 'tc-9',
+      name: 'read',
+      source: 'agent' as const,
+      type: 'tool-call' as const,
+    };
+    const result = {
+      id: 'tr-9',
+      ok: true,
+      toolCallId: 'tc-9',
+      type: 'tool-result' as const,
+      value: resultValue,
+    };
+    const { rerender } = render(
+      <AgentConversationItemView item={{ result, toolCall, type: 'tool-exchange' }} />
+    );
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    stringifySpy.mockClear();
+
+    rerender(
+      <AgentConversationItemView
+        item={{
+          result: { ...result },
+          toolCall: { ...toolCall },
+          type: 'tool-exchange',
+        }}
+      />
+    );
+    expect(stringifySpy).not.toHaveBeenCalled();
+
+    rerender(
+      <AgentConversationItemView
+        item={{
+          result: { ...result },
+          toolCall: { ...toolCall, arguments: { path: 'OTHER.md' } },
+          type: 'tool-exchange',
+        }}
+      />
+    );
+    expect(stringifySpy.mock.calls.length).toBeGreaterThan(0);
+    stringifySpy.mockRestore();
   });
 });

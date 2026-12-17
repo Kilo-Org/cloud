@@ -1,7 +1,7 @@
 /* eslint-disable max-lines -- Shared tool panel and per-state mappers for both conversation renderers */
 import { Loader2 } from 'lucide-react';
 import type { JSX, ReactNode } from 'react';
-import { isValidElement } from 'react';
+import { isValidElement, memo } from 'react';
 import type { Components } from 'react-markdown';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -27,6 +27,86 @@ const browserToolTitleByKiloName = new Map(
   BROWSER_TOOL_CONTRACT.map(entry => [toKiloBrowserToolName(entry.name), entry.title])
 );
 const getToolTitle = (name: string): string => browserToolTitleByKiloName.get(name) ?? name;
+
+const areShallowEqual = <Event extends object>(
+  previous: Event | undefined,
+  next: Event | undefined
+): boolean => {
+  if (previous === next) {
+    return true;
+  }
+
+  if (previous === undefined || next === undefined) {
+    return false;
+  }
+
+  const previousKeys = Object.keys(previous);
+
+  if (previousKeys.length !== Object.keys(next).length) {
+    return false;
+  }
+
+  return previousKeys.every(key => {
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Object.keys returns strings for a generic record with no parseable index contract.
+    const typedKey = key as keyof Event;
+    return Object.hasOwn(next, key) && Object.is(previous[typedKey], next[typedKey]);
+  });
+};
+
+/**
+ * Exact shallow equality over grouped items: grouping and adapter mappers build
+ * fresh wrapper and event objects for unchanged rows, but keep leaf values
+ * (arguments, result payloads, text) referentially identical.
+ */
+export const areGroupedConversationItemsEqual = (
+  previous: GroupedConversationItem,
+  next: GroupedConversationItem
+): boolean => {
+  if (previous === next) {
+    return true;
+  }
+
+  if (previous.type !== next.type) {
+    return false;
+  }
+
+  if (previous.type === 'event' && next.type === 'event') {
+    return areShallowEqual(previous.event, next.event);
+  }
+
+  if (previous.type === 'tool-exchange' && next.type === 'tool-exchange') {
+    return (
+      areShallowEqual(previous.toolCall, next.toolCall) &&
+      areShallowEqual(previous.result, next.result)
+    );
+  }
+
+  return false;
+};
+
+/** The display label for the tab a browser/workflow tool call acted on. */
+export const getConversationItemTabLabel = (
+  item: GroupedConversationItem,
+  tabLabels?: ReadonlyMap<number, string>
+): string | undefined => {
+  if (item.type !== 'tool-exchange') {
+    return undefined;
+  }
+
+  const { toolCall } = item;
+
+  if ('source' in toolCall || 'webMcpOrigin' in toolCall) {
+    return undefined;
+  }
+
+  if (!('tabId' in toolCall)) {
+    return undefined;
+  }
+
+  return browserToolTitleByKiloName.has(toolCall.name) || toolCall.name === 'run_workflow'
+    ? tabLabels?.get(toolCall.tabId)
+    : undefined;
+};
 
 const extractCodeText = (codeChildren: unknown): string | undefined => {
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Walks react-markdown's ReactNode children tree, not a parseable data contract.
@@ -153,16 +233,15 @@ const formatToolArguments = (toolArguments: Record<string, unknown>): string | u
 
 const MessageEvent = ({
   event,
-  streamingMessageId,
+  isStreaming,
 }: {
   event: Extract<AgentConversationEvent, { readonly type: 'message' }>;
-  streamingMessageId?: string | undefined;
+  isStreaming: boolean;
 }): JSX.Element => {
   const isUser = event.role === 'user';
-  const assistantMarkdownComponents =
-    event.id === streamingMessageId
-      ? assistantMarkdownComponentsStreaming
-      : assistantMarkdownComponentsFinalized;
+  const assistantMarkdownComponents = isStreaming
+    ? assistantMarkdownComponentsStreaming
+    : assistantMarkdownComponentsFinalized;
   const messageMarkdownComponents = isUser ? linkMarkdownComponents : assistantMarkdownComponents;
 
   return (
@@ -309,9 +388,11 @@ const getToolExchangeResultText = (
 
 const ToolExchangeEvent = ({
   item,
+  tabLabel: tabLabelProp,
   tabLabels,
 }: {
   item: Extract<GroupedConversationItem, { readonly type: 'tool-exchange' }>;
+  tabLabel?: string | undefined;
   tabLabels?: ReadonlyMap<number, string> | undefined;
 }): JSX.Element => {
   const { result, toolCall } = item;
@@ -345,11 +426,7 @@ const ToolExchangeEvent = ({
 
   const screenshotDataUrl =
     result?.ok === true ? getViewportScreenshotDataUrl(toolCall.name, result.value) : undefined;
-  const tabLabel =
-    'tabId' in toolCall &&
-    (browserToolTitleByKiloName.has(toolCall.name) || toolCall.name === 'run_workflow')
-      ? tabLabels?.get(toolCall.tabId)
-      : undefined;
+  const tabLabel = tabLabelProp ?? getConversationItemTabLabel(item, tabLabels);
 
   return (
     <ToolExchangePanel
@@ -432,7 +509,7 @@ export const withRetryOnlyOnLatestError = (
   );
 
   return events.map((event, index) => {
-    if (event.type !== 'error' || index > lastUserIndex) {
+    if (event.type !== 'error' || index > lastUserIndex || event.retry === undefined) {
       return event;
     }
 
@@ -457,47 +534,70 @@ const ErrorEvent = ({
   />
 );
 
-export const AgentConversationItemView = ({
-  item,
-  onRetryError,
-  streamingMessageId,
-  tabLabels,
-}: {
-  item: GroupedConversationItem;
-  /** Retries the failed turn or compaction the error event describes. */
-  onRetryError?: ((event: ConversationErrorEvent) => void) | undefined;
-  streamingMessageId?: string | undefined;
-  /** Display label per tab id, for the tab a tool call acted on. */
-  tabLabels?: ReadonlyMap<number, string> | undefined;
-}): JSX.Element => {
-  if (item.type === 'tool-exchange') {
-    return <ToolExchangeEvent item={item} tabLabels={tabLabels} />;
-  }
+export const AgentConversationItemView = memo(
+  ({
+    item,
+    isStreaming,
+    onRetryError,
+    streamingMessageId,
+    tabLabel,
+    tabLabels,
+  }: {
+    item: GroupedConversationItem;
+    /** Per-row streaming flag, so list-wide streaming changes only re-render the matching message. */
+    isStreaming?: boolean | undefined;
+    /** Retries the failed turn or compaction the error event describes. */
+    onRetryError?: ((event: ConversationErrorEvent) => void) | undefined;
+    streamingMessageId?: string | undefined;
+    /** Per-row tab label, so unrelated tab title updates do not re-render this row. */
+    tabLabel?: string | undefined;
+    /** Display label per tab id, for the tab a tool call acted on. */
+    tabLabels?: ReadonlyMap<number, string> | undefined;
+  }): JSX.Element => {
+    if (item.type === 'tool-exchange') {
+      return <ToolExchangeEvent item={item} tabLabel={tabLabel} tabLabels={tabLabels} />;
+    }
 
-  const { event } = item;
+    const { event } = item;
 
-  if (event.type === 'message') {
-    return <MessageEvent event={event} streamingMessageId={streamingMessageId} />;
-  }
+    if (event.type === 'message') {
+      return (
+        <MessageEvent
+          event={event}
+          isStreaming={
+            isStreaming ?? (streamingMessageId !== undefined && event.id === streamingMessageId)
+          }
+        />
+      );
+    }
 
-  if (event.type === 'thinking') {
-    return <ThinkingEvent event={event} />;
-  }
+    if (event.type === 'thinking') {
+      return <ThinkingEvent event={event} />;
+    }
 
-  if (event.type === 'error') {
-    return (
-      <ErrorEvent
-        event={event}
-        onRetry={
-          onRetryError === undefined || event.retry === undefined
-            ? undefined
-            : () => {
-                onRetryError(event);
-              }
-        }
-      />
-    );
-  }
+    if (event.type === 'error') {
+      return (
+        <ErrorEvent
+          event={event}
+          onRetry={
+            onRetryError === undefined || event.retry === undefined
+              ? undefined
+              : () => {
+                  onRetryError(event);
+                }
+          }
+        />
+      );
+    }
 
-  return <StandaloneToolEvent event={event} />;
-};
+    return <StandaloneToolEvent event={event} />;
+  },
+  (previous, next) =>
+    previous.onRetryError === next.onRetryError &&
+    previous.streamingMessageId === next.streamingMessageId &&
+    previous.isStreaming === next.isStreaming &&
+    previous.tabLabel === next.tabLabel &&
+    previous.tabLabels === next.tabLabels &&
+    areGroupedConversationItemsEqual(previous.item, next.item)
+);
+AgentConversationItemView.displayName = 'AgentConversationItemView';

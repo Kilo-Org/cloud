@@ -542,8 +542,18 @@ async function exchangeCode(request: Request, params: Params, deps: TokenDeps): 
   if (identity instanceof Response) return identity;
   const code = required(params, 'code');
   if (code instanceof Response) return code;
-  const redirectUri = required(params, 'redirect_uri');
-  if (redirectUri instanceof Response) return redirectUri;
+  let redirectUri: string | null;
+  if (identity.kind === 'first_party') {
+    const requiredRedirect = required(params, 'redirect_uri');
+    if (requiredRedirect instanceof Response) return requiredRedirect;
+    redirectUri = requiredRedirect;
+  } else {
+    const redirectParam = params.one('redirect_uri');
+    if (redirectParam.status === 'repeated') {
+      return oauthError('invalid_request', 400, 'redirect_uri is required once');
+    }
+    redirectUri = redirectParam.status === 'present' ? redirectParam.value : null;
+  }
   const verifier = required(params, 'code_verifier');
   if (verifier instanceof Response) return verifier;
   if (!CodeVerifierSchema.safeParse(verifier).success) {
@@ -560,6 +570,9 @@ async function exchangeCode(request: Request, params: Params, deps: TokenDeps): 
   let binding: ExchangeCodeInput['binding'];
   let refreshToken: string;
   if (identity.kind === 'first_party') {
+    if (redirectUri === null) {
+      return oauthError('invalid_request', 400, 'redirect_uri is required once');
+    }
     const device = deviceContext(request, params, identity.client);
     if (device instanceof Response) return device;
     const proof = await firstPartyProof(request, tokenEndpointUrl(deps.config));
@@ -635,12 +648,10 @@ async function exchangeCode(request: Request, params: Params, deps: TokenDeps): 
       : { token: refreshToken, expiresAt: result.refreshExpiresAt },
     'authorization_code'
   );
-  return identity.kind === 'first_party'
-    ? minted
-    : spentCredentialFailure(
-        minted,
-        'the authorization code was spent but its tokens could not be issued; start the sign-in again'
-      );
+  return spentCredentialFailure(
+    minted,
+    'the authorization code was spent but its tokens could not be issued; start the sign-in again'
+  );
 }
 
 async function refresh(request: Request, params: Params, deps: TokenDeps): Promise<Response> {

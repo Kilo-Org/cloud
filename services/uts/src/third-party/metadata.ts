@@ -161,16 +161,17 @@ const REFUSED_SCHEMES = new Set([
   'mailto:',
 ]);
 /**
- * IPv4 and name loopback only: the confirm page's `form-action` cannot name an IPv6 literal
- * origin (CSP host sources have no IPv6 form), so a `[::1]` redirect could never complete.
+ * Loopback hosts allowed by RFC 8252 section 7.3: IPv4 (`127.0.0.1`), IPv6 (`[::1]`), and
+ * `localhost`. Confirm/consent POST responses returning to `[::1]` use a dedicated bounce page
+ * (`ipv6LoopbackRedirectPage`) so CSP `form-action 'self'` stays strict without needing IPv6
+ * host-source syntax.
  */
-const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost']);
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', '[::1]', 'localhost']);
 
 /**
  * A redirect URI a third-party client may register: an exact HTTPS URL, an HTTP loopback URL on
- * `127.0.0.1` or `localhost` (RFC 8252 section 7.3), or a private-use scheme of a native app
- * (section 7.1) that `REFUSED_SCHEMES` does not name; never a fragment or credentials. The
- * authorization endpoint matches the registered string exactly and checks a cached copy again.
+ * `127.0.0.1`, `[::1]`, or `localhost` (RFC 8252 section 7.3), or a private-use scheme of a native
+ * app (section 7.1) that `REFUSED_SCHEMES` does not name; never a fragment or credentials.
  */
 export function isAllowedThirdPartyRedirect(uri: string): boolean {
   let url: URL;
@@ -185,6 +186,32 @@ export function isAllowedThirdPartyRedirect(uri: string): boolean {
   if (url.protocol === 'https:') return true;
   if (url.protocol === 'http:') return LOOPBACK_HOSTS.has(url.hostname);
   return /^[a-z][a-z0-9+.-]*:$/.test(url.protocol) && !REFUSED_SCHEMES.has(url.protocol);
+}
+
+/**
+ * Checks whether `redirectUri` matches one of `registeredUris` for a CIMD third-party client.
+ * HTTPS and private-use schemes require exact string equality; HTTP loopback redirects allow any
+ * ephemeral port (RFC 8252 section 7.3, OAuth 2.1 section 2.3.1) while requiring exact scheme,
+ * host, pathname, and query.
+ */
+export function matchesRegisteredThirdPartyRedirect(
+  registeredUris: readonly string[],
+  redirectUri: string
+): boolean {
+  if (!isAllowedThirdPartyRedirect(redirectUri)) return false;
+  if (registeredUris.includes(redirectUri)) return true;
+  const requested = new URL(redirectUri);
+  if (requested.protocol !== 'http:' || !LOOPBACK_HOSTS.has(requested.hostname)) return false;
+  return registeredUris.some(registered => {
+    if (!isAllowedThirdPartyRedirect(registered)) return false;
+    const candidate = new URL(registered);
+    return (
+      candidate.protocol === 'http:' &&
+      candidate.hostname === requested.hostname &&
+      candidate.pathname === requested.pathname &&
+      candidate.search === requested.search
+    );
+  });
 }
 
 /** How a registered third-party redirect URI receives the code. */

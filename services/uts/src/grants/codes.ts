@@ -279,19 +279,6 @@ async function browserSessionSsoOrganization(
   return session?.ssoOrganizationId ?? null;
 }
 
-/** The organization the device session behind `grantId` recorded, for a retried code exchange. */
-export async function deviceSessionSsoOrganization(
-  tx: UtsDb,
-  grantId: string
-): Promise<string | null> {
-  const [session] = await tx
-    .select({ ssoOrganizationId: deviceSessions.ssoOrganizationId })
-    .from(refreshGrants)
-    .innerJoin(deviceSessions, eq(deviceSessions.id, refreshGrants.deviceSessionId))
-    .where(eq(refreshGrants.id, grantId));
-  return session?.ssoOrganizationId ?? null;
-}
-
 async function consumeFreshCode(tx: UtsDb, key: SQL, grantId: string): Promise<boolean> {
   const updated = await tx
     .update(authorizationCodes)
@@ -341,11 +328,28 @@ export async function exchangeCode(
   // Reuse detection runs before the authority checks: a consumed code replayed after the org's
   // authority changed must still end its grant and record the reuse, not answer a quiet refusal.
   const retry = code.status === 'consumed';
+  // OAuth 2.1 section 4.1.1 / RFC 6749 section 4.1.3: a CIMD third-party client with exactly one
+  // registered redirect URI may omit `redirect_uri` when that sole URI matches the code.
+  let redirectMatches: boolean;
+  if (input.redirectUri !== null) {
+    redirectMatches = code.redirectUri === input.redirectUri;
+  } else if (binding.kind === 'third_party' && code.clientId === clientId) {
+    const [registeredClient] = await tx
+      .select({ redirectUris: thirdPartyClients.redirectUris })
+      .from(thirdPartyClients)
+      .where(eq(thirdPartyClients.clientId, code.clientId));
+    redirectMatches =
+      registeredClient !== undefined &&
+      registeredClient.redirectUris.length === 1 &&
+      registeredClient.redirectUris[0] === code.redirectUri;
+  } else {
+    redirectMatches = false;
+  }
   // The binding alone, without the code's remaining lifetime: it is what proves the caller
   // holds the verifier (and, for a first-party code, the DPoP key) the code was issued to.
   const bindingMatches =
     code.clientId === clientId &&
-    code.redirectUri === input.redirectUri &&
+    redirectMatches &&
     code.codeChallenge === input.codeChallenge &&
     code.clientKind === binding.kind &&
     (binding.kind === 'first_party'
@@ -353,13 +357,12 @@ export async function exchangeCode(
       : code.dpopJkt === null);
   const same = fresh && bindingMatches;
   const codeRef = base64url(codeHash.subarray(0, 6));
-  // A replay whose binding does not match proves nothing about the legitimate exchange: the
-  // code string alone (a redirect URL in a log or a browser history) must not let a stranger
-  // revoke the victim's grant. Only a replay that fully matches the binding — the caller
-  // demonstrably held the verifier and key — yet is no legitimate retry (the code expired,
-  // the derived grant differs, or a third-party code, which has no retry) ends the grant.
+  // RFC 6749 section 4.1.2 / OAuth 2.1 section 4.1.3: every authorization code is strictly
+  // single-use. A replay whose binding does not match proves nothing about the legitimate
+  // exchange (so a bare code leaked in history/logs cannot DoS the victim's grant); any replay
+  // that matches the full binding revokes the issued grant immediately.
   if (retry && !bindingMatches) return { outcome: 'invalid_grant', feedEntries: [] };
-  if (retry && (!fresh || code.grantId !== grantId || code.clientKind !== 'first_party')) {
+  if (retry) {
     if (
       code.grantId !== null &&
       (await endGrant(tx, code.clientKind, code.grantId, 'reuse_detected')) !== null
@@ -427,7 +430,7 @@ export async function exchangeCode(
   if (!same) return { outcome: 'invalid_grant', feedEntries: [] };
   // A code issued just before its browser session ended (sign-out, Apple consent revocation)
   // must not redeem into a new long-lived grant: the issuing session must still be live.
-  if (!retry && code.browserSessionId !== null) {
+  if (code.browserSessionId !== null) {
     const [liveSession] = await tx
       .select({ id: browserSessions.id })
       .from(browserSessions)
@@ -480,8 +483,7 @@ export async function exchangeCode(
   let deadline: string | null;
   /** The SSO organization the interactive sign-in proved; null for any other grant. */
   let ssoOrganizationId: string | null = null;
-  if (!retry) {
-    if (binding.kind === 'first_party') {
+  if (binding.kind === 'first_party') {
       if (!(await grantIssuanceAllowed(tx, code.accountId, clientId))) {
         return { outcome: 'grant_limit', feedEntries: [] };
       }
@@ -579,39 +581,16 @@ export async function exchangeCode(
         selectedSsoOrganization: hasSelectedSso ? code.selectedSsoOrganization : null,
         ssoOrganizationId,
       });
-      deadline = activeConsent.refreshToken
-        ? await createThirdPartyRefresh(tx, grantId, refreshTokenHash)
-        : null;
-    }
-  } else {
-    // Lock the grant row (subject, then code, then grant, as every revocation locks it), so a
-    // revocation committing while this retry decides cannot be followed by fresh tokens: the
-    // retry waits, then re-reads the row the revocation left and refuses.
-    const [grant] = await tx
-      .select({
-        deadline: sql<string>`least(${refreshGrants.idleExpiresAt}, ${refreshGrants.expiresAt})`,
-      })
-      .from(refreshGrants)
-      .where(
-        and(
-          eq(refreshGrants.id, grantId),
-          eq(refreshGrants.status, 'active'),
-          sql`${refreshGrants.tokenHash} = ${refreshTokenHash}`
-        )
-      )
-      .for('update');
-    if (!grant) return { outcome: 'invalid_grant', feedEntries: [] };
-    deadline = grant.deadline;
-    if (binding.kind === 'first_party') {
-      ssoOrganizationId = await deviceSessionSsoOrganization(tx, grantId);
-    }
+    deadline = activeConsent.refreshToken
+      ? await createThirdPartyRefresh(tx, grantId, refreshTokenHash)
+      : null;
   }
 
   const tokenIds = chosen.scopes.map(() => crypto.randomUUID());
   await writeAuditEvent(tx, {
     environment: input.environment,
-    type: retry ? 'ai.kilo.uts.token.issued' : 'ai.kilo.uts.grant.created',
-    classUid: retry ? 6003 : 3002,
+    type: 'ai.kilo.uts.grant.created',
+    classUid: 3002,
     activityId: 1,
     outcome: 'success',
     accountId: code.accountId,
@@ -620,7 +599,6 @@ export async function exchangeCode(
       clientId: await auditClientId(code.clientId),
       clientKind: code.clientKind,
       grantId,
-      rotation: retry ? 'code_retry' : undefined,
       codeRef,
       refreshRef: base64url(refreshTokenHash.subarray(0, 6)),
       tokenRefs: tokenIds,

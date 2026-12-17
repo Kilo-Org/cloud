@@ -27,9 +27,13 @@ export function accountHeld(): Response {
   return jsonResponse({ error: UTS_BROWSER_ACCOUNT_HELD_ERROR }, 503, { 'Retry-After': '2' });
 }
 
-/** A missing, bad, expired, replayed or wrong-audience assertion, or an unknown `kid`. */
+/**
+ * A missing, bad, expired, replayed or wrong-audience assertion, or an unknown `kid`.
+ * `private_key_jwt` authenticates in the form body rather than the HTTP `Authorization` header,
+ * so RFC 6749 section 5.2 specifies HTTP 400 (no `WWW-Authenticate` challenge).
+ */
 export function invalidClient(): Response {
-  return oauthError('invalid_client', 401, 'client authentication failed');
+  return oauthError('invalid_client', 400, 'client authentication failed');
 }
 
 /** The handle names no live session: one answer for every case, so it is no oracle. */

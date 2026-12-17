@@ -121,7 +121,8 @@ export function identifyClient(clientId: string): ClientIdentity {
 
 /**
  * The client a token, revocation or introspection request names. A public client identifies by
- * `client_id` alone (RFC 6749 section 2.3); an unknown client gets `invalid_client` (401).
+ * `client_id` alone (RFC 6749 section 2.3); an unknown client gets `invalid_client` (400, per
+ * RFC 6749 section 5.2 when no HTTP `Authorization` header was used).
  */
 export function requestClient(
   params: Params
@@ -131,7 +132,7 @@ export function requestClient(
     return oauthError('invalid_request', 400, 'client_id is required once');
   }
   const identity = identifyClient(clientId.value);
-  if (identity.kind === 'unknown') return oauthError('invalid_client', 401, 'unknown client');
+  if (identity.kind === 'unknown') return oauthError('invalid_client', 400, 'unknown client');
   return identity;
 }
 
@@ -147,11 +148,13 @@ export function requestFirstPartyClient(params: Params): FirstPartyClient | Resp
 
 /** Match the raw URI so an explicit port 80 works without allowing normalized spellings. */
 export function isPreregisteredThirdPartyRedirect(redirectUri: string): boolean {
-  const match = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})\/callback$/u.exec(redirectUri);
+  const match = /^http:\/\/(?:127\.0\.0\.1|\[::1\]):([1-9][0-9]{0,4})\/callback$/u.exec(
+    redirectUri
+  );
   return match !== null && Number(match[1]) <= 65535;
 }
 
-const LOOPBACK_HOSTS = new Set(['127.0.0.1']);
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', '[::1]']);
 
 /** True when `redirectUri` is a loopback redirect on any port with the rule's path. */
 function isLoopbackRedirect(path: string, redirectUri: string): boolean {

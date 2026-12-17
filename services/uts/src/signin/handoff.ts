@@ -573,6 +573,7 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
       selectedOrganizationId === undefined
         ? undefined
         : { organizationId: selectedOrganizationId, binding: confirmation };
+    const formAction = `${url.pathname}${url.search}`;
     const review = (): HandoffResult => ({
       status: 'interaction',
       response: confirmAppPage({
@@ -584,6 +585,7 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
         organizationId: approval.orgId ?? undefined,
         signedInAs: session.primaryEmail ?? null,
         allowDenial: true,
+        formAction,
       }),
     });
     if (!isSameOriginPost(request)) return review();

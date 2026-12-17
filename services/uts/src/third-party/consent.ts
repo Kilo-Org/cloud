@@ -138,6 +138,8 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
     const preregistered = isPreregisteredThirdPartyClientId(client.clientId);
     // Every consent and confirm page is bound to the browser session that rendered it, so a form
     // from another account's tab cannot approve this request under the signed-in account.
+    const requestUrl = new URL(request.url);
+    const formAction = `${requestUrl.pathname}${requestUrl.search}`;
     const formBinding = await authorizationFormBinding(session.sessionId, request);
     const selected =
       pending.orgHint !== null && pending.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE)
@@ -235,6 +237,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
             allowServiceAccount:
               pending.scopes.length === 1 && pending.scopes[0] === KILO_GATEWAY_INFERENCE_SCOPE,
             ...(submittedServiceAccountId ? { serviceAccountId: submittedServiceAccountId } : {}),
+            formAction,
           })
         );
       } catch (error) {
@@ -278,6 +281,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
           confirmation: formBinding,
           signedInAs: session.primaryEmail ?? null,
           allowDenial: true,
+          formAction,
         })
       );
 

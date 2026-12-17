@@ -660,7 +660,7 @@ function isMachinePath(pathname: string): boolean {
 type OAuthCorsPolicy = { methods: string; headers: string };
 
 const OAUTH_DISCOVERY_CORS: OAuthCorsPolicy = {
-  methods: 'GET, OPTIONS',
+  methods: 'GET, HEAD, OPTIONS',
   headers: 'Accept',
 };
 
@@ -968,8 +968,8 @@ async function handleMintRequest(
     });
   }
   if (pathname === UTS_AUTHORIZATION_SERVER_METADATA_PATH) {
-    if (request.method !== 'GET') {
-      return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'GET, HEAD' });
     }
     const service = oauthOf();
     const webClientReady =
@@ -978,19 +978,25 @@ async function handleMintRequest(
       service.kind === 'ready' ? (await service.deps.secretDeps()).device.status : 'off';
     // Without a usable STS bundle the device grant's state is unknown: the answer leaves it out and
     // is not cached, so the next read lists it again once the bundle is back.
-    return jsonResponse(
+    const response = jsonResponse(
       authorizationServerMetadata(config, service, webClientReady, device === 'served'),
       200,
       { 'Cache-Control': device === 'unavailable' ? 'no-store' : 'public, max-age=300' }
     );
+    return request.method === 'HEAD'
+      ? new Response(null, { status: response.status, headers: response.headers })
+      : response;
   }
   if (pathname === UTS_PROTECTED_RESOURCE_METADATA_PATH && readyStore(env) !== null) {
-    if (request.method !== 'GET') {
-      return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'GET, HEAD' });
     }
-    return jsonResponse(protectedResourceMetadata(config), 200, {
+    const response = jsonResponse(protectedResourceMetadata(config), 200, {
       'Cache-Control': 'public, max-age=300',
     });
+    return request.method === 'HEAD'
+      ? new Response(null, { status: response.status, headers: response.headers })
+      : response;
   }
   if (isOAuthPath(pathname)) {
     const service = oauthOf();

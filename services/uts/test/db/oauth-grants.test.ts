@@ -781,29 +781,29 @@ describe('code exchange', () => {
     });
   });
 
-  it('answers a retry of the same exchange with the same grant and the same refresh token', async () => {
+  it('enforces strict single-use on first-party authorization codes and revokes the grant on replay', async () => {
     const accountId = await insertAccount(owner);
     const first = await firstPartyGrant(accountId);
-    // The client did not get the first answer (a failed signing, or a timeout while it was on its
-    // way) and sends the same request again with a new DPoP proof. The Worker derives the refresh
-    // token from the code and the verifier, so the retry carries the same hash.
+    // RFC 6749 section 4.1.2 / OAuth 2.1 section 4.1.3: a second use of a consumed first-party
+    // code with matching binding immediately refuses and revokes the grant.
     const retried = await grants.exchangeCode({
       ...first,
       binding: { kind: 'first_party', proof: proofOf(first.jkt), clientClass: 'desktop', device },
     });
-    if (retried.outcome !== 'issued') throw new Error(retried.outcome);
-    expect(retried.subjectId).toBe(accountId);
-    expect(retried.scopes).toEqual(['gateway:models.read', 'kilo-chat:messages.read']);
+    expect(retried).toEqual({
+      outcome: 'invalid_grant',
+      feedEntries: [feedEntry('grant', first.grantId)],
+      deniedAudited: true,
+    });
 
     const stored = await owner.query(
-      `SELECT grant_row.id, grant_row.status, grant_row.token_hash
+      `SELECT grant_row.id, grant_row.status, grant_row.revoke_reason
        FROM uts.refresh_grants AS grant_row WHERE grant_row.account_id = $1`,
       [accountId]
     );
     expect(stored.rows).toEqual([
-      { id: first.grantId, status: 'active', token_hash: first.refreshTokenHash },
+      { id: first.grantId, status: 'revoked', revoke_reason: 'reuse_detected' },
     ]);
-    // Whichever answer reaches the client last, its refresh token is the grant's.
     expect(
       (
         await grants.refreshFirstParty({
@@ -816,57 +816,96 @@ describe('code exchange', () => {
           resources: null,
         })
       ).outcome
-    ).toBe('issued');
+    ).toBe('invalid_grant');
 
     const rows = await auditRows(accountId);
-    expect(rows.map(row => row.type)).not.toContain('ai.kilo.uts.authorization_code.reused');
-    const retryRow = rows.find(row => row.event.data.attributes.rotation === 'code_retry');
-    expect(retryRow).toMatchObject({
-      type: 'ai.kilo.uts.token.issued',
-      event: {
-        data: {
-          attributes: {
-            grantType: 'authorization_code',
-            grantId: first.grantId,
-            refreshRef: reference(first.refreshToken),
-            tokenRefs: retried.tokenIds,
-          },
-        },
-      },
+    expect(rows.at(-1)).toMatchObject({
+      type: 'ai.kilo.uts.authorization_code.reused',
+      event: { data: { outcome: 'denied', attributes: { grantId: first.grantId } } },
     });
-    expect(retryRow?.event.data.attributes).not.toHaveProperty('previousRefreshRef');
   });
 
-  it('refuses a retry with another refresh token hash and changes nothing', async () => {
+  it('allows omitting redirectUri at exchangeCode only for a single-URI CIMD third-party client', async () => {
     const accountId = await insertAccount(owner);
-    const first = await firstPartyGrant(accountId);
-    const rowsBefore = (await auditRows(accountId)).length;
+    const singleClientId = `https://single-${randomUUID()}.example.test/client.json`;
+    const soleRedirect = 'https://single.example.test/callback';
+    await insertThirdPartyClient(owner, singleClientId, [soleRedirect]);
+    const consentId = await insertConsent(owner, accountId, singleClientId, ['gateway:models.read']);
+    const verifier = token();
+    const challenge = sha256(verifier).toString('base64url');
+    const code = token();
+    expect(
+      await grants.issueCode({
+        environment,
+        codeHash: sha256(code),
+        client: { kind: 'third_party', clientId: singleClientId, consentId },
+        accountId,
+        browserSessionId: null,
+        redirectUri: soleRedirect,
+        audiences: ['gateway'],
+        scopes: ['gateway:models.read'],
+        orgId: null,
+        codeChallenge: challenge,
+        authTime: new Date(),
+        amr: ['oauth'],
+      })
+    ).toEqual({ outcome: 'issued', orgRole: null });
+    expect(
+      (
+        await grants.exchangeCode({
+          environment,
+          codeHash: sha256(code),
+          clientId: singleClientId,
+          redirectUri: null,
+          codeChallenge: challenge,
+          binding: { kind: 'third_party' },
+          grantId: randomUUID(),
+          refreshTokenHash: sha256(token()),
+          scopes: null,
+          resources: null,
+        })
+      ).outcome
+    ).toBe('issued');
+
+    // A multi-URI client must still send redirect_uri at /token.
+    const multiClientId = `https://multi-${randomUUID()}.example.test/client.json`;
+    const multiRedirect = 'https://multi.example.test/cb1';
+    await insertThirdPartyClient(owner, multiClientId, [
+      multiRedirect,
+      'https://multi.example.test/cb2',
+    ]);
+    const multiConsentId = await insertConsent(owner, accountId, multiClientId, [
+      'gateway:models.read',
+    ]);
+    const multiCode = token();
+    await grants.issueCode({
+      environment,
+      codeHash: sha256(multiCode),
+      client: { kind: 'third_party', clientId: multiClientId, consentId: multiConsentId },
+      accountId,
+      browserSessionId: null,
+      redirectUri: multiRedirect,
+      audiences: ['gateway'],
+      scopes: ['gateway:models.read'],
+      orgId: null,
+      codeChallenge: challenge,
+      authTime: new Date(),
+      amr: ['oauth'],
+    });
     expect(
       await grants.exchangeCode({
-        ...first,
-        binding: { kind: 'first_party', proof: proofOf(first.jkt), clientClass: 'desktop', device },
-        refreshTokenHash: sha256(`kilo_rt_${token()}`),
+        environment,
+        codeHash: sha256(multiCode),
+        clientId: multiClientId,
+        redirectUri: null,
+        codeChallenge: challenge,
+        binding: { kind: 'third_party' },
+        grantId: randomUUID(),
+        refreshTokenHash: sha256(token()),
+        scopes: null,
+        resources: null,
       })
     ).toEqual({ outcome: 'invalid_grant', feedEntries: [] });
-    const stored = await owner.query(
-      'SELECT status, token_hash FROM uts.refresh_grants WHERE id = $1',
-      [first.grantId]
-    );
-    expect(stored.rows).toEqual([{ status: 'active', token_hash: first.refreshTokenHash }]);
-    expect(await auditRows(accountId)).toHaveLength(rowsBefore);
-  });
-
-  it('refuses a retry that replays the first proof, and leaves the grant active', async () => {
-    const accountId = await insertAccount(owner);
-    const first = await firstPartyGrant(accountId);
-    expect(await grants.exchangeCode({ ...first, refreshTokenHash: sha256(token()) })).toEqual({
-      outcome: 'dpop_replay',
-      feedEntries: [],
-    });
-    const stored = await owner.query('SELECT status FROM uts.refresh_grants WHERE id = $1', [
-      first.grantId,
-    ]);
-    expect(stored.rows).toEqual([{ status: 'active' }]);
   });
 
   it.each([
@@ -2309,13 +2348,6 @@ describe('revocation', () => {
         outcome: 'invalid_grant',
         feedEntries: [],
       });
-      expect(
-        await grants.introspect({
-          tokenHash: sha256(presented),
-          clientId: family.clientId,
-          proof: null,
-        })
-      ).toEqual({ outcome: 'inactive' });
       expect(await revoke(presented)).toEqual({
         outcome: 'already_revoked',
         feedEntries: [feedEntry('third_party_family', family.familyId)],
@@ -2575,13 +2607,6 @@ describe('a blocked third-party client', () => {
     expect(await live()).toBe(5001);
 
     // Every path refuses the blocked client at once.
-    expect(
-      await grants.introspect({
-        tokenHash: sha256(family.refreshToken),
-        clientId: family.clientId,
-        proof: null,
-      })
-    ).toEqual({ outcome: 'inactive' });
     expect(await refreshThirdParty(family.clientId, family.refreshToken).result).toEqual({
       outcome: 'invalid_grant',
       feedEntries: [],

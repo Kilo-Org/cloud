@@ -3,7 +3,6 @@ import {
   UTS_AUTHORIZE_PATH,
   UTS_DEVICE_AUTHORIZATION_PATH,
   UTS_GRANT_TYPES,
-  UTS_INTROSPECT_PATH,
   UTS_REVOKE_PATH,
   UTS_THIRD_PARTY_OAUTH_DOCS_URL,
   UTS_TOKEN_PATH,
@@ -39,7 +38,6 @@ export function authorizationServerMetadata(
     authorization_endpoint: `${issuer}${UTS_AUTHORIZE_PATH}`,
     token_endpoint: `${issuer}${UTS_TOKEN_PATH}`,
     revocation_endpoint: `${issuer}${UTS_REVOKE_PATH}`,
-    introspection_endpoint: `${issuer}${UTS_INTROSPECT_PATH}`,
     ...(deviceServed
       ? { device_authorization_endpoint: `${issuer}${UTS_DEVICE_AUTHORIZATION_PATH}` }
       : {}),
@@ -54,10 +52,11 @@ export function authorizationServerMetadata(
     token_endpoint_auth_methods_supported: webClientReady ? ['none', 'private_key_jwt'] : ['none'],
     ...(webClientReady ? { token_endpoint_auth_signing_alg_values_supported: ['EdDSA'] } : {}),
     revocation_endpoint_auth_methods_supported: ['none'],
-    introspection_endpoint_auth_methods_supported: ['none'],
-    // First-party clients enforce DPoP out-of-band, while third-party clients are refused when
-    // they send DPoP. Leaving `dpop_signing_alg_values_supported` out keeps generic OAuth 2.1 SDKs
-    // from auto-enabling DPoP from public discovery metadata.
+    // First-party clients enforce DPoP out-of-band (including on `/introspect`, which serves
+    // first-party DPoP clients only per RFC 7662 section 2.1), while third-party clients are
+    // refused when they send DPoP or call `/introspect`. Leaving `dpop_signing_alg_values_supported`
+    // and `introspection_endpoint` out keeps generic OAuth 2.1 SDKs from auto-enabling DPoP or
+    // calling a first-party-only introspection endpoint from public discovery metadata.
     authorization_response_iss_parameter_supported: true,
     client_id_metadata_document_supported: true,
     service_documentation: UTS_THIRD_PARTY_OAUTH_DOCS_URL,

@@ -47,6 +47,7 @@ import {
 import {
   type ThirdPartyRedirectKind,
   isAllowedThirdPartyRedirect,
+  matchesRegisteredThirdPartyRedirect,
   thirdPartyRedirectKind,
 } from '../third-party/metadata';
 import { randomCredential, sha256 } from '../token/credentials';
@@ -65,12 +66,13 @@ import {
   audiencesOfResources,
   paramsOf,
   parseScopes,
+  readForm,
   resourceTargetMismatch,
   targetMismatch,
 } from './params';
 import { CodeChallengeSchema } from './pkce';
 import { prefersHtml } from '../http-negotiation';
-import { appOriginOf, escapeHtml, page } from '../signin/pages';
+import { appOriginOf, escapeHtml, ipv6LoopbackRedirectPage, page } from '../signin/pages';
 
 /**
  * GET /authorize: OAuth 2.1 authorization code with PKCE S256 (design 5.4). The client id and the
@@ -302,41 +304,75 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
       request,
       appOriginOf(deps.config.environment),
       'invalid_request',
-      'use GET',
+      'use GET or POST',
       405,
       { Allow: 'GET, POST' }
     );
   }
-  const searchParams = new URL(request.url).searchParams;
+  const originalUrl = new URL(request.url);
+  // RFC 6749 section 3.1: support `POST /authorize` with `application/x-www-form-urlencoded`
+  // body parameters when the URL has no query string. Same-origin confirm/consent forms POST
+  // their confirmation fields to `/authorize?<query>` and keep their query parameters intact.
+  let effectiveRequest = request;
+  let searchParams = originalUrl.searchParams;
+  if (request.method === 'POST' && originalUrl.search === '') {
+    const form = await readForm(request);
+    if (form.status === 'invalid') {
+      return directError(
+        request,
+        appOriginOf(deps.config.environment),
+        'invalid_request',
+        form.description
+      );
+    }
+    searchParams = form.searchParams;
+    const effectiveUrl = new URL(request.url);
+    effectiveUrl.search = searchParams.toString();
+    // Present the initiation as GET to the hand-off so an external POST never masquerades as a
+    // same-origin confirm/consent submission; confirm/consent forms set `action` to this URL.
+    effectiveRequest = new Request(effectiveUrl.toString(), {
+      method: 'GET',
+      headers: request.headers,
+    });
+  }
   const params = paramsOf(searchParams);
 
   const clientIdParam = params.one('client_id');
   const redirectParam = params.one('redirect_uri');
   if (clientIdParam.status !== 'present') {
     return directError(
-      request,
+      effectiveRequest,
       appOriginOf(deps.config.environment),
       'invalid_request',
       'client_id is required once'
     );
   }
-  if (redirectParam.status !== 'present') {
+  if (redirectParam.status === 'repeated') {
     return directError(
-      request,
+      effectiveRequest,
       appOriginOf(deps.config.environment),
       'invalid_request',
       'redirect_uri is required once'
     );
   }
-  const redirectUri = redirectParam.value;
   const identity = identifyClient(clientIdParam.value);
   const webClient = firstPartyClient(clientIdParam.value);
+  let redirectUri: string;
   let client: AuthorizingClient;
   let webKeys: ClientKeys | undefined;
   if (identity.kind === 'first_party') {
+    if (redirectParam.status !== 'present') {
+      return directError(
+        effectiveRequest,
+        appOriginOf(deps.config.environment),
+        'invalid_request',
+        'redirect_uri is required once'
+      );
+    }
+    redirectUri = redirectParam.value;
     if (!isRegisteredRedirect(identity.client, redirectUri, deps.config)) {
       return directError(
-        request,
+        effectiveRequest,
         appOriginOf(deps.config.environment),
         'invalid_request',
         'redirect_uri is not registered for this client'
@@ -352,7 +388,7 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
         );
       }
       return directError(
-        request,
+        effectiveRequest,
         appOriginOf(deps.config.environment),
         'unauthorized_client',
         'this client needs device attestation, which this environment is not configured to verify'
@@ -368,13 +404,18 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
   } else if (identity.kind === 'third_party') {
     const resolved = await deps.clients(identity.clientId, requestNetwork(request).clientIp);
     if (resolved.kind === 'unavailable') {
-      return prefersHtml(request)
-        ? retryPage(request, 503, resolved.retryAfterSeconds, 'Sign-in is not available right now.')
+      return prefersHtml(effectiveRequest)
+        ? retryPage(
+            effectiveRequest,
+            503,
+            resolved.retryAfterSeconds,
+            'Sign-in is not available right now.'
+          )
         : withVary(temporarilyUnavailable(resolved.retryAfterSeconds));
     }
     if (resolved.kind === 'rate_limited') {
-      return prefersHtml(request)
-        ? retryPage(request, 429, resolved.retryAfterSeconds, 'Too many requests.')
+      return prefersHtml(effectiveRequest)
+        ? retryPage(effectiveRequest, 429, resolved.retryAfterSeconds, 'Too many requests.')
         : withVary(
             oauthError('temporarily_unavailable', 429, 'too many new clients from this network', {
               'Retry-After': String(resolved.retryAfterSeconds),
@@ -383,32 +424,51 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     }
     if (resolved.kind === 'refused')
       return directError(
-        request,
+        effectiveRequest,
         appOriginOf(deps.config.environment),
         'invalid_client',
         publicClientRefusalDescription(resolved.reason),
-        401
+        400
       );
     const record = resolved.client;
     if (!record.authorizationCode) {
       return directError(
-        request,
+        effectiveRequest,
         appOriginOf(deps.config.environment),
         'unauthorized_client',
         'this client does not use authorization_code'
       );
     }
     const preregistered = isPreregisteredThirdPartyClientId(identity.clientId);
-    const validRedirect = preregistered
-      ? isPreregisteredThirdPartyRedirect(redirectUri)
-      : record.redirectUris.includes(redirectUri) && isAllowedThirdPartyRedirect(redirectUri);
-    if (!validRedirect) {
-      return directError(
-        request,
-        appOriginOf(deps.config.environment),
-        'invalid_request',
-        'redirect_uri is not registered for this client'
-      );
+    if (redirectParam.status === 'absent') {
+      // OAuth 2.1 section 4.1.1: a CIMD client with exactly one registered redirect URI may omit
+      // `redirect_uri` at the authorization endpoint.
+      if (
+        preregistered ||
+        record.redirectUris.length !== 1 ||
+        !isAllowedThirdPartyRedirect(record.redirectUris[0])
+      ) {
+        return directError(
+          effectiveRequest,
+          appOriginOf(deps.config.environment),
+          'invalid_request',
+          'redirect_uri is required once'
+        );
+      }
+      redirectUri = record.redirectUris[0];
+    } else {
+      redirectUri = redirectParam.value;
+      const validRedirect = preregistered
+        ? isPreregisteredThirdPartyRedirect(redirectUri)
+        : matchesRegisteredThirdPartyRedirect(record.redirectUris, redirectUri);
+      if (!validRedirect) {
+        return directError(
+          effectiveRequest,
+          appOriginOf(deps.config.environment),
+          'invalid_request',
+          'redirect_uri is not registered for this client'
+        );
+      }
     }
     client = {
       kind: 'third_party',
@@ -417,9 +477,18 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
       redirectKind: preregistered ? 'loopback' : thirdPartyRedirectKind(redirectUri),
     };
   } else if (webClient?.kind === 'confidential_web') {
+    if (redirectParam.status !== 'present') {
+      return directError(
+        effectiveRequest,
+        appOriginOf(deps.config.environment),
+        'invalid_request',
+        'redirect_uri is required once'
+      );
+    }
+    redirectUri = redirectParam.value;
     if (!isRegisteredWebRedirect(webClient, deps.config.environment, redirectUri)) {
       return directError(
-        request,
+        effectiveRequest,
         appOriginOf(deps.config.environment),
         'invalid_request',
         'redirect_uri is not registered for this client'
@@ -427,18 +496,18 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     }
     const keySet = await deps.web.keys();
     if (keySet.status !== 'ready')
-      return prefersHtml(request)
+      return prefersHtml(effectiveRequest)
         ? configFaultPage(appOriginOf(deps.config.environment))
         : withVary(webClientUnavailable());
     webKeys = keySet.keys;
     client = { kind: 'confidential_web', clientId: webClient.clientId, name: webClient.name };
   } else {
     return directError(
-      request,
+      effectiveRequest,
       appOriginOf(deps.config.environment),
       'invalid_client',
       publicUnknownClientDescription(clientIdParam.value),
-      401
+      400
     );
   }
 
@@ -451,6 +520,11 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     for (const [name, value] of Object.entries(outcome)) location.searchParams.set(name, value);
     if (state !== null) location.searchParams.set('state', state);
     location.searchParams.set('iss', deps.config.endpoints.issuer);
+    // CSP3 `form-action` has no IPv6 literal syntax, so a POST response returning to `[::1]`
+    // uses a minimal no-referrer bounce page instead of a 302 redirect.
+    if (request.method === 'POST' && location.hostname === '[::1]') {
+      return ipv6LoopbackRedirectPage(location);
+    }
     return redirect(location);
   };
   const fail = (error: OAuthErrorCode, description: string): Response =>
@@ -458,7 +532,7 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
   /** An error before the hand-off. */
   const refuse = (error: OAuthErrorCode, description: string): Response =>
     client.kind === 'third_party'
-      ? directError(request, appOriginOf(deps.config.environment), error, description)
+      ? directError(effectiveRequest, appOriginOf(deps.config.environment), error, description)
       : fail(error, description);
 
   if (stateParam.status === 'repeated' || (state !== null && state.length > MAX_STATE_LENGTH)) {
@@ -665,7 +739,7 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     }
   }
 
-  const decision = await deps.handoff(request, {
+  const decision = await deps.handoff(effectiveRequest, {
     client,
     redirectUri,
     scopes,

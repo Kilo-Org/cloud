@@ -513,7 +513,7 @@ describe('the exchange backstop', () => {
 });
 
 describe('an attested code', () => {
-  it('exchanges, and a retry of the same exchange needs no new attestation', async () => {
+  it('exchanges once, and a second use revokes the grant under strict single-use', async () => {
     const fixture = await mobileCode();
     const claimed = await claimAs(fixture, { type: 'play_integrity', keyId: null });
     await attestations.settle({
@@ -529,7 +529,7 @@ describe('an attested code', () => {
     expect(await claim(fixture, { type: 'play_integrity', keyId: null })).toEqual({
       outcome: 'attested',
     });
-    expect((await exchange(fixture, grantId, refreshHash)).outcome).toBe('issued');
+    expect((await exchange(fixture, grantId, refreshHash)).outcome).toBe('invalid_grant');
     // Another DPoP key with the consumed code is a reuse, for the exchange statement to decide.
     expect(await claim(fixture, null, { dpopJkt: randomBytes(32) })).toEqual({ outcome: 'reused' });
   });

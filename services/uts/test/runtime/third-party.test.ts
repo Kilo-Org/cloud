@@ -1202,7 +1202,6 @@ describe('pre-registered browser consent', () => {
 
   it.each([
     'http://localhost:49152/callback',
-    'http://[::1]:49152/callback',
     'https://127.0.0.1:49152/callback',
     ['http://', 'user', ':', 'pass', '@127.0.0.1:49152/callback'].join(''),
     'http://127.0.0.1/callback',
@@ -2723,7 +2722,7 @@ describe('publicClientRefusalDescription and surfaced CIMD refusal details', () 
       new Request(authUrl(CLIENT_ID), { headers: { Accept: 'application/json' } }),
       refusedDeps('redirected')
     );
-    expect(redirectedJson.status).toBe(401);
+    expect(redirectedJson.status).toBe(400);
     await expect(redirectedJson.json()).resolves.toEqual({
       error: 'invalid_client',
       error_description: 'client_id metadata document redirected; redirects are not followed',
@@ -2733,7 +2732,7 @@ describe('publicClientRefusalDescription and surfaced CIMD refusal details', () 
       new Request(authUrl(CLIENT_ID), { headers: { Accept: 'text/html' } }),
       refusedDeps('redirected')
     );
-    expect(redirectedHtml.status).toBe(401);
+    expect(redirectedHtml.status).toBe(400);
     expect(await redirectedHtml.text()).toContain(
       'client_id metadata document redirected; redirects are not followed'
     );
@@ -2744,7 +2743,7 @@ describe('publicClientRefusalDescription and surfaced CIMD refusal details', () 
       }),
       refusedDeps('blocked')
     );
-    expect(rootPathJson.status).toBe(401);
+    expect(rootPathJson.status).toBe(400);
     await expect(rootPathJson.json()).resolves.toEqual({
       error: 'invalid_client',
       error_description: 'client_id URL must include a non-root path',
@@ -2754,7 +2753,7 @@ describe('publicClientRefusalDescription and surfaced CIMD refusal details', () 
       new Request(authUrl(CLIENT_ID), { headers: { Accept: 'application/json' } }),
       refusedDeps('blocked')
     );
-    expect(blockedJson.status).toBe(401);
+    expect(blockedJson.status).toBe(400);
     await expect(blockedJson.json()).resolves.toEqual({
       error: 'invalid_client',
       error_description: 'unknown client',
@@ -2764,7 +2763,7 @@ describe('publicClientRefusalDescription and surfaced CIMD refusal details', () 
       new Request(authUrl(CLIENT_ID), { headers: { Accept: 'text/html' } }),
       refusedDeps('blocked')
     );
-    expect(blockedHtml.status).toBe(401);
+    expect(blockedHtml.status).toBe(400);
     expect(await blockedHtml.text()).not.toContain('blocked');
 
     const deviceRedirected = await handleDeviceAuthorization(
@@ -2784,7 +2783,7 @@ describe('publicClientRefusalDescription and surfaced CIMD refusal details', () 
         },
       }
     );
-    expect(deviceRedirected.status).toBe(401);
+    expect(deviceRedirected.status).toBe(400);
     await expect(deviceRedirected.json()).resolves.toEqual({
       error: 'invalid_client',
       error_description: 'client_id metadata document must have an application/json Content-Type',
@@ -2807,7 +2806,7 @@ describe('publicClientRefusalDescription and surfaced CIMD refusal details', () 
         },
       }
     );
-    expect(deviceRootPath.status).toBe(401);
+    expect(deviceRootPath.status).toBe(400);
     await expect(deviceRootPath.json()).resolves.toEqual({
       error: 'invalid_client',
       error_description: 'client_id URL must include a non-root path',
@@ -2830,7 +2829,7 @@ describe('publicClientRefusalDescription and surfaced CIMD refusal details', () 
         },
       }
     );
-    expect(deviceBlocked.status).toBe(401);
+    expect(deviceBlocked.status).toBe(400);
     await expect(deviceBlocked.json()).resolves.toEqual({
       error: 'invalid_client',
       error_description: 'unknown client',

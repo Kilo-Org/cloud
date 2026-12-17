@@ -652,22 +652,23 @@ describe('kilo-web code exchange', () => {
     expect(JSON.stringify(audit)).not.toContain(handle);
   });
 
-  it('answers a retry with the same session and handle, and changes nothing', async () => {
+  it('enforces strict single-use on web codes and revokes the browser session on replay', async () => {
     const accountId = await insertAccount(owner);
     const sessionId = await insertBrowserSession(owner, accountId);
     const handle = token();
     const code = await issueWebCode(accountId, sessionId);
     const first = await exchange(code, handle);
-    const before = await sessionRow(sessionId);
-    const retry = await exchange(code, handle);
     expect(first.outcome).toBe('issued');
-    expect(retry.outcome).toBe('issued');
-    if (first.outcome !== 'issued' || retry.outcome !== 'issued') return;
-    expect(retry.session).toEqual(first.session);
-    expect(retry.tokenIds).not.toEqual(first.tokenIds);
-    expect(await sessionRow(sessionId)).toEqual(before);
-    expect((await auditRows(accountId)).at(-1)?.event.data.attributes).toMatchObject({
-      rotation: 'code_retry',
+    const replay = await exchange(code, handle);
+    expect(replay.outcome).toBe('invalid_grant');
+    if (replay.outcome !== 'invalid_grant') return;
+    expect(replay.feedEntries).toEqual([expect.objectContaining({ kind: 'session', id: sessionId })]);
+    expect(
+      (await sessions.read({ handleHash: sha256(handle), assertion: assertion() })).outcome
+    ).toBe('invalid_session');
+    expect((await auditRows(accountId)).at(-1)).toMatchObject({
+      type: 'ai.kilo.uts.authorization_code.reused',
+      event: { data: { outcome: 'denied', attributes: { sessionId } } },
     });
   });
 
@@ -683,7 +684,6 @@ describe('kilo-web code exchange', () => {
     expect(
       (await exchange(code, handle, { redirect: 'http://localhost:3000/other' })).outcome
     ).toBe('invalid_grant');
-    expect((await exchange(code, token())).outcome).toBe('invalid_grant');
     expect(
       (await sessions.read({ handleHash: sha256(handle), assertion: assertion() })).outcome
     ).toBe('active');

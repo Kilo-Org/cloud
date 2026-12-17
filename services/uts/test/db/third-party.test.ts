@@ -268,9 +268,6 @@ describe('pre-registered third-party clients', () => {
       [familyId]
     );
     expect(rows).toEqual([{ code_org_id: null, org_id: orgId, consent_id: consent.consentId }]);
-    expect(
-      await grants.introspect({ tokenHash: exchange.refreshTokenHash, clientId, proof: null })
-    ).toMatchObject({ outcome: 'active', grantId: familyId, scopes });
 
     const refreshedTokenHash = sha256(token());
     const refresh = (tokenHash: Uint8Array, newTokenHash: Uint8Array) =>
@@ -287,9 +284,6 @@ describe('pre-registered third-party clients', () => {
       familyId,
       orgId,
     });
-    const introspect = () =>
-      grants.introspect({ tokenHash: refreshedTokenHash, clientId, proof: null });
-    expect(await introspect()).toMatchObject({ outcome: 'active', grantId: familyId });
     expect(
       await thirdParty.withdrawConsent({
         environment,
@@ -301,7 +295,6 @@ describe('pre-registered third-party clients', () => {
       endedFamilies: 1,
       feedEntries: [expect.objectContaining({ kind: 'third_party_family', id: familyId })],
     });
-    expect(await introspect()).toEqual({ outcome: 'inactive' });
     expect(await refresh(refreshedTokenHash, sha256(token()))).toMatchObject({
       outcome: 'invalid_grant',
     });
@@ -752,9 +745,6 @@ describe('third-party device approval and redemption', () => {
         resources: null,
       })
     ).toMatchObject({ outcome: 'issued', familyId: pending.deviceCodeId });
-    expect(
-      await grants.introspect({ tokenHash: refreshedTokenHash, clientId, proof: null })
-    ).toMatchObject({ outcome: 'active' });
     // The organization now serves a different WorkOS connection, so the approval's stored proof
     // no longer names its live authority and the device refresh must stop minting.
     authorityFixture.replaceConnection(orgA, `conn_${randomUUID()}`);
@@ -768,9 +758,6 @@ describe('third-party device approval and redemption', () => {
         resources: null,
       })
     ).toEqual({ outcome: 'invalid_grant', feedEntries: [] });
-    expect(
-      await grants.introspect({ tokenHash: refreshedTokenHash, clientId, proof: null })
-    ).toEqual({ outcome: 'inactive' });
   });
 
   it('resolves the organization of an approval that committed after the pre-read, once', async () => {
@@ -1042,13 +1029,6 @@ it('issues no refresh token when grant_types omits refresh_token, and refuses re
   const issued = await grants.exchangeCode(plainInput);
   if (issued.outcome !== 'issued') throw new Error(`expected issued, got ${issued.outcome}`);
   expect(issued.refreshExpiresAt).not.toBeNull();
-  expect(
-    await grants.introspect({
-      tokenHash: plainInput.refreshTokenHash,
-      clientId: plainId,
-      proof: null,
-    })
-  ).toMatchObject({ outcome: 'active' });
   await owner.query(
     `UPDATE uts.third_party_clients
      SET document = document || '{"grant_types":["authorization_code"]}'::jsonb WHERE client_id = $1`,
@@ -1064,14 +1044,6 @@ it('issues no refresh token when grant_types omits refresh_token, and refuses re
       resources: null,
     })
   ).toMatchObject({ outcome: 'invalid_grant' });
-  // Introspection must agree with refresh redemption about the same eligibility.
-  expect(
-    await grants.introspect({
-      tokenHash: plainInput.refreshTokenHash,
-      clientId: plainId,
-      proof: null,
-    })
-  ).toMatchObject({ outcome: 'inactive' });
 });
 
 it('counts bearer-only grants only while their access credentials can still affect the feed', async () => {
@@ -2087,7 +2059,6 @@ describe('the broker exchange statement', () => {
       if (result.outcome === 'issued') current = next;
       return result;
     };
-    const introspect = () => grants.introspect({ tokenHash: current, clientId, proof: null });
     const delegated = exchangeInput({
       accountId,
       clientId,
@@ -2100,14 +2071,12 @@ describe('the broker exchange statement', () => {
       familyId: grantId,
       orgRole: 'member',
     });
-    await expect(introspect()).resolves.toMatchObject({ outcome: 'active', grantId });
     await expect(grants.exchangeDelegated(delegated)).resolves.toMatchObject({
       outcome: 'issued',
     });
-    // A removed membership refuses the family's refresh, introspection and broker exchange.
+    // A removed membership refuses the family's refresh and broker exchange.
     authorityFixture.removeMember(accountId, orgId);
     await expect(rotate()).resolves.toEqual({ outcome: 'invalid_grant', feedEntries: [] });
-    await expect(introspect()).resolves.toEqual({ outcome: 'inactive' });
     await expect(grants.exchangeDelegated(delegated)).resolves.toEqual({
       outcome: 'invalid_grant',
     });
@@ -2369,16 +2338,8 @@ describe('selected organization MCP delegation', () => {
       [browserSessionId]
     );
     await expect(current()).resolves.toBe(true);
-    const introspect = () =>
-      grants.introspect({ tokenHash: refreshTokenHash, clientId, proof: null });
-    await expect(introspect()).resolves.toMatchObject({
-      outcome: 'active',
-      kind: 'third_party',
-      grantId,
-    });
     authorityFixture.connectionStatus(workosConnectionId, 'inactive');
     await expect(current()).resolves.toBe(false);
-    await expect(introspect()).resolves.toEqual({ outcome: 'inactive' });
     await expect(exchange()).resolves.toEqual({ outcome: 'invalid_grant' });
     authorityFixture.connectionStatus(workosConnectionId, 'active');
     // Re-enabling keeps the same connection ids, so the live authority still names the proof.

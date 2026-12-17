@@ -13,6 +13,7 @@ import {
   orgAuthorityRole,
   originalConnectionLive,
 } from '../subjects/selected-sso';
+import { liveFeedEntries } from '../revocation/store';
 import { accessTokenLifetimeSeconds } from '../token/mint';
 import { writeSessionAudit } from './session-audit';
 import {
@@ -152,13 +153,15 @@ export async function exchangeWebCode(
   const { jkt, jti, expiresAt } = input.assertion;
   if (!(await acceptClientAssertion(tx, jkt, jti, expiresAt)))
     return { outcome: 'assertion_replay' };
-  const [code] = await tx
-    .select()
+  const [row] = await tx
+    .select({
+      code: authorizationCodes,
+      fresh: sql<boolean>`${gt(authorizationCodes.expiresAt, sql`now()`)}`,
+    })
     .from(authorizationCodes)
     .where(
       and(
         match,
-        gt(authorizationCodes.expiresAt, sql`now()`),
         eq(authorizationCodes.clientId, input.clientId),
         eq(authorizationCodes.clientKind, 'first_party'),
         isNull(authorizationCodes.dpopJkt),
@@ -167,8 +170,41 @@ export async function exchangeWebCode(
       )
     )
     .for('update');
+  const code = row?.code;
   if (!code?.browserSessionId) return { outcome: 'invalid_grant' };
-  const retry = code.status === 'consumed';
+  // RFC 6749 section 4.1.2 / OAuth 2.1 section 4.1.3: every authorization code is strictly
+  // single-use. A replay that matches the full binding revokes the issued browser session.
+  if (code.status === 'consumed') {
+    const [revoked] = await tx
+      .update(browserSessions)
+      .set({
+        status: 'revoked',
+        revokedAt: sql`now()`,
+        revokeReason: 'reuse_detected',
+      })
+      .where(and(eq(browserSessions.id, code.browserSessionId), eq(browserSessions.status, 'active')))
+      .returning({ id: browserSessions.id });
+    if (revoked) {
+      await writeSessionAudit(tx, {
+        environment: input.environment,
+        type: 'ai.kilo.uts.authorization_code.reused',
+        activity: 99,
+        detail: 'session revoked',
+        accountId: code.accountId,
+        attributes: {
+          clientId: code.clientId,
+          codeRef: codeHash.toString('base64url').slice(0, 8),
+          sessionId: code.browserSessionId,
+        },
+      });
+      return {
+        outcome: 'invalid_grant',
+        feedEntries: await liveFeedEntries(tx, 'session', code.browserSessionId),
+      };
+    }
+    return { outcome: 'invalid_grant' };
+  }
+  if (!row.fresh) return { outcome: 'invalid_grant' };
   const chosen = selectTokenScopes(code.scopes, input);
   if (chosen.outcome !== 'ok') return { outcome: chosen.outcome };
   if (needsPerSessionMint(chosen.scopes, utsScopeEntry)) return { outcome: 'invalid_scope' };
@@ -196,8 +232,7 @@ export async function exchangeWebCode(
         eq(browserSessions.status, 'active'),
         gt(browserSessions.idleExpiresAt, sql`now()`),
         gt(browserSessions.expiresAt, sql`now()`),
-        subjectNotRevoked(tx, browserSessions.accountId, browserSessions.createdAt),
-        retry ? eq(browserSessions.handleHash, handleHash) : undefined
+        subjectNotRevoked(tx, browserSessions.accountId, browserSessions.createdAt)
       )
     )
     .for('update');
@@ -227,49 +262,45 @@ export async function exchangeWebCode(
   const standing = await accountStanding(tx, code.accountId);
   if (standing === 'held') return { outcome: 'account_held' };
   if (standing !== 'active') return { outcome: 'invalid_grant' };
-  let live = session;
-  if (!retry) {
-    const [step] = await tx
-      .select({ at: sql<string | null>`max(${stepUps.completedAt})::text` })
-      .from(stepUps)
-      .where(
-        and(
-          eq(stepUps.accountId, code.accountId),
-          eq(stepUps.browserSessionId, session.id),
-          gt(stepUps.completedAt, code.authTime),
-          lte(stepUps.completedAt, code.createdAt)
-        )
-      );
-    const candidateAuthTime = sql`greatest(${code.authTime}::timestamptz, ${step.at}::timestamptz)`;
-    // A step-up that moved the session's proof forward after this code's sign-in stays as the one
-    // pair: replacing its timestamp with the older candidate would drop the passkey it proved.
-    const keepHandleProof = sql`${browserSessions.handleAuthTime} IS NOT NULL AND ${browserSessions.handleAuthTime} > ${candidateAuthTime}`;
-    await tx
-      .update(authorizationCodes)
-      .set({ status: 'consumed', consumedAt: sql`now()`, grantId: session.id })
-      .where(match);
-    const candidateAmr =
-      step.at !== null && !code.amr.includes('passkey') ? [...code.amr, 'passkey'] : code.amr;
-    const amr = sql`${sql.param(candidateAmr)}::uts.auth_method[]`;
-    // The purpose a step-up ceremony proved belongs to that exact proof: it survives only while
-    // the handle keeps the same time and methods, never beside a newer or different pair.
-    const sameHandleProof = sql`(${keepHandleProof}) OR (${browserSessions.handleAuthTime} = ${candidateAuthTime}
-      AND ${browserSessions.handleAmr} @> ${amr} AND ${browserSessions.handleAmr} <@ ${amr})`;
-    const [updated] = await tx
-      .update(browserSessions)
-      .set({
-        handleHash,
-        handleIssuedAt: sql`now()`,
-        handleAuthTime: sql`CASE WHEN ${keepHandleProof} THEN ${browserSessions.handleAuthTime} ELSE ${candidateAuthTime} END`,
-        handleAmr: sql`CASE WHEN ${keepHandleProof} THEN ${browserSessions.handleAmr} ELSE ${amr} END`,
-        handleStepUpPurpose: sql`CASE WHEN ${sameHandleProof} THEN ${browserSessions.handleStepUpPurpose} END`,
-        lastSeenAt: sql`now()`,
-        idleExpiresAt: sql`least(${browserSessions.expiresAt}, now() + ${browserSessionIdleInterval})`,
-      })
-      .where(eq(browserSessions.id, session.id))
-      .returning(browserSessionColumns(browserSessions));
-    live = updated;
-  }
+  const [step] = await tx
+    .select({ at: sql<string | null>`max(${stepUps.completedAt})::text` })
+    .from(stepUps)
+    .where(
+      and(
+        eq(stepUps.accountId, code.accountId),
+        eq(stepUps.browserSessionId, session.id),
+        gt(stepUps.completedAt, code.authTime),
+        lte(stepUps.completedAt, code.createdAt)
+      )
+    );
+  const candidateAuthTime = sql`greatest(${code.authTime}::timestamptz, ${step.at}::timestamptz)`;
+  // A step-up that moved the session's proof forward after this code's sign-in stays as the one
+  // pair: replacing its timestamp with the older candidate would drop the passkey it proved.
+  const keepHandleProof = sql`${browserSessions.handleAuthTime} IS NOT NULL AND ${browserSessions.handleAuthTime} > ${candidateAuthTime}`;
+  await tx
+    .update(authorizationCodes)
+    .set({ status: 'consumed', consumedAt: sql`now()`, grantId: session.id })
+    .where(match);
+  const candidateAmr =
+    step.at !== null && !code.amr.includes('passkey') ? [...code.amr, 'passkey'] : code.amr;
+  const amr = sql`${sql.param(candidateAmr)}::uts.auth_method[]`;
+  // The purpose a step-up ceremony proved belongs to that exact proof: it survives only while
+  // the handle keeps the same time and methods, never beside a newer or different pair.
+  const sameHandleProof = sql`(${keepHandleProof}) OR (${browserSessions.handleAuthTime} = ${candidateAuthTime}
+    AND ${browserSessions.handleAmr} @> ${amr} AND ${browserSessions.handleAmr} <@ ${amr})`;
+  const [live] = await tx
+    .update(browserSessions)
+    .set({
+      handleHash,
+      handleIssuedAt: sql`now()`,
+      handleAuthTime: sql`CASE WHEN ${keepHandleProof} THEN ${browserSessions.handleAuthTime} ELSE ${candidateAuthTime} END`,
+      handleAmr: sql`CASE WHEN ${keepHandleProof} THEN ${browserSessions.handleAmr} ELSE ${amr} END`,
+      handleStepUpPurpose: sql`CASE WHEN ${sameHandleProof} THEN ${browserSessions.handleStepUpPurpose} END`,
+      lastSeenAt: sql`now()`,
+      idleExpiresAt: sql`least(${browserSessions.expiresAt}, now() + ${browserSessionIdleInterval})`,
+    })
+    .where(eq(browserSessions.id, session.id))
+    .returning(browserSessionColumns(browserSessions));
   const { attributes, minted } = await tokenDetails(live, chosen.scopes, locked.at);
   await writeSessionAudit(tx, {
     environment: input.environment,
@@ -282,7 +313,7 @@ export async function exchangeWebCode(
       clientId: code.clientId,
       clientKind: 'confidential_web',
       sessionId: live.id,
-      rotation: retry ? 'code_retry' : 'session_handle',
+      rotation: 'session_handle',
       codeRef: codeHash.toString('base64url').slice(0, 8),
       handleRef: handleHash.toString('base64url').slice(0, 8),
       org: code.orgId,

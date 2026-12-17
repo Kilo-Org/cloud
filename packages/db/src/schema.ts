@@ -7891,6 +7891,23 @@ export const cloud_agent_worktrees = pgTable(
       .on(table.git_url, table.git_branch)
       .where(isNotNull(table.git_branch))
       .concurrently(),
+    // Supports the in-flight deletion sweep without scanning live rows or completed tombstones.
+    index('IDX_cloud_agent_worktrees_deletion_in_flight')
+      .on(table.deletion_started_at)
+      .where(
+        sql`${table.deletion_started_at} IS NOT NULL AND ${table.deletion_completed_at} IS NULL`
+      )
+      .concurrently(),
+    // Supports hot owner-scoped workspace reads while skipping completed deletion tombstones.
+    index('IDX_cloud_agent_worktrees_live_owner_created')
+      .on(
+        table.kilo_user_id,
+        table.organization_id,
+        table.created_at.desc().nullsFirst(),
+        table.worktree_id.desc().nullsFirst()
+      )
+      .where(sql`${table.deletion_completed_at} IS NULL`)
+      .concurrently(),
     check(
       'cloud_agent_worktrees_deletion_check',
       sql`${table.deletion_completed_at} IS NULL OR (${table.deletion_started_at} IS NOT NULL AND ${table.name} IS NULL AND ${table.deletion_manifest} IS NULL AND ${table.runtime_locations} = '[]'::jsonb AND ${table.session_manifest} = '[]'::jsonb)`

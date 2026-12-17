@@ -117,17 +117,55 @@ export const LocalAgentsSettings = (): JSX.Element => {
   useEffect(() => {
     void refresh();
 
+    const refreshSettings = async () => {
+      try {
+        const settings = await loadLocalAgentSettings(storage);
+        setEnabled(settings.enabled);
+        setLoadError(false);
+      } catch {
+        setLoadError(true);
+      }
+    };
+    const refreshControllers = async () => {
+      try {
+        const nextControllers = await loadLocalAgentControllers(storage);
+        setControllers(nextControllers);
+        setLoadError(false);
+      } catch {
+        setLoadError(true);
+      }
+    };
+    const refreshStatus = async () => {
+      try {
+        const nextStatus = await loadLocalAgentStatus(storage);
+        setStatus(nextStatus);
+        setStatusReadAt(Date.now());
+        setLoadError(false);
+      } catch {
+        setLoadError(true);
+      }
+    };
+    const refreshNotice = async () => {
+      try {
+        const nextNotice = await loadPairingNotice(storage);
+        setPairingNotice(nextNotice);
+        setLoadError(false);
+      } catch {
+        setLoadError(true);
+      }
+    };
+
     const unwatchSettings = storage.watch(LOCAL_AGENT_SETTINGS_STORAGE_KEY, () => {
-      void refresh();
+      void refreshSettings();
     });
     const unwatchControllers = storage.watch(LOCAL_AGENT_CONTROLLERS_STORAGE_KEY, () => {
-      void refresh();
+      void refreshControllers();
     });
     const unwatchStatus = storage.watch(LOCAL_AGENT_STATUS_STORAGE_KEY, () => {
-      void refresh();
+      void refreshStatus();
     });
     const unwatchNotice = storage.watch(LOCAL_AGENT_PAIRING_NOTICE_STORAGE_KEY, () => {
-      void refresh();
+      void refreshNotice();
     });
 
     return () => {

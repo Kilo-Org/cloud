@@ -1,13 +1,14 @@
 /* eslint-disable import/first, jest/no-hooks, jest/no-untyped-mock-factory, vitest/prefer-import-in-mock -- the WXT module mock must precede the component import */
 // @vitest-environment jsdom
 
-import { fireEvent, render } from '@testing-library/react';
+import { act, fireEvent, render } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const fixture = vi.hoisted(() => ({
+  getItemCalls: [] as string[],
   items: new Map<string, unknown>(),
   sendMessage: vi.fn<(message: unknown) => Promise<unknown>>(),
-  watchers: new Set<() => void>(),
+  watchers: new Map<string, Set<() => void>>(),
 }));
 
 vi.mock('#imports', () => ({
@@ -16,7 +17,11 @@ vi.mock('#imports', () => ({
     runtime: { sendMessage: (message: unknown) => fixture.sendMessage(message) },
   },
   storage: {
-    getItem: (key: string) => Promise.resolve(fixture.items.get(key) ?? null),
+    getItem: (key: string) => {
+      fixture.getItemCalls.push(key);
+
+      return Promise.resolve(fixture.items.get(key) ?? null);
+    },
     removeItem: (key: string) => {
       fixture.items.delete(key);
 
@@ -27,10 +32,12 @@ vi.mock('#imports', () => ({
 
       return Promise.resolve();
     },
-    watch: (_key: string, listener: () => void) => {
-      fixture.watchers.add(listener);
+    watch: (key: string, listener: () => void) => {
+      const listeners = fixture.watchers.get(key) ?? new Set<() => void>();
+      listeners.add(listener);
+      fixture.watchers.set(key, listeners);
 
-      return () => fixture.watchers.delete(listener);
+      return () => listeners.delete(listener);
     },
   },
 }));
@@ -67,8 +74,10 @@ const seedRunningAgent = () => {
 
 describe('local agents settings', () => {
   beforeEach(() => {
+    fixture.getItemCalls.length = 0;
     fixture.items.clear();
     fixture.sendMessage.mockReset();
+    fixture.watchers.clear();
   });
 
   it('says Stop all failed when the background answers that it did not run', async () => {
@@ -123,7 +132,7 @@ describe('local agents settings', () => {
     // The background's order: the rows go first, then the step that fails answers `{ ok: false }`.
     fixture.sendMessage.mockImplementation(async () => {
       fixture.items.set('session:kiloLocalAgentControllers', { controllers: [] });
-      for (const notify of fixture.watchers) {
+      for (const notify of fixture.watchers.get('session:kiloLocalAgentControllers') ?? []) {
         notify();
       }
       await vi.waitFor(() => {
@@ -161,12 +170,113 @@ describe('local agents settings', () => {
     await expect(view.findByText(STOP_ALL_FAILED)).resolves.toBeDefined();
     // Another surface turns the switch off: the stored setting changes under the page.
     fixture.items.set('local:kiloLocalAgentSettings', { enabled: false });
-    for (const notify of fixture.watchers) {
+    for (const notify of fixture.watchers.get('local:kiloLocalAgentSettings') ?? []) {
       notify();
     }
     await vi.waitFor(() => {
       expect(view.queryByText(STOP_ALL_FAILED)).toBeNull();
     });
+  });
+
+  it.each([
+    {
+      key: 'local:kiloLocalAgentSettings',
+      update: () => {
+        fixture.items.set('local:kiloLocalAgentSettings', { enabled: true });
+      },
+    },
+    {
+      key: 'session:kiloLocalAgentControllers',
+      update: seedRunningAgent,
+    },
+    {
+      key: 'session:kiloLocalAgentPairingNotice',
+      update: () => {
+        fixture.items.set('session:kiloLocalAgentPairingNotice', { notice: 'expired' });
+      },
+    },
+  ])(
+    'reads only $key when its watcher fires without resetting statusReadAt',
+    async ({ key, update }) => {
+      const now = 1_000_000;
+      const dateNow = vi.spyOn(Date, 'now').mockReturnValue(now);
+      fixture.items.set('local:kiloLocalAgentSettings', { enabled: true });
+      fixture.items.set('session:kiloLocalAgentControllers', { controllers: [] });
+      fixture.items.set('session:kiloLocalAgentStatus', {
+        endpoints: [
+          {
+            address: '127.0.0.1:47917',
+            endpointId: HUB_ID,
+            hubId: HUB_ID,
+            lastConnectedAt: now - 30_000,
+            state: { attempt: 1, kind: 'backoff', until: 0 },
+            transport: 'loopback',
+          },
+        ],
+      });
+      const view = render(<LocalAgentsSettings />);
+
+      try {
+        await expect(view.findByText('Reconnecting…')).resolves.toBeDefined();
+        fixture.getItemCalls.length = 0;
+        dateNow.mockReturnValue(now + 120_000);
+        await act(async () => {
+          update();
+          for (const notify of fixture.watchers.get(key) ?? []) {
+            notify();
+          }
+          // Let the watcher's read settle and React commit its state update before asserting.
+          await new Promise(resolve => setTimeout(resolve, 0));
+        });
+
+        expect(fixture.getItemCalls).toEqual([key]);
+        expect(view.getByText('Reconnecting…')).toBeDefined();
+        if (key === 'session:kiloLocalAgentControllers') {
+          expect(view.getByText('Connected agents')).toBeDefined();
+        }
+        if (key === 'session:kiloLocalAgentPairingNotice') {
+          expect(view.getByText('Pairing link expired. Run pairing again.')).toBeDefined();
+        }
+      } finally {
+        dateNow.mockRestore();
+      }
+    }
+  );
+
+  it('refreshes statusReadAt when the status watcher fires', async () => {
+    const now = 1_000_000;
+    const dateNow = vi.spyOn(Date, 'now').mockReturnValue(now);
+    fixture.items.set('local:kiloLocalAgentSettings', { enabled: true });
+    fixture.items.set('session:kiloLocalAgentControllers', { controllers: [] });
+    fixture.items.set('session:kiloLocalAgentStatus', {
+      endpoints: [
+        {
+          address: '127.0.0.1:47917',
+          endpointId: HUB_ID,
+          hubId: HUB_ID,
+          lastConnectedAt: now - 30_000,
+          state: { attempt: 1, kind: 'backoff', until: 0 },
+          transport: 'loopback',
+        },
+      ],
+    });
+    const view = render(<LocalAgentsSettings />);
+
+    try {
+      await expect(view.findByText('Reconnecting…')).resolves.toBeDefined();
+      fixture.getItemCalls.length = 0;
+      dateNow.mockReturnValue(now + 120_000);
+      for (const notify of fixture.watchers.get('session:kiloLocalAgentStatus') ?? []) {
+        notify();
+      }
+
+      await vi.waitFor(() => {
+        expect(fixture.getItemCalls).toEqual(['session:kiloLocalAgentStatus']);
+        expect(view.getByText('Not reachable')).toBeDefined();
+      });
+    } finally {
+      dateNow.mockRestore();
+    }
   });
 
   it('shows a paired CLI that cannot be reached instead of the native-host hint', async () => {

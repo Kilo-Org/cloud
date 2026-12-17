@@ -89,15 +89,20 @@ const MarkdownLink: Components['a'] = ({ children, href }) =>
     <span>{children}</span>
   );
 
+// Markdown images would trigger zero-click cross-origin GET requests, so never emit an <img> for them.
+const MarkdownImage: Components['img'] = () => null;
+
 // Hoisted so the object reference is stable (react-perf) across renders.
 const linkMarkdownComponents: Components = {
   // eslint-disable-next-line id-length -- react-markdown keys its component map by HTML element name.
   a: MarkdownLink,
+  img: MarkdownImage,
 };
 
 const createAssistantMarkdownComponents = (forceExpanded: boolean): Components => ({
   // eslint-disable-next-line id-length -- react-markdown keys its component map by HTML element name.
   a: MarkdownLink,
+  img: MarkdownImage,
   pre: ({ children }) => {
     const extracted = extractCodeChild(children);
 

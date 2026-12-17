@@ -77,10 +77,19 @@ describe('extension manifest', () => {
     }
   });
 
+  it('restricts images to bundled assets and screenshots in every browser', () => {
+    for (const browser of ['chrome', 'firefox'] as const) {
+      const policy = readManifest(browser).content_security_policy?.extension_pages;
+
+      expect(policy).toContain("script-src 'self'");
+      expect(policy).toContain("img-src 'self' data:");
+    }
+  });
+
   it('keeps the loopback socket on ws:// in Firefox extension pages', () => {
     const policy = readManifest('firefox').content_security_policy?.extension_pages;
 
-    expect(policy).toBe("script-src 'self';");
+    expect(policy).toContain("script-src 'self'");
     expect(policy).not.toContain('upgrade-insecure-requests');
   });
 });

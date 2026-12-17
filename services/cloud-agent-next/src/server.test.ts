@@ -4016,6 +4016,7 @@ describe('server code-review billing status', () => {
       service: 'cloud-agent-next-sandbox-containers-code-review',
       subject: { type: 'org', id: organizationId },
     });
+    expect(getBillingPolicy).toHaveBeenCalledTimes(1);
   });
 });
 

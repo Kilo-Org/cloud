@@ -178,45 +178,55 @@ export type LeaseOwners = StopOwners & {
   provider: { adapter(): ProviderAdapter; leaseMs(): number };
 };
 
-/**
- * The authoritative compute-admission recheck inside the DO. It reads the persisted placement
- * and payer and re-proves the rollout, the live account and the entitlement immediately before
- * physical compute is created, resumed or its grants renewed, so a queued send, an alarm flush
- * or a paid-to-free downgrade cannot start compute the API would refuse.
- */
-export async function workspaceComputeAdmission(
+export type WorkspaceAdmissionResult =
+  | { ok: true; freshAdmission?: FreshBillingAdmission }
+  | { ok: false; reason: string; retryable?: true };
+
+type WorkspaceAdmissionReadOwners = Pick<LeaseOwners, 'lease'> & {
+  provider: { adapter(): ProviderAdapter };
+};
+
+type WorkspaceAdmissionOwners = Pick<LeaseOwners, 'lease'> & {
+  allocation: { read(): Promise<AllocationState> };
+  provider: { adapter(): ProviderAdapter };
+};
+
+async function readCurrentBillingGeneration(owners: {
+  provider: { adapter(): ProviderAdapter };
+}): Promise<BillingGenerationRead> {
+  try {
+    const projection = await owners.provider.adapter().getBillingProjection?.();
+    const generation = projection?.admittedGeneration;
+    return generation === undefined || generation.length === 0
+      ? { kind: 'none' }
+      : { kind: 'generation', generation };
+  } catch {
+    return { kind: 'unavailable' };
+  }
+}
+
+async function evaluateWorkspaceComputeAdmission(
   platform: Platform,
   db: LeaseDatabase,
-  owners: Pick<LeaseOwners, 'lease'> & { provider: { adapter(): ProviderAdapter } },
+  owners: WorkspaceAdmissionReadOwners,
   allocationId?: string | null
-): Promise<
-  | { ok: true; freshAdmission?: FreshBillingAdmission }
-  | { ok: false; reason: string; retryable?: true }
-> {
+): Promise<{
+  result: WorkspaceAdmissionResult;
+  currentBillingGeneration?: BillingGenerationRead;
+}> {
   const workspace = readWorkspaceSpec(db);
-  if (workspace === null || !isSandboxV1Workspace(workspace)) return { ok: true };
+  if (workspace === null || !isSandboxV1Workspace(workspace)) return { result: { ok: true } };
   let recordedAdmission = owners.lease.readBillingAdmission(allocationId ?? null);
-  const currentGeneration = async (): Promise<BillingGenerationRead> => {
-    try {
-      const projection = await owners.provider.adapter().getBillingProjection?.();
-      const generation = projection?.admittedGeneration;
-      return generation === undefined || generation.length === 0
-        ? { kind: 'none' }
-        : { kind: 'generation', generation };
-    } catch {
-      return { kind: 'unavailable' };
-    }
-  };
   let currentBillingGeneration: BillingGenerationRead | undefined;
   if (recordedAdmission !== undefined) {
-    currentBillingGeneration = await currentGeneration();
+    currentBillingGeneration = await readCurrentBillingGeneration(owners);
     if (currentBillingGeneration.kind === 'unavailable') {
       logControlDiagnostic(
         'sandbox_v1_billing_generation_unavailable',
         { sandboxId: platform.sandboxId, allocationId: allocationId ?? null, phase: 'renewal' },
         'warn'
       );
-      return { ok: false, reason: 'billing_generation_unavailable', retryable: true };
+      return { result: { ok: false, reason: 'billing_generation_unavailable', retryable: true } };
     }
     if (
       currentBillingGeneration.kind !== 'generation' ||
@@ -247,29 +257,69 @@ export async function workspaceComputeAdmission(
       { sandboxId: platform.sandboxId, reason: result.reason },
       'warn'
     );
-  } else if (
-    result.freshAdmission !== undefined &&
-    allocationId !== null &&
-    allocationId !== undefined
+  }
+  return {
+    result,
+    ...(currentBillingGeneration === undefined ? {} : { currentBillingGeneration }),
+  };
+}
+
+/**
+ * The authoritative compute-admission recheck inside the DO. It reads the persisted placement
+ * and payer and re-proves the rollout, the live account and the entitlement immediately before
+ * physical compute is created, resumed or its grants renewed, so a queued send, an alarm flush
+ * or a paid-to-free downgrade cannot start compute the API would refuse.
+ */
+export async function workspaceComputeAdmission(
+  platform: Platform,
+  db: LeaseDatabase,
+  owners: WorkspaceAdmissionOwners,
+  allocationId?: string | null
+): Promise<WorkspaceAdmissionResult> {
+  const evaluated = await evaluateWorkspaceComputeAdmission(platform, db, owners, allocationId);
+  const { result } = evaluated;
+  if (
+    !result.ok ||
+    result.freshAdmission === undefined ||
+    allocationId === null ||
+    allocationId === undefined
   ) {
-    currentBillingGeneration ??= await currentGeneration();
-    if (currentBillingGeneration.kind === 'generation') {
+    return result;
+  }
+  const currentBillingGeneration =
+    evaluated.currentBillingGeneration ?? (await readCurrentBillingGeneration(owners));
+  if (currentBillingGeneration.kind === 'generation') {
+    const current = await owners.allocation.read();
+    if (current.allocationId === allocationId) {
       owners.lease.recordBillingAdmission({
         allocationId,
         admitted: true,
         policy: result.freshAdmission.policy,
         billingGeneration: currentBillingGeneration.generation,
       });
-    } else if (currentBillingGeneration.kind === 'unavailable') {
-      logControlDiagnostic(
-        'sandbox_v1_billing_generation_unavailable',
-        { sandboxId: platform.sandboxId, allocationId, phase: 'record' },
-        'warn'
-      );
-      return { ok: false, reason: 'billing_generation_unavailable', retryable: true };
     }
+  } else if (currentBillingGeneration.kind === 'unavailable') {
+    logControlDiagnostic(
+      'sandbox_v1_billing_generation_unavailable',
+      { sandboxId: platform.sandboxId, allocationId, phase: 'record' },
+      'warn'
+    );
+    return { ok: false, reason: 'billing_generation_unavailable', retryable: true };
   }
   return result;
+}
+
+/**
+ * The passive preview check: evaluates the same placement admission but never records a fresh
+ * billing admission, so a retryable read stays read-only.
+ */
+export async function previewWorkspaceComputeAdmission(
+  platform: Platform,
+  db: LeaseDatabase,
+  owners: WorkspaceAdmissionReadOwners,
+  allocationId?: string | null
+): Promise<WorkspaceAdmissionResult> {
+  return (await evaluateWorkspaceComputeAdmission(platform, db, owners, allocationId)).result;
 }
 
 /**

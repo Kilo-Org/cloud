@@ -135,8 +135,7 @@ import {
 } from '@kilocode/worker-utils/sandbox-allocation';
 import {
   CODE_REVIEW_CONTAINERS_BILLING_SERVICE,
-  getSandboxSelectionCapabilities,
-  isSandboxAllocationAvailable,
+  isReviewByocAllocationAvailable,
 } from './sandbox-selection.js';
 import { isAllowedStreamWebSocketOrigin, isAllowedWebSocketOrigin } from './ws-origin.js';
 import { registerV1Routes } from './v1/routes.js';
@@ -367,10 +366,9 @@ app.get('/internal/code-review/billing/:type/:id', async (c: Context<HonoContext
         ? { userId: '', orgId: subject.data.id }
         : { userId: subject.data.id };
     if (getSandboxAllocationProvider(parsedAllocation) === 'aws-ec2') {
-      const capabilities = await getSandboxSelectionCapabilities(c.env, owner, {
-        capability: 'review',
-      });
-      if (isSandboxAllocationAvailable(capabilities, parsedAllocation)) {
+      if (
+        await isReviewByocAllocationAvailable(c.env, owner, parsedAllocation, requestContext(c))
+      ) {
         // BYOC compute is billed by the customer's cloud provider, not by Kilo.
         const policy: BillingPolicyAdmission['policy'] = 'exempt';
         return c.json({ enabled: false, policy, admitted: true, placement: 'byoc' }, 200, {

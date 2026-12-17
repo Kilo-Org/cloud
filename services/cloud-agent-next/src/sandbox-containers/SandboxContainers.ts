@@ -5,7 +5,11 @@ import type {
   SnapshotLaunchDiagnosticContext,
 } from '../sandbox-control/snapshots.js';
 import { billingFailureFromAdmission } from '../billing-failure.js';
-import { getBillingContext, type BillingContext } from '@kilocode/container-usage';
+import {
+  BILLING_HEARTBEAT_CALLBACK,
+  getBillingContext,
+  type BillingContext,
+} from '@kilocode/container-usage';
 import { withTimeout } from '@kilocode/worker-utils';
 import { DurableObject } from 'cloudflare:workers';
 import { markRetryable } from '../utils/retryable-registry.js';
@@ -14,14 +18,21 @@ import type { SandboxBillingAdmissionResult } from '../container-usage-context.j
 import { billingHeartbeatSeconds } from '../container-usage.js';
 import { resolveControlPlaneTimers } from '../shared/control-plane-timers.js';
 import { logger } from '../logger.js';
-import type { BillingStopDetails } from '../metered-billing-lifecycle.js';
+import {
+  clearTerminalDeniedBillingState,
+  type BillingStopDetails,
+} from '../metered-billing-lifecycle.js';
 
 const BILLING_TERMINAL_STOP_CALLBACK = 'billingTerminalStop';
 const BILLING_TERMINAL_STOP_RETRY_SECONDS = 5;
 const BILLING_TERMINAL_STOP_MAX_RETRY_SECONDS = 60;
 const TERMINAL_STOP_INTENT_KEY = 'containers:terminal-billing-stop:v1';
 
-type TerminalStopIntent = { allocationRef: string; attempts: number };
+type TerminalStopIntent = {
+  allocationRef: string;
+  attempts: number;
+  deniedGeneration?: string;
+};
 import { getSandboxControlStub } from '../sandbox-control/stub.js';
 import { CONTROL_PROCESS_MATCH } from '../sandbox-control/container-paths.js';
 import { CONTROL_WRAPPER_LOG_READ_PATHS } from '../sandbox-control/control-wrapper-log.js';
@@ -1837,11 +1848,11 @@ export class SandboxContainers extends DurableObject<Env> {
       logger.warn('Native billing stop has no allocation');
       return;
     }
-    const context = await getBillingContext(this.ctx.storage);
     if (budget?.terminalAdmissionDenial === true) {
-      await this.stopTerminalAdmissionContainer(record.allocationRef, context, budget);
+      await this.stopTerminalAdmissionContainer(record.allocationRef, budget);
       return;
     }
+    const context = await getBillingContext(this.ctx.storage);
     if (!context) {
       // A terminal admission denial clears the billing generation before it
       // releases the physical container. Stop that container directly.
@@ -1884,12 +1895,13 @@ export class SandboxContainers extends DurableObject<Env> {
    */
   private async stopTerminalAdmissionContainer(
     allocationRef: string,
-    context: BillingContext | undefined,
     budget: BillingStopDetails
   ): Promise<void> {
+    const deniedGeneration = budget.deniedGeneration;
     await this.ctx.storage.put(TERMINAL_STOP_INTENT_KEY, {
       allocationRef,
       attempts: 1,
+      ...(deniedGeneration === undefined ? {} : { deniedGeneration }),
     } satisfies TerminalStopIntent);
     let retryScheduled = false;
     try {
@@ -1902,6 +1914,17 @@ export class SandboxContainers extends DurableObject<Env> {
           errorName: error instanceof Error ? error.name : 'UnknownError',
         })
         .warn('Terminal admission stop retry schedule failed');
+    }
+    let context: BillingContext | undefined;
+    try {
+      context = await getBillingContext(this.ctx.storage);
+    } catch (error) {
+      logger
+        .withFields({
+          allocationRef,
+          errorName: error instanceof Error ? error.name : 'UnknownError',
+        })
+        .warn('Terminal admission billing context read failed');
     }
     if (context !== undefined) {
       const request = {
@@ -1928,6 +1951,7 @@ export class SandboxContainers extends DurableObject<Env> {
           })
       );
     }
+    await this.clearDeniedBillingState(deniedGeneration);
     let stopResult: 'terminal' | 'retryable';
     try {
       stopResult = await this.stop(allocationRef);
@@ -1970,11 +1994,40 @@ export class SandboxContainers extends DurableObject<Env> {
       stored.attempts > 0
         ? stored.attempts
         : 1;
-    return { allocationRef, attempts };
+    const deniedGeneration =
+      'deniedGeneration' in stored &&
+      typeof stored.deniedGeneration === 'string' &&
+      stored.deniedGeneration.length > 0
+        ? stored.deniedGeneration
+        : undefined;
+    return {
+      allocationRef,
+      attempts,
+      ...(deniedGeneration === undefined ? {} : { deniedGeneration }),
+    };
   }
 
   private async clearTerminalStopIntent(): Promise<void> {
     await this.ctx.storage.delete(TERMINAL_STOP_INTENT_KEY);
+  }
+
+  /**
+   * Clear the denied generation before its physical stop settles, so recovery
+   * never settles a shadow-denied context through the meter. A newer admitted
+   * generation is left intact.
+   */
+  private async clearDeniedBillingState(deniedGeneration?: string): Promise<boolean> {
+    const current = await getBillingContext(this.ctx.storage);
+    if (
+      deniedGeneration !== undefined &&
+      current !== undefined &&
+      current.generation !== deniedGeneration
+    ) {
+      return false;
+    }
+    await clearTerminalDeniedBillingState(this.ctx.storage);
+    this.deleteSchedules(BILLING_HEARTBEAT_CALLBACK);
+    return true;
   }
 
   private async scheduleTerminalStopRetry(allocationRef: string, attempts: number): Promise<void> {
@@ -2006,13 +2059,23 @@ export class SandboxContainers extends DurableObject<Env> {
       typeof payload.allocationRef === 'string'
         ? payload.allocationRef
         : undefined;
-    if (existing !== undefined && existingRef === intent.allocationRef) return;
+    if (existing !== undefined && existingRef === intent.allocationRef) {
+      const alarm = await this.ctx.storage.getAlarm();
+      if (alarm === null || alarm > existing.dueAtMs) {
+        await this.ctx.storage.setAlarm(existing.dueAtMs);
+      }
+      return;
+    }
     await this.scheduleTerminalStopRetry(intent.allocationRef, intent.attempts);
   }
 
   async billingTerminalStop(_payload?: unknown): Promise<void> {
     const intent = await this.readTerminalStopIntent();
     if (intent === undefined) return;
+    if (!(await this.clearDeniedBillingState(intent.deniedGeneration))) {
+      await this.clearTerminalStopIntent();
+      return;
+    }
     let stopResult: 'terminal' | 'retryable';
     try {
       stopResult = await this.stop(intent.allocationRef);

@@ -52,7 +52,19 @@ export type BillingStopDetails = {
   minimumRequiredMicrodollars?: number;
   /** Retry until the denied allocation is confirmed physically stopped. */
   terminalAdmissionDenial?: true;
+  /** The shadow-denied generation this terminal stop belongs to. */
+  deniedGeneration?: string;
 };
+
+/** Clear the billing generation and terminal-denial state for a shadow-denied container. */
+export async function clearTerminalDeniedBillingState(
+  storage: BillingContextStorage
+): Promise<void> {
+  await clearBillingContext(storage);
+  await storage.delete(PENDING_ATTRIBUTION_STORAGE_KEY);
+  await storage.delete(START_ACK_GENERATION_STORAGE_KEY);
+  await storage.delete(PENDING_STOP_REASON_STORAGE_KEY);
+}
 
 export type ContainerStopParams = {
   reason: 'exit' | 'runtime_signal';
@@ -289,7 +301,7 @@ export class MeteredBillingLifecycle {
         // Only a definite rejection of this fresh generation means the interval cannot exist.
         // An uncertain error must keep the generation so a later attempt can settle it.
         if (isTerminalShadowDenial(error)) {
-          await this.stopTerminalDeniedGeneration(identity);
+          await this.stopTerminalDeniedGeneration(identity, context.generation);
         } else if (isDefiniteAdmissionRejection(error)) {
           await clearBillingContext(this.host.storage);
         }
@@ -573,14 +585,14 @@ export class MeteredBillingLifecycle {
 
   onGenerationClosed(
     identity: BillingIdentity,
-    _context: BillingContext,
+    context: BillingContext,
     cause?: BillingGenerationCloseCause
   ): void {
     if (cause?.nonRetryableSkuAdmissionCode === 'shadow_not_admitted') {
       // The meter refused this physical run. Release its compute and do not
       // start a replacement generation that the same denial would reject.
       this.runShadowTask(identity, 'terminal shadow admission cleanup', async () => {
-        await this.stopTerminalDeniedGeneration(identity);
+        await this.stopTerminalDeniedGeneration(identity, context.generation);
       });
       return;
     }
@@ -604,21 +616,33 @@ export class MeteredBillingLifecycle {
    * then clear pending attribution and replacement state so a later task
    * cannot start a replacement loop.
    */
-  private async stopTerminalDeniedGeneration(identity: BillingIdentity): Promise<void> {
+  private async stopTerminalDeniedGeneration(
+    identity: BillingIdentity,
+    expectedGeneration: string
+  ): Promise<void> {
+    const current = await getBillingContext(this.host.storage);
+    if (current !== undefined && current.generation !== expectedGeneration) {
+      logger
+        .withFields({
+          sandboxClass: identity.sandboxClassName,
+          expectedGeneration,
+          currentGeneration: current.generation,
+        })
+        .info('Skipped terminal shadow admission cleanup for a superseded generation');
+      return;
+    }
     if (this.host.isContainerRunning()) {
       try {
         await this.host.stopContainer({
           code: 'BILLING_UNAVAILABLE',
           terminalAdmissionDenial: true,
+          deniedGeneration: expectedGeneration,
         });
       } catch (error) {
         this.logShadowFailure(identity, error, 'terminal admission stop');
       }
     }
-    await clearBillingContext(this.host.storage);
-    await this.host.storage.delete(PENDING_ATTRIBUTION_STORAGE_KEY);
-    await this.host.storage.delete(START_ACK_GENERATION_STORAGE_KEY);
-    await this.host.storage.delete(PENDING_STOP_REASON_STORAGE_KEY);
+    await clearTerminalDeniedBillingState(this.host.storage);
     this.billingHeartbeat?.cancelHeartbeat();
     logger
       .withFields({
@@ -833,7 +857,7 @@ export class MeteredBillingLifecycle {
       await this.ensureStartAcknowledged(context);
     } catch (error) {
       if (isTerminalShadowDenial(error)) {
-        await this.stopTerminalDeniedGeneration(identity);
+        await this.stopTerminalDeniedGeneration(identity, context.generation);
         return;
       }
       await this.deferBillingDelivery(identity, error, 'start acknowledgement');

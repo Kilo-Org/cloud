@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type * as WorkspaceSpecModule from './workspace-spec.js';
-import { workspaceComputeAdmission } from './workspace-lease.js';
+import { previewWorkspaceComputeAdmission, workspaceComputeAdmission } from './workspace-lease.js';
 
 const spec = vi.hoisted(() => ({
   contract: 'sandbox_v1',
@@ -26,6 +26,7 @@ function harness(options?: {
   };
   currentGeneration?: string;
   projectionUnavailable?: boolean;
+  currentAllocationId?: string | null;
 }) {
   const lease = {
     readBillingAdmission: vi.fn((allocationId: string | null) =>
@@ -46,6 +47,12 @@ function harness(options?: {
   });
   const owners = {
     lease,
+    allocation: {
+      read: vi.fn(async () => ({
+        kind: 'connected' as const,
+        allocationId: options?.currentAllocationId ?? 'alloc-1',
+      })),
+    },
     provider: { adapter: () => ({ getBillingProjection }) },
   };
   const platform = {
@@ -176,6 +183,44 @@ describe('workspaceComputeAdmission recorded admission', () => {
       policy: 'exempt',
       billingGeneration: 'gen-1',
     });
+  });
+
+  it('records a fresh admission only while the allocation is still current', async () => {
+    const h = harness({
+      currentGeneration: 'gen-1',
+      currentAllocationId: 'alloc-2',
+    });
+    h.lease.admit.mockResolvedValue({
+      ok: true,
+      freshAdmission: { policy: 'charged', admitted: true },
+    });
+
+    await expect(
+      workspaceComputeAdmission(h.platform as never, {} as never, h.owners as never, 'alloc-1')
+    ).resolves.toMatchObject({ ok: true });
+    expect(h.lease.recordBillingAdmission).not.toHaveBeenCalled();
+  });
+
+  it('previews fresh admission without recording or reading the projection', async () => {
+    const h = harness({ currentGeneration: 'gen-1' });
+    h.lease.admit.mockResolvedValue({
+      ok: true,
+      freshAdmission: { policy: 'exempt', admitted: true },
+    });
+
+    await expect(
+      previewWorkspaceComputeAdmission(
+        h.platform as never,
+        {} as never,
+        h.owners as never,
+        'alloc-1'
+      )
+    ).resolves.toMatchObject({
+      ok: true,
+      freshAdmission: { policy: 'exempt', admitted: true },
+    });
+    expect(h.lease.recordBillingAdmission).not.toHaveBeenCalled();
+    expect(h.getBillingProjection).not.toHaveBeenCalled();
   });
 
   it('does not reuse an admission recorded for another allocation and records only a confirmed generation', async () => {

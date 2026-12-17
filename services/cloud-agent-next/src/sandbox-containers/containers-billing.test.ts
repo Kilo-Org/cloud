@@ -774,6 +774,124 @@ describe('ContainersBilling terminal shadow admission denial', () => {
     expect(container.running).toBe(true);
     expect(meter.recordStartInputs).toHaveLength(2);
   });
+
+  it('clears the denied billing context before a cold-start retry stops the container', async () => {
+    const first = setup();
+    await admit(first.instance, 'standard-4');
+    const generation = readGeneration(first.storage);
+    first.container.running = true;
+    first.storage.map.set(RECORD_KEY, {
+      ...readRecord(first.storage),
+      state: 'running',
+      allocationRef: REF_A,
+    });
+    await first.storage.delete(START_ACK_KEY);
+    first.meter.startResult = deniedStart;
+    first.storage.map.set(TERMINAL_STOP_INTENT_KEY, {
+      allocationRef: REF_A,
+      attempts: 1,
+      deniedGeneration: generation,
+    });
+    const resumed = setup({
+      storage: first.storage,
+      container: first.container,
+      meter: first.meter,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    const retry = readSchedules(first.storage)?.[TERMINAL_STOP_CALLBACK];
+    if (retry === undefined) throw new Error('Expected a terminal stop retry schedule');
+
+    vi.setSystemTime(retry.dueAtMs);
+    await resumed.instance.alarm();
+    await flushPending(resumed.pendingTasks);
+    await flushPending(first.pendingTasks);
+
+    expect(first.container.running).toBe(false);
+    expect(readRecord(first.storage)).toMatchObject({ state: 'idle', allocationRef: null });
+    expect(first.storage.map.get(BILLING_CONTEXT_KEY)).toBeUndefined();
+    expect(first.storage.map.get(START_ACK_KEY)).toBeUndefined();
+    expect(first.storage.map.get(TERMINAL_STOP_INTENT_KEY)).toBeUndefined();
+    expect(first.meter.recordStartInputs).toHaveLength(1);
+  });
+
+  it('arms the alarm for an existing cold-start terminal stop retry when the alarm is missing', async () => {
+    const first = setup();
+    await admit(first.instance, 'standard-4');
+    const generation = readGeneration(first.storage);
+    first.storage.map.set(TERMINAL_STOP_INTENT_KEY, {
+      allocationRef: REF_A,
+      attempts: 1,
+      deniedGeneration: generation,
+    });
+    first.storage.map.set(SCHEDULES_KEY, {
+      [TERMINAL_STOP_CALLBACK]: {
+        dueAtMs: T0 + 5_000,
+        payload: { allocationRef: REF_A, attempts: 1 },
+      },
+    });
+    first.storage.alarm = undefined;
+
+    setup({ storage: first.storage, container: first.container, meter: first.meter });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(first.storage.alarm).toBe(T0 + 5_000);
+  });
+
+  it('skips queued terminal shadow cleanup when a newer generation is admitted', async () => {
+    const storage = new FakeStorage();
+    const meter = new FakeMeter();
+    const { className: sandboxClassName, service } = containersBillingIdentity('standard-4');
+    const identity = { sandboxClassName };
+    const waitUntilTasks: Promise<unknown>[] = [];
+    const stopContainer = vi.fn(async () => {});
+    const lifecycle = new MeteredBillingLifecycle({
+      storage,
+      usageClient: createContainerUsageClient(meter, { service }),
+      enforceContainerCapacity: false,
+      schedule: vi.fn(async () => 0),
+      deleteSchedules: vi.fn(),
+      getState: async () => ({ status: 'stopped' }),
+      isContainerRunning: () => false,
+      stopContainer,
+      destroyContainer: vi.fn(),
+      durableObjectId: 'do-id',
+      waitUntil: promise => {
+        waitUntilTasks.push(Promise.resolve(promise));
+      },
+    });
+    let releaseStart!: () => void;
+    const startGate = new Promise<void>(resolve => {
+      releaseStart = resolve;
+    });
+    let markStarted!: () => void;
+    const started = new Promise<void>(resolve => {
+      markStarted = resolve;
+    });
+    vi.spyOn(meter, 'recordStart').mockImplementation(async input => {
+      markStarted();
+      await startGate;
+      meter.recordStartInputs.push(input);
+      return { success: true, ack: recordAck() };
+    });
+
+    const admission = lifecycle.ensureBillingAdmission(identity, BILLING_INPUT);
+    await started;
+    const oldContext = {
+      generation: crypto.randomUUID(),
+    } as unknown as Parameters<MeteredBillingLifecycle['onGenerationClosed']>[1];
+    lifecycle.onGenerationClosed(identity, oldContext, {
+      nonRetryableSkuAdmissionCode: 'shadow_not_admitted',
+    });
+    releaseStart();
+    await expect(admission).resolves.toMatchObject({ success: true });
+    await Promise.all(waitUntilTasks);
+
+    const generation = readGeneration(storage);
+    expect(stopContainer).not.toHaveBeenCalled();
+    expect(storage.map.get(BILLING_CONTEXT_KEY)).toMatchObject({ generation });
+    expect(storage.map.get(START_ACK_KEY)).toBe(generation);
+    expect(storage.map.get('container-usage:pending-attribution:v1')).toBeDefined();
+  });
 });
 
 describe('ContainersBilling physical lifecycle', () => {

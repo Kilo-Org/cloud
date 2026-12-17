@@ -576,12 +576,15 @@ export async function runCreate(
           const projection = await owners.provider.adapter().getBillingProjection?.();
           const generation = projection?.admittedGeneration;
           if (generation !== undefined && generation.length > 0) {
-            owners.lease.recordBillingAdmission({
-              allocationId,
-              admitted: true,
-              policy: createFreshAdmission.policy,
-              billingGeneration: generation,
-            });
+            const current = await owners.allocation.read();
+            if (current.kind === 'creating' && current.allocationId === allocationId) {
+              owners.lease.recordBillingAdmission({
+                allocationId,
+                admitted: true,
+                policy: createFreshAdmission.policy,
+                billingGeneration: generation,
+              });
+            }
           }
         } catch {
           logControlDiagnostic(

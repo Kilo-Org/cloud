@@ -223,6 +223,27 @@ export async function getSandboxSelectionCapabilities(
   };
 }
 
+/**
+ * Whether one AWS BYOC allocation is available for a code review: the
+ * organization is enrolled, the provider supports review tools, and its AWS
+ * connection is ready. It never consults the dedicated container policy,
+ * because callers use it only to resolve a saved BYOC placement.
+ */
+export async function isReviewByocAllocationAvailable(
+  env: Env,
+  owner: SelectionOwner,
+  allocation: SandboxAllocation,
+  ctx?: SecretsExecutionContext
+): Promise<boolean> {
+  if (getSandboxAllocationProvider(allocation) !== 'aws-ec2') return false;
+  const eligibility = eligibilityOwnerFor(owner, 'review');
+  if (eligibility.orgId === undefined) return false;
+  if (sandboxAllocationUnavailableReason(env, eligibility, allocation, 'review') !== undefined) {
+    return false;
+  }
+  return awsConnectionReady(env, eligibility, ctx);
+}
+
 async function reviewContainerAdmittedForOwner(
   env: Env,
   eligibility: EligibilityOwner
